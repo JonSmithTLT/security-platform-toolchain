@@ -69,11 +69,11 @@ def test_an_unexpected_failure_stays_in_the_log(service, monkeypatch, capsys):
 
 
 def test_a_search_says_when_a_program_is_not_indexed_yet(service, tmp_path):
-    assert call(service, "search", {"query": "sensor"})["result"]["exports_not_indexed_yet"] == 0
+    assert call(service, "search", {"query": "sensor"})["result"]["not_indexed_yet"] == 0
     export(tmp_path / "exports/next", sha="b" * 64)
     damage(export(tmp_path / "exports/bad", sha="c" * 64), "part")
     search_jobs.scan(tmp_path / "index.sqlite", tmp_path / "exports")
-    assert call(service, "search", {"query": "sensor"})["result"]["exports_not_indexed_yet"] == 2
+    assert call(service, "search", {"query": "sensor"})["result"]["not_indexed_yet"] == 2
     search_jobs.work(tmp_path / "index.sqlite", tmp_path / "exports")
     result = call(service, "collection_status", {})["result"]
     assert [row["collection"] for row in result["collections"]] == [PROGRAM, "station@" + "b" * 12]

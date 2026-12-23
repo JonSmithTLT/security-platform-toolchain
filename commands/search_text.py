@@ -36,6 +36,8 @@ TOKEN = re.compile(r'''//(?:[^\\\n]|\\\n|\\.)*|/\*.*?(?:\*/|\Z)|(?:\b(?:u8|[uUL]
 DIRECTIVE = re.compile(r"^[ \t]*#(?:[^\\\n]|\\\n|\\.)*", re.MULTILINE)
 DEFINE = re.compile(r"[ \t]*#[ \t]*define[ \t]+(\w+)")
 NUMBER = re.compile(r"(?<![\w.])(0[xX][0-9a-fA-F]+|[0-9]+)[uUlL]*(?![\w.])")
+# In old C the types of the parameters stand between the parameters and the body: int f(a) int a; { }
+OLD_STYLE = re.compile(r"\s*[A-Za-z_][\w\s*]*\([\w\s,]*\)\s*[A-Za-z_][^()]*")
 CALLED = re.compile(r"\b([A-Za-z_]\w*)\s*\(")
 
 
@@ -185,7 +187,7 @@ def _c(text):
 
     found = [("source_macro", name, start, end, "") for start, end, name in macros]
     # Blocks that are open: None for one whose content counts as the outside, such as a namespace.
-    start, blocks = 0, []
+    start, blocks, old = 0, [], None
     for match in re.finditer(r"[{};]", plain):
         at, sign = match.start(), match[0]
         if sign == "}" and plain[at - 1:at] in ("\n", "") and any(blocks):
@@ -193,6 +195,9 @@ def _c(text):
             del blocks[next(number for number, block in enumerate(blocks) if block) + 1:]
         if sign == "{":
             if not any(blocks):
+                if old is not None and not plain[start:at].strip():
+                    start = old
+                old = None
                 header = plain[start:at]
                 if re.match(r"\s*(?:inline\s+)?namespace\b", header) or re.fullmatch(r"\s*extern\s*", header):
                     blocks.append(None)
@@ -227,6 +232,10 @@ def _c(text):
         elif not any(blocks):
             if at >= start:
                 declared = _declared(plain[start:at])
+                if OLD_STYLE.match(plain, start, at):
+                    old = start
+                elif old is not None and "(" in plain[start:at]:
+                    old = None
                 if declared:
                     found.append((*declared, start, at + 1, " ".join(plain[start:at].split())[:300]))
                 start = at + 1

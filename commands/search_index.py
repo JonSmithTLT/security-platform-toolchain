@@ -222,7 +222,7 @@ def opened(path, *, write=False):
                 if 0 < _version(db) < VERSION:
                     # Everything in the index can be read again from where it came.
                     for name, in db.execute("SELECT name FROM sqlite_master WHERE type = 'table' AND name IN "
-                                            "('state', 'program', 'record', 'span', 'words')").fetchall():
+                                            "('state', 'program', 'record', 'file', 'term', 'span', 'words')").fetchall():
                         db.execute(f"DROP TABLE {name}")
                     db.execute("PRAGMA user_version = 0")
                 if not _version(db):

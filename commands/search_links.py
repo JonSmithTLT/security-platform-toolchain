@@ -4,7 +4,7 @@ Links are worked out when they are asked for, from the names in the index and
 from one table of terms: the strings, numbers and calls of code, and the names,
 addresses and quotes in documents. So a link never outlives what it rests on.
 
-strong    Two independent things agree, such as the name and a string.
+strong    Two independent things agree, such as the name and a string, or a longer text is the same and nothing else has it.
 likely    One thing says so, and nothing else fits as well.
 possible  Other records fit as well, or something speaks against it.
 """
@@ -34,6 +34,7 @@ MIN_STRING = 4
 COMMON = 30
 MAX_LINKS = 500
 MAX_FOLLOWED = 300
+MAX_CALLERS = 8
 # Weight of shared rare terms that a function without a name needs.
 ENOUGH = 9.0
 AHEAD = 1.6
@@ -95,7 +96,7 @@ class Links:
 
     def __init__(self, db, load):
         self._db, self._load = db, load
-        self._records, self._facts, self._matches, self._shares = {}, {}, {}, {}
+        self._records, self._facts, self._matches, self._shares, self._gaps = {}, {}, {}, {}, {}
         self._programs = {number: (name, type_, json.loads(details)) for number, name, type_, details in db.execute(
             "SELECT id, name, type, details FROM program")}
 
@@ -192,30 +193,82 @@ class Links:
         self._matches[number, repository] = found
         return found
 
+    def _weight(self, role, value, repository):
+        """How much a fact says about the function in the source that has it, and which ones do."""
+        others = self._sharing(role, value, ("source_function",), repository)
+        if not others:
+            return 0, ()
+        weight = {"string": 6.0, "number": 3.0, "call": 2.5}[role] * (1 - math.log(len(others)) / math.log(COMMON + 2))
+        return (weight / 2 if role == "string" and len(value) < 12 else weight), others
+
+    def _missing(self, caller, repository):
+        """For a function with a name: which functions its source calls that the program has under no name,
+        and the addresses of the functions without a name that it calls in the program."""
+        if (caller, repository) not in self._gaps:
+            program, _, record = self.record(caller)
+            source = self._by_name(plain(record["name"]), ("source_function",), repository)
+            names = []
+            if len(source) == 1:
+                names = [name for name in self.record(source[0])[2]["calls"]
+                         if self._by_name(name, ("source_function",), repository) and not self._by_name(name, ("function",), program, copies=True)]
+            self._gaps[caller, repository] = names, {row["target"] for row in record["callees"] if not named(row["name"])}
+        return self._gaps[caller, repository]
+
     def _by_content(self, number, repository):
-        scores, why = {}, {}
-        for role, value in self._known(number):
-            others = self._sharing(role, value, ("source_function",), repository)
-            for other in others or ():
-                weight = {"string": 6.0, "number": 3.0, "call": 2.5}[role] * (1 - math.log(len(others)) / math.log(COMMON + 2))
-                if role == "string" and len(value) < 12:
-                    weight /= 2
-                scores[other] = scores.get(other, 0) + weight
-                why.setdefault(other, set()).add(role)
-        # A long function shares more by chance, so compare with what the source has and the program does not.
+        """Source functions that contain the same rare things, or that the callers call where nothing else fits."""
+        program, _, record = self.record(number)
+        weights, scores, called, siblings = {}, {}, {}, None
+        for fact in self._known(number):
+            weights[fact], others = self._weight(*fact, repository)
+            for other in others:
+                scores[other] = scores.get(other, 0) + weights[fact]
+        for name in sorted({row["name"] for row in record["callers"] if named(row["name"])})[:MAX_CALLERS]:
+            for caller in self._by_name(plain(name), ("function",), program)[:1]:
+                names, nameless = self._missing(caller, repository)
+                if names:
+                    siblings = nameless if siblings is None else siblings & nameless
+                for other in names:
+                    called.setdefault(other, []).append((ENOUGH / max(len(names), len(nameless), 1), name))
+        for name, rows in called.items():
+            others = self._by_name(name, ("source_function",), repository)
+            for other in others:
+                scores[other] = scores.get(other, 0) + sum(weight for weight, _ in rows) / len(others)
         ranked = []
         for other, score in scores.items():
+            # What the source has and the program does not speaks against it.
             missing = sum(role == "string" for role, _ in self._known(other) - self._known(number))
             ranked.append((score - min(1.5 * missing, 0.7 * score), other))
         ranked.sort(key=lambda row: (-row[0], row[1]))
+        inside = {}
+        if ranked and ranked[0][0] >= ENOUGH / 3:
+            # The compiler can build a function into the one that calls it. Then the caller explains more.
+            top, helper = ranked[0]
+            for caller in self._sharing("call", self.record(helper)[2]["name"], ("source_function",), repository) or ():
+                both = (self._known(caller) | self._known(helper)) & self._known(number)
+                score = sum(weights[fact] for fact in both)
+                if score > 1.15 * top:
+                    ranked = [(score, caller), *(row for row in ranked if row[1] not in (caller, helper))]
+                    inside, top = {caller: helper}, score
+        # A function that the best one calls does not compete with it, for the same reason.
+        helped = {name for role, name in self._known(ranked[0][1]) if role == "call"} if ranked else ()
+        second = next((score for score, other in ranked[1:] if self.record(other)[2]["name"] not in helped), 0)
         found = {}
         for place, (score, other) in enumerate(ranked[:3]):
             if score < ENOUGH / 3:
                 break
-            second = ranked[1][0] if len(ranked) > 1 else 0
             clear = place == 0 and score >= ENOUGH and score >= AHEAD * second
-            found[other] = "likely" if clear else "possible", [
-                "the program has no name for it, so this rests on what both contain", *self._agreement(number, other)[0]], "content"
+            if not self._known(number) & self._known(other):
+                # Only the callers speak for it. Then no other function may have the same callers, and what this one
+                # contains must not speak against it.
+                clear = clear and len(siblings or ()) == 1 and not any(
+                    role != "number" and self._sharing(role, value, ("source_function",), repository) for role, value in self._known(number))
+            reasons = ["the program has no name for it, so this rests on what both contain and on who calls it", *self._agreement(number, other)[0]]
+            by = [name for _, name in called.get(self.record(other)[2]["name"], ())]
+            if by:
+                reasons.append(f"called by {', '.join(by[:3])}, whose source calls it")
+            if other in inside:
+                reasons.append(f"it seems to contain {self.record(inside[other])[2]['name']}, which this function calls in the source")
+            found[other] = "likely" if clear else "possible", reasons, "content"
         return found
 
     def _programs_of(self, number):
@@ -279,11 +332,15 @@ class Links:
         for role, value in self._known(number):
             if role != "string" or record["kind"] == "document" and " " not in value:
                 continue
-            others = self._sharing("string", value, kinds)
-            for other in others or ():
-                certainty = "possible" if len(value) < 8 and len(others) > 1 else "likely" if len(others) > 1 or len(value) < 8 else "strong"
+            groups = {}
+            for other in self._sharing("string", value, kinds) or ():
+                groups.setdefault((self.record(other)[0], self.record(other)[2]["kind"] == "document"), []).append(other)
+            for (place, _), others in groups.items():
+                certainty = CERTAINTY[(len(others) > 1) + (len(value) < 8)]
                 shown = json.dumps(value[:80], ensure_ascii=False)
-                found[other] = certainty, [f"the same text, {shown}, which {'only it has' if len(others) == 1 else f'{len(others)} records have'}"], "string"
+                for other in others:
+                    found[other] = certainty, [f"the same text, {shown}, which {'only this record' if len(others) == 1 else f'{len(others)} records'} "
+                                               f"in {self._programs[place][0]} ha{'s' if len(others) == 1 else 've'}"], "string"
         return found
 
     def _mention(self, document, number, name, alike):

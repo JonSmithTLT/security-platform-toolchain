@@ -401,7 +401,7 @@ def test_only_the_import_that_ran_is_blamed_for_a_crash(tmp_path, monkeypatch):
     assert {job["source"]: job["state"] for job in search_jobs.jobs(index)} == {"innocent": "done", "poison": "failed"}
     # The process can end after the import and before the note about it.
     with sqlite3.connect(tmp_path / "jobs.sqlite") as db:
-        db.execute("UPDATE job SET state = 'queued', attempts = ? WHERE export = 'innocent'", (search_jobs.ATTEMPTS,))
+        db.execute("UPDATE job SET state = 'queued', attempts = ? WHERE source = 'innocent'", (search_jobs.ATTEMPTS,))
     search_jobs.work(index, root)
     assert {job["source"]: job["state"] for job in search_jobs.jobs(index)} == {"innocent": "done", "poison": "failed"}
 

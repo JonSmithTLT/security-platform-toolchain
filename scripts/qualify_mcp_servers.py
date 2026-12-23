@@ -140,6 +140,7 @@ def main():
         projects.mkdir()
         exports.mkdir()
         documents.mkdir()
+        (documents / "notes.md").write_text("# Notes\n\n`station_report()` prints the last value.\n", encoding="utf-8")
         _, commit = source_sample.history(projects)
         (projects / "original").rename(projects / "meter")
         run(sys.executable, str(ROOT / "mcp-servers/setup.py"), "--projects", str(projects), "--image", args.image,
@@ -151,11 +152,12 @@ def main():
         export_sample.export(exports / "station")
         address = f"http://127.0.0.1:{args.port + 2}"
         end = time.monotonic() + 60
-        while not httpx.post(address + "/v1/status", json={}, headers={"Authorization": f"Bearer {token}"},
-                             trust_env=False).json()["result"]["collections"]:
-            assert time.monotonic() < end, "the export was not indexed"
+        while {row["type"] for row in httpx.post(
+                address + "/v1/status", json={}, headers={"Authorization": f"Bearer {token}"},
+                trust_env=False).json()["result"]["collections"]} != {"program", "repository", "documents"}:
+            assert time.monotonic() < end, "the export, the repository or the document was not indexed"
             time.sleep(1)
-        print("PASS index: a new export is searchable without a command")
+        print("PASS index: a new export, a repository and a document are searchable without a command")
         for service, port, ask in (("source", args.port, lambda client: search(client, commit)),
                                      ("search", args.port + 2, look_up)):
             print(f"{service}:")

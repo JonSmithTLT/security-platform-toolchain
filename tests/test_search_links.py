@@ -1,0 +1,276 @@
+"""Links between programs, source and documents in one index."""
+
+import os
+import subprocess
+
+import pytest
+
+from commands import program_search, search_files, search_index, search_jobs
+from scripts.export_sample import STATION, export, function
+
+METER = '''#include "meter.h"
+/* Scaled to millivolts. */
+int readSensorValue(int channel)
+{
+    return adc[channel] * 0x1f40;
+}
+
+void station_report(void)
+{
+    readSensorValue(3);
+    printf("sensor lost");
+}
+
+static int check_battery(int level)
+{
+    log_event("battery below %d percent");
+    log_event("switching to reserve power");
+    return level * 4242;
+}
+'''
+HEADER = "typedef struct {\n    int calibrationOffset;\n} Station;\n"
+NOTES = """# Alarms
+
+`station_report()` prints a line when the probe fails. The offset is in Station.
+The battery alarm comes from `check_battery`.
+
+# Address
+
+See 0x101200 for the default. Save the `sensor lost` lines.
+"""
+NAMELESS = function("FUN_00101300", "00101300", constants=[{"hex": "0x1092", "signed": 4242, "count": 1}], strings=[
+    {"from": "00101308", "address": "00102100", "value": "battery below %d percent"},
+    {"from": "0010130c", "address": "00102120", "value": "switching to reserve power"}])
+
+
+def commit(folder, files, message="x"):
+    folder.mkdir(parents=True, exist_ok=True)
+    env = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", GIT_AUTHOR_NAME="a", GIT_AUTHOR_EMAIL="a@example.com",
+               GIT_COMMITTER_NAME="a", GIT_COMMITTER_EMAIL="a@example.com")
+
+    def git(*args):
+        return subprocess.run(["git", "-C", str(folder), *args], check=True, capture_output=True, text=True, env=env).stdout.strip()
+
+    if not (folder / ".git").exists():
+        git("init", "-q", "-b", "main")
+    for name, text in files.items():
+        path = folder / name
+        if text is None:
+            path.unlink()
+            continue
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+    git("add", "-A")
+    git("commit", "-q", "--allow-empty", "-m", message)
+    return git("rev-parse", "HEAD")
+
+
+@pytest.fixture
+def world(tmp_path):
+    class World:
+        index, exports, projects, documents = (tmp_path / name for name in ("i/index.sqlite", "exports", "projects", "documents"))
+
+        def look(self):
+            search_jobs.settle(self.index)
+            search_jobs.look(self.index, self.projects, self.documents)
+            search_jobs.scan(self.index, self.exports)
+            search_jobs.work(self.index, self.exports, self.projects, self.documents)
+            search_jobs.settle(self.index)
+
+        def open(self, query, **options):
+            hit = search_index.search(self.index, query, limit=1, **options)["hits"][0]
+            return search_index.evidence(self.index, hit["evidence"])["record"]
+
+        def links(self, query, **options):
+            return {(row["kind"], row["name"]): row for row in self.open(query, **options)["links"]}
+
+    world = World()
+    for folder in (world.index.parent, world.exports, world.documents):
+        folder.mkdir()
+    export(world.exports / "station", [*STATION, NAMELESS])
+    world.commit = commit(world.projects / "meter", {"src/meter.c": METER, "src/meter.h": HEADER, "README.md": "Calls `readSensorValue()`.\n"})
+    (world.documents / "notes.md").write_text(NOTES)
+    world.look()
+    return world
+
+
+def test_a_function_leads_to_its_source_and_its_documents_and_back(world):
+    links = world.links("station_report", kind="function")
+    source = links["source_function", "station_report"]
+    assert (source["certainty"], source["where"], source["collection"], source["commit"]) == ("strong", "src/meter.c:8", "meter", world.commit)
+    assert "sensor lost" in " ".join(source["because"])
+    note = links["document", "Alarms"]
+    assert note["where"] == "notes.md:1" and note["certainty"] == "likely" and note["because"][0] == "the text names station_report"
+    assert world.links("station_report", kind="source_function")["function", "station_report"]["certainty"] == "strong"
+    back = world.links("alarms", kind="document")
+    assert back["function", "station_report"]["certainty"] == back["source_function", "station_report"]["certainty"] == "likely"
+    # A document in the repository that defines the name is a surer witness.
+    assert world.links("readSensorValue", kind="source_function")["document", "README.md"]["certainty"] == "strong"
+
+
+def test_a_function_without_a_name_is_found_by_what_it_contains(world):
+    links = world.links("FUN_00101300", kind="function")
+    source = links["source_function", "check_battery"]
+    assert source["certainty"] == "likely" and source["found_by"] == "content" and "no name" in source["because"][0]
+    note = links["document", "Alarms"]
+    assert note["through"] == "check_battery at src/meter.c:14" and note["certainty"] == "likely"
+    assert world.links("check_battery", kind="source_function")["function", "FUN_00101300"]["certainty"] == "likely"
+    assert "through" in world.links("alarms", kind="document")["function", "FUN_00101300"]
+
+
+CALLS = """static int hidden_step(int a)
+{
+    return a + 1;
+}
+static void explain(int a)
+{
+    log_event("cannot open the valve");
+}
+int open_valve(int a)
+{
+    explain(a);
+    log_event("valve %d is stuck since the last start");
+    return 5151;
+}
+int run_all(int a)
+{
+    return hidden_step(a) + open_valve(a);
+}
+"""
+
+
+def test_callers_and_inlined_functions_help_to_find_the_source(world):
+    commit(world.projects / "meter", {"src/valve.c": CALLS})
+    call = {"call_site": "00103004", "is_external": False, "is_thunk": False}
+    export(world.exports / "valve", [
+        function("run_all", "00103000", callees=[dict(call, name="FUN_00103100", target="00103100"), dict(call, name="open_valve", target="00103200")]),
+        function("FUN_00103100", "00103100", callers=[{"call_site": "00103004", "function": "00103000", "name": "run_all"}]),
+        function("open_valve", "00103200"),
+        # The compiler built explain() into its caller.
+        function("FUN_00103300", "00103300", constants=[{"hex": "0x141f", "signed": 5151, "count": 1}], strings=[
+            {"from": "00103308", "address": "00104000", "value": "cannot open the valve"},
+            {"from": "0010330c", "address": "00104020", "value": "valve %d is stuck since the last start"}]),
+    ], name="valve", sha="d" * 64)
+    world.look()
+    hidden = world.links("FUN_00103100", kind="function")["source_function", "hidden_step"]
+    assert hidden["certainty"] == "likely" and "called by run_all" in hidden["because"][-1]
+    links = world.links("FUN_00103300", kind="function")
+    assert links["source_function", "open_valve"]["certainty"] == "likely"
+
+
+def test_types_strings_and_addresses_link_too(world):
+    station = world.links("Station", kind="data_type")["source_type", "Station"]
+    assert station["certainty"] == "strong" and "1 of 1 members" in station["because"][1]
+    assert world.links("Station", kind="source_type")["data_type", "Station"]["certainty"] == "strong"
+    text = world.links('"sensor lost"', kind="string")
+    assert text["source_function", "station_report"]["certainty"] == "strong"
+    place = world.links("0x101200", kind="document")["function", "FUN_00101200"]
+    assert place["found_by"] == "address" and place["certainty"] == "likely"
+    assert world.links("FUN_00101200", kind="function")["document", "Address"]["found_by"] == "address"
+
+
+def test_two_definitions_and_ordinary_words_are_only_possible(world):
+    commit(world.projects / "meter", {"src/other.c": "void station_report(void)\n{\n}\nint save(void)\n{\n  return 1;\n}\n"})
+    (world.documents / "more.md").write_text("# More\n\nPress `save` now. Then `save()` again? No: `save`.\n\n# Word\n\nPress `save` now.\n")
+    world.look()
+    rows = [row for row in world.open("station_report", kind="function")["links"] if row["kind"] == "source_function"]
+    # The string tells which of the two it is.
+    assert [(row["where"], row["certainty"]) for row in rows] == [("src/meter.c:8", "strong"), ("src/other.c:1", "possible")]
+    assert "one of 2 definitions" in rows[0]["because"][0]
+    save = world.links("save", kind="source_function")
+    assert save["document", "Word"]["certainty"] == "possible" and save["document", "More"]["certainty"] == "likely"
+
+
+def test_the_same_name_with_other_strings_is_only_possible(world):
+    export(world.exports / "other", [function("station_report", "00101000", strings=[
+        {"from": "00101008", "address": "00102000", "value": "nothing alike"}])], name="other", sha="c" * 64)
+    world.look()
+    links = world.links("station_report", collection="other")
+    assert links["source_function", "station_report"]["certainty"] == "possible"
+
+
+def test_a_search_shows_each_side_in_turn_with_the_best_links(world):
+    reply = search_index.search(world.index, "station_report")
+    assert [hit["kind"] for hit in reply["hits"][:3]] == ["function", "source_function", "document"]
+    first = reply["hits"][0]
+    assert first["links_total"] == 2 and [row["kind"] for row in first["links"]] == ["source_function", "document"]
+    source = reply["hits"][1]
+    assert (source["path"], source["line"], source["commit"]) == ("src/meter.c", 8, world.commit)
+    assert {hit["kind"] for hit in search_index.search(world.index, "sensor", kind="source")["hits"]} <= set(search_index.SOURCE)
+    hit, = search_index.search(world.index, "sensor lost", kind="source_function", field="code")["hits"]
+    assert hit["excerpts"][0]["line"] == 11
+
+
+def test_a_new_commit_reads_only_what_changed_and_leaves_no_old_link(world):
+    before = search_index.collections(world.index)
+    now = commit(world.projects / "meter", {"src/meter.c": METER.replace("station_report", "station_print")})
+    world.look()
+    (job,) = [job for job in search_jobs.jobs(world.index) if job["type"] == "repository"]
+    assert job["state"] == "done" and (job["result"]["files_read"], job["result"]["files_kept"]) == (1, 2)
+    assert {row["collection"]: row.get("commit") for row in search_index.collections(world.index)}["meter"] == now != before
+    assert ("source_function", "station_report") not in world.links("station_report", kind="function")
+    with search_index.opened(world.index) as db:
+        assert db.execute("SELECT count(*) FROM term WHERE record NOT IN (SELECT id FROM record)").fetchone() == (0,)
+    again = search_index.collections(world.index)
+    world.look()
+    assert search_index.collections(world.index) == again
+
+
+def test_documents_and_repositories_that_go_away_leave_the_index(world, tmp_path):
+    (world.documents / "notes.md").write_text("# Alarms\n\nNothing.\n")
+    (world.documents / "scan.pdf").write_bytes(b"%PDF")
+    world.look()
+    (row,) = [row for row in search_index.collections(world.index) if row["type"] == "documents"]
+    assert row["records"] == {"document": 1} and row["missing"]["examples"] == ["scan.pdf"]
+    assert ("document", "Alarms") not in world.links("station_report", kind="function")
+    commit(world.projects / "second", {"a.md": "text\n"})
+    world.look()
+    (world.projects / "second").rename(tmp_path / "elsewhere")
+    (world.documents / "notes.md").unlink()
+    (world.documents / "scan.pdf").unlink()
+    world.look()
+    assert [row["collection"] for row in search_index.collections(world.index)] == ["station@" + "a" * 12, "meter"]
+    # A drive that is missing looks like an empty folder. That is no reason to forget everything.
+    (world.projects / "meter").rename(tmp_path / "meter")
+    world.look()
+    assert "meter" in [row["collection"] for row in search_index.collections(world.index)]
+
+
+def test_links_in_the_documents_folder_are_not_followed(world, tmp_path):
+    (tmp_path / "secret.md").write_text("# Secret\n")
+    (world.documents / "link.md").symlink_to(tmp_path / "secret.md")
+    (world.documents / "folder").symlink_to(tmp_path)
+    world.look()
+    assert search_index.search(world.index, "secret")["hits"] == []
+
+
+def test_a_document_that_names_much_is_read_in_parts(world):
+    code = "".join(f"int step_number_{number}(void)\n{{\n  return {number};\n}}\n" for number in range(600))
+    commit(world.projects / "meter", {"src/steps.c": code})
+    (world.documents / "all.md").write_text("# All\n" + "\n".join(f"step_number_{number}" for number in range(100)))
+    world.look()
+    record = world.open("All", kind="document", field="name")
+    assert len(record["links"]) == 100
+
+
+def test_the_command_indexes_folders_too(world, tmp_path, capsys):
+    index = tmp_path / "own/index.sqlite"
+    assert program_search.main(["--index", str(index), "import-files", "--projects", str(world.projects),
+                                "--documents", str(world.documents)]) == 0
+    capsys.readouterr()
+    assert [row["collection"] for row in search_index.collections(index)] == ["documents", "meter"]
+
+
+def test_an_index_of_the_first_version_is_made_again(world):
+    with search_index.sqlite3.connect(world.index) as db:
+        db.execute("PRAGMA user_version = 1")
+    world.look()
+    assert len(search_index.collections(world.index)) == 3
+
+
+def test_a_repository_that_is_too_large_is_a_failed_job(world, monkeypatch):
+    monkeypatch.setattr(search_files, "LIMITS", search_files.source_git.Limits(entries=1))
+    commit(world.projects / "meter", {"b.md": "text\n"})
+    world.look()
+    (job,) = [job for job in search_jobs.jobs(world.index) if job["type"] == "repository"]
+    assert (job["state"], job["error"]["code"]) == ("failed", "SOURCE_TOO_LARGE")
