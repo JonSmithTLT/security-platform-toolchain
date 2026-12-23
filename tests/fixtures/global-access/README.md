@@ -14,5 +14,7 @@ Ghidra 12.2, and `record.py` keeps the part of them that `global_access.py` and 
 | `compiled-thumb.jsonl` | the same with `--target=armv7m-none-eabi -fuse-ld=lld -Wl,--entry=_start` |
 | `behind.jsonl` | `gcc -g -O2 -fno-inline -fno-ipa-cp -fno-ipa-sra -fno-optimize-sibling-calls behind.c`, with `station,fixed,known,spare` and `types` for `record.py` |
 | `behind-stripped.jsonl` | the same program after `strip`, with `*` for `record.py` |
+| `traps.jsonl` | `gcc -g -O2 -ffreestanding -nostdlib -no-pie -fno-pic -Wl,-e,start,--unresolved-symbols=ignore-all traps.c`, with `*` and `types` for `record.py` |
+| `traps-32.jsonl` | the same with `-m32` and after `strip`, with `*` for `record.py` |
 
-`compiled.c` has what an optimizing compiler does with an index, a copy and a loop. `cases.c` has one function for each way to reach a field of a global, and `behind.c` for each way to a field of allocated memory. Every name and value in it is invented.
+`compiled.c` has what an optimizing compiler does with an index, a copy and a loop. `cases.c` has one function for each way to reach a field of a global, and `behind.c` for each way to a field of allocated memory. `traps.c` has the uses that are easy to get wrong. Every name and value in it is invented.

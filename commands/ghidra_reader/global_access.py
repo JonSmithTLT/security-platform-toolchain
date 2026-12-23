@@ -547,6 +547,11 @@ class Flow:
         found, _ = self.resolve(entry, place, place)
         return [("cell", cell) for value in sorted(found) for cell in self._elements(*value)[:MAX_ELEMENTS]]
 
+    def _shown(self, entry: str) -> bool:
+        """False for a function whose code the export does not have, such as malloc."""
+        memory = (self.join.functions.get(entry) or {}).get("memory")
+        return memory is not None and memory.get("status") != "external"
+
     def resolve(self, entry: str, base: dict, at: dict) -> tuple[set, bool]:
         """Return the values of a base plus an offset, and whether there can be others."""
         kind, offset, steps = base["kind"], at["offset"], tuple(sorted(at["steps"]))
@@ -559,7 +564,7 @@ class Flow:
             self._read.add(node)
             found = self.values.get(node, set())
             unknown = node in self.open or (("function", entry) in self.open if kind == "parameter"
-                                            else node[1] not in self.join.functions)
+                                            else not self._shown(node[1]))
         elif kind == "loaded" and "from" in base:
             places, unknown = self.resolve(entry, base["from"], base["from"])
             found = set()

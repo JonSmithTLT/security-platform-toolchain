@@ -37,6 +37,8 @@ from . import global_access, local_batch, local_mcp, local_project, pointer_acce
 
 FORMAT = "spt.ghidra-verbose/1-draft"
 CHECKPOINT_FORMAT = "spt.ghidra-verbose-checkpoint/1-draft"
+# How many functions SptFindFunctions added.
+FOUND = "logs/functions-added.txt"
 HEARTBEAT_FORMAT = "spt.ghidra-verbose-heartbeat/1-draft"
 SCRIPT = Path(__file__).with_name("SptVerboseExport.java")
 COPY_SCRIPT = Path(__file__).with_name("SptServerCopy.java")
@@ -549,6 +551,8 @@ def finalize(output: Path, *, expected: dict, options: dict, program: dict, beat
                 derived_errors.append({"kind": kind, "type": type(failed).__name__})
             else:
                 derived.append(_write_rows(output, module, kind, made))
+    if options.get("analysis") != "disabled" and not _functions_added(output):
+        derived_errors.append({"kind": "found_by_reader", "type": "ScriptFailed"})
     profile_sha = None
     with suppress(Exception):
         profile_sha = profile.profile_id(profile.load(profile.DEFAULT))
@@ -606,6 +610,13 @@ def finalize(output: Path, *, expected: dict, options: dict, program: dict, beat
         "runs": len(data["runs"]),
         "format": FORMAT,
     }
+
+
+def _functions_added(output: Path) -> bool:
+    """Return whether the script that adds the functions that Ghidra leaves out came to its end."""
+    with suppress(OSError, ValueError):
+        return int((output / FOUND).read_text(encoding="ascii")) >= 0
+    return False
 
 
 @contextmanager
@@ -887,8 +898,10 @@ def _run_locked(args, *, root: Path, target: Path | None, settings, output: Path
     names = [] if settings else [program["name"]]
     command = [local_batch.ANALYZE_HEADLESS, str(project), PROJECT_NAME, "-process", *names,
                "-noanalysis", "-readOnly", "-max-cpu", str(args.max_cpu), "-scriptPath", str(root / "scripts"),
-               *(() if args.no_analysis else ("-postScript", local_batch.FIND_SCRIPT.name)),
+               *(() if args.no_analysis else ("-postScript", local_batch.FIND_SCRIPT.name, str(output.resolve() / FOUND))),
                "-postScript", SCRIPT.name, str(config)]
+    with suppress(FileNotFoundError):
+        (output / FOUND).unlink()
     heartbeat(output, "export", run_started, started)
     _run_ghidra(command, env, root, log, output=output, phase="export", run_started=run_started,
                 started=started, heartbeat_seconds=args.heartbeat_seconds,

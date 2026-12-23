@@ -18,8 +18,8 @@ def load(name):
     return [json.loads(line) for line in (FIXTURES / name).read_text(encoding="utf-8").splitlines()]
 
 
-def join(records, tick=lambda: None):
-    joined = global_access.Join()
+def join(records, tick=lambda: None, pointer_size=8):
+    joined = global_access.Join(pointer_size=pointer_size)
     for item in records:
         joined.add(copy.deepcopy(item))
     joined.rows()
@@ -152,3 +152,67 @@ def test_a_loop_between_a_first_and_a_last_word_ends_there():
     assert pointer_access._filled(loop, [loop, write(1112)]) is None
     assert pointer_access._filled(loop, [write(1016), loop]) is None
     assert pointer_access._filled(loop, [write(1016, base="b"), loop, write(1112)]) is None
+
+
+@pytest.fixture(scope="module")
+def traps():
+    return join(load("traps.jsonl"))
+
+
+def test_two_pointers_at_the_same_offset_are_not_a_list(traps):
+    assert uses(traps, "set_size") == {("chain->next", "read", False), ("chain->next->next", "read", False),
+                                       ("chain->next->next->size", "write", False)}
+
+
+def test_two_functions_that_move_a_pointer_for_each_other_come_to_an_end(traps):
+    rows = [row for row in traps if row["function_name"] in ("back", "back_other")]
+    assert rows and len(rows) < 8 * pointer_access.MAX_TARGETS
+    assert all(row["others"] for row in rows)
+
+
+def test_a_copy_over_many_elements_gets_a_few_rows_and_one_for_the_rest(traps):
+    rows = [row for row in traps if row["function_name"] == "clear_large" and row["access_kind"] == "write"]
+    assert len(rows) == pointer_access.MAX_FIELDS + 1
+    assert rows[1]["name"] == "large->items[0].id" and not rows[1]["possible"]
+    assert rows[-1]["name"] is None and rows[-1]["possible"]
+    assert rows[-1]["offset"] + rows[-1]["width"] == 1 << 20
+
+
+@pytest.mark.parametrize("function,expected", [
+    # Any register, not only the first.
+    ("set_register", {(f"device->{name}", "write", True) for name in ("control", "status", "data", "line")}),
+    ("set_whole", {(f"tagged->number.{name}", "write", True) for name in ("whole", "real", "half.low", "half.high")}),
+    ("third_part", {("message->parts[3].count", "read", False)}),
+    ("any_part", {("message->parts[*].count", "read", False)}),
+    ("show_total", set()),
+    ("set_either", {("either->count", "write", True)}),
+])
+def test_what_is_easy_to_get_wrong(traps, function, expected):
+    assert uses(traps, function) == expected
+
+
+def test_a_global_that_a_pointer_can_have_is_only_possible():
+    joined = global_access.Join()
+    for item in load("traps.jsonl"):
+        joined.add(item)
+    [row] = [row for row in joined.rows() if row["function_name"] == "set_either" and row["global_name"] == "fixed"]
+    assert row["possible"] and row["others"]
+
+
+@pytest.mark.parametrize("name,size", [("traps.jsonl", 8), ("traps-32.jsonl", 4)])
+def test_a_place_before_the_pointer_has_a_negative_offset(name, size):
+    rows = join(load(name), pointer_size=size)
+    before = {(row["offset"], row["access_kind"], tuple(row["steps"]), row["possible"]) for row in rows
+              if row["offset"] < 0 and not row["others"]}
+    assert before == {(-4, "write", (), False), (-4, "read", (8,), False)}
+    assert all(abs(row["offset"]) < 1 << 21 for row in rows)
+
+
+def test_structs_in_structs_do_not_multiply():
+    records = {"/s0": (4, [{"name": "n", "offset": 0, "size": 4, "type": {"path": "/int"}}])}
+    for depth in range(1, 40):
+        half = 4 << depth - 1
+        records[f"/s{depth}"] = (2 * half, [{"name": name, "offset": at, "size": half,
+                                             "type": {"path": f"/s{depth - 1}"}} for name, at in (("a", 0), ("b", half))])
+    found = pointer_access._Types(records).members("/s39", 0, 4 << 39)
+    assert [next(found)[0] for _ in range(100)] == list(range(0, 400, 4))

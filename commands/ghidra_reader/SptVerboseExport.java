@@ -538,19 +538,21 @@ public class SptVerboseExport extends HeadlessScript {
         }
     }
 
-    /** Edges - blocks + 2, over the basic blocks and the jumps inside the function. */
+    /** Edges - blocks + exits + 1, over the basic blocks and the jumps inside the function. */
     static int complexity(Function f, TaskMonitor monitor) throws Exception {
-        int blocks = 0, edges = 0;
+        int blocks = 0, edges = 0, exits = 0;
         CodeBlockIterator all = new BasicBlockModel(f.getProgram()).getCodeBlocksContaining(f.getBody(), monitor);
         while (all.hasNext()) {
             blocks++;
             CodeBlockReferenceIterator to = all.next().getDestinations(monitor);
+            int before = edges;
             while (to.hasNext()) {
                 CodeBlockReference next = to.next();
                 edges += !next.getFlowType().isCall() && f.getBody().contains(next.getDestinationAddress()) ? 1 : 0;
             }
+            exits += edges == before ? 1 : 0;
         }
-        return blocks == 0 ? 0 : edges - blocks + 2;
+        return blocks == 0 ? 0 : edges - blocks + Math.max(1, exits) + 1;
     }
 
     void function(Map<String, Object> r, Function f, TaskMonitor monitor, Stage stage) throws Exception {
@@ -1772,6 +1774,8 @@ public class SptVerboseExport extends HeadlessScript {
         // this address, before something was added for a read or write.
         // True if the offset is the one of the first turn of a loop. Then it is in the right object itself.
         boolean exact;
+        // True if the address was rounded down. It can be a few bytes lower than the offset says.
+        boolean rounded;
         Set<List<Long>> next = Set.of();
         long nextAt;
 
@@ -1804,6 +1808,7 @@ public class SptVerboseExport extends HeadlessScript {
         Place like(Place made) {
             made.loop = loop;
             made.exact = exact;
+            made.rounded = rounded;
             made.next = next;
             made.nextAt = nextAt;
             return made;
@@ -2088,7 +2093,7 @@ public class SptVerboseExport extends HeadlessScript {
             p.position(row);
             row.put("width", width);
             row.put("kind", kind);
-            row.put("certain", certain);
+            row.put("certain", certain && !p.rounded);
             row.put("others", others);
             if (kind.equals("read") && width == pointerSize && p.base.equals("global") && !p.steps.isEmpty()) {
                 table(p);
@@ -2124,7 +2129,7 @@ public class SptVerboseExport extends HeadlessScript {
                 row.put("use", use);
                 row.put("base", number ? Map.of("kind", "global") : p.record());
                 p.position(row);
-                row.put("certain", places.size() == 1);
+                row.put("certain", places.size() == 1 && !p.rounded);
                 row.put("others", open(places));
                 row.put("points_to", at == null ? null : type(at));
                 if (use.equals("passed")) {
@@ -2283,8 +2288,7 @@ public class SptVerboseExport extends HeadlessScript {
         /** Take a sum apart: add each value that is not constant with its factor, and return the constant part. */
         long terms(Varnode v, long factor, int depth, List<Object[]> found) {
             if (v.isConstant()) {
-                int unused = 64 - 8 * Math.min(8, v.getSize());
-                return factor * (v.getOffset() << unused >> unused);
+                return factor * signed(v);
             }
             PcodeOp op = v.getDef();
             switch (op == null || depth > 12 ? -1 : op.getOpcode()) {
@@ -2660,7 +2664,7 @@ public class SptVerboseExport extends HeadlessScript {
                     next.addAll(List.of(op.getInputs()));
                 } else if ((code == PcodeOp.PTRSUB || code == PcodeOp.INT_ADD) && op.getInput(1).isConstant()
                         && !op.getInput(0).isConstant()) {
-                    offset += op.getInput(1).getOffset();
+                    offset += signed(op.getInput(1));
                     next.add(op.getInput(0));
                 } else if (code == PcodeOp.PTRADD) {
                     by = new TreeSet<>(by);
@@ -2811,7 +2815,7 @@ public class SptVerboseExport extends HeadlessScript {
                     if (base.isConstant() && base.getOffset() == 0) {
                         return List.of(Place.at("global", null, op.getInput(1).getOffset()));
                     }
-                    return moved(places(base, depth + 1), op.getInput(1).getOffset(), Set.of());
+                    return moved(places(base, depth + 1), signed(op.getInput(1)), Set.of());
                 }
                 case PcodeOp.PTRADD: {
                     return indexed(places(op.getInput(0), depth + 1), op.getInput(1), op.getInput(2).getOffset());
@@ -2841,25 +2845,27 @@ public class SptVerboseExport extends HeadlessScript {
                                 return indexed(List.of(Place.at("global", null, b.getOffset())), a, 1);
                             }
                         }
-                        return moved(from, minus ? -b.getOffset() : b.getOffset(), Set.of());
+                        return moved(from, minus ? -signed(b) : signed(b), Set.of());
                     }
                     if (minus) {
                         return indexed(places(a, depth + 1), b, -1);
                     }
                     if (a.isConstant()) {
-                        return moved(places(b, depth + 1), a.getOffset(), Set.of());
+                        return moved(places(b, depth + 1), signed(a), Set.of());
                     }
                     boolean first = isBase(a, b, depth);
                     return indexed(places(first ? a : b, depth + 1), first ? b : a, 1);
                 }
                 case PcodeOp.INT_AND: {
-                    long mask = op.getInput(1).isConstant() ? op.getInput(1).getOffset() << 64 - 8 * v.getSize()
-                            >> 64 - 8 * v.getSize() : 0;
-                    if (v.getSize() == pointerSize && mask <= -2 && mask >= -64 && Long.bitCount(-mask) == 1) {
-                        // Rounded down to a whole word, as at the start of a fast copy. Allocated memory starts at one.
+                    long mask = op.getInput(1).isConstant() ? signed(op.getInput(1)) : 0;
+                    if (v.getSize() == pointerSize && mask <= -2 && mask >= -16 && Long.bitCount(-mask) == 1) {
+                        // Rounded down to a whole word, as at the start of a fast copy. Allocated memory starts at one,
+                        // but a pointer into the middle of something need not.
                         List<Place> all = new ArrayList<>();
                         for (Place p : places(op.getInput(0), depth + 1)) {
-                            all.add(p.move((p.offset & mask) - p.offset, Set.of()));
+                            Place down = p.move((p.offset & mask) - p.offset, Set.of());
+                            down.rounded = true;
+                            all.add(down);
                         }
                         return all;
                     }
@@ -2899,11 +2905,16 @@ public class SptVerboseExport extends HeadlessScript {
             }
         }
 
+        /** The value of a constant. In a 32-bit program -4 is otherwise a large number. */
+        static long signed(Varnode v) {
+            int unused = 64 - 8 * Math.min(8, v.getSize());
+            return v.getOffset() << unused >> unused;
+        }
+
         /** Add how far apart the elements are that an index chooses, and return what is added to all of them. */
         long index(Varnode v, long factor, int depth, Set<Long> steps, List<Long> choices) {
             if (v.isConstant()) {
-                int unused = 64 - 8 * Math.min(8, v.getSize());
-                return factor * (v.getOffset() << unused >> unused);
+                return factor * signed(v);
             }
             PcodeOp op = v.getDef();
             int code = op == null || depth > 12 ? -1 : op.getOpcode();
@@ -3005,8 +3016,10 @@ public class SptVerboseExport extends HeadlessScript {
             List<Long> choices = new ArrayList<>();
             begin = 0;
             exact = true;
-            long by = index(index, factor, 0, steps, choices);
-            long first = begin;
+            // For list[i - 1] in a 32-bit program the index can be i + 0xfffffff, times 16.
+            int unused = 64 - 8 * Math.min(8, pointerSize);
+            long by = index(index, factor, 0, steps, choices) << unused >> unused;
+            long first = begin << unused >> unused;
             boolean known = exact && steps.size() == 1;
             if (choices.size() > 2) {
                 choices.forEach(choice -> steps.add(Math.abs(choice)));

@@ -125,12 +125,12 @@
       }
     },
     "derived_errors": {
-      "description": "Derived files that could not be made. The records do not depend on them.",
+      "description": "Derived files that could not be made, which the records do not depend on. With found_by_reader, functions that Ghidra left out can be missing from the records.",
       "type": "array",
       "items": {
         "type": "object",
         "required": ["kind", "type"],
-        "properties": {"kind": {"enum": ["global_access", "pointer_access"]}, "type": {"type": "string"}}
+        "properties": {"kind": {"enum": ["global_access", "pointer_access", "found_by_reader"]}, "type": {"type": "string"}}
       }
     },
     "runs": {"$ref": "#/definitions/runs"},

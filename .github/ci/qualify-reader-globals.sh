@@ -27,11 +27,22 @@ gcc -g -O2 -fno-inline -fno-ipa-cp -fno-ipa-sra -fno-optimize-sibling-calls \
     "$root/tests/fixtures/global-access/behind.c" -o "$work/programs/behind"
 strip -o "$work/programs/behind-stripped" "$work/programs/behind"
 objcopy -O binary -j .rodata "$work/programs/behind-stripped" "$work/rodata"
+# Uses that are easy to get wrong, in a 32-bit program.
+gcc -m32 -g -O2 -ffreestanding -nostdlib -no-pie -fno-pic -Wl,-e,start,--unresolved-symbols=ignore-all \
+    "$root/tests/fixtures/global-access/traps.c" -o "$work/programs/traps-32"
+# Functions that only a table has, with nothing between them.
+{
+    for number in {1..20}; do echo "static int call$number(int with) { return with * $number; }"; done
+    echo "static int (*const calls[])(int) = {$(printf 'call%s, ' {1..20})};"
+    echo 'int main(int count, char **words) { (void)words; return calls[count % 20](count); }'
+} > "$work/calls.c"
+gcc -O0 "$work/calls.c" -o "$work/calls"
+strip -o "$work/programs/calls" "$work/calls"
 declare -A running
 # Strings and arrays that have a symbol and no type.
 gcc -O1 -fno-inline -fno-builtin -ffreestanding -nostdlib -static -no-pie \
     "$root/tests/fixtures/global-access/compiled.c" -o "$work/programs/plain"
-for name in gsfix-o0 gsfix-o2 gsfix-o2.sym plain behind behind-stripped; do
+for name in gsfix-o0 gsfix-o2 gsfix-o2.sym plain behind behind-stripped traps-32 calls; do
     export_one "$name" &
     running[$name]=$!
 done
@@ -75,3 +86,14 @@ jq -es --arg main "$main" '[.[] | select(.tags | index("found-by-reader")) | .ad
 [[ $(jq -r 'select(.block == ".rodata") | .bytes_hex' "$work/out/behind-stripped/records/"memory-*.jsonl | tr -d '\n') \
     == "$(od -An -v -tx1 "$work/rodata" | tr -d ' \n')" ]]
 echo "behind-stripped: main, the uses of a field behind a pointer and the bytes of the constants are there"
+jq -es '[.[] | select(.offset < 0 and (.others | not)) | [.function_name, .offset, .possible]] | sort
+    == [["one_before", -4, false], ["set_flag", -4, false]]' \
+    "$work/out/traps-32/derived/pointer_access-00001.jsonl" > /dev/null
+jq -es '[.[] | select(.name == "exits") | .cyclomatic_complexity] == [4]' \
+    "$work/out/traps-32/records/"function-*.jsonl > /dev/null
+nm "$work/calls" | awk '$3 ~ /^(call[0-9]+|main)$/ {print $1}' | while read -r at; do printf '%08x\n' $((0x$at + 0x100000)); done \
+    | sort > "$work/wanted"
+[[ $(wc -l < "$work/wanted") == 21 ]]
+jq -r .address "$work/out/calls/records/"function-*.jsonl | sort > "$work/found"
+[[ -z $(comm -23 "$work/wanted" "$work/found") ]]
+echo "traps-32 and calls: places before a pointer, exits and packed functions are right"

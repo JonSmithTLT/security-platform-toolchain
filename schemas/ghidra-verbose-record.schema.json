@@ -180,7 +180,7 @@
       }
     },
     "memory_bytes": {
-      "description": "Up to 4096 bytes of the program, as it is before it runs. The name of the record is that of the block.",
+      "description": "Up to 4096 bytes of the program before it runs, with the addresses that Ghidra filled in. The name of the record is that of the block.",
       "required": ["address", "block", "length", "bytes_hex"],
       "properties": {
         "address": {"$ref": "#/definitions/address"},
@@ -283,7 +283,7 @@
           "required": ["frame_size", "local_size", "parameter_size", "parameter_offset", "return_address_offset"],
           "additionalProperties": {"type": "integer"}
         },
-        "cyclomatic_complexity": {"description": "Edges - basic blocks + 2 inside the function. Null for an external function.", "type": ["integer", "null"]},
+        "cyclomatic_complexity": {"description": "Edges - basic blocks + exits + 1 inside the function. Null for an external function.", "type": ["integer", "null"]},
         "tags": {"type": "array", "items": {"type": "string"}},
         "thunk_target": {"$ref": "#/definitions/function_ref"},
         "thunk_final_target": {"$ref": "#/definitions/function_ref"},

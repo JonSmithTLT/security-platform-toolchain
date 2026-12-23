@@ -9,6 +9,7 @@ followed from function to function. It reads only the records of the export.
 import re
 from collections import defaultdict, deque
 from dataclasses import dataclass, field, replace
+from itertools import islice
 
 from .global_access import LIBRARY, Flow, Join, field_path, number
 
@@ -20,13 +21,15 @@ MAX_DEPTH = 3
 MAX_TARGETS = 64
 # A pointer that goes through memory byte by byte from more offsets than this can be anywhere in it.
 MAX_PLACES = 4
-# The most fields of one instruction or copy that get their own row.
+# More bytes than any program has.
 MAX_WIDTH = 1 << 40
+# The most fields of one instruction or copy that get their own row.
 MAX_FIELDS = 64
 # The types whose elements get a number: text, and bytes.
 _SCALARS = {name: 1 for name in ("char", "uchar", "schar", "byte", "sbyte", "void", "undefined", "undefined1",
                                  "int8_t", "uint8_t", "bool")}
 _LOOP = "A loop starts here. It can go on to every field after this one."
+_INDEX = "An index counts from here. It can choose every field after this one."
 _ARRAY = re.compile(r"^(.*?)((?:\[\d+\])+)$")
 
 
@@ -58,10 +61,13 @@ class _Found:
 class _Behind:
     """The structs behind global pointers that each parameter and each result can have."""
 
-    def __init__(self, join: Join, flow: Flow, tick):
-        self.join, self.flow, self.tick = join, flow, tick
+    def __init__(self, join: Join, flow: Flow, types: "_Types", tick):
+        self.join, self.flow, self.types, self.tick = join, flow, types, tick
+        self._kinds: dict[_Struct, str | None] = {}
         self.values: dict[tuple, set] = defaultdict(set)
         self.others: set[tuple] = set()
+        # Values that reached the limit. They stay as they are, or two functions that call each other could go on forever.
+        self._full: set[tuple] = set()
         self._read: set[tuple] = set()
         # Memory that a value goes through byte by byte, from more places than are worth a row each.
         self._wide: set[tuple] = set()
@@ -97,12 +103,14 @@ class _Behind:
             for read in self._read:
                 used_by[read].add(index)
             before = self.values[node], node in self.others
-            self.values[node] = self._few(node, before[0] | found.values)
+            if node not in self._full:
+                self.values[node] = self._few(node, before[0] | found.values)
             if found.others or item["others"] or not found.values:
                 self.others.add(node)
             if len(self.values[node]) > MAX_TARGETS:
                 self.values[node] = set(sorted(self.values[node])[:MAX_TARGETS])
                 self.others.add(node)
+                self._full.add(node)
             if (self.values[node], node in self.others) != before:
                 for other in sorted(used_by[node] - waiting):
                     waiting.add(other)
@@ -146,7 +154,7 @@ class _Behind:
         while waiting and len(found.values) <= MAX_TARGETS:
             value = waiting.pop()
             for place, by in base["next"]["links"]:
-                struct = self._inside(replace(value, offset=value.offset + place))
+                struct = self._inside(replace(value, offset=value.offset + place), same=True)
                 after = struct and _Value(struct, by)
                 if after is None:
                     found.others = True
@@ -154,17 +162,26 @@ class _Behind:
                     # With the same offset it is the same field of the next element, which gets no row of its own.
                     found.values.add(after)
                     waiting.append(after)
+        found.others |= bool(waiting)
         return _Found({_Value(value.struct, value.offset + at["offset"] - start,
                               tuple(sorted({*value.steps, *at["steps"]}))) for value in found.values}, found.others)
 
-    @staticmethod
-    def _inside(value: _Value) -> _Struct | None:
-        """Return what the pointer at this place in a struct points to."""
+    def _inside(self, value: _Value, same: bool = False) -> _Struct | None:
+        """Return what the pointer at this place in a struct points to. `same`: a loop goes on with it in the same way."""
         way, last = value.struct.way, (value.offset, value.steps)
+        longer = replace(value.struct, way=(*way, last))
         if last in way[1:]:
-            # The link of a list: the next element is what the same pointer leads to.
-            return _Struct(value.struct.start, way[:way.index(last, 1) + 1])
-        return replace(value.struct, way=(*way, last)) if len(way) < MAX_DEPTH else None
+            before = _Struct(value.struct.start, way[:way.index(last, 1) + 1])
+            if same or self._kind(before) is not None and self._kind(before) == self._kind(longer):
+                # The link of a list: the next element is what the same pointer leads to.
+                return before
+        return longer if len(way) < MAX_DEPTH else None
+
+    def _kind(self, struct: _Struct) -> str | None:
+        """Return the type of a struct, if the types say it."""
+        if struct not in self._kinds:
+            self._kinds[struct] = _way(self.join, self.types, struct)[1]
+        return self._kinds[struct]
 
     def _loaded(self, entry: str, place: dict) -> _Found:
         """Return the structs that the pointer at this place can point to."""
@@ -200,6 +217,7 @@ class _Types:
 
     def __init__(self, records: dict[str, tuple[int, list]]):
         self.records = records
+        self._overlaps: dict[str, set[int]] = {}
 
     def known(self, kind: str) -> bool:
         return kind in self.records
@@ -212,69 +230,140 @@ class _Types:
             return None
         return f"{text}[*]" if value.steps else f"{text}[{value.offset // size}]"
 
+    def _open_end(self, kind: str | None, offset: int) -> tuple[int, str, int] | None:
+        """Return where the array without a length at the end of a struct starts, its name, and the size of an element."""
+        members = self.records.get(kind, (0, []))[1]
+        last = members[-1] if members else None
+        array = _ARRAY.match(last["type"]["path"]) if last and last["name"] and not last["size"] else None
+        if array is None or array[2] != "[0]" or offset < last["offset"]:
+            return None
+        size = self.records.get(array[1], (0,))[0] or _SCALARS.get(array[1].rpartition("/")[2], 0)
+        return last["offset"], last["name"], size
+
+    @staticmethod
+    def _index(offset: int, size: int, steps: tuple) -> str:
+        return "[*]" if steps or not size else f"[{offset // size}]"
+
     def member(self, kind: str | None, offset: int, steps: tuple = ()) -> tuple[str, str] | None:
         """Return the member that has this byte, such as net.port or slots[2].count, and its type."""
         size, members = self.records.get(kind, (0, []))
         if not size or not 0 <= offset and not steps:
             return None
+        flexible = self._open_end(kind, offset) if size not in steps else None
+        if flexible:
+            start, name, one = flexible
+            of = _ARRAY.match(members[-1]["type"]["path"])[1]
+            inner = self.member(of, (offset - start) % one, steps) if one else None
+            text = name + self._index(offset - start, one, steps)
+            return (f"{text}.{inner[0]}", inner[1]) if inner else (text, of)
         # With an index, the pointer goes through an array of these structs.
         offset = offset % size if size in steps else offset
         for member in members:
             begin, length = member["offset"], member["size"]
-            if member["name"] and begin <= offset < begin + max(1, length):
+            if member["name"] and begin <= offset < begin + length:
                 text, kind = self._inside(member["type"]["path"], length, offset - begin, steps)
                 return member["name"] + text, kind
         return None
 
-    def sweeps(self, kind: str | None, offset: int, steps: tuple) -> bool:
-        """True for a loop that is not over the elements of an array, such as a copy of the whole struct."""
-        size = self.records.get(kind, (0, []))[0]
-        found = self.member(kind, offset, steps)
-        return bool(steps) and 0 <= offset < size and size not in steps and found is not None and "[*]" not in found[0]
+    def reach(self, kind: str | None, offset: int, steps: tuple) -> tuple[int, int] | None:
+        """Return the bytes that an index can choose if it is not over the elements of an array of this type.
 
-    def members(self, kind: str | None, offset: int, width: int, steps: tuple = ()) -> list[tuple]:
-        """Return (start, bytes, path, shared) for each member that these bytes are in.
+        Code that takes the struct for an array of numbers can use every member from here on.
+        """
+        size, members = self.records.get(kind, (0, []))
+        if not steps or not 0 <= offset < size or size in steps:
+            return None
+        begin, inner = 0, kind
+        while inner is not None:
+            member = next((one for one in self.records.get(inner, (0, []))[1]
+                           if one["name"] and one["offset"] <= offset - begin < one["offset"] + one["size"]), None)
+            if member is None:
+                break
+            begin, length, inner = begin + member["offset"], member["size"], member["type"]["path"]
+            array = _ARRAY.match(inner)
+            if array:
+                sizes = []
+                each = length
+                for count in map(int, re.findall(r"\d+", array[2])):
+                    each //= max(1, count)
+                    sizes.append(max(1, each))
+                if set(sizes) & set(steps):
+                    return None
+                if any(not step % sizes[-1] for step in steps):
+                    return offset, begin + length
+                break
+        return offset, size
 
-        One instruction often clears or copies several. `shared` is true for bit fields in the same bytes.
+    def members(self, kind: str | None, offset: int, width: int, steps: tuple = ()):
+        """Yield (start, bytes, path, shared) for each member that these bytes are in.
+
+        One instruction often clears or copies several. `shared` is true for bit fields in the same bytes and for the
+        members of a union.
         """
         size, members = self.records.get(kind, (0, []))
         if not size or not 0 <= offset and not steps:
-            return []
+            return
+        flexible = self._open_end(kind, offset) if size not in steps else None
+        if flexible:
+            start, name, one = flexible
+            text, inner = name + self._index(offset - start, one, steps), _ARRAY.match(members[-1]["type"]["path"])[1]
+            if self.known(inner):
+                at = (offset - start) % one
+                for first, long, path, shared in self.members(inner, at, min(width, one - at), steps):
+                    yield offset - at + first, long, f"{text}.{path}", shared
+            else:
+                yield offset, width, text, False
+            return
         begin = offset % size if size in steps else offset
         if begin >= size:
-            return []
+            return
         by, end = offset - begin, min(begin + max(1, width), size)
-        found = []
-        for member in members:
-            start, last = member["offset"], member["offset"] + max(1, member["size"])
+        for index, member in enumerate(members):
+            start, last = member["offset"], member["offset"] + member["size"]
             if not member["name"] or last <= begin or start >= end:
                 continue
             first, stop = max(begin, start), min(end, last)
+            shared = index in self._shared(kind)
             if member.get("bitfield"):
-                shared = sum(other["offset"] < last and start < other["offset"] + max(1, other["size"])
-                             for other in members if other.get("bitfield")) > 1
-                found.append((by + first, stop - first, member["name"], shared))
+                yield by + first, stop - first, member["name"], shared
                 continue
-            found.extend((by + start + at, long, member["name"] + path, shared) for at, long, path, shared in
-                         self._leaves(member["type"]["path"], member["size"], first - start, stop - first, steps))
-        return found
+            for at, long, path, more in self._leaves(member["type"]["path"], member["size"], first - start,
+                                                     stop - first, steps):
+                yield by + start + at, long, member["name"] + path, shared or more
 
-    def _leaves(self, kind: str, length: int, offset: int, width: int, steps: tuple) -> list[tuple]:
-        """Return the same for the inside of one member. An array of numbers stays one."""
+    def _shared(self, kind: str) -> set[int]:
+        """Return the numbers of the members that have bytes of another one."""
+        if kind not in self._overlaps:
+            ends, found = [], set()
+            for index, member in sorted(enumerate(self.records[kind][1]), key=lambda one: one[1]["offset"]):
+                if not member["size"]:
+                    continue
+                # The earlier members that go on into this one.
+                ends = [(end, other) for end, other in ends if end > member["offset"]]
+                if ends:
+                    found.update({index, *(other for _, other in ends)})
+                    # One is enough to find the next.
+                    ends = [max(ends)]
+                ends.append((member["offset"] + member["size"], index))
+            self._overlaps[kind] = found
+        return self._overlaps[kind]
+
+    def _leaves(self, kind: str, length: int, offset: int, width: int, steps: tuple):
+        """Yield the same for the inside of one member. An array of numbers stays one."""
         array = _ARRAY.match(kind)
-        if array and self.known(array[1]):
-            one = self.records[array[1]][0]
-            found = []
+        one = self.records.get(array[1], (0,))[0] if array else 0
+        if one:
             for index in range(offset // one, (offset + width - 1) // one + 1):
                 at = max(offset, index * one)
                 text = self._element(kind, length, at, steps)[0]
-                found.extend((index * one + start, long, text + "." + path, shared) for start, long, path, shared in
-                             self.members(array[1], at % one, min(offset + width, (index + 1) * one) - at, steps))
-            return found
-        if not array and self.known(kind):
-            return [(start, long, "." + path, shared)
-                    for start, long, path, shared in self.members(kind, offset, width, steps)]
-        return [(offset, width, self._inside(kind, length, offset, steps)[0], False)]
+                for start, long, path, shared in self.members(array[1], at % one,
+                                                              min(offset + width, (index + 1) * one) - at, steps):
+                    yield index * one + start, long, f"{text}.{path}", shared
+        elif not array and self.known(kind):
+            for start, long, path, shared in self.members(kind, offset, width, steps):
+                yield start, long, "." + path, shared
+        else:
+            yield offset, width, self._inside(kind, length, offset, steps)[0], False
 
     def _inside(self, kind: str, length: int, offset: int, steps: tuple) -> tuple[str, str]:
         text, kind, offset = self._element(kind, length, offset, steps)
@@ -301,7 +390,8 @@ def rows(join: Join, tick=lambda: None) -> list[dict]:
     flow = join.flow
     if flow is None:
         raise ValueError("The uses of the globals come first.")
-    behind, types, found = _Behind(join, flow, tick), _Types(join.structs), {}
+    types, found = _Types(join.structs), {}
+    behind = _Behind(join, flow, types, tick)
     ways: dict[_Struct, tuple] = {}
 
     def add(entry, item, kind, width, passed_to=None, note=None, far_at_most=None):
@@ -312,13 +402,16 @@ def rows(join: Join, tick=lambda: None) -> list[dict]:
             inner = types.member(used, at, tuple(item["steps"]))
             inner = inner and inner[0]
         for value in sorted(result.values):
-            pointer, struct, text = ways.get(value.struct) or ways.setdefault(
+            pointer, struct, text, _ = ways.get(value.struct) or ways.setdefault(
                 value.struct, _way(join, types, value.struct))
             # Only the start of an address counts, not how far it is used.
             far, steps, about = 1 if kind == "addr" else width, value.steps, note
-            if kind != "addr" and item.get("loop") and types.sweeps(struct, value.offset, steps):
+            span = types.reach(struct, value.offset, steps) if kind != "addr" else None
+            if span and item.get("loop"):
                 far, steps, about = min(types.records[struct][0] - value.offset, far_at_most or MAX_WIDTH), (), _LOOP
-            fields = types.members(struct, value.offset, far, steps)
+            elif span:
+                far, steps, about = span[1] - value.offset, (), _INDEX
+            fields = list(islice(types.members(struct, value.offset, far, steps), MAX_FIELDS + 1))
             named = [(start, long, struct, path, f"{text}->{path}", shared)
                      for start, long, path, shared in fields[:MAX_FIELDS]]
             if len(fields) > MAX_FIELDS:
@@ -346,7 +439,7 @@ def rows(join: Join, tick=lambda: None) -> list[dict]:
                 others = result.others or item["others"]
                 row["width"] = max(row["width"], long)
                 row["others"] &= others
-                row["possible"] &= others or shared or about == _LOOP or len(result.values) > 1 or not item["certain"]
+                row["possible"] &= others or shared or about in (_LOOP, _INDEX) or len(result.values) > 1 or not item["certain"]
                 if item["instruction"] not in row["instructions"]:
                     row["instructions"].append(item["instruction"])
 
@@ -367,11 +460,27 @@ def rows(join: Join, tick=lambda: None) -> list[dict]:
                 known = item["constant_arguments"].get(str(size)) if size is not None else None
                 add(entry, item, kinds[item["argument"]], known or 1, name,
                     None if known else "The length is not known. Later bytes and fields can be used too.")
-    return sorted(found.values(), key=lambda row: (
+    return sorted(_sure(join, types, found), key=lambda row: (
         number(row["pointer"]["address"]), row["pointer"]["steps"],
         [(one["offset"], one["steps"]) for one in row["way"]],
         row["offset"], row["steps"], row["function"], row["access_kind"], row.get("passed_to") or "", row["path"] or "",
         row.get("note") or ""))
+
+
+def _sure(join: Join, types: _Types, found: dict) -> list[dict]:
+    """Return the rows without the sums of plain numbers, which look like addresses that are handed on."""
+    used = {key[0] for key, row in found.items() if row["access_kind"] != "addr"}
+    result = []
+    for (struct, *_), row in found.items():
+        if row["access_kind"] == "addr" and struct not in used:
+            holder = _way(join, types, struct)[3]
+            if holder is not None and not holder.endswith("*") and not types.known(holder):
+                # A counter. Nothing uses it as a pointer.
+                continue
+            if holder is None:
+                row["possible"] = True
+        result.append(row)
+    return result
 
 
 def _filled(loop: dict, accesses: list) -> int | None:
@@ -387,8 +496,11 @@ def _filled(loop: dict, accesses: list) -> int | None:
     return end - loop["offset"] if end > loop["offset"] + loop["width"] else None
 
 
-def _way(join: Join, types: _Types, struct: _Struct) -> tuple[dict, str | None, str]:
-    """Describe the pointers that lead to a struct, and return its type and its name in C, if they are known."""
+def _way(join: Join, types: _Types, struct: _Struct) -> tuple:
+    """Describe the pointers that lead to a struct.
+
+    Return also the type of the struct, its name in C, and the type of the last pointer, if they are known.
+    """
     one, (offset, steps) = join.globals[struct.start], struct.way[0]
     fields = one.at(offset, 1) if one.typed else []
     path = field_path(one, fields[0], fields[0][4][0], offset, steps) if fields else ""
@@ -406,7 +518,7 @@ def _way(join: Join, types: _Types, struct: _Struct) -> tuple[dict, str | None, 
                     "offset": offset, "steps": list(steps), "path": path or None},
         # More pointers to follow from there: where each one is in the struct before.
         "way": more,
-    }, _target(kind), text
+    }, _target(kind), text, kind
 
 
 def _target(kind: str | None) -> str | None:

@@ -139,6 +139,7 @@ class FakeScript:
         self.undecompiled = set()
         self.crash_after = None
         self.torn = False
+        self.finder_ends = True
         self.stop_at = None
         self.fingerprint_salt = ""
         self.analysis_crash = False
@@ -281,6 +282,8 @@ class FakeScript:
                     since = 0
             checkpoint(kinds[k + 1] if k + 1 < len(kinds) else None, 0, "running")
         checkpoint(None, 0, "complete")
+        if self.finder_ends and ve.local_batch.FIND_SCRIPT.name in command:
+            Path(command[command.index(ve.local_batch.FIND_SCRIPT.name) + 1]).write_text("2\n")
         status.write_text("complete\n")
 
 
@@ -969,6 +972,20 @@ def test_the_export_is_complete_when_the_uses_cannot_be_joined(env, monkeypatch)
     # The second file follows from the first.
     assert manifest["derived"] == [] and manifest["derived_errors"] == [
         {"kind": "global_access", "type": "KeyError"}, {"kind": "pointer_access", "type": "ValueError"}]
+
+
+def test_a_failed_search_for_functions_is_told(env):
+    env.script.finder_ends = False
+    result = ve.execute(args(env))
+    manifest, _ = records(env.tmp / "export")
+    assert result["derived_errors"] == 1
+    assert manifest["derived_errors"] == [{"kind": "found_by_reader", "type": "ScriptFailed"}]
+
+
+def test_no_search_for_functions_without_analysis(env):
+    env.script.finder_ends = False
+    ve.execute(args(env, no_analysis=True))
+    assert records(env.tmp / "export")[0]["derived_errors"] == []
 
 
 def test_packaging_and_compatibility_declaration():

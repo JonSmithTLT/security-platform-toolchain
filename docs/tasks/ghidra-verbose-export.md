@@ -134,8 +134,8 @@ lists every field. A complete function record has:
 - disassembly with address, bytes and text for each instruction
 - callers and callees with call sites, imported calls, referenced
   strings, other data references and scalar constants with counts
-- `cyclomatic_complexity`: edges - basic blocks + 2, over the jumps
-  inside the function
+- `cyclomatic_complexity`: edges - basic blocks + exits + 1, over the
+  jumps inside the function. A call that does not return is an exit too
 - `memory`: each read and write through a global or a pointer, and each
   address that the function passes, stores or returns
 
@@ -145,16 +145,22 @@ address, label, type, length, value, comments and references.
 
 A memory record has up to 4096 bytes in `bytes_hex`, with the address and
 the block. Use it for a table that Ghidra did not recognize, which has no
-records or only a few. All bytes that the file gives the program are there,
-also those of the code. `--kinds memory` writes only these.
+records or only a few. The bytes of the code are there too, but not the few
+between two sections. Where Ghidra fills in an address, as in `.got`, they
+are the bytes that it filled in. `--kinds memory` writes only these.
 
-**Functions that Ghidra leaves out.** In a program without symbols, Ghidra
+## Functions that Ghidra leaves out
+
+In a program without symbols, Ghidra
 often finds the code of `main` and of functions that are only reached
 through a pointer, but makes no functions of it. The export adds these, with the
 tag `found-by-reader` in `tags`. It takes code that nothing runs or jumps
 into, if the program's own list of functions (`.eh_frame_hdr`) has its
-address. For a program without that list, an instruction or writable data
-must have the address. With `--no-analysis` nothing is added. A saved
+address. For a program without that list, or with one that leaves most
+functions out, an instruction or writable data must have the address. A
+function that only a read-only table has is then still missing. If the search
+fails, `derived_errors` in the manifest has `found_by_reader`.
+With `--no-analysis` nothing is added. A saved
 program of a Ghidra Server gets them too, but only in the export: the
 server is only read.
 
@@ -304,12 +310,25 @@ jq -c 'select(.pointer.address == "00104128" and .way == [] and .offset <= 4 and
   the list has rows for its first element only, and they stand for all.
 - An instruction or a copy that covers several fields has a row for each.
   Bit fields in the same bytes all get a row with `possible`.
+  So do the members of a union.
+- Code that takes the struct for an array, as in `((int *)device)[i]`, or
+  that clears it in a loop, has a `possible` row for each field that it can
+  reach. `note` says so.
+- After 64 fields, one row without a name stands for the rest.
 - A pointer whose target is a global has its rows in `global_access`.
 
 A row says which pointer the code used, not which block of memory it was
 in. If a program changes the pointer, the rows of the old and the new
-memory are the same. A use before the pointer is in the global, as in a
-function that fills new memory and then stores its address, has no row.
+memory are the same. These uses have no row, or one without a name:
+
+- through a pointer that the function did not read from the global, as when
+  it fills new memory and then stores its address, or goes on with its own
+  copy of the pointer after that
+- through a pointer that the code rounds down to more than 16 bytes
+- in a list without types, more than two elements away from the global
+
+In a shared library, `others` does not count the callers outside of it for
+a function that is also called inside.
 
 ## Time limits
 
