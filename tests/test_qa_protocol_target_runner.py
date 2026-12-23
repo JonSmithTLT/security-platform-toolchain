@@ -351,10 +351,12 @@ def bench(tmp_path, monkeypatch):
         signal.signal(number, signal.SIG_DFL)  # a shell's & starts pytest with SIGINT ignored
     old_mask = os.umask(0o022)
     yield Bench(tmp_path, monkeypatch)
+    followers = [thread for thread in threading.enumerate() if "Signals" in getattr(getattr(thread, "_target", None), "__qualname__", "")]
     shutil.rmtree(tmp_path / "docker/containers")  # ends every stand-in that still waits for one
     os.umask(old_mask)
     for number, handler in before.items():
         signal.signal(number, handler)
+    assert followers == []  # one that goes on would call the docker of the next test
 
 
 GO_ON = '''
@@ -752,6 +754,14 @@ report()
         assert time.monotonic() < deadline
         time.sleep(0.01)
     assert bench.report()["starts"] == 1
+
+
+def test_an_engine_that_fails_while_the_signals_are_read_leaves_no_follower(bench, monkeypatch):
+    def _away(self, signals, start, why):
+        raise qpt.EngineError("ENGINE_FAILED", "away")
+    monkeypatch.setattr(qpt.Runner, "_read_signals", _away)
+    # The bench fails the test when a thread is left.
+    assert bench.run('ask("reset", "first_start")\nask("stop", "session_ended")\nreport()\n') == 1
 
 
 def test_a_stop_before_the_fuzzer_runs_starts_nothing_more(bench, monkeypatch):
