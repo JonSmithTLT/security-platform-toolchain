@@ -233,9 +233,10 @@ run_gitleaks() {
         not_scanned "gitleaks ${mode} wrote no report"
         return 1
     fi
-    if ! MODE_COUNT=$(jq -e 'if type == "array" then length else error("not a list") end' "${out}" 2>/dev/null) \
+    # jq 1.6 accepts a file that holds only white space, and prints nothing. It also ignores NUL bytes at the end.
+    if [[ "$(tr -dc '\0' < "${out}" | wc -c)" -ne 0 ]] \
+        || ! MODE_COUNT=$(jq -e 'if type == "array" then length else error("not a list") end' "${out}" 2>/dev/null) \
         || [[ ! "${MODE_COUNT}" =~ ^[0-9]+$ ]]; then
-        # jq 1.6 accepts a file that holds only white space, and prints nothing.
         MODE_COUNT=""
         not_scanned "gitleaks ${mode} wrote an unreadable report"
         return 1

@@ -209,7 +209,8 @@ if (( GRYPE_RC != 0 && GRYPE_RC != GRYPE_ABOVE_THRESHOLD )); then
     REASON="grype failed with exit code ${GRYPE_RC}"
 elif [[ ! -s "${RAW_OUT}" ]]; then
     REASON="grype wrote no report"
-elif ! FINDING_COUNT=$(jq -e 'if (.matches | type) == "array" then .matches | length else error("no matches list") end' \
+# jq 1.6 ignores NUL bytes at the end of a report.
+elif [[ "$(tr -dc '\0' < "${RAW_OUT}" | wc -c)" -ne 0 ]] || ! FINDING_COUNT=$(jq -e 'if (.matches | type) == "array" then .matches | length else error("no matches list") end' \
         "${RAW_OUT}" 2>/dev/null) || [[ ! "${FINDING_COUNT}" =~ ^[0-9]+$ ]]; then
     FINDING_COUNT=""
     REASON="grype wrote an unreadable report"

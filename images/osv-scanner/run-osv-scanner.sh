@@ -341,8 +341,8 @@ if (( ${#REASONS[@]} == 0 )); then
         fi
         if [[ ! -s "${RAW_OUT}" ]]; then
             not_scanned "osv-scanner wrote no report"
-        # jq 1.6 accepts a file that holds only white space, and prints nothing.
-        elif ! COUNTS=$(jq -er '
+        # jq 1.6 accepts a file that holds only white space, and prints nothing. It also ignores NUL bytes at the end.
+        elif [[ "$(tr -dc '\0' < "${RAW_OUT}" | wc -c)" -ne 0 ]] || ! COUNTS=$(jq -er '
                 if (.results | type) != "array" then error("no results list") else
                 [.results[] | (.packages // [])[]] as $p
                 | "\([$p[] | select((.groups // []) | length > 0)] | length) \([$p[] | (.groups // [])[]] | length)"

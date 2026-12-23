@@ -45,3 +45,20 @@ def installed(tmp_path):
         )
 
     return run
+
+
+@pytest.fixture
+def rocky_jq(installed, tmp_path):
+    """Put a jq before the host's that reads damaged files as Rocky Linux 8's jq 1.6 does."""
+    program = tmp_path / "runtime/jq"
+    program.write_text(f"""#!/bin/bash
+# jq 1.6 ignores NUL bytes after a document, and prints nothing for a file that holds only white space.
+file=${{!#}}
+if [ $# -gt 1 ] && [ -f "$file" ]; then
+    tr -d '\\000' < "$file" > {tmp_path}/jq-input
+    grep -q '[^[:space:]]' {tmp_path}/jq-input || exit 0
+    set -- "${{@:1:$#-1}}" {tmp_path}/jq-input
+fi
+exec {shutil.which("jq")} "$@"
+""", encoding="utf-8")
+    program.chmod(0o700)

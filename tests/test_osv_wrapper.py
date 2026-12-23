@@ -40,6 +40,7 @@ case "${FAKE_PACKAGES:-1}" in
 esac
 [ -z "${FAKE_STDERR:-}" ] || printf '%b\n' "$FAKE_STDERR" >&2
 [ "$FAKE_REPORT" = none ] || printf '%s' "$FAKE_REPORT" | sed "s#@TARGET@#$target#g" > "$out"
+[ -z "${FAKE_NULS:-}" ] || printf '\000\000' >> "$out"
 exit "${FAKE_RC:-0}"
 """
 
@@ -91,6 +92,12 @@ def scan(tmp_path, installed):
 
     run.target, run.db, run.out = target, db, out
     return run
+
+
+@pytest.mark.parametrize("env", [{"FAKE_REPORT": "\n"}, {"FAKE_NULS": "1"}])
+def test_a_damaged_report_is_not_clean_with_rocky_jq(rocky_jq, scan, env):
+    proc, job, _ = scan(**env)
+    assert proc.returncode == 20 and "unreadable report" in job["reason"]
 
 
 def tool_result(scan):
@@ -228,7 +235,6 @@ NPM_MISSING = ("could not load db for npm ecosystem: unable to fetch OSV databas
      "reported an error: Error running python/requirements extractor"),
     ({"FAKE_REPORT": "none"}, "wrote no report"),
     ({"FAKE_REPORT": "{}"}, "unreadable report"),
-    ({"FAKE_REPORT": "\n"}, "unreadable report"),
     ({"FAKE_REPORT": "not json"}, "unreadable report"),
     ({"FAKE_RC": "1"}, "disagrees"),
     ({"FAKE_REPORT": VULN}, "disagrees"),

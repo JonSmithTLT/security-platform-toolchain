@@ -26,6 +26,7 @@ for arg in "$@"; do [ "$prev" = --report-path ] && out=$arg; prev=$arg; done
 report=$FAKE_REPORT
 if [ "$1" = git ] && [ -n "${FAKE_REPORT_GIT:-}" ]; then report=$FAKE_REPORT_GIT; fi
 [ "$report" = none ] || printf '%s' "$report" > "$out"
+[ -z "${FAKE_NULS:-}" ] || printf '\000\000' >> "$out"
 [ -z "${FAKE_STDERR:-}" ] || echo "$FAKE_STDERR" >&2
 bytes=${FAKE_BYTES:-100}
 if [ "$1" = git ] && [ -n "${FAKE_BYTES_GIT:-}" ]; then bytes=$FAKE_BYTES_GIT; fi
@@ -66,6 +67,12 @@ def scan(tmp_path, installed):
     return run
 
 
+@pytest.mark.parametrize("env", [{"FAKE_REPORT": "\n"}, {"FAKE_NULS": "1"}])
+def test_a_damaged_report_is_not_clean_with_rocky_jq(rocky_jq, scan, env):
+    proc, job, _ = scan(**env)
+    assert proc.returncode == 20 and "unreadable report" in job["reason"]
+
+
 def test_clean_folder_scan_uses_the_pinned_options(scan):
     proc, job, calls = scan()
     assert proc.returncode == 0
@@ -94,7 +101,6 @@ def test_findings_exit_10_and_keep_the_redacted_report(scan):
     ({"FAKE_RC": "2", "FAKE_REPORT": HIT}, "failed with exit code 2"),
     ({"FAKE_REPORT": "none"}, "wrote no report"),
     ({"FAKE_REPORT": "{}"}, "unreadable report"),
-    ({"FAKE_REPORT": "\n"}, "unreadable report"),
     ({"FAKE_RC": "42"}, "disagrees"),
     ({"FAKE_REPORT": HIT}, "disagrees"),
     ({"FAKE_STDERR": "9:05PM ERR [git] fatal: broken"}, "reported an error"),
