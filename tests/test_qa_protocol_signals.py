@@ -212,7 +212,8 @@ def test_a_broken_stream_goes_on_after_the_last_line_that_was_read(docker, monke
     docker("""
 runs = HOME / "runs"
 number = int(runs.read_text()) if runs.exists() else 0
-runs.write_text(str(number + 1))
+(HOME / "new").write_text(str(number + 1))
+os.rename(HOME / "new", runs)  # the test reads it at any time
 lines = [f"{stamp(n)} fatal {n}\\n" for n in range(6)]
 since = args[args.index("--since") + 1] if "--since" in args else ""
 new = [line for line in lines if line.split()[0] >= since]  # the engine repeats the line of that time
