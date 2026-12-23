@@ -481,7 +481,89 @@ def test_a_message_that_could_not_be_sent_is_no_negative(world):
             return b""
         return None
     (said,) = world.replay(_refuse, attempts=1)
-    assert said["verdict"] == "changed" and "could not be sent" in said["reason"] and said["attempts"][-1]["messages_not_sent"]
+    assert said["verdict"] == "changed" and "had closed the connection before" in said["reason"] and said["attempts"][-1]["messages_not_sent"]
+
+
+def _on_one_connection(job, *cases):
+    """Each case is a list of (message, answer), and has a part file of its own."""
+    job.conn = 1
+    for case, messages in enumerate(cases, 1):
+        begin = job.seq + 1
+        data = job.frame(qpr.OPEN, b'{"connection":"TCPSocketConnection"}', case=1) if case == 1 else b""
+        for message, answer in messages:
+            data += job.frame(qpr.SEND, message, case=case, transferred=len(message), requested=len(message))
+            data += job.frame(qpr.RECV, answer, case=case, transferred=len(answer), requested=100, elapsed_us=50_000)
+        job.ranges[case] = [begin, job.seq]
+        job.add(data, begin, case, case)
+    return job.finding("target-died-sigabrt", len(cases))
+
+
+def test_a_case_that_needs_a_login_says_nothing_alone(world):
+    _on_one_connection(world.job, [(b"LOGIN\n", b"OK\r\n")], [(b"B\n", b"OK\r\n"), (b"C\n", b"OK\r\n"), (b"D\n", b"OK\r\n")])
+
+    def _login(server, line):
+        if "LOGIN" not in server.lines:
+            server.conns[-1].shutdown(socket.SHUT_RDWR)
+            return b""
+        return None
+    (said,) = world.replay(_login)
+    assert said["attempts"][0]["messages_not_sent"] and (said["verdict"], said["of"], said["reason"]) == ("not_reproduced", 3, "")
+
+
+@pytest.mark.parametrize("reply", [b"", b"NO\r\n"])
+def test_the_first_message_after_a_close_did_not_arrive(world, reply):
+    _on_one_connection(world.job, [(b"NONCE\n", b"OK\r\n")], [(b"ABORT\n", b"")])
+
+    def _refuse(server, line):
+        if line == "NONCE":
+            server.conns[-1].sendall(reply)
+            time.sleep(0.01)
+            server.conns[-1].shutdown(socket.SHUT_RDWR)
+        return b""
+    (said,) = world.replay(_refuse, attempts=1)
+    assert said["verdict"] == "changed" and "before 1 of the messages were sent" in said["reason"]
+
+
+def test_records_that_vanish_during_the_last_attempt_leave_no_negative(world):
+    _on_one_connection(world.job, [(b"A\n", b"OK\r\n")], [(b"ARM\n", b"OK\r\n")], [(b"FIRE\n", b"")])
+
+    def _act(server, line):
+        if line == "A":
+            (world.job.raw / "seg-000001/part-000002.spr").unlink(missing_ok=True)
+        if line == "FIRE" and "ARM" in server.lines:
+            server.die()
+        return b"" if line == "FIRE" else None
+    (said,) = world.replay(_act, attempts=1)
+    assert said["verdict"] == "not_run" and "could not be read to the end" in said["reason"]
+
+
+@pytest.mark.parametrize("order", [1, -1])
+def test_a_long_control_says_nothing_of_a_quick_crash(world, order):
+    world.job.part(*[(b"P\n", b"OK\r\n")] * 40, (b"SLOW\n", None)).finding("target-died-sigabrt", 41)
+    world.job.part((b"ABORT\n", None), first_case=42).finding("target-died-sigabrt", 42)
+    world.job.findings = world.job.findings[::order]
+
+    def _act(server, line):
+        time.sleep(0.045)
+        if line == "ABORT" or (line == "SLOW" and len(server.lines) > 5):
+            server.die()
+    said = world.replay(_act, setup=_after(2.3, lambda server: server.die()), attempts=1)
+    assert [item["verdict"] for item in said][::order] == ["not_replayable", "reproduced"]
+
+
+def test_a_flaky_check_claims_no_control(world):
+    world.job.part((b"GET\n", b"ERR\r\n")).finding("check-x", 1)
+    (said,) = world.replay(lambda server, line: b"ERR\r\n" if world.client.starts != 2 else None)
+    assert (said["verdict"], said["reason"], world.client.starts) == ("flaky", "", 3)
+
+
+def test_one_control_with_an_unreadable_log_is_made_again(world):
+    log_job(world.job)
+
+    def _once(client):
+        client.server.at_start = lambda server: setattr(client, "unread", "hiccup" if len(server.starts) == 2 else "")
+    (said,) = world.replay(log_line("lock-error"), setup=_once, attempts=1)
+    assert said["verdict"] == "reproduced" and world.client.starts == 3
 
 
 def test_a_crash_that_the_engine_tells_late_is_no_hang(world, quick):
@@ -866,7 +948,8 @@ def test_a_target_that_starts_no_more_keeps_the_verdicts_until_then(world, tmp_p
     assert json.loads((base / "tool-result.json").read_bytes())["status"] == "error" and not (base / "normalized/protocol-fuzzing.sarif").exists()
 
 
-@pytest.mark.parametrize("change", [{"attribution": "x"}, {"partial_fingerprints": "x"}, {"attribution": {"first_case": "1"}}])
+@pytest.mark.parametrize("change", [{"attribution": "x"}, {"partial_fingerprints": "x"}, {"attribution": {"first_case": "1"}},
+                                    {"fields": json.loads("[" * 900 + "]" * 900)}])
 def test_a_malformed_finding_is_an_error_with_a_report(world, tmp_path, monkeypatch, change):
     world.job.part((b"A\n", None)).finding("target-exited", 1)
     world.job.findings[0].update(change)
