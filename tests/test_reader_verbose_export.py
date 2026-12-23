@@ -806,7 +806,7 @@ def test_a_resume_after_the_copy_accepts_the_same_command(server):
     kept = path.read_bytes()
     # A refused resume makes no log, so the corrected command can use the name.
     with pytest.raises(ve.ExportError) as exc:
-        ve.run(saved(server, resume=True, revision=3, backend_log=server.tmp / "other.log"))
+        ve.run(saved(server, resume=True, revision=9, backend_log=server.tmp / "other.log"))
     assert exc.value.code == "CHECKPOINT_MISMATCH" and not (server.tmp / "other.log").exists()
     assert ve.run(saved(server, resume=True, backend_log=path))["state"] == "complete"
     assert path.read_bytes() == kept
