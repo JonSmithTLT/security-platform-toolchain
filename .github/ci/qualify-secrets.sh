@@ -13,7 +13,7 @@ done
 work=$(mktemp -d "${RUNNER_TEMP:-/tmp}/spt-secrets.XXXXXXXX")
 tag=${work##*/}
 tag=${tag,,}
-base="spt-base:$tag"
+base="spt-tools-base:$tag"
 image="spt-secrets:$tag"
 cleanup() {
     chmod -R u+rwX -- "$work" 2> /dev/null || true
@@ -45,10 +45,10 @@ fail() {
 # Stage only the files the two Dockerfiles copy, with owner-only modes.
 stage="$work/stage"
 for file in common/{entrypoint.sh,logging.sh,emit-job-report.py,emit-artifact-manifest.py,spt-stub-tool.sh} \
-            schemas/*.schema.json images/base/Dockerfile images/secrets/*; do
+            schemas/*.schema.json images/tools-base/{Dockerfile,requirements.txt} images/secrets/*; do
     install -D -m 0600 "$file" "$stage/$file"
 done
-docker build --pull -f "$stage/images/base/Dockerfile" -t "$base" "$stage"
+docker build --pull -f "$stage/images/tools-base/Dockerfile" -t "$base" "$stage"
 docker build --build-arg BASE_IMAGE="$base" -f "$stage/images/secrets/Dockerfile" -t "$image" "$stage"
 pin=$(sed -nE 's/^ARG GITLEAKS_VERSION=([0-9.]+)$/\1/p' images/secrets/Dockerfile)
 [[ -n $pin ]] || fail "no GITLEAKS_VERSION in images/secrets/Dockerfile"

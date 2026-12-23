@@ -6,6 +6,10 @@
 REGISTRY   ?= registry.internal/security-platform
 TAG        ?= latest
 BASE_IMAGE ?= $(REGISTRY)/spt-base:$(TAG)
+TOOLS_BASE_IMAGE ?= $(REGISTRY)/spt-tools-base:$(TAG)
+# A folder with the site's .repo files, for the images that install Rocky packages. Empty: the public mirrors.
+SITE_REPOS ?=
+SITE_REPOS_ARG = $(if $(SITE_REPOS),--build-context site-repos="$(SITE_REPOS)")
 IMAGES     := base tools-base python-wheelhouse-py312 frontend-node-toolchain python-runtime c-cpp-analysis coverage-tools harness-builder fuzzing protocol-fuzzing sbom osv-scanner secrets image-scanner yara ghidra-base ghidra-exporter ghidra-mcp semgrep codeql symbolic
 TARGET_REGISTRY ?= $(REGISTRY)
 SOURCE_REGISTRY ?= $(REGISTRY)
@@ -116,7 +120,7 @@ ALLOW_EGRESS_AUDIT_FINDINGS ?= 0
     release-smoke release-restore comprehensive-smoke release-upload release-summary release-tui release-ledger-summary release-evidence release-provenance release-sign-images release-verify-image-signatures release-attest-images release-sboms-cache-store release-sboms-cache-restore release-sboms-cache-info release-policy-check scan-platform container-structure-test \
     python-runtime python-runtime-offline \
     python-wheel-locks python-wheel-locks-check python-wheelhouse-fetch python-wheelhouse-image python-wheelhouse-smoke python-wheelhouse-verify python-wheelhouse-plan \
-    frontend-npm-fetch frontend-node-toolchain frontend-npm-smoke frontend-npm-verify frontend-stack-plan \
+    frontend-npm-fetch frontend-node-toolchain frontend-browser frontend-npm-smoke frontend-npm-verify frontend-stack-plan \
 	data-fetch data-fetch-quick data-fetch-full data-fetch-grype-db data-bundle data-bundle-sanitized data-bundle-sign data-bundle-verify-signature data-delta-bundle data-verify data-check-freshness data-bundle-cache-store data-bundle-cache-restore data-bundle-cache-info \
 	cve-index-smoke cve-api \
 	tool-catalog \
@@ -166,7 +170,7 @@ base: ## Build spt-base
 	$(DOCKER_BUILD) -t $(REGISTRY)/spt-base:$(TAG) -f images/base/Dockerfile .
 
 tools-base: ## Build spt-tools-base (Rocky Linux 8)
-	$(DOCKER_BUILD) -t $(REGISTRY)/spt-tools-base:$(TAG) -f images/tools-base/Dockerfile .
+	$(DOCKER_BUILD) $(SITE_REPOS_ARG) -t $(REGISTRY)/spt-tools-base:$(TAG) -f images/tools-base/Dockerfile .
 
 c-cpp-analysis: base ## Build spt-c-cpp-analysis
 	$(DOCKER_BUILD) --build-arg BASE_IMAGE=$(BASE_IMAGE) -t $(REGISTRY)/spt-c-cpp-analysis:$(TAG) -f images/c-cpp-analysis/Dockerfile .
@@ -186,14 +190,14 @@ protocol-fuzzing: base ## Build spt-protocol-fuzzing
 sbom: base ## Build spt-sbom (Syft CycloneDX)
 	$(DOCKER_BUILD) --build-arg BASE_IMAGE=$(BASE_IMAGE) -t $(REGISTRY)/spt-sbom:$(TAG) -f images/sbom/Dockerfile .
 
-osv-scanner: base ## Build spt-osv-scanner
-	$(DOCKER_BUILD) --build-arg BASE_IMAGE=$(BASE_IMAGE) -t $(REGISTRY)/spt-osv-scanner:$(TAG) -f images/osv-scanner/Dockerfile .
+osv-scanner: tools-base ## Build spt-osv-scanner
+	$(DOCKER_BUILD) --build-arg BASE_IMAGE=$(TOOLS_BASE_IMAGE) -t $(REGISTRY)/spt-osv-scanner:$(TAG) -f images/osv-scanner/Dockerfile .
 
-secrets: base ## Build spt-secrets (Gitleaks)
-	$(DOCKER_BUILD) --build-arg BASE_IMAGE=$(BASE_IMAGE) -t $(REGISTRY)/spt-secrets:$(TAG) -f images/secrets/Dockerfile .
+secrets: tools-base ## Build spt-secrets (Gitleaks)
+	$(DOCKER_BUILD) --build-arg BASE_IMAGE=$(TOOLS_BASE_IMAGE) -t $(REGISTRY)/spt-secrets:$(TAG) -f images/secrets/Dockerfile .
 
-image-scanner: base ## Build spt-image-scanner (Grype)
-	$(DOCKER_BUILD) --build-arg BASE_IMAGE=$(BASE_IMAGE) -t $(REGISTRY)/spt-image-scanner:$(TAG) -f images/image-scanner/Dockerfile .
+image-scanner: tools-base ## Build spt-image-scanner (Grype)
+	$(DOCKER_BUILD) --build-arg BASE_IMAGE=$(TOOLS_BASE_IMAGE) -t $(REGISTRY)/spt-image-scanner:$(TAG) -f images/image-scanner/Dockerfile .
 
 yara: base ## Build spt-yara
 	$(DOCKER_BUILD) --build-arg BASE_IMAGE=$(BASE_IMAGE) -t $(REGISTRY)/spt-yara:$(TAG) -f images/yara/Dockerfile .
@@ -214,7 +218,7 @@ codeql: base ## Build spt-codeql
 	$(DOCKER_BUILD) --build-arg BASE_IMAGE=$(BASE_IMAGE) -t $(REGISTRY)/spt-codeql:$(TAG) -f images/codeql/Dockerfile .
 
 symbolic: python-runtime ## Build spt-symbolic
-	$(DOCKER_BUILD) --build-arg BASE_IMAGE=$(PYTHON_RUNTIME_IMAGE) -t $(REGISTRY)/spt-symbolic:$(TAG) -f images/symbolic/Dockerfile .
+	$(DOCKER_BUILD) $(SITE_REPOS_ARG) --build-arg BASE_IMAGE=$(PYTHON_RUNTIME_IMAGE) -t $(REGISTRY)/spt-symbolic:$(TAG) -f images/symbolic/Dockerfile .
 
 ## ── Lint ────────────────────────────────────────────────────────────────────
 
@@ -293,9 +297,9 @@ python-runtime-offline: ## Build only the staged Python parent from verified loc
 	    --profile-sha256 "$$WHEEL_PROFILE_SHA256" --tag "$$OFFLINE_TAG" \
 	    --base "$$OFFLINE_BASE" --base-id "$$OFFLINE_BASE_ID"
 
-python-runtime: base python-wheelhouse-image ## Build spt-python-runtime
+python-runtime: tools-base python-wheelhouse-image ## Build spt-python-runtime (Rocky Linux 8)
 	$(DOCKER_BUILD) \
-	    --build-arg BASE_IMAGE=$(BASE_IMAGE) \
+	    --build-arg BASE_IMAGE=$(TOOLS_BASE_IMAGE) \
 	    --build-arg WHEELHOUSE_IMAGE=$(WHEELHOUSE_IMAGE) \
 	    -t $(PYTHON_RUNTIME_IMAGE) \
 	    -f images/python-runtime/Dockerfile .
@@ -363,9 +367,14 @@ frontend-node-toolchain: ## Build spt-frontend-node-toolchain carrier/toolchain 
 	    rm -rf data-bundles/sources/frontend-npm/node22; \
 	    cp -a "$(DATA_DIR)/frontend-npm/node22" data-bundles/sources/frontend-npm/; \
 	fi
-	$(FRONTEND_BUILD) \
+	$(FRONTEND_BUILD) $(SITE_REPOS_ARG) \
 	    -t $(FRONTEND_NODE_IMAGE) \
 	    -f images/frontend-node-toolchain/Dockerfile .
+
+frontend-browser: ## Build spt-frontend-browser, Chromium and Firefox for Playwright on Rocky 8 (needs internet)
+	$(FRONTEND_BUILD) $(SITE_REPOS_ARG) \
+	    -t $(REGISTRY)/spt-frontend-browser:$(TAG) \
+	    -f images/frontend-browser/Dockerfile.rocky8 .
 
 frontend-npm-smoke: ## Offline npm install/import smoke for frontend dependency cache
 	@bash examples/frontend-npm-smoke/run-frontend-npm-smoke.sh "$(REGISTRY)" "$(TAG)"

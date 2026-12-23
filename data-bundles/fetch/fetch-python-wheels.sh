@@ -62,10 +62,10 @@ WHEELS_ROOT="${OUTPUT_ROOT}/python-wheels/py312"
 LOG_DIR="${WHEELHOUSE_LOG_DIR:-${ROOT_DIR}/artifacts/python-wheelhouse-fetch}"
 LOG_FILE="${LOG_DIR}/py312-fetch.log"
 
-# One place names the Python image: the runtime that installs these wheels.
-PYTHON_IMAGE="$(awk '$1 == "FROM" && $NF == "py312" { print $2; exit }' "${ROOT_DIR}/images/python-runtime/Dockerfile")"
+# One place names the Python image: the recipe of the wheelhouse that these wheels go into.
+PYTHON_IMAGE="$(awk '$1 == "FROM" && $NF == "py312" { print $2; exit }' "${ROOT_DIR}/images/python-wheelhouse-py312/Dockerfile")"
 if [[ ! "${PYTHON_IMAGE}" =~ ^python:3\.12-slim@sha256:[a-f0-9]{64}$ ]]; then
-    printf 'ERROR: expected a pinned python:3.12-slim image in images/python-runtime/Dockerfile\n' >&2
+    printf 'ERROR: expected a pinned python:3.12-slim image in images/python-wheelhouse-py312/Dockerfile\n' >&2
     exit 2
 fi
 

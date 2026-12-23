@@ -5,8 +5,6 @@ umask 077
 work="${RUNNER_TEMP:?}/spt-ui"
 carrier=localhost/spt-frontend-build:1
 browser=localhost/spt-frontend-browser:1
-# Linux amd64 manifest of the Playwright 1.59.1 Noble image.
-runtime=mcr.microsoft.com/playwright@sha256:eac9b0a5312cdab40ee8c2429df5bf19bffdccf8f3bf3c42268e173f97541645
 
 pack() {
     local name=$1
@@ -24,17 +22,19 @@ if [[ $1 == send ]]; then
     # COPY retains input modes. Exercise owner-only originals.
     stage="$work/stage"
     for file in requirements/frontend/package{,-lock}.json images/frontend-node-toolchain/Dockerfile \
+                images/frontend-browser/{Dockerfile.rocky8,check.cjs} \
                 data-bundles/fetch/fetch-frontend-npm-cache.sh; do
         install -D -m 0600 "$file" "$stage/$file"
     done
     FRONTEND_ENGINE=docker bash "$stage/data-bundles/fetch/fetch-frontend-npm-cache.sh"
-    docker build --network=none -t "$carrier" -f "$stage/images/frontend-node-toolchain/Dockerfile" "$stage"
+    docker build -t "$carrier" -f "$stage/images/frontend-node-toolchain/Dockerfile" "$stage"
     for input in "$stage"/requirements/frontend/package{,-lock}.json; do
         [[ $(stat -c %a "$input") == 600 ]]
     done
     pack frontend-build
-    docker pull "$runtime"
-    docker tag "$(docker image inspect --format '{{.Id}}' "$runtime")" "$browser"
+    # The build starts Chromium and Firefox once each. The receiver starts both
+    # again and checks the saved UI with Chromium.
+    docker build -t "$browser" -f "$stage/images/frontend-browser/Dockerfile.rocky8" "$stage"
     pack frontend-browser --build-version 1
     exit 0
 fi
@@ -139,6 +139,12 @@ visit=$(sed -n 's/^Visit directory    //p' "$work/browser.log")
 check_loaded frontend-browser "$visit/browser-image.json"
 browser_id=$(jq -er '.result.image_id' "$visit/browser-image.json")
 cp "$visit/verified.json" "$work/verified.json"
+# Start Chromium and Firefox with the runner's ID and a read-only container. The saved build has the Playwright package.
+docker run --rm --pull=never --network=none --read-only --cap-drop=ALL --security-opt=no-new-privileges \
+    --tmpfs /tmp:rw,nosuid,nodev --shm-size=256m --user "$(id -u):$(id -g)" -e HOME=/tmp \
+    -v "$saved/build/proof:/proof:ro" -v "$PWD/images/frontend-browser/check.cjs:/check.cjs:ro" \
+    --workdir /proof --entrypoint node "$browser_id" /check.cjs | tee "$work/browsers.log"
+grep -q '^firefox .* ok$' "$work/browsers.log"
 jq -es '.[0].result.build == .[1].result.build and .[1].result.browser.status == "ok"
     and (.[1].result.browser.views | length == 3)' "$saved/build-only.json" "$work/verified.json"
 

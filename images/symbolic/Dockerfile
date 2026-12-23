@@ -6,23 +6,34 @@
 # - setuptools 82 has no pkg_resources. Unicorn imports it, and without it angr
 #   turns its fast Unicorn engine off. Python 3.12 brings no setuptools itself.
 
-ARG BASE_IMAGE=registry.internal/security-platform/spt-base:latest
+ARG BASE_IMAGE=registry.internal/security-platform/spt-python-runtime:latest
+
+# The site's dnf repository files, as for images/tools-base. Empty by default. Mounted only while dnf runs.
+FROM scratch AS site-repos
+
 FROM ${BASE_IMAGE}
 
 LABEL org.opencontainers.image.description="SPT symbolic execution image"
 
 USER root
 
-RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
-    --mount=type=cache,target=/var/lib/apt,sharing=locked \
+RUN --mount=type=bind,from=site-repos,target=/run/site-repos \
+    --mount=type=tmpfs,target=/run/site-dnf \
     --mount=type=cache,target=/root/.cache/pip \
-    rm -f /etc/apt/apt.conf.d/docker-clean \
-    && apt-get update \
-    && apt-get install -y --no-install-recommends \
+    set -- \
+    && found=$(ls -A /run/site-repos) \
+    && if [ -n "$found" ]; then \
+        ls /run/site-repos/*.repo > /dev/null \
+        && set -- --setopt=reposdir=/run/site-repos '--setopt=*.gpgcheck=1' \
+            --setopt=cachedir=/run/site-dnf/cache --setopt=logdir=/run/site-dnf/log; \
+    fi \
+    && dnf -y "$@" --setopt=install_weak_deps=False install \
         gcc \
-        g++ \
-        libffi-dev \
-        libssl-dev \
+        gcc-c++ \
+        libffi-devel \
+        openssl-devel \
+        python3.12-devel \
+    && dnf clean all \
     && python3 -m pip install --disable-pip-version-check \
         "pycparser<2.23" \
         "bitstring<5" \
