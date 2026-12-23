@@ -354,6 +354,7 @@ def test_the_read_at_the_first_case_is_known_and_a_dead_reader_costs_no_time(doc
     log_file.before_start()
     log_file.started()
     log_file.put(b"fatal one\n")
+    time.sleep(0.005)  # times are in milliseconds
     log_file.ready()
     log_file.put(b"fatal one\nfatal two\nfatal end")
     log_file.look()
@@ -385,6 +386,7 @@ def test_a_line_that_ends_with_the_next_one_keeps_its_time(docker, log_file, mon
     log_file.before_start()
     log_file.started()
     log_file.put(b"\nfatal at the start")
+    time.sleep(0.005)  # times are in milliseconds
     log_file.ready()
     log_file.put(b"\nfatal at the start\nfatal by a case")
     log_file.look()
@@ -392,6 +394,19 @@ def test_a_line_that_ends_with_the_next_one_keeps_its_time(docker, log_file, mon
     found = log_file.facts(docker.home / "marked.txt")
     one, two = found["marks"]
     assert one["since"] < found["ready_at"] == two["since"]
+
+
+def test_a_line_whose_telling_part_comes_later_has_the_time_of_that_part(docker, log_file, monkeypatch):
+    monkeypatch.setattr(qps, "FIRST_FILE_SECONDS", 3600)
+    log_file.before_start()
+    log_file.started()
+    log_file.put(b"waiting for clients... ")
+    log_file.ready()
+    log_file.put(b"waiting for clients... x: Assertion `p' failed.\n")
+    log_file.look()
+    log_file.finish()
+    found = log_file.facts(docker.home / "marked.txt")
+    assert [(item["name"], item["since"]) for item in found["marks"]] == [("assertion-failed", found["ready_at"])]
 
 
 def test_a_slow_look_does_not_hide_a_stop(docker, log_file, monkeypatch):

@@ -129,6 +129,14 @@ def test_bad_values_at_equal_distances_do_not_look_like_a_field_with_only_bad_on
     assert (INNER, None) not in job.given
 
 
+def test_a_scheduled_reset_does_not_hide_a_hang_that_is_noticed_later(tmp_path, monkeypatch):
+    server = Server(lambda values, _n: "hang" if values.get(INNER) in range(5, 65) else "")
+    server.settings["reset_seconds"] = 31
+    job = Campaign(tmp_path, "a", server, monkeypatch, inner=100).go(last=104)
+    waited = [why for why in job.client.asked if why == "schedule"]
+    assert job.client.asked.count("not_answering") >= 3 and len(waited) <= 2, job.client.asked
+
+
 @pytest.mark.parametrize("size", [12, 60, 120])
 def test_two_fields_that_hang_the_target_only_together_cost_no_more_with_more_values(tmp_path, monkeypatch, size):
     job = Campaign(tmp_path, "a", Server(lambda values, _n: "hang" if len(values) == 2 else ""), monkeypatch, outer=size, inner=size).go()

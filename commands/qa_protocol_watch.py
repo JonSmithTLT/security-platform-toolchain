@@ -415,7 +415,7 @@ class TargetWatch:
             if not self._stopping():
                 if self._ended:
                     self._replace(self._ended)
-                elif self._every and self._cases and now - self._since >= self._every:
+                elif self._every and self._cases and not self._late and now - self._since >= self._every:
                     self._replace("schedule")
             self._no_connect_since = 0.0
             return run(*args, **kwargs)
