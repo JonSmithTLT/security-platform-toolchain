@@ -55,10 +55,17 @@ BOOFUZZ_FAILURES = (
 FAILURE_CALLS = {"log_fail", "BoofuzzFailure"}
 
 # How a target ended while SPT ran its container, and what the traffic says about the cause (checked_end).
-# in_flight: one case was unanswered. silent: several were. later: the traffic does not name one.
-END_BASES = ("in_flight", "silent", "later")
+# in_flight: one case was unanswered. silent: several were. later: the traffic does not name one. since_check: the state
+# check that found the damage had its last good answer before first_case.
+END_BASES = ("in_flight", "silent", "later", "since_check")
 NOT_ANSWERING_RULE = "target-not-answering"
-_END_RULE_RE = re.compile(r"target-(?:died-(?:sig[a-z0-9]{1,12}|exit-[0-9]{1,3}|out-of-memory)|exited|not-answering)")
+_END_RULE_RE = re.compile(r"target-(?:died-(?:sig[a-z0-9]{1,12}|exit-[0-9]{1,3}|out-of-memory)|exited|not-answering"
+                          r"|state-(?:changed|silent)-[a-z0-9]+(?:-[a-z0-9]+)*)")
+# A target that lives, but gives a wrong answer or none to a known-good request (qa_protocol_state.py), by the name of the check.
+STATE_CHANGED_RULE, STATE_SILENT_RULE = "target-state-changed-", "target-state-silent-"
+STATE_RULES = (STATE_CHANGED_RULE, STATE_SILENT_RULE)
+# What an untouched target did: it kept its answer, or it gave the wrong one too, or there was no time to ask one.
+UNTOUCHED = ("kept", "same_damage", "not_compared")
 # Ends that need not be the target's own fault: another program sent the signal, or the target just left.
 _SENT_SIGNALS = {"target-died-sigkill", "target-died-sigterm"}
 _MILD_ENDS = {*_SENT_SIGNALS, "target-exited", NOT_ANSWERING_RULE}
@@ -162,6 +169,10 @@ def end_rule(exit_code: int, out_of_memory: bool) -> str:
 
 
 def end_words(rule_id: str) -> str:
+    for start, words in ((STATE_CHANGED_RULE, "the target's state is damaged: another answer to"),
+                         (STATE_SILENT_RULE, "the target's state is damaged: no more answer to")):
+        if rule_id.startswith(start):
+            return f"{words} the state check {rule_id.removeprefix(start)}"
     kind = rule_id.removeprefix("target-").removeprefix("died-")
     return {
         "exited": "the target ended by itself with exit code 0",
@@ -178,8 +189,10 @@ def checked_end(value: Any) -> dict[str, Any]:
     """What SPT knows of a target's end, or ValueError.
 
     start: the number of the container's start. first_case, last_case: the cases that can be the cause. last_name: the
-    name of the last one. answered: whether this target ever answered. exit_code: None when it still ran. unread_after: only
-    for UDP, true when the target did not read all that came after first_case.
+    name of the last one. answered: whether this target ever answered. exit_code: None when it still ran.
+    unread_after: only for UDP, true when the target did not read all that came after first_case.
+    For a state check also: untouched, what a new target answered, untouched_seconds, for how long that was watched, age_seconds,
+    how old the target was, and also, the other checks that it answered wrongly.
     """
     if not (isinstance(value, dict) and isinstance(value.get("rule_id"), str) and _END_RULE_RE.fullmatch(value["rule_id"])
             and value.get("basis") in END_BASES and value.get("clean_start") in START_STATES
@@ -188,7 +201,19 @@ def checked_end(value: Any) -> dict[str, Any]:
             and value.get("unread_after", True) is True
             and (value.get("exit_code", "") is None or _is_count(value["exit_code"]))):
         raise ValueError("the end of a target is malformed")
+    if value["rule_id"].startswith(STATE_RULES) != (value["basis"] == "since_check"):
+        raise ValueError("the end of a target has the wrong basis")
+    if value["basis"] == "since_check" and not (
+            value.get("untouched") in UNTOUCHED and isinstance(value.get("also"), list)
+            and all(isinstance(name, str) and _SIGNAL_NAME_RE.fullmatch(name) for name in value["also"])
+            and all(isinstance(value.get(name), (int, float)) and value[name] >= 0 for name in ("untouched_seconds", "age_seconds"))):
+        raise ValueError("the damage of a target's state is malformed")
     return value
+
+
+def names_case(end: dict[str, Any]) -> bool:
+    """Whether the traffic leaves one case that the end can be named by."""
+    return bool(end["basis"] == "in_flight" or (end["basis"] == "since_check" and end["first_case"] == end["last_case"]))
 
 
 def classify(description: str, literals: tuple[str, ...]) -> tuple[str, str]:
@@ -293,14 +318,14 @@ class FailureGroups:
         evidence says where the case's traffic records are. It is kept with an example case and is never
         part of the key.
 
-        end: the failure is the end of a target (checked_end). Unless one case was unanswered, this is no check of the
+        end: the failure is the end of a target (checked_end). Unless one case is left (names_case), this is no check of the
         given case, which is only the last one that the target got: no message or field is named, and each end counts.
         """
         rule_id, check = self.classify(description)
-        named = end is None or end["basis"] == "in_flight"
+        named = end is None or names_case(end)
         path, fields = parse_case_name(name) if named else ("", ())
         key, key_fields = self._key(rule_id, path, fields)
-        if named:
+        if end is None or end["basis"] == "in_flight":
             if case != self._case:
                 self._case, self._case_keys = case, set()
             if key in self._case_keys:
@@ -508,6 +533,20 @@ def _end_message(end: dict[str, Any], earlier_job: bool) -> str:
     elif end["basis"] == "silent":
         cause = (f"The last answers came before {first}, and the target got messages up to {last}. The cause is likely "
                  f"{first} or the case before it.")
+    elif end["basis"] == "since_check":
+        cause = (f"The answer was still right before {first}. " + (
+            "The cause is this case, or an earlier one with a late effect." if names_case(end) else
+            f"The cause is likely one of the cases {first} to {last}. A replay of this finding says which."))
+        cause += {
+            "kept": f" A new target without this traffic still gave the right answer after {end['untouched_seconds']:g} s. This one was "
+                    f"{end['age_seconds']:g} s old.",
+            "same_damage": " A new target gives the same wrong answer: the damage is in the data that a reset does not touch, or the "
+                           "target changes this answer by itself.",
+            "not_compared": " There was no time to compare with a new target, so the target may change this answer by itself.",
+        }[end["untouched"]]
+        if end["also"]:
+            cause += f" The answers to these state checks were wrong too: {', '.join(end['also'])}."
+        cause += f" {'That job' if earlier_job else 'This job'}'s raw/boofuzz-results/state-answers.jsonl has the right and the wrong answer."
     elif not end["cases_since_start"]:
         cause = "No case was sent since this start of the target, so the target ended for another reason."
     else:
@@ -522,15 +561,18 @@ def _end_finding(finding: dict[str, Any], group: dict[str, Any], end: dict[str, 
     """The finding of a target's end, from the one that a failed check would give."""
     count, first = group["occurrences"], group["example_cases"][0]
     title, silent = group["check"][0].upper() + group["check"][1:], group["rule_id"] == NOT_ANSWERING_RULE
+    state = group["rule_id"].startswith(STATE_RULES)
+    # An untouched target that was watched for less time than this one lived can still change its answer later.
+    unsure = state and (end["untouched"] != "kept" or end["untouched_seconds"] + 1 < end["age_seconds"])
     finding.update(
         title=title,
-        severity="medium" if group["rule_id"] in _MILD_ENDS else "high",
+        severity="medium" if state or group["rule_id"] in _MILD_ENDS else "high",
         # An engine says that the target ended. Which case did it is a conclusion.
-        confidence="low" if silent else "medium" if end["basis"] == "in_flight" else "high",
+        confidence="low" if silent or unsure else "medium" if state or end["basis"] == "in_flight" else "high",
         message=f"{title} ({count} time{'s' if count > 1 else ''})."
-        + (" SPT replaced it with a new one." if silent else "")
+        + (" SPT replaced it with a new one." if silent or (state and end["untouched"] != "not_compared") else "")
         + (" SPT did not send the signal." if group["rule_id"] in _SENT_SIGNALS else "")
-        + (f" {where}." if end["basis"] == "in_flight" else "")
+        + (f" {where}." if names_case(end) else "")
         + f" The first time, the last case that the target got was {first['id']} {first['name']}. "
         f"{_end_message(end, earlier_job)} This is a lead: nothing was replayed. "
         f"{_where_the_bytes_are(first.get('evidence'), earlier_job)}",

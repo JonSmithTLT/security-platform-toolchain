@@ -86,6 +86,8 @@ class _TlsSocket(ssl.SSLSocket):
         """
         try:
             return super().recv(buflen, flags)
+        except ssl.SSLWantReadError:  # only without a timeout to wait for
+            raise BlockingIOError(errno.EAGAIN, os.strerror(errno.EAGAIN)) from None
         except ssl.SSLEOFError:
             if self.getsockopt(socket.IPPROTO_TCP, socket.TCP_INFO, 1)[0] == TCP_CLOSED:
                 raise ConnectionResetError(errno.ECONNRESET, os.strerror(errno.ECONNRESET)) from None
@@ -192,6 +194,16 @@ def refused(sock: socket.socket, port: int, local: bool) -> int:
         if events.poll(REFUSAL_SECONDS * 1000):
             code = sock.getsockopt(socket.SOL_SOCKET, socket.SO_ERROR)
     return code
+
+
+def wait_until_read(port: int, seconds: float = READ_SECONDS, given_up: Callable[[], bool] = lambda: False) -> bool:
+    """Whether a UDP target of this host read all that it got, within this time. Else more messages could be lost."""
+    deadline = time.monotonic() + seconds
+    while left := udp_unread(port):
+        if time.monotonic() >= deadline or given_up():
+            return False
+        time.sleep(POLL_SECONDS)
+    return left is not None
 
 
 class UdpReads:

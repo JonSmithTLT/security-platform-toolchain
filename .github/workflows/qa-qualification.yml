@@ -18,6 +18,7 @@ on:
       - commands/qa_protocol_replay.py
       - commands/qa_protocol_record.py
       - commands/qa_protocol_signals.py
+      - commands/qa_protocol_state.py
       - commands/qa_protocol_target.py
       - commands/qa_protocol_target_line.py
       - commands/qa_protocol_transport.py

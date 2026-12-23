@@ -28,6 +28,7 @@ import qa_protocol_findings as qpf  # noqa: E402
 import qa_protocol_hangs as qph  # noqa: E402
 import qa_protocol_record as qpr  # noqa: E402
 import qa_protocol_replay as qprp  # noqa: E402
+import qa_protocol_state as qps  # noqa: E402
 import qa_protocol_target as qpt  # noqa: E402
 import qa_protocol_transport as qpx  # noqa: E402
 import qa_protocol_watch as qpw  # noqa: E402
@@ -453,6 +454,115 @@ def test_handshakes_that_fail_count_for_the_case_that_hung_the_target(tmp_path, 
 
 
 # --------------------------------------------------------------------------------------------------
+# State checks.
+# --------------------------------------------------------------------------------------------------
+
+
+class Keeper:
+    """A UDP server that keeps one value. stalled: it reads on and answers nothing. hung: it does not even read."""
+
+    def __init__(self):
+        self.kept, self.stalled, self.hung, self.down = b"none", False, False, False
+        self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.sock.bind(("127.0.0.1", 0))
+        self.sock.settimeout(0.02)
+        self.port = port_of(self.sock)
+        self.thread = in_thread(self.serve)
+
+    def restart(self):
+        self.kept, self.stalled, self.hung = b"none", False, False
+
+    def serve(self):
+        while not self.down:
+            if self.hung:
+                time.sleep(0.005)
+                continue
+            try:
+                line, peer = self.sock.recvfrom(4096)
+            except TimeoutError:
+                continue
+            if self.stalled:
+                continue
+            if line.startswith(b"SET "):
+                self.kept = line[4:].strip()
+            self.sock.sendto(self.kept if line.startswith(b"GET") else b"OK", peer)
+
+
+@pytest.fixture
+def checked(tmp_path, monkeypatch):
+    for name, value in (("PAUSES", (0.01, 0.02)), ("CLOCK_SECONDS", 0.02), ("QUIET_SECONDS", 0.05), ("CONTROL_SECONDS", 0.1)):
+        monkeypatch.setattr(qps, name, value)
+    monkeypatch.setattr(qpx, "READ_SECONDS", 0.05)
+    keeper = Keeper()
+
+    class Starts(Client):
+        def start(self, why, port, *, cancelled=None):
+            keeper.restart()
+            return super().start(why, port)
+    job = Watched(tmp_path, "a", Starts(transport=UDP, silence_seconds=30), watch=False, resume=False)
+    flag = {"name": "flag", "setup": [b"SET ready\n"], "ask": [b"GET\n"], "expect": b"ready", "every": 1}
+    checks = qps.Checks(qps.checked([flag]), keeper.port, 0.2, job.store, job.out, UDP)
+    job.watch = qpw.TargetWatch(job.client, job.tracker, job.session, job.store, keeper.port, lambda: False, checks)
+    job.watch.install()
+    job.watch.begin(iter(()))
+
+    def case(answer=b"", during=None):
+        def _during():
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as client:
+                client.sendto(b"CASE", ("127.0.0.1", keeper.port))
+            qpx.wait_until_read(keeper.port)
+            if during is not None:
+                during()
+        return job.fuzz(answer, during=_during)
+    yield types.SimpleNamespace(job=job, keeper=keeper, case=case, facts=checks.facts["flag"], tmp_path=tmp_path)
+    keeper.down = True
+    keeper.thread.join(2)
+    keeper.sock.close()
+
+
+def test_a_state_check_asks_a_udp_target(checked):
+    for _ in range(4):
+        checked.case()  # none has an answer, and nothing is wrong
+    assert checked.facts["asked"] == 3 and checked.facts["found"] == 0 and checked.job.client.asked == []
+    checked.case(during=lambda: setattr(checked.keeper, "kept", b"lost"))
+    checked.case()
+    assert checked.job.client.asked == ["state_changed"]
+    finding, = report(checked.tmp_path, checked.job.end()[0])
+    assert finding["rule_id"] == "target-state-changed-flag"
+    opened = {frame.info()["connection"] for frame in records(checked.tmp_path) if frame.kind == qpr.OPEN}
+    assert "UDPConnection" in opened and "TCPSocketConnection" not in opened
+
+
+def test_a_udp_target_that_reads_on_but_no_longer_works_is_found(checked):
+    checked.case()
+    checked.case(during=lambda: setattr(checked.keeper, "stalled", True))
+    checked.case()
+    assert checked.job.client.asked == ["state_changed"]
+    finding, = report(checked.tmp_path, checked.job.end()[0])
+    assert (finding["rule_id"], finding["attribution"]["first_case"]) == ("target-state-silent-flag", 2)
+
+
+def test_a_udp_target_that_no_longer_reads_is_left_to_the_rule_for_hangs(checked):
+    checked.case()
+    checked.case(during=lambda: setattr(checked.keeper, "hung", True))
+    for _ in range(3):
+        checked.case()
+    assert checked.job.client.asked == [] and checked.facts["found"] == 0
+
+
+def test_a_state_check_goes_inside_tls(tcp, server_context):
+    server = serve_tls(tcp, server_context, lambda conn: [conn.sendall(b"re:" + line) for line in iter(lambda: conn.recv(100), b"")])
+    check, = qps.checked([{"name": "echo", "ask": [b"A", b"B"]}])
+    port = port_of(tcp)
+    assert qps.exchange(check, check.ask, port, 0.5, transport=TLS) == (b"re:A", b"re:B")
+    server.join(2)
+    began, server = time.monotonic(), serve_tls(tcp, server_context, lambda conn: [conn.sendall(b"re:" + line) for line in iter(lambda: conn.recv(100), b"")])
+    assert qps.exchange(check, check.ask, port, 0.5, (b"re:A", b"re:B"), transport=TLS) == (b"re:A", b"re:B")
+    assert time.monotonic() - began < 0.4  # the known answer needs no wait for more
+    server.join(2)
+
+
+# --------------------------------------------------------------------------------------------------
 # Replays.
 # --------------------------------------------------------------------------------------------------
 
@@ -643,7 +753,7 @@ def test_a_udp_message_to_a_target_that_is_gone_counts_as_unsent(udp, tmp_path):
     player = qprp.Player(port_of(udp), lambda: False, lambda: False, transport=UDP)
     assert player._open(1)
     udp.close()
-    assert player._step(frame, True, True)
+    assert player._step(frame, True, True, False)
     assert (player.sent, player.unsent, player.unsent_of_case, player.cause_sent) == (0, 1, 1, 0)
     player.close()
 
@@ -729,8 +839,10 @@ def test_a_udp_target_that_dies_is_noticed_at_the_next_case(command):
     assert qpf.UNREACHABLE_RULE in [finding["rule_id"] for finding in result["findings"]]
 
 
-def test_a_target_with_the_wrong_transport_is_refused_with_a_hint(command, monkeypatch):
-    code, facts, *_ = command.run("a", "--transport", "udp", "--max-cases", "1")
+def test_a_target_with_the_wrong_transport_is_refused_with_a_hint(command, tcp):
+    port = port_of(tcp)  # free for UDP only means nothing for TCP
+    tcp.close()
+    code, facts, *_ = command.run("a", "--transport", "udp", "--max-cases", "1", "--port", str(port))
     assert code == 1 and facts["error_code"] == "TARGET_START_FAILED" and "--transport tcp or tls may be meant" in facts["message"]
 
 

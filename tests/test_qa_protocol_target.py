@@ -41,6 +41,9 @@ LISTENS = qpw.listens
 
 
 def an_end(basis="in_flight", first=1, last=1, *, rule="target-died-sigabrt", code=134, start=1, answered=True):
+    if basis == "since_check":
+        return qpf.checked_end({**an_end("later", first, last, start=start), "basis": basis, "rule_id": "target-state-changed-flag", "exit_code": None,
+                                "untouched": "kept", "untouched_seconds": 2.0, "age_seconds": 2.0, "also": []})
     return qpf.checked_end({
         "rule_id": rule, "exit_code": code, "basis": basis, "first_case": first, "last_case": last,
         "last_name": f"kv:[kv.key:{last}]", "cases_since_start": last, "clean_start": "clean", "start": start,
@@ -243,7 +246,7 @@ def test_a_killed_job_hands_on_the_end_of_its_target_once(tmp_path, basis, close
     for _ in range(3):
         job.case()
     index = job.case(close=False)
-    end = an_end(basis, 3 if basis == "silent" else 1 if basis == "later" else index, index)
+    end = an_end(basis, {"silent": 3, "since_check": 3, "later": 1}.get(basis, index), index)
     job.tracker.target_ended(end)
     live = json.loads(json.dumps(job.tracker.state_facts()))
     if closed:
@@ -339,7 +342,7 @@ class Client:
         if self.gone:
             raise qa_tools.QAToolError("TARGET_RUNNER_GONE", "gone")
 
-    def start(self, why, port):
+    def start(self, why, port, *, cancelled=None):
         self.asked.append(why)
         self.previous = self.exit or {"start": self.number, "exit_code": 137, "oom": False, "by_itself": False}
         self.number, self.exit, self.wire.error = self.number + 1, None, None
@@ -1265,4 +1268,4 @@ def test_without_a_target_container_nothing_is_added(tmp_path, monkeypatch, fake
 def test_the_image_holds_the_fuzzers_side_and_not_the_host_command():
     recipe = (ROOT / "images/protocol-fuzzing/Dockerfile.rocky8").read_text(encoding="utf-8")
     copied = {word.removeprefix("commands/") for line in recipe.splitlines() if line.startswith("COPY ") for word in line.split()[1:-1]}
-    assert {"qa_protocol_handshake.py", "qa_protocol_hangs.py", "qa_protocol_replay.py", "qa_protocol_watch.py"} <= copied and not [name for name in copied if "protocol_target" in name]
+    assert {"qa_protocol_handshake.py", "qa_protocol_hangs.py", "qa_protocol_replay.py", "qa_protocol_state.py", "qa_protocol_watch.py"} <= copied and not [name for name in copied if "protocol_target" in name]
