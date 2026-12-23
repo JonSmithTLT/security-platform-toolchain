@@ -70,7 +70,7 @@ def test_select_then_add_just_rag_and_rollback_without_media(tmp_path, sender):
     assert extra["component_sha256"]["rag-wheels"] == all_profiles["component_sha256"]["rag-wheels"]
     update = select("update", root, [second, "--sha256", extra["sha256"]], "rag-wheels")
     plan = run(*update)
-    assert plan["changes"] == {"rag-wheels": [None, 1]}
+    assert plan["changes"] == {"rag-wheels": [None, 2]}
     # Corrupt just the vocabulary after preview. The accepted wheels cannot authorize that change.
     words, = [p for p in (second / "parts/rag-wheels").iterdir() if sha(p) == delivery.VOCAB_SHA256]
     words.write_bytes(b"x" * words.stat().st_size)
@@ -84,7 +84,7 @@ def test_select_then_add_just_rag_and_rollback_without_media(tmp_path, sender):
     for key, (component, group) in DOMAINS.items():
         entry = active[component]
         folder = Path(entry["path"])
-        assert entry["version"] == 1 and entry["requires"] == {}
+        assert entry["version"] == 2 and entry["requires"] == {}
         assert entry["sha256"] == all_profiles["component_sha256"][component]
         assert Path(entry["guide"]).read_text(encoding="utf-8").strip()
         lock = f"requirements/py312/{group}.lock"

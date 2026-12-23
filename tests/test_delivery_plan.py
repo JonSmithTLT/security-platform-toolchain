@@ -18,7 +18,7 @@ IDS = ("verify", "reporting", "saved-jobs", "source-search", "ghidra-reader")
 
 def test_pilot_contract_and_existing_sender_examples():
     assert delivery.pilot_ids() == IDS
-    expected = dict(zip(IDS, (8, 1, 4, 4, 15)))
+    expected = dict(zip(IDS, (8, 2, 5, 5, 15)))
     assert delivery.pilot_versions(verify_version=8, reader_version=15) == expected
     plan = delivery.plan(reversed(IDS), verify_version=8, reader_version=15)
     assert plan["format"] == "spt.delivery-plan/1" and plan["mode"] == "preview"
@@ -42,7 +42,7 @@ def test_pilot_contract_and_existing_sender_examples():
 def test_compare_inventory_with_separate_build_test_and_transfer_roles():
     plan = delivery.plan(["saved-jobs", "source-search"])
     old = plan["comparison"]
-    assert len(old["make_images"]) == len(set(old["make_images"])) == 23
+    assert len(old["make_images"]) == len(set(old["make_images"])) == 24
     assert set(old["make_images"]) == {p.parent.name for p in ROOT.glob("images/*/Dockerfile")}
     assert old["make_prerequisites"]["ghidra-mcp"] == ["ghidra-base"]
     assert old["make_prerequisites"]["python-runtime"] == ["base", "python-wheelhouse-image"]
@@ -101,8 +101,8 @@ def test_component_version_bounds(revision):
 
 
 def test_wrong_dependency_never_becomes_a_plan(monkeypatch):
-    monkeypatch.setitem(delivery.REQUIRES, "saved-jobs", {"reporting": 2})
-    with pytest.raises(delivery.PlanError, match="saved-jobs requires reporting revision 2"):
+    monkeypatch.setitem(delivery.REQUIRES, "saved-jobs", {"reporting": 3})
+    with pytest.raises(delivery.PlanError, match="saved-jobs requires reporting revision 3"):
         delivery.plan(["saved-jobs"])
 
 
@@ -140,9 +140,9 @@ def test_cli_is_offline_read_only_and_deterministic(tree):
     human = cli(tree, *args)
     assert human.returncode == 0 and not human.stderr
     assert "preview only" in human.stdout
-    assert "Selected image roles: 0 | Make inventory: 23" in human.stdout
+    assert "Selected image roles: 0 | Make inventory: 24" in human.stdout
     assert "Combined media still carries all five components" in human.stdout
-    assert "Requires reporting 1" in human.stdout
+    assert "Requires reporting 2" in human.stdout
     assert snapshot() == before
 
 

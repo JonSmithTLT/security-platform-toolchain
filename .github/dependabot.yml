@@ -104,6 +104,21 @@ updates:
       - release-review-required
 
   - package-ecosystem: docker
+    directory: /images/tools-base
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    # Rocky Linux 8 only, as for /images/base.
+    ignore:
+      - dependency-name: library/rockylinux
+        versions: [">= 9"]
+    commit-message:
+      prefix: deps
+    labels:
+      - dependencies
+      - release-review-required
+
+  - package-ecosystem: docker
     directory: /images/python-runtime
     schedule:
       interval: weekly

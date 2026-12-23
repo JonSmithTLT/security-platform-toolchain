@@ -71,7 +71,7 @@ def test_independent_profile_and_hash_locked_install_file(tmp_path, profile, gro
     manifest = {
         "format": "spt.wheel-profile/1",
         "profile": profile,
-        "target": "cp312-manylinux_2_17_x86_64",
+        "target": "cp312-manylinux_2_28_x86_64",
         "source_lock": lock,
         "source_lock_sha256": hashlib.sha256((ROOT / lock).read_bytes().replace(b"\r\n", b"\n")).hexdigest(),
         "requirements_sha256": hashlib.sha256(install).hexdigest(),
@@ -135,7 +135,7 @@ def test_cli_accepts_compatible_native_and_abi3_wheels(tmp_path, profile):
         path.unlink()
     selected = REPORTING if profile == "reporting" else pins
     for name in selected:
-        tag = "cp312-cp312-manylinux_2_17_x86_64" if name == "rpds-py" else "cp39-abi3-manylinux2014_x86_64"
+        tag = "cp312-cp312-manylinux_2_28_x86_64" if name == "rpds-py" else "cp39-abi3-manylinux2014_x86_64"
         wheel(source, name, pins[name], tag)
     target = tmp_path / "out"
     command = [sys.executable, str(SCRIPT)]
@@ -153,7 +153,8 @@ def test_cli_accepts_compatible_native_and_abi3_wheels(tmp_path, profile):
 ])
 @pytest.mark.parametrize("problem", [
     "missing", "extra", "duplicate", "version", "modified", "missing-hash", "duplicate-hash",
-    "cp312-cp312-manylinux2014_x86_64", "cp312-cp312-manylinux_2_28_x86_64", "cp312-cp312-manylinux2014_aarch64",
+    "cp311-cp311-manylinux2014_x86_64", "cp313-cp313-manylinux2014_x86_64", "cp312-cp312-manylinux_2_29_x86_64",
+    "cp312-cp312-manylinux2014_aarch64",
     "internal-tag", "requires-python", "duplicate-name", "duplicate-version", "duplicate-python",
     "wrong-directory-name", "wrong-directory-version",
 ])
@@ -173,14 +174,14 @@ def test_bad_input_never_publishes(tmp_path, problem, profile, group, name):
     elif problem == "internal-tag":
         wheel(source, name, pins[name], internal="cp312-cp312-win_amd64")
     elif problem == "requires-python":
-        wheel(source, name, pins[name], python=">=3.12")
+        wheel(source, name, pins[name], python=">=3.13")
     elif problem == "wrong-directory-name":
         wheel(source, name, pins[name], metadata_stem=f"other-{pins[name]}")
     elif problem == "wrong-directory-version":
         wheel(source, name, pins[name], metadata_stem=f"{name}-0.0.1")
     elif problem.startswith("duplicate-") and problem != "duplicate-hash":
         field = {"duplicate-name": "Name: other", "duplicate-version": "Version: 0.0.1",
-                 "duplicate-python": "Requires-Python: >=3.12"}[problem]
+                 "duplicate-python": "Requires-Python: >=3.13"}[problem]
         wheel(source, name, pins[name], extra=field + "\n")
     sums = approve(source)
     if problem == "missing":

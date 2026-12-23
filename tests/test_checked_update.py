@@ -66,7 +66,7 @@ def test_guide_on_detached_receiver_then_rollback(tmp_path):
     t = trial(tmp_path)
     guide = (ROOT / "docs/tasks/checked-update.md").read_text(encoding="utf-8")
     check, copy, preview, confirm, reopen = re.findall(r"^```bash\n(.*?)^```$", guide, re.M | re.S)
-    approved = dict(full_sha=t.full[-1], client_sha=t.client[-1], launcher_sha=digest(CLI.read_bytes()))
+    approved = dict(full_sha=t.full[-1], client_sha=t.client[-1], launcher_sha=digest(CLI.read_bytes()), new="4")
 
     def bash(home, script, **values):
         env = dict(PATH=os.environ["PATH"], HOME=str(home), TMPDIR=str(home), **approved, **values)

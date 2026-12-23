@@ -87,12 +87,14 @@ def test_bridge_lock_ships_the_pins_ci_tests():
     ci = {}
     for line in (p.ROOT / ".github/ci/requirements.txt").read_text(encoding="utf-8").splitlines():
         if line and not line.startswith("#"):
-            match = re.fullmatch(r"(\S+)==(\S+) --hash=sha256:(" + p.DIGEST + ")", line)
+            match = re.fullmatch(r"(\S+)==(\S+)((?: --hash=sha256:" + p.DIGEST + r"){1,2})", line)
             assert match, f"unexpected CI requirement line: {line}"
-            ci[match[1]] = (match[2], match[3])
+            # The checks run on CPython 3.12 and the reader on 3.11. A compiled package has one wheel for each.
+            ci[match[1]] = (match[2], re.findall(p.DIGEST, match[3]))
     shared = reader.keys() & ci.keys()
     assert {"mcp", "jsonschema"} <= shared
-    drift = {name: {"reader": reader[name], "ci": ci[name]} for name in sorted(shared) if reader[name] != ci[name]}
+    drift = {name: {"reader": reader[name], "ci": ci[name]} for name in sorted(shared)
+             if reader[name][0] != ci[name][0] or reader[name][1] not in ci[name][1]}
     assert not drift, ("Change the bridge lock, its python.lock_sha256 and .github/ci/requirements.txt "
                        f"together, so the reader ships the versions CI tests: {drift}")
 

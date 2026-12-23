@@ -20,6 +20,12 @@
       "source": {"type": "github", "repo": "gitleaks/gitleaks"}
     },
     {
+      "name": "tini (tools base)",
+      "file": "images/tools-base/Dockerfile",
+      "pattern": "^ARG TINI_VERSION=(\\S+)$",
+      "source": {"type": "github", "repo": "krallin/tini"}
+    },
+    {
       "name": "AFL++ (QA native image)",
       "file": "images/fuzzing/Dockerfile.rocky8",
       "pattern": "^ARG AFLPP_COMMIT=([0-9a-f]{40})$",

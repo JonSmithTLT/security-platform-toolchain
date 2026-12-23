@@ -206,6 +206,7 @@ the full file and the installed inventory.
 | `WRONG_CATALOG` or `TRUST_REQUIRED` | Recheck the trusted digest and the selected delivery. |
 | `MISSING_PART`, `DAMAGED_PART` or `EXTRA_PART` | Request the named part. Keep different deliveries in separate folders. |
 | `DEPENDENCY` | Request the missing version or a compatible set for all affected tasks. |
+| `PYTHON` | The selected wheels are for the CPython version in the message. Install that version and run the launcher with it. Nothing changed. |
 | `VERSION_CONFLICT` or `DOWNGRADE` | Ask for a corrected higher version or use rollback. |
 | `STALE_PLAN` or `BUSY` | Wait for the other setup, then preview again. |
 | `PRIVATE_ROOT`, `UNSAFE_PATH` or `FOREIGN_STATE` | Choose a private, user-owned directory without links. Never use a project directory as setup state. |

@@ -20,13 +20,11 @@ def options(tmp_path, monkeypatch):
     for key in ("BUILDX_BUILDER", "BUILDKIT_HOST", "DOCKER_BUILDKIT"):
         monkeypatch.delenv(key, raising=False)
     return Namespace(engine="podman", profile=profile, profile_sha256=digest,
-                     base="localhost/base:prepared", base_id="a" * 64,
-                     python="docker.io/library/python:3.12-slim", python_id="sha256:" + "b" * 64,
-                     tag="local-preview")
+                     base="localhost/base:prepared", base_id="sha256:" + "a" * 64, tag="local-preview")
 
 
 def simulate(monkeypatch, options, existing="", platform="linux amd64", driver="docker"):
-    ids = {options.base: "a" * 64, options.python: "sha256:" + "b" * 64}
+    ids = {options.base: "a" * 64}
     built = []
 
     def execute(tool, *argv, build=False):
@@ -50,7 +48,6 @@ def simulate(monkeypatch, options, existing="", platform="linux amd64", driver="
         tag = argv[argv.index("-t") + 1]
         assert not built
         assert "BASE_IMAGE=" + options.base in argv
-        assert "PYTHON_IMAGE=" + options.python in argv
         assert "PROFILE_SHA256=" + options.profile_sha256 in argv
         assert recipe == builder.RECIPE
         assert list(context.iterdir()) == [context / "profile"]
@@ -75,7 +72,7 @@ def test_build_only_local_inputs_under_a_new_tag(monkeypatch, options, tool):
 
 
 @pytest.mark.parametrize("failure", [
-    "digest", "changed", "unapproved", "existing", "base-id", "python-id", "arch",
+    "digest", "changed", "unapproved", "existing", "base-id", "short-id", "arch",
     "tag", "ref", "remote", "builder", "platform",
 ])
 def test_preflight_stops_before_building(monkeypatch, options, failure):
@@ -93,8 +90,8 @@ def test_preflight_stops_before_building(monkeypatch, options, failure):
         wheel_profile.CHECKSUMS.write_bytes(b"")
     elif failure == "base-id":
         options.base_id = "c" * 64
-    elif failure == "python-id":
-        options.python_id = "a" * 64
+    elif failure == "short-id":
+        options.base_id = "a" * 12
     elif failure == "tag":
         options.tag = "latest"
     elif failure == "ref":

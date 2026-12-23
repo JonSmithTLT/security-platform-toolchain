@@ -6,16 +6,15 @@ work=$(mktemp -d "${RUNNER_TEMP:-/tmp}/spt-wheels.XXXXXXXX")
 echo "Qualification files: $work"
 tag=${work##*/}
 export OFFLINE_TAG="${tag,,}" OFFLINE_ENGINE=docker
-export OFFLINE_BASE="localhost/spt-input:$OFFLINE_TAG" OFFLINE_PYTHON=docker.io/library/python:3.12-slim
+export OFFLINE_BASE="localhost/spt-input:$OFFLINE_TAG"
 
 # Connected preparation. Keep the old wheelhouse and any checkout data out of these contexts.
-mkdir "$work/base"
+mkdir -p "$work/base/images"
 cp -R common schemas "$work/base/"
-docker build --pull --platform=linux/amd64 -f images/base/Dockerfile -t "$OFFLINE_BASE" "$work/base"
-docker pull --platform=linux/amd64 "$OFFLINE_PYTHON"
+cp -R images/tools-base "$work/base/images/"
+docker build --pull --platform=linux/amd64 -f images/tools-base/Dockerfile -t "$OFFLINE_BASE" "$work/base"
 OFFLINE_BASE_ID=$(docker image inspect --format '{{.Id}}' "$OFFLINE_BASE")
-OFFLINE_PYTHON_ID=$(docker image inspect --format '{{.Id}}' "$OFFLINE_PYTHON")
-export OFFLINE_BASE_ID OFFLINE_PYTHON_ID
+export OFFLINE_BASE_ID
 python3.12 -I -m venv "$work/verifier"
 export VERIFY_PY="$work/verifier/bin/python"
 grep '^packaging==' .github/ci/requirements.txt > "$work/packaging.txt"
@@ -42,8 +41,8 @@ export WHEEL_PROFILE="$pack/profile"
 cmp requirements/py312/core-python.lock "$pack/requirements/py312/core-python.lock"
 
 # Reject a wrong parent before tagging anything. A generic engine failure cannot satisfy the control.
-if OFFLINE_PYTHON_ID="$OFFLINE_BASE_ID" make -s python-runtime-offline > "$work/rejected.json"; then
-    echo "Unexpected acceptance of the wrong CPython image" >&2
+if OFFLINE_BASE_ID=$(printf '%064d' 0) make -s python-runtime-offline > "$work/rejected.json"; then
+    echo "Unexpected acceptance of the wrong base image" >&2
     exit 1
 fi
 jq -e 'if .error.code == "IMAGE_ID" and .error.completed == {} then true

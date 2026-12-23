@@ -174,9 +174,11 @@ make -s python-runtime-offline | tee "$run/build.json"
 The builder rejects an existing output tag, wrong platform, wrong input
 ID, missing wheel or mismatched profile. It uses a temporary context and
 the engine's bundled frontend. An intermediate scratch stage can stay
-in the build cache. The parent retains installed packages and two receipts
-under `/usr/local/share/spt/python-runtime`. It runs as `spt`, UID/GID
-1001:1001. Its own checks cover imports, pip consistency, SSL and SQLite FTS5.
+in the build cache. The parent keeps its packages in the environment
+`/opt/spt/python`, which is first on `PATH`, and two receipts under
+`/usr/local/share/spt/python-runtime`. Call `python3`, not
+`/usr/bin/python3`, which does not have the packages. It runs as `spt`,
+UID/GID 1001:1001. Its own checks cover imports, pip consistency, SSL and SQLite FTS5.
 
 ## Prove the parent and its jobs
 

@@ -31,6 +31,7 @@ on:
       - images/rag-indexer/**
       - images/result-normalizers/**
       - images/schema-validator/**
+      - images/tools-base/**
       - requirements/py312-wheels.sha256
       - requirements/py312/**
       - schemas/**
@@ -95,5 +96,5 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
-      - name: Build and restore both parents, then run the file jobs
+      - name: Build and restore the parents, then run the file jobs
         run: bash .github/ci/qualify-images.sh

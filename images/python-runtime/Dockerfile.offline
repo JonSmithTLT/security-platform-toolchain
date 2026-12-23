@@ -16,6 +16,11 @@ LABEL org.opencontainers.image.description="SPT Python 3.12 runtime from a verif
 
 USER root
 
+# Rocky's Python leaves /usr/local out of its path when it runs with -I, so packages that pip puts there are not
+# found. An environment of its own is found with and without -I, and leaves the base's packages alone.
+ENV VIRTUAL_ENV=/opt/spt/python \
+    PATH=/opt/spt/python/bin:$PATH
+
 # Recheck the approved manifest inside the build, including staged file bytes.
 # Mount wheels only for installation. Keep the two small receipts for later inspection.
 RUN --mount=type=bind,from=wheels,source=/profile,target=/tmp/spt-profile,ro \
@@ -40,6 +45,7 @@ RUN --mount=type=bind,from=wheels,source=/profile,target=/tmp/spt-profile,ro \
     python3 -I -B -c 'import platform, ssl, sys; print(sys.version, ssl.OPENSSL_VERSION); \
         sys.exit(0 if sys.implementation.name == "cpython" and sys.version_info[:2] == (3, 12) \
         and platform.machine() == "x86_64" else "Use a CPython 3.12 Linux x86-64 parent.")'; \
+    python3 -I -B -m venv "$VIRTUAL_ENV"; \
     python3 -I -B -m pip --isolated --disable-pip-version-check --no-cache-dir install \
         --no-index --only-binary=:all: --require-hashes --force-reinstall \
         --find-links=/tmp/spt-profile/wheels -r /tmp/spt-profile/requirements.txt; \

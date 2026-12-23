@@ -16,7 +16,7 @@ from test_component_setup import ROOT, digest, entry, invoke, package, select
 
 GUIDE = "docs/tasks/source-component.md"
 ID = "source-search"
-VERSION = 4
+VERSION = 5
 
 
 def blocks(path):
