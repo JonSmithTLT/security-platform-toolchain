@@ -3,10 +3,10 @@
 This guide lists what changes for users of v0.1.2 on `main` so far:
 scanner exit codes, TruffleHog's removal from `secrets`, eight images
 replaced by file jobs, three images replaced by `qa-native`, GitNexus's
-removal with no replacement, Python 3.12 in the images, wheels and file
-jobs, and the Ghidra reader's changed results. A file job is a command that
-runs on ordinary files with CPython 3.12 and the reporting wheels. It needs
-no container.
+removal with no replacement, scanner images on Rocky Linux 8, Python 3.12 in
+the images, wheels and file jobs, and the Ghidra reader's changed results. A
+file job is a command that runs on ordinary files with CPython 3.12 and the
+reporting wheels. It needs no container.
 
 The guide grows as more changes land on `main`.
 
@@ -92,6 +92,23 @@ job has ExifTool or `xxd` now. For the module, use `python-magic` in the
 [`research-wheels` component](docs/tasks/wheel-components.md). For the
 other tools of that image, install the Rocky 8 packages `file` and
 `binutils`, which has `strings`, `readelf`, `objdump` and `nm`.
+
+## Rocky Linux 8 scanner images
+
+`secrets`, `osv-scanner` and `image-scanner` run on Rocky Linux 8.10. In
+v0.1.2 they ran on Ubuntu 24.04. The commands, settings, mounts, user
+(1001:1001), reports and exit codes are the same on both. This matters only
+if you build on these images or start other programs in them:
+
+- Install packages with `dnf`, not `apt-get`.
+- These are not installed: `wget`, `unzip`, `perl`, `diff`, `ps`,
+  `openssl`, `which` and Git's Perl commands, such as `git send-email`.
+- `jq` is 1.6. It was 1.7.
+- `python3` is Rocky's Python 3.12. It does not find the installed modules
+  when it runs with `-I`.
+
+Their parent is `spt-tools-base`, not `spt-base`. If you pass `BASE_IMAGE`
+to `make`, pass `TOOLS_BASE_IMAGE` for these three.
 
 ## Retired images and their file jobs
 

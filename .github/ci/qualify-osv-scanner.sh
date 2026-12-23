@@ -14,7 +14,7 @@ done
 work=$(mktemp -d "${RUNNER_TEMP:-/tmp}/spt-osv-scanner.XXXXXXXX")
 tag=${work##*/}
 tag=${tag,,}
-base="spt-base:$tag"
+base="spt-tools-base:$tag"
 image="spt-osv-scanner:$tag"
 cleanup() {
     rm -rf -- "$work"
@@ -45,10 +45,10 @@ fail() {
 # to read the scripts, which keep the mode they have here.
 stage="$work/stage"
 for file in common/{entrypoint.sh,logging.sh,emit-job-report.py,emit-artifact-manifest.py,spt-stub-tool.sh} \
-            schemas/*.schema.json images/base/Dockerfile images/osv-scanner/*; do
+            schemas/*.schema.json images/tools-base/{Dockerfile,requirements.txt} images/osv-scanner/*; do
     install -D -m 0644 "$file" "$stage/$file"
 done
-docker build --pull -f "$stage/images/base/Dockerfile" -t "$base" "$stage"
+docker build --pull -f "$stage/images/tools-base/Dockerfile" -t "$base" "$stage"
 docker build --build-arg BASE_IMAGE="$base" -f "$stage/images/osv-scanner/Dockerfile" -t "$image" "$stage"
 rm -rf -- "$stage"
 pin=$(sed -nE 's/^ARG OSV_SCANNER_VERSION=([0-9.]+)$/\1/p' images/osv-scanner/Dockerfile)
