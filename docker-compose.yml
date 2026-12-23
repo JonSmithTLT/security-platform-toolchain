@@ -26,6 +26,13 @@ services:
       context: .
       dockerfile: images/base/Dockerfile
 
+  tools-base:
+    <<: *common
+    image: ${REGISTRY:-registry.internal/security-platform}/spt-tools-base:${TAG:-latest}
+    build:
+      context: .
+      dockerfile: images/tools-base/Dockerfile
+
   c-cpp-analysis:
     <<: *common
     image: ${REGISTRY:-registry.internal/security-platform}/spt-c-cpp-analysis:${TAG:-latest}
