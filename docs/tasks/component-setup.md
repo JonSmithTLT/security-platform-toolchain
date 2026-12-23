@@ -1,7 +1,7 @@
 # Install selected SPT components offline
 
 Start with a verified **spt.components/1** delivery and an ordinary user on
-Linux x86-64 with Python 3.11. You can add another component later without
+Linux x86-64 with Python 3.12. You can add another component later without
 retransferring the first. No checkout, package index, daemon or administrator
 access is needed for setup. Individual tasks can have their own prerequisites.
 
@@ -24,7 +24,7 @@ read -rp 'Expected launcher SHA-256 > ' launcher_digest
 read -rp 'Expected catalog SHA-256 > ' catalog_digest
 [[ $launcher_digest =~ ^[0-9a-f]{64}$ && $catalog_digest =~ ^[0-9a-f]{64}$ ]]
 printf '%s  spt\n%s  catalog.json\n' "$launcher_digest" "$catalog_digest" | sha256sum --check -
-spt=(python3.11 -I "$PWD/spt")
+spt=(python3.12 -I "$PWD/spt")
 "${spt[@]}" init . --sha256 "$catalog_digest"
 ```
 
@@ -42,7 +42,7 @@ Use a private local filesystem with atomic rename and directory locks.
    payload does not prevent setup.
 3. Read the installed guide shown next to each task. In the example, open
    `image-config.md` and verify a known image configuration without Docker.
-4. On a later visit run `python3.11 -I /path/to/verified/spt status`. It
+4. On a later visit run `python3.12 -I /path/to/verified/spt status`. It
    rechecks all active files and prints each guide location. The first visit
    does not need to be repeated.
 
@@ -146,7 +146,7 @@ cat > "$one/components.json" <<'JSON'
   }
 }
 JSON
-python3.11 -I scripts/spt pack "$one" "$work/initial"
+python3.12 -I scripts/spt pack "$one" "$work/initial"
 
 two="$work/second"
 install -D scripts/check_runtime_mounts.py "$two/mount-probe/scripts/check_runtime_mounts.py"
@@ -162,7 +162,7 @@ cat > "$two/components.json" <<'JSON'
   }
 }
 JSON
-python3.11 -I scripts/spt pack "$two" "$work/add-on"
+python3.12 -I scripts/spt pack "$two" "$work/add-on"
 ```
 
 Transfer `initial/` first. Each delivery has a starter, launcher, pinned
@@ -206,6 +206,7 @@ the full file and the installed inventory.
 | `WRONG_CATALOG` or `TRUST_REQUIRED` | Recheck the trusted digest and the selected delivery. |
 | `MISSING_PART`, `DAMAGED_PART` or `EXTRA_PART` | Request the named part. Keep different deliveries in separate folders. |
 | `DEPENDENCY` | Request the missing version or a compatible set for all affected tasks. |
+| `PYTHON` | The selected wheels are for the CPython version in the message. Install that version and run the launcher with it. Nothing changed. |
 | `VERSION_CONFLICT` or `DOWNGRADE` | Ask for a corrected higher version or use rollback. |
 | `STALE_PLAN` or `BUSY` | Wait for the other setup, then preview again. |
 | `PRIVATE_ROOT`, `UNSAFE_PATH` or `FOREIGN_STATE` | Choose a private, user-owned directory without links. Never use a project directory as setup state. |

@@ -3,7 +3,7 @@
 Select `report-directory` and use the verified Bash array `jobs` from
 file jobs setup. In a trusted development checkout with the reporting
 environment active, run from the checkout root with
-`jobs=(python3.11 -I -B scripts/file_jobs.py)`. The examples need Bash
+`jobs=(python3.12 -I -B scripts/file_jobs.py)`. The examples need Bash
 and `jq`. Keep the input private, readable and unchanged during validation.
 Use a fresh output directory outside the input. Links and special files
 are rejected.

@@ -18,7 +18,7 @@ IDS = ("verify", "reporting", "saved-jobs", "source-search", "ghidra-reader")
 
 def test_pilot_contract_and_existing_sender_examples():
     assert delivery.pilot_ids() == IDS
-    expected = dict(zip(IDS, (8, 1, 4, 4, 15)))
+    expected = dict(zip(IDS, (8, 2, 5, 5, 15)))
     assert delivery.pilot_versions(verify_version=8, reader_version=15) == expected
     plan = delivery.plan(reversed(IDS), verify_version=8, reader_version=15)
     assert plan["format"] == "spt.delivery-plan/1" and plan["mode"] == "preview"
@@ -101,8 +101,8 @@ def test_component_version_bounds(revision):
 
 
 def test_wrong_dependency_never_becomes_a_plan(monkeypatch):
-    monkeypatch.setitem(delivery.REQUIRES, "saved-jobs", {"reporting": 2})
-    with pytest.raises(delivery.PlanError, match="saved-jobs requires reporting revision 2"):
+    monkeypatch.setitem(delivery.REQUIRES, "saved-jobs", {"reporting": 3})
+    with pytest.raises(delivery.PlanError, match="saved-jobs requires reporting revision 3"):
         delivery.plan(["saved-jobs"])
 
 
@@ -142,7 +142,7 @@ def test_cli_is_offline_read_only_and_deterministic(tree):
     assert "preview only" in human.stdout
     assert "Selected image roles: 0 | Make inventory: 21" in human.stdout
     assert "Combined media still carries all five components" in human.stdout
-    assert "Requires reporting 1" in human.stdout
+    assert "Requires reporting 2" in human.stdout
     assert snapshot() == before
 
 

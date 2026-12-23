@@ -119,7 +119,7 @@ Omitting `--operation-id` generates a new one for each report.
 "${local_run[@]}" "$image" version |
   jq -e '.result.diagnostics.report == "spt.capture-diagnostic/1" and
          .result.diagnostics.default == false'
-operation_id=$(python3.11 -I -c 'import secrets; print(secrets.token_hex(16))')
+operation_id=$(python3.12 -I -c 'import secrets; print(secrets.token_hex(16))')
 ```
 
 In the example above replace the line invoking `capture` with these

@@ -1,7 +1,7 @@
 # Choose an offline task and find the next check
 
 Start in **one received component directory** on Linux x86-64. You need
-Bash and Python 3.11. Use a normal user account. Keep your launcher,
+Bash and Python 3.12. Use a normal user account. Keep your launcher,
 component root and application data separate. No checkout, engine or
 network is needed to choose files.
 
@@ -46,7 +46,7 @@ if it differs from the default. In a fresh Bash shell run the following.
 set -euo pipefail
 read -rp 'Absolute path to retained verified spt > ' launcher
 root="$HOME/.spt"
-spt=(python3.11 -I "$launcher")
+spt=(python3.12 -I "$launcher")
 "${spt[@]}" tasks --root "$root"
 ```
 
@@ -98,7 +98,7 @@ incoming=("$media" --sha256 "$digest" --root "$root")
 Each numbered choice is evaluated on its own against the active selection.
 For a [client-only update](saved-job-components.md#update-just-the-client)
 expect the previous and incoming client versions
-and `Reuse installed reporting v1`. With no prerequisite installed, expect
+and `Reuse installed reporting v2`. With no prerequisite installed, expect
 `DEPENDENCY`. Request the compatible delivery before continuing. An update
 to a shared runtime can be blocked alone while the matching application
 and runtime together form a valid selection.
@@ -112,7 +112,7 @@ An older delivery may contain a CRLF copy of `LICENSE`. New Git exports
 use LF. Even that difference changes the file hash and can trigger
 `VERSION_CONFLICT` for the same component version. Leave the installed
 files and catalogs untouched. For a reissue ask for the original verified
-delivery. For a newer client with a compatible installed `reporting` v1,
+delivery. For a newer client with a compatible installed `reporting` v2,
 verify the approved profile digest and request the client-only update.
 Otherwise install a complete verified set in a fresh private `--root`.
 

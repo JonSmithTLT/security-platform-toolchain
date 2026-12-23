@@ -79,7 +79,7 @@ missing. It reads the lockfiles OSV Scanner finds by name (today
 `.github/ci/requirements.txt` and `requirements/frontend/package-lock.json`)
 and the pip-compile files `requirements/**/*.lock`, which pin the Python
 packages built into the images. That includes `requirements/py312/` for the
-wheelhouse and `requirements/py311/` for the wheel components. It skips
+wheelhouse and the wheel components. It skips
 `examples/`, which holds test fixtures with old pins. Findings are recorded as
 evidence; review `repo/osv-scanner/job-report.json`. A scan that did not
 complete, or a failed export, fails, for example when the database lacks an

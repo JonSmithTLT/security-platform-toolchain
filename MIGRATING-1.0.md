@@ -3,10 +3,10 @@
 This guide lists what changes for users of v0.1.2 on `main` so far:
 scanner exit codes, TruffleHog's removal from `secrets`, eight images
 replaced by file jobs, three images replaced by `qa-native`, GitNexus's
-removal with no replacement, Python 3.12 in the wheelhouse,
-`python-runtime` and Rocky 8 build images, and the Ghidra reader's changed
-results. A file job is a command that runs on ordinary files with CPython
-3.11 and the reporting wheels. It needs no container.
+removal with no replacement, Python 3.12 in the images, wheels and file
+jobs, and the Ghidra reader's changed results. A file job is a command that
+runs on ordinary files with CPython 3.12 and the reporting wheels. It needs
+no container.
 
 The guide grows as more changes land on `main`.
 
@@ -22,11 +22,11 @@ The guide grows as more changes land on `main`.
 
 Follow [choose offline file jobs](docs/tasks/file-jobs.md) to install the
 jobs you need and to get the verified Bash array `jobs`. In a trusted
-checkout, with a CPython 3.11 environment that has the reporting wheels
+checkout, with a CPython 3.12 environment that has the reporting wheels
 active, use this from the repository root instead:
 
 ```bash
-jobs=(python3.11 -I -B scripts/file_jobs.py)
+jobs=(python3.12 -I -B scripts/file_jobs.py)
 "${jobs[@]}" list
 "${jobs[@]}" convert --help
 ```
@@ -35,7 +35,7 @@ Each job writes to a new folder given by `--artifacts`. It refuses a
 folder that exists, and a folder inside its input. Set `JOB_ID` in the
 environment to name the job in its report.
 
-A host with a container engine but no CPython 3.11 can run the jobs in the
+A host with a container engine but no CPython 3.12 can run the jobs in the
 `python-runtime` image, from a trusted checkout. Set `work` to the absolute
 path of a folder for your inputs and results, and `TAG` to your tag:
 
@@ -239,8 +239,8 @@ docker build -t spt-qa-native -f images/fuzzing/Dockerfile.rocky8 .
 | v0.1.2 command | 1.0 command |
 |---|---|
 | `run-crash-triage` or `triage-crash` in `spt-crash-triage`, with `CRASH_LOG`, `CRASH_BINARY` and `CRASH_INPUT` | `triage-log --log FILE [--binary FILE --input FILE] [--repro-timeout SECONDS]` |
-| `parse-asan`, `parse-msan`, `parse-tsan`, `parse-ubsan` and `parse-valgrind` in `spt-crash-triage` | `python3.11 commands/crash_report.py LOG` in a checkout, without a container |
-| `hash-crash` in `spt-crash-triage` | `python3.11 commands/crash_report.py --hash JSON` in a checkout |
+| `parse-asan`, `parse-msan`, `parse-tsan`, `parse-ubsan` and `parse-valgrind` in `spt-crash-triage` | `python3.12 commands/crash_report.py LOG` in a checkout, without a container |
+| `hash-crash` in `spt-crash-triage` | `python3.12 commands/crash_report.py --hash JSON` in a checkout |
 | `reproduce-crash` in `spt-crash-triage`, with `REPRO_COMMAND` | `triage-log --log FILE --binary FILE --input FILE --require-repro`. It runs the program with the input as its only argument. There is no flag for another command, so put other arguments in a small script |
 | `symbolize-stack` in `spt-crash-triage` | None. It only printed the file it was given |
 | `run-replay` in `spt-replay-runner`, with `REPLAY_TARGET`, `CRASH_DIR`, `REPLAY_TIMEOUT` and `REPLAY_USE_VALGRIND` | `replay --target FILE --cases DIR [--timeout SECONDS] [--valgrind] [--baseline FILE]` |
@@ -353,17 +353,18 @@ Instead:
 Later builds added the call checks `source_calls`, `source_readiness`
 and `source_prepared`, and the `--smoke gitnexus` option of
 `"${jobs[@]}" validate`. They are removed too. If you installed
-components from a later build, `source-search` is now revision 4 and
-the `report-directory` file job is revision 4.
+components from a later build, `source-search` is now revision 5 and
+the `report-directory` file job is revision 5.
 
 ## Python 3.12
 
 **Later rows go here.** Add a row, or a section, when another
 part of `main` moves to Python 3.12, and not before.
 
-The file jobs, the wheel components and the
-[offline Python parent](docs/tasks/offline-python-runtime.md) still use
-CPython 3.11. Host commands in the guides still use `python3.11`.
+Two things still need CPython 3.11: building the Ghidra reader from source,
+and the separate MCP SDK environment of the
+[source search server](docs/tasks/source-component.md). The host checks of the
+native images still call `python3.11`.
 
 ### Wheelhouse and `python-runtime`
 
@@ -413,6 +414,42 @@ scripts that run inside one of these images:
   `distutils` module.
 - **To stay on 3.11 for now,** install the `python3.11` package with `dnf`
   in your project image, in each stage that uses it.
+
+### Delivered components and file jobs
+
+v0.1.2 had no components. For them, "Before" is an earlier build from
+`main`. The guides of the Ghidra reader and the frontend images now use
+`python3.12` on the host. The frontend images are the same as before.
+
+A Ghidra reader built from this version has a new build fingerprint and tag,
+because the manifest command in it changed. Give its component a higher
+version. It cannot
+[continue a checkpoint](docs/tasks/ghidra-recovery.md) of an earlier build, so
+finish running exports with the old image first.
+
+| Subject | Before | 1.0 |
+|---|---|---|
+| Python on the receiving machine | CPython 3.11 | CPython 3.12. Setup with another version stops with the error code `PYTHON` and writes nothing |
+| glibc on the receiving machine | 2.17 or newer | 2.28 or newer, such as Rocky Linux 8 |
+| `reporting` | Revision 1 | Revision 2, with wheels for 3.12 |
+| `runtime-wheels`, `research-wheels`, `rag-wheels` | Revision 1 | Revision 2, with wheels for 3.12 |
+| `saved-jobs` | Revision 4 or lower. Needs `reporting` 1 | Revision 5. Needs `reporting` 2 |
+| File job components | Need `reporting` 1 | Each is one revision higher and needs `reporting` 2 |
+| Base of the [offline Python parent](docs/tasks/offline-python-runtime.md) | Two inputs: the Ubuntu `spt-base` image and a Debian Python image | One input: the Rocky Linux 8 image `spt-tools-base` |
+| Type of `.md`, `.rst` and `.js` files in a `manifest.json` | Depended on the Python version and the machine | Always `text/markdown`, `text/x-rst` and `text/javascript` |
+
+- **Install Python 3.12 first.** On Rocky Linux 8, install the `python3.12`
+  and `python3.12-pip` packages with `dnf`.
+- **Install beside the old components, not over them.** Use a new folder
+  and a new environment, and keep the old ones until your checks pass. See
+  [upgrade an earlier installation](docs/tasks/file-jobs.md#upgrade-an-earlier-installation).
+- **Build the offline parent with one image.** `make python-runtime-offline`
+  reads only `OFFLINE_BASE` and `OFFLINE_BASE_ID`.
+  `scripts/build_python_runtime.py` no longer has `--python` and
+  `--python-id`.
+- **Check images that you build on the offline parent.** It has `dnf` in
+  place of `apt-get`. Its Python packages are in `/opt/spt/python`, which
+  is first on `PATH`. `/usr/bin/python3` does not have them.
 
 ## Ghidra reader results
 

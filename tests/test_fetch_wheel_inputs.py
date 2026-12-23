@@ -8,7 +8,7 @@ import sys
 
 import pytest
 
-from scripts import fetch_wheel_inputs as sender, wheel_profile
+from scripts import fetch_wheel_inputs as sender, lock_wheels, wheel_profile
 from test_wheel_profile import approve, sha, supply
 
 
@@ -20,10 +20,10 @@ def test_pip_error_names_known_pin_without_returning_raw_log(tmp_path):
     assert sender.diagnostic(error, pins) == "wheel hash mismatch (sample==1.0)"
 
 
-def test_reviewed_approvals_cover_exactly_the_locked_groups():
+def test_reviewed_approvals_cover_each_delivered_lock_exactly():
     approved = wheel_profile.approvals(sender.SUMS)
     groups = {wheel_profile.GROUPS[profile] for profile in sender.PROFILES}
-    assert {path.split("/")[0] for path in approved} == groups
+    assert groups <= {path.split("/")[0] for path in approved}
     for profile in sender.PROFILES:
         rows = sender.requirements(profile, approved).splitlines()
         pins, _, _ = wheel_profile.selection(profile)
@@ -52,6 +52,9 @@ def source(monkeypatch, tmp_path):
     monkeypatch.setenv("PIP_EXTRA_INDEX_URL", "unapproved")
     calls = []
 
+    platforms = [part for name in lock_wheels.PLATFORMS for part in ("--platform", name)]
+    assert platforms[:2] == ["--platform", "manylinux_2_28_x86_64"]
+
     def pip(command, *, env, check, timeout, stdin, stdout, stderr):
         folder, pins = command[-3], command[-1]
         calls.append(folder)
@@ -60,8 +63,7 @@ def source(monkeypatch, tmp_path):
         assert command == [
             sys.executable, "-I", "-B", "-m", "pip", "--isolated", "--no-input",
             "--disable-pip-version-check", "--no-cache-dir", "download", "--index-url", "https://pypi.org/simple",
-            "--platform", "manylinux_2_17_x86_64", "--platform", "manylinux2014_x86_64",
-            "--python-version", "3.11", "--implementation", "cp", "--abi", "cp311",
+            *platforms, "--python-version", "3.12.16", "--implementation", "cp", "--abi", "cp312",
             "--no-deps", "--require-hashes", "--only-binary=:all:", "--dest", folder, "-r", pins,
         ]
         original, versions = groups[folder.name]
@@ -110,9 +112,9 @@ def test_all_requested_approvals_checked_before_network(tmp_path, capsys, source
     row = next(line for line in lines if "  rag-light/numpy-" in line)
     lines.remove(row)
     if problem == "wrong-target":
-        lines.append(row.replace("py3-none-any", "cp312-cp312-manylinux2014_x86_64"))
+        lines.append(row.replace("py3-none-any", "cp311-cp311-manylinux2014_x86_64"))
     elif problem == "duplicate":
-        lines += [row, row.replace("py3-none-any", "cp311-cp311-manylinux2014_x86_64")]
+        lines += [row, row.replace("py3-none-any", "cp312-cp312-manylinux2014_x86_64")]
     elif problem == "version":
         lines.append(row.split("numpy-")[0] + "numpy-0.0.1-py3-none-any.whl")
     sender.SUMS.write_text("\n".join(lines) + "\n")

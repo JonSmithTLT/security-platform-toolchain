@@ -11,7 +11,7 @@ runtime=mcr.microsoft.com/playwright@sha256:eac9b0a5312cdab40ee8c2429df5bf19bffd
 pack() {
     local name=$1
     shift
-    python3.11 -B -E -s scripts/frontend_component.py pack "$name" --engine docker --version 1 \
+    python3.12 -B -E -s scripts/frontend_component.py pack "$name" --engine docker --version 1 \
         --delivery "$work/$name" "$@" | tee "$work/$name.json"
     jq -e --arg name "$name" '(.components | keys) == [$name]
         and (.components[$name].files["image.tar"].parts | length > 0)
@@ -52,7 +52,7 @@ node_sha=$(jq -er '.result.sha256' "$initial.json")
 browser_sha=$(jq -er '.result.sha256' "$addon.json")
 install -m 0600 "$initial/spt" "$work/spt"
 printf '%s  %s\n' "$launcher" "$work/spt" | sha256sum --check -
-spt=(python3.11 -I "$work/spt")
+spt=(python3.12 -I "$work/spt")
 
 change() {
     local label=$1 changes=$2 plan
@@ -143,9 +143,9 @@ jq -es '.[0].result.build == .[1].result.build and .[1].result.browser.status ==
     and (.[1].result.browser.views | length == 3)' "$saved/build-only.json" "$work/verified.json"
 
 node_dir=$(jq -er '.result.active["frontend-build"].path' "$work/installed.json")
-load=(python3.11 -B -E -s "$node_dir/scripts/frontend_component.py" load
+load=(python3.12 -B -E -s "$node_dir/scripts/frontend_component.py" load
       --engine docker --launcher "$work/spt" --root "$state")
-receiver=(python3.11 -B -E -s "$node_dir/scripts/qualify_frontend.py" --engine docker --output "$saved/build")
+receiver=(python3.12 -B -E -s "$node_dir/scripts/qualify_frontend.py" --engine docker --output "$saved/build")
 change reverted '{"frontend-browser":[1,null]}' rollback
 jq -es '.[0].result.active == .[1].result.active' "$work/installed.json" "$work/reverted.json"
 reject INACTIVE_COMPONENT "${load[@]}" frontend-browser

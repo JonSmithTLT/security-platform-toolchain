@@ -2,7 +2,9 @@
 
 After setup, use the installed directory for the task you chose. The files are
 inputs. Setup leaves your system Python, container engine and project alone.
-Use Linux x86-64, glibc 2.17 or newer and CPython 3.11 with venv and pip.
+Use Linux x86-64, glibc 2.28 or newer, such as
+Rocky Linux 8, and CPython 3.12 with venv and pip. An environment made from
+version 1 of a pack uses CPython 3.11. Keep it until the new one passes.
 
 | Component | What it gives you | First check |
 |---|---|---|
@@ -23,12 +25,12 @@ umask 077
 read -rp 'Path to verified spt launcher > ' launcher
 read -rp 'SPT installation root > ' root
 read -rp 'Component ID > ' id
-status=$(python3.11 -I -B "$launcher" status --root "$root" --json) \
+status=$(python3.12 -I -B "$launcher" status --root "$root" --json) \
     || { printf '%s\n' "$status" >&2; exit 1; }
 pack=$(jq -er --arg id "$id" '.result.active[$id].path' <<<"$status")
 case "$id" in runtime-wheels|research-wheels|rag-wheels) ;; *) exit 1 ;; esac
 envdir=$(mktemp -d "$HOME/spt-python.XXXXXXXX")
-python3.11 -I -B -m venv "$envdir"
+python3.12 -I -B -m venv "$envdir"
 py="$envdir/bin/python"
 export PIP_CONFIG_FILE=/dev/null
 "$py" -I -B -m pip --isolated --no-cache-dir --disable-pip-version-check install \
@@ -83,7 +85,7 @@ to fill gaps. This check provides neither a model nor a search service.
 For a parent build, use the matching trusted source checkout, its
 `docs/tasks/offline-python-runtime.md` instructions, a local SPT base and a
 local CPython image. The profile directory is `$pack/profile`. The source
-lock is under `$pack/requirements/py311`. Programs accepting a flat wheel
+lock is under `$pack/requirements/py312`. Programs accepting a flat wheel
 directory can use `$pack/profile/wheels` directly. Use the generated
 `profile/requirements.txt` for hashed installation.
 

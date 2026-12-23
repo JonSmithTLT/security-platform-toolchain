@@ -183,7 +183,7 @@ record schema and the counts against the checkpoint. Then it deletes
 `project/`. The following checks the parts again offline.
 
 ```bash
-python3.11 - "$work/out/temperature" <<'PY'
+python3.12 - "$work/out/temperature" <<'PY'
 import hashlib, json, sys
 from pathlib import Path
 
