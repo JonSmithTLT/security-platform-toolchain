@@ -786,8 +786,8 @@ def test_program_search_indexes_what_a_saved_program_export_writes(server):
         folder = server.tmp / f"r{revision}"
         ve.run(saved(server, folder.name, revision=revision))
         reply = search_index.add(index, folder)
-    assert reply["program"] == "weather-lab/Weather" + SELECTION["path"] and reply["state"] == "updated"
-    (program,) = search_index.programs(index)
+    assert reply["collection"] == "weather-lab/Weather" + SELECTION["path"] and reply["state"] == "updated"
+    (program,) = search_index.collections(index)
     assert program["revision"] == 4 and program["records"] == {
         kind: count["total"] for kind, count in records(folder)[0]["counts"].items() if kind in search_index.KINDS}
     assert set(program["missing"]["not_indexed"]) == set(records(folder)[0]["kinds"]) - set(search_index.KINDS)
