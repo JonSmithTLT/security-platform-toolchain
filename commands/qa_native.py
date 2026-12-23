@@ -33,6 +33,10 @@ SARIF_WRITER = ROOT / "images/result-normalizers/result-normalizers.py"
 BUILTIN_NATIVE_EXAMPLES = ROOT / "examples/qa/native"
 RPM_LIST = ROOT / "qa-native-rpms.txt"
 AFL_VERSION = ROOT / "afl-version.txt"
+TARGET_ARG_HELP = (
+    "An argument for the target; repeat it for more. @@ in one is the input file, which otherwise goes last. "
+    "Write --target-arg=-x for one that starts with a dash"
+)
 
 
 def _os_release() -> str:
@@ -61,6 +65,9 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     fuzz = subparsers.add_parser("fuzz", help="Run a bounded offline native fuzzing campaign")
     fuzz.add_argument("--engine", required=True, help="Fuzz engine (libfuzzer, afl; honggfuzz is deferred)")
     fuzz.add_argument("--target", type=Path, default=None, help="Prebuilt executable target path")
+    fuzz.add_argument(
+        "--target-arg", dest="target_args", action="append", default=[], metavar="ARG", help=TARGET_ARG_HELP,
+    )
     fuzz.add_argument("--build-source", type=Path, default=None, help="C/C++ source file to compile inside /tmp")
     fuzz.add_argument("--corpus", type=Path, default=None, help="Read-only seed corpus directory")
     fuzz.add_argument("--allow-default-seed", action="store_true", help="Write a default seed when corpus is empty")
@@ -76,6 +83,9 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     triage = subparsers.add_parser("triage-log", help="Deterministically classify a saved crash log")
     triage.add_argument("--log", type=Path, required=True, help="Saved sanitizer or Valgrind crash log")
     triage.add_argument("--binary", type=Path, default=None, help="Optional binary for reproduction check")
+    triage.add_argument(
+        "--target-arg", dest="target_args", action="append", default=[], metavar="ARG", help=TARGET_ARG_HELP,
+    )
     triage.add_argument("--input", dest="crash_input", type=Path, default=None, help="Optional input for reproduction")
     triage.add_argument(
         "--campaign", type=Path, default=None, help="Output directory of the fuzz job that found --input, to name it"
@@ -88,6 +98,9 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
     replay = subparsers.add_parser("replay", help="Replay regression cases with 1:1 per-case outcomes")
     replay.add_argument("--target", type=Path, required=True, help="Executable target binary")
+    replay.add_argument(
+        "--target-arg", dest="target_args", action="append", default=[], metavar="ARG", help=TARGET_ARG_HELP,
+    )
     replay.add_argument("--cases", type=Path, required=True, help="Directory of regression input files")
     replay.add_argument("--timeout", type=int, default=15, help="Per-case timeout in seconds")
     replay.add_argument("--valgrind", action="store_true", help="Run each case under Valgrind")
@@ -102,6 +115,9 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     fix.add_argument("--mode", choices=["deduplicate", "merge", "minimise"], required=True)
     fix.add_argument("--input", dest="inputs", type=Path, action="append", required=True)
     fix.add_argument("--target", type=Path, default=None, help="Executable target (required for minimise)")
+    fix.add_argument(
+        "--target-arg", dest="target_args", action="append", default=[], metavar="ARG", help=TARGET_ARG_HELP,
+    )
     fix.add_argument("--timeout", type=int, default=120)
     fix.add_argument("--workspace", type=Path, default=None)
     fix.add_argument("--artifacts-dir", type=Path, default=None)
@@ -258,6 +274,7 @@ def _run_job(args: argparse.Namespace) -> int:
                         heartbeat_interval=args.heartbeat_interval,
                         job_id=args.job_id,
                         findings=findings,
+                        target_args=args.target_args,
                     )
                     report["metadata"]["engine"] = campaign["engine"]
                     report["campaign"] = campaign
@@ -279,6 +296,7 @@ def _run_job(args: argparse.Namespace) -> int:
                         log_in,
                         binary_path=binary,
                         crash_input_path=crash_in,
+                        target_args=args.target_args,
                         campaign_dir=_resolve_input_path(args.campaign, workspace),
                         job_id=args.job_id,
                         repro_timeout=args.repro_timeout,
@@ -306,6 +324,7 @@ def _run_job(args: argparse.Namespace) -> int:
                         timeout_seconds=args.timeout,
                         use_valgrind=args.valgrind,
                         baseline_path=_resolve_input_path(args.baseline, workspace),
+                        target_args=args.target_args,
                         raw_dir=raw_dir,
                         evidence_dir=evidence_dir,
                         normalized_dir=normalized_dir,
@@ -339,6 +358,7 @@ def _run_job(args: argparse.Namespace) -> int:
                         input_dirs,
                         results_dir / "corpus-out",
                         target_path=target,
+                        target_args=args.target_args,
                         timeout_seconds=args.timeout,
                         raw_dir=raw_dir,
                         normalized_dir=normalized_dir,

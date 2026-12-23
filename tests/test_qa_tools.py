@@ -1541,3 +1541,167 @@ def test_qa_pipelines_conform_to_schema():
     ):
         data = yaml.safe_load((ROOT / rel).read_text(encoding="utf-8"))
         validator.validate(data)
+
+
+# A stand-in for a libFuzzer binary that is a real ELF program with its code in a shared library.
+_ELF_TARGET = """
+#include <stdio.h>
+int common(void);
+int main(int argc, char **argv) {
+    (void)argc;
+    char path[4096];
+    snprintf(path, sizeof path, "%s/kept", argv[1]);
+    FILE *f = fopen(path, "w");
+    if (f) { fputs("x", f); fclose(f); }
+    printf("stat::number_of_executed_units: %d\\n", common());
+    return 0;
+}
+"""
+
+
+def _elf_target(folder: Path, value: int, *, extra: str = "") -> Path:
+    folder.mkdir(exist_ok=True)
+    (folder / "common.c").write_text(f"int common(void) {{ return {value}; }}\n{extra}", encoding="utf-8")
+    (folder / "main.c").write_text(_ELF_TARGET, encoding="utf-8")
+    # The usual layout: the program names libcommon.so.1, which is a link to the real file.
+    subprocess.run(["gcc", "-shared", "-fPIC", "-Wl,-soname,libcommon.so.1", "common.c", "-o", "libcommon.so.1.0"],
+                   cwd=folder, check=True)
+    link = folder / "libcommon.so.1"
+    if not link.is_symlink():
+        link.symlink_to("libcommon.so.1.0")
+    if not (folder / "target").exists():
+        subprocess.run(["gcc", "main.c", "libcommon.so.1.0", "-Wl,-rpath,$ORIGIN", "-o", "target"], cwd=folder, check=True)
+    return folder / "target"
+
+
+needs_gcc = pytest.mark.skipif(not (shutil.which("gcc") and shutil.which("ldd")), reason="needs gcc and ldd")
+
+
+@needs_gcc
+def test_resume_refuses_a_changed_shared_library(tmp_path):
+    state = tmp_path / "state"
+    state.mkdir()
+    target = _elf_target(tmp_path / "build", 7)
+    program = qa_tools.hash_regular_file(target)
+    first, status = _fuzz_libfuzzer(tmp_path, "one", target, state_dir=state)
+    assert status == "success" and first["limitations"] == []
+    assert first["target_libraries"]["libcommon.so.1"] == qa_tools.hash_regular_file(
+        tmp_path / "build/libcommon.so.1.0")
+    assert any(name.startswith("libc.so") for name in first["target_libraries"])
+    # The same libraries at another path are the same campaign.
+    shutil.copytree(tmp_path / "build", tmp_path / "moved", symlinks=True)
+    again, _ = _fuzz_libfuzzer(tmp_path, "two", tmp_path / "moved/target", state_dir=state, resume=True)
+    assert again["resumed"] is True and again["limitations"] == []
+    before = (state / "campaign-state.json").read_bytes()
+
+    _elf_target(tmp_path / "build", 8)
+    assert qa_tools.hash_regular_file(target) == program
+    with pytest.raises(qa_tools.QAToolError) as changed:
+        _fuzz_libfuzzer(tmp_path, "three", target, state_dir=state, resume=True)
+    assert changed.value.code == "RESUME_MISMATCH" and str(changed.value).endswith(": libcommon.so.1 changed")
+    # A refusal leaves the campaign as it was, so the old library still resumes it.
+    assert (state / "campaign-state.json").read_bytes() == before
+    (tmp_path / "build/libcommon.so.1").unlink()
+    with pytest.raises(qa_tools.QAToolError) as missing:
+        _fuzz_libfuzzer(tmp_path, "four", target, state_dir=state, resume=True)
+    assert missing.value.code == "RESUME_MISMATCH"
+
+
+@needs_gcc
+def test_a_state_without_libraries_is_taken_over_and_says_so(tmp_path):
+    state = tmp_path / "state"
+    state.mkdir()
+    target = _elf_target(tmp_path / "build", 7)
+    _fuzz_libfuzzer(tmp_path, "one", target, state_dir=state)
+    file = state / "campaign-state.json"
+    old = json.loads(file.read_text(encoding="utf-8"))
+    del old["target_libraries"], old["target_args"]
+    file.write_text(json.dumps(old), encoding="utf-8")
+    camp, _ = _fuzz_libfuzzer(tmp_path, "two", target, state_dir=state, resume=True)
+    assert camp["resumed"] is True and "did not record the shared libraries" in camp["limitations"][0]
+    camp, _ = _fuzz_libfuzzer(tmp_path, "three", target, state_dir=state, resume=True)
+    assert camp["limitations"] == []
+
+
+def test_a_target_whose_libraries_cannot_be_listed_says_so(tmp_path):
+    state = tmp_path / "state"
+    state.mkdir()
+    camp, _ = _fuzz_libfuzzer(tmp_path, "one", _fake_libfuzzer(tmp_path, "S"), state_dir=state)
+    assert camp["target_libraries"] is None and "cannot be listed" in camp["limitations"][0]
+    # Without a state directory there is nothing to resume, so nothing to say.
+    camp, _ = _fuzz_libfuzzer(tmp_path, "two", _fake_libfuzzer(tmp_path, "T"))
+    assert camp["limitations"] == []
+
+
+def test_ldd_lines():
+    text = ("\tlinux-vdso.so.1 (0x00007ffd)\n\tliba.so => /w/my dir/liba.so (0x00007f1)\n"
+            "\tlibb.so => not found\n\t/lib64/ld-linux-x86-64.so.2 (0x00007f2)\n")
+    assert [(m["name"], m["path"]) for m in qa_tools.LDD_LINE.finditer(text)] == [
+        ("liba.so", "/w/my dir/liba.so"), ("libb.so", "not found"), (None, "/lib64/ld-linux-x86-64.so.2")]
+
+
+def test_target_command_places_the_input():
+    assert qa_tools.target_command("t", [], "in") == ["t", "in"]
+    assert qa_tools.target_command("t", ["-m", "a b"], "in") == ["t", "-m", "a b", "in"]
+    assert qa_tools.target_command("t", ["--file=@@", "-v"], "in") == ["t", "--file=in", "-v"]
+    assert qa_tools.command_text("t", ["a b"], "in") == "t 'a b' in"
+
+
+def test_target_arguments_reach_the_engine_and_the_state(tmp_path, monkeypatch):
+    seen = tmp_path / "seen"
+    target = _fake_libfuzzer(
+        tmp_path, "G", extra=f'printf "%s\\n" "$@" > "{seen}"; echo boom > "${{prefix}}crash-abc"')
+    state = tmp_path / "state"
+    state.mkdir()
+    camp, _ = _fuzz_libfuzzer(tmp_path, "one", target, state_dir=state, target_args=["--mode", "a b"])
+    assert seen.read_text(encoding="utf-8").splitlines()[-3:] == ["-ignore_remaining_args=1", "--mode", "a b"]
+    assert camp["target_args"] == ["--mode", "a b"]
+    assert camp["replay_commands"] == ["target-G crash-1-crash-abc -ignore_remaining_args=1 --mode 'a b'"]
+    with pytest.raises(qa_tools.QAToolError) as other:
+        _fuzz_libfuzzer(tmp_path, "two", target, state_dir=state, resume=True, target_args=["--mode", "c"])
+    assert other.value.code == "RESUME_MISMATCH" and "arguments ['--mode', 'a b']" in str(other.value)
+    with pytest.raises(qa_tools.QAToolError) as bad:
+        _fuzz_libfuzzer(tmp_path, "three", target, target_args=["@@"])
+    assert bad.value.code == "BAD_ARGS"
+
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    _exe(bindir / "afl-fuzz", FAKE_AFL_RESUME.replace("exit 0\n", f'printf "%s\\n" "$@" > "{seen}"\nexit 0\n'))
+    monkeypatch.setenv("PATH", f"{bindir}:/usr/bin:/bin")
+    out = tmp_path / "afl"
+    with (tmp_path / "afl.log").open("w", encoding="utf-8") as log_stream:
+        camp, _ = qa_tools.run_fuzz_native(
+            "afl", target_path=target, build_source=None, corpus_dir=None, allow_default_seed=True,
+            timeout_seconds=5, max_runs=1, raw_dir=out / "raw", evidence_dir=out / "ev",
+            normalized_dir=out / "norm", report_dir=out / "rep", log_stream=log_stream,
+            target_args=["decode", "--in=@@"],
+        )
+    assert seen.read_text(encoding="utf-8").splitlines()[-4:] == ["--", str(target), "decode", "--in=@@"]
+    (command,) = camp["replay_commands"]
+    assert command.startswith("target-G decode --in=crash-1-id_000000")
+
+
+def test_replay_and_triage_pass_target_arguments(tmp_path, monkeypatch):
+    monkeypatch.setenv("JOB_ID", "args")
+    target = tmp_path / "tool"
+    # Crashes only with the option, so a job that drops it reports "fixed".
+    _exe(target, '#!/bin/bash\n[ "$1" = "--strict" ] && [ -f "$2" ] && kill -SEGV $$\nexit 0\n')
+    cases = tmp_path / "cases"
+    cases.mkdir()
+    (cases / "a").write_bytes(b"x")
+    log = tmp_path / "crash.log"
+    log.write_text("nothing\n", encoding="utf-8")
+    for name, extra, status in (("r1", [], "fixed"), ("r2", ["--target-arg=--strict"], "still_repro")):
+        out = tmp_path / name
+        out.mkdir()
+        qa_native.main(["replay", "--target", str(target), "--cases", str(cases), "--workspace", str(tmp_path),
+                        "--artifacts-dir", str(out), *extra])
+        (path,) = out.glob("results/*/normalized/replay-result.json")
+        (entry,) = json.loads(path.read_text(encoding="utf-8"))["results"]
+        assert entry["status"] == status and entry["command"] == " ".join(["tool", *(["--strict"] if extra else []), "a"])
+    out = tmp_path / "t1"
+    out.mkdir()
+    qa_native.main(["triage-log", "--log", str(log), "--binary", str(target), "--input", str(cases / "a"), "--no-gdb",
+                    "--target-arg=--strict", "--workspace", str(tmp_path), "--artifacts-dir", str(out)])
+    triage = json.loads((out / "results/crash-triage/normalized/crash-triage.json").read_text(encoding="utf-8"))
+    assert triage["reproduction"]["status"] == "reproduced"

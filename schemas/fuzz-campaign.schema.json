@@ -14,6 +14,8 @@
     "target": { "type": "string", "minLength": 1 },
     "target_sha256": { "type": "string" },
     "target_build_id": { "type": "string", "description": "The GNU build ID of the target, or empty if it has none." },
+    "target_libraries": { "type": ["object", "null"], "additionalProperties": { "type": "string" }, "description": "The SHA-256 of each shared library that the loader maps when the target starts, by name. Empty for a static target, null if they could not be listed. A library that was not found has an empty hash. One that the target opens with dlopen is not here." },
+    "target_args": { "type": "array", "items": { "type": "string" }, "description": "The arguments of the target from --target-arg." },
     "harness": { "type": "string" },
     "compiler": { "type": "string" },
     "instrumentation": { "type": "string" },
@@ -43,7 +45,7 @@
         }
       }
     },
-    "limitations": { "type": "array", "items": { "type": "string" }, "description": "What was not read of the engine's log." },
+    "limitations": { "type": "array", "items": { "type": "string" }, "description": "What was not read of the engine's log, and what could not be checked about the target." },
     "planned_seconds": { "type": "integer", "minimum": 1, "description": "The time budget the campaign was given." },
     "engine_seconds": { "type": "number", "minimum": 0, "description": "How long the engine itself ran." },
     "ended_early": { "type": "boolean", "description": "The engine stopped by itself well before planned_seconds, without a cancellation, a run limit or libFuzzer's stop at its first finding." },
