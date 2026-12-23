@@ -77,7 +77,8 @@ services:
     volumes:
       - workspace:/workspace
       - artifacts:/artifacts
-      # A folder that import-grype-db filled. See docs/tasks/vulnerability-check.md.
+      # A folder that import-grype-db filled. Only the user who imported it can read it, so run
+      # chmod -R a+rX on it once. See docs/tasks/vulnerability-check.md.
       - ${GRYPE_DB_DIR:-./artifacts/grype-db}:/grype-db:ro
 
   yara:

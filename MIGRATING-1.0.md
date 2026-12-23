@@ -4,7 +4,8 @@ This guide lists what changes for users of v0.1.2 on `main` so far:
 scanner exit codes, TruffleHog's removal from `secrets`, eight images
 replaced by file jobs, four images replaced by `qa-native`, three Ghidra
 images replaced by `ghidra-reader`, GitNexus's
-removal with no replacement, scanner and frontend images on Rocky Linux 8,
+removal with no replacement, one scanners image in place of four, scanner and
+frontend images on Rocky Linux 8,
 Python 3.12 in the images, wheels and file jobs, and the Ghidra reader's
 changed results. A file job is a command that runs on ordinary files with
 CPython 3.12 and the reporting wheels. It needs no container.
@@ -116,9 +117,13 @@ four ran on Ubuntu 24.04. Name the check after the image:
 - `run-sbom` exits 20 when Syft fails. It exited 0 before. `component_count` is
   in its job report only for `cyclonedx-json`. Syft is 1.58.0; it was 1.4.1.
 - `make scanners` builds it. The Make targets `secrets`, `osv-scanner`,
-  `image-scanner` and `sbom` are gone. The Compose services keep their names.
+  `image-scanner` and `sbom` are gone. The Compose services keep their names, but
+  only `secrets` builds the image: run `docker compose build secrets`.
+- `run-image-scanner` and `run-sbom` exit 20 when the target folder is empty or
+  not readable in full. Both reported success before.
 
-The settings, the user (1001:1001) and the names in the reports are the same.
+The user (1001:1001), the names in the reports and the settings are the same,
+except that `GRYPE_DB_CACHE_DIR` is now `/grype-db`.
 The rest matters only if you build on this image or start other programs in it:
 
 - Install packages with `dnf`, not `apt-get`.

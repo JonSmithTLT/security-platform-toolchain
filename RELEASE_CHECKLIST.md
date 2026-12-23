@@ -71,13 +71,13 @@ Grype findings in an image (exit 10) are recorded as evidence; review
 `images/spt-<image>/grype/job-report.json`. A Grype scan that did not run
 (exit 20), for example with a database over 90 days old, fails. The database
 comes from the fetched bundle in `GRYPE_DB_BUNDLE_DIR` (default
-`data-bundles/sources/grype-db`), which must be there. The import needs about
+`$DATA_DIR/grype-db`), which must be there. The import needs about
 4.3 GB of temporary space.
 The secret scan reads a clean export of `HEAD` with `.github/ci/gitleaks.toml`.
 Findings are recorded as evidence; review `repo/secrets/job-report.json` and
 the redacted report before sign-off. A scan that did not complete fails.
 The OSV scan reads the same export, with the OSV database in `OSV_DB_DIR`
-(default `data-bundles/sources/osv`). It is skipped when that folder is
+(default `$DATA_DIR/osv`). It is skipped when that folder is
 missing. It reads the lockfiles OSV Scanner finds by name (today
 `.github/ci/requirements.txt` and `requirements/frontend/package-lock.json`)
 and the pip-compile files `requirements/**/*.lock`, which pin the Python
@@ -139,6 +139,8 @@ Expected result:
 - OSV offline DBs are present.
 - GitHub Advisory Database is present only when
   `INCLUDE_GITHUB_ADVISORY_DB=1` or `make data-fetch-full` is used.
+- The Grype database is present in `grype-db`. The functional smoke test and the
+  release evidence need it, and it must be less than 90 days old.
 - YARA, Semgrep, and CodeQL data are present.
 
 ## 3. Build And Validate Images

@@ -54,6 +54,7 @@ jq -e '[.components[] | select(.name == "requests" and .version == "2.31.0")] | 
 run syft-table 0 'has("component_count") | not' -e SBOM_FORMAT=syft-table
 grep -qE '^requests +2\.31\.0 +python' "$work/out/syft-table/sbom/sbom.syft-table" \
     || fail "syft-table: requests 2.31.0 is not in the table"
+run empty 20 '.reason | test("target folder is empty")' -e TARGET_REPO=/mnt
 # Offline, an image name cannot be read. The job must say so and leave no list.
 run no-such-target 20 '.reason | test("^syft failed")' -e TARGET_REPO=registry.invalid/none:1
 [[ -z $(find "$work/out/no-such-target/sbom" -type f) ]] || fail "no-such-target: a failed run left a list"

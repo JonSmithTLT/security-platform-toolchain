@@ -12,8 +12,8 @@ TAG="${TAG:-latest}"
 IMAGES="${IMAGES:-}"
 OUT_DIR="${RELEASE_EVIDENCE_DIR:-artifacts/release-evidence/${TAG}}"
 STRICT_RELEASE_EVIDENCE="${STRICT_RELEASE_EVIDENCE:-0}"
-OSV_DB_DIR="${OSV_DB_DIR:-data-bundles/sources/osv}"
-GRYPE_DB_BUNDLE_DIR="${GRYPE_DB_BUNDLE_DIR:-data-bundles/sources/grype-db}"
+OSV_DB_DIR="${OSV_DB_DIR:-${DATA_DIR:-data-bundles/sources}/osv}"
+GRYPE_DB_BUNDLE_DIR="${GRYPE_DB_BUNDLE_DIR:-${DATA_DIR:-data-bundles/sources}/grype-db}"
 SCANNERS="${REGISTRY}/spt-scanners:${TAG}"
 
 if [[ -z "${IMAGES}" ]]; then
@@ -76,7 +76,7 @@ run_evidence() {
 docker_sock_args=()
 if [[ -S /var/run/docker.sock ]]; then
     # The scanners run as spt, which must be in the socket's group to read an image.
-    docker_sock_args=(-v /var/run/docker.sock:/var/run/docker.sock --group-add "$(stat -c %g /var/run/docker.sock)")
+    docker_sock_args=(-v /var/run/docker.sock:/var/run/docker.sock --group-add "$(stat -Lc %g /var/run/docker.sock)")
 fi
 
 printf 'SPT release evidence collector\n'

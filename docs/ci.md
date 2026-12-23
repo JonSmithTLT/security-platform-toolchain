@@ -160,8 +160,8 @@ before 2.32.0, in the layout that the data bundle fetcher writes, with its
 
 - a `requirements.txt` with `requests==2.31.0` gives 0, and the CycloneDX list
   and the table both name that version;
-- an image name, which cannot be read offline, gives 20 and a reason, and
-  leaves no list.
+- an empty folder, and an image name, which cannot be read offline, each give 20
+  and a reason. A failed run leaves no list.
 
 **Image scanner**, from [`qualify-image-scanner.sh`](../.github/ci/qualify-image-scanner.sh).
 It first fetches the current Grype database and imports it with

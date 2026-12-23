@@ -53,6 +53,10 @@ Offline it exits 20.
 The job report has the same code in `exit_code`. In v0.1.2 the command exited 0
 also when Syft failed, with `"status": "failure"`.
 
+It also exits 20 when the target folder is empty, as when nothing is mounted, or
+holds a file or folder that the user cannot read, because the list would be
+incomplete. Run it with `--user` as the owner of the files.
+
 - `component_count` is in the job report only for `cyclonedx-json`.
 - A static library, or a shared library built from one, lists no packages and
   still gives `"status": "success"` with 0 components. Keep a

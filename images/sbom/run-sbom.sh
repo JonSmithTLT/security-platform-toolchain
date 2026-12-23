@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # images/sbom/run-sbom.sh
 # Generates an SBOM using Syft in the requested format.
+# Exit codes: 0 wrote the list, 20 did not.
 
 set -euo pipefail
 # shellcheck source=/usr/local/lib/spt/logging.sh
@@ -13,7 +14,9 @@ source /usr/local/lib/spt/logging.sh
 SBOM_DIR="${ARTIFACTS_DIR}/sbom"
 RESULTS_DIR="${ARTIFACTS_DIR}/results/sbom"
 RAW_DIR="${RESULTS_DIR}/raw"
-mkdir -p "${SBOM_DIR}" "${RAW_DIR}" "${ARTIFACTS_DIR}/logs"
+LOG_FILE="${ARTIFACTS_DIR}/logs/sbom.log"
+RESULT="${RESULTS_DIR}/tool-result.json"
+START_TIME=$(date +%s)
 
 # Derive a sensible file extension
 case "${SBOM_FORMAT}" in
@@ -23,68 +26,87 @@ case "${SBOM_FORMAT}" in
     spdx-tag-value) EXT=spdx.tv        ;;
     *)              EXT="${SBOM_FORMAT}";;
 esac
-
 SBOM_FILE="${SBOM_DIR}/sbom.${EXT}"
-START_TIME=$(date +%s)
-LOG_FILE="${ARTIFACTS_DIR}/logs/sbom.log"
-RESULT="${RESULTS_DIR}/tool-result.json"
-# Never leave results from an earlier run in place.
-rm -f -- "${SBOM_FILE}" "${RAW_DIR}/${SBOM_FILE##*/}" "${RESULT}" "${LOG_FILE}" "${ARTIFACTS_DIR}/job-report.json"
+
+# report STATUS EXIT_CODE REASON [JOB_REPORT_OPTION...]
+report() {
+    local status=$1 code=$2 reason=$3
+    shift 3
+    jq -n --arg target "${TARGET_REPO}" --arg reason "${reason}" '
+        {schema_version: "1.0.0", tool: "sbom", target: $target,
+         summary: {total: 0, critical: 0, high: 0, medium: 0, low: 0, info: 0}, findings: []}
+        + (if $reason == "" then {} else {status: "error", reason: $reason} end)' > "${RESULT}" || return
+    emit-job-report \
+        --tool sbom \
+        --status "${status}" \
+        --results-file "${RESULT}" \
+        --extra "duration_seconds=$(( $(date +%s) - START_TIME ))" \
+        --extra "exit_code=${code}" \
+        --extra-string "sbom_format=${SBOM_FORMAT}" \
+        "$@"
+}
+
+not_scanned() {
+    log_error "No list: $1"
+    set +e
+    rm -f -- "${SBOM_DIR}"/sbom.* "${RAW_DIR}"/sbom.*
+    report error 20 "$1" --extra-string "reason=$1" || log_error "Could not write the job report"
+    exit 20
+}
+
+# An unexpected stop means there is no list to trust: exit 20.
+on_exit() {
+    local rc=$?
+    trap - EXIT
+    if (( rc != 0 && rc != 20 )); then
+        not_scanned "the wrapper stopped unexpectedly with exit code ${rc}"
+    fi
+    exit "${rc}"
+}
+trap on_exit EXIT
+
+mkdir -p "${SBOM_DIR}" "${RAW_DIR}" "${ARTIFACTS_DIR}/logs"
+# Never leave a list from an earlier run in place, in any format.
+rm -f -- "${SBOM_DIR}"/sbom.* "${RAW_DIR}"/sbom.* "${RESULT}" "${LOG_FILE}" "${ARTIFACTS_DIR}/job-report.json"
 
 log_info "Generating SBOM"
 log_info "  Target : ${TARGET_REPO}"
 log_info "  Format : ${SBOM_FORMAT}"
 log_info "  Output : ${SBOM_FILE}"
 
-# Exit 0 when Syft wrote the list, and 20 when it did not, as for the other scanners.
-STATUS=success
-EXIT_CODE=0
-REASON=""
+# A folder that is empty, or that this user cannot read in full, would look like a
+# complete list: Syft only warns about it.
+FOLDER="${TARGET_REPO#dir:}"
+if [[ -d "${FOLDER}" ]]; then
+    if [[ ! -r "${FOLDER}" || ! -x "${FOLDER}" ]]; then
+        not_scanned "target folder is not readable: ${FOLDER} (run with --user as its owner)"
+    elif [[ -z "$(find "${FOLDER}" -mindepth 1 -maxdepth 1 -print -quit)" ]]; then
+        not_scanned "target folder is empty: ${FOLDER} (is anything mounted there?)"
+    fi
+    UNREADABLE=$({ find "${FOLDER}" \( -type d \( ! -readable -o ! -executable \) -o -type f ! -readable \) \
+        -printf . 2> /dev/null || true; } | wc -c)
+    if (( UNREADABLE > 0 )); then
+        not_scanned "${UNREADABLE} files or folders in ${FOLDER} are not readable (run with --user as their owner)"
+    fi
+fi
+
 set +e
 syft "${TARGET_REPO}" --output "${SBOM_FORMAT}=${SBOM_FILE}" 2>&1 | tee "${LOG_FILE}"
 SYFT_RC=${PIPESTATUS[0]}
 set -e
 if (( SYFT_RC != 0 )); then
-    REASON="syft failed with exit code ${SYFT_RC} (see logs/sbom.log)"
+    not_scanned "syft failed with exit code ${SYFT_RC} (see logs/sbom.log)"
 elif [[ ! -s "${SBOM_FILE}" ]]; then
-    REASON="syft wrote no list (see logs/sbom.log)"
+    not_scanned "syft wrote no list (see logs/sbom.log)"
 fi
 
 COMPONENTS=()
-if [[ -z "${REASON}" && "${SBOM_FORMAT}" == cyclonedx-json ]]; then
-    COMPONENT_COUNT=$(jq '.components // [] | length' "${SBOM_FILE}" 2>/dev/null || true)
-    if [[ "${COMPONENT_COUNT}" =~ ^[0-9]+$ ]]; then
-        log_info "Components: ${COMPONENT_COUNT}"
-        COMPONENTS=(--extra "component_count=${COMPONENT_COUNT}")
-    else
-        REASON="syft wrote an unreadable list"
-    fi
+if [[ "${SBOM_FORMAT}" == cyclonedx-json ]]; then
+    COUNT=$(jq '.components // [] | length' "${SBOM_FILE}" 2>/dev/null || true)
+    [[ "${COUNT}" =~ ^[0-9]+$ ]] || not_scanned "syft wrote an unreadable list"
+    log_info "Components: ${COUNT}"
+    COMPONENTS=(--extra "component_count=${COUNT}")
 fi
-
-if [[ -n "${REASON}" ]]; then
-    STATUS=error
-    EXIT_CODE=20
-    log_error "${REASON}"
-    rm -f -- "${SBOM_FILE}"
-else
-    cp -- "${SBOM_FILE}" "${RAW_DIR}/${SBOM_FILE##*/}"
-fi
-
-jq -n --arg target "${TARGET_REPO}" --arg reason "${REASON}" '
-    {schema_version: "1.0.0", tool: "sbom", target: $target,
-     summary: {total: 0, critical: 0, high: 0, medium: 0, low: 0, info: 0}, findings: []}
-    + (if $reason == "" then {} else {status: "error", reason: $reason} end)' > "${RESULT}"
-
-DURATION=$(( $(date +%s) - START_TIME ))
-emit-job-report \
-    --tool sbom \
-    --status "${STATUS}" \
-    --results-file "${RESULT}" \
-    --extra "duration_seconds=${DURATION}" \
-    --extra "exit_code=${EXIT_CODE}" \
-    ${COMPONENTS[@]+"${COMPONENTS[@]}"} \
-    ${REASON:+--extra-string "reason=${REASON}"} \
-    --extra "sbom_format=${SBOM_FORMAT}"
-
-log_info "SBOM generation finished (${STATUS}) in ${DURATION}s"
-exit "${EXIT_CODE}"
+cp -- "${SBOM_FILE}" "${RAW_DIR}/${SBOM_FILE##*/}"
+report success 0 "" "${COMPONENTS[@]}"
+log_info "SBOM written"

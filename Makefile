@@ -495,7 +495,7 @@ release-ledger-summary: ## Print a noninteractive release ledger summary
 	@python3 scripts/release-ledger-tui.py --summary --tag "$(TAG)" --ledger "$(RELEASE_LEDGER)" --bundle-dir "$(BUNDLE_DIR)" --data-bundle-dir "$(DATA_BUNDLE_DIR)"
 
 release-evidence: ## Collect SBOMs, scans, inventories, and manifests for built images
-	@REGISTRY="$(REGISTRY)" TAG="$(TAG)" IMAGES="$(IMAGES)" bash scripts/collect-release-evidence.sh
+	@REGISTRY="$(REGISTRY)" TAG="$(TAG)" IMAGES="$(IMAGES)" DATA_DIR="$(DATA_DIR)" bash scripts/collect-release-evidence.sh
 
 release-provenance: ## Generate SLSA-style provenance predicates for built images
 	@python3 scripts/release-provenance.py \

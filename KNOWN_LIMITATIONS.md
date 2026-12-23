@@ -105,7 +105,7 @@ distribution.
   with `--only-fixed --fail-on` as in
   [Check a build image for fixes offline](docs/tasks/vulnerability-check.md).
 - `run-image-scanner` exits 0 when Grype finds no packages, for example
-  in an empty folder. It cannot tell that from a clean scan.
+  in a folder with only source files. It cannot tell that from a clean scan.
 - The Grype database must come across once a month. `run-image-scanner`
   warns when it is over 35 days old and does not scan (exit 20) when it is over
   90 days old. The scanners image has no database of its own. The warning is the

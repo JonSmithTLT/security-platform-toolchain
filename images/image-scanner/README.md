@@ -63,8 +63,12 @@ read `results.summary` and `results.fixable`, or run Grype directly with
 [guide](../../docs/tasks/vulnerability-check.md#run-the-check) does.
 `GRYPE_FAIL_ON_SEVERITY` does not change the exit code or the status.
 
-A target in which Grype finds no packages also gives 0: an empty folder, or
-files with static libraries only. Grype reports no matches, and the wrapper
+An empty target folder, as when nothing is mounted, gives 20. So does a folder
+that holds a file or folder the user cannot read: run with `--user` as the owner
+of the files.
+
+A target in which Grype finds no packages gives 0, for example files with static
+libraries only. Grype reports no matches, and the wrapper
 cannot tell that from a clean scan.
 
 The image gives 20 when the database is too old, missing or has no readable

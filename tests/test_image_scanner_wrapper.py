@@ -66,6 +66,7 @@ def scan(tmp_path, installed):
     (fake / "grype").chmod(0o700)
     target = tmp_path / "target"
     target.mkdir()
+    (target / "requirements.txt").write_text("requests==2.31.0\n", encoding="utf-8")
     out = tmp_path / "out"
     calls = tmp_path / "calls.log"
     db = tmp_path / "db"
@@ -457,6 +458,24 @@ def test_results_from_an_earlier_run_are_not_reused(scan):
     assert not raw.exists()
     proc, job, _, _ = scan(FAKE_DB_STATUS="none")
     assert proc.returncode == 20 and not (raw.parent / "grype-db-status.json").exists()
+
+
+def test_an_empty_folder_is_not_a_clean_scan(scan, tmp_path):
+    (tmp_path / "empty").mkdir()
+    proc, job, _, calls = scan(IMAGE_SCAN_TARGET=str(tmp_path / "empty"))
+    assert proc.returncode == 20 and "target folder is empty" in job["reason"]
+    assert calls == []
+
+
+@pytest.mark.skipif(sys.platform != "linux" or os.geteuid() == 0, reason="needs paths the test user cannot read")
+@pytest.mark.parametrize("prefix", ["", "dir:"])
+def test_an_unreadable_folder_is_not_a_clean_scan(scan, prefix):
+    private = scan.target / "private"
+    private.mkdir(mode=0)
+    proc, job, _, calls = scan(IMAGE_SCAN_TARGET=f"{prefix}{scan.target}")
+    private.chmod(0o700)
+    assert proc.returncode == 20 and "1 files or folders" in job["reason"] and "not readable" in job["reason"]
+    assert calls == []
 
 
 def test_an_unexpected_stop_is_did_not_scan(scan, installed, tmp_path):
