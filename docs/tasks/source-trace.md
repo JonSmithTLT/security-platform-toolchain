@@ -132,6 +132,8 @@ could not be used, `coverage.build_problem` says why.
   with `sure: false`, or a line under `gaps`.
 - Code that walks past the end of one field into the next one, such as a
   `memcpy` to `&s.a` that is longer than `a`, counts as a use of `a` only.
+- A write to what lies behind a header, such as `memcpy(&h[1], data, n)`, can count
+  as a change of the header.
 - `((struct link *)p)->next = 0` counts as a change of `struct link`, not of
   the structure that `p` really points at.
 - What a macro leaves out is not listed. If a hook is empty everywhere in the

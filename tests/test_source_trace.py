@@ -606,6 +606,16 @@ def test_an_index_behind_a_known_pointer_is_no_gap(tmp_path):
         assert places(answer) == [line] and not answer["gaps"], name
 
 
+def test_one_moved_pointer_leaves_the_other_objects_sure(tmp_path):
+    where = project(tmp_path / "app", {"a.c": (
+        "struct m { int n; int p; };\nstruct m g1, g2;\nvoid *pool;\nvoid init(struct m *m) { m->n = 0; }\n"
+        "void wipe(void *p) { memset(p, 0, 4); }\nvoid f(int i, struct m *b) {\n init((struct m *)pool + i); init(&g1);\n"
+        " wipe(&g1); wipe((char *)&g2 + 4);\n memset((struct m *)pool + i, 0, sizeof *b);\n}\n")})
+    assert [seen(site)[0] for site in result(where, name="g1.n")["sites"]] == ["4", "5", "9?"]
+    assert [seen(site)[0] for site in result(where, name="g2.n")["sites"]] == ["4?", "5?", "9?"]
+    assert [seen(site)[0] for site in result(where, name="struct m.n")["sites"]] == ["4", "5", "9"]
+
+
 def test_a_table_of_a_type_is_a_first_value(tmp_path):
     where = project(tmp_path / "app", {"a.c": "struct cmd { char *n; int ar; };\nstruct cmd cmds[] = {\n { \"a\", 1 } };\n"})
     answer = trace(where, name="struct cmd.ar")
@@ -717,8 +727,12 @@ def test_many_objects_of_one_type_stay_cheap(tmp_path):
     ("struct s.x", {"a.c": 'struct { char *n; int at; } opts[] = { { "x", offsetof(struct s, x) } };\n'}),
     ("struct s.x", {"a.c": "void f(void *k, struct s *p) { FreeRTOS_recv(k, p, sizeof *p, 0); }\n"}),
     ("struct s.x", {"a.c": "void f(void *q) { lib(((struct s *)q)); }\n", "b.c": "void f(struct s *p) { p->#x = 1; }\n"}),
+    ("ev", {"a.c": "struct epoll_event ev[4];\nvoid f(int i) { ev[i].data.fd = 1; }\n"}),
+    ("struct loop.ev", {"a.c": "struct loop { struct epoll_event ev[4]; };\nvoid f(struct loop *l, int i) { l->ev[i].data.fd = 1; }\n"}),
+    ("id", {"a.c": "static uuid_t id;\nvoid f(void) { id[0] |= 1; }\n"}),
 ], ids=["table", "lost", "deep", "unreadable", "branches", "grammar", "assembler", "asm", "iovec", "library", "c++", "utf-16",
-        "macro", "made-up", "offset", "freertos", "damaged"])
+        "macro", "made-up", "offset", "freertos", "damaged",
+        "library array", "library field", "library typedef"])
 def test_a_use_that_was_not_followed_is_never_empty(tmp_path, name, files):
     answer = trace(project(tmp_path / "app", {**files, "a.c": START + files["a.c"]}), name=name)
     assert answer["status"] in ("ok", "unknown") and answer["result"]["gaps"], answer

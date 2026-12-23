@@ -2395,8 +2395,7 @@ class Walker:
         if chain is None:
             return
         root, steps = chain
-        if arg[0] == "binary" and arg[3][0] == "number" and steps[-1:] != (("+",),):
-            steps += (("+",),)
+        steps += self.moved(arg, steps)
         kinds = [step[0] for step in steps if step[0] != "as"]
         if kinds[-1:] != ["&"]:
             self.access("pass", (root, steps + (("*",),)), token, callee=name or "a function pointer", arg=index)
@@ -2511,8 +2510,7 @@ class Walker:
                 return ("type", node[1]), ()
             if node[1][1][:1] != ("*",):
                 return base
-            moved = (("+",),) if node[2][0] == "binary" and base[1][-1:] != (("+",),) else ()
-            return base[0], base[1] + moved + (("as", node[1]),)
+            return base[0], base[1] + self.moved(node[2], base[1]) + (("as", node[1]),)
         if kind == "step":
             return self.chain(node[2])
         if kind == "call":
@@ -2537,9 +2535,7 @@ class Walker:
         """What a pointer expression can be: ("&", chain), ("=", chain), or None for unknown."""
         kind = node[0]
         if kind == "cast":
-            moved = node[2][0] == "binary" and node[1][1][:1] == ("*",)
-            return [(how, (chain[0], chain[1] + (("+",),))) if moved and how == "=" and chain[1][-1:] != (("+",),) else
-                    (how, chain) for how, chain in found] if None not in (found := self.values(node[2])) else found
+            return self.values(node[2])
         if kind == "cond":
             return [*self.values(node[2]), *self.values(node[3])]
         if kind == "comma":
@@ -2553,8 +2549,14 @@ class Walker:
             return [("&", chain) if chain else None]
         if kind in ("name", "member", "index", "unary", "call", "binary", "step"):
             chain = self.chain(node)
-            return [("=", chain) if chain else None]
+            return [("=", (chain[0], chain[1] + self.moved(node, chain[1]))) if chain else None]
         return [None]
+
+    @staticmethod
+    def moved(node, steps):
+        """The step for a pointer that is moved by a fixed number, as in header + 1, which is behind the object."""
+        fixed = node[0] == "binary" and node[1] in "+-" and node[3][0] == "number"
+        return (("+", 1),) if fixed and (not steps or steps[-1][0] != "+") else ()
 
     def positions(self, node, where=()):
         """Names in an initializer with their place in it, for tables of function pointers."""
