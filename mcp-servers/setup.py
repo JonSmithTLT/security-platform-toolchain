@@ -110,21 +110,25 @@ def helper(home):
     return f'type "{path}"' if os.name == "nt" else "cat " + "'" + path.replace("'", "'\\''") + "'"
 
 
-def claude_entries(home, urls):
-    """What Claude Code has for these servers now. Refuse an entry that this script did not write."""
-    folder = os.environ.get("CLAUDE_CONFIG_DIR")
-    path = Path(folder or Path.home()) / ".claude.json"
+def claude_entries():
+    """The servers that Claude Code has for this user, or none when it has no settings yet."""
+    chosen = os.environ.get("CLAUDE_CONFIG_DIR")
+    # Claude Code still prefers the file of its older versions where there is one.
+    older = Path(chosen or Path.home() / ".claude") / ".config.json"
+    path = older if older.exists() else Path(chosen or Path.home()) / ".claude.json"
     try:
-        entries = json.loads(path.read_text(encoding="utf-8")).get("mcpServers", {})
+        entries = json.loads(path.read_text(encoding="utf-8-sig") or "{}").get("mcpServers", {})
     except FileNotFoundError:
         return {}
     except (ValueError, AttributeError):
         raise Failure(f"{path} cannot be read as JSON.") from None
-    found = {name: entries[name] for name in urls if name in entries} if isinstance(entries, dict) else {}
-    for name, entry in found.items():
-        if type(entry) is not dict or entry.get("headersHelper") != helper(home):
-            raise Failure(f"Claude Code already has its own entry for {name}. Rename or remove it, then run this again.")
-    return found
+    return entries if isinstance(entries, dict) else {}
+
+
+def ours(entry):
+    """Whether this script wrote an entry of Claude Code, perhaps for another settings folder or port."""
+    return (type(entry) is dict and re.fullmatch(r"http://127\.0\.0\.1:\d+/mcp", str(entry.get("url"))) is not None
+            and re.fullmatch(r"""(cat '|type ").*headers\.json['"]""", str(entry.get("headersHelper"))) is not None)
 
 
 def claude(home, urls):
@@ -132,24 +136,30 @@ def claude(home, urls):
     program = shutil.which("claude")
     if not program:
         return False
-    def add(name, config):
-        return subprocess.run([program, "mcp", "add-json", "--scope", "user", name, json.dumps(config)],
-                              capture_output=True, text=True)
-
-    entries = claude_entries(home, urls)
+    entries = claude_entries()
     for name, url in urls.items():
         old = entries.get(name)
+        if name in entries and not ours(old):
+            raise Failure(f"it already has an entry of your own for {name}, which was not changed. "
+                          "Rename or remove it, then run this again.")
+        plain = {"type": "http", "url": url, "headersHelper": helper(home)}
         # Keep what you added to the entry, such as a timeout.
-        config = (old or {}) | {"type": "http", "url": url, "headersHelper": helper(home)}
+        config = (old or {}) | plain
         if old == config:
             continue
         if old:
             subprocess.run([program, "mcp", "remove", "--scope", "user", name], capture_output=True)
-        done = add(name, config)
-        if done.returncode:
-            if old:
-                add(name, old)
-            raise Failure(f"Claude Code did not accept {name}: {done.stderr.strip() or done.stdout.strip()}")
+        problem = None
+        for attempt in (config, plain) if config != plain else (plain,):
+            done = subprocess.run([program, "mcp", "add-json", "--scope", "user", name, json.dumps(attempt)],
+                                  capture_output=True, text=True)
+            if done.returncode == 0:
+                break
+            problem = problem or done.stderr.strip() or done.stdout.strip()
+        else:
+            raise Failure(f"it has no entry for {name} now, because it did not accept one: {problem}")
+        if problem:
+            print(f"Claude Code did not accept what was added to its entry for {name}, so that is gone: {problem}")
     return True
 
 
@@ -164,7 +174,8 @@ def codex_text(text, name, url, header):
             body = re.sub(rf"^{key} = .*$", lambda _: f"{key} = {value}", body, flags=re.MULTILINE)
         text = text[:table.start()] + body + text[table.end():]
     elif name in before.get("mcp_servers", {}):
-        raise Failure(f"Codex already has its own entry for {name}. Rename or remove it, then run this again.")
+        raise Failure(f"it already has an entry of your own for {name}, which was not changed. "
+                      "Rename or remove it, then run this again.")
     else:
         lines = [f"[mcp_servers.{name}]", MARK, *(f"{key} = {value}" for key, value in values.items()),
                  f"tool_timeout_sec = {TIMEOUT}"]
@@ -181,31 +192,22 @@ def codex_text(text, name, url, header):
     return text
 
 
-def codex_settings(home, urls, header):
-    """Return Codex's settings file, its text now and its new text, or None without Codex."""
+def codex(home, urls):
+    """Add or update the servers in Codex's settings."""
     folder = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
     if not folder.is_dir() and not shutil.which("codex"):
-        return None
+        return False
     path = folder / "config.toml"
     original = text = path.read_text(encoding="utf-8") if path.exists() else ""
+    header = json.loads((home / "headers.json").read_text(encoding="utf-8"))["Authorization"]
     try:
         for name, url in urls.items():
             text = codex_text(text, name, url, header)
     except (ValueError, TypeError, KeyError, AttributeError) as exc:
         raise Failure(f"{path} was not changed, because this script cannot add {name} to it safely ({exc}). Add it "
                       f"yourself: url {url} and the header in {home / 'headers.json'}.") from None
-    return path, original, text
-
-
-def codex(home, urls):
-    """Add or update the servers in Codex's settings."""
-    header = json.loads((home / "headers.json").read_text(encoding="utf-8"))["Authorization"]
-    settings = codex_settings(home, urls, header)
-    if settings is None:
-        return False
-    path, original, text = settings
     if text != original:
-        path.parent.mkdir(mode=0o700, exist_ok=True)
+        folder.mkdir(mode=0o700, parents=True, exist_ok=True)
         # Follow a link, so that a config file kept elsewhere is updated and not replaced.
         write(path.resolve(), text)
     return True
@@ -227,11 +229,6 @@ def main(argv=None):
     try:
         if not shutil.which("docker"):
             raise Failure("Docker is not installed, or not on your PATH.")
-        if not args.no_clients:
-            # Refuse a client that cannot be set up now, before the token or a server changes.
-            if shutil.which("claude"):
-                claude_entries(home, urls)
-            codex_settings(home, urls, "Bearer check")
         configure(home, args)
         start(home)
         print("Running, and started again by Docker when needed:")
@@ -240,13 +237,19 @@ def main(argv=None):
         if args.no_clients:
             print(f"Clients were not changed. They send the header in {home / 'headers.json'}.")
             return 0
-        for title, register in (("Claude Code", claude), ("Codex", codex)):
-            print(f"{title}: " + ("set up. Start a new session to use the servers." if register(home, urls)
-                                 else "not found on this machine, so not set up."))
     except (Failure, OSError) as exc:
         print(f"Setup stopped: {exc}", file=sys.stderr)
         return 1
-    return 0
+    failed = False
+    # A problem with one client must not leave the other one with an old token or port.
+    for title, register in (("Claude Code", claude), ("Codex", codex)):
+        try:
+            print(f"{title}: " + ("set up. Start a new session to use the servers." if register(home, urls)
+                                 else "not found on this machine, so not set up."))
+        except (Failure, OSError) as exc:
+            failed = True
+            print(f"{title}: NOT set up: {exc}", file=sys.stderr)
+    return int(failed)
 
 
 if __name__ == "__main__":

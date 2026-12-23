@@ -96,21 +96,29 @@ def test_variables_of_the_shell_do_not_change_the_servers(home, monkeypatch):
     assert not [name for name in seen[0] if name.startswith(("COMPOSE_", "SPT_"))] and seen[0]["DOCKER_HOST"] == "x"
 
 
-@pytest.mark.parametrize("client", ["claude", "codex"])
-def test_a_client_that_cannot_be_set_up_stops_the_setup_before_any_change(home, tmp_path, monkeypatch, capsys, client):
-    setup.configure(home, options(home))
-    before = {path.name: path.read_text() for path in home.iterdir()}
+@pytest.mark.parametrize("client", ["claude", "codex", "locked"])
+def test_a_problem_with_one_client_leaves_the_other_one_up_to_date(home, tmp_path, monkeypatch, capsys, client):
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
-    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex"))
+    (tmp_path / "codex").mkdir()
     if client == "claude":
         (tmp_path / ".claude.json").write_text('{"mcpServers": {"spt-source": {"type": "http", "url": "x"}}}')
+    elif client == "codex":
+        (tmp_path / "codex/config.toml").write_text('[mcp_servers.spt-source]\nurl = "x"\n')
     else:
-        (tmp_path / "config.toml").write_text('[mcp_servers.spt-source]\nurl = "x"\n')
+        (tmp_path / "codex/config.toml").symlink_to(tmp_path / "gone/config.toml")
+    commands = []
     monkeypatch.setattr(setup.shutil, "which", lambda name: name)
-    monkeypatch.setattr(setup.subprocess, "run", lambda *_, **__: pytest.fail("Nothing may run."))
-    assert setup.main(["--projects", str(tmp_path / "code"), "--home", str(home), "--new-token"]) == 1
-    assert "own entry" in capsys.readouterr().err
-    assert {path.name: path.read_text() for path in home.iterdir()} == before
+    monkeypatch.setattr(setup.subprocess, "run", lambda command, **_: commands.append(command)
+                        or subprocess.CompletedProcess(command, 0, "", ""))
+    assert setup.main(["--projects", str(tmp_path / "code"), "--home", str(home)]) == 1
+    out, errors = capsys.readouterr()
+    assert errors.count("NOT set up") == 1 and errors.startswith("Claude" if client == "claude" else "Codex")
+    assert out.count("set up. Start") == 1
+    if client == "claude":
+        assert (home / "token").read_text().strip() in (tmp_path / "codex/config.toml").read_text()
+    else:
+        assert commands[-1][:3] == ["claude", "mcp", "add-json"]
 
 
 def test_a_folder_that_cannot_work_is_refused(home, tmp_path):
@@ -226,7 +234,7 @@ def test_codex_settings_with_an_own_entry_are_not_touched(home, tmp_path, monkey
     monkeypatch.setenv("CODEX_HOME", str(tmp_path))
     path = tmp_path / "config.toml"
     path.write_text(f'{header}\nurl = "http://elsewhere"\n')
-    with pytest.raises(setup.Failure, match="own entry"):
+    with pytest.raises(setup.Failure, match="of your own"):
         setup.codex(home, URLS)
     assert path.read_text() == f'{header}\nurl = "http://elsewhere"\n'
 
@@ -263,7 +271,7 @@ def test_claude_gets_the_token_file_and_not_the_token(home, tmp_path, monkeypatc
     commands.clear()
     for own in ({"type": "http", "url": "http://elsewhere"}, dict(entry, headersHelper="cat ~/work/headers.json"), "x"):
         settings.write_text(json.dumps({"mcpServers": {"spt-source": own}}))
-        with pytest.raises(setup.Failure, match="own entry"):
+        with pytest.raises(setup.Failure, match="of your own"):
             setup.claude(home, URLS)
     settings.write_text("{")
     with pytest.raises(setup.Failure, match="JSON"):
@@ -271,22 +279,27 @@ def test_claude_gets_the_token_file_and_not_the_token(home, tmp_path, monkeypatc
     assert commands == []
 
 
-def test_a_claude_entry_comes_back_when_the_new_one_is_refused(home, tmp_path, monkeypatch):
+@pytest.mark.parametrize("bad, words", [("timeout", None), ("url", "no entry for spt-source now")])
+def test_what_claude_refuses_is_said_and_the_plain_entry_is_tried(home, tmp_path, monkeypatch, capsys, bad, words):
     setup.configure(home, options(home))
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
-    old = {"type": "http", "url": "http://old", "headersHelper": setup.helper(home)}
-    (tmp_path / ".claude.json").write_text(json.dumps({"mcpServers": {"spt-source": old}}))
+    old = {"type": "http", "url": "http://127.0.0.1:1/mcp", "headersHelper": "cat '/old place/headers.json'", "timeout": "5m"}
+    (tmp_path / ".config.json").write_text("\ufeff" + json.dumps({"mcpServers": {"spt-source": old}}))
     commands = []
 
     def run(command, **_):
         commands.append(command)
-        return subprocess.CompletedProcess(command, int(command[2] == "add-json"), "", "no")
+        return subprocess.CompletedProcess(command, int(command[2] == "add-json" and bad in command[-1]), "", "no " + bad)
 
     monkeypatch.setattr(setup.shutil, "which", lambda name: name)
     monkeypatch.setattr(setup.subprocess, "run", run)
-    with pytest.raises(setup.Failure, match="did not accept"):
-        setup.claude(home, URLS)
-    assert json.loads(commands[-1][-1]) == old
+    if words:
+        with pytest.raises(setup.Failure, match=words + ".*no url"):
+            setup.claude(home, URLS)
+    else:
+        assert setup.claude(home, URLS) is True and "no timeout" in capsys.readouterr().out
+    assert commands[0][2] == "remove"
+    assert json.loads(commands[-1][-1]) == {"type": "http", "url": URLS["spt-source"], "headersHelper": setup.helper(home)}
 
 
 def test_the_claude_helper_prints_the_header(home):

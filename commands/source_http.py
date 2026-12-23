@@ -120,7 +120,8 @@ def list_repositories(root):
     try:
         # os.path.exists() is false for a link that cannot be followed, where Path.exists() stops with an error.
         folders = sorted(entry for entry in Path(root).iterdir()
-                         if os.path.lexists(entry / ".git") or entry.is_symlink() and not os.path.exists(entry))
+                         if os.path.lexists(entry / ".git") or entry.is_symlink() and not os.path.exists(entry)
+                         or os.path.isdir(entry) and not os.access(entry, os.X_OK))
     except OSError:
         folders = None
     if folders is None or len(folders) > MAX_FOLDERS:

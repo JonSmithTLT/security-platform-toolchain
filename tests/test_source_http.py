@@ -88,13 +88,15 @@ def test_a_link_into_a_closed_folder_does_not_hide_the_others(projects, tmp_path
     shutil.copytree(projects[0] / "meter", tmp_path / "root/meter")
     (tmp_path / "closed").mkdir()
     (tmp_path / "root/link").symlink_to(tmp_path / "closed/inside")
+    (tmp_path / "root/other").symlink_to(tmp_path / "closed")
+    (tmp_path / "root/notes.txt").write_text("not a folder")
     (tmp_path / "closed").chmod(0)
     try:
         reply = source_http.list_repositories(tmp_path / "root")
     finally:
         (tmp_path / "closed").chmod(0o700)
     assert [row["repository"] for row in reply["repositories"]] == ["meter"]
-    assert [row["folder"] for row in reply["skipped"]] == ["link"]
+    assert [row["folder"] for row in reply["skipped"]] == ["link", "other"]
 
 
 def test_a_missing_projects_folder_is_an_error_and_not_an_empty_list(tmp_path):
