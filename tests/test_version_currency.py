@@ -15,6 +15,7 @@ vc = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(vc)
 
 # Upstream answers recorded on 2026-12-20, trimmed to the fields the script reads.
+# The tini answer was added on 2026-12-23, from its release page.
 RECORDED = json.loads((ROOT / "tests/version_currency_responses.json").read_text(encoding="utf-8"))
 DAY = dt.date(2026, 12, 20)
 # The pinned values on that day, so these checks do not change when a pin is bumped.
@@ -22,6 +23,7 @@ PINNED = {
     "grype": "0.124.0",
     "osv-scanner": "2.8.0",
     "gitleaks (CI)": "8.30.1",
+    "tini (tools base)": "0.19.0",
     "AFL++ (QA native image)": "dbaf11913c1b2702dee5b4d3dcfffd52f1defe50",
     "Ghidra (reader)": "12.2",
     "GhidraMCP (reader)": "7.1.0",
@@ -99,6 +101,7 @@ def test_report_on_recorded_answers():
         "grype": vc.CURRENT,
         "osv-scanner": vc.CURRENT,
         "gitleaks (CI)": vc.CURRENT,
+        "tini (tools base)": vc.CURRENT,
         "AFL++ (QA native image)": vc.CURRENT,
         "Ghidra (reader)": vc.CURRENT,
         "GhidraMCP (reader)": vc.BEHIND,
