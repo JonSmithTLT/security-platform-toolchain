@@ -271,11 +271,12 @@ packages or check it for available fixes offline, see
 local mirror and registry without internet, see
 [Maintain the images without internet](offline-image-maintenance.md).
 
-The image takes 1.64 GB, or 679 MB when compressed with `gzip -1`. The package
+The image takes 1.59 GB, or 659 MB when compressed with `gzip -1`. The package
 upgrade accounts for 146 MB of that, or 62 MB compressed: the upgraded files are
 stored again in the image's own layer, while the base layer keeps the old ones.
 Before the upgrade it took 1.50 GB, or 617 MB, and before GCC 16 and the
-error-finding tools 1.14 GB, or 465 MB. The additions are:
+error-finding tools 1.14 GB, or 465 MB. Both earlier sizes include Python 3.11,
+which is no longer installed: 50 MB, or 20 MB compressed. The additions are:
 
 | Addition | Installed size |
 |---|---|

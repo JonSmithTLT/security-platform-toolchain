@@ -122,8 +122,6 @@ covered:
   harness-builder
   fuzzing
   protocol-fuzzing
-  crash-triage
-  replay-runner
   sbom
   secrets
   osv-scanner
@@ -132,7 +130,6 @@ covered:
   ghidra-base
   ghidra-mcp
   semgrep
-  corpus-tools
   symbolic
 
 not-covered-in-functional-smoke:
@@ -213,27 +210,9 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
 }
 C
 
-cat > "${FIXTURE_DIR}/asan.log" <<'LOG'
-==1==ERROR: AddressSanitizer: heap-buffer-overflow on address 0x602000000014 at pc 0x000000401234 bp 0x7fff00000000 sp 0x7fff00000000
-READ of size 1 at 0x602000000014 thread T0
-    #0 0x401234 in parse_packet /workspace/parser.c:42:9
-    #1 0x401345 in LLVMFuzzerTestOneInput /workspace/harness.c:12:5
-    #2 0x401456 in main /src/compiler-rt/lib/fuzzer/FuzzerMain.cpp:20:10
-SUMMARY: AddressSanitizer: heap-buffer-overflow /workspace/parser.c:42:9 in parse_packet
-LOG
-
 cat > "${FIXTURE_DIR}/requirements.txt" <<'REQ'
 requests==2.31.0
 REQ
-
-cat > "${FIXTURE_DIR}/replay-target.sh" <<'SH'
-#!/usr/bin/env bash
-if grep -q CRSH "$1"; then
-    kill -ABRT $$
-fi
-exit 0
-SH
-chmod +x "${FIXTURE_DIR}/replay-target.sh"
 
 cat > "${FIXTURE_DIR}/secrets.txt" <<'TXT'
 AWS_ACCESS_KEY_ID=AKIAIOSFODNN7EXAMPLE
@@ -527,40 +506,6 @@ assert_contract protocol-fuzzing "${OUT_DIR}/protocol-fuzzing"
 assert_file "${OUT_DIR}/protocol-fuzzing/results/protocol-fuzzing/normalized/protocol-campaign.json"
 assert_json_number_gt "${OUT_DIR}/protocol-fuzzing/results/protocol-fuzzing/normalized/protocol-campaign.json" "data.get('failure_count', 0)" 0
 
-log "Crash triage parses ASAN report offline"
-mkdir -p "${OUT_DIR}/crash-triage"
-printf 'CRSH' > "${OUT_DIR}/crash.input"
-docker run --rm --network none \
-    -e JOB_ID=functional-crash-triage \
-    -e ARTIFACTS_DIR=/artifacts \
-    -e CRASH_LOG=/workspace/asan.log \
-    -e CRASH_INPUT=/workspace/crash.input \
-    -v "${FIXTURE_DIR}/asan.log:/workspace/asan.log:ro" \
-    -v "${OUT_DIR}/crash.input:/workspace/crash.input:ro" \
-    -v "${OUT_DIR}/crash-triage:/artifacts" \
-    "$(image crash-triage)"
-finalize_artifacts crash-triage "${OUT_DIR}/crash-triage"
-assert_contract crash-triage "${OUT_DIR}/crash-triage"
-assert_file "${OUT_DIR}/crash-triage/results/crash-triage/normalized/crash-triage.json"
-
-log "Replay runner reproduces a crash input offline"
-mkdir -p "${OUT_DIR}/replay-runner/crashes" "${OUT_DIR}/replay-runner/artifacts"
-printf 'CRSH' > "${OUT_DIR}/replay-runner/crashes/crash-1"
-docker run --rm --network none \
-    -e JOB_ID=functional-replay-runner \
-    -e ARTIFACTS_DIR=/artifacts \
-    -e REPLAY_TARGET=/workspace/replay-target.sh \
-    -e CRASH_DIR=/crashes \
-    -e REPLAY_TIMEOUT=5 \
-    -v "${FIXTURE_DIR}:/workspace:ro" \
-    -v "${OUT_DIR}/replay-runner/crashes:/crashes:ro" \
-    -v "${OUT_DIR}/replay-runner/artifacts:/artifacts" \
-    "$(image replay-runner)"
-finalize_artifacts replay-runner "${OUT_DIR}/replay-runner/artifacts"
-assert_contract replay-runner "${OUT_DIR}/replay-runner/artifacts"
-assert_file "${OUT_DIR}/replay-runner/artifacts/results/replay-runner/normalized/replay-result.json"
-assert_json_number_gt "${OUT_DIR}/replay-runner/artifacts/results/replay-runner/normalized/replay-result.json" "len(data.get('results', []))" 0
-
 log "Coverage tools emit coverage artifacts"
 mkdir -p "${OUT_DIR}/coverage-tools"
 docker run --rm --network none \
@@ -622,25 +567,6 @@ file_job dependency-review candidates --input "${FIXTURE_DIR}/requirements.txt" 
 assert_contract dependency-review "${OUT_DIR}/dependency-review"
 assert_file "${OUT_DIR}/dependency-review/results/dependency-review/raw/enrichment-candidates.json"
 assert_json_number_gt "${OUT_DIR}/dependency-review/results/dependency-review/tool-result.json" "len(data.get('findings', []))" 0
-
-log "Corpus tools deduplicate a tiny corpus offline"
-mkdir -p "${OUT_DIR}/corpus/input" "${OUT_DIR}/corpus/artifacts"
-printf 'seed-a' > "${OUT_DIR}/corpus/input/a"
-printf 'seed-a' > "${OUT_DIR}/corpus/input/a-copy"
-printf 'seed-b' > "${OUT_DIR}/corpus/input/b"
-docker run --rm --network none \
-    -e JOB_ID=functional-corpus-tools \
-    -e ARTIFACTS_DIR=/artifacts \
-    -e CORPUS_MODE=deduplicate \
-    -e CORPUS_DIR=/corpus-in \
-    -e CORPUS_OUT=/artifacts/corpus-out \
-    -v "${OUT_DIR}/corpus/input:/corpus-in:ro" \
-    -v "${OUT_DIR}/corpus/artifacts:/artifacts" \
-    "$(image corpus-tools)"
-finalize_artifacts corpus-tools "${OUT_DIR}/corpus/artifacts"
-assert_contract corpus-tools "${OUT_DIR}/corpus/artifacts"
-assert_file "${OUT_DIR}/corpus/artifacts/results/corpus-tools/normalized/corpus-summary.json"
-assert_json_number_gt "${OUT_DIR}/corpus/artifacts/results/corpus-tools/normalized/corpus-summary.json" "data.get('output_file_count', 0)" 0
 
 log "The eval file job checks file content"
 file_job eval-runner eval --cases "${OUT_DIR}/eval/cases.jsonl"

@@ -10,14 +10,15 @@ from test_trace_bench import repository_files
 
 
 ROOT = Path(__file__).resolve().parents[1]
-RETIRED = ("dependency-review", "diff-impact", "eval-runner", "gitnexus", "intel-ingest",
-           "rag-indexer", "re-lightweight", "result-normalizers", "schema-validator")
+RETIRED = ("corpus-tools", "crash-triage", "dependency-review", "diff-impact", "eval-runner", "gitnexus", "intel-ingest",
+           "rag-indexer", "re-lightweight", "replay-runner", "result-normalizers", "schema-validator")
 NAME = rf"(?:{'|'.join(RETIRED)})(?![\w-])"
 USES = re.compile("|".join((
     rf"spt-{NAME}",                                       # image reference
-    rf"(?<![\w-])run-{NAME}(?!-)",                        # image command
+    rf"(?<![\w-])(?:run-{NAME}(?!-)|run-replay|manage-corpus|triage-crash|hash-crash|reproduce-crash|"
+    r"symbolize-stack|emit-triage-report|parse-(?:asan|msan|tsan|ubsan|valgrind))(?![\w-])",  # image command
     rf"images/{NAME}/(?:Dockerfile|run-)",                # recipe or launcher
-    r"images/(?:dependency-review|gitnexus|re-lightweight)(?![\w-])",  # these folders are gone
+    r"images/(?:corpus-tools|crash-triage|dependency-review|gitnexus|re-lightweight|replay-runner)(?![\w-])",  # these folders are gone
     rf"\bimage ['\"\\]*{NAME}",                           # $(image NAME) in the smoke driver
     rf"(?:\bmake|\$\(MAKE\))(?: [\w./$(){{}}=:-]+)* {NAME}",  # Make target, after any options
     rf"^\.PHONY:.*(?<![\w-]){NAME}",                      # Make list
@@ -85,6 +86,10 @@ def test_no_tracked_file_builds_or_runs_a_retired_image():
     ("ci.yml", "- images/dependency-review/Dockerfile\n"),
     ("ci.yml", "- images/dependency-review/**\n"),
     ("dependabot.yml", "    directory: /images/re-lightweight\n"),
+    ("examples/x.yaml", '    command: ["run-replay"]\n'),
+    ("examples/x.sh", "docker run spt manage-corpus\n"),
+    ("examples/x.sh", "parse-asan crash.log\n"),
+    ("ci.yml", "- images/crash-triage/**\n"),
     ("README.md", "make TAG=1 re-lightweight\n"),
     ("README.md", "make -C . build-all schema-validator\n"),
     ("Makefile", "\t$(MAKE) schema-validator\n"),
@@ -105,6 +110,8 @@ def test_the_check_sees_each_kind_of_use(path, text):
     "python3 images/schema-validator/schema-validator.py --target x",
     "--expect-tool schema-validator",
     "file_job re-lightweight inventory --input x",
+    "results/crash-triage/normalized/crash-triage.json",
+    'tool="replay-runner", expect_exit=1',
     'assert_contract dependency-review "${OUT_DIR}/dependency-review"',
 ])
 def test_the_check_allows_result_folders_tool_names_and_kept_workers(text):

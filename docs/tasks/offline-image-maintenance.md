@@ -163,13 +163,13 @@ Update your [list of static libraries](package-list.md#keep-a-list-of-the-static
 
 `tools.txt` names each package with its SHA-256, dependencies included. `sha256sum FILE` prints the hash of a wheel:
 write it as `--hash=sha256:<hash>`.
-The wheels must suit CPython 3.11 on Linux x86-64. On a connected machine, pip in the build image fetches the right
+The wheels must suit CPython 3.12 on Linux x86-64. On a connected machine, pip in the build image fetches the right
 ones:
 
 ```bash
 mkdir wheels && cp tools.txt wheels/
 docker run --rm --init --user "$(id -u):$(id -g)" -v "$PWD/wheels:$PWD/wheels" -w "$PWD/wheels" "$image" \
-    build -- bash -c 'python3.11 -m venv /tmp/pip && /tmp/pip/bin/pip download --only-binary=:all: \
+    build -- bash -c 'python3.12 -m venv /tmp/pip && /tmp/pip/bin/pip download --only-binary=:all: \
     --require-hashes -r tools.txt -d . && rm tools.txt'
 ```
 

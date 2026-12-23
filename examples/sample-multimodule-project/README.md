@@ -89,7 +89,8 @@ folder without spaces if needed. It checks:
 
 Both images upgrade the packages of the pinned Rocky base. So old and new use the same Rocky packages for GCC 8.5,
 binutils, glibc, CMake, Ninja, Valgrind and Ruby, and programs, the shared library, mocks and CMake caches are
-identical byte for byte. What may differ:
+identical byte for byte. The Python that runs `invoke` is 3.11 in the old image and 3.12 in the new one. What may
+differ:
 
 - owner of the files: root, or the user that ran the build;
 - the static libraries, because `ar` stores the owner and the time of each object;

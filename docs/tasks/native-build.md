@@ -118,9 +118,9 @@ docker run --rm --init --user "$(id -u):$(id -g)" -v "$PWD:$PWD" -w "$PWD" \
     project-build:1 build -- invoke test --preset gcc16
 ```
 
-Python 3.11 in the image has no `pip` module, but `python3.11 -m venv` installs
-`pip` into the environment it creates. The example installs its tools there, with their
-checksums, and links the runner into `/usr/local/bin`. The image build needs the Rocky repositories and PyPI or your mirrors.
+Python 3.12 in the image has no `pip` module. `python3.12 -m venv` installs `pip`, but not `setuptools`, into the
+environment it creates. The example installs its tools there, with their checksums, and links the runner into
+`/usr/local/bin`. The image build needs the Rocky repositories and PyPI or your mirrors.
 Without internet, give it the site's repository files and a directory of wheels instead, as in
 [Maintain the images without internet](offline-image-maintenance.md). The template needs BuildKit (Docker 23 or later)
 or `podman build`.

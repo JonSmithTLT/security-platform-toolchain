@@ -75,8 +75,6 @@ security-platform-toolchain/
 │   ├── harness-builder/        # generate/build/smoke harnesses
 │   ├── fuzzing/                # AFL++ / libFuzzer compiled harness fuzzing
 │   ├── protocol-fuzzing/       # boofuzz protocol/session fuzzing
-│   ├── crash-triage/           # crash explanation, dedup, symbolization, repro evidence
-│   ├── replay-runner/          # crash replay + Valgrind
 │   ├── sbom/                   # Syft (CycloneDX / SPDX)
 │   ├── osv-scanner/            # OSV dependency scanning
 │   ├── secrets/                # Gitleaks secret scanning
@@ -91,7 +89,6 @@ security-platform-toolchain/
 │   ├── eval-runner/            # worker for the eval file job (image retired)
 │   ├── semgrep/                # Semgrep SAST
 │   ├── codeql/                 # CodeQL CLI
-│   ├── corpus-tools/           # AFL++ corpus minimise/merge/dedup
 │   └── symbolic/               # angr / KLEE symbolic execution
 │
 ├── rules/
@@ -436,14 +433,16 @@ newer images have first-pass implementations so
 they can travel in the offline bundle and run useful offline workflows. They
 should be deepened in this order:
 
-1. `c-cpp-analysis`, `coverage-tools`, `harness-builder`, `fuzzing`, `protocol-fuzzing`, `crash-triage`, `replay-runner`
+1. `c-cpp-analysis`, `coverage-tools`, `harness-builder`, `fuzzing`, `protocol-fuzzing`
 2. `sbom`, `osv-scanner`, `secrets`, `image-scanner`
 3. `yara`
 4. `ghidra-base`, `ghidra-exporter`, `ghidra-mcp`, `codeql`, `symbolic`
 
 File jobs replace the retired `result-normalizers`, `intel-ingest`,
 `rag-indexer`, `diff-impact`, `eval-runner`, `schema-validator`,
-`dependency-review` and `re-lightweight` images. See
+`dependency-review` and `re-lightweight` images. The
+[`qa-native` image](docs/tasks/qa-rocky8.md) replaces the retired
+`crash-triage`, `replay-runner` and `corpus-tools` images. See
 [MIGRATING-1.0.md](MIGRATING-1.0.md).
 
 `ghidra-exporter` should be the controlled batch producer for platform
@@ -466,9 +465,11 @@ The candidate is opt-in and leaves the standard bundle unchanged.
 | `harness-builder` | Generate, build, validate, smoke, and package harness skeletons before fuzzing jobs. |
 | `fuzzing` | Run coverage-guided compiled/in-process harness fuzzing with AFL++ and libFuzzer. `honggfuzz` has experimental hooks in v0.1.2 and is non-gating. |
 | `protocol-fuzzing` | Run boofuzz/network/session fuzzing and capture failing protocol cases. |
-| `crash-triage` | Explain, deduplicate, symbolize, classify, and reproduce crash evidence. |
-| `corpus-tools` | Minimize, merge, deduplicate, summarize, and promote corpora. |
-| `replay-runner` | Replay known crashes/tests/regression cases and classify them as `fixed` (did not crash this time), `still_repro`, `flaky`, or `environment_error`. |
+| [`qa-native`](docs/tasks/qa-rocky8.md), `triage-log` | Explain, deduplicate, symbolize, classify, and reproduce crash evidence. |
+| `qa-native`, `fixtures` | Minimize, merge, deduplicate and summarize corpora. |
+| `qa-native`, `replay` | Replay known crashes/tests/regression cases and classify them as `fixed` (did not crash this time), `still_repro`, or `environment_error`. |
+
+`qa-native` is a Rocky Linux 8 image. `make build-all` does not build it.
 
 ---
 
