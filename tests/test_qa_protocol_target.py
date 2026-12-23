@@ -313,6 +313,10 @@ class Client:
         self.number, self.exit, self.previous, self.asked, self.gone = 1, None, None, [], False
         self.start_seconds = 0.0
         self.wire = None
+        self.times = []
+
+    def note_time(self, kind, start, index, ago=0.0):
+        self.times.append((kind, start, index, ago))
 
     def dies(self, code=134, oom=False):
         self.exit = {"start": self.number, "exit_code": code, "oom": oom, "by_itself": True}
@@ -671,6 +675,21 @@ def test_a_forced_stop_inside_a_reset_leaves_whole_records(tmp_path, at_a_connec
     again.end()
 
 
+def test_the_times_of_the_cases_are_noted_once_a_second_and_at_an_end(tmp_path, monkeypatch):
+    monkeypatch.setattr(qpw, "listens", lambda port: True)
+    job = Watched(tmp_path, "a", Client(silence_seconds=30), resume=False)
+    for _ in range(5):
+        Clock.now += 0.4
+        job.fuzz()
+    assert [entry[:3] for entry in job.client.times] == [("case", 1, 1), ("case", 1, 4)]
+    job.client.times.clear()
+    _silence(job, 12, 60)
+    ends = [entry for entry in job.client.times if entry[0] == "answer"]
+    # The answer is as old as the silence, and the last case before the end is there too.
+    assert len(ends) == 1 and ends[0][1] == 1 and ends[0][3] >= 30
+    assert job.client.times[job.client.times.index(ends[0]) - 1][:3] == ("case", 1, ends[0][2])
+
+
 def test_a_connection_that_is_kept_is_opened_again_after_a_reset(tmp_path, monkeypatch):
     monkeypatch.setattr(qpw, "listens", lambda port: True)
     job = Watched(tmp_path, "a", Client(reset_seconds=1), resume=False)
@@ -703,9 +722,9 @@ class Host:
         self.last_end, self.answers, self.asked = None, True, []
         self.container = {
             "image": "app:1", "image_id": "sha256:" + "1" * 64, "options_sha256": "2" * 64, "start_state": "clean", "kept_data": [],
-            "starts": 0, "ends": {},
+            "starts": 0, "ends": {}, "signals_sha256": "3" * 64, "signals": {"off": [], "log_lines": 0, "sources": {}, "threads": None},
             "settings": {"reset_seconds": None, "ready_seconds": 2, "stop_seconds": 1, "silence_seconds": 30, **settings}}
-        self.now = {"version": 1, "state": "waiting", "answered": 0, "start": 0, "end": None, "error_code": "", "error": ""}
+        self.now = {"version": handshake.VERSION, "state": "waiting", "answered": 0, "start": 0, "end": None, "error_code": "", "error": ""}
         self.put()
         self.listener, self.running = None, True
         self.thread = threading.Thread(target=self._serve, daemon=True)
@@ -852,11 +871,11 @@ def test_a_host_command_that_dies_or_hangs_or_fails_ends_the_wait(host, monkeypa
     assert client.stop() is None and client.stopped == "not_confirmed"
 
 
-GOOD_REQUEST = {"version": 1, "n": 3, "want": "reset", "why": "schedule"}
+GOOD_REQUEST = {"version": handshake.VERSION, "n": 3, "want": "reset", "why": "schedule"}
 
 
 @pytest.mark.parametrize("damage", [
-    {"version": 2}, {"n": 0}, {"n": "3"}, {"n": True}, {"want": "rm"}, {"why": "please"}, {"more": 1}, {"why": None}])
+    {"version": handshake.VERSION - 1}, {"n": 0}, {"n": "3"}, {"n": True}, {"want": "rm"}, {"why": "please"}, {"more": 1}, {"why": None}])
 def test_a_malformed_request_is_refused(tmp_path, damage):
     path = tmp_path / "request.json"
     assert handshake.read_request(path) is None
@@ -904,7 +923,7 @@ def test_a_malformed_state_is_refused(host, change):
 
 def test_another_version_of_the_host_command_is_named(host):
     one = host()
-    one.put(version=2)
+    one.put(version=handshake.VERSION + 1)
     with pytest.raises(qa_tools.QAToolError, match="run the host command from the SPT of the image") as caught:
         qpw.TargetClient(one.dir).state()
     assert caught.value.code == "TARGET_HANDSHAKE_VERSION"
@@ -1006,6 +1025,72 @@ def test_the_target_belongs_to_the_identity_of_a_campaign(tmp_path, monkeypatch,
     one.put()
     rc, job, _camp, _beats = _job(tmp_path, monkeypatch, one, *resume)
     assert rc == 1 and "target_options" in job["message"]
+    one.container.update(options_sha256="2" * 64, signals_sha256="4" * 64)
+    one.put()
+    rc, job, _camp, _beats = _job(tmp_path, monkeypatch, one, *resume)
+    assert rc == 1 and "target_signals" in job["message"]
+
+
+def _signals(one, *marks, start=1, cases=(1, 3), at=100, more=None, stop_at=""):
+    """What the host command and the watch write of a start whose cases began in second 90 of the epoch."""
+    def when(second):
+        return f"1970-01-01T00:{second // 60:02d}:{second % 60:02d}.000000000Z"
+
+    counts = dict(more or {})
+    for name in marks:
+        counts[name] = counts.get(name, 0) + 1
+    entry = {"start": start, "counts": counts, "sources": {}, "threads": None,
+             "marks": [{"name": name, "source": "output", "since": when(at), "at": when(at), "line": 1} for name in marks]}
+    (one.runner / handshake.SIGNALS_NAME).write_text(json.dumps(entry) + "\n", encoding="utf-8")
+    (one.runner / qpf.marked_name(start)).write_text("SECRET of the target\n", encoding="utf-8")
+    end = {"event": "end", "start": start, "why": "session_ended", "by_itself": False, "ended_at": "", "stop_at": stop_at, "start_state": "clean"}
+    (one.runner / handshake.STARTS_NAME).write_text(json.dumps(end) + "\n", encoding="utf-8")
+    (one.dir / handshake.FUZZER_DIR / handshake.TIMES_NAME).write_text(
+        f"case 90.000000 {start} {cases[0]}\ncase 120.000000 {start} {cases[1]}\n", encoding="ascii")
+
+
+def test_a_line_in_the_log_of_a_target_that_lives_is_a_finding_and_no_failure(tmp_path, monkeypatch, fake_child, host):
+    one = host()
+    fake_child.behavior = "clean"
+    _signals(one, "lock-error", "word-fatal", more={"heap-corruption": 2})
+    rc, job, camp, _beats = _job(tmp_path, monkeypatch, one)
+    base = tmp_path / "art-0"
+    result = json.loads((base / "results/protocol-fuzzing/tool-result.json").read_bytes())
+    # The start's facts that were only counted make no finding of their own, but the counts are in the record.
+    assert rc == 0 and [f["rule_id"] for f in result["findings"]] == ["target-log-lock-error", "target-log-word-fatal"]
+    assert camp["failure_count"] == camp["failed_check_count"] == 0 and camp["failing_case_ids"] == []
+    assert job["target_container"]["signals"]["lines"] == {
+        "lock-error": {"counted": 1}, "word-fatal": {"counted": 1}, "heap-corruption": {"counted": 2}}
+    # The text of the log is nowhere but in the raw evidence.
+    raw = base / "results/protocol-fuzzing/raw/target"
+    holds = [path for path in base.rglob("*") if path.is_file() and b"SECRET of the target" in path.read_bytes()]
+    assert holds == [raw / qpf.marked_name(1)]
+    assert {handshake.SIGNALS_NAME, handshake.TIMES_NAME, handshake.STARTS_NAME} <= {path.name for path in raw.iterdir()}
+
+
+def test_a_word_that_a_campaign_logs_often_is_routine_over_two_jobs(tmp_path, monkeypatch, fake_child, host):
+    one = host()
+    fake_child.behavior = "clean"
+    (tmp_path / "state").mkdir()
+    resume = ["--state-dir", str(tmp_path / "state"), "--resume"]
+    for number, rules in enumerate((["target-log-word-fatal"], [])):
+        one.now.update(state="waiting", start=0)
+        one.put()
+        _signals(one, "word-fatal", "word-fatal", cases=(3 * number + 1, 3 * number + 3))
+        rc, job, _camp, _beats = _job(tmp_path, monkeypatch, one, *resume)
+        result = json.loads((tmp_path / f"art-{number}/results/protocol-fuzzing/tool-result.json").read_bytes())
+        assert rc == 0 and [f["rule_id"] for f in result["findings"] if "carried_from" not in f] == rules, job["message"]
+    assert json.loads((tmp_path / "state/protocol-state.json").read_bytes())["log_words"] == {"word-fatal": 4}
+
+
+@pytest.mark.parametrize("name", [handshake.SIGNALS_NAME, handshake.STARTS_NAME])
+def test_malformed_signals_end_the_job_with_an_error_that_names_them(tmp_path, monkeypatch, fake_child, host, name):
+    one = host()
+    fake_child.behavior = "clean"
+    _signals(one, "lock-error")
+    (one.runner / name).write_text('{"start": "x"}\n', encoding="utf-8")
+    rc, job, _camp, _beats = _job(tmp_path, monkeypatch, one)
+    assert rc == 1 and job["error_code"] == "TARGET_SIGNALS_INVALID" and one.asked == ["first_start", "session_ended"]
 
 
 @pytest.mark.parametrize("extra", [["--host", "127.0.0.2"], ["--port", "0"], ["--target-script", "x.py"], ["--allow-non-loopback"]])

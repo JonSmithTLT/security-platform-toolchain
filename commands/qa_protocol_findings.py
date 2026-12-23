@@ -16,9 +16,11 @@ call that the text starts with. The full text stays in the traffic records and t
 from __future__ import annotations
 
 import ast
+import calendar
 import hashlib
 import json
 import re
+import time
 from collections.abc import Iterable, Iterator
 from pathlib import Path
 from typing import Any
@@ -60,6 +62,20 @@ _END_RULE_RE = re.compile(r"target-(?:died-(?:sig[a-z0-9]{1,12}|exit-[0-9]{1,3}|
 # Ends that need not be the target's own fault: another program sent the signal, or the target just left.
 _SENT_SIGNALS = {"target-died-sigkill", "target-died-sigterm"}
 _MILD_ENDS = {*_SENT_SIGNALS, "target-exited", NOT_ANSWERING_RULE}
+
+# Signals of a target that lives: what its log says and how its thread count changes (qa_protocol_signals.py).
+LOG_RULE, THREADS_GONE_RULE, THREADS_GROWING_RULE = "target-log-", "target-threads-gone", "target-threads-growing"
+WORD_NAMES = ("word-assert", "word-abort", "word-corrupt", "word-deadlock", "word-fatal")
+# A bare word is a finding only while a campaign has at most this many lines with it: healthy servers log them often.
+ROUTINE_LINES = 2
+# What the log says this long before the target ended belongs to that end.
+END_WINDOW_SECONDS = 10.0
+# The time of a line says "written no later than", and a case runs before the target writes about it.
+LINE_MARGIN_SECONDS = 1.0
+THREAD_INTERVAL_SECONDS, STEADY_SECONDS, QUARTER_SECONDS, GROWN_THREADS = 10, 60, 30, 10
+LINE_REASONS = ("counted", "routine", "before_first_case", "at_end", "after_stop")
+_SIGNAL_NAME_RE = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
+_TIME_RE = re.compile(r"([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})(\.[0-9]{1,9})?(?:Z|\+00:00)")
 
 # How much of the traffic before a failing case is kept: every record since the target's start, the records
 # just before the case, or only the case.
@@ -633,3 +649,243 @@ def unreachable_finding(protocol: str, target: str, connect_retries: int, last_c
         **named,
         "partial_fingerprints": {FINGERPRINT_NAME: fingerprint(protocol, UNREACHABLE_RULE)},
     }
+
+
+# ---- signals of a target that lives ----
+
+
+def seconds_of(text: Any) -> float:
+    """A UTC time as seconds since 1970, or ValueError."""
+    found = _TIME_RE.fullmatch(text) if isinstance(text, str) else None
+    if found is None:
+        raise ValueError("a time is malformed")
+    return calendar.timegm(time.strptime(found[1], "%Y-%m-%dT%H:%M:%S")) + float(found[2] or 0)
+
+
+def checked_signals(value: Any) -> dict[str, Any]:
+    """What the host command says of the signals of one start of the target, or ValueError."""
+    marks = value.get("marks") if isinstance(value, dict) else None
+    counts, threads = (value.get("counts"), value.get("threads", "")) if isinstance(value, dict) else (None, None)
+    if not (isinstance(value, dict) and _is_count(value.get("start"), 1) and isinstance(marks, list) and isinstance(counts, dict)
+            and all(_SIGNAL_NAME_RE.fullmatch(name) and len(name) <= 32 and _is_count(count, 1) for name, count in counts.items())
+            and (threads is None or (
+                isinstance(threads, dict) and isinstance(threads.get("unread"), str) and _is_count(threads.get("every"), 1)
+                and isinstance(threads.get("low"), list) and all(_is_count(item) for item in threads["low"])))):
+        raise ValueError("the signals of a target are malformed")
+    seen: dict[str, int] = {}
+    for mark in marks:
+        if not (isinstance(mark, dict) and mark.get("name") in counts and mark.get("source") in ("output", "file")
+                and _is_count(mark.get("line"))):
+            raise ValueError("a marked line of a target's log is malformed")
+        seconds_of(mark.get("since"))
+        seconds_of(mark.get("at"))
+        seen[mark["name"]] = seen.get(mark["name"], 0) + 1
+    if any(count > counts[name] for name, count in seen.items()):
+        raise ValueError("the signals of a target have more marked lines than lines")
+    return value
+
+
+def case_times(text: str) -> dict[int, dict[str, Any]]:
+    """For each start of the target: when which case was sent, about once a second, and its last answer before a hang.
+
+    A last line that a kill cut short is left out. Any other malformed line is a ValueError.
+    """
+    starts: dict[int, dict[str, Any]] = {}
+    for line in text.split("\n")[:-1]:
+        found = re.fullmatch(r"(case|answer) ([0-9]{1,12}\.[0-9]{1,6}) ([0-9]{1,9}) ([0-9]{1,12})", line)
+        if found is None:
+            raise ValueError("the times of the cases are malformed")
+        start = starts.setdefault(int(found[3]), {"cases": [], "answer": None})
+        if found[1] == "case":
+            start["cases"].append((float(found[2]), int(found[4])))
+        else:
+            start["answer"] = float(found[2])
+    return starts
+
+
+def threads_gone(low: list[int], every: int) -> dict[str, int] | None:
+    """A steady count that later stays lower until the start ends. at: seconds after the start."""
+    need = max(1, -(-STEADY_SECONDS // every))
+    for at in range(len(low) - 2 * need + 1):
+        steady = low[at]
+        if all(count == steady for count in low[at:at + need]):
+            # The first steady stretch counts. One that was lower before belongs to a pool that grows and shrinks.
+            if min(low[:at], default=steady) < steady:
+                return None
+            tail = len(low)
+            while low[tail - 1] < steady:
+                tail -= 1
+            return ({"steady": steady, "lowest": min(low[tail:]), "at": tail * every} if len(low) - tail >= need else None)
+    return None
+
+
+def threads_growing(low: list[int], every: int) -> dict[str, int] | None:
+    """A lowest count that rises over the whole life of a start."""
+    size = len(low) // 4
+    if size * every < QUARTER_SECONDS:
+        return None
+    # What is left over goes to the first part.
+    first = len(low) - 3 * size
+    parts = [min(low[:first]), *(min(low[first + n * size:first + (n + 1) * size]) for n in range(3))]
+    if parts[0] <= parts[1] < parts[2] < parts[3] and parts[3] - parts[0] >= GROWN_THREADS:
+        return {"steady": parts[0], "lowest": parts[3], "at": 0}
+    return None
+
+
+class SignalReport:
+    """What a job says of the signals of its targets.
+
+    signals: checked_signals of each start that has any. ends: the end lines of the host command by start. words: how
+    many lines with each bare word the campaign had before this job. last_case: the last case of the job.
+    """
+
+    def __init__(self, signals: list[dict[str, Any]], times: dict[int, dict[str, Any]], ends: dict[int, dict[str, Any]],
+                 words: dict[str, int], last_case: int) -> None:
+        self.lines: dict[str, dict[str, int]] = {}
+        self._times, self._ends, self._last_case = times, ends, last_case
+        self._found: dict[str, dict[str, Any]] = {}
+        self._at_end: dict[int, dict[str, dict[str, Any]]] = {}
+        self._threads: dict[str, list[tuple[int, dict[str, int]]]] = {}
+        self._steady: dict[int, dict[str, int]] = {}
+        for item in signals:
+            self._take(item)
+        self.words = dict(words)
+        for name in WORD_NAMES:
+            count = self.lines.get(name, {}).get("counted", 0)
+            if count:
+                self.words[name] = self.words.get(name, 0) + count
+        self._routine = {name for name, count in self.words.items() if count > ROUTINE_LINES}
+        for name in self._routine & self.lines.keys():
+            reasons = self.lines[name]
+            reasons["routine"] = reasons.pop("counted", 0)
+            self._found.pop(name, None)
+
+    def _add(self, name: str, reason: str, count: int = 1) -> None:
+        reasons = self.lines.setdefault(name, {})
+        reasons[reason] = reasons.get(reason, 0) + count
+
+    def _take(self, item: dict[str, Any]) -> None:
+        start = item["start"]
+        times, end = self._times.get(start, {"cases": [], "answer": None}), self._ends.get(start, {})
+        began = times["cases"][0][0] if times["cases"] else float("inf")
+        stopped = seconds_of(end["stop_at"]) if end.get("stop_at") else float("inf")
+        closing = float("inf")
+        if end.get("why") == "not_answering" and times["answer"] is not None:
+            closing = times["answer"]
+        elif end.get("by_itself") and end.get("ended_at"):
+            closing = seconds_of(end["ended_at"]) - END_WINDOW_SECONDS
+        left = dict(item["counts"])
+        for mark in item["marks"]:
+            name, since, at = mark["name"], seconds_of(mark["since"]), seconds_of(mark["at"])
+            left[name] -= 1
+            place = {"start": start, "line": mark["line"], "at": mark["at"], "source": mark["source"]}
+            if at < began:
+                self._add(name, "before_first_case")
+            elif at >= closing:
+                self._add(name, "at_end")
+                self._at_end.setdefault(start, {}).setdefault(name, {**place, "count": 0})["count"] += 1
+            elif since >= stopped:
+                self._add(name, "after_stop")
+            else:
+                self._count(name, place, since, at, 1)
+        for name, count in left.items():
+            if count:  # too many to keep: only their number is known
+                self._count(name, None, 0, 0, count)
+        threads = item.get("threads")
+        if threads is not None and threads["low"]:
+            low, every = threads["low"], threads["every"]
+            self._steady[start] = {"steady": max(low), "last": low[-1]}
+            for rule, found in ((THREADS_GONE_RULE, threads_gone(low, every)), (THREADS_GROWING_RULE, threads_growing(low, every))):
+                if found is not None:
+                    self._threads.setdefault(rule, []).append((start, found))
+
+    def _count(self, name: str, place: dict[str, Any] | None, since: float, at: float, count: int) -> None:
+        self._add(name, "counted", count)
+        if place is None:
+            return
+        self._found.setdefault(name, {**place, "cases": self._cases(place["start"], since, at)})
+
+    def _cases(self, start: int, since: float, at: float) -> tuple[int, int]:
+        """The cases that ran when a line was written, as far as the times of the cases tell."""
+        cases = self._times[start]["cases"]
+        first, last = cases[0][1], None
+        for when, index in cases:
+            if when <= since - LINE_MARGIN_SECONDS:
+                first = index
+            if when > at:
+                last = index
+                break
+        if last is None:
+            later = [number for number in self._times if number > start and self._times[number]["cases"]]
+            last = cases[-1][1] if later else max(cases[-1][1], self._last_case)
+        return first, last
+
+    def _attribution(self, start: int, cases: tuple[int, int]) -> dict[str, Any]:
+        first = self._times[start]["cases"][0][1]
+        return {"basis": "by_time", "first_case": cases[0], "last_case": cases[1], "start": start,
+                "cases_since_start": max(0, cases[1] - first + 1), "clean_start": self._ends.get(start, {}).get("start_state", "unknown"),
+                "exit_code": None}
+
+    def _whole(self, start: int) -> tuple[int, int]:
+        cases = self._times[start]["cases"]
+        return cases[0][1], self._cases(start, 0, float("inf"))[1]
+
+    def findings(self, protocol: str) -> list[dict[str, Any]]:
+        """Findings of their own, apart from the failing cases: nothing here failed a check."""
+        found = []
+        for name, first in sorted(self._found.items()):
+            cases, word, count = first["cases"], name in WORD_NAMES, self.lines[name]["counted"]
+            place = {"file": f"raw/target/{marked_name(first['start'])}" if first["line"] else "", "line": first["line"]}
+            found.append(self._finding(
+                protocol, f"{LOG_RULE}{name}", f"The target's log had a line of {name}", "low" if word else "medium", count,
+                f"The target's log had a line of {name} ({count} time{'s' if count > 1 else ''}). The first came at {first['at'][:19]}Z in "
+                f"start {first['start']}, while cases {cases[0]} to {cases[1]} ran. "
+                + (f"It is line {place['line']} of {place['file']}." if first["line"] else "Its text was not kept.")
+                + (" A target that buffers its output writes later, so an earlier case can be the cause." if first["source"] == "output" else ""),
+                attribution=self._attribution(first["start"], cases), target_log={"name": name, "count": count, **place}))
+        for rule, starts in sorted(self._threads.items()):
+            starts = [(start, facts) for start, facts in starts if self._times.get(start, {}).get("cases")]
+            if not starts:
+                continue
+            start, facts = starts[0]
+            gone = rule == THREADS_GONE_RULE
+            text = (f"The target had {facts['steady']} threads and processes for at least {STEADY_SECONDS} s, and then never more than "
+                    f"{facts['steady'] - 1} in its quiet moments, from about {facts['at']} s after start {start} until its end. The lowest "
+                    f"count was {facts['lowest']}. A thread or process may have died or ended." if gone else
+                    f"The lowest number of the target's threads and processes grew from {facts['steady']} to {facts['lowest']} over the life "
+                    f"of start {start}. Threads may be left over after some messages.")
+            found.append(self._finding(
+                protocol, rule, "The target lost threads" if gone else "The target's thread count keeps growing",
+                "medium" if gone else "low", len(starts), f"{text} Which case did it is not known.",
+                attribution=self._attribution(start, self._whole(start)), target_threads=facts))
+        return found
+
+    @staticmethod
+    def _finding(protocol: str, rule: str, title: str, level: str, count: int, message: str, **more: Any) -> dict[str, Any]:
+        return {"id": rule, "title": title, "severity": level, "confidence": level, "rule_id": rule,
+                "message": f"{message} This is a lead: nothing was replayed.", "occurrences": count, **more,
+                "partial_fingerprints": {FINGERPRINT_NAME: fingerprint(protocol, rule)}}
+
+    def explain_ends(self, findings: list[dict[str, Any]]) -> None:
+        """Say in the finding of a target's end what its log said just before, so that one crash is one finding."""
+        for finding in findings:
+            start = finding.get("attribution", {}).get("start")
+            if start is None or "carried_from" in finding or finding["attribution"]["basis"] not in END_BASES:
+                continue
+            said = [{"name": name, "count": facts["count"], "file": f"raw/target/{marked_name(start)}" if facts["line"] else "",
+                     "line": facts["line"]} for name, facts in sorted(self._at_end.get(start, {}).items()) if name not in self._routine]
+            if said:
+                finding["target_log_at_end"] = said
+                finding["message"] += (" Just before that end, the target's log had " + ", ".join(
+                    f"{item['name']} ({item['file']} line {item['line']})" if item["line"] else item["name"] for item in said) + ".")
+            if finding["rule_id"] == NOT_ANSWERING_RULE and start in self._steady:
+                threads = self._steady[start]
+                finding["target_threads_at_end"] = threads
+                if threads["last"] < threads["steady"]:
+                    finding["message"] += (f" It had up to {threads['steady']} threads and processes in its quiet moments, and "
+                                           f"{threads['last']} at the end.")
+
+
+def marked_name(start: int) -> str:
+    """The file with the marked lines of one start of the target."""
+    return f"log-{start:06d}-marked.txt"

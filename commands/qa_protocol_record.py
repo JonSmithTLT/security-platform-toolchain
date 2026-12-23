@@ -663,6 +663,9 @@ def check_state(doc: dict[str, Any]) -> None:
         raise ValueError("retention is malformed")
     if not _ints(doc.get("unreported_dropped"), "jobs", "failing_cases"):
         raise ValueError("unreported_dropped is malformed")
+    words = doc.get("log_words", {})
+    if not isinstance(words, dict) or not all(name in qa_protocol_findings.WORD_NAMES and _is_int(count) for name, count in words.items()):
+        raise ValueError("log_words is malformed")
     segments, unreported = doc.get("segments"), doc.get("unreported")
     if not isinstance(segments, list) or not isinstance(unreported, list):
         raise ValueError("segments or unreported is not a list")

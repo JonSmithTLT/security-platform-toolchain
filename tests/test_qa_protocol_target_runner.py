@@ -154,6 +154,8 @@ elif args[0] in ("version", "info"):
 elif key == "image inspect":
     ident = plan["images"].get(args[-1])
     print(ident) if ident else fail("No such image")
+elif key == "container inspect" and "--format" in args:
+    print(plan.get("pid", 0))
 elif key == "container inspect":
     found = [facts(name) for name in args[2:]]
     print(json.dumps([item for item in found if item]))
@@ -187,6 +189,17 @@ elif args[0] == "wait":
         if broken.exists():
             sys.exit(1)
         time.sleep(0.01)
+elif args[0] == "logs" and "-f" in args:
+    # A line is [time, text]; without a time it is written at once. The stream ends with the container.
+    since = args[args.index("--since") + 1] if "--since" in args else ""
+    for text in plan.get("output", "output\n").splitlines():
+        stamp = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime()) + f".{time.time_ns() % 10**9:09d}Z"
+        sys.stdout.write(f"{stamp} {text}\n" if not since else "")
+    sys.stdout.flush()
+    while facts(args[-1]) and not (C / args[-1] / "exit").exists():
+        time.sleep(0.01)
+elif args[0] == "cp":
+    fail("Could not find the file in container")
 elif args[0] == "logs":
     sys.stdout.write(plan.get("output", "output\n"))
 elif args[0] == "stop" and (C / args[-1] / "pid").exists():
@@ -195,6 +208,8 @@ elif args[0] == "stop" and (C / args[-1] / "pid").exists():
         time.sleep(0.01)
 elif args[0] == "stop":
     ended(args[-1], plan.get("stop_exit", 143), OOMKilled=plan.get("stop_oom", False))
+elif args[0] == "kill" and facts(args[-1])["Config"]["Labels"].get("spt.qa-target.role") == "target":
+    ended(args[-1], 137)
 elif args[0] == "kill":
     pid = C / args[-1] / "pid"
     while not pid.exists():
@@ -366,6 +381,34 @@ def test_a_job_goes_on_after_a_crash_and_leaves_nothing(bench, capfd):
     assert (bench.out / "target/log-000001.txt").read_text() == "output\n"
     # The fuzzer's own output is shown.
     assert "output" in capfd.readouterr().out
+
+
+def test_the_log_and_the_threads_of_each_start_are_read_to_their_end(bench):
+    bench.save(output="listening\nsrv: Resource deadlock avoided\nerror: bad request\nmy text\n")
+    assert bench.run(GO_ON, "--target-log-text", "mine=my text", "--target-signal-off", "threads") == 0, (bench.home / "play.log").read_text()
+    found = [json.loads(line) for line in (bench.out / "target/signals.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert [item["start"] for item in found] == [1, 2, 3] and all(item["counts"] == {"lock-error": 1, "mine": 1} for item in found)
+    assert "Resource deadlock avoided" in (bench.out / "target/log-000002-marked.txt").read_text(encoding="utf-8")
+    facts = bench.report()["signals"]
+    assert facts["off"] == ["threads"] and facts["log_lines"] == 6 and facts["threads"] is None
+    assert facts["sources"]["output"]["starts_read"] == 3 and facts["sources"]["output"]["unread"] == ""
+    # A target that SPT ends for a reset says when, so that what it writes then is told from the rest.
+    ends = [event for event in bench.events() if event["event"] == "end"]
+    assert [bool(end["stop_at"]) for end in ends] == [False, True, True] and {end["start_state"] for end in ends} == {"clean"}
+    assert bench.left() == []
+
+
+def test_a_target_with_nothing_to_tell_gets_no_line(bench):
+    assert bench.run(GO_ON) == 0 and not (bench.out / "target/signals.jsonl").exists()
+    # The stand-in has no process whose threads could be counted. That is said, and it is no error.
+    facts = bench.report()["signals"]
+    assert facts["threads"]["starts_unread"] == 3 and facts["threads"]["unread"] and facts["log_lines"] == 0
+
+
+def test_wrong_signal_options_are_refused_before_anything_runs(bench, capsys):
+    with pytest.raises(SystemExit):
+        bench.run("", "--target-signal-off", "nothing")
+    assert "unknown name nothing" in capsys.readouterr().err and bench.calls() == []
 
 
 def test_the_facts_match_the_schema_of_the_campaign_record(bench):
@@ -663,7 +706,8 @@ except qa_tools.QAToolError as exc:
     assert exc.code == "TARGET_RESET_FAILED" and {said!r} in str(exc), exc
     report()
 '''
-    assert bench.run(play) == 0, (bench.home / "play.log").read_text()
+    # Without signals, whose own calls would take the failures that are planned here.
+    assert bench.run(play, "--target-signal-off", "log", "--target-signal-off", "threads") == 0, (bench.home / "play.log").read_text()
     assert bench.report()["starts"] == 1 and bench.report()["ends"] == {} and bench.left() == []
 
 

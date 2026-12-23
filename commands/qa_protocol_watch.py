@@ -37,6 +37,7 @@ SILENT_CASES = 10
 DEFAULT_RESET_SECONDS = 600
 RESET_PER_START_SECOND = 20
 POLL_SECONDS = 0.01
+CASE_TIME_SECONDS = 1.0
 PROC_NET = Path("/proc/net")
 
 
@@ -68,6 +69,9 @@ class TargetClient:
     def __init__(self, directory: Path) -> None:
         self._runner = directory / handshake.RUNNER_DIR
         self._request = directory / handshake.FUZZER_DIR / handshake.REQUEST_NAME
+        self._times = directory / handshake.FUZZER_DIR / handshake.TIMES_NAME
+        # What the job says of the target's log and threads, once read_signals was called.
+        self.signals: qa_protocol_findings.SignalReport | None = None
         # How the target before the last requested one ended.
         self.previous: dict[str, Any] | None = None
         self.asked = False
@@ -175,7 +179,10 @@ class TargetClient:
     def summary(self) -> dict[str, Any]:
         """What the job's report says of the target container."""
         try:
-            return {**self.state()["container"], "stop": self.stopped or "not_asked"}
+            facts = {**self.state()["container"], "stop": self.stopped or "not_asked"}
+            if self.signals is not None:
+                facts["signals"] = {**facts["signals"], "lines": self.signals.lines}
+            return facts
         except (ValueError, OSError) as exc:
             return {"stop": self.stopped or "not_asked", "error": f"{type(exc).__name__}: {exc}"}
 
@@ -186,7 +193,25 @@ class TargetClient:
         except (ValueError, OSError):
             return {"target_state": "unknown"}
         return {"target_state": state["state"], "target_starts": state["start"],
-                "target_deaths": sum(state["container"].get("ends", {}).values())}
+                "target_deaths": sum(state["container"].get("ends", {}).values()),
+                "target_log_lines": state["container"]["signals"]["log_lines"]}
+
+    def note_time(self, kind: str, start: int, index: int, ago: float = 0.0) -> None:
+        """Say which case runs now ("case"), or when this start of the target answered last ("answer")."""
+        with self._times.open("a", encoding="ascii") as times:
+            times.write(f"{kind} {time.time() - ago:.6f} {start} {index}\n")
+
+    def read_signals(self, words: dict[str, int], last_case: int) -> qa_protocol_findings.SignalReport:
+        """What the target's log and its threads say, after the session. QAToolError when a file is malformed."""
+        try:
+            ends = {item["start"]: item for item in handshake.read_lines(self._runner / handshake.STARTS_NAME) if item["event"] == "end"}
+            self.signals = qa_protocol_findings.SignalReport(
+                [qa_protocol_findings.checked_signals(item) for item in handshake.read_lines(self._runner / handshake.SIGNALS_NAME)],
+                qa_protocol_findings.case_times(handshake.read_text(self._times)), ends, words, last_case)
+        except (ValueError, KeyError, TypeError, OSError) as exc:
+            raise qa_tools.QAToolError("TARGET_SIGNALS_INVALID", "What the host command says of the target's log and threads "
+                                       f"cannot be read: {type(exc).__name__}: {exc}") from exc
+        return self.signals
 
     def sentence(self) -> str:
         """The same for a person, after the session."""
@@ -197,13 +222,16 @@ class TargetClient:
 
     def copy_evidence(self, directory: Path) -> str:
         """Copy what the host command knows of each start into the artifacts. Returns what went wrong."""
-        names = (handshake.STATE_NAME, handshake.STARTS_NAME)
+        names = (handshake.STATE_NAME, handshake.STARTS_NAME, handshake.SIGNALS_NAME)
         try:
             directory.mkdir(mode=0o700)
             for path in sorted(self._runner.iterdir()):
                 if path.name in names or path.name.startswith("log-"):
                     with os.fdopen(handshake.open_regular(path), "rb") as source, (directory / path.name).open("xb") as copy:
                         shutil.copyfileobj(source, copy)
+            if self._times.exists():
+                with os.fdopen(handshake.open_regular(self._times), "rb") as source, (directory / self._times.name).open("xb") as copy:
+                    shutil.copyfileobj(source, copy)
         except (ValueError, OSError) as exc:
             return f"{type(exc).__name__}: {exc}"
         return ""
@@ -288,6 +316,7 @@ class TargetWatch:
         self._cases = 0
         self._silent_cases = 0
         self._no_connect_since = 0.0
+        self._next_time = 0.0
 
     def install(self) -> None:
         """Take the places in boofuzz's Session where a case starts, was sent, and where it restarts its target."""
@@ -309,6 +338,10 @@ class TargetWatch:
             self._silent_cases += 1
         self._idle_ends = 0
         self._first, self._last = self._first or case, case
+        now = time.monotonic()
+        if now >= self._next_time:
+            self._client.note_time("case", self._start, case[0])
+            self._next_time = now + CASE_TIME_SECONDS
         self._unanswered = (self._unanswered[0] if self._unanswered is not None else case, case)
 
     def answered(self) -> None:
@@ -415,6 +448,11 @@ class TargetWatch:
                 end["first_case"] = first
         self._ended = "not_answering" if rule_id == qa_protocol_findings.NOT_ANSWERING_RULE else "target_died"
         self._idle_ends += not self._cases
+        if self._last is not None:
+            self._client.note_time("case", self._start, self._last[0])
+        if self._ended == "not_answering":
+            self._client.note_time("answer", self._start, self._last[0] if self._last else 0,
+                                   time.monotonic() - self._last_byte)
         tracker.target_ended({**end, "rule_id": rule_id, "exit_code": exit_code, "basis": basis})
 
     def _replace(self, why: str) -> None:

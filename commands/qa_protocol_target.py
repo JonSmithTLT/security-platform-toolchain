@@ -41,6 +41,7 @@ if str(ROOT / "commands") not in sys.path:
 import qa_protocol  # noqa: E402
 import qa_protocol_findings  # noqa: E402
 import qa_protocol_handshake as handshake  # noqa: E402
+import qa_protocol_signals  # noqa: E402
 import qa_protocol_target_line as target_line  # noqa: E402
 import qa_protocol_watch  # noqa: E402
 import qa_tools  # noqa: E402
@@ -346,6 +347,10 @@ class Runner:
         self.waits: dict[str, subprocess.Popen[bytes]] = {}
         self.volumes: list[str] = []
         self.logs = 0
+        self.plan = qa_protocol_signals.Plan(args.target_log_text, args.target_log_file, args.target_signal_off)
+        self.signals: qa_protocol_signals.Signals | None = None
+        self.marked_bytes = 0
+        self.stop_at = ""
         self.end_due = False  # the start of now has no end line yet
         self.kill_at = float("inf")
         self.why_killed = ""
@@ -407,7 +412,8 @@ class Runner:
             "image": self.line.image, "image_id": self.image_id, "options_sha256": "", "start_state": "unknown", "kept_data": [],
             "started_with": self.line.kind, "dropped_options": self.line.dropped, "services_not_started": self.line.not_started,
             "starts": 0, "ends": {}, "resets": {}, "reset_seconds_total": 0.0, "reset_seconds_max": 0.0, "logs_not_kept": 0,
-            "engine": engine, "core_dumps": core_dumps(), "settings": settings,
+            "engine": engine, "core_dumps": core_dumps(), "settings": settings, "signals_sha256": self.plan.sha256,
+            "signals": {"off": sorted(self.args.target_signal_off), "log_lines": 0, "sources": {}, "threads": None},
         }
 
     def put(self, **changes: Any) -> None:
@@ -524,7 +530,7 @@ class Runner:
         if self.end_due and (self.state["end"] or {}).get("start") != self.state["start"]:
             before = after = self._look()
             if before["Running"] and why == "session_ended":
-                seconds = self.args.target_stop_seconds
+                seconds, self.stop_at = self.args.target_stop_seconds, qa_protocol_signals.now()
                 docker("stop", "-t", str(seconds), self.ids["target"], limit=seconds + QUICK_SECONDS)
                 after = self._look()
             # After a stop these are normal; anything else is a crash on the way out. The engine's mark for "out of memory"
@@ -534,6 +540,7 @@ class Runner:
                 not after["Running"] and (code not in (0, 137, 128 + self.stop_signal) or (code == 137 and new_oom))))
         if self.end_due:
             end, log = self.state["end"], ""
+            self._end_signals(end["start"], why)
             if end["by_itself"] or why != "schedule":
                 log = handshake.log_name(end["start"])
                 if self.logs < MAX_LOGS:
@@ -542,12 +549,49 @@ class Runner:
                 else:
                     self.facts["logs_not_kept"] += 1
                     log = "not kept"
-            _add_line(self.dir / handshake.STARTS_NAME, event="end", why=why, log=log, **end)
+            _add_line(self.dir / handshake.STARTS_NAME, event="end", why=why, log=log, stop_at=self.stop_at,
+                      start_state=self.facts["start_state"], **end)
             self.end_due = False
         self.line.remove(self.ids["target"], REMOVE_SECONDS)
         remove(self.ids["target"], self.volumes)
         del self.ids["target"]
         self.waits.pop("target", None)
+
+    def _end_signals(self, start: int, why: str) -> None:
+        """Read the signals of this start to their end, before its container goes."""
+        signals, self.signals = self.signals, None
+        if signals is None:
+            return
+        if self._look()["Running"]:
+            # Its removal is a SIGKILL anyway. Now the stream of its output ends by itself, with the last line in it.
+            self.stop_at = self.stop_at or qa_protocol_signals.now()
+            docker("kill", self.ids["target"], ok=False)
+        signals.finish()
+        found = signals.facts(self.dir / qa_protocol_findings.marked_name(start))
+        self.marked_bytes += signals.kept_bytes
+        total = self.facts["signals"]
+        total["log_lines"] += sum(found["counts"].values())
+        for name, source in found["sources"].items():
+            sums = total["sources"].setdefault(name, {"bytes": 0, "starts_read": 0, "starts_unread": 0, "unread": "", "gaps": 0, "fast_seconds": 0})
+            sums["bytes"] += source["bytes"]
+            sums["starts_unread" if source["unread"] else "starts_read"] += 1
+            sums["unread"] = sums["unread"] or source["unread"]
+            sums["gaps"] += len(source["gaps"])
+            sums["fast_seconds"] += len(source["fast_seconds"])
+        threads = found["threads"]
+        if threads is not None:
+            sums = total["threads"] = total["threads"] or {"starts_read": 0, "starts_unread": 0, "unread": "", "lowest": None, "highest": 0}
+            sums["starts_unread" if threads["unread"] else "starts_read"] += 1
+            sums["unread"] = sums["unread"] or threads["unread"]
+            sums["highest"] = max(sums["highest"], threads["high"])
+            if threads["low"]:
+                sums["lowest"] = min(threads["low"] if sums["lowest"] is None else [sums["lowest"], *threads["low"]])
+        # A start with nothing to tell is only in the sums: a target can die every few seconds for days.
+        watched = len(threads["low"]) * threads["every"] if threads is not None else 0
+        if (found["marks"] or watched >= 2 * qa_protocol_findings.STEADY_SECONDS or (watched and why == "not_answering")
+                or any(source["gaps"] or source["fast_seconds"] for source in found["sources"].values())):
+            with (self.dir / handshake.SIGNALS_NAME).open("a", encoding="utf-8") as lines:
+                lines.write(json.dumps({"start": start, **found}) + "\n")
 
     def answer(self, request: dict[str, Any]) -> None:
         began = time.monotonic()
@@ -562,9 +606,14 @@ class Runner:
             self.state["start"] = self.facts["starts"] = number
             self.end_due = True
             _add_line(self.dir / handshake.STARTS_NAME, event="start", start=number, why=request["why"], container=self.ids["target"])
+            self.stop_at = ""
+            signals = qa_protocol_signals.Signals(self.plan, self.ids["target"], qa_protocol_signals.KEPT_BYTES - self.marked_bytes)
+            signals.before_start()
             # When the engine cannot run its command, that is an end like others, and its facts say why.
             docker("start", self.ids["target"], limit=START_SECONDS, ok=False)
             self._watch("target")
+            signals.started()
+            self.signals = signals
             self.put(state="running", answered=request["n"])
             if not first:
                 seconds = round(time.monotonic() - began, 3)
@@ -763,6 +812,11 @@ def main(argv: list[str] | None = None) -> int:
     start.add_argument("--target-stop-seconds", type=int, default=10, metavar="N", help="What the target gets to stop in order")
     start.add_argument("--target-silence-seconds", type=int, default=30, metavar="N",
                        help="Replace a target that gave no answer for this long and to 10 cases, though a target of this job did (0: never)")
+    start.add_argument("--target-log-file", metavar="PATH", help="Also read this log file inside the target's container")
+    start.add_argument("--target-log-text", action="append", default=[], metavar="NAME=TEXT",
+                       help="A text whose line in the target's log is a finding, target-log-NAME. Can be given 20 times")
+    start.add_argument("--target-signal-off", action="append", default=[], metavar="NAME",
+                       help="Do not look at this signal: log, threads, or the name of a text that SPT knows. Can be given more than once")
     start.add_argument("--allow-untested-engine", action="store_true", help="Go on with Podman, rootless mode or SELinux")
     clean = commands.add_parser("cleanup", allow_abbrev=False, help="Remove the containers that killed commands left")
     clean.add_argument("--job", default="", help="Also those of this job whose private directory is gone")
@@ -778,6 +832,9 @@ def main(argv: list[str] | None = None) -> int:
         for name, low in (("target_ready_seconds", 1), ("target_reset_seconds", 0), ("target_stop_seconds", 0), ("target_silence_seconds", 0)):
             if getattr(args, name) is not None and getattr(args, name) < low:
                 parser.error(f"--{name.replace('_', '-')} must be at least {low}")
+        wrong = qa_protocol_signals.options_error(args.target_log_text, args.target_log_file, args.target_signal_off)
+        if wrong:
+            parser.error(wrong)
         if args.fuzzer_image.startswith("-"):
             parser.error("--fuzzer-image needs the name of an image")
         return run(args, rest, line_words)
