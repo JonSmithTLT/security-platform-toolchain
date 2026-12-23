@@ -1981,12 +1981,12 @@ public class SptVerboseExport extends HeadlessScript {
                 int near = 0;
                 for (Map.Entry<Long, Long> struct : structs.headMap(p.offset, true).descendingMap().entrySet()) {
                     boolean open = struct.getValue() == Long.MAX_VALUE;
-                    if (++near > 8) {
-                        break;
-                    }
                     if (p.offset >= struct.getValue() || direct && open) {
                         // Another variable, or perhaps another one: without a type nothing says where the struct ends.
                         continue;
+                    }
+                    if (++near > 8) {
+                        break;
                     }
                     long from = struct.getKey();
                     Map<String, Object> row = new TreeMap<>(one.getKey());
