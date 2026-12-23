@@ -313,6 +313,8 @@ DAMAGE = {
     "higher-build-tag": (add("beta-1.5-1-py3-none-any.whl"), r"^not approved: {group}/beta-1\.5-1-py3-none-any\.whl$"),
     "source-archive": (add("beta-1.5+x.tar.gz"), r"^not approved: {group}/beta-1\.5\+x\.tar\.gz$"),
     "broken-link": (replace_with_link, r"^not approved: {group}/\S+\.whl \(not a regular file\)$"),
+    # It would change the archive's bytes.
+    "empty-folder": (lambda wheels, group: (wheels / "old").mkdir(), r"^not approved: old \(empty folder\)$"),
     # The wheels are right, but the archive would carry a checksum file that nobody approved.
     "other-checksums": (change_sums, r"^missing or different: .*/SHA256SUMS$"),
 }
@@ -389,6 +391,14 @@ def test_archive_holds_only_approved_wheels_and_is_the_same_each_time(checkout, 
     assert tree(there / "py312") == packed
     check = subprocess.run(["bash", str(checkout / FETCH), "--check", str(there / "py312")], capture_output=True, text=True)
     assert check.returncode == 0, check.stderr
+
+    # tar would pack a link without the wheels behind it.
+    wheels.rename(checkout.parent / "shared")
+    wheels.symlink_to(checkout.parent / "shared")
+    result = pack()
+    assert result.returncode != 0 and "is a link" in result.stderr and archive.read_bytes() == first
+    wheels.unlink()
+    (checkout.parent / "shared").rename(wheels)
 
     message = damage(case, wheels, "rag-light")
     result = pack()

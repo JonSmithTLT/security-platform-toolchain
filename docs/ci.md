@@ -236,8 +236,7 @@ times are UTC and spread out, so only one or two jobs normally run at once:
 | [Frontend qualification](../.github/workflows/frontend-qualification.yml) | 03:39 |
 | [MCP server qualification](../.github/workflows/mcp-server-qualification.yml) | 04:21 |
 
-The nightly image run covers **Offline Python parent and file jobs** and
-**Offline parents and file jobs**. A failed QA or chain run keeps its evidence
+The nightly image run covers **Offline parents and file jobs**. A failed QA or chain run keeps its evidence
 as on pull requests.
 
 GitHub limits scheduled runs:

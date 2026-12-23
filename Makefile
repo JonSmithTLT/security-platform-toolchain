@@ -259,6 +259,7 @@ python-wheelhouse-fetch: ## Download the CPython 3.12 wheels that the checksum f
 python-wheelhouse-archive: python-wheelhouse-verify ## Pack the approved wheels into one archive for an offline host
 	@mkdir -p "$(DATA_BUNDLE_DIR)"
 	@# A fixed date, so that the hash changes only when a wheel does, not with every commit.
+	@test ! -L "$(DATA_DIR)/python-wheels/py312" || { echo "$(DATA_DIR)/python-wheels/py312 is a link, which would be packed without its wheels. Set DATA_DIR to the real folder." >&2; exit 1; }
 	@tar --sort=name --mtime=@315532800 --owner=0 --group=0 --numeric-owner --mode=u=rwX,go=rX --exclude=py312/wheelhouse-manifest.json -cf "$(WHEEL_ARCHIVE).part" -C "$(DATA_DIR)/python-wheels" py312
 	@mv -f "$(WHEEL_ARCHIVE).part" "$(WHEEL_ARCHIVE)"
 	@cd "$(DATA_BUNDLE_DIR)" && sha256sum "$(notdir $(WHEEL_ARCHIVE))" | tee "$(notdir $(WHEEL_ARCHIVE)).sha256"

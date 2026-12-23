@@ -461,6 +461,21 @@ def test_kinds_of_a_later_export_are_left_out_and_named(tmp_path):
     assert details["missing"]["not_indexed"] == ["memory"] and "memory" not in details["records"]
 
 
+@pytest.mark.parametrize("change", [
+    lambda data: data["kinds"].append({"a": 1}), lambda data: data["parts"].pop(),
+    lambda data: data["parts"][-1].update(path="records/functions-00001.jsonl"),
+    lambda data: data["parts"][-1].update(path="derived/function-00001.jsonl"),
+    lambda data: data["parts"][-1].update(kind="memory"), lambda data: data["counts"]["function"].update(total=99)])
+def test_a_known_kind_is_never_dropped_or_miscounted(tmp_path, change):
+    path = export(tmp_path / "odd") / "manifest.json"
+    data = json.loads(path.read_text())
+    assert data["parts"][-1]["kind"] == "function"
+    change(data)
+    path.write_text(json.dumps(data))
+    with pytest.raises(search_index.Problem, match="EXPORT_INVALID"):
+        search_index.add(tmp_path / "index.sqlite", tmp_path / "odd")
+
+
 def test_half_a_character_in_a_manifest_is_written_as_an_escape(tmp_path):
     path = export(tmp_path / "odd") / "manifest.json"
     data = json.loads(path.read_text())

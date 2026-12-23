@@ -30,7 +30,7 @@ approved() {
     # comm puts a tab before the names that only the folder has.
     wrong="$(LC_ALL=C comm -3 \
         <({ cut -c67- "${LEDGER}"; printf '%s\n' SHA256SUMS; } | LC_ALL=C sort) \
-        <(find "${folder}/" -path "${folder}/wheelhouse-manifest.json" -type f -o -type f -printf '%P\n' -o ! -type d -printf '%P (not a regular file)\n' | LC_ALL=C sort))"
+        <(find "${folder}/" -path "${folder}/wheelhouse-manifest.json" -type f -o -type f -printf '%P\n' -o ! -type d -printf '%P (not a regular file)\n' -o -empty -printf '%P (empty folder)\n' | LC_ALL=C sort))"
     if [[ -n "${wrong}" ]]; then
         sed -e 's/^\t/not approved: /; t' -e 's/^/missing: /' <<< "${wrong}" >&2
         status=1

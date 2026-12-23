@@ -49,7 +49,7 @@ Use a new destination for each transfer. Research only needs
 [encoding data](https://openaipublic.blob.core.windows.net/encodings/cl100k_base.tiktoken).
 The sender checks its SHA-256 against the reviewed value in
 [wheel_delivery.py](../../scripts/wheel_delivery.py). Skip these steps if
-the receiver only needs the parent.
+the receiver only needs the image.
 
 ```bash
 "$py" -I -B scripts/fetch_wheel_inputs.py "$work/rag-inputs" --select rag

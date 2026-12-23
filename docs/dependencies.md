@@ -28,12 +28,9 @@ rest. A wildcard in the manifest can still admit a major release. Review
 those separately. The CI Python group also combines minor and patch updates.
 The npm limit of 5 leaves room for one open PR per group.
 
-Dependabot ignores two platform moves. Each needs its own planned change:
-
-- Rocky Linux 9 or later for the Rocky 8 images in `images/base`,
-  `images/tools-base`, `images/frontend-node-toolchain` and
-  `images/frontend-browser`.
-- Python 3.13 or later for the Python runtime image. Its wheels are for 3.12.
+Dependabot ignores one platform move, which needs its own planned change: Rocky
+Linux 9 or later for the Rocky 8 images in `images/base`, `images/tools-base`,
+`images/frontend-node-toolchain` and `images/frontend-browser`.
 
 GitHub handles [security update PRs](https://docs.github.com/en/code-security/dependabot/working-with-dependabot/dependabot-options-reference#open-pull-requests-limit)
 separately from the routine limits. Review indirect packages as well as

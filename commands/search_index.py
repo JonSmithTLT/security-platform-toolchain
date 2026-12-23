@@ -254,11 +254,16 @@ def read_manifest(folder):
             require(re.fullmatch(r"(records|derived)/[a-z_]+-[0-9]{5}\.jsonl", part["path"])
                     and type(part["bytes"]) is int and type(part["records"]) is int and type(part["sha256"]) is str,
                     "EXPORT_INVALID")
+            require((part["kind"] in KINDS) == part["path"].startswith(tuple(f"records/{kind}-" for kind in KINDS)), "EXPORT_INVALID")
+        require(all(re.fullmatch("[a-z_]{1,50}", kind) for kind in manifest["kinds"]), "EXPORT_INVALID")
         # A later export can have kinds that this index does not know. The others are of use without them.
-        manifest["parts"] = [part for part in manifest["parts"] if part["path"].startswith(tuple(f"records/{kind}-" for kind in KINDS))]
+        manifest["parts"] = [part for part in manifest["parts"] if part["kind"] in KINDS]
         counts = {kind: {key: int(manifest["counts"][kind][key]) for key in ("total", "timed_out", "error")}
                   for kind in manifest["kinds"] if kind in KINDS}
         require(all(0 <= number < 1 << 53 for count in counts.values() for number in count.values()), "EXPORT_INVALID")
+        for kind in KINDS:
+            found = sum(part["records"] for part in manifest["parts"] if part["kind"] == kind)
+            require(found == counts.get(kind, {"total": 0})["total"], "EXPORT_INVALID")
         details = {
             "program": name, "revision": revision, "source": source, "file": program["file_name"],
             "sha256": program["sha256"], "language": program["language"], "compiler": program["compiler"],
