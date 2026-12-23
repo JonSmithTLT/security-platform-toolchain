@@ -498,10 +498,12 @@ def test_rocky8_recipes_read_only_the_site_repositories_when_given():
         assert runs, name
         for run in runs:
             assert run.startswith("--mount=type=bind,from=site-repos,target=/run/site-repos \\\n"
-                                  "    --mount=type=tmpfs,target=/run/site-dnf \\\n"
-                                  "    set -- --enablerepo=powertools \\\n"
-                                  "    && found=$(ls -A /run/site-repos) \\\n"
-                                  '    && if [ -n "$found" ]; then \\\n'), name
+                                  "    --mount=type=tmpfs,target=/run/site-dnf \\\n"), name
+            # Only the mount of the AFL++ source may stand between those two mounts and the first command.
+            first = run.replace("    --mount=type=bind,from=aflpp-source,target=/run/aflpp-source \\\n", "")
+            assert "\n".join(first.splitlines()[2:]).startswith("    set -- --enablerepo=powertools \\\n"
+                                                                "    && found=$(ls -A /run/site-repos) \\\n"
+                                                                '    && if [ -n "$found" ]; then \\\n'), name
             assert SITE_OPTIONS in run and 'ls /run/site-repos/*.repo > /dev/null' in run, name
             # Every dnf call but the cleanup takes the options chosen above.
             calls = re.findall(r"\bdnf (\S+ \S+)", run)
@@ -537,7 +539,7 @@ def test_rocky8_recipes_stop_when_a_mount_cannot_be_listed(tmp_path):
                if "from=site-repos" in run]
     choices += [(_choice(run), "/run/wheels") for run in _runs(_recipes()["examples/native-project-image/Dockerfile"])
                 if "from=wheels" in run]
-    assert len(choices) == 3
+    assert len(choices) == 4
     empty, given = tmp_path / "empty", tmp_path / "given"
     empty.mkdir()
     given.mkdir()
@@ -554,11 +556,42 @@ def test_rocky8_recipes_stop_when_a_mount_cannot_be_listed(tmp_path):
         assert (f"--setopt=reposdir={given}\n" if "site-repos" in mount else "--no-index\n") in chosen.stdout
 
 
+@pytest.mark.skipif(shutil.which("bash") is None or shutil.which("ls") is None, reason="needs bash and ls")
+def test_recipes_take_the_aflpp_source_from_a_local_archive(tmp_path):
+    root = SCHEMAS.parent
+    recipes = [(root / name).read_text(encoding="utf-8")
+               for name in ("images/c-cpp-analysis/Dockerfile.rocky8", "images/fuzzing/Dockerfile.rocky8")]
+    # A fuzz build and the fuzzer that runs it must come from the same AFL++.
+    pins = [set(re.findall(r"^ARG (AFLPP_(?:COMMIT|SHA256)=\S+)$", recipe, re.M)) for recipe in recipes]
+    assert len(pins[0]) == 2 and pins[0] == pins[1]
+    given = tmp_path / "given"
+    given.mkdir()
+    (given / "aflpp.tar.gz").write_text("archive\n")
+    for recipe in recipes:
+        assert "\nFROM scratch AS aflpp-source\n" in recipe
+        run, = [run for run in _runs(recipe) if "from=aflpp-source" in run]
+        script = run[run.index("found=$(ls -A /run/aflpp-source)"):]
+        script, rest = script.replace("\\\n", "").split("; fi", 1)[0] + "; fi", script
+        script = re.sub(r" +", " ", script).replace("/tmp/aflpp.tar.gz", str(tmp_path / "copied"))
+        script = re.sub(r"else .*; fi", "else echo download; fi", script)
+        assert "sha256sum --check" in rest
+        # A listing that fails must not fall back to the download.
+        failed = _run_choice(script, "/run/aflpp-source", tmp_path / "missing")
+        assert failed.returncode != 0 and not failed.stdout, failed.stdout
+        (tmp_path / "empty").mkdir(exist_ok=True)
+        assert _run_choice(script, "/run/aflpp-source", tmp_path / "empty").stdout == "download\n"
+        (tmp_path / "copied").unlink(missing_ok=True)
+        local = _run_choice(script, "/run/aflpp-source", given)
+        assert local.returncode == 0 and not local.stdout and (tmp_path / "copied").is_file(), local.stderr
+
+
 def test_rocky8_base_is_a_build_argument_and_recorded():
     recipe = _recipes()["images/c-cpp-analysis/Dockerfile.rocky8"]
     assert f"\nARG ROCKY_IMAGE={ROCKY_BASE}\n" in recipe
     assert [line.split()[1] for line in recipe.splitlines() if line.startswith("FROM ")] == [
-        "scratch", "${ROCKY_IMAGE}", "${ROCKY_IMAGE}"]
+        "scratch", "scratch", "${ROCKY_IMAGE}", "${ROCKY_IMAGE}", "native", "native"]
+    # The compilers are built in a stage of their own, so what only their build needs stays out of the image.
+    assert "\nFROM native AS afl\n" in recipe and "gcc-plugin-devel" not in recipe.split("\nFROM native AS afl\n")[0]
     assert "printf '%s\\n' \"$ROCKY_IMAGE\" > /opt/spt/native-base.txt" in recipe
     assert "> /opt/spt/native-repos.txt" in recipe
     assert "chmod 0644 /opt/spt/native-rpms.txt /opt/spt/native-repos.txt" in recipe
@@ -625,7 +658,7 @@ def test_other_rocky8_recipes_upgrade_from_the_site_repositories_when_given(tmp_
         recipe = (root / name).read_text(encoding="utf-8").replace("\r\n", "\n")
         assert not any(line.replace(" ", "").lower().startswith("#syntax=") for line in recipe.splitlines()), name
         froms = [line.split()[1] for line in recipe.splitlines() if line.startswith("FROM ")]
-        assert froms[0] == "scratch" and set(froms[1:]) == {ROCKY_BASE}, name
+        assert froms[0] == "scratch" and set(froms) == {"scratch", ROCKY_BASE} and froms[-1] == ROCKY_BASE, name
         assert "\nFROM scratch AS site-repos\n" in recipe, name
         runs = [run for run in _runs(recipe) if "dnf " in run]
         assert len(runs) == 1, name

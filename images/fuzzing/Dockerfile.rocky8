@@ -42,8 +42,8 @@ ARG AFLPP_SHA256=d5f4f72c830526654bebbc637f6164a93c22d7309ce8ba73979abadc42ce597
 # The GCC plugin (afl-gcc-fast) is built with GCC 8.5. AFL++ 5.03c's coroutine check reads a field that
 # only exists from GCC 10, and GCC 8 has no coroutines, so the check is replaced with false.
 RUN --mount=type=bind,from=site-repos,target=/run/site-repos \
-    --mount=type=bind,from=aflpp-source,target=/run/aflpp-source \
     --mount=type=tmpfs,target=/run/site-dnf \
+    --mount=type=bind,from=aflpp-source,target=/run/aflpp-source \
     set -euo pipefail \
     && set -- --enablerepo=powertools \
     && found=$(ls -A /run/site-repos) \

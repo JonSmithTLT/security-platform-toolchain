@@ -109,8 +109,8 @@ FROM native AS afl
 ARG AFLPP_COMMIT=dbaf11913c1b2702dee5b4d3dcfffd52f1defe50
 ARG AFLPP_SHA256=d5f4f72c830526654bebbc637f6164a93c22d7309ce8ba73979abadc42ce5974
 RUN --mount=type=bind,from=site-repos,target=/run/site-repos \
-    --mount=type=bind,from=aflpp-source,target=/run/aflpp-source \
     --mount=type=tmpfs,target=/run/site-dnf \
+    --mount=type=bind,from=aflpp-source,target=/run/aflpp-source \
     set -- --enablerepo=powertools \
     && found=$(ls -A /run/site-repos) \
     && if [ -n "$found" ]; then \
