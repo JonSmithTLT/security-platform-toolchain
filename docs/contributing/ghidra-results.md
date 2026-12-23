@@ -192,6 +192,58 @@ status, `INCONSISTENT_RESULT` for the other marks and for a reply that
 is too large. A mark inside a row is a `nested_marker` and is not asked
 again.
 
+## The research record
+
+`mcp --research` has no tools yet. Its shared parts are in place for the
+tools to come: the [record and its schemas](../../commands/ghidra_reader/research.py)
+and the [decoders](../../commands/ghidra_reader/research_routes.py) for
+the upstream reads.
+
+A research result uses the same eight top-level fields and
+`spt.tool-result/2`. Its status is only `ok` or `error`, and `ok` has
+one record:
+
+| Key | Meaning |
+|---|---|
+| `query` | The arguments of the call |
+| `basis` | `live`: read from the open program in this session |
+| `answer` | `found`; `none`, when nothing matched and nothing was skipped; or `unknown`, when nothing matched but something was skipped |
+| `programs` | The open programs this answer is about, with handle, server, repository, path and revision |
+| `rows` | What was found. Each row names its `program` from that table. So does every other key that ends in `program` |
+| `searched` | For each program, what the call covered |
+| `unknown` | What the call could not learn. Each item has a `fact` and one fixed `reason`. Where it applies, it has a `program`, an `address` such as `0x400d60`, and a `subject`: the name or pattern it is about |
+| `more` | Only when there is more to get: `total`, `returned` and the complete `next` call. `total` is `null` while the search is not finished. Both numbers count what the tool pages, such as rows or lines |
+
+**Status `ok` means the record is valid, not that a list is complete.**
+Read `answer`, `unknown` and `more`. `source` is the program, or `null`
+when the answer covers several.
+
+A tool can add lists of its own. If one of them has items, `answer` is
+never `none`.
+
+A call with a cursor only pages through what an earlier call found. When
+a search is not finished, the last page leads to the call without a
+cursor, and that call goes on with the search.
+
+A decoder names every key of a reply and refuses any other. Upstream
+often answers a cut or failed read as a success, for example a
+decompile that ran out of time. The decoder turns each part that
+upstream marks into an item of `unknown`. A few cases have no mark. The
+decoder module lists them, and the tools must handle them.
+
+Upstream also refuses single items, such as an address without a
+function, with an error for the whole call. For a few fixed texts the
+decoder returns no value and the reason. The tool then keeps its other
+rows. Any other upstream error fails the call.
+
+`tools/list` advertises one small output schema for all research tools.
+The server checks each reply against the full schema of its tool before
+it sends the reply.
+
+## Offline checks
+
 The [decoder cases](../../tests/test_ghidra_wire.py),
-[result examples](../../tests/test_ghidra_responses.py) and
-[error cases](../../tests/test_reader_errors.py) run offline.
+[result examples](../../tests/test_ghidra_responses.py),
+[error cases](../../tests/test_reader_errors.py),
+[research decoder cases](../../tests/test_reader_research_routes.py) and
+[research record cases](../../tests/test_reader_research.py) run offline.

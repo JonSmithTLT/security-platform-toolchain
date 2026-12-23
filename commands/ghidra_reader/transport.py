@@ -7,7 +7,7 @@ import socket
 from contextlib import asynccontextmanager, suppress
 from urllib.parse import quote
 
-from . import checkpoint, diagnostics, profile, runtime, wire
+from . import checkpoint, diagnostics, profile, research_routes, runtime, wire
 from .config import ReaderError, require
 
 
@@ -97,8 +97,9 @@ async def _drain(tasks):
 
 
 class Upstream:
-    def __init__(self, client, settings, *, with_data=False):
+    def __init__(self, client, settings, *, with_data=False, research=False):
         self.routes = {**ROUTES, **DATA_ROUTES} if with_data else ROUTES
+        self.research = research_routes.ROUTES if research else {}
         self.client = client
         self.settings = settings
 
@@ -119,12 +120,13 @@ class Upstream:
                     schema = tool.inputSchema
                     require(keys <= set(schema.get("properties", {}))
                             and set(schema.get("required", [])) <= keys, "BRIDGE_INCOMPATIBLE")
+                require(tool.name not in self.research or research_routes.pinned(tool), "BRIDGE_INCOMPATIBLE")
             cursor = page.nextCursor
             if cursor is None:
                 break
             require(cursor and cursor not in seen and len(seen) < 50, "BRIDGE_INCOMPATIBLE")
             seen.add(cursor)
-        require(self.routes.keys() <= names, "BRIDGE_INCOMPATIBLE")
+        require(self.routes.keys() | self.research.keys() <= names, "BRIDGE_INCOMPATIBLE")
 
     async def call(self, name, /, **arguments):
         require(name in self.routes and arguments.keys() == self.routes[name], "BRIDGE_INCOMPATIBLE")
@@ -134,6 +136,12 @@ class Upstream:
                 return await report.call(self.client, name, arguments, CALL_SECONDS)
             result = await asyncio.wait_for(self.client.call_tool(name, arguments=arguments), timeout=CALL_SECONDS)
             return wire.decode_result(result)
+
+    async def read(self, name, /, **arguments):
+        """Call one research route in one of its pinned shapes. Return its research_routes.Reply."""
+        require(name in self.research and research_routes.allowed(name, arguments), "BRIDGE_INCOMPATIBLE")
+        result = await asyncio.wait_for(self.client.call_tool(name, arguments=arguments), timeout=CALL_SECONDS)
+        return research_routes.decode(name, arguments, result)
 
     async def connect(self):
         require((await self.call("server_status")).get("connected") is False, "UNEXPECTED_SESSION")
@@ -264,7 +272,7 @@ async def _bridge_errors(log):
 
 
 @asynccontextmanager
-async def connected(settings, home, *, with_data=False, log=None):
+async def connected(settings, home, *, with_data=False, research=False, log=None):
     # The full SDK is installed only inside the candidate image.
     from mcp import ClientSession, StdioServerParameters
     from mcp.client.stdio import stdio_client
@@ -281,7 +289,7 @@ async def connected(settings, home, *, with_data=False, log=None):
         async with _bridge_errors(log) as errors:
             async with stdio_client(params, errlog=errors) as (reader, writer):
                 async with ClientSession(reader, writer) as client:
-                    upstream = Upstream(client, settings, with_data=with_data)
+                    upstream = Upstream(client, settings, with_data=with_data, research=research)
                     await _discover(upstream)
                     with diagnostics.validating():
                         await upstream.connect()

@@ -108,6 +108,9 @@ exposes six operations through MCP `tools/call`. Each advertises an input
 and output schema.
 Use [`mcp --with-data`](ghidra-data.md) to add two read-only tools for
 saved data definitions and named C structure and union layouts.
+`mcp --research` turns on an experimental research mode. **This version
+has no research tools yet**, so the tool list stays the same. See
+[research mode](#research-mode).
 
 | Tool | Example arguments | Result and next step |
 |---|---|---|
@@ -243,6 +246,26 @@ batches](../../commands/ghidra_reader/rebatch.py), down to one address,
 and checks that the pieces add up to the original list.
 MCP tool discovery uses a separate cursor. Never use that cursor to
 page through a program.
+
+### Research mode
+
+`mcp --research` is an experimental option, off by default. It prepares
+tools that search a program and follow its calls and data. **This
+version has none of those tools yet.** The tool list stays the same, and
+the server says so in its instructions. Two things change for you:
+
+- **Startup is stricter.** The bridge must offer the 18 upstream reads
+  that these tools will use. Each must be marked read-only and not
+  destructive, and have the exact input schema this reader was written
+  for. Otherwise the session stops with `BRIDGE_INCOMPATIBLE`.
+- **Each open program is watched more closely.** Ghidra gives every open
+  program a change token. The reader takes it when it opens the program.
+  It compares it after each call that reads that program, and `programs`
+  compares it for every open program. If it moved, or if the program has
+  unsaved changes, the session ends with `UNSAFE_WORKING_COPY`.
+
+Leave the option out for normal work. You can combine it with
+`--with-data`.
 
 ## Interpret failures and coverage
 

@@ -31,6 +31,8 @@ resume from.
    Candidate `0.6.0-dev.1` pages and widens `struct_layout`, and adds two
    required keys to its records. That breaks a strict validator of the
    earlier record; the same guide lists it.
+   Candidate `0.7.0-dev.1` adds the experimental option `mcp --research`,
+   which has no tools yet. Without it nothing changes.
    Exports and progress events keep their shape. Earlier
    deliveries still use their own declarations and readers. Component
    candidates are independent of integer transfer revisions, MCP versions

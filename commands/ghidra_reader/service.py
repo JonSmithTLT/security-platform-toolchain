@@ -13,9 +13,13 @@ from pathlib import Path
 
 from common.spt_export import InvalidExport, verify
 
-from . import config, diagnostics, routes, runtime, snapshot, transport
+from . import config, diagnostics, research, routes, runtime, snapshot, transport
 from .responses import output_schema, response
 from .session import Reader
+
+
+INSTRUCTIONS = ("Use open_program with the exact saved path and revision. "
+                "Keep program handles in this session. Check status before reading records.")
 
 
 class _Once(argparse.Action):
@@ -36,6 +40,8 @@ def backend_log(parser):
 def arguments(commands):
     mcp = commands.add_parser("mcp", help="serve the six read-only tools over stdio")
     mcp.add_argument("--with-data", action="store_true", help="also read defined data and named C layouts")
+    mcp.add_argument("--research", action="store_true",
+                     help="experimental research mode, which has no tools of its own in this version")
     backend_log(mcp)
     backend_log(commands.add_parser("repositories", help="list repositories available to the mounted account"))
     browse = commands.add_parser("browse", help="list a repository folder")
@@ -68,19 +74,35 @@ def selection(parser):
     parser.add_argument("--revision", type=int, required=True)
 
 
+def instructions(reader):
+    text = INSTRUCTIONS
+    if reader.research and not research.TOOLS:
+        text += (" Experimental research mode is on, but this version has no research tools yet. "
+                 "The listed tools work as usual.")
+    return text
+
+
+def listing(reader):
+    """Return the advertised tools as plain data."""
+    tools = []
+    for name, (description, _) in reader.tools.items():
+        investigates = reader.is_research(name)
+        tools.append(dict(name=name, description=description,
+                          inputSchema=research.input_schema(name) if investigates else routes.input_schema(name),
+                          outputSchema=research.output_schema() if investigates else output_schema(name)))
+    return tools
+
+
 async def serve(reader):
     from mcp import types
     from mcp.server.lowlevel import Server
     from mcp.server.stdio import stdio_server
 
-    server = Server("spt-ghidra-reader", version=runtime.VERSION,
-                    instructions="Use open_program with the exact saved path and revision. "
-                                 "Keep program handles in this session. Check status before reading records.")
+    server = Server("spt-ghidra-reader", version=runtime.VERSION, instructions=instructions(reader))
 
     @server.list_tools()
     async def tools():
-        return [types.Tool(name=name, description=description, inputSchema=routes.input_schema(name),
-                           outputSchema=output_schema(name)) for name, (description, _) in reader.tools.items()]
+        return [types.Tool(**tool) for tool in listing(reader)]
 
     @server.call_tool(validate_input=False)
     async def call(name, arguments):
@@ -126,7 +148,8 @@ async def run(home, args, spool=None, *, journal=None):
     loop.add_signal_handler(signal.SIGTERM, asyncio.current_task().cancel)
     log = None
     try:
-        extra = {"with_data": True} if args.task == "mcp" and args.with_data else {}
+        extra = {option: True for option in ("with_data", "research")
+                 if args.task == "mcp" and getattr(args, option)}
         link = {}
         if getattr(args, "backend_log", None) is not None:
             log = link["log"] = transport.PrivateLog(args.backend_log)

@@ -111,6 +111,13 @@ def _canonical(obj):
     return text, cut, body
 
 
+def _accepted(result):
+    """Refuse a call that the bridge marks as failed, or that has no such mark at all."""
+    flag = getattr(result, "isError", None)
+    if flag is not False:
+        raise ProtocolError("TOOL_ERROR", reason="mcp_tool_error" if flag is True else "invalid_envelope")
+
+
 def decode_result(result) -> dict:
     """Accept one object, with at most one equivalent legacy text block.
 
@@ -118,9 +125,7 @@ def decode_result(result) -> dict:
     whose value holds the rest of the reply. Callers that cannot use part
     of a reply let it propagate, as before.
     """
-    flag = getattr(result, "isError", None)
-    if flag is not False:
-        raise ProtocolError("TOOL_ERROR", reason="mcp_tool_error" if flag is True else "invalid_envelope")
+    _accepted(result)
     blocks = getattr(result, "content", None)
     structured = getattr(result, "structuredContent", None)
     if type(blocks) is not list or len(blocks) > 1 or (not blocks and structured is None):
@@ -149,6 +154,47 @@ def decode_result(result) -> dict:
         cut.value = body
         raise cut
     return body
+
+
+def _finite(_):
+    raise ProtocolError("INVALID_JSON")
+
+
+def decode_value(result):
+    """Return the JSON value of one reply, for a caller that checks every key itself.
+
+    The value can be a list, and it can hold errors inside rows and marks
+    that say it was cut short. The research decoders name each of those. A
+    mark that says the whole call failed is refused here, as above. The
+    pinned bridge sends one text block and no structured content.
+    """
+    _accepted(result)
+    blocks = getattr(result, "content", None)
+    if type(blocks) is not list or len(blocks) != 1 or getattr(result, "structuredContent", None) is not None:
+        raise ProtocolError("INVALID_CONTENT")
+    text = getattr(blocks[0], "text", None)
+    if getattr(blocks[0], "type", None) != "text" or type(text) is not str:
+        raise ProtocolError("INVALID_CONTENT")
+    try:
+        value = json.loads(_bounded(text), object_pairs_hook=_unique_object, parse_constant=_finite)
+        # An escaped lone surrogate parses, but no client could be sent it.
+        json.dumps(value, ensure_ascii=False).encode("utf-8")
+    except ProtocolError:
+        raise
+    except (ValueError, RecursionError):
+        raise ProtocolError("INVALID_JSON") from None
+    if type(value) is dict:
+        _check_object({key: item for key, item in value.items() if key not in _CUT_KEYS})
+    return value
+
+
+def error_text(result):
+    """Return the text of a failed call, to compare it with known short texts, or "". Never pass it on."""
+    blocks = getattr(result, "content", None)
+    if getattr(result, "isError", None) is not True or type(blocks) is not list or len(blocks) != 1:
+        return ""
+    text = getattr(blocks[0], "text", None)
+    return text if type(text) is str and len(text) <= 10000 else ""
 
 
 def _check_counts(response, **expected):

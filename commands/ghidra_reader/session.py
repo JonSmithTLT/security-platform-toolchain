@@ -6,6 +6,7 @@ from contextlib import contextmanager
 from posixpath import basename
 
 from . import definitions, diagnostics, rebatch, routes, saved, wire
+from . import research as research_tools
 from .config import ReaderError, require
 from .responses import response
 
@@ -15,7 +16,7 @@ _SOFT = {"INVALID_ARGUMENT", "DUPLICATE_NAME", "PROGRAM_LIMIT", "UNKNOWN_PROGRAM
          "OTHER_REPOSITORY", "REPOSITORY_NOT_FOUND", "SESSION_ENDED"}
 # Errors in one answered reply. The session goes on if a recheck of every
 # open program passes afterwards.
-_ITEM = {"INCONSISTENT_RESULT", "UNSUPPORTED_ADDRESS_SPACE"}
+_ITEM = {"INCONSISTENT_RESULT", "UNSUPPORTED_ADDRESS_SPACE", *research_tools.REFUSALS}
 
 
 def _classify(exc):
@@ -92,11 +93,21 @@ async def _rows(client, program, offset, limit):
 
 
 class Reader:
-    def __init__(self, upstream, server, *, with_data=False):
+    def __init__(self, upstream, server, *, with_data=False, research=False):
+        self.research = research
         self.tools = routes.available(with_data)
+        if research:
+            # Written so that a research tool with the name of another tool is a TypeError.
+            self.tools = dict(**self.tools, **{name: (tool.description, tool.inputs)
+                                               for name, tool in research_tools.TOOLS.items()})
+        # The change token of each open program, read only with research on.
+        self.tokens = {}
         self.data_boundary = {}
         # Nested type lookups per handle. A handle reads one saved revision.
         self.types = {}
+        # What the research tools keep, per handle.
+        self.kept = {}
+        self.upstream = upstream
         # Re-asks smaller when upstream cuts a paged or batched reply short.
         self.client = rebatch.Smaller(upstream)
         self.server = server
@@ -172,11 +183,13 @@ class Reader:
         self.opened[handle] = program
         try:
             await saved.verify_open(self.client, self.opened.values())
+            if self.research:
+                self.tokens[handle] = await self._token(program)
             metadata = await self.client.call("get_metadata", program=path)
             require(metadata["program_name"] == basename(path)
                     and saved.count(metadata["function_count"], total), "PROGRAM_MISMATCH")
             program.update(await _coverage(self.client, path, total))
-            await saved.confirm(self.client, program)
+            await self._confirm(program)
         except Exception as exc:
             # The caller never got this handle. After an answered error, close
             # the program without saving so the session can go on without it.
@@ -189,6 +202,21 @@ class Reader:
             raise
         return response("open_program", [program], source=_source(self.server, program))
 
+    async def _token(self, program):
+        """Read the token that moves if anything changes the open program in memory."""
+        token = (await self.upstream.read("get_change_token", program=program["program_path"])).value
+        require(token.get("file_version", program["revision"]) == program["revision"], "REVISION_MISMATCH")
+        return token["token"]
+
+    async def _unmoved(self, program):
+        require(await self._token(program) == self.tokens[program["program_id"]], "UNSAFE_WORKING_COPY")
+
+    async def _confirm(self, program):
+        """Check that one open program still matches its saved revision."""
+        await saved.confirm(self.client, program)
+        if self.research:
+            await self._unmoved(program)
+
     async def _close(self, program_id):
         program = self.opened[program_id]
         with self._changing():
@@ -199,7 +227,10 @@ class Reader:
         self.boundary.pop(program_id, None)
         self.data_boundary.pop(program_id, None)
         self.types.pop(program_id, None)
+        self.kept.pop(program_id, None)
+        self.tokens.pop(program_id, None)
         await saved.verify_open(self.client, self.opened.values())
+        # Not its token: a read of a closed program would open it again.
         await saved.confirm(self.client, program)
         return response("close_program", [{"program_id": program_id}])
 
@@ -210,7 +241,7 @@ class Reader:
         previous = self.boundary.get(program_id)
         if rows and previous and offset == previous[0]:
             require(int(rows[0]["address"], 16) > previous[1], "INCONSISTENT_RESULT")
-        await saved.confirm(self.client, program)
+        await self._confirm(program)
         await saved.verify_open(self.client, self.opened.values())
         total, end = program["listed_function_count"], offset + len(rows)
         page = dict(offset=offset, limit=limit, total=total, next_offset=end if end < total else None,
@@ -243,9 +274,29 @@ class Reader:
             # such error, every open program must still match its saved revision.
             programs = list(self.opened.values())
         for opened in programs:
-            await saved.confirm(self.client, opened)
+            await self._confirm(opened)
         await saved.verify_open(self.client, self.opened.values())
         return result
+
+    async def _investigate(self, tool, arguments):
+        """Run one research tool, with the identity checks around it for every program it touches."""
+        require(self.opened, "UNKNOWN_PROGRAM")
+        await saved.verify_open(self.client, self.opened.values())
+        call = research_tools.Call(self.upstream, self.server, self.opened, self.kept, self._unmoved)
+        try:
+            found = await research_tools.TOOLS[tool].run(call, **arguments)
+        except ReaderError as exc:
+            # Dispatch checks nothing after an input error, and the tool may have read before it.
+            if str(exc) in _SOFT:
+                await self._settled(call)
+            raise
+        await self._settled(call)
+        return research_tools.response(tool, call, arguments, **found)
+
+    async def _settled(self, call):
+        for program in call.touched.values():
+            await self._confirm(program)
+        await saved.verify_open(self.client, self.opened.values())
 
     async def _invoke(self, tool, arguments):
         if tool == "repositories":
@@ -260,8 +311,10 @@ class Reader:
             if self.project is not None:
                 await saved.verify_open(self.client, self.opened.values())
                 for program in self.opened.values():
-                    await saved.confirm(self.client, program)
+                    await self._confirm(program)
             return response(tool, list(self.opened.values()))
+        if self.is_research(tool):
+            return await self._investigate(tool, arguments)
         require(arguments["program_id"] in self.opened, "UNKNOWN_PROGRAM")
         if tool == "functions":
             return await self._functions(**arguments)
@@ -270,19 +323,23 @@ class Reader:
         require(tool == "close_program", "UNKNOWN_TOOL")
         return await self._close(**arguments)
 
+    def is_research(self, tool):
+        return self.research and tool in research_tools.TOOLS
+
     async def dispatch(self, tool, arguments):
         """Accept only advertised operations. Serialize access even with concurrent MCP requests."""
         if tool not in self.tools:
             raise ReaderError("UNKNOWN_TOOL")
+        owner, failed = (research_tools, research_tools.failure) if self.is_research(tool) else (routes, response)
         async with self.lock:
             try:
                 require(not self.stopped, "SESSION_ENDED")
-                routes.validate(tool, arguments)
+                owner.validate(tool, arguments)
                 with diagnostics.validating():
                     return await self._invoke(tool, arguments)
             except ReaderError as exc:
                 if str(exc) in _SOFT:
-                    return response(tool, error=str(exc), session="ended" if self.stopped else "open")
+                    return failed(tool, error=str(exc), session="ended" if self.stopped else "open")
                 failure = exc
             except asyncio.CancelledError:
                 self.stopped = True
@@ -295,12 +352,14 @@ class Reader:
             # matches its pinned saved revision.
             if answered and not self.stopped:
                 await self._recheck()
-                # A kept type search may hold the reply that failed. Ask again next time.
-                self.types.clear()
+                if code not in research_tools.REFUSALS:
+                    # What was kept may hold the reply that failed. Ask again next time.
+                    self.types.clear()
+                    self.kept.clear()
             else:
                 self.stopped = True
-            return response(tool, error=code, reason=reason, session="ended" if self.stopped else "open",
-                            partial=tool in ("functions", "defined_data"))
+            cut = {"partial": True} if tool in ("functions", "defined_data") else {}
+            return failed(tool, error=code, reason=reason, session="ended" if self.stopped else "open", **cut)
 
     async def _recheck(self):
         if self.project is None:
@@ -309,7 +368,7 @@ class Reader:
             with diagnostics.validating():
                 await saved.verify_open(self.client, self.opened.values())
                 for program in self.opened.values():
-                    await saved.confirm(self.client, program)
+                    await self._confirm(program)
         except asyncio.CancelledError:
             self.stopped = True
             raise

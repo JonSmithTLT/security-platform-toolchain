@@ -240,6 +240,7 @@ preview builds from `main`. Candidate `0.5.0-dev.1` steps the MCP result
 schema from `spt.tool-result/1` to `spt.tool-result/2`. Candidate
 `0.6.0-dev.1` changes `struct_layout`, which only `mcp --with-data`
 offers, and keeps `/2`. Both can break a caller of an earlier candidate.
+Candidate `0.7.0-dev.1` only adds an option that is off by default.
 See [structured results](docs/contributing/ghidra-results.md).
 
 | Change | From candidate | Earlier candidates | Now |
@@ -252,6 +253,7 @@ See [structured results](docs/contributing/ghidra-results.md).
 | Local `analyze` | `0.5.0-dev.1` | No timeout field | `analysis_timed_out` |
 | `struct_layout` record keys | `0.6.0-dev.1` | No field count | Every record has `field_total` and `fields_complete`. Both are required |
 | `struct_layout` over 256 fields | `0.6.0-dev.1` | Refused with `UNSUPPORTED_LAYOUT` | Status `ok` with one page of fields. `page.next_cursor` continues it |
+| Research mode | `0.7.0-dev.1` | Not available | Experimental, with `mcp --research`. It has no tools yet. The six default tools are unchanged |
 
 **Later rows go here.** Add a row when a reader change on `main` changes
 these results.
@@ -272,5 +274,6 @@ What a caller must do:
   [compare data in two saved programs](docs/tasks/ghidra-data.md#more-than-256-fields).
 
 To roll back, go back to an earlier reader delivery. Candidate
+`0.6.0-dev.1` has the same results without research mode.
 `0.5.0-dev.1` returns `/2` without the `struct_layout` changes. Earlier
 ones return `/1`.
