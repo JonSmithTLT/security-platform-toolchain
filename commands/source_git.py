@@ -317,6 +317,7 @@ def _manifest(source, scope, coverage, deadline, wanted=None):
     if not listing and scope is not None:
         link = _link_above(source, scope, deadline)
         check(link is not None, "PATH_NOT_FOUND")
+        coverage["entries"] += 1
         return _submodule(source, *link, scope[len(link[0]) + 1:], True, coverage, deadline, wanted)
     check(listing.count(b"\0") + coverage["entries"] <= MAX_ENTRIES, "SEARCH_LIMIT")
     # The files of this repository count first, so that a large submodule never takes their place.
@@ -326,6 +327,7 @@ def _manifest(source, scope, coverage, deadline, wanted=None):
         if mode == b"160000":
             links.append((len(parts), raw, oid))
             parts.append([])
+            coverage["entries"] += 1
             continue
         coverage["entries"] += 1
         if mode == b"120000":
@@ -358,16 +360,19 @@ def _join(source, raw):
 
 
 def _submodule(source, raw, oid, scope, asked, coverage, deadline, wanted):
-    """List the files of a submodule. One that cannot be searched is an error if it was asked for, else skipped."""
+    """List the files of a submodule. One that cannot be searched is an error if it was asked for, else skipped.
+
+    The caller has counted the link as one entry. The files of the submodule take its place.
+    """
     try:
         path = _join(source, raw)
     except UnicodeDecodeError:
         coverage["skipped"]["gitlink"] += 1
-        coverage["entries"] += 1
         return []
     commit = oid.decode("ascii")
     # Work on a copy, because a submodule that is over a limit must leave no counts behind.
-    trial = {**coverage, "skipped": dict(coverage["skipped"]), "submodules": list(coverage.get("submodules", []))}
+    trial = {**coverage, "skipped": dict(coverage["skipped"]), "submodules": list(coverage.get("submodules", [])),
+             "entries": coverage["entries"] - 1}
     record = dict(path=path, commit=commit, searched=True)
     trial["submodules"].append(record)
     reason = "unavailable"
@@ -385,7 +390,6 @@ def _submodule(source, raw, oid, scope, asked, coverage, deadline, wanted):
             reason = "limit"
     check(not asked, "SUBMODULE_UNAVAILABLE")
     coverage["skipped"]["gitlink"] += 1
-    coverage["entries"] += 1
     coverage.setdefault("submodules", []).append({**record, "searched": False, "reason": reason})
     return []
 

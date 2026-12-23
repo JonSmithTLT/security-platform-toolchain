@@ -1842,3 +1842,37 @@ def test_minimise_refuses_an_argument_that_its_shell_would_read(tmp_path):
             "minimise", [tmp_path / "in"], tmp_path / "out", target_path=target, target_args=["a'; id; '"],
             raw_dir=tmp_path / "raw", normalized_dir=tmp_path / "norm", report_dir=tmp_path / "rep", log_stream=log_stream)
     assert bad.value.code == "BAD_ARGS"
+
+
+def test_a_stop_during_the_seed_check_is_a_clean_end(tmp_path, monkeypatch):
+    monkeypatch.setenv("JOB_ID", "stopped")
+    target = tmp_path / "target"
+    # The first input makes the job's own supervisor stop it.
+    _exe(target, "#!/bin/bash\nkill -TERM $PPID\nsleep 0.2\nexit 0\n")
+    earlier = _campaign(tmp_path, "libfuzzer", {"a": b"one", "b": b"two"})
+    out, beats = tmp_path / "out", tmp_path / "beats.jsonl"
+    out.mkdir()
+    assert qa_native.main(["fuzz", "--engine", "libfuzzer", "--target", str(target), "--from-campaign", str(earlier),
+                           "--heartbeat-file", str(beats), "--workspace", str(tmp_path),
+                           "--artifacts-dir", str(out)]) == 0
+    report = json.loads((out / "job-report.json").read_text(encoding="utf-8"))
+    assert (report["status"], report["cancelled"], report["stop_reason"]) == ("success", True, "cancelled")
+    assert json.loads(beats.read_text(encoding="utf-8").splitlines()[-1])["state"] == "cancelled"
+    assert (out / "manifest.json").is_file()
+
+
+def test_a_fault_in_the_findings_of_a_failed_job_keeps_its_report(tmp_path, monkeypatch):
+    monkeypatch.setenv("JOB_ID", "fault")
+
+    def broken(*_args):
+        raise OSError("no space")
+
+    monkeypatch.setattr(qa_native, "_add_findings", broken)
+    target = tmp_path / "broken"
+    _exe(target, "#!/bin/bash\nkill -SEGV $$\n")
+    earlier = _campaign(tmp_path, "libfuzzer", {"a": b"one"})
+    out = tmp_path / "out"
+    out.mkdir()
+    assert qa_native.main(["fuzz", "--engine", "libfuzzer", "--target", str(target), "--from-campaign", str(earlier),
+                           "--workspace", str(tmp_path), "--artifacts-dir", str(out)]) == 1
+    assert json.loads((out / "job-report.json").read_text(encoding="utf-8"))["error_code"] == "EMPTY_CORPUS"
