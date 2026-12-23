@@ -351,6 +351,8 @@ class TargetWatch:
         self._silent: list[tuple[int, str, int]] = []
         # A case failed, so its state is worth a look. Or: it answers nothing at all, which the silence rule decides.
         self._suspect = self._mute = False
+        # The client's ports of SPT's own connections from before the last answer.
+        self._old_ports: set[int] = set()
         # It is damaged and counted, and only waits for its replacement.
         self._leaving = False
         # The last answered case, once a state check was right after it.
@@ -395,7 +397,8 @@ class TargetWatch:
             if self.checks is not None:
                 self.checks.sent(case)
             port = self._client_port()
-            qa_protocol_state.OWN_PORTS.discard(port)  # the kernel gives a port again
+            for own in (qa_protocol_state.OWN_PORTS, self._old_ports):
+                own.discard(port)  # the kernel gives a port again
             if self.hangs is not None and len(self._silent) < MAX_SILENT_PORTS:
                 self._silent.append((*case, port))
         self._idle_ends = 0
@@ -431,6 +434,8 @@ class TargetWatch:
         That says nothing of a silence of cases that used to be answered: a part of the target can hang."""
         self._answers = self._answered_ever = True
         self._mute, self._unproved = False, None
+        self._old_ports |= qa_protocol_state.OWN_PORTS
+        qa_protocol_state.OWN_PORTS.clear()
         if self._unanswered is None:
             self._proved_case = self._answered_case
         if not self._cases_answered:
@@ -440,6 +445,8 @@ class TargetWatch:
         """The target answered, so no case until now hung it."""
         self._answers = self._answered_ever = True
         self._mute = False
+        self._old_ports |= qa_protocol_state.OWN_PORTS
+        qa_protocol_state.OWN_PORTS.clear()
         self._silent.clear()
         self._late = 0
         self._unanswered = self._unproved = None
@@ -611,7 +618,9 @@ class TargetWatch:
         """Find the case where the target got stuck, and count it against the values that this case changed."""
         assert self.hangs is not None
         still_open = qa_protocol_hangs.open_connections(self._port, PROC_NET)
-        of_cases = [port for port in still_open if port not in qa_protocol_state.OWN_PORTS]
+        if self._mute and not self._old_ports.isdisjoint(still_open):
+            return  # it leaves connections open also when it does not hang
+        of_cases = [port for port in still_open if port not in qa_protocol_state.OWN_PORTS and port not in self._old_ports]
         # Only when the checks have no answer either. Else these are connections that the target closes late, or never.
         own = len(still_open) - len(of_cases) if self._mute else 0
         stuck = qa_protocol_hangs.stuck_case([(index, port) for index, _, port in self._silent], of_cases, own)

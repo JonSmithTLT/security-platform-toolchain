@@ -500,15 +500,22 @@ def test_connections_of_spt_are_no_cases_but_show_that_none_is_closed(tmp_path, 
     # Too few in the second. In the third the target closed no connection of earlier cases either. In the last the checks have
     # answers, so their open connections are no sign of a hang.
     assert blamed == [1]
+    # A connection from before the last answer is still open: this target does not close them.
+    job.watch._mute, job.watch._old_ports = True, {100}
+    monkeypatch.setattr(qpw.qa_protocol_hangs, "open_connections", lambda *_args: [7, 8, 100, 101, 102, 103])
+    job.watch._blame()
+    assert blamed == [1]
+    job.watch._proved_alive()
+    assert job.watch._old_ports == {100, 101, 102, 103} and not qps.OWN_PORTS
 
 
 def test_the_ports_of_an_earlier_target_are_forgotten(tmp_path, target):
     job = Checked(tmp_path, target)
     job.fuzz()
-    qps.OWN_PORTS.add(-1)
+    job.watch._old_ports.add(-1)
     job.client.dies()
     job.fuzz()
-    assert qps.OWN_PORTS and -1 not in qps.OWN_PORTS
+    assert job.watch._old_ports and -1 not in job.watch._old_ports | qps.OWN_PORTS
 
 
 def test_a_cleared_case_is_no_suspect_also_when_the_engine_does_not_answer(tmp_path, monkeypatch, target):
