@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from commands.ghidra_reader import config, service, transport
+from commands.ghidra_reader import config, local_project, service, transport
 
 
 def settings(path, **overrides):
@@ -33,6 +33,24 @@ def test_restricted_child_environment(tmp_path, monkeypatch):
     assert command[-4:] == ["--bind", "127.0.0.1", "--port", "20000"]
     assert "-Djava.awt.headless=true" in command
     assert transport.Upstream(None, s).project_url("Winter Sun") == "ghidra://192.0.2.10:13100/Winter%20Sun"
+
+
+# An extra variable can change what upstream does. One of them makes a read take a checkout on the server.
+BACKEND = {"HOME", "TMPDIR", "JAVA_HOME", "PATH", "LANG", "NO_PROXY", "PYTHONNOUSERSITE", "PYTHONDONTWRITEBYTECODE",
+           "GHIDRA_MCP_AUTH_TOKEN", "GHIDRA_MCP_ALLOW_SCRIPTS", "GHIDRA_MCP_BIND_ADDRESS"}
+SERVER = {"GHIDRA_SERVER_HOST", "GHIDRA_SERVER_PORT", "GHIDRA_SERVER_USER", "GHIDRA_SERVER_PASSWORD",
+          "GHIDRA_MCP_SHARED_PROJECT_DIR"}
+
+
+def test_the_backend_gets_exactly_these_variables(tmp_path, monkeypatch):
+    monkeypatch.setattr(transport.runtime, "classpath", lambda: "example")
+    server, env = transport._command(settings(tmp_path), tmp_path, "test", 20000)
+    assert set(env) == BACKEND | SERVER
+    local, env = transport._command(local_project.Project("work", tmp_path, "0" * 64), tmp_path, "test", 20000)
+    assert set(env) == BACKEND
+    # A local backend also has no option that belongs to a server, and is otherwise started the same way.
+    assert [part for part in server if part not in local] == [f"-Dghidra.cacerts={tmp_path / 'ca.crt'}"]
+    assert [part for part in local if part not in server] == []
 
 
 @pytest.mark.parametrize("change", [

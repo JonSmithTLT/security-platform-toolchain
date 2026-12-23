@@ -33,7 +33,7 @@ class ReaderResponseTests(TestCase):
                 validator = Draft7Validator(schema)
                 result = response(tool, [row], **context)
                 self.assertEqual(json.loads(json.dumps(result)), {
-                    "schema": "spt.tool-result/1", "tool": tool, "kind": kind, "status": "ok",
+                    "schema": "spt.tool-result/2", "tool": tool, "kind": kind, "status": "ok",
                     "records": [row], "source": context.get("source"), "page": context.get("page"), "error": None,
                 })
                 validator.validate(result)

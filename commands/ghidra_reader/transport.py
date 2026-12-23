@@ -3,11 +3,12 @@
 import asyncio
 import os
 import secrets
+import shutil
 import socket
 from contextlib import asynccontextmanager, suppress
 from urllib.parse import quote
 
-from . import checkpoint, diagnostics, profile, runtime, wire
+from . import checkpoint, diagnostics, profile, research_routes, runtime, wire
 from .config import ReaderError, require
 
 
@@ -15,6 +16,7 @@ LOOPBACK = "127.0.0.1"
 CALL_SECONDS = 60
 READY_SECONDS = 90
 DISCOVERY_SECONDS = 60
+HEAP_MB = 768
 ROUTES = {
     "server_status": set(), "server_connect": set(), "server_disconnect": set(),
     "server_repositories": set(), "server_repository_files": {"repo", "path"},
@@ -29,16 +31,85 @@ ROUTES = {
 
 
 DATA_ROUTES = {
-    "find_data_types": {"program", "pattern", "offset", "limit"},
+    "find_data_types": {"program", "pattern", "kind", "offset", "limit"},
     "get_struct_layout": {"program", "struct_name"},
 }
 
 
+class PrivateLog:
+    """Raw backend and bridge output in one new private local file. Off by default.
+
+    The output can hold paths, names, account and request details, so it
+    never reaches a reply, the progress stream or a diagnostic report. The
+    file is created new with mode 0600 and stops growing at MAX_BYTES. A
+    last line counts the bytes it did not keep.
+    """
+
+    MAX_BYTES = 8 * 1024 * 1024
+
+    def __init__(self, path):
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC
+        try:
+            descriptor = os.open(path, flags, 0o600)
+        except FileExistsError:
+            raise ReaderError("TARGET_EXISTS") from None
+        except OSError:
+            raise ReaderError("OUTPUT_UNWRITABLE") from None
+        self.file = os.fdopen(descriptor, "wb", buffering=0)
+        self.written = self.dropped = 0
+        self.broken = False
+
+    def write(self, data):
+        """Never raise. After a failed write, stop writing and count the rest as dropped."""
+        keep = b"" if self.broken else data[:max(0, self.MAX_BYTES - self.written)]
+        if keep:
+            try:
+                self.file.write(keep)
+            except (OSError, ValueError):
+                self.broken, keep = True, b""
+            else:
+                self.written += len(keep)
+        self.dropped += len(data) - len(keep)
+
+    async def pump(self, source, stream):
+        # Mark the start of each line with its source. A broken log must not
+        # change the read, so keep reading to the end even when writes fail:
+        # a pipe nobody reads fills up and blocks the backend or the bridge.
+        prefix, start = source.encode() + b": ", True
+        with suppress(OSError, ValueError):
+            while chunk := await stream.read(65536):
+                out = bytearray()
+                for line in chunk.splitlines(keepends=True):
+                    out += prefix + line if start else line
+                    start = line.endswith(b"\n")
+                self.write(bytes(out))
+
+    def close(self):
+        with suppress(OSError, ValueError):
+            if self.dropped and not self.broken:
+                self.file.write(b"\nspt: %d bytes not kept, the log reached its limit\n" % self.dropped)
+            self.file.close()
+
+
+async def _drain(tasks):
+    with suppress(TimeoutError):
+        await asyncio.wait_for(asyncio.gather(*tasks, return_exceptions=True), timeout=5)
+    for task in tasks:
+        task.cancel()
+
+
 class Upstream:
-    def __init__(self, client, settings, *, with_data=False):
-        self.routes = {**ROUTES, **DATA_ROUTES} if with_data else ROUTES
+    def __init__(self, client, settings, *, with_data=False, research=False, home=None, heap_mb=HEAP_MB):
+        self.routes = {**ROUTES, **DATA_ROUTES} if with_data or research else ROUTES
+        self.research = research_routes.ROUTES if research else {}
         self.client = client
         self.settings = settings
+        self.home = home
+        self.heap_mb = heap_mb
+
+    def free(self):
+        """Return the free bytes of the file system that holds the backend's temporary folder."""
+        return shutil.disk_usage(self.home).free
 
     def project_url(self, repository):
         return f"ghidra://{self.settings.host}:{self.settings.port}/{quote(repository, safe='')}"
@@ -57,12 +128,13 @@ class Upstream:
                     schema = tool.inputSchema
                     require(keys <= set(schema.get("properties", {}))
                             and set(schema.get("required", [])) <= keys, "BRIDGE_INCOMPATIBLE")
+                require(tool.name not in self.research or research_routes.pinned(tool), "BRIDGE_INCOMPATIBLE")
             cursor = page.nextCursor
             if cursor is None:
                 break
             require(cursor and cursor not in seen and len(seen) < 50, "BRIDGE_INCOMPATIBLE")
             seen.add(cursor)
-        require(self.routes.keys() <= names, "BRIDGE_INCOMPATIBLE")
+        require(self.routes.keys() | self.research.keys() <= names, "BRIDGE_INCOMPATIBLE")
 
     async def call(self, name, /, **arguments):
         require(name in self.routes and arguments.keys() == self.routes[name], "BRIDGE_INCOMPATIBLE")
@@ -72,6 +144,12 @@ class Upstream:
                 return await report.call(self.client, name, arguments, CALL_SECONDS)
             result = await asyncio.wait_for(self.client.call_tool(name, arguments=arguments), timeout=CALL_SECONDS)
             return wire.decode_result(result)
+
+    async def read(self, name, /, **arguments):
+        """Call one research route in one of its pinned shapes. Return its research_routes.Reply."""
+        require(name in self.research and research_routes.allowed(name, arguments), "BRIDGE_INCOMPATIBLE")
+        result = await asyncio.wait_for(self.client.call_tool(name, arguments=arguments), timeout=CALL_SECONDS)
+        return research_routes.decode(name, arguments, result)
 
     async def connect(self):
         require((await self.call("server_status")).get("connected") is False, "UNEXPECTED_SESSION")
@@ -98,18 +176,15 @@ def _environment(home):
     }
 
 
-def _command(s, home, token, port):
-    shared = home / "projects"
-    shared.mkdir()
-    env = dict(_environment(home), GHIDRA_SERVER_HOST=s.host, GHIDRA_SERVER_PORT=str(s.port),
-               GHIDRA_SERVER_USER=s.username, GHIDRA_SERVER_PASSWORD=s.password,
-               GHIDRA_MCP_SHARED_PROJECT_DIR=str(shared), GHIDRA_MCP_AUTH_TOKEN=token,
+def _command(s, home, token, port, heap_mb=HEAP_MB):
+    extra, options = s.backend(home)
+    env = dict(_environment(home), **extra, GHIDRA_MCP_AUTH_TOKEN=token,
                GHIDRA_MCP_ALLOW_SCRIPTS="false", GHIDRA_MCP_BIND_ADDRESS=LOOPBACK)
     command = [
-        str(runtime.JDK / "bin/java"), "-Xmx768m", "-XX:ActiveProcessorCount=2",
+        str(runtime.JDK / "bin/java"), f"-Xmx{heap_mb}m", "-XX:ActiveProcessorCount=2",
         "-Djava.awt.headless=true", "-Djava.net.preferIPv4Stack=true",
         f"-Djava.io.tmpdir={home}", f"-Duser.home={home}", f"-Dghidra.home={runtime.GHIDRA}",
-        f"-Dghidra.cacerts={s.ca}", "-Dapplication.name=GhidraMCP",
+        *options, "-Dapplication.name=GhidraMCP",
         "-cp", runtime.classpath(), profile.MAIN_CLASS, "--bind", LOOPBACK, "--port", str(port),
     ]
     return command, env
@@ -151,15 +226,18 @@ async def _discover(upstream):
 
 
 @asynccontextmanager
-async def _backend(settings, home, token):
+async def _backend(settings, home, token, log=None, heap_mb=HEAP_MB):
     with socket.socket() as listener:
         listener.bind((LOOPBACK, 0))
         port = listener.getsockname()[1]
-    command, env = _command(settings, home, token, port)
+    command, env = _command(settings, home, token, port, heap_mb)
+    stream = asyncio.subprocess.DEVNULL if log is None else asyncio.subprocess.PIPE
     process = await asyncio.create_subprocess_exec(
         *command, env=env, cwd=runtime.GHIDRA, stdin=asyncio.subprocess.DEVNULL,
-        stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
+        stdout=stream, stderr=stream,
     )
+    tasks = [] if log is None else [asyncio.create_task(log.pump("backend-out", process.stdout)),
+                                    asyncio.create_task(log.pump("backend-err", process.stderr))]
     try:
         await _ready(process, port)
         yield port
@@ -173,16 +251,39 @@ async def _backend(settings, home, token):
                 with suppress(ProcessLookupError):
                     process.kill()
                 await process.wait()
+        if tasks:
+            await _drain(tasks)
 
 
 @asynccontextmanager
-async def connected(settings, home, *, with_data=False):
+async def _bridge_errors(log):
+    """Yield a file for the bridge's stderr: the null device, or a pipe into the private log."""
+    if log is None:
+        with open(os.devnull, "w") as sink:
+            yield sink
+        return
+    loop = asyncio.get_running_loop()
+    read, write = os.pipe()
+    reader = asyncio.StreamReader()
+    pipe, _ = await loop.connect_read_pipe(lambda: asyncio.StreamReaderProtocol(reader), os.fdopen(read, "rb", 0))
+    task = asyncio.create_task(log.pump("bridge-err", reader))
+    sink = os.fdopen(write, "w")
+    try:
+        yield sink
+    finally:
+        sink.close()
+        await _drain([task])
+        pipe.close()
+
+
+@asynccontextmanager
+async def connected(settings, home, *, with_data=False, research=False, log=None, heap_mb=HEAP_MB):
     # The full SDK is installed only inside the candidate image.
     from mcp import ClientSession, StdioServerParameters
     from mcp.client.stdio import stdio_client
 
     token = secrets.token_hex(32)
-    async with _backend(settings, home, token) as port:
+    async with _backend(settings, home, token, log, heap_mb) as port:
         env = dict(_environment(home), GHIDRA_MCP_URL=f"http://{LOOPBACK}:{port}",
                    GHIDRA_MCP_PIN_URL="1", GHIDRA_MCP_REQUIRE_PROGRAM_SELECTORS="1",
                    GHIDRA_MCP_AUTH_TOKEN=token)
@@ -190,15 +291,16 @@ async def connected(settings, home, *, with_data=False):
             command="/opt/reader/bin/bridge-mcp-ghidra", args=["--transport", "stdio", "--no-lazy"],
             env=env, cwd=home,
         )
-        with open(os.devnull, "w") as log:
-            async with stdio_client(params, errlog=log) as (reader, writer):
+        async with _bridge_errors(log) as errors:
+            async with stdio_client(params, errlog=errors) as (reader, writer):
                 async with ClientSession(reader, writer) as client:
-                    upstream = Upstream(client, settings, with_data=with_data)
+                    upstream = Upstream(client, settings, with_data=with_data, research=research,
+                                        home=home, heap_mb=heap_mb)
                     await _discover(upstream)
                     with diagnostics.validating():
-                        await upstream.connect()
+                        await settings.start(upstream)
                     try:
                         yield upstream
                     finally:
                         with diagnostics.validating():
-                            await upstream.disconnect()
+                            await settings.stop(upstream)

@@ -1,10 +1,11 @@
 # Moving from v0.1.2 to 1.0
 
 This guide lists what changes for users of v0.1.2 on `main` so far:
-scanner exit codes, TruffleHog's removal from `secrets`, five images
-replaced by file jobs, and GitNexus's removal with no replacement. A file
-job is a command that runs on ordinary files with CPython 3.11 and the
-reporting wheels. It needs no container.
+scanner exit codes, TruffleHog's removal from `secrets`, eight images
+replaced by file jobs, GitNexus's removal with no replacement, and the
+Ghidra reader's changed results. A file job is a command that runs on
+ordinary files with CPython 3.11 and the reporting wheels. It needs no
+container.
 
 The guide grows as more changes land on `main`.
 
@@ -33,6 +34,24 @@ Each job writes to a new folder given by `--artifacts`. It refuses a
 folder that exists, and a folder inside its input. Set `JOB_ID` in the
 environment to name the job in its report.
 
+A host with a container engine but no CPython 3.11 can run the jobs in the
+`python-runtime` image, from a trusted checkout. Set `work` to the absolute
+path of a folder for your inputs and results, and `TAG` to your tag:
+
+```bash
+jobs=(docker run --rm --pull=never --network=none --user "$(id -u):$(id -g)" -e JOB_ID
+    -v "$PWD:$PWD:ro,z" -v "${work:?}:$work:rw,z" -w "$work"
+    "registry.internal/security-platform/spt-python-runtime:${TAG:?}"
+    python3 -I -B "$PWD/scripts/file_jobs.py")
+```
+
+Keep every input and result below `work`, and give absolute paths. The `z`
+changes the SELinux label of both folders, so use a folder of its own for
+`work`. With rootless Podman, use `podman` and `--userns=keep-id` in place
+of `docker` and `--user`. `inventory --inspect` does not work in the image,
+because it has no `file` or `strings`. To make a snapshot for `candidates`
+there, replace the last item with `"$PWD/scripts/candidate_data.py"`.
+
 ## Exit codes
 
 | Image | v0.1.2 | 1.0 |
@@ -52,8 +71,9 @@ The file jobs below exit 0 when the job succeeds and 1 when it fails,
 for example when a case fails, a report cannot be converted, or there is
 nothing to read. They exit 2 when they refuse to start, for example for
 an unknown flag or an output folder that exists. In v0.1.2,
-`run-result-normalizers`, `run-intel-ingest`, `run-rag-indexer` and
-`run-eval-runner` exited 0 even when the job failed.
+`run-result-normalizers`, `run-intel-ingest`, `run-rag-indexer`,
+`run-eval-runner` and `run-schema-validator` exited 0 even when the job
+failed.
 
 ## Removed tools
 
@@ -65,11 +85,19 @@ To keep TruffleHog results, run TruffleHog outside SPT, save its JSONL as
 `raw/trufflehog.jsonl`, and convert it with `"${jobs[@]}" convert`. See
 [convert saved reports](docs/tasks/file-conversion.md).
 
+The retired `spt-re-lightweight` image also held ExifTool, `xxd` and the
+`python3-magic` module. Its command did not run them. No SPT image or file
+job has ExifTool or `xxd` now. For the module, use `python-magic` in the
+[`research-wheels` component](docs/tasks/wheel-components.md). For the
+other tools of that image, install the Rocky 8 packages `file` and
+`binutils`, which has `strings`, `readelf`, `objdump` and `nm`.
+
 ## Retired images and their file jobs
 
 These images are no longer built. Make and Compose have no target for
 them. Their Python workers stay in `images/<name>/`, because the file
-jobs run them.
+jobs run them. `dependency-review` and `re-lightweight` had no separate
+worker, so their folders are gone.
 
 | v0.1.2 command | 1.0 command | Select in setup |
 |---|---|---|
@@ -79,6 +107,9 @@ jobs run them.
 | None in v0.1.2. Later builds of `spt-rag-indexer` had `search-documents` | `"${jobs[@]}" query --index DATABASE --index-sha256 DIGEST --chunks-sha256 DIGEST --query TEXT [--limit N] [--offset N]` | `documents` |
 | `run-diff-impact` in `spt-diff-impact`, with `TARGET_REPO`, `DIFF_BASE` and `DIFF_HEAD` | `"${jobs[@]}" diff --input DIR [--base REV] [--head REV] --artifacts NEW_DIR` | `source-diff` |
 | `run-eval-runner` in `spt-eval-runner`, with `EVAL_CASES` | `"${jobs[@]}" eval --cases FILE --artifacts NEW_DIR` | `qa-checks` |
+| `run-schema-validator` in `spt-schema-validator`, with `VALIDATE_TARGET` | `"${jobs[@]}" validate --mode schemas --input PATH --artifacts NEW_DIR` | `report-directory` |
+| `run-dependency-review` in `spt-dependency-review`, with `DEPENDENCY_INPUT` and `CVE_INDEX_DB` | `"${jobs[@]}" candidates --input FILE --data SNAPSHOT_DIR --data-sha256 DIGEST --max-age-days DAYS --artifacts NEW_DIR` | `candidate-lookup` |
+| `run-re-lightweight` in `spt-re-lightweight`, with `RE_TARGET` and `RE_MAX_FILES` | `"${jobs[@]}" inventory [--inspect] --input PATH --artifacts NEW_DIR` | `file-inventory` |
 
 **Later rows go here.** Add a row to this table when an image is retired
 on `main`, and not before.
@@ -103,10 +134,76 @@ What changes for each:
   files. See [check which paths changed](docs/tasks/file-diff.md).
 - **eval.** A case file with no cases now fails the job. See
   [check a saved file](docs/tasks/file-evaluation.md).
+- **validate.** Without `--mode schemas`, a folder is checked as one
+  complete job, and `--expect-job-id` and `--expect-tool` are required.
+  - An empty folder, a missing path or an unknown file name now fails.
+    The image passed them with no files checked.
+  - A repeated key in a JSON file and a symbolic link in the input now fail.
+  - The report gives one error for each file, as a JSON path and a rule.
+    The image listed every error and quoted the value.
+  - For a folder, `validations[].path` and the `location.file` of a finding
+    are relative to `--input`. The image wrote absolute container paths.
+  - `SCHEMAS_DIR` has no flag. The job uses the schemas of its own version.
+  - See [verify a saved job](docs/tasks/file-validation.md).
+- **candidates.** It reads one file and a dated snapshot of the CVE index.
+  - Name the file with `--input`. A folder fails. The image looked in
+    `TARGET_REPO` for `requirements.txt`, `requirements.lock`,
+    `sbom.cyclonedx.json` and `bom.json`, in that order.
+  - Make the snapshot from the SQLite index with
+    [`scripts/candidate_data.py prepare`](docs/tasks/file-candidate-data.md#sender)
+    in a 1.0 source checkout. The installed component cannot make one. Pass
+    the digest that it prints and the largest age in days that you accept.
+    An older snapshot fails.
+  - `prepare` refuses an index that `make cve-api` left with `-wal` and
+    `-shm` files. The same guide has the command that finishes the index.
+  - An empty file now fails. So does a requirements line other than `name`
+    or `name==version`, such as `requests>=2`, `requests[socks]`,
+    `-r other.txt` or a line with an environment marker or a `--hash`. The
+    image took the text before `==`, or the whole line, as the package name.
+    For a lock file with hashes,
+    [make a plain list first](docs/tasks/file-candidates.md#make-a-plain-list-from-a-lock-file).
+  - A requirements file needs a `.txt`, `.in` or `.lock` name. An SBOM needs
+    a `.json` name and `bomFormat` set to `CycloneDX`. Components inside
+    other components are now looked up too.
+  - Severities stay the same, and `severity_basis` tells where each comes
+    from. Finding ids now count the packages, such as
+    `dependency-review-1-1`. The image put the package name in the id, so
+    a repeated package gave the same id twice.
+  - v0.1.2 titles said "potentially affected". The job says "Candidate",
+    because it compares package names only. Read the advisory summary from
+    `raw/enrichment-candidates.json`, not from the finding.
+  - See [look up name candidates](docs/tasks/file-candidates.md).
+- **inventory.** It lists every file. The image stopped at `RE_MAX_FILES`,
+  100 by default. That setting has no flag. On larger trees, for example
+  with 1,000 files, the image exited 141 and wrote no job report.
+  - Paths are relative to `--input` and sorted. The image wrote paths
+    under `/workspace`, unsorted.
+  - File types, descriptions and strings need `--inspect`, which runs the
+    host's `file` and `strings`. The names of the types depend on the
+    host's `file` version. For example, Rocky 8 calls a JSON file
+    `text/plain` where the image said `application/json`.
+  - Read the name of each strings file from `strings_path`. The image
+    named it after the file, so the second of two files with the same name
+    replaced the strings of the first.
+  - An empty folder now fails. So do symbolic and hard links, pipes, sockets,
+    and names with a backslash, a control character or bytes that are not
+    UTF-8. One of them fails the whole inventory. The image skipped symbolic
+    links, pipes and sockets, and listed hard links and most such names.
+  - An unpacked root file system or a cloned Git repository often has such
+    files. [Make a plain copy first](docs/tasks/file-inventory.md#make-a-plain-copy-of-a-tree-with-links).
+  - To check a copy against the list, run `"${jobs[@]}" verify`. See
+    [check a transferred file set](docs/tasks/file-inventory.md).
 
 The results keep their v0.1.2 folder names, such as
 `results/diff-impact/raw/impact.json`. Check the `job-report.json`
 fields your scripts read, because the file jobs write their own reports.
+
+Three example pipelines in `examples/pipelines/` are removed, because the
+images they ran are retired: `dependency-triage.yaml`,
+`release-validation.yaml` and `release-evidence-review.yaml`. Their
+validation step checked no files and passed. `re-export-rag.yaml` now runs
+only `ghidra-exporter`, on the file that you put in its input folder. See
+[using file jobs alongside the image pipelines](examples/pipelines/README.md).
 
 ## Removed with no replacement
 
@@ -134,4 +231,60 @@ Later builds added the call checks `source_calls`, `source_readiness`
 and `source_prepared`, and the `--smoke gitnexus` option of
 `"${jobs[@]}" validate`. They are removed too. If you installed
 components from a later build, `source-search` is now revision 4 and
-the `report-directory` file job is revision 2.
+the `report-directory` file job is revision 3.
+
+## Ghidra reader results
+
+v0.1.2 had no Ghidra reader. This section is for callers of the reader
+preview builds from `main`. Candidate `0.5.0-dev.1` steps the MCP result
+schema from `spt.tool-result/1` to `spt.tool-result/2`. Candidate
+`0.6.0-dev.1` changes `struct_layout`, which only `mcp --with-data`
+offers, and keeps `/2`. Both can break a caller of an earlier candidate.
+Candidates `0.7.0-dev.1`, `0.8.0-dev.1`, `0.9.0-dev.1` and
+`0.10.0-dev.1` only add options that are off by default, or tools behind
+them.
+See [structured results](docs/contributing/ghidra-results.md).
+
+| Change | From candidate | Earlier candidates | Now |
+|---|---|---|---|
+| `schema` value | `0.5.0-dev.1` | `spt.tool-result/1` | `spt.tool-result/2` |
+| `error` keys | `0.5.0-dev.1` | `code` only | `code`, `session` (`open` or `ended`) and, on some errors, `reason`, a fixed sub-code |
+| Session after an error | `0.5.0-dev.1` | Most errors ended it | Some errors keep it, for example an answered upstream error on a read route or a program with more than one address space |
+| `repositories` or `browse` list cut short upstream | `0.5.0-dev.1` | An error | Status `truncated` with MCP `isError` false, the rows that came back and page `{"returned": N, "total": null, "truncated_by": "upstream"}` |
+| `defined_data` past 4,096 blocks | `0.5.0-dev.1` | `DATA_BLOCK_LIMIT` | Pages through every block. `DATA_BLOCK_LIMIT` is no longer returned |
+| Local `analyze` | `0.5.0-dev.1` | No timeout field | `analysis_timed_out` |
+| `struct_layout` record keys | `0.6.0-dev.1` | No field count | Every record has `field_total` and `fields_complete`. Both are required |
+| `struct_layout` over 256 fields | `0.6.0-dev.1` | Refused with `UNSUPPORTED_LAYOUT` | Status `ok` with one page of fields. `page.next_cursor` continues it |
+| Research mode | `0.7.0-dev.1` | Not available | Experimental, with `mcp --research`. The six default tools are unchanged |
+| `struct_layout` | `0.8.0-dev.1` | With `mcp --with-data` | Also with `mcp --research`, same schema and same replies |
+| Open programs | `0.8.0-dev.1` | 2 | 2 by default, 4 with `mcp --research` |
+| Java memory | `0.8.0-dev.1` | 768 MB | 768 MB by default, 2048 MB with `mcp --research`. Set it with `mcp --heap-mb` |
+| Suggested `/tmp` size | `0.8.0-dev.1` | 768 MB | 768 MB by default, 1 GB with `mcp --research` |
+| `program_info`, `find_function`, `at_address` | `0.9.0-dev.1` | Not available | Experimental, with `mcp --research`. They [find functions](docs/tasks/ghidra-server.md#find-functions) by name or from a crash trace |
+| Local project | `0.10.0-dev.1` | Not available | Experimental, with `mcp --research --local-project`. It [reads a project on disk](docs/tasks/ghidra-local.md#read-a-local-project-with-an-agent) without a server. `source` then has other keys |
+
+**Later rows go here.** Add a row when a reader change on `main` changes
+these results.
+
+What a caller must do:
+
+- **Accept `/2`.** A caller that only accepts `spt.tool-result/1` stops
+  working.
+- **Check `status`, not only `isError`.** A `truncated` list is not
+  complete. Never treat it as complete.
+- **Read `session`.** Reopen programs only when it is `ended`.
+- **Take `outputSchema` from `tools/list` in every session.** A kept copy
+  of an older schema rejects the new keys and status. That includes
+  every `struct_layout` record.
+- **Check `fields_complete` on `struct_layout`.** On a large structure,
+  an `ok` reply holds one page of fields. To read it all, follow
+  `page.next_cursor` until it is null. See
+  [compare data in two saved programs](docs/tasks/ghidra-data.md#more-than-256-fields).
+
+To roll back, go back to an earlier reader delivery. Candidate
+`0.9.0-dev.1` has the same results, but cannot read a local project.
+`0.8.0-dev.1` has the same results too, but its research mode adds only
+`struct_layout`. In `0.7.0-dev.1` that mode adds no tool.
+`0.6.0-dev.1` has the same results without research mode.
+`0.5.0-dev.1` returns `/2` without the `struct_layout` changes. Earlier
+ones return `/1`.

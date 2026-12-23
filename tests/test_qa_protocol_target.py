@@ -470,6 +470,30 @@ def test_one_unanswered_case_that_is_over_is_not_named(tmp_path, monkeypatch):
     assert job.ends() == [("silent", 2, 2, 1)]
 
 
+def test_a_listener_that_outlives_its_connection_does_not_hide_the_case(tmp_path, monkeypatch):
+    job = Watched(tmp_path, "a", resume=False)
+    job.fuzz()
+    gone = {"at": 0.0}
+    monkeypatch.setattr(qpw, "listens", lambda port: Clock.now < gone["at"])
+
+    def dies():
+        job.client.dies()
+        gone["at"] = Clock.now + 0.01
+
+    job.fuzz(b"", during=dies)
+    assert job.ends() == [("in_flight", 2, 2, 1)]
+
+
+def test_a_target_that_leaves_many_cases_without_an_answer_costs_little(tmp_path, monkeypatch):
+    monkeypatch.setattr(qpw, "listens", lambda port: True)
+    job = Watched(tmp_path, "a", Client(silence_seconds=0), resume=False)
+    job.fuzz()
+    began = Clock.now
+    for _ in range(300):
+        job.fuzz(b"")
+    assert Clock.now - began <= qpw.LISTENER_GONE_BUDGET + qpw.LISTENER_GONE_SECONDS and job.ends() == []
+
+
 def test_a_silence_over_several_cases_says_where_it_began(tmp_path, monkeypatch):
     here = {"listens": True}
     monkeypatch.setattr(qpw, "listens", lambda port: here["listens"])

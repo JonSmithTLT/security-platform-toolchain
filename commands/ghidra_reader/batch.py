@@ -70,17 +70,18 @@ def _metadata(report, name, expected_sha256):
     with report.open("rb") as stream:
         raw = stream.read(1025)
     fields = raw.decode("utf-8").splitlines()
-    if len(raw) > 1024 or not raw.endswith(b"\n") or len(fields) != 4:
+    if len(raw) > 1024 or not raw.endswith(b"\n") or len(fields) != 5:
         raise BatchError("expected exactly one complete import record")
-    imported, digest, processor, count = fields
+    imported, digest, processor, count, timed_out = fields
     if imported != name or digest.lower() != expected_sha256:
         raise BatchError("imported program identity mismatch")
-    if not processor.strip() or not processor.isprintable() or not count.isascii() or not count.isdigit():
+    if (not processor.strip() or not processor.isprintable() or not count.isascii() or not count.isdigit()
+            or timed_out not in ("true", "false")):
         raise BatchError("invalid Ghidra import metadata")
     return {
         "name": imported, "sha256": digest.lower(), "processor": processor,
         "function_count": int(count), "analysis": "disabled",
-    }
+    }, timed_out == "true"
 
 
 def describe(path: Path) -> dict:
@@ -94,6 +95,7 @@ def describe(path: Path) -> dict:
             target.write_bytes(data)
             report = root / "import.txt"
             _import(root, target, report)
-            return _metadata(report, path.name, hashlib.sha256(data).hexdigest())
+            # Analysis is off here, so it cannot time out.
+            return _metadata(report, path.name, hashlib.sha256(data).hexdigest())[0]
     except (OSError, ValueError):
         raise BatchError("cannot stage or read Ghidra import metadata") from None

@@ -226,6 +226,27 @@ def test_dwarf_must_name_each_part_where_it_starts():
         tb.check_dwarf("libframe.so", functions, [("frame_verify", {0x3b0}), ("frame_decode", {0x200})])
 
 
+def test_start_up_markers_that_share_an_address_with_main_are_not_functions(monkeypatch):
+    # nm -S output of an -O2 build with a C library whose start-up objects carry .annobin markers.
+    nm = ("0000000000400470 t .annobin_init.c.startup\n"
+          "0000000000400470 t .annobin_init.c_end.exit\n"
+          "0000000000400470 00000000000000be T main\n"
+          "0000000000400530 000000000000002f T _start\n")
+    tools = Path("/tools")
+    monkeypatch.setattr(tb, "run", lambda command, **_: nm if command[0] == str(tools / "nm") and "-D" not in command else "")
+    monkeypatch.setattr(tb, "read_elf", lambda path: {
+        "type": 2, "sha256": "0" * 64, "sections": [{"name": ".text", "flags": 6, "addr": 0x400470, "size": 0x1000, "data": b""}]})
+    monkeypatch.setattr(tb, "read_lines", lambda tools, path, addresses: [
+        ("/trace-bench/stage/src/main.c", 7) if a == 0x400470 else ("??", 0) for a in addresses])
+    monkeypatch.setattr(tb, "read_dwarf", lambda tools, path: [("main", {0x400470})])
+    monkeypatch.setattr(tb, "read_program_callgraph", lambda state, program: [])
+    program = {"name": "relayd", "kind": "executable", "in_case": False, "sources": ["src/main.c"], "libs": []}
+    state = tb.read_program(Path("relayd"), program, tools, "O2", Path("obj"),
+                            {"seeds": [], "decoys": [], "traps": []}, {}, {})
+    assert [f["parts"] for f in state["functions"].values()] == [[{"symbol": "main", "address": 0x400470, "size": 0xbe}]]
+    assert state["toolchain_symbols"] == ["_start"]
+
+
 # Building in the native image
 
 needs_image = pytest.mark.skipif(not IMAGE, reason="set SPT_TRACE_BENCH_IMAGE to the Rocky 8 native image")

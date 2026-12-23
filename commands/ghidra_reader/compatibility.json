@@ -1,16 +1,16 @@
 {
   "schema": "spt.reader-compatibility/1",
   "component": "ghidra-reader",
-  "candidate": "0.4.0-dev.1",
-  "previous": "0.3.0-dev.1",
+  "candidate": "0.10.0-dev.1",
+  "previous": "0.9.0-dev.1",
   "change": "minor",
   "legacy_impact": "additive",
-  "reason": "Operators can opt in to an experimental verbose, resumable JSON Lines export of one local program with export-verbose. Existing commands keep their defaults, results and read-only server contracts.",
+  "reason": "Adds the option --local-project to mcp --research, which stays off by default and experimental. It reads a private copy of one local Ghidra project, without a server. The source of such an answer has its own keys. On a server, struct_layout, program_info, find_function and at_address stay as they were. The result schema stays spt.tool-result/2. Without the option, all tools keep their arguments and replies.",
   "platform": "linux/amd64",
   "base_os": "rockylinux-8.10",
   "contracts": {
     "mcp_server_version": "1.0.0",
-    "tool_result": "spt.tool-result/1",
+    "tool_result": "spt.tool-result/2",
     "default_tools": [
       "repositories",
       "browse",
@@ -27,7 +27,53 @@
     },
     "export": "spt.export/1-draft",
     "producer_version": "1.0.0",
-    "listing": "ghidra.listed-functions.v1"
+    "listing": "ghidra.listed-functions.v1",
+    "errors": {
+      "fields": [
+        "code",
+        "reason",
+        "session"
+      ],
+      "reasons": [
+        "mcp_tool_error",
+        "invalid_envelope",
+        "provider_error",
+        "provider_status",
+        "provider_timeout",
+        "nested_marker",
+        "invalid_json",
+        "invalid_response",
+        "upstream_truncated",
+        "response_too_large",
+        "validation_failed",
+        "timeout_exception",
+        "connection_reset",
+        "connection_error",
+        "io_error",
+        "unexpected_exception"
+      ],
+      "session": [
+        "open",
+        "ended"
+      ]
+    },
+    "truncated_status": [
+      "repositories",
+      "browse"
+    ]
+  },
+  "backend_log": {
+    "stability": "experimental",
+    "default": false,
+    "enable": "--backend-log",
+    "commands": [
+      "mcp",
+      "repositories",
+      "browse",
+      "read",
+      "export"
+    ],
+    "max_bytes": 8388608
   },
   "recovery": {
     "stability": "experimental",
@@ -93,5 +139,46 @@
     ],
     "server_writes_allowed": false,
     "loopback_only": true
+  },
+  "research_tools": {
+    "stability": "experimental",
+    "default": false,
+    "enable": "mcp --research",
+    "tools": [
+      "struct_layout",
+      "program_info",
+      "find_function",
+      "at_address"
+    ],
+    "local_project": "--local-project",
+    "open_programs": 4,
+    "heap_mb": {
+      "min": 512,
+      "default": 2048,
+      "max": 32768
+    }
+  },
+  "data_tools": {
+    "stability": "experimental",
+    "default": false,
+    "enable": "mcp --with-data",
+    "tools": [
+      "defined_data",
+      "struct_layout"
+    ],
+    "struct_layout": {
+      "max_fields": 256,
+      "continue_with": "next_cursor",
+      "stop_on": null,
+      "record_keys": [
+        "field_total",
+        "fields_complete"
+      ],
+      "optional_arguments": [
+        "cursor",
+        "nested"
+      ],
+      "nested_calls_per_reply": 64
+    }
   }
 }

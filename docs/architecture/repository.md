@@ -4,16 +4,15 @@ Choose an outcome first. A **task** describes what to run, the evidence it
 produces and how to judge the result. An **image** packages the runtime. One
 image can support several tasks. A shared build layer may have none.
 
-Start with [checking a job report](../tasks/validate-job-report.md). The guide
-shows a correct report of a failed job and a report with an invalid status. The
-examples exercise the source implementation. An image needs a separate
-post-transfer check before use.
+Start with [checking a saved job](../tasks/file-validation.md). The guide checks
+a correct report of a failed job, then a complete job, and shows that a changed
+file fails. An image needs a separate post-transfer check before use.
 
 ## Sources of truth
 
 | Question | Source |
 |---|---|
-| Which offline batch tasks have a machine-readable contract? | [Task definitions](../../catalog/capabilities/) using the [batch task schema](../../schemas/capability.schema.json) |
+| Which offline batch tasks have a machine-readable contract? | The [file job catalog](../../catalog/file-jobs.json). For an image task, a definition in `catalog/capabilities/` that follows the [batch task schema](../../schemas/capability.schema.json) |
 | Which guide fits my delivery or session? | [Start with what you received](../../README.md#start-with-what-you-received) covers image archives, component deliveries, interactive readers and local application jobs |
 | How do I select files and their prerequisites? | [Component setup](../tasks/component-setup.md) and the [launcher](../../scripts/spt) read a delivery catalog. Activation selects verified files. Loading and testing a runtime are separate steps. |
 | Where do I see commands, expected results and recovery steps? | [Task guides](../tasks/) and [sample input](../../examples/) |
@@ -100,6 +99,10 @@ it writes these views.
   examples and mount hints can miss command-specific inputs. Prefer the task
   definition and guide for an actual run.
 
+No image has a definition now, so `tasks` is empty. The
+[file jobs](../tasks/file-jobs.md) have their own
+[catalog](../../catalog/file-jobs.json).
+
 Paths in task definitions are relative to the repository, except for absolute
 container paths. Generating the catalog does not copy examples, load images
 or change the bundle contents. Keep the matching source snapshot available
@@ -108,7 +111,7 @@ offline to use the linked guides and fixtures.
 ## Add one offline batch task
 
 1. Pick an ID for the **outcome**. Copy the
-   [example definition](../../catalog/capabilities/validate-job-report.json)
+   [sample definition](../../tests/fixtures/task-definition.json)
    to `catalog/capabilities/<id>.json`. Set the maintainer role, runtime
    directory name and command as an argument array. Never execute catalog
    fields as shell code.

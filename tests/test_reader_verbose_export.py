@@ -344,12 +344,12 @@ def test_out_of_range_options_are_refused(env, option, value):
 def test_identity_covers_content_but_not_budgets():
     program = {"sha256": "a" * 64, "size": 10}
     base = dict(program=program, kinds=ve.ORDER, function_seconds=120, analysis=True, analysis_seconds=3600,
-                build_sha256=BUILD, ghidra="12.2", reader_candidate="0.4.0-dev.1")
+                build_sha256=BUILD, ghidra="12.2", reader_candidate=ve.candidate())
     first = ve.identity(**base)
     assert first["format"] == ve.FORMAT and ve.identity_sha256(first) == ve.identity_sha256(ve.identity(**base))
     for change in ({"program": {"sha256": "c" * 64, "size": 10}}, {"kinds": ("function",)},
                    {"function_seconds": 60}, {"analysis": False}, {"analysis_seconds": 60},
-                   {"build_sha256": "d" * 64}, {"ghidra": "12.3"}, {"reader_candidate": "0.5.0-dev.1"}):
+                   {"build_sha256": "d" * 64}, {"ghidra": "12.3"}, {"reader_candidate": "another-candidate"}):
         assert ve.identity_sha256(ve.identity(**{**base, **change})) != ve.identity_sha256(first)
     declared = json.loads(Path(cli.__file__).with_name("compatibility.json").read_bytes())["candidate"]
     assert ve.candidate() == declared and expected_identity()["reader"]["candidate"] == declared
@@ -441,7 +441,7 @@ def test_resume_truncates_records_written_after_the_checkpoint(env):
     ({"analysis_seconds": 60}, "CHECKPOINT_MISMATCH"),
     ({"binary": b"another program"}, "CHECKPOINT_MISMATCH"),
     ({"build": "e" * 64}, "CHECKPOINT_MISMATCH"),
-    ({"candidate": "0.5.0-dev.1"}, "CHECKPOINT_MISMATCH"),
+    ({"candidate": "another-candidate"}, "CHECKPOINT_MISMATCH"),
     ({"checkpoint_format": "spt.ghidra-verbose-checkpoint/2-draft"}, "CHECKPOINT_MISMATCH"),
     ({"export_format": "spt.ghidra-verbose/2-draft"}, "CHECKPOINT_MISMATCH"),
     ({"tamper": True}, "INVALID_CHECKPOINT"),

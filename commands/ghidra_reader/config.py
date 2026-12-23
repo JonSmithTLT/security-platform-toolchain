@@ -28,6 +28,20 @@ class Settings:
     password: str = field(repr=False)
     ca: Path = field(repr=False)
 
+    def backend(self, home):
+        """Return the extra environment and the Java options with which the backend reaches this server."""
+        shared = home / "projects"
+        shared.mkdir()
+        return dict(GHIDRA_SERVER_HOST=self.host, GHIDRA_SERVER_PORT=str(self.port), GHIDRA_SERVER_USER=self.username,
+                    GHIDRA_SERVER_PASSWORD=self.password, GHIDRA_MCP_SHARED_PROJECT_DIR=str(shared)), \
+            [f"-Dghidra.cacerts={self.ca}"]
+
+    async def start(self, upstream):
+        await upstream.connect()
+
+    async def stop(self, upstream):
+        await upstream.disconnect()
+
 
 def _text(path):
     info = path.lstat()
