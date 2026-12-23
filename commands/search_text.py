@@ -129,8 +129,8 @@ def _literals(text):
         token = match[0]
         if token[0] in "/'" or token.endswith("'"):
             continue
-        if "R\"" in token[:4]:
-            value = token[token.index("(") + 1:-2 - len(match[1] or "")]
+        if match[1] is not None:
+            value = token[token.index("(") + 1:-2 - len(match[1])]
         else:
             value = _unescape(token[token.index('"') + 1:-1])
         if found and not text[end:match.start()].strip():
