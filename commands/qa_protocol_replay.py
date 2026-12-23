@@ -48,10 +48,9 @@ END_AFTER_REFUSAL_SECONDS = 1.0
 KNOWN_GOOD_TRIES = 3
 KNOWN_GOOD_BYTES = 1 << 20
 MAX_NESTING = 20
-# How long the target may take to close the connection after a message of the case, before the next one is sent.
+# How long the target may take to close the connection after an answer, or a silence, before some messages of the case are
+# sent (Plan.waits).
 CLOSE_AFTER_SECONDS = 0.05
-# How often an attempt waits for that. A case with many messages would else be slow.
-CLOSE_WAITS = 20
 # How many targets without traffic are tried when the log of one could not be read.
 UNREAD_CONTROLS = 3
 # How much longer than the attempts a target without traffic is watched.
@@ -218,6 +217,26 @@ def _cut_short(frame: record.Frame) -> bool:
     return frame.kind == record.SEND and bool(frame.flags & (record.FLAG_TRUNCATED | record.FLAG_UNKNOWN))
 
 
+def _read_before(before: bool, frame: record.Frame) -> bool:
+    """Whether the campaign read, or waited to, since it last sent a message or opened a connection, on any connection."""
+    if frame.kind == record.IO_ERROR:
+        return frame.info().get("operation") == "recv"
+    return before if frame.kind not in (record.OPEN, record.SEND, record.RECV) else frame.kind == record.RECV
+
+
+def _waits(frames: Iterator[record.Frame]) -> frozenset[int]:
+    """Before which messages of a case to wait for a close: on each connection the first and the last one that came after a
+    read. A close that comes between them is seen before the last one at the latest, and then at least that one is counted.
+    Messages that were sent without a read between them are not held apart, because the failure can depend on that."""
+    ends: dict[int, tuple[int, int]] = {}
+    read = True
+    for frame in frames:
+        if frame.kind == record.SEND and read:
+            ends[frame.conn] = (ends.get(frame.conn, (frame.seq, 0))[0], frame.seq)
+        read = _read_before(read, frame)
+    return frozenset(seq for both in ends.values() for seq in both)
+
+
 class Plan:
     """What is sent for one finding: the case alone, and all that led to it."""
 
@@ -268,6 +287,7 @@ class Plan:
             raise NotReplayableError("a message of its case was not recorded in full")
         if any(frame.kind == record.OPEN and frame.info().get("connection") != "TCPSocketConnection" for frame in self.frames("case")):
             raise NotReplayableError("its connection was not a TCP one")
+        self.waits = _waits(frame for frame in self.frames("case") if frame.seq >= self.first)
         self.is_check = not self.rule.startswith("target-")
         if self.is_check and not any(frame.kind in (record.RECV, record.IO_ERROR) and frame.seq >= self.first for frame in self.frames("case")):
             raise NotReplayableError("its case has no recorded answer to compare with")
@@ -356,8 +376,6 @@ class Link:
     def __init__(self, sock: socket.socket) -> None:
         self.sock = sock
         self.due = self.got = 0  # bytes that the campaign had by now, and bytes that came
-        self.strayed = False  # the last answer was another one than in the campaign
-        self.doubt = False  # the last message was sent without the wait for a close
         self.compared: tuple[Side, Side] | None = None
 
     def closed_by_peer(self, seconds: float) -> bool:
@@ -375,9 +393,11 @@ class Player:
         self._port, self._ended, self._stopping, self._paced = port, ended, stopping, recorded_pace
         self._links: dict[int, Link] = {}
         # unsent: messages that the target cannot have got, because it had closed the connection. Whether it had in the campaign
-        # too is not in the records, so they are always counted. unsent_of_case: those of the case.
+        # too is not in the records, so every close that is seen counts. unsent_of_case: those of the case.
         self.unsent = self.unsent_of_case = 0
-        self.sent = self.cause_sent = self.answers = self._waits = 0
+        self.sent = self.cause_sent = self.answers = 0
+        self._read = False  # as _read_before says
+        self._held = 0.0  # seconds spent on waits for a close, which the campaign did not have
         self.unreachable = self.finished = False
         # Of each connection in the compared range: what the campaign had and what the replay has.
         self.sides: list[tuple[Side, Side]] = []
@@ -394,10 +414,11 @@ class Player:
             return "not_compared"
         return "same" if all(before.key() == now.key() for before, now in self.sides) else "different"
 
-    def play(self, frames: Iterator[record.Frame], first: int = 0, cause: int = 0) -> None:
+    def play(self, frames: Iterator[record.Frame], first: int = 0, cause: int = 0, waits: frozenset[int] = frozenset()) -> None:
         """Play the records in order. Ends early when the target ended.
 
-        first: the first record of the case. cause: the first record that can be the cause of the failure.
+        first: the first record of the case. cause: the first record that can be the cause of the failure. waits: the records
+        before which to wait for a close.
         """
         began, base, look = time.monotonic(), 0, 0.0
         for frame in frames:
@@ -405,7 +426,7 @@ class Player:
                 continue
             base = base or frame.mono_ns
             while self._paced and not self._stopping():
-                wait = (frame.mono_ns - base) / 1e9 - (time.monotonic() - began)
+                wait = (frame.mono_ns - base) / 1e9 - (time.monotonic() - began - self._held)
                 if wait <= 0:
                     break
                 time.sleep(min(wait, 0.2))
@@ -416,16 +437,10 @@ class Player:
                 look = now + 0.1
                 if self._ended():
                     return
-            if not self._step(frame, frame.seq >= first, frame.seq >= cause):
+            if not self._step(frame, frame.seq >= first, frame.seq >= cause, frame.seq in waits and self._read):
                 return
-        for link in self._links.values():
-            self._look_again(link)
+            self._read = _read_before(self._read, frame)
         self.finished = True
-
-    def _look_again(self, link: Link) -> None:
-        """Count the last message of the case after all, when the close came after it and there was no wait for one."""
-        if link.doubt and link.closed_by_peer(0):
-            self.unsent, self.unsent_of_case, link.doubt = self.unsent + 1, self.unsent_of_case + 1, False
 
     def _open(self, conn: int) -> bool:
         try:
@@ -438,7 +453,7 @@ class Player:
             return False
         return True
 
-    def _step(self, frame: record.Frame, of_case: bool, can_be_cause: bool) -> bool:
+    def _step(self, frame: record.Frame, of_case: bool, can_be_cause: bool, wait: bool) -> bool:
         """Play one record. False when the target takes no more connections."""
         if frame.kind == record.OPEN:
             return self._open(frame.conn)
@@ -449,7 +464,6 @@ class Player:
                 return False
         link = self._links[frame.conn]
         if frame.kind == record.CLOSE:
-            self._look_again(link)
             self._links.pop(frame.conn).sock.close()
             return True
         failed = frame.kind == record.IO_ERROR
@@ -465,11 +479,9 @@ class Player:
             self._receive(link, frame, failed, sides)
             return True
         body = frame.body().partition(b"\n")[2] if failed else frame.body()
-        wait = of_case and self._waits < CLOSE_WAITS
-        self._waits += wait
-        self._look_again(link)
+        began = time.monotonic()
         lost = link.closed_by_peer(CLOSE_AFTER_SECONDS if wait else 0)
-        link.doubt, link.strayed = not lost and (link.doubt or (of_case and link.strayed and not wait)), False
+        self._held += time.monotonic() - began
         try:
             link.sock.settimeout(CONNECT_SECONDS)
             link.sock.sendall(body)
@@ -492,8 +504,7 @@ class Player:
         if link.got >= link.due and frame.transferred:
             return  # it came with an earlier part
         limit = max(ANSWER_SECONDS, SLOWER * took) if expected or failed else took + SILENCE_MARGIN_SECONDS
-        deadline, came = time.monotonic() + limit, b""
-        link.strayed = True  # until it came
+        deadline = time.monotonic() + limit
         while not self._stopping():
             left = min(deadline - time.monotonic(), 0.2)
             if left <= 0:
@@ -510,13 +521,10 @@ class Player:
             if not chunk:
                 return
             link.got += len(chunk)
-            link.doubt = False
-            came = (came + chunk)[:frame.transferred + 1]
             self.answers += 1
             if sides is not None:
                 sides[1].add(chunk)
             if link.got >= link.due:
-                link.strayed = came != frame.body()
                 return
 
 
@@ -684,7 +692,7 @@ class Replay:
             known = self._prepared(plan.state) if plan.state is not None else ()
             player = Player(self._args.port, ended, self._stopping, recorded_pace=self._args.pace == "recorded")
             try:
-                player.play(plan.frames(scope), plan.first, plan.cause)
+                player.play(plan.frames(scope), plan.first, plan.cause, plan.waits)
                 plan.check_records()  # a file that is gone is skipped
                 if plan.rule == findings_of.UNREACHABLE_RULE:
                     player.unreachable = player.unreachable or not self._connects()

@@ -638,6 +638,85 @@ def test_a_close_after_the_same_answer_is_seen(world, rule, seconds):
     assert said["verdict"] == "changed" and "of the messages were sent" in said["reason"]
 
 
+@pytest.mark.parametrize("rule", ["target-died-sigabrt", "boofuzz-no-reply"])
+@pytest.mark.parametrize("same", [19, 20, 26])
+def test_a_close_after_many_same_answers_is_seen(world, rule, same):
+    _on_one_connection(world.job, [(b"PING\n", b"OK\r\n")], [*[(b"P\n", b"OK\r\n")] * same, (b"LAST\n", b"OK\r\n"), (b"BAD\n", b"")])
+    world.job.findings.clear()
+    world.job.finding(rule, 2)
+
+    def _closes(server, line):
+        if line == "LAST":
+            server.conns[-1].sendall(b"OK\r\n")
+            time.sleep(0.005)
+            server.conns[-1].shutdown(socket.SHUT_RDWR)
+        return b"" if line in ("LAST", "BAD") else None
+    (said,) = world.replay(_closes, attempts=1)
+    assert said["verdict"] == "changed" and "of the messages were sent" in said["reason"]
+
+
+@pytest.mark.parametrize("pace", ["fast", "recorded"])
+def test_messages_sent_without_a_read_between_them_stay_together(world, pace):
+    _on_one_connection(world.job, [(b"PING\n", b"OK\r\n")], [(b"A\n", None), (b"B\n", None)])
+    came = [0.0]
+
+    def _needs_both_at_once(server, line):  # they can come as one piece
+        before, came[0] = came[0], time.monotonic()
+        if "B" in line and ("A" in line or came[0] - before < 0.03):
+            server.die()
+        return None if line == "PING" else b""
+    (said,) = world.replay(_needs_both_at_once, attempts=2, pace=pace)
+    assert said["verdict"] == "reproduced"
+
+
+@pytest.mark.parametrize("last", [None, b""])
+@pytest.mark.parametrize("answer", [[b"NO\r\n"], [b"NOPE", b" bye\r\n"]])
+def test_a_close_after_another_answer_late_in_a_long_case_is_seen(world, answer, last):
+    _on_one_connection(world.job, [(b"PING\n", b"OK\r\n")], [*[(b"P\n", b"OK\r\n")] * 25, (b"LAST\n", b"OK\r\n"), (b"BAD\n", last)])
+
+    def _closes(server, line):
+        if line.startswith("LAST"):
+            for piece in answer:
+                server.conns[-1].sendall(piece)
+                time.sleep(0.005)
+            server.conns[-1].shutdown(socket.SHUT_RDWR)
+        return None if line in ("P", "PING") else b""
+    (said,) = world.replay(_closes, attempts=1)
+    assert said["verdict"] == "changed" and "of the messages were sent" in said["reason"]
+
+
+@pytest.mark.parametrize("rule, verdict", [("target-died-sigabrt", "not_reproduced"), ("boofuzz-no-reply", "reproduced")])
+def test_a_close_in_reply_to_the_last_message_is_no_loss(world, rule, verdict):
+    _on_one_connection(world.job, [(b"PING\n", b"OK\r\n")], [*[(b"P\n", b"OK\r\n")] * 25, (b"BAD\n", b"")])
+    world.job.findings.clear()
+    world.job.finding(rule, 2)
+
+    def _closes(server, line):
+        if line == "BAD":
+            server.conns[-1].shutdown(socket.SHUT_RDWR)
+            return b""
+        return None
+    (said,) = world.replay(_closes, attempts=1)
+    assert said["verdict"] == verdict and said["attempts"][-1]["messages_not_sent"] == 0
+
+
+def test_the_waits_for_a_close_do_not_shorten_a_recorded_pause(world):
+    job = world.job
+    _on_one_connection(job, [(b"PING\n", b"OK\r\n")], [(b"P\n", b"OK\r\n"), (b"ARM\n", None)])
+    time.sleep(0.15)
+    _add_to_case(job, job.frame(qpr.SEND, b"FIRE\n", case=2, transferred=5, requested=5) + job.frame(qpr.RECV, b"", case=2, requested=100, elapsed_us=60_000))
+    armed = [0.0]
+
+    def _needs_the_pause(server, line):
+        if line == "ARM":
+            armed[0] = time.monotonic()
+        if line == "FIRE" and time.monotonic() - armed[0] > 0.12:
+            server.die()
+        return None if line in ("P", "PING") else b""
+    (said,) = world.replay(_needs_the_pause, attempts=2, pace="recorded")
+    assert said["verdict"] == "reproduced"
+
+
 def test_a_crash_without_the_lost_case_is_no_reproduction(world):
     _on_one_connection(world.job, [(b"NONCE\n", b"OK\r\n")], [(b"ABORT\n", b"")])
 
