@@ -157,6 +157,8 @@ AFL_STOP_GRACE_SECONDS = 15.0
 MAX_RUNTIME_ERRORS = 50
 
 # How long an input of an earlier campaign may run in the check for a new one. AFL++ allows a seed one second.
+# What a shell does not take as part of a plain file name.
+SHELL_CHARACTER = re.compile(r"""^[~#]|[\s'"`$&|;<>()*?\[\]{}\\]""")
 SEED_CHECK_SECONDS = {"afl": 1, "libfuzzer": 10}
 # How many of the inputs that fail this check get a finding of their own. fuzz-campaign.json lists them all.
 MAX_REJECTED_FINDINGS = 50
@@ -2702,13 +2704,20 @@ def manage_fixtures(
             raise QAToolError("AFL_CMIN_MISSING", "afl-cmin not found on PATH")
         with open(afl_cmin, "rb") as stream:
             is_script = stream.read(2) == b"#!"
-        if is_script and any("'" in part for part in (str(target_path), *target_args)):
-            # The image has the C program, which needs no shell. The older awk script puts each part of the
-            # command between single quotes for a shell and does not escape it.
-            raise QAToolError("BAD_ARGS", "This afl-cmin is a script, which cannot take a single quote in --target or --target-arg")
         with tempfile.TemporaryDirectory(prefix="spt-cmin-") as tmp:
             work_dir = Path(tmp)
             staged_in = work_dir / "in"
+            # The image has the C program, which needs no shell. The older awk script gives a shell the paths as
+            # they are, and each argument between single quotes that it does not escape.
+            if is_script and (
+                any(SHELL_CHARACTER.search(str(path)) for path in (target_path, output_dir, staged_in))
+                or any("'" in arg for arg in target_args)
+            ):
+                raise QAToolError(
+                    "BAD_ARGS",
+                    "This afl-cmin is a script that uses a shell. It cannot take a space or a special shell character "
+                    "in the path of the target, the output or the temporary folder, or a single quote in --target-arg",
+                )
             staged_in.mkdir(parents=True)
             for idx, (src_path, entry) in enumerate(all_sources):
                 shutil.copyfile(src_path, staged_in / f"{idx:04d}-{safe_filename(src_path.name)}")
