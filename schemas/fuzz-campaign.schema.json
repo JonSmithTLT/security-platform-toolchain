@@ -22,6 +22,28 @@
     "exec_count": { "type": "integer", "minimum": 0 },
     "crash_count": { "type": "integer", "minimum": 0 },
     "hang_count": { "type": "integer", "minimum": 0 },
+    "runtime_error_count": { "type": ["integer", "null"], "minimum": 0, "description": "How many different errors the target reported without stopping the campaign. A repeated report counts once. Null if this is not known: the engine does not keep the output of the target, or its log could not be read." },
+    "runtime_error_count_is_minimum": { "type": "boolean", "description": "True if the search of a very long log stopped early, so there can be more errors." },
+    "runtime_errors": {
+      "type": "array",
+      "description": "The first 50 different ones.",
+      "items": {
+        "type": "object",
+        "required": ["line", "tool", "crash_type", "kind", "crash_key"],
+        "properties": {
+          "line": { "type": "integer", "minimum": 1, "description": "The line of raw/libfuzzer.log. Of a log over 17 MiB, the line of raw/libfuzzer-read.log, which has what was read of it." },
+          "tool": { "type": "string", "minLength": 1 },
+          "crash_type": { "type": "string", "minLength": 1 },
+          "kind": { "type": "string", "minLength": 1 },
+          "fatal": { "type": "boolean" },
+          "occurrences": { "type": "integer", "minimum": 1, "description": "How often the part of the log that was read reports this error." },
+          "top_frame": { "type": "string" },
+          "source_location": { "type": "string" },
+          "crash_key": { "type": "object", "required": ["version", "value", "basis", "kind"], "description": "The crash key of the error. See crash_key in crash-triage.schema.json." }
+        }
+      }
+    },
+    "limitations": { "type": "array", "items": { "type": "string" }, "description": "What was not read of the engine's log." },
     "planned_seconds": { "type": "integer", "minimum": 1, "description": "The time budget the campaign was given." },
     "engine_seconds": { "type": "number", "minimum": 0, "description": "How long the engine itself ran." },
     "ended_early": { "type": "boolean", "description": "The engine stopped by itself well before planned_seconds, without a cancellation, a run limit or libFuzzer's stop at its first finding." },

@@ -108,6 +108,21 @@ def test_command_map_is_scoped_to_approved_task_bytes(tmp_path, sender):
     cli(*args, "validate", error="DAMAGED_STATE")
 
 
+def test_installed_conversion_has_all_it_needs_to_read_a_crash_log(tmp_path, sender):
+    media, _receipt, bundle = pack(tmp_path, sender, "report-convert")
+    active = apply(select("init", tmp_path / "components", [media, "--sha256", bundle["sha256"]], "report-convert"))["active"]
+    worker = Path(active["report-convert"]["path"]) / "images/result-normalizers/result-normalizers.py"
+    log = tmp_path / "sanitizer.log"
+    log.write_text("/src/app/a.c:3:4: runtime error: division by zero\n", encoding="utf-8")
+    subprocess.run(
+        [sys.executable, "-I", "-B", worker, "--input", log, "--output", tmp_path / "result.json",
+         "--summary-out", tmp_path / "summary.json", "--aggregate-out", tmp_path / "aggregate.json"],
+        cwd=tmp_path, check=True, capture_output=True, stdin=subprocess.DEVNULL, timeout=20,
+    )
+    finding, = json.loads((tmp_path / "result.json").read_bytes())["findings"]
+    assert finding["rule_id"] == "crash-arithmetic"
+
+
 def test_upgrade_walkthrough_reuses_reporting_and_reverts_without_media(tmp_path, sender):
     # Synthetic old tasks pin runner 1. Use the actual reporting payload, just as the prior catalog did.
     media, receipt, bundle = pack(tmp_path, sender)

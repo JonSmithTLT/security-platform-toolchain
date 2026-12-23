@@ -931,9 +931,12 @@ def qualify_planted(engine: str, image: str, ws: Path, bin_dir: Path, out_root: 
     again_out, _rep, _ = _run_case(
         "planted-libfuzzer-discovery-replay", engine, image, out_root, found_in,
         ["replay", "--target", "results/fuzzing/evidence/target/libfuzzer_target",
-         "--cases", "results/fuzzing/evidence/crashes", "--timeout", "10"],
+         "--cases", "results/fuzzing/evidence/crashes", "--timeout", "10",
+         "--baseline", "results/fuzzing/normalized/crashes.json"],
         expect_exit=1,
     )
+    (again,) = json.loads((again_out / "results/replay-runner/normalized/replay-result.json").read_bytes())["results"]
+    require(again["comparison"] == "same", f"libFuzzer discovery: its replay is {again['comparison']}: {again['comparison_reason']}")
     crash_keys_seen = []
     for label, mount, log in (
         ("campaign", found_in, "results/fuzzing/raw/libfuzzer.log"),
@@ -951,6 +954,13 @@ def qualify_planted(engine: str, image: str, ws: Path, bin_dir: Path, out_root: 
         crash_keys_seen[0]["value"] is not None and crash_keys_seen[0] == crash_keys_seen[1],
         f"libFuzzer discovery: the campaign and its replay have other crash keys: {crash_keys_seen}",
     )
+    # Both jobs report the crash as one finding, also in SARIF.
+    for out, tool in ((disc_out, "fuzzing"), (again_out, "replay-runner")):
+        rows = json.loads((out / f"results/{tool}/normalized/{tool}.sarif").read_bytes())["runs"][0]["results"]
+        require(
+            [row["partialFingerprints"] for row in rows] == [{"sptCrashKey/v1": crash_keys_seen[0]["value"]}],
+            f"{out.name}: the SARIF results are not the one crash: {rows}",
+        )
     report["libfuzzer_discovery"] = {
         "found": disc_found["crash"][0].decode(), "exec_count": disc["exec_count"], "crash_key": crash_keys_seen[0]["value"],
     }

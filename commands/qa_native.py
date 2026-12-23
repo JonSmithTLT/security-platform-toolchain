@@ -10,12 +10,14 @@ import argparse
 import json
 import os
 import platform
+import runpy
 import shutil
 import signal
 import subprocess
 import sys
 import threading
 import time
+import traceback
 from pathlib import Path
 from typing import Any
 
@@ -23,8 +25,11 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT / "commands") not in sys.path:
     sys.path.insert(0, str(ROOT / "commands"))
 
+import crash_report  # noqa: E402
 import qa_tools  # noqa: E402
 
+# The SARIF writer that the report conversion job uses too.
+SARIF_WRITER = ROOT / "images/result-normalizers/result-normalizers.py"
 BUILTIN_NATIVE_EXAMPLES = ROOT / "examples/qa/native"
 RPM_LIST = ROOT / "qa-native-rpms.txt"
 AFL_VERSION = ROOT / "afl-version.txt"
@@ -86,6 +91,10 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     replay.add_argument("--cases", type=Path, required=True, help="Directory of regression input files")
     replay.add_argument("--timeout", type=int, default=15, help="Per-case timeout in seconds")
     replay.add_argument("--valgrind", action="store_true", help="Run each case under Valgrind")
+    replay.add_argument(
+        "--baseline", type=Path, default=None,
+        help="crashes.json, crash-triage.json or replay-result.json of an earlier job, to compare each crash with",
+    )
     replay.add_argument("--workspace", type=Path, default=None)
     replay.add_argument("--artifacts-dir", type=Path, default=None)
 
@@ -153,6 +162,13 @@ def _doctor_info() -> dict[str, Any]:
     }
 
 
+def _sarif_writer() -> dict[str, Any]:
+    """The shared result writer: tool_result_to_sarif and summarize."""
+    if not SARIF_WRITER.is_file():
+        raise qa_tools.QAToolError("SARIF_WRITER_MISSING", f"The SARIF writer is not installed: {SARIF_WRITER}")
+    return runpy.run_path(str(SARIF_WRITER))
+
+
 def _run_job(args: argparse.Namespace) -> int:
     artifacts_dir = (
         args.artifacts_dir if args.artifacts_dir is not None else Path(os.environ.get("ARTIFACTS_DIR", "/artifacts"))
@@ -203,6 +219,7 @@ def _run_job(args: argparse.Namespace) -> int:
         "summary": {"total": 0, "critical": 0, "high": 0, "medium": 0, "low": 0, "info": 0},
         "findings": [],
     }
+    findings: list[dict[str, Any]] = []
     log_path = logs_dir / f"{tool_name}.log"
     cancel_event = threading.Event()
     prev_sigterm = signal.getsignal(signal.SIGTERM)
@@ -216,6 +233,7 @@ def _run_job(args: argparse.Namespace) -> int:
     try:
         with log_path.open("x", encoding="utf-8") as log_stream:
             try:
+                writer = _sarif_writer() if args.command != "fixtures" else None
                 if args.command == "fuzz":
                     target = _resolve_input_path(args.target, workspace)
                     build_src = _resolve_input_path(args.build_source, workspace)
@@ -239,17 +257,19 @@ def _run_job(args: argparse.Namespace) -> int:
                         heartbeat_file=args.heartbeat_file,
                         heartbeat_interval=args.heartbeat_interval,
                         job_id=args.job_id,
+                        findings=findings,
                     )
                     report["metadata"]["engine"] = campaign["engine"]
                     report["campaign"] = campaign
                     report["cancelled"] = bool(campaign.get("cancelled", False))
                     report["stop_reason"] = campaign["stop_reason"]
-                    crashes = int(campaign["crash_count"])
                     tool_result["target"] = campaign["target"]
-                    tool_result["summary"].update(total=crashes, high=crashes)
                     report["status"] = status
                     report["exit_code"] = 0 if status == "success" else 1
                     report["message"] = f"fuzzing {campaign['engine']} {campaign['stop_reason']}"
+                    if campaign["runtime_error_count"]:
+                        at_least = "at least " if campaign["runtime_error_count_is_minimum"] else ""
+                        report["message"] += f"; runtime errors that did not stop it: {at_least}{campaign['runtime_error_count']}"
                 elif args.command == "triage-log":
                     log_in = _resolve_input_path(args.log, workspace)
                     assert log_in is not None
@@ -269,6 +289,7 @@ def _run_job(args: argparse.Namespace) -> int:
                         normalized_dir=normalized_dir,
                         report_dir=report_dir,
                         log_stream=log_stream,
+                        findings=findings,
                     )
                     report["triage"] = triage
                     tool_result["target"] = log_in.name
@@ -284,19 +305,20 @@ def _run_job(args: argparse.Namespace) -> int:
                         cases,
                         timeout_seconds=args.timeout,
                         use_valgrind=args.valgrind,
+                        baseline_path=_resolve_input_path(args.baseline, workspace),
                         raw_dir=raw_dir,
                         evidence_dir=evidence_dir,
                         normalized_dir=normalized_dir,
                         report_dir=report_dir,
                         log_stream=log_stream,
+                        findings=findings,
                     )
                     report["replay"] = {
                         k: replay_res.get(k)
-                        for k in ("status", "case_count", "fixed_count", "reproduced_count", "timeout_count", "environment_error_count")
+                        for k in ("status", "case_count", "fixed_count", "reproduced_count", "timeout_count",
+                                  "environment_error_count", "baseline", "comparison_counts")
                     }
-                    reproduced = int(replay_res.get("reproduced_count", 0))
                     tool_result["target"] = target.name
-                    tool_result["summary"].update(total=reproduced, high=reproduced)
                     report["status"] = status
                     if status == "success":
                         report["exit_code"] = 0
@@ -305,6 +327,9 @@ def _run_job(args: argparse.Namespace) -> int:
                     else:
                         report["exit_code"] = 2
                     report["message"] = f"replay {replay_res['status']}"
+                    if replay_res.get("baseline"):
+                        compared = ", ".join(f"{n} {name}" for name, n in replay_res["comparison_counts"].items() if n)
+                        report["message"] += f"; against the baseline: {compared}"
                 elif args.command == "fixtures":
                     inputs = [_resolve_input_path(p, workspace) for p in args.inputs]
                     input_dirs = [p for p in inputs if p is not None]
@@ -328,12 +353,25 @@ def _run_job(args: argparse.Namespace) -> int:
                     report["status"] = status
                     report["exit_code"] = 0 if status == "success" else 1
                     report["message"] = f"fixtures {args.mode} completed"
+                if writer is not None:
+                    tool_result["findings"] = crash_report.job_findings(findings)
+                    tool_result["summary"] = writer["summarize"](tool_result["findings"])
+                    # An empty SARIF file says that nothing is wrong. A crash log without a finding was not understood.
+                    if report["status"] != "error" and (findings or args.command != "triage-log"):
+                        qa_tools.write_json_atomic(
+                            normalized_dir / f"{tool_name}.sarif", writer["tool_result_to_sarif"](tool_result)
+                        )
             except qa_tools.UnsupportedEngineError as exc:
                 report.update(status="error", exit_code=2, error_code=exc.code, message=str(exc))
             except qa_tools.QAToolError as exc:
                 report.update(status="error", exit_code=1, error_code=exc.code, message=str(exc))
             except (ValueError, OSError, subprocess.TimeoutExpired) as exc:
                 report.update(status="error", exit_code=1, message=str(exc))
+            except Exception as exc:  # noqa: BLE001 - a fault in this code must not cost the job its report
+                traceback.print_exc(file=log_stream)
+                report.update(
+                    status="error", exit_code=1, error_code="INTERNAL_ERROR", message=f"{type(exc).__name__}: {exc}"
+                )
             print(report.get("message", ""), file=log_stream, flush=True)
 
         # Keep the cancellation handlers installed until the report and manifest

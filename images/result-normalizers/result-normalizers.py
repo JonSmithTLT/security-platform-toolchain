@@ -7,10 +7,12 @@ import argparse
 import datetime as dt
 import hashlib
 import json
+import re
 import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Any, Callable
+from urllib.parse import quote, unquote
 
 
 SEVERITIES = {"critical", "high", "medium", "low", "info"}
@@ -84,6 +86,15 @@ def tool_result(tool: str, target: str, findings: list[dict[str, Any]]) -> dict[
     }
 
 
+def is_url(text: str) -> bool:
+    return re.match(r"[A-Za-z][A-Za-z0-9+.-]+://", text) is not None
+
+
+def sarif_uri(path: str) -> str:
+    """The path as a URI reference, which SARIF asks for: "my app/a.c" is "my%20app/a.c". A URL stays as it is."""
+    return path if is_url(path) else quote(path, safe="/:@!$&'()*+,;=", errors="replace")
+
+
 # What a finding can say about where its raw records are, by name and type.
 RECORD_REFERENCE = {
     "segment": int, "part": int, "offset": int, "sequence_from": int, "sequence": str, "clean_start": str, "gaps": int,
@@ -147,7 +158,7 @@ def tool_result_to_sarif(result: dict[str, Any]) -> dict[str, Any]:
             sarif_result["locations"] = [
                 {
                     "physicalLocation": {
-                        "artifactLocation": {"uri": str(file_path)},
+                        "artifactLocation": {"uri": sarif_uri(str(file_path))},
                         "region": region,
                     }
                 }
@@ -252,7 +263,7 @@ def normalize_sarif(path: Path) -> tuple[str, dict[str, Any]]:
                     "severity": severity(level),
                     "rule_id": rule_id,
                     "location": location(
-                        artifact,
+                        artifact if not artifact or is_url(str(artifact)) else unquote(str(artifact)),
                         region.get("startLine"),
                         region.get("endLine"),
                         region.get("startColumn"),
@@ -365,25 +376,28 @@ def normalize_jsonl(path: Path, tool: str) -> tuple[str, dict[str, Any]]:
     return tool, tool_result(tool, str(path), findings)
 
 
+def crash_report() -> Any:
+    """commands/crash_report.py. Loaded only when needed: the qa-protocol image has this file but not that one."""
+    commands = str(Path(__file__).resolve().parents[2] / "commands")
+    if commands not in sys.path:
+        sys.path.insert(0, commands)
+    import crash_report as module
+
+    return module
+
+
 def normalize_sanitizer(path: Path) -> tuple[str, dict[str, Any]]:
-    text = path.read_text(encoding="utf-8", errors="replace")
-    findings = []
-    for line_number, line in enumerate(text.splitlines(), start=1):
-        if "ERROR:" not in line or "Sanitizer" not in line:
-            continue
-        title = line.split("ERROR:", 1)[1].strip() or "Sanitizer finding"
-        findings.append(
-            {
-                "id": stable_id("sanitizer", path, line_number, line),
-                "title": title[:160],
-                "severity": "high",
-                "rule_id": "sanitizer-error",
-                "location": location(str(path), line_number),
-                "message": line.strip(),
-                "raw": {"line": line, "line_number": line_number},
-            }
-        )
+    # The whole log, and null bytes that the program printed do not hide its reports.
+    report = crash_report().parse_log(path.read_bytes().replace(b"\x00", b"?"))
+    findings = crash_report().job_findings(crash_report().log_findings(report, str(path), log=path.name))
     return "sanitizer", tool_result("sanitizer", str(path), findings)
+
+
+def join_crashes(findings: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The findings of several reports, where crashes with one crash key become one finding that names its sources."""
+    if any(finding.get("partial_fingerprints") for finding in findings):
+        return crash_report().join_findings(findings)
+    return findings
 
 
 def normalize_valgrind_xml(path: Path) -> tuple[str, dict[str, Any]]:
@@ -549,6 +563,7 @@ def main() -> int:
                 aggregate_findings.append(copied)
         except Exception as exc:  # noqa: BLE001 - capture normalizer failure as summary data.
             errors.append({"input": str(raw_path), "error": str(exc)})
+    aggregate_findings = join_crashes(aggregate_findings)
 
     summary = {
         "schema_version": "1.0.0",

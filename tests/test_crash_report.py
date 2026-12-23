@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import re
+import runpy
 import shutil
 import struct
 import subprocess
@@ -24,6 +25,7 @@ if str(ROOT / "commands") not in sys.path:
 
 import crash_report  # noqa: E402
 import qa_tools  # noqa: E402
+from test_qa_protocol_findings import SARIF_SUBSET  # noqa: E402
 
 FIXTURES = ROOT / "tests/fixtures/crash-logs/logs"
 
@@ -573,6 +575,66 @@ def test_libfuzzer_and_gdb_give_a_report_without_a_stack_theirs(name):
     assert report["crash_key"] == REPORTS[name]["crash_key"]
 
 
+# What libFuzzer prints after abort() in fall(), in a clang build with one of these sanitizers. Shortened.
+CRASH_IN_FALL = (
+    b"    #1 0x437482 in fuzzer::PrintStackTrace() (/src/app/h+0x437482)\n"
+    b"    #2 0x41d323 in fuzzer::Fuzzer::CrashCallback() (/src/app/h+0x41d323)\n    #3 %s\n"
+    b"    #4 0x76df2218298f  (/lib64/libpthread.so.0+0x1298f)\n    #5 0x76df2121456e in raise (/lib64/libc.so.6+0x3756e)\n"
+    b"    #6 0x76df211feee4 in abort (/lib64/libc.so.6+0x21ee4)\n    #7 0x4d3b10 in fall /src/app/h.c:9:52\n"
+    b"    #8 0x4d3afc in LLVMFuzzerTestOneInput /src/app/h.c:29:65\n\nSUMMARY: libFuzzer: deadly signal\n"
+)
+OWN_CALL = (
+    b"==================\nWARNING: ThreadSanitizer: signal-unsafe call inside of a signal (pid=7)\n"
+    b"    #0 malloc <null> (h+0x46b4a0)\n    #1 __fopen_internal <null> (libc.so.6+0x6fc0e)\n    #2 fall /src/app/h.c:9:52 (h+0x400b9f)\n\n"
+    b"SUMMARY: ThreadSanitizer: signal-unsafe call inside of a signal (/src/app/h+0x46b4a0) in malloc\n==================\n"
+)
+
+
+def test_the_handler_of_a_signal_is_not_where_the_program_failed():
+    # MemorySanitizer and ThreadSanitizer have a handler of their own below libFuzzer's.
+    head = b"==7== ERROR: libFuzzer: deadly signal\n    #0 0x467b29 in __sanitizer_print_stack_trace (/src/app/h+0x467b29)\n"
+    memory = _key(head + CRASH_IN_FALL % b"0x4c5c4d in SignalAction(int, void*, void*) msan_interceptors.cpp.o")
+    thread = _key(head + CRASH_IN_FALL % b"0x475db0 in sighandler(int, __sanitizer::__sanitizer_siginfo*, void*) <null> (h+0x475db0)")
+    assert memory == thread and (memory["kind"], memory["stacks"]) == ("abort", [["fall"]])
+
+
+def test_thread_sanitizer_reports_the_calls_of_libfuzzers_handler_and_they_are_no_errors():
+    race = LOGS["clang-tsan/race-fast-slow"]
+    log = (
+        race + b"==7== ERROR: libFuzzer: deadly signal\n" + OWN_CALL * 2
+        + b"    #0 __sanitizer_print_stack_trace <null> (h+0x4eb46e)\n"
+        + CRASH_IN_FALL % b"sighandler(int, __sanitizer::__sanitizer_siginfo*, void*) <null> (h+0x475db0)" + OWN_CALL
+    )
+    report = crash_report.parse_log(log)
+    assert [(event["tool"], event["kind"]) for event in report["events"]] == [("tsan", "data-race"), ("libfuzzer", "abort")]
+    assert report["main_event"] == 1 and report["crash_key"]["stacks"] == [["fall"]]
+    crash = report["events"][1]
+    stack = report["frames"][crash["frame_start"]: crash["frame_start"] + crash["frame_count"]]
+    assert "__sanitizer_print_stack_trace" in stack[0] and not any("malloc" in line for line in stack)
+    # Without a crash of libFuzzer it is a report about the program.
+    assert [event["kind"] for event in crash_report.parse_log(race + OWN_CALL)["events"]][1].startswith("signal-unsafe")
+
+
+def test_libfuzzer_reports_the_abort_of_memory_sanitizer_and_it_is_no_second_crash():
+    # clang's MemorySanitizer in a libFuzzer campaign.
+    log = (
+        b"==7==WARNING: MemorySanitizer: use-of-uninitialized-value\n"
+        b"    #0 0x4d3c7d in uninit /src/app/h.c:11:92\n    #1 0x4d3afc in LLVMFuzzerTestOneInput /src/app/h.c:29:65\n\n"
+        b"SUMMARY: MemorySanitizer: use-of-uninitialized-value /src/app/h.c:11:92 in uninit\nExiting\n"
+        b"==7== ERROR: libFuzzer: deadly signal\n"
+        b"    #0 0x467b29 in __sanitizer_print_stack_trace (/src/app/h+0x467b29)\n"
+        b"    #1 0x41d323 in fuzzer::Fuzzer::CrashCallback() (/src/app/h+0x41d323)\n"
+        b"    #2 0x4c5c4d in SignalAction(int, void*, void*) msan_interceptors.cpp.o\n"
+        b"    #3 0x76df2218298f  (/lib64/libpthread.so.0+0x1298f)\n    #4 0x76df211feee4 in abort (/lib64/libc.so.6+0x21ee4)\n"
+        b"    #5 0x44ee3d in __sanitizer::Die() (/src/app/h+0x44ee3d)\n"
+        b"    #6 0x4664e2 in __msan_warning_noreturn (/src/app/h+0x4664e2)\n"
+        b"    #7 0x4d3c7d in uninit /src/app/h.c:11:92\n    #8 0x4d3afc in LLVMFuzzerTestOneInput /src/app/h.c:29:65\n\n"
+    )
+    report = crash_report.parse_log(log)
+    assert [(event["tool"], event["kind"], event["fatal"]) for event in report["events"]] == [("msan", "uninitialized", True)]
+    assert report["crash_key"]["stacks"] == [["uninit"]]
+
+
 def test_valgrind_reports_a_bad_access_and_the_signal_it_raised_as_one_crash():
     assert b"Invalid read" in LOGS["valgrind/n"] and b"default action of signal 11" in LOGS["valgrind/n"]
     assert _events("valgrind/n") == [("valgrind", "invalid-access", True, None)]
@@ -690,7 +752,7 @@ def test_the_time_for_a_name_grows_evenly_with_its_length():
 
 def test_the_stack_of_the_main_report_is_read_once():
     # Every UBSan report is compared with the place where the program failed. Here no frame has one.
-    noise = b"".join(b"/a.c:%d:2: runtime error: x\n" % line for line in range(1, 200))
+    noise = b"".join(b"/a.c:%d:2: runtime error: division by zero\n" % line for line in range(1, 200))
     log = noise + _asan(*["std::" + "a<b>::" * 700 + "f (/a+0x1)"] * crash_report.MAX_FRAMES)
     started = time.monotonic()
     assert crash_report.parse_log(log)["events_total"] == 200
@@ -702,7 +764,8 @@ def test_a_log_keeps_only_so_many_frames_stacks_and_reports(monkeypatch):
     monkeypatch.setattr(crash_report, "MAX_STACKS", 3)
     monkeypatch.setattr(crash_report, "MAX_EVENTS", 5)
     reader = crash_report._Reader()
-    text = _asan(*["load /a.c:1"] * 9).decode() * 9 + "    #0 0x1 in load /a.c:1\n" * 9
+    text = "".join(_asan(*[f"load{letter} /a.c:1"] * 9).decode() for letter in "abcdefghi")
+    text += "    #0 0x1 in load /a.c:1\n" * 9
     reader.read(crash_report._lines(text, 1))
     reader.settle()
     assert reader.total == 9
@@ -940,15 +1003,488 @@ def test_a_signal_that_the_log_explains_leaves_the_key(tmp_path):
 
 
 # ---------------------------------------------------------------------------
+# Findings, and a crash compared with an earlier one
+# ---------------------------------------------------------------------------
+
+WRITER = runpy.run_path(str(ROOT / "images/result-normalizers/result-normalizers.py"))
+
+
+def _findings(*names: str) -> list[dict]:
+    """The findings of one job with these logs."""
+    return crash_report.job_findings([
+        finding for name in names for finding in crash_report.log_findings(REPORTS[name], name, log="raw/crash.log")
+    ])
+
+
+def _check_result(findings: list[dict]) -> list[dict]:
+    """The SARIF results of findings, after both files were checked."""
+    result = WRITER["tool_result"]("crash-triage", "app", findings)
+    Draft7Validator(json.loads((ROOT / "schemas/tool-result.schema.json").read_text(encoding="utf-8"))).validate(result)
+    sarif = WRITER["tool_result_to_sarif"](result)
+    Draft7Validator(SARIF_SUBSET).validate(sarif)
+    return sarif["runs"][0]["results"]
+
+
+def test_two_logs_of_one_bug_are_one_finding():
+    # libFuzzer's log of a clang build, and the replay of a GCC build.
+    finding, = _findings("fuzz/HOF", "gcc-replay/HOF")
+    value = REPORTS["fuzz/HOF"]["crash_key"]["value"]
+    assert (finding["id"], finding["rule_id"], finding["severity"]) == (f"crash-{value[:16]}", "crash-out-of-bounds", "high")
+    assert (finding["occurrences"], finding["raw_sources"]) == (2, ["fuzz/HOF", "gcc-replay/HOF"])
+    assert [place["fully_qualified_name"] for place in finding["logical_locations"]] == [
+        "spt_heap_overflow", "spt_campaign_one_input"]
+    assert finding["location"]["file"].endswith("campaign_bugs.h") and finding["location"]["line_start"] == 48
+    result, = _check_result([finding])
+    assert result["partialFingerprints"] == {"sptCrashKey/v1": value} and result["occurrenceCount"] == 2
+    # Another bug stays apart, and has no list of sources.
+    assert ["raw_sources" in item for item in _findings("fuzz/HOF", "gcc-replay/HOF", "fuzz/UAF")] == [True, False]
+
+
+@pytest.mark.parametrize("name, rule, severity, functions", [
+    ("gcc-tsan/race-fast-slow", "crash-data-race", "medium", ["add_fast", "fast", "add_slow", "slow"]),
+    ("clang-msan/uninit", "crash-uninitialized", "high", None),
+    ("clang-ubsan/o", "crash-integer-overflow", "medium", ["add"]),
+    ("valgrind/visit3", "crash-invalid-access", "medium", ["visit"]),
+    # One division by zero, which UBSan reports before ASan.
+    ("gcc-replay/DIV", "crash-arithmetic", "high", ["spt_divide_by_zero", "spt_campaign_one_input"]),
+])
+def test_one_log_of_each_tool_is_one_finding(name, rule, severity, functions):
+    finding, = _findings(name)
+    assert (finding["rule_id"], finding["severity"], finding["occurrences"]) == (rule, severity, 1)
+    if functions:
+        assert [place["name"] for place in finding["logical_locations"]] == functions
+    assert ("does not show that this ended the program" in finding["message"]) == (severity == "medium")
+
+
+def test_reports_without_a_key_stay_apart():
+    findings = _findings("gcc-nostack/first", "gcc-nostack/second", "gcc-nostack/third")
+    assert len(findings) == len({finding["id"] for finding in findings}) == 3
+    for finding in findings:
+        assert "partial_fingerprints" not in finding and "logical_locations" not in finding
+        assert "It has no crash key: UBSan printed no stack. Suggestion: " in finding["message"]
+        assert finding["location"]["line_start"]
+    assert all("partialFingerprints" not in result for result in _check_result(findings))
+
+
+def test_every_real_log_gives_valid_findings():
+    names = [name for name, report in REPORTS.items() if report["events"]]
+    for name in names:
+        assert _check_result(_findings(name)), name
+    # Logs with one key are one finding, and every other report has its own.
+    findings = crash_report.join_findings([f for name in names for f in crash_report.log_findings(REPORTS[name], name)])
+    keys = [f["partial_fingerprints"]["sptCrashKey/v1"] for f in findings if "partial_fingerprints" in f]
+    reports = [event for name in names for event in REPORTS[name]["events"] if event["same_place_as"] is None]
+    assert len(set(keys)) == len(keys) == len({event["crash_key"]["value"] for event in reports} - {None})
+    assert sum(f["occurrences"] for f in findings) == len(reports)
+    assert len(findings) - len(keys) == sum(event["crash_key"]["value"] is None for event in reports)
+
+
+def test_one_job_lists_so_many_findings_and_counts_the_rest():
+    noise = b"".join(b"/a.c:%d:2: runtime error: signed integer overflow: 1 + 2\n" % line for line in range(1, 1001))
+    report = crash_report.parse_log(noise + LOGS["fuzz/HOF"])
+    findings = crash_report.job_findings(crash_report.log_findings(report, "a.log") + crash_report.log_findings(REPORTS["fuzz/UAF"], "b.log"))
+    assert len(findings) == crash_report.MAX_FINDINGS + 1
+    assert [f["rule_id"] for f in findings[:3]] == ["crash-out-of-bounds", "crash-use-after-free", "crash-integer-overflow"]
+    assert (findings[-1]["rule_id"], findings[-1]["severity"]) == (crash_report.BEYOND_LIMIT_RULE, "medium")
+    assert sum(f["occurrences"] for f in findings) == 1002
+    assert len({f["id"] for f in findings}) == len(findings)
+    _check_result(findings)
+
+
+def test_a_finding_holds_one_line_of_printable_text():
+    log = LOGS["gcc-ubsan-only/o"].replace(b"signed integer", b"signed\x07\xe2\x80\xae integer" + b"x" * 5000)
+    finding, = crash_report.log_findings(crash_report.parse_log(log), "a.log")
+    assert finding["message"].isprintable()
+    assert len(crash_report.crash_without_report("a", "unknown", "x" * 5000)["message"]) == crash_report.MAX_MESSAGE + 3
+
+
+def test_a_joined_finding_is_as_severe_as_its_worst_report():
+    # UBSan let the program go on in one run and stopped it in the other.
+    went_on = crash_report.log_findings(REPORTS["gcc-ubsan-only/o"], "a.log")
+    stopped = crash_report.log_findings(crash_report.parse_log(LOGS["gcc-ubsan-only/o"], stopped=True), "a.log")
+    finding, = crash_report.job_findings(went_on + stopped)
+    assert (finding["severity"], finding["occurrences"]) == ("high", 2) and "raw_sources" not in finding
+
+
+def _named(kind: str, *stack: str, **fields) -> dict:
+    return {**crash_report._key(kind, "functions", [list(stack)]), **fields}
+
+
+@pytest.mark.parametrize("earlier, now, expected, why", [
+    (_named("bad-free", "a", "b"), _named("bad-free", "a", "b"), "same", ""),
+    (_named("bad-free", "a", "b"), _named("bad-free", "a", "c"), "changed", "it was bad-free in a, b and is now bad-free in a, c"),
+    (_named("bad-free", "a"), _named("use-after-free", "a"), "changed", "use-after-free in a"),
+    # One tool names the failure, the other does not: this can be one bug.
+    (_named("use-after-free", "a", "b"), _named("invalid-access", "a", "b"), "not_comparable", "exactly"),
+    (_named("deadly-signal", "a"), _named("bad-access", "a"), "not_comparable", "exactly"),
+    (_named("new tool words", "a"), _named("bad-access", "a"), "not_comparable", "exactly"),
+    (_named("invalid-access", "a"), _named("bad-free", "b"), "changed", ""),
+    (None, _named("bad-free", "a"), "not_comparable", "the baseline has no crash key"),
+    (_named("bad-free", "a"), crash_report._key("abort", "none", [], reason="no stack"), "not_comparable", "this run has no crash key for this input: no stack"),
+    (_named("bad-free", "a", version="sptCrashKey/v0"), _named("bad-free", "a"), "not_comparable", "another version"),
+])
+def test_compare_crashes(earlier, now, expected, why):
+    comparison, reason = crash_report.compare_crashes(earlier, now)
+    assert comparison == expected and why in reason
+
+
+def test_the_output_of_a_run_is_read_whole(tmp_path, monkeypatch):
+    log = tmp_path / "run.log"
+    error = b"/a.c:%d:2: runtime error: signed integer overflow: 1 + 2\n"
+    log.write_bytes(b"input: \x00\x01\n" + LOGS["fuzz/HOF"])
+    report = crash_report.read_report(log)
+    assert report["crash_key"] == REPORTS["fuzz/HOF"]["crash_key"]
+    assert (report["readable"], report["searched"], report["limitation"], report["log"]) == (True, True, "", "run.log")
+    # Of a very long log only the first report of each error between the two ends is read.
+    _small_parts(monkeypatch)
+    race = LOGS["gcc-tsan/race-fast-slow"]
+    log.write_bytes(
+        error % 1 + b"noise\n" * 4096 + error % 2 + race + (error % 3 + race) * 9 + error % 1 + b"noise\n" * 4096
+        + error % 2 + LOGS["fuzz/HOF"])
+    report = crash_report.read_report(log)
+    assert [(event["kind"], event["occurrences"]) for event in report["events"]] == [
+        ("integer-overflow", 2), ("integer-overflow", 2), ("data-race", 1), ("integer-overflow", 1), ("out-of-bounds", 1)]
+    assert report["events"][2]["crash_key"] == REPORTS["gcc-tsan/race-fast-slow"]["crash_key"]
+    assert report["crash_key"] == REPORTS["fuzz/HOF"]["crash_key"]
+    assert report["searched"] and report["limitation"] == report["limitations"][-1]
+    assert "Crash log truncated" in report["limitation"] and "stopped early" not in report["limitation"]
+    # The lines are those of the file with the parts.
+    lines = (tmp_path / report["log"]).read_bytes().split(b"\n")
+    assert [b"runtime error: " in lines[event["line"] - 1] for event in report["events"]] == [True, True, False, True, False]
+    assert b"WARNING: ThreadSanitizer: data race" in lines[report["events"][2]["line"] - 1]
+
+
+def _small_parts(monkeypatch) -> None:
+    """Make a log of 13 KiB a very long one."""
+    for name, size in {"HEAD_BYTES": 4096, "TAIL_BYTES": 8192, "BLOCK_BYTES": 1000}.items():
+        monkeypatch.setattr(crash_report, name, size)
+
+
+def test_no_report_is_cut_where_a_log_is_read_in_parts(tmp_path, monkeypatch):
+    _small_parts(monkeypatch)
+    log = tmp_path / "run.log"
+    # The second one shows the bytes in memory before its stack, the third one has colours.
+    for name in ("clang-ubsan/o", "gcc-ubsan-only/t", "color/o", "gcc-tsan/race-fast-slow"):
+        for before in range(0, 6400, 37):  # over the end of the first part and the ends of some blocks
+            log.write_bytes(b"n" * before + b"\n" + LOGS[name] + b"noise\n" * 3000)
+            events = crash_report.read_report(log)["events"]
+            whole = [event["crash_key"] for event in REPORTS[name]["events"]]
+            assert [event["crash_key"] for event in events] == whole and whole[0]["value"], (name, before)
+
+
+def test_a_line_that_is_cut_is_no_other_error(tmp_path, monkeypatch):
+    _small_parts(monkeypatch)
+    log, line = tmp_path / "run.log", (OVERFLOW % (5, 1)).encode()
+    for before in range(0, len(line), 5):
+        log.write_bytes(b"n" * before + b"\n" + line * 200)
+        report = crash_report.read_report(log)
+        assert (report["events_distinct"], report["events_total"] > 100) == (1, True), before
+
+
+@pytest.mark.parametrize("name", ["clang-ubsan/o", "gcc-tsan/race-fast-slow"])
+def test_a_whole_report_in_the_first_part_does_not_wait_for_the_search(tmp_path, monkeypatch, name):
+    _small_parts(monkeypatch)
+    monkeypatch.setattr(crash_report, "HEAD_BYTES", len(LOGS[name]) + 200)
+    monkeypatch.setattr(crash_report, "SEARCH_SECONDS", -1)
+    (tmp_path / "run.log").write_bytes(b"noise\n" * 9 + LOGS[name] + b"noise\n" * 5000)
+    report = crash_report.read_report(tmp_path / "run.log")
+    assert report["crash_key"] == REPORTS[name]["crash_key"] and not report["searched"]
+
+
+def test_the_old_hashes_of_a_very_long_log_come_from_its_first_part(tmp_path, monkeypatch):
+    _small_parts(monkeypatch)
+    first, error = b"noise\n" * 633, LOGS["clang-ubsan/o"]  # which begins in the first part and ends after it
+    (tmp_path / "run.log").write_bytes(first + error + b"noise\n" * 3000)
+    report = crash_report.read_report(tmp_path / "run.log")
+    assert report["events_distinct"] == 1 and report["frames"] and len(first) < 4096 < len(first) + error.index(b"SUMMARY")
+    assert report["stack_hash"] == crash_report.parse_log(first)["stack_hash"]
+
+
+def test_the_name_of_a_longer_line_does_not_hide_an_error(tmp_path, monkeypatch):
+    _small_parts(monkeypatch)
+    log = tmp_path / "run.log"
+    error = b"a.c:3:4: runtime error: division by zero\n    #0 0x1 in %s /src/%sa.c:3:4\n\n"
+    log.write_bytes(b"noise\n" * 1000 + b"lib/" + error % (b"other", b"lib/") + error % (b"load", b"") + b"noise\n" * 3000)
+    assert [event["crash_key"]["stacks"] for event in crash_report.read_report(log)["events"]] == [[["other"]], [["load"]]]
+
+
+@pytest.mark.parametrize("changed, cancelled, searched", [
+    ({}, False, True),
+    ({"CANCELLED_SEARCH_SECONDS": -1}, False, True),
+    ({"CANCELLED_SEARCH_SECONDS": -1}, True, False),
+    ({"SEARCH_SECONDS": -1}, False, False),
+    ({"MAX_EXCERPTS": 1}, False, False),
+])
+def test_the_search_of_a_very_long_log_has_limits(tmp_path, monkeypatch, changed, cancelled, searched):
+    _small_parts(monkeypatch)
+    for name, value in changed.items():
+        monkeypatch.setattr(crash_report, name, value)
+    log, noise = tmp_path / "run.log", b"noise\n" * 3000
+    log.write_bytes(noise + LOGS["clang-ubsan/o"] + noise + LOGS["clang-ubsan/s"] + noise + LOGS["fuzz/HOF"])
+    report = crash_report.read_report(log, cancelled=lambda: cancelled)
+    assert report["crash_key"] == REPORTS["fuzz/HOF"]["crash_key"]
+    assert (report["searched"], report["readable"]) == (searched, True)
+    assert (len(report["events"]) == 3) == searched == ("there can be more errors" not in report["limitation"])
+
+
+def test_a_log_that_cannot_be_read_is_a_limitation(tmp_path, monkeypatch):
+    report = crash_report.read_report(tmp_path / "absent.log")
+    assert (report["readable"], report["searched"], report["events"], report["crash_key"]["value"]) == (False, False, [], None)
+    assert "absent.log could not be read: FileNotFoundError" in report["limitation"]
+    monkeypatch.setattr(crash_report, "parse_log", lambda *_args, **_kwargs: {}["fault"])
+    (tmp_path / "run.log").write_bytes(b"text\n")
+    report = crash_report.read_report(tmp_path / "run.log")
+    assert not report["readable"] and "KeyError" in report["limitation"] and report["log"] == "run.log"
+    assert crash_report.log_findings(report, "run.log") == []
+
+
+# ---------------------------------------------------------------------------
+# Repeated reports, and lines that are no reports
+# ---------------------------------------------------------------------------
+
+OVERFLOW = "/src/app/a.c:%d:4: runtime error: signed integer overflow: %d + 1 cannot be represented in type 'int'\n"
+
+
+def _overflow(line: int, value: int = 2147483647, function: str = "add") -> bytes:
+    return (OVERFLOW % (line, value) + f"    #0 0x{value:x} in {function} /src/app/a.c:{line}:4\n\n").encode()
+
+
+def test_a_frame_line_without_a_function_is_no_frame():
+    report = crash_report.parse_log((OVERFLOW % (1, 2)).encode() + b"#0 \n#0\n    #0 \n    #1 \n")
+    assert report["events_total"] == 1 and report["events"][0]["crash_key"]["basis"] == "location"
+
+
+def test_reports_of_one_error_are_counted_on_the_first():
+    # A program that forks reports one place in each process: other values, other addresses.
+    report = crash_report.parse_log(_overflow(5) + _overflow(7) + _overflow(5, 99) + _overflow(5, 1234567))
+    assert [(event["source_location"], event["occurrences"]) for event in report["events"]] == [
+        ("/src/app/a.c:5:4", 3), ("/src/app/a.c:7:4", 1)]
+    assert (report["events_total"], report["events_distinct"], report["events_omitted"]) == (4, 2, 0)
+    finding = crash_report.log_findings(report, "run.log")[0]
+    assert finding["occurrences"] == 3
+    # Two errors in one line, or in one function, stay two.
+    shift = _overflow(5).replace(b"signed integer overflow: 2147483647 + 1 cannot be represented in type 'int'", b"shift exponent 40 is too large")
+    assert crash_report.parse_log(_overflow(5) + shift)["events_distinct"] == 2
+    report = crash_report.parse_log(_asan("load /a.c:3") + _asan("load /a.c:3", head="heap-buffer-overflow on address 0x9") + _asan("load /a.c:4"))
+    assert [event["occurrences"] for event in report["events"]] == [2, 1]
+    # The program is at another address in each process.
+    moved = _asan("load /a.c:3").replace(b"0x1 in", b"0x55d0 in")
+    assert crash_report.parse_log(_asan("load /a.c:3") + moved)["events_distinct"] == 1
+    # Without a stack only the same words are the same error.
+    lost = b"==1==ERROR: AddressSanitizer: SEGV on unknown address 0x%d\n"
+    report = crash_report.parse_log(lost % 1 + lost % 1 + lost % 2)
+    assert [event["occurrences"] for event in report["events"]] == [2, 1]
+    # A report that stopped the program counts as fatal, also if it repeats one that did not.
+    warned = _asan("load /a.c:3").replace(b"ERROR", b"WARNING")
+    report = crash_report.parse_log(_overflow(5) + warned + _asan("load /a.c:3"))
+    assert [(event["fatal"], event["occurrences"]) for event in report["events"]] == [(False, 1), (True, 2)]
+    assert report["main_event"] == 1
+    assert crash_report.parse_log(b"SUMMARY: AddressSanitizer: SEGV /a.c:3 in load\n")["events_distinct"] == 1
+
+
+def test_the_crash_handler_of_a_repeated_crash_is_no_error():
+    crash = b"==1==ERROR: libFuzzer: deadly signal\n    #0 0x1 in load /a.c:3\n\nSUMMARY: libFuzzer: deadly signal\n"
+    handler = b"WARNING: ThreadSanitizer: signal-unsafe call inside of a signal (pid=1)\n    #0 0x1 in malloc\n\n"
+    report = crash_report.parse_log(crash + LOGS["gcc-tsan/race-fast-slow"] + crash + handler)
+    assert [(event["tool"], event["occurrences"]) for event in report["events"]] == [("libfuzzer", 2), ("tsan", 1)]
+
+
+def test_an_abort_after_a_repeated_report_belongs_to_that_report():
+    stopped = LOGS["gcc-replay/total"]  # UBSan's report, and ASan's of the abort that followed
+    start = stopped.index(b"SUMMARY: UndefinedBehaviorSanitizer") if b"SUMMARY: UndefinedBehaviorSanitizer" in stopped else stopped.index(b"AddressSanitizer:DEADLYSIGNAL")
+    report = crash_report.parse_log(stopped[:start] + _overflow(5) + stopped)
+    assert [(event["tool"], event["fatal"], event["occurrences"]) for event in report["events"]] == [
+        ("ubsan", True, 2), ("ubsan", False, 1)]
+    assert report["main_event"] == 0 and report["crash_key"] == REPORTS["gcc-replay/total"]["crash_key"]
+    # A caller that knows how the program ended names the last report, also if it is a repeat.
+    assert crash_report.parse_log(_overflow(5) + _overflow(7) + _overflow(5), stopped=True)["main_event"] == 0
+    assert crash_report.parse_log(_overflow(5) + _overflow(7) + _overflow(5) + _overflow(7), stopped=True)["main_event"] == 1
+
+
+def test_repeats_do_not_use_up_the_places_for_other_errors(monkeypatch):
+    monkeypatch.setattr(crash_report, "MAX_EVENTS", 3)
+    report = crash_report.parse_log(b"".join(_overflow(5, value) for value in range(1, 50)) + _overflow(6))
+    assert [event["occurrences"] for event in report["events"]] == [49, 1] and report["events_omitted"] == 0
+    # Repeats of an error that has no place are omitted with it. The report that ends the program always has one.
+    errors = b"".join(_overflow(line) for line in [*range(1, 11), 9, 9, 1])
+    report = crash_report.parse_log(errors + LOGS["fuzz/HOF"])
+    assert [event["occurrences"] for event in report["events"]] == [2, 1, 1]
+    assert (report["events_total"], report["events_distinct"], report["events_omitted"]) == (14, 11, 10)
+    assert report["crash_key"] == REPORTS["fuzz/HOF"]["crash_key"]
+    report = crash_report.parse_log(errors + _overflow(9), stopped=True)
+    assert report["events"][-1]["fatal"] and report["events"][-1]["source_location"] == "/src/app/a.c:9:4"
+
+
+@pytest.mark.parametrize("line", [
+    b"==1==WARNING: AddressSanitizer failed to allocate 0x10000000000 bytes\n",
+    b"/src/script.lua:3: runtime error: unexpected symbol near '7'\n",
+    b"job.awk:12: runtime error: cannot open the file\n",
+])
+def test_a_line_that_is_no_report_of_an_error_does_not_count(line):
+    report = crash_report.parse_log(line * 3)
+    assert (report["events"], report["events_total"], report["events_distinct"]) == ([], 0, 0)
+    assert any("3 lines" in text for text in report["limitations"]) == (b"runtime error" in line)
+    assert crash_report.parse_log(line + LOGS["fuzz/HOF"])["events_total"] == 1
+
+
+@pytest.mark.parametrize("after", [b"    #0 0x1 in load /src/app/a.c:3:4\n", b"SUMMARY: UndefinedBehaviorSanitizer: undefined-behavior a.c:3:4\n"])
+def test_new_words_of_ubsan_count_with_what_only_ubsan_prints(tmp_path, monkeypatch, after):
+    log = b"/src/app/a.c:3:4: runtime error: some words of a later version\n" + after
+    (event,) = crash_report.parse_log(log)["events"]
+    assert (event["tool"], event["crash_type"], event["line"]) == ("ubsan", "some words of a later version", 1)
+    _small_parts(monkeypatch)
+    # Lines of an interpreter do not use up the places of the search.
+    monkeypatch.setattr(crash_report, "MAX_EXCERPTS", 1)
+    script = b"".join(b"script.lua:%d: runtime error: unexpected symbol\n" % line for line in range(1, 9))
+    (tmp_path / "run.log").write_bytes(b"noise\n" * 3000 + script + log + b"noise\n" * 3000)
+    report = crash_report.read_report(tmp_path / "run.log")
+    assert (report["events_total"], report["searched"]) == (1, True)
+
+
+@pytest.mark.parametrize("text", [
+    # What the UBSan of GCC 8.5 and of clang can say.
+    "member access within address 0x1 which does not point to an object of type 'A'",
+    "load of address 0x1 with insufficient space for an object of type 'int'",
+    "signed integer overflow: 1 + 2 cannot be represented in type 'int'",
+    "unsigned integer overflow: 1 - 2 cannot be represented in type 'unsigned int'",
+    "300 is outside the range of representable values of type 'unsigned char'",
+    "store to misaligned address 0x1 for type 'int', which requires 4 byte alignment",
+    "reference binding to null pointer of type 'int'",
+    "addition of unsigned offset to 0x1 overflowed to 0x0", "subtraction of unsigned offset from 0x1 overflowed to 0x2",
+    "applying non-zero offset 4 to null pointer", "applying zero offset to null pointer",
+    "applying non-zero offset to non-null pointer 0x1 produced null pointer",
+    "assumption is violated during execution", "assumption of 16 byte alignment for pointer of type 'int *' failed",
+    "call to function f through pointer to incorrect function type 'void (*)(int)'",
+    "control flow integrity check for type 'void ()' failed during indirect function call",
+    "division by zero", "division of -2147483648 by -1 cannot be represented in type 'int'",
+    "execution reached a __builtin_unreachable() call", "execution reached an unreachable program point",
+    "execution reached the end of a value-returning function without returning a value",
+    "implicit conversion from type 'int' of value 300 (32-bit, signed) to type 'char' changed the value to 44 (8-bit, signed)",
+    "index 5 out of bounds for type 'int [4]'", "left shift of 1 by 31 places cannot be represented in type 'int'",
+    "left shift of negative value -1", "shift exponent -1 is negative", "shift exponent 40 is too large for 32-bit type 'int'",
+    "load of value 3, which is not a valid value for type 'bool'", "negation of -2147483648 cannot be represented in type 'int'",
+    "null pointer passed as argument 1, which is declared to never be null",
+    "null pointer returned from function declared to never return null", "passing zero to ctz(), which is not a valid argument",
+    "pointer index expression with base 0x1 overflowed to 0x0", "variable length array bound evaluates to non-positive value 0",
+    "downcast of null pointer of type 'A'", "upcast of address 0x1 with insufficient space for an object of type 'A'",
+    "cast to virtual base of null pointer of type 'A'", "constructor call on null pointer of type 'A'",
+])
+def test_the_words_of_ubsan_count_without_a_stack(text):
+    report = crash_report.parse_log(f"a.c:3:4: runtime error: {text}\n".encode())
+    assert (report["events_total"], report["sanitizer"]) == (1, "ubsan")
+
+
+# ---------------------------------------------------------------------------
+# Two runs of one input
+# ---------------------------------------------------------------------------
+
+
+def _run(*logs: bytes, omitted: int = 0) -> dict:
+    report = crash_report.parse_log(b"".join(logs))
+    return {"crash_key": report["crash_key"], "reports": [crash_report.listed_report(event) for event in report["events"]],
+            "reports_omitted": omitted}
+
+
+FIRST, SECOND, THIRD = _overflow(5), _overflow(7, function="scale"), _overflow(9, function="index")
+
+
+@pytest.mark.parametrize("earlier, now, expected, why", [
+    ((FIRST,), (FIRST,), "same", ""),
+    ((FIRST, SECOND), (SECOND, FIRST, FIRST), "same", ""),
+    # Every run prints the first error. The second one is what counts.
+    ((FIRST, SECOND), (FIRST, THIRD), "changed", "it was integer-overflow in scale and is now integer-overflow in index"),
+    ((FIRST, SECOND), (FIRST,), "changed", "gone: integer-overflow in scale"),
+    ((FIRST,), (FIRST, SECOND, THIRD), "changed", "new: integer-overflow in scale, integer-overflow in index"),
+    # A report ended both programs: the others do not matter.
+    ((FIRST, _asan("load /a.c:3")), (SECOND, _asan("load /a.c:3")), "same", ""),
+    ((FIRST, _asan("load /a.c:3")), (FIRST, _asan("save /a.c:3")), "changed", "it was out-of-bounds in load"),
+    # A report ended one of them.
+    ((FIRST, _asan("load /a.c:3")), (FIRST,), "changed", "gone: out-of-bounds in load"),
+    ((FIRST,), (FIRST, _asan("load /a.c:3")), "changed", "new: out-of-bounds in load"),
+    ((FIRST, _overflow(3)[:-1].split(b"\n")[0] + b"\n"), (FIRST,), "not_comparable", "the baseline has a report without a crash key"),
+    ((FIRST,), (FIRST, _overflow(3).split(b"\n")[0] + b"\n"), "not_comparable", "this run has a report without a crash key"),
+])
+def test_compare_runs(earlier, now, expected, why):
+    comparison, reason = crash_report.compare_runs(_run(*earlier), _run(*now))
+    assert comparison == expected and why in reason
+
+
+def test_runs_that_do_not_say_enough_are_not_comparable():
+    comparison, reason = crash_report.compare_runs(_run(FIRST), _run(FIRST, omitted=1))
+    assert comparison == "not_comparable" and "more reports than are listed" in reason
+    # The new build goes on after the report that ended the old one.
+    ended = _run(FIRST)
+    ended["reports"][0]["fatal"] = True
+    for pair in ((ended, _run(FIRST, SECOND)), (_run(FIRST, SECOND), ended)):
+        comparison, reason = crash_report.compare_runs(*pair)
+        assert comparison == "not_comparable" and "what would follow it is not known" in reason
+    # Valgrind does not say what is wrong with an access. This can be the freed memory of the other run.
+    def run(*keys: dict) -> dict:
+        return {"crash_key": keys[0], "reports": [{"fatal": False, "crash_key": key} for key in keys]}
+
+    first = _named("uninitialized", "start")
+    comparison, reason = crash_report.compare_runs(
+        run(first, _named("invalid-access", "a")), run(first, _named("use-after-free", "a"), _named("bad-free", "b")))
+    assert comparison == "not_comparable" and "exactly" in reason
+    # An older baseline has only the key of the crash that ended the program.
+    assert crash_report.compare_runs({"crash_key": _run(FIRST)["crash_key"]}, ended)[0] == "same"
+    assert crash_report.compare_runs({"crash_key": None}, ended)[0] == "not_comparable"
+
+
+# ---------------------------------------------------------------------------
+# Names and places of findings
+# ---------------------------------------------------------------------------
+
+
+def test_the_id_of_a_finding_without_a_key_names_the_error():
+    def ids(*texts: str) -> set[str]:
+        return {
+            finding["id"] for text in texts
+            for finding in crash_report.log_findings(crash_report.parse_log(text.encode()), "case-1")}
+
+    one = "/src/app/a.c:3:4: runtime error: division by zero\n"
+    assert len(ids(one, one)) == 1
+    assert len(ids(one, one.replace("a.c:3", "a.c:4"), one.replace("division by zero", "left shift of negative value -1"))) == 3
+    one = crash_report.crash_without_report("case-1", "abort", "a")
+    assert one["id"] == crash_report.crash_without_report("case-1", "abort", "a")["id"]
+    assert one["id"] != crash_report.crash_without_report("case-1", "abort", "b")["id"]
+
+
+def test_sarif_has_a_uri_for_a_path_that_is_no_text():
+    assert WRITER["sarif_uri"]("/src/\udcff.c") == "/src/%3F.c"
+
+
+@pytest.mark.parametrize("path, uri", [
+    ("/src/app/a.c", "/src/app/a.c"),
+    ("/src/my app/a.c", "/src/my%20app/a.c"),
+    ("/src/100%/a%20b.c", "/src/100%25/a%2520b.c"),
+    ("/src/copy [old]#1?.c", "/src/copy%20%5Bold%5D%231%3F.c"),
+    ("/src/caf\u00e9.c", "/src/caf%C3%A9.c"),
+    ("https://example.com/a%20b?c=d#e", "https://example.com/a%20b?c=d#e"),
+])
+def test_sarif_has_a_valid_uri_that_gives_the_path_again(tmp_path, path, uri):
+    finding = {"id": "a", "title": "t", "severity": "high", "rule_id": "r", "message": "m", "location": {"file": path, "line_start": 3}}
+    sarif = WRITER["tool_result_to_sarif"](WRITER["tool_result"]("tool", "app", [finding]))
+    assert sarif["runs"][0]["results"][0]["locations"][0]["physicalLocation"]["artifactLocation"]["uri"] == uri
+    # SARIF that is read and written again stays the same.
+    (tmp_path / "a.sarif").write_text(json.dumps(sarif), encoding="utf-8")
+    _tool, again = WRITER["normalize_sarif"](tmp_path / "a.sarif")
+    assert again["findings"][0]["location"] == {"file": path, "line_start": 3}
+    assert WRITER["tool_result_to_sarif"](again)["runs"][0]["results"][0]["locations"][0]["physicalLocation"]["artifactLocation"]["uri"] == uri
+
+
+# ---------------------------------------------------------------------------
 # Where the module is, and where it is not
 # ---------------------------------------------------------------------------
 
 
 def test_the_images_that_use_the_module_copy_it():
-    assert re.search(r"^COPY commands/crash_report\.py .*/opt/spt/commands/$",
-                     (ROOT / "images/fuzzing/Dockerfile.rocky8").read_text(encoding="utf-8"), re.M)
-    assert "COPY commands/crash_report.py /usr/local/lib/spt/crash_report.py" in (
-        ROOT / "images/crash-triage/Dockerfile").read_text(encoding="utf-8")
+    native = (ROOT / "images/fuzzing/Dockerfile.rocky8").read_text(encoding="utf-8")
+    assert re.search(r"^COPY commands/crash_report\.py .*/opt/spt/commands/$", native, re.M)
+    assert "\nCOPY images/result-normalizers/result-normalizers.py /opt/spt/images/result-normalizers/\n" in native
+    for image in ("crash-triage", "replay-runner"):
+        assert "COPY commands/crash_report.py /usr/local/lib/spt/crash_report.py" in (
+            ROOT / "images" / image / "Dockerfile").read_text(encoding="utf-8")
 
 
 def test_the_protocol_image_loads_its_files_without_the_module(tmp_path):
@@ -981,6 +1517,10 @@ def test_command_line(tmp_path):
     report = run(str(log))
     assert report == REPORTS["gcc-ubsan/oP"]
     assert run(str(log), "--job-id", "t1")["identity"]["triage_job_id"] == "t1"
+    # The signal that ended the program is known: a harmless report gives no key.
+    log.write_bytes(LOGS["gcc-ubsan-only/o"])
+    assert run(str(log))["crash_key"]["value"] and run(str(log), "--exit-code", "1")["crash_key"]["value"]
+    assert "SIGSEGV" in run(str(log), "--exit-code", "139")["crash_key"]["reason"]
     fields = {name: report[name] for name in ("sanitizer", "crash_type", "frames", "top_frame")}
     fields.update(sanitizer="asan", crash_type="heap-buffer-overflow")
     assert run("--hash", json.dumps(fields)) == {
@@ -1016,6 +1556,13 @@ def _triage_job(installed, tmp_path: Path, log: bytes, command: str = "triage-cr
 
 def _normalized(out: Path) -> dict:
     return json.loads((out / "results/crash-triage/normalized/crash-triage.json").read_text(encoding="utf-8"))
+
+
+def test_both_triage_jobs_count_reports_and_errors(installed, tmp_path):
+    log = _overflow(5) * 3 + _overflow(7)
+    for triage in (_triage(tmp_path, log), _normalized(_triage_job(installed, tmp_path, log))):
+        assert [event["occurrences"] for event in triage["events"]] == [3, 1]
+        assert (triage["events_total"], triage["events_distinct"], triage["events_omitted"]) == (4, 2, 0)
 
 
 def test_the_crash_triage_image_knows_the_program(installed, tmp_path):
@@ -1082,3 +1629,56 @@ def test_hash_crash_prints_the_old_hashes(tmp_path, name):
     done = subprocess.run(["bash", "-c", script, "hash-crash", json.dumps(report)], capture_output=True, text=True,
                           timeout=60, check=True, env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
     assert json.loads(done.stdout) == {name: report[name] for name in ("stack_hash", "dedup_hash", "similarity_key")}
+
+
+@pytest.mark.skipif(not shutil.which("jq"), reason="uses the Linux image's bash and jq interface")
+def test_the_replay_runner_image_gives_the_crash_key(installed, tmp_path):
+    # The target prints its input, a log, and crashes. The second log has only a harmless report.
+    target = tmp_path / "app"
+    target.write_text('#!/bin/sh\ncat "$1" >&2\ncase "$1" in *fine) exit 0;; esac\nkill -SEGV $$\n', encoding="utf-8", newline="\n")
+    target.chmod(0o755)
+    crashes, out = tmp_path / "crashes", tmp_path / "artifacts"
+    crashes.mkdir()
+    out.mkdir()
+    (crashes / "1").write_bytes(LOGS["gcc-replay/NUL"])
+    (crashes / "2").write_bytes(LOGS["gcc-ubsan-only/o"])
+    (crashes / "3-fine").write_bytes(b"fine\n")
+    installed("run-replay", out, "replay-1", REPLAY_TARGET=str(target), CRASH_DIR=str(crashes))
+    result = json.loads((out / "results/replay-runner/normalized/replay-result.json").read_text(encoding="utf-8"))
+    Draft7Validator(json.loads((ROOT / "schemas/replay-result.schema.json").read_text(encoding="utf-8"))).validate(result)
+    found, harmless, fine = result["results"]
+    assert found["crash_key"] == REPORTS["gcc-replay/NUL"]["crash_key"] and found["crash_key"]["value"]
+    assert harmless["status"] == "still_repro" and harmless["crash_key"]["value"] is None
+    assert "SIGSEGV" in harmless["crash_key"]["reason"]
+    assert (fine["status"], fine["crash_key"]) == ("fixed", None)
+    assert {entry["comparison"] for entry in result["results"]} == {"no_baseline"}
+    # What a later replay compares.
+    assert [(report["fatal"], report["crash_key"]["kind"]) for report in found["reports"]] == [(True, "bad-access")]
+    assert [report["fatal"] for report in harmless["reports"]] == [False] and "reports" not in fine
+
+
+@pytest.mark.skipif(not shutil.which("jq"), reason="uses the Linux image's bash and jq interface")
+@pytest.mark.parametrize("program", ["import sys\nsys.exit(1)\n", "print('{\"crash_key\":')\n", ""])
+def test_the_replay_runner_image_reports_a_crash_whose_log_cannot_be_read(installed, tmp_path, program):
+    target = tmp_path / "app"
+    target.write_text("#!/bin/sh\nkill -SEGV $$\n", encoding="utf-8", newline="\n")
+    target.chmod(0o755)
+    (tmp_path / "runtime/crash_report.py").write_text(program, encoding="utf-8")
+    crashes, out = tmp_path / "crashes", tmp_path / "artifacts"
+    crashes.mkdir()
+    out.mkdir()
+    (crashes / "1").write_bytes(b"1")
+    done = installed("run-replay", out, "replay-1", REPLAY_TARGET=str(target), CRASH_DIR=str(crashes))
+    result = json.loads((out / "results/replay-runner/normalized/replay-result.json").read_text(encoding="utf-8"))
+    (row,) = result["results"]
+    assert (result["status"], row["status"], row["crash_key"]) == ("still_repro", "still_repro", None)
+    assert "could not be read" in done.stdout + done.stderr
+    # A job that stops early does not leave a result that says that nothing crashed.
+    (tmp_path / "runtime/cp").write_text("#!/bin/sh\nexit 1\n", encoding="utf-8", newline="\n")
+    (tmp_path / "runtime/cp").chmod(0o755)
+    early = tmp_path / "early"
+    early.mkdir()
+    done = installed("run-replay", early, "replay-2", check=False, REPLAY_TARGET=str(target), CRASH_DIR=str(crashes))
+    result = json.loads((early / "results/replay-runner/normalized/replay-result.json").read_text(encoding="utf-8"))
+    assert done.returncode != 0 and result["status"] == "environment_error"
+    assert json.loads((out / "job-report.json").read_text(encoding="utf-8"))["status"] == "failure"

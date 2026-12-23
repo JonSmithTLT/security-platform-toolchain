@@ -2,7 +2,10 @@
 
 `triage-log` of the [`qa-native` image](qa-rocky8.md) and the `crash-triage` image read a crash log and write
 `crash-triage.json`. This page describes four things in it: the reports of the log, the crash key, the origin of the
-crash and the old hashes. Both images use the same code, `commands/crash_report.py`. It also runs alone:
+crash and the old hashes. The `fuzz` and `replay` jobs, the `replay-runner` image and the
+[conversion of saved reports](file-conversion.md) read logs in the same way. This page also describes the findings of
+these jobs, the errors that did not stop a campaign, and how a replay is compared with an earlier job. All of them use
+the same code, `commands/crash_report.py`. It also runs alone:
 
 ```bash
 python3 commands/crash_report.py crash.log --binary ./app
@@ -13,22 +16,33 @@ python3 commands/crash_report.py crash.log --binary ./app
 One log can hold several reports. `events` lists them in the order of the log. Each has its line, tool, crash type,
 kind, top frame, source line and crash key.
 
+- A log can report one error many times, for example if the program forks. `events` then has it once, with the line of
+  the first report, and `occurrences` counts the reports. Two reports are about one error if they have the same tool and
+  kind, and the same place (UBSan) or the same stack (all others). Addresses and other numbers do not count.
+
 - `main_event` is the number of the report that stopped the program, or of the first report if none did. `sanitizer`,
   `crash_type`, `top_frame` and `source_location` describe it.
 - UBSan prints an error and lets the program go on. If the program then crashes without a report, the log shows only
   the harmless error. `triage-log` finds this out if you give it `--binary` and `--input`: `crash_key` then has no
   value, `confidence` is `low`, and `debugger` shows where the program crashed. If gdb cannot run, or with `--no-gdb`,
   this also happens when UBSan itself stopped the program, because the log alone does not say so.
-- UBSan can stop the program at its own report. GCC's ASan or libFuzzer then prints a second report about the abort.
-  It is not a second bug and is not listed.
+- A sanitizer such as UBSan or MemorySanitizer can stop the program at its own report. GCC's ASan or libFuzzer then
+  prints a second report about the abort. It is not a second bug and is not listed. Nor are ThreadSanitizer's reports
+  about what libFuzzer itself does after a crash.
 - `same_place_as` marks a UBSan report that names the same line as the main report. A division by zero in a GCC build
   with both sanitizers gives such a pair.
-- `events_total` counts all reports. At most 200 are listed, always with the main one.
-- A log over 16 MiB is read at both ends: the first 16 MiB and the last 1 MiB. `limitations` says so.
+- `events_total` counts all reports, and `events_distinct` the different errors. At most 200 errors are listed, always
+  with the main one. `events_omitted` counts the reports that belong to none of them.
+- A log over 17 MiB is read at both ends: the first 16 MiB and the last 1 MiB. Between them only the first report of
+  each error that UBSan or ThreadSanitizer let pass is read, for at most 500 errors and 30 seconds. `limitations` says
+  so, and also if the search stopped early. `occurrences` then counts only what was read.
 - `line` is the line of `raw/crash.log`, which holds what was read of the log. In the `crash-triage` image
   `raw/sanitizer.log` is the whole log.
 - The text of the log is trusted. If your program prints a whole sanitizer report, for example from a file it reads,
   that report is listed too and can become the main one.
+- A line such as `script.lua:3: runtime error: ...`, which some interpreters print, is not a report. UBSan's line counts
+  if it has words that UBSan uses, or a stack or UBSan's `SUMMARY` line after it. `limitations` gives the number of
+  lines that were not counted. AddressSanitizer's note that it `failed to allocate` memory is not a report either.
 
 ## The crash key
 
@@ -103,6 +117,99 @@ Two bugs can get one key when:
 
 Functions in an anonymous namespace are named without it, because GCC 8 does not print it.
 
+## Findings
+
+`fuzz`, `triage-log` and `replay` list what they found in `tool-result.json`, and in SARIF 2.1.0 in
+`normalized/fuzzing.sarif`, `normalized/crash-triage.sarif` or `normalized/replay-runner.sarif`.
+
+- Each error of a log is a finding. Errors with the same crash key are one finding, and `occurrences` counts their
+  reports. `raw_sources` names their logs or inputs, if there are several.
+- `summary` counts findings, not crashes. Ten inputs that show one bug are one finding, and a crash can come with
+  findings for harmless errors. `crash_count` in `fuzz-campaign.json` and `reproduced_count` in `job-report.json` count
+  crashes.
+- An error without a key is its own finding in each log. A suggestion is only in the message. Its `id` is made from the
+  name of the log or input, the number of the report, the kind, the place and the tool's words. It is no fingerprint.
+- `rule_id` is `crash-` and the kind, such as `crash-out-of-bounds`. `logical_locations` has the functions.
+  `partial_fingerprints` has the key as `sptCrashKey/v1`. The findings of `qa-protocol` have another fingerprint,
+  `sptProtocolFailure/v1`. Never compare the two.
+- `severity` is `high` if the report stopped the program and `medium` if not.
+- An input that AFL++ saved, or a crash that printed no report, is a finding too. It has no fingerprint. A hang that
+  AFL++ saved is `medium`, because a busy machine can be the reason.
+- A replayed input that did not finish in time is a `medium` finding, `replay-timeout`. One that could not be run is
+  `replay-not-run`. Neither says anything about the bug.
+- If the log of a libFuzzer campaign cannot be read, the finding `engine-log-not-read` says so. All other results of the
+  job stay.
+- One job lists at most 200 findings, the crashes first. One more finding then counts the rest.
+- A job that ended with status `error` writes no SARIF file. Nor does `triage-log` for a log without a report. An empty
+  SARIF file would say that nothing is wrong.
+
+## Errors that did not stop a campaign
+
+UBSan prints an error and lets the program go on, unless it is built with `-fno-sanitize-recover`. A libFuzzer campaign
+can then end without a crash while its log is full of errors. `fuzz-campaign.json` says so:
+
+- `runtime_error_count` is how many different errors the whole log has. For UBSan that is the number of places in the
+  program with an error of one kind, not how often they were reached.
+- `runtime_errors` lists the first 50 with their line, kind, source line, `occurrences` and crash key. Each error is also
+  a `medium` finding.
+- Of a log over 17 MiB only parts are read: see [the reports of a log](#the-reports-of-a-log). They are in
+  `raw/libfuzzer-read.log`, and `line` is the line there. `limitations` says so. If the search for errors stopped early,
+  `runtime_error_count_is_minimum` is true and there can be more. If you stop a campaign, the search has 2 seconds, so
+  that the job can write its report before the container is killed. The job then still reads the whole log once for the
+  SHA-256 in `manifest.json`. If a log can have many GB, allow more time, such as `podman stop -t 60`.
+- `crash_count`, `stop_reason` and the exit code do not change: a campaign that ran its time is `completed` and exits 0.
+  The message of `job-report.json` gives the number of errors.
+- With AFL++ the count is `null`, which means "not known": AFL++ does not keep what the program prints. Replay its
+  corpus against a build with UBSan, or fuzz the same code with libFuzzer. The count is also `null` if the log could not
+  be read. `limitations` then says why.
+
+To stop at the first such error, build the target with `-fno-sanitize-recover=undefined`.
+
+## Compare a replay with an earlier job
+
+`replay --baseline FILE` compares each crash with the earlier one of the same input. `FILE` is the `crashes.json` of a
+fuzzing job, the `crash-triage.json` of a `triage-log --input` job, or an older `replay-result.json`. Inputs are matched
+by their SHA-256.
+
+```bash
+qa-native replay --target ./app --cases results/fuzzing/evidence/crashes \
+  --baseline results/fuzzing/normalized/crashes.json
+```
+
+Each entry of `replay-result.json` has the `crash_key` of this run, a `comparison` and a `comparison_reason`:
+
+| `comparison` | Meaning |
+| --- | --- |
+| `same` | It crashed, and the crash keys are equal |
+| `changed` | It crashed, and the keys differ: the input now shows another bug, or it is a [known miss](#known-misses) |
+| `not_comparable` | It crashed, but one of the two has no key, or the keys do not say enough. Or the run did not finish |
+| `not_reproduced` | It did not crash this time |
+| `no_baseline` | No baseline was given, or it has no crash of this input. A hang is not a crash |
+
+If a report ended the program in both runs, the keys of these two reports are compared. UBSan and Valgrind can also
+report errors and let the program go on to its end. Then no report says which error matters, and the first one can be a
+harmless error that every run prints. So all errors of both runs are compared, which `reports` lists:
+
+- `same` means that both runs reported the same errors.
+- `changed` means that an error is gone or new. `comparison_reason` names it. One error can be fixed while others are
+  still there.
+- If one run ended at a report that the other also has, nobody knows what would have followed. That is `not_comparable`.
+  So is a run with an error that has no key, or with more than 200 errors.
+
+- `status` still says only whether the input crashed. A sanitizer's report counts as a crash, also if the program went
+  on. `fixed` means that it **did not crash this time**. This is no proof that the bug is fixed: another build, other
+  memory contents or another thread order can hide it.
+- `matched_prior_crash` is true only for `same`, and `signature_changed` only for `changed`. Without a baseline both are
+  false.
+- The exit code does not depend on the comparison. It is 1 if an input crashed, as before.
+- The keys of AFL++ campaigns are `null`, because AFL++ keeps no log. Replay its crashes once against a build with
+  sanitizers and use that `replay-result.json` as the baseline.
+- A crash is looked at in the log of its run. If the log has only a harmless error and the program ended with `SIGABRT`,
+  `replay` runs the input once more under gdb to see whether UBSan stopped it. If not, the finding names the function in
+  which gdb stopped the program. gdb's output is in `raw/case-NNNN.stderr.gdb.log`.
+- The `replay-runner` image writes `crash_key` and `reports` too, but takes no baseline. Its `comparison` is always
+  `no_baseline`.
+
 ## Where the crash came from
 
 `identity` lets you go back from a triage record to the job, the input and the binary:
@@ -120,7 +227,8 @@ qa-native triage-log --log results/fuzzing/raw/libfuzzer.log --campaign . \
   --input results/fuzzing/evidence/crashes/crash-...
 ```
 
-`crashes.json` has a `file_time` for each crash: when the file was written, not when the bug was found.
+`crashes.json` has a `file_time` for each crash: when the file was written, not when the bug was found. `crash_key` is
+the key of the crash that ended a libFuzzer campaign. It is `null` for the inputs that AFL++ saved.
 
 ## The old hashes
 

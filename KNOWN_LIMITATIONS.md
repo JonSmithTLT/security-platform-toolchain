@@ -129,7 +129,12 @@ distribution.
 - A crash key is a hint, never proof. One bug can get two keys, and two bugs
   can get one. The known cases are listed in
   [Compare two crashes](docs/tasks/crash-key.md#known-misses).
-- `file_jobs.py convert` and the replay job do not use crash keys.
+- AFL++ keeps no output of the program, so its crashes have no crash key and
+  errors that did not stop the campaign are not counted. Replay the inputs
+  against a build with sanitizers to get both.
+- `fixed` in a replay means "did not crash this time". It is no proof that
+  the bug is fixed.
+- The conversion of Valgrind text reports uses no crash keys.
 
 ## CI Scope
 

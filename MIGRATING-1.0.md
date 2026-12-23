@@ -194,6 +194,24 @@ What changes for each:
   - To check a copy against the list, run `"${jobs[@]}" verify`. See
     [check a transferred file set](docs/tasks/file-inventory.md).
 
+Sanitizer logs convert differently from v0.1.2:
+
+- UBSan errors and the `WARNING:` reports of ThreadSanitizer and
+  MemorySanitizer are now findings. They were left out.
+- `rule_id` is `crash-` and the kind of failure, such as
+  `crash-use-after-free`. It was always `sanitizer-error`. The finding IDs
+  are new too.
+- `location` is the source line that the log names. It was the line of the
+  log, which is now `line` in `raw`.
+- Errors that did not stop the program are `medium`. All were `high`.
+- Reports with the same crash key are one finding, and `occurrences` counts
+  them. So `summary` counts findings, not reports or crashes. See
+  [compare two crashes](docs/tasks/crash-key.md#findings).
+
+In SARIF files, `uri` is now percent-encoded as the standard asks:
+`my app/a.c` is `my%20app/a.c`. Decode it before you open the file. Paths
+in `tool-result.json` are as before.
+
 The results keep their v0.1.2 folder names, such as
 `results/diff-impact/raw/impact.json`. Check the `job-report.json`
 fields your scripts read, because the file jobs write their own reports.
@@ -204,6 +222,22 @@ images they ran are retired: `dependency-triage.yaml`,
 validation step checked no files and passed. `re-export-rag.yaml` now runs
 only `ghidra-exporter`, on the file that you put in its input folder. See
 [using file jobs alongside the image pipelines](examples/pipelines/README.md).
+
+## Replay results
+
+`replay-runner` now writes a `crash_key` and a `comparison` for each input.
+The values of `status` are the same as before. `matched_prior_crash` and
+`signature_changed` are still always false in this image, because it takes
+no earlier result.
+
+The replay job of the newer `qa-native` image fills these fields. In
+builds of `main` before 1.0 its `matched_prior_crash` was true for every
+input that crashed. It is now true only if the crash is the same as in the
+file given with `--baseline`. To see whether an input crashed, read
+`status`. The `summary` of its `fuzz` and `replay` jobs counted crashes and
+now counts findings: several crashes of one bug are one finding, and an
+error that did not stop the program is one too. See
+[compare a replay with an earlier job](docs/tasks/crash-key.md#compare-a-replay-with-an-earlier-job).
 
 ## Removed with no replacement
 
