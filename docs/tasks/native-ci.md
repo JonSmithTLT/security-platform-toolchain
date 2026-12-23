@@ -1,10 +1,9 @@
 # Build and test a C/C++ project inside Rocky Linux 8
 
 Use this opt-in image for a clean Ninja build and CTest run from project
-presets. Run from Bash on Linux x86-64 as the receiving user. The
-[existing C/C++ image](../../images/c-cpp-analysis/README.md) keeps its
-Ubuntu source checks. This separate [recipe](../../images/c-cpp-analysis/Dockerfile.rocky8)
-leaves the default bundle and Make targets unchanged.
+presets. Run from Bash on Linux x86-64 as the receiving user. The default
+bundle and Make targets do not build it: use its
+[recipe](../../images/c-cpp-analysis/Dockerfile.rocky8).
 
 To run a project's own build script in the mounted project instead, use
 [build mode](native-build.md). It also covers project images and static libraries.
@@ -335,19 +334,19 @@ these guides refer to the matching repository snapshot. Keep the previous
 verified archive and tag to roll back. Run the receiving checks after
 each change to the image or project presets.
 
-## Phase 12 P6 additions: analysis, coverage and fixture packaging
+## Analysis, coverage and fixture packaging
 
-The Rocky Linux 8.10 Native image (`images/c-cpp-analysis/Dockerfile.rocky8`)
-adds opt-in workflows replacing the legacy Ubuntu `c-cpp-analysis` (`22`),
-`coverage-tools` (`23`), and `harness-builder` (`24`) roles while keeping all
-legacy recipes intact until retirement approval:
-
-| Legacy image | Rocky 8 Native command | Outputs under `results/native-ci/` |
+| Task | Command | Outputs under `results/native-ci/` |
 |---|---|---|
-| `c-cpp-analysis` (22) | `<preset> --with-analysis` or `analyze-source [--allow-missing-compile-commands]` | `raw/cppcheck.xml`, `raw/clang-tidy.txt`, `raw/analysis-summary.json`, normalized `cppcheck` findings in `tool-result.json` (`clang-tidy` diagnostics are counted in `analysis-summary.json`) |
-| `coverage-tools` (23) | `<preset> --with-coverage` or `collect-coverage [--coverage-root SUBDIR]` | `raw/coverage.json`, `raw/coverage.info` (LCOV) |
-| `harness-builder` (24) | `package-fixture --template NAME [--name BIN] [--from-workspace] [--smoke]` | `normalized/harness-manifest.json`, `raw/harness-package.tar.gz` |
+| Source checks | `<preset> --with-analysis` or `analyze-source [--allow-missing-compile-commands]` | `raw/cppcheck.xml`, `raw/clang-tidy.txt`, `raw/analysis-summary.json`, normalized `cppcheck` findings in `tool-result.json` (`clang-tidy` diagnostics are counted in `analysis-summary.json`) |
+| Coverage | `<preset> --with-coverage` or `collect-coverage [--coverage-root SUBDIR]` | `raw/coverage.json`, `raw/coverage.info` (LCOV), `raw/coverage.xml` (Cobertura) |
+| Unit-test fixtures | `package-fixture --template NAME [--name BIN] [--from-workspace] [--smoke]` | `normalized/harness-manifest.json`, `raw/harness-package.tar.gz` |
 
+They replace the retired Ubuntu images `c-cpp-analysis`, `coverage-tools` and
+`harness-builder`. See [what changed](../../MIGRATING-1.0.md#images-that-native-rocky8-replaces).
+
+- `coverage.xml` is for Jenkins, GitLab and other readers of Cobertura files.
+  Its paths start at the project root. It counts lines and has no branch data.
 - Coverage runs **before** the temporary preset build tree is discarded. Missing
   `.gcda` files or failed `gcov` runs fail with `status="error"` and
   `stage="coverage"` instead of passing as `0%`.
@@ -360,7 +359,8 @@ legacy recipes intact until retirement approval:
   toolset's C++ headers. GCC 8.5 builds and `analyze-source` keep Clang's
   configured default, the GCC 15 headers.
 - Standalone `analyze-source` treats a missing `compile_commands.json` as
-  `completeness="incomplete"` (`status="error"`). Pass
+  `completeness="incomplete"` (`status="error"`). A project without CMake
+  can [record one](native-build.md#record-compile_commandsjson). Pass
   `--allow-missing-compile-commands` explicitly for `cppcheck`-only partial
   runs (`completeness="partial"`).
 - `package-fixture` allowlists Rocky 8-supported templates (`unit-derived`,
@@ -379,5 +379,4 @@ legacy recipes intact until retirement approval:
   because a host can forbid the `ptrace` call that leak detection needs; `--smoke` sets this
   and also stops on any UBSan report. The `qa-native` image has the
   runtimes, so `qa-native replay --target` can use the extracted binary. The
-  template lives in `images/c-cpp-analysis/templates-rocky8/` and is not part
-  of the legacy `harness-builder` image.
+  template lives in `images/c-cpp-analysis/templates-rocky8/`.

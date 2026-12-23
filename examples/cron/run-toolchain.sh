@@ -64,7 +64,14 @@ mkdir -p "${ARTIFACTS}/sbom"
 ARTIFACTS="${ARTIFACTS}/sbom" COMMAND=run-sbom _run spt-scanners --user "$(id -u):$(id -g)" -e SBOM_FORMAT=cyclonedx-json || true
 
 echo "[$(date -u '+%Y-%m-%dT%H:%M:%SZ')] Stage: c-cpp-analysis"
-_run spt-c-cpp-analysis || true
+# Build spt-native-rocky8 first: see docs/tasks/native-ci.md. It needs an empty folder of its own. Without a
+# compile_commands.json in the project only cppcheck runs.
+mkdir -p "${ARTIFACTS}/c-cpp-analysis"
+docker run --rm --network none --user "$(id -u):$(id -g)" \
+    -e JOB_ID="${JOB_ID}" \
+    -v "${TARGET_REPO}:/workspace:ro" \
+    -v "${ARTIFACTS}/c-cpp-analysis:/artifacts" \
+    "${REGISTRY}/spt-native-rocky8:${TAG}" analyze-source --allow-missing-compile-commands || true
 
 # ── Report ─────────────────────────────────────────────────────────────────
 echo "[$(date -u '+%Y-%m-%dT%H:%M:%SZ')] Artifacts written to ${ARTIFACTS}"

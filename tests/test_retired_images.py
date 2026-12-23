@@ -10,18 +10,18 @@ from test_trace_bench import repository_files
 
 
 ROOT = Path(__file__).resolve().parents[1]
-RETIRED = ("codeql", "corpus-tools", "crash-triage", "dependency-review", "diff-impact", "eval-runner", "fuzzing",
-           "ghidra-base", "ghidra-exporter", "ghidra-mcp", "gitnexus", "intel-ingest",
+RETIRED = ("c-cpp-analysis", "codeql", "corpus-tools", "coverage-tools", "crash-triage", "dependency-review", "diff-impact", "eval-runner", "fuzzing",
+           "ghidra-base", "ghidra-exporter", "ghidra-mcp", "gitnexus", "harness-builder", "intel-ingest",
            "rag-indexer", "re-lightweight", "replay-runner", "result-normalizers", "schema-validator",
            "semgrep", "symbolic", "yara")
 NAME = rf"(?:{'|'.join(RETIRED)})(?![\w-])"
 USES = re.compile("|".join((
     rf"spt-{NAME}",                                       # image reference
     rf"(?<![\w-])(?:run-{NAME}(?!-)|run-replay|manage-corpus|triage-crash|hash-crash|reproduce-crash|"
-    r"run-(?:afl|libfuzzer|honggfuzz)|collect-crashes|"
+    r"run-(?:afl|libfuzzer|honggfuzz)|collect-crashes|(?:build|generate|package|smoke|validate)-harness|"
     r"symbolize-stack|emit-triage-report|parse-(?:asan|msan|tsan|ubsan|valgrind))(?![\w-])",  # image command
     rf"images/{NAME}/(?:Dockerfile(?!\.(?:reader|rocky8))|run-)",                # recipe or launcher
-    r"images/(?:codeql|corpus-tools|crash-triage|dependency-review|ghidra-base|ghidra-exporter|gitnexus|re-lightweight|replay-runner|semgrep|symbolic|yara)(?![\w-])",  # these folders are gone
+    r"images/(?:codeql|corpus-tools|coverage-tools|crash-triage|dependency-review|ghidra-base|ghidra-exporter|gitnexus|re-lightweight|replay-runner|semgrep|symbolic|yara)(?![\w-])",  # these folders are gone
     rf"\bimage ['\"\\]*{NAME}",                           # $(image NAME) in the smoke driver
     rf"(?:\bmake|\$\(MAKE\))(?: [\w./$(){{}}=:-]+)* {NAME}",  # Make target, after any options
     rf"^\.PHONY:.*(?<![\w-]){NAME}",                      # Make list
@@ -101,6 +101,9 @@ def test_no_tracked_file_builds_or_runs_a_retired_image():
     ("ci.yml", "- images/ghidra-mcp/Dockerfile\n"),
     ("ci.yml", "- images/ghidra-base/**\n"),
     ("ci.yml", "- images/fuzzing/Dockerfile\n"),
+    ("ci.yml", "- images/c-cpp-analysis/Dockerfile\n"),
+    ("ci.yml", "- images/coverage-tools/**\n"),
+    ("examples/x.sh", "docker run spt run-harness-builder\n"),
     ("examples/x.sh", "FUZZ_ENGINE=afl run-fuzzing\n"),
     ("examples/x.sh", "docker run spt run-libfuzzer\n"),
     ("README.md", "docker run --rm registry.internal/spt-fuzzing:latest\n"),
@@ -133,6 +136,8 @@ def test_the_check_sees_each_kind_of_use(path, text):
     "- images/ghidra-mcp/Dockerfile.reader",
     "docker run localhost/spt-ghidra-reader:1 doctor",
     "- images/fuzzing/Dockerfile.rocky8",
+    "- images/c-cpp-analysis/Dockerfile.rocky8",
+    "- images/harness-builder/templates/**",
     "docker run spt-protocol-fuzzing run-protocol-fuzzing",
     "IMAGES := base protocol-fuzzing",
     "results/fuzzing/normalized/crashes.json",

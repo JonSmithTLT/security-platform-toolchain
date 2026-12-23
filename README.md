@@ -72,9 +72,8 @@ security-platform-toolchain/
 │   ├── search/                 # search servers for agents, always running
 │   ├── schema-validator/       # worker that checks reports, used by the validate file job (image retired)
 │   ├── result-normalizers/     # worker for the convert file job (image retired)
-│   ├── c-cpp-analysis/         # clang-tidy, cppcheck, sanitizers (ASan/UBSan/TSan), scan-build, Valgrind/Helgrind, compiler hardening, libFuzzer
-│   ├── coverage-tools/         # gcovr/lcov coverage reports
-│   ├── harness-builder/        # generate/build/smoke harnesses
+│   ├── c-cpp-analysis/         # recipe of the Rocky Linux 8 native-rocky8 image
+│   ├── harness-builder/        # harness templates (image retired)
 │   ├── fuzzing/                # recipe of the Rocky Linux 8 qa-native image
 │   ├── protocol-fuzzing/       # boofuzz protocol/session fuzzing
 │   ├── scanners/               # one image with the four checks below
@@ -424,14 +423,16 @@ The images have first-pass implementations so
 they can travel in the offline bundle and run useful offline workflows. They
 should be deepened in this order:
 
-1. `c-cpp-analysis`, `coverage-tools`, `harness-builder`, `protocol-fuzzing`
+1. `protocol-fuzzing`
 2. `scanners`
 
 File jobs replace the retired `result-normalizers`, `intel-ingest`,
 `rag-indexer`, `diff-impact`, `eval-runner`, `schema-validator`,
 `dependency-review` and `re-lightweight` images. The
 [`qa-native` image](docs/tasks/qa-rocky8.md) replaces the retired
-`fuzzing`, `crash-triage`, `replay-runner` and `corpus-tools` images, and the
+`fuzzing`, `crash-triage`, `replay-runner` and `corpus-tools` images, the
+[`native-rocky8` image](docs/tasks/native-ci.md) the retired `c-cpp-analysis`,
+`coverage-tools` and `harness-builder` images, and the
 [`ghidra-reader` image](docs/tasks/ghidra-reader.md) the retired
 `ghidra-base`, `ghidra-exporter` and `ghidra-mcp` images. The `semgrep`,
 `yara`, `codeql` and `symbolic` images are retired with no replacement. See
@@ -450,7 +451,7 @@ The candidate is opt-in and leaves the standard bundle unchanged.
 
 | Image | Responsibility |
 |-------|----------------|
-| `harness-builder` | Generate, build, validate, smoke, and package harness skeletons before fuzzing jobs. |
+| [`native-rocky8`](docs/tasks/native-ci.md), `package-fixture` | Build, smoke, and package unit-test harnesses. |
 | [`qa-native`](docs/tasks/qa-rocky8.md), `fuzz` | Run coverage-guided compiled/in-process harness fuzzing with AFL++ and libFuzzer. |
 | `protocol-fuzzing` | Run boofuzz/network/session fuzzing and capture failing protocol cases. |
 | `qa-native`, `triage-log` | Explain, deduplicate, symbolize, classify, and reproduce crash evidence. |

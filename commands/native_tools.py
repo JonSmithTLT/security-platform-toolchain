@@ -12,6 +12,7 @@ import stat
 import subprocess
 import tarfile
 import tempfile
+import time
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
@@ -484,6 +485,41 @@ def require_one_compiler(build_dir: Path) -> None:
         )
 
 
+def _write_cobertura(path: Path, aggregated: dict[str, dict[int, int]]) -> None:
+    """Write Cobertura XML, which Jenkins and GitLab read. The counts are for lines only, without branches."""
+    def rates(line_maps):
+        valid = sum(len(line_map) for line_map in line_maps)
+        covered = sum(1 for line_map in line_maps for count in line_map.values() if count > 0)
+        return covered, valid, {"line-rate": f"{covered / valid:.4f}" if valid else "0", "branch-rate": "0",
+                                "complexity": "0"}
+
+    def clean(text):  # XML 1.0 cannot hold control characters, which a file name can.
+        return re.sub(r"[\x00-\x1f\ufffe\uffff]", "\ufffd", text)
+
+    covered, valid, attributes = rates(aggregated.values())
+    root = ET.Element("coverage", {
+        **attributes, "lines-covered": str(covered), "lines-valid": str(valid), "branches-covered": "0",
+        "branches-valid": "0", "version": "spt-native-ci", "timestamp": str(int(time.time()))})
+    ET.SubElement(ET.SubElement(root, "sources"), "source").text = "."
+    packages = ET.SubElement(root, "packages")
+    folders: dict[str, list[str]] = {}
+    for rel_path in sorted(aggregated):
+        folders.setdefault(os.path.dirname(rel_path), []).append(rel_path)
+    for folder, paths in sorted(folders.items()):
+        package = ET.SubElement(packages, "package", {
+            "name": clean(folder.replace("/", ".")), **rates([aggregated[rel_path] for rel_path in paths])[2]})
+        classes = ET.SubElement(package, "classes")
+        for rel_path in paths:
+            item = ET.SubElement(classes, "class", {
+                "name": clean(os.path.basename(rel_path)), "filename": clean(rel_path),
+                **rates([aggregated[rel_path]])[2]})
+            ET.SubElement(item, "methods")
+            lines = ET.SubElement(item, "lines")
+            for lineno, count in sorted(aggregated[rel_path].items()):
+                ET.SubElement(lines, "line", number=str(lineno), hits=str(count), branch="false")
+    ET.ElementTree(root).write(path, encoding="utf-8", xml_declaration=True)
+
+
 def collect_gcov_coverage(search_root: Path, source_root: Path, raw_dir: Path, log) -> dict:
     raw_dir.mkdir(parents=True, exist_ok=True)
     gcda_files = sorted(
@@ -578,6 +614,7 @@ def collect_gcov_coverage(search_root: Path, source_root: Path, raw_dir: Path, l
     }
     (raw_dir / "coverage.json").write_text(json.dumps(coverage_doc, indent=2) + "\n", encoding="utf-8")
     _write_lcov(raw_dir / "coverage.info", aggregated)
+    _write_cobertura(raw_dir / "coverage.xml", aggregated)
 
     return {
         "gcov_versions": gcov_versions,

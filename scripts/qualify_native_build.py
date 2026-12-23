@@ -412,6 +412,29 @@ def check_fuzz_build(runner, image=None):
     require_owner(project, runner.owner(DEVELOPER))
 
 
+RECORD_BUILD = r"""
+set -euo pipefail
+printf '%s\n' 'int one(void) { return ONE; }' > one.c
+printf '%s\n' 'extern "C" int one(void); int main() { return one() - 1; }' > main.cpp
+printf '%s\n\t%s\n' 'app: one.o main.o' 'g++ -o $@ $^' 'one.o: one.c' \
+    '/opt/rh/gcc-toolset-16/root/usr/bin/gcc -DONE=1 -c -o $@ $<' 'main.o: main.cpp' 'clang++ -c -o $@ $<' > Makefile
+record-compile-commands make -j2
+./app
+clang-tidy --quiet -p . -checks='-*,clang-analyzer-*' one.c main.cpp
+"""
+
+
+def check_compile_database(runner):
+    """A Make build has no compile database of its own. The recorded one must be good enough for clang-tidy."""
+    print("Checking record-compile-commands", flush=True)
+    project = runner.project("record", DEVELOPER)
+    require_success(runner.build(project, DEVELOPER, "bash", "-c", RECORD_BUILD, flags=HARDENED), "the recorded build")
+    rows = {row["file"]: row for row in json.loads((project / "compile_commands.json").read_bytes())}
+    require(rows.keys() == {"one.c", "main.cpp"} and "-DONE=1" in rows["one.c"]["arguments"]
+            and all(row["directory"] == str(project) for row in rows.values()), f"wrong compile database: {rows}")
+    require_owner(project, runner.owner(DEVELOPER))
+
+
 PREPARE_REPOSITORY = r"""
 set -euo pipefail
 dnf -y -q install dnf-plugins-core createrepo_c
@@ -606,6 +629,7 @@ def main():
             check_build_preset(runner)
             check_user_names(runner)
             check_fuzz_build(runner)
+            check_compile_database(runner)
             if not args.skip_project_image:
                 check_project_image(runner)
         finally:

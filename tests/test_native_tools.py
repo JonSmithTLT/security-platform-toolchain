@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tarfile
 from pathlib import Path
+from xml.etree import ElementTree
 
 import pytest
 from jsonschema import Draft7Validator
@@ -66,7 +67,7 @@ def test_collect_gcov_coverage_missing_gcda_errors(tmp_path):
         native_tools.collect_gcov_coverage(tmp_path, tmp_path, tmp_path / "raw", log)
 
 
-def test_collect_gcov_coverage_aggregates_and_writes_lcov(tmp_path, monkeypatch):
+def test_collect_gcov_coverage_aggregates_and_writes_reports(tmp_path, monkeypatch):
     source_root = tmp_path / "src"
     source_root.mkdir()
     (source_root / "sum.c").write_text("int sum(int a,int b){return a+b;}\n", encoding="utf-8")
@@ -103,8 +104,24 @@ def test_collect_gcov_coverage_aggregates_and_writes_lcov(tmp_path, monkeypatch)
     assert cov_doc["files"][0]["path"] == "sum.c"
     assert cov_doc["files"][0]["hit_lines"] == [1, 3]
     assert cov_doc["files"][0]["missed_lines"] == [2]
+    assert ElementTree.parse(raw_dir / "coverage.xml").getroot().get("lines-covered") == "2"
     lcov = (raw_dir / "coverage.info").read_text(encoding="utf-8")
     assert "SF:sum.c" in lcov and "DA:1,2" in lcov and "DA:2,0" in lcov and "LH:2" in lcov and "LF:3" in lcov
+
+
+def test_cobertura_report_groups_files_by_folder(tmp_path):
+    counts = {"main.c": {1: 1}, "lib/a/sum.c": {3: 0, 1: 2}, "lib/a/<odd> \x01&.c": {7: 0}}
+    native_tools._write_cobertura(tmp_path / "coverage.xml", counts)
+    root = ElementTree.parse(tmp_path / "coverage.xml").getroot()
+    assert root.tag == "coverage" and root.get("line-rate") == "0.5000"
+    assert (root.get("lines-covered"), root.get("lines-valid")) == ("2", "4")
+    assert [source.text for source in root.iter("source")] == ["."]
+    assert [(package.get("name"), package.get("line-rate")) for package in root.iter("package")] == [
+        ("", "1.0000"), ("lib.a", "0.3333")]
+    lines = {item.get("filename"): [(line.get("number"), line.get("hits")) for line in item.iter("line")]
+             for item in root.iter("class")}
+    assert lines == {"main.c": [("1", "1")], "lib/a/sum.c": [("1", "2"), ("3", "0")],
+                     "lib/a/<odd> \ufffd&.c": [("7", "0")]}
 
 
 def test_parse_cppcheck_xml_normalizes_findings(tmp_path):
@@ -589,7 +606,7 @@ def test_rocky8_base_is_a_build_argument_and_recorded():
     recipe = _recipes()["images/c-cpp-analysis/Dockerfile.rocky8"]
     assert f"\nARG ROCKY_IMAGE={ROCKY_BASE}\n" in recipe
     assert [line.split()[1] for line in recipe.splitlines() if line.startswith("FROM ")] == [
-        "scratch", "scratch", "${ROCKY_IMAGE}", "${ROCKY_IMAGE}", "native", "native"]
+        "scratch", "scratch", "${ROCKY_IMAGE}", "${ROCKY_IMAGE}", "native", "native", "native"]
     # The compilers are built in a stage of their own, so what only their build needs stays out of the image.
     assert "\nFROM native AS afl\n" in recipe and "gcc-plugin-devel" not in recipe.split("\nFROM native AS afl\n")[0]
     assert "printf '%s\\n' \"$ROCKY_IMAGE\" > /opt/spt/native-base.txt" in recipe

@@ -350,6 +350,9 @@ def qualify(engine, image, source, output):
         require(len(gcov_versions) == 1 and gcov_versions[0].split(".")[0] == major
                 and cov_doc["gcov_versions"] == gcov_versions, "gcov does not match the compiler")
         require((cov_raw / "coverage.info").stat().st_size > 0, "empty coverage.info")
+        cobertura = ET.parse(cov_raw / "coverage.xml").getroot()
+        require(cobertura.get("lines-covered") == str(cov_meta["lines_hit"])
+                and cobertura.get("lines-valid") == str(cov_meta["lines_total"]), "coverage.xml has other totals")
         ana_meta = report["analysis"]
         require(ana_meta["cppcheck"] == "ran" and ana_meta["cppcheck_exit_code"] == 0,
                 "expected cppcheck exit 0")

@@ -297,7 +297,7 @@ there is a concrete workflow that needs them.
 
 ## Fuzzing And Triage
 
-- Expand harness-builder templates.
+- Expand the harness templates in `images/harness-builder/templates/`.
   - `afl-c`
   - `libfuzzer-c`
   - `honggfuzz-c`
