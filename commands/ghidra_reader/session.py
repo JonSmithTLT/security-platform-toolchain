@@ -1,4 +1,4 @@
-"""One serialized reader session with at most two open programs, or four in research mode."""
+"""One serialized reader session with at most four open programs."""
 
 import asyncio
 import secrets
@@ -7,7 +7,7 @@ from posixpath import basename
 
 from . import definitions, diagnostics, rebatch, routes, saved, wire
 from . import research as research_tools
-from . import research_find
+from . import research_data, research_fields, research_find, research_read
 from .config import ReaderError, require
 from .responses import response
 
@@ -21,7 +21,8 @@ _ITEM = {"INCONSISTENT_RESULT", "UNSUPPORTED_ADDRESS_SPACE", "PROGRAM_RENAMED", 
          *research_tools.REFUSALS}
 # How long a research call waits for the call before it. A default tool waits as long as it takes.
 LOCK_SECONDS = 5
-research_tools.TOOLS.update(research_find.TOOLS)
+research_tools.TOOLS.update({**research_find.TOOLS, **research_read.TOOLS, **research_data.TOOLS,
+                             **research_fields.TOOLS})
 
 
 def _classify(exc):
@@ -94,18 +95,18 @@ async def _rows(client, program, offset, limit):
 
 
 class Reader:
-    def __init__(self, upstream, server, *, with_data=False, research=False, project=None):
+    def __init__(self, upstream, server, *, research=False, project=None):
         """Read programs of `server`, or of the local_project.Project given as `project`."""
         self.place = project or saved.Server(server)
         # Picks the inputs, the descriptions and the schemas of a local project.
         self.local = self.place.local
         self.research = research
-        self.tools = routes.available(with_data, research, self.local)
+        self.tools = routes.available(research, self.local)
         if research:
             # Written so that a research tool with the name of another tool is a TypeError.
             self.tools = dict(**self.tools, **{name: (tool.description, tool.inputs)
                                                for name, tool in research_tools.TOOLS.items()})
-        # The change token of each open program, read only with research on.
+        # The change token of each open program, read only for the research tools.
         self.tokens = {}
         self.data_boundary = {}
         # Nested type lookups per handle. A handle reads one saved revision.
@@ -165,7 +166,7 @@ class Reader:
         place.same_project(selection)
         require(all(basename(p["program_path"]).casefold() != basename(path).casefold()
                     for p in self.opened.values()), "DUPLICATE_NAME")
-        require(len(self.opened) < (research_tools.PROGRAMS if self.research else 2), "PROGRAM_LIMIT")
+        require(len(self.opened) < research_tools.PROGRAMS, "PROGRAM_LIMIT")
         await place.find(self.client, selection)
         if place.project is None:
             with self._changing():

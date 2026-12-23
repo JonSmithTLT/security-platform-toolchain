@@ -128,7 +128,7 @@ def test_transfer_reopen_update_and_restore(tmp_path, sender, monkeypatch):
     files = item["files"]
     assert len(files["image.tar"]["parts"]) == 3
     assert {"scripts/image_component.py", "scripts/check_runtime_mounts.py", "temperature.c",
-            "local_session.py", "reader.json", "profile.json", "docs/tasks/ghidra-server.md",
+            "local_session.py", "settings.c", "reader.json", "profile.json", "docs/tasks/ghidra-server.md",
             "docs/tasks/ghidra-local.md"} <= files.keys()
     search = (reader.ROOT / "commands/saved_search.files").read_text().splitlines()
     assert all("search/" + key in files for key in search)

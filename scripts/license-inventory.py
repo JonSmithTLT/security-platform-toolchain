@@ -76,7 +76,7 @@ def wheel_entries(data_dir: Path) -> list[dict[str, str]]:
     if wheels_manifest.exists():
         entries.append(
             {
-                "name": "python-wheelhouse-py312",
+                "name": "python-wheels-py312",
                 "version": "manifest",
                 "source": wheels_manifest.as_posix(),
                 "spdx_license": "SEE-MANIFEST",

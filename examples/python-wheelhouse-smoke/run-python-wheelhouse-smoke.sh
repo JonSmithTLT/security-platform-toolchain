@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Offline install smoke for spt-python-wheelhouse-py312.
-# Extracts wheelhouse from the image, then for each group creates a fresh
-# Python 3.12 venv, installs offline, and runs native-import probes.
+# Offline install smoke for the approved CPython 3.12 wheels.
+# For each group it creates a fresh environment in the Rocky Linux 8 tools base,
+# installs the group without a network and imports its packages.
 # Every group must pass. A probe may skip a package only if the container has no
 # system library for it, and then the output names that library.
 
@@ -12,33 +12,22 @@ REGISTRY="${1:-${REGISTRY:-registry.internal/security-platform}}"
 TAG="${2:-${TAG:-latest}}"
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 OUT_DIR="${ROOT_DIR}/artifacts/python-wheelhouse-smoke"
-IMAGE="${REGISTRY}/spt-python-wheelhouse-py312:${TAG}"
+IMAGE="${REGISTRY}/spt-tools-base:${TAG}"
+DATA_DIR="${3:-${DATA_DIR:-data-bundles/sources}}"
+[[ "${DATA_DIR}" == /* ]] || DATA_DIR="${ROOT_DIR}/${DATA_DIR}"
+WHEELS="${DATA_DIR}/python-wheels/py312"
 
 fail() { printf 'python-wheelhouse-smoke failed: %s\n' "$*" >&2; exit 1; }
 pass() { printf '[PASS] %s\n' "$*"; }
 
-# Use the pinned Python of the wheelhouse recipe.
-PYTHON_IMAGE="$(awk '$1 == "FROM" && $NF == "py312" { print $2; exit }' "${ROOT_DIR}/images/python-wheelhouse-py312/Dockerfile")"
-[[ "${PYTHON_IMAGE}" =~ ^python:3\.12-slim@sha256:[a-f0-9]{64}$ ]] \
-    || fail "expected a pinned python:3.12-slim image in images/python-wheelhouse-py312/Dockerfile"
-
 rm -rf "${OUT_DIR}"
 mkdir -p "${OUT_DIR}"
 
-# Extract wheelhouse from image
-printf '==> Extracting wheelhouse from %s\n' "${IMAGE}"
-EXTRACT_ID="$(docker create "${IMAGE}")"
-trap "docker rm -f '${EXTRACT_ID}' 2>/dev/null || true" EXIT
-mkdir -p "${OUT_DIR}/wheelhouse" "${OUT_DIR}/requirements"
-docker cp "${EXTRACT_ID}:/wheelhouse/py312/." "${OUT_DIR}/wheelhouse/"
-docker cp "${EXTRACT_ID}:/requirements/py312/." "${OUT_DIR}/requirements/"
-docker rm "${EXTRACT_ID}" && trap - EXIT
-
-# Install one group and run its probe inside the Python image, without a network.
+# Install one group and run its probe inside the tools base, without a network.
 run_group_smoke() {
     local group="$1"
-    local lock_file="${OUT_DIR}/requirements/${group}.lock"
-    local wheel_dir="${OUT_DIR}/wheelhouse/${group}"
+    local lock_file="${ROOT_DIR}/requirements/py312/${group}.lock"
+    local wheel_dir="${WHEELS}/${group}"
 
     printf '  -- %s\n' "${group}"
     if [[ ! -f "${lock_file}" ]]; then
@@ -47,14 +36,15 @@ run_group_smoke() {
     fi
     generate_probe "${group}" > "${OUT_DIR}/probe.py" || return 1
 
-    docker run --rm --network none \
+    # As the user who runs this, who can read the wheels even when nobody else can.
+    docker run --rm --network none --user "$(id -u):$(id -g)" --env HOME=/tmp \
         -v "${wheel_dir}:/wheels:ro" \
         -v "${lock_file}:/lock.txt:ro" \
         -v "${OUT_DIR}/probe.py:/probe.py:ro" \
-        "${PYTHON_IMAGE}" \
+        "${IMAGE}" \
         bash -c "
             set -euo pipefail
-            python3 -m venv /tmp/venv
+            python3.12 -m venv /tmp/venv
             /tmp/venv/bin/pip install --quiet --no-index --find-links /wheels/ -r /lock.txt
             /tmp/venv/bin/python3 /probe.py
         " || return 1
@@ -67,14 +57,15 @@ generate_probe() {
 import importlib
 
 
-def needs_library(module, library):
-    """Import a package that loads a system library. Only that missing library is a skip."""
+def needs_library(module, *libraries):
+    """Import a package that loads system libraries. Only one of them missing is a skip."""
     try:
         return importlib.import_module(module)
     except (ImportError, OSError) as error:
-        if library not in str(error):
+        missing = [name for name in libraries if name in str(error)]
+        if not missing:
             raise
-        print(f"[SKIP] {module}: this container has no system library {library}")
+        print(f"[SKIP] {module}: this container has no system library {missing[0]}")
 
 
 PY
@@ -268,7 +259,7 @@ PY
 from lxml import etree
 import jinja2, markdown, pygments, rich, tabulate, bs4, docx, pptx, openpyxl, xlsxwriter, pypdf
 import reportlab
-needs_library('weasyprint', 'libgobject-2.0')
+needs_library('weasyprint', 'libgobject-2.0', 'libpango-1.0')
 print('reporting-extended imports OK')
 PY
         ;;
@@ -290,10 +281,11 @@ PY
 
 printf '==> Running offline install smoke tests\n'
 
-# The checksum file of this checkout names every wheel with its SHA-256. The image may hold no other file.
-bash "${ROOT_DIR}/data-bundles/fetch/fetch-python-wheels.sh" --check "${OUT_DIR}/wheelhouse" \
-    || fail "the image does not hold exactly the wheels in requirements/py312-wheels.sha256"
+# The checksum file of this checkout names every wheel with its SHA-256. The folder may hold no other file.
+bash "${ROOT_DIR}/data-bundles/fetch/fetch-python-wheels.sh" --check "${WHEELS}" \
+    || fail "${WHEELS} does not hold exactly the wheels in requirements/py312-wheels.sha256"
 pass "SHA256SUMS verified"
+docker image inspect "${IMAGE}" >/dev/null 2>&1 || fail "${IMAGE} is not here. Run make tools-base, or load it."
 
 # Run every group, so that one run names every failure.
 mapfile -t groups < <(cut -c67- "${ROOT_DIR}/requirements/py312-wheels.sha256" | cut -d/ -f1 | sort -u)
@@ -304,4 +296,4 @@ for group in "${groups[@]}"; do
 done
 (( ${#failed[@]} == 0 )) || fail "${#failed[@]} of ${#groups[@]} groups: ${failed[*]}"
 
-printf '\n==> python-wheelhouse-py312 smoke passed: %s groups, %s\n' "${#groups[@]}" "${OUT_DIR}"
+printf '\n==> Python wheel smoke passed: %s groups, %s\n' "${#groups[@]}" "${OUT_DIR}"

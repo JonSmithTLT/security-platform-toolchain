@@ -1,11 +1,11 @@
 {
   "schema": "spt.reader-compatibility/1",
   "component": "ghidra-reader",
-  "candidate": "0.11.0-dev.1",
-  "previous": "0.10.0-dev.1",
+  "candidate": "0.12.0-dev.1",
+  "previous": "0.11.0-dev.1",
   "change": "minor",
-  "legacy_impact": "additive",
-  "reason": "Adds --repository, --path and --revision to export-verbose, which stays experimental: a full export of one saved revision from a Ghidra Server, in the same record format as of a local binary. Its manifest has a source, no size, and a digest only when Ghidra noted one. A local export keeps its records and gains source, heap_mb and analyzed in the manifest. The reader now logs in to a server that was not started with -u, which is the default of a Ghidra Server. The file ca.crt is optional. A failed login that was CONNECTION_FAILED can now be LOGIN_REFUSED, CERTIFICATE_NOT_TRUSTED or SERVER_NOT_FOUND. The result schema stays spt.tool-result/2, and all tools keep their arguments and replies.",
+  "legacy_impact": "breaking",
+  "reason": "mcp is now the one research server. It always offers every tool, four open programs and 2048 MB of Java memory, and its options --research and --with-data are gone, so a client that still gives one gets a usage error. It advertises one short output schema for all tools. The result schema stays spt.tool-result/2, and all tools keep their arguments and replies. The other commands do not change.",
   "platform": "linux/amd64",
   "base_os": "rockylinux-8.10",
   "contracts": {
@@ -142,13 +142,22 @@
   },
   "research_tools": {
     "stability": "experimental",
-    "default": false,
-    "enable": "mcp --research",
+    "default": true,
+    "enable": "mcp",
     "tools": [
-      "struct_layout",
       "program_info",
       "find_function",
-      "at_address"
+      "at_address",
+      "read_function",
+      "calls",
+      "references",
+      "find_string",
+      "find_global",
+      "find_field",
+      "find_type",
+      "find_number",
+      "read_data",
+      "field_accesses"
     ],
     "local_project": "--local-project",
     "open_programs": 4,
@@ -160,8 +169,8 @@
   },
   "data_tools": {
     "stability": "experimental",
-    "default": false,
-    "enable": "mcp --with-data",
+    "default": true,
+    "enable": "mcp",
     "tools": [
       "defined_data",
       "struct_layout"

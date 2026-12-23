@@ -50,9 +50,7 @@ async def _ground(call, handle):
     """Return the metadata and the Blocks of one program, or None. `unknown` then says why."""
     kept = call.cache(handle)
     if "metadata" not in kept:
-        if not call.may_start("get_metadata", program=await call.program(handle)):
-            return None
-        facts = (await call.read(handle, "get_metadata")).value
+        facts = (await call.fresh(handle, "get_metadata")).value
         if facts is None:
             return None
         kept["metadata"] = facts

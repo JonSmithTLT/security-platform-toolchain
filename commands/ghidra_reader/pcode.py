@@ -742,6 +742,19 @@ def _writes(op, makers, work):
     return True if True in shown else None if None in shown else False
 
 
+def _split(op):
+    """True if this only names a part of a wider value of a global, or joins its parts. Ghidra does that for a copy
+    of a struct. The program writes nothing here."""
+    if op.output is None or op.output.space != "ram" or any(node.space != "ram" for node in op.inputs[:1]):
+        return False
+    first, *rest = op.inputs
+    if op.name == "SUBPIECE" and rest and rest[0].space == "const":
+        return op.output.offset == first.offset + rest[0].offset and rest[0].offset + op.output.size <= first.size
+    # The first input of PIECE is the upper half.
+    return op.name == "PIECE" and bool(rest) and rest[0].space == "ram" and rest[0].offset == op.output.offset and (
+        first.offset == rest[0].offset + rest[0].size and first.size + rest[0].size == op.output.size)
+
+
 def _callee(op):
     return op.inputs[0].offset if op.name == "CALL" and op.inputs[0].space == "ram" else None
 
@@ -784,7 +797,8 @@ def read(reply, memory, registers=len(_ARGUMENTS)):
                     places = values.read(k, 0) if name == "INDIRECT" else values.make(k)
                     itself = "loaded", (_GLOBAL, output.offset)
                     address(op, "stored", values.addresses([p for p in places if p.base != itself]))
-        if name in ("MULTIEQUAL", "INDIRECT") or name == "COPY" and output and op.inputs[0][:3] == output[:3]:
+        if name in ("MULTIEQUAL", "INDIRECT") or name == "COPY" and output and op.inputs[0][:3] == output[:3] or _split(
+                op):
             continue        # Ghidra's bookkeeping. The program does nothing here.
         for node in op.inputs[name in ("CALL", "BRANCH", "CBRANCH"):]:
             if node.space == "ram":

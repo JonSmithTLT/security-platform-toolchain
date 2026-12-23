@@ -686,11 +686,9 @@ def test_startup_stops_if_a_research_route_changed(name, fault, monkeypatch):
         monkeypatch.setitem(ROUTES, name, ROUTES[name]._replace(digest="0" * 64))
     with pytest.raises(ReaderError, match="BRIDGE_INCOMPATIBLE"):
         discover(tools, research=True)
-    # A default session that does not use this route starts as before.
+    # A command for one read or export that does not use this route starts as before.
     if fault != "missing" or name not in transport.ROUTES:
         discover(tools)
-    if fault != "missing" or name not in {**transport.ROUTES, **transport.DATA_ROUTES}:
-        discover(tools, with_data=True)
 
 
 def test_a_pinned_digest_is_the_one_of_the_recorded_schema():

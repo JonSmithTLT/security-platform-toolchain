@@ -2,7 +2,7 @@
 
 Use [wheel_profile.py](../../scripts/wheel_profile.py) to copy a selected set
 of already acquired wheels for an offline install. Each run makes one
-independent folder. The full [wheelhouse](../../images/python-wheelhouse-py312/README.md)
+independent folder. The full [package archive](../python-wheelhouse.md)
 holds the same wheels for these groups, and 22 more groups.
 
 | Profile | Source group | Example task and other inputs |
