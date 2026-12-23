@@ -9,6 +9,9 @@ from contextlib import closing
 from pathlib import Path
 
 
+# The report lists this many files that an export left out. The ingest manifest lists all of them.
+MAX_SKIPPED = 100
+
 def configure(parser, command):
     if command in ("export", "index"):
         parser.add_argument("--input", type=Path, required=True)
@@ -70,7 +73,9 @@ def export(args, job, raw):
     if (data.get("dataset") != args.dataset or data.get("dataset_version") != args.version
             or data.get("chunks_sha256") != sha):
         raise ValueError("Exported chunks and ingest receipt disagree.")
-    return {"chunk_count": data["chunk_count"], "chunks_sha256": sha}
+    return {"chunk_count": data["chunk_count"], "chunks_sha256": sha, "file_count": data["file_count"],
+            "skipped_count": data["skipped_count"], "skipped_types": data["skipped_types"],
+            "skipped_files": data["skipped_files"][:MAX_SKIPPED]}
 
 
 def check_index(path, count, sha):
@@ -157,4 +162,10 @@ def execute(args, job):
     except (OSError, ValueError) as exc:
         return job.finish(1, str(args.input), message=str(exc), **fields)
     fields.update(verified)
-    return job.finish(0, str(args.input), **fields)
+    code, reply = job.finish(0, str(args.input), **fields)
+    if fields.get("skipped_count"):
+        # The export is complete for what it can read. Say on the screen what it is missing.
+        reply["result"]["warning"] = (
+            f"{fields['skipped_count']} files are not in the export: {fields['skipped_types']}. "
+            f"See skipped_files in {job.raw / 'ingest-manifest.json'}.")
+    return code, reply

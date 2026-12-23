@@ -10,6 +10,7 @@ import json
 import stat
 import sys
 import tempfile
+from collections import Counter
 from pathlib import Path
 
 
@@ -31,12 +32,13 @@ def checked_mode(path: Path) -> int:
     return mode
 
 
-def iter_files(root: Path) -> list[Path]:
+def iter_files(root: Path) -> tuple[list[Path], list[Path]]:
+    """Return the files to read and the files of a type that this worker cannot read."""
     # Check ancestors first so an explicit path cannot select through a link.
     for parent in reversed(root.parents):
         checked_mode(parent)
     pending = [root]
-    files = []
+    files, unsupported = [], []
     while pending:
         path = pending.pop()
         mode = checked_mode(path)
@@ -46,9 +48,17 @@ def iter_files(root: Path) -> list[Path]:
         elif stat.S_ISREG(mode):
             if path == root or path.suffix.lower() in SUPPORTED_SUFFIXES:
                 files.append(path)
+            else:
+                unsupported.append(path)
         else:
             raise ValueError(f"expected a regular file or directory: {path}")
-    return sorted(files)
+    return sorted(files), sorted(unsupported)
+
+
+def by_type(paths: list[Path]) -> str:
+    counts = Counter(path.suffix.lower() or "no extension" for path in paths)
+    listed = [f"{count} {suffix}" for suffix, count in sorted(counts.items(), key=lambda item: (-item[1], item[0]))]
+    return ", ".join(listed[:10] + ["other types"] * (len(listed) > 10))
 
 
 def chunks(text: str, size: int = 2400) -> list[str]:
@@ -75,9 +85,11 @@ def main() -> int:
 
     if not args.dataset.strip() or not args.version.strip():
         raise ValueError("set a dataset and version")
-    files = iter_files(source)
+    files, unsupported = iter_files(source)
     if not files:
-        raise ValueError("no input files found, check the input mount and supported suffixes")
+        found = f", found only {by_type(unsupported)}" if unsupported else ""
+        raise ValueError(f"no input files found, check the input mount and supported suffixes{found}")
+    skipped = [{"path": str(path), "reason": "unsupported_type"} for path in unsupported]
     imported_at = utc_now()
     count = 0
     digest = hashlib.sha256()
@@ -87,6 +99,7 @@ def main() -> int:
         with staged.open("wb") as out:
             for path in files:
                 text = path.read_text(encoding="utf-8")
+                before = count
                 for ordinal, chunk in enumerate(chunks(text), start=1):
                     if not chunk.strip():
                         continue
@@ -104,6 +117,8 @@ def main() -> int:
                     out.write(row)
                     digest.update(row)
                     count += 1
+                if count == before:
+                    skipped.append({"path": str(path), "reason": "no_text"})
         if count == 0:
             raise ValueError("no non-empty chunks in the selected input")
         manifest = {
@@ -113,6 +128,9 @@ def main() -> int:
             "imported_at": imported_at,
             "input": str(source),
             "file_count": len(files),
+            "skipped_count": len(skipped),
+            "skipped_types": by_type([Path(item["path"]) for item in skipped]),
+            "skipped_files": sorted(skipped, key=lambda item: item["path"]),
             "chunk_count": count,
             "chunks_sha256": digest.hexdigest(),
         }
@@ -120,6 +138,8 @@ def main() -> int:
         receipt.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
         staged.replace(chunks_out)
         receipt.replace(manifest_out)
+    if skipped:
+        print(f"intel-ingest: left out {len(skipped)} files, see skipped_files in the manifest", file=sys.stderr)
     return 0
 
 
