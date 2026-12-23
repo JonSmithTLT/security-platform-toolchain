@@ -38,6 +38,8 @@ PAUSES = (0.2, 1.0)
 SHARE, MOST_CASES = 0.1, 50
 # A check that keeps finding damage is asked less often, so that a campaign does not only replace targets.
 FREE_FINDS, MAX_DOUBLINGS = 3, 10
+# A check that this many new targets in a row did not answer is given up.
+MAX_BAD_STARTS = 3
 # How long an untouched target is watched, at most, to see whether it changes its answer by itself.
 CONTROL_SECONDS = 60.0
 # Two answers of an untouched target this far apart must be the same: a clock in an answer shows here.
@@ -186,13 +188,16 @@ class _Line:
         if store is not None:
             store.before(OPEN, 0)
         try:
-            self._sock = connect(port, seconds)
+            self._sock = connect(port, self._left(seconds))
         except OSError as exc:
             if store is not None:
                 store.open_failed(exc, (time.monotonic_ns() - began) // 1000)
             raise
         if store is not None:
             self._conn = store.opened("TCPSocketConnection", False, (time.monotonic_ns() - began) // 1000)
+
+    def _left(self, seconds: float) -> float:
+        return max(0.01, min(seconds, self._until - time.monotonic()))
 
     def close(self) -> None:
         self._sock.close()
@@ -204,7 +209,7 @@ class _Line:
         if self._store is not None:
             self._store.before(SEND, self._conn, message)
         try:
-            self._sock.settimeout(self._seconds)
+            self._sock.settimeout(self._left(self._seconds))
             self._sock.sendall(message)
         except OSError as exc:
             if self._store is not None:
@@ -215,10 +220,11 @@ class _Line:
 
     def read(self, check: Check, known: bytes | None) -> bytes:
         """The answer to a message. Ends at once when it is the known one, else when nothing more comes."""
-        answer, wait = b"", self._seconds
+        # Known to have no answer: a short wait keeps the next message apart, as a target can need that.
+        answer, wait = b"", self._seconds if known != b"" else min(QUIET_SECONDS, self._seconds)
         while len(answer) < MAX_ANSWER_BYTES:
             # The known answer is here: only what has come already can make it another one.
-            over = known is not None and check.plain(answer) == known
+            over = bool(known) and check.plain(answer) == known
             began = time.monotonic_ns()
             try:
                 self._sock.settimeout(0.0 if over else max(0.0, min(wait, self._until - time.monotonic())))
@@ -289,7 +295,7 @@ def differs(check: Check, port: int, seconds: float, known: Answer, *, store: An
     while True:
         got = exchange(check, check.ask, port, seconds, known, store, until)
         said = compare(known, got)
-        if said == SAME or not left or stop():
+        if said == SAME or not left or stop() or time.monotonic() >= until:
             return said, got, wrong + (said != SAME)
         wrong += 1
         pause = time.monotonic() + left.pop(0)
@@ -305,7 +311,7 @@ def checked_facts(value: Any) -> dict[str, Any] | None:
     untried = value.get("messages_untried") if isinstance(value, dict) else None
     if not (isinstance(checks, dict) and isinstance(value.get("active"), bool) and isinstance(untried, int) and untried >= 0 and all(
             NAME_RE.fullmatch(name) and isinstance(facts, dict) and isinstance(facts.get("given_up"), str)
-            and all(isinstance(facts.get(count), int) and facts[count] >= 0 for count in ("asked", "found", "recovered", "starts_differ"))
+            and all(isinstance(facts.get(count), int) and facts[count] >= 0 for count in ("asked", "found", "recovered", "starts_differ", "bad_starts"))
             for name, facts in checks.items())):
         raise ValueError("the facts of the state checks are malformed")
     return value
@@ -322,6 +328,8 @@ def notes(facts: dict[str, Any] | None) -> list[str]:
             for name, item in facts["checks"].items()]
     said += [f"state check {name}: {item['starts_differ']} new targets gave another answer than the one before them. Data that a reset "
              "does not touch can be damaged" for name, item in facts["checks"].items() if item["starts_differ"]]
+    said += [f"state check {name}: {item['bad_starts']} new targets gave no usable answer to it, and it was not asked of them"
+             for name, item in facts["checks"].items() if item["bad_starts"]]
     if facts["messages_untried"]:
         count = facts["messages_untried"]
         said.append(f"state checks: {'at least ' if count >= MAX_UNTRIED else ''}{count} of the campaign's own messages were not tried before the first case. "
@@ -349,7 +357,12 @@ def baseline(check: Check, port: int, seconds: float, *, store: Any = None, setu
     """
     stored: Answer = ()
     if check.setup:
-        got = exchange(check, check.setup, port, seconds, setup, store, all_of_them=True)
+        got = None
+        for pause in (0.0, *PAUSES):
+            time.sleep(pause)
+            got = exchange(check, check.setup, port, seconds, setup, store, all_of_them=True)
+            if got is not None:
+                break
         if got is None:
             raise UnusableError("a new target takes no connection for it")
         stored = got
@@ -380,12 +393,16 @@ class Checks:
         self._finds = dict.fromkeys(self._checks, 0)
         # For how long an untouched target was seen to keep its answer.
         self._kept = dict.fromkeys(self._checks, 0.0)
-        # What a new target said when a check was given up for that.
+        # Checks that the target of now did not answer when it was new, with how many targets in a row did so. They wait for the
+        # next one.
+        self._bad_starts: dict[str, int] = {}
+        self._ready_at = 0.0  # when the target of now was prepared
+        # What a new target said when a check could not be used for that.
         self._refused: dict[str, Answer | None] = {}
         self.messages_untried = 0
         self._began, self._spent, self._lines = time.monotonic(), 0.0, 0
         self.facts: dict[str, dict[str, Any]] = {name: {
-            "asked": 0, "found": 0, "recovered": 0, "starts_differ": 0, "given_up": ""} for name in self._checks}
+            "asked": 0, "found": 0, "recovered": 0, "starts_differ": 0, "bad_starts": 0, "given_up": ""} for name in self._checks}
         write_checks(directory / CHECKS_NAME, checks, seconds)
 
     # ---- targets that got no case ----
@@ -428,19 +445,24 @@ class Checks:
         return (NoAnswerError if silent else qa_tools.QAToolError)("STATE_CHECK_UNUSABLE", f"The state check {name!r} cannot be used: {why}")
 
     def fresh(self, store: Any = None) -> None:
-        """Prepare a new target. A check that it does not answer is given up."""
+        """Prepare a new target. A check that it does not answer waits for the next one."""
         began, store = time.monotonic(), store or self._store
-        for name in self.active():
+        for name in [name for name, facts in self.facts.items() if not facts["given_up"]]:
             check, before = self._checks[name], self.known[name]
             try:
                 self._setup[name], self.known[name] = baseline(check, self._port, self._seconds, store=store, setup=self._setup[name], known=before)
             except UnusableError as exc:
                 self._refused[name] = exc.answer
-                self.give_up(name, str(exc))
+                bad = self._bad_starts[name] = self._bad_starts.get(name, 0) + 1
+                self.facts[name]["bad_starts"] += 1
+                if bad >= MAX_BAD_STARTS or (exc.answer is not None and exc.answer[-1]):
+                    self.give_up(name, str(exc))
                 continue
+            self._bad_starts.pop(name, None)
             self.facts[name]["starts_differ"] += self.known[name] != before
         self._since.clear()
         self._cases = dict.fromkeys(self._checks, 0)
+        self._ready_at = time.monotonic()
         self._spent += time.monotonic() - began
 
     def give_up(self, name: str, why: str) -> None:
@@ -448,7 +470,8 @@ class Checks:
         print(f"--- state check {name} is given up: {why} ---", flush=True)
 
     def active(self) -> list[str]:
-        return [name for name, facts in self.facts.items() if not facts["given_up"]]
+        """The checks that can be asked of the target of now."""
+        return [name for name, facts in self.facts.items() if not facts["given_up"] and name not in self._bad_starts]
 
     # ---- between cases ----
 
@@ -510,10 +533,11 @@ class Checks:
     def untouched(self, name: str, said: str, got: Answer | None, age: float, stop: Callable[[], bool], store: Any) -> tuple[str, float]:
         """Compare a wrong answer with a new target, which fresh has just prepared: (result, seconds that it was watched).
 
-        same_damage: it gives the wrong answer too. by_itself: it does so after some time. kept: it does not.
+        same_damage: it gives the wrong answer too. by_itself: it does so after some time. kept: it does not. not_compared: it
+        cannot be asked, or no longer.
         age: how old the target with the wrong answer was.
         """
-        if self.facts[name]["given_up"]:
+        if name not in self.active():
             refused = self._refused.get(name)
             same = refused is not None and (not refused[-1] if said == NO_ANSWER else refused == got)
             return ("same_damage" if same else "not_compared"), 0.0
@@ -521,12 +545,13 @@ class Checks:
             return "same_damage", 0.0
         need = min(age, CONTROL_SECONDS)
         if self._kept[name] < need:
-            began = time.monotonic()
-            while time.monotonic() - began < need:
+            while time.monotonic() - self._ready_at < need:  # one wait is enough for all checks
                 if stop():
                     return "kept", round(self._kept[name], 1)
                 time.sleep(0.02)
-            now, _got, _wrong = differs(self._checks[name], self._port, self._seconds, self.known[name], store=store, stop=stop)
+            now, _got, wrong = differs(self._checks[name], self._port, self._seconds, self.known[name], store=store, stop=stop)
+            if now == NOT_REACHED or 0 < wrong <= len(PAUSES) and now != SAME:
+                return "not_compared", 0.0  # it ended, or a stop came before it was asked often enough
             if now != SAME:
                 return "by_itself", round(need, 1)
             self._kept[name] = need

@@ -314,7 +314,8 @@ class TargetWatch:
         self._look = 0.0
         self._sending, self._sent_at = False, 0.0
         # Whether any target of this session answered. After a hang, the next value often hangs the new target at once.
-        self._answers = False
+        # Whether a target of this job ever answered: anything, and a case.
+        self._answers = self._cases_answered = False
         state = client.state()
         self._settings = state["container"]["settings"]
         # The values that hang the target, over all jobs of the campaign. None: --target-signal-off hang-skip.
@@ -364,7 +365,7 @@ class TargetWatch:
                 raise
             raise qa_tools.QAToolError("TARGET_ENDED_EARLY", f"{qa_protocol_findings.end_words(end_of(state['end'])[0])}, before the first case. "
                                        f"SPT noticed it when it asked the state checks: {exc}") from exc
-        self._heard()
+        self._proved_alive()
 
     def install(self) -> None:
         """Take the places in boofuzz's Session where a case starts, was sent, and where it restarts its target."""
@@ -411,21 +412,21 @@ class TargetWatch:
             self.hangs.answered(qa_protocol_findings.changed_values(case[1]))
             self._answered_case = case
             self._answered_since += 1
-        self._silent.clear()
+        self._cases_answered = True
         self._heard()
 
     def _proved_alive(self) -> None:
-        """A state check had an answer, so no case until now hung the target."""
-        if self.hangs is not None and self._answered_case is not None and self._unanswered is None:
-            self.hangs.clear(qa_protocol_findings.changed_values(self._answered_case[1]))
-        self._answered_case = None
-        self._silent.clear()
-        self._heard()
-
-    def _heard(self) -> None:
-        """The target answered, a case or a state check."""
+        """A state check had an answer. That says nothing of cases that used to be answered: a part of the target can hang."""
         self._answers = self._answered_ever = True
         self._mute = False
+        if not self._cases_answered:
+            self._heard()
+
+    def _heard(self) -> None:
+        """The target answered, so no case until now hung it."""
+        self._answers = self._answered_ever = True
+        self._mute = False
+        self._silent.clear()
         self._late = 0
         self._unanswered = None
         self._silent_cases, self._last_byte = 0, time.monotonic()
@@ -444,7 +445,7 @@ class TargetWatch:
                     now = time.monotonic()
                 silence = self._settings["silence_seconds"]
                 if (not self._ended and silence and self._answers and self._silent_cases >= SILENT_CASES
-                        and now - self._last_byte >= silence and not self._lives()):
+                        and now - self._last_byte >= silence and (self._cases_answered or not self._lives())):
                     self._late += 1
                     if self._answered_since >= qa_protocol_hangs.FIELD_ANSWERS:
                         self._hangs_in_row = 0
@@ -464,6 +465,8 @@ class TargetWatch:
                     since = self._start
                     if self.checks is not None and not self._mute:
                         self._ask(self.checks.due(True))
+                    if self._mute and not self._ended:
+                        self._count_silence()  # nothing else would tell of it once this target is gone
                     if self._start == since:  # else a wrong answer had it replaced already
                         self._replace(self._ended or "schedule")
             self._no_connect_since = 0.0
@@ -603,7 +606,7 @@ class TargetWatch:
         if self.checks is not None:
             self.checks.fresh()
             if self.checks.active():
-                self._heard()
+                self._proved_alive()
 
     def _count_previous(self) -> None:
         """Count the end of the last target if it ended just before SPT could replace it."""
@@ -624,7 +627,7 @@ class TargetWatch:
     # ---- the state of a target that lives ----
 
     def _lives(self) -> bool:
-        """Whether a target that leaves the cases without an answer still answers a known-good request."""
+        """Whether a target that never answered a case still answers a known-good request."""
         if self.checks is None or not self.checks.alive():
             return False
         self._proved_alive()
@@ -688,7 +691,7 @@ class TargetWatch:
             if self._store is not None:
                 tape.play(self._store)
             if checks.active():
-                self._heard()
+                self._proved_alive()
 
     def _count_damage(self, wrong: dict[str, tuple[str, Any]], before: dict[str, tuple[Any, int]],
                       results: dict[str, tuple[str, float]], age: float) -> None:
@@ -717,6 +720,9 @@ class TargetWatch:
 
     def finish(self, stopped: bool) -> None:
         """Ask once more at the end of the session, for the cases since the last time."""
-        if self.checks is None or self._ended or self._mute or not self._cases:
+        if self.checks is None or self._ended or not self._cases:
             return
-        self._ask(self.checks.due(True), last=stopped)
+        if not self._mute:
+            self._ask(self.checks.due(True), last=stopped)
+        if self._mute and not self._ended and not stopped:
+            self._count_silence()

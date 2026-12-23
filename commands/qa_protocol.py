@@ -823,6 +823,7 @@ def _normal_messages(session: Any, boofuzz: Any) -> Iterator[tuple[str, Callable
             target.set_fuzz_data_logger(quiet)
             try:
                 target.open()
+                session._pre_send(target)  # as before each case: it can hold a login
                 context = MutationContext(message_path=path, mutations={})
                 for edge in path:
                     node = session.nodes[edge.dst]

@@ -178,13 +178,14 @@
           "description": "By the name of the check.",
           "additionalProperties": {
             "type": "object",
-            "required": ["asked", "found", "recovered", "starts_differ", "given_up"],
+            "required": ["asked", "found", "recovered", "starts_differ", "bad_starts", "given_up"],
             "additionalProperties": false,
             "properties": {
               "asked": { "type": "integer", "minimum": 0, "description": "How often it was asked between cases." },
               "found": { "type": "integer", "minimum": 0, "description": "How often its answer stayed wrong and that counted as damage." },
               "recovered": { "type": "integer", "minimum": 0, "description": "How often a wrong answer was right when it was asked again." },
               "starts_differ": { "type": "integer", "minimum": 0, "description": "How often a new target gave another answer than the one before it did when it was new." },
+              "bad_starts": { "type": "integer", "minimum": 0, "description": "How many new targets gave no usable answer to it. It was not asked of them." },
               "given_up": { "type": "string", "description": "Why it was not asked any more, or empty." }
             }
           }

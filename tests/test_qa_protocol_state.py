@@ -14,6 +14,7 @@ import re
 import socket
 import sys
 import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -375,14 +376,94 @@ def test_a_new_target_with_another_start_value_is_no_damage(tmp_path, target):
     assert job.ends() == [] and job.client.asked == ["schedule"] * 3 and job.facts()["starts_differ"] == 3
 
 
-def test_a_check_that_a_new_target_does_not_answer_is_given_up(tmp_path, target):
-    job = Checked(tmp_path, target, reset_seconds=50)
-    target.at_start = lambda server: setattr(server, "answer", lambda _: None)
+@pytest.mark.parametrize("bad", [1, 3])
+def test_a_check_that_new_targets_do_not_answer_waits_for_the_next_one(tmp_path, target, bad):
+    job, starts = Checked(tmp_path, target, reset_seconds=50), itertools.count(1)
+    target.at_start = lambda server: setattr(server, "answer", (lambda _: None) if next(starts) <= bad else None)
+    for _ in range(5):
+        job.fuzz()
+        Clock.now += 60
+    assert job.ends() == [] and job.facts()["bad_starts"] == bad and ("gives no answer" in job.facts()["given_up"]) == (bad == 3)
+    assert job.checks.active() == ([] if bad == 3 else ["flag"])
+
+
+def test_cases_that_all_stay_silent_are_a_hang_also_when_a_check_has_answers(tmp_path, target):
+    """A lock that only writers take: the known-good read still works."""
+    job = Checked(tmp_path, target, silence_seconds=30)
     job.fuzz()
-    Clock.now += 60
+    for _ in range(13):
+        job.fuzz(reply=b"")
+        Clock.now += 5
+    assert job.ends() == [("silent", 2, 11, 1)] and job.client.asked == ["not_answering"]
+
+
+@pytest.mark.parametrize("scheduled", [True, False])
+def test_a_hang_just_before_the_target_goes_is_not_lost(tmp_path, target, scheduled):
+    job = Checked(tmp_path, target, {**FLAG, "every": 100}, silence_seconds=30, reset_seconds=50)
     job.fuzz()
-    job.fuzz()
-    assert job.ends() == [] and "gives no answer" in job.facts()["given_up"]
+    job.fuzz(reply=b"", during=lambda: setattr(target, "answer", lambda _: None))
+    if scheduled:
+        Clock.now += 60
+        job.fuzz()
+    else:
+        job.watch.finish(False)
+    counts, _ = job.end()
+    assert [item["rule_id"] for item in report(tmp_path, counts)] == [qpf.NOT_ANSWERING_RULE]
+
+
+@pytest.mark.parametrize("last, result", [((qps.NOT_REACHED, None, 3), "not_compared"), ((qps.NO_ANSWER, (b"",), 1), "not_compared"),
+                                          ((qps.NO_ANSWER, (b"",), 3), "by_itself"), ((qps.SAME, (b"ready\n",), 1), "kept")])
+def test_a_new_target_that_ends_or_was_not_asked_often_enough_proves_nothing(tmp_path, monkeypatch, target, last, result):
+    checks = qps.Checks(qps.checked([FLAG]), target.port, 0.3, None, tmp_path)
+    checks.known["flag"] = (b"ready\n",)
+    monkeypatch.setattr(qps, "differs", lambda *_args, **_more: last)
+    assert checks.untouched("flag", qps.CHANGED, (b"broken\n",), 0.1, lambda: False, None)[0] == result
+
+
+def test_several_wrong_checks_share_one_wait(tmp_path, target):
+    names = [f"c{number}" for number in range(8)]
+    checks = qps.Checks(qps.checked([{**FLAG, "name": name} for name in names]), target.port, 0.3, None, tmp_path)
+    checks.first(iter(()))
+    checks.fresh()
+    began = time.monotonic()
+    assert {checks.untouched(name, qps.CHANGED, (b"broken\n",), 100, lambda: False, None)[0] for name in names} == {"kept"}
+    assert time.monotonic() - began < 8 * qps.CONTROL_SECONDS / 2
+
+
+def test_a_message_that_is_known_to_have_no_answer_is_kept_apart_from_the_next(tmp_path):
+    """This server takes what comes in one piece for one message."""
+    server, seen = socket.create_server(("127.0.0.1", 0)), []
+
+    def serve():
+        for _ in range(2):
+            conn, _ = server.accept()
+            with conn:
+                while data := conn.recv(100):
+                    seen.append(data)
+                    if data == b"GET\n":
+                        conn.sendall(b"ready\n")
+
+    threading.Thread(target=serve, daemon=True).start()
+    check, = qps.checked([{"name": "a", "ask": [b"HELLO\n", b"GET\n"]}])
+    known = qps.exchange(check, check.ask, server.getsockname()[1], 0.3)
+    assert known == (b"", b"ready\n") == qps.exchange(check, check.ask, server.getsockname()[1], 0.3, known) and seen == [b"HELLO\n", b"GET\n"] * 2
+    server.close()
+
+
+def test_the_last_time_ends_in_time_also_when_no_connection_is_taken(tmp_path, monkeypatch, target):
+    waits = []
+
+    def full(_port, seconds):
+        waits.append(seconds)
+        time.sleep(seconds)
+        raise TimeoutError
+
+    checks = qps.Checks(qps.checked([FLAG]), target.port, 5.0, None, tmp_path)
+    checks.known["flag"] = (b"ready\n",)
+    monkeypatch.setattr(qps, "connect", full)
+    monkeypatch.setattr(qps, "LAST_SECONDS", 0.3)
+    began = time.monotonic()
+    assert checks.ask(["flag"], lambda: True, last=True) == (False, {}) and time.monotonic() - began < 0.6 and len(waits) == 1
 
 
 # --------------------------------------------------------------------------------------------------
@@ -546,12 +627,13 @@ def test_a_new_target_whose_requests_come_from_a_tape_keeps_the_order_of_connect
 
 def test_the_facts_match_the_schema_and_a_person_can_read_them():
     schema = json.loads((ROOT / "schemas/protocol-campaign.schema.json").read_text(encoding="utf-8"))["properties"]["state_checks"]
-    item = {"asked": 3, "found": 1, "recovered": 0, "starts_differ": 2, "given_up": ""}
-    facts = {"active": True, "messages_untried": 4, "checks": {"flag": item, "old": {**item, "given_up": "it ages", "starts_differ": 0}}}
+    item = {"asked": 3, "found": 1, "recovered": 0, "starts_differ": 2, "bad_starts": 1, "given_up": ""}
+    facts = {"active": True, "messages_untried": 4, "checks": {"flag": item, "old": {**item, "given_up": "it ages", "starts_differ": 0, "bad_starts": 0}}}
     assert list(Draft7Validator(schema).iter_errors(facts)) == [] and qps.checked_facts(facts) == facts and qps.checked_facts(None) is None
     assert qps.notes(facts) == [
         "state check flag: asked 3 times, found damage 1 times", "state check old: given up after 3 times, because it ages",
         "state check flag: 2 new targets gave another answer than the one before them. Data that a reset does not touch can be damaged",
+        "state check flag: 1 new targets gave no usable answer to it, and it was not asked of them",
         "state checks: 4 of the campaign's own messages were not tried before the first case. If one of them changes an answer, a "
         "finding of a state check can be wrong"]
     assert "need a target in its own container" in qps.notes({"active": False, "messages_untried": 0, "checks": {}})[0] and qps.notes(None) == []
@@ -616,6 +698,30 @@ def test_a_replay_sends_all_that_led_to_the_damage_when_the_cases_alone_do_not_d
     damaged(world, b"ARM\n", b"B\n", b"SPOIL\n", first=3, last=3)
     (said,) = world.replay(keeper("SPOIL", ["ARM"]), attempts=1)
     assert (said["verdict"], said["needs"], said["damaged_by"]) == ("reproduced", "sequence", {"index": 3, "name": "m"})
+
+
+@pytest.mark.parametrize("probes", [True, False])
+def test_late_damage_is_the_work_of_the_last_case_and_not_of_a_request_of_spt(world, probes):  # noqa: F811
+    damaged(world, b"A\n", b"SPOIL\n", first=1, last=2)
+    job = world.job
+    if probes:  # SPT's requests between two cases have no case number
+        first = job.seq + 1
+        job.conn += 1
+        data = job.frame(qpr.OPEN, b'{"connection":"TCPSocketConnection"}')
+        data += job.frame(qpr.SEND, b"GET\n", traffic=qpr.PROBE, transferred=4, requested=4)
+        data += job.frame(qpr.RECV, SPOILT, traffic=qpr.PROBE, transferred=len(SPOILT), requested=100)
+        data += job.frame(qpr.CLOSE, b"{}")
+        job.add(data, first, 2, 2)
+        job.findings[0]["evidence"]["records"] = [job.ranges[2][0], job.seq]
+    act = keeper("LATE")
+
+    def late(server, line):
+        if line == "SPOIL":
+            threading.Timer(0.3, server.lines.append, ["LATE"]).start()
+        return act(server, line)
+
+    (said,) = world.replay(late, attempts=1, settle_seconds=0.6)
+    assert said["verdict"] == "reproduced" and said["damaged_by"] == {"index": 2, "name": "m"}
 
 
 def test_a_replay_against_a_sound_target_does_not_bring_it_back(world):  # noqa: F811
