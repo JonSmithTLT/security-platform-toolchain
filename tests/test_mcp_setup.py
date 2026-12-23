@@ -27,6 +27,7 @@ def home(tmp_path, monkeypatch):
 
 def options(home, **changes):
     return SimpleNamespace(**dict(dict(projects=str(home.parent / "code"), image="site/image:1", source_port=8801,
+                                       search_port=8803, exports=str(home.parent / "code"),
                                        new_token=False), **changes))
 
 
@@ -37,7 +38,7 @@ def test_the_token_is_private_and_kept_until_a_new_one_is_asked_for(home):
     assert json.loads((home / "headers.json").read_text()) == {"Authorization": f"Bearer {token.strip()}"}
     assert stat.S_IMODE(home.stat().st_mode) == 0o700
     for path in home.iterdir():
-        assert stat.S_IMODE(path.stat().st_mode) == 0o600, path.name
+        assert stat.S_IMODE(path.stat().st_mode) == (0o700 if path.name == "index" else 0o600), path.name
     first = (home / ".env").read_text()
     setup.configure(home, options(home))
     assert (home / "token").read_text() == token and (home / ".env").read_text() == first
@@ -63,6 +64,16 @@ def test_two_people_on_one_machine_get_their_own_servers(home, tmp_path):
         setup.configure(folder, options(home))
         names.add(re.search(r"SPT_NAME='(spt-mcp-\w+)'", (folder / ".env").read_text())[1])
     assert len(names) == 2
+
+
+def test_the_exports_folder_is_made_only_when_it_is_the_default(home, tmp_path, monkeypatch):
+    monkeypatch.setattr(setup.Path, "home", lambda: tmp_path)
+    with pytest.raises(setup.Failure, match="no folder"):
+        setup.configure(home, options(home, exports=str(tmp_path / "typo")))
+    assert not home.exists()
+    setup.configure(home, options(home, exports=None))
+    assert f"SPT_EXPORTS='{tmp_path / 'spt-exports'}'" in (home / ".env").read_text()
+    assert [stat.S_IMODE(folder.stat().st_mode) for folder in (tmp_path / "spt-exports", home / "index")] == [0o700, 0o700]
 
 
 def test_the_compose_file_restarts_and_confines_every_server():
@@ -274,6 +285,27 @@ def test_an_old_claude_entry_that_stays_is_said(home, tmp_path, monkeypatch, pro
         # Such as a file that root wrote.
         monkeypatch.setattr(setup, "claude_entries", lambda: (_ for _ in ()).throw(PermissionError(13, "Permission denied")))
         assert setup.claude(home, URLS) is False
+
+
+def test_an_own_entry_for_one_server_leaves_the_other_one_up_to_date(home, tmp_path, monkeypatch):
+    setup.configure(home, options(home))
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+    monkeypatch.setattr(setup.shutil, "which", lambda name: name)
+    both = {"spt-source": URLS["spt-source"], "spt-search": "http://127.0.0.1:8803/mcp"}
+    for own in both:
+        other, = set(both) - {own}
+        (tmp_path / "config.toml").write_text(f'[mcp_servers.{own}]\nurl = "http://mine"\n')
+        (tmp_path / ".claude.json").write_text(json.dumps({"mcpServers": {own: {"type": "http", "url": "http://mine"}}}))
+        commands = []
+        monkeypatch.setattr(setup.subprocess, "run",
+                            lambda command, **_: commands.append(command) or subprocess.CompletedProcess(command, 0, "", ""))
+        for client in (setup.codex, setup.claude):
+            with pytest.raises(setup.Failure, match=f"your own for {own}.*It does have {other}"):
+                client(home, both)
+        servers = tomllib.loads((tmp_path / "config.toml").read_text())["mcp_servers"]
+        assert servers[own] == {"url": "http://mine"} and servers[other]["url"] == both[other]
+        assert [command[5] for command in commands] == [other]
 
 
 def test_a_linked_codex_config_stays_a_link(home, tmp_path, monkeypatch):
