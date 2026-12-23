@@ -382,6 +382,20 @@ def test_every_research_tool_reaches_the_programs_that_it_names(tool, monkeypatc
     running(work)
 
 
+@pytest.mark.parametrize("tool, more", [
+    ("functions", {"offset": 0, "limit": 5}), ("defined_data", {"offset": 0, "limit": 5}),
+    ("struct_layout", {"name": "a"}), ("close_program", {})])
+def test_the_other_tools_know_only_the_programs_of_their_client(tool, more):
+    async def work(room):
+        await room.open("a", "/v1/a")
+        other = await room.open("b", "/v1/b")
+        assert code(await room.ask("a", tool, program_id=other, **more)) == "UNKNOWN_PROGRAM"
+        named = {"functions", "defined_data", "struct_layout", "close_program", "repositories", "browse", "programs", "open_program"}
+        # A new tool needs a call here or in the test above, and one in scripts/check_shared_reader.py.
+        assert set(room.shared.tools) == named | set(research.TOOLS)
+    running(work)
+
+
 def test_a_mistake_in_the_server_is_an_answer_too(monkeypatch, capsys):
     async def work(room):
         handle = await room.open("a", "/v1/a")
