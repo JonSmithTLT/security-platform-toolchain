@@ -255,7 +255,7 @@ def exchange(check: Check, messages: tuple[bytes, ...], port: int, seconds: floa
     """What a target answers to each of these messages, on one connection. None when it takes no connection.
 
     The parts that the check ignores are left out. A message that could not be sent has no answer.
-    all_of_them: send the next message also when a known answer did not come.
+    all_of_them: send the next message also when a known answer did not come. HandshakeTimeoutError when none could be sent.
     """
     before = store.traffic if store is not None else 0
     line, parts = None, []  # type: _Line | None, list[bytes]
@@ -265,7 +265,9 @@ def exchange(check: Check, messages: tuple[bytes, ...], port: int, seconds: floa
         try:
             line = _Line(port, seconds, store, until, transport)
         except HandshakeTimeoutError:  # it took the connection, as a TCP server that hangs does
-            return None if all_of_them else (b"",) * len(messages)  # the setup is tried again
+            if all_of_them:
+                raise  # nothing was stored
+            return (b"",) * len(messages)
         except OSError:
             return None
         for number, message in enumerate(messages):
@@ -365,14 +367,17 @@ def baseline(check: Check, port: int, seconds: float, *, store: Any = None, setu
     """
     stored: Answer = ()
     if check.setup:
-        got = None
+        got, said = None, None  # type: Answer | None, Answer | None
         for pause in (0.0, *PAUSES):
             time.sleep(pause)
-            got = exchange(check, check.setup, port, seconds, setup, store, transport=transport, all_of_them=True)
+            try:
+                got = exchange(check, check.setup, port, seconds, setup, store, transport=transport, all_of_them=True)
+            except HandshakeTimeoutError:
+                said = (b"",)  # it is there and silent
             if got is not None:
                 break
         if got is None:
-            raise UnusableError("a new target takes no connection for it")
+            raise UnusableError("a new target takes no connection for it", said)
         stored = got
     answer = None
     for pause in (0.0, *PAUSES):  # a new target can be busy
