@@ -28,6 +28,7 @@ import qa_protocol_findings as qpf  # noqa: E402
 import qa_protocol_handshake as handshake  # noqa: E402
 import qa_protocol_record as qpr  # noqa: E402
 import qa_protocol_target as qpt  # noqa: E402
+import qa_protocol_transport as qpx  # noqa: E402
 import qa_protocol_watch as qpw  # noqa: E402
 import qa_tools  # noqa: E402
 from test_qa_protocol_record import CLEAN, Job, failing, frames, parts, records, saved  # noqa: E402
@@ -312,7 +313,8 @@ def test_a_job_without_a_container_writes_the_same_state_as_before(tmp_path):
 class Client:
     """What TargetClient tells the watch, set by the test."""
 
-    def __init__(self, **settings):
+    def __init__(self, *, transport=qpx.TCP, **settings):
+        self.transport = transport
         self.settings = {"reset_seconds": 0, "ready_seconds": 60, "stop_seconds": 10, "silence_seconds": 0, **settings}
         self.number, self.exit, self.previous, self.asked, self.gone = 1, None, None, [], False
         self.start_seconds = 0.0
@@ -372,6 +374,7 @@ class Watched(Held):
 
         session._fuzz_data_logger = types.SimpleNamespace(log_fail=log_fail)
         session._fuzz_current_case, session.transmit_fuzz = self._run_case, self._transmit
+        session.transmit_normal = lambda: None
         session._check_for_passively_detected_failures = lambda target, failure_already_detected=False: self._checks()
         session._restart_target = pause
         if watch:

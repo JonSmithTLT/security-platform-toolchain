@@ -1,7 +1,9 @@
 # Ask an agent about a committed source change
 
 Use `search_source` for exact spellings, paths and line citations. It works
-without a graph or model. In the example two files define `meter_report`.
+without a graph or model. For what changes a C field, under which conditions
+and through which calls, the same server has [`trace_source`](source-trace.md).
+In the example two files define `meter_report`.
 The task is to identify the changed call in `src/meter.c` and suggest a
 test that distinguishes the two versions.
 
@@ -28,7 +30,8 @@ already has the server. For them, use
 
 ```bash
 set -euo pipefail
-git archive HEAD -- commands/source_mcp.py docs/tasks/source-agent.md |
+git archive HEAD -- commands/source_mcp.py commands/source_c.py commands/source_index.py \
+    commands/source_trace.py docs/tasks/source-agent.md docs/tasks/source-trace.md |
     tar -x -C "$delivery"
 lock=$(python3.11 -B -S - <<'PY'
 from commands.ghidra_reader import profile
@@ -105,8 +108,8 @@ async def inspect(commit, callee):
     server = StdioServerParameters(command=sys.executable, args=args)
     async with stdio_client(server) as (rx, tx), ClientSession(rx, tx) as client:
         await client.initialize()
-        tool, = (await client.list_tools()).tools
-        assert tool.name == "search_source" and tool.annotations.readOnlyHint
+        tool, tracer = (await client.list_tools()).tools
+        assert tool.name == "search_source" and tracer.name == "trace_source" and tool.annotations.readOnlyHint
 
         async def lookup(**request):
             answer = await client.call_tool(tool.name, arguments=request)
@@ -187,9 +190,11 @@ claiming that the test passed.
    a time. `SEARCH_BUSY` means the prior scan is still finishing.
 4. Cite repository, commit, path, blob and one-based line for each claim.
    For scope, limits and error recovery see the [reader guide](source-search.md).
-   When callers or test impact matter, search the names and reopen each
-   cited line. SPT has [no call graph](../../KNOWN_LIMITATIONS.md#no-call-graph),
-   so a text match does not prove a call. Search the test directory too.
+   For a C field, function or condition, use [`trace_source`](source-trace.md)
+   first. It finds uses through pointers and macros that a name search misses.
+   For other languages or test impact, search the names and reopen each
+   cited line. SPT has [no call graph](../../KNOWN_LIMITATIONS.md#no-call-graph)
+   for those, so a text match does not prove a call. Search the test directory too.
    Report the literal evidence and the remaining question. Keep suggested
    tests distinct from tests found and tests run.
 

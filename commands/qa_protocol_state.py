@@ -11,10 +11,10 @@ answer that an untouched target changes by itself.
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import re
-import socket
 import time
 from collections.abc import Callable, Iterable
 from pathlib import Path
@@ -22,6 +22,7 @@ from typing import Any, NamedTuple
 
 import qa_tools
 from qa_protocol_record import OPEN, PROBE, SEND, open_regular
+from qa_protocol_transport import CONNECTION_CLASSES, READ_SECONDS, TCP, HandshakeTimeoutError, Transport, hang_up, refused, wait_until_read
 
 HOST = "127.0.0.1"
 # What a job keeps of its checks, next to the boofuzz database: the messages, and each answer that was another one.
@@ -177,44 +178,43 @@ class Tape:
         self._calls.clear()
 
 
-def connect(port: int, seconds: float) -> socket.socket:
-    """A connection of SPT's own to the target. The one place that knows how the target is reached."""
-    return socket.create_connection((HOST, port), timeout=seconds)
-
-
 class _Line:
     """One connection of SPT's own to the target. What goes over it is recorded as a probe."""
 
-    def __init__(self, port: int, seconds: float, store: Any, until: float) -> None:
+    def __init__(self, port: int, seconds: float, store: Any, until: float, transport: Transport) -> None:
+        self._port, self._udp = port, transport.name == "udp"
         self._store, self._seconds, self._until, self._conn = store, seconds, until, 0
         began = time.monotonic_ns()
         if store is not None:
             store.before(OPEN, 0)
         try:
-            self._sock = connect(port, self._left(seconds))
+            self._sock = transport.connect(HOST, port, self._left(transport.patience(seconds)), opened=OWN_PORTS.add)
         except OSError as exc:
             if store is not None:
                 store.open_failed(exc, (time.monotonic_ns() - began) // 1000)
             raise
-        OWN_PORTS.add(self._sock.getsockname()[1])
         if store is not None:
-            self._conn = store.opened("TCPSocketConnection", False, (time.monotonic_ns() - began) // 1000)
+            self._conn = store.opened(CONNECTION_CLASSES[transport.name], False, (time.monotonic_ns() - began) // 1000)
 
     def _left(self, seconds: float) -> float:
         return max(0.01, min(seconds, self._until - time.monotonic()))
 
     def close(self) -> None:
-        self._sock.close()
+        hang_up(self._sock)
         if self._store is not None:
             self._store.closed(self._conn)
 
     def send(self, message: bytes) -> None:
+        if self._udp:
+            wait_until_read(self._port, self._left(READ_SECONDS))  # else it could be lost behind the cases
         began = time.monotonic_ns()
         if self._store is not None:
             self._store.before(SEND, self._conn, message)
         try:
             self._sock.settimeout(self._left(self._seconds))
             self._sock.sendall(message)
+            if self._udp and refused(self._sock, self._port, True):
+                raise ConnectionRefusedError(errno.ECONNREFUSED, "the datagram was refused")
         except OSError as exc:
             if self._store is not None:
                 self._store.io_error(self._conn, "send", exc, message, None, (time.monotonic_ns() - began) // 1000)
@@ -251,11 +251,11 @@ Answer = tuple[bytes, ...]
 
 
 def exchange(check: Check, messages: tuple[bytes, ...], port: int, seconds: float, known: Answer | None = None,
-             store: Any = None, until: float = float("inf"), *, all_of_them: bool = False) -> Answer | None:
+             store: Any = None, until: float = float("inf"), transport: Transport = TCP, *, all_of_them: bool = False) -> Answer | None:
     """What a target answers to each of these messages, on one connection. None when it takes no connection.
 
     The parts that the check ignores are left out. A message that could not be sent has no answer.
-    all_of_them: send the next message also when a known answer did not come.
+    all_of_them: send the next message also when a known answer did not come. HandshakeTimeoutError when none could be sent.
     """
     before = store.traffic if store is not None else 0
     line, parts = None, []  # type: _Line | None, list[bytes]
@@ -263,10 +263,16 @@ def exchange(check: Check, messages: tuple[bytes, ...], port: int, seconds: floa
         if store is not None:
             store.traffic = PROBE
         try:
-            line = _Line(port, seconds, store, until)
+            line = _Line(port, seconds, store, until, transport)
+        except HandshakeTimeoutError:  # it took the connection, as a TCP server that hangs does
+            if all_of_them:
+                raise  # nothing was stored
+            return (b"",) * len(messages)
         except OSError:
             return None
         for number, message in enumerate(messages):
+            if time.monotonic() >= until:
+                break
             try:
                 line.send(message)
             except OSError:
@@ -292,12 +298,12 @@ def compare(known: Answer, got: Answer | None) -> str:
 
 
 def differs(check: Check, port: int, seconds: float, known: Answer, *, store: Any = None, pauses: Iterable[float] = PAUSES,
-            stop: Callable[[], bool] = lambda: False, until: float = float("inf")) -> tuple[str, Answer | None, int]:
+            stop: Callable[[], bool] = lambda: False, until: float = float("inf"), transport: Transport = TCP) -> tuple[str, Answer | None, int]:
     """Ask until the known answer comes or was missed often enough: (what came last, the answer, how many were wrong)."""
     left = list(pauses)
     wrong = 0
     while True:
-        got = exchange(check, check.ask, port, seconds, known, store, until)
+        got = exchange(check, check.ask, port, seconds, known, store, until, transport)
         said = compare(known, got)
         if said == SAME or not left or stop() or time.monotonic() >= until:
             return said, got, wrong + (said != SAME)
@@ -354,26 +360,30 @@ class NoAnswerError(qa_tools.QAToolError):
 
 
 def baseline(check: Check, port: int, seconds: float, *, store: Any = None, setup: Answer | None = None,
-             known: Answer | None = None) -> tuple[Answer, Answer]:
+             known: Answer | None = None, transport: Transport = TCP) -> tuple[Answer, Answer]:
     """Prepare a target that got no case yet: (what it answers to setup, what it answers to ask), or UnusableError.
 
     setup, known: what a target before it answered. They only save time.
     """
     stored: Answer = ()
     if check.setup:
-        got = None
+        got, said = None, None  # type: Answer | None, Answer | None
         for pause in (0.0, *PAUSES):
             time.sleep(pause)
-            got = exchange(check, check.setup, port, seconds, setup, store, all_of_them=True)
+            said = None
+            try:
+                got = exchange(check, check.setup, port, seconds, setup, store, transport=transport, all_of_them=True)
+            except HandshakeTimeoutError:
+                said = (b"",)  # it is there and silent
             if got is not None:
                 break
         if got is None:
-            raise UnusableError("a new target takes no connection for it")
+            raise UnusableError("a new target takes no connection for it", said)
         stored = got
     answer = None
     for pause in (0.0, *PAUSES):  # a new target can be busy
         time.sleep(pause)
-        answer = exchange(check, check.ask, port, seconds, known, store)
+        answer = exchange(check, check.ask, port, seconds, known, store, transport=transport)
         if answer is not None and answer[-1]:
             break
     if answer is None or not answer[-1]:
@@ -386,9 +396,10 @@ def baseline(check: Check, port: int, seconds: float, *, store: Any = None, setu
 class Checks:
     """The checks of one session: what the target of now should answer, when to ask, and what came of it."""
 
-    def __init__(self, checks: list[Check], port: int, seconds: float, store: Any, directory: Path) -> None:
+    def __init__(self, checks: list[Check], port: int, seconds: float, store: Any, directory: Path,
+                 transport: Transport = TCP) -> None:
         self._checks = {check.name: check for check in checks}
-        self._port, self._seconds, self._store, self._dir = port, seconds, store, directory
+        self._port, self._seconds, self._store, self._dir, self._transport = port, seconds, store, directory, transport
         self._setup: dict[str, Answer] = {}
         self.known: dict[str, Answer] = {}
         # Since its last good answer: the first case, as (index, name), and how many.
@@ -420,7 +431,7 @@ class Checks:
         """
         for name, check in self._checks.items():
             try:
-                self._setup[name], self.known[name] = baseline(check, self._port, self._seconds, store=self._store)
+                self._setup[name], self.known[name] = baseline(check, self._port, self._seconds, store=self._store, transport=self._transport)
             except UnusableError as exc:
                 raise self._refusal(name, str(exc), exc.answer is None or not exc.answer[-1]) from exc
         time.sleep(CLOCK_SECONDS)
@@ -439,7 +450,7 @@ class Checks:
 
     def _all_same(self, problem: str) -> None:
         for name, check in self._checks.items():
-            said, got, _wrong = differs(check, self._port, self._seconds, self.known[name], store=self._store)
+            said, got, _wrong = differs(check, self._port, self._seconds, self.known[name], store=self._store, transport=self._transport)
             if said != SAME:
                 self.note(name, said, got, "refused")
                 raise self._refusal(name, problem if said == CHANGED else f"{problem} (here no answer came)", said != CHANGED)
@@ -454,7 +465,8 @@ class Checks:
         for name in [name for name, facts in self.facts.items() if not facts["given_up"]]:
             check, before = self._checks[name], self.known[name]
             try:
-                self._setup[name], self.known[name] = baseline(check, self._port, self._seconds, store=store, setup=self._setup[name], known=before)
+                self._setup[name], self.known[name] = baseline(check, self._port, self._seconds, store=store, setup=self._setup[name], known=before,
+                                                                    transport=self._transport)
             except UnusableError as exc:
                 self._refused[name] = exc.answer
                 bad = self._bad_starts[name] = self._bad_starts.get(name, 0) + 1
@@ -505,7 +517,8 @@ class Checks:
         for name in (*names, *names[:1]):
             if stop():
                 return False
-            got = exchange(self._checks[name], self._checks[name].ask, self._port, self._seconds, self.known[name], self._store)
+            got = exchange(self._checks[name], self._checks[name].ask, self._port, self._seconds, self.known[name], self._store,
+                           transport=self._transport)
             if got is not None and any(got):
                 return True
         return False
@@ -519,7 +532,8 @@ class Checks:
         until, pauses = (began + LAST_SECONDS, PAUSES[:1]) if last else (float("inf"), PAUSES)
         for name in names:
             said, got, missed = differs(self._checks[name], self._port, min(self._seconds, LAST_SECONDS) if last else self._seconds, self.known[name],
-                                        store=self._store, pauses=pauses, stop=(lambda: False) if last else stop, until=until)
+                                        store=self._store, pauses=pauses, stop=(lambda: False) if last else stop, until=until,
+                                        transport=self._transport)
             if said != SAME and time.monotonic() >= until:
                 break  # what came may be only a part
             heard = heard or (got is not None and any(got))
@@ -555,7 +569,8 @@ class Checks:
                 if stop():
                     return "kept", round(self._kept[name], 1)
                 time.sleep(0.02)
-            now, _got, wrong = differs(self._checks[name], self._port, self._seconds, self.known[name], store=store, stop=stop)
+            now, _got, wrong = differs(self._checks[name], self._port, self._seconds, self.known[name], store=store, stop=stop,
+                                       transport=self._transport)
             if now == NOT_REACHED or 0 < wrong <= len(PAUSES) and now != SAME:
                 return "not_compared", 0.0  # it ended, or a stop came before it was asked often enough
             if now != SAME:

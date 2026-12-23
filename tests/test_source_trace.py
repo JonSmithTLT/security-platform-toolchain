@@ -1,0 +1,916 @@
+"""Trace C fields without a build: the fixture's answer key, small projects with one trap each, and the call itself."""
+
+import json
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import pytest
+from jsonschema import Draft7Validator
+
+from commands import source_index, source_mcp, source_trace
+from scripts import source_sample as sample
+from tests.test_source_graph_fixture import KEY, builder, compile_db, evaluate
+
+
+ROOT = Path(__file__).resolve().parents[1]
+OUTPUT = Draft7Validator(source_mcp.TRACE_OUTPUT)
+INPUT = Draft7Validator(source_mcp.TRACE_INPUT)
+
+
+@pytest.fixture(autouse=True)
+def forget():
+    source_trace._projects.clear()
+    yield
+    source_trace._projects.clear()
+
+
+@pytest.fixture(scope="module")
+def fixture(tmp_path_factory):
+    root = tmp_path_factory.mktemp("graph") / "fx"
+    return root, builder.build(root)["main"][-1]
+
+
+def project(folder, files):
+    """Commit a small project. Return its root and commit."""
+    folder.mkdir()
+    sample.git(folder, "init", "-q", "-b", "main")
+    for name, text in files.items():
+        path = folder / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(text if type(text) is bytes else text.encode())
+    sample.git(folder, "add", "-A")
+    sample.git(folder, "commit", "-qm", "one")
+    return folder, sample.git(folder, "rev-parse", "HEAD")
+
+
+def trace(where, **request):
+    """Ask once, and check that the answer has the shape the agent server promises."""
+    root, commit = where
+    reply = source_trace.trace_source(root, commit, repository="app", **request)
+    OUTPUT.validate(reply)
+    return reply
+
+
+def result(where, **request):
+    reply = trace(where, **request)
+    assert reply["error"] is None, reply["error"]
+    return reply["result"]
+
+
+def places(answer):
+    return [site["at"] for site in answer["sites"]]
+
+
+# ---------------------------------------------------------------- the answer key
+
+
+def score(index, config="all"):
+    rows, labels, paths = [], [], []
+    for path, found in index.rows.items():
+        for row in found:
+            if not row.sure or path.replace("[", ".").split(".")[0] not in KEY["globals"]:
+                continue
+            access, guards = row.access, row.access.guards
+            entry = {"file": row.path, "line": row.line, "path": path, "kind": row.kind, "method": row.method,
+                     "function": row.function.name}
+            if row.kind == "rmw":
+                entry["op"] = {"++": "inc", "--": "dec"}.get(access.op, "compound")
+            if guards:
+                kind, text, line, _, _ = row.function.guards[guards[-1]]
+                entry["guard"] = {"kind": kind, "text": text, "line": line}
+            rows.append(entry)
+    for key, fields in index.keys.items():
+        labels += [{"key": key, "path": path} for path in fields]
+    for wanted in KEY["call_paths"]:
+        site = wanted["site"]
+        name = next(row.function.name for row in index.rows[site["path"]] if row.line == site["line"])
+        for chain in index.routes((name, site["file"]))[0]:
+            hops = [{"function": hop[0]} if at is None else
+                    {"function": hop[0], "edge": "indirect" if pointer else "direct", "line": int(at.split(":")[1])}
+                    for hop, at, pointer in chain]
+            paths.append({"site": site, "chain": hops})
+    return rows, labels, paths
+
+
+def test_every_row_of_the_answer_key_without_a_build(fixture, tmp_path):
+    trace(fixture, name="g_link")
+    index = next(iter(source_trace._projects.values())).index
+    assert index.build is None
+    rows, labels, paths = score(index)
+    assert len(rows) == len(KEY["rows"])
+    sites = {(row["file"], row["line"], row["path"]): row for row in KEY["rows"]}
+    for row in rows:
+        known = sites[row["file"], row["line"], row["path"]]
+        assert {name: row.get(name) for name in ("kind", "op", "method", "function", "guard")} == {
+            name: known.get(name) for name in ("kind", "op", "method", "function", "guard")}, known
+    assert {(item["key"], item["path"]) for item in labels} == {(item["key"], item["path"]) for item in KEY["labels"]}
+    for wanted in KEY["call_paths"]:
+        assert any(path["site"] == wanted["site"] and
+                   [hop["function"] for hop in path["chain"]] == [hop["function"] for hop in wanted["chain"]]
+                   for path in paths), wanted
+    # The fixture's own evaluator agrees.
+    (tmp_path / "rows.json").write_text(json.dumps({"rows": rows, "labels": labels}))
+    done = subprocess.run([sys.executable, evaluate.__file__, str(tmp_path / "rows.json")], capture_output=True,
+                          text=True, check=True, timeout=60)
+    marks = json.loads(done.stdout)
+    assert marks["precision"] == marks["recall"] == 1.0
+
+
+def test_a_counter_in_a_submodule_is_followed_to_the_pinned_commit(fixture):
+    answer = result(fixture, name="TALLY.misses", kinds="changes")
+    field, = answer["fields"]
+    assert field["name"] == "g_tally.cache.misses" and field["declared"].startswith("lib/tally/include/")
+    assert answer["sites"] and all(site["kind"] == "rmw" for site in answer["sites"])
+    module, = answer["coverage"]["submodules"]
+    assert module["searched"] and module["path"] == "lib/tally"
+    inside = result(fixture, name="g_tally.calls", kinds="all")
+    assert any(site.get("submodule") == "lib/tally" for site in inside["sites"])
+
+
+def test_a_missing_submodule_is_a_gap_and_is_looked_for_again(fixture, tmp_path, monkeypatch):
+    root, commit = fixture
+    alone = tmp_path / "alone"
+    subprocess.run(["git", "clone", "-q", str(root), str(alone)], check=True, timeout=60)
+    reply = trace((alone, commit), name="g_link.stats.errors")
+    assert reply["status"] == "ok"
+    assert {"why": "this submodule could not be read", "at": ["lib/tally"]} in reply["result"]["gaps"]
+    # Once it is there, the same call sees it, without a restart.
+    monkeypatch.setattr(source_trace, "RECHECK", 0)
+    source_trace._projects.clear()
+    trace((alone, commit), name="g_link.stats.errors")
+    shutil.copytree(root / "lib/tally", alone / "lib/tally", dirs_exist_ok=True)
+    if (alone / "lib/tally/.git").is_file():
+        shutil.rmtree(alone / "lib/tally")
+        subprocess.run(["git", "clone", "-q", str(root / "lib/tally"), str(alone / "lib/tally")], check=True, timeout=60)
+    time.sleep(0.01)
+    assert trace((alone, commit), name="g_link.stats.errors")["result"]["gaps"] == []
+
+
+def test_a_compile_database_only_adds_to_the_answer(fixture, tmp_path):
+    root, commit = fixture
+    before = result(fixture, name="g_link.stats.traced", kinds="all")
+    assert before["coverage"]["build"] == "not used" and not any("built" in site for site in before["sites"])
+    copied = tmp_path / "copy"
+    shutil.copytree(root, copied, symlinks=True)
+    for config, built in (("base", False), ("trace", True)):
+        compile_db.main([str(copied), "--config", config])
+        after = result((copied, commit), name="g_link.stats.traced", kinds="all")
+        assert after["coverage"]["build"] == "used"
+        assert places(after) == places(before)
+        assert {site["built"] for site in after["sites"] if site["kind"] == "rmw"} == {built}
+    for bad in (b"{", b"[1]", b"[]", b"\xff", b"[" * 100_000):
+        (copied / "compile_commands.json").write_bytes(bad)
+        after = result((copied, commit), name="g_link.stats.traced", kinds="all")
+        assert after["coverage"]["build"] == "not used" and places(after) == places(before)
+        assert "compile_commands.json" in after["coverage"]["build_problem"] and after["gaps"] == before["gaps"]
+
+
+# ---------------------------------------------------------------- the questions people ask
+
+
+STATS = """\
+struct rx_stats { unsigned long seen, dropped, bad_len; };
+struct port { int up; struct rx_stats rx; };
+extern struct port g_port;
+void rx(struct port *p, const unsigned char *data, int len);
+#define COUNT(field) (g_port.rx.field++)
+"""
+CODE = """\
+#include <stdio.h>
+#include <string.h>
+#include "stats.h"
+
+struct port g_port;
+
+static int check(int len)
+{
+    if (len > 1500)
+        return -2;
+    return 0;
+}
+
+void rx(struct port *p, const unsigned char *data, int len)
+{
+    int err;
+
+    p->rx.seen++;
+    if (!p->up)
+        goto drop;
+    err = check(len);
+    if (err != 0) {
+        COUNT(bad_len);
+        goto drop;
+    }
+    return;
+drop:
+    p->rx.dropped++;
+}
+
+void reset(void)
+{
+    memset(&g_port, 0, sizeof(g_port));
+}
+
+void dump(void)
+{
+    printf("{\\"RX\\": {\\"drops\\": %lu}}", g_port.rx.dropped);
+}
+
+int main(int argc, char **argv)
+{
+    unsigned char data[64];
+    reset();
+    rx(&g_port, data, argc * 700);
+    dump();
+    return 0;
+}
+"""
+
+
+@pytest.fixture
+def port(tmp_path):
+    return project(tmp_path / "app", {"src/stats.h": STATS, "src/port.c": CODE})
+
+
+def line(text):
+    return next(number for number, row in enumerate(CODE.split("\n"), 1) if text in row)
+
+
+@pytest.mark.parametrize("name", ["g_port.rx.dropped", "g_port->rx.dropped", "dropped", "rx.Dropped", "RX.drops", "drops",
+                                  "struct rx_stats.dropped", "rx_stats.dropped", "&g_port.rx.dropped"])
+def test_one_counter_by_every_name_people_use(port, name):
+    assert INPUT.is_valid({"name": name})
+    answer = result(port, name=name)
+    field, = answer["fields"]
+    assert field["name"] == "g_port.rx.dropped" and field["type"] == "unsigned long"
+    assert field["printed_as"] == [{"key": "drops", "at": f"src/port.c:{line('drops')}"}]
+    assert places(answer) == [f"src/port.c:{line('p->rx.dropped++')}", f"src/port.c:{line('memset')}"]
+    assert answer["counts"] == {"changes": 2, "reads": 1, "not_sure": 0} and answer["gaps"] == []
+    count, clear = answer["sites"]
+    # Through a pointer to the whole struct, at a label that two gotos reach.
+    assert (count["kind"], count["op"], count["step"], count["function"]) == ("rmw", "++", 1, "rx")
+    first, second = count["from_goto"]
+    assert first["when"][0]["text"] == "!p->up"
+    assert second["when"][0]["text"] == "err != 0" and second["also_changes"] == ["g_port.rx.bad_len"]
+    assert clear["kind"] == "clear" and clear["fields"] == ["g_port"]
+    chain, = answer["paths"][0]["chains"]
+    assert [hop["function"] for hop in chain] == ["main", "rx"]
+    assert chain[0]["calls_at"] == f"src/port.c:{line('rx(&g_port')}"
+
+
+def test_where_a_value_in_a_condition_comes_from(port):
+    answer = result(port, at=f"port.c:{line('COUNT(bad_len)')}")
+    point = next(point for point in answer["points"] if point["kind"] == "rmw")
+    assert point["macro"] == "COUNT" and point["fields"] == ["g_port.rx.bad_len"]
+    near, early = point["when"]
+    assert (near["text"], early["text"]) == ("err != 0", "!(!p->up)")
+    assert near["reads"] == [{"name": "err", "set_by": [{"at": f"src/port.c:{line('err = check')}", "text": "check(len)"}]}]
+    assert early["reads"] == [{"name": "p->up", "fields": ["g_port.up"]}]
+    # One step further back: the call, its argument and what the callee returns.
+    answer = result(port, at=f"src/port.c:{line('err = check')}")
+    value = next(point for point in answer["points"] if point["kind"] == "sets a local")
+    called, passed = value["reads"]
+    assert [item["text"] for item in called["returns"]] == ["-2", "0"]
+    assert passed["name"] == "len" and passed["passed_by"][0]["text"] == "argc * 700"
+
+
+def test_a_function_lists_callers_calls_returns_and_uses(port):
+    answer = result(port, function="rx")
+    assert answer["function"]["line"] == line("void rx(") and not answer["function"]["static"]
+    caller, = answer["callers"]
+    assert caller["function"] == "main" and caller["arguments"] == ["&g_port", "data", "argc * 700"]
+    assert [call["function"] for call in answer["calls"]] == ["check"]
+    assert {field for site in answer["sites"] for field in site["fields"]} == {
+        "g_port.rx.seen", "g_port.up", "g_port.rx.bad_len", "g_port.rx.dropped"}
+    assert [item["text"] for item in result(port, function="check")["returns"]] == ["-2", "0"]
+
+
+def test_pages_cover_every_site_once(port):
+    seen, cursor = [], None
+    for _ in range(9):
+        more = {} if cursor is None else {"cursor": cursor}
+        page = result(port, name="g_port.rx", kinds="all", limit=1, **more)
+        seen += places(page)
+        cursor = page["page"]["next_cursor"]
+        if cursor is None:
+            break
+    assert seen == places(result(port, name="g_port.rx", kinds="all", limit=20)) and page["page"]["total"] == len(seen)
+    first = result(port, function="rx", limit=1)["page"]["next_cursor"]
+    for request in (dict(function="rx", limit=2), dict(function="main", limit=1), dict(name="dropped", limit=1)):
+        assert trace(port, cursor=first, **request)["error"]["code"] == "INVALID_CURSOR"
+
+
+def test_a_name_with_several_meanings_lists_them_and_each_one_works(tmp_path):
+    where = project(tmp_path / "app", {
+        "a.c": "struct s { int hits; } g_a, g_b;\nstatic int n;\nvoid f(void) { g_a.hits++; n++; }\n",
+        "b.c": "static int n;\nvoid g(void) { n--; }\nstatic void same(void) { }\n", "c.c": "static void same(void) { }\n"})
+    for name, names in (("hits", {"g_a.hits", "g_b.hits"}), ("n", {"n@a.c", "n@b.c"})):
+        reply = trace(where, name=name)
+        assert reply["status"] == "ambiguous" and {item["name"] for item in reply["result"]["candidates"]} == names
+        for item in reply["result"]["candidates"]:
+            assert result(where, name=item["name"])["fields"][0]["name"] == item["name"]
+    # The whole type is one question, not several.
+    assert len(result(where, name="struct s.hits")["fields"]) == 2
+    reply = trace(where, function="same")
+    assert reply["status"] == "ambiguous"
+    for item in reply["result"]["candidates"]:
+        assert trace(where, function=item["name"])["status"] == "ok"
+
+
+# ---------------------------------------------------------------- never claiming more than was read
+
+
+def test_no_use_is_empty_only_if_nothing_could_hide_one(tmp_path):
+    header = "struct s { int hits, idle; };\nextern struct s g;\n"
+    code = '#include "s.h"\nstruct s g;\nint f(void) { return g.hits; }\n'
+    clean = project(tmp_path / "clean", {"s.h": header, "a.c": code})
+    assert trace(clean, name="g.idle")["status"] == "empty"
+    assert trace(clean, name="g.hits")["status"] == "empty"
+    assert places(result(clean, name="g.hits", kinds="reads")) == ["a.c:3"]
+    traps = {
+        "cpp": {"b.cpp": '#include "s.h"\nvoid k() { g.idle++; }\n'},
+        "owner": {"b.c": "void k(void) { unknown()->idle = 1; }\n"},
+    }
+    for name, more in traps.items():
+        reply = trace(project(tmp_path / name, {"s.h": header, "a.c": code, **more}), name="g.idle")
+        place, = [at for gap in reply["result"]["gaps"] for at in gap["at"]]
+        assert reply["status"] == "unknown" and place in ("b.cpp:2", "b.c:1")
+    missing = trace(clean, name="g.hist")
+    assert missing["status"] == "unknown" and "g.hits" in missing["result"]["similar"]
+    assert trace(clean, name="f")["result"]["note"].startswith("This is a function")
+    assert trace(clean, function="nope")["status"] == trace(clean, at="nope.c:1")["status"] == "unknown"
+
+
+def test_an_address_kept_in_a_table_is_a_gap_and_a_symbolic_link_elsewhere_is_not(tmp_path):
+    where = project(tmp_path / "app", {"a.c": (
+        "struct s { int hits, idle; } g;\nstruct row { const char *name; int *at; };\n"
+        'struct row rows[] = { { "hits", &g.hits } };\nvoid zero(void *any) { *((int **)any)[1] = 0; }\n')})
+    (where[0] / "docs").symlink_to("a.c")
+    sample.git(where[0], "add", "-A")
+    sample.git(where[0], "commit", "-qm", "link")
+    where = where[0], sample.git(where[0], "rev-parse", "HEAD")
+    reply = trace(where, name="g.hits")
+    assert reply["status"] == "unknown" and reply["result"]["gaps"][-1]["at"] == ["a.c:3"]
+    assert trace(where, name="g.idle")["status"] == "empty"
+
+
+def test_a_failed_read_is_an_error_and_does_not_stick(port, monkeypatch):
+    def fail(index):
+        raise RecursionError
+
+    with monkeypatch.context() as patch:
+        patch.setattr(source_index.Index, "_callers", fail)
+        assert trace(port, name="dropped")["error"]["code"] == "SOURCE_READ_FAILED"
+    assert trace(port, name="dropped")["status"] == "ok"
+    # One file that cannot be read leaves the others.
+    real = source_trace.source_index.source_c.read
+
+    def read(source, *rest):
+        if source.path == "src/port.c":
+            raise RecursionError
+        return real(source, *rest)
+
+    source_trace._projects.clear()
+    monkeypatch.setattr(source_trace.source_index.source_c, "read", read)
+    reply = trace(port, name="struct rx_stats.dropped")
+    assert any(gap["at"] == ["src/port.c"] for gap in reply["result"]["gaps"])
+
+
+def test_a_pointer_that_could_be_several_objects_is_not_sure(tmp_path):
+    where = project(tmp_path / "app", {"a.c": (
+        "struct s { int hits; } g_a, g_b;\nstruct s *pick(int);\n"
+        "void f(int i) { struct s *p = pick(i); p->hits++; g_a.hits = 0; }\n")})
+    sure, maybe = result(where, name="g_a.hits")["sites"]
+    assert "sure" not in sure and maybe["sure"] is False and "2 globals" in maybe["why"]
+
+
+def test_uses_on_the_heap_are_found_by_type(tmp_path):
+    where = project(tmp_path / "app", {"a.c": (
+        "#include <stdlib.h>\ntypedef struct { int state; } conn_t;\nstruct job { int left; };\n"
+        "conn_t *open_it(void) { conn_t *c = malloc(sizeof(*c)); c->state = 1; return c; }\n"
+        "void run(struct job *j) { while (j->left > 0) j->left--; }\n")})
+    site, = result(where, name="conn_t.state")["sites"]
+    assert (site["at"], site["value"]) == ("a.c:4", "1") and "sure" not in site
+    site, = result(where, name="struct job.left")["sites"]
+    assert site["when"][0]["kind"] == "loop"
+
+
+def test_both_sides_of_an_if_and_old_encodings_are_read(tmp_path):
+    where = project(tmp_path / "app", {
+        "a.c": b"/* caf\xe9 */\nint g;\nvoid f(void) {\n#ifdef FAST\n  g = 1;\n#else\n  g = 2;\n#endif\n}\n",
+        "logo.h": b"\0\1", "data.bin": b"\0" * 1000, "notes.txt": "g = 3;\n"})
+    answer = result(where, name="g")
+    assert [(site["value"], site["if"]) for site in answer["sites"]] == [
+        ("1", ["defined(FAST)"]), ("2", ["!(defined(FAST))"])]
+    assert answer["coverage"]["files"] == 1 and answer["gaps"] == [{"why": "not text", "at": ["logo.h"]}]
+
+
+def test_names_that_mean_something_else_elsewhere(tmp_path):
+    where = project(tmp_path / "app", {
+        # Only plugin.h leaves the type open. Another .c file has its own type of this name.
+        "plugin.h": "typedef struct obj obj;\n",
+        "obj.h": "struct object { int refs; };\ntypedef struct object obj;\n#define FIELD(name) *name\n"
+                 "struct ask { int FIELD(port); void (*close)(int); };\n#define NOTHING(x)\n",
+        "bench.c": "typedef struct { int other; } *obj;\n", "sockets.h": "#define close(fd) sock_close(fd)\n",
+        "a.c": ('#include "plugin.h"\n#include "obj.h"\nvoid f(obj *o) { o->refs++; }\n'
+                "void g(struct ask *a) { *a->port = 5; a->close(1); if (!NOTHING(a) && a->port) a->close(2); }\n"
+                "#if 0\nvoid old(void) { gone->refs++; }\n#endif\nint size(void) { return sizeof(nobody->refs); }\n"
+                "struct object g_first = { .refs = 4 };\n")})
+    refs = result(where, name="struct object.refs", kinds="all")
+    assert "a.c:3" in places(refs) and refs["gaps"] == [] and refs["initializers"] == ["a.c:9"]
+    assert set(places(result(where, name="struct ask.port", kinds="all"))) == {"a.c:4"}
+    close = result(where, name="struct ask.close", kinds="all")
+    assert set(places(close)) == {"a.c:4"} and close["gaps"] == []
+
+
+def test_product_callers_come_before_tests(tmp_path):
+    where = project(tmp_path / "app", {
+        "src/a.c": "int g;\nvoid hit(void) { g++; }\nvoid only(void) { g--; }\nvoid task(void) { hit(); }\n",
+        "tests/t.c": "void hit(void);\nvoid only(void);\nvoid t1(void) { hit(); only(); }\n"})
+    hit, only = result(where, name="g")["paths"]
+    assert [[hop["function"] for hop in chain] for chain in hit["chains"]] == [["task", "hit"]] and not hit["complete"]
+    assert only["only_from_tests"] and only["chains"][0][0]["function"] == "t1"
+
+
+@pytest.mark.parametrize("text", [
+    "#define A(x) x x\nvoid f(void) { g = " + "A(" * 40 + "1" + ")" * 40 + "; }\n",
+    "#define B0 g\n" + "".join(f"#define B{n} B{n - 1} B{n - 1}\n" for n in range(1, 60)) + "void f(void) { B59; }\n",
+    "void f(void) { " + "(" * 5000 + "g" + ")" * 5000 + "++; }\n",
+    "void f(void) { " + "if (g) { " * 3000 + "g++;" + "}" * 3000 + " }\n",
+    "void f(void) { " + "g = \"" + "\\" * 50_001 + "\n/*" + "*" * 100_000,
+    "#if " + "(" * 3000 + "X" + ")" * 3000 + "\n#endif\n#if " + " && ".join(["X"] * 5000) + "\nvoid f(void) { g++; }\n#endif\n",
+    "#define R R2\n#define R2 R\n#if R\nvoid f(void) { R; }\n#endif\n#include \"a.c\"\n",
+    "void f(void) { g++; }\n" + "#if X\n" * 3000,
+    'void f(void) { printf("' + "a" * 400_000 + '%d", g); }\n',
+], ids=["doubling-arguments", "doubling-names", "parentheses", "blocks", "open-text", "condition", "circular", "open-ifs",
+        "long-text"])
+def test_hostile_text_ends_quickly_and_does_not_hide_other_files(tmp_path, text):
+    where = project(tmp_path / "app", {"a.c": "extern int g;\n" + text, "b.c": "int g;\nvoid h(void) { g = 7; }\n"})
+    began = time.monotonic()
+    assert "b.c:2" in places(result(where, name="g"))
+    assert time.monotonic() - began < source_trace.SECONDS
+
+
+# ---------------------------------------------------------------- one trap each
+
+START = "struct s { int x; int y; };\nstruct s g;\nint n;\n"     # so a trap begins on line 4
+
+
+def seen(site):
+    """A site in short: line, what it does, and its conditions. `?` marks one that is not sure."""
+    when = [("~" if part.get("bypassed") else "") + part["text"] + (" #" + "&".join(part["if"]) if "if" in part else "")
+            for part in site.get("when", ())]
+    return (site["at"].split(":")[1] + ("" if site.get("sure", True) else "?"), site.get("op") or site["kind"], when)
+
+
+@pytest.mark.parametrize("name,text,expected", [
+    # Conditions: what still holds at the line, and what a jump can go around.
+    ("g.x", "void f(int a, int b) {\n if (a) return;\n if (b) {\nL: g.y++;\n }\n g.x++;\n if (b == 2) goto L;\n}\n",
+     [("9", "++", [])]),
+    ("g.x", "void f(int a, int b) {\n if (a) goto L;\n if (b) {\nL: g.x++;\n }\n}\n", [("7", "++", ["L", "~b"])]),
+    ("g.x", "void f(int a) {\n do { if (a) continue; g.y++; } while (0);\n g.x++;\n}\n", [("6", "++", [])]),
+    ("g.x", "void f(int a, int b) {\n switch (a) { case 1: if (b) {\n case 2: g.x++; } }\n}\n",
+     [("6", "++", ["switch (a) case 2", "~b"])]),
+    ("n", "void f(int a) {\n switch (a) {\n case 1: g.y++;\n __attribute__((fallthrough));\n case 2: n++;\n }\n}\n",
+     [("8", "++", ["switch (a) case 1, case 2"])]),
+    ("n", "void f(int a, int b) {\n switch (a) {\n case 1: if (b) { break; } else { break; }\n case 2: n++;\n }\n}\n",
+     [("7", "++", ["switch (a) case 2"])]),
+    ("g.x", "void f(int a) {\n#ifdef Q\n if (a)\n#endif\n g.x++;\n}\n", [("8", "++", ["a #defined(Q)"])]),
+    ("g.x", "void f(int a) {\n#ifdef Q\n if (a) return;\n#endif\n g.x++;\n}\n", [("8", "++", ["!(a) #defined(Q)"])]),
+    # Every #if branch that can be built is read.
+    ("n", "#if A || B\n#if A\nvoid f(void) { g.y++; }\n#else\nvoid f(void) { n++; }\n#endif\n#endif\n", [("8", "++", [])]),
+    ("n", "#ifndef FOO\n#define FOO 3\n#if FOO\nvoid f(void) { n++; }\n#endif\n#endif\n", [("7", "++", [])]),
+    ("n", "#ifdef Q\n#undef Q\n#ifndef Q\nvoid f(void) { n++; }\n#endif\n#endif\n", [("7", "++", [])]),
+    # A step is only a step.
+    ("g.x", "void f(void) { g.x = g.x - 5 + 1; }\n", [("4", "write", [])]),
+    ("g.x", "void f(void) { g.x = (g.x + 1) * 2; }\n", [("4", "write", [])]),
+    # A pointer is only sure if nothing else can be behind it.
+    ("g.x", "void f(unsigned char *p) { struct s *q = (struct s *)p; q->x = 1; }\n", [("4?", "write", [])]),
+    ("g.x", "void *get(int);\nvoid f(void) { struct s *q = get(3); q->x = 1; }\n", [("5?", "write", [])]),
+    ("g.x", "struct s h;\nvoid pick(struct s **p) { *p = &h; }\nvoid f(void) { struct s *q = &g; pick(&q); q->x++; }\n",
+     [("6?", "++", [])]),
+    ("n", "void f(int a) { int *p = &g.x; if (a) p = &n; *p = 1; }\n", [("4?", "write", [])]),
+    ("n", "void f(int n) { n++; }\nvoid k(void) { int n = 0; n++; { extern int n; n--; } }\n", [("5", "--", [])]),
+    # A use of the whole object, of an array and of the other half of a union changes the field too.
+    ("g.x", "void f(void) { g = (struct s){ .x = 1 }; }\n", [("4", "write", [])]),
+    ("u.b", "union { int a; int b; } u;\nvoid f(void) { u.a = 1; }\n", [("5", "write", [])]),
+    ("t", "int t[4];\nvoid f(int i) { t[i]++; }\nvoid z(void) { memset(t, 0, sizeof t); }\n",
+     [("5", "++", []), ("6", "clear", [])]),
+    ("g", "void f(void) { g.x++; }\n", [("4", "++", [])]),
+    # Code that is not understood is a possible use, not silence.
+    ("n", 'void f(void) { __asm__("incl %0" : "+m"(n)); }\n', [("4?", "other", [])]),
+    ("n", "void f(void) { n++ @ 3; }\n", [("4?", "other", [])]),
+    ("n", "void f(int x) { _Generic(x, int: n++, default: 0); }\n", [("4?", "other", [])]),
+    ("g.x", "void f(void) {\u00a0g.x++; }\n", [("4", "++", [])]),
+    ("n", "int \u00e9 = 1;\n#if 0\n l\u2019\u00e9t\u00e9\n#endif\nvoid f(void) { n++; }\n", [("8", "++", [])]),
+])
+def test_one_trap(tmp_path, name, text, expected):
+    answer = result(project(tmp_path / "app", {"a.c": START + text}), name=name)
+    assert [seen(site) for site in answer["sites"]] == expected
+
+
+CONN = "struct st { int drop; };\nstruct conn { int state; int cnt; char nm[8]; struct st st; };\n"     # lines 4 and 5
+
+
+@pytest.mark.parametrize("name,text,expected", [
+    # A change of what a pointer points at, by a library function or as a whole.
+    ("g.x", "void reset(struct s *p) { memset(p, 0, sizeof *p); }\nvoid f(void) { reset(&g); }\n", [("6", "clear")]),
+    ("g.x", "void f(int fd) { struct s *p = &g; read(fd, p, sizeof *p); }\n", [("6", "escape")]),
+    ("struct conn.state", "void f(struct conn *c) { memset(c, 0, sizeof *c); }\n", [("6", "clear")]),
+    ("struct conn.state", "void f(struct conn *a, struct conn *b) {\n *a = *b;\n memcpy(a, b, sizeof *a);\n}\n",
+     [("7", "write"), ("8", "overwrite")]),
+    ("struct conn.nm", "void f(struct conn *c) { char *q = c->nm; q[0] = 1; }\n", [("6", "write")]),
+    ("struct conn.nm", "void f(struct conn *c) { char *q = strchr(c->nm, 10); if (q) *q = 0; }\n", [("6", "write")]),
+    ("struct conn.cnt", "void inc(int *p) { (*p)++; }\nvoid f(struct conn *c) { inc(&c->cnt); }\n", [("6", "++")]),
+    ("struct conn.st.drop", "void f(struct st *p) { p->drop++; }\n", [("6?", "++")]),
+    ("struct st.drop", "void f(struct conn *c) { c->st.drop++; }\n", [("6", "++")]),
+    ("n", "void f(int *p) { if (!p) p = &n; (*p)++; }\n", [("6?", "++")]),
+    # A pointer that walks.
+    ("tx", "char tx[8];\nvoid put(char *p) { *p++ = 1; }\nvoid f(void) { char *p = tx + 8; put(tx); *--p = 2; }\n",
+     [("7", "write"), ("8", "write")]),
+    # A nameless object is another object of the type.
+    ("g.x", "void h(struct s *p) { p->x++; }\nvoid f(void) { h(&(struct s){ .y = 1 }); }\n", []),
+    # The answer for memory that code uses as another type has both names.
+    ("struct st.drop", "void f(struct conn *c) { ((struct st *)c->nm)->drop = 1; }\n", [("6", "write")]),
+])
+def test_one_trap_behind_a_pointer(tmp_path, name, text, expected):
+    answer = result(project(tmp_path / "app", {"a.c": START + CONN + text}), name=name)
+    assert [seen(site)[:2] for site in answer["sites"]] == expected
+
+
+PACKET = CONN + """struct pkt { int len; unsigned char data[64]; void *load; };
+#define PUT32(p, v) (*(unsigned *)(p) = (v))
+unsigned char raw[64];
+void *cur;
+"""         # the next line is 10
+
+
+@pytest.mark.parametrize("name,text,expected", [
+    # A buffer that is used as a struct.
+    ("struct st.drop", "void f(void) { char b[9]; struct st *h = (struct st *)b; h->drop = 1; }\n", [("10", "write")]),
+    ("struct st.drop", "void f(void) { static char b[9]; ((struct st *)&b[4])->drop = 1; }\n", [("10", "write")]),
+    ("struct st.drop", "void g(char *b) { struct st *h = (void *)b; h->drop = 1; }\nvoid f(void) { char b[9]; g(b + 4); }\n",
+     [("10", "write")]),
+    # A pointer to the first part of an object that is used as the whole.
+    ("gd.cnt", "struct der { struct st b; int cnt; } gd;\nvoid f(struct st *b) { ((struct der *)b)->cnt++; }\n"
+               "void g(void) { f(&gd.b); }\n", [("11", "++")]),
+    ("gd.cnt", "struct der { int cnt; struct st b; } gd;\nvoid g(void) { f(&gd.b); }\nvoid f(struct st *p) {\n"
+               " ((struct der *)((char *)p - offsetof(struct der, b)))->cnt++;\n}\n", [("13?", "++")]),
+    # Bytes that are written through a cast.
+    ("struct pkt.data", "void f(struct pkt *p, int i) {\n ((unsigned *)p->data)[i] = 1;\n *(unsigned *)p->data = 1;\n"
+                        " PUT32(p->data + 4, 1);\n ((struct st *)p->data)->drop = 1;\n ((struct lib *)p->data)->q = 1;\n}\n",
+     [("11", "write"), ("12", "write"), ("13", "write"), ("14", "write"), ("15?", "write")]),
+    ("raw", "void f(void) {\n ((unsigned *)raw)[2] = 1;\n PUT32(raw, 1);\n}\n", [("11", "write"), ("12", "write")]),
+    ("struct pkt.len", "void f(struct pkt *p, char *s) {\n *(int *)p = 1;\n memcpy((char *)p + 4, s, 4);\n}\n",
+     [("11?", "write"), ("12?", "overwrite")]),
+    # Behind an object, or some bytes of it.
+    ("struct st.drop", "void f(struct st *h, void *d) {\n memcpy(h + 1, d, 8);\n *(void **)h = d;\n"
+                       " char *p = (char *)(h + 1); p[0] = 1;\n memcpy(p, d, 8);\n memset((char *)h, 0, sizeof *h);\n}\n",
+     [("15", "clear"), ("11?", "overwrite"), ("12?", "write"), ("13?", "write"), ("14?", "overwrite")]),
+    ("raw", "void f(int v) { *(raw + v) = 1; }\nvoid g(int v) { *(v + raw) = 1; }\n", [("10", "write"), ("11", "addr")]),
+    # Two objects in one macro are two uses.
+    ("struct st.drop", "struct st a, b;\n#define RST(p, q) do { memset(p, 0, 4); memset(q, 0, 4); } while (0)\n"
+                       "void f(void) { RST(&a, &b); }\n", [("12", "clear"), ("12", "clear")]),
+    # An empty stand-in for a function that other builds have.
+    ("struct st.drop", "#if OFF\n#define report(v)\n#else\nvoid report(int v);\n#endif\n"
+                       "void f(struct st *p) { report(p->drop++); }\n", [("15", "++")]),
+    ("struct st.drop", "#if OFF\n#define wait_on(p, t)\n#define W(p)\n#else\nint wait_on(int *p, int t);\n"
+                       "#define W(p) wait_on(p, 0)\n#endif\nvoid f(struct st *p) { W(&p->drop); }\n", [("17", "escape")]),
+    # A whole object of its own, although a global of the type exists.
+    ("struct st.drop", "struct st gs;\nvoid f(void) { struct st h; memset(&h, 0, sizeof h); }\n", [("11", "clear")]),
+    ("struct st.drop", "void f(void) { struct st h = { 1 }; }\n", [("10", "write")]),
+])
+def test_one_trap_with_casts(tmp_path, name, text, expected):
+    answer = result(project(tmp_path / "app", {"a.c": START + PACKET + text}), name=name,
+                    kinds="all" if name == "raw" else "changes")
+    assert [seen(site)[:2] for site in answer["sites"]] == expected
+
+
+def test_a_pointer_under_a_cast_is_read(tmp_path):
+    where = project(tmp_path / "app", {"a.c": START + PACKET + (
+        "void f(struct pkt *p) {\n ((struct st *)p->load)->drop = 1;\n *(int *)p->load = 1;\n ((char *)p->load)[0] = 1;\n"
+        " *(int *)cur = 1;\n}\n")})
+    assert places(result(where, name="struct pkt.load", kinds="reads")) == ["a.c:11", "a.c:12", "a.c:13"]
+    assert places(result(where, name="cur", kinds="reads")) == ["a.c:14"]
+
+
+def test_an_index_behind_a_known_pointer_is_no_gap(tmp_path):
+    where = project(tmp_path / "app", {"a.c": (
+        "struct v { int n; int *d; };\nint *gp;\nint f(struct v *p, int i) { gp[i] = 1; return p->d[i]; }\n"
+        "void g(struct v *p) { *(volatile int *)&p->n = 0; }\n")})
+    for name, line in (("struct v.d", "a.c:3"), ("gp", "a.c:3"), ("struct v.n", "a.c:4")):
+        answer = result(where, name=name, kinds="all")
+        assert places(answer) == [line] and not answer["gaps"], name
+
+
+@pytest.mark.parametrize("name,text,expected", [
+    ("n", "void b(int *p, int k);\nvoid a(int *p, int k) { if (*p < 9) b(p, k - 1); }\n"
+          "void b(int *p, int k) { ++*p; if (k) a(p, k - 1); }\nvoid r(void) { a(&n, 3); }\n", ["6"]),
+    ("n", "void b(int *p, int k);\nvoid a(int *p, int k) { b(p, k); }\nvoid b(int *p, int k) { ++*p; a(p, k); other(); }\n"
+          "void r(void) { a(&n, 3); }\nvoid q(int *p) { a(p, 1); }\n", ["6"]),
+    ("n", "void a(int *p, int k);\nvoid b(int *p, int k) { ++*p; if (k) a(p, k - 1); }\n"
+          "void a(int *p, int k) { if (*p < 9) b(p, k - 1); }\nvoid r(void) { a(&n, 3); }\n", ["5"]),
+    ("n", "void f(int k) {\n int *a = &n, *b, *c;\n while (*a < 4) { b = a; if (k) a = c; ++*b; c = b; --*c; }\n}\n", ["6", "6"]),
+    ("n", "void f(int k) {\n int *r, *a, *b, *c, *e, *x;\n while (k--) { r = a; a = b; a = x; b = c; c = e; c = r; e = c;"
+          " x = e; r = &n; }\n if (*r) return;\n *x = 2;\n}\n", ["8"]),
+    ("buf", "char buf[9];\nvoid f(void) { char *a = buf, *b; while (*a) { b = a + 1; *b = 1; a = b; } }\n", ["5"]),
+])
+def test_pointers_that_are_set_from_each_other(tmp_path, name, text, expected):
+    answer = result(project(tmp_path / "app", {"a.c": START + text}), name=name)
+    assert [seen(site)[0].rstrip("?") for site in answer["sites"]] == expected
+
+
+def test_a_helper_for_the_bytes_of_many_objects_is_one_hint(tmp_path):
+    text = "void put(char *p) { p[0] = 1; }\n" + "".join(f"struct t{k} {{ int x; }} g{k};\n" for k in range(6))
+    text += "void f(void) {" + "".join(f" put((char *)&g{k});" for k in range(6)) + " }\nint q(int k) { char *p = (char *)&g1; "
+    text += "if (k) p = (char *)&g2; p[0] = 1; return 0; }\n"
+    where = project(tmp_path / "app", {"a.c": text})
+    answer = result(where, name="g1.x")
+    assert [seen(site)[0] for site in answer["sites"]] == ["1?", "9?"]
+    many = text.replace("put(char *p) {", "put(char *p) { p = p ? p : other();")
+    answer = result(project(tmp_path / "many", {"a.c": many}), name="g1.x")
+    assert [seen(site)[0] for site in answer["sites"]] == ["9?"]
+    assert ["a.c:1"] in [gap["at"] for gap in answer["gaps"]]
+
+
+def test_a_neighbour_in_an_array_is_a_whole_object(tmp_path):
+    where = project(tmp_path / "app", {"a.c": START + "struct s t[4];\nvoid f(int i) { struct s *a = &t[i], *b = a + 1; *b = g; }\n"})
+    assert [seen(site)[0] for site in result(where, name="t.x")["sites"]] == ["5"]
+
+
+def test_one_moved_pointer_leaves_the_other_objects_sure(tmp_path):
+    where = project(tmp_path / "app", {"a.c": (
+        "struct m { int n; int p; };\nstruct m g1, g2;\nvoid *pool;\nvoid init(struct m *m) { m->n = 0; }\n"
+        "void wipe(void *p) { memset(p, 0, 4); }\nvoid f(int i, struct m *b) {\n init((struct m *)pool + i); init(&g1);\n"
+        " wipe(&g1); wipe((char *)&g2 + 4);\n memset((struct m *)pool + i, 0, sizeof *b);\n}\n")})
+    assert [seen(site)[0] for site in result(where, name="g1.n")["sites"]] == ["4", "5", "9?"]
+    assert [seen(site)[0] for site in result(where, name="g2.n")["sites"]] == ["4?", "5?", "9?"]
+    assert [seen(site)[0] for site in result(where, name="struct m.n")["sites"]] == ["4", "5", "9"]
+
+
+def test_a_table_of_a_type_is_a_first_value(tmp_path):
+    where = project(tmp_path / "app", {"a.c": "struct cmd { char *n; int ar; };\nstruct cmd cmds[] = {\n { \"a\", 1 } };\n"})
+    answer = trace(where, name="struct cmd.ar")
+    assert answer["status"] == "empty" and answer["result"]["initializers"] == ["a.c:2"]
+
+
+def test_a_macro_that_is_read_in_two_ways_gives_one_site(tmp_path):
+    where = project(tmp_path / "app", {"a.c": (
+        "struct s { int n; };\n#ifdef PTR\n#define REF(p) (*(p))\n#else\n#define REF(p) (p)[0]\n#endif\n"
+        "void f(struct s *p) { REF(p).n = 1; }\n")})
+    assert result(where, name="struct s.n")["counts"] == {"changes": 1, "reads": 0, "not_sure": 0}
+
+
+def test_a_name_that_two_types_share_is_ambiguous(tmp_path):
+    where = project(tmp_path / "app", {
+        "srv.c": "struct opt { int port, n; } opt;\nstruct ctx { int n, a; };\n"
+                 "void f(struct ctx *c) { opt.port = 1; opt.n = 2; c->n = 3; }\n",
+        "cli.c": "struct copt { int host, port; } opt;\nstruct ctx { int n, b; };\nvoid g(struct ctx *c) { opt.port = 4; c->n = 5; }\n"})
+    for name in ("opt.port", "struct ctx.n"):
+        reply = trace(where, name=name)
+        assert reply["status"] == "ambiguous" and len(reply["result"]["candidates"]) == 2
+        for option in reply["result"]["candidates"]:
+            assert option["changes"] == 1 and len(result(where, name=option["name"])["sites"]) == 1
+    assert places(result(where, name="opt.n")) == ["srv.c:3"]
+
+
+HOOKS = "int n;\ntypedef void (*fn)(int);\nstruct ops { fn x, y; };\nvoid a(int k) { n++; }\nvoid b(int k) { n--; }\n"
+
+
+@pytest.mark.parametrize("text,callers,complete", [
+    ("void run(int i) { static const fn t[] = { a, b }; t[i](1); }\n", ["run"], True),
+    ("void run(void) { struct ops o = { a, b }; o.x(1); }\n", ["run"], True),
+    ("void run(void) { struct ops o = { b, a }; o.x(1); }\n", [], False),
+    ("void in(fn p) { p(1); }\nvoid mid(fn p) { in(p); }\nvoid run(void) { mid(a); }\n", ["in"], True),
+    ("fn pick(void) { return a; }\nvoid run(void) { fn p = pick(); p(1); }\n", ["run"], True),
+    ("fn pick(void) { return a; }\n", [], False),
+    ("void run(int i) { (i ? a : b)(1); }\n", [], False),
+    ("void run(struct ops *o) { o->x = a; o->x(1); }\nvoid m(void) { signal(2, a); }\n", ["run"], False),
+    ("void z(int) __attribute__((alias(\"a\")));\n", [], False),
+    ("void m(void *h) { dlsym(h, \"a\"); }\n", [], False),
+    ("void m(void) { __asm__(\"bl a\"); }\n", [], False),
+])
+def test_callers_through_a_pointer_and_what_hides_one(tmp_path, text, callers, complete):
+    answer = result(project(tmp_path / "app", {"a.c": HOOKS + text}), function="a")
+    assert [caller["function"] for caller in answer.get("callers", ())] == callers
+    assert answer["paths"][0]["complete"] is complete and bool(answer["gaps"]) is not complete
+
+
+@pytest.mark.parametrize("files,name,callers,complete", [
+    ({"hal.c": "__weak void cb(int x) {}\nvoid irq(void) { cb(1); }\n", "main.c": "void cb(int x) {}\n"}, "cb@main.c",
+     ["irq"], True),
+    ({"a.c": "void a(void) {}\n", "b.cpp": "extern \"C\" void a();\nvoid g() { a(); }\n"}, "a", [], False),
+    ({"a.c": "void a(void) {}\n", "start.S": "  bl a\n"}, "a", [], False),
+    # Another program's table has the same name.
+    ({"a.c": "struct cmd { void (*p)(int); } tbl[] = { { a } };\nvoid a(int x) {}\n"
+             "struct cl { struct cmd *c; };\nvoid run(struct cl *c) { c->c->p(1); }\n",
+      "b.c": "struct doc { char *t; int k; } tbl[] = { { \"a\", 1 } };\n"}, "a", ["run"], True),
+], ids=["weak", "c++", "assembler", "two-tables"])
+def test_callers_in_other_files(tmp_path, files, name, callers, complete):
+    answer = result(project(tmp_path / "app", files), function=name)
+    assert [caller["function"] for caller in answer.get("callers", ())] == callers
+    assert answer["paths"][0]["complete"] is complete
+
+
+def test_a_goto_to_a_label_above_arrives_too(tmp_path):
+    where = project(tmp_path / "app", {
+        "a.c": "int n;\nvoid f(int a) {\n if (a == 1) goto one;\n if (a == 2) goto two;\n return;\none: done();\ntwo: n++;\n}\n"})
+    assert [jump["line"] for jump in result(where, name="n")["sites"][0]["from_goto"]] == [3, 4]
+
+
+def test_first_values_and_second_definitions_are_named(tmp_path):
+    where = project(tmp_path / "app", {"a.c": "int n = 5;\nvoid f(void) { n++; }\n", "b.c": "int n;\n"})
+    answer = result(where, name="n")
+    assert answer["initializers"] == ["a.c:1"] and "b.c:1" in answer["fields"][0]["note"]
+
+
+def test_a_huge_file_does_not_hide_the_others(tmp_path):
+    where = project(tmp_path / "app", {"a.c": "int n;\nvoid f(void) { n++; }\n", "big.c": "/*" + "x" * (4 << 20) + "*/\n"})
+    answer = result(where, name="n")
+    assert places(answer) == ["a.c:2"] and answer["gaps"][0]["at"] == ["big.c"]
+
+
+def test_many_objects_of_one_type_stay_cheap(tmp_path):
+    text = "struct s { int x; };\n" + "".join(f"struct s g{k};\n" for k in range(3000))
+    text += "".join(f"void f{k}(struct s *p) {{ p->x = {k}; }}\n" for k in range(1000)) + "void run(void) { f1(&g1); }\n"
+    where = project(tmp_path / "app", {"a.c": text})
+    answer = result(where, name="g7.x")
+    assert answer["counts"]["not_sure"] == answer["counts"]["changes"] == 999
+    assert "3000 globals have this type" in answer["sites"][0]["why"]
+    assert result(where, name="g1.x")["counts"] == {"changes": 1000, "reads": 0, "not_sure": 999}
+
+
+@pytest.mark.parametrize("name,files", [
+    ("g.x", {"a.c": "int *t[2] = { &g.x, &g.y };\nvoid f(int i) { (*t[i])++; }\n"}),
+    ("n", {"a.c": "void z(void *b) { struct w { void *p; } w; w.p = b; *(int *)w.p = 1; }\nvoid f(void) { z(&n); }\n"}),
+    ("n", {"a.c": "void f(int a) { n++; " + "if (a) { " * 160 + "g.y++;" + " }" * 160 + " }\n"}),
+    ("n", {"a.c": "void f(int a) { n++; " + "a @ 1;\n" * 60 + "}\n"}),
+    ("g.x", {"a.c": "#if Q == 0\n" + "".join(f"#elif Q == {k}\nvoid f{k}(void) {{ {'g.x' if k == 11 else 'n'}++; }}\n"
+                                               for k in range(1, 12)) + "#endif\n"}),
+    ("n", {"a.c": "", "b.y": "%%\nrule: { n++; }\n"}),
+    ("n", {"a.c": "", "port.S": "  ldr r0, =n\n"}),
+    ("n", {"a.c": "void f(void) { __asm__(\"ldr r3, =n\"); }\n"}),
+    ("g.x", {"a.c": "void f(int fd) { struct s *p = &g; struct iovec v = { p, 4 }; readv(fd, &v, 1); }\n"}),
+    ("g.x", {"a.c": "void f(struct s *p) { lib_fill(p); }\n"}),
+    ("n", {"a.c": "", "b.C": "extern int n;\nvoid f() { n++; }\n"}),
+    ("n", {"a.c": "", "b.c": "extern int n; void f(void) { n++; }".encode("utf-16")}),
+    ("struct s.x", {"a.c": "#define MAX(a, b) ((a) > (b) ? (a) : (b))\nvoid f(lib_t *q, int i) { q->x = MAX(i, 1); }\n"}),
+    ("struct s.x", {"a.c": "#define SET(o, f, v) (o)->f = v\nvoid f(lib_t *q) { SET(q, x, 1); }\n"}),
+    ("struct s.x", {"a.c": 'struct { char *n; int at; } opts[] = { { "x", offsetof(struct s, x) } };\n'}),
+    ("struct s.x", {"a.c": "void f(void *k, struct s *p) { FreeRTOS_recv(k, p, sizeof *p, 0); }\n"}),
+    ("struct s.x", {"a.c": "void f(void *q) { lib(((struct s *)q)); }\n", "b.c": "void f(struct s *p) { p->#x = 1; }\n"}),
+    ("ev", {"a.c": "struct epoll_event ev[4];\nvoid f(int i) { ev[i].data.fd = 1; }\n"}),
+    ("struct loop.ev", {"a.c": "struct loop { struct epoll_event ev[4]; };\nvoid f(struct loop *l, int i) { l->ev[i].data.fd = 1; }\n"}),
+    ("id", {"a.c": "static uuid_t id;\nvoid f(void) { id[0] |= 1; }\n"}),
+], ids=["table", "lost", "deep", "unreadable", "branches", "grammar", "assembler", "asm", "iovec", "library", "c++", "utf-16",
+        "macro", "made-up", "offset", "freertos", "damaged",
+        "library array", "library field", "library typedef"])
+def test_a_use_that_was_not_followed_is_never_empty(tmp_path, name, files):
+    answer = trace(project(tmp_path / "app", {**files, "a.c": START + files["a.c"]}), name=name)
+    assert answer["status"] in ("ok", "unknown") and answer["result"]["gaps"], answer
+
+
+def test_a_use_of_a_function_that_was_not_followed_is_a_gap(tmp_path):
+    where = project(tmp_path / "app", {"a.c": "int n;\nvoid f(int a) { n++; }\nvoid reg(void *);\nvoid m(void) { reg(f); }\n"})
+    answer = result(where, function="f")
+    assert answer["gaps"][0]["at"] == ["a.c:4"] and answer["paths"][0]["complete"] is False
+
+
+def test_a_table_that_a_library_gets_can_be_called_from_there(tmp_path):
+    text = ("struct ops { void (*x)(int); };\nvoid a(int v) {}\nstruct ops o = { a };\nvoid run(void) { o.x(1); }\n"
+            "void m(void) { lib_register(&o); }\n")
+    behind = text.replace("lib_register(&o)", "struct { int n; struct ops *p; } d = { 1, &o }; lib_register(&d)")
+    for name, given in (("one", text), ("two", text.replace("lib_register(&o)", "run()")), ("three", behind)):
+        answer = result(project(tmp_path / name, {"a.c": given}), function="a")
+        assert [caller["function"] for caller in answer["callers"]] == ["run"]
+        assert answer["paths"][0]["complete"] is (name == "two")
+        assert [at for gap in answer["gaps"] for at in gap["at"]] == ([] if name == "two" else ["a.c:5"])
+
+
+def test_every_change_of_a_local_variable_is_listed(tmp_path):
+    where = project(tmp_path / "app", {
+        "a.c": "int n, get(int *);\nvoid f(void) {\n int i = 0, st = 0;\n i++;\n get(&st);\n { int st = 5; n = st; }\n"
+               " if (i && st) n++;\n}\n"})
+    reads = {read["name"]: [step["at"] for step in read["set_by"]]
+             for read in result(where, at="a.c:7")["points"][0]["when"][0]["reads"]}
+    assert reads == {"i": ["a.c:3", "a.c:4"], "st": ["a.c:3", "a.c:5"]}
+
+
+@pytest.mark.parametrize("text,command,built", [
+    ("#ifdef HAVE\nvoid f(void) { n++; }\n#endif\n", "gcc -include config.h -c a.c", [None]),
+    ("#ifdef HAVE\nvoid f(void) { n++; }\n#endif\n", "gcc @flags -c a.c", [None]),
+    ("#ifdef linux\nvoid f(void) { n++; }\n#endif\n", "gcc -c a.c", [None]),
+    ("#if -1 > 0u\nvoid f(void) { n++; }\n#endif\n", "gcc -c a.c", [None]),
+    ("#define Q (0-1)\n#if Q/2 == 0\nvoid f(void) { n++; }\n#endif\n", "gcc -c a.c", [True]),
+    ("#define Q 1\n#undef Q\n#ifdef Q\nvoid f(void) { n++; }\n#endif\n", "gcc -c a.c", [None]),
+    ('#include "c.h"\nvoid f(void) { INC(); }\n', "gcc -Itwo -c a.c", [True]),
+    ('#include "c.h"\nvoid f(void) {\n#ifdef ON\n n++;\n#else\n n--;\n#endif\n}\n', "gcc -Itwo -c a.c", [False, True]),
+])
+def test_a_build_adds_detail_and_never_a_wrong_no(tmp_path, text, command, built):
+    root, commit = project(tmp_path / "app", {
+        "a.c": START + text, "one/c.h": "#define ON 1\n#define INC() n++\n", "two/c.h": "#define INC()\n"})
+    without = result((root, commit), name="n")
+    (root / "compile_commands.json").write_text(
+        json.dumps([{"directory": str(root), "file": "a.c", "command": command}]))
+    source_trace._projects.clear()
+    answer = result((root, commit), name="n")
+    assert places(answer) == places(without) and [site.get("built") for site in answer["sites"]] == built
+
+
+def test_two_half_read_projects_both_finish(port, tmp_path, monkeypatch):
+    other = project(tmp_path / "other", {f"{n}.c": f"int g{n};\n" for n in range(9)})
+    monkeypatch.setattr(source_trace, "SECONDS", 0)
+    waiting = {"seen": port, "g1": other}
+    for _ in range(100):
+        waiting = {name: where for name, where in waiting.items() if trace(where, name=name)["error"]}
+    assert not waiting
+
+
+@pytest.mark.parametrize("text", [
+    "#define A(x) x x x x x x x x\n" + "void f(void) { " + "A(" * 9 + "g;" + ")" * 9 + " }\n",
+    "void f(int a) {\n" + "if (a) goto L; else return;\nL: g++;\n" * 3000 + "}\n",
+    "void f(int a) { switch (a) {\n" + "".join(f"case {n}: g++;\n" for n in range(9000)) + "} }\n",
+    "void f(int a) {\n" + "if (a) return;\ng++;\n" * 9000 + "}\n",
+    "void f(int a) { if (" + "&&".join(["a"] * 5000) + ") g++; }\n",
+], ids=["macro", "labels", "cases", "exits", "ands"])
+def test_a_file_that_is_too_complex_ends_quickly(tmp_path, text):
+    where = project(tmp_path / "app", {"a.c": "extern int g;\n" + text, "b.c": "int g;\nvoid h(void) { g = 7; }\n"})
+    began = time.monotonic()
+    answer = result(where, name="g")
+    assert "b.c:2" in places(answer) or answer["page"]["next_cursor"]
+    assert len(places(answer)) > 1 or answer["gaps"]
+    assert time.monotonic() - began < source_trace.SECONDS
+
+
+# ---------------------------------------------------------------- the call itself
+
+
+def test_bad_requests_and_limits_have_stable_codes(port, tmp_path, monkeypatch):
+    for request in ({}, dict(name="a", at="b.c:1"), dict(name=""), dict(name=" "), dict(name="x" * 257), dict(name=1),
+                    dict(name="a\nb"), dict(at="a.c"), dict(at="a.c:0"), dict(at="a.c:1", kinds="all"),
+                    dict(function="f", kinds="all"), dict(name="a", kinds="writes"), dict(name="a", limit=0),
+                    dict(name="a", limit=21), dict(name="a", limit=True), dict(name="a", path="../x"),
+                    dict(name="a", compile_commands=str(tmp_path / "none.json"))):
+        assert trace(port, **request) == source_trace._error("INVALID_REQUEST"), request
+    root, commit = port
+    assert trace((root, "0" * 40), name="g")["error"]["code"] == "COMMIT_UNAVAILABLE"
+    assert trace((tmp_path / "no", commit), name="g")["error"]["code"] == "REPOSITORY_UNAVAILABLE"
+    assert trace(port, name="g", path="docs")["error"]["code"] == "PATH_NOT_FOUND"
+    assert trace(port, name="g", cursor="1.x")["error"]["code"] == "INVALID_CURSOR"
+    monkeypatch.setattr(source_trace, "MAX_BYTES", 100)
+    assert trace(port, name="g_port", path="src/stats.h")["error"]["code"] == "TRACE_LIMIT"
+    assert not source_trace._projects
+
+
+def test_a_long_first_read_goes_on_over_several_calls(port, monkeypatch):
+    monkeypatch.setattr(source_trace, "SECONDS", 0)
+    codes = []
+    for _ in range(100):
+        reply = trace(port, name="dropped")
+        if reply["error"] is None:
+            break
+        codes.append(reply["error"]["code"])
+    assert set(codes) == {"TRACE_NOT_READY"} and len(codes) > 2 and reply["status"] == "ok"
+    assert trace(port, name="seen")["status"] == "ok"
+
+
+def test_only_the_newest_projects_stay_in_memory(tmp_path):
+    for name in ("one", "two", "three"):
+        where = project(tmp_path / name, {"a.c": f"int {name};\nvoid f(void) {{ {name}++; }}\n"})
+        assert places(result(where, name=name)) == ["a.c:2"]
+    assert len(source_trace._projects) == source_trace.MAX_INDEXES
+
+
+def test_a_path_limits_what_is_read(port):
+    answer = result(port, name="g_port", path="src/stats.h", kinds="all")
+    assert answer["coverage"]["files"] == 1 and answer["coverage"]["path"] == "src/stats.h"
+
+
+def test_the_command_line_prints_one_answer(port):
+    root, commit = port
+    command = [sys.executable, "-B", "-E", "-s", "-S", "-m", "commands.source_trace", "--repo", str(root),
+               "--repository", "app", "--commit", commit]
+    done = subprocess.run([*command, "--name", "drops"], cwd=ROOT, capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0 and done.stderr == ""
+    assert json.loads(done.stdout) == source_trace.trace_source(root, commit, repository="app", name="drops")
+    done = subprocess.run([*command, "--name", "a", "--name", "b"], cwd=ROOT, capture_output=True, text=True, timeout=60)
+    assert done.returncode == 1 and json.loads(done.stdout) == source_trace._error("INVALID_REQUEST")
+
+
+# ---------------------------------------------------------------- what a build says about #if
+
+
+def test_a_build_never_calls_code_unbuilt_when_it_cannot_tell():
+    texts = {
+        "conf.h": "#ifndef USE_A\n#define USE_A 1\n#endif\n#define ANY (USE_A || USE_B)\n",
+        "a.c": ('#include <stdint.h>\n#include "conf.h"\n#include "made_by_configure.h"\nint g;\nvoid f(void) {\n'
+                "#if USE_A\n g = 1;\n#endif\n#if ANY\n g = 2;\n#endif\n#ifdef UINT64_MAX\n g = 3;\n#endif\n"
+                "#if HAVE_THING\n g = 4;\n#endif\n#if defined(OFF)\n g = 5;\n#endif\n#if LEVEL > 2\n g = 6;\n#endif\n}\n"),
+        "b.c": "extern int g;\nvoid h(void) { g = 7; }\n"}
+    database = [{"directory": "/w", "file": "a.c", "arguments": ["cc", "-DLEVEL=2", "-UOFF", "-c", "a.c"]}]
+    index = source_index.Index(texts, source_index.Build(json.dumps(database), list(texts)))
+    built = {row.access.value: row.built for row in index.rows["g"]}
+    assert built == {"1": True, "2": True, "3": None, "4": None, "5": False, "6": False, "7": False}

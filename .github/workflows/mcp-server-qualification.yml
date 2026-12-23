@@ -13,10 +13,13 @@ on:
       - commands/mcp_http.py
       - commands/program_search.py
       - commands/search_*.py
+      - commands/source_c.py
       - commands/source_git.py
       - commands/source_http.py
+      - commands/source_index.py
       - commands/source_mcp.py
       - commands/source_search.py
+      - commands/source_trace.py
       - common/**
       - images/search/**
       - images/tools-base/**

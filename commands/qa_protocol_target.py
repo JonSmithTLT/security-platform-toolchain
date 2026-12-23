@@ -45,6 +45,7 @@ import qa_protocol_handshake as handshake  # noqa: E402
 import qa_protocol_replay  # noqa: E402
 import qa_protocol_signals  # noqa: E402
 import qa_protocol_target_line as target_line  # noqa: E402
+import qa_protocol_transport  # noqa: E402
 import qa_protocol_watch  # noqa: E402
 import qa_tools  # noqa: E402
 
@@ -819,9 +820,9 @@ class Runner:
 
 
 def _replay_words(args: argparse.Namespace, words: list[str]) -> list[str]:
-    """The fuzzer's options of a replay, with the port and the protocol of the job that is replayed."""
-    if any(word.partition("=")[0] in ("--protocol", "--port") for word in words):
-        raise qa_tools.QAToolError("TARGET_OPTION_CONFLICT", "A replay takes --port and --protocol from the job that it replays")
+    """The fuzzer's options of a replay, with the port, the protocol and the transport of the job that is replayed."""
+    if any(word.partition("=")[0] in ("--protocol", "--port", "--transport", "--tls-server-name") for word in words):
+        raise qa_tools.QAToolError("TARGET_OPTION_CONFLICT", "A replay takes --port, --protocol and --transport from the job that it replays")
     if any(word.partition("=")[0] == "--target-container" for word in words):
         raise qa_tools.QAToolError("TARGET_OPTION_CONFLICT", "This command sets --target-container itself")
     for option, path in (("--from-job", args.from_job), ("--from-state-dir", args.from_state_dir)):
@@ -830,6 +831,10 @@ def _replay_words(args: argparse.Namespace, words: list[str]) -> list[str]:
     try:
         report = handshake._load(args.from_job / "job-report.json", qa_protocol_replay.MAX_JSON_BYTES)
         port, protocol = report["campaign"]["target_port"], report["campaign"]["protocol"]
+        # A job from before there were others has TCP.
+        transport, server_name = report["campaign"].get("transport", "tcp"), report["campaign"].get("tls_server_name", "")
+        if transport not in qa_protocol_transport.TRANSPORTS or not isinstance(server_name, str):
+            raise ValueError("its transport is malformed")
         if not isinstance(report.get("target_container"), dict):
             raise ValueError("its target did not run in a container of its own")
         if not handshake._count(port, 1) or not isinstance(protocol, str):
@@ -837,7 +842,9 @@ def _replay_words(args: argparse.Namespace, words: list[str]) -> list[str]:
     except (OSError, ValueError, KeyError, TypeError) as exc:
         raise qa_tools.QAToolError("REPLAY_SOURCE_INVALID", "--from-job is not the directory of a qa-protocol campaign that ended well: "
                                    f"{type(exc).__name__}: {exc}") from exc
-    return ["--port", str(port), f"--protocol={protocol}", *words]
+    # An image from before UDP and TLS does not know these options, and can still replay a TCP job.
+    more = [f"--transport={transport}", *([f"--tls-server-name={server_name}"] if server_name else [])] if transport != "tcp" else []
+    return ["--port", str(port), f"--protocol={protocol}", *more, *words]
 
 
 def run(args: argparse.Namespace, fuzzer_words: list[str], line_words: list[str]) -> int:

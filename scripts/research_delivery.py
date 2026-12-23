@@ -129,6 +129,7 @@ def check_roles(items, verify_version):
         "examples/validate-job-report/valid/job-report.json", "examples/validate-job-report/invalid/job-report.json",
     }
     source = {"LICENSE", "commands/source_git.py", "commands/source_search.py", "commands/source_mcp.py",
+              "commands/source_c.py", "commands/source_index.py", "commands/source_trace.py",
               "docs/tasks/source-component.md", "meter.bundle"}
     for name, title, guide, required, files in (
         ("ghidra-reader", "Read one saved Ghidra program", reader_guide, {}, archive),
