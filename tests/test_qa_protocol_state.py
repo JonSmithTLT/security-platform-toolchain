@@ -525,7 +525,42 @@ def test_a_stop_leaves_no_time_to_call_a_busy_target_hung(tmp_path, target, stop
         target.answer, target.kept = None, b"broken"
     job.stopping = True
     job.watch.finish(stopped)
-    assert qpf.NOT_ANSWERING_RULE not in [frame.info()["rule_id"] for frame in records(tmp_path) if frame.kind == qpr.TARGET_END]
+    counts, _ = job.end()
+    assert [item["rule_id"] for item in report(tmp_path, counts)] == ["target-state-changed-flag"] * (stopped and damaged_later)
+
+
+def test_damage_is_counted_once_when_a_stop_comes_before_the_new_target(tmp_path, monkeypatch, target):
+    job = Checked(tmp_path, target)
+    job.fuzz()
+    job.fuzz(during=lambda: setattr(target, "kept", b"broken"))
+
+    def stopped(*_args, **_more):
+        job.stopping = True
+
+    monkeypatch.setattr(job.client, "start", stopped)
+    job.fuzz()  # the case still runs, and has an answer
+    job.watch.finish(True)
+    assert job.ends() == [("since_check", 2, 2, 1)]
+
+
+@pytest.mark.parametrize("error", [KeyboardInterrupt, None])
+def test_a_stop_while_a_suspect_is_looked_at_keeps_the_hang_and_the_suspect(tmp_path, monkeypatch, target, error):
+    job, blamed = Checked(tmp_path, target, {**FLAG, "every": 1000}, silence_seconds=30), []
+    monkeypatch.setattr(qpw.qa_protocol_hangs, "stuck_case", lambda silent, _open: silent[0][0])
+    monkeypatch.setattr(job.watch.hangs, "blame", lambda _case, _values, before: blamed.append(before[0]))
+
+    def stopped(*_args, **_more):
+        job.stopping = True
+        if error is not None:
+            raise error
+        return False
+
+    monkeypatch.setattr(job.checks, "alive", stopped)
+    job.fuzz(fails=["bad reply"])
+    with contextlib.suppress(KeyboardInterrupt):
+        while not job.stopping:
+            job.fuzz(reply=b"")
+    assert [end[0] for end in job.ends()] == ["silent"] and blamed == [1]
 
 
 def test_a_stop_while_the_target_is_asked_for_a_sign_of_life_is_no_hang(tmp_path, monkeypatch, target):
