@@ -53,7 +53,7 @@ for file in requirements/frontend/package{,-lock}.json images/frontend-node-tool
     install -D -m 0600 "$file" "$stage/$file"
 done
 FRONTEND_ENGINE="$engine" bash "$stage/data-bundles/fetch/fetch-frontend-npm-cache.sh"
-"$engine" build --network=none -f "$stage/images/frontend-node-toolchain/Dockerfile" \
+"$engine" build -f "$stage/images/frontend-node-toolchain/Dockerfile" \
     -t localhost/spt-frontend-build:1 "$stage"
 pack=(python3.12 -B -E -s scripts/frontend_component.py pack)
 "${pack[@]}" frontend-build --engine "$engine" --version 1 \

@@ -6,8 +6,8 @@ UI of the downstream web application.
 This image is intended for connected-side build/promotion and air-gap transfer.
 It carries:
 
-- Node 22 and npm
-- Corepack enabled
+- Node 22 and npm, from Rocky Linux 8.10
+- the installed RPMs in `/opt/spt/frontend-node-rpms.txt`
 - `requirements/frontend/package.json`
 - the reviewed `requirements/frontend/package-lock.json`
 - npm cache contents for offline `npm ci`
@@ -25,7 +25,7 @@ make frontend-npm-smoke
 
 For rootless Podman, set `export FRONTEND_ENGINE=podman` before running
 the four targets. Run the fetch again after changing either input or the
-Dockerfile's Node digest. See the [cache refresh guide](../../docs/frontend-node-toolchain.md#updating-the-cache).
+Dockerfile. See the [cache refresh guide](../../docs/frontend-node-toolchain.md#updating-the-cache).
 
 ## Offline Install Pattern
 

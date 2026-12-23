@@ -10,7 +10,7 @@ Check the files changed by a PR before deciding which verification applies.
 | Input | Routine PR limit | Review focus |
 |---|---:|---|
 | Frontend npm lock in `requirements/frontend/` | 5 | Check the resolved versions, peer requirements and the offline build. |
-| Node base in `images/frontend-node-toolchain/` | 1 | Verify the multi-platform digest, refetch the cache and rebuild with the same base. |
+| Rocky base in `images/frontend-node-toolchain/` | 1 | Refetch the cache and rebuild with the same base. Node itself comes from Rocky's `nodejs:22` stream. |
 | CI wheels in `.github/ci/` | 1 | Keep pins and hashes together. Run the [contract checks](ci.md#reproduce-locally) in a fresh environment. |
 | GitHub Actions | 5 | Verify the release and retain full commit pins. |
 | Dockerfiles in `images/base`, `images/tools-base` and `images/python-wheelhouse-py312` | 5 each | Check consumers of the changed base and build them on Linux. |
@@ -27,10 +27,10 @@ rest. A wildcard in the manifest can still admit a major release. Review
 those separately. The CI Python group also combines minor and patch updates.
 The npm limit of 5 leaves room for one open PR per group.
 
-Dependabot ignores three platform moves. Each needs its own planned change:
+Dependabot ignores two platform moves. Each needs its own planned change:
 
-- Rocky Linux 9 or later for the Rocky 8 images in `images/base` and `images/tools-base`.
-- Odd Node majors, such as 25, for the Node base. They never become LTS.
+- Rocky Linux 9 or later for the Rocky 8 images in `images/base`,
+  `images/tools-base` and `images/frontend-node-toolchain`.
 - Python 3.13 or later for the Python runtime image. Its wheels are for 3.12.
 
 GitHub handles [security update PRs](https://docs.github.com/en/code-security/dependabot/working-with-dependabot/dependabot-options-reference#open-pull-requests-limit)

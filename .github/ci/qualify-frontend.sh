@@ -28,7 +28,7 @@ if [[ $1 == send ]]; then
         install -D -m 0600 "$file" "$stage/$file"
     done
     FRONTEND_ENGINE=docker bash "$stage/data-bundles/fetch/fetch-frontend-npm-cache.sh"
-    docker build --network=none -t "$carrier" -f "$stage/images/frontend-node-toolchain/Dockerfile" "$stage"
+    docker build -t "$carrier" -f "$stage/images/frontend-node-toolchain/Dockerfile" "$stage"
     for input in "$stage"/requirements/frontend/package{,-lock}.json; do
         [[ $(stat -c %a "$input") == 600 ]]
     done

@@ -34,7 +34,7 @@ delivery=$(mktemp -d)
 echo "$delivery"
 node=localhost/spt-ui:example-1
 FRONTEND_ENGINE="$engine" bash data-bundles/fetch/fetch-frontend-npm-cache.sh
-"$engine" build --network=none -f images/frontend-node-toolchain/Dockerfile -t "$node" .
+"$engine" build -f images/frontend-node-toolchain/Dockerfile -t "$node" .
 "$engine" image save -o "$delivery/node.tar" "$node"
 python3.12 scripts/image_config_id.py < "$delivery/node.tar" > "$delivery/node.id"
 git archive -o "$delivery/receiver.tar" HEAD -- scripts/qualify_frontend.py \

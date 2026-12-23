@@ -367,7 +367,7 @@ frontend-node-toolchain: ## Build spt-frontend-node-toolchain carrier/toolchain 
 	    rm -rf data-bundles/sources/frontend-npm/node22; \
 	    cp -a "$(DATA_DIR)/frontend-npm/node22" data-bundles/sources/frontend-npm/; \
 	fi
-	$(FRONTEND_BUILD) \
+	$(FRONTEND_BUILD) $(SITE_REPOS_ARG) \
 	    -t $(FRONTEND_NODE_IMAGE) \
 	    -f images/frontend-node-toolchain/Dockerfile .
 

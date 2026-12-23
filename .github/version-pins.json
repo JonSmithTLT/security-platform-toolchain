@@ -125,7 +125,7 @@
     {
       "name": "Node (frontend toolchain)",
       "file": "images/frontend-node-toolchain/Dockerfile",
-      "pattern": "node:([0-9]+)-bookworm-slim@",
+      "pattern": "module enable nodejs:([0-9]+) ",
       "source": {"type": "node-lts"}
     }
   ]
