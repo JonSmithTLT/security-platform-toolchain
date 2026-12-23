@@ -557,12 +557,25 @@ class Answer:
             gap = {"why": "its offset is taken here, and a use through that number is not followed"}
             cut(gap, "at", offsets)
             out["gaps"].append(gap)
+        shared = {place(row.path, row.line): None for path in found for row in self.shared(path)
+                  if kinds == "all" or self.changing(row) is (kinds == "changes")}
+        if shared:
+            gap = {"why": "these lines use plain bytes of many objects, and an object that can hold it is one of them"}
+            cut(gap, "at", shared)
+            out["gaps"].append(gap)
         given = {place(row.path, row.line): None for path in found for row in self.given(path)}
         if given:
             gap = {"why": "a pointer to it, or to an object that can hold it, is given to code outside the project here"}
             cut(gap, "at", given)
             out["gaps"].append(gap)
         return None, out, [(group, tuple(found)) for group in chosen]
+
+    def shared(self, path):
+        """Uses of plain bytes by helpers that work on many objects, one around this field among them."""
+        for part, _ in [(path, None), *self.index.aliases(path)]:
+            above, mine = part, part == path
+            while above := above[:-3] if above.endswith("[*]") else above.rpartition(".")[0]:
+                yield from (row for row in self.index.rows.get(above, ()) if row.shared and (mine or row.open))
 
     def given(self, path):
         """Uses of a pointer to this field, or to an object around it, by functions that were not read."""
@@ -657,8 +670,8 @@ class Answer:
             if not above:
                 return rows
             # Setting, clearing or copying a whole object also touches each field in it.
-            rows += [row.within() for row in self.index.rows.get(above, ())
-                     if self.index.changes(row) or row.kind == "read" or self.index.effect(row) == "reads"]
+            rows += [row.within() for row in self.index.rows.get(above, ()) if not row.shared and (
+                     self.index.changes(row) or row.kind == "read" or self.index.effect(row) == "reads")]
 
     def nothing(self, name):
         last = tidy(name).split(".")[-1]

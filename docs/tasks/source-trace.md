@@ -87,6 +87,8 @@ another use, with the lines or files:
 - Lines that store the address of the field, for example in a table.
 - Lines that give a pointer to the field, or to its structure, to code outside
   the project.
+- Helpers that read or write plain bytes of many kinds of objects, if an object
+  with the field is one of them.
 - Lines that take its `offsetof`, for example in a table of options.
 - C++, assembler, grammar and template files that mention the field.
 - Submodules that are not there, or a `path` that leaves out other directories.

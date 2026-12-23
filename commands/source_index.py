@@ -28,6 +28,8 @@ LOOKUPS = frozenset("alias weakref dlsym GetProcAddress".split())
 MAX_FIELDS = 400_000
 MAX_NEST = 10
 MAX_FOLLOW = 60
+MAX_BYTES = 4               # objects whose bytes one line can use, before it is only a hint for each
+MAX_AGAIN = 20
 MAX_PLACES = 64             # objects that one pointer can be, before only their type is kept
 ELSEWHERE = "elsewhere"     # something with no name, such as a local number
 
@@ -60,7 +62,7 @@ class Row:
     """One resolved use of one field."""
 
     __slots__ = ("field", "kind", "method", "sure", "why", "index", "access", "function", "path", "expr", "built",
-                 "mark", "others", "typed", "open", "part", "partly")
+                 "mark", "others", "typed", "open", "part", "partly", "shared")
 
     def __init__(self, field, kind, method, sure, why, index, access, function, expr):
         self.field, self.kind, self.method, self.sure, self.why = field, kind, method, sure, why
@@ -72,6 +74,7 @@ class Row:
         self.open = False       # whether an object of this type can be any global of the type
         self.part = False       # whether it is only some bytes of this object
         self.partly = None
+        self.shared = False     # whether a helper does this to the bytes of many objects
 
     @property
     def line(self):
@@ -290,6 +293,10 @@ class Index:
                     shared.setdefault(variable.name, []).append(variable)
         self.globals, self.memo, self.elements, self.somes = {}, {}, {}, {}
         self.partial, self.moving = {}, []      # places of which a pointer only has some bytes
+        # For pointers that are set from each other: those being worked out, with the first one that each needs,
+        # those worked out before that one was, and how often each had to start again.
+        self.open, self.early, self.again = {}, {}, Counter()
+        self.needs = []
         self.shared, self.private = {}, {}
         self.placed = {}        # place -> the struct there
         self.split = {}         # name -> {path: the global that this file means}, if programs differ in it
@@ -647,9 +654,9 @@ class Index:
             type_, file = self.plain(spot.type, spot.file)
             inner = spot.source[1] if spot.source and spot.source[0] == "address" else None
             if type_[1][:1] == ("*",) and self._element((type_[0], type_[1][1:]), file):
-                if len(step) == 1:
+                inner = inner or len(step) > 1 and self._deref(spot, depth) or None
+                if len(step) == 1 or inner and all(place is not ELSEWHERE and place[1][-3:] == "[*]" for place in inner.places):
                     return spot         # by whole objects
-                inner = inner or self._deref(spot, depth)
             if inner is None or self._element(inner.type, inner.file) is None:
                 return spot
             return spot.at(spot.places, spot.type, spot.file, spot.owner, spot.index, ("address", inner.bytes()))
@@ -776,7 +783,9 @@ class Index:
         if struct:
             # It can be any object of its type. A question about one of them finds these uses by the type.
             some = self.some(struct, True), ""
-            known = [place for place in known if place != some]
+            # An allocator's own type says nothing about what its memory is used for.
+            known = [place for place in known if place != some and
+                     (place[1] or type(place[0]) is Global or not self._differs(place, struct))]
             return made([*known, some], "join" if known else "type", not known, why if known else None, True)
         if known:
             return made(known, "join", False, why)
@@ -810,17 +819,31 @@ class Index:
         """
         key = self._source_key(source)
         if key in self.memo:
+            if key in self.open or key in self.early:
+                # A cycle. What reads this now does not see everything yet.
+                first = min(self.open.get(key, len(self.open)), self.early.get(key, len(self.open)))
+                self.needs[-1] = min(self.needs[-1], first)
             return self.memo[key]
         if depth >= MAX_FOLLOW:
             return [], False, False
         # Reached again while working it out: a cycle. Say "not sure" there, never more.
         self.memo[key] = [], False, False
         self.moving.append({})
+        depth_here = self.open[key] = len(self.open)
+        self.needs.append(depth_here)
         if source[0] == "global":
             found = self._targets_of_global(source[1], depth)
         elif source[0] == "call":
             found = self._joined([(function, [value for entry in function.returns for value in entry[0]])
                                   for function in source[1]], depth)
+            if source[1] and "alloc" in source[1][0].name.lower() and found[0]:
+                # A realloc gives back what it got, but it does not turn one caller's object into another's.
+                got = {place_key(place) for function in source[1] for index, variable in enumerate(function.variables)
+                       if variable[2] is not None and "*" in variable[1][1]
+                       for place in self._pointees(("local", function, index), depth + 1)[0] if place is not ELSEWHERE}
+                kept = [place for place in found[0] if place_key(place) not in got]
+                if len(kept) < len(found[0]):
+                    found = kept, False, False
         else:
             function, index = source[1], source[2]
             parameter = function.variables[index][2]
@@ -838,6 +861,21 @@ class Index:
         parts = frozenset(place for place, part in self.moving.pop().items() if part)
         if parts:
             self.partial[key] = parts
+        del self.open[key]
+        first = self.needs.pop()
+        if first < depth_here:
+            self.early[key] = first
+            self.needs[-1] = min(self.needs[-1], first)
+        else:
+            # This one saw all. Those that needed it start again when they are asked for.
+            while self.early and next(reversed(self.early.values())) >= depth_here:
+                other, _ = self.early.popitem()
+                self.again[other] += 1
+                if self.again[other] <= MAX_AGAIN:
+                    self.memo.pop(other)
+                    self.partial.pop(other, None)
+                else:
+                    self.memo[other] = self.memo[other][0], False, False
         return found
 
     @staticmethod
@@ -855,6 +893,8 @@ class Index:
                 type_, _ = self.plain(spot.type, spot.file)
                 if type_[1] and type_[1][0][0] == "[":
                     spot = self._element_of(spot, None)
+                elif self._turns(spot.source):
+                    continue        # a cycle: this adds nothing to what the others say
                 else:
                     spot = self._deref(spot, depth + 1)
             if not spot:
@@ -870,6 +910,20 @@ class Index:
                 if place not in places and (place is not ELSEWHERE or spot.sure):
                     places.append(place)
         return places, every, sure and (len(values) == 1 or len(places) == 1)
+
+    def _turns(self, source):
+        """Whether this is a pointer that is being worked out, with nothing known about it yet."""
+        if not source or source[0] not in ("local", "global", "call"):
+            return False
+        key = self._source_key(source)
+        first = self.open.get(key)
+        if first is None and key in self.early and not self.memo[key][0] and self.memo[key][1]:
+            first = self.early[key]
+        if first is None:
+            return False
+        if self.needs:
+            self.needs[-1] = min(self.needs[-1], first)
+        return True
 
     def _joined(self, groups, depth):
         """The same for values from several functions, which one pointer can have in turn."""
@@ -1306,6 +1360,7 @@ class Index:
                 continue
             row = Row(place[0].shown + place[1], kind, method, spot.sure, spot.why, spot.index, access, function, expr)
             row.part = spot.part or place_key(place) in spot.parts
+            row.shared = row.part and not spot.sure and len(spot.places) > MAX_BYTES
             if typed:
                 row.typed = typed
                 if row.field == typed:

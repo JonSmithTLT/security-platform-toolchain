@@ -606,6 +606,39 @@ def test_an_index_behind_a_known_pointer_is_no_gap(tmp_path):
         assert places(answer) == [line] and not answer["gaps"], name
 
 
+@pytest.mark.parametrize("name,text,expected", [
+    ("n", "void b(int *p, int k);\nvoid a(int *p, int k) { if (*p < 9) b(p, k - 1); }\n"
+          "void b(int *p, int k) { ++*p; if (k) a(p, k - 1); }\nvoid r(void) { a(&n, 3); }\n", ["6"]),
+    ("n", "void b(int *p, int k);\nvoid a(int *p, int k) { b(p, k); }\nvoid b(int *p, int k) { ++*p; a(p, k); other(); }\n"
+          "void r(void) { a(&n, 3); }\nvoid q(int *p) { a(p, 1); }\n", ["6"]),
+    ("n", "void a(int *p, int k);\nvoid b(int *p, int k) { ++*p; if (k) a(p, k - 1); }\n"
+          "void a(int *p, int k) { if (*p < 9) b(p, k - 1); }\nvoid r(void) { a(&n, 3); }\n", ["5"]),
+    ("n", "void f(int k) {\n int *a = &n, *b, *c;\n while (*a < 4) { b = a; if (k) a = c; ++*b; c = b; --*c; }\n}\n", ["6", "6"]),
+    ("buf", "char buf[9];\nvoid f(void) { char *a = buf, *b; while (*a) { b = a + 1; *b = 1; a = b; } }\n", ["5"]),
+])
+def test_pointers_that_are_set_from_each_other(tmp_path, name, text, expected):
+    answer = result(project(tmp_path / "app", {"a.c": START + text}), name=name)
+    assert [seen(site)[0].rstrip("?") for site in answer["sites"]] == expected
+
+
+def test_a_helper_for_the_bytes_of_many_objects_is_one_hint(tmp_path):
+    text = "void put(char *p) { p[0] = 1; }\n" + "".join(f"struct t{k} {{ int x; }} g{k};\n" for k in range(6))
+    text += "void f(void) {" + "".join(f" put((char *)&g{k});" for k in range(6)) + " }\nint q(int k) { char *p = (char *)&g1; "
+    text += "if (k) p = (char *)&g2; p[0] = 1; return 0; }\n"
+    where = project(tmp_path / "app", {"a.c": text})
+    answer = result(where, name="g1.x")
+    assert [seen(site)[0] for site in answer["sites"]] == ["1?", "9?"]
+    many = text.replace("put(char *p) {", "put(char *p) { p = p ? p : other();")
+    answer = result(project(tmp_path / "many", {"a.c": many}), name="g1.x")
+    assert [seen(site)[0] for site in answer["sites"]] == ["9?"]
+    assert ["a.c:1"] in [gap["at"] for gap in answer["gaps"]]
+
+
+def test_a_neighbour_in_an_array_is_a_whole_object(tmp_path):
+    where = project(tmp_path / "app", {"a.c": START + "struct s t[4];\nvoid f(int i) { struct s *a = &t[i], *b = a + 1; *b = g; }\n"})
+    assert [seen(site)[0] for site in result(where, name="t.x")["sites"]] == ["5"]
+
+
 def test_one_moved_pointer_leaves_the_other_objects_sure(tmp_path):
     where = project(tmp_path / "app", {"a.c": (
         "struct m { int n; int p; };\nstruct m g1, g2;\nvoid *pool;\nvoid init(struct m *m) { m->n = 0; }\n"
