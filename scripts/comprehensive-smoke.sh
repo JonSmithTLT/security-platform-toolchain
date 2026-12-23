@@ -192,7 +192,7 @@ main() {
 
     if [[ "${RUN_WHEELHOUSE_SMOKE}" == "1" ]]; then
         run_step "python wheelhouse verify" make python-wheelhouse-verify DATA_DIR="${DATA_DIR}"
-        run_step "python wheelhouse smoke" make python-wheelhouse-smoke REGISTRY="${REGISTRY}" TAG="${TAG}"
+        run_step "python wheelhouse smoke" make python-wheelhouse-smoke REGISTRY="${REGISTRY}" TAG="${TAG}" DATA_DIR="${DATA_DIR}"
     else
         skip_step "python wheelhouse smoke" "RUN_WHEELHOUSE_SMOKE=0"
     fi

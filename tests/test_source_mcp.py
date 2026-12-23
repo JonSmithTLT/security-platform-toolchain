@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import pytest
 from jsonschema import Draft7Validator
 
-from commands import source_git, source_mcp, source_search
+from commands import source_git, source_mcp, source_search, source_trace
 from scripts import source_sample as sample
 
 
@@ -45,12 +45,13 @@ def call(server, arguments, name="search_source"):
 
 def test_discovery_and_paged_citations(session):
     server, target, second, _ = session
-    tool, = asyncio.run(server.tools())
-    assert tool.name == "search_source"
-    assert tool.annotations.readOnlyHint and not tool.annotations.destructiveHint
-    assert not tool.annotations.openWorldHint
-    for schema in (tool.inputSchema, tool.outputSchema):
-        Draft7Validator.check_schema(schema)
+    tool, trace = asyncio.run(server.tools())
+    assert (tool.name, trace.name) == ("search_source", "trace_source")
+    for listed in (tool, trace):
+        assert listed.annotations.readOnlyHint and not listed.annotations.destructiveHint
+        assert not listed.annotations.openWorldHint
+        for schema in (listed.inputSchema, listed.outputSchema):
+            Draft7Validator.check_schema(schema)
     query = dict(query="meter_report", limit=1)
     assert Draft7Validator(tool.inputSchema).is_valid(query)
     output = Draft7Validator(tool.outputSchema)
@@ -78,7 +79,7 @@ def test_discovery_and_paged_citations(session):
 
 def test_modes_and_query_lists_through_the_handler(session):
     server, target, _, _ = session
-    tool, = asyncio.run(server.tools())
+    tool, _ = asyncio.run(server.tools())
     inputs, output = Draft7Validator(tool.inputSchema), Draft7Validator(tool.outputSchema)
     guesses = ["meter_report", "meterReport", r"scale_[a-z]+\(x\)"]
     for request in (dict(query=guesses, mode="regex", limit=2), dict(query="METER_REPORT", ignore_case=True),
@@ -101,11 +102,32 @@ def test_modes_and_query_lists_through_the_handler(session):
     assert bad == source_search._error("INVALID_PATTERN")
 
 
+def test_trace_through_the_handler(session):
+    server, target, second, _ = session
+    _, tool = asyncio.run(server.tools())
+    inputs, output = Draft7Validator(tool.inputSchema), Draft7Validator(tool.outputSchema)
+    for request in (dict(function="meter_report@src/meter.c"), dict(at="src/meter.c:11"), dict(name="nothing"),
+                    dict(function="meter_report")):
+        assert inputs.is_valid(request)
+        reply = call(server, request, "trace_source")
+        output.validate(reply)
+        assert reply == source_trace.trace_source(target.repo, target.commit, repository=target.repository, **request)
+    assert reply["status"] == "ambiguous"
+    called, = call(server, dict(function="meter_report@src/meter.c"), "trace_source")["result"]["calls"]
+    assert called["function"] == "scale_reading" and called["line"] == 11
+    for bad in ({}, None, [], dict(name="a", at="b.c:1"), dict(name="a", kinds="none"), dict(name="a", limit=21),
+                dict(name="a", cursor=None), dict(name="a", commit=second), dict(name="a", repo="/tmp"),
+                dict(name="a", compile_commands="/etc/passwd"), dict(at="a.c"), dict(name="a", path="../b")):
+        assert not inputs.is_valid(bad)
+        assert call(server, bad, "trace_source") == source_trace._error("INVALID_REQUEST")
+    assert not output.is_valid(dict(reply, status="error"))
+
+
 def test_pinned_fields_and_bad_arguments_cannot_read_git(session, monkeypatch):
     server, target, second, _ = session
     monkeypatch.setattr(source_git, "blobs", lambda *args: pytest.fail("unexpected read"))
     monkeypatch.setattr(source_git, "grep", lambda *args, **kw: pytest.fail("unexpected read"))
-    tool, = asyncio.run(server.tools())
+    tool, _ = asyncio.run(server.tools())
     inputs = Draft7Validator(tool.inputSchema)
     for overrides in (dict(repo=str(target.repo)), dict(repository="other"), dict(commit=second),
                       dict(offset=1), dict(limit=True), dict(limit=21), dict(query=""),

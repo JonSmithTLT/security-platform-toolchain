@@ -8,7 +8,7 @@ version 1 of a pack uses CPython 3.11. Keep it until the new one passes.
 
 | Component | What it gives you | First check |
 |---|---|---|
-| `runtime-wheels` | The complete core lock for the Python parent, including transitive dependencies | Check a JSON schema, then build the parent if needed |
+| `runtime-wheels` | The complete core lock for the `spt-search` image, including transitive dependencies | Check a JSON schema, then build the image if needed |
 | `research-wheels` | A separate research environment | Identify known text with the system libmagic library and file database |
 | `rag-wheels` | Local ranking, tokenization and the approved `cl100k_base` vocabulary | Rank three passages and round-trip text without a network connection |
 
@@ -82,9 +82,9 @@ to fill gaps. This check provides neither a model nor a search service.
 
 ## Use the core pack in a build or an existing tool
 
-For a parent build, use the matching trusted source checkout, its
-`docs/tasks/offline-python-runtime.md` instructions, a local SPT base and a
-local CPython image. The profile directory is `$pack/profile`. The source
+To build the `spt-search` image without a network, use the matching trusted
+source checkout, its `docs/tasks/offline-search-image.md` instructions and a
+local `spt-tools-base` image. The profile directory is `$pack/profile`. The source
 lock is under `$pack/requirements/py312`. Programs accepting a flat wheel
 directory can use `$pack/profile/wheels` directly. Use the generated
 `profile/requirements.txt` for hashed installation.

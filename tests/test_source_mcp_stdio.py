@@ -35,7 +35,8 @@ async def exchange(server, errlog):
         guesses = await client.call_tool("search_source", {"query": ["meterReport", "meter_report", r"[a-z]+_reading"],
                                                            "mode": "regex", "word": True, "path": "src/meter.c"})
         pattern = await client.call_tool("search_source", {"query": "(", "mode": "regex"})
-        return tools, hit, bad, guesses, pattern
+        trace = await client.call_tool("trace_source", {"at": "src/meter.c:11"})
+        return tools, hit, bad, guesses, pattern, trace
 
 
 def answer(reply):
@@ -52,15 +53,18 @@ def test_stdio_round_trip_lists_the_tool_and_cites_a_committed_line(tmp_path):
             "--commit", first]
     server = StdioServerParameters(command=sys.executable, args=args, cwd=ROOT)
     with open(tmp_path / "server.err", "w", encoding="utf-8") as errlog:
-        tools, hit, bad, guesses, pattern = asyncio.run(asyncio.wait_for(exchange(server, errlog), 30))
+        tools, hit, bad, guesses, pattern, trace = asyncio.run(asyncio.wait_for(exchange(server, errlog), 30))
     # A passing exchange must not hide a traceback or warning from the server.
     assert (tmp_path / "server.err").read_text(encoding="utf-8") == ""
 
-    tool, = tools
+    tool, tracer = tools
     assert tool.name == "search_source" and tool.description == source_mcp.DESCRIPTION
     assert tool.annotations.readOnlyHint and not tool.annotations.destructiveHint
     assert tool.inputSchema == source_mcp.INPUT
     assert tool.outputSchema == source_mcp.output_schema("spt-meter", first)
+
+    assert tracer.name == "trace_source" and tracer.description == source_mcp.TRACE_DESCRIPTION
+    assert tracer.annotations.readOnlyHint and tracer.outputSchema == source_mcp.TRACE_OUTPUT
 
     body = answer(hit)
     assert body["status"] == "ok" and body["error"] is None
@@ -80,3 +84,6 @@ def test_stdio_round_trip_lists_the_tool_and_cites_a_committed_line(tmp_path):
     assert [(r["line"], r["matched"]) for r in listed["records"]] == [
         (2, [r"[a-z]+_reading"]), (6, [r"[a-z]+_reading"]), (10, ["meter_report"]), (11, [r"[a-z]+_reading"])]
     assert answer(pattern) == source_search._error("INVALID_PATTERN")
+
+    point, = answer(trace)["result"]["points"]
+    assert (point["kind"], point["function"], point["arguments"]) == ("call", "scale_reading", ["x"])

@@ -5,7 +5,7 @@ import time
 
 import pytest
 
-from commands.ghidra_reader import research_data, research_fields, research_routes
+from commands.ghidra_reader import research_data, research_fields, research_read, research_routes
 from commands.ghidra_reader.wire import ProtocolError
 from test_reader_research_data import Typed, gaps, pair, session
 from test_reader_research_find import block, code, function
@@ -454,7 +454,15 @@ def test_two_structs_with_one_name_are_said_to_be_two(monkeypatch):
 
 # Questions about very large items
 
+def short_span(monkeypatch):
+    """Search less of one item than the real limit of 1 MiB, which would take hundreds of megabytes of made replies."""
+    assert research_read.SPAN == research_fields.SPAN == 1 << 20
+    for module in (research_read, research_fields):
+        monkeypatch.setattr(module, "SPAN", 1 << 15)
+
+
 def test_a_very_large_global_is_read_in_part(monkeypatch):
+    short_span(monkeypatch)
     size, last = 1 << 30, (1 << 30) - 16
     app = types(pair([("g_big", size, "big")], pointers=[(0x2000, 0x5000 + last, "READ"), (0x2100, 0x5010, "READ")]),
                 big=(size, [(0, last, f"char[{last}]", "bytes"), (last, 4, "int", "last")]))
@@ -465,7 +473,7 @@ def test_a_very_large_global_is_read_in_part(monkeypatch):
     async def work(go, lab):
         whole = await go("references", target="g_big")
         assert seen(whole, "function") == {("other",)} and ("references", "match_limit") in gaps(whole)
-        assert whole["searched"][0]["length"] == 1 << 20
+        assert whole["searched"][0]["length"] == 1 << 15
         field = await go("field_accesses", field="g_big.last")
         assert seen(field, "function", "method") == {("touch", "direct")} and ("references", "match_limit") in gaps(field)
     session(monkeypatch, work, app=app)
@@ -629,7 +637,9 @@ def test_a_saved_number_in_network_order(monkeypatch):
     ("AL, 0xb3", -77, "value"), ("byte ptr [RAX], 0xb3", -77, "value"), ("word ptr [RAX], 0xffb3", -77, "value"),
     ("EAX, 0xffffffb3", -77, "value"), ("AX, -0x4d", -77, "value"), ("AX, -0x4d", 77, "negated"), ("AX, -0x4d", 0xFFB3, "value"),
     ("EAX, 0xb3", -77, None), ("EAX, -0x4d", 0xB3, None), ("RAX, qword ptr [RBP + -0x1]", 0xFFFFFFFF, None),
-    ("AX, 0x5000", 80, "swapped_16"), ("AL, 0xb3", 77, "negated")])
+    ("AX, 0x5000", 80, "swapped_16"), ("AL, 0xb3", 77, "negated"), ("AX, -0x44ff", 443, "swapped_16"),
+    ("EAX, -0x44ff", 443, None), ("RAX, qword ptr [RBP + -0x44ff]", 443, None), ("EAX, -0x44ff0000", 443, "swapped_32"),
+    ("dword ptr [RBP + -0x50], 0x50", 80, "value")])
 def test_the_form_of_a_number_in_an_instruction(operands, number, use):
     found = research_data._uses(operands.lower(), number)
     assert (found or (None, None))[1] == use
@@ -655,6 +665,43 @@ def test_a_text_in_a_struct_is_found_beside_a_listed_one(monkeypatch):
         assert seen(await ask(mode="exact"), "address") == {("00005000",)}
         assert ("raw_bytes", "not_searched") in gaps(await ask(query="alpha"))
         assert ("raw_bytes", "not_searched") in gaps(await ask(ignore_case=True))
+    session(monkeypatch, work, app=texts())
+
+
+@pytest.mark.parametrize("listed", ["Datei nicht ge", "Datei nicht ge\ufffd\ufffdffnet"])
+def test_a_text_that_ghidra_lists_only_in_part_is_found(monkeypatch, listed):
+    app = texts()
+    app.strings = [{"address": "00006000", "value": listed, "encoding": "ascii"}]
+    app.memory[0x6000] = "Datei nicht geöffnet\0next_mode\0".encode()
+
+    async def work(go, lab):
+        for mode in ("contains", "exact"):
+            for query, address in (("Datei nicht geöffnet", "00006000"), ("next_mode", "00006016")):
+                result = await go.reader.dispatch("find_string", {"program_ids": [go.first], "query": query, "mode": mode})
+                assert seen(result["records"][0], "address", "text", "method") == {(address, query, "raw_bytes")}
+    session(monkeypatch, work, app=app)
+
+
+@pytest.mark.parametrize("longer, listed", [
+    ("cannot open file", True), ("error:\nopen file", True), ("error:\nopen file", False), ("\topen file", True),
+    ("größe öopen file", True), ("größe öopen file", False)])
+def test_the_end_of_a_longer_text_is_said(monkeypatch, longer, listed):
+    app = texts()
+    app.strings = [{"address": "00006000", "value": longer if listed else longer[:3], "encoding": "ascii"}]
+    app.memory[0x6000] = longer.encode() + b"\0"
+
+    async def work(go, lab):
+        result = await go.reader.dispatch("find_string", {"program_ids": [go.first], "query": "open file", "mode": "exact"})
+        record = result["records"][0]
+        assert (record["answer"], record["rows"], gaps(record)) == ("unknown", [], {("longer_strings", "not_searched")})
+    session(monkeypatch, work, app=app)
+
+
+@pytest.mark.parametrize("query, more", [(" ", {}), ("\n", {}), (" " * 90 + "x", {"ignore_case": True}), (" ", {"mode": "line"})])
+def test_a_text_without_a_visible_start_is_answered(monkeypatch, query, more):
+    async def work(go, lab):
+        result = await go.reader.dispatch("find_string", {"program_ids": [go.first], "query": query, **more})
+        assert result["status"] == "ok"
     session(monkeypatch, work, app=texts())
 
 
@@ -686,6 +733,13 @@ def test_an_address_outside_the_function_is_said(monkeypatch):
     reading(monkeypatch, work)
 
 
+def test_an_address_in_a_function_that_could_not_be_read_is_not_called_outside(monkeypatch):
+    async def work(go, lab, _):
+        refusing(lab, "disassemble_function", "lookup_failed")
+        assert gaps(await go("read_function", functions=["main"], around="0x2004")) == {("instructions", "lookup_failed")}
+    reading(monkeypatch, work)
+
+
 def test_a_length_for_a_path_is_said(monkeypatch):
     async def work(go, lab):
         assert ("length", "not_read") in gaps(await go("read_data", target="g_node.count", length=2))
@@ -709,3 +763,65 @@ def test_the_marks_of_an_access_to_one_field(monkeypatch):
     async def other(go, lab):
         assert seen(await go("field_accesses", field="g_node.count"), "kind", "possible") == {("write", True)}
     session(monkeypatch, other, app=app)
+
+
+def test_an_address_deep_in_a_large_item_is_searched(monkeypatch):
+    short_span(monkeypatch)
+    size, deep, edge = 1 << 17, 0x5000 + (1 << 16), 0x5000 + (1 << 15)
+    app = pair([("g_big", size, f"char[{size}]")], pointers=[(0x2000, deep, "READ"), (0x2008, edge + 20, "READ")])
+    app.segments[1] = block(".data", 0x5000, size)
+
+    async def work(go, lab):
+        record = await go("references", target=f"0x{deep:x}")
+        assert seen(record, "from", "offset") == {("00002000", 1 << 16)}
+        assert ("references", "match_limit") in gaps(record)
+        assert seen(await go("references", target=f"0x{edge - 10:x}"), "from", "offset") == {("00002008", (1 << 15) + 20)}
+    session(monkeypatch, work, app=app)
+
+
+@pytest.mark.parametrize("name, saved, value, sure", [
+    ("intptr_t", struct.pack("<q", -1), "-1", True), ("__suseconds_t", struct.pack("<q", -1), "-1", True),
+    ("int_fast32_t", struct.pack("<i", -1), "-1", True), ("real_t", struct.pack("<f", 0.1), "1036831949 (0x3dcccccd)", False),
+    ("count_t", struct.pack("<i", 7), "7", True)])
+def test_a_typedef_of_a_number_is_read_or_said(monkeypatch, name, saved, value, sure):
+    app = pair([("g_one", len(saved), name)], memory={0x5000: saved})
+    app.types.append({"name": name, "kind": "typedef", "category": "/", "size": len(saved), "path": "/" + name})
+
+    async def work(go, lab):
+        record = await go("read_data", target="g_one")
+        assert record["rows"][0]["value"] == value
+        assert (("typedef", "target_not_reported") not in gaps(record)) == sure
+    session(monkeypatch, work, app=app)
+
+
+@pytest.mark.parametrize("saved, value", [(-5, "-5 (BAD, ERR)"), (-7, "-7"), (3, "3 (ONE | TWO)")])
+def test_an_enum_with_negative_members(monkeypatch, saved, value):
+    app = pair([("g_state", 4, "state")], memory={0x5000: struct.pack("<i", saved)},
+               enums={"state": (4, {"BAD": -5, "ERR": -5, "ONE": 1, "TWO": 2})})
+    app.types.append({"name": "state", "kind": "enum", "category": "/", "size": 4, "path": "/state"})
+
+    async def work(go, lab):
+        assert (await go("read_data", target="g_state"))["rows"][0]["value"] == value
+    session(monkeypatch, work, app=app)
+
+
+def test_the_constant_goes_before_the_offset():
+    assert research_data._uses("dword ptr [rbp + 0x50], 0x50", 80) == ("immediate", "value")
+
+
+def test_a_table_whose_elements_have_no_length_ends_at_once(monkeypatch):
+    app = types(pair([("g_all", 4 << 22, f"odd[{1 << 22}]")], memory={0x5000: bytes(0x1000)}),
+                odd=(4, [(0, 0, "int[0]", "tail")]))
+
+    async def work(go, lab):
+        started = time.monotonic()
+        assert ("data", "layout_incomplete") in gaps(await go("read_data", target="g_all"))
+        assert time.monotonic() - started < 5
+    session(monkeypatch, work, app=app)
+
+
+def test_a_path_that_starts_with_the_type_of_a_global(monkeypatch):
+    async def work(go, lab):
+        assert seen(await go("find_field", query="hub.right.count"), "path", "method") == {("hub.right.count", None)}
+    session(monkeypatch, work, app=pair([("main_state", 32, "hub")]))
+    session(monkeypatch, work, app=pair([("g_hub", 32, "hub"), ("main_state", 32, "hub")]))

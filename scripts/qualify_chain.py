@@ -2,7 +2,8 @@
 """Chain the Rocky Linux 8 images on one planted-bug target, offline, and check every hand-off.
 
 native-rocky8 packages sanitized fixtures of examples/qa/native/campaign_bugs.h, qa-native fuzzes,
-triages and replays the same bugs, and scripts/file_jobs.py validates and converts each job
+triages and replays the same bugs, also in a fuzz build that native-rocky8 compiled and handed over as a
+package, and scripts/file_jobs.py validates and converts each job
 directory as produced. qa-protocol runs its own built-in target, and its job directory goes through
 the same validation. Each image's own qualification checks it against its own contract; this
 checks that what one image hands on is what the next one needs.
@@ -485,6 +486,126 @@ def stage_afl(chain: Chain, image: str, work: Path, per_key: dict[bytes, dict], 
     return fz
 
 
+# A fuzz build as a project would do it, in build mode: the parser with its bugs is a shared library of the project,
+# which only the build tree has, and the harness links to it. "fuzz" has AFL++'s driver, which runs many inputs in one
+# process. "file" is an ordinary program with a main() of its own, and "plain" is that program without coverage.
+PACKAGE_BUILD = """
+set -euo pipefail
+version=$1
+for kind in fuzz file plain; do
+    compiler=/opt/spt/afl/$version/bin/afl-gcc-fast
+    main=(-DSPT_MAIN)
+    if [[ $kind == fuzz ]]; then main=(-fsanitize=fuzzer); fi
+    if [[ $kind == plain ]]; then compiler=gcc; fi
+    flags=(-g -O1 -fno-delete-null-pointer-checks -fsanitize=address)
+    mkdir -p "$version/$kind"
+    "$compiler" "${flags[@]}" -fPIC -shared -Wl,-soname,libplanted.so.1 campaign_libfuzzer.c \
+        -o "$version/$kind/libplanted.so.1"
+    "$compiler" "${flags[@]}" "${main[@]}" main.c "$version/$kind/libplanted.so.1" -o "$version/$kind/harness"
+    LD_LIBRARY_PATH=$version/$kind spt-fuzz-package --target "$version/$kind/harness" --output "$version/package-$kind"
+done
+"""
+PACKAGE_MAIN = """#include <stdint.h>
+#include <stdio.h>
+int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size);
+#ifdef SPT_MAIN
+int main(int argc, char **argv) {
+    uint8_t buf[4096];
+    FILE *fh = argc > 1 ? fopen(argv[1], "rb") : NULL;
+    return fh ? LLVMFuzzerTestOneInput(buf, fread(buf, 1, sizeof(buf), fh)) : 2;
+}
+#endif
+"""
+PACKAGE_SECONDS = 20
+
+
+def stage_package(chain: Chain, native: str, image: str, work: Path, per_key: dict[bytes, dict], summary: dict) -> None:
+    """S5b. A fuzz build compiled by native-rocky8 with each of its GCCs, handed to qa-native as a package. AFL++ finds
+    bugs in the project's shared library, and each has the crash key of libFuzzer's finding. A changed package is refused."""
+    report = {}
+    for version, runtime in (("gcc8", "lib/libasan.so.5"), ("gcc16", "lib/libasan.so.8")):
+        project = work / "package" / version
+        project.mkdir(mode=0o755, parents=True)
+        for name in ("campaign_bugs.h", "campaign_libfuzzer.c"):
+            (project / name).write_bytes((qa.EXAMPLES_NATIVE / name).read_bytes())
+        (project / "main.c").write_text(PACKAGE_MAIN, encoding="utf-8")
+        print(f"Building the fuzz packages with {version}", flush=True)
+        command = qa._base_cmd(chain.engine, native, ["-v", f"{project}:{project}:rw,Z", "-w", str(project)])
+        built = subprocess.run([*command, "build", "--", "bash", "-c", PACKAGE_BUILD, "build", version],
+                               stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace", timeout=240)
+        require(built.returncode == 0, f"the {version} fuzz build: {built.stdout[-600:]}{built.stderr[-1200:]}")
+        # Hand over the package alone: the build tree, with its libraries, stays behind.
+        stage = work / "stage" / f"package-{version}"
+        stage.mkdir(mode=0o755)
+        for kind in ("fuzz", "file", "plain"):
+            (project / version / f"package-{kind}").rename(stage / kind)
+        (stage / "seeds").mkdir(mode=0o755)
+        (stage / "seeds/s1").write_bytes(b"AAAA\n")
+        manifest = read_json(stage / "fuzz/fuzz-package.json")
+        covered = {entry["path"]: entry.get("covered") for entry in manifest["files"]}
+        require(manifest["instrumentation"] == "afl" and manifest["afl_plugins"] == [version]
+                and manifest["sanitizers"] == ["address"] and "-O1" in manifest["flags"]
+                and covered["lib/libplanted.so.1"] is True and covered[runtime] is False,
+                f"{version}: the manifest says {manifest}")
+        mounts = ["-v", f"{stage}:/workspace:ro,Z"]
+        fz, _ = chain.run(f"fuzz-package-{version}", image, mounts,
+                          ["fuzz", "--engine", "afl", "--package", "fuzz", "--corpus", "seeds",
+                           "--timeout", str(PACKAGE_SECONDS)],
+                          tool="fuzzing", timeout=PACKAGE_SECONDS + 120)
+        camp = read_json(fz / "results/fuzzing/normalized/fuzz-campaign.json")
+        found = sorted(set(qa._finding_keys(fz)["crash"]))
+        require(not camp["ended_early"] and set(found) <= set(ASAN_KEYS)
+                and len(found) >= qa.PLANTED_GCC_MIN_CRASH_KEYS and set(found) & qa.SANITIZER_ONLY_KEYS,
+                f"AFL++ on the {version} package found {found}; " + qa._campaign_facts(fz, camp))
+        require(camp["package"]["manifest_sha256"] == sha256(stage / "fuzz/fuzz-package.json")
+                and camp["target_libraries"]["libplanted.so.1"] == sha256(stage / "fuzz/lib/libplanted.so.1"),
+                f"{version}: the campaign records another package: {camp['package']}")
+        # afl-fuzz must start an ordinary program too: it takes some texts in a target for a driver like the one above.
+        plain_fz, _ = chain.run(f"fuzz-package-{version}-file", image, mounts,
+                                ["fuzz", "--engine", "afl", "--package", "file", "--corpus", "seeds", "--timeout", "8"],
+                                tool="fuzzing", timeout=120)
+        plain_camp = read_json(plain_fz / "results/fuzzing/normalized/fuzz-campaign.json")
+        require(plain_camp["exec_count"] > 100 and plain_camp["seed_count_out"] > 1,
+                f"AFL++ on the ordinary {version} program: " + qa._campaign_facts(plain_fz, plain_camp))
+        # One input for each bug, replayed on the fuzz build and on the build without coverage.
+        cases = stage / "cases"
+        cases.mkdir(mode=0o755)
+        for item in sorted((fz / "results/fuzzing/evidence/crashes").glob("crash-*")):
+            (cases / item.read_bytes()[:3].decode()).write_bytes(item.read_bytes())
+        for kind in ("fuzz", "plain"):
+            rp, _ = chain.run(f"replay-package-{version}-{kind}", image, mounts,
+                              ["replay", "--package", kind, "--cases", "cases", "--timeout", "10"],
+                              tool="replay-runner", expect_exit=1, expect_status="failure")
+            results = read_json(rp / "results/replay-runner/normalized/replay-result.json")["results"]
+            keys = {entry["input"]: (entry["crash_key"] or {}).get("value") for entry in results}
+            require(keys == {key.decode(): per_key[key]["crash_key"] for key in found},
+                    f"{version} {kind}: the replayed package has the crash keys {keys}")
+        key = found[0].decode()
+        log = next(f"results/replay-runner/raw/case-{number:04d}.stderr.log"
+                   for number, entry in enumerate(results, 1) if entry["input"] == key)
+        out, _ = chain.run(f"triage-package-{version}", image, [*mounts, "-v", f"{rp}:/job:ro,Z"],
+                           ["triage-log", "--log", f"/job/{log}", "--package", "plain", "--input", f"cases/{key}",
+                            "--require-repro"], tool="crash-triage")
+        frames = read_json(out / "results/crash-triage/normalized/crash-triage.json")["debugger"]["frames"]
+        require(any(qa.PLANTED_FUNCTIONS[found[0]] in frame for frame in frames),
+                f"{version}: gdb does not name the planted function in the packaged library: {frames}")
+        chain.run(f"minimise-package-{version}", image, mounts,
+                  ["fixtures", "--mode", "minimise", "--input", "seeds", "--package", "fuzz"], tool="corpus-tools")
+        # AFL++ cannot fuzz the build without coverage, and nothing runs once a file of the package has changed.
+        for name, change, code in (("uncovered", None, "PACKAGE_NOT_INSTRUMENTED"),
+                                   ("changed", stage / "fuzz/lib/libplanted.so.1", "PACKAGE_CHANGED")):
+            if change is not None:
+                with change.open("ab") as stream:
+                    stream.write(b"x")
+            _, refusal = chain.run(f"refuse-package-{version}-{name}", image, mounts,
+                                   ["fuzz", "--engine", "afl", "--package", "plain" if change is None else "fuzz",
+                                    "--corpus", "seeds"],
+                                   tool="fuzzing", expect_exit=1, expect_status="error")
+            require(refusal["error_code"] == code, f"{version}: the {name} package gave {refusal}")
+        report[version] = {"crash_keys": [key.decode() for key in found], "exec_count": camp["exec_count"]}
+    summary["package"] = report
+
+
 def stage_protocol(chain: Chain, image: str, summary: dict) -> None:
     """S7. A qa-protocol job goes through the same recipient checks."""
     out, _ = chain.run("protocol-clean", image, [], ["run", "--builtin-benign", "--mode", "clean", "--max-cases", "4"],
@@ -575,6 +696,7 @@ def main() -> int:
         plain_replay = stage_native_replay(chain, args.qa_image, work, per_key, fixtures, summary)
         stage_runtime_errors(chain, args.qa_image, work, summary)
         afl_out = stage_afl(chain, args.qa_image, work, per_key, fixtures, summary)
+        stage_package(chain, args.native_image, args.qa_image, work, per_key, summary)
         if args.protocol_image:
             stage_protocol(chain, args.protocol_image, summary)
         stage_file_jobs(chain, afl_out, plain_replay, per_key, summary)

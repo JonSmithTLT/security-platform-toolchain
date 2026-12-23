@@ -441,6 +441,13 @@ async def _fields_like(call, handle, wanted):
                            if len(field.levels) == 1 or "." in wanted]
     paths = [(re.sub(r"\[\]", "", one.field.path).casefold(), one) for one in everything]
     found, method = [one for path, one in paths if path == wanted or path.endswith("." + wanted)], None
+    first, _, rest = wanted.partition(".")
+    if rest and not found:
+        # A path can also start with a type that a global has.
+        for name in sorted(one for one in held if one.casefold() == first):
+            found += [Found(field._replace(path=f"{name}.{field.path}"), None, None)
+                      for field in await _flat(call, handle, name) or ()
+                      if re.sub(r"\[\]", "", field.path).casefold() == rest]
     if not found:
         found = [one for path, one in paths if wanted.rpartition(".")[2] in path.rpartition(".")[2]
                  and wanted.rpartition(".")[0] in path]
@@ -573,6 +580,10 @@ _WIDTHS = {**{name: 8 for one in "abcd" for name in (one + "l", one + "h")}, **{
            **{name: 16 for name in ("si", "di", "bp", "sp")}, **{name: 8 for name in ("sil", "dil", "bpl", "spl")}}
 
 
+_HOW = ("immediate", "displacement", "address")
+_ENCODINGS = ("value", "negated", "swapped_16", "swapped_32")
+
+
 def _forms(number):
     """Return the texts to search for in instructions, each with what it mostly means."""
     size, texts = abs(number), {}
@@ -590,6 +601,8 @@ def _forms(number):
     for bits, kind in ((16, "swapped_16"), (32, "swapped_32")):
         if (swapped := _swapped(number, bits)) is not None:
             texts.setdefault(f"0x{swapped:x}", kind)
+            if swapped >> bits - 1:
+                texts.setdefault(f"-0x{(1 << bits) - swapped:x}", kind)
     return texts
 
 
@@ -604,8 +617,9 @@ def _swapped(number, bits):
 def _uses(operands, number):
     """Return how the operands hold the number and in which form, or None.
 
-    How is immediate, displacement or address.
+    How is immediate, displacement or address. If they hold it twice, the number itself goes before another form of it.
     """
+    found = []
     goal = operands.split(",")[0]
     width = 8 if goal.startswith("byte ptr") else 16 if goal.startswith("word ptr") else _WIDTHS.get(goal.strip(), 32)
     for scale, sign, digits, end in _TOKEN.findall(operands):
@@ -613,20 +627,22 @@ def _uses(operands, number):
             continue
         size, minus = int(digits, 16), "-" in sign
         use = "immediate" if not end else "displacement" if sign.strip() else "address"
-        found = -size if minus else size
+        shown = -size if minus else size
         # A short negative number only fills a short operand.
         widths = (width,) if width < 32 else (32, 64)
-        if found == number or use == "immediate" and any(
-                found == number + sign_ * (1 << bits) for bits in widths for sign_ in (1, -1)
+        if shown == number or use == "immediate" and any(
+                shown == number + sign_ * (1 << bits) for bits in widths for sign_ in (1, -1)
                 if (number < 0) == (sign_ > 0) and (sign_ > 0 or number >> bits - 1 == 1)):
-            return use, "value"
-        if found == -number or number > 0 and any(size == (1 << bits) - number for bits in widths
+            found.append((use, "value"))
+        elif shown == -number or number > 0 and any(size == (1 << bits) - number for bits in widths
                                                   if number <= 1 << bits - 1) and not minus:
-            return use, "negated"
-        for bits in (16, 32):
-            if size == _swapped(number, bits) and not minus:
-                return use, f"swapped_{bits}"
-    return None
+            found.append((use, "negated"))
+        else:
+            found += [(use, f"swapped_{bits}") for bits in (16, 32)
+                      if (swapped := _swapped(number, bits)) is not None and (
+                          shown == swapped or shown == swapped - (1 << bits) and use == "immediate" and swapped >> bits - 1
+                          and (width == bits or width > bits == 32))]
+    return min(found, key=lambda one: (_ENCODINGS.index(one[1]), _HOW.index(one[0])), default=None)
 
 
 async def _find_number(call, *, program_id, value, function=None, scope="all", cursor=None):
@@ -729,8 +745,9 @@ async def _in_data(call, handle, number, width):
 
 # read_data
 
-_SIGNED = re.compile(r"(?:__)?(?:s(?:igned)?\s*)?(?:char|short|int|long|longlong|sbyte|sword|sdword|sqword|int[0-9]+(?:_t)?"
-                     r"|wchar_t|s(?:8|16|32|64)|ssize_t|off_t|off64_t|time_t|ptrdiff_t|pid_t)")
+_SIGNED = re.compile(r"_*(?:s(?:igned)?\s*)?(?:char|short|int|long|longlong|sbyte|sword|sdword|sqword|int[0-9]+(?:_t)?"
+                     r"|int(?:_fast|_least)(?:8|16|32|64)_t|(?:intptr|intmax|quad|wchar|ssize|off|off64|time|ptrdiff|pid|clock"
+                     r"|suseconds|blksize|blkcnt)_t|s(?:8|16|32|64)|BOOL)")
 _REAL = {("float", 4): "f", ("double", 8): "d", ("float4", 4): "f", ("float8", 8): "d"}
 
 
@@ -783,8 +800,12 @@ async def _values(call, handle, field, start, data, order, rows, bit=None):
         for at in range(counts[0]):
             if len(rows) >= VALUES:
                 break
+            before = len(rows)
             await _values(call, handle, Field(f"{field.path}[{at}]", field.offset + at * step, step, rest, (), ()), start,
                           data, order, rows)
+            if len(rows) == before:
+                # One element without a value, such as an open array, means that no other has one.
+                break
         return
     inside = None if counts else types.struct(base)
     fields = None if inside is None else await _layout(call, handle, inside)
@@ -826,11 +847,13 @@ async def _values(call, handle, field, start, data, order, rows, bit=None):
         elif types.is_a(base, "enum"):
             item = next(item for item in types.get(base) if item["kind"] == "enum")
             number = int.from_bytes(raw, order)
-            names = _with_value(item, await _enum(call, handle, item) or [], number)
-            if len(names) == 1 and _same(item, names[0]["value"], number):
-                # An enum can have negative members.
-                number = names[0]["value"]
-            shown["value"] = f"{number}" + (f" ({' | '.join(one['name'] for one in names)})" if names else "")
+            members = await _enum(call, handle, item) or []
+            if any(one["value"] < 0 for one in members):
+                number = int.from_bytes(raw, order, signed=True)
+            names = _with_value(item, members, number)
+            # Flags make the value together. Several names of one value are only other names.
+            mark = ", " if names and _same(item, names[0]["value"], number) else " | "
+            shown["value"] = f"{number}" + (f" ({mark.join(one['name'] for one in names)})" if names else "")
         elif types.is_a(base, "union") or field.size not in (1, 2, 4, 8):
             shown.update(value=raw[:RAW].hex(), **({"length": len(raw)} if len(raw) > RAW else {}))
         elif "*" in base or base == "pointer" or field.size == 8 and base not in ("double", "float8") and _aims(
@@ -840,7 +863,7 @@ async def _values(call, handle, field, start, data, order, rows, bit=None):
         else:
             shown["value"] = _number(base, raw, order)
         if not counts and not bits and "*" not in base and "pointer" not in shown and types.hidden(base) and (
-                types.unclear(base) or field.size not in (1, 2, 4, 8) or raw[-1 if order == "little" else 0] > 0x3E):
+                types.unclear(base) or field.size not in (1, 2, 4, 8) or raw[-1 if order == "little" else 0] > (0 if field.size > 2 else 0x7F)):
             # It can be a struct, a negative number or a fraction.
             gap = {"fact": "typedef", "reason": "target_not_reported", "subject": base, "program": await call.program(handle)}
             if gap not in call.unknown:
@@ -916,8 +939,11 @@ async def _read_data(call, *, program_id, target, length=None, cursor=None):
                     at, path = sum(index * step for index, (step, _) in zip(indexes, open_)), field.path
                     for index in indexes:
                         path = path.replace("[]", f"[{index}]", 1)
+                    before = len(rows)
                     await _values(call, program_id, field._replace(path=path, offset=at), 0, saved or b"",
                                   ground[0]["endian"], rows)
+                    if len(rows) == before:
+                        break
                 if saved:
                     if len(rows) >= VALUES:
                         call.miss("data", "match_limit", subject=f"more than {VALUES} values", program=label)
@@ -988,8 +1014,7 @@ TOOLS = {
                    "scope": {"enum": ["all", "code", "data"], "default": "all"}, "cursor": CURSOR},
         ("function", "scope", "cursor"),
         row(["address", "kind", "encoding"], address=_TEXT, instruction=_TEXT, function=_TEXT, function_id=_TEXT, path=_TEXT,
-            kind={"enum": ["immediate", "displacement", "address", "data"]},
-            encoding={"enum": ["value", "negated", "swapped_16", "swapped_32"]}),
+            kind={"enum": [*_HOW, "data"]}, encoding={"enum": list(_ENCODINGS)}),
         row([], forms={"type": "array", "items": _TEXT}, kinds=_COUNTS), _CANDIDATES, _find_number),
     "read_data": Tool(
         "Read the saved value of a global, a field, a table or an address, by its type. A pointer shows what it "

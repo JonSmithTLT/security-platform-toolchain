@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import concurrent.futures
 import hashlib
 import json
 import os
@@ -162,6 +163,7 @@ CONTAINER_TARGET = '''#!/usr/bin/env python3
 import os
 import signal
 import socket
+import ssl
 import sys
 import threading
 import time
@@ -169,6 +171,7 @@ import time
 LOCK = threading.Lock()
 WORKERS = []
 ARMED = []
+KEPT = {}
 
 
 def say(text):
@@ -179,10 +182,39 @@ def say(text):
         print(text, flush=True)
 
 
+class Datagrams:
+    """A UDP socket in the place of a connection."""
+
+    def __init__(self, sock):
+        self.sock = sock
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_error):
+        self.sock.close()
+
+    def recv(self, size):
+        line, self.peer = self.sock.recvfrom(size)
+        return line
+
+    def sendall(self, line):
+        self.sock.sendto(line, self.peer)
+
+
+def serve_tls(context, conn):
+    try:
+        serve(context.wrap_socket(conn, server_side=True))
+    except OSError:
+        pass
+
+
 def serve(conn):
     with conn:
         while line := conn.recv(4096):
             with LOCK:
+                if "stalled" in KEPT:
+                    continue  # it reads on, but the part that does the work is stuck
                 if line.startswith(b"ABORT") and os.environ.get("MODE") != "fixed":
                     os.abort()
                 if line.startswith(b"ARM"):
@@ -209,6 +241,19 @@ def serve(conn):
                     say("log was rotated")
                 if line.startswith(b"WORKER") and WORKERS:
                     os.kill(WORKERS.pop(), signal.SIGSEGV)
+                if line.startswith(b"SET "):
+                    KEPT[line.split()[1]] = line.split()[2]
+                if line.startswith(b"SPOIL") and os.environ.get("MODE") != "fixed":
+                    KEPT.clear()  # damage that no answer to this message shows
+                if line.startswith(b"JAM"):
+                    KEPT["jammed"] = True
+                if line.startswith(b"STALL"):
+                    KEPT["stalled"] = True
+                    continue
+                if line.startswith(b"GET "):
+                    if "jammed" not in KEPT:
+                        conn.sendall(KEPT.get(line.split()[1], b"none") + b"\\r\\n")
+                    continue
             if os.environ.get("MODE") == "lazy":
                 time.sleep(1.2)
             conn.sendall(b"OK\\r\\n")
@@ -222,6 +267,8 @@ def main():
         time.sleep(3)
     if mode == "dies":
         threading.Timer(2.5, os.abort).start()  # later than the settle time of the replays
+    if mode == "ages":
+        threading.Timer(4, KEPT.clear).start()  # its state changes without any message
     if mode == "worker":
         signal.signal(signal.SIGCHLD, signal.SIG_IGN)  # a worker that is gone leaves no zombie
         worker = os.fork()
@@ -232,10 +279,23 @@ def main():
     if os.path.isdir("/data"):
         with open("/data/starts", "a") as file:
             file.write("start\\n")
-    server = socket.socket()
+    net = os.environ.get("NET", "tcp")
+    server = socket.socket(type=socket.SOCK_DGRAM if net == "udp" else socket.SOCK_STREAM)
     server.bind(("0.0.0.0", 9000))
+    if net == "udp":
+        print("listening", flush=True)
+        if mode == "never":
+            signal.pause()  # nothing is read
+        serve(Datagrams(server))
     server.listen(64)
     print("listening", flush=True)
+    if net == "tls":
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.load_cert_chain("/ws/cert.pem", "/ws/key.pem")
+        while mode == "single":  # while it hangs, not even a handshake works
+            serve_tls(context, server.accept()[0])
+        while True:
+            threading.Thread(target=serve_tls, args=(context, server.accept()[0]), daemon=True).start()
     while True:
         threading.Thread(target=serve, args=(server.accept()[0],), daemon=True).start()
 
@@ -1936,16 +1996,21 @@ class _TargetJobs:
                  "event=mount", "--format", "{{json .}}"], stdin=subprocess.DEVNULL, stdout=said)
         self.ws.mkdir(mode=0o700)
         (self.ws / "target.py").write_bytes(CONTAINER_TARGET.encode("utf-8"))
+        # The key of the TLS targets is made for this run and deleted with it.
+        subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", "/CN=target", "-keyout", str(self.ws / "key.pem"),
+                        "-out", str(self.ws / "cert.pem")], stdin=subprocess.DEVNULL, capture_output=True, timeout=60, check=True)
 
     def line(self, *options: str) -> list[str]:
         return ["docker", "run", "-d", "--restart", "always", "-p", "9000:9000", "-v", f"{self.ws}:/ws:ro", "-v", "/scratch",
                 "-u", f"{os.getuid()}:{os.getgid()}", *options, "--entrypoint", "/opt/spt/venv/bin/python", self.image, "-u", "/ws/target.py"]
 
-    def campaign(self, name: str, messages: list[list[str]], pause: float = 0, recv_timeout: float = 2) -> str:
+    def campaign(self, name: str, messages: list[list[str]], pause: float = 0, recv_timeout: float = 2,
+                 checks: list[dict] | None = None) -> str:
         """A campaign that sends the named lines, one for each case."""
         (self.ws / f"{name}.py").write_bytes(f"""from boofuzz import s_get, s_group, s_initialize, s_static
 SESSION_OPTIONS = {{"receive_data_after_fuzz": True, "sleep_time": {pause}}}
 CONNECTION_OPTIONS = {{"send_timeout": 2.0, "recv_timeout": {recv_timeout}}}
+STATE_CHECKS = {checks or []!r}
 
 
 def define_campaign(session, ctx):
@@ -2035,6 +2100,8 @@ def qualify_protocol_target(image: str, work: Path, out_root: Path, summary: dic
     try:
         before = _docker("inspect", "--format", "{{.Id}} {{.State.StartedAt}} {{.State.Running}}", *others)
         _target_checks(jobs, work, own, summary)
+        with concurrent.futures.ThreadPoolExecutor(2) as both:
+            summary["protocol_target"]["transports"] = list(both.map(lambda net: _transport_checks(jobs, net), ("udp", "tls")))
         require(_docker("inspect", "--format", "{{.Id}} {{.State.StartedAt}} {{.State.Running}}", *others) == before, "another container changed")
         require(f"qa-other-{own}" in _docker("volume", "ls", "-q").split()
                 and f"qa-other-{own}" in _docker("network", "ls", "--format", "{{.Name}}").split(), "a volume or network of another job is gone")
@@ -2046,6 +2113,134 @@ def qualify_protocol_target(image: str, work: Path, out_root: Path, summary: dic
         subprocess.run(["docker", "image", "rm", f"qa-copy-{own}"], capture_output=True, timeout=120, check=False)
         subprocess.run(["docker", "volume", "rm", f"qa-other-{own}", f"qa-named-{own}"], capture_output=True, timeout=120, check=False)
         subprocess.run(["docker", "network", "rm", f"qa-other-{own}"], capture_output=True, timeout=120, check=False)
+
+
+def _transport_checks(jobs: _TargetJobs, net: str) -> dict:
+    """36. The same over UDP and inside TLS: ends, hangs, values that are given up, and replays against new targets."""
+    def line(mode: str = "") -> list[str]:
+        # No core dumps, as in 32.
+        return jobs.line("-e", f"NET={net}", "-e", f"MODE={mode}", "--ulimit", "core=1")
+
+    def start(name: str, campaign: str, *options: str, target: list[str] | None = None) -> tuple[subprocess.Popen, Path]:
+        return jobs.start(f"protocol-{net}-{name}", campaign, "--transport", net, *options, line=target or line())
+
+    hang = jobs.campaign("hang", [["PING"] + ["HANG"] * 30], recv_timeout=0.3)
+    other = "tcp" if net == "udp" else "udp"
+    running = {
+        "crash": start("crash", jobs.campaign("crash-three", [["PING", "ABORT", "PONG"]] * 3)),
+        "again": start("again", jobs.campaign("again", [["PING", "ABORT", "PING"], ["ARM", "PING", "FIRE", "PING"]])),
+        "hang": start("hang", hang, "--target-silence-seconds", "3"),
+        "verbs": start("verbs", "verbs.py", "--target-silence-seconds", "3"),
+        # A target that speaks something else is refused, and the message says what may be meant.
+        "wrong": start("wrong", hang, "--target-ready-seconds", "3", target=jobs.line("-e", f"NET={other}")),
+    }
+    flag = {"name": "stored-flag", "setup": [b"SET flag ready\r\n"], "ask": [b"GET flag\r\n"], "expect": b"ready"}
+    states = {"spoil": ("target-state-changed-stored-flag", 11, 15)}
+    running["spoil"] = start("spoil", jobs.campaign("spoil-soon", [["PING"] * 10 + ["SPOIL"] + ["PING"] * 9], checks=[{**flag, "every": 5}]))
+    if net == "udp":
+        # It reads on and says nothing any more. Only a known-good request tells that from a server that drops wrong messages.
+        states["stall"] = ("target-state-silent-stored-flag", 2, 2)
+        running["stall"] = start("stall", jobs.campaign("stall", [["PING", "STALL", "PING"]], recv_timeout=0.3, checks=[{**flag, "every": 1}]))
+        # Healthy, but silent for longer than a hang needs: over UDP that is no failure. Nor is a target that never answers.
+        running["mute"] = start("mute", jobs.campaign("mute", [["PING"] + ["MUTE"] * 20], recv_timeout=0.3), "--target-silence-seconds", "3")
+        running["silent"] = start("silent", jobs.campaign("silent", [["PING"] * 21], recv_timeout=0.3), "--target-silence-seconds", "3", target=line("mute"))
+    else:
+        # Each of up to four hangs costs about 20 seconds here, because every handshake has to run out of time.
+        running["single"] = start("single", "verbs.py", "--target-silence-seconds", "3", "--timeout", "150", target=line("single"))
+    ended = {name: jobs.end(started, 1 if name == "wrong" else 0) for name, started in running.items()}
+
+    def rules(name: str) -> list[tuple[str, str]]:
+        return sorted((finding["rule_id"], finding["attribution"]["basis"]) for finding in ended[name][2])
+
+    report, target, findings = ended["crash"]
+    require(report["campaign"]["transport"] == net and report["campaign"]["test_case_count"] == 9 and target["starts"] == 4 and len(findings) == 3
+            and _crash_records(running["crash"][1], findings) == 3, f"{net} crash: {findings}, {target}")
+    report, target, findings = ended["hang"]
+    require(rules("hang") == [("target-not-answering", "silent")] and target["resets"].get("not_answering", 0) >= 2
+            and findings[0]["attribution"].get("unread_after", False) == (net == "udp"), f"{net} hang: {findings}, {target}")
+    # A server that can no longer finish a handshake gets fewer connections until it is replaced, so it can take a hang more to be sure.
+    for name, most in (("verbs", 2),) if net == "udp" else (("verbs", 2), ("single", 4)):
+        report, target, findings = ended[name]
+        (given,), (finding,), hangs = report["campaign"]["given_up"], findings, target["starts"] - 1
+        require((given["field"], given["value"]) == ("cmd.verb", 1) and 2 <= given["hangs"] <= hangs <= most and report["campaign"]["exhausted"]
+                and finding["rule_id"] == "target-not-answering" and finding["occurrences"] == hangs, f"{net} {name}: {given}, {finding}, {target}")
+    report, target, _ = ended["wrong"]
+    require(report["error_code"] == "TARGET_START_FAILED" and "--transport" in report["message"] and target["starts"] == 1, f"{net} wrong: {report['message']}")
+    for name, (rule, first, last) in states.items():
+        _report, target, findings = ended[name]
+        require([(item["rule_id"], item["attribution"]["first_case"], item["attribution"]["last_case"]) for item in findings] == [(rule, first, last)]
+                and target["resets"] == {"state_changed": 1}, f"{net} {name}: {findings}, {target}")
+    for name in ("mute", "silent") if net == "udp" else ():
+        report, target, findings = ended[name]
+        require(findings == [] and target["starts"] == 1 and report["campaign"]["failure_count"] == 0, f"{net} {name}: {findings}, {target}")
+
+    require(len(ended["again"][2]) == 2, f"{net} again: not two findings")
+    one = ["--attempts", "1"]
+    # Of the last ones, some have no such bug any more, and some do by themselves what the finding says.
+    replays = {
+        "again": ("again", "", [], [("target-died-sigabrt", "reproduced", "case", 3), ("target-died-sigabrt", "reproduced", "sequence", 3)]),
+        "fixed": ("again", "fixed", one, [("target-died-sigabrt", "not_reproduced", "", 0)] * 2),
+        "dies": ("again", "dies", one, [("target-died-sigabrt", "not_replayable", "", 1)] * 2),
+        "spoil": ("spoil", "", one, [("target-state-changed-stored-flag", "reproduced", "case", 1)]),
+        "hang": ("hang", "", one, [("target-not-answering", "reproduced", "case", 1)]),
+        "lazy": ("hang", "lazy", one, [("target-not-answering", "not_reproduced", "", 0)]),
+        # UDP: this one hangs too, and needs no answer to show it.
+        "mute": ("hang", "mute", one, [("target-not-answering", "reproduced", "case", 1) if net == "udp" else ("target-not-answering", "not_replayable", "", 1)]),
+    }
+    if net == "udp":
+        replays["stall"] = ("stall", "", one, [("target-state-silent-stored-flag", "reproduced", "case", 1)])
+        replays["never"] = ("hang", "never", one, [("target-not-answering", "not_replayable", "", 1)])
+    else:
+        replays["single"] = ("single", "single", one, [("target-not-answering", "reproduced", "case", 1)])
+    started = {name: jobs.replay(f"protocol-{net}-replay-{name}", running[source], *options, line=line(mode)) for name, (source, mode, options, _) in replays.items()}
+    for name, job in started.items():
+        _report, target, findings = jobs.end(job)
+        result = json.loads((job[1] / "results/protocol-fuzzing/normalized/protocol-replay.json").read_bytes())
+        verdicts = [(item["rule_id"], item["verdict"], item["needs"], item["reproduced"]) for item in result["results"]]
+        require(verdicts == replays[name][3] and result["transport"] == net and target["starts"] == result["attempt_count"] + result["control_count"],
+                f"{net} replay {name}: {result}, {target}")
+    return {"transport": net, "jobs": len(running), "replays": len(replays)}
+def _state_checks(jobs: _TargetJobs) -> None:
+    """Damage that no answer to a case shows, found by state checks, and what must not be taken for it."""
+    flag = {"name": "stored-flag", "setup": [b"SET flag ready\r\n"], "ask": [b"GET flag\r\n"], "expect": b"ready"}
+    spoil = jobs.campaign("spoil", [["PING"] * 20 + ["SPOIL"] + ["PING"] * 30], checks=[{**flag, "every": 10}])
+    own = jobs.campaign("own", [["SET flag other", "PING"]], checks=[flag])
+    text = (jobs.ws / own).read_text(encoding="utf-8")
+    (jobs.ws / own).write_text(text.replace('values=["", *lines]', "values=lines"), encoding="utf-8")
+    running = {
+        "spoil": jobs.start("protocol-target-state-spoil", spoil),
+        "jam": jobs.start("protocol-target-state-jam", jobs.campaign("jam", [["PING", "JAM", "PING"]], checks=[{**flag, "every": 1}])),
+        # The same campaign, against a target without the bug.
+        "sound": jobs.start("protocol-target-state-sound", spoil, line=jobs.line("-e", "MODE=fixed")),
+        # This one loses its state after some seconds, with or without cases.
+        "ages": jobs.start("protocol-target-state-ages", jobs.campaign("ages", [["PING"] * 60], pause=0.1, checks=[flag]), line=jobs.line("-e", "MODE=ages")),
+        # The campaign's own message, with nothing in it fuzzed, changes what the check asks for.
+        "own": jobs.start("protocol-target-state-own", own),
+    }
+    ended = {name: jobs.end(started, 1 if name == "own" else 0) for name, started in running.items()}
+    for name, rule, first, last in (("spoil", "target-state-changed-stored-flag", 21, 30), ("jam", "target-state-silent-stored-flag", 2, 2)):
+        report, target, findings = ended[name]
+        require([(item["rule_id"], item["confidence"], item["attribution"]["basis"], item["attribution"]["first_case"], item["attribution"]["last_case"])
+                 for item in findings] == [(rule, "medium", "since_check", first, last)] and target["resets"] == {"state_changed": 1}
+                and target["ends"] == {} and report["campaign"]["exhausted"] and report["campaign"]["state_checks"]["checks"]["stored-flag"]["found"] == 1,
+                f"state {name}: {findings}, {target}, {report['campaign'].get('state_checks')}")
+    for name in ("sound", "ages"):
+        report, target, findings = ended[name]
+        facts = report["campaign"]["state_checks"]["checks"]["stored-flag"]
+        require(findings == [] and facts["asked"] >= 1 and facts["found"] == 0 and bool(facts["given_up"]) == (name == "ages"),
+                f"state {name}: {findings}, {facts}, {target}")
+    require(ended["own"][0]["error_code"] == "STATE_CHECK_UNUSABLE" and "own message" in ended["own"][0]["message"], f"state own: {ended['own'][0]}")
+    replays = {
+        "spoil": (jobs.replay("protocol-target-replay-spoil", running["spoil"]), ("reproduced", "case", 3)),
+        "jam": (jobs.replay("protocol-target-replay-jam", running["jam"], "--attempts", "1"), ("reproduced", "case", 1)),
+        "fixed": (jobs.replay("protocol-target-replay-unspoilt", running["spoil"], "--attempts", "1", line=jobs.line("-e", "MODE=fixed")),
+                  ("not_reproduced", "", 0)),
+    }
+    for name, (started, expected) in replays.items():
+        jobs.end(started)
+        (item,) = json.loads((started[1] / "results/protocol-fuzzing/normalized/protocol-replay.json").read_bytes())["results"]
+        by = item.get("damaged_by") or {}
+        require((item["verdict"], item["needs"], item["reproduced"]) == expected and by.get("index") == {"spoil": 21, "jam": 2}.get(name), f"replay {name}: {item}")
 
 
 def _target_checks(jobs: _TargetJobs, work: Path, own: str, summary: dict) -> None:
@@ -2212,6 +2407,8 @@ def define_campaign(session, ctx):
         require(verdicts == expected and target["starts"] == result["attempt_count"] + result["control_count"] and target["stop"] == "confirmed"
                 and result["same_image"] and result["same_options"] == (name in ("again", "late", "lock", "hang"))
                 and len(findings) == sum(item[1] == "reproduced" for item in expected), f"replay {name}: {result}, {target}")
+
+    _state_checks(jobs)
 
     # 34. SIGKILL to the fuzzer's container, then to the host command, while another job goes on. The next job starts at
     # once. It reports what the first had found, lets the second's fuzzer write its report, and removes what the second

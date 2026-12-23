@@ -14,7 +14,7 @@ Check the files changed by a PR before deciding which verification applies.
 | Rocky base in `images/frontend-browser/` | 1 | Rebuild the image. The build starts both browsers. |
 | CI wheels in `.github/ci/` | 1 | Keep pins and hashes together. Run the [contract checks](ci.md#reproduce-locally) in a fresh environment. |
 | GitHub Actions | 5 | Verify the release and retain full commit pins. |
-| Dockerfiles in `images/base`, `images/tools-base` and `images/python-wheelhouse-py312` | 5 each | Check consumers of the changed base and build them on Linux. |
+| Dockerfiles in `images/base` and `images/tools-base` | 5 each | Check consumers of the changed base and build them on Linux. |
 
 The npm and CI Python schedules apply a [seven-day cooldown](https://docs.github.com/en/code-security/reference/supply-chain-security/dependabot-options-reference#cooldown)
 to routine version updates. Security updates remain eligible immediately.
@@ -28,12 +28,9 @@ rest. A wildcard in the manifest can still admit a major release. Review
 those separately. The CI Python group also combines minor and patch updates.
 The npm limit of 5 leaves room for one open PR per group.
 
-Dependabot ignores two platform moves. Each needs its own planned change:
-
-- Rocky Linux 9 or later for the Rocky 8 images in `images/base`,
-  `images/tools-base`, `images/frontend-node-toolchain` and
-  `images/frontend-browser`.
-- Python 3.13 or later for the Python runtime image. Its wheels are for 3.12.
+Dependabot ignores one platform move, which needs its own planned change: Rocky
+Linux 9 or later for the Rocky 8 images in `images/base`, `images/tools-base`,
+`images/frontend-node-toolchain` and `images/frontend-browser`.
 
 GitHub handles [security update PRs](https://docs.github.com/en/code-security/dependabot/working-with-dependabot/dependabot-options-reference#open-pull-requests-limit)
 separately from the routine limits. Review indirect packages as well as
@@ -90,9 +87,9 @@ the ledger `requirements/py3XX-wheels.sha256`, which names one exact wheel and i
 SHA-256 for every pin. It installs nothing and accepts wheels only, so no package code runs.
 
 Both `make` targets below use `requirements/py312` only. The
-[wheelhouse](python-wheelhouse.md), the `python-runtime` image, the
-[wheel components](tasks/wheel-components.md) and the
-[offline parent](tasks/offline-python-runtime.md) all use those locks.
+[package archive](python-wheelhouse.md), the
+[`spt-search` image](../images/search/README.md) and the
+[wheel components](tasks/wheel-components.md) all use those locks.
 Dependabot does not update them. A change of the `core-python`, `rag-light` or
 `security-research-python` lock changes what a receiver installs, so raise the
 version of each component that holds it before the next delivery.

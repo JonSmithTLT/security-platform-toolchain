@@ -7,16 +7,7 @@ echo "Qualification files: $work"
 tag=${work##*/}
 base="spt-base:$tag"
 tools="spt-tools-base:$tag"
-wheel="spt-wheel:$tag"
-runtime="spt-runtime:$tag"
-
-# Download just the approved core wheels, with the same script as the full
-# wheelhouse. Keep this context separate from the user's data-bundles.
-stage="$work/stage"
-mkdir -p "$stage/data-bundles/sources/python-wheels" "$stage/requirements/py312"
-cp requirements/py312/core-python.lock "$stage/requirements/py312/"
-python3.12 -I -B scripts/fetch_wheelhouse.py --group core-python \
-    "$stage/data-bundles/sources/python-wheels/py312"
+search="spt-search:$tag"
 
 # COPY retains host modes. Prove the non-root runtime can read the shared
 # scripts and schemas even when the builder used owner-only input files.
@@ -65,24 +56,55 @@ check_base "$tools-child"
 docker run --rm --pull=never --network=none "$tools-child" \
     python3 -c 'import sys; assert sys.version_info[:2] == (3, 12), sys.version'
 [[ $(stat -c %a "$parent_context/common/entrypoint.sh") == 600 ]]
-docker build --network=none -f "$PWD/images/python-wheelhouse-py312/Dockerfile" -t "$wheel" "$stage"
-docker build --network=none --build-arg BASE_IMAGE="$tools" --build-arg WHEELHOUSE_IMAGE="$wheel" \
-    -f images/python-runtime/Dockerfile -t "$runtime" .
 
-# Reload the parents from an archive, then use python-runtime as the file jobs' host, with
+# Send the approved core wheels as an offline host gets them: fetch, pack, preview, install and check.
+python3.12 -I -m venv "$work/verifier"
+verify="$work/verifier/bin/python"
+grep '^packaging==' .github/ci/requirements.txt > "$work/packaging.txt"
+"$verify" -I -m pip --isolated --disable-pip-version-check --no-cache-dir install \
+    --require-hashes --only-binary=:all: --no-deps -r "$work/packaging.txt"
+"$verify" -I -B scripts/fetch_wheel_inputs.py "$work/inputs" --select runtime
+"$verify" -I -B scripts/wheel_delivery.py --source "$work/inputs" \
+    --delivery "$work/send" --select runtime | tee "$work/delivery.json"
+cmp scripts/spt "$work/send/spt"
+setup=(python3.12 -I -B scripts/spt init "$work/send" --root "$work/installed"
+       --sha256 "$(jq -er '.result.sha256' "$work/delivery.json")" --select runtime-wheels --json)
+"${setup[@]}" | tee "$work/preview.json"
+"${setup[@]}" --apply "$(jq -er '.result.plan_sha256' "$work/preview.json")"
+pack=$(python3.12 -I -B scripts/spt status --root "$work/installed" --json \
+    | jq -er '.result.active["runtime-wheels"].path')
+cmp requirements/py312/core-python.lock "$pack/requirements/py312/core-python.lock"
+
+# Build the search image from them without a network. One changed wheel must stop the build.
+build_search() {
+    docker build --network=none --build-arg BASE_IMAGE="$tools" --build-context wheels="$1" \
+        -f images/search/Dockerfile -t "$2" .
+}
+cp -R "$pack/profile/wheels" "$work/changed"
+chmod -R u+w "$work/changed"
+printf x >> "$(find "$work/changed" -name 'jsonschema-*.whl')"
+if build_search "$work/changed" "$search-changed" 2> "$work/changed.log"; then
+    echo "The build accepted a changed wheel" >&2
+    exit 1
+fi
+# The log also shows the command, so match only a line that the command printed.
+grep -Eq '^#[0-9]+ [0-9.]+ These are not the wheels that requirements/py312-wheels.sha256 names' "$work/changed.log"
+build_search "$pack/profile/wheels" "$search"
+
+# Reload the images from an archive, then use the search image as the file jobs' host, with
 # no source checkout mounted. validate must accept a valid report and reject an invalid one.
-images=("$base" "$tools" "$runtime")
+images=("$base" "$tools" "$search")
 expected=$(docker image inspect --format '{{.Id}}' "${images[@]}")
 docker image save --output "$work/images.tar" "${images[@]}"
 docker image rm --no-prune "${images[@]}"
 docker image load --input "$work/images.tar"
 restored=$(docker image inspect --format '{{.Id}}' "${images[@]}")
 [[ $restored == "$expected" ]]
-echo "Restored base, tools-base and python-runtime $restored"
+echo "Restored base, tools-base and search $restored"
 rm -- "$work/images.tar"
-docker run --rm --pull=never --network=none "$runtime" /bin/bash -ec '
+docker run --rm --pull=never --network=none "$search" /bin/bash -ec '
     test "$(id -u)" -ne 0
-    python3 -I -c "import sys, jsonschema, sqlite3; assert sys.version_info[:2] == (3, 12)"
+    python3 -I -c "import sys, jsonschema, sqlite3, ssl; assert sys.version_info[:2] == (3, 12); sqlite3.connect(\":memory:\").execute(\"create virtual table t using fts5(text)\")"
     test -x /usr/bin/git
 '
-python3.12 scripts/qualify_file_jobs.py --engine docker --output "$work/file-jobs" "$runtime"
+python3.12 scripts/qualify_file_jobs.py --engine docker --output "$work/file-jobs" "$search"
