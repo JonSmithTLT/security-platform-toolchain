@@ -87,7 +87,8 @@ distribution.
 ## Rocky 8 Build Images
 
 - The Rocky 8 recipes (`images/base`, `images/c-cpp-analysis`, `images/fuzzing`
-  and `images/protocol-fuzzing`, file `Dockerfile.rocky8`) and the
+  and `images/protocol-fuzzing`, file `Dockerfile.rocky8`), the
+  [base for tool images](images/tools-base/README.md) and the
   [project image template](examples/native-project-image/Dockerfile) need
   BuildKit (Docker 23 or later) or `podman build`. The legacy builder
   (`DOCKER_BUILDKIT=0`) cannot read their `RUN --mount` lines, which take the
