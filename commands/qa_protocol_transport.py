@@ -12,6 +12,7 @@ target is the program under test and nothing secret is sent to it. DTLS and clie
 from __future__ import annotations
 
 import errno
+import functools
 import ipaddress
 import os
 import select
@@ -33,6 +34,8 @@ RECV_BYTES = 65536
 HANDSHAKE_SECONDS = 2.0
 # After a datagram to a port that was closed just then: how long the kernel may take to say that it was refused.
 REFUSAL_SECONDS = 0.05
+# The same for another host.
+REMOTE_REFUSAL_SECONDS = 0.5
 # What waits for less time than this can still be on its way: a target that crashes at once can read it unseen.
 UNREAD_SECONDS = 0.01
 # How long the target may take to read a case before the next one is sent. Else a target that is slower than the campaign
@@ -53,6 +56,19 @@ def is_loopback_host(host: str) -> bool:
         return ipaddress.ip_address(cleaned).is_loopback
     except ValueError:
         return False
+
+
+@functools.lru_cache(maxsize=16)
+def is_this_host(host: str) -> bool:
+    """Whether an address is one of this network namespace, so that the kernel here knows its sockets."""
+    if is_loopback_host(host):
+        return True
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+            sock.bind((host, 0))
+    except OSError:
+        return False
+    return True
 
 
 def udp_unread(port: int, proc_net: Path | None = None) -> int | None:
@@ -116,7 +132,7 @@ class Transport(NamedTuple):
         For UDP on this host it is refused when nothing has the port open. Nothing is sent for this.
         """
         if self.name == "udp":
-            if is_loopback_host(host) and udp_unread(port) is None:
+            if is_this_host(host) and udp_unread(port) is None:
                 raise ConnectionRefusedError(f"no UDP socket is open at port {port}")
             sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
             try:
@@ -139,7 +155,11 @@ class Transport(NamedTuple):
 
     def check(self, host: str, port: int, seconds: float) -> None:
         """OSError unless the target can be reached now."""
-        hang_up(self.connect(host, port, max(seconds, HANDSHAKE_SECONDS) if self.name == "tls" else seconds))
+        hang_up(self.connect(host, port, self.patience(seconds)))
+
+    def patience(self, seconds: float) -> float:
+        """How long to wait for a connection where this long is enough for an answer. A handshake can take longer."""
+        return max(seconds, HANDSHAKE_SECONDS) if self.name == "tls" else seconds
 
     def probes(self, at: str) -> list[dict[str, str]]:
         """What the target saw of a check that went well, for the traffic records. UDP sends nothing."""
@@ -220,8 +240,13 @@ class UdpReads:
         self.new_target()
 
     def new_target(self) -> None:
-        # The last case that the target is known to have read in full.
+        # The case that was sent last, and the last one that the target is known to have read in full.
+        self._last: Case | None = None
         self.read: Case | None = None
+        # Whether nothing was read since then. Else it is at a later case, and it is not known at which.
+        self.exact = False
+        # When it was last seen to have read something.
+        self.at = 0.0
         # The bytes that were not read when last looked at.
         self.left = 0
         # When something began to wait, and when that was seen last.
@@ -230,28 +255,37 @@ class UdpReads:
         # Since when nothing was read although something waits, and how many cases were sent since then.
         self._since, self._cases = 0.0, 0
 
+    def sent(self, case: Case) -> None:
+        """A message of this case went out. To be called at once: a read is seen as fewer bytes that wait, and the next message
+        would hide it."""
+        self._note(udp_unread(self._port), arrived=False)
+        self._last = case
+
     def look(self) -> bool:
         """Note what waits now. False when the port is closed: what waited is then what it was when last looked at."""
         left = udp_unread(self._port)
+        self._note(left)
+        return left is not None
+
+    def _note(self, left: int | None, arrived: bool = True) -> None:
+        """arrived: the last message has had the time to get into the socket, so when nothing waits it was read."""
         if left is None:
-            return False
-        if left < self.left:  # it reads, but slowly: which case it is at is not known
-            self._since, self._cases, self.read, self.any = 0.0, 0, None, True
+            return
         self._looked = time.monotonic()
+        if left < self.left:
+            self._since, self._cases, self.exact, self.any, self.at = 0.0, 0, False, True, self._looked
+        if not left and arrived and self._last is not None and (self.read != self._last or not self.exact):
+            self._since, self._cases, self.read, self.exact, self.any, self.at = 0.0, 0, self._last, True, True, self._looked
         if left and not self.left:
             self._waits_since = self._looked
         self.left = left
-        return True
 
-    def wait(self, last: Case, stopping: Callable[[], bool]) -> None:
-        """Give the target a moment to read everything up to this case, which was sent last."""
-        new, self._asked = last != self._asked, last
+    def wait(self, stopping: Callable[[], bool]) -> None:
+        """Give the target a moment to read everything that it got."""
+        new, self._asked = self._last != self._asked, self._last
         deadline = time.monotonic() + (READ_SECONDS if new else 0)
-        while self.look():
+        while self.look() and self.left:
             now = time.monotonic()
-            if not self.left:
-                self.read, self.any = last, True
-                return
             if now >= deadline or stopping():
                 self._since = self._since or now
                 self._cases += new
@@ -313,12 +347,24 @@ class UDPConnection(_Connection):
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
-        self._local = is_loopback_host(self.host)
+        self._local = is_this_host(self.host)
         # The last datagram that is known of did not reach a socket of the target.
         self.refused = False
 
     def open(self) -> None:
+        """Fails while the target is known to be gone, as with TCP. boofuzz then tries again until its time is up."""
         self._connect(self._send_timeout)
+        if self.refused and not self._local:
+            # Of another host only its refusal tells. So ask with an empty datagram whether it still refuses.
+            try:
+                self._sock.send(b"")
+                self._sock.settimeout(REMOTE_REFUSAL_SECONDS)
+                self._sock.recv(RECV_BYTES)
+            except TimeoutError:
+                pass
+            except OSError as exc:
+                raise self._lost(exc, self._errors.BoofuzzTargetConnectionFailedError) from exc
+        self.refused = False
 
     def send(self, data: bytes) -> int:
         self.refused = False
@@ -349,7 +395,7 @@ class UDPConnection(_Connection):
 
 class TLSConnection(_Connection):
     def open(self) -> None:
-        self._connect(max(HANDSHAKE_SECONDS, self._recv_timeout))
+        self._connect(self._transport.patience(self._recv_timeout))
 
     def send(self, data: bytes) -> int:
         """All or an error: how much of a message that was cut off had left is not known."""

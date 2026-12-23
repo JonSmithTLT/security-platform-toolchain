@@ -528,8 +528,8 @@ def _end_message(end: dict[str, Any], earlier_job: bool) -> str:
                  if end["answered"] else
                  "The target had not answered since it started, so an earlier case can be the cause as well.")
     elif end.get("unread_after"):
-        cause = (f"The target read {first}, but not all messages after it, up to {last}. The cause is likely {first} or the case "
-                 "before it.")
+        cause = (f"The target read {first}, but not all messages after it, up to {last}. The cause is likely {first} or a case "
+                 "just before or after it.")
     elif end["basis"] == "silent":
         cause = (f"The last answers came before {first}, and the target got messages up to {last}. The cause is likely "
                  f"{first} or the case before it.")

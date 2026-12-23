@@ -357,6 +357,9 @@ class TargetWatch:
             self._reads.new_target()
         # A case failed, so its state is worth a look. Or: it answers nothing at all, which the silence rule decides.
         self._suspect = self._mute = False
+        # Of a UDP target: it is only _mute because it did not read a state check. The last read case that hangs knows of.
+        self._unread_check = False
+        self._followed: tuple[int, str] | None = None
 
     def begin(self, normal: Iterable[tuple[str, Callable[[], None]]]) -> None:
         """Get to know the first target before its first case. QAToolError when a state check cannot be used.
@@ -378,6 +381,8 @@ class TargetWatch:
     # ---- what the case logger tells ----
 
     def sent(self) -> None:
+        if self._reads is not None:
+            self._reads.sent((self._tracker.current_index or 0, self._tracker.current_name))
         if not self._sending:
             return  # a message that only leads to the changed one
         case = (self._tracker.current_index or 0, self._tracker.current_name)
@@ -432,6 +437,7 @@ class TargetWatch:
                 if now >= self._look:
                     self._client.check_runner()
                     self._look = now + 1
+                self._follow()  # before a state check is sent, which would hide what was read
                 if self.checks is not None and not self._ended and not self._mute:
                     self._ask(self.checks.due(self._suspect))
                     now = time.monotonic()
@@ -469,18 +475,28 @@ class TargetWatch:
             return bool(silence and self._answers and self._silent_cases >= SILENT_CASES and now - self._last_byte >= silence)
         if self._last is None:
             return False
-        before = self._reads.read
-        self._reads.wait(self._last, self._stopping)
-        read = self._reads.read
-        if not self._reads.stuck:
+        self._follow()
+        return bool(silence) and self._reads.hangs(silence, SILENT_CASES)
+
+    def _follow(self) -> None:
+        """Give a UDP target the time to read its last message, and note what it has read."""
+        reads = self._reads
+        if reads is None or self._last is None or self._ended:
+            return
+        reads.wait(self._stopping)
+        self._last_byte = max(self._last_byte, reads.at)
+        if not reads.stuck:
             self._late = 0
+            if self._unread_check:
+                self._mute = self._unread_check = False
+        read, before = reads.read, self._followed
         if self.hangs is not None and read is not None and read != before:
             # It went on to read the next case, so the one before did not hang it. For TCP, answers say this.
             if before is not None:
                 self.hangs.clear(qa_protocol_findings.changed_values(before[1]))
             self.hangs.answered(qa_protocol_findings.changed_values(read[1]))
             self._answered_since += 1
-        return bool(silence) and self._reads.hangs(silence, SILENT_CASES)
+            self._followed = read
 
     def _closed(self) -> bool:
         """Whether nothing has the target's port open. Sends nothing."""
@@ -501,6 +517,7 @@ class TargetWatch:
             # After a case without an answer: is the target's port still open? Nothing is sent for this.
             if not self._ended and (failure_already_detected or self._unanswered is not None) and self._listener_gone():
                 self._count_exit(END_AFTER_LISTENER_SECONDS)
+            self._follow()  # before the script's own callbacks send something
             return check(target=target, failure_already_detected=failure_already_detected)
 
         return _check
@@ -607,7 +624,7 @@ class TargetWatch:
         assert self.hangs is not None
         if self._reads is not None:
             # A server that closed its port gives no such sign.
-            if self._reads.stuck and self._reads.read is not None:
+            if self._reads.stuck and self._reads.exact and self._reads.read is not None:
                 index, name = self._reads.read
                 self.hangs.blame(index, qa_protocol_findings.changed_values(name), None)
             return
@@ -687,6 +704,7 @@ class TargetWatch:
             quiet = quiet and self._reads.look() and self._reads.left > 0
         if quiet and not heard and self._settings["silence_seconds"] and not any(said == qa_protocol_state.CHANGED for said, _ in wrong.values()):
             self._mute = True  # it hangs, or seems to: that rule knows which case to blame
+            self._unread_check = self._reads is not None
             return
         if wrong:
             self._damaged(wrong, last)
@@ -709,7 +727,7 @@ class TargetWatch:
                 for name, (said, got) in wrong.items():
                     results[name] = checks.untouched(name, said, got, age, self._stopping, tape)
         finally:  # also when no new target starts, or when a stop interrupts this
-            self._mute = True  # until there is a new target
+            self._mute, self._unread_check = True, False  # until there is a new target
             if not self._ended:
                 self._count_damage(wrong, before, results, age)
         if start is not None:

@@ -179,6 +179,34 @@ def test_a_datagram_to_a_closed_port_is_refused_and_lost(udp):
         conn.open()
 
 
+def test_a_udp_target_of_another_host_is_gone_until_it_takes_datagrams_again(udp, monkeypatch):
+    monkeypatch.setattr(qpx, "is_this_host", lambda _host: False)
+    monkeypatch.setattr(qpx, "REMOTE_REFUSAL_SECONDS", 0.1)
+    port, conn = port_of(udp), connected(UDP, port_of(udp))
+    udp.close()
+    with pytest.raises(Reset):
+        conn.send(b"A")
+        conn.recv(10)
+    for _ in range(2):  # so boofuzz tries again, and no case is spent on a closed port
+        conn.close()
+        with pytest.raises(Failed):
+            conn.open()
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as back:
+        back.bind(("127.0.0.1", port))
+        conn.close()
+        conn.open()
+        assert conn.send(b"A") == 1 and not conn.refused
+    conn.close()
+
+
+def test_an_address_of_this_host_that_is_not_loopback_can_be_looked_at(udp):
+    port = port_of(udp)
+    udp.close()
+    assert not qpx.is_this_host("203.0.113.1") and qpx.is_this_host("0.0.0.0")
+    with pytest.raises(ConnectionRefusedError):
+        UDP.check("0.0.0.0", port, 0.1)
+
+
 def test_a_udp_target_that_dies_of_the_message_refuses_nothing(udp):
     conn = connected(UDP, port_of(udp))
     dies = in_thread(lambda: (udp.recv(10), udp.close()))
@@ -390,6 +418,33 @@ def test_a_slow_udp_target_is_waited_for_and_does_not_hang(world):
     assert world.job.client.asked == []
 
 
+def test_a_very_slow_udp_target_reads_on_although_as_much_waits_as_before(world, monkeypatch):
+    done = []  # when each message is read: one in five seconds, and a case comes every two
+    def _send(data):
+        done.append(max(Clock.now, done[-1] if done else 0) + 5)
+        return len(data)
+    monkeypatch.setattr(world.job.wire, "send", _send)
+    monkeypatch.setattr(qpx, "udp_unread", lambda _port: 1000 * sum(at > Clock.now for at in done))
+    for _ in range(60):
+        world.case(lost=True)  # by the queue of the other tests
+    assert world.job.client.asked == []
+
+
+def test_a_read_that_is_seen_only_as_an_empty_socket_is_known(monkeypatch):
+    waits = iter([700, 700, 0, None, None])
+    monkeypatch.setattr(qpx, "udp_unread", lambda _port: next(waits))
+    reads = qpx.UdpReads(9)
+    reads.sent((200, "m"))
+    assert [reads.look() for _ in range(4)] == [True, True, False, False]
+    assert reads.read == (200, "m") and reads.exact and not reads.unread
+
+
+def test_the_last_sign_of_life_of_a_udp_target_is_what_it_read(world):
+    for _ in range(50):
+        world.case()
+    assert Clock.now - world.job.watch._last_byte < 5
+
+
 def test_a_udp_target_that_stops_reading_hangs_at_the_message_that_it_read_last(world):
     for _ in range(3):
         world.case(b"OK")
@@ -548,6 +603,42 @@ def test_a_udp_target_that_no_longer_reads_is_left_to_the_rule_for_hangs(checked
     for _ in range(3):
         checked.case()
     assert checked.job.client.asked == [] and checked.facts["found"] == 0
+
+
+def test_a_state_check_that_is_not_read_does_not_shift_the_blame(checked):
+    checked.job.client.settings["silence_seconds"] = 0.3
+    for _ in range(3):
+        checked.case()
+    stuck = checked.case(during=lambda: setattr(checked.keeper, "hung", True))
+    for _ in range(20):
+        if checked.job.client.asked:
+            break
+        checked.case()
+    assert checked.job.client.asked == ["not_answering"] and checked.job.ends()[0][1] == stuck
+
+
+def test_state_checks_go_on_when_a_busy_udp_target_reads_again(checked):
+    checked.case()
+    checked.case(during=lambda: setattr(checked.keeper, "hung", True))
+    checked.case()
+    assert checked.job.watch._mute
+    checked.keeper.hung = False
+    checked.case()
+    checked.case(during=lambda: setattr(checked.keeper, "kept", b"lost"))
+    checked.case()
+    assert checked.job.client.asked == ["state_changed"]
+
+
+def test_a_slow_handshake_is_waited_for_by_a_state_check(tcp, server_context):
+    def _slow():
+        conn = tcp.accept()[0]
+        time.sleep(0.5)
+        with server_context.wrap_socket(conn, server_side=True) as inside:
+            inside.sendall(b"re:" + inside.recv(10))
+    server = in_thread(_slow)
+    check, = qps.checked([{"name": "echo", "ask": [b"A"]}])
+    assert qps.exchange(check, check.ask, port_of(tcp), 0.2, transport=TLS) == (b"re:A",)
+    server.join(2)
 
 
 def test_a_state_check_goes_inside_tls(tcp, server_context):

@@ -455,9 +455,10 @@ class Player:
             self._read = _read_before(self._read, frame)
         self.finished = True
 
-    def _open(self, conn: int) -> bool:
+    def _open(self, conn: int, took: float = 0.0) -> bool:
+        """took: the seconds that the campaign needed for it."""
         try:
-            self._links[conn] = Link(self._transport.connect(watch.HOST, self._port, CONNECT_SECONDS))
+            self._links[conn] = Link(self._transport.connect(watch.HOST, self._port, max(CONNECT_SECONDS, SLOWER * took)))
         except OSError:
             deadline = time.monotonic() + END_AFTER_REFUSAL_SECONDS
             while not self._ended() and time.monotonic() < deadline:
@@ -469,7 +470,7 @@ class Player:
     def _step(self, frame: record.Frame, of_case: bool, can_be_cause: bool, wait: bool) -> bool:
         """Play one record. False when the target takes no more connections."""
         if frame.kind == record.OPEN:
-            return self._open(frame.conn)
+            return self._open(frame.conn, frame.elapsed_us / 1e6)
         if frame.conn not in self._links:  # it was opened before the first record that is played
             if frame.kind != record.SEND:
                 return True
@@ -792,7 +793,8 @@ class Replay:
 
     def _connects(self) -> bool:
         try:
-            self._transport.check(watch.HOST, self._args.port, CONNECT_SECONDS)
+            # A handshake can be slow. A port that is closed says so at once.
+            self._transport.check(watch.HOST, self._args.port, 5 * CONNECT_SECONDS)
         except OSError:
             return False
         return True

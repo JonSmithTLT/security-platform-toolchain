@@ -175,7 +175,10 @@ class _Line:
         if store is not None:
             store.before(OPEN, 0)
         try:
-            self._sock = transport.connect(HOST, port, seconds)
+            patience = transport.patience(seconds)
+            if until != float("inf"):
+                patience = min(patience, max(0.1, until - time.monotonic()))
+            self._sock = transport.connect(HOST, port, patience)
         except OSError as exc:
             if store is not None:
                 store.open_failed(exc, (time.monotonic_ns() - began) // 1000)
@@ -281,7 +284,7 @@ def differs(check: Check, port: int, seconds: float, known: Answer, *, store: An
     while True:
         got = exchange(check, check.ask, port, seconds, known, store, until, transport)
         said = compare(known, got)
-        if said == SAME or not left or stop():
+        if said == SAME or not left or stop() or time.monotonic() >= until:
             return said, got, wrong + (said != SAME)
         wrong += 1
         pause = time.monotonic() + left.pop(0)
