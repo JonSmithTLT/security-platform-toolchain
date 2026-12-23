@@ -27,6 +27,7 @@ def home(tmp_path, monkeypatch):
 
 def options(home, **changes):
     return SimpleNamespace(**dict(dict(projects=str(home.parent / "code"), image="site/image:1", source_port=8801,
+                                       ghidra=None, ghidra_image=None, ghidra_port=8802,
                                        search_port=8803, exports=str(home.parent / "code"), documents=str(home.parent / "code"),
                                        new_token=False), **changes))
 
@@ -55,7 +56,46 @@ def test_the_token_is_private_and_kept_until_a_new_one_is_asked_for(home):
     names = set(re.findall(r"^(\w+)=", settings, re.MULTILINE))
     compose = (home / "compose.yml").read_text()
     assert compose == (ROOT / "mcp-servers/compose.yml").read_text()
-    assert set(re.findall(r"\$\{(\w+)", compose)) == names
+    assert set(re.findall(r"\$\{(\w+)", compose)) | {"COMPOSE_PROFILES"} == names
+
+
+def test_the_check_of_the_ghidra_server_sets_what_the_compose_file_needs():
+    # Compose reads the whole file, also to start one server.
+    script = (ROOT / ".github/ci/qualify-reader-server.sh").read_text()
+    needed = re.findall(r"\$\{(\w+):?\?", (ROOT / "mcp-servers/compose.yml").read_text())
+    assert {name for name in needed if f"\n{name}=" not in script} == set()
+
+
+def test_the_ghidra_server_is_set_up_only_when_asked_for(home, tmp_path, monkeypatch, capsys):
+    setup.configure(home, options(home))
+    assert "COMPOSE_PROFILES=''\n" in (home / ".env").read_text()
+    folder = tmp_path / "ghidra"
+    folder.mkdir()
+    (folder / "server.json").write_text("{}")
+    with pytest.raises(setup.Failure, match="has no password"):
+        setup.configure(home, options(home, ghidra=str(folder), ghidra_image="site/reader:1"))
+    (folder / "password").write_text("x")
+    with pytest.raises(setup.Failure, match="--ghidra-image"):
+        setup.configure(home, options(home, ghidra=str(folder)))
+    setup.configure(home, options(home, ghidra=str(folder), ghidra_image="site/reader:1", ghidra_port=8812))
+    text = (home / ".env").read_text()
+    assert (f"SPT_GHIDRA_IMAGE='site/reader:1'\nSPT_GHIDRA_PORT='8812'\nSPT_GHIDRA_SETTINGS='{folder}'\n"
+            "COMPOSE_PROFILES='ghidra'\n") in text
+    seen = []
+    monkeypatch.setattr(setup.subprocess, "run",
+                        lambda command, **_: seen.append(command) or subprocess.CompletedProcess(
+                            command, 0, "0123abcd" if "ps" in command else ""))
+    setup.start(home, {}, True)
+    assert [("rm" in command, "up" in command) for command in seen] == [(False, True)]
+    # A setup without it takes the one of an earlier setup away, and says what stays.
+    setup.start(home, {})
+    assert [next(word for word in ("ps", "rm", "up") if word in command) for command in seen[1:]] == ["ps", "rm", "up"]
+    assert "Its entries in Codex and Claude Code are still there." in capsys.readouterr().out
+    # The reader takes no links.
+    (folder / "password").rename(folder / "real")
+    (folder / "password").symlink_to("real")
+    with pytest.raises(setup.Failure, match="password in .* must be a file"):
+        setup.configure(home, options(home, ghidra=str(folder), ghidra_image="site/reader:1"))
 
 
 def test_two_people_on_one_machine_get_their_own_servers(home, tmp_path):
@@ -101,10 +141,10 @@ def test_the_compose_file_uses_the_settings_that_keep_setups_apart():
 def test_variables_of_the_shell_do_not_change_the_servers(home, monkeypatch):
     seen = []
     monkeypatch.setattr(setup.subprocess, "run",
-                        lambda command, env: seen.append(env) or subprocess.CompletedProcess(command, 0))
+                        lambda command, env, **_: seen.append(env) or subprocess.CompletedProcess(command, 0))
     for name in ("COMPOSE_PROJECT_NAME", "SPT_SOURCE_PORT", "DOCKER_HOST"):
         monkeypatch.setenv(name, "x")
-    setup.start(home, "image")
+    setup.start(home, {})
     assert not [name for name in seen[0] if name.startswith(("COMPOSE_", "SPT_"))] and seen[0]["DOCKER_HOST"] == "x"
 
 
@@ -113,7 +153,7 @@ def test_a_missing_image_is_named(home, monkeypatch, there, hint):
     monkeypatch.setattr(setup.subprocess, "run", lambda command, **options: subprocess.CompletedProcess(
         command, there if command[1] == "image" else 1))
     with pytest.raises(setup.Failure, match=hint):
-        setup.start(home, "own:1")
+        setup.start(home, {"--image": "own:1"})
 
 
 @pytest.mark.parametrize("client", ["claude", "codex", "locked"])
