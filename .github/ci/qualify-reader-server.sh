@@ -16,7 +16,8 @@ server="ghidra-server-$$"
 initial=changeme
 
 finish() {
-    docker rm --force --volumes "$server" > /dev/null 2>&1 || true
+    # Every container of this script is on this network, also one that a stop left running.
+    docker ps --all --quiet --filter "network=$network" | xargs -r docker rm --force --volumes > /dev/null 2>&1 || true
     docker network rm "$network" > /dev/null 2>&1 || true
     rm -rf -- "$work"
 }
@@ -48,11 +49,11 @@ exec java -Xmx512m -Djava.net.preferIPv4Stack=true -Dghidra.home=/opt/ghidra \
     -Dghidra.password=throwaway -cp "$classes" ghidra.server.remote.GhidraServer \
     -a0 "-ip$1" -p13100 /state/repositories
 SH
-docker run --detach --name "$server" "${limits[@]}" -e "JAVA_TOOL_OPTIONS=$java_options" -e HOME=/tmp \
-    -v "$work/state:/state:rw,Z" --entrypoint /bin/bash "$image" /state/server.sh "$server" > /dev/null
+docker run --detach --name "$server" "${limits[@]}" --network-alias other-name \
+    -e "JAVA_TOOL_OPTIONS=$java_options" -e HOME=/tmp -v "$work/state:/state:rw,Z" --entrypoint /bin/bash "$image" /state/server.sh "$server" > /dev/null
 await() {
     for _ in $(seq 1 120); do
-        if docker logs "$server" 2>&1 | grep -q "$1"; then return 0; fi
+        if grep -q "$1" < <(docker logs "$server" 2>&1); then return 0; fi
         sleep 0.5
     done
     echo "The server never logged: $1" >&2
@@ -157,6 +158,19 @@ refused() {
 refused REVISION_NOT_FOUND "${reader[@]}" export-verbose "${saved[@]}" --revision 3 --output /out/none1
 refused REPOSITORY_NOT_FOUND "${reader[@]}" export-verbose --repository Other --path /x --revision 1 \
     --output /out/none2
+refused PATH_NOT_FOUND "${reader[@]}" export-verbose --repository Weather --path /products --revision 1 \
+    --output /out/none5
+# The server answers under this name too, but its certificate is not for it.
+settings() { jq "$1" "$work/server.json" > "$work/settings/server.json"; }
+cp "$work/settings/server.json" "$work/server.json"
+for change in '.host = "other-name" CERTIFICATE_NOT_TRUSTED' '.host = "no-such-host" SERVER_NOT_FOUND' \
+    '.port = 14100 CONNECTION_FAILED'; do
+    settings "${change% *}"
+    refused "${change##* }" "${reader[@]}" repositories
+    refused "${change##* }" "${reader[@]}" export-verbose "${saved[@]}" --revision 2 \
+        --output "/out/none-${change##* }"
+done
+settings .
 mv "$work/settings/ca.crt" "$work/ca.crt"
 refused CERTIFICATE_NOT_TRUSTED "${reader[@]}" repositories
 refused CERTIFICATE_NOT_TRUSTED "${reader[@]}" export-verbose "${saved[@]}" --revision 2 --output /out/none3
@@ -211,7 +225,7 @@ require([row["name"] for row in struct["members"]] == ["magic", "indoor", "outdo
 for path in out.rglob("*"):
     if path.is_file():
         data = path.read_bytes()
-        require(server.encode() not in data and b"changeme" not in data, f"private settings in {path.name}")
-print(f"Verified {len(second[1])} records of a saved program, two revisions, a resume and four refusals")
+        require(server.encode() not in data and b"changeme" not in data and b"viewer" not in data, f"private settings in {path.name}")
+print(f"Verified {len(second[1])} records of a saved program, two revisions, a resume and the reason of each refusal")
 PY
 echo "The server holds exactly what it held before the reads"

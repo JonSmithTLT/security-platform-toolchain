@@ -16,7 +16,6 @@ import ghidra.framework.protocol.ghidra.GhidraURLConnection;
 import ghidra.framework.remote.RMIServerPortFactory;
 import ghidra.framework.remote.RepositoryItem;
 import ghidra.framework.store.Version;
-import ghidra.net.ServerCertificateException;
 import ghidra.util.exception.UserAccessException;
 
 import java.io.InputStream;
@@ -24,9 +23,11 @@ import java.net.UnknownHostException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.cert.CertificateException;
 import java.util.Properties;
 
 import javax.net.ssl.SSLContext;
+import javax.net.ssl.SSLParameters;
 import javax.net.ssl.SSLSocket;
 import javax.security.auth.login.LoginException;
 
@@ -119,6 +120,10 @@ public class SptServerCopy extends HeadlessScript {
             int tls = new RMIServerPortFactory(port).getRMISSLPort();
             try (SSLSocket socket = (SSLSocket) SSLContext.getDefault().getSocketFactory().createSocket(host, tls)) {
                 socket.setSoTimeout(30_000);
+                // As Ghidra does. Without it, a certificate for another name would pass here.
+                SSLParameters parameters = socket.getSSLParameters();
+                parameters.setEndpointIdentificationAlgorithm("HTTPS");
+                socket.setSSLParameters(parameters);
                 socket.startHandshake();
             } catch (Exception handshake) {
                 error = handshake;
@@ -128,7 +133,7 @@ public class SptServerCopy extends HeadlessScript {
             if (cause instanceof LoginException) {
                 return "LOGIN_REFUSED";
             }
-            if (cause instanceof ServerCertificateException) {
+            if (cause instanceof CertificateException) {
                 return "CERTIFICATE_NOT_TRUSTED";
             }
             if (cause instanceof UnknownHostException || cause instanceof java.rmi.UnknownHostException) {

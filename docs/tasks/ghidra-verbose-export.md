@@ -48,7 +48,8 @@ disk mount for a large binary.
 | `--part-mib` | 64 | Start a new part file after this size. |
 | `--analysis-seconds` | 21600 (6 hours) | Ghidra auto-analysis limit, 10 to 86400. |
 | `--no-analysis` | off | Export without auto-analysis. |
-| `--heap-mb` | a quarter of the memory | Java memory in MiB, 512 to 131072. Raise it for a large program. |
+| `--heap-mb` | 2048 | Java memory in MiB, 512 to 131072. Raise it for a large program. |
+| `--backend-log` | none | With `--repository`: a new private file for Ghidra's raw output during the copy. It can name the server and the account. |
 | `--resume` | off | Continue the export in `--output`. |
 | `--stall-function NAME` | none | For tests only. Hold this function until its time limit. |
 

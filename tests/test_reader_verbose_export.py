@@ -300,7 +300,7 @@ def args(env, name="export", **overrides):
     values = dict(file=env.binary, output=env.tmp / name, resume=False, kinds="all", function_seconds=120.0,
                   total_seconds=ve.DEFAULT_TOTAL_SECONDS, checkpoint_every=2, heartbeat_seconds=30, part_mib=64,
                   analysis_seconds=3600, max_file_mib=128, max_cpu=2, no_analysis=False,
-                  scratch_dir=env.tmp / "scratch", stall_function=None, heap_mb=None, repository=None, path=None,
+                  scratch_dir=env.tmp / "scratch", stall_function=None, heap_mb=None, backend_log=None, repository=None, path=None,
                   revision=None)
     values.update(overrides)
     return SimpleNamespace(**values)
@@ -776,8 +776,23 @@ def test_a_refused_copy_says_why_and_can_resume(server, code):
         ve.run(saved(server))
     assert exc.value.code == code and exc.value.message == ve.REFUSED[code]
     assert beat(server.tmp / "export")["phase"] == "failed" and len(server.commands) == 1
+    # The project of the failed copy names the account.
+    assert not (server.tmp / "export/project").exists()
+    assert not any(b"viewer" in data for data in snapshot(server.tmp / "export").values())
     server.script.copy_outcome = "copied"
     assert ve.run(saved(server, resume=True))["state"] == "complete"
+
+
+def test_the_raw_output_of_a_copy_is_kept_only_on_request(server):
+    path = server.tmp / "copy.log"
+    with pytest.raises(ve.ExportError) as exc:
+        ve.run(args(server, backend_log=path))
+    assert exc.value.code == "INVALID_ARGUMENT"
+    ve.run(saved(server, backend_log=path))
+    assert path.stat().st_mode & 0o777 == 0o600 and "copy.log" not in str(snapshot(server.tmp / "export").keys())
+    with pytest.raises(ve.ExportError) as exc:
+        ve.run(saved(server, "second", backend_log=path))
+    assert exc.value.code == "TARGET_EXISTS"
 
 
 @pytest.mark.parametrize("outcome,detail", [

@@ -89,6 +89,11 @@ openssl s_client -connect ghidra.example.invalid:13101 < /dev/null 2> /dev/null 
 openssl x509 -in ca.crt -noout -subject -enddate -fingerprint -sha256
 ```
 
+The certificate must also be for the `host` in `server.json`. If you
+connect with an IP address or another name than the certificate has, the
+reader stops with `CERTIFICATE_NOT_TRUSTED` too. Use the name that
+`openssl x509 -in ca.crt -noout -ext subjectAltName` prints.
+
 Compare the fingerprint with the administrator before you use the file.
 Until then you only know that you talk to the same server each time. A
 server without a configured keystore makes a new certificate when it
@@ -523,7 +528,7 @@ short diagnostic on stderr and exits before exposing tools.
 | `LOGIN_REFUSED` | The server refused the account or the password. Ghidra does not say which. The first password of a new account, or one that an administrator reset, works for a day only. Change it in the Ghidra desktop application, because the reader cannot. |
 | `CERTIFICATE_NOT_TRUSTED` | See [server certificates](#server-certificates). |
 | `SERVER_NOT_FOUND` | The host name cannot be resolved inside the container. |
-| `CONNECTION_FAILED`, `TIMEOUT` | Check the host, the three ports and the network. |
+| `CONNECTION_FAILED`, `TIMEOUT` | Check the host, the three ports and the network, and that `ca.crt` holds a PEM certificate. `--backend-log` keeps Ghidra's own message. |
 | `INVALID_ARGUMENT`, `REPOSITORY_NOT_FOUND`, `UNKNOWN_PROGRAM` | Correct the input. Use canonical paths with no repeated separators, dot segments or trailing slash. List current handles. |
 | `DUPLICATE_NAME`, `PROGRAM_LIMIT`, `OTHER_REPOSITORY` | Close a handle or start a separate session. The limit is two programs per reader, or four with `--research`. Open programs need different file names, because upstream names a program in its replies by the file name only. |
 | `REVISION_MISMATCH`, `PROGRAM_MISMATCH`, `UNSAFE_WORKING_COPY` | Recheck the saved revision and checkout state with the owner. Never silently substitute the latest revision. |

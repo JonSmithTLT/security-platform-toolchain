@@ -62,8 +62,10 @@ COPY_SECONDS = 6 * 3600
 MIN_HEAP_MB, MAX_HEAP_MB = 512, 131072
 # What SptServerCopy.java can refuse, and what to tell the caller.
 REFUSED = {
-    "CERTIFICATE_NOT_TRUSTED": "the server's certificate is not trusted; put it or its CA in ca.crt",
-    "CONNECTION_FAILED": "no connection to the Ghidra Server; check its host, its port and the network",
+    "CERTIFICATE_NOT_TRUSTED": "the server's certificate is not trusted, or it is not for this host name; "
+                               "check ca.crt and the host in server.json",
+    "CONNECTION_FAILED": "no connection to the Ghidra Server; check its host, its ports, the network and "
+                         "ca.crt, or run again with --backend-log",
     "LOGIN_REFUSED": "the Ghidra Server refused the username or password, or the password has expired",
     "NOT_A_PROGRAM": "the file at --path is not a program",
     "PATH_NOT_FOUND": "the repository has no file at --path",
@@ -121,7 +123,9 @@ def arguments(commands) -> None:
     export.add_argument("--max-file-mib", type=int, default=128, help="maximum binary size in MiB (1-1024)")
     export.add_argument("--max-cpu", type=int, default=2, help="Ghidra max CPU count (1-16)")
     export.add_argument("--heap-mb", type=int,
-                        help=f"JVM max heap in MiB, {MIN_HEAP_MB}-{MAX_HEAP_MB} (default a quarter of the memory)")
+                        help=f"JVM max heap in MiB, {MIN_HEAP_MB}-{MAX_HEAP_MB} (default 2048)")
+    export.add_argument("--backend-log", type=Path,
+                        help="with --repository: new private file for Ghidra's raw output during the copy")
     export.add_argument("--no-analysis", action="store_true", help="skip automatic analysis")
     export.add_argument("--scratch-dir", type=Path, default=Path("/tmp"), help="local scratch directory")
     export.add_argument("--stall-function", default=None,
@@ -165,6 +169,7 @@ def server_selection(args) -> dict | None:
     chosen = {"repository": args.repository, "program_path": args.path, "revision": args.revision}
     if all(value is None for value in chosen.values()):
         require(args.file is not None, "INVALID_ARGUMENT", "give a file, or --repository, --path and --revision")
+        require(args.backend_log is None, "INVALID_ARGUMENT", "--backend-log needs --repository")
         return None
     require(args.file is None and None not in chosen.values(), "INVALID_ARGUMENT",
             "give either a file, or --repository, --path and --revision together")
@@ -739,8 +744,15 @@ def _copy_from_server(args, settings, *, env: dict, root: Path, project: Path, o
     command = [local_batch.ANALYZE_HEADLESS, str(project), PROJECT_NAME, "-scriptPath", str(root / "scripts"),
                "-preScript", COPY_SCRIPT.name, str(properties)]
     heartbeat(output, "copy", run_started, started)
-    # The log of this launch can name the server and the account, so it is not kept with the export.
-    code = _run_ghidra(command, env, root, root / "copy.log", output=output, phase="copy", run_started=run_started,
+    # The log of this launch can name the server and the account, so it is kept only where the caller asks.
+    log = args.backend_log or root / "copy.log"
+    try:
+        os.close(os.open(log, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600))
+    except FileExistsError:
+        raise ExportError("TARGET_EXISTS", "--backend-log already exists; use a new name") from None
+    except OSError:
+        raise ExportError("OUTPUT_UNWRITABLE", "--backend-log cannot be created") from None
+    code = _run_ghidra(command, env, root, log, output=output, phase="copy", run_started=run_started,
                        started=started, heartbeat_seconds=args.heartbeat_seconds,
                        hard_deadline=time.monotonic() + COPY_SECONDS,
                        late=ExportError("TIME_LIMIT", "the copy from the server took more than six hours; "
@@ -797,8 +809,13 @@ def _run_locked(args, *, root: Path, target: Path | None, settings, output: Path
         project.mkdir(mode=0o700)
         step = time.monotonic()
         if settings:
-            _copy_from_server(args, settings, env=env, root=root, project=project, output=output,
-                              run_started=run_started, started=started)
+            try:
+                _copy_from_server(args, settings, env=env, root=root, project=project, output=output,
+                                  run_started=run_started, started=started)
+            except BaseException:
+                # Half a copy is of no use, and its project names the account.
+                shutil.rmtree(project, ignore_errors=True)
+                raise
             timed_out = False
         else:
             timed_out = _import_and_analyze(args, target, env=env, root=root, project=project, output=output,
