@@ -54,6 +54,9 @@ FUNCTION = {
     "constants": [{"hex": "0x14", "signed": 20, "count": 1}],
     "callers": [{"call_site": "00400478", "function": "00400450", "name": "_start"}],
     "decompiled": {"c": "int main(void)\n{\n  return 0;\n}\n", "signature": "int main(void);", "error": None},
+    "memory": {"status": "complete", "unknown_bases": 0, "addresses": [], "accesses": [
+        {"instruction": "00401010", "base": {"kind": "global"}, "offset": 0x404000, "width": 4, "kind": "read",
+         "steps": [], "certain": True}]},
 }
 DATA_TYPE = {
     "format": ve.FORMAT, "kind": "data_type", "id": "data_type:/demo/point", "name": "point", "status": "complete",
@@ -71,8 +74,24 @@ STRING = {
 }
 
 
+GLOBAL = {
+    **STRING, "address": "00404000", "label": "counter", "length": 4, "value": "7h",
+    "data_type": {"name": "int", "path": "/int", "size": 4}, "references": [], "namespace": "Global",
+    "length_from": "data", "inside": None, "typed": True, "leaf_count": 1, "chunk_ids": ["global_fields:00404000+0-4"],
+    "block": {"name": ".data", "initialized": True, "write": True, "execute": False}, "fields_left_out": None,
+    "structs": [], "folded_arrays": [], "bytes_sha256": "a" * 64,
+}
+GLOBAL_FIELDS = {
+    "format": ve.FORMAT, "status": "complete", "global": "global:00404000", "address": "00404000",
+    "range": {"start": 0, "end": 4}, "typed": True, "references": [],
+    "rows": [{"key": "00404000+0x0/4", "offset": 0, "length": 4, "bit_offset": None, "bit_size": None,
+              "views": [{"path": "", "type": "/int", "type_class": "s32", "value": 7}]}],
+}
+
+
 def record(kind, index):
-    template = {"function": FUNCTION, "data_type": DATA_TYPE, "string": STRING, "global": STRING}[kind]
+    template = {"function": FUNCTION, "data_type": DATA_TYPE, "string": STRING, "global": GLOBAL,
+                "global_fields": GLOBAL_FIELDS}[kind]
     item = copy.deepcopy(template)
     item["kind"] = kind
     item["id"] = f"{kind}:{index:08x}"
@@ -279,7 +298,7 @@ def env(tmp_path, monkeypatch):
     for var in ("GHIDRA_SERVER_HOST", "SPT_GHIDRA_CONFIG", "SPT_GHIDRA_SERVER_CONFIG"):
         monkeypatch.delenv(var, raising=False)
     monkeypatch.setattr(runtime, "build_id", lambda: BUILD)
-    script = FakeScript({"data_type": 3, "string": 4, "function": 7, "global": 2})
+    script = FakeScript({"data_type": 3, "string": 4, "function": 7, "global": 2, "global_fields": 2})
     commands, environments = [], []
 
     def popen(command, **options):
@@ -332,7 +351,8 @@ def snapshot(root):
 
 
 def test_kinds_filter_keeps_a_fixed_order():
-    assert ve.parse_kinds("all") == ("data_type", "string", "global", "function")
+    assert ve.parse_kinds("all") == ("data_type", "string", "global", "global_fields", "function")
+    assert ve.parse_kinds("globals") == ("global", "global_fields")
     assert ve.parse_kinds("functions") == ("function",)
     assert ve.parse_kinds("functions,strings") == ve.parse_kinds("strings, functions") == ("string", "function")
     for bad in ("", "functions,", "structs", "all,functions"):
@@ -439,9 +459,9 @@ def test_kill_and_resume_gives_the_same_records(env, crash_after, torn):
 
 
 def test_resume_truncates_records_written_after_the_checkpoint(env):
-    # Data types 3, strings 4 and globals 2 come first. The kill lands on the fourth function,
+    # Data types 3, strings 4, globals 2 and their fields 2 come first. The kill lands on the fourth function,
     # two records after the last checkpoint, and leaves half a record behind.
-    env.script.crash_after, env.script.torn = 13, True
+    env.script.crash_after, env.script.torn = 15, True
     with pytest.raises(ve.ExportError):
         ve.run(args(env))
     root = env.tmp / "export"
@@ -710,8 +730,8 @@ def test_finalize_keeps_the_heartbeat_going_while_it_checks(env, monkeypatch):
     checking = [progress for phase, progress in beats if phase == "checking"]
     # One beat as checking starts, one per record here, and one at the end.
     assert checking[0] == {"checked": 0, "records": None}
-    assert [p["checked"] for p in checking[1:]] == list(range(1, 17)) + [16]
-    assert all(p["records"] == 16 for p in checking[1:]) and beats[-1][0] == "finished"
+    assert [p["checked"] for p in checking[1:]] == list(range(1, 19)) + [18]
+    assert all(p["records"] == 18 for p in checking[1:]) and beats[-1][0] == "finished"
 
 
 PASSWORD = "not a real password"
@@ -892,9 +912,40 @@ def test_records_may_gain_fields_but_not_lose_required_ones():
     assert not validator().is_valid({**failed, "format": "spt.ghidra-verbose/2-draft"})
 
 
+def test_the_uses_of_the_globals_are_written_beside_the_records(env):
+    result = ve.execute(args(env))
+    manifest, _ = records(env.tmp / "export")
+    [listed] = manifest["derived"]
+    data = (env.tmp / "export" / listed["path"]).read_bytes()
+    assert listed["sha256"] == hashlib.sha256(data).hexdigest() and listed["bytes"] == len(data)
+    rows = [json.loads(line) for line in data.splitlines()]
+    assert len(rows) == listed["records"] == env.script.items["function"]
+    assert {(row["global"], row["path"], row["access_kind"], row["method"]) for row in rows} == {
+        ("global:00404000", "", "read", "direct")}
+    assert manifest["derived_errors"] == [] and result["derived_errors"] == 0
+
+
+def test_no_uses_without_functions_or_globals(env):
+    ve.execute(args(env, kinds="functions"))
+    manifest, _ = records(env.tmp / "export")
+    assert manifest["derived"] == [] and not (env.tmp / "export" / "derived").exists()
+
+
+def test_the_export_is_complete_when_the_uses_cannot_be_joined(env, monkeypatch):
+    def fail(_self):
+        raise KeyError("base")
+
+    monkeypatch.setattr(ve.global_access.Join, "rows", fail)
+    result = ve.execute(args(env))
+    manifest, _ = records(env.tmp / "export")
+    assert result["state"] == "complete" and result["derived_errors"] == 1
+    assert manifest["derived"] == [] and manifest["derived_errors"] == [{"kind": "global_access", "type": "KeyError"}]
+
+
 def test_packaging_and_compatibility_declaration():
     for name in ("commands/ghidra_reader/SptVerboseExport.java", "commands/ghidra_reader/SptServerCopy.java",
-                 "commands/ghidra_reader/verbose_export.py",
+                 "commands/ghidra_reader/verbose_export.py", "commands/ghidra_reader/global_access.py",
+                 "schemas/ghidra-global-access.schema.json",
                  "schemas/ghidra-verbose-record.schema.json", "schemas/ghidra-verbose-manifest.schema.json"):
         assert name in build.SOURCES
     declared = json.loads(Path(cli.__file__).with_name("compatibility.json").read_bytes())["verbose_export"]

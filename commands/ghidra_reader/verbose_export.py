@@ -31,7 +31,7 @@ from pathlib import Path
 from jsonschema import Draft7Validator
 
 from . import config as server_config
-from . import local_batch, local_mcp, local_project, profile, routes, runtime
+from . import global_access, local_batch, local_mcp, local_project, profile, routes, runtime
 
 
 FORMAT = "spt.ghidra-verbose/1-draft"
@@ -43,9 +43,10 @@ COMPATIBILITY = Path(__file__).with_name("compatibility.json")
 RECORD_SCHEMA = profile.ROOT / "schemas/ghidra-verbose-record.schema.json"
 MANIFEST_SCHEMA = profile.ROOT / "schemas/ghidra-verbose-manifest.schema.json"
 # Kinds in the order the script exports them. The filter names are plural, the record kinds singular.
-ORDER = ("data_type", "string", "global", "function")
-FILTERS = {"data-types": "data_type", "strings": "string", "globals": "global", "functions": "function"}
-PART = re.compile(r"records/(data_type|string|global|function)-[0-9]{5}\.jsonl")
+ORDER = ("data_type", "string", "global", "global_fields", "function")
+FILTERS = {"data-types": ("data_type",), "strings": ("string",), "globals": ("global", "global_fields"),
+           "functions": ("function",)}
+PART = re.compile(r"records/(data_type|string|global|global_fields|function)-[0-9]{5}\.jsonl")
 DIGEST = re.compile(r"[0-9a-f]{64}")
 PROJECT = "project"
 PROJECT_NAME = "spt-verbose"
@@ -139,7 +140,7 @@ def parse_kinds(text: str) -> tuple[str, ...]:
         return ORDER
     unknown = [name for name in names if name not in FILTERS]
     require(not unknown, "INVALID_ARGUMENT", "--kinds accepts functions, data-types, strings, globals or all")
-    chosen = {FILTERS[name] for name in names}
+    chosen = {kind for name in names for kind in FILTERS[name]}
     return tuple(kind for kind in ORDER if kind in chosen)
 
 
@@ -452,6 +453,16 @@ def heartbeat(output: Path, phase: str, run_started: str, started: float, *, pro
     return beat
 
 
+def _write_rows(output: Path, rows: list) -> dict:
+    """Write the uses of the globals, which follow from the records, and describe the file."""
+    encoded = b"".join(canonical(row) + b"\n" for row in rows)
+    path = output / global_access.PATH
+    path.parent.mkdir(mode=0o700, exist_ok=True)
+    _replace(path, encoded)
+    return {"path": global_access.PATH, "kind": "global_access", "format": global_access.FORMAT,
+            "records": len(rows), "bytes": len(encoded), "sha256": hashlib.sha256(encoded).hexdigest()}
+
+
 def finalize(output: Path, *, expected: dict, options: dict, program: dict, beat=None,
              beat_seconds: float = 30) -> dict:
     """Check every part against the checkpoint and the record schema, then write the manifest."""
@@ -463,6 +474,8 @@ def finalize(output: Path, *, expected: dict, options: dict, program: dict, beat
     counts = {kind: {"total": data["totals"][kind], "complete": 0, "timed_out": 0, "error": 0}
               for kind in data["kinds"]}
     timeouts, errors, undecompiled, seen = [], [], [], set()
+    used = {"global", "global_fields", "function"}
+    join = global_access.Join(":BE:" in data["program"]["language"]) if used <= set(data["kinds"]) else None
     total_records = sum(part["records"] for part in data["parts"])
     checked = 0
     next_beat = time.monotonic() + beat_seconds
@@ -491,6 +504,8 @@ def finalize(output: Path, *, expected: dict, options: dict, program: dict, beat
                 require(key not in seen, "INVALID_EXPORT", "a record appears twice")
                 seen.add(key)
                 counts[record["kind"]][record["status"]] += 1
+                if join is not None and record["kind"] in used:
+                    join.add(record)
                 if record["status"] == "timed_out":
                     timeouts.append({"kind": record["kind"], "id": record["id"], "name": record["name"],
                                      "stage": record["stage"]})
@@ -510,6 +525,15 @@ def finalize(output: Path, *, expected: dict, options: dict, program: dict, beat
                 f"the {kind} records do not match the expected count")
     if beat is not None:
         beat({"checked": checked, "records": total_records})
+    derived, derived_errors = [], []
+    if join is not None:
+        try:
+            rows = join.rows()
+        except Exception as failed:  # noqa: BLE001
+            # The records are good and took much longer to make. Say that this file is missing.
+            derived_errors.append({"kind": "global_access", "type": type(failed).__name__})
+        else:
+            derived.append(_write_rows(output, rows))
     profile_sha = None
     with suppress(Exception):
         profile_sha = profile.profile_id(profile.load(profile.DEFAULT))
@@ -541,6 +565,8 @@ def finalize(output: Path, *, expected: dict, options: dict, program: dict, beat
         "errors": errors,
         "decompile_errors": undecompiled,
         "parts": data["parts"],
+        "derived": derived,
+        "derived_errors": derived_errors,
         "runs": data["runs"],
         "record_schema": "schemas/" + RECORD_SCHEMA.name,
     }
@@ -559,6 +585,7 @@ def finalize(output: Path, *, expected: dict, options: dict, program: dict, beat
         "timeouts": len(timeouts),
         "errors": len(errors),
         "decompile_errors": len(undecompiled),
+        "derived_errors": len(derived_errors),
         "analysis_timed_out": data["analysis"]["timed_out"],
         "parts": len(data["parts"]),
         "runs": len(data["runs"]),

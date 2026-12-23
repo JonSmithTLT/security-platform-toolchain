@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+# Export a program with a very large global struct, and compare every field and every use with the known answers.
+# Usage: qualify-reader-globals.sh IMAGE
+set -euo pipefail
+umask 077
+image=${1:?Give the reader image}
+root=$(cd "$(dirname "$0")/../.." && pwd)
+fixture="$root/examples/global-struct-fixture"
+work=$(mktemp -d)
+trap 'rm -rf -- "$work"' EXIT
+mkdir "$work/out"
+python3.12 "$fixture/build.py" "$work/programs" > "$work/build.log" || { cat "$work/build.log" >&2; exit 1; }
+python3.12 "$fixture/oracle.py" "$work/programs" > "$work/oracle.log"
+
+export_one() {
+    docker run --rm --pull=never --read-only --network=none --cap-drop=ALL --security-opt=no-new-privileges \
+        --tmpfs '/tmp:rw,exec,nosuid,nodev,size=1g' --user "$(id -u):$(id -g)" \
+        -v "$work/programs:/programs:ro,z" -v "$work/out:/out:rw,z" "$image" \
+        export-verbose "/programs/$1" --output "/out/$1" > "$work/$1.json" 2> "$work/$1.log"
+}
+score() {
+    cat "$work/out/$1/records/"*.jsonl "$work/out/$1/derived/"*.jsonl > "$work/$1.jsonl"
+    python3.12 "$fixture/score.py" "$work/programs/oracle-$2.json" "$work/$1.jsonl" "${@:3}" > "$work/$1.score"
+}
+declare -A running
+for name in gsfix-o0 gsfix-o2 gsfix-o2.sym; do
+    export_one "$name" &
+    running[$name]=$!
+done
+for name in "${!running[@]}"; do
+    wait "${running[$name]}" || { echo "The export of $name failed" >&2; cat "$work/$name.json" "$work/$name.log" >&2; exit 1; }
+    jq -e '.status == "ok" and .result.errors == 0 and .result.derived_errors == 0' "$work/$name.json" > /dev/null
+done
+
+# main and gs_fill hand the address of a field to puts and memset. The answers list only what the source shows.
+expect='.truncation.ok and .layout.coverage == 1 and .layout.path_accuracy == 1 and .layout.unexpected_rows == 0
+    and .values.accuracy == 1 and .accesses.dark == [] and .accesses.pinned == [] and .accesses.recall.value == 1
+    and .accesses.data_references.missing == [] and ([.accesses.phantom[].function] - ["main", "gs_fill"]) == []'
+for variant in o0 o2; do
+    score "gsfix-$variant" "$variant"
+    jq -e "$expect" "$work/gsfix-$variant.score" > /dev/null || { cat "$work/gsfix-$variant.score" >&2; exit 1; }
+    jq -r --arg name "gsfix-$variant" '"\($name): \(.layout.covered) fields, \(.accesses.recall.hit) of \(.accesses.recall.total) uses"' \
+        "$work/gsfix-$variant.score"
+done
+score gsfix-o2.sym o2 --untyped
+jq -e .perfect "$work/gsfix-o2.sym.score" > /dev/null || { cat "$work/gsfix-o2.sym.score" >&2; exit 1; }
+# Without types, the offsets are the same, also through a pointer.
+jq -es '[.[] | select(.function_name == "gs_apply" and .global_name == "g_cfg" and .access_kind != "addr") | .offset]
+    | contains([104, 108, 3606])' "$work/out/gsfix-o2.sym/derived/global_access-00001.jsonl" > /dev/null
+echo "gsfix-o2.sym: every global has its length and its bytes without debug information"

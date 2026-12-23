@@ -30,10 +30,12 @@ on:
       - examples/ghidra-reader/local_session.py
       - examples/ghidra-reader/settings.c
       - examples/ghidra-reader/temperature.c
+      - examples/global-struct-fixture/**
       - images/base/Dockerfile.rocky8
       - images/ghidra-mcp/Dockerfile.reader
       - requirements/ghidra/cp311/**
       - schemas/artifact-manifest.schema.json
+      - schemas/ghidra-global-access.schema.json
       - schemas/ghidra-verbose-manifest.schema.json
       - schemas/ghidra-verbose-record.schema.json
       - schemas/job-report.schema.json
@@ -45,11 +47,13 @@ on:
       - scripts/reader_component.py
       - scripts/spt
       - tests/fixtures/ghidra-server/**
+      - tests/fixtures/global-access/**
       - tests/image_engine.py
       - tests/test_image_config_id.py
       - tests/test_reader_build.py
       - tests/test_reader_compatibility.py
       - tests/test_reader_component.py
+      - tests/test_reader_global_access.py
       - tests/test_reader_local_batch.py
       - tests/test_reader_local_mcp.py
       - tests/test_reader_local_project.py
@@ -90,6 +94,10 @@ jobs:
         env:
           DOCKER_CONTEXT: spt-reader-receiver
         run: bash .github/ci/qualify-reader.sh receive
+      - name: Find every field of a large global and the functions that use it
+        env:
+          DOCKER_CONTEXT: spt-reader-receiver
+        run: bash .github/ci/qualify-reader-globals.sh "$(jq -er .result.image_id "$RUNNER_TEMP/spt-reader/loaded.json")"
       - name: Read and export from a real Ghidra Server
         env:
           DOCKER_CONTEXT: spt-reader-receiver

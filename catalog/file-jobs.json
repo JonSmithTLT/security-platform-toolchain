@@ -113,6 +113,7 @@
         "schemas/crash-triage.schema.json",
         "schemas/crashes.schema.json",
         "schemas/fuzz-campaign.schema.json",
+        "schemas/ghidra-global-access.schema.json",
         "schemas/ghidra-verbose-manifest.schema.json",
         "schemas/ghidra-verbose-record.schema.json",
         "schemas/harness-manifest.schema.json",
