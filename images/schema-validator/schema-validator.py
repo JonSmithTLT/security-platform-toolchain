@@ -28,6 +28,7 @@ SCHEMA_BY_NAME = {
     "crashes.json": "crashes.schema.json",
     "crash-triage.json": "crash-triage.schema.json",
     "protocol-campaign.json": "protocol-campaign.schema.json",
+    "protocol-replay.json": "protocol-replay.schema.json",
     "replay-result.json": "replay-result.schema.json",
     "corpus-summary.json": "corpus-summary.schema.json",
 }

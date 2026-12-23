@@ -1,0 +1,113 @@
+# Keep the MCP servers running
+
+Set this up once. SPT's MCP servers then run all the time, and Codex and
+Claude Code find them in every session. Docker starts a server again after a
+crash and after a reboot. Agents need no access to Docker.
+
+| Server | Address | What agents can do |
+|---|---|---|
+| `spt-source` | `http://127.0.0.1:8801/mcp` | Find exact text in your Git repositories, with commit, file and line |
+
+## Set it up
+
+You need Linux x86-64, Docker 25 or later with Compose, Python 3.12, and access
+to Docker for your own user. The servers are in
+the `spt-search` image. Build it, or load it and give its name with `--image`.
+
+```bash
+make search
+python3.12 mcp-servers/setup.py --projects ~/code
+```
+
+`--projects` is the folder that **contains** your checkouts. A new checkout in
+it shows up by itself. Agents can read every committed file in all of them,
+old commits included, so choose a folder that holds only what they may see.
+A search reads commits. It never reads changes that you have not committed.
+
+The setup:
+
+1. makes a token and keeps it with the settings in `~/.config/spt-mcp`, which
+   only you can read;
+2. starts the servers as your own user, with the projects folder read-only;
+3. adds the servers to Claude Code and Codex, if they are installed. Claude
+   Code reads the token from its file. Codex keeps a copy in
+   `~/.codex/config.toml`, which becomes readable by you alone. If you keep
+   that file in a repository, such as your dotfiles, do not commit the token.
+
+Start a new Codex or Claude Code session and ask it to list the repositories.
+With `--no-clients` the setup leaves both clients alone. If a client already
+has an entry of your own named `spt-source`, the setup does not change it and
+says so. The servers and the other client are still set up, but the exit status
+is 1. What you add to the entries of the setup, such as a timeout, stays, unless
+Claude Code refuses it. Then the setup says so and writes the entry without
+your additions.
+
+The token of the setup is the only one that the servers accept. So an
+authorization header that you add to the Claude Code entry is removed. A Codex
+entry that takes a token from an environment variable is not changed, and the
+setup says what to remove.
+
+Docker must start at boot, or nothing comes back after a reboot. Check with
+`systemctl is-enabled docker`. Docker Desktop has its own setting for this and
+starts when you sign in.
+
+## What agents see
+
+- `list_repositories` gives each repository with its branch and commit, and
+  names the folders that it cannot search, with the reason.
+- `search_source` searches one repository. Without `commit` it reads the
+  commit that is checked out at that moment. The
+  [reader guide](source-search.md) explains the search modes and limits.
+
+Several agents can search at once. Two searches run together and the others
+wait their turn. A call that waits longer than 30 seconds gets `SEARCH_BUSY`,
+and the agent can send it again.
+
+When a server goes away in the middle of a call, that call fails. The next ones
+work as soon as the server is back, in the same session. If a server stays away
+for more than about 30 seconds while Claude Code tries to use it, Claude Code
+gives up on it. Then reconnect with `/mcp`, or start a new session.
+
+## Look after it
+
+Run these in the settings folder: `cd ~/.config/spt-mcp`.
+
+| To | Run |
+|---|---|
+| See whether the servers are healthy | `docker compose ps` |
+| Read the messages of a server | `docker compose logs source` |
+| Stop the servers until you start them again | `docker compose stop` |
+| Start them again | `docker compose up -d` |
+| Remove the containers | `docker compose down` |
+
+A server that you stop yourself stays stopped, also after a reboot.
+
+To use a new image, or to change the projects folder, the image or the port,
+run `setup.py` again. Give every option that is not at its default. The token stays
+the same. `--new-token` replaces it, for example after it was shared by
+mistake.
+
+## If something is wrong
+
+| You see | Do this |
+|---|---|
+| `401` or a failed connection in the client | Run `setup.py` again. It writes the current token into both clients. |
+| A repository is missing | Ask the agent for `list_repositories` and read `skipped`. Only folders directly in the projects folder count. |
+| A linked worktree is skipped | Its main checkout must be in the projects folder too. A projects folder under `/tmp`, `/opt` or `/var`, or on Windows, cannot serve linked worktrees. |
+| The server does not come back after a reboot | The projects folder must be there when Docker starts. A network drive that is mounted later is not. Run `docker compose up -d`. |
+| `permission denied` on a host with SELinux enforcing | Docker needs a label on the projects folder. See the [container access guide](linux-container-access.md). |
+
+## Who can reach it
+
+Each server listens on `127.0.0.1` only, so other machines cannot connect.
+Other users of the same machine can reach the address but not use it without
+the token. The token gives access to all servers in this setup. Treat it as a
+password, and give each person their own setup. The second person on one
+machine needs another port, such as `--source-port 8811`.
+
+## Not checked yet
+
+- Docker restarts were checked. A real reboot, Docker Desktop, rootless Docker
+  and SELinux enforcing were not.
+- Codex 0.180 and Claude Code 2.1.357 were checked on Linux. Older versions
+  were not.

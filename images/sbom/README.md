@@ -1,10 +1,10 @@
-# sbom
+# run-sbom
 
-Generates a **Software Bill of Materials** using [Syft](https://github.com/anchore/syft).
+A command of the [scanners image](../scanners/README.md). Generates a **Software Bill of Materials** using [Syft](https://github.com/anchore/syft).
 
 To find package versions in the build image, or what changed between two
 builds, start with [List the packages in a build image](../../docs/tasks/package-list.md).
-The image's own `native-rpms.txt` often answers that without this image.
+The build image's own `native-rpms.txt` often answers that without a scan.
 
 ## Environment Variables
 
@@ -37,18 +37,27 @@ docker run --rm --network=none --user "$(id -u):$(id -g)" \
   -v "$PWD:/target:ro" \
   -v "$PWD/artifacts:/artifacts" \
   -e TARGET_REPO=docker-archive:/target/native.tar \
-  registry.internal/security-platform/spt-sbom:latest
+  registry.internal/security-platform/spt-scanners:latest run-sbom
 ```
 
 An image name such as `alpine:3.19` needs a registry or a Docker socket.
-Offline it fails: `job-report.json` has `"status": "failure"` and an empty
-`component_count` (`""`), and the SBOM file is empty.
+Offline it exits 20.
 
-## Read the result, not the exit code
+## Exit codes
 
-- The wrapper exits 0 even when Syft fails. Check `status` in `job-report.json`.
-- `component_count` is counted only for `cyclonedx-json`. With any other
-  format it is 0, although the file is complete.
+| Code | Job report `status` | Meaning |
+|------|---------------------|---------|
+| `0` | `success` | Syft wrote the list. |
+| `20` | `error` | No list. `reason` says why, and the full output is in `logs/sbom.log`. |
+
+The job report has the same code in `exit_code`. In v0.1.2 the command exited 0
+also when Syft failed, with `"status": "failure"`.
+
+It also exits 20 when the target folder is empty, as when nothing is mounted, or
+holds a file or folder that the user cannot read, because the list would be
+incomplete. Run it with `--user` as the owner of the files.
+
+- `component_count` is in the job report only for `cyclonedx-json`.
 - A static library, or a shared library built from one, lists no packages and
   still gives `"status": "success"` with 0 components. Keep a
   [hand-kept list](../../docs/tasks/package-list.md#keep-a-list-of-the-static-libraries)

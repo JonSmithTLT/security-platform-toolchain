@@ -7,10 +7,10 @@ here needs a network.
 
 ```bash
 image=$(cat image.txt)
-sbom=registry.internal/security-platform/spt-sbom:latest
+scanners=registry.internal/security-platform/spt-scanners:latest
 ```
 
-The [sbom image](../../images/sbom/README.md) is needed only to read a saved
+The [scanners image](../../images/scanners/README.md) is needed only to read a saved
 image that is not loaded, or a hand-kept list.
 
 ## Read the list that the image carries
@@ -40,11 +40,11 @@ Beside it, `native-base.txt` names the base image that the build was given, and
 
 ## List a saved image without loading it
 
-Syft in the sbom image reads the archive that `docker save` wrote:
+Syft in the scanners image reads the archive that `docker save` wrote:
 
 ```bash
 docker run --rm --network=none --user "$(id -u):$(id -g)" -v "$PWD:/target:ro" \
-    --entrypoint syft "$sbom" docker-archive:/target/native.tar -o syft-table > packages.txt
+    --entrypoint syft "$scanners" docker-archive:/target/native.tar -o syft-table > packages.txt
 head -4 packages.txt
 ```
 
@@ -55,20 +55,19 @@ the epoch where a package has one, and no architecture. It also listed 7
 list. Check the TYPE column: the same name can belong to a Python package with
 another version.
 
-The sbom image's wrapper writes the same table. Its job report then counts no
-components:
+The image's [`run-sbom`](../../images/sbom/README.md) writes the same table, with a
+job report:
 
 ```bash
 out=$(mktemp -d)
 docker run --rm --network=none --user "$(id -u):$(id -g)" -v "$PWD:/target:ro" -v "$out:/artifacts" \
-    -e TARGET_REPO=docker-archive:/target/native.tar -e SBOM_FORMAT=syft-table "$sbom"
-grep -E '"status"|component_count' "$out/job-report.json"
+    -e TARGET_REPO=docker-archive:/target/native.tar -e SBOM_FORMAT=syft-table "$scanners" run-sbom
+grep -E '"status"|"exit_code"' "$out/job-report.json"
 ```
 
-Expect `"status": "success"` and `"component_count": 0`, with the full table
-in `$out/sbom/sbom.syft-table`. The wrapper counts components only for the
-default `cyclonedx-json` format, which gave 238 for the same archive. Read the
-table, not the count.
+Expect `"status": "success"` and `"exit_code": 0`, with the full table in
+`$out/sbom/sbom.syft-table`. The job report has a `component_count` only for the
+default `cyclonedx-json` format, which gave 238 for the same archive.
 
 ## Compare two builds
 
@@ -87,7 +86,7 @@ when the lists differ. Two tables from saved images compare the same way.
 
 Neither list sees a library that is linked into your own files. A static
 library, or a shared library built from one, carries no package record. Syft
-finds no packages in it. The sbom image reports `"status": "success"` with
+finds no packages in it. `run-sbom` reports `"status": "success"` with
 `"component_count": 0`, and Grype prints `No vulnerabilities found`. This does
 not mean that the file contains no third-party code.
 
@@ -109,7 +108,7 @@ Check that Syft reads every entry:
 
 ```bash
 docker run --rm --network=none --user "$(id -u):$(id -g)" -v "$PWD/third-party:/target:ro" \
-    --entrypoint syft "$sbom" dir:/target -o syft-table
+    --entrypoint syft "$scanners" dir:/target -o syft-table
 ```
 
 Expect one `conan` row for each entry. A library that public data does not

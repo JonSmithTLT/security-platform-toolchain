@@ -12,7 +12,9 @@ TAG="${TAG:-latest}"
 IMAGES="${IMAGES:-}"
 OUT_DIR="${RELEASE_EVIDENCE_DIR:-artifacts/release-evidence/${TAG}}"
 STRICT_RELEASE_EVIDENCE="${STRICT_RELEASE_EVIDENCE:-0}"
-OSV_DB_DIR="${OSV_DB_DIR:-data-bundles/sources/osv}"
+OSV_DB_DIR="${OSV_DB_DIR:-${DATA_DIR:-data-bundles/sources}/osv}"
+GRYPE_DB_BUNDLE_DIR="${GRYPE_DB_BUNDLE_DIR:-${DATA_DIR:-data-bundles/sources}/grype-db}"
+SCANNERS="${REGISTRY}/spt-scanners:${TAG}"
 
 if [[ -z "${IMAGES}" ]]; then
     printf 'ERROR: IMAGES is empty. Run through make release-evidence.\n' >&2
@@ -73,7 +75,8 @@ run_evidence() {
 
 docker_sock_args=()
 if [[ -S /var/run/docker.sock ]]; then
-    docker_sock_args=(-v /var/run/docker.sock:/var/run/docker.sock)
+    # The scanners run as spt, which must be in the socket's group to read an image.
+    docker_sock_args=(-v /var/run/docker.sock:/var/run/docker.sock --group-add "$(stat -Lc %g /var/run/docker.sock)")
 fi
 
 printf 'SPT release evidence collector\n'
@@ -90,6 +93,26 @@ run_evidence "installed tool versions" \
 
 run_evidence "tool drift check" \
     sh -lc "TOOL_INVENTORY_DIR='${OUT_DIR}/tool-inventory' make tool-drift-check REGISTRY='${REGISTRY}' TAG='${TAG}'"
+
+# The scanners image has no vulnerability data. Import the Grype database from the
+# fetched bundle once, about 4.3 GB, for every image below. Without it no image can be
+# scanned, so a missing or refused bundle is a failure, not a skipped step.
+work_dir="$(mktemp -d)"
+trap 'rm -rf -- "${work_dir}"' EXIT
+grype_db="${work_dir}/grype-db"
+mkdir "${grype_db}"
+import_grype_db() {
+    [[ -f "${GRYPE_DB_BUNDLE_DIR}/grype-db-manifest.json" ]] || {
+        printf 'no Grype database in %s: run make data-fetch-grype-db\n' "${GRYPE_DB_BUNDLE_DIR}" >&2
+        return 1
+    }
+    docker run --rm --network none --user "$(id -u):$(id -g)" \
+        -v "$(cd "${GRYPE_DB_BUNDLE_DIR}" && pwd):/in:ro" -v "${grype_db}:/grype-db" \
+        "${SCANNERS}" import-grype-db /in || return
+    # Grype makes the database private to the user that imports it. The scans run as spt.
+    chmod -R a+rX "${grype_db}"
+}
+run_evidence "grype database import" import_grype_db
 
 for image in ${IMAGES}; do
     image_ref="${REGISTRY}/spt-${image}:${TAG}"
@@ -126,21 +149,22 @@ PY
             -e SBOM_FORMAT=cyclonedx-json \
             -e ARTIFACTS_DIR=/artifacts \
             -v "${ROOT_DIR}/${image_dir}/sbom:/artifacts" \
-            "${REGISTRY}/spt-sbom:${TAG}"
+            "${SCANNERS}" run-sbom
 
     # Exit 10 means Grype matched vulnerabilities, which are recorded as
     # evidence. Exit 20 means Grype did not scan, for example because its
     # database is more than 90 days old: that and any other code but 0 failed.
     # Each job report names the database's build date and age.
     grype_name="grype ${safe_image}"
-    grype_command="docker run spt-image-scanner on ${image_ref}"
+    grype_command="docker run spt-scanners run-image-scanner on ${image_ref}"
     printf '==> %s\n' "${grype_name}"
     grype_status=0
     docker run --rm "${docker_sock_args[@]}" \
         -e IMAGE_SCAN_TARGET="${image_ref}" \
         -e ARTIFACTS_DIR=/artifacts \
+        -v "${grype_db}:/grype-db:ro" \
         -v "${ROOT_DIR}/${image_dir}/grype:/artifacts" \
-        "${REGISTRY}/spt-image-scanner:${TAG}" || grype_status=$?
+        "${SCANNERS}" run-image-scanner || grype_status=$?
     case "${grype_status}" in
         0)  record_event "${grype_name}" "success" "${grype_command}" ;;
         10) record_event "${grype_name}" "success" "${grype_command}" \
@@ -156,14 +180,14 @@ done
 # Scan a clean export of HEAD with the repository's own gitleaks policy. The
 # working folder also holds generated artifacts and data that git ignores.
 # Exit 10 means findings were recorded as evidence; anything else but 0 failed.
-secrets_source="$(mktemp -d)"
-trap 'rm -rf -- "${secrets_source}"' EXIT
+secrets_source="${work_dir}/source"
+mkdir "${secrets_source}"
 secrets_dir="${ROOT_DIR}/${OUT_DIR}/repo/secrets"
 mkdir -p "${secrets_dir}"
 printf '==> %s\n' "secret scan repository"
 secrets_status=0
 secrets_head="$(git -C "${ROOT_DIR}" rev-parse --verify -q HEAD || true)"
-secrets_command="docker run spt-secrets on a clean export of HEAD ${secrets_head:-(no commit)}"
+secrets_command="docker run spt-scanners run-secrets on a clean export of HEAD ${secrets_head:-(no commit)}"
 git -C "${ROOT_DIR}" archive --format=tar HEAD | tar -xf - -C "${secrets_source}" || secrets_status=$?
 export_status=${secrets_status}
 if (( secrets_status == 0 )); then
@@ -174,7 +198,7 @@ if (( secrets_status == 0 )); then
         -v "${secrets_source}:/workspace:ro" \
         -v "${secrets_source}/.github/ci/gitleaks.toml:/policy/gitleaks.toml:ro" \
         -v "${secrets_dir}:/artifacts" \
-        "${REGISTRY}/spt-secrets:${TAG}" || secrets_status=$?
+        "${SCANNERS}" run-secrets || secrets_status=$?
 fi
 case "${secrets_status}" in
     0)  record_event "secret scan repository" "success" "${secrets_command}" ;;
@@ -199,7 +223,7 @@ if [[ -d "${OSV_DB_DIR}" ]]; then
     mkdir -p "${osv_dir}"
     printf '==> %s\n' "osv scan repository"
     osv_status=0
-    osv_command="docker run spt-osv-scanner on a clean export of HEAD ${secrets_head:-(no commit)} with ${OSV_DB_DIR}"
+    osv_command="docker run spt-scanners run-osv-scanner on a clean export of HEAD ${secrets_head:-(no commit)} with ${OSV_DB_DIR}"
     if (( export_status != 0 )); then
         osv_status=1
     elif ! osv_lockfiles="$(cd "${secrets_source}" && find requirements -type f -name '*.lock' \
@@ -215,7 +239,7 @@ if [[ -d "${OSV_DB_DIR}" ]]; then
             -v "${secrets_source}:/workspace:ro" \
             -v "${osv_db}:/osv-db:ro" \
             -v "${osv_dir}:/artifacts" \
-            "${REGISTRY}/spt-osv-scanner:${TAG}" || osv_status=$?
+            "${SCANNERS}" run-osv-scanner || osv_status=$?
     fi
     case "${osv_status}" in
         0)  record_event "osv scan repository" "success" "${osv_command}" ;;
