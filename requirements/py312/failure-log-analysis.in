@@ -1,0 +1,13 @@
+# requirements/py312/failure-log-analysis.in
+# CPython 3.12 / Rocky 8-compatible linux_x86_64 — logs, traceback, and failure artifact parsing
+structlog
+loguru
+python-json-logger
+coloredlogs
+deepdiff
+jsonpath-ng
+rapidfuzz
+regex
+dateparser
+ruamel.yaml
+tomli-w

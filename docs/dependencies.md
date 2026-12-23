@@ -82,6 +82,66 @@ Run the report locally from the repository root (it needs network access):
 python3 scripts/version_currency.py
 ```
 
+## Refresh the Python wheel locks
+
+[`scripts/lock_wheels.py`](../scripts/lock_wheels.py) resolves every `requirements/py3XX/*.in` group for
+CPython on Rocky Linux 8 (glibc 2.28, x86-64). It writes one lock per group and
+the ledger `requirements/py3XX-wheels.sha256`, which names one exact wheel and its
+SHA-256 for every pin. It installs nothing and accepts wheels only, so no package code runs.
+
+Both `make` targets below use `requirements/py312` only. No image or component uses
+those locks yet. The locks in `requirements/py311` come from an older script, and
+the images and components still use them. The new script needs `--python`. Do not
+give it `3.11`: `--check` would always fail there, and a run would replace those locks.
+
+In a `.in` file, write one package name per line, with version limits if you need them.
+The script refuses options, URLs, paths and `@` references, because they could change
+the index or the kind of file it accepts. It also refuses a name that ends like an
+archive, such as `.whl` or `.tar.gz`, because the resolver can read it as a path.
+Give a version cap a comment with its reason. The resolver already passes over
+releases without a usable wheel, so a missing wheel is not a reason.
+
+The script fixes the resolver version, the Python patch release and a cutoff date.
+The same inputs give the same bytes, as long as PyPI still offers the same files.
+To refresh them, use a connected Linux x86-64 host with Python 3.11. The script does
+not pass proxy or certificate variables to the resolver, so the host must reach PyPI
+directly.
+
+1. Set `CUTOFF` to at least seven days ago. If a security fix is newer, name the
+   package, its own cutoff and the advisory in `LATER`. The lock records both.
+   The script refuses a name that no group pins.
+2. Run `make python-wheel-locks`. If a group fails, no file changes.
+3. Run `make python-wheel-locks-check`. It needs no network.
+4. Read the lock diff for added packages and new majors. Check the pins for
+   advisories, because GitHub does not scan these locks. Then install each group
+   offline on the target.
+
+The check compares the committed files with each other. Each lock header holds the
+SHA-256 of its input and of its ledger rows. So the check finds:
+
+- an input that changed after the locks were written, or another Python version,
+  resolver version or cutoff in the script;
+- a pin, a ledger row, a wheel name or a hash that was edited by hand;
+- a line break other than LF or CRLF, or a missing last newline, in a lock or the ledger;
+- a missing lock, a lock without an input, and a wheel that does not fit the target.
+
+The check does not ask PyPI. It does not find:
+
+- an edit that also updates the matching SHA-256 line in the lock header;
+- a changed comment, an added blank line or another order of the pins in a lock;
+- a pin with an advisory, or a hash that PyPI never published.
+
+So a reviewer must not rely on the check. Generate the files again on your own Linux
+host, from the branch, and compare them:
+
+```bash
+make python-wheel-locks
+git status --short -- requirements/
+```
+
+The second command must print nothing. If it lists a file, find the reason before you
+approve. A release that PyPI removed or yanked in the meantime is one possible reason.
+
 ## Before merging
 
 1. Read the manifest and lock changes together. Check for unintended changes
