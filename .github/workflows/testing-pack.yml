@@ -54,8 +54,8 @@ jobs:
         run: |
           make testing-pack
           cat "$RUNNER_TEMP"/pack/spt-testing-*/CONTENTS.md >> "$GITHUB_STEP_SUMMARY"
-          printf '\nSHA-256 of SHA256SUMS: `%s`\n' \
-            "$(sha256sum < "$(echo "$RUNNER_TEMP"/pack/spt-testing-*/SHA256SUMS)" | cut -d' ' -f1)" >> "$GITHUB_STEP_SUMMARY"
+          sum=$(cat "$RUNNER_TEMP"/pack/spt-testing-*/SHA256SUMS | sha256sum | cut -d' ' -f1)
+          echo "SHA-256 of SHA256SUMS: $sum" >> "$GITHUB_STEP_SUMMARY"
           docker system prune --all --force > /dev/null
           df -h /
       - name: Install it on a clean Rocky 8 machine without a network
