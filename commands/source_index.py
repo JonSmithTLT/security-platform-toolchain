@@ -864,6 +864,9 @@ class Index:
         del self.open[key]
         first = self.needs.pop()
         if first < depth_here:
+            for other, value in self.early.items():
+                if value >= depth_here:
+                    self.early[other] = first       # it needed this one, and so what this one needs
             self.early[key] = first
             self.needs[-1] = min(self.needs[-1], first)
         else:

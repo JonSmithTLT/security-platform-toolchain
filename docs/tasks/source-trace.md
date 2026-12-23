@@ -136,6 +136,9 @@ could not be used, `coverage.build_problem` says why.
   `memcpy` to `&s.a` that is longer than `a`, counts as a use of `a` only.
 - A write to what lies behind a header, such as `memcpy(&h[1], data, n)`, can count
   as a change of the header.
+- A pointer that comes back from a function with `alloc` in its name counts as
+  new memory, even if the function returns part of a buffer that it was given.
+- A pointer is not followed through more than about 60 functions in a row.
 - `((struct link *)p)->next = 0` counts as a change of `struct link`, not of
   the structure that `p` really points at.
 - What a macro leaves out is not listed. If a hook is empty everywhere in the

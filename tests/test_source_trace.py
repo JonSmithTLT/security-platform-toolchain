@@ -614,6 +614,8 @@ def test_an_index_behind_a_known_pointer_is_no_gap(tmp_path):
     ("n", "void a(int *p, int k);\nvoid b(int *p, int k) { ++*p; if (k) a(p, k - 1); }\n"
           "void a(int *p, int k) { if (*p < 9) b(p, k - 1); }\nvoid r(void) { a(&n, 3); }\n", ["5"]),
     ("n", "void f(int k) {\n int *a = &n, *b, *c;\n while (*a < 4) { b = a; if (k) a = c; ++*b; c = b; --*c; }\n}\n", ["6", "6"]),
+    ("n", "void f(int k) {\n int *r, *a, *b, *c, *e, *x;\n while (k--) { r = a; a = b; a = x; b = c; c = e; c = r; e = c;"
+          " x = e; r = &n; }\n if (*r) return;\n *x = 2;\n}\n", ["8"]),
     ("buf", "char buf[9];\nvoid f(void) { char *a = buf, *b; while (*a) { b = a + 1; *b = 1; a = b; } }\n", ["5"]),
 ])
 def test_pointers_that_are_set_from_each_other(tmp_path, name, text, expected):
