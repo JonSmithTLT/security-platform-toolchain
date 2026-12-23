@@ -615,7 +615,12 @@ class Runner:
         try:
             wait_for_engine()
             if request["want"] == "look":
-                if self.signals is not None:
+                if request["why"] == "not_answering":
+                    # On a busy host, docker wait can end long after the target did.
+                    found = self._look() if self.state["state"] == "running" else {"Running": True}
+                    if not found["Running"]:
+                        self._ended(found, True)
+                elif self.signals is not None:
                     self.signals.ready()
                 self.put(answered=request["n"])
                 return

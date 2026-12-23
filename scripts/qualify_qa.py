@@ -1981,16 +1981,17 @@ def _target_checks(jobs: _TargetJobs, work: Path, own: str, summary: dict) -> No
                         "--timeout", "240", line=jobs.line("-e", "MODE=worker"))
 
     # 32. The target crashes 30 times. The campaign goes on each time, and the records have the cause. With docker run,
-    # then with Compose, whose service also has a named volume and is never started on its own.
+    # then with Compose, whose service also has a named volume and is never started on its own. No core dumps, as below,
+    # and time for a busy host: 30 new targets once took more than a minute.
     crash = jobs.campaign("crash", [["PING", "ABORT", "PONG"]] * 30)
-    service = {"image": jobs.image, "entrypoint": ["/opt/spt/venv/bin/python", "-u", "/ws/target.py"], "restart": "always",
+    service = {"image": jobs.image, "entrypoint": ["/opt/spt/venv/bin/python", "-u", "/ws/target.py"], "restart": "always", "ulimits": {"core": 1},
                "user": f"{os.getuid()}:{os.getgid()}", "ports": ["9000:9000"], "depends_on": ["db"],
                "volumes": [f"{jobs.ws}:/ws:ro", "/scratch", "named:/named"]}
     (jobs.ws / "compose.yaml").write_text(json.dumps({
         "services": {"app": service, "db": {"image": jobs.image}}, "volumes": {"named": {"name": f"qa-named-{own}"}}}), encoding="utf-8")
     seen: dict[str, dict] = {}
-    for name, line, start in (("run", None, "clean"), ("compose", ["docker", "compose", "-f", "compose.yaml", "up", "-d", "app"], "unknown")):
-        started = jobs.start(f"protocol-target-{name}", crash, line=line)
+    for name, line, start in (("run", jobs.line("--ulimit", "core=1"), "clean"), ("compose", ["docker", "compose", "-f", "compose.yaml", "up", "-d", "app"], "unknown")):
+        started = jobs.start(f"protocol-target-{name}", crash, "--timeout", "200", line=line)
         report, target, findings = jobs.end(started)
         campaign = report["campaign"]
         require(campaign["test_case_count"] == 90 and campaign["exhausted"] and campaign["failure_count"] == len(findings) == 30

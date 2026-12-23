@@ -151,6 +151,10 @@ class TargetClient:
             "TARGET_START_FAILED", f"The target container did not start{f' in {tries} tries' if tries > 1 else ''}: {problem}. "
             "See raw/target/ for its output" + (f". It keeps data that a reset does not touch: {', '.join(map(str, kept))}" if kept else ""))
 
+    def look_again(self, cancelled: Callable[[], bool]) -> None:
+        """Have the host command ask the engine whether the target still runs. The next state says it."""
+        self._ask("look", "not_answering", RESET_LIMIT_SECONDS, cancelled)
+
     def _wait_for_port(self, state: dict[str, Any], port: int, settle: float, cancelled: Callable[[], bool]) -> str:
         """Empty once this start of the target accepts connections, else why it does not."""
         start, limit = state["start"], state["container"]["settings"]["ready_seconds"]
@@ -404,7 +408,7 @@ class TargetWatch:
                     if self._answered_since >= qa_protocol_hangs.FIELD_ANSWERS:
                         self._hangs_in_row = 0
                     if self.hangs is None or self._late > self._hangs_in_row % LATER_STEPS:
-                        self._count(qa_protocol_findings.NOT_ANSWERING_RULE, None)
+                        self._count_silence()
                         self._hangs_in_row, self._answered_since = self._hangs_in_row + 1, 0
             # Before a target is replaced: it is not worth a new one.
             if self.hangs is not None and self.hangs.skips(
@@ -465,7 +469,7 @@ class TargetWatch:
                 now = time.monotonic()
                 self._no_connect_since = self._no_connect_since or now
                 if now - self._no_connect_since >= NO_CONNECT_SECONDS:
-                    self._count(qa_protocol_findings.NOT_ANSWERING_RULE, None)
+                    self._count_silence()
             if not self._ended:
                 restart(target)  # which only pauses, as without a target container
             elif connecting and not stopping:
@@ -487,6 +491,13 @@ class TargetWatch:
             if time.monotonic() >= deadline:
                 return
             time.sleep(POLL_SECONDS)
+
+    def _count_silence(self) -> None:
+        """Count a target that no longer answers. One that has ended is silent too, and the engine can say so late."""
+        self._client.look_again(self._stopping)
+        self._count_exit(0.0)
+        if not self._ended:
+            self._count(qa_protocol_findings.NOT_ANSWERING_RULE, None)
 
     def seen(self) -> dict[str, Any]:
         """The cases that the target of now got."""
