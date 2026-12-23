@@ -108,6 +108,14 @@ def test_variables_of_the_shell_do_not_change_the_servers(home, monkeypatch):
     assert not [name for name in seen[0] if name.startswith(("COMPOSE_", "SPT_"))] and seen[0]["DOCKER_HOST"] == "x"
 
 
+@pytest.mark.parametrize("there, hint", [(1, "There is no image own:1"), (0, "If a port is in use")])
+def test_a_missing_image_is_named(home, monkeypatch, there, hint):
+    monkeypatch.setattr(setup.subprocess, "run", lambda command, **options: subprocess.CompletedProcess(
+        command, there if command[1] == "image" else 1))
+    with pytest.raises(setup.Failure, match=hint):
+        setup.start(home, "own:1")
+
+
 @pytest.mark.parametrize("client", ["claude", "codex", "locked"])
 def test_a_problem_with_one_client_leaves_the_other_one_up_to_date(home, tmp_path, monkeypatch, capsys, client):
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))

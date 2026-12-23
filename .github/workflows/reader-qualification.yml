@@ -28,6 +28,7 @@ on:
       - docs/tasks/linux-container-access.md
       - docs/tasks/reader-component.md
       - examples/ghidra-reader/local_session.py
+      - examples/ghidra-reader/settings.c
       - examples/ghidra-reader/temperature.c
       - images/base/Dockerfile.rocky8
       - images/ghidra-mcp/Dockerfile.reader

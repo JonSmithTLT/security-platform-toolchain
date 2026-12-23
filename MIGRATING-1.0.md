@@ -714,11 +714,9 @@ finish running exports with the old image first.
 v0.1.2 had no Ghidra reader. This section is for callers of the reader
 preview builds from `main`. Candidate `0.5.0-dev.1` steps the MCP result
 schema from `spt.tool-result/1` to `spt.tool-result/2`. Candidate
-`0.6.0-dev.1` changes `struct_layout`, which only `mcp --with-data`
-offers, and keeps `/2`. Both can break a caller of an earlier candidate.
-Candidates `0.7.0-dev.1`, `0.8.0-dev.1`, `0.9.0-dev.1` and
-`0.10.0-dev.1` only add options that are off by default, or tools behind
-them.
+`0.6.0-dev.1` changes `struct_layout` and keeps `/2`. Both can break a caller of an earlier candidate.
+Candidate `0.12.0-dev.1` puts all tools in plain `mcp` and removes the
+options `--research` and `--with-data`.
 See [structured results](docs/contributing/ghidra-results.md).
 
 | Change | From candidate | Earlier candidates | Now |
@@ -731,13 +729,15 @@ See [structured results](docs/contributing/ghidra-results.md).
 | Local `analyze` | `0.5.0-dev.1` | No timeout field | `analysis_timed_out` |
 | `struct_layout` record keys | `0.6.0-dev.1` | No field count | Every record has `field_total` and `fields_complete`. Both are required |
 | `struct_layout` over 256 fields | `0.6.0-dev.1` | Refused with `UNSUPPORTED_LAYOUT` | Status `ok` with one page of fields. `page.next_cursor` continues it |
-| Research mode | `0.7.0-dev.1` | Not available | Experimental, with `mcp --research`. The six default tools are unchanged |
-| `struct_layout` | `0.8.0-dev.1` | With `mcp --with-data` | Also with `mcp --research`, same schema and same replies |
-| Open programs | `0.8.0-dev.1` | 2 | 2 by default, 4 with `mcp --research` |
-| Java memory | `0.8.0-dev.1` | 768 MB | 768 MB by default, 2048 MB with `mcp --research`. Set it with `mcp --heap-mb` |
-| Suggested `/tmp` size | `0.8.0-dev.1` | 768 MB | 768 MB by default, 1 GB with `mcp --research` |
-| `program_info`, `find_function`, `at_address` | `0.9.0-dev.1` | Not available | Experimental, with `mcp --research`. They [find functions](docs/tasks/ghidra-server.md#find-functions) by name or from a crash trace |
-| Local project | `0.10.0-dev.1` | Not available | Experimental, with `mcp --research --local-project`. It [reads a project on disk](docs/tasks/ghidra-local.md#read-a-local-project-with-an-agent) without a server. `source` then has other keys |
+| Options of `mcp` | `0.12.0-dev.1` | `--research` and `--with-data` added tools | Both are gone. `mcp` always offers every tool. Remove the option from your client, or `mcp` stops with a usage error |
+| Advertised output schemas | `0.12.0-dev.1` | A full schema for each tool | One short schema for all tools. Replies are unchanged, and the reader still checks each against its full schema |
+| Open programs | `0.12.0-dev.1` | 2 | 4 |
+| Java memory of `mcp` | `0.12.0-dev.1` | 768 MB | 2048 MB. Set it with `--heap-mb` |
+| Suggested `/tmp` size | `0.12.0-dev.1` | 768 MB | 1 GB |
+| `program_info`, `find_function`, `at_address` | `0.9.0-dev.1` | Not available | Experimental. They [find functions](docs/tasks/ghidra-research.md#find-functions) by name or from a crash trace |
+| `read_function`, `calls`, `references`, `find_string` | `0.12.0-dev.1` | Not available | Experimental. They [read and follow code](docs/tasks/ghidra-research.md#read-and-follow-code) |
+| `find_global`, `find_field`, `find_type`, `find_number`, `read_data`, `field_accesses` | `0.12.0-dev.1` | Not available | Experimental. They [find data and follow a field of a global](docs/tasks/ghidra-globals.md) |
+| Local project | `0.10.0-dev.1` | Not available | Experimental, with `mcp --local-project`. It [reads a project on disk](docs/tasks/ghidra-local.md#read-a-local-project-with-an-agent) without a server. `source` then has other keys |
 
 **Later rows go here.** Add a row when a reader change on `main` changes
 these results.

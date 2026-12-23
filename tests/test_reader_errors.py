@@ -356,7 +356,7 @@ class Blocks(Meter):
 def test_data_pages_through_more_than_4096_blocks():
     async def run():
         meter = Blocks(5000)
-        async with Reader(meter, "example", with_data=True) as reader:
+        async with Reader(meter, "example", research=True) as reader:
             handle = await open_saved(reader, FIRST)
             seen, offset = [], 0
             while offset is not None:
@@ -379,7 +379,7 @@ def test_a_replayed_data_page_is_still_rejected():
                 "offset": offset}
 
     async def run():
-        async with Reader(Replay(60), "example", with_data=True) as reader:
+        async with Reader(Replay(60), "example", research=True) as reader:
             handle = await open_saved(reader, FIRST)
             assert (await reader.dispatch("defined_data", page(handle) | {"limit": 20}))["status"] == "ok"
             replay = await reader.dispatch("defined_data", {"program_id": handle, "offset": 20, "limit": 20})
@@ -401,7 +401,7 @@ def test_a_rejected_data_page_leaves_the_cursors_as_they_were():
 
     async def run():
         meter = Repeat(60)
-        async with Reader(meter, "example", with_data=True) as reader:
+        async with Reader(meter, "example", research=True) as reader:
             handle = await open_saved(reader, FIRST)
             first = await reader.dispatch("defined_data", {"program_id": handle, "offset": 0, "limit": 20})
             assert first["status"] == "ok"

@@ -22,7 +22,7 @@ TOOLS = {
                   "page.offset echoes the start. Follow page.next_offset until null.",
                   {"program_id": HANDLE, "offset": COUNT,
                    "limit": {"type": "integer", "minimum": 1, "maximum": 20}}),
-    "close_program": ("Release one handle without saving. The other open program remains available.",
+    "close_program": ("Release one handle without saving. The other open programs remain available.",
                       {"program_id": HANDLE}),
 }
 
@@ -53,13 +53,12 @@ LOCAL_TOOLS = {
 OPTIONAL = {"cursor", "nested"}
 
 
-def available(with_data=False, research=False, local=False):
+def available(research=False, local=False):
+    """Return the tools of a reader. The commands for one read or export need only the first six."""
     if local:
-        tools = available(with_data, research)
+        tools = available(research)
         return {name: LOCAL_TOOLS.get(name, tool) for name, tool in tools.items() if name != "repositories"}
-    if with_data:
-        return {**TOOLS, **DATA_TOOLS}
-    return {**TOOLS, "struct_layout": DATA_TOOLS["struct_layout"]} if research else TOOLS
+    return {**TOOLS, **DATA_TOOLS} if research else TOOLS
 
 
 def input_schema(tool, local=False):

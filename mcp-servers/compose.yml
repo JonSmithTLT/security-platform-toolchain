@@ -35,7 +35,7 @@ services:
   source:
     <<: *server
     command: [commands.source_http, --root, "${SPT_PROJECTS_TARGET:?Run setup.py}"]
-    mem_limit: 3g   # Two searches at once, each with at most 1 GiB for Git's pattern matching.
+    mem_limit: 6g   # Two searches at once with at most 1 GiB each for Git, and two traced projects of up to 1.8 GiB.
     ports: ["127.0.0.1:${SPT_SOURCE_PORT:-8801}:8000"]
     volumes:
       - type: bind

@@ -312,7 +312,7 @@ def test_a_stopped_session_leaves_no_copy(moment, number, project, home, monkeyp
     monkeypatch.setattr(service.transport, "connected", Backend)
     before = signal.getsignal(number)
     with pytest.raises((asyncio.CancelledError, KeyboardInterrupt)):
-        asyncio.run(service.run(home, arguments("mcp", "--research", "--local-project", str(project))))
+        asyncio.run(service.run(home, arguments("mcp", "--local-project", str(project))))
     assert copies == [moment != "look"] and list(home.iterdir()) == []
     assert signal.getsignal(number) == before
 
@@ -384,7 +384,7 @@ def test_only_a_local_session_reads_its_input_itself(local, monkeypatch):
 
 # The option.
 
-def test_only_the_research_server_takes_a_local_project(project, home, monkeypatch):
+def test_only_the_mcp_server_takes_a_local_project(project, home, monkeypatch):
     seen = []
 
     class Stop(Exception):
@@ -396,11 +396,8 @@ def test_only_the_research_server_takes_a_local_project(project, home, monkeypat
 
     monkeypatch.setattr(service.transport, "connected", connected)
     monkeypatch.setattr(service.config, "load", lambda: pytest.fail("no server settings are read"))
-    with pytest.raises(LocalMcpError) as failure:
-        asyncio.run(service.run(home, arguments("mcp", "--local-project", str(project))))
-    assert failure.value.code == "INVALID_ARGUMENT" and "--research" in failure.value.message
     with pytest.raises(Stop):
-        asyncio.run(service.run(home, arguments("mcp", "--research", "--local-project", str(project))))
+        asyncio.run(service.run(home, arguments("mcp", "--local-project", str(project))))
     (settings, options), = seen
     assert type(settings) is local_project.Project and options == {"research": True, "heap_mb": 2048}
     for task in ("browse", "read", "export", "repositories"):
@@ -766,10 +763,9 @@ def test_a_research_answer_names_the_local_source(monkeypatch):
     session(work)
 
 
-@pytest.mark.parametrize("with_data", [False, True])
-def test_the_tool_list_of_a_local_project_says_nothing_of_a_server(with_data):
+def test_the_tool_list_of_a_local_project_says_nothing_of_a_server():
     place = local_project.Project("work", FOLDER, SHA256)
-    reader, server = (Reader(None, None, with_data=with_data, research=True, project=project)
+    reader, server = (Reader(None, None, research=True, project=project)
                       for project in (place, None))
     listed = {tool["name"]: tool for tool in service.listing(reader)}
     other = {tool["name"]: tool for tool in service.listing(server)}

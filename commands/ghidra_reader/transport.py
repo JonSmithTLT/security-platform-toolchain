@@ -147,8 +147,8 @@ async def _drain(tasks):
 
 
 class Upstream:
-    def __init__(self, client, settings, *, with_data=False, research=False, home=None, heap_mb=HEAP_MB, login=None):
-        self.routes = {**ROUTES, **DATA_ROUTES} if with_data or research else ROUTES
+    def __init__(self, client, settings, *, research=False, home=None, heap_mb=HEAP_MB, login=None):
+        self.routes = {**ROUTES, **DATA_ROUTES} if research else ROUTES
         self.research = research_routes.ROUTES if research else {}
         self.client = client
         self.settings = settings
@@ -327,7 +327,7 @@ async def _bridge_errors(log):
 
 
 @asynccontextmanager
-async def connected(settings, home, *, with_data=False, research=False, log=None, heap_mb=HEAP_MB):
+async def connected(settings, home, *, research=False, log=None, heap_mb=HEAP_MB):
     # The full SDK is installed only inside the candidate image.
     from mcp import ClientSession, StdioServerParameters
     from mcp.client.stdio import stdio_client
@@ -345,7 +345,7 @@ async def connected(settings, home, *, with_data=False, research=False, log=None
         async with _bridge_errors(log) as errors:
             async with stdio_client(params, errlog=errors) as (reader, writer):
                 async with ClientSession(reader, writer) as client:
-                    upstream = Upstream(client, settings, with_data=with_data, research=research,
+                    upstream = Upstream(client, settings, research=research,
                                         home=home, heap_mb=heap_mb, login=login)
                     await _discover(upstream)
                     with diagnostics.validating():

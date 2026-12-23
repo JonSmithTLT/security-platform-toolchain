@@ -7,6 +7,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -156,11 +157,32 @@ def test_a_page_never_continues_at_another_commit(projects, tmp_path):
     ({"repository": "borrowed", "query": "x"}, "REPOSITORY_UNAVAILABLE"),
     ({"repository": "empty", "query": "x"}, "COMMIT_UNAVAILABLE"),
 ])
-def test_bad_requests_get_a_stable_code(projects, arguments, code):
-    reply = source_http.search(projects[0], arguments)
-    Draft7Validator(source_http.search_output()).validate(reply)
+@pytest.mark.parametrize("tool", ["search_source", "trace_source"])
+def test_bad_requests_get_a_stable_code(projects, arguments, code, tool):
+    trace = tool == "trace_source"
+    if trace and arguments and "query" in arguments:
+        arguments = {{"query": "name"}.get(key, key): value for key, value in arguments.items()}
+    reply = source_http.search(projects[0], arguments, tool)
+    Draft7Validator(source_http.source_mcp.TRACE_OUTPUT if trace else source_http.search_output()).validate(reply)
     assert reply["error"]["code"] == code and reply["result"] is None
     assert str(projects[0]) not in str(reply)
+
+
+def test_trace_uses_the_commit_checked_out_now(projects, tmp_path):
+    root, (first, second) = projects
+    shutil.copytree(root / "meter", tmp_path / "meter")
+    query = {"repository": "meter", "function": "meter_report@src/meter.c"}
+    Draft7Validator.check_schema(source_http.TRACE_INPUT)
+    assert Draft7Validator(source_http.TRACE_INPUT).is_valid(query)
+    for commit in (second, first):
+        sample.git(tmp_path / "meter", "checkout", "-q", commit)
+        reply = source_http.search(tmp_path, query, "trace_source")
+        Draft7Validator(source_http.source_mcp.TRACE_OUTPUT).validate(reply)
+        assert reply["status"] == "ok" and reply["result"]["source"] == {"repository": "meter", "commit": commit}
+    # Only the person who runs the server may name a compile database.
+    reply = source_http.search(tmp_path, dict(query, compile_commands="/etc/passwd"), "trace_source")
+    assert reply["error"]["code"] == "INVALID_REQUEST"
+    assert "commit checked out now" in source_http.TRACE_DESCRIPTION and "commit from result" in source_http.TRACE_DESCRIPTION
 
 
 def test_schemas_describe_any_repository_and_commit():
@@ -177,6 +199,9 @@ def test_schemas_describe_any_repository_and_commit():
 def test_every_wait_and_search_fits_in_the_time_a_client_allows():
     longest = max(source_http.LIST_SECONDS, source_http.HEAD_SECONDS + source_http.source_git.SECONDS)
     assert source_http.WAIT + longest < 60 and source_http.STUCK_SECONDS > 2 * longest
+    # A first trace reads files from Git and then parses for a while. setup.py gives Codex more than its default.
+    trace = source_http.HEAD_SECONDS + source_http.source_git.SECONDS + source_http.source_trace.SECONDS
+    assert source_http.WAIT + trace < 120 and source_http.STUCK_SECONDS > trace + 10
     assert source_http.MESSAGES.keys() - {"SEARCH_BUSY"} <= source_search.MESSAGES.keys()
 
 
@@ -228,9 +253,11 @@ def test_several_clients_over_http(projects, tmp_path):
                 "Authorization": f"Bearer {'t' * 43}"}) as (rx, tx, _), ClientSession(rx, tx) as session:
             await session.initialize()
             tools = [tool.name for tool in (await session.list_tools()).tools]
-            assert tools == ["list_repositories", "search_source"]
+            assert tools == ["list_repositories", "search_source", "trace_source"]
             listed = await session.call_tool("list_repositories", {})
             assert [row["repository"] for row in listed.structuredContent["repositories"]] == ["meter", "old"]
+            traced = await session.call_tool("trace_source", {"repository": "meter", "function": "meter_report@src/meter.c"})
+            assert traced.structuredContent["status"] == "ok" and not traced.isError
             bad = await session.call_tool("search_source", {"repository": "nope", "query": "x"})
             assert bad.isError and bad.structuredContent["error"]["code"] == "REPOSITORY_UNAVAILABLE"
             return await asyncio.gather(*[session.call_tool("search_source", query) for _ in range(4)])
@@ -256,3 +283,35 @@ def test_several_clients_over_http(projects, tmp_path):
         process.terminate()
         _, errors = process.communicate(timeout=20)
     assert errors == ""
+
+
+def test_a_long_trace_does_not_hold_up_searches(projects, monkeypatch):
+    if os.environ.get("GITHUB_ACTIONS") != "true":
+        pytest.importorskip("mcp")
+    from mcp import types
+
+    release = threading.Event()
+    real = source_http.search
+
+    def slow(root, arguments, tool="search_source"):
+        if tool == "trace_source":
+            release.wait(20)
+        return real(root, arguments, tool)
+
+    monkeypatch.setattr(source_http, "search", slow)
+    server = source_http.build(projects[0], source_http.mcp_http.Queue(1, 5, 60), source_http.mcp_http.Queue(1, 5, 60))
+
+    def call(name, **arguments):
+        request = types.CallToolRequest(method="tools/call", params=types.CallToolRequestParams(
+            name=name, arguments=dict(arguments, repository="meter")))
+        return asyncio.create_task(server.request_handlers[types.CallToolRequest](request))
+
+    async def main():
+        trace = call("trace_source", function="meter_report@src/meter.c")
+        await asyncio.sleep(0.05)
+        found = await asyncio.wait_for(call("search_source", query="meter_report"), 10)
+        assert not trace.done() and not found.root.isError
+        release.set()
+        assert (await trace).root.structuredContent["status"] == "ok"
+
+    asyncio.run(main())

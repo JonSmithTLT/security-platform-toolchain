@@ -160,14 +160,14 @@ async def opened(reader, lab):
     handles = {}
     for path in lab.programs:
         result = await reader.dispatch("open_program", {"repository": "Weather", "program_path": path, "revision": 4})
-        assert result["status"] == "ok", result
+        assert result["status"] == "ok", (path, result["error"])
         handles[basename(path)] = result["records"][0]["program_id"]
     return handles
 
 
 async def ask(reader, tool, **arguments):
     result = await reader.dispatch(tool, arguments)
-    assert result["status"] == "ok", result
+    assert result["status"] == "ok", (tool, result["error"])
     # The strict schema was checked before. The small one that tools/list shows must hold too.
     assert responses._Validator(research.output_schema()).is_valid(result)
     return result["records"][0]
@@ -197,12 +197,12 @@ def sent(lab, route):
 
 def test_the_tools_say_how_to_choose_and_fill_them():
     tools = {tool["name"]: tool for tool in service.listing(Reader(None, "example", research=True))}
-    assert list(research.TOOLS) == ["program_info", "find_function", "at_address"]
+    assert list(research.TOOLS)[:3] == ["program_info", "find_function", "at_address"]
     assert "contains and prefix ignore case, exact does not" in tools["find_function"]["description"]
     assert "search run, not A::run" in tools["find_function"]["description"]
     query, order = (tools["find_function"]["inputSchema"]["properties"][key]["description"] for key in ("query", "sort"))
     assert "Empty: all functions" in query and "No spaces or *" in query and "tables and debug data included" in order
-    for name in research.TOOLS:
+    for name in research_find.TOOLS:
         properties = tools[name]["inputSchema"]["properties"]
         # A default in the schema is the one that the tool uses, and each level is explained.
         assert properties["detail"]["enum"] == list(LEVELS)
