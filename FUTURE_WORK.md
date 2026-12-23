@@ -318,10 +318,10 @@ there is a concrete workflow that needs them.
   - `packet-replay`
   - `boofuzz-protocol`
   - `unit-derived`
-- Add crash-triage fixture coverage.
+- Add `qa-native triage-log` fixture coverage.
   - ASAN, UBSAN, TSAN, MSAN, Valgrind, signal/core dump examples.
   - Verify stack hash and dedup behavior.
-- Add corpus-tools functional fixtures with before/after corpus assertions.
+- Add `qa-native fixtures` functional fixtures with before/after corpus assertions.
 
 ## Source graph
 

@@ -7,7 +7,7 @@ REGISTRY   ?= registry.internal/security-platform
 TAG        ?= latest
 BASE_IMAGE ?= $(REGISTRY)/spt-base:$(TAG)
 TOOLS_BASE_IMAGE ?= $(REGISTRY)/spt-tools-base:$(TAG)
-IMAGES     := base tools-base python-wheelhouse-py312 frontend-node-toolchain python-runtime c-cpp-analysis coverage-tools harness-builder fuzzing protocol-fuzzing crash-triage replay-runner sbom osv-scanner secrets image-scanner yara ghidra-base ghidra-exporter ghidra-mcp semgrep codeql corpus-tools symbolic
+IMAGES     := base tools-base python-wheelhouse-py312 frontend-node-toolchain python-runtime c-cpp-analysis coverage-tools harness-builder fuzzing protocol-fuzzing sbom osv-scanner secrets image-scanner yara ghidra-base ghidra-exporter ghidra-mcp semgrep codeql symbolic
 TARGET_REGISTRY ?= $(REGISTRY)
 SOURCE_REGISTRY ?= $(REGISTRY)
 GHIDRA_VERSION ?= 12.0.4
@@ -105,7 +105,7 @@ COSIGN_KEY          ?=
 REQUIRE_IMAGE_SIGNATURES ?= 0
 TOOL_CATALOG_OUT ?= artifacts/tool-catalog
 PIPELINE_FILE ?= examples/pipelines/pipeline-smoke.yaml
-PIPELINE_PLAYBOOKS := examples/pipelines/fuzz-crash-replay.yaml examples/pipelines/protocol-fuzzing.yaml examples/pipelines/re-export-rag.yaml
+PIPELINE_PLAYBOOKS := examples/pipelines/protocol-fuzzing.yaml examples/pipelines/qa-native-rocky8.yaml examples/pipelines/re-export-rag.yaml
 PLATFORM_HANDOFF_DIR ?= artifacts/platform-handoff
 PLATFORM_HANDOFF_TAR ?= $(PLATFORM_HANDOFF_DIR)/spt-platform-handoff-$(TAG).tar
 ALLOW_EGRESS_AUDIT_FINDINGS ?= 0
@@ -184,12 +184,6 @@ harness-builder: base ## Build spt-harness-builder
 protocol-fuzzing: base ## Build spt-protocol-fuzzing
 	$(DOCKER_BUILD) --build-arg BASE_IMAGE=$(BASE_IMAGE) -t $(REGISTRY)/spt-protocol-fuzzing:$(TAG) -f images/protocol-fuzzing/Dockerfile .
 
-crash-triage: base ## Build spt-crash-triage
-	$(DOCKER_BUILD) --build-arg BASE_IMAGE=$(BASE_IMAGE) -t $(REGISTRY)/spt-crash-triage:$(TAG) -f images/crash-triage/Dockerfile .
-
-replay-runner: base ## Build spt-replay-runner
-	$(DOCKER_BUILD) --build-arg BASE_IMAGE=$(BASE_IMAGE) -t $(REGISTRY)/spt-replay-runner:$(TAG) -f images/replay-runner/Dockerfile .
-
 sbom: base ## Build spt-sbom (Syft CycloneDX)
 	$(DOCKER_BUILD) --build-arg BASE_IMAGE=$(BASE_IMAGE) -t $(REGISTRY)/spt-sbom:$(TAG) -f images/sbom/Dockerfile .
 
@@ -219,9 +213,6 @@ semgrep: base ## Build spt-semgrep
 
 codeql: base ## Build spt-codeql
 	$(DOCKER_BUILD) --build-arg BASE_IMAGE=$(BASE_IMAGE) -t $(REGISTRY)/spt-codeql:$(TAG) -f images/codeql/Dockerfile .
-
-corpus-tools: base ## Build spt-corpus-tools
-	$(DOCKER_BUILD) --build-arg BASE_IMAGE=$(BASE_IMAGE) -t $(REGISTRY)/spt-corpus-tools:$(TAG) -f images/corpus-tools/Dockerfile .
 
 symbolic: python-runtime ## Build spt-symbolic
 	$(DOCKER_BUILD) --build-arg BASE_IMAGE=$(PYTHON_RUNTIME_IMAGE) -t $(REGISTRY)/spt-symbolic:$(TAG) -f images/symbolic/Dockerfile .

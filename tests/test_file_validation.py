@@ -212,7 +212,7 @@ def test_expected_failure_is_explicit(tmp_path, installed):
     assert accepted["producer_status"] == "failure" and accepted["receipt_checked"] is False
 
 
-@pytest.mark.parametrize("name", ["secrets", "osv-scanner", "replay-runner", "normalizers", "c-cpp-analysis"])
+@pytest.mark.parametrize("name", ["secrets", "osv-scanner", "normalizers", "c-cpp-analysis"])
 def test_fixture_specific_coverage(tmp_path, installed, name):
     root = tmp_path / "incoming"
     job_id = f"functional-{name}"
@@ -226,13 +226,6 @@ def test_fixture_specific_coverage(tmp_path, installed, name):
         osv_producer(root, 10)
         evidence = root / "results/osv-scanner/raw/osv-scanner.json"
         wrong = {"results": [{"packages": [{"groups": [{"ids": ["OTHER-0001"]}]}]}]}
-    elif name == "replay-runner":
-        producer(root, job_id, name, status="failure", crashes_total=1, crashes_reproduced=1)
-        evidence = root / "results/replay-runner/normalized/replay-result.json"
-        row = dict(input="/crashes/crash-1", input_sha256="example", command="example", timeout=False,
-                   exit_code=134, status="still_repro")
-        write(evidence, dict(schema_version="1.0.0", status="still_repro", results=[row]))
-        wrong = {**smoke.read(evidence), "results": [{**row, "exit_code": 124}]}
     elif name == "normalizers":
         producer(root, job_id, "result-normalizers")
         evidence = root / "results/semgrep/tool-result.json"

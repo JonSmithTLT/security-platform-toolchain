@@ -246,30 +246,33 @@ def test_expected_failures_need_their_own_evidence(tmp_path):
         smoke.check_fixture("image-scanner", tmp_path, scanner)
     assert smoke.expected_exit_code("image-scanner") == 10 and "image-scanner" in smoke.EXPECTED_FAILURES
 
-    result = tmp_path / "results/replay-runner/normalized/replay-result.json"
+    crashes = tmp_path / "results/fuzzing/normalized/crashes.json"
+    saved = tmp_path / "results/fuzzing/evidence/crashes/crash-1"
+    crashes.parent.mkdir(parents=True)
+    saved.parent.mkdir(parents=True)
+    crash = {"path": "/artifacts/results/fuzzing/evidence/crashes/crash-1", "engine": "libfuzzer", "kind": "crash"}
+    crashes.write_text(json.dumps({"crashes": [crash]}), encoding="utf-8")
+    saved.write_bytes(b"CRSH\n")
+    fuzz = {"engine": "libfuzzer", "crash_count": 1, "hang_count": 0}
+    smoke.check_fixture("fuzz-libfuzzer", tmp_path, fuzz)
+    # A harness that does not start also fails the job, but it saves no crash.
+    with pytest.raises(ValueError, match="crash_count=1"):
+        smoke.check_fixture("fuzz-libfuzzer", tmp_path, {**fuzz, "crash_count": 0})
+    saved.write_bytes(b"other")
+    with pytest.raises(ValueError, match="planted crash"):
+        smoke.check_fixture("fuzz-libfuzzer", tmp_path, fuzz)
+    assert smoke.expected_exit_code("fuzz-libfuzzer") == 0 and "fuzz-libfuzzer" in smoke.EXPECTED_FAILURES
+
+
+def test_yara_needs_a_match_from_each_rule_file(tmp_path):
+    result = tmp_path / "results/yara/tool-result.json"
     result.parent.mkdir(parents=True)
-    report = {"crashes_total": 1, "crashes_reproduced": 1}
-    row = {"input": "/crashes/crash-1", "status": "still_repro", "timeout": False, "exit_code": 134}
-    result.write_text(json.dumps({"status": "still_repro", "results": [row]}), encoding="utf-8")
-    smoke.check_fixture("replay-runner", tmp_path, report)
-    row["exit_code"] = 124
-    result.write_text(json.dumps({"status": "still_repro", "results": [row]}), encoding="utf-8")
-    with pytest.raises(ValueError, match="exit_code=134"):
-        smoke.check_fixture("replay-runner", tmp_path, report)
-
-
-def test_triage_starts_with_empty_output(tmp_path, installed):
-    log = tmp_path / "sample.log"
-    log.write_text("ERROR: AddressSanitizer: example\n  #0 sample /workspace/demo.c:42:3\n",
-                   encoding="utf-8")
-    out = tmp_path / "blank"
-    out.mkdir()
-    installed("run-crash-triage", out, "fixture", CRASH_LOG=str(log),
-              CRASH_BINARY=str(tmp_path / "absent"), CRASH_INPUT=str(tmp_path / "absent"))
-    assert (out / "logs/crash-triage.log").is_file()
-    assert smoke.read(out / "job-report.json")["status"] == "success"
-    result = smoke.read(out / "results/crash-triage/normalized/crash-triage.json")
-    assert result["source_location"] == "/workspace/demo.c:42:3"
+    findings = [{"rule_id": "DemoSecretString"}, {"rule_id": "DemoPrivateKey"}]
+    result.write_text(json.dumps({"findings": findings}), encoding="utf-8")
+    smoke.check_fixture("yara", tmp_path, {"finding_count": 2})
+    result.write_text(json.dumps({"findings": findings[:1]}), encoding="utf-8")
+    with pytest.raises(ValueError, match="one of the rule files"):
+        smoke.check_fixture("yara", tmp_path, {"finding_count": 1})
 
 
 def test_normalizer_preserves_original_results(tmp_path):

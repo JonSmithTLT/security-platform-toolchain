@@ -111,7 +111,7 @@ JOB_ID=functional-eval-runner-validator "${jobs[@]}" validate \
 
 `--smoke NAME` sets the functional job ID, tool alias, expected status and
 fixture checks together. Use `validate --help` for supported names.
-Only the `secrets`, `osv-scanner`, `image-scanner` and `replay-runner`
+Only the `secrets`, `osv-scanner` and `image-scanner`
 fixtures expect failure, and each must show the specific expected evidence.
 The `secrets` job report must also show exit code 10, and every value in its
 report must be redacted. The `osv-scanner` job report must also show exit code

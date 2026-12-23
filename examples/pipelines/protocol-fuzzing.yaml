@@ -24,19 +24,3 @@ steps:
         mode: rw
     expected_artifacts:
       - /artifacts/job-report.json
-
-  - id: crash-triage
-    depends_on: [protocol-fuzzing]
-    image: spt-crash-triage
-    command: ["run-crash-triage"]
-    required: false
-    continue_on_failure: true
-    mounts:
-      - source: ../../artifacts/pipelines/protocol-fuzzing/steps/01-protocol-fuzzing
-        target: /workspace
-        mode: ro
-      - source: ../../artifacts/pipelines/protocol-fuzzing/steps/02-crash-triage
-        target: /artifacts
-        mode: rw
-    expected_artifacts:
-      - /artifacts/job-report.json

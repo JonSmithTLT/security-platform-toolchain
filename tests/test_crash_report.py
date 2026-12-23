@@ -1478,13 +1478,10 @@ def test_sarif_has_a_valid_uri_that_gives_the_path_again(tmp_path, path, uri):
 # ---------------------------------------------------------------------------
 
 
-def test_the_images_that_use_the_module_copy_it():
+def test_the_native_image_copies_the_module():
     native = (ROOT / "images/fuzzing/Dockerfile.rocky8").read_text(encoding="utf-8")
     assert re.search(r"^COPY commands/crash_report\.py .*/opt/spt/commands/$", native, re.M)
     assert "\nCOPY images/result-normalizers/result-normalizers.py /opt/spt/images/result-normalizers/\n" in native
-    for image in ("crash-triage", "replay-runner"):
-        assert "COPY commands/crash_report.py /usr/local/lib/spt/crash_report.py" in (
-            ROOT / "images" / image / "Dockerfile").read_text(encoding="utf-8")
 
 
 def test_the_protocol_image_loads_its_files_without_the_module(tmp_path):
@@ -1526,159 +1523,19 @@ def test_command_line(tmp_path):
     assert run("--hash", json.dumps(fields)) == {
         name: report[name] for name in ("stack_hash", "dedup_hash", "similarity_key")
     }
+    # A record that has hashes keeps them.
+    assert run("--hash", json.dumps({**fields, "stack_hash": "a", "dedup_hash": "b", "similarity_key": "c"})) == {
+        "stack_hash": "a", "dedup_hash": "b", "similarity_key": "c",
+    }
 
 
-@pytest.mark.parametrize("name", ["gcc-ubsan/oP", "clang-tsan/race-fast-slow", "gcc-replay/DFR", "valgrind/visit3", "gcc-pie/nested-bug"])
-def test_the_crash_triage_image_gives_the_same_report(installed, tmp_path, name):
-    log, out = tmp_path / "crash.txt", tmp_path / "artifacts"
-    log.write_bytes(LOGS[name])
-    out.mkdir()
-    installed("triage-crash", out, "triage-2", CRASH_LOG=str(log), CRASH_BINARY=str(tmp_path / "none"), CRASH_INPUT=str(tmp_path / "none"))
-    folder = out / "results/crash-triage/normalized"
-    triage = json.loads((folder / "crash-triage.json").read_text(encoding="utf-8"))
-    schema = json.loads((ROOT / "schemas/crash-triage.schema.json").read_text(encoding="utf-8"))
-    Draft7Validator(schema).validate(triage)
-    same = ("sanitizer", "crash_type", "frames", "top_frame", "crash_key", "events", "main_event", "stack_hash", "dedup_hash", "limitations")
-    assert {field: triage[field] for field in same} == {field: REPORTS[name][field] for field in same}
-    assert triage["identity"]["triage_job_id"] == "triage-2"
-    assert json.loads((folder / "crash-signature.json").read_text(encoding="utf-8"))["crash_key"] == triage["crash_key"]
+def test_triage_says_why_there_is_no_key(tmp_path):
+    _triage(tmp_path, b"/a.c:3:2: runtime error: signed integer overflow: 1 + 2\n")
+    (report,) = tmp_path.glob("out*/rep/*.md")
+    assert "- Crash key: none: UBSan printed no stack\n" in report.read_text(encoding="utf-8")
 
 
-def _triage_job(installed, tmp_path: Path, log: bytes, command: str = "triage-crash", job_id: str = "triage-2", **env) -> Path:
-    """Run a command of the crash-triage image. Its artifacts folder."""
-    (tmp_path / "crash.txt").write_bytes(log)
-    out = tmp_path / f"job{len(list(tmp_path.glob('job*')))}"
-    out.mkdir()
-    absent = str(tmp_path / "none")
-    installed(command, out, job_id, **{"CRASH_LOG": str(tmp_path / "crash.txt"), "CRASH_BINARY": absent, "CRASH_INPUT": absent, **env})
-    return out
-
-
-def _normalized(out: Path) -> dict:
-    return json.loads((out / "results/crash-triage/normalized/crash-triage.json").read_text(encoding="utf-8"))
-
-
-def test_both_triage_jobs_count_reports_and_errors(installed, tmp_path):
-    log = _overflow(5) * 3 + _overflow(7)
-    for triage in (_triage(tmp_path, log), _normalized(_triage_job(installed, tmp_path, log))):
-        assert [event["occurrences"] for event in triage["events"]] == [3, 1]
-        assert (triage["events_total"], triage["events_distinct"], triage["events_omitted"]) == (4, 2, 0)
-
-
-def test_the_crash_triage_image_knows_the_program(installed, tmp_path):
-    program = _elf(tmp_path / "stripped", bytes(range(20)))
-    (tmp_path / "link").symlink_to(program)
-    sha = hashlib.sha256(program.read_bytes()).hexdigest()
-    for path in (program, tmp_path / "link"):
-        out = _triage_job(installed, tmp_path, LOGS["stripped-1/P"], CRASH_BINARY=str(path))
-        triage = _normalized(out)
-        assert triage["binary_sha256"] == triage["identity"]["binary_sha256"] == sha, path
-        assert triage["crash_key"]["value"] and triage["crash_key"]["build"] == bytes(range(20)).hex()
-        assert f"- Crash key: {triage['crash_key']['value']}\n" in (out / "results/crash-triage/reports/triage.md").read_text(encoding="utf-8")
-
-
-def test_the_crash_triage_image_counts_reports_and_says_why_there_is_no_key(installed, tmp_path):
-    noise = b"".join(b"/a.c:%d:2: runtime error: signed integer overflow: 1 + 2\n" % line for line in range(1, 251))
-    out = _triage_job(installed, tmp_path, noise)
-    triage = _normalized(out)
-    assert (triage["events_total"], triage["events_omitted"]) == (250, 50)
-    report = (out / "results/crash-triage/reports/triage.md").read_text(encoding="utf-8")
-    assert "- Crash key: none: UBSan printed no stack\n" in report
-
-
-def test_the_crash_triage_image_keeps_the_text_that_the_line_numbers_are_for(installed, tmp_path):
-    log = b"nothing to see here\n" * (18 * 1024 * 1024 // 20) + _asan("load /src/app/a.c:3:4")
-    out = _triage_job(installed, tmp_path, log)
-    raw = out / "results/crash-triage/raw"
-    line = _normalized(out)["events"][0]["line"]
-    assert b"ERROR: AddressSanitizer" in (raw / "crash.log").read_bytes().split(b"\n")[line - 1]
-    assert (raw / "sanitizer.log").read_bytes() == log
-
-
-@pytest.mark.skipif(not shutil.which("jq"), reason="uses the Linux image's bash and jq interface")
-@pytest.mark.parametrize("job_id", ["-x", "triage-2"])
-def test_a_crash_triage_job_ends_with_a_report(installed, tmp_path, job_id):
-    # clang's UBSan: a member call on a null pointer to Delim<'"'>.
-    log = b"/src/app/q.cc:3:5: runtime error: member call on null pointer of type 'Delim<'\"'>'\n    #0 0x1 in main /src/app/q.cc:3:5\n"
-    folder = tmp_path / 'a "log"'
-    folder.mkdir()
-    (folder / "crash.txt").write_bytes(log)
-    out = _triage_job(installed, tmp_path, log, "run-crash-triage", job_id, CRASH_LOG=str(folder / "crash.txt"))
-    assert json.loads((out / "job-report.json").read_text(encoding="utf-8"))["status"] == "success"
-    result = json.loads((out / "results/crash-triage/tool-result.json").read_text(encoding="utf-8"))
-    assert result["target"] == str(folder / "crash.txt")
-    assert result["findings"][0]["message"] == "member call on null pointer of type 'Delim<'\"'>'"
-    assert _normalized(out)["identity"]["triage_job_id"] == job_id
-
-
-@pytest.mark.parametrize("command", ["parse-asan", "parse-ubsan", "parse-tsan", "parse-msan", "parse-valgrind"])
-def test_the_old_parse_commands_print_the_whole_report(tmp_path, command):
-    script = (ROOT / f"images/crash-triage/{command}.sh").read_text(encoding="utf-8")
-    script = script.replace("/usr/local/lib/spt/crash_report.py", str(ROOT / "commands/crash_report.py"))
-    (tmp_path / "crash.txt").write_bytes(LOGS["gcc-fixed/visit3"])
-    done = subprocess.run(["bash", "-c", script, command, str(tmp_path / "crash.txt")], capture_output=True, text=True,
-                          timeout=60, check=True, env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
-    assert json.loads(done.stdout) == REPORTS["gcc-fixed/visit3"]
-
-
-@pytest.mark.parametrize("name", ["gcc-fixed/visit3", "clang-tsan/race-fast-slow", "gcc-replay/total"])
-def test_hash_crash_prints_the_old_hashes(tmp_path, name):
-    report = REPORTS[name]
-    script = (ROOT / "images/crash-triage/hash-crash.sh").read_text(encoding="utf-8")
-    script = script.replace("/usr/local/lib/spt/crash_report.py", str(ROOT / "commands/crash_report.py"))
-    done = subprocess.run(["bash", "-c", script, "hash-crash", json.dumps(report)], capture_output=True, text=True,
-                          timeout=60, check=True, env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
-    assert json.loads(done.stdout) == {name: report[name] for name in ("stack_hash", "dedup_hash", "similarity_key")}
-
-
-@pytest.mark.skipif(not shutil.which("jq"), reason="uses the Linux image's bash and jq interface")
-def test_the_replay_runner_image_gives_the_crash_key(installed, tmp_path):
-    # The target prints its input, a log, and crashes. The second log has only a harmless report.
-    target = tmp_path / "app"
-    target.write_text('#!/bin/sh\ncat "$1" >&2\ncase "$1" in *fine) exit 0;; esac\nkill -SEGV $$\n', encoding="utf-8", newline="\n")
-    target.chmod(0o755)
-    crashes, out = tmp_path / "crashes", tmp_path / "artifacts"
-    crashes.mkdir()
-    out.mkdir()
-    (crashes / "1").write_bytes(LOGS["gcc-replay/NUL"])
-    (crashes / "2").write_bytes(LOGS["gcc-ubsan-only/o"])
-    (crashes / "3-fine").write_bytes(b"fine\n")
-    installed("run-replay", out, "replay-1", REPLAY_TARGET=str(target), CRASH_DIR=str(crashes))
-    result = json.loads((out / "results/replay-runner/normalized/replay-result.json").read_text(encoding="utf-8"))
-    Draft7Validator(json.loads((ROOT / "schemas/replay-result.schema.json").read_text(encoding="utf-8"))).validate(result)
-    found, harmless, fine = result["results"]
-    assert found["crash_key"] == REPORTS["gcc-replay/NUL"]["crash_key"] and found["crash_key"]["value"]
-    assert harmless["status"] == "still_repro" and harmless["crash_key"]["value"] is None
-    assert "SIGSEGV" in harmless["crash_key"]["reason"]
-    assert (fine["status"], fine["crash_key"]) == ("fixed", None)
-    assert {entry["comparison"] for entry in result["results"]} == {"no_baseline"}
-    # What a later replay compares.
-    assert [(report["fatal"], report["crash_key"]["kind"]) for report in found["reports"]] == [(True, "bad-access")]
-    assert [report["fatal"] for report in harmless["reports"]] == [False] and "reports" not in fine
-
-
-@pytest.mark.skipif(not shutil.which("jq"), reason="uses the Linux image's bash and jq interface")
-@pytest.mark.parametrize("program", ["import sys\nsys.exit(1)\n", "print('{\"crash_key\":')\n", ""])
-def test_the_replay_runner_image_reports_a_crash_whose_log_cannot_be_read(installed, tmp_path, program):
-    target = tmp_path / "app"
-    target.write_text("#!/bin/sh\nkill -SEGV $$\n", encoding="utf-8", newline="\n")
-    target.chmod(0o755)
-    (tmp_path / "runtime/crash_report.py").write_text(program, encoding="utf-8")
-    crashes, out = tmp_path / "crashes", tmp_path / "artifacts"
-    crashes.mkdir()
-    out.mkdir()
-    (crashes / "1").write_bytes(b"1")
-    done = installed("run-replay", out, "replay-1", REPLAY_TARGET=str(target), CRASH_DIR=str(crashes))
-    result = json.loads((out / "results/replay-runner/normalized/replay-result.json").read_text(encoding="utf-8"))
-    (row,) = result["results"]
-    assert (result["status"], row["status"], row["crash_key"]) == ("still_repro", "still_repro", None)
-    assert "could not be read" in done.stdout + done.stderr
-    # A job that stops early does not leave a result that says that nothing crashed.
-    (tmp_path / "runtime/cp").write_text("#!/bin/sh\nexit 1\n", encoding="utf-8", newline="\n")
-    (tmp_path / "runtime/cp").chmod(0o755)
-    early = tmp_path / "early"
-    early.mkdir()
-    done = installed("run-replay", early, "replay-2", check=False, REPLAY_TARGET=str(target), CRASH_DIR=str(crashes))
-    result = json.loads((early / "results/replay-runner/normalized/replay-result.json").read_text(encoding="utf-8"))
-    assert done.returncode != 0 and result["status"] == "environment_error"
-    assert json.loads((out / "job-report.json").read_text(encoding="utf-8"))["status"] == "failure"
+def test_triage_counts_reports_and_errors(tmp_path):
+    triage = _triage(tmp_path, _overflow(5) * 3 + _overflow(7))
+    assert [event["occurrences"] for event in triage["events"]] == [3, 1]
+    assert (triage["events_total"], triage["events_distinct"], triage["events_omitted"]) == (4, 2, 0)
