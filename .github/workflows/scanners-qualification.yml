@@ -1,4 +1,4 @@
-name: Secrets qualification
+name: Scanners qualification
 
 on:
   # Nightly on the default branch, staggered with the other qualifications. Times are UTC.
@@ -8,9 +8,19 @@ on:
   pull_request:
     paths:
       - .gitattributes
+      - .github/ci/qualify-image-scanner.sh
+      - .github/ci/qualify-osv-scanner.sh
+      - .github/ci/qualify-sbom.sh
+      - .github/ci/qualify-scanners.sh
       - .github/ci/qualify-secrets.sh
-      - .github/workflows/secrets-qualification.yml
+      - .github/workflows/scanners-qualification.yml
       - common/**
+      - data-bundles/fetch/fetch-grype-db.sh
+      - data-bundles/fetch/fetch-lib.sh
+      - images/image-scanner/**
+      - images/osv-scanner/**
+      - images/sbom/**
+      - images/scanners/**
       - images/secrets/**
       - images/tools-base/**
       - schemas/**
@@ -18,14 +28,14 @@ on:
 permissions: {}
 
 concurrency:
-  group: secrets-qualification-${{ github.event.pull_request.number || github.run_id }}
+  group: scanners-qualification-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: true
 
 jobs:
-  secrets:
-    name: Secrets image build and offline scans
+  scanners:
+    name: Scanners image build and offline scans
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 30
     permissions:
       contents: read
     steps:
@@ -33,4 +43,4 @@ jobs:
         with:
           persist-credentials: false
       - name: Build the image and check clean, findings and did-not-scan results
-        run: bash .github/ci/qualify-secrets.sh
+        run: bash .github/ci/qualify-scanners.sh

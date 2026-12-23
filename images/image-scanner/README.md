@@ -1,11 +1,11 @@
-# image-scanner
+# run-image-scanner
 
-Runs Grype against a filesystem path, SBOM, or image reference. The image bakes
-a Grype vulnerability database during connected build and disables DB updates at
-runtime. Before each scan it checks how old the database is.
+A command of the [scanners image](../scanners/README.md). Runs Grype against a
+folder, a package list or an image. The image has no vulnerability database:
+mount one at `/grype-db`. Grype never updates it. Before each scan the command
+checks how old the database is.
 
-To check the build image for fixes every month, with a database carried
-separately, follow [Check a build image for fixes offline](../../docs/tasks/vulnerability-check.md).
+To fetch the database every month and check the build image for fixes, follow [Check a build image for fixes offline](../../docs/tasks/vulnerability-check.md).
 The wrapper exits 10 on any match. Run `grype` directly, as that guide does,
 when only fixable or high rows should fail.
 
@@ -16,7 +16,7 @@ when only fixable or high rows should fail.
 | `IMAGE_SCAN_TARGET` | `/workspace` | What Grype scans: a folder, or a Grype source such as `docker-archive:/target/native.tar` or `sbom:/target/packages.syft.json` |
 | `IMAGE_SCAN_DB_WARN_DAYS` | `35` | Warn when the database is older than this many days |
 | `IMAGE_SCAN_DB_MAX_AGE_DAYS` | `90` | Do not scan when the database is older than this many days |
-| `GRYPE_DB_CACHE_DIR` | `/opt/grype/db` | The database folder. The default is the database baked into the image. |
+| `GRYPE_DB_CACHE_DIR` | `/grype-db` | The database folder |
 | `ARTIFACTS_DIR` | `/artifacts` | Output directory |
 
 Both day limits take a whole number from 0 to 99999. Any other value gives 20.
@@ -40,10 +40,8 @@ longer applies. It overrides `GRYPE_DB_VALIDATE_AGE` and
 variables instead. Grype run directly in the image, with `--entrypoint grype`,
 accepts a database up to 90 days old and gives no warning.
 
-The baked database is as old as the image. To use a newer one without
-rebuilding the image, import the monthly database with `import-grype-db` into a
-folder of your own, and mount that folder read-only with
-`-e GRYPE_DB_CACHE_DIR`. The baked folder is read-only to the runtime user.
+Import the monthly database with `import-grype-db` into a folder of your own,
+and mount that folder read-only at `/grype-db`.
 [Import it on the offline side](../../docs/tasks/vulnerability-check.md#import-it-on-the-offline-side)
 gives the commands.
 
@@ -56,7 +54,7 @@ gives the commands.
 | `20` | `error` | Did not scan. `reason` says why. |
 
 The job report has the same code in `exit_code`. Gate on the exit code, as for
-the secrets and osv-scanner images.
+`run-secrets` and `run-osv-scanner`.
 
 Every match counts, whatever its severity and whether it has a fix: a single
 `Negligible` row, or one with no fix yet, gives 10. To act only on some rows,
@@ -80,7 +78,7 @@ also gives 20, never 0 or 10.
 
 Treat any other non-zero code, such as Docker's 125, as "did not scan".
 
-The [scanner qualification](../../docs/ci.md#scanner-qualification) builds this
+The [scanners qualification](../../docs/ci.md#scanners-qualification) builds this
 image and checks these codes on each relevant pull request and every night.
 
 ## Job report
@@ -94,7 +92,7 @@ Every job report names the database, once its date could be read, also on 20:
 | `grype_db_freshness` | `ok`, `warn`, `too_old`, `future` | The age check's result |
 | `grype_db_schema` | `v6.1.11` | The database schema |
 | `grype_db_checksum` | `xxh64:31d98b27c9394067` | The checksum Grype recorded when it imported the database. The wrapper does not check it again. |
-| `grype_db_archive_sha256` | `62f8dd...` | The sha256 of the archive it came from, when known: for a database imported with `import-grype-db`, and for the baked one |
+| `grype_db_archive_sha256` | `62f8dd...` | The sha256 of the archive it came from, when it was imported with `import-grype-db` |
 | `warning` | | Only over the warning limit |
 | `exit_code` | `10` | The wrapper's exit code: 0, 10 or 20 |
 | `finding_count`, `fixable_count` | `976`, `0` | All matches, and those with a fix. Only when Grype scanned. |
@@ -113,6 +111,12 @@ facts:
 `raw/grype-db-status.json`.
 
 ## Changes for callers
+
+### No database in the image
+
+In v0.1.2 the `image-scanner` image had a database from the day it was built.
+The scanners image has none, so a scan without a mounted database now exits 20.
+Mount one at `/grype-db`, see [Database age](#database-age).
 
 ### Exit 10 on findings
 

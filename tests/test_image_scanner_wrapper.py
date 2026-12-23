@@ -417,7 +417,7 @@ def test_job_validation_reads_every_outcome(scan, installed, tmp_path, env, stat
 
 def test_the_image_sets_grypes_limit_to_the_scanner_limit():
     # Grype run directly in the image must accept what run-image-scanner accepts.
-    dockerfile = (ROOT / "images/image-scanner/Dockerfile").read_text(encoding="utf-8")
+    dockerfile = (ROOT / "images/scanners/Dockerfile").read_text(encoding="utf-8")
     wrapper = (ROOT / "images/image-scanner/run-image-scanner.sh").read_text(encoding="utf-8")
     days = re.findall(r"\bIMAGE_SCAN_DB_MAX_AGE_DAYS=([0-9]+)\b", dockerfile)
     hours = re.findall(r"\bGRYPE_DB_MAX_ALLOWED_BUILT_AGE=([0-9]+)h\b", dockerfile)
@@ -426,11 +426,15 @@ def test_the_image_sets_grypes_limit_to_the_scanner_limit():
     assert re.search(r'^: "\$\{IMAGE_SCAN_DB_MAX_AGE_DAYS:=' + days[0] + r'\}"$', wrapper, re.M)
 
 
-def test_the_image_installs_both_commands():
-    dockerfile = (ROOT / "images/image-scanner/Dockerfile").read_text(encoding="utf-8").replace("\\\n", " ")
-    for script, command in (("run-image-scanner.sh", "run-image-scanner"), ("import-grype-db.sh", "import-grype-db")):
-        assert re.search(rf"^COPY images/image-scanner/{script} /usr/local/bin/{command}$", dockerfile, re.M)
-        assert re.search(rf"^RUN .*chmod \+x [^\n]*/usr/local/bin/{command}\b", dockerfile, re.M)
+def test_the_image_installs_every_command():
+    dockerfile = (ROOT / "images/scanners/Dockerfile").read_text(encoding="utf-8").replace("\\\n", " ")
+    usage = (ROOT / "images/scanners/list-scanners.sh").read_text(encoding="utf-8")
+    for folder, command in (("secrets", "run-secrets"), ("osv-scanner", "run-osv-scanner"), ("sbom", "run-sbom"),
+                            ("image-scanner", "run-image-scanner"), ("image-scanner", "import-grype-db"),
+                            ("scanners", "list-scanners")):
+        assert re.search(rf"^COPY images/{folder}/{command}\.sh /usr/local/bin/{command}$", dockerfile, re.M)
+        assert re.search(rf"^RUN .*chmod 0755 [^&]*\b{command}\b", dockerfile, re.M)
+        assert command == "list-scanners" or f"  {command} " in usage
 
 
 def test_grype_updates_name_the_fetcher_schema():

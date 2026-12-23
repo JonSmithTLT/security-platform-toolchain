@@ -61,7 +61,7 @@ pipeline {
                             -e JOB_ID="${JOB_ID}" \
                             -v "${WORKSPACE}/src:/workspace:ro" \
                             -v "${ARTIFACTS}/secrets:/artifacts" \
-                            "${SPT_REGISTRY}/spt-secrets:${SPT_TAG}"
+                            "${SPT_REGISTRY}/spt-scanners:${SPT_TAG}" run-secrets
                     ''')
                     if (secretsStatus == 10) {
                         // Use error() instead to stop the pipeline on findings.
@@ -125,7 +125,7 @@ pipeline {
                         -e SBOM_FORMAT=cyclonedx-json \
                         -v "${WORKSPACE}/src:/workspace:ro" \
                         -v "${ARTIFACTS}:/artifacts" \
-                        "${SPT_REGISTRY}/spt-sbom:${SPT_TAG}"
+                        "${SPT_REGISTRY}/spt-scanners:${SPT_TAG}" run-sbom
                 '''
             }
             post {

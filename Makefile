@@ -10,7 +10,7 @@ TOOLS_BASE_IMAGE ?= $(REGISTRY)/spt-tools-base:$(TAG)
 # A folder with the site's .repo files, for the images that install Rocky packages. Empty: the public mirrors.
 SITE_REPOS ?=
 SITE_REPOS_ARG = $(if $(SITE_REPOS),--build-context site-repos="$(SITE_REPOS)")
-IMAGES     := base tools-base python-wheelhouse-py312 frontend-node-toolchain python-runtime c-cpp-analysis coverage-tools harness-builder fuzzing protocol-fuzzing sbom osv-scanner secrets image-scanner yara ghidra-base ghidra-exporter ghidra-mcp semgrep codeql symbolic
+IMAGES     := base tools-base python-wheelhouse-py312 frontend-node-toolchain python-runtime c-cpp-analysis coverage-tools harness-builder fuzzing protocol-fuzzing scanners yara ghidra-base ghidra-exporter ghidra-mcp semgrep codeql symbolic
 TARGET_REGISTRY ?= $(REGISTRY)
 SOURCE_REGISTRY ?= $(REGISTRY)
 GHIDRA_VERSION ?= 12.0.4
@@ -20,7 +20,7 @@ GHIDRA_MCP_REF  ?= v5.5.0
 HONGGFUZZ_REPO ?= https://github.com/google/honggfuzz.git
 HONGGFUZZ_REF  ?= master
 INCLUDE_GITHUB_ADVISORY_DB ?= 0
-INCLUDE_GRYPE_DB ?= 0
+INCLUDE_GRYPE_DB ?= 1
 NVD_INCREMENTAL     ?= 0
 GIT_REVISION ?= $(shell git rev-parse --short=12 HEAD 2>/dev/null || echo unknown)
 SOURCE_DATE_EPOCH ?= $(shell git log -1 --format=%ct 2>/dev/null || date +%s)
@@ -187,17 +187,8 @@ harness-builder: base ## Build spt-harness-builder
 protocol-fuzzing: base ## Build spt-protocol-fuzzing
 	$(DOCKER_BUILD) --build-arg BASE_IMAGE=$(BASE_IMAGE) -t $(REGISTRY)/spt-protocol-fuzzing:$(TAG) -f images/protocol-fuzzing/Dockerfile .
 
-sbom: base ## Build spt-sbom (Syft CycloneDX)
-	$(DOCKER_BUILD) --build-arg BASE_IMAGE=$(BASE_IMAGE) -t $(REGISTRY)/spt-sbom:$(TAG) -f images/sbom/Dockerfile .
-
-osv-scanner: tools-base ## Build spt-osv-scanner
-	$(DOCKER_BUILD) --build-arg BASE_IMAGE=$(TOOLS_BASE_IMAGE) -t $(REGISTRY)/spt-osv-scanner:$(TAG) -f images/osv-scanner/Dockerfile .
-
-secrets: tools-base ## Build spt-secrets (Gitleaks)
-	$(DOCKER_BUILD) --build-arg BASE_IMAGE=$(TOOLS_BASE_IMAGE) -t $(REGISTRY)/spt-secrets:$(TAG) -f images/secrets/Dockerfile .
-
-image-scanner: tools-base ## Build spt-image-scanner (Grype)
-	$(DOCKER_BUILD) --build-arg BASE_IMAGE=$(TOOLS_BASE_IMAGE) -t $(REGISTRY)/spt-image-scanner:$(TAG) -f images/image-scanner/Dockerfile .
+scanners: tools-base ## Build spt-scanners (Gitleaks, OSV Scanner, Grype and Syft)
+	$(DOCKER_BUILD) --build-arg BASE_IMAGE=$(TOOLS_BASE_IMAGE) -t $(REGISTRY)/spt-scanners:$(TAG) -f images/scanners/Dockerfile .
 
 yara: base ## Build spt-yara
 	$(DOCKER_BUILD) --build-arg BASE_IMAGE=$(BASE_IMAGE) -t $(REGISTRY)/spt-yara:$(TAG) -f images/yara/Dockerfile .
@@ -647,16 +638,16 @@ pull-bundle: image-list ## Pull images from SOURCE_REGISTRY and save as bundle t
 
 ## ── Data ────────────────────────────────────────────────────────────────────
 
-data-fetch: ## Fetch standard data sources (set INCLUDE_GITHUB_ADVISORY_DB=1 for full advisory data, INCLUDE_GRYPE_DB=1 for the Grype database)
+data-fetch: ## Fetch standard data sources (set INCLUDE_GITHUB_ADVISORY_DB=1 for full advisory data, INCLUDE_GRYPE_DB=0 to skip the Grype database)
 	@INCLUDE_GITHUB_ADVISORY_DB=$(INCLUDE_GITHUB_ADVISORY_DB) INCLUDE_GRYPE_DB=$(INCLUDE_GRYPE_DB) NVD_INCREMENTAL=$(NVD_INCREMENTAL) bash data-bundles/fetch/fetch-all.sh "$(DATA_DIR)"
 
 data-fetch-quick: ## Fetch standard data sources, skipping the large GitHub Advisory DB
-	@INCLUDE_GITHUB_ADVISORY_DB=0 NVD_INCREMENTAL=$(NVD_INCREMENTAL) bash data-bundles/fetch/fetch-all.sh "$(DATA_DIR)"
+	@INCLUDE_GITHUB_ADVISORY_DB=0 INCLUDE_GRYPE_DB=$(INCLUDE_GRYPE_DB) NVD_INCREMENTAL=$(NVD_INCREMENTAL) bash data-bundles/fetch/fetch-all.sh "$(DATA_DIR)"
 
 data-fetch-full: ## Fetch all data sources, including the large GitHub Advisory DB
-	@INCLUDE_GITHUB_ADVISORY_DB=1 NVD_INCREMENTAL=$(NVD_INCREMENTAL) bash data-bundles/fetch/fetch-all.sh "$(DATA_DIR)"
+	@INCLUDE_GITHUB_ADVISORY_DB=1 INCLUDE_GRYPE_DB=$(INCLUDE_GRYPE_DB) NVD_INCREMENTAL=$(NVD_INCREMENTAL) bash data-bundles/fetch/fetch-all.sh "$(DATA_DIR)"
 
-data-fetch-grype-db: ## Fetch only the Grype database for the image scanner (about 244 MB, monthly)
+data-fetch-grype-db: ## Fetch only the Grype database for the scanners image (about 244 MB, monthly)
 	@bash data-bundles/fetch/fetch-grype-db.sh "$(DATA_DIR)"
 
 data-bundle: ## Create a data bundle tar from sources

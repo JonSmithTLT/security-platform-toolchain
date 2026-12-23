@@ -69,7 +69,10 @@ iteration.
 scans, tool inventories, image sizes, checksums, and an artifact manifest.
 Grype findings in an image (exit 10) are recorded as evidence; review
 `images/spt-<image>/grype/job-report.json`. A Grype scan that did not run
-(exit 20), for example with a database over 90 days old, fails.
+(exit 20), for example with a database over 90 days old, fails. The database
+comes from the fetched bundle in `GRYPE_DB_BUNDLE_DIR` (default
+`data-bundles/sources/grype-db`), which must be there. The import needs about
+4.3 GB of temporary space.
 The secret scan reads a clean export of `HEAD` with `.github/ci/gitleaks.toml`.
 Findings are recorded as evidence; review `repo/secrets/job-report.json` and
 the redacted report before sign-off. A scan that did not complete fails.
