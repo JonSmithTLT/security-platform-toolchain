@@ -28,7 +28,7 @@ IMAGES = dict.fromkeys(("native-rocky8", "scanners", "frontend-node-toolchain", 
                         "qa-native", "qa-protocol", "ghidra-reader"), PARTS)
 BASES = {"tools-base": BASE_PARTS}
 # Images whose page is not written yet. Move each one up with its page.
-WITHOUT_PAGE = {"search", "qa-native", "qa-protocol", "ghidra-reader"}
+WITHOUT_PAGE = {"search", "qa-native"}
 WORDS = {"image page": 900}
 
 FENCE = re.compile(r"^ *(```+|~~~+).*?^ *\1 *$", re.MULTILINE | re.DOTALL)

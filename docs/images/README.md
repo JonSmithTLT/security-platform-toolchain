@@ -7,11 +7,13 @@ when it goes wrong.
 | I want to | Image |
 |---|---|
 | Build, test and check C or C++ code | [native-rocky8](native-rocky8.md) |
+| Fuzz a network protocol | [qa-protocol](qa-protocol.md) |
+| Look inside a program with Ghidra | [ghidra-reader](ghidra-reader.md) |
 | Find secrets, known vulnerabilities and packages | [scanners](scanners.md) |
 | Build and test a web app | [frontend-node-toolchain](frontend-node-toolchain.md) |
 | Test a web page in Chromium and Firefox | [frontend-browser](frontend-browser.md) |
 | Make a tool image of my own | [tools-base](tools-base.md) |
 
-The pages for fuzzing, protocol fuzzing, Ghidra and agent search are not written
-yet. Until then, start with [fuzzing](../tasks/qa-rocky8.md),
-[Ghidra](../tasks/ghidra-reader.md) or [agent search](../tasks/mcp-servers.md).
+The pages for fuzzing a component and for agent search are not written yet. Until
+then, start with [fuzzing](../tasks/qa-rocky8.md) or
+[agent search](../tasks/mcp-servers.md).

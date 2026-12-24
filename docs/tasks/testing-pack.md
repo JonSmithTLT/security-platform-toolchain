@@ -59,8 +59,8 @@ are at the end of `CONTENTS.md`.
 |---|---|---|
 | Build and test a C or C++ project | `docs/images/native-rocky8.md` | `native-rocky8` |
 | Fuzz a component | `docs/tasks/fuzz-build.md`, then `docs/tasks/qa-rocky8.md` | `native-rocky8`, `qa-native` |
-| Fuzz a network protocol | `docs/tasks/qa-rocky8.md` | `qa-protocol` |
-| Export a Ghidra program | `docs/tasks/ghidra-verbose-export.md` | `ghidra-reader` |
+| Fuzz a network protocol | `docs/images/qa-protocol.md` | `qa-protocol` |
+| Export a Ghidra program | `docs/images/ghidra-reader.md` | `ghidra-reader` |
 | Let agents search code and programs | `docs/tasks/mcp-servers.md` | `search` |
 | Look for secrets and known vulnerabilities, list packages | `docs/images/scanners.md` | `scanners` |
 | Build and check a web frontend | `docs/images/frontend-node-toolchain.md`, `docs/images/frontend-browser.md` | both frontend images |
