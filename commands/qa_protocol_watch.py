@@ -903,6 +903,7 @@ class TargetWatch:
             except qa_tools.QAToolError as exc:
                 if exc.code != "TARGET_START_FAILED":
                     raise
+                self._tracker.ended_start = self._client.state()["start"]  # it got no case, so its end is not the work of one
                 # No case is left, so this target was only for the comparison, and the finding says that there was none.
                 print(f"--- no new target to compare the memory with: {exc} ---", flush=True)
                 return
@@ -1005,7 +1006,7 @@ class TargetWatch:
     def _grows_alone(self, found: qa_protocol_memory.Jump) -> tuple[str, float]:
         """What a target without a case did, and for how long that is known."""
         assert self.memory is not None
-        wait, before = self.judge.idle_seconds(found.age), self.judge.alone
+        wait, jumps = self.judge.idle_seconds(found.age), []  # type: float, list[qa_protocol_memory.Jump]
         if not wait:
             return "kept", self.judge.calm
         # As the growth of one case can take long, that of this target may too.
@@ -1013,13 +1014,14 @@ class TargetWatch:
         while self.memory.age() < wait:
             jump = self.memory.look()
             if jump is not None:
-                self.judge.grew_alone(jump)
+                jumps.append(jump)
+                self.judge.grew_alone(qa_protocol_memory.joined(jumps)[-1])
                 if self.judge.own(found):
                     return "by_itself", 0.0
             if self._stopping() or not self.memory.current():
                 return "not_compared", 0.0
             time.sleep(10 * POLL_SECONDS)
-        if self.judge.alone == before:
+        if not jumps:
             self.judge.lived(wait)
         return "kept", wait
 
@@ -1027,6 +1029,7 @@ class TargetWatch:
         """Send the campaign's own messages, unchanged, and note how much memory the target needs for one. Those of the
         jump come first, and are watched for as long as it took. The others come only the first time."""
         wanted = self.judge.untried(found)
+        patience = min(max(qa_protocol_memory.WINDOW_SECONDS, found.seconds), qa_protocol_memory.NORMAL_SECONDS / (len(wanted) + 1))
         assert self.memory is not None
         if self.normal is None or getattr(self._session, "_reuse_target_connection", False):
             return
@@ -1049,7 +1052,7 @@ class TargetWatch:
                     if not self.memory.current() or self._stopping():
                         break
                     continue  # it did not get there
-                until = time.monotonic() + (max(qa_protocol_memory.WINDOW_SECONDS, found.seconds) if path in wanted else 0.0)
+                until = time.monotonic() + (patience if path in wanted else 0.0)
                 while time.monotonic() < until and self.memory.current() and not self._stopping():
                     time.sleep(POLL_SECONDS)
                 grown = self.memory.grown()

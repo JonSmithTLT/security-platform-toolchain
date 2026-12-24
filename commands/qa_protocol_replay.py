@@ -1031,7 +1031,7 @@ class Replay:
             return plan.rule.removeprefix(findings_of.LOG_RULE) in idle["target_log"]
         if plan.by_memory:
             # The attempts can have had that growth too, besides the one of the message.
-            return all(any(jump.excused_by(alone, self._limit) for alone in idle["jumps"]) for jump in self._grew)
+            return all(any(jump.excused_by(alone, self._limit) for alone in memory_of.joined(idle["jumps"])) for jump in self._grew)
         return bool(idle["ended"]) if plan.rule == findings_of.UNREACHABLE_RULE else idle["ended"] == plan.rule
 
     def _new_target_answers(self, plan: Plan, seconds: float) -> bool | None:

@@ -94,6 +94,23 @@ def test_a_new_process_that_gave_the_memory_back_before_the_first_look_is_seen()
     assert totals({1: status()}, {1: status(), 2: status(peak=3100, used_peak=514)})[1] == (10, 510, 50, 3050)
 
 
+def test_the_peaks_that_a_fork_has_from_a_large_parent_are_not_its_own():
+    big = status(size=2100, used=2000, private=2050)
+    assert totals({1: big}, {1: big, 2: status(peak=2100, used_peak=2004)})[1] == (2000, 2000, 2050, 2050)
+
+
+def test_what_a_new_worker_needs_for_its_start_is_no_growth():
+    boss, worker = status(), status(size=300, private=250)
+    assert totals({1: boss, 2: worker}, {1: boss}, {1: boss, 3: status(size=300, private=250, peak=1800)})[2][3] < 400
+
+
+def test_a_growth_that_was_seen_in_pieces_counts_as_one():
+    whole = qpm.Jump(0, 5000 * MIB, 1.0, 2.0, 2.0, ())
+    pieces = [qpm.Jump(0, 1250 * MIB, 1 + at, 1.25 + at, 1.25 + at, ()) for at in (0, 0.25, 0.5, 0.75)]
+    limit = 1024 * MIB
+    assert not any(whole.excused_by(piece, limit) for piece in pieces) and whole.excused_by(qpm.joined(pieces)[-1], limit)
+
+
 def test_another_program_in_the_same_process_begins_anew():
     big, small = status(size=9000, private=8000, used=700), status(size=300, private=200, used=100)
     assert totals({1: status()}, {1: big}, {1: small})[2] == (0, 0, 0, 0)
@@ -654,6 +671,7 @@ def test_a_target_that_does_not_start_only_for_the_comparison_is_no_error(job, m
     monkeypatch.setattr(job.client, "start", fails)
     job.watch.finish(False)
     assert job.ends() == [("by_memory", 1, 1, 1)] and job.watch.judge.facts["not_compared"] == 1
+    assert job.tracker.ended_start == job.client.number  # so that its end is not blamed on the last case
 
 
 def test_a_file_that_breaks_ends_the_watch_and_not_the_campaign(job, capsys):

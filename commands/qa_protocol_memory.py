@@ -94,6 +94,8 @@ class Totals:
         known, inherited = self._known, self._inherited
         # A new process begins as a copy of another one.
         parent = (max(memory.used for memory in known.values()), max(memory.reserved for memory in known.values())) if known else (0, 0)
+        size = (max(memory.used + memory.files for memory in known.values()),
+                max(memory.reserved + memory.other for memory in known.values())) if known else (0, 0)
         for pid in known.keys() - now.keys():
             floor, base = self._floors.pop(pid), inherited.pop(pid)
             if at - self._since.pop(pid) >= WORKER_SECONDS:
@@ -105,23 +107,29 @@ class Totals:
         reserved = sum(item[1] for item in self._ended)
         more_used = more_reserved = 0
         for pid, memory in now.items():
-            before = known.get(pid)
+            before, fork = known.get(pid), False
             if before is not None and memory.reserved_peak < before.reserved_peak:  # it started another program
                 inherited[pid], before = (memory.used, memory.reserved), None
             elif before is None:
                 inherited[pid] = (min(memory.used, parent[0]), min(memory.reserved, parent[1]))
+                fork = bool(known)
                 self._since[pid] = at if known else float("-inf")
                 self._floors[pid] = floor = self._ended.pop() if self._ended else (0, 0)
                 used, reserved = used - floor[0], reserved - floor[1]
             if memory.reserved - (before.reserved if before is not None else inherited[pid][1]) >= SHADOW_KIB:
                 inherited[pid] = (inherited[pid][0], memory.reserved)
             top_used, top_reserved = memory.used, memory.reserved
-            # The peaks of a new process begin with what it has then, so they are its own.
-            if before is None or memory.used_peak > before.used_peak:
-                top_used = max(top_used, memory.used_peak - max(memory.files, before.files if before is not None else 0))
-            grown = memory.reserved_peak - (before.reserved_peak if before is not None else memory.reserved + memory.other)
-            if SHADOW_KIB > grown > 0:
-                top_reserved = max(top_reserved, memory.reserved_peak - max(memory.other, before.other if before is not None else 0))
+            if before is None:
+                # The peaks of a fork begin with the size of its parent. A new worker can need more for its start than it keeps.
+                if fork and not any(self._floors[pid]):
+                    top_used += max(0, memory.used_peak - max(memory.used + memory.files, size[0]))
+                    grown = memory.reserved_peak - max(memory.reserved + memory.other, size[1])
+                    top_reserved += grown if SHADOW_KIB > grown > 0 else 0
+            else:
+                if memory.used_peak > before.used_peak:
+                    top_used = max(top_used, memory.used_peak - max(memory.files, before.files))
+                if SHADOW_KIB > memory.reserved_peak - before.reserved_peak > 0:
+                    top_reserved = max(top_reserved, memory.reserved_peak - max(memory.other, before.other))
             floor = self._floors[pid]
             used += max(floor[0], memory.used - inherited[pid][0])
             reserved += max(floor[1], memory.reserved - inherited[pid][1])
@@ -414,6 +422,13 @@ class Watch:
         found = [case for _, answered, case in earlier[-1:] if alone or answered is None or answered >= since]
         found += [case for sent, _, case in self._cases if since <= sent]
         return found
+
+
+def joined(jumps: list[Jump]) -> list[Jump]:
+    """These jumps of one target, and all of them as one: how one growth is cut depends on how often it was looked at."""
+    if len(jumps) < 2:
+        return jumps
+    return [*jumps, jumps[-1]._replace(used=sum(item.used for item in jumps), reserved=sum(item.reserved for item in jumps), since=jumps[0].since)]
 
 
 def megabytes(kib: int) -> str:
