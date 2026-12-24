@@ -41,6 +41,7 @@ if [[ $1 == send ]]; then
     docker tag "$browser" registry.internal/security-platform/spt-frontend-browser:latest
     python3.12 scripts/check_docs.py --run frontend-node-toolchain
     python3.12 scripts/check_docs.py --run frontend-browser
+    bash .github/ci/check-react-app.sh "$carrier" "$browser"
     exit 0
 fi
 
