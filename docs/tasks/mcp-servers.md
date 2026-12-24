@@ -197,9 +197,11 @@ In `spt-source`:
 
 - `list_repositories` gives each repository with its branch and commit, and
   names the folders that it cannot search, with the reason.
-- `search_source` searches one repository. Without `commit` it reads the
-  commit that is checked out at that moment. The
-  [reader guide](source-search.md) explains the search modes and limits.
+- `search_source` finds text in one repository, like `rg`. It prints
+  `path:line:text`, and at the end how many lines match. Agents should use it
+  first for any name or text. Without `commit` it reads the commit that is
+  checked out at that moment. The [rules for agents](source-agent.md#give-the-agent-these-rules)
+  explain the options.
 - `trace_source` answers which code changes a C field, under which conditions,
   and which calls lead there. It needs no build. The first question about a
   large project takes several calls, because the server reads the project then.

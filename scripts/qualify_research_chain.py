@@ -31,6 +31,7 @@ import httpx  # noqa: E402
 from mcp import ClientSession  # noqa: E402
 from mcp.client.streamable_http import streamablehttp_client  # noqa: E402
 
+from scripts import every_tool  # noqa: E402
 from scripts.source_sample import git  # noqa: E402
 
 FIXTURE = ROOT / "tests/fixtures/research-chain"
@@ -320,8 +321,9 @@ async def check_source(url, token, commit):
             same(f"the source of {tool}", reply["result"]["source"], {"repository": "badge", "commit": commit})
             return reply["result"]
 
-        found = await ask("search_source", query="copy_owner(")
-        same("the source of the crashed function", [(row["path"], row["line"]) for row in found["records"]],
+        found, note = every_tool.lines(await client.call_tool("search_source", {"repository": "badge", "query": "copy_owner("}))
+        same("the source of search_source", note, f"badge at {commit}. 2 lines.")
+        same("the source of the crashed function", [row[:2] for row in found],
              [("src/badge.c", line_of("badge.c", "static void copy_owner(")),
               ("src/badge.c", line_of("badge.c", "    copy_owner(badge->owner"))])
         for field in ("rejected", "accepted"):

@@ -51,11 +51,9 @@ def signal(pid, name):
 
 async def search(client, commit, query="meter_report"):
     reply = await client.call_tool("search_source", {"repository": "meter", "query": query})
-    body = reply.structuredContent
-    assert body["status"] == "ok", body
-    assert body["result"]["source"] == {"repository": "meter", "commit": commit}, body
-    assert [(row["path"], row["line"]) for row in body["result"]["records"]] == [
-        ("src/decoy.c", 2), ("src/meter.c", 10)], body
+    found, note = every_tool.lines(reply)
+    assert not reply.isError and note.startswith(f"meter at {commit}. "), note
+    assert [row[:2] for row in found] == [("src/decoy.c", 2), ("src/meter.c", 10)], found
     reply = await client.call_tool("trace_source", {"repository": "meter", "function": "meter_report@src/meter.c"})
     assert reply.structuredContent["status"] == "ok", reply.structuredContent
 
@@ -67,7 +65,7 @@ async def look_up(client):
     hit = reply["result"]["hits"][0]
     assert (hit["name"], hit["address"]) == ("readSensorValue", "00101000"), hit
     record = (await client.call_tool("get_evidence", {"evidence": hit["evidence"]})).structuredContent
-    assert record["result"]["record"]["entry"] == "00101000", record
+    assert record["result"]["record"]["address"] == "00101000", record
 
 
 async def recovered(client, work, name, url, before, limit):

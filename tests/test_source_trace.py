@@ -546,7 +546,7 @@ def seen(site):
     ("g.x", "void f(int a, int b) {\n if (a) goto L;\n if (b) {\nL: g.x++;\n }\n}\n", [("7", "++", ["L", "~b"])]),
     ("g.x", "void f(int a) {\n do { if (a) continue; g.y++; } while (0);\n g.x++;\n}\n", [("6", "++", [])]),
     ("g.x", "void f(int a, int b) {\n switch (a) { case 1: if (b) {\n case 2: g.x++; } }\n}\n",
-     [("6", "++", ["~switch (a) case 2", "~b"])]),
+     [("6", "++", ["~switch (a) case 2", "~b", "~switch (a) case 1"])]),
     ("n", "void f(int a) {\n switch (a) {\n case 1: g.y++;\n __attribute__((fallthrough));\n case 2: n++;\n }\n}\n",
      [("8", "++", ["switch (a) case 1, case 2"])]),
     ("n", "void f(int a, int b) {\n switch (a) {\n case 1: if (b) { break; } else { break; }\n case 2: n++;\n }\n}\n",
