@@ -236,6 +236,11 @@ reloads the original image. The build receipt, browser ID, executable digest
 and results must match. Timings and engine size estimates can vary.
 It publishes no images or archives.
 
+The sender also takes a [TypeScript and Tailwind app](../examples/react-app/) through both
+images: types, lint, unit tests, build, and browser tests in Chromium and Firefox. One of its
+tests loads every package that an app can import, so a package without types fails here. The
+app is then built without the Tailwind plugin, and the browser tests must notice.
+
 To repeat, select **Actions → Frontend qualification → Run workflow**.
 The CI helper needs `RUNNER_TEMP` shared between its `send` and `receive`
 steps and a fresh `spt-frontend-receiver` Docker context. For your own

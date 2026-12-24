@@ -64,9 +64,18 @@
   "devDependencies": {
     "@eslint/js": "^9",
     "@playwright/test": "*",
+    "@tailwindcss/postcss": "*",
+    "@tailwindcss/vite": "*",
     "@testing-library/jest-dom": "*",
     "@testing-library/react": "*",
+    "@testing-library/user-event": "*",
+    "@types/dagre": "*",
+    "@types/file-saver": "*",
     "@types/node": "*",
+    "@types/papaparse": "*",
+    "@types/prismjs": "*",
+    "@types/react": "*",
+    "@types/react-dom": "*",
     "@vitejs/plugin-react": "*",
     "autoprefixer": "*",
     "eslint": "^9",
@@ -98,6 +107,8 @@
       "react-dom",
       "vite",
       "typescript",
+      "@types/react",
+      "@types/react-dom",
       "@vitejs/plugin-react",
       "react-router-dom"
     ],
@@ -109,6 +120,8 @@
     ],
     "frontend-ui": [
       "tailwindcss",
+      "@tailwindcss/vite",
+      "@tailwindcss/postcss",
       "postcss",
       "autoprefixer",
       "clsx",
@@ -145,7 +158,8 @@
     ],
     "frontend-graph": [
       "@xyflow/react",
-      "dagre"
+      "dagre",
+      "@types/dagre"
     ],
     "frontend-ops-views": [
       "@tanstack/react-table",
@@ -162,11 +176,14 @@
       "remark-gfm",
       "rehype-sanitize",
       "react-json-view-lite",
-      "prismjs"
+      "prismjs",
+      "@types/prismjs"
     ],
     "frontend-file-data-utils": [
       "papaparse",
+      "@types/papaparse",
       "file-saver",
+      "@types/file-saver",
       "yaml"
     ],
     "frontend-state-utils": [
@@ -176,6 +193,7 @@
     "frontend-test-quality": [
       "vitest",
       "@testing-library/react",
+      "@testing-library/user-event",
       "@testing-library/jest-dom",
       "jsdom",
       "msw"

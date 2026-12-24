@@ -1,14 +1,18 @@
 """Run the secrets wrapper with a stand-in scanner, without a container daemon."""
 
+import io
 import os
 import re
 import shutil
 import subprocess
 import sys
+import tarfile
+import zipfile
 from pathlib import Path
 
 import pytest
 
+from images.scanners.secrets import archive_names
 from scripts import check_smoke_job as smoke
 
 
@@ -25,6 +29,14 @@ out=""; prev=""
 for arg in "$@"; do [ "$prev" = --report-path ] && out=$arg; prev=$arg; done
 report=$FAKE_REPORT
 if [ "$1" = git ] && [ -n "${FAKE_REPORT_GIT:-}" ]; then report=$FAKE_REPORT_GIT; fi
+case "$(pwd)" in
+    */probe)
+        find * -type d -name node_modules | sed 's/.*/9:00PM DBG skipping directory: global allowlist path=&/' >&2
+        find * -type f -name '*.png' | sed 's/.*/9:00PM DBG skipping file: global allowlist path=&/' >&2
+        exit "${FAKE_PROBE_RC:-0}"
+        ;;
+    */plain) report=${FAKE_REPORT_PLAIN:-[]}; FAKE_STDERR=; FAKE_RC=0; [ "$report" = '[]' ] || FAKE_RC=42 ;;
+esac
 [ "$report" = none ] || printf '%s' "$report" > "$out"
 [ -z "${FAKE_NULS:-}" ] || printf '\000\000' >> "$out"
 [ -z "${FAKE_STDERR:-}" ] || echo "$FAKE_STDERR" >&2
@@ -33,6 +45,7 @@ if [ "$1" = git ] && [ -n "${FAKE_BYTES_GIT:-}" ]; then bytes=$FAKE_BYTES_GIT; f
 [ "$bytes" = none ] || echo "9:00PM INF scanned ~$bytes bytes ($bytes) in 1ms" >&2
 exit "${FAKE_RC:-0}"
 """
+GZIP = b"\x1f\x8b\x08\0"
 HIT = '[{"File":"app.cfg","StartLine":3,"RuleID":"generic-api-key","Secret":"REDACTED","Commit":""}]'
 
 
@@ -155,6 +168,166 @@ def test_tool_names_are_checked_before_scanning(scan, tools, reason):
     assert "finding_count" not in job and "trufflehog_state" not in job
 
 
+BROTLI = '9:00PM ERR error="could not read file: brotli: PADDING_1" path='
+
+
+def test_text_files_named_like_archives_are_scanned(scan):
+    folder = scan.target / "my app"
+    folder.mkdir()
+    (folder / "main.browser.ts").write_text("token\n", encoding="utf-8")
+    (scan.target / "real.zip.old").write_bytes(b"PK\3\4\0\0")
+    found = HIT.replace("app.cfg", "0/my app/main-browser.ts")
+    proc, job, calls = scan(FAKE_STDERR=BROTLI + '"my app/main.browser.ts"', FAKE_REPORT_PLAIN=found)
+    assert proc.returncode == 10, proc.stderr
+    smoke.expect(job, status="failure", gitleaks_state="ran", gitleaks_dir_findings=1, finding_count=1)
+    assert [call.split("|")[0].rsplit("/", 1)[1] for call in calls] == ["target", "plain"]
+    (row,) = smoke.read(scan.out / "results/secrets/raw/gitleaks.json")
+    assert row["File"] == "my app/main.browser.ts"
+    # The ignore file of the folder names it by its own name.
+    (scan.target / ".gitleaksignore").write_text("my app/main.browser.ts:generic-api-key:3\n", encoding="utf-8")
+    proc, job, _ = scan(FAKE_REPORT_PLAIN=found)
+    assert proc.returncode == 0 and job["finding_count"] == 0
+
+
+@pytest.mark.parametrize("path", ["real.br", "lib.zip!main.browser.ts", "elsewhere.browser.ts"])
+def test_an_archive_that_cannot_be_read_is_not_a_clean_result(scan, path):
+    (scan.target / "main.browser.ts").write_text("x\n", encoding="utf-8")
+    (scan.target / "real.br").write_bytes(b"\0\1\2")
+    proc, job, _ = scan(FAKE_STDERR=BROTLI + path)
+    assert proc.returncode == 20 and "reported an error" in job["reason"]
+
+
+def test_a_finding_in_a_copy_does_not_replace_others(scan):
+    (scan.target / "a.zip.txt").write_text("x\n", encoding="utf-8")
+    # Two tokens in one encoded string have the same place.
+    twice = HIT[:-1] + "," + HIT[1:]
+    copy = HIT.replace("app.cfg", "0/a-zip.txt")
+    proc, job, _ = scan(FAKE_RC="42", FAKE_REPORT=twice, FAKE_REPORT_PLAIN=copy, FAKE_BYTES="100")
+    assert proc.returncode == 10 and job["finding_count"] == 3 and job["gitleaks_dir_bytes"] == 200
+    # gitleaks can also read such a file under its own name. Then it counts once.
+    proc, job, _ = scan(FAKE_RC="42", FAKE_REPORT=HIT.replace("app.cfg", "a.zip.txt"), FAKE_REPORT_PLAIN=copy)
+    assert proc.returncode == 10 and job["finding_count"] == 1
+
+
+@pytest.mark.parametrize("report", ["none", "{}"])
+def test_a_failed_scan_of_the_copies_is_not_a_clean_result(scan, report):
+    (scan.target / "a.zip.txt").write_text("x\n", encoding="utf-8")
+    proc, job, _ = scan(FAKE_REPORT_PLAIN=report)
+    assert proc.returncode == 20 and "gitleaks plain wrote" in job["reason"]
+
+
+def test_a_failed_look_at_the_policy_is_not_a_clean_result(scan):
+    write_zip(scan.target / "app.zip", **{"notes.zip.txt": b"x\n"})
+    proc, job, _ = scan(FAKE_PROBE_RC="1")
+    assert proc.returncode == 20 and "cannot check the files" in job["reason"]
+
+
+def write_zip(path, **members):
+    with zipfile.ZipFile(path, "w") as archive:
+        for name, data in members.items():
+            archive.writestr(name, data)
+
+
+@pytest.mark.parametrize("name,data", [
+    ("web/main.browser.js", b"x\n"), ("notes.zip.txt", b""), ("app.tar.gz.sig", b"\x89\0\1"), ("main.browser.js.gz", GZIP),
+])
+@pytest.mark.parametrize("archive", ["app.zip", "app.tar.gz"])
+def test_an_archive_that_gitleaks_does_not_read_to_the_end_is_not_a_clean_result(scan, archive, name, data):
+    def write(path):
+        if archive.endswith("zip"):
+            write_zip(path, **{"inner.zip": b"PK\3\4\0\0", "log.gz": GZIP, name: data})
+        else:
+            with tarfile.open(path, "w:gz") as tar:
+                for member, content in (("log.gz", GZIP), (name, data)):
+                    info = tarfile.TarInfo(member)
+                    info.size = len(content)
+                    tar.addfile(info, io.BytesIO(content))
+
+    write(scan.target / archive)
+    proc, job, _ = scan()
+    assert proc.returncode == 20 and f"{archive}!{name}" in job["reason"]
+    proc, _, _ = scan(SECRETS_MAX_ARCHIVE_DEPTH="0")
+    assert proc.returncode == 0
+    # The policy skips this folder, and gitleaks does not open files with these names.
+    (scan.target / "node_modules/p").mkdir(parents=True)
+    (scan.target / archive).rename(scan.target / "node_modules/p" / archive)
+    for other in ("app.jar", "app.whl", "app.tgz"):
+        write(scan.target / other)
+    proc, job, _ = scan()
+    assert proc.returncode == 0, job
+
+
+def test_members_that_the_policy_skips_do_not_count(scan):
+    write_zip(scan.target / "cache.zip", **{"node_modules/nanoid/index.browser.js": b"x\n", "log.gz": GZIP,
+                                            "x.browser.png": b"\x89PNG\0"})
+    proc, job, _ = scan()
+    assert proc.returncode == 0, job
+
+
+def test_archives_that_cannot_be_checked_are_named(scan):
+    (scan.target / "a.tar.zst").write_bytes(b"\x28\xb5\x2f\xfd\0")
+    (scan.target / "damaged.zip").write_bytes(b"PK\3\4\0\0")
+    proc, job, _ = scan()
+    assert proc.returncode == 0 and job["unchecked_archives"] == 2
+    log = (scan.out / "logs/secrets.log").read_text(encoding="utf-8")
+    assert "a.tar.zst" in log and "damaged.zip" in log
+
+
+def test_a_link_stops_gitleaks_in_a_tar_file(scan):
+    def write(*links):
+        with tarfile.open(scan.target / "app.tar.gz", "w:gz") as tar:
+            for name in links:
+                info = tarfile.TarInfo(name)
+                info.type, info.linkname = tarfile.SYMTYPE, "app-1.0"
+                tar.addfile(info)
+
+    write("latest.zst", "latest.tar", "latest")
+    assert scan()[0].returncode == 0
+    write("latest", "dist/latest.tar.gz")
+    proc, job, _ = scan()
+    assert proc.returncode == 20 and "app.tar.gz!dist/latest.tar.gz" in job["reason"]
+
+
+def test_a_zip_file_with_a_program_in_front_is_checked(scan):
+    path = scan.target / "setup.zip"
+    write_zip(path, **{"notes.zip.txt": b"x\n"})
+    path.write_bytes(b"#!/bin/sh\n" + path.read_bytes())
+    proc, job, _ = scan()
+    assert proc.returncode == 20 and "setup.zip!notes.zip.txt" in job["reason"]
+
+
+@pytest.mark.parametrize("name,start,expected", [
+    ("main.c", b"x\n", None),
+    ("main.browser.ts", b"x\n", "main-browser.ts"),
+    ("Notes.ZIP.txt", b"\0x\n", "Notes-ZIP.txt"),
+    ("notes.zip.txt.gz", GZIP, "notes-zip.txt-gz.gz"),
+    ("site.br.tar.gz", GZIP, "site-br-tar-gz.tar.gz"),
+    ("old.gz", b"PK\3\4", "old-gz.zip"),
+    ("real.zip", b"PK\3\4", None),
+    ("real.tar.gz", GZIP, None),
+    ("real.tar", b"\0" * 257 + b"ustar", None),
+    ("real.br", b"\x0b\2\x80", None),
+    ("main.browser.js", b"x\1\0", "main-browser.js"),
+    ("notes.zip.txt", b"\xff\xfex\0", "notes-zip.txt"),
+    ("real.lz", b"LZIP", None),
+    ("rootfs.lzma", b"x\n", None),
+    ("empty.zip", b"PK\5\6", None),
+    ("real.rar", b"Rar!\x1a\x07", None),
+    ("real.bz2", b"BZh9", None),
+    ("real.s2", b"\xff\x06\0\0S2sTwO", None),
+    ("page.zz", b"\x78\x9c", None),
+])
+def test_a_copy_has_a_name_that_fits_its_content(name, start, expected):
+    assert archive_names.fitting_name(name, start) == expected
+    assert not expected or archive_names.fitting_name(expected, start) is None
+
+
+@pytest.mark.parametrize("ending", ["7z", "br", "bz2", "gz", "lz4", "rar", "s2", "sz", "tar", "xz", "zip",
+                                    "zst", "zz"])
+def test_every_ending_that_gitleaks_takes_for_an_archive_is_known(ending):
+    assert archive_names.fitting_name(f"a.{ending}x.md", b"x\n") == f"a-{ending}x.md"
+
+
 def test_output_from_older_images_is_removed(scan):
     stale = scan.out / "results/secrets/raw/trufflehog.jsonl"
     stale.parent.mkdir(parents=True)
@@ -244,6 +417,17 @@ def test_history_alone_is_enough_to_scan(scan):
     proc, job, _ = scan(FAKE_BYTES="0", FAKE_BYTES_GIT="100")
     assert proc.returncode == 0
     smoke.expect(job, status="success", gitleaks_dir_bytes=0, gitleaks_git_bytes=100)
+
+
+def test_an_error_about_a_misnamed_file_in_history_is_not_a_clean_result(scan):
+    git = ["git", "-C", str(scan.target), "-c", "user.name=t", "-c", "user.email=t@t"]
+    (scan.target / "main.browser.ts").write_text("x\n", encoding="utf-8")
+    subprocess.run([*git, "init", "-q"], check=True)
+    subprocess.run([*git, "add", "-A"], check=True)
+    subprocess.run([*git, "commit", "-qm", "one"], check=True)
+    proc, job, _ = scan(FAKE_STDERR=BROTLI + "main.browser.ts")
+    assert proc.returncode == 20 and "gitleaks git reported an error" in job["reason"]
+    assert "gitleaks dir" not in job["reason"]
 
 
 def test_commit_message_author_and_email_are_blanked(scan):

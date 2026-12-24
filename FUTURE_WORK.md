@@ -46,8 +46,7 @@ Decide first which ones stay, because a command that goes needs no fix.
 - **`make doctor`** checks that `gh` is there, not that it is signed in.
 - **The release ledger** does not record what a step made, its checksums or
   its logs.
-- **The pipeline playbooks** name the image tag `p7-rocky8`, which nothing
-  builds. There is none for reverse engineering.
+- **The pipeline playbooks:** there is none for reverse engineering.
 
 Never shown to work: signing images and `make release-attest-images` (needs
 `cosign`), a real `make release-upload`, Renovate, the
@@ -56,8 +55,7 @@ same image twice. Before anyone signs, check whether `cosign` would write to
 its public log.
 
 These run correctly with sample data, but have no test: candidate
-correlations, the CVE API, the pipeline runner, the platform handoff bundle,
-the caches, `make native-worktree`, the build report, the image size table,
+correlations, the CVE API, the platform handoff bundle, the caches, `make native-worktree`, the build report, the image size table,
 the release summary and the release screen (`make release-tui`).
 
 ## Analysis
@@ -65,8 +63,6 @@ the release summary and the release screen (`make release-tui`).
 - **Source tracing:** show the impact of a change and the tests it affects,
   rank the sites of a whole counter dump, and read C++. See
   [Trace a C field](docs/tasks/source-trace.md#what-it-cannot-tell-you).
-- **Harness templates:** `package-fixture` refuses two of
-  [the templates](images/native-rocky8/templates/), `afl-c` and `libfuzzer-c`.
 - **Ghidra:** check a site's own Ghidra Server and projects, and record how a
   fresh analysis differs from a program that analysts have worked on. See
   [acceptance before switching](docs/contributing/ghidra-reader.md#acceptance-before-switching).

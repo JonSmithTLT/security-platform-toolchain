@@ -6,7 +6,7 @@ runtime:
   engine: docker
   default_network: none
   registry: registry.internal/security-platform
-  tag: p7-rocky8
+  tag: latest
 
 artifacts_root: ../../artifacts/pipelines/qa-native-rocky8
 
