@@ -160,6 +160,7 @@ s_initialize("unused")
 # The target of the checks with a target container: threads, state for all connections, no SO_REUSEADDR.
 CONTAINER_TARGET = '''#!/usr/bin/env python3
 """Loopback target that ends in the way that a message names."""
+import mmap
 import os
 import signal
 import socket
@@ -172,6 +173,15 @@ LOCK = threading.Lock()
 WORKERS = []
 ARMED = []
 KEPT = {}
+
+
+def take(mib):
+    """Memory like that of malloc. It counts as used once something is written to it."""
+    return mmap.mmap(-1, mib << 20, flags=mmap.MAP_PRIVATE | mmap.MAP_ANONYMOUS)
+
+
+def swell():
+    KEPT["swollen"] = take(3000)
 
 
 def say(text):
@@ -245,6 +255,15 @@ def serve(conn):
                     KEPT[line.split()[1]] = line.split()[2]
                 if line.startswith(b"SPOIL") and os.environ.get("MODE") != "fixed":
                     KEPT.clear()  # damage that no answer to this message shows
+                if line.startswith(b"RESERVE") or os.environ.get("MODE") == "hungry":
+                    take(3000).close()  # asked for, never used and given back at once
+                if line.startswith(b"FILL"):
+                    KEPT["full"] = take(400)
+                    for _ in range(400):
+                        KEPT["full"].write(b"x" * (1 << 20))
+                if line.startswith(b"LEAK"):
+                    KEPT[f"leak {len(KEPT)}"] = leak = take(8)
+                    leak.write(b"x" * (8 << 20))
                 if line.startswith(b"JAM"):
                     KEPT["jammed"] = True
                 if line.startswith(b"STALL"):
@@ -269,6 +288,8 @@ def main():
         threading.Timer(2.5, os.abort).start()  # later than the settle time of the replays
     if mode == "ages":
         threading.Timer(4, KEPT.clear).start()  # its state changes without any message
+    if mode == "swells":
+        threading.Timer(4, swell).start()  # it takes the memory without any message
     if mode == "worker":
         signal.signal(signal.SIGCHLD, signal.SIG_IGN)  # a worker that is gone leaves no zombie
         worker = os.fork()
@@ -2243,6 +2264,58 @@ def _state_checks(jobs: _TargetJobs) -> None:
         require((item["verdict"], item["needs"], item["reproduced"]) == expected and by.get("index") == {"spoil": 21, "jam": 2}.get(name), f"replay {name}: {item}")
 
 
+def _memory_checks(jobs: _TargetJobs) -> None:
+    """One message that makes the target take a lot of memory, and growth that is no finding."""
+    reserve = jobs.campaign("reserve", [["PING"] * 20 + ["RESERVE"] + ["PING"] * 20, ["PONG"] * 5])
+    fill = jobs.campaign("fill", [["PING"] * 20 + ["FILL"] + ["PING"] * 20 + ["FILL", "PING"]])
+    running = {
+        "reserve": jobs.start("protocol-target-memory-reserve", reserve),
+        "fill": jobs.start("protocol-target-memory-fill", fill),
+        "off": jobs.start("protocol-target-memory-off", reserve, "--target-memory-mb", "0"),
+        "raised": jobs.start("protocol-target-memory-raised", reserve, "--target-memory-mb", "4000"),
+        # Every message needs a lot of memory, also one with nothing in it fuzzed.
+        "hungry": jobs.start("protocol-target-memory-hungry", reserve, line=jobs.line("-e", "MODE=hungry")),
+        # The memory grows after some seconds, with or without cases.
+        "swells": jobs.start("protocol-target-memory-swells", jobs.campaign("swells", [["PING"] * 60], pause=0.1), line=jobs.line("-e", "MODE=swells")),
+        # 480 MiB in all, but little with each message.
+        "leak": jobs.start("protocol-target-memory-leak", jobs.campaign("leak", [["LEAK"] * 60], pause=0.1)),
+    }
+    ended = {name: jobs.end(started) for name, started in running.items()}
+    for name, cases, used, reserved in (("reserve", [21], 0, 3000), ("fill", [21, 42], 400, 400)):
+        report, target, findings = ended[name]
+        found = [(item, item["attribution"]) for item in findings]
+        # Cases that ran within the same few milliseconds can be named too.
+        require(sum(item["occurrences"] for item in findings) == len(cases)
+                and all((item["rule_id"], item["severity"], item["cwe"], end["basis"], end["untouched"])
+                        == ("target-huge-allocation", "high", ["CWE-789"], "by_memory", "kept")
+                        and end["first_case"] <= cases[0] <= end["last_case"] <= end["first_case"] + 5
+                        and used - 100 <= end["used_mb"] < used + 50 and reserved <= end["reserved_mb"] < reserved + 200 for item, end in found)
+                and target["resets"] == {"memory_jump": len(cases)} and target["ends"] == {} and report["campaign"]["exhausted"]
+                and report["campaign"]["target_memory"]["jumps"] == len(cases) and target["memory"]["starts_unread"] == 0
+                and target["memory"]["most_reserved_mb"] >= reserved, f"memory {name}: {findings}, {target}, {report['campaign'].get('target_memory')}")
+    # SPT sends the campaign's own messages in between. boofuzz must go on with the right one.
+    segments = running["reserve"][1] / "results/protocol-fuzzing/raw/segments"
+    bodies = {item["case"]: item["body"] for path in sorted(segments.glob("seg-*/part-*.spr")) for item in _read_spr(path)
+              if item["kind"] == SPR_SEND and item["case"]}
+    require([bodies.get(number) for number in range(1, 47)] == [b"PING\r\n"] * 20 + [b"RESERVE\r\n"] + [b"PING\r\n"] * 20 + [b"PONG\r\n"] * 5,
+            f"memory reserve: not the cases of the campaign: {bodies}")
+    for name, quiet in (("off", None), ("raised", {}), ("hungry", {"like_normal": 1}), ("swells", {"by_itself": 1}), ("leak", {})):
+        report, target, findings = ended[name]
+        facts = report["campaign"].get("target_memory")
+        require(findings == [] and (facts is None) == (quiet is None) and (facts is None or all(
+            (facts[key] >= 1) == (key in quiet) for key in ("jumps", "by_itself", "like_normal"))), f"memory {name}: {findings}, {facts}, {target}")
+    replays = {
+        "reserve": (jobs.replay("protocol-target-replay-reserve", running["reserve"]), ("reproduced", "case", 3), 21),
+        "fill": (jobs.replay("protocol-target-replay-fill", running["fill"], "--attempts", "1"), ("reproduced", "case", 1), 21),
+        "gone": (jobs.replay("protocol-target-replay-raised", running["reserve"], "--attempts", "1", "--target-memory-mb", "0"), ("not_replayable", "", 0), None),
+    }
+    for name, (started, expected, case) in replays.items():
+        jobs.end(started)
+        for item in json.loads((started[1] / "results/protocol-fuzzing/normalized/protocol-replay.json").read_bytes())["results"]:
+            require((item["verdict"], item["needs"], item["reproduced"]) == expected and (item.get("damaged_by") or {}).get("index") == case,
+                    f"replay {name}: {item}")
+
+
 def _target_checks(jobs: _TargetJobs, work: Path, own: str, summary: dict) -> None:
     # For step 35, which takes longest: a target whose worker process dies after more than a minute.
     worker = jobs.start("protocol-target-worker", jobs.campaign("worker", [["PING"] * 150 + ["WORKER"] + ["PING"] * 150], pause=0.5),
@@ -2409,6 +2482,7 @@ def define_campaign(session, ctx):
                 and len(findings) == sum(item[1] == "reproduced" for item in expected), f"replay {name}: {result}, {target}")
 
     _state_checks(jobs)
+    _memory_checks(jobs)
 
     # 34. SIGKILL to the fuzzer's container, then to the host command, while another job goes on. The next job starts at
     # once. It reports what the first had found, lets the second's fuzzer write its report, and removes what the second

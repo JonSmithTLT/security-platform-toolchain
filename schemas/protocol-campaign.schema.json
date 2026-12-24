@@ -29,7 +29,7 @@
         "properties": {
           "id": { "type": "string" },
           "name": { "type": "string" },
-          "target_end": { "type": "string", "enum": ["silent", "later", "since_check"], "description": "The target container ended, or a state check had a wrong answer (since_check), and this was the last case that it got. The case need not be the cause: see the finding." },
+          "target_end": { "type": "string", "enum": ["silent", "later", "since_check", "by_memory"], "description": "The target container ended, a state check had a wrong answer (since_check), or the target took a lot of memory (by_memory), and this was the last case that it got. The case need not be the cause: see the finding." },
           "evidence": { "$ref": "#/definitions/Evidence" }
         }
       }
@@ -167,6 +167,21 @@
     "replay_command": { "type": "string" },
     "target_container": { "$ref": "#/definitions/TargetContainer" },
     "cases_skipped": { "type": "integer", "minimum": 0, "description": "Cases of this job that did not run, because a value in them kept hanging the target. Not in test_case_count." },
+    "target_memory": {
+      "type": "object",
+      "description": "What SPT made of the times when the target's memory grew by more than the limit, in this job.",
+      "required": ["limit_mb", "jumps", "by_itself", "like_normal", "not_compared", "normal_used_mb", "normal_reserved_mb"],
+      "additionalProperties": false,
+      "properties": {
+        "limit_mb": { "type": "integer", "minimum": 1 },
+        "jumps": { "type": "integer", "minimum": 0, "description": "Counted as findings." },
+        "by_itself": { "type": "integer", "minimum": 0, "description": "No finding: a target without any case did it too." },
+        "like_normal": { "type": "integer", "minimum": 0, "description": "No finding: the campaign's own messages need as much when nothing in them is fuzzed." },
+        "not_compared": { "type": "integer", "minimum": 0, "description": "Of jumps: those that were not compared with a new target, for lack of time." },
+        "normal_used_mb": { "type": ["integer", "null"], "minimum": 0, "description": "What the campaign's own messages needed at most. null: not tried." },
+        "normal_reserved_mb": { "type": ["integer", "null"], "minimum": 0 }
+      }
+    },
     "state_checks": {
       "type": "object",
       "description": "The STATE_CHECKS of the campaign script, for this job. Only when the script has some.",
@@ -230,7 +245,7 @@
         "ends": { "type": "object", "additionalProperties": { "type": "integer", "minimum": 1 }, "description": "How often the target ended by itself, by rule ID." },
         "resets": {
           "type": "object",
-          "propertyNames": { "enum": ["first_start", "start_failed", "target_died", "not_answering", "schedule", "replay", "state_changed"] },
+          "propertyNames": { "enum": ["first_start", "start_failed", "target_died", "not_answering", "schedule", "replay", "state_changed", "memory_jump"] },
           "additionalProperties": { "type": "integer", "minimum": 1 },
           "description": "How often the target was replaced, by reason."
         },
@@ -281,6 +296,17 @@
             }
           }
         },
+        "memory": {
+          "type": "object",
+          "description": "The memory of the target, over all starts that have ended. Missing with --target-memory-mb 0.",
+          "properties": {
+            "starts_read": { "type": "integer", "minimum": 0 },
+            "starts_unread": { "type": "integer", "minimum": 0 },
+            "unread": { "type": "string", "description": "Why the first of these starts could not be read." },
+            "most_used_mb": { "type": "integer", "minimum": 0 },
+            "most_reserved_mb": { "type": "integer", "minimum": 0 }
+          }
+        },
         "core_dumps": {
           "type": "object",
           "properties": {
@@ -303,7 +329,8 @@
             "reset_seconds": { "type": ["integer", "null"], "minimum": 0, "description": "null: the default, 600 or 20 times what the last replacement took." },
             "ready_seconds": { "type": "integer", "minimum": 1 },
             "stop_seconds": { "type": "integer", "minimum": 0 },
-            "silence_seconds": { "type": "integer", "minimum": 0 }
+            "silence_seconds": { "type": "integer", "minimum": 0 },
+            "memory_mb": { "type": "integer", "minimum": 0, "description": "The limit for memory that the target asks for at once. 0: its memory was not looked at." }
           }
         }
       }
