@@ -189,7 +189,8 @@ def check_campaign(out: Path, engine: str) -> tuple[dict, dict]:
     require(target.is_file() and sha256(target) == camp["target_sha256"],
             f"{out.name}: saved {engine} target differs from target_sha256")
     for crash in crashes:
-        saved = evidence / "crashes" / Path(crash["path"]).name
+        folder = "hangs" if crash["kind"] == "hang" else "crashes"
+        saved = evidence / folder / Path(crash["path"]).name
         require(saved.is_file() and sha256(saved) == crash["sha256"], f"{out.name}: {crash['id']} differs from crashes.json")
         binary_rel, case_rel = crash["replay_command"].split(" ", 1)
         require((evidence / binary_rel).resolve() == target.resolve() and (evidence / case_rel).resolve() == saved.resolve(),
