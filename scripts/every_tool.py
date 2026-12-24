@@ -40,6 +40,15 @@ void reset(void)
 {
     last_value = 0;
 }
+int resets;
+void count_reset(int wanted, int locked)
+{
+    if (wanted) {
+        if (locked) return;
+        reset();
+    }
+    resets++;
+}
 """
 TYPE = {"name": "int", "path": "/int", "size": 4}
 GLOBAL = {"format": export_sample.STATION[0]["format"], "kind": "global", "id": "global:00103000", "name": "g_stats", "status": "complete",
@@ -179,6 +188,11 @@ async def source(client, commits):
     assert [told(point) for point in found["points"]] == [more], found
     channel, = found["points"][0]["when"][0]["reads"]
     assert (channel["name"], channel["passed_by"]) == ("channel", [{"at": "src/gauge.c:21", "text": "3"}]), found
+    # An exit inside another statement is no condition of the line, but it has to be told.
+    leaves = [{"text": "wanted", "line": 9, "exits": [{"line": 10, "when": ["locked"]}]}]
+    for found in ((await trace(name="resets"))["sites"], (await trace(at="tools/reset.c:13"))["points"]):
+        assert [(told(site), site.get("may_exit")) for site in found] == [
+            (("tools/reset.c:13", "count_reset", "rmw", "resets++;", []), leaves)], found
     page = await trace(name="g_stats.lost", limit=1)
     after = await trace(name="g_stats.lost", limit=1, commit=page["source"]["commit"], cursor=page["page"]["next_cursor"])
     assert [told(site) for site in page["sites"] + after["sites"]] == [more, none], after

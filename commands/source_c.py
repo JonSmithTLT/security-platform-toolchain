@@ -8,6 +8,7 @@ never guesses past code it cannot follow: it records the place as unread and goe
 import bisect
 import posixpath
 import re
+from typing import NamedTuple
 
 
 MAX_PASSES = 8
@@ -50,6 +51,8 @@ KEYWORDS = BASIC | STORAGE | QUALIFIERS | ATTRIBUTES | TAGGED | TYPEOF | SIZEOF 
 TYPE_START = BASIC | STORAGE | QUALIFIERS | TAGGED | TYPEOF | {"__attribute__", "_Alignas", "alignas"}
 NO_RETURN = frozenset("exit _exit _Exit abort longjmp siglongjmp __builtin_unreachable __builtin_trap "
                       "__assert_fail quick_exit unreachable".split())
+# Conditions of the code inside them, unlike an earlier exit.
+AROUND = frozenset(("if", "else", "case", "loop", "short-circuit"))
 # Library functions, by what they do with the memory behind their pointers.
 CLEARS = frozenset("memset bzero explicit_bzero __builtin_memset".split())
 COPIES = frozenset("memcpy memmove strcpy strncpy strlcpy strcat strncat strlcat stpcpy sprintf snprintf vsprintf "
@@ -861,6 +864,38 @@ class Call:
         self.last = line
 
 
+class Exit(NamedTuple):
+    """One statement that leaves the code after it out."""
+
+    kind: str
+    line: int
+    guards: tuple           # only the conditions around it
+    label: str | None       # where a goto goes
+    owner: int              # the guard of the loop or switch that a break or continue leaves, or -1
+    when: tuple             # the #if conditions around it
+
+
+class Leaving(NamedTuple):
+    """The exits inside one statement: `first` to `end` in Function.exits. Guards from `base` on are inside it."""
+
+    text: str
+    first: int
+    end: int
+    base: int
+    before: int | None      # an earlier guard of this kind, straight before this one
+
+
+class Join:
+    """A label, or a case inside a block of its switch: a jump arrives here around the code above."""
+
+    __slots__ = ("number", "gotos", "passed", "ways")
+
+    def __init__(self, number, gotos):
+        self.number, self.gotos = number, gotos
+        self.passed = None      # guards that every jump to it has passed, or None without a jump
+        self.ways = ()          # Function.jumps() of each jump to it
+
+
 class Function:
     def __init__(self, name, path, line):
         self.name, self.path, self.line, self.end = name, path, line, line
@@ -870,9 +905,12 @@ class Function:
         self.variables = []         # (name, type, parameter index or None, line)
         self.assigns = {}           # variable index -> [(values, text, line, reads, guards)]
         self.accesses, self.calls, self.returns = [], [], []
-        self.guards = []            # (kind, text, line, reads, #if conditions it depends on)
-        self.skips = {}             # label or case guard -> guards around it that a jump to it does not pass
+        self.guards = []            # (kind, text, line, reads, #if conditions it depends on, Leaving or None)
+        self.exits = []             # Exit, in the order of the text
+        self.joins = []             # Join, in the order of the text
         self.labels = {}            # name -> {"line", "run", "falls", "gotos": [(line, guards, run)]}
+        self.again = {}             # a loop that a jump enters -> the last join in it
+        self.reach = {}             # guard -> the first join that a jump reaches without passing it
         self.keys = []              # (key, chain, line, when)
         self.stores = []            # (chain, values, line)
         self.sets = []              # (chain inside a local, text, line)
@@ -880,6 +918,41 @@ class Function:
         self.runs = 0
         self.when = ()
         self.unread = []            # lines
+
+    def joined(self, guards):
+        """The last join before a place, or -1. Every list of guards starts with it."""
+        return guards[0] if guards and self.guards[guards[0]][0] == "join" else -1
+
+    def lands(self, name, first, last, guards):
+        """Whether a label has a guard number in this range, in a block that a place with these guards is in too."""
+        label = self.labels.get(name) or {}
+        return first <= (label.get("number") or -1) <= last and all(guard in guards for guard in label["held"])
+
+    def leaves(self, exit, base, end):
+        """Whether an exit leaves the statement with these guards. A goto into another arm of it counts too."""
+        return exit.owner < base and not (exit.kind == "goto" and self.lands(exit.label, base, end, exit.guards))
+
+    def jumps(self, guards):
+        """What passes() has to know about the way to a place: the last join before it, and the loops around it."""
+        return self.joined(guards), tuple(number for number in guards if number in self.again)
+
+    def passes(self, number, way):
+        """Whether every way to a place passes this guard. No jump may go around it. `way` is what jumps() says of the place."""
+        def last(way):
+            # A jump into a loop comes to the start of the loop too. It passes the guards inside, but not those outside.
+            return max([way[0], *(self.again[loop] for loop in way[1] if loop > number)])
+
+        if number not in self.reach:
+            reach, more = float("inf"), True
+            while more:
+                more = False
+                for join in self.joins:
+                    if number < join.number < reach and join.passed is not None and (
+                            number not in join.passed or any(last(way) >= reach for way in join.ways)):
+                        reach, more = join.number, True
+                        break
+            self.reach[number] = reach
+        return last(way) < self.reach[number]
 
 
 class Variable:
@@ -1372,7 +1445,7 @@ class Parser:
             if self.facts.outside is None:
                 self.facts.outside = Function(None, self.source.path, 0)
             self.function = self.facts.outside
-            self.scopes, self.stack, self.run = [{}], [], 0
+            self.scopes, self.stack, self.run = [{}], [None], 0
             expression = self.initializer()
             Walker(self).visit(expression)
             values = Walker(self).values(expression)
@@ -1415,7 +1488,7 @@ class Parser:
         for index, (field, kind, at) in enumerate(params):
             self.scopes[0][field] = len(function.variables)
             function.variables.append((field, kind, index, at))
-        self.stack, self.run = [], 0
+        self.stack, self.run = [None], 0        # the first place is for the last join
         body = self.i
         try:
             block = self.block()
@@ -1911,40 +1984,87 @@ class Walker:
         self.p, self.f = parser, parser.function
         self.switches = []      # (text, tested expression, guards outside)
         self.left = None        # line of the last statement that never goes on
+        self.loops = []         # (kind, guard) of the loops and switches around this place
+        self.floor = 1          # where the guards of this block start on the stack
         self.entries = 0        # labels and nested cases so far
 
     # -- guards and runs
 
-    # The stack holds guard numbers. A guard that a jump goes around becomes None, so that the
+    # The stack holds guard numbers. A label that another one follows becomes None, so that the
     # blocks around it still know their own size.
 
-    def push(self, kind, text, line, test=None, left=None):
+    def push(self, kind, text, line, test=None, left=None, leaving=None):
         reads = tuple(dict.fromkeys(self.reads(test))) if test is not None else ()
         when = self.p.source.when_line(line)
         if left and left != line:
             when += tuple(part for part in self.p.source.when_line(left) if part not in when)
-        self.f.guards.append((kind, text, line, reads, when))
+        self.f.guards.append((kind, text, line, reads, when, leaving))
         self.p.stack.append(len(self.f.guards) - 1)
 
     def held(self, start=0):
         self.p.meter.spend(1 + len(self.p.stack) // 2)
         return tuple(number for number in self.p.stack[start:] if number is not None)
 
-    def forget(self, start=0):
-        """Drop earlier exits, because a jump arrives here without passing them."""
+    def around(self):
+        """Only the conditions of the blocks around this place."""
+        self.p.meter.spend(1 + len(self.p.stack) // 8)
+        return tuple(number for number in self.p.stack if number is not None and self.f.guards[number][0] in AROUND)
+
+    def join(self, text, line, gotos, start=1):
+        """Note that a jump arrives here. finish() works out which earlier exits it goes around."""
         for place in range(start, len(self.p.stack)):
             number = self.p.stack[place]
-            if number is not None and self.f.guards[number][0] in ("early-exit", "label"):
+            if number is not None and self.f.guards[number][0] == "label":
                 self.p.stack[place] = None
+        self.p.stack[0] = self.mark("join", text, line)
+        self.f.joins.append(Join(self.p.stack[0], gotos))
+
+    def mark(self, kind, text, line):
+        """A guard that is no condition and only has a number."""
+        self.f.guards.append((kind, text, line, (), (), None))
+        return len(self.f.guards) - 1
+
+    def leave(self, kind, line, label=None):
+        self.left = line
+        owner = next((number for loop, number in reversed(self.loops)
+                      if kind == "break" or kind == "continue" and loop != "switch"), -1)
+        self.f.exits.append(Exit(kind, line, self.around(), label, owner, self.p.source.when_line(line)))
+        return True
+
+    def may_leave(self, text, line, first, end, base):
+        """Note that code before this point can leave from inside a statement, so that no exit is left out silently."""
+        for number in range(end - 1, first - 1, -1):
+            self.p.meter.spend(1)
+            if self.f.leaves(self.f.exits[number], base, len(self.f.guards)):
+                break
+        else:
+            return
+        before = self.p.stack[-1] if len(self.p.stack) > self.floor else None
+        if before is not None and self.f.guards[before][0] == "may-exit":
+            self.p.stack.pop()      # the new one leads to it
+        else:
+            before = None
+        self.push("may-exit", text, line, leaving=Leaving(text, first, end, base, before))
+
+    def inside(self, base, first, end, always=False):
+        """The same for exits in an expression, if && or ?: decides whether they run."""
+        for exit in self.f.exits[first:end]:
+            if always or any(guard >= base and self.f.guards[guard][0] == "short-circuit" for guard in exit.guards):
+                self.may_leave("an expression", exit.line, first, end, base)
+                return
 
     def finish(self):
-        """Work out which conditions around each label a goto does not pass."""
+        """Work out which guards every jump to each label or nested case has behind it."""
         computed = self.f.labels.get(None, {"gotos": []})["gotos"]
-        for info in self.f.labels.values():
-            if info.get("number") is not None:
-                passed = [set(guards) for _, guards, _ in [*info["gotos"], *computed]]
-                self.f.skips[info["number"]] = frozenset(
-                    number for number in info["held"] if any(number not in guards for guards in passed))
+        known = {}      # the same label twice in one function is an error, but must not take long
+        for join in self.f.joins:
+            name = self.f.guards[join.number][1]
+            if name is None or name not in known:
+                gotos = join.gotos if name is None else [*join.gotos, *computed]
+                self.p.meter.spend(1 + sum(len(guards) for _, guards, _ in gotos) // 2)
+                known[name] = (frozenset.intersection(*(frozenset(guards) for _, guards, _ in gotos)) if gotos else None,
+                               {self.f.jumps(guards) for _, guards, _ in gotos})
+            join.passed, join.ways = known[name]
 
     def cut(self, size):
         del self.p.stack[size:]
@@ -1955,12 +2075,21 @@ class Walker:
 
     def statements(self, node):
         """Visit one statement. Return True if control never goes on to the next one."""
+        first, base = len(self.f.exits), len(self.f.guards)
+        never = self.statement(node)
+        if node[0] in ("expression", "set") and not never and len(self.f.exits) > first:
+            self.inside(base, first, len(self.f.exits))
+        return never
+
+    def statement(self, node):
         kind = node[0]
         if kind == "block":
             return self.sequence(node[1])
         if kind == "expression":
             self.visit(node[1])
             value = node[1]
+            while value[0] == "cast":
+                value = value[2]
             if value[0] == "call" and value[1][0] == "name" and value[1][1] in NO_RETURN:
                 self.left = value[4][1]
                 return True
@@ -1985,35 +2114,31 @@ class Walker:
             if node[1] is not None:
                 self.visit(node[1])
                 self.f.returns.append((tuple(self.values(node[1])), node[3], node[2], tuple(self.reads(node[1]))))
-            self.left = node[2]
-            return True
+            return self.leave(kind, node[2])
         if kind == "goto":
             self.label(node[1])["gotos"].append((node[2], self.held(), self.p.run))
-            self.left = node[2]
-            return True
+            return self.leave(kind, node[2], node[1])
         if kind in ("break", "continue"):
-            self.left = node[1]
-            return True
+            return self.leave(kind, node[1])
         if kind == "label":
             # A goto can arrive here, so earlier exits no longer guard what follows.
             before = self.p.run
             above = next((self.f.guards[number][1] for number in reversed(self.p.stack)
                           if number is not None and self.f.guards[number][0] == "label"), None)
-            self.forget()
+            self.join(node[1], node[2], self.label(node[1])["gotos"])
             self.split()
             self.entries += 1
             self.label(node[1]).update(line=node[2], run=self.p.run, before=before, above=above, number=len(self.f.guards),
-                                       held=self.held())
+                                       held=self.around())
             self.push("label", node[1], node[2])
             return False
         if kind == "case":
             if self.switches:
                 # A case inside a block of the switch. The jump goes around the conditions of that block.
-                text, test, size = self.switches[-1]
+                text, test, size, guards, run = self.switches[-1]
                 self.entries += 1
-                self.forget(size)
+                self.join(None, node[2], [(node[2], guards, run)], size)
                 self.split()
-                self.f.skips[len(self.f.guards)] = frozenset(self.held(size))
                 self.push("case", f"switch ({text}) " + (f"case {node[1]}" if node[1] is not None else "default"),
                           node[2], test)
             return False
@@ -2025,6 +2150,12 @@ class Walker:
 
     def label(self, name):
         return self.f.labels.setdefault(name, {"line": None, "run": None, "before": None, "falls": True, "gotos": []})
+
+    def follow(self, child, leaves):
+        """Visit the next statement. Return whether what comes after it is not reached."""
+        entries = self.entries
+        # A jump into the statement goes on after it, also if nothing else reaches it.
+        return self.statements(child) or leaves and self.entries == entries
 
     def sequence(self, children):
         leaves = False
@@ -2039,52 +2170,83 @@ class Walker:
                 self.f.labels[child[1]]["falls"] = falls
                 leaves = False
                 continue
-            leaves = self.statements(child) or leaves
+            leaves = self.follow(child, leaves)
         return leaves
 
     def body(self, node):
         """Visit an arm or a loop body as its own scope of early exits."""
-        size = len(self.p.stack)
+        size, floor = len(self.p.stack), self.floor
+        self.floor = size
         leaves = self.sequence(node[1]) if node[0] == "block" else self.statements(node)
         self.cut(size)
+        self.floor = floor
         return leaves
 
     def branch(self, node):
-        size = len(self.p.stack)
-        exits, all_leave, entered = [], node[2] is not None, False
-        for test, text, line, arm in node[1]:
-            self.visit(test)
-            self.push("if", text, line, test)
-            self.split()
-            entries = self.entries
+        size, base = len(self.p.stack), len(self.f.guards)
+        arms, tests, entered = [], [], False
+        for test, text, line, arm in [*node[1], *([(None, None, None, node[2])] if node[2] is not None else ())]:
+            first = len(self.f.exits)
+            if test is not None:
+                self.visit(test)
+                tests.append((first, len(self.f.exits)))
+                self.push("if", text, line, test)
+                self.split()
+                texts = text, f"!({text})"
+            else:
+                test, text, line, _ = node[1][-1]
+                texts = f"!({text})", text
+            entries, first = self.entries, len(self.f.exits)
             leaves = self.body(arm)
             entered = entered or not leaves and self.entries > entries
-            self.cut(len(self.p.stack) - 1)
-            exits.append((leaves, f"!({text})", line, test, self.left))
-            all_leave = all_leave and leaves
-            self.split()
-            self.push("else", f"!({text})", line, test)
-        entries = self.entries
-        last = self.body(node[2]) if node[2] is not None else False
-        entered = entered or not last and self.entries > entries
+            arms.append((leaves, *texts, line, test, self.left, first, len(self.f.exits)))
+            if len(arms) <= len(node[1]):
+                self.cut(len(self.p.stack) - 1)
+                self.split()
+                self.push("else", f"!({text})", line, test)
         self.cut(size)
         self.split()
+        for first, end in tests:
+            self.inside(base, first, end, always=True)
+        last = node[2] is not None and arms[-1][0]
+        if last and all(arm[0] for arm in arms):
+            return True
+        # Arms that always leave give a condition for what follows. Any other exit is only a possible one.
+        # A jump into an arm goes on after it without passing any of these tests.
         if entered:
-            pass        # a jump into an arm goes on after it without passing any of these tests
-        elif last and node[2] is not None:
-            if len(node[1]) == 1 and not exits[0][0]:
-                test, text, line, _ = node[1][0]
-                self.push("early-exit", text, line, test, self.left)
+            sure = ()
+        elif last:
+            sure = (1,) if len(arms) == 2 else ()
         else:
-            for leaves, text, line, test, left in exits:
-                if leaves:
-                    self.push("early-exit", text, line, test, left)
-                else:
-                    break
-        return all_leave and last
+            sure = range(next(number for number, arm in enumerate([*arms, (False,)]) if not arm[0]))
+        for number, (_, text, other, line, test, left, first, end) in enumerate(arms):
+            if number in sure:
+                self.push("early-exit", other, line, test, left, Leaving(text, first, end, base, None))
+            else:
+                self.may_leave(text, line, first, end, base)
+        return False
 
     def repeat(self, node):
-        size = len(self.p.stack)
+        text, line = (node[3], node[5]) if node[0] == "for" else node[2:4]
+        base, first, floor = self.mark("scope", None, line), len(self.f.exits), self.floor
+        self.loops.append((node[0], base))
+        self.p.stack.append(base)
+        place, joins = len(self.p.stack) - 1, len(self.f.joins)
+        never, told = self.loop(node)
+        self.loops.pop()
+        del self.p.stack[place]
+        if len(self.f.joins) > joins and not (node[0] == "do" and node[1][0] == "number" and number(node[1][1]) == 0):
+            self.f.again[base] = self.f.joins[-1].number
+        self.floor = floor
+        if not never and not told:
+            self.may_leave(f"{node[0]} ({text or ''})", line, first, len(self.f.exits), base)
+        elif never and not any(self.f.leaves(exit, base, len(self.f.guards)) for exit in self.f.exits[first:]):
+            self.leave("loop", line)
+        return never
+
+    def loop(self, node):
+        """Visit a loop. Return whether it never ends, and whether what follows already knows its exits."""
+        size = self.floor = len(self.p.stack)
         if node[0] == "for":
             _, first, test, text, step, line, arm = node
             if first is not None:
@@ -2101,8 +2263,8 @@ class Walker:
                 if self.breaks(arm, ("break", "continue")):
                     self.cut(size)
                     self.split()
-                    return False
-                return leaves
+                    return False, False
+                return leaves, True
             self.split()
             self.body(arm)
             self.visit(test)
@@ -2118,7 +2280,7 @@ class Walker:
             self.cut(size)
         self.split()
         forever = test is None or test[0] == "number" and number(test[1])
-        return bool(forever) and not self.breaks(arm)
+        return bool(forever) and not self.breaks(arm), False
 
     def breaks(self, node, words=("break",)):
         """Whether one of these statements in a loop's body belongs to that loop."""
@@ -2136,34 +2298,47 @@ class Walker:
 
     def switch(self, node):
         _, test, text, line, arm = node
+        start, guards, floor = len(self.f.exits), len(self.f.guards), self.floor
         self.visit(test)
-        size = len(self.p.stack)
-        cases, fresh, default, leaves, broke = [], True, False, False, False
-        self.switches.append((text, test, size))
+        self.inside(guards, start, len(self.f.exits))
+        size, base, start = len(self.p.stack), self.mark("scope", None, line), len(self.f.exits)
+        self.floor = size
+        cases, default, leaves, broke = [], False, False, False
+        group = first = joins = 0
+        self.switches.append((text, test, size, self.held(), self.p.run))
+        self.loops.append(("switch", base))
         for child in arm[1] if arm[0] == "block" else [arm]:
             if child[0] == "case":
-                if fresh and leaves or not cases:
-                    cases = []
-                if not fresh and leaves:
-                    cases = []
+                if leaves or not cases:
+                    cases, group, first, joins = [], len(self.f.exits), child[2], len(self.f.joins)
                 default = default or child[1] is None
                 cases.append(("case " + child[1]) if child[1] is not None else "default")
                 self.cut(size)
                 self.split()
+                # The case above goes on into this one, unless it left from inside.
+                self.may_leave(f"switch ({text}) " + ", ".join(cases[:-1][-MAX_CASES:]), first, group,
+                               len(self.f.exits), base + 1)
+                above = child[2], self.held(), self.p.run
                 self.push("case", f"switch ({text}) " + ", ".join(cases[-MAX_CASES:]), child[2], test)
-                fresh, leaves = True, False
+                if len(self.f.joins) > joins:
+                    self.join(None, child[2], [above], size)        # a jump into the case above goes on into this one
+                leaves = False
                 continue
-            fresh = False
             broke = broke or self.breaks(child)
             if child[0] == "label":
                 self.sequence([child])
                 leaves = False
             else:
-                leaves = self.statements(child) or leaves
+                leaves = self.follow(child, leaves)
         self.switches.pop()
+        self.loops.pop()
+        self.floor = floor
         self.cut(size)
         self.split()
-        return default and leaves and not broke
+        never = default and leaves and not broke
+        if not never:
+            self.may_leave(f"switch ({text})", line, start, len(self.f.exits), base)
+        return never
 
     # -- expressions
 
@@ -2381,6 +2556,8 @@ class Walker:
         self.f.calls.append(Call(name, chain, tuple(tuple(self.values(arg)) for arg in args), texts, token[1], token[4],
                                  guards, run, self.p.source.when(token[2])))
         self.f.calls[-1].last = self.last(token)
+        if name in NO_RETURN:
+            self.leave("call", token[1])
         self.call_keys(args, token)
 
     def passed(self, arg, name, index):
