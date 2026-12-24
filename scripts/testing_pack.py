@@ -6,7 +6,9 @@ and load script, and archives that can travel alone. docs/tasks/testing-pack.md 
 """
 
 import argparse
+from collections import Counter
 from datetime import datetime, timezone
+import gzip
 import hashlib
 import json
 import os
@@ -24,6 +26,7 @@ REGISTRY = "registry.internal/security-platform"
 GUIDE = "docs/tasks/testing-pack.md"
 RECEIVER = "scripts/testing-pack-receive.sh"
 DATA = "data/vulnerability-data"
+SEVERITIES = ["Critical", "High", "Medium", "Low", "Negligible", "Unknown"]
 # Name: (Make target or recipe, what it is for).
 IMAGES = {
     "native-rocky8": ("images/native-rocky8/Dockerfile", "Build, test and check C and C++, compile fuzz builds"),
@@ -186,11 +189,11 @@ def save(stream_command, target, split):
     packer = shutil.which("pigz") or "gzip"
     names = f"{target}.part-"
     with subprocess.Popen([str(part) for part in stream_command], stdout=subprocess.PIPE, cwd=ROOT) as source, \
-            subprocess.Popen([packer, "-n"], stdin=source.stdout, stdout=subprocess.PIPE) as gzip:
+            subprocess.Popen([packer, "-n"], stdin=source.stdout, stdout=subprocess.PIPE) as packed:
         source.stdout.close()
-        subprocess.run(["split", "-b", str(split), "-d", "-a", "3", "-", names], stdin=gzip.stdout, check=True)
-        gzip.stdout.close()
-    if source.returncode or gzip.returncode:
+        subprocess.run(["split", "-b", str(split), "-d", "-a", "3", "-", names], stdin=packed.stdout, check=True)
+        packed.stdout.close()
+    if source.returncode or packed.returncode:
         raise Problem(f"Writing {target.name} failed.")
     parts = sorted(target.parent.glob(f"{target.name}.part-*"))
     if len(parts) == 1:
@@ -215,6 +218,67 @@ def save_images(version, pack, split):
         save(["docker", "image", "save", full, latest], pack / f"images/{name}.tar.gz", split)
         rows.append(f"{name}\t{full}\t{layers}\n")
     (pack / "images.tsv").write_text("".join(rows), encoding="utf-8")
+
+
+def findings(matches):
+    """One row for each vulnerability of a package. No descriptions: those quote the exploits that alarm antivirus."""
+    rows = {(match["vulnerability"]["severity"], match["vulnerability"]["id"], match["artifact"]["name"],
+             match["artifact"]["version"], ", ".join(match["vulnerability"]["fix"]["versions"])) for match in matches}
+    return sorted(rows, key=lambda row: (SEVERITIES.index(row[0]), row[1:]))
+
+
+def reports(version, pack, work, grype_db):
+    """What is in each image, and its known vulnerabilities. They inform: a finding does not stop the pack."""
+    folder, scratch = pack / "reports", work / "scan"
+    folder.mkdir()
+    (scratch / "grype-db").mkdir(parents=True)
+
+    def scanner(*command, **options):
+        return run("docker", "run", "--rm", "--network=none", "--user", f"{os.getuid()}:{os.getgid()}", "-e", "HOME=/tmp",
+                   "-v", f"{scratch}:/scan", "-v", f"{scratch / 'grype-db'}:/grype-db",
+                   *(["-v", f"{grype_db}:/in:ro"] if grype_db else []), "--entrypoint", command[0],
+                   tag("scanners", version), *command[1:], **options)
+
+    built = None
+    if grype_db:
+        scanner("import-grype-db", "/in", stdout=subprocess.DEVNULL)
+        built = json.loads((grype_db / "grype-db-manifest.json").read_text(encoding="utf-8"))["built"][:10]
+    summary = []
+    for name in IMAGES:
+        say(f"Listing the packages of {name}")
+        run("docker", "image", "save", "-o", scratch / "image.tar", tag(name, version))
+        scanner("syft", "docker-archive:/scan/image.tar", "-q", "-o", "syft-json=/scan/packages.json")
+        (scratch / "image.tar").unlink()
+        packages = (scratch / "packages.json").read_bytes()
+        count = len(json.loads(packages)["artifacts"])
+        if not count:
+            raise Problem(f"Syft found no packages in {name}.")
+        (folder / f"{name}.packages.json.gz").write_bytes(gzip.compress(packages, mtime=0))
+        row = [name, count]
+        if built:
+            scanner("grype", "sbom:/scan/packages.json", "-q", "-o", "json=/scan/found.json")
+            rows = findings(json.loads((scratch / "found.json").read_bytes())["matches"])
+            (folder / f"{name}.vulnerabilities.tsv").write_text(
+                "".join("\t".join(line) + "\n" for line in
+                        [("severity", "id", "package", "installed", "fixed in"), *rows]), encoding="utf-8")
+            counts = Counter(row[0] for row in rows)
+            row += [counts["Critical"], counts["High"], len(rows) - counts["Critical"] - counts["High"],
+                    sum(row[0] in ("Critical", "High") and row[4] != "" for row in rows)]
+        summary.append(row)
+    shutil.rmtree(scratch)
+    heads = ["Image", "Packages", *(["Critical", "High", "Lower or unknown", "Critical or high with a fix"] if built else [])]
+    text = [f"# What is in the images of {version}\n",
+            "`NAME.packages.json.gz` lists every package that Syft found in the image, in Syft's own JSON.",
+            *([f"`NAME.vulnerabilities.tsv` lists what Grype knew about them on {built}, the date of its database.",
+               "The database changes every day, so these lists age. `docs/tasks/vulnerability-check.md` in the repository",
+               "shows how to check a package list again with a newer database.\n",
+               "Many rows have no fix yet. A row says that the package has a known vulnerability, and not that the",
+               "image can be attacked with it.\n"] if built else
+              ["The pack was made without the Grype database, so there is no list of known vulnerabilities.\n"]),
+            "| " + " | ".join(heads) + " |", "|---" + "|---:" * (len(heads) - 1) + "|",
+            *("| " + " | ".join(map(str, row)) + " |" for row in summary), ""]
+    (folder / "README.md").write_text("\n".join(text), encoding="utf-8")
+    return built
 
 
 def fetch_rpms(kind, folder, work, names, exact=()):
@@ -303,7 +367,7 @@ def size(paths):
     return f"{total / 1e9:.2f} GB" if total >= 1e9 else f"{total / 1e6:.0f} MB"
 
 
-def contents(version, commit, pack, data):
+def contents(version, commit, pack, data, scanned):
     """CONTENTS.md: what is in this pack, and how large each archive is."""
     def files(archive):
         return [*pack.glob(f"{archive}.tar.gz"), *pack.glob(f"{archive}.tar.gz.part-*")]
@@ -323,7 +387,10 @@ def contents(version, commit, pack, data):
     everything = [path for path in pack.rglob("*") if path.is_file()]
     text.append(f"| **Everything** | **{size(everything)}** | **{len(everything)}** | |\n")
     text += ["## Images\n", "Each image also has the tag `latest`.\n",
-             *(f"- `{tag(name, version)}`" for name in IMAGES), ""]
+             *(f"- `{tag(name, version)}`" for name in IMAGES), "",
+             "`reports/README.md` counts the packages of each image" +
+             (f", and its known vulnerabilities as of {scanned}." if scanned else
+              ". The pack was made without the Grype database, so the images were not scanned."), ""]
     (pack / "CONTENTS.md").write_text("\n".join(text), encoding="utf-8")
 
 
@@ -377,10 +444,11 @@ def make(args):
             save_folder(work / name, pack / f"other/{name}.tar.gz", args.split)
             shutil.rmtree(work / name)
         save_images(version, pack, args.split)
+        scanned = reports(version, pack, work, args.data_dir.resolve() / "grype-db" if "grype-db" in args.data else None)
         shutil.copyfile(ROOT / GUIDE, pack / "START-HERE.md")
         shutil.copyfile(ROOT / RECEIVER, pack / "spt-pack.sh")
         (pack / "spt-pack.sh").chmod(0o755)
-        contents(version, commit, pack, args.data)
+        contents(version, commit, pack, args.data, scanned)
         total = checksums(pack)
         pack.rename(final)
     print((final / "CONTENTS.md").read_text(encoding="utf-8"))

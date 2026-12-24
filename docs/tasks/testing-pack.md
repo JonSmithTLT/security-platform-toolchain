@@ -128,6 +128,19 @@ and run `check` and `unpack ~/spt-pack` again. Without it:
 After `unpack`, the data is in `~/spt-pack/vulnerability-data`. Import `grype-db`
 once, as `docs/tasks/vulnerability-check.md` shows, and mount `osv` at `/osv-db`.
 
+## What is in the images
+
+`reports/README.md` in the pack counts the packages of each image and the known
+vulnerabilities on the day of the pack. For each image it has:
+
+- `NAME.packages.json.gz`: every package, as Syft lists them.
+- `NAME.vulnerabilities.tsv`: one row for each known vulnerability, with its
+  severity, the package and the version that fixes it. The advisory texts are not
+  in it. A pack without `grype-db` doesn't have this file.
+
+To check the same list again later, with a newer database, unpack it with
+`gunzip -k` and use it as the stored list in `docs/tasks/vulnerability-check.md`.
+
 ## Rebuild or extend an image without internet
 
 `~/spt-pack/rebuild` has the Rocky packages of both build images, the packages
@@ -225,7 +238,7 @@ make testing-pack
 ```
 
 It builds every image again, writes the pack to `artifacts/testing-pack/spt-testing-DATE-COMMIT`,
-and prints its sizes and the SHA-256 to send separately. Keep about 40 GB free. It takes about 20 minutes.
+and prints its sizes and the SHA-256 to send separately. Keep about 40 GB free. It takes about 30 minutes.
 Options go in `PACK_ARGS`:
 
 | Option | Use it to |

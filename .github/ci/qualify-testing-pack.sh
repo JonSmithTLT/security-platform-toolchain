@@ -35,6 +35,14 @@ grep -F "bash $pack/spt-pack.sh host" <<< "$said"
 step "Check"
 as_user "bash $pack/spt-pack.sh check"
 
+step "Each image has a package list and a list of known vulnerabilities"
+while read -r name _; do
+    gzip -cd "$pack/reports/$name.packages.json.gz" | grep -c '"purl"' > /dev/null
+    [[ $(wc -l < "$pack/reports/$name.vulnerabilities.tsv") -gt 1 ]]
+done < "$pack/images.tsv"
+gzip -cd "$pack/reports/native-rocky8.packages.json.gz" | grep -F 'pkg:rpm/rocky/gcc@8.5.0' > /dev/null
+cat "$pack/reports/README.md"
+
 step "Install Docker, Python 3.12, Git and jq"
 bash "$pack/spt-pack.sh" host
 usermod -aG docker tester
