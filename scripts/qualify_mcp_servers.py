@@ -145,7 +145,7 @@ def main():
         projects.mkdir()
         exports.mkdir()
         documents.mkdir()
-        commit = every_tool.samples(projects, exports, documents)
+        commits = every_tool.samples(projects, exports, documents)
         run(sys.executable, str(ROOT / "mcp-servers/setup.py"), "--projects", str(projects), "--image", args.image,
             "--home", str(home), "--source-port", str(args.port), "--search-port", str(args.port + 2),
             "--exports", str(exports), "--documents", str(documents), "--no-clients")
@@ -166,7 +166,7 @@ def main():
             time.sleep(1)
         print("PASS index: a new export, a repository and a document are searchable without a command")
         for service, port, ask, everything in (
-                ("source", args.port, lambda client: search(client, commit), lambda client: every_tool.source(client, commit)),
+                ("source", args.port, lambda client: search(client, commits[1]), lambda client: every_tool.source(client, commits)),
                 ("search", args.port + 2, look_up, lambda client: every_tool.search(client, http))):
             print(f"{service}:")
             name = run(*compose, "ps", "--quiet", service)

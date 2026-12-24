@@ -18,7 +18,7 @@ struct stats {
     int lost;
 };
 struct stats g_stats;
-static int last_value = 1;
+int last_value = 1;
 
 int readSensorValue(int channel)
 {
@@ -35,6 +35,12 @@ void station_report(void)
     printf("sensor lost");
 }
 """
+RESET = """extern int last_value;
+void reset(void)
+{
+    last_value = 0;
+}
+"""
 TYPE = {"name": "int", "path": "/int", "size": 4}
 GLOBAL = {"format": export_sample.STATION[0]["format"], "kind": "global", "id": "global:00103000", "name": "g_stats", "status": "complete",
           "address": "00103000", "namespace": "Global", "label": "g_stats", "length": 4, "value": None, "data_type": TYPE, "comments": {}, "references": []}
@@ -44,18 +50,20 @@ NOTES = "# Notes\n\n`station_report()` prints the last value.\n"
 
 
 def samples(projects, exports, documents):
-    """Write two repositories, a document and an export that belong together. Return the commit of the repository meter."""
-    _, commit = source_sample.history(projects)
+    """Write two repositories, a document and an export that belong together. Return the commits of the repository meter."""
+    commits = source_sample.history(projects)
     (projects / "original").rename(projects / "meter")
     gauge = projects / "gauge"
     (gauge / "src").mkdir(parents=True)
     (gauge / "src/gauge.c").write_text(GAUGE)
-    (gauge / "tool.py").write_text("print('sensor lost')\n")
+    (gauge / "tools").mkdir()
+    (gauge / "tools/reset.c").write_text(RESET)
+    (gauge / "tool.py").write_text("print('sensor lost')  # lostness\nlostness = 1\n")
     source_sample.git(gauge, "init", "-q")
     source_sample.git(gauge, "add", "--all")
     source_sample.git(gauge, "commit", "-qm", "gauge")
     (documents / "notes.md").write_text(NOTES, encoding="utf-8")
-    return commit
+    return commits
 
 
 def _choices(schema):
@@ -111,23 +119,30 @@ class Asked:
         return f"every one of the {len(offered)} tools with every argument, {self.count} questions: {', '.join(offered)}"
 
 
-async def source(client, commit):
+async def source(client, commits):
     ask = Asked(client)
     listed = await ask("list_repositories")
     assert [row["repository"] for row in listed["repositories"]] == ["gauge", "meter"], listed
-    assert listed["repositories"][1]["commit"] == commit, listed
+    assert listed["repositories"][1]["commit"] == commits[1], listed
 
     async def lines(**arguments):
         return [(row["path"], row["line"]) for row in (await ask("search_source", **arguments))["records"]]
 
     gauge, both = {"repository": "gauge"}, [("src/decoy.c", 2), ("src/meter.c", 10)]
-    assert await lines(repository="meter", query="meter_report", commit=commit, mode="literal") == both
+    assert await lines(repository="meter", query="meter_report", mode="literal") == both
+    # The older commit calls the other function.
+    for commit, line in zip(commits, ("    return scale_reading(x);", "    return offset_reading(x);")):
+        found = await ask("search_source", repository="meter", query="return .*_reading", mode="regex", commit=commit)
+        assert [row["text"] for row in found["records"]] == [line], found
+        found = await ask("trace_source", repository="meter", function="meter_report@src/meter.c", commit=commit)
+        assert [row["text"] for row in found["returns"]] == [line.split(maxsplit=1)[1].rstrip(";")], found
     assert await lines(repository="meter", query="meter_[a-z]+\\(int", mode="regex") == both
     assert await lines(repository="meter", query="METER_REPORT", ignore_case=True, path="src/meter.c") == both[1:]
-    assert await lines(**gauge, query="lost", word=True) == [("src/gauge.c", 6), ("src/gauge.c", 14), ("src/gauge.c", 22),
+    assert await lines(**gauge, query="lost", word=True, limit=20) == [("src/gauge.c", 6), ("src/gauge.c", 14), ("src/gauge.c", 22),
                                                              ("src/gauge.c", 23), ("tool.py", 1)]
-    assert await lines(**gauge, query=["last_value", "SENSOR_SCALE 8000"]) == [
-        ("src/gauge.c", 1), ("src/gauge.c", 9), ("src/gauge.c", 15), ("src/gauge.c", 21)]
+    assert await lines(**gauge, query=["last_value", "SENSOR_SCALE 8000"], limit=10) == [
+        ("src/gauge.c", 1), ("src/gauge.c", 9), ("src/gauge.c", 15), ("src/gauge.c", 21),
+        ("tools/reset.c", 1), ("tools/reset.c", 4)]
     first = await ask("search_source", **gauge, query="lost", limit=2)
     again = dict(gauge, query="lost", limit=2, commit=first["source"]["commit"], cursor=first["page"]["next_cursor"])
     assert await lines(**again) == [("src/gauge.c", 22), ("src/gauge.c", 23)]
@@ -148,10 +163,13 @@ async def source(client, commit):
             assert [told(site) for site in found["sites"]] == [more, none] and not found["gaps"], found
             assert found["counts"] == {"changes": 2, "reads": 0, "not_sure": 0}, found
             assert found["paths"][0]["chains"] == [leads], found
-    found = await trace(name="last_value", kinds="reads")
-    assert [site["at"] for site in found["sites"]] == ["src/gauge.c:21"] and found["initializers"] == ["src/gauge.c:9"], found
-    found = await trace(name="last_value", path="src")
-    assert [told(site) for site in found["sites"]] == [("src/gauge.c:15", "readSensorValue", "write", "last_value = channel;", [])], found
+    write, read, reset = "src/gauge.c:15", "src/gauge.c:21", "tools/reset.c:4"
+    for options, places in (({}, [write, reset]), ({"kinds": "changes"}, [write, reset]), ({"kinds": "reads"}, [read]),
+                            ({"kinds": "all"}, [write, read, reset]), ({"path": "src"}, [write]), ({"path": "tools"}, [reset])):
+        found = await trace(name="last_value", **options)
+        assert [site["at"] for site in found["sites"]] == places, (options, found)
+    assert told((await trace(name="last_value", path="src"))["sites"][0]) == (
+        write, "readSensorValue", "write", "last_value = channel;", [])
     for name in ("readSensorValue", "readSensorValue@src/gauge.c"):
         found = await trace(function=name)
         assert (found["function"]["line"], found["function"]["end"]) == (11, 17), found
@@ -193,21 +211,32 @@ async def search(client, http):
     # Every way to name a function: its name, words of it, the start of it, its address in both spellings, an address inside.
     for query in ("readSensorValue", "sensor value", "readSens*", "0x00101000", "0x101000", "00101000", "0x101010"):
         assert await first(query, collection=names["program"], kind="function") == function, query
-    assert await first("0x1f40", field="number", kind="program") == function
-    assert await first("8000", field="number", kind="program") == function
-    assert await first("readSensorValue", field="name") == function
-    assert await first("int readSensorValue", field="signature") == function
-    assert await first("probe fails", field="comment") == report
-    assert await first('"sensor lost"', field="string", kind="function") == report
-    assert (await first("adc", field="code"))[1] == "readSensorValue"
+    # Each field finds the words that stand there, and another field does not.
+    for field, query, name, other in (
+            ("name", "readSensorValue", "readSensorValue", "comment"), ("signature", "int channel", "readSensorValue", "comment"),
+            ("comment", "probe fails", "station_report", "code"), ("string", '"sensor lost"', "station_report", "name"),
+            ("number", "0x1f40", "readSensorValue", "name"), ("number", "8000", "readSensorValue", "string"),
+            ("code", "adc", "readSensorValue", "number")):
+        assert name in {hit["name"] for hit in await hits(query, field=field, kind="function")}, (field, query)
+        assert not [hit for hit in await hits(query, field=other, kind="function")], (other, query)
+    assert {hit["name"] for hit in await hits("readSensorValue", field="name", kind="function")} == {"readSensorValue"}
+    # Only the decompiled code says void.
+    assert await hits('"void station_report"', kind="function") and not await hits('"void station_report"', kind="function", field="signature")
+    # Each kind gives nothing else, although the same words are elsewhere too.
+    groups = {"program": {"function", "data_type", "string", "global"}, "document": {"document"},
+              "source": {"source_function", "source_type", "source_variable", "source_macro", "source_text"}}
     for kind, query, name in (
-            ("source", "readSensorValue", "readSensorValue"), ("data_type", "Station", "Station"), ("string", "sensor lost", None),
-            ("global", "g_stats", "g_stats"), ("source_function", "station_report", "station_report"), ("source_type", "Station", "Station"),
+            ("program", "sensor", None), ("source", "sensor", None), ("function", "readSensorValue", "readSensorValue"),
+            ("data_type", "Station", "Station"), ("string", '"sensor lost"', None), ("global", "g_stats", "g_stats"),
+            ("source_function", "station_report", "station_report"), ("source_type", "Station", "Station"),
             ("source_variable", "last_value", "last_value"), ("source_macro", "SENSOR_SCALE", "SENSOR_SCALE"),
-            ("source_text", "sensor lost", None), ("document", "prints the last value", "Notes")):
-        found = await first(query, kind=kind)
-        assert found[0] == kind or kind == "source", found
-        assert name in (None, found[1]), found
+            ("source_text", '"sensor lost"', None), ("document", "station_report", "Notes")):
+        found, wanted = await hits(query, kind=kind, limit=50), groups.get(kind, {kind})
+        assert found and {hit["kind"] for hit in found} <= wanted and name in (None, found[0]["name"]), (kind, found)
+        assert {hit["kind"] for hit in await hits(query, limit=50)} - wanted, f"{query} is only in {kind}"
+    for collection in names.values():
+        found = await hits("report", collection=collection)
+        assert found and {hit["collection"] for hit in found} == {collection}, found
     page = await ask("search", query="sensor", limit=1)
     after = await ask("search", query="sensor", limit=1, cursor=page["next_cursor"])
     assert after["hits"][0]["evidence"] != page["hits"][0]["evidence"], after
@@ -238,8 +267,10 @@ async def search(client, http):
     found, record = await links("Station", "data_type")
     assert found == {("source_type", "src/gauge.c:2", "strong")}, record
     evidence = (await hits("station_report", kind="function"))[0]["evidence"]
-    part = await ask("get_evidence", evidence=evidence, field="disassembly", offset=0)
-    assert part["record"]["disassembly"] == report_record["disassembly"], part
+    for field, offset in (("disassembly", 0), ("decompiled.c", 3)):
+        part = await ask("get_evidence", evidence=evidence, field=field, offset=offset)
+        assert list(part["record"]) == [field], part
+    assert part["record"]["decompiled.c"] == ['  printf("sensor lost");', '}'], part
 
     await ask.refuses("collection_status", "INVALID_ARGUMENTS", collection="gauge")
     await ask.refuses("search", "COLLECTION_UNKNOWN", query="sensor", collection="other")

@@ -28,7 +28,8 @@ NAMES = {"makefile": "code", "gnumakefile": "code", "dockerfile": "code", "cmake
 BEGINNING = {"static", "inline", "extern", "void", "int", "char", "unsigned", "signed", "long", "short", "float", "double", "struct", "union",
              "enum", "const", "volatile", "bool", "_Bool", "size_t", "ssize_t", "register"}
 ATTRIBUTES = {"__attribute__", "__attribute", "__declspec", "alignas", "_Alignas"}
-PACKING = re.compile(r"_*(?:packed|aligned)(?:_\w*)?", re.I)
+# Only the spellings of an attribute. packed_header_t is the name of a type.
+PACKING = re.compile(r"_+(?:packed|aligned)\w*|(?:[A-Z]+_)?(?:PACKED|ALIGNED)(?:_?[0-9]+)?")
 PIECE = 60
 SECTION = 120
 MAX_STRINGS = 2_000
@@ -262,10 +263,10 @@ def _without_attributes(words):
                 depth += (words[at] == "(") - (words[at] == ")")
                 at += 1
             continue
-        if not PACKING.fullmatch(word):
-            kept.append(word)
+        kept.append(word)
         at += 1
-    return kept
+    names = [word for word in kept if not PACKING.fullmatch(word)]
+    return names if any(_name(word) for word in names) else kept
 
 
 def _declared(words):
@@ -346,6 +347,8 @@ def _definitions(plain, branches=()):
                 end = at if end < 0 else end
                 after = WORD.findall(plain, at + 1, end)
                 after = _without_attributes(after)
+                # } FOO, *PFOO;
+                after = after[:after.index(",")] if "," in after else after
                 name = tag[1] if tag[1] and not ("typedef" in words and PACKING.fullmatch(tag[1])) else None
                 name = name or _declared(["struct", *after]) or (after[0] if len(after) == 1 and _name(after[0]) else None)
                 name = name or next(iter(_members(plain, begin, end)), None)
