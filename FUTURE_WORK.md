@@ -288,13 +288,7 @@ there is a concrete workflow that needs them.
 
 ## Fuzzing And Triage
 
-- Expand the harness templates in `images/native-rocky8/templates/`.
-  - `afl-c`
-  - `libfuzzer-c`
-  - `parser-file`
-  - `packet-replay`
-  - `boofuzz-protocol`
-  - `unit-derived`
+- Expand the harness templates in `images/native-rocky8/templates/`: `afl-c`, `libfuzzer-c` and `unit-derived`.
 - Add `qa-native triage-log` fixture coverage.
   - ASAN, UBSAN, TSAN, MSAN, Valgrind, signal/core dump examples.
   - Verify stack hash and dedup behavior.

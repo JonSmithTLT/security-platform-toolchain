@@ -12,7 +12,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 
 KNOWN_LICENSES = {
-    "aflplusplus": "Apache-2.0",
+    "aflpp": "Apache-2.0",
     "boofuzz": "GPL-2.0-or-later",
     "ghidra": "Apache-2.0",
     "gitleaks": "MIT",

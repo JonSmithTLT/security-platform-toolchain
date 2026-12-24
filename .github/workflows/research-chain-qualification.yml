@@ -21,7 +21,6 @@ on:
       - images/ghidra-reader/**
       - images/native-rocky8/**
       - images/qa-native/**
-      - commands/file_jobs/workers/result-normalizers.py
       - images/search/**
       - images/tools-base/**
       - mcp-servers/**

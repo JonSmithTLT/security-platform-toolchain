@@ -158,7 +158,7 @@ Ubuntu Playwright image. It has Chromium and Firefox, and no WebKit.
 These images are no longer built. Make and Compose have no target for
 them. Their Python workers are in `commands/file_jobs/workers/`, because the
 file jobs run them. `dependency-review` and `re-lightweight` had no separate
-worker, so their folders are gone.
+worker.
 
 | v0.1.2 command | 1.0 command | Select in setup |
 |---|---|---|

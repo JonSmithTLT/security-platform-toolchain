@@ -21,6 +21,8 @@ USES = re.compile("|".join((
     r"run-(?:afl|libfuzzer|honggfuzz)|collect-crashes|(?:build|generate|package|smoke|validate)-harness|"
     r"symbolize-stack|run-boofuzz(?!\.db)|capture-pcap|replay-boofuzz-case|emit-protocol-report|emit-triage-report|parse-(?:asan|msan|tsan|ubsan|valgrind))(?![\w-])",  # image command
     rf"images/{NAME}",                                    # these folders are gone
+    r"images/(?:secrets|osv-scanner|image-scanner|sbom)(?![\w-])",  # now in images/scanners/
+    r"Dockerfile\.(?:rocky8|reader)",                     # every image's recipe is Dockerfile
     rf"\bimage ['\"\\]*{NAME}",                           # $(image NAME) in the smoke driver
     rf"(?:\bmake|\$\(MAKE\))(?: [\w./$(){{}}=:-]+)* {NAME}",  # Make target, after any options
     rf"^\.PHONY:.*(?<![\w-]){NAME}",                      # Make list
@@ -137,6 +139,8 @@ def test_no_tracked_file_builds_or_runs_a_retired_image():
     ("examples/x.sh", "for image in base search; do\n"),
     ("ci.yml", "- images/base/**\n"),
     ("ci.yml", "- images/base/Dockerfile.rocky8\n"),
+    ("x.sh", "install images/secrets/run-secrets.sh x\n"),
+    ("x.sh", "docker build -f images/frontend-browser/Dockerfile.rocky8 .\n"),
     ("x.sh", "docker build -f images/fuzzing/Dockerfile.rocky8 .\n"),
     ("examples/x.sh", "docker run spt start-target\n"),
     ("ci.yml", "- images/protocol-fuzzing/toy-target.py\n"),

@@ -12,9 +12,7 @@ on:
       - commands/native_tools.py
       - common/emit-artifact-manifest.py
       - examples/sample-multimodule-project/**
-      - images/native-rocky8/Dockerfile
-      - images/native-rocky8/templates/**
-      - images/native-rocky8/templates/**
+      - images/native-rocky8/**
 
 permissions: {}
 
