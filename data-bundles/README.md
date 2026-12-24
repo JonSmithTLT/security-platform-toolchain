@@ -41,9 +41,8 @@ make functional-smoke TAG=2026-04-25 DATA_DIR=data-bundles/sources
 ```
 
 `make data-fetch` runs every script under `data-bundles/fetch/`.
-`scripts/export-data-bundle.sh` also writes a source manifest, source
-checksums, full tar checksum, and split part checksums under
-`data-bundles/out/`.
+`make data-bundle` also writes a source manifest, source checksums and the
+tar checksum under `data-bundles/out/`.
 
 To publish a smaller update against a previous full bundle, keep that bundle's
 `spt-data-bundle-<BASE>.source-checksums.sha256` and run:
