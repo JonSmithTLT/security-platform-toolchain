@@ -5,6 +5,7 @@ import re
 import shutil
 import subprocess
 import sys
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -25,6 +26,9 @@ out=""; prev=""
 for arg in "$@"; do [ "$prev" = --report-path ] && out=$arg; prev=$arg; done
 report=$FAKE_REPORT
 if [ "$1" = git ] && [ -n "${FAKE_REPORT_GIT:-}" ]; then report=$FAKE_REPORT_GIT; fi
+case "$(pwd)" in
+    */plain) report=${FAKE_REPORT_PLAIN:-[]}; FAKE_STDERR=; FAKE_RC=0; [ "$report" = '[]' ] || FAKE_RC=42 ;;
+esac
 [ "$report" = none ] || printf '%s' "$report" > "$out"
 [ -z "${FAKE_NULS:-}" ] || printf '\000\000' >> "$out"
 [ -z "${FAKE_STDERR:-}" ] || echo "$FAKE_STDERR" >&2
@@ -153,6 +157,49 @@ def test_tool_names_are_checked_before_scanning(scan, tools, reason):
     assert proc.returncode == 20 and calls == []
     assert reason in job["reason"]
     assert "finding_count" not in job and "trufflehog_state" not in job
+
+
+BROTLI = '9:00PM ERR error="could not read file: brotli: PADDING_1" path='
+
+
+def test_text_files_named_like_archives_are_scanned(scan):
+    folder = scan.target / "my app"
+    folder.mkdir()
+    (folder / "main.browser.ts").write_text("token\n", encoding="utf-8")
+    (scan.target / "real.zip.old").write_bytes(b"PK\3\4\0\0")
+    found = HIT.replace("app.cfg", "0/my app/main_browser.ts")
+    proc, job, calls = scan(FAKE_STDERR=BROTLI + '"my app/main.browser.ts"', FAKE_REPORT_PLAIN=found)
+    assert proc.returncode == 10, proc.stderr
+    smoke.expect(job, status="failure", gitleaks_state="ran", gitleaks_dir_findings=1, finding_count=1)
+    assert [call.split("|")[0].rsplit("/", 1)[1] for call in calls] == ["target", "plain"]
+    (row,) = smoke.read(scan.out / "results/secrets/raw/gitleaks.json")
+    assert row["File"] == "my app/main.browser.ts"
+    # The ignore file of the folder names it by its own name.
+    (scan.target / ".gitleaksignore").write_text("my app/main.browser.ts:generic-api-key:3\n", encoding="utf-8")
+    proc, job, _ = scan(FAKE_REPORT_PLAIN=found)
+    assert proc.returncode == 0 and job["finding_count"] == 0
+
+
+@pytest.mark.parametrize("path", ["real.br", "lib.zip!main.browser.ts", "elsewhere.browser.ts"])
+def test_an_archive_that_cannot_be_read_is_not_a_clean_result(scan, path):
+    (scan.target / "main.browser.ts").write_text("x\n", encoding="utf-8")
+    (scan.target / "real.br").write_bytes(b"\0\1\2")
+    proc, job, _ = scan(FAKE_STDERR=BROTLI + path)
+    assert proc.returncode == 20 and "reported an error" in job["reason"]
+
+
+def test_a_text_file_named_like_an_archive_inside_one_is_not_a_clean_result(scan):
+    with zipfile.ZipFile(scan.target / "app.jar", "w") as jar:
+        jar.writestr("inner.zip", b"PK\3\4\0\0")
+        jar.writestr("token.py", "x\n")
+    proc, job, _ = scan()
+    assert proc.returncode == 0, job
+    with zipfile.ZipFile(scan.target / "app.jar", "a") as jar:
+        jar.writestr("web/main.browser.js", "x\n")
+    proc, job, _ = scan()
+    assert proc.returncode == 20 and "app.jar!web/main.browser.js" in job["reason"]
+    proc, _, _ = scan(SECRETS_MAX_ARCHIVE_DEPTH="0")
+    assert proc.returncode == 0
 
 
 def test_output_from_older_images_is_removed(scan):

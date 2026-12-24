@@ -179,7 +179,9 @@ def execute_preset(args, raw, log, report, result):
         build_dir = None
         compilers = {}
         steps = [
-            ("configure", ["cmake", "--preset", meta["configure_preset"]]),
+            # clang-tidy needs compile_commands.json, which CMake writes only when asked.
+            ("configure", ["cmake", "--preset", meta["configure_preset"],
+                           *(["-DCMAKE_EXPORT_COMPILE_COMMANDS=ON"] if args.with_analysis else [])]),
             ("build", ["cmake", "--build", "--preset", meta["build_preset"], "--parallel", "2"]),
             ("test", ["ctest", "--preset", meta["test_preset"], "--no-tests=error",
                       "--output-on-failure", "--output-junit", str(xml)]),

@@ -102,6 +102,18 @@ fixture_git "$findings" show HEAD~1:config/deploy.key > "$planted/deploy.key"
 [[ $(grep -cF -f "$planted/values" "$planted/deploy.key" "$planted/token.txt" | awk -F: '{n += $2} END {print n}') == 7 ]] \
     || fail "the leak search does not find the planted values"
 
+# Gitleaks takes these names for archives. It cannot read some, and skips others without a word.
+misnamed="$work/misnamed"
+mkdir -p "$misnamed/src app" "$misnamed/node_modules/x"
+names=("src app/main.browser.ts" log.gz.txt notes.zip.txt old.tar.md page.7z.html text.zst text.zip)
+for name in "${names[@]}" node_modules/x/x.browser.js; do cp "$planted/token.txt" "$misnamed/$name"; done
+tar -C "$planted" -czf "$misnamed/real.tar.gz" token.txt
+# In an archive, gitleaks skips the token that comes after such a name.
+packed="$work/packed"
+mkdir "$packed"
+echo x > "$work/notes.zip.txt"
+tar -czf "$packed/code.tar.gz" -C "$work" notes.zip.txt -C "$planted" token.txt
+
 empty="$work/empty"
 mkdir "$empty"
 hollow="$work/hollow"
@@ -185,6 +197,13 @@ jq -e '
 ' "$work/out/findings/results/secrets/raw/gitleaks.json" > /dev/null \
     || fail "findings: the raw report does not list the two planted secrets, redacted"
 echo "PASS findings: the raw report lists the token in the folder and the key in the history"
+
+run misnamed 10 "$misnamed" "$ran"' and .finding_count == 8'
+diff <(printf '%s\n' "${names[@]}" 'real.tar.gz!token.txt' | sort) \
+    <(jq -r '.[].File' "$work/out/misnamed/results/secrets/raw/gitleaks.json" | sort) \
+    || fail "misnamed: these are not the files with a planted token"
+
+run packed 20 "$packed" '.gitleaks_state == "error" and (.reason | test("code.tar.gz!notes.zip.txt"))'
 
 skipped='.gitleaks_dir_state == "skipped" and .gitleaks_git_state == "skipped" and (has("finding_count") | not)'
 run empty 20 "$empty" "$skipped"' and (.reason | test("target folder is empty"))'

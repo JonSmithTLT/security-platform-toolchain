@@ -104,6 +104,10 @@ The image writes no `tool-result.json`. The
   only checkouts you would run git in.
 - A clean result means no recognised keys or tokens. Ordinary passwords are
   often missed.
+- Archives are read, four deep. A text file in one whose name has `.br`, `.zip` or
+  a similar ending anywhere, such as `main.browser.js`, stops gitleaks from reading
+  the rest. Then the scan exits 20 and names the archive: unpack it and scan the
+  folder. This is checked in zip and tar files, but not in an archive within another.
 
 ## Policy
 
