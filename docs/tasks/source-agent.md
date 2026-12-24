@@ -115,7 +115,7 @@ async def inspect(commit, callee):
             text, = answer.content
             assert not answer.isError, text.text
             *rows, note = text.text.split("\n")
-            assert note.startswith(f"[spt-meter at {commit[:12]}. ")
+            assert note.startswith(f"[spt-meter at {commit}. ")
             return [row.split(":", 2) for row in rows], note
 
         first, note = await lookup(query="meter_report", limit=1)
