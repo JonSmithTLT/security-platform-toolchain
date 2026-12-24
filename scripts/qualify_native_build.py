@@ -412,6 +412,84 @@ def check_fuzz_build(runner, image=None):
     require_owner(project, runner.owner(DEVELOPER))
 
 
+RECORD_BUILD = r"""
+set -euo pipefail
+printf '%s\n' 'int one(void) { return ONE; }' > one.c
+printf '%s\n' 'extern "C" int one(void); int main() { return one() - 1; }' > main.cpp
+printf '%s\n\t%s\n' 'app: one.o main.o' 'g++ -o $@ $^' 'one.o: one.c' \
+    '/opt/rh/gcc-toolset-16/root/usr/bin/gcc -DONE=1 -c -o $@ $<' 'main.o: main.cpp' 'clang++ -c -o $@ $<' > Makefile
+record-compile-commands make -j2
+./app
+clang-tidy --quiet -p . -checks='-*,clang-analyzer-*' one.c main.cpp
+"""
+
+
+def check_compile_database(runner):
+    """A Make build has no compile database of its own. The recorded one must be good enough for clang-tidy."""
+    print("Checking record-compile-commands", flush=True)
+    project = runner.project("record", DEVELOPER)
+    require_success(runner.build(project, DEVELOPER, "bash", "-c", RECORD_BUILD, flags=HARDENED), "the recorded build")
+    rows = {row["file"]: row for row in json.loads((project / "compile_commands.json").read_bytes())}
+    require(rows.keys() == {"one.c", "main.cpp"} and "-DONE=1" in rows["one.c"]["arguments"]
+            and all(row["directory"] == str(project) for row in rows.values()), f"wrong compile database: {rows}")
+    require_owner(project, runner.owner(DEVELOPER))
+
+
+ANALYZE_BUILD = r"""
+set -euo pipefail
+mkdir src obj
+# Two files of the same name, which compile only with their own flags.
+printf '%s\n' 'int one(void) { return ONE; }' > util.c
+printf '%s\n' 'int two(int a) {' '  if (a > 5)' '    return 1;' '  return TWO;' '}' > src/util.c
+printf '%s\n' 'int one(void); int two(int); int main(void) { return one() + two(1) - 3; }' > main.c
+cat > run.sh <<'END'
+set -e
+$CC --coverage -DONE=1 -c util.c -o obj/one.o
+$CC --coverage -DTWO=2 -c src/util.c -o obj/two.o
+$CC --coverage -c main.c -o obj/main.o
+$CC --coverage obj/*.o -o obj/app
+obj/app
+END
+record-compile-commands sh -e run.sh
+"""
+
+
+def check_make_project(runner):
+    """A build by plain compiler commands, recorded and then checked by the two standalone jobs."""
+    for name, compiler in (("gcc8", "/usr/bin/gcc"), ("gcc16", "/opt/rh/gcc-toolset-16/root/usr/bin/gcc")):
+        print(f"Checking the jobs on a plain build with {name}", flush=True)
+        project = runner.project(f"plain-{name}", DEVELOPER)
+        mount = ("-v", f"{project}:/workspace:Z", "-w", "/workspace")
+        done = runner.container(None, [*runner.identity(DEVELOPER), *HARDENED, *mount, "-e", f"CC={compiler}"],
+                                "build", "--", "bash", "-c", ANALYZE_BUILD)
+        require_success(done, "the plain build")
+        reports = {}
+        for job in ("analyze-source", "collect-coverage"):
+            output = runner.project(f"plain-{name}-{job}", DEVELOPER)
+            done = runner.container(None, [*runner.identity(DEVELOPER), *HARDENED, "-v", f"{project}:/workspace:ro,Z",
+                                           "-v", f"{output}:/artifacts:Z", "-e", f"JOB_ID=plain-{job}"], job)
+            require_success(done, f"{job} after the plain build")
+            reports[job] = json.loads(done.stdout.splitlines()[-1])
+        require(reports["analyze-source"]["analysis"]["clang_tidy"] == "ran", "clang-tidy did not run")
+        coverage = reports["collect-coverage"]["coverage"]
+        done = runner.container(None, [*runner.identity(DEVELOPER), *HARDENED, "-v", f"{project}:/mnt:Z", "-w", "/mnt",
+                                       "-e", f"CC={compiler}"], "build", "--", "bash", "-c",
+                                "rm -r obj compile_commands.json; mkdir obj; record-compile-commands sh -e run.sh")
+        require_success(done, "the plain build at another path")
+        for job, reason in (("analyze-source", "names no file in /workspace"),
+                            ("collect-coverage", "3 sources were not found")):
+            results = runner.project(f"plain-{name}-moved-{job}", DEVELOPER)
+            done = runner.container(None, [*runner.identity(DEVELOPER), *HARDENED, "-v", f"{project}:/workspace:ro,Z",
+                                           "-v", f"{results}:/artifacts:Z", "-e", f"JOB_ID=moved-{job}"], job)
+            report = json.loads(done.stdout.splitlines()[-1])
+            if job == "collect-coverage" and name == "gcc8":  # GCC 8.5 does not record where it ran.
+                require(done.returncode == 0 and report["coverage"] == coverage, "a moved project has other coverage")
+            else:
+                require(done.returncode == 1 and reason in report["message"], f"{job} accepted other paths: {report}")
+        require((coverage["files"], coverage["lines_missed"], coverage["sources_not_found"]) == (3, 1, 0),
+                f"wrong coverage of the plain build: {coverage}")
+
+
 PREPARE_REPOSITORY = r"""
 set -euo pipefail
 dnf -y -q install dnf-plugins-core createrepo_c
@@ -606,6 +684,8 @@ def main():
             check_build_preset(runner)
             check_user_names(runner)
             check_fuzz_build(runner)
+            check_compile_database(runner)
+            check_make_project(runner)
             if not args.skip_project_image:
                 check_project_image(runner)
         finally:

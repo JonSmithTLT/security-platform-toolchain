@@ -117,8 +117,8 @@ The `secrets` job report must also show exit code 10, and every value in its
 report must be redacted. The `osv-scanner` job report must also show exit code
 10 and the one advisory of its fixture database. The `image-scanner` job report
 must also show exit code 10, a usable database, and a `finding_count` equal to
-the Grype matches, one of them for `requests` 2.31.0. The `secrets` and `c-cpp-analysis`
-fixtures can omit the separate tool result. The `normalizers` fixture
+the Grype matches, one of them for `requests` 2.31.0. The `secrets`
+fixture can omit the separate tool result. The `normalizers` fixture
 requires both the aggregate and Semgrep results. Use ordinary job mode for
 your own workload.
 

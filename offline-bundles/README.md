@@ -172,7 +172,7 @@ make functional-smoke \
 ```bash
 INTERNAL_REGISTRY=registry.internal.example.com:5000
 
-for img in base tools-base frontend-node-toolchain search c-cpp-analysis coverage-tools harness-builder protocol-fuzzing scanners; do
+for img in base tools-base frontend-node-toolchain search protocol-fuzzing scanners; do
     docker tag registry.internal/security-platform/spt-${img}:1.2.3 \
                ${INTERNAL_REGISTRY}/spt-${img}:1.2.3
     docker push ${INTERNAL_REGISTRY}/spt-${img}:1.2.3

@@ -33,6 +33,7 @@ on:
       - examples/qa/protocol/**
       - images/c-cpp-analysis/Dockerfile.rocky8
       - images/c-cpp-analysis/afl-gcc-fast.sh
+      - images/c-cpp-analysis/record-compile.c
       - images/c-cpp-analysis/templates-rocky8/**
       - images/fuzzing/Dockerfile.rocky8
       - images/harness-builder/templates/**

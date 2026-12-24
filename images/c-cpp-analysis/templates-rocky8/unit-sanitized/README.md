@@ -17,5 +17,4 @@ a replay would call those bugs fixed.
 Run the binary with `ASAN_OPTIONS=detect_leaks=0`, because a host
 can forbid the `ptrace` call that LeakSanitizer needs. The binary needs the `libasan` and `libubsan`
 runtimes, which the Rocky 8 Native and `qa-native` images both include.
-This template ships only in the Rocky 8 Native image, not the legacy
-`harness-builder` image.
+This template ships only in the Rocky 8 Native image.
