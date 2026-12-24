@@ -514,8 +514,20 @@ def summary(name):
     return " ".join(found[1].split())
 
 
+def place(link):
+    """A link of an image's page for a terminal: its text, and the file and section to open."""
+    text, target = link.groups()
+    if "://" in target:
+        return f"{text} ({target})"
+    path, _, section = target.partition("#")
+    if not path:
+        return text
+    where = (ROOT / check_docs.PAGES / path).resolve()
+    return f"{text} ({where}" + (f', section "{section.replace("-", " ")}")' if section else ")")
+
+
 def plain(markdown):
-    """Text of a page for a terminal: links become their text, table rows a list, and code is indented."""
+    """Text of a page for a terminal: links get their full path, table rows become a list, and code is indented."""
     lines, code = [], False
     rows = markdown.splitlines()
     for number, line in enumerate(rows):
@@ -529,7 +541,7 @@ def plain(markdown):
                 lines.append("- " + ": ".join(filter(None, (cell.strip() for cell in line.split("|")))))
         else:
             lines.append(line)
-    return re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", "\n".join(lines)).replace("**", "")
+    return re.sub(r"\[([^\]]+)\]\(([^)]+)\)", place, "\n".join(lines)).replace("**", "")
 
 
 def open_job(job):

@@ -269,3 +269,19 @@ def test_the_setup_starts_isolated_through_spt(tmp_path):
     done = subprocess.run([sys.executable, "-I", "-B", ROOT / "scripts/spt", "init", "--help"], cwd=tmp_path,
                           env={**os.environ, "HOME": str(tmp_path)}, capture_output=True, text=True)
     assert done.returncode == 0 and "--projects" in done.stdout
+
+
+def test_a_link_in_the_workspace_says_which_file_and_section_to_open():
+    text = first_run.plain("Copy [the\ntemplate](../../examples/qa/protocol/campaign_template.py), "
+                           "see [checks](../tasks/native-ci.md#run-one-job) or [here](#read-the-result).")
+    assert text == (f"Copy the\ntemplate ({ROOT}/examples/qa/protocol/campaign_template.py), "
+                    f'see checks ({ROOT}/docs/tasks/native-ci.md, section "run one job") or here.')
+
+
+def test_every_file_that_the_workspace_names_is_there():
+    for _, images, _ in first_run.JOBS.values():
+        for name in images:
+            text = first_run.plain(first_run.section(name, "Use it on your own work"))
+            assert "](" not in text, name
+            for path in first_run.re.findall(rf"\(({first_run.re.escape(str(ROOT))}[^,)]+)", text):
+                assert Path(path).is_file(), path

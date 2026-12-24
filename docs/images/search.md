@@ -91,7 +91,7 @@ a text to paste into the app, unless WSL has a `claude` command too.
 |---|---|
 | A Git repository | Clone it into `~/code`. Only what you committed is searched |
 | Documents | Put them in `~/spt-documents`, as Markdown, HTML or text |
-| A program | [Export it from Ghidra](ghidra-reader.md#use-it-on-your-own-work) into a folder in `~/spt-exports` |
+| A program | [Export it from Ghidra](ghidra-reader.md#use-it-on-your-own-work). The command there puts it in `~/spt-exports` |
 
 The server finds them by itself, small ones within about 15 seconds.
 
