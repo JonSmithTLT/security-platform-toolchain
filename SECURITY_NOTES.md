@@ -10,15 +10,15 @@ They hold public advisories, and those can contain:
 
 - proof-of-concept strings and exploit commands
 - webshell snippets and names of malware families
+- names of known malicious packages
 - suspicious file names, hashes, domains and URLs
 
 This is normal for such data. The databases hold no live malware, no real
 credentials and nothing of yours.
 
-They are the only part of SPT that you may need an approval for. The
-[testing pack](docs/tasks/testing-pack.md#the-part-that-needs-approval) keeps
-them in a folder of their own, so you can leave them out. Then
-`run-image-scanner` and `run-osv-scanner` do not work, and everything else does.
+The [testing pack](docs/tasks/testing-pack.md) keeps them in a folder of their
+own, so you can leave them out. Then `run-image-scanner` and `run-osv-scanner`
+do not work, and everything else does.
 
 ## Test files
 
