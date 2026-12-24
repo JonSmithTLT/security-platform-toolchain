@@ -212,7 +212,7 @@ def test_expected_failure_is_explicit(tmp_path, installed):
     assert accepted["producer_status"] == "failure" and accepted["receipt_checked"] is False
 
 
-@pytest.mark.parametrize("name", ["secrets", "osv-scanner", "normalizers", "c-cpp-analysis"])
+@pytest.mark.parametrize("name", ["secrets", "osv-scanner", "normalizers", "protocol-fuzzing"])
 def test_fixture_specific_coverage(tmp_path, installed, name):
     root = tmp_path / "incoming"
     job_id = f"functional-{name}"
@@ -232,7 +232,7 @@ def test_fixture_specific_coverage(tmp_path, installed, name):
         write(evidence, dict(schema_version="1.0.0", tool="semgrep", findings=[]))
         wrong = {**smoke.read(evidence), "tool": "unrelated"}
     else:
-        producer(root, job_id, name, primary=False)
+        producer(root, job_id, name)
         evidence = root / "job-report.json"
         wrong = {**smoke.read(evidence), "status": "failure"}
     installed("emit-artifact-manifest", root, job_id)
