@@ -451,7 +451,7 @@ def set_up(chosen, pack, load, build, data, servers):
         except (Problem, testing_pack.Problem) as exc:
             problems.append(f"{name} was not built. {exc}")
     if data:
-        heading("ADDING the vulnerability data, about 2 minutes")
+        heading("ADDING the vulnerability data, a few minutes")
         try:
             add_data(pack)
         except Problem as exc:
