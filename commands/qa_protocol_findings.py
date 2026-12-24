@@ -25,6 +25,7 @@ from collections.abc import Iterable, Iterator
 from pathlib import Path
 from typing import Any
 
+import qa_protocol_memory
 import qa_tools
 
 # Caps of one job. Past MAX_FINDINGS, further failures of other kinds or in other places are counted in one
@@ -57,13 +58,17 @@ FAILURE_CALLS = {"log_fail", "BoofuzzFailure"}
 # How a target ended while SPT ran its container, and what the traffic says about the cause (checked_end).
 # in_flight: one case was unanswered. silent: several were. later: the traffic does not name one. since_check: the state
 # check that found the damage had its last good answer before first_case.
-END_BASES = ("in_flight", "silent", "later", "since_check")
+END_BASES = ("in_flight", "silent", "later", "since_check", "by_memory")
 NOT_ANSWERING_RULE = "target-not-answering"
 _END_RULE_RE = re.compile(r"target-(?:died-(?:sig[a-z0-9]{1,12}|exit-[0-9]{1,3}|out-of-memory)|exited|not-answering"
-                          r"|state-(?:changed|silent)-[a-z0-9]+(?:-[a-z0-9]+)*)")
+                          r"|state-(?:changed|silent)-[a-z0-9]+(?:-[a-z0-9]+)*|huge-allocation)")
 # A target that lives, but gives a wrong answer or none to a known-good request (qa_protocol_state.py), by the name of the check.
 STATE_CHANGED_RULE, STATE_SILENT_RULE = "target-state-changed-", "target-state-silent-"
 STATE_RULES = (STATE_CHANGED_RULE, STATE_SILENT_RULE)
+# A target that took a lot of memory while a few cases ran (qa_protocol_memory.py). CWE-789 is memory allocation with excessive size value.
+MEMORY_RULE, MEMORY_CWE = "target-huge-allocation", ["CWE-789"]
+# After one of these the target still ran.
+LIVE_RULES = (*STATE_RULES, MEMORY_RULE)
 # What an untouched target did: it kept its answer, or it gave the wrong one too, or there was no time to ask one.
 UNTOUCHED = ("kept", "same_damage", "not_compared")
 # Ends that need not be the target's own fault: another program sent the signal, or the target just left.
@@ -178,6 +183,7 @@ def end_words(rule_id: str) -> str:
         "exited": "the target ended by itself with exit code 0",
         "not-answering": "the target no longer answered",
         "out-of-memory": "the target ran out of memory and was killed",
+        "huge-allocation": "one input makes the target allocate a lot of memory",
     }.get(kind) or "the target died: " + (kind.upper() if kind.startswith("sig") else kind.replace("-", " code "))
 
 
@@ -193,6 +199,9 @@ def checked_end(value: Any) -> dict[str, Any]:
     unread_after: only for UDP, true when the target did not read all that came after first_case.
     For a state check also: untouched, what a new target answered, untouched_seconds, for how long that was watched, age_seconds,
     how old the target was, and also, the other checks that it answered wrongly.
+    For a jump of its memory also: untouched, untouched_seconds and age_seconds as above, used_mb, reserved_mb, limit_mb, grew_seconds, and
+    same_field, whether all cases that can be the cause changed the same fields, and normal_tried, whether their messages were sent
+    with nothing in them fuzzed too.
     """
     if not (isinstance(value, dict) and isinstance(value.get("rule_id"), str) and _END_RULE_RE.fullmatch(value["rule_id"])
             and value.get("basis") in END_BASES and value.get("clean_start") in START_STATES
@@ -203,6 +212,12 @@ def checked_end(value: Any) -> dict[str, Any]:
         raise ValueError("the end of a target is malformed")
     if value["rule_id"].startswith(STATE_RULES) != (value["basis"] == "since_check"):
         raise ValueError("the end of a target has the wrong basis")
+    if (value["rule_id"] == MEMORY_RULE) != (value["basis"] == "by_memory") or (value["basis"] == "by_memory" and not (
+            value.get("untouched") in ("kept", "not_compared") and isinstance(value.get("same_field"), bool) and isinstance(value.get("normal_tried"), bool)
+            and all(_is_count(value.get(name)) for name in ("used_mb", "reserved_mb", "limit_mb"))
+            and all(isinstance(value.get(name), (int, float)) and value[name] >= 0
+                    for name in ("untouched_seconds", "age_seconds", "grew_seconds")))):
+        raise ValueError("the growth of a target's memory is malformed")
     if value["basis"] == "since_check" and not (
             value.get("untouched") in UNTOUCHED and isinstance(value.get("also"), list)
             and all(isinstance(name, str) and _SIGNAL_NAME_RE.fullmatch(name) for name in value["also"])
@@ -213,7 +228,8 @@ def checked_end(value: Any) -> dict[str, Any]:
 
 def names_case(end: dict[str, Any]) -> bool:
     """Whether the traffic leaves one case that the end can be named by."""
-    return bool(end["basis"] == "in_flight" or (end["basis"] == "since_check" and end["first_case"] == end["last_case"]))
+    return bool(end["basis"] == "in_flight" or (end["basis"] in ("since_check", "by_memory") and end["first_case"] == end["last_case"])
+                or (end["basis"] == "by_memory" and end["same_field"]))
 
 
 def classify(description: str, literals: tuple[str, ...]) -> tuple[str, str]:
@@ -548,6 +564,16 @@ def _end_message(end: dict[str, Any], earlier_job: bool) -> str:
         if end["also"]:
             cause += f" The answers to these state checks were wrong too: {', '.join(end['also'])}."
         cause += f" {'That job' if earlier_job else 'This job'}'s raw/boofuzz-results/state-answers.jsonl has the right and the wrong answer."
+    elif end["basis"] == "by_memory":
+        cause = qa_protocol_memory.words(end["used_mb"] << 10, end["reserved_mb"] << 10) + (
+            f" while {first} ran. The cause is this case, or an earlier one with a late effect." if first == last else
+            f" while the cases {first} to {last} ran. The cause is likely one of them. A replay of this finding says which.")
+        cause += (f" A target without these cases did not do that within {end['untouched_seconds']:g} s. This one was {end['age_seconds']:g} s old."
+                  if end["untouched"] == "kept" else
+                  " It was not compared with a new target, because there was no time. So the target may do this by itself.")
+        if end["untouched"] == "kept" and not end["normal_tried"]:
+            cause += " The same message with nothing in it fuzzed was not tried, so it may need as much."
+        cause += f" The limit is {end['limit_mb']} MiB asked for, or a quarter of that used (--target-memory-mb)."
     elif not end["cases_since_start"]:
         cause = "No case was sent since this start of the target, so the target ended for another reason."
     else:
@@ -562,22 +588,23 @@ def _end_finding(finding: dict[str, Any], group: dict[str, Any], end: dict[str, 
     """The finding of a target's end, from the one that a failed check would give."""
     count, first = group["occurrences"], group["example_cases"][0]
     title, silent = group["check"][0].upper() + group["check"][1:], group["rule_id"] == NOT_ANSWERING_RULE
-    state = group["rule_id"].startswith(STATE_RULES)
+    state, memory = group["rule_id"].startswith(STATE_RULES), group["rule_id"] == MEMORY_RULE
     # An untouched target that was watched for less time than this one lived can still change its answer later.
-    unsure = state and (end["untouched"] != "kept" or end["untouched_seconds"] + 1 < end["age_seconds"])
+    unsure = (state or memory) and (end["untouched"] != "kept" or (memory and not end["normal_tried"]) or end["untouched_seconds"] + 1 < end["age_seconds"])
     finding.update(
         title=title,
         severity="medium" if state or group["rule_id"] in _MILD_ENDS else "high",
         # An engine says that the target ended. Which case did it is a conclusion.
-        confidence="low" if silent or unsure else "medium" if state or end["basis"] == "in_flight" else "high",
+        confidence="low" if silent or unsure else "medium" if state or memory or end["basis"] == "in_flight" else "high",
         message=f"{title} ({count} time{'s' if count > 1 else ''})."
-        + (" SPT replaced it with a new one." if silent or (state and end["untouched"] != "not_compared") else "")
+        + (" SPT replaced it with a new one." if silent or ((state or memory) and end["untouched"] != "not_compared") else "")
         + (" SPT did not send the signal." if group["rule_id"] in _SENT_SIGNALS else "")
         + (f" {where}." if names_case(end) else "")
         + f" The first time, the last case that the target got was {first['id']} {first['name']}. "
         f"{_end_message(end, earlier_job)} This is a lead: nothing was replayed. "
         f"{_where_the_bytes_are(first.get('evidence'), earlier_job)}",
         attribution={name: value for name, value in end.items() if name not in ("rule_id", "last_name")},
+        **({"cwe": MEMORY_CWE} if memory else {}),
     )
     return finding
 
@@ -941,7 +968,8 @@ class SignalReport:
         """
         for finding in findings:
             start = finding.get("attribution", {}).get("start")
-            if start is None or "carried_from" in finding or finding["attribution"]["basis"] not in END_BASES:
+            if start is None or "carried_from" in finding or finding["attribution"]["basis"] not in END_BASES \
+                    or finding["rule_id"] == MEMORY_RULE:  # that target lived on, and its end can be the work of a later case
                 continue
             said = [{"name": name, "count": facts["count"], "file": f"raw/target/{marked_name(start)}" if facts["line"] else "",
                      "line": facts["line"]} for name, facts in sorted(self._at_end.get(start, {}).items()) if name not in self._routine]

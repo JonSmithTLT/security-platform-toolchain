@@ -16,7 +16,7 @@ import pytest
 
 from commands.ghidra_reader import research, research_find, research_routes, responses, service
 from commands.ghidra_reader.session import Reader
-from test_reader_research import running
+from test_reader_research import refused, running
 from test_reader_research_limits import Bench, block, elsewhere, function, no_endless_call, reasons  # noqa: F401
 
 
@@ -705,7 +705,7 @@ def test_bad_input_of_find_function_is_refused(change, monkeypatch):
     async def work(reader, lab):
         handles = await opened(reader, lab)
         result = await reader.dispatch("find_function", {"program_ids": [handles["blue"]], "query": "a", **change})
-        assert result["error"] == {"code": "INVALID_ARGUMENT", "session": "open"}
+        assert refused(result)
         result = await reader.dispatch("find_function", {"program_ids": [handles["blue"], "gone"], "query": "a"})
         assert result["error"] == {"code": "UNKNOWN_PROGRAM", "session": "open"}
     running(work, shelf(monkeypatch, blue=BLUE))

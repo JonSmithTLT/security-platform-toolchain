@@ -115,6 +115,13 @@ def sample(monkeypatch):
     return use
 
 
+def refused(result):
+    """Say if a call was refused for its input, with a hint and with the session still open."""
+    error = dict(result["error"])
+    hints = {key: error.pop(key) for key in ("argument", "arguments") if key in error}
+    return error == {"code": "INVALID_ARGUMENT", "session": "open"} and len(hints) < 2
+
+
 def running(work, lab=None, **options):
     """Run one session of the server, and always close it."""
     async def run():
@@ -351,6 +358,20 @@ def test_more_is_a_call_that_works_until_the_rows_change(sample):
     running(work)
 
 
+def test_a_refused_call_says_which_argument_is_wrong(sample):
+    names = list(research.input_schema("find_sample")["properties"])
+    for arguments, hint in (
+            ({"program_ids": ["x"], "name": "main"}, {"arguments": names}), ({}, {"arguments": names}),
+            ({"program_ids": ["x"], "text": 1}, {"argument": "text"}),
+            ({"program_ids": [], "text": "a"}, {"argument": "program_ids"})):
+        assert research.wrong("find_sample", arguments) == hint
+        # The hint fits the schema of the reply, and it does not repeat the caller's own name.
+        reply = research.failure("find_sample", error="INVALID_ARGUMENT", session="open", **hint)
+        assert "main" not in json.dumps(reply)
+    # A value of the right form can still be wrong for the program.
+    assert research.wrong("find_sample", {"program_ids": ["x"], "text": "a"}) == {}
+
+
 def test_bad_input_and_unknown_handles_keep_the_session(sample):
     async def work(reader, lab):
         assert (await ask(reader, ["gone"]))["error"] == {"code": "UNKNOWN_PROGRAM", "session": "open"}
@@ -362,7 +383,7 @@ def test_bad_input_and_unknown_handles_keep_the_session(sample):
                           {"program_ids": [handle], "text": "x", "cursor": "1"},
                           {"program_ids": [handle], "text": "x", "limit": 1}):
             result = await reader.dispatch("find_sample", arguments)
-            assert result["error"] == {"code": "INVALID_ARGUMENT", "session": "open"}
+            assert refused(result)
         assert (await ask(reader, [handle]))["status"] == "ok"
     running(work)
 

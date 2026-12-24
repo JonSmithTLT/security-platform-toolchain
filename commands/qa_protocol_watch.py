@@ -6,6 +6,7 @@ that the target ended or no longer answers, says which cases can be the cause, a
 
 from __future__ import annotations
 
+import itertools
 import os
 import shutil
 import time
@@ -16,6 +17,7 @@ from typing import Any
 import qa_protocol_findings
 import qa_protocol_handshake as handshake
 import qa_protocol_hangs
+import qa_protocol_memory
 import qa_protocol_record
 import qa_protocol_state
 import qa_tools
@@ -47,6 +49,7 @@ LATER_STEPS = 6
 DEFAULT_RESET_SECONDS = 600
 RESET_PER_START_SECOND = 20
 POLL_SECONDS = 0.01
+MAX_PATHS = 10_000  # messages of a campaign that are looked through for one
 CASE_TIME_SECONDS = 1.0
 # Of the cases since the last answer. The first ones are those that can be blamed.
 MAX_SILENT_PORTS = 10_000
@@ -154,6 +157,10 @@ class TargetClient:
             "TARGET_START_FAILED", f"The target container did not start{f' in {tries} tries' if tries > 1 else ''}: {problem}. "
             "See raw/target/ for its output" + (f". It keeps data that a reset does not touch: {', '.join(map(str, kept))}" if kept else ""))
 
+    def memory(self, limit_mb: int, window: float = qa_protocol_memory.WINDOW_SECONDS) -> qa_protocol_memory.Watch:
+        """What the host command reads of the target's memory."""
+        return qa_protocol_memory.Watch(self._runner / handshake.MEMORY_NAME, limit_mb, window)
+
     def check_end(self, cancelled: Callable[[], bool]) -> None:
         """Have the host command ask the engine whether the target still runs. The next state says it."""
         self._ask("check", "not_answering", RESET_LIMIT_SECONDS, cancelled)
@@ -239,8 +246,10 @@ class TargetClient:
     def sentence(self) -> str:
         """The same for a person, after the session."""
         facts = self.summary()
+        memory = facts.get("memory", {})
         ends = ", ".join(f"{count} times {rule.removeprefix('target-')}" for rule, count in facts.get("ends", {}).items())
         return (f"{facts.get('starts', 0)} starts, ended by itself: {ends or 'never'}"
+                + (f"; its memory could not be read in {memory['starts_unread']} of them ({memory['unread']})" if memory.get("starts_unread") else "")
                 + ("; its stop was not confirmed" if self.stopped == "not_confirmed" else ""))
 
     def copy_evidence(self, directory: Path) -> str:
@@ -328,12 +337,22 @@ class TargetWatch:
         # The values that hang the target, over all jobs of the campaign. None: --target-signal-off hang-skip.
         doc = store.doc.get("hangs") if store is not None else None
         self.hangs = None if handshake.HANG_SKIP in state["container"]["signals"].get("off", []) else qa_protocol_hangs.HangRule(doc)
+        limit = self._settings.get("memory_mb", 0)
+        self.memory = client.memory(limit) if limit else None
+        self.judge = qa_protocol_memory.Judge(limit)
+        # Linux keeps the highest values of a process, so after a jump of this target a smaller one would not be seen.
+        self._masked = self._jumped = False
+        # Gives the campaign's own messages with nothing in them fuzzed (qa_protocol._normal_messages).
+        self.normal: Callable[[], Iterable[tuple[str, Callable[[], bool | None]]]] | None = None
         self.cases_skipped = 0
         self._hangs_in_row = self._answered_since = 0
         self._new_target(state["start"], state["container"]["start_state"], 0.0)
 
     def _new_target(self, start: int, clean: str, seconds: float) -> None:
         self._start = start
+        self._masked = self._jumped = False
+        if self.memory is not None:
+            self.memory.new_target(start)
         self._clean = clean
         every = self._settings["reset_seconds"]
         self._every = max(DEFAULT_RESET_SECONDS, RESET_PER_START_SECOND * seconds) if every is None else every
@@ -376,6 +395,7 @@ class TargetWatch:
 
         normal: the campaign's own messages, unchanged (qa_protocol_state.Checks.first)."""
         if self.checks is None:
+            self._memory_ready()
             return
         try:
             self.checks.first(normal, seconds, self._stopping)
@@ -388,6 +408,7 @@ class TargetWatch:
             raise qa_tools.QAToolError("TARGET_ENDED_EARLY", f"{qa_protocol_findings.end_words(end_of(state['end'])[0])}, before the first case. "
                                        f"SPT noticed it when it asked the state checks: {exc}") from exc
         self._proved_alive()
+        self._memory_ready()
 
     def install(self) -> None:
         """Take the places in boofuzz's Session where a case starts, was sent, and where it restarts its target."""
@@ -413,6 +434,8 @@ class TargetWatch:
             self._silent_cases += 1
             if self.checks is not None:
                 self.checks.sent(case)
+            if self.memory is not None:
+                self.memory.sent(case, self._sent_at)
             port = self._client_port()
             for own in (qa_protocol_state.OWN_PORTS, self._old_ports):
                 own.discard(port)  # the kernel gives a port again
@@ -443,6 +466,8 @@ class TargetWatch:
             self._answered_case = case
             self._answered_since += 1
         self._cases_answered = True
+        if self.memory is not None and self._last is not None and self._last[0] == case[0]:  # else its own message comes later
+            self.memory.answered()
         self._heard()
 
     def _proved_alive(self) -> None:
@@ -480,6 +505,8 @@ class TargetWatch:
                     self._client.check_runner()
                     self._look = now + 1
                 self._follow()  # before a state check is sent, which would hide what was read
+                self._watch_memory()
+                now = time.monotonic()
                 if self.checks is not None and not self._ended and not self._mute and not self._leaving:
                     self._ask(self.checks.due(self._suspect))
                     now, before = time.monotonic(), now
@@ -502,11 +529,14 @@ class TargetWatch:
             if not self._stopping():
                 if self._ended:
                     self._replace(self._ended)
-                elif self._every and self._cases and not self._late and now - self._since >= self._every:
-                    since = self._start
+                elif self._cases and not self._late and (self._masked and self.judge.worth_a_target()
+                                                         or self._every and now - self._since >= self._every):
+                    since, masked = self._start, self._masked
                     self._ask_before_it_goes()
                     if self._start == since:  # else a wrong answer had it replaced already
-                        self._replace(self._ended or "schedule")
+                        self._replace(self._ended or ("memory_jump" if masked else "schedule"))
+                    if masked:
+                        self.judge.spent(time.monotonic() - now)
             self._no_connect_since = 0.0
             return run(*args, **kwargs)
 
@@ -730,6 +760,8 @@ class TargetWatch:
         if self._idle_ends >= IDLE_ENDS:
             raise qa_tools.QAToolError("TARGET_START_FAILED", f"The target container ended {self._idle_ends} times in a row "
                                        "after its port had answered and before it got a case. See raw/target/ for its output")
+        if self._tracker.case_open:
+            self._watch_memory(last=True)
         began = time.monotonic()
         start = self._client.start(why, self._port)
         assert start is not None
@@ -741,6 +773,7 @@ class TargetWatch:
             self._asking = time.monotonic() - self._last_byte
             if self.checks.active():
                 self._proved_alive()
+        self._memory_ready()
 
     def _count_previous(self) -> None:
         """Count the end of the last target if it ended just before SPT could replace it."""
@@ -833,6 +866,7 @@ class TargetWatch:
                 tape.play(self._store)
             if checks.active():
                 self._proved_alive()
+            self._memory_ready()
 
     def _count_damage(self, wrong: dict[str, tuple[str, Any]], before: dict[str, tuple[Any, int]],
                       results: dict[str, tuple[str, float]], age: float) -> None:
@@ -861,6 +895,18 @@ class TargetWatch:
 
     def finish(self, stopped: bool) -> None:
         """Ask once more at the end of the session, for the cases since the last time."""
+        if self.memory is not None and self._cases:
+            if not stopped:
+                self.memory.fresh(self._stopping)
+            try:
+                self._watch_memory(last=stopped)
+            except qa_tools.QAToolError as exc:
+                if exc.code != "TARGET_START_FAILED":
+                    raise
+                self._tracker.ended_start = self._client.state()["start"]  # it got no case, so its end is not the work of one
+                # No case is left, so this target was only for the comparison, and the finding says that there was none.
+                print(f"--- no new target to compare the memory with: {exc} ---", flush=True)
+                return
         if self._ended or not self._cases:
             return
         if not stopped:
@@ -880,3 +926,156 @@ class TargetWatch:
             hangs = self._mute
         if hangs and not self._ended and not self._stopping():
             self._count_silence()
+
+    # ---- its memory ----
+
+    def _memory_ready(self) -> None:
+        """What the target took until now was not the work of a case."""
+        if self.memory is not None and not self._ended:
+            self.memory.ready(self._stopping)
+
+    def _watch_memory(self, last: bool = False) -> None:
+        """Did the target's memory jump while the last cases ran? last: there is no time for a new target."""
+        if self.memory is None:
+            return
+        try:
+            jump = self.memory.look()
+        except (ValueError, OSError) as exc:
+            print(f"--- the target's memory is no longer watched: {type(exc).__name__}: {exc} ---", flush=True)
+            self.memory = None
+            return
+        facts = self.judge.facts
+        if jump is None:
+            if not self._jumped:
+                self.judge.lived(self.memory.age())
+            return
+        self._jumped = True
+        if not jump.cases:
+            return
+        if self.judge.own(jump):
+            facts["by_itself"] += 1
+        elif self.judge.is_normal(jump):
+            facts["like_normal"] += 1
+        elif last or self._ended or self._leaving or self._stopping() or not self.judge.worth_a_target():
+            self._count_jump(jump, "not_compared", 0.0)
+            self._masked = True
+        else:
+            self._compare_jump(jump)
+
+    def _compare_jump(self, jump: qa_protocol_memory.Jump) -> None:
+        """See whether a new target does the same without a case or with a good message, count the jump if not, and go on with the
+        new target: the old one can keep the memory, and then a second jump would hide."""
+        assert self.memory is not None
+        began, start, tape, result, seconds = time.monotonic(), None, qa_protocol_state.Tape(), "not_compared", 0.0
+        alone, window = self.judge.alone, self.memory.window
+        if self.checks is not None:
+            # The last chance to see other damage of this target. It is not compared, because that needs new targets of its own.
+            self._ask(self.checks.due(True), last=True)
+        self._leaving = True  # until there is a new target
+        try:
+            start = self._client.start("memory_jump", self._port, cancelled=self._stopping)
+            if start is not None:
+                born = time.monotonic()
+                self._count_previous()
+                self.memory.new_target(start["container_start"])
+                self.memory.ready(self._stopping)
+                result, seconds = self._grows_alone(jump)
+                if result == "kept" and self.judge.untried(jump):
+                    self._try_normal(jump, tape)
+        finally:  # also when no new target starts
+            self.memory.window = window
+            if result == "by_itself":
+                self.judge.facts["by_itself"] += 1
+            elif self.judge.is_normal(jump):
+                self.judge.facts["like_normal"] += 1
+            else:
+                self._count_jump(jump, result, seconds)
+        if start is not None:
+            self._adopt("memory_jump", start, born - began, born)
+            self._jumped = self.judge.alone > alone
+            if self._store is not None:
+                tape.play(self._store)
+            if self.checks is not None:
+                qa_protocol_state.OWN_PORTS.clear()
+                self.checks.fresh()
+                if self.checks.active():
+                    self._proved_alive()
+            self._memory_ready()
+        self.judge.spent(time.monotonic() - began)
+
+    def _grows_alone(self, found: qa_protocol_memory.Jump) -> tuple[str, float]:
+        """What a target without a case did, and for how long that is known."""
+        assert self.memory is not None
+        wait, jumps = self.judge.idle_seconds(found.age), []  # type: float, list[qa_protocol_memory.Jump]
+        if not wait:
+            return "kept", self.judge.calm
+        # As the growth of one case can take long, that of this target may too.
+        self.memory.window = max(qa_protocol_memory.WINDOW_SECONDS, 2 * found.seconds)
+        while self.memory.age() < wait:
+            jump = self.memory.look()
+            if jump is not None:
+                jumps.append(jump)
+                self.judge.grew_alone(qa_protocol_memory.joined(jumps)[-1])
+                if self.judge.own(found):
+                    return "by_itself", 0.0
+            if self._stopping() or not self.memory.current():
+                return "not_compared", 0.0
+            time.sleep(10 * POLL_SECONDS)
+        if not jumps:
+            self.judge.lived(wait)
+        return "kept", wait
+
+    def _try_normal(self, found: qa_protocol_memory.Jump, tape: qa_protocol_state.Tape) -> None:
+        """Send the campaign's own messages, unchanged, and note how much memory the target needs for one. Those of the
+        jump come first, and are watched for as long as it took. The others come only the first time."""
+        wanted = self.judge.untried(found)
+        patience = min(max(qa_protocol_memory.WINDOW_SECONDS, found.seconds), qa_protocol_memory.NORMAL_SECONDS / (len(wanted) + 1))
+        assert self.memory is not None
+        if self.normal is None or getattr(self._session, "_reuse_target_connection", False):
+            return
+        connection = self._session.targets[0]._target_connection
+        recorded = type(connection) is qa_protocol_record.RecordingConnection
+        store, used, reserved, began = connection._spt_store if recorded else None, 0, 0, time.monotonic()
+        tried: list[str] = []
+        # boofuzz keeps the message that it fuzzes there, and going through the messages changes it.
+        node = getattr(self._session, "fuzz_node", None)
+        try:
+            if recorded:  # the segment that these belong to begins later
+                connection._spt_store = tape
+            messages = list(itertools.islice(self.normal(), MAX_PATHS))
+            first = [item for item in messages if item[0] in wanted]
+            if self.judge.facts["normal_used_mb"] is None:
+                first += [item for item in messages if item[0] not in wanted][:qa_protocol_memory.MAX_NORMAL]
+            for path, send in first:
+                self.memory.ready()
+                if send() is False or not self.memory.fresh(self._stopping):
+                    if not self.memory.current() or self._stopping():
+                        break
+                    continue  # it did not get there
+                until = time.monotonic() + (patience if path in wanted else 0.0)
+                while time.monotonic() < until and self.memory.current() and not self._stopping():
+                    time.sleep(POLL_SECONDS)
+                grown = self.memory.grown()
+                used, reserved = max(used, grown[0]), max(reserved, grown[1])
+                tried.append(path)
+                if time.monotonic() - began >= qa_protocol_memory.NORMAL_SECONDS or self._stopping():
+                    break
+        finally:
+            self._session.fuzz_node = node
+            if recorded:
+                connection._spt_store = store
+        self.judge.normal(tried, used, reserved)
+
+    def _count_jump(self, jump: qa_protocol_memory.Jump, result: str, seconds: float) -> None:
+        facts, end = self.judge.facts, self.seen()
+        facts["jumps"] += 1
+        facts["not_compared"] += result == "not_compared"
+        (first, _), (last, name) = jump.cases[0], jump.cases[-1]
+        fields = {qa_protocol_findings.parse_case_name(case) for _, case in jump.cases}
+        self._client.note_time("case", self._start, last)
+        self._tracker.target_ended({
+            **end, "first_case": first, "last_case": last, "last_name": name[: self._tracker.NAME_CHARS], "rule_id": qa_protocol_findings.MEMORY_RULE,
+            "exit_code": None, "basis": "by_memory", "untouched": result, "untouched_seconds": round(seconds, 1), "age_seconds": round(jump.age, 1),
+            "used_mb": jump.used >> 10, "reserved_mb": jump.reserved >> 10, "limit_mb": facts["limit_mb"],
+            "grew_seconds": round(jump.seconds, 3), "same_field": len(fields) == 1,
+            "normal_tried": not self.judge.untried(jump)})
