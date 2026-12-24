@@ -121,9 +121,34 @@ USER 1001:1001
 docker build --network=none --build-context site-repos="$HOME/spt-pack/rebuild/site-repos" -t my-build:1 .
 ```
 
-`ls ~/spt-pack/rebuild/site-repos/packages` shows what you can install. For
-anything else, put the `.repo` files of your site's own mirror in a folder and
-give that as `site-repos`: see `docs/tasks/offline-image-maintenance.md`.
+`ls ~/spt-pack/rebuild/site-repos/packages` shows what you can install this way.
+
+**If your site has a Rocky 8 mirror**, add it to the same folder. Copy only the
+`.repo` file of the mirror, and see what it has:
+
+```bash
+repos="$HOME/spt-pack/rebuild/site-repos"
+cp /etc/yum.repos.d/YOUR-MIRROR.repo "$repos"/
+sitednf() {
+    docker run --rm --user 0:0 --entrypoint dnf -v "$repos:/run/site-repos:ro" \
+        registry.internal/security-platform/spt-native-rocky8:latest --setopt=reposdir=/run/site-repos "$@"
+}
+sitednf repolist
+sitednf list cjson-devel
+sitednf provides '*/cJSON.h'
+```
+
+`repolist` must show `spt-pack` and the mirror's BaseOS and AppStream. Many
+`-devel` packages are in PowerTools, and some, such as `cjson-devel`, are only in
+EPEL, so look for those two as well. `list` answers for one package, and
+`provides` finds the package that has a file. Then build as above, but without
+`--network=none`.
+
+| If | Do this |
+|---|---|
+| PowerTools or EPEL is not in `repolist` | Look in the `.repo` file: it can be there with `enabled=0`. Otherwise ask who runs the mirror to add it |
+| dnf reports a certificate or a key | Put the site's CA file or the key, such as EPEL's, in the same folder, and name it by its path under `/run/site-repos`: see `docs/tasks/offline-image-maintenance.md` |
+| No repository has the package | Put the library's source in your project and build it in the project image, or bring the package in the next pack with `--extra-rpm` if Rocky has it |
 
 **Rebuild an image from its recipe**, in `~/spt`:
 
