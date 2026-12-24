@@ -19,7 +19,7 @@ To build the app first, take [frontend-node-toolchain](frontend-node-toolchain.m
 
 ## Get it
 
-From the testing pack, in the pack's folder. The first run needs both images:
+From the [testing pack](../tasks/testing-pack.md), in the pack's folder. The first run needs both images:
 
 ```bash
 bash spt-pack.sh load frontend-browser frontend-node-toolchain

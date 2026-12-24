@@ -21,7 +21,7 @@ To run the fuzzing itself, take `qa-native`.
 
 ## Get it
 
-From the testing pack, in the pack's folder:
+From the [testing pack](../tasks/testing-pack.md), in the pack's folder:
 
 ```bash
 bash spt-pack.sh load native-rocky8

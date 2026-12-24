@@ -24,7 +24,7 @@ For bugs in your own C or C++ code, take [native-rocky8](native-rocky8.md).
 
 ## Get it
 
-From the testing pack, in the pack's folder:
+From the [testing pack](../tasks/testing-pack.md), in the pack's folder:
 
 ```bash
 bash spt-pack.sh load scanners

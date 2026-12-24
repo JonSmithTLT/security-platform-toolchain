@@ -20,7 +20,7 @@ To test the app in Chromium and Firefox, take [frontend-browser](frontend-browse
 
 ## Get it
 
-From the testing pack, in the pack's folder:
+From the [testing pack](../tasks/testing-pack.md), in the pack's folder:
 
 ```bash
 bash spt-pack.sh load frontend-node-toolchain
