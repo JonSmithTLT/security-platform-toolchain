@@ -17,7 +17,9 @@ explain `answer`, `unknown` and `more`. Open the program first with
 
 **Fields need types.** Without debug data, or types that somebody applied
 in Ghidra, there are no field names. `field_accesses` and `read_data` then
-take an address.
+take an address. For memory behind a pointer that a global holds, such as
+`g_state` of a program without types, see
+[below](#a-field-behind-a-pointer-without-types).
 
 ## Try them on the sample
 
@@ -116,6 +118,50 @@ in Ghidra, save and open the new revision. The tool reads x86-64 programs
 only, at most 400 functions for one question, and follows at most 32
 different addresses into one function. `unknown` has `match_limit` if it
 reached one of these limits.
+
+### A field behind a pointer without types
+
+A stripped program often keeps its state in memory from `malloc`, with one
+global that points to it. Ask for an offset behind that global. A name or
+an address both work, and `length` is the size of the field in bytes:
+
+```json
+{"program_id": "HANDLE", "field": "g_state->0x390", "length": 4}
+{"program_id": "HANDLE", "field": "0x161c48->0x10->0x8"}
+```
+
+The offset counts bytes. Ghidra's C often shows another number, because it
+counts elements: `*(int *)(g_state + 0x390)` and `piVar1[0xe4]` are the
+same place if `piVar1` is an `int *`.
+
+If you do not know the offset, ask for the accesses of the pointer. Those
+behind it have a path such as `g_state->0x18`.
+
+- `possible` means that the pointer or the offset is not certain on every
+  way through the function.
+- Memory that a function fills before it saves the pointer counts too, and
+  so do an argument that it saves there and a struct in its own frame,
+  such as the settings in `main`. Those rows are `possible`: the function
+  does not always save the pointer, and nothing says where a struct in a
+  frame ends.
+- Loops over memory and library functions such as `memset` can start
+  before the field and reach it. They are not rows. `unknown` counts them,
+  with `not_read`. It also counts the calls outside the program that get
+  such an address, with `helper_accesses_not_included`.
+- At most three pointers in a row are followed, and no list in which the
+  same offset leads on. For an array of pointers, ask for one element:
+  `g_table[2]->0x8`.
+- A helper that gets the address of a later field, such as a list node,
+  and goes back from it to an earlier field of the same struct has no row.
+- A very long function can be too much for the decompiler. `unknown` then
+  has its address. Read its instructions with `read_function` and
+  `"sections":["disassembly"]`.
+
+If a use seems to be missing and the program is
+[exported and indexed](program-search.md), search for the text that Ghidra's
+C has for it, with the quotes: `"DAT_004655b0 + 0x94"`. That finds functions
+that write the place in just this way, so it is a second look and not a full
+list.
 
 ## Find globals and fields
 
