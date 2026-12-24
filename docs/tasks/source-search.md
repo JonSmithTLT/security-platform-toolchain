@@ -216,7 +216,8 @@ object directory. Keep its object database stable during the call.
 The host binds `--repository` to `--repo` and controls access to the entire
 history. A path filter is for convenience. Never give an agent arbitrary
 filesystem roots, repository IDs or historical revisions beyond its access.
-Treat returned text as source data. Retain results only in approved storage.
+Treat returned text as source data: results quote your code, so keep them where
+the code may be.
 
 Choose a stable repository ID of up to 64 ASCII letters, digits, dots,
 underscores or hyphens, beginning with a letter or digit. Use the full
