@@ -132,6 +132,26 @@ jq -e 'any(.matches[]; .artifact.name == "requests" and .artifact.version == "2.
     || fail "findings: the raw report has no fixable match for requests 2.31.0"
 echo "PASS findings: requests 2.31.0 is in the matches, with a fix"
 
+# An image that docker save wrote, as it is checked on a machine without a network. Its one package is in a layer.
+saved="$work/saved"
+package="$saved/context/usr/lib/python3.12/site-packages/requests-2.31.0.dist-info"
+mkdir -p "$package"
+printf 'Metadata-Version: 2.1\nName: requests\nVersion: 2.31.0\n' > "$package/METADATA"
+printf 'FROM scratch\nCOPY usr /usr\n' > "$saved/context/Dockerfile"
+docker build --quiet --tag spt-image-scanner-saved:check "$saved/context" > /dev/null
+mkdir "$saved/target"
+docker save --output "$saved/target/image.tar" spt-image-scanner-saved:check
+docker image rm spt-image-scanner-saved:check > /dev/null
+run saved-image 10 "$saved/target" "$database"' and .finding_count >= 1 and .fixable_count >= 1' \
+    IMAGE_SCAN_TARGET=docker-archive:/workspace/image.tar
+jq -e '.source.type == "image" and all(.matches[]; .artifact.name == "requests" and .artifact.version == "2.31.0")' \
+    "$work/out/saved-image/results/image-scanner/raw/grype.json" > /dev/null \
+    || fail "saved-image: the matches are not those of requests 2.31.0 in the image"
+head -c 2048 "$saved/target/image.tar" > "$saved/cut.tar"
+mv "$saved/cut.tar" "$saved/target/image.tar"
+run cut-image 20 "$saved/target" '(.reason | test("^grype failed")) and (has("finding_count") | not)' \
+    IMAGE_SCAN_TARGET=docker-archive:/workspace/image.tar
+
 # A zero warning limit makes the database old enough to warn, but it still scans.
 run warn 10 "$findings" '.grype_db_freshness == "warn" and (.warning | test("more than 0 days ago"))
     and .finding_count >= 1 and .results.database.warn_after_days == 0' \
