@@ -1,6 +1,6 @@
 ---
 name: spt-reverse-engineer
-description: Answers one reverse engineering question about a compiled program saved in Ghidra, such as what a function does, who changes a field, how input reaches a call or where it crashed. Use it for any question that needs decompiled code. Not for source code.
+description: Answers one reverse engineering question about a compiled program saved in Ghidra, such as what a function does, who changes a field, how input reaches a call or where it crashed. Use it for any question about the program alone that needs decompiled code. Not for source code, and not to compare a program with its source or documents.
 tools: Read, Grep, Glob, Bash, Skill, mcp__spt-ghidra__*, mcp__spt-search__*
 skills:
   - spt-reverse-engineer-binary
