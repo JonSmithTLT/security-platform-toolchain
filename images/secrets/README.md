@@ -108,13 +108,15 @@ The image writes no `tool-result.json`. The
   `.7z`. Files named `.tgz`, `.tbz2`, `.txz`, `.jar` and `.whl` are not read: unpack them first.
 - Gitleaks goes by the name alone, so `main.browser.js` (`.br`) or `app.tar.gz.sig` is an
   archive for it. The image scans a copy of each such file under another name. In a
-  zip or tar file, gitleaks reads nothing after such a file. Then the scan exits 20 and
+  zip or tar file, gitleaks can stop at such a file, or at a link with such a name. Then the scan exits 20 and
   names the archive: unpack it and scan the folder.
 - That check does not cover an archive within another, an archive in git history, `.7z`,
-  `.rar`, `.tar.zst` and other rare kinds, or a damaged archive. The log names those in the
-  folder, and the job report counts them as `unchecked_archives`.
+  `.rar`, `.tar.zst` and other rare kinds, or a damaged archive. The log names the last two,
+  and the job report counts them as `unchecked_archives`.
+- An archive in a compressed file without the right name, such as a tar file in `backup.gz`,
+  is not read.
 - A rule of your own policy that matches the whole path, or such an ending, does not match
-  the copy. Its path is `0/docs/notes_zip.md` for `docs/notes.zip.md`.
+  the copy. Its path is `0/docs/notes-zip.md` for `docs/notes.zip.md`.
 
 ## Policy
 

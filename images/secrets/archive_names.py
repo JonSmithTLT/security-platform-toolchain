@@ -23,7 +23,8 @@ import tarfile
 import zipfile
 from pathlib import Path
 
-NAME = re.compile(r"\.(7z|br|bz2|gz|lz4|lz|mz|rar|s2|sz|tar|xz|zip|zst|zz)", re.I)
+# gitleaks looks for .lz and .mz at the end only.
+NAME = re.compile(r"\.(7z|br|bz2|gz|lz4|rar|s2|sz|tar|xz|zip|zst|zz|(?:lz|mz)$)", re.I)
 MAGIC = (
     (b"PK\3\4", "zip"), (b"PK\5\6", "zip"), (b"\x1f\x8b", "gz"), (b"BZh", "bz2"), (b"\xfd7zXZ\0", "xz"),
     (b"\x28\xb5\x2f\xfd", "zst"), (b"\x04\x22\x4d\x18", "lz4"), (b"LZIP", "lz"), (b"7z\xbc\xaf\x27\x1c", "7z"),
@@ -60,9 +61,17 @@ def fitting_name(name, start):
     if not named or named == ({kind, "tar"} if wrapped_tar else {kind}):
         return None
     # Brotli data has no mark of its own. gitleaks reports an error if it can't read it.
-    if kind is None and "br" in named and not is_text(start):
+    if kind is None and name.lower().endswith(".br") and not is_text(start):
         return None
-    return NAME.sub(r"_\1", name) + (".tar" if wrapped_tar else "") + (f".{kind}" if kind else "")
+    # The policy has names such as jquery[a-zA-Z0-9.-]*.js, which don't allow a "_".
+    return NAME.sub(r"-\1", name) + (".tar" if wrapped_tar else "") + (f".{kind}" if kind else "")
+
+
+def stops_at(name, start):
+    """Whether gitleaks gives up an archive at this file in it. It opens a link as an empty file."""
+    if not start and endings(name) <= {"tar", "zst"}:
+        return False
+    return fitting_name(name, start) is not None
 
 
 def misread_members(path, kind):
@@ -76,14 +85,15 @@ def misread_members(path, kind):
                             start = handle.read(START)
                     except (OSError, EOFError, RuntimeError, ValueError, zipfile.BadZipFile):
                         start = b""  # Such as a file with a password: gitleaks can't read it either.
-                    if fitting_name(posixpath.basename(item.filename), start):
+                    if stops_at(posixpath.basename(item.filename), start):
                         yield item.filename
     else:
         with tarfile.open(path) as archive:
             for item in archive:
                 name = posixpath.basename(item.name)
-                if item.isfile() and endings(name) and fitting_name(name, archive.extractfile(item).read(START)):
-                    yield item.name
+                if endings(name) and not item.isdir():
+                    if stops_at(name, archive.extractfile(item).read(START) if item.isfile() else b""):
+                        yield item.name
 
 
 def readable(text):
@@ -112,7 +122,7 @@ class Report:
     def member(self, path, name):
         self.members += 1
         print(readable(f"{path}!{name}"), file=self.files["members.txt"])
-        for part, inner in (("archive", path), ("member", posixpath.normpath("/" + name).lstrip("/"))):
+        for part, inner in (("1", path), ("2", posixpath.normpath("/" + name).lstrip("/"))):
             probe = self.work / "probe" / str(self.members) / part / inner
             try:
                 probe.parent.mkdir(parents=True, exist_ok=True)
@@ -126,9 +136,11 @@ class Report:
         name = os.path.basename(path)
         named = endings(name)
         better = fitting_name(name, start)
+        kind = content_type(start, named)
+        if kind is None and "zip" in named and zipfile.is_zipfile(self.target / path):
+            better, kind = None, "zip"  # A zip file can have other data in front, such as a program that unpacks it.
         if better:
             self.copy(path, better)
-        kind = content_type(start, named)
         if not deep or not (kind in ARCHIVES or "tar" in named and (kind or not better)):
             return
         try:
