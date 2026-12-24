@@ -94,7 +94,8 @@ CI runs this for every pull request. It fails when:
 - an image has no page, or its page lacks the bottom line or a part, or has the
   parts in another order;
 - the [list of image pages](../images/README.md) misses a page;
-- an image page is longer than its limit.
+- the front page has no bottom line, or doesn't link to every image page;
+- the front page or an image page is longer than its limit.
 
 With the image loaded, this runs the first run of a page as it stands, twice, and
 compares what it prints with the output on the page:

@@ -46,6 +46,17 @@ def test_broken_links_are_reported_with_their_line(tmp_path):
         "a.md:10: gone.md does not exist", "a.md:11: #twice-2 names a heading that does not exist"]
 
 
+def test_a_front_page_that_is_too_long_or_misses_an_image_is_reported(tmp_path):
+    text = (ROOT / "README.md").read_text(encoding="utf-8")
+    front = tmp_path / "README.md"
+    front.write_text(text, encoding="utf-8")
+    assert not list(check.check_front_page(tmp_path))
+    front.write_text(text.replace("**Bottom line:**", "") + "word " * 600, encoding="utf-8")
+    assert len(list(check.check_front_page(tmp_path))) == 2
+    front.write_text(text.replace(f"{check.PAGES}/{PAGE}.md", "docs/ci.md"), encoding="utf-8")
+    assert list(check.check_front_page(tmp_path)) == [f"README.md: does not link to {check.PAGES}/{PAGE}.md"]
+
+
 def test_an_image_without_a_page_and_an_unknown_page_are_reported(tmp_path):
     shutil.copytree(ROOT / check.PAGES, tmp_path / check.PAGES)
     (tmp_path / check.PAGES / f"{PAGE}.md").rename(tmp_path / check.PAGES / "other.md")

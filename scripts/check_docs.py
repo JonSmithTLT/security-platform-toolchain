@@ -27,7 +27,7 @@ FACTS = ["Image", "Needs", "Network", "Size"]
 IMAGES = dict.fromkeys(("native-rocky8", "scanners", "frontend-node-toolchain", "frontend-browser", "search",
                         "qa-native", "qa-protocol", "ghidra-reader"), PARTS)
 BASES = {"tools-base": BASE_PARTS}
-WORDS = {"image page": 900}
+WORDS = {"front page": 600, "image page": 900}
 
 FENCE = re.compile(r"^ *(```+|~~~+).*?^ *\1 *$", re.MULTILINE | re.DOTALL)
 ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
@@ -87,6 +87,18 @@ def check_image_page(name, parts, text):
         yield f"{page}: {words} words, over the limit of {WORDS['image page']}"
     if not first_run(text):
         yield f"{page}: 'First run' or 'Build on it' needs a bash block and then a text block with the output"
+
+
+def check_front_page(root):
+    text = (root / "README.md").read_text(encoding="utf-8")
+    if not re.match(r"# .+\n\n\*\*Bottom line:\*\* ", text):
+        yield "README.md: the first line after the title must start with '**Bottom line:**'"
+    words = len(text.split())
+    if words > WORDS["front page"]:
+        yield f"README.md: {words} words, over the limit of {WORDS['front page']}"
+    for name in (*IMAGES, *BASES):
+        if f"]({PAGES}/{name}.md)" not in text:
+            yield f"README.md: does not link to {PAGES}/{name}.md"
 
 
 def first_run(text):
@@ -162,6 +174,7 @@ def main():
         print("found no pages", file=sys.stderr)
         return 2
     problems = [problem for name in pages for problem in check_links(name, ROOT)]
+    problems += check_front_page(ROOT)
     problems += check_images(ROOT)
     print("\n".join(problems) or f"{len(pages)} pages follow the standard")
     return 1 if problems else 0
