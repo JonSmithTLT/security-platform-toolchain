@@ -8,6 +8,7 @@ on:
   pull_request:
     paths:
       - .github/workflows/frontend-qualification.yml
+      - .github/ci/check-react-app.sh
       - .github/ci/qualify-frontend.sh
       - .gitattributes
       - data-bundles/fetch/fetch-frontend-npm-cache.sh
@@ -18,6 +19,7 @@ on:
       - docs/tasks/frontend-components.md
       - examples/browser-tests/**
       - examples/frontend-build/**
+      - examples/react-app/**
       - images/frontend-browser/**
       - images/frontend-node-toolchain/Dockerfile
       - requirements/frontend/**

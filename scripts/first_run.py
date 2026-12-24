@@ -348,6 +348,7 @@ def review(chosen, missing, pack, packed, servers):
         say(f"  Space     about {need:.0f} GB for images{'' if free is None else f', {free:.0f} GB are free'}")
     if data:
         say(f"  Data      vulnerability data, 5 GB in {UNPACKED} and {GRYPE}")
+        say("            Its advisories can quote exploit code, which some antivirus programs report")
     if "search" in chosen:
         if servers["projects"]:
             say(f"  Servers   spt-source and spt-search{', spt-ghidra' if servers['ghidra'] else ''}, always running, "

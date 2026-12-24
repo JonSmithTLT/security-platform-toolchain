@@ -37,6 +37,7 @@ GIT_COUNT=""
 FINDINGS=""
 IGNORE_FILE=""
 UNREADABLE=""
+UNCHECKED=0
 DIR_BYTES=""
 GIT_BYTES=""
 IGNORE_ENTRIES=0
@@ -85,6 +86,7 @@ write_job_report() {
     [[ -n "${DIR_COUNT}" ]] && args+=(--extra "gitleaks_dir_findings=${DIR_COUNT}")
     [[ -n "${GIT_COUNT}" ]] && args+=(--extra "gitleaks_git_findings=${GIT_COUNT}")
     [[ -n "${UNREADABLE}" ]] && args+=(--extra "unreadable_paths=${UNREADABLE}")
+    (( UNCHECKED )) && args+=(--extra "unchecked_archives=${UNCHECKED}")
     [[ -n "${DIR_BYTES}" ]] && args+=(--extra "gitleaks_dir_bytes=${DIR_BYTES}")
     [[ -n "${GIT_BYTES}" ]] && args+=(--extra "gitleaks_git_bytes=${GIT_BYTES}")
     [[ -n "${GITLEAKS_VERSION}" ]] && args+=(--extra-string "gitleaks_version=${GITLEAKS_VERSION}")
@@ -193,11 +195,80 @@ if (( ${#REASONS[@]} == 0 )); then
 fi
 
 # ── gitleaks ───────────────────────────────────────────────────────────────
+# archive_names.py finds the files that gitleaks takes for archives by their names, such as main.browser.ts, and the
+# archives that have one. Copies of the first are scanned under other names. The second stop gitleaks half way.
+declare -A COPIED=()
+check_archive_names() {
+    local path
+    # -I: do not import from the scanned folder, which can be the current one.
+    python3 -I /usr/local/lib/spt/archive_names.py "${TARGET}" "${WORK}" "${SECRETS_MAX_ARCHIVE_DEPTH}" || return 1
+    while IFS= read -r -d '' path; do COPIED["${path}"]=1; done < "${WORK}/copied.txt"
+}
+
+# Leave out the archives, and the files in them, that the policy skips. gitleaks does not open those.
+stopping_members() {
+    [[ -s "${WORK}/members.txt" ]] || return 0
+    (cd "${WORK}/probe" && gitleaks dir --config "${SECRETS_CONFIG}" --no-banner --no-color --log-level debug \
+        --exit-code 0 .) > "${WORK}/probe.log" 2>&1 || return 1
+    sed -nE 's/.* skipping (file|directory): global allowlist path="?([0-9]+)\/.*/\2/p' "${WORK}/probe.log" \
+        | awk 'FILENAME == "-" { skipped[$1] = 1; next } !(FNR in skipped)' - "${WORK}/members.txt"
+}
+
+# Say which archives gitleaks does not read to the end, or may not.
+report_archives() {
+    local path
+    if [[ -s "${WORK}/stopping.txt" ]]; then
+        not_scanned "gitleaks stops reading an archive at a file that is named like one;" \
+            "unpack it and scan the folder: $(head -n 1 "${WORK}/stopping.txt")"
+        STATE[gitleaks]=error
+        head -n 50 "${WORK}/stopping.txt" | while IFS= read -r path; do say warn "  not read to the end: ${path}"; done
+    fi
+    UNCHECKED=$(wc -l < "${WORK}/unchecked.txt")
+    if (( UNCHECKED > 0 )); then
+        say warn "${UNCHECKED} archives are damaged or of a kind that can't be checked." \
+            "gitleaks may not have read all of them:"
+        head -n 50 "${WORK}/unchecked.txt" | while IFS= read -r path; do say warn "  ${path}"; done
+    fi
+}
+
+# Whether every error of a folder scan is about a file that copy_misnamed copied.
+only_misnamed() {
+    local line path
+    while IFS= read -r line; do
+        [[ "${line}" =~ (could\ not\ read\ file|could\ read\ compressed\ file).*\ path=(.+)$ ]] || return 1
+        path=${BASH_REMATCH[2]}
+        # gitleaks quotes a name that has a space.
+        if [[ "${path}" == \"* ]]; then path=$(jq -r . <<< "${path}" 2>/dev/null) || return 1; fi
+        [[ -n "${path}" && -n "${COPIED["${path}"]:-}" ]] || return 1
+    done < <(grep -E '(^|[[:space:]])ERR([[:space:]]|$)' "${WORK}/dir.log")
+}
+
+# Add the findings in the copies to those of the folder, under the files' own names.
+scan_copies() {
+    local ignore=/dev/null
+    if [[ -f "${TARGET}/.gitleaksignore" ]]; then ignore="${TARGET}/.gitleaksignore"; fi
+    run_gitleaks plain "${WORK}/plain.json" || return 1
+    # gitleaks trims the lines of the ignore file, and reads \ as /.
+    jq -s --slurpfile copied "${WORK}/copied.jsonl" --rawfile ignore "${ignore}" '
+        def place: [.File, .RuleID, .StartLine, .StartColumn];
+        ($ignore | split("\n") | map(gsub("^\\s+|\\s+$"; "") | gsub("\\\\"; "/"))) as $ignored
+        | (.[0] | map({key: (place | tojson), value: true}) | from_entries) as $known
+        | .[0] + (.[1] | map($copied[.File | split("/")[0] | tonumber] as $of
+                             | .File = $of.name + .File[($of.copy | length):]
+                             | .Fingerprint = "\(.File):\(.RuleID):\(.StartLine)"
+                             | select($known[place | tojson] | not)
+                             | select(.Fingerprint | IN($ignored[]) | not)))' \
+        "${WORK}/dir.json" "${WORK}/plain.json" > "${WORK}/both.json" || return 1
+    mv -- "${WORK}/both.json" "${WORK}/dir.json" && DIR_COUNT=$(jq length "${WORK}/dir.json") || return 1
+    DIR_BYTES=$(( DIR_BYTES + MODE_BYTES ))
+}
+
 # Run one gitleaks mode from inside the target, so reported paths are relative.
 # Sets MODE_COUNT on success; records a reason and returns 1 otherwise.
 run_gitleaks() {
-    local mode="$1" out="$2" rc prefix=()
+    local mode="$1" out="$2" rc prefix=() from="${TARGET}"
     shift 2
+    [[ "${mode}" == plain ]] && from="${WORK}/plain"
     [[ "${mode}" == git ]] && prefix=("${GIT_ENV[@]}")
     MODE_COUNT=""
     MODE_BYTES=""
@@ -205,8 +276,8 @@ run_gitleaks() {
     say info "Running gitleaks ${mode}"
     set +e
     (
-        cd "${TARGET}" || exit 1
-        "${prefix[@]}" gitleaks "${mode}" \
+        cd "${from}" || exit 1
+        "${prefix[@]}" gitleaks "${mode/plain/dir}" \
             --config "${SECRETS_CONFIG}" \
             --redact=100 \
             --no-banner \
@@ -225,7 +296,8 @@ run_gitleaks() {
         return 1
     fi
     # gitleaks exits 0 when git fails part way, so read its error lines too.
-    if grep -qE '(^|[[:space:]])ERR([[:space:]]|$)' "${WORK}/${mode}.log"; then
+    if grep -qE '(^|[[:space:]])ERR([[:space:]]|$)' "${WORK}/${mode}.log" \
+        && ! { [[ "${mode}" == dir ]] && only_misnamed; }; then
         not_scanned "gitleaks ${mode} reported an error (see logs/secrets.log)"
         return 1
     fi
@@ -280,10 +352,20 @@ if (( ${#REASONS[@]} == 0 )) && [[ -n "${STATE[gitleaks]:-}" ]]; then
 
         STATE[gitleaks]=ran
         DIR_STATE=error
-        if run_gitleaks dir "${WORK}/dir.json"; then
+        if ! check_archive_names || ! stopping_members > "${WORK}/stopping.txt"; then
+            not_scanned "cannot check the files that are named like archives (needs room in ${WORK} for a copy of them)"
+            STATE[gitleaks]=error
+        elif report_archives; run_gitleaks dir "${WORK}/dir.json"; then
             DIR_STATE=ran
             DIR_COUNT=${MODE_COUNT}
             DIR_BYTES=${MODE_BYTES}
+            if (( ${#COPIED[@]} )); then
+                say info "Reading ${#COPIED[@]} files that are named like archives"
+                if ! scan_copies; then
+                    not_scanned "the scan of the files that are named like archives failed"
+                    STATE[gitleaks]=error
+                fi
+            fi
             # gitleaks skips files and folders it cannot read and still exits 0.
             # Count them ourselves, and from its warnings in case it skips others.
             find "${TARGET}" -path "${TARGET}/.git" -prune -o \
