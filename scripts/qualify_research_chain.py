@@ -290,6 +290,7 @@ def check_links(ask, project):
             ("g_badge_stats", named, "global", places["g_badge_stats"], "source_variable", {lines["g_badge_stats"]}, sure),
             # These two have no name in the program, only what they use.
             ('"usage badge FILE"', stripped, "function", places["main"], "source_function", {lines["main"]}, sure),
+            ('"usage badge FILE"', stripped, "function", places["main"], "document", {"badge-format.md:1"}, sure),
             ("0x5bad6e01", stripped, "function", places["badge_read"], "source_function", {lines["badge_read"]}, sure | {"possible"}),
             ("main", "badge", "source_function", None, "function", {places["main"]}, sure),
             ("badge_read", named, "function", places["badge_read"], "document", {"badge-format.md:1"}, sure),
@@ -298,7 +299,11 @@ def check_links(ask, project):
                 if hit["kind"] == kind and (address is None or hit["address"] == address)]
         require(hits, f"{query} finds no {kind} in {collection}")
         links = [link for link in hits[0]["links"] if link["kind"] == linked]
-        same(f"the {linked} of {query} in {collection}", {link["where"] for link in links}, wanted)
+        same(f"the {linked} of {query} in {collection}", sorted({link["where"] for link in links}), sorted(wanted))
+        if query == "main":
+            # Both programs have it at the same address. Its name and its content agree only in the one with symbols.
+            same("the programs with the main of the source", sorted((link["collection"], link["certainty"]) for link in links),
+                 sorted([(named, "strong"), (stripped, "likely")]))
         require({link["certainty"] for link in links} <= certainty, f"the certainty of {links}")
     print("PASS links: the program leads to its source and to the document that names it, and both lead back")
 
@@ -348,7 +353,7 @@ def main():
         exports.mkdir()
         documents.mkdir()
         (documents / "badge-format.md").write_text(
-            "# Badge records\n\nThe function badge_read refuses a record without the magic number.\n", encoding="utf-8")
+            "# Badge records\n\nThe function badge_read refuses a record without the magic number. The program starts in main().\n", encoding="utf-8")
         project = projects / "badge"
         commit = build(args.native_image, project)
         frames = crash(args.qa_image, project, work)

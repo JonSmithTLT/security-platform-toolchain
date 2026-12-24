@@ -139,7 +139,7 @@ def named_files(text, folder, tracked):
     for package, names in re.findall(r"^\s*from ([\w.]+) import ([\w, ]+)", text, re.MULTILINE):
         path = package.replace(".", "/")
         found |= {f"{path}.py", f"{folder}/{path}.py", *(f"{path}/{name.strip()}.py" for name in names.split(","))} & tracked
-    return found
+    return found | {f"{folder}/{name}.py" for name in re.findall(r"^\s*import (\w+)", text, re.MULTILINE)} & tracked
 
 
 @pytest.mark.parametrize("path", sorted((ROOT / ".github/workflows").glob("*-qualification.yml")), ids=lambda path: path.stem)
@@ -163,6 +163,8 @@ def test_a_change_to_a_file_of_an_image_or_its_check_starts_its_qualification(pa
     while waiting:
         words, folder, depth = waiting.pop(0)
         found = named_files(words, folder, tracked)
+        if re.search(r"docker build [^\n]* \.(?=\s|$)", words.replace("\\\n", " ")):
+            needed.add(".dockerignore")
         needed |= found
         for name in sorted(found - seen):
             seen.add(name)

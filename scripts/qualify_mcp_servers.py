@@ -181,8 +181,12 @@ def main():
         subprocess.run([*compose, "logs", "--tail", "40"], check=False)
         raise
     finally:
-        subprocess.run([*compose, "down", "--volumes"], check=False, capture_output=True)
-        shutil.rmtree(work, ignore_errors=True)
+        down = subprocess.run([*compose, "down", "--volumes"], check=False, capture_output=True, text=True)
+        if down.returncode:
+            print(f"The servers of {work} are still there: {down.stderr[-1000:]}", file=sys.stderr)
+        else:
+            shutil.rmtree(work, ignore_errors=True)
+    assert down.returncode == 0, "the clean-up did not end the servers"
     print("All always-running server checks passed")
 
 
