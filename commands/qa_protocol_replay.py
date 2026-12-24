@@ -588,7 +588,8 @@ class Replay:
         limit = source.memory_mb() if client.state()["container"].get("settings", {}).get("memory_mb", 0) else 0
         self._memory = client.memory(limit) if limit else None
         self._jumps: list[memory_of.Jump] = []  # of the last target
-        self._grew: list[float] = []  # twice the seconds of each growth in the attempts of this finding
+        self._grew: list[memory_of.Jump] = []  # in the attempts of this finding
+        self._limit, self._unread = limit << 10, 0  # targets in a row
         self._answering: dict[tuple[int, int, bool], list[tuple[float, bool]]] = {}
         # For each state check, how long each target without traffic was watched before it gave the same answer again.
         self._kept: dict[str, list[float]] = {}
@@ -740,7 +741,10 @@ class Replay:
             return
         if fresh:
             self._memory.fresh(self._stopping)
-        jump = self._memory.look()
+        try:
+            jump = self._memory.look()
+        except ValueError:
+            return  # a later look can work, and an attempt without any is none
         if jump is not None:
             self._jumps.append(jump)
 
@@ -799,9 +803,13 @@ class Replay:
         if seen is None or player is None:
             return None
         self.attempts += 1
-        self._grew += [2 * jump.seconds for jump in self._jumps]
+        self._grew += self._jumps
         if plan.by_memory and not self._memory_known():
-            raise NotReplayableError("the memory of a new target could not be read")
+            self._unread += 1
+            if self._unread >= UNREAD_CONTROLS:
+                raise NotReplayableError("the memory of new targets could not be read")
+            return self._attempt(plan, scope)
+        self._unread = 0
         if player.compared() == "different":
             with (self._raw / "answers.jsonl").open("a", encoding="ascii") as lines:
                 lines.write(json.dumps({"start": seen["start"], "campaign": [before.facts() for before, _ in player.sides],
@@ -868,7 +876,7 @@ class Replay:
                         name = next((str(frame.info().get("name", "")) for frame in frames if frame.kind == record.CASE_BEGIN), "")
                         case = {"index": index, "name": name}
                     jumps = len(self._jumps)
-                    player.play(iter(frames))
+                    player.play(self._told(iter(frames)) if plan.by_memory else iter(frames))
                     if not player.finished or ended() or self._stopping():
                         return
                     player.finished = False
@@ -971,7 +979,7 @@ class Replay:
                     return "no control"
                 seen.append((need, answered))
         # As the growth of one case can take long, that of a target without traffic may too.
-        window = max([memory_of.WINDOW_SECONDS, *self._grew]) if plan.by_memory else 0.0
+        window = max([memory_of.WINDOW_SECONDS, *(2 * jump.seconds for jump in self._grew)]) if plan.by_memory else 0.0
         while True:
             for _, idle, after in self._idle:
                 if self._same_end(plan, idle) and after.get(plan.rule, after[""]) <= need + CONTROL_MARGIN_SECONDS + POLL_SECONDS * 5:
@@ -996,7 +1004,7 @@ class Replay:
             if idle is None:
                 return "no control"
             self._idle.append((need, {**idle, "memory_known": self._memory_known(), "window": window,
-                                      "grew_seconds": [jump.seconds for jump in self._jumps]}, self._failed_after))
+                                      "jumps": self._jumps}, self._failed_after))
 
     def _changes_by_itself(self, plan: Plan, need: float, wanted: int) -> str:
         """Whether a target without traffic changes its answer to a state check, as _by_itself says it."""
@@ -1022,7 +1030,8 @@ class Replay:
         if plan.rule.startswith(findings_of.LOG_RULE):
             return plan.rule.removeprefix(findings_of.LOG_RULE) in idle["target_log"]
         if plan.by_memory:
-            return any(seconds <= max([memory_of.WINDOW_SECONDS, *self._grew]) for seconds in idle["grew_seconds"])
+            # The attempts can have had that growth too, besides the one of the message.
+            return all(any(jump.excused_by(alone, self._limit) for alone in idle["jumps"]) for jump in self._grew)
         return bool(idle["ended"]) if plan.rule == findings_of.UNREACHABLE_RULE else idle["ended"] == plan.rule
 
     def _new_target_answers(self, plan: Plan, seconds: float) -> bool | None:

@@ -116,10 +116,12 @@ class Totals:
             if memory.reserved - (before.reserved if before is not None else inherited[pid][1]) >= SHADOW_KIB:
                 inherited[pid] = (inherited[pid][0], memory.reserved)
             top_used, top_reserved = memory.used, memory.reserved
-            if before is not None and memory.used_peak > before.used_peak:
-                top_used = max(top_used, memory.used_peak - max(memory.files, before.files))
-            if before is not None and SHADOW_KIB > memory.reserved_peak - before.reserved_peak > 0:
-                top_reserved = max(top_reserved, memory.reserved_peak - max(memory.other, before.other))
+            # The peaks of a new process begin with what it has then, so they are its own.
+            if before is None or memory.used_peak > before.used_peak:
+                top_used = max(top_used, memory.used_peak - max(memory.files, before.files if before is not None else 0))
+            grown = memory.reserved_peak - (before.reserved_peak if before is not None else memory.reserved + memory.other)
+            if SHADOW_KIB > grown > 0:
+                top_reserved = max(top_reserved, memory.reserved_peak - max(memory.other, before.other if before is not None else 0))
             floor = self._floors[pid]
             used += max(floor[0], memory.used - inherited[pid][0])
             reserved += max(floor[1], memory.reserved - inherited[pid][1])
@@ -226,7 +228,7 @@ def _unpack(data: bytes) -> Reading | None:
 
 def newest(place: int) -> Reading | None:
     """The newest reading, None when there is none yet."""
-    for _ in range(20):
+    for _ in range(200):
         data = os.pread(place, RECORD.size, 0)
         if not data:
             return None
@@ -260,9 +262,15 @@ class Jump(NamedTuple):
     def seconds(self) -> float:
         return max(0.0, self.until - self.since)
 
-    def excused_by(self, seconds: float) -> bool:
-        """Whether growth without any case that took this long is of the same kind. Slow growth says nothing of a sudden one."""
-        return seconds <= max(WINDOW_SECONDS, 2 * self.seconds)
+    def excused_by(self, other: Jump, limit: int) -> bool:
+        """Whether a target that did the other one without any case does this one by itself too. Slow growth says nothing of a
+        sudden one, and little of much. limit: in KiB."""
+        return other.seconds <= max(WINDOW_SECONDS, 2 * self.seconds) and self.like(other.used, other.reserved, limit)
+
+    def like(self, used: int, reserved: int, limit: int) -> bool:
+        """Whether it is not much larger than this, in KiB. A number below the limit does not matter."""
+        return ((self.used * USED_SHARE < limit or self.used < 2 * used + 1024)
+                and (self.reserved < limit or self.reserved < 2 * reserved + 1024))
 
 
 class Watch:
@@ -283,9 +291,10 @@ class Watch:
         self._cases.clear()
 
     def ready(self, stop: Callable[[], bool] = lambda: False) -> None:
-        """What the target took until now was its start. Waits for the first reading: a jump before it would not be seen."""
+        """What the target took until now was its start. Waits for a reading: a jump before the first one would not be
+        seen, and SPT can have sent requests of its own just now."""
         self._seen.clear()
-        if self._unread < MAX_UNREAD and not self.known():
+        if self._unread < MAX_UNREAD:
             self.fresh(stop)
         self._unread = 0 if self.known() else self._unread + 1
         last = self._newest()
@@ -302,9 +311,9 @@ class Watch:
             self._cases[-1][1] = time.monotonic()
 
     def age(self) -> float:
-        """How long ago the target was started, 0 when nothing was read of it. The port can answer much later than that."""
+        """How old the target was at the last reading, 0 when there is none. The port can answer much later than its start."""
         last = self._newest()
-        return time.monotonic() - last.born if last is not None else 0.0
+        return last.ended - last.born if last is not None else 0.0
 
     def current(self) -> bool:
         """Whether it is still being read. If not, the target has ended."""
@@ -316,7 +325,10 @@ class Watch:
         return self._newest() is not None
 
     def _newest(self) -> Reading | None:
-        reading = newest(self._place)
+        try:
+            reading = newest(self._place)
+        except ValueError:
+            return None  # look() says so
         return reading if reading is not None and reading.start == self._start else None
 
     def fresh(self, stop: Callable[[], bool] = lambda: False) -> bool:
@@ -343,6 +355,7 @@ class Watch:
 
     def look(self) -> Jump | None:
         """Whether the memory jumped since the last call."""
+        newest(self._place)  # ValueError when it is malformed
         last, seen = self._newest(), self._seen
         if last is None or last.number == self._number:
             return None
@@ -391,15 +404,16 @@ class Watch:
         used, reserved = max(item.most_used for item in rest) - low_used, max(item.most_reserved for item in rest) - low_reserved
         self._seen.clear()
         self._seen.append(rest[-1])
-        return Jump(max(0, used), max(0, reserved), begun.began, now.ended, now.ended - now.born, tuple(self._between(begun.began)))
+        return Jump(max(0, used), max(0, reserved), begun.began, now.ended, now.ended - now.born, tuple(self._between(begun.began, now.ended)))
 
-    def _between(self, since: float) -> list[tuple[int, str]]:
+    def _between(self, since: float, until: float) -> list[tuple[int, str]]:
         """The cases since then, up to the last one, whose records the finding refers to. The one before too, unless it had its
-        answer by then."""
+        answer by then and another one was sent before the memory had grown."""
         earlier = [item for item in self._cases if item[0] < since]
-        found = [case for _, answered, case in earlier[-1:] if answered is None or answered >= since]
+        alone = not any(since <= sent <= until for sent, _, _ in self._cases)
+        found = [case for _, answered, case in earlier[-1:] if alone or answered is None or answered >= since]
         found += [case for sent, _, case in self._cases if since <= sent]
-        return found or [case for _, _, case in earlier[-1:]]
+        return found
 
 
 def megabytes(kib: int) -> str:
@@ -411,11 +425,6 @@ def words(used: int, reserved: int) -> str:
     if used >= reserved * MOST:
         return f"It used {megabytes(used)} more"
     return f"It asked for {megabytes(reserved)} more" + (f" and used {megabytes(used)} of that" if used >= 1024 else " and used none of that")
-
-
-def _like(jump: Jump, used: int, reserved: int) -> bool:
-    """Whether a jump is not much larger than this, in KiB."""
-    return jump.used < 2 * used + 1024 and jump.reserved < 2 * reserved + 1024
 
 
 class Judge:
@@ -446,7 +455,7 @@ class Judge:
     def own(self, jump: Jump) -> bool:
         """Whether a target without traffic did about the same at about this age."""
         return any(abs(jump.age - own.age) <= max(AGE_MARGIN_SECONDS, own.age / 10) 
-                   and jump.excused_by(own.seconds) and _like(jump, own.used, own.reserved) for own in self._own)
+                   and jump.excused_by(own, self.facts["limit_mb"] << 10) for own in self._own)
 
     def untried(self, jump: Jump) -> set[str]:
         """The messages of these cases that were not sent with nothing in them fuzzed."""
@@ -468,10 +477,12 @@ class Judge:
     def is_normal(self, jump: Jump) -> bool:
         """Whether the campaign's own messages, unchanged, need about as much."""
         used, reserved = self.facts["normal_used_mb"], self.facts["normal_reserved_mb"]
-        return used is not None and _like(jump, used << 10, reserved << 10)
+        return used is not None and jump.like(used << 10, reserved << 10, self.facts["limit_mb"] << 10)
 
-    def normal(self, paths: Iterable[str], used: int, reserved: int) -> None:
+    def normal(self, paths: list[str], used: int, reserved: int) -> None:
         """What these messages needed at most."""
+        if not paths:
+            return
         self._tried.update(paths)
         self.facts.update(normal_used_mb=max(self.facts["normal_used_mb"] or 0, used >> 10),
                           normal_reserved_mb=max(self.facts["normal_reserved_mb"] or 0, reserved >> 10))

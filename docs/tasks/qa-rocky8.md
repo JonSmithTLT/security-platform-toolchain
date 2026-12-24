@@ -392,6 +392,7 @@ A message that makes the target ask for gigabytes is a serious finding, also whe
   - A child process that starts, takes the memory and ends between two readings is not seen.
   - A target that keeps a large pool and serves requests from it asks the kernel for nothing. AddressSanitizer changes that: its allocator hands large requests on.
   - Linux keeps only the highest value. So on a target that was not replaced yet after a jump, an equal or smaller one is not seen, and `occurrences` can be too low. SPT replaces such a target as soon as that tenth of the time allows it.
+  - After a jump, the next target gets some of the campaign's own messages before its first case. The replay of a state check's finding on that target leaves them out.
   - A growth just below the limit is only in the highest values.
 
 ### Replaying findings

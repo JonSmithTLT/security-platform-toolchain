@@ -24,6 +24,7 @@ import qa_protocol_findings as qpf  # noqa: E402
 import qa_protocol_memory as qpm  # noqa: E402
 import qa_protocol_replay as qprp  # noqa: E402
 import qa_protocol_watch as qpw  # noqa: E402
+import qa_tools  # noqa: E402
 from test_qa_protocol_replay import world  # noqa: E402, F401
 from test_qa_protocol_target import Client, Clock, Watched, clock, report  # noqa: E402, F401
 
@@ -87,6 +88,10 @@ def test_a_server_with_a_process_for_each_connection_is_judged_by_each_of_them()
         looks += [{1: status()}, {1: status(), number: status(size=size, private=size)}]
     reserved = [now[2] for now in totals(*looks, seconds=0.1)]
     assert reserved == [50, 500, 50, 900, 50, 1400, 50, 1900]
+
+
+def test_a_new_process_that_gave_the_memory_back_before_the_first_look_is_seen():
+    assert totals({1: status()}, {1: status(), 2: status(peak=3100, used_peak=514)})[1] == (10, 510, 50, 3050)
 
 
 def test_another_program_in_the_same_process_begins_anew():
@@ -253,6 +258,16 @@ def test_a_jump_names_the_case_that_ran(meter, seen):
     assert (jump.used, jump.reserved >> 10, jump.cases) == (0, 3000, ((5, "m5"),))
     case(seen, meter, 6)
     assert seen.look() is None
+
+
+def test_a_target_that_goes_on_after_its_answer_is_not_blamed_on_the_next_case_alone(meter, seen):
+    case(seen, meter, 7)
+    meter.tick()
+    meter.brief(3000)
+    meter.tick()
+    Clock.now += 0.001
+    case(seen, meter, 8)
+    assert seen.look().cases == ((7, "m7"), (8, "m8"))
 
 
 def test_a_reading_that_comes_late_leaves_both_cases_as_suspects(meter, seen):
@@ -526,6 +541,8 @@ def test_slow_growth_without_traffic_does_not_excuse_a_sudden_one():
     slow = qpm.Jump(400 * MIB, 0, 1.0, 5.0, 5.0, ())
     judge.grew_alone(slow)
     assert judge.own(slow) and not judge.own(slow._replace(since=4.99))
+    assert judge.own(slow._replace(reserved=900 * MIB))  # below the limit, so it does not matter
+    assert not judge.own(slow._replace(reserved=1100 * MIB))
 
 
 @pytest.mark.parametrize("sends", [lambda: False, None])
@@ -629,6 +646,16 @@ def test_a_jump_of_the_last_case_is_counted_at_the_end(tmp_path, job):
     assert finding["confidence"] == "low" and "not compared with a new target" in finding["message"]
 
 
+def test_a_target_that_does_not_start_only_for_the_comparison_is_no_error(job, monkeypatch):
+    def fails(*args, **kwargs):
+        raise qa_tools.QAToolError("TARGET_START_FAILED", "no")
+
+    job.fuzz(lambda: job.meter.brief(3000))
+    monkeypatch.setattr(job.client, "start", fails)
+    job.watch.finish(False)
+    assert job.ends() == [("by_memory", 1, 1, 1)] and job.watch.judge.facts["not_compared"] == 1
+
+
 def test_a_file_that_breaks_ends_the_watch_and_not_the_campaign(job, capsys):
     job.fuzz()
     os.pwrite(job.meter.place, b"\xff" * 20, 0)
@@ -698,7 +725,8 @@ def replayed(world, tmp_path, monkeypatch):  # noqa: F811
 
         def served(server, line):
             size = act(server, line)
-            read(state["client"], size or 0)
+            if state["on"]:
+                read(state["client"], size or 0)
 
         monkeypatch.setattr(qprp.SourceJob, "memory_mb", lambda self: limit)
         monkeypatch.setattr(qpm, "FRESH_SECONDS", 0.02)
@@ -734,6 +762,20 @@ def test_a_jump_that_needs_an_earlier_message_needs_the_sequence(world, replayed
     _found(world, 2)
     (said,) = replayed(lambda server, line: 3000 if line == "FIRE" and "ARM" in server.lines else 0, attempts=2)
     assert (said["verdict"], said["needs"], said["damaged_by"]["index"]) == ("reproduced", "sequence", 2)
+
+
+def test_a_much_smaller_growth_without_traffic_does_not_reject_a_jump(world, replayed):  # noqa: F811
+    world.job.part((b"HUGE\n", b"OK\r\n"))
+    _found(world, 1)
+    (said,) = replayed(lambda server, line: 50_000 if line == "HUGE" else 0, alone=1200, attempts=1)
+    assert said["verdict"] == "reproduced"
+
+
+def test_an_attempt_whose_memory_was_not_read_is_made_again(world, replayed):  # noqa: F811
+    world.job.part((b"HUGE\n", b"OK\r\n"))
+    _found(world, 1)
+    (said,) = replayed(lambda server, line: 3000 if line == "HUGE" else 0, attempts=2, unread=2)
+    assert (said["verdict"], said["reproduced"], said["of"]) == ("reproduced", 2, 2)
 
 
 @pytest.mark.parametrize("size, alone, own, verdict", [

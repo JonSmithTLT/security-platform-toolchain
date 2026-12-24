@@ -898,7 +898,14 @@ class TargetWatch:
         if self.memory is not None and self._cases:
             if not stopped:
                 self.memory.fresh(self._stopping)
-            self._watch_memory(last=stopped)
+            try:
+                self._watch_memory(last=stopped)
+            except qa_tools.QAToolError as exc:
+                if exc.code != "TARGET_START_FAILED":
+                    raise
+                # No case is left, so this target was only for the comparison, and the finding says that there was none.
+                print(f"--- no new target to compare the memory with: {exc} ---", flush=True)
+                return
         if self._ended or not self._cases:
             return
         if not stopped:
@@ -963,6 +970,7 @@ class TargetWatch:
         if self.checks is not None:
             # The last chance to see other damage of this target. It is not compared, because that needs new targets of its own.
             self._ask(self.checks.due(True), last=True)
+        self._leaving = True  # until there is a new target
         try:
             start = self._client.start("memory_jump", self._port, cancelled=self._stopping)
             if start is not None:
@@ -972,7 +980,7 @@ class TargetWatch:
                 self.memory.ready(self._stopping)
                 result, seconds = self._grows_alone(jump)
                 if result == "kept" and self.judge.untried(jump):
-                    self._try_normal(self.judge.untried(jump), tape)
+                    self._try_normal(jump, tape)
         finally:  # also when no new target starts
             self.memory.window = window
             if result == "by_itself":
@@ -1015,9 +1023,10 @@ class TargetWatch:
             self.judge.lived(wait)
         return "kept", wait
 
-    def _try_normal(self, wanted: set[str], tape: qa_protocol_state.Tape) -> None:
-        """Send the campaign's own messages, unchanged, and note how much memory the target needs for one. wanted: those of the
-        jump, which come first. The others come only the first time."""
+    def _try_normal(self, found: qa_protocol_memory.Jump, tape: qa_protocol_state.Tape) -> None:
+        """Send the campaign's own messages, unchanged, and note how much memory the target needs for one. Those of the
+        jump come first, and are watched for as long as it took. The others come only the first time."""
+        wanted = self.judge.untried(found)
         assert self.memory is not None
         if self.normal is None or getattr(self._session, "_reuse_target_connection", False):
             return
@@ -1040,6 +1049,9 @@ class TargetWatch:
                     if not self.memory.current() or self._stopping():
                         break
                     continue  # it did not get there
+                until = time.monotonic() + (max(qa_protocol_memory.WINDOW_SECONDS, found.seconds) if path in wanted else 0.0)
+                while time.monotonic() < until and self.memory.current() and not self._stopping():
+                    time.sleep(POLL_SECONDS)
                 grown = self.memory.grown()
                 used, reserved = max(used, grown[0]), max(reserved, grown[1])
                 tried.append(path)
