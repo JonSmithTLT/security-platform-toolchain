@@ -102,6 +102,24 @@ fixture_git "$findings" show HEAD~1:config/deploy.key > "$planted/deploy.key"
 [[ $(grep -cF -f "$planted/values" "$planted/deploy.key" "$planted/token.txt" | awk -F: '{n += $2} END {print n}') == 7 ]] \
     || fail "the leak search does not find the planted values"
 
+# Gitleaks takes these names for archives. It cannot read some, and skips others without a word.
+misnamed="$work/misnamed"
+mkdir -p "$misnamed/src app" "$misnamed/node_modules/x"
+names=("src app/main.browser.ts" log.gz.txt notes.zip.txt old.tar.md page.7z.html text.zst text.zip notes.zip.txt.gz)
+for name in "${names[@]}" node_modules/x/x.browser.js; do cp "$planted/token.txt" "$misnamed/$name"; done
+gzip -c "$planted/token.txt" > "$misnamed/notes.zip.txt.gz"
+tar -C "$planted" -czf "$misnamed/real.tar.gz" token.txt
+# In an archive, gitleaks skips the token that comes after such a name.
+packed="$work/packed"
+mkdir "$packed"
+printf '\211\0\1' > "$work/app.tar.gz.sig"
+tar -czf "$packed/code.tar.gz" -C "$work" app.tar.gz.sig -C "$planted" token.txt
+# gitleaks does not open an archive in a folder that its policy skips.
+skipped_archive="$work/skipped-archive"
+mkdir -p "$skipped_archive/node_modules/x"
+echo x > "$skipped_archive/main.c"
+cp "$packed/code.tar.gz" "$skipped_archive/node_modules/x/"
+
 empty="$work/empty"
 mkdir "$empty"
 hollow="$work/hollow"
@@ -185,6 +203,14 @@ jq -e '
 ' "$work/out/findings/results/secrets/raw/gitleaks.json" > /dev/null \
     || fail "findings: the raw report does not list the two planted secrets, redacted"
 echo "PASS findings: the raw report lists the token in the folder and the key in the history"
+
+run misnamed 10 "$misnamed" "$ran"' and .finding_count == 9'
+diff <(printf '%s\n' "${names[@]}" 'real.tar.gz!token.txt' | sort) \
+    <(jq -r '.[].File' "$work/out/misnamed/results/secrets/raw/gitleaks.json" | sort) \
+    || fail "misnamed: these are not the files with a planted token"
+
+run packed 20 "$packed" '.gitleaks_state == "error" and (.reason | test("code.tar.gz!app.tar.gz.sig"))'
+run skipped-archive 0 "$skipped_archive" '.gitleaks_state == "ran"'
 
 skipped='.gitleaks_dir_state == "skipped" and .gitleaks_git_state == "skipped" and (has("finding_count") | not)'
 run empty 20 "$empty" "$skipped"' and (.reason | test("target folder is empty"))'

@@ -1,6 +1,6 @@
 """The boundary first pass: try every field's extreme values before the ordinary campaign.
 
-Jon's standard for this kind of fuzzing is that almost every field should try its extremes -- huge negative, 0,
+Protocol fuzzing should try the extremes of almost every field -- huge negative, 0,
 huge positive, and for text / length-prefixed fields empty and very long -- as the first thing, not buried deep in
 a long run. boofuzz carries those values in its libraries but fuzzes depth-first, so a single big field or an
 earlier message eats the budget before the extremes of later fields are reached.

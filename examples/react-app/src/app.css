@@ -1,0 +1,6 @@
+@import "tailwindcss";
+@plugin "tailwindcss-animate";
+
+@theme {
+  --color-brand: #126253;
+}

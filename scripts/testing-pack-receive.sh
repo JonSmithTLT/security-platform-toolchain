@@ -46,7 +46,7 @@ check() {
         [[ $sum =~ ^[0-9a-f]{64}$ && $file != /* && $file != *..* ]] || fail "SHA256SUMS has a line that is not valid."
         archive=${file%%.tar.gz*}
         # The list of the files in this archive stays behind with it.
-        [[ $file != needs-approval/FILES.sha256 ]] || archive=needs-approval/vulnerability-data
+        [[ $file != data/FILES.sha256 ]] || archive=data/vulnerability-data
         if [[ ! -f $pack/$file ]]; then
             if [[ $archive != "$file" ]]; then
                 missing[$archive]+=" $file"
@@ -56,7 +56,7 @@ check() {
             fi
         elif [[ $(sha256sum < "$pack/$file") == "$sum  -" ]]; then
             echo "ok       $file"
-            # That list can also be here alone, to ask for the approval.
+            # That list can also be here alone, to show what the archive would bring.
             if [[ $file == *.tar.gz* ]]; then here[$archive]=1; fi
         else
             echo "DAMAGED  $file"
@@ -112,7 +112,7 @@ unpack() {
     work=$(mktemp -d "$folder/.unpack.XXXXXX")
     # shellcheck disable=SC2064  # The path is known now and gone later.
     trap "rm -rf -- $(printf %q "$work")" EXIT
-    for archive in other/tools other/rebuild needs-approval/vulnerability-data; do
+    for archive in other/tools other/rebuild data/vulnerability-data; do
         name=${archive##*/}
         if [[ -e $folder/$name ]]; then
             echo "Already there, not changed: $folder/$name"

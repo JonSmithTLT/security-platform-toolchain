@@ -34,7 +34,7 @@ def pack(tmp_path):
         (source / "file").write_bytes(content)
         target = testing_pack.DATA if name == "vulnerability-data" else f"other/{name}"
         testing_pack.save_folder(source, folder / f"{target}.tar.gz", 2000)
-    (folder / "needs-approval/FILES.sha256").write_text("list\n")
+    (folder / "data/FILES.sha256").write_text("list\n")
     testing_pack.checksums(folder)
     return folder
 
@@ -54,7 +54,7 @@ def test_an_intact_pack_passes_and_unpacks_to_the_same_bytes(pack, tmp_path):
 def test_an_archive_can_stay_behind(pack, tmp_path):
     (pack / f"{testing_pack.DATA}.tar.gz").unlink()
     assert receive(pack, "check").returncode == 0
-    shutil.rmtree(pack / "needs-approval")
+    shutil.rmtree(pack / "data")
     checked = receive(pack, "check")
     assert checked.returncode == 0 and f"not here {testing_pack.DATA}" in checked.stdout
     unpacked = receive(pack, "unpack", tmp_path / "new")
@@ -63,10 +63,10 @@ def test_an_archive_can_stay_behind(pack, tmp_path):
 
 def test_an_archive_that_comes_later_is_added(pack, tmp_path):
     target = tmp_path / "new"
-    (pack / "needs-approval").rename(tmp_path / "waiting")
+    (pack / "data").rename(tmp_path / "waiting")
     assert receive(pack, "unpack", target).returncode == 0
     (target / "tools/file").write_bytes(b"my change")
-    (tmp_path / "waiting").rename(pack / "needs-approval")
+    (tmp_path / "waiting").rename(pack / "data")
     assert receive(pack, "unpack", target).returncode == 0
     assert (target / "vulnerability-data/file").read_bytes() == b"small"
     assert (target / "tools/file").read_bytes() == b"my change"

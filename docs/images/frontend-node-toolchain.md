@@ -55,7 +55,7 @@ docker run --rm --init --network none --user "$(id -u):$(id -g)" -e HOME=/tmp \
 A good run has these lines:
 
 ```text
-added 678 packages
+added 696 packages
 ...
 Tests  2 passed (2)
 ...
@@ -85,6 +85,10 @@ files that came with it. In the repository folder:
 mkdir -p MY_APP
 cp requirements/frontend/package.json requirements/frontend/package-lock.json MY_APP
 ```
+
+For an app with TypeScript, Tailwind, Radix, forms, unit tests and tests in both
+browsers, copy `examples/react-app/` too. Its `vite.config.mts` shows the two plugins
+that React and Tailwind need, and its `playwright.config.cjs` tests the built app.
 
 Then run your own npm scripts with the `docker run` of the first run, with
 `try=$PWD/MY_APP` before it. To remove a package that you don't use, run this in

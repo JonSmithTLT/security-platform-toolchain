@@ -23,7 +23,7 @@ ROOT = Path(__file__).resolve().parents[1]
 REGISTRY = "registry.internal/security-platform"
 GUIDE = "docs/tasks/testing-pack.md"
 RECEIVER = "scripts/testing-pack-receive.sh"
-DATA = "needs-approval/vulnerability-data"
+DATA = "data/vulnerability-data"
 # Name: (Make target or recipe, what it is for).
 IMAGES = {
     "native-rocky8": ("images/native-rocky8/Dockerfile", "Build, test and check C and C++, compile fuzz builds"),
@@ -290,7 +290,7 @@ def data_part(pack, work, source, names, split):
         shutil.copytree(source / name, folder / name)
     save_folder(folder, pack / f"{DATA}.tar.gz", split)
     listed = "".join(f"{digest(path)}  {path.relative_to(folder)}\n" for path in sorted(folder.rglob("*")) if path.is_file())
-    (pack / "needs-approval/FILES.sha256").write_text(listed, encoding="utf-8")
+    (pack / "data/FILES.sha256").write_text(listed, encoding="utf-8")
 
 
 def size(paths):
@@ -389,7 +389,7 @@ def main():
     parser.add_argument("--split", type=bytes_of, default="1900M", metavar="SIZE", help="largest file (default 1900M)")
     parser.add_argument("--data-dir", type=Path, default=ROOT / "data-bundles/sources")
     parser.add_argument("--data", nargs="*", default=["grype-db", "osv"], metavar="NAME",
-                        help="folders of --data-dir for the part that needs approval. Without a name: no such part")
+                        help="folders of --data-dir to pack as the vulnerability data. Without a name: none")
     parser.add_argument("--extra-rpm", nargs="+", default=[], metavar="NAME", help="more Rocky packages for project images")
     args = parser.parse_args()
     try:

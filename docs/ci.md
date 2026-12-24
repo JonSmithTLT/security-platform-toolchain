@@ -232,6 +232,11 @@ browser. Then the browser image arrives, and Chromium checks the site that was
 built before. The build receipt must be the same, and both Chromium and Firefox
 must start. It publishes no images or archives.
 
+The sender also takes a [TypeScript and Tailwind app](../examples/react-app/) through both
+images: types, lint, unit tests, build, and browser tests in Chromium and Firefox. One of its
+tests loads every package that an app can import, so a package without types fails here. The
+app is then built without the Tailwind plugin, and the browser tests must notice.
+
 To repeat, select **Actions → Frontend qualification → Run workflow**.
 The CI helper needs `RUNNER_TEMP` shared between its `send` and `receive`
 steps and a fresh `spt-frontend-receiver` Docker context. For your own
