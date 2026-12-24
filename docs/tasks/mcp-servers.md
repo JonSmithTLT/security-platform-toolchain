@@ -76,6 +76,9 @@ sets up. They work in all your repositories.
 | Name | For | Needs |
 |---|---|---|
 | Skill `spt-reverse-engineer-binary` and agent `spt-reverse-engineer` | [Questions about compiled programs](ghidra-research.md) | `spt-ghidra` or a full export |
+| Skill `spt-research-program-source-and-documents` and agent `spt-researcher` | [Questions that need programs, source and documents together](program-search.md) | `spt-search`. `spt-source` for tracing C code |
+| Skill `spt-review-c-code-for-security` and agent `spt-c-security-reviewer` | Security reviews of C code and C changes | `spt-source` helps, but it works without |
+| Skill `spt-triage-fuzz-crashes` | [What a fuzzing job found](crash-key.md): which bugs, in which order, and whether a fix works | The `qa-native` image, to replay crashes |
 | Skill `spt-write-protocol-fuzz-campaign` | [Campaign scripts for `qa-protocol`](qa-rocky8.md#campaign-scripts) | The `qa-protocol` image, to run them |
 
 Claude Code picks an agent by its description. Codex starts one when you ask for
