@@ -20,12 +20,12 @@ MAX_RESPONSE = 256 * 1_024
 # For plain output, which cuts long lines and counts what it does not show.
 PLAIN_LINES, PLAIN_LINE, PLAIN_CHARS = 200, 300, 24_000
 PLAIN_BYTES = 16 * 1_024 * 1_024
-SKIPPED = {"binary": "binary", "symlink": "symbolic links", "non_utf8": "not UTF-8", "path_encoding": "with a name that is not UTF-8"}
+SKIPPED = {"binary": "binary", "symlink": "symbolic link(s)", "non_utf8": "not UTF-8", "path_encoding": "with a name that is not UTF-8"}
 MAX_QUERIES = 8
 MODES = ("literal", "regex")
 WORD = rb"[0-9A-Za-z_]"
-# Control characters except tab, line separators and marks that change the direction of text.
-HIDDEN = re.compile("[\x00-\x08\x0a-\x1f\x7f-\x9f\u200e\u200f\u2028-\u202e\u2066-\u2069]")
+# Control characters except tab, line separators, invisible marks and marks that change the direction of text.
+HIDDEN = re.compile("[\x00-\x08\x0a-\x1f\x7f-\x9f\u00ad\u061c\u200b\u200e\u200f\u2028-\u202e\u2066-\u2069\ufeff]")
 MESSAGES = {
     "INVALID_REQUEST": "Check the repository ID, full commit ID, query, relative path and page limit.",
     "INVALID_CURSOR": "Use the latest next_cursor with the same selection, query and limit.",
@@ -41,8 +41,8 @@ MESSAGES = {
                            "or search with mode literal.",
 }
 PLAIN_MESSAGES = dict(MESSAGES, INVALID_REQUEST=(
-    f"Check the query (one line, up to 256 bytes), the relative path, limit (1 to {PLAIN_LINES}), offset and the names of the "
-    "arguments."))
+    f"Check the query (one line, up to 256 bytes), mode ({' or '.join(MODES)}), the relative path, "
+    f"limit (1 to {PLAIN_LINES}), offset and the names of the arguments."))
 
 
 def _json(value):

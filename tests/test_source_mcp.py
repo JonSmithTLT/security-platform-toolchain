@@ -126,7 +126,7 @@ def test_a_repository_cannot_forge_a_line_or_hide_a_file(tmp_path):
     fine, text = source_mcp.dispatch(SimpleNamespace(repo=repo, repository="odd", commit=commit), "search_source", {"query": "hit"})
     assert fine and text.split("\n") == [
         "a\\nb.c:7:x\\n[odd at 0. 1 line.]:1:hit", "z.c:1:\\u001b[2Jhit\\r\\u202etih\tend é",
-        f"[odd at {commit}. 2 lines. Files not searched: 1 binary, 1 symbolic links.]"]
+        f"[odd at {commit}. 2 lines. Files not searched: 1 binary, 1 symbolic link(s).]"]
 
 
 def test_trace_through_the_handler(session):

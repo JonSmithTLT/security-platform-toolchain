@@ -71,6 +71,8 @@ MESSAGES = {
     "COMMIT_UNAVAILABLE": "The checkout has no such commit. Omit commit, or give a full commit ID that exists there.",
     "SEARCH_BUSY": "Other searches are still running. Wait a few seconds and send the same call again.",
 }
+SEARCH_MESSAGES = dict(source_search.PLAIN_MESSAGES, **MESSAGES, INVALID_REQUEST=(
+    f"{source_search.PLAIN_MESSAGES['INVALID_REQUEST']} commit is a full lowercase commit ID, and repository a name from {LIST}."))
 REASONS = {"COMMIT_UNAVAILABLE": "It has no commit yet.", "SEARCH_TIMEOUT": "Reading it took too long. Try it again."}
 
 
@@ -161,7 +163,7 @@ def search(root, arguments, tool=source_mcp.TOOL):
         if code == "REPOSITORY_UNAVAILABLE":
             more = f" and {len(here) - 50} more, see {LIST}" * (len(here) > 50)
             known = f" Repositories here: {', '.join(here[:50]) or 'none'}{more}."
-        return source_mcp.failed(code, (message or MESSAGES.get(code) or source_search.PLAIN_MESSAGES[code]) + known)
+        return source_mcp.failed(code, (message or SEARCH_MESSAGES[code]) + known)
 
     if type(arguments) is not dict:
         return failed("INVALID_REQUEST")
@@ -185,7 +187,7 @@ def search(root, arguments, tool=source_mcp.TOOL):
     reply = source_mcp.dispatch(target, tool, arguments)
     if reader is source_search:
         code = reply[1].partition(":")[0]
-        return failed(code) if not reply[0] and code in MESSAGES else reply
+        return reply if reply[0] else failed(code)
     return _error(reply["error"]["code"], reader) if reply["status"] == "error" else reply
 
 

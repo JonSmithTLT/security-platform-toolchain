@@ -754,7 +754,7 @@ def _blank(value):
 
 def _who(row, name, function, place):
     """`name address` of a function, or the place itself where Ghidra knows no function. A reference also has its type."""
-    who = [row.get(name) or "(no name)", row[function]] if row.get(function) else ["(outside a function)", row.get(place)]
+    who = [row.get(name) or "(no name)", row.get(function)] if row.get(function) or row.get(name) else ["(outside a function)", row.get(place)]
     return " ".join(filter(None, [*who, row.get("type")]))
 
 

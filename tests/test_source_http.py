@@ -121,6 +121,8 @@ def test_search_uses_the_commit_checked_out_now(projects, tmp_path):
     assert source_http.search(tmp_path, query) == (
         True, f"src/meter.c:11:    return scale_reading(x);\n[meter at {first}. 1 line.]")
     assert source_http.search(tmp_path, dict(query, commit=second)) == nothing
+    failed, text = source_http.search(tmp_path, dict(query, commit=second[:12]))
+    assert not failed and text.startswith("INVALID_REQUEST: ") and "commit is a full lowercase commit ID" in text
     # The commit of the last line keeps the next page on the same code.
     assert "give the commit from the last line" in source_http.SEARCH_DESCRIPTION
     failed, text = source_http.search(tmp_path, dict(query, commit="0" * 40))
