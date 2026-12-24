@@ -9,9 +9,11 @@ status word. The reader qualification runs the real script through a kill and a 
 import argparse
 import copy
 import hashlib
+import io
 import json
 import shlex
 import shutil
+import signal
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -137,6 +139,7 @@ class FakeScript:
     def __init__(self, items):
         self.items = items
         self.undecompiled = set()
+        self.slow = set()
         self.crash_after = None
         self.torn = False
         self.finder_ends = True
@@ -259,6 +262,9 @@ class FakeScript:
                 row = record(kind, index)
                 if kind == "function" and index in self.undecompiled:
                     row["decompiled"] = {"c": None, "signature": None, "error": "Low-level Error: bad data"}
+                if kind == "function" and index in self.slow:
+                    row = {**{key: row[key] for key in ("format", "kind", "id", "name")}, "status": "timed_out",
+                           "stage": "decompile", "limit_seconds": 120.0}
                 line = ve.canonical(row) + b"\n"
                 with (out / parts[-1]["path"]).open("ab") as stream:
                     stream.write(line)
@@ -1055,7 +1061,7 @@ def test_a_person_gets_a_line_for_each_phase_and_a_table(env, monkeypatch, capfd
         "Checking every record."]
     manifest = json.loads((env.tmp / "export/manifest.json").read_bytes())
     rows = {line[:line.index("  ")]: line.split()[-3:] for line in out.splitlines()[2:] if "  " in line}
-    assert out.startswith("Exported sample in 0:0") and "{" not in out and str(env.tmp / "export") in out
+    assert out.startswith("Exported sample. This run took 0:0") and "{" not in out and str(env.tmp / "export") in out
     for kind, count in manifest["counts"].items():
         assert rows[ve.NAMES[kind].capitalize()] == [str(count[key]) for key in ("total", "timed_out", "error")]
     for part in manifest["derived"]:
@@ -1082,11 +1088,52 @@ def test_progress_comes_often_at_first_and_shows_no_control_characters(capfd):
     for elapsed in range(0, 4000):
         screen.show({"phase": "export" if elapsed else "analysis", "elapsed_seconds": elapsed, "progress": progress})
     lines = capfd.readouterr().err.splitlines()
-    assert lines[2] == "  0:06  1,234 of 5,000 functions (24%), evil\\u{1b}[31m  takes 0:45 so far, 2 timed out"
+    assert lines[2] == "  0:06  1,234 of 5,000 functions (24%), evil\\u{1b}[31m  takes 0:45 so far, 2 timed out in this run"
     assert lines[3].startswith("  0:11 ") and 130 < len(lines) < 145 and "\x1b" not in "".join(lines)
     screen.show({"phase": "checking", "elapsed_seconds": 5000, "progress": {"checked": 0, "records": None}})
     screen.show({"phase": "checking", "elapsed_seconds": 5005, "progress": {"checked": 10, "records": 2000}})
     screen.show({"phase": "checking", "elapsed_seconds": 5400, "progress": {"checked": 2000, "records": 2000}})
     assert capfd.readouterr().err.splitlines() == [
         "Checking every record.", "  1:23:25  10 of 2,000 records",
-        "  1:30:00  all records are good, listing who uses which field"]
+        "  1:30:00  every record is read, finishing"]
+
+
+def test_odd_progress_files_do_not_end_an_export(tmp_path, monkeypatch, capfd):
+    monkeypatch.setattr(ve, "SCREEN", ve.Screen(args(SimpleNamespace(binary=Path("a"), tmp=Path("/x")))))
+    for content in ("[1]", '{"kind": "function", "totals": {"function": 5}}', '{"kind": [], "totals": {}}', "{", "7"):
+        (tmp_path / ".progress.json").write_text(content)
+        ve.SCREEN.phase, ve.SCREEN.next = "export", 0
+        assert ve.heartbeat(tmp_path, "export", "", 0.0)["phase"] == "export"
+
+
+@pytest.mark.parametrize("number", [signal.SIGINT, signal.SIGTERM])
+def test_a_stop_while_it_checks_says_how_to_go_on(env, monkeypatch, capfd, number):
+    finalize = ve.finalize
+    monkeypatch.setattr(ve, "finalize", lambda *a, **k: signal.raise_signal(number))
+    code, out, lines = watched(monkeypatch, capfd, env)
+    assert (code, out) == (1, "") and beat(env.tmp / "export")["phase"] == "stopped"
+    assert lines[-1] == "The export did not finish. STOPPED: stopped by a signal; rerun with --resume to continue"
+    monkeypatch.setattr(ve, "finalize", finalize)
+    code, out, _ = watched(monkeypatch, capfd, env, "--resume")
+    assert code == 0 and out.startswith("Exported sample. This run took ")
+
+
+def test_the_table_counts_what_failed_and_only_the_selected_kinds(env, monkeypatch, capfd):
+    env.script.slow, env.script.undecompiled = {1}, {2}
+    code, out, _ = watched(monkeypatch, capfd, env, "--kinds", "functions")
+    manifest = json.loads((env.tmp / "export/manifest.json").read_bytes())
+    row = next(line.split() for line in out.splitlines() if line.startswith("Functions "))
+    assert code == 0 and row[1:] == [str(manifest["counts"]["function"]["total"]), "1", "0"]
+    assert "Ran out of time: function_1." in out and "Functions without decompiled C: 1." in out and "\nStrings " not in out
+
+
+def test_a_name_that_the_terminal_cannot_show_does_not_fail_the_export(env, monkeypatch):
+    env.binary = env.binary.rename(env.binary.with_name("\u6e29\u5ea6"))
+    screen = io.TextIOWrapper(io.BytesIO(), encoding="ascii")
+    monkeypatch.setattr("sys.stdout", screen)
+    monkeypatch.setattr("sys.argv", ["reader", "export-verbose", str(env.binary), "--output", str(env.tmp / "export"),
+                                     "--scratch-dir", str(env.tmp / "scratch")])
+    monkeypatch.setenv("HOME", "/")
+    assert cli.main() == 0
+    screen.flush()
+    assert screen.buffer.getvalue().startswith(b"Exported \\u6e29\\u5ea6.")

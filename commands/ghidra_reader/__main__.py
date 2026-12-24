@@ -83,6 +83,8 @@ def main():
         print(json.dumps(result, allow_nan=False))
         return 0 if result["status"] in ("ok", "empty") else 1
     if args.task == "export-verbose" and not args.json:
+        # A name that this terminal's encoding does not have must not make a finished export look failed.
+        sys.stdout.reconfigure(errors="backslashreplace")
         print(verbose_export.summary(result))
         return 0
     print(json.dumps({"status": "ok", "result": result, "error": None}))

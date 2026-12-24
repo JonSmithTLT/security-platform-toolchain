@@ -464,8 +464,8 @@ def say(text: str) -> None:
 
 def shown(name: str) -> str:
     """A name from the program, safe for a terminal."""
-    name = escape(name).replace("\n", " ").replace("\t", " ")
-    return name if len(name) <= 60 else name[:57] + "..."
+    name = name if len(name) <= 60 else name[:57] + "..."
+    return escape(name).replace("\n", " ").replace("\t", " ")
 
 
 class Screen:
@@ -483,25 +483,26 @@ class Screen:
             "export": "Exporting. You can stop with Ctrl+C and go on later with the same command and --resume.",
             "checking": "Checking every record.",
         }
-        self.phase, self.next = None, 0.0
+        self.phase, self.began, self.next = None, 0.0, 0.0
 
     def show(self, beat: dict) -> None:
         phase, elapsed = beat["phase"], beat["elapsed_seconds"]
         if phase not in self.starts:
             return
         if phase != self.phase:
-            self.phase, self.next = phase, elapsed + self.SECONDS
+            self.phase, self.began, self.next = phase, elapsed, elapsed + self.SECONDS
             say(self.starts[phase])
         elif elapsed >= self.next:
             # More often at first, when it can look as if nothing happens.
-            self.next = elapsed + (self.SECONDS if elapsed < 60 else 30 if elapsed < 3600 else 300)
+            waited = elapsed - self.began
+            self.next = elapsed + (self.SECONDS if waited < 60 else 30 if waited < 3600 else 300)
             say(f"  {clock(elapsed)}  {self.text(phase, beat['progress'])}")
 
     @staticmethod
     def text(phase: str, progress) -> str:
         if phase == "checking" and progress and progress["records"] is not None:
             if progress["checked"] == progress["records"]:
-                return "all records are good, listing who uses which field"
+                return "every record is read, finishing"
             return f"{progress['checked']:,} of {progress['records']:,} records"
         if phase == "export" and progress and progress.get("kind") in progress.get("totals", {}):
             kind = progress["kind"]
@@ -512,7 +513,7 @@ class Screen:
                 parts.append(f"{shown(current['name'] or current['id'])} takes {clock(current['elapsed_ms'] / 1000)} so far")
             for key, word in (("timed_out_this_run", "timed out"), ("errors_this_run", "failed")):
                 if progress.get(key):
-                    parts.append(f"{progress[key]:,} {word}")
+                    parts.append(f"{progress[key]:,} {word} in this run")
             return ", ".join(parts)
         return "still at work"
 
@@ -529,10 +530,10 @@ def summary(result: dict) -> str:
     """The end of an export for a person. manifest.json has all of it and more."""
     output = Path(result["output"])
     manifest = json.loads((output / "manifest.json").read_bytes())
-    source, runs = manifest["source"], result["runs"]
+    source = manifest["source"]
     took = clock(json.loads((output / "heartbeat.json").read_bytes())["elapsed_seconds"])
     lines = [f"Exported {shown(manifest['program']['file_name'])}" + (f", revision {source['revision']}" if source else "")
-             + (f" in {runs} runs. The last one took {took}." if runs > 1 else f" in {took}."), ""]
+             + f". This run took {took}.", ""]
     rows = [("", "Records", "Timed out", "Failed")]
     rows += [(NAMES[kind].capitalize(), *(f"{count[key]:,}" for key in ("total", "timed_out", "error")))
              for kind in reversed(ORDER) if (count := result["counts"].get(kind))]
@@ -548,12 +549,12 @@ def summary(result: dict) -> str:
             more = len(manifest[key]) - len(names)
             lines.append(f"{text}: {', '.join(names)}" + (f" and {more:,} more." if more else "."))
     if result["decompile_errors"]:
-        lines.append(f"Without decompiled C: {result['decompile_errors']:,} functions. Their instructions are in the export.")
+        lines.append(f"Functions without decompiled C: {result['decompile_errors']:,}. Their instructions are in the export.")
     if result["analysis_timed_out"]:
         lines.append("Ghidra's analysis was cut at --analysis-seconds, so functions and types can be missing.")
     for failed in manifest["derived_errors"]:
         lines.append(f"Missing: {NAMES.get(failed['kind'], 'the functions that Ghidra leaves out')}, because that step failed.")
-    lines.append(f"The export is in {output}. Its manifest.json has these numbers, every item that failed and the checksums.")
+    lines.append(f"The export is in {escape(str(output))}. Its manifest.json has these numbers, every item that failed and the checksums.")
     return "\n".join(lines)
 
 
@@ -571,7 +572,9 @@ def heartbeat(output: Path, phase: str, run_started: str, started: float, *, pro
     }
     _replace(output / "heartbeat.json", canonical(beat) + b"\n")
     if emit and SCREEN is not None:
-        SCREEN.show(beat)
+        # Another program may have written the progress file. A line for the screen must not end the export.
+        with suppress(AttributeError, KeyError, TypeError, ValueError):
+            SCREEN.show(beat)
     elif emit:
         os.write(2, canonical(beat) + b"\n")
     return beat
@@ -1054,11 +1057,19 @@ def _finish(output: Path, args, *, expected: dict, options: dict, program: dict,
     def beat(progress):
         heartbeat(output, "checking", run_started, started, progress=progress)
 
-    beat({"checked": 0, "records": None})
-    result = finalize(output, expected=expected, options=options, program=program, beat=beat,
-                      beat_seconds=beat_seconds(args))
-    heartbeat(output, "finished", run_started, started)
-    return result
+    def stop(_signum, _frame):
+        raise ExportError("STOPPED", "stopped by a signal; rerun with --resume to continue")
+
+    previous = signal.signal(signal.SIGTERM, stop), signal.signal(signal.SIGINT, stop)
+    try:
+        beat({"checked": 0, "records": None})
+        result = finalize(output, expected=expected, options=options, program=program, beat=beat,
+                          beat_seconds=beat_seconds(args))
+        heartbeat(output, "finished", run_started, started)
+        return result
+    finally:
+        signal.signal(signal.SIGTERM, previous[0])
+        signal.signal(signal.SIGINT, previous[1])
 
 
 def execute(args) -> dict:

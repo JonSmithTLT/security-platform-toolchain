@@ -59,7 +59,7 @@ disk mount for a large binary.
 | `--function-seconds` | 120 | Time limit for one item, 1 to 86400. |
 | `--total-seconds` | 172800 (48 hours) | Time limit for the export step of one run, 60 to 1209600 (14 days). Import and analysis are not counted. |
 | `--checkpoint-every` | 100 | Items between checkpoints. |
-| `--heartbeat-seconds` | 30 | Interval of `heartbeat.json` and progress lines. |
+| `--heartbeat-seconds` | 30 | Interval of `heartbeat.json` and the JSON progress lines. Without `--json` it is 5 at most. |
 | `--part-mib` | 64 | Start a new part file after this size. |
 | `--analysis-seconds` | 21600 (6 hours) | Ghidra auto-analysis limit, 10 to 86400. |
 | `--no-analysis` | off | Export without auto-analysis. |
@@ -392,9 +392,9 @@ with `TIME_LIMIT`. Run the same command with `--resume` to continue.
 
 ## Heartbeat
 
-Every `--heartbeat-seconds` the reader rewrites `heartbeat.json` and
-with `--json` prints the same JSON line to stderr. Without `--json` it looks at the
-progress at least every 5 seconds. `phase` is `analysis` during import
+Every `--heartbeat-seconds` the reader rewrites `heartbeat.json`, and
+with `--json` prints the same JSON line to stderr. Without `--json` it does so at
+least every 5 seconds, and prints a readable line now and then. `phase` is `analysis` during import
 and analysis, or `copy` during the copy from a server, then `export`, then `checking` while the reader checks
 every record, and finally `finished`, `stopped` or `failed`. During
 `export`, `progress` gives the items done and the totals per kind, and
