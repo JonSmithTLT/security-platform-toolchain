@@ -28,7 +28,7 @@ docker run --rm --network none --user "$(id -u):$(id -g)" -e JOB_ID=replay-1 \
     replay --package fuzz-package --cases fuzz/job-1/results/fuzzing/evidence/crashes
 ```
 
-Look at `status` in `job-report.json`, because exit code 1 has two meanings. With `failure` an input still crashes, or did not run to its end. With `error` the job itself failed, and `error_code` says why. Exit code 2 means that no input ran to its end, or a wrong option. If you cannot start containers, give the person the whole command and ask for the `fuzz/replay-1` folder.
+Look at `status` in `job-report.json`, because exit code 1 has two meanings. With `failure` an input still crashes, or did not run to its end. With `error` the job itself failed, and `message` says why. Exit code 2 means that no input ran to its end, or a wrong option. If you cannot start containers, give the person the whole command and ask for the `fuzz/replay-1` folder.
 
 ## 2. Group the crashes of `qa-native`
 
@@ -72,7 +72,7 @@ Say whether an outside person can send the input. Say "could" for everything tha
 
 ## 5. What is not a bug yet
 
-- **A hang**, in `evidence/hangs`. A busy machine can cause it. Replay it alone, with a `--timeout` far above a normal run. If it still does not end, it is probably an endless loop: look with a debugger where it runs. First check that it is not a huge allocation.
+- **A hang**, in `evidence/hangs`. A busy machine can cause it. Replay it alone in a folder, with a `--timeout` far above a normal run. If it still does not end, it is probably an endless loop: look with a debugger where it runs. First check that it is not a huge allocation.
 - **One `replay-timeout` among many inputs, `replay-not-run`.** They say nothing yet. Run that input alone.
 - **`not_reproduced`.** It did not crash this time. That is no proof of a fix, and no proof that there was nothing.
 - **A bug that you see in the source, but no input reached.** List it apart from the others.
@@ -92,7 +92,7 @@ Read `normalized/protocol-replay.json`. It has the verdict on every finding, and
 
 - `reproduced`: a bug. For damaged state or memory, `damaged_by` names the case after which it first showed. That can be long before the one that failed.
 - `flaky`: it came back in some attempts. Probably a bug that depends on timing. Give the numbers.
-- `changed`: something else happened. Read `reason`.
+- `changed`: something else happened. Read `attempts`, and `reason` if there is one.
 - `not_reproduced`: not this time, which is no proof.
 - `not_replayable`, `not_run`: no answer. `reason` says why.
 
@@ -100,6 +100,6 @@ Read `normalized/protocol-replay.json`. It has the verdict on every finding, and
 
 For each bug: a name in plain words, the place of the cause and of the crash, the number of inputs, one input file, the replay command, the order from step 4 with one sentence why, and what you did not check. Then propose the fix at the cause. Do not only silence the line that crashed.
 
-**After a fix**, pack the new build and replay **all** crashes with it, not only those of this bug. Add `--baseline` with the `replay-result.json` from before, which names an input that now shows another bug. Keep one input for each bug as a regression test. Then fuzz the new build again, because a fixed bug often hid the next one: `--from-campaign` with the **state folder** of the old campaign, and a new empty `--state-dir`. For `qa-protocol`, replay the old job with the line of the fixed target after `--`. `same_image` in the result must then be `false`.
+**After a fix**, pack the new build and replay **all** crashes with it, not only those of this bug. Add `--baseline` with the `replay-result.json` from before, which names an input that now shows another bug. Keep one input for each bug as a regression test. Then fuzz the new build again, because a fixed bug often hid the next one: `--from-campaign` with the **state folder** of the old campaign, and a new empty `--state-dir`. For `qa-protocol`, replay the old job with the line of the fixed target after `--`. `same_image` in the result must then be `false`, unless the fixed program is mounted into the same image.
 
 More: `docs/tasks/crash-key.md` and `docs/tasks/qa-rocky8.md` in the SPT repository.
