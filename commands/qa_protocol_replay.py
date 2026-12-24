@@ -1089,14 +1089,23 @@ def validate(args: Any) -> None:
         raise qa_tools.QAToolError("SYMLINK_REJECTED", f"Refusing symlink heartbeat file: {args.heartbeat_file}")
 
 
-def _markdown(result: dict[str, Any]) -> str:
+def _markdown(result: dict[str, Any], findings: list[dict[str, Any]]) -> str:
+    def known(value: bool) -> str:
+        return "yes" if value else "no"
+
     lines = ["# Protocol Replay Summary", "", f"- Findings of job: {findings_of.plain_text(result['source_job_id'], 200)}",
-             f"- Same target image: {result['same_image']}", f"- Same target options: {result['same_options']}",
-             f"- Stop reason: {result['stop_reason']}" + (" (time budget reached)" if result["budget_reached"] else ""), ""]
-    for item in result["results"]:
-        lines.append(f"- {findings_of.plain_text(item['id'], 200)}: {item['verdict']}"
-                     + (f", {item['reproduced']} of {item['of']}" if item["of"] else "") + (f", needs {item['needs']}" if item["needs"] else "")
-                     + (f" ({item['reason']})" if item["reason"] else ""))
+             f"- Same target image: {known(result['same_image'])}", f"- Same target options: {known(result['same_options'])}",
+             f"- Stop reason: {result['stop_reason']}" + (" (time budget reached)" if result["budget_reached"] else ""),
+             *(["- **Stopped early:** by Ctrl+C or a stop signal"] if result["stop_reason"] == "cancelled" else []),
+             f"- Duration: {result['duration_seconds']}s", "", f"## Findings replayed: {len(result['results'])}", ""]
+    titles = {str(item.get("id", "")): str(item.get("title", "")) for item in findings}
+    lines += qa_tools.markdown_table(("Result", "Came back", "Problem", "Needs", "Finding", "Remark"), [
+        (item["verdict"].replace("_", " "), f"{item['reproduced']} of {item['of']}" if item["of"] else "not tried",
+         findings_of.plain_text(titles.get(item["id"], ""), 200), item["needs"] or "", findings_of.plain_text(item["id"], 200), item["reason"] or "")
+        for item in result["results"]])
+    lines += qa_tools.files_section("results/protocol-fuzzing", [
+        ("raw/target", "what the target printed, for each start"), (f"normalized/{RESULT_NAME}", "each attempt"),
+        ("tool-result.json", "the findings that came back"), ("reports/protocol-summary.md", "this summary")])
     return "\n".join([*lines, ""])
 
 
@@ -1114,7 +1123,14 @@ def run(args: Any, beats: Any, sarif_writer: Callable[[], dict[str, Any]]) -> in
     tool_result: dict[str, Any] = {**common, "target": args.protocol, "findings": [], "status": "error",
                                    "summary": {name: 0 for name in ("total", "critical", "high", "medium", "low", "info")}}
     cancel = threading.Event()
-    before = {number: signal.signal(number, lambda _signum, _frame: cancel.set()) for number in (signal.SIGTERM, signal.SIGINT)}
+
+    def _on_signal(_signum: int, _frame: Any) -> None:
+        first = not cancel.is_set()
+        cancel.set()
+        if first:
+            qa_tools.say_stopping()
+
+    before = {number: signal.signal(number, _on_signal) for number in (signal.SIGTERM, signal.SIGINT)}
     transport = transport_of.Transport(args.transport, args.tls_server_name)
     client = watch.TargetClient(args.target_container, transport)
     deadline, next_beat = beats.started + args.timeout, 0.0
@@ -1142,6 +1158,8 @@ def run(args: Any, beats: Any, sarif_writer: Callable[[], dict[str, Any]]) -> in
             todo = chosen(source.findings, args.finding)
             if not todo:
                 raise qa_tools.QAToolError("REPLAY_NO_FINDINGS", f"Job {findings_of.plain_text(source.job_id, 200)} has no finding to replay")
+            beats.start(f"Replaying {len(todo)} {'finding' if len(todo) == 1 else 'findings'} of job {findings_of.plain_text(source.job_id, 200)}, "
+                        f"up to {args.attempts} times each, for at most {qa_tools.clock_text(args.timeout)}", args.timeout)
             replay = Replay(client, source, args, args.target_container / handshake.RUNNER_DIR, raw, _stopping, transport)
             for finding in todo:
                 results.append(replay.finding(finding))
@@ -1162,7 +1180,7 @@ def run(args: Any, beats: Any, sarif_writer: Callable[[], dict[str, Any]]) -> in
                      if said["verdict"] in ("reproduced", "flaky")]
             tool_result.update(findings=found, summary=writer["summarize"](found), status="success")
             qa_tools.write_json(normalized / RESULT_NAME, result)
-            (base / "reports/protocol-summary.md").write_text(_markdown(result), encoding="utf-8")
+            (base / "reports/protocol-summary.md").write_text(_markdown(result, todo), encoding="utf-8")
             told = ", ".join(f"{count} {name}" for name, count in result["verdicts"].items() if count)
             if replay.broken is not None:
                 raise replay.broken
@@ -1191,5 +1209,5 @@ def run(args: Any, beats: Any, sarif_writer: Callable[[], dict[str, Any]]) -> in
     finally:
         for number, handler in before.items():
             signal.signal(number, handler)
-    print(json.dumps(report))
+    qa_tools.print_result(report, base / "reports/protocol-summary.md", "")
     return int(report["exit_code"])

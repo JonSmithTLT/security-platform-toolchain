@@ -56,7 +56,8 @@ setup says what to remove.
 
 Docker must start at boot, or nothing comes back after a reboot. Check with
 `systemctl is-enabled docker`. Docker Desktop has its own setting for this and
-starts when you sign in.
+starts when you sign in. A WSL distribution without systemd can start Docker with
+the `command` setting under `[boot]` in `/etc/wsl.conf`.
 
 Docker can print `Your kernel does not support swap limit capabilities` while
 it starts the servers. This is harmless: the memory limit of the servers then
@@ -203,7 +204,8 @@ Run these in the settings folder: `cd ~/.config/spt-mcp`.
 | Start them again | `docker compose up -d` |
 | Remove the containers | `docker compose down` |
 
-A server that you stop yourself stays stopped, also after a reboot.
+A server that you stop or remove yourself does not come back after a reboot.
+`docker compose up -d` brings it back.
 
 To use a new image, or to change a folder, the image or a port,
 run `setup.py` again. Give every option that is not at its default. The token stays
@@ -232,8 +234,9 @@ machine needs other ports, such as
 
 ## Not checked yet
 
-- Docker restarts were checked. A real reboot, Docker Desktop, rootless Docker
-  and SELinux enforcing were not.
+- Docker restarts were checked, and a reboot of a Windows PC with Docker inside
+  WSL and a WSL window open. Not checked: a reboot of a Linux machine, Docker
+  Desktop, rootless Docker and SELinux enforcing.
 - The steps for clients on Windows, and the setting that keeps WSL running, were
   written from the documentation and not run on Windows.
 - Codex 0.180 and Claude Code 2.1.357 were checked on Linux. Older versions

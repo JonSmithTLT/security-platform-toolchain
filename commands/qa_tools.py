@@ -548,8 +548,10 @@ class Progress:
         if fields.get("state") == "checking_seeds":
             self.line(elapsed, "checking the inputs of the earlier campaign")
         elif fields.get("state") == "running" and elapsed:
-            counts = [(fields[name], words) for name, words in self.COUNTS.items() if name in fields]
-            if counts and not any(count for count, _ in counts):
+            # A replay has no test cases of its own.
+            left_out = ("test_case_count", "failure_count") if "findings_done" in fields else ()
+            counts = [(fields[name], words) for name, words in self.COUNTS.items() if name in fields and name not in left_out]
+            if counts and not left_out and not any(count for count, _ in counts):
                 self.line(elapsed, "starting up")
             else:
                 self.line(elapsed, ", ".join(f"{count:,} {words[count != 1]}" for count, words in counts))
@@ -950,7 +952,7 @@ def _bug_table(findings: list[dict[str, Any]]) -> list[str]:
     return lines + without_report
 
 
-def _files_section(root: str, files: Sequence[tuple[str, str]]) -> list[str]:
+def files_section(root: str, files: Sequence[tuple[str, str]]) -> list[str]:
     """Where the results are, below the output folder of the job."""
     width = max(len(name) for name, _ in files)
     return ["", f"## Files, in {root} of the output folder", "", *(f"- {name.ljust(width)}  {text}" for name, text in files)]
@@ -970,7 +972,8 @@ def print_result(report: dict[str, Any], summary: Path, log: str) -> None:
         say(shown_text(summary.read_text(encoding="utf-8")), stream)
     if report["status"] == "error":
         code = f"{report['error_code']}: " if report.get("error_code") else ""
-        say(f"The job failed. {code}{report.get('message', '')}\nThe log is {log} in the output folder.", stream)
+        where = f"\nThe log is {log} in the output folder." if log else ""
+        say(f"The job failed. {code}{report.get('message', '')}{where}", stream)
     elif report["status"] == "failure":
         because = f", because {report['failure_means']}" if report.get("failure_means") else f": {report.get('message', '')}"
         say(f"The job did all its work. Its exit code is {report['exit_code']}{because}.", stream)
@@ -2086,7 +2089,7 @@ def run_fuzz_native(
             *bugs,
             *(["", "To see how many different bugs these crashes are, and where, run `replay` with `--cases` on the "
                "crashes folder."] if crash_count and not bugs else []),
-            *_files_section("results/fuzzing", [
+            *files_section("results/fuzzing", [
                 *([("evidence/crashes", "the inputs that crash the target")] if crash_count else []),
                 *([("evidence/hangs", "the inputs that did not finish in time")] if hang_count else []),
                 ("evidence/seeds", "the inputs that the fuzzer kept, to start another campaign"),
@@ -2990,7 +2993,7 @@ def replay_cases(
                + ", ".join(f"{count} {name}" for name, count in comparison_counts.items() if count)]
               if baseline_path is not None else []),
             *_bug_table(findings or []),
-            *_files_section("results/replay-runner", [
+            *files_section("results/replay-runner", [
                 ("raw/case-0001.stderr.log", "what the target printed for the first input, and so on"),
                 ("normalized/replay-result.json", "the result of each input"),
                 ("tool-result.json", "all findings"),

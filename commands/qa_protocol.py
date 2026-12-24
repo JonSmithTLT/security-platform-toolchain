@@ -1409,11 +1409,18 @@ def _read_summary(path: Path) -> dict[str, Any]:
 
 
 def _findings_markdown(findings: list[dict[str, Any]]) -> list[str]:
-    lines = ["", "## Findings", ""] if findings else []
-    lines += [f"- {item['title']} ({item['id']}). {item['message']}" for item in findings[:MAX_SUMMARY_FINDINGS]]
-    if len(findings) > MAX_SUMMARY_FINDINGS:
-        lines.append(f"- {len(findings) - MAX_SUMMARY_FINDINGS} more findings are in tool-result.json.")
-    return lines
+    """A table of the findings, and below it what each of them says. The rows of both have the same numbers."""
+    if not findings:
+        return []
+    shown = findings[:MAX_SUMMARY_FINDINGS]
+    lines = ["", f"## Findings: {len(findings)}", "", *qa_tools.markdown_table(
+        ("No.", "Times", "Severity", "Problem", "Message", "Changed field"),
+        [(str(number), str(item.get("occurrences", 1)), item["severity"], item["title"], item.get("message_path") or "not known",
+          ", ".join(item.get("fields") or ()) or "not known") for number, item in enumerate(shown, 1)])]
+    if len(findings) > len(shown):
+        lines += ["", f"{len(findings) - len(shown)} more findings are in tool-result.json."]
+    lines += ["", "Each one is a lead, not a confirmed bug. Replay the job to see which ones come back.", ""]
+    return lines + [f"{number}. {item['id']}: {item['message']}" for number, item in enumerate(shown, 1)]
 
 
 def _validate_run_args(args: argparse.Namespace) -> None:
@@ -1466,6 +1473,7 @@ class _JobHeartbeat:
         self.writer = qa_tools.HeartbeatWriter(
             args.heartbeat_file,
             {"job_id": args.job_id, "tool": "protocol-fuzzing", "protocol": args.protocol},
+            progress=qa_tools.Progress(),
         )
         self.started = time.monotonic()
         self.resumed = False
@@ -1480,6 +1488,11 @@ class _JobHeartbeat:
             resumed=self.resumed,
             **extra,
         )
+
+    def start(self, text: str, planned: float) -> None:
+        """Tell the person who waits what starts now."""
+        if self.writer.progress is not None:
+            self.writer.progress.start(f"{text}. Ctrl+C ends it early and keeps the results.", planned)
 
     def final(self, state: str, cases: int = 0, failures: int = 0, **extra: Any) -> None:
         if self.final_sent:
@@ -1674,7 +1687,10 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
     prev_sigint = signal.getsignal(signal.SIGINT)
 
     def _on_signal(_signum: int, _frame: Any) -> None:
+        first = not cancel_event.is_set()
         cancel_event.set()
+        if first:
+            qa_tools.say_stopping()
 
     signal.signal(signal.SIGTERM, _on_signal)
     signal.signal(signal.SIGINT, _on_signal)
@@ -1755,6 +1771,10 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
             hb.emit("starting")
 
             port = args.port if args.port else _pick_free_port(args.host, transport)
+            if not already_exhausted:
+                hb.start(f"Fuzzing {args.host}:{port} ({transport.name}) with {campaign_script.name} for "
+                         + qa_tools.clock_text(args.timeout)
+                         + (f" or {args.max_cases:,} test cases" if args.max_cases else ""), args.timeout)
             if not already_exhausted:
                 state.check_room(external=target_script is None and container is None)
                 if state.active:
@@ -2080,28 +2100,33 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
                     f"- Protocol: {args.protocol}",
                     f"- Target: {args.host}:{port} ({transport.name})",
                     f"- Campaign script: {campaign_script.name} (sha256 {script_sha256})",
-                    f"- Boofuzz: {campaign_record['boofuzz_version']}",
                     f"- Stop reason: {stop_reason}" + (" (time budget reached)" if budget_reached else ""),
-                    f"- Resumed: {resumed} (index_start={index_start}, last_case_index={last_case_index})",
-                    f"- Test cases: {test_case_count}",
-                    f"- Case space exhausted: {exhausted}",
-                    f"- Failing cases: {failure_count}",
-                    f"- Findings: {len(findings)} (each is a lead, not a confirmed bug)",
+                    *([f"- **Stopped early:** by Ctrl+C or a stop signal, after {duration} of {args.timeout} s"] if cancelled else []),
+                    f"- Duration: {duration}s of {args.timeout}s",
+                    *([f"- Resumed: at case {index_start}, up to case {last_case_index}"] if resumed else []),
+                    f"- Test cases: {test_case_count:,}" + (", and no case is left" if exhausted else ""),
+                    f"- Failing cases: {failure_count:,}",
+                    f"- Findings: {len(findings)}",
                     *(f"- Of these, from job {item['job_id']}, which did not report them ({item['reason']}): "
                       f"{item['finding_count']} findings, {item['failure_count']} failing cases"
                       + (", target unreachable at the end" if item["target_unreachable"] else "") for item in carried_over),
-                    f"- Traffic records: {recording['records']} written, {recording['records_dropped']} dropped by the "
+                    *([f"- Target container: {container.sentence()}"] if container is not None else []),
+                    *(["- **Target unreachable at the end:** it stopped accepting connections"] if target_unreachable else []),
+                    *([f"- Cases skipped, because a value in them kept hanging the target: {cases_skipped}"] if cases_skipped else []),
+                    f"- Traffic records: {recording['records']:,} written, {recording['records_dropped']} dropped by the "
                     f"campaign so far, {recording['records_lost']} not written"
                     + (f"; ended early ({recording['stopped']})" if recording["stopped"] else "")
                     if state.recording else "- Traffic records: off",
-                    f"- Target unreachable at the end: {target_unreachable}",
-                    *([f"- Target container: {container.sentence()}",
-                       f"- Cases skipped, because a value in them kept hanging the target: {cases_skipped}"]
-                      if container is not None else []),
                     *(f"- {note[0].upper()}{note[1:]}" for note in qa_protocol_state.notes(state_checks) + qa_protocol_memory.notes(target_memory)),
-                    f"- Pcap status: {pcap_status}",
-                    f"- Duration: {duration}s of {args.timeout}s",
+                    *([f"- Packet capture: {pcap_status}"] if args.pcap or args.require_pcap else []),
                     *_findings_markdown(findings),
+                    *qa_tools.files_section("results/protocol-fuzzing", [
+                        *([("raw/target", "what the target printed, for each start")] if container is not None else []),
+                        *([("raw/segments", "the messages of the failing cases (qa_protocol.py records reads them)")]
+                          if state.recording and failure_count else []),
+                        ("tool-result.json", "all findings"),
+                        ("reports/protocol-summary.md", "this summary"),
+                    ]),
                     "",
                 ]
             )
@@ -2211,7 +2236,7 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
         signal.signal(signal.SIGTERM, prev_sigterm)
         signal.signal(signal.SIGINT, prev_sigint)
 
-    print(json.dumps(report))
+    qa_tools.print_result(report, report_dir / "protocol-summary.md", "logs/protocol-fuzzing.log")
     return int(report["exit_code"])
 
 
