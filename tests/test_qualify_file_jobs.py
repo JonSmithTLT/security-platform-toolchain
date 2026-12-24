@@ -67,11 +67,10 @@ def test_valid_and_invalid_reports_need_matching_evidence(tmp_path, staged):
 
 
 def test_every_proof_runs(tmp_path, monkeypatch):
-    names = ["convert", "evaluate", "diff", "documents", "validate", "helpers", "candidates", "inventory"]
+    names = ["convert", "diff", "validate", "helpers", "inventory"]
     seen = []
     for name in names:
-        monkeypatch.setattr(proof, name, lambda run, work, name=name: seen.append(name)
-                            or {"source_path": "notes.md", "text": "sample"})
+        monkeypatch.setattr(proof, name, lambda run, work, name=name: seen.append(name))
     monkeypatch.setattr(sys, "argv", ["qualify", "--engine", "docker", "--output", str(tmp_path / "out"), "image"])
     proof.main()
     assert seen == names

@@ -1,13 +1,16 @@
 #!/usr/bin/env -S python3.12 -I -B
 """Prepare selected offline file jobs from a trusted Linux checkout and approved reporting wheels."""
 
+import ctypes
 import json
 import os
 from pathlib import Path
 import platform
+import runpy
 import shutil
 import sys
 import tempfile
+from types import SimpleNamespace
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -15,9 +18,9 @@ if not __package__:
     sys.path.insert(0, str(ROOT))
 
 from scripts import wheel_profile
-from scripts.research_delivery import publish, spt
 
 
+spt = SimpleNamespace(**runpy.run_path(str(ROOT / "scripts/spt")))
 CATALOG = "catalog/file-jobs.json"
 
 
@@ -45,6 +48,20 @@ def copy_role(source, name, item):
         dest = source / name / relative
         dest.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(origin, dest)
+
+
+def publish(stage, destination):
+    # Linux renameat2 with RENAME_NOREPLACE also protects an empty directory
+    # created by another sender in the interval between staging and publication.
+    try:
+        rename = ctypes.CDLL(None, use_errno=True).renameat2
+    except AttributeError as exc:
+        raise spt.Problem("UNSUPPORTED", "Use a Linux sender with renameat2 support.") from exc
+    at_fdcwd, no_replace = -100, 1
+    rename.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
+    if rename(at_fdcwd, os.fsencode(stage), at_fdcwd, os.fsencode(destination), no_replace):
+        code = ctypes.get_errno()
+        raise OSError(code, os.strerror(code))
 
 
 def compose(args):

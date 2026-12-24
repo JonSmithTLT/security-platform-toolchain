@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Functional smoke test for the offline SPT image bundle.
+# Run small offline jobs in the scanners and search images, and check every result.
 
 set -euo pipefail
 # Ensure artifact directories are world-writable so the spt user (UID 1001)
@@ -120,12 +120,8 @@ covered:
 
 covered-by-file-jobs-in-search:
   normalizers (convert)
-  intel-ingest (export)
-  rag-indexer (index)
   diff-impact (diff)
-  eval-runner (eval)
   re-lightweight (inventory)
-  dependency-review (candidates)
   schema-validator (validate, for every job above)
 
 notes:
@@ -182,48 +178,10 @@ MIIEpAIBAAKCAQEAtestonlytestonlytestonlytestonlytestonlytestonly
 -----END RSA PRIVATE KEY-----
 TXT
 
-mkdir -p "${OUT_DIR}/intel"
-cat > "${OUT_DIR}/intel/advisory.md" <<'MD'
-# Demo Advisory
-
-CWE-78 command injection can occur when shell commands include untrusted input.
-Prefer argument arrays and avoid shell=True.
-MD
-
-mkdir -p "${OUT_DIR}/eval"
-cat > "${OUT_DIR}/eval/cases.jsonl" <<JSONL
-{"name":"advisory mentions CWE","file":"${OUT_DIR}/intel/advisory.md","contains":"CWE-78"}
-JSONL
-
 log "Search image imports core offline utilities"
 docker run --rm --network none \
     "$(image search)" \
     python3 -c "import click, jsonschema, requests, rich, typer, yaml; print('search imports OK')"
-
-mkdir -p "${OUT_DIR}/dependency-db"
-python3 - "${ROOT_DIR}/scripts/build-cve-index.py" "${OUT_DIR}/dependency-db/spt-cve-index.sqlite" <<'PY'
-import runpy
-import sqlite3
-import sys
-
-conn = sqlite3.connect(sys.argv[2])
-runpy.run_path(sys.argv[1])["init_db"](conn)
-conn.executescript(
-    """
-    INSERT INTO packages VALUES ('PyPI', 'requests', 'CVE-2099-0001', 'fixture', '[]');
-    INSERT INTO vulnerabilities (cve, summary, cvss_score, cvss_vector, source_nvd) VALUES (
-        'CVE-2099-0001',
-        'Functional smoke fixture dependency match',
-        7.5,
-        'CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N',
-        1
-    );
-    INSERT INTO epss (cve, epss, percentile) VALUES ('CVE-2099-0001', 0.42, 0.9);
-    """
-)
-conn.commit()
-conn.close()
-PY
 
 log "The convert file job converts a saved Semgrep report"
 file_job normalizers convert --input "${ROOT_DIR}/examples/normalizer-fixtures/semgrep/raw/semgrep.json"
@@ -266,7 +224,7 @@ assert_file "${OUT_DIR}/secrets/results/secrets/raw/gitleaks.json"
 assert_json_number_gt "${OUT_DIR}/secrets/results/secrets/raw/gitleaks.json" "len(data if isinstance(data, list) else [])" 0
 
 log "OSV scanner matches a fixture database offline"
-# A one-record database in the data bundle fetcher's layout, and a lockfile it
+# A one-record database in the layout of fetch-osv-db.sh, and a lockfile it
 # matches. The fixture must give the findings code: 0 is clean, 20 did not scan.
 OSV_FIXTURE="${OUT_DIR}/osv-fixture"
 mkdir -p "${OSV_FIXTURE}/workspace" "${OSV_FIXTURE}/db/osv-scanner/PyPI" "${OUT_DIR}/osv-scanner"
@@ -357,40 +315,9 @@ file_job re-lightweight inventory --input "${FIXTURE_DIR}"
 assert_contract re-lightweight "${OUT_DIR}/re-lightweight"
 assert_file "${OUT_DIR}/re-lightweight/results/re-lightweight/raw/inventory.jsonl"
 
-log "The export file job creates chunks"
-file_job intel-ingest export --input "${OUT_DIR}/intel" --dataset demo --version smoke
-assert_contract intel-ingest "${OUT_DIR}/intel-ingest"
-chunks="${OUT_DIR}/intel-ingest/results/intel-ingest/raw/chunks.jsonl"
-assert_file "${chunks}"
-
-log "The index file job creates a SQLite FTS index"
-file_job rag-indexer index --input "${chunks}" --chunks-sha256 "$(sha256sum "${chunks}" | cut -d' ' -f1)"
-assert_contract rag-indexer "${OUT_DIR}/rag-indexer"
-assert_file "${OUT_DIR}/rag-indexer/results/rag-indexer/raw/rag-index.sqlite"
-
 log "The diff file job inventories a source-only fixture"
 file_job diff-impact diff --input "${FIXTURE_DIR}"
 assert_contract diff-impact "${OUT_DIR}/diff-impact"
 assert_file "${OUT_DIR}/diff-impact/results/diff-impact/raw/impact.json"
-
-log "The candidates file job looks up packages in a dated local snapshot"
-snapshot="${OUT_DIR}/dependency-db/snapshot"
-docker run --rm --network none --user "${HOST_UID}:${HOST_GID}" \
-    -v "${ROOT_DIR}:${ROOT_DIR}:ro" \
-    -v "${OUT_DIR}:${OUT_DIR}" \
-    "$(image search)" \
-    python3 -I -B "${ROOT_DIR}/scripts/candidate_data.py" prepare \
-    --index "${OUT_DIR}/dependency-db/spt-cve-index.sqlite" --as-of "$(date -u +%F)" \
-    --source functional-smoke --output "${snapshot}"
-file_job dependency-review candidates --input "${FIXTURE_DIR}/requirements.txt" --data "${snapshot}" \
-    --data-sha256 "$(sha256sum "${snapshot}/snapshot.json" | cut -d' ' -f1)" --max-age-days 1
-assert_contract dependency-review "${OUT_DIR}/dependency-review"
-assert_file "${OUT_DIR}/dependency-review/results/dependency-review/raw/enrichment-candidates.json"
-assert_json_number_gt "${OUT_DIR}/dependency-review/results/dependency-review/tool-result.json" "len(data.get('findings', []))" 0
-
-log "The eval file job checks file content"
-file_job eval-runner eval --cases "${OUT_DIR}/eval/cases.jsonl"
-assert_contract eval-runner "${OUT_DIR}/eval-runner"
-assert_file "${OUT_DIR}/eval-runner/results/eval-runner/raw/eval-results.json"
 
 log "Functional smoke test passed"

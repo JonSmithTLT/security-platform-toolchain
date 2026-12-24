@@ -21,6 +21,9 @@ has one command that you can paste and the output that you should see.
 
 ## Get it
 
+`main` is the coming version 1.0 and has no release yet. The newest release on
+GitHub, v0.1.2, holds [other, older images](MIGRATING-1.0.md).
+
 You need Docker on Linux x86-64, or in WSL on Windows
 ([what was tested](docs/images/README.md)).
 
@@ -34,7 +37,7 @@ need. Its page has the command.
 [Make a testing pack](docs/tasks/testing-pack.md#make-a-pack), which has all the
 images.
 
-**You got something else**, such as a component, a kit or an older bundle.
+**You got something else.**
 [Find its guide](docs/tasks/README.md).
 
 ## How the images behave
@@ -61,7 +64,7 @@ images.
 - [Rules for images](docs/contributing/image-runtime.md) and
   [for documentation](docs/contributing/documentation.md)
 - [What CI checks](docs/ci.md), and how to run it yourself
-- [Bundle, data and check commands](docs/contributing/make-targets.md) for maintainers
+- `make help` lists the commands to build, check and pack
 
 ## License
 

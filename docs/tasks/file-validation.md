@@ -89,8 +89,7 @@ cannot establish a pass.
 Use `--mode schemas` explicitly for an incomplete directory. This checks
 recognized files without claiming job completion. It accepts no producer
 expectations. The file name selects the schema, for one file as for a directory.
-Directory selection includes the top-level report, manifest and
-`platform-handoff-contract.json`, tool results in `results/*/` and supported
+Directory selection includes the top-level report and manifest, tool results in `results/*/` and supported
 JSON under `results/*/normalized/`. The `skipped` list names other JSON,
 including raw data. A skipped file still participates in whole-job hashes.
 An unknown single filename, an empty selection or any invalid selected
@@ -100,13 +99,13 @@ or resource.
 
 ## Recheck a functional smoke fixture
 
-For the existing `eval-runner` fixture, set `producer` to its completed
+For the existing `diff-impact` fixture, set `producer` to its completed
 job directory in the original smoke output tree. Its recorded file path
 must still refer to the expected sibling fixture.
 
 ```bash
-JOB_ID=functional-eval-runner-validator "${jobs[@]}" validate \
-    --input "${producer:?}" --smoke eval-runner --artifacts "$work/smoke-review"
+JOB_ID=functional-diff-impact-validator "${jobs[@]}" validate \
+    --input "${producer:?}" --smoke diff-impact --artifacts "$work/smoke-review"
 ```
 
 `--smoke NAME` sets the functional job ID, tool alias, expected status and

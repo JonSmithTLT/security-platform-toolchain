@@ -30,8 +30,8 @@ def test_image_inventory_matches_build_inputs():
     names = declarations[0].split()
     assert names and len(names) == len(set(names))
     images = {p.parent.name for p in (ROOT / "images").glob("*/Dockerfile") if p.is_file()}
-    # These have a build of their own: their guides and make testing-pack show it.
-    assert set(names) == images - {"frontend-browser", "ghidra-reader", "native-rocky8", "qa-native", "qa-protocol"}
+    # The reader's build first checks and stages Ghidra: docs/tasks/ghidra-reader.md.
+    assert set(names) == images - {"ghidra-reader"}
 
 
 def test_schemas_are_valid_and_have_distinct_ids():

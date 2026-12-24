@@ -13,21 +13,15 @@ on:
       - data-bundles/fetch/fetch-frontend-npm-cache.sh
       - docs/images/frontend-browser.md
       - docs/images/frontend-node-toolchain.md
-      - docs/tasks/component-setup.md
       - docs/tasks/frontend-build.md
-      - docs/tasks/frontend-components.md
       - examples/browser-tests/**
       - examples/frontend-build/**
       - images/frontend-browser/**
       - images/frontend-node-toolchain/Dockerfile
       - requirements/frontend/**
       - scripts/check_docs.py
-      - scripts/frontend_component.py
-      - scripts/image_component.py
       - scripts/image_config_id.py
       - scripts/qualify_frontend.py
-      - scripts/spt
-      - tests/test_frontend_component.py
       - tests/test_frontend_receiver.cjs
       - tests/test_frontend_receiver.py
       - tests/image_engine.py
@@ -53,14 +47,14 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
-      - name: Pack independent build and browser deliveries
+      - name: Build and save the two images
         run: bash .github/ci/qualify-frontend.sh send
       - name: Start a separate receiving daemon
         uses: docker/setup-docker-action@73d4724fbf5a35e09681793722cf06186c27f833 # v5
         with:
           version: v29.10.2
           context: spt-frontend-receiver
-      - name: Install, build offline, add browser and check rollback
+      - name: Load the build image, build offline, then add the browser
         env:
           DOCKER_CONTEXT: spt-frontend-receiver
         run: bash .github/ci/qualify-frontend.sh receive

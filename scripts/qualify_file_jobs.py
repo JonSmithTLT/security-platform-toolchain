@@ -12,7 +12,6 @@ import json
 import os
 import shutil
 import subprocess
-import sys
 from pathlib import Path
 
 
@@ -20,13 +19,11 @@ ROOT = Path(__file__).resolve().parents[1]
 # Copy only what the file jobs load in a checkout. Never mount the checkout itself.
 FILES = ("scripts/file_jobs.py", "scripts/spt", "catalog/file-jobs.json",
          "common/emit-job-report.py", "common/emit-artifact-manifest.py",
-         "scripts/check_smoke_job.py", "scripts/candidate_data.py", "scripts/cve-index-smoke.py")
+         "scripts/check_smoke_job.py")
 FOLDERS = ("commands/file_jobs", "commands/file_jobs/workers", "schemas")
 SAMPLES = ROOT / "examples/validate-job-report"
-DATASET, VERSION = "bulletins", "issue-7"
 SOURCES = {
     "releases/notes.md": "The cobalt ferry resumes service on Tuesday.",
-    # Only this file's path holds the search word.
     "cobalt.txt": "The ivory ferry runs on Sunday.",
 }
 CHANGED = ["added folder/new.txt", "changed file.txt", "removed.txt"]
@@ -171,26 +168,6 @@ def convert(run, work):
     expect(data, normalized_count=0, error_count=1)
 
 
-def evaluate(run, work):
-    (work / "status.txt").write_text("ready\n")
-    cases = work / "cases"
-    cases.mkdir()
-    for name, text in (("pass", "ready"), ("fail", "published")):
-        (cases / f"{name}.jsonl").write_text(json.dumps(
-            {"name": name, "file": "/work/status.txt", "contains": text}) + "\n")
-    (cases / "empty.jsonl").write_text("\n")
-    data, out = run.job("eval", "eval", "eval-runner", "eval", "--cases", "/work/cases/pass.jsonl")
-    expect(data, case_count=1, pass_count=1, fail_count=0)
-    row, = json.loads(read(out / "results/eval-runner/raw/eval-results.json"))["results"]
-    expect(row, name="pass", file="/work/status.txt", passed=True)
-    data, _ = run.job("eval-fail", "eval-fail", "eval-runner", "eval", "--cases", "/work/cases/fail.jsonl",
-                      fail=True)
-    expect(data, case_count=1, pass_count=0, fail_count=1)
-    data, _ = run.job("eval-empty", "eval-empty", "eval-runner", "eval", "--cases", "/work/cases/empty.jsonl",
-                      fail=True)
-    expect(data, case_count=0)
-
-
 def diff(run, work):
     repo = work / "repo"
     first, last = history(repo)
@@ -205,37 +182,6 @@ def diff(run, work):
            changed_files=WORKING)
     run.job("missing", "missing", "diff-impact", "diff", "--input", "/work/repo", "--base", "no-such-commit",
             fail=True)
-
-
-def documents(run, work):
-    source = work / "documents"
-    for name, text in SOURCES.items():
-        path = source / name
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text + "\n", encoding="utf-8")
-    data, out = run.job("export", "export", "intel-ingest", "export", "--input", "/work/documents",
-                        "--dataset", DATASET, "--version", VERSION)
-    chunks = read(out / "results/intel-ingest/raw/chunks.jsonl")
-    expect(data, chunk_count=2, dataset=DATASET, dataset_version=VERSION, chunks_sha256=sha(chunks))
-    digest = data["chunks_sha256"]
-    data, out = run.job("index", "index", "rag-indexer", "index",
-                        "--input", "/work/export/results/intel-ingest/raw/chunks.jsonl", "--chunks-sha256", digest)
-    database = out / "results/rag-indexer/raw/rag-index.sqlite"
-    expect(data, document_count=2, input_sha256=digest, index_sha256=sha(read(database)))
-    search = ("query", "--index", "/work/index/results/rag-indexer/raw/rag-index.sqlite",
-              "--index-sha256", data["index_sha256"], "--chunks-sha256", digest, "--query")
-    reply = run("query", *search, "cobalt")
-    expect(reply, status="ok")
-    hit, = reply["result"]["records"]
-    expect(hit, source_path="/work/documents/releases/notes.md", dataset=DATASET,
-           dataset_version=VERSION, text=SOURCES["releases/notes.md"])
-    expect(run("query", *search, "saffron"), status="empty")
-    wrong = run("query", *search[:-3], "--chunks-sha256", sha(b"stale"), "--query", "cobalt", code=1)
-    expect(wrong["error"], code="WRONG_INPUT")
-    (work / "nothing").mkdir()
-    run.job("empty", "empty", "intel-ingest", "export", "--input", "/work/nothing",
-            "--dataset", DATASET, "--version", VERSION, fail=True)
-    return hit
 
 
 def check_validation(out, target, bad):
@@ -276,7 +222,7 @@ def validate(run, work):
                          "--input", target, fail=bad)
         check_validation(out, target, bad)
     # Check a whole job from another process. The wrong identity must fail.
-    for name, tool in (("whole", "schema-validator"), ("whole-bad", "eval-runner")):
+    for name, tool in (("whole", "schema-validator"), ("whole-bad", "diff-impact")):
         bad = name == "whole-bad"
         data, _ = run.job(name, name, "schema-validator", "validate", "--input", "/work/report-valid",
                           "--expect-job-id", "report-valid", "--expect-tool", tool, fail=bad)
@@ -299,22 +245,11 @@ def helpers(run, work):
         require(files == {"job-report.json", "results/sample/tool-result.json"}, "incomplete manifest")
 
 
-def candidates(run, work):
-    proc = subprocess.run([sys.executable, "-I", "-B", ROOT / "scripts/candidate_data.py", "fixture",
-                           "--output", work / "snapshot"], check=True, capture_output=True, timeout=30)
-    digest = json.loads(proc.stdout)["result"]["data_sha256"]
-    (work / "names.txt").write_text("spt-sample==1.2.3\nspt-absent\n")
-    lookup = ("candidates", "--input", "/work/names.txt", "--data", "/work/snapshot", "--max-age-days", "1")
-    data, out = run.job("lookup", "lookup", "dependency-review", *lookup, "--data-sha256", digest)
-    expect(data, lookup_status="candidates", package_count=2, candidate_count=1, version_evaluated=False)
-    row, = json.loads(read(out / "results/dependency-review/raw/enrichment-candidates.json"))["candidates"]
-    expect(row, cve="demo-1", input_locator="line 1", match_status="candidate", version_evaluated=False)
-    data, _ = run.job("lookup-bad", "lookup-bad", "dependency-review", *lookup, "--data-sha256", sha(b"stale"),
-                      fail=True)
-    expect(data, lookup_status="failed", error_code="DATA_MISMATCH")
-
-
 def inventory(run, work):
+    for name, text in SOURCES.items():
+        path = work / "documents" / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text + "\n", encoding="utf-8")
     data, out = run.job("send", "send", "re-lightweight", "inventory", "--input", "/work/documents")
     expect(data, file_count=len(SOURCES), inspected=False)
     listed = read(out / "results/re-lightweight/raw/inventory.jsonl")
@@ -350,16 +285,12 @@ def main():
         work.mkdir(mode=0o700)
         run = Runner(args.engine, args.image, code, work)
         convert(run, work)
-        evaluate(run, work)
         diff(run, work)
-        hit = documents(run, work)
         validate(run, work)
         helpers(run, work)
-        candidates(run, work)
         inventory(run, work)
     except (KeyError, IndexError, TypeError, ValueError, OSError, subprocess.SubprocessError) as exc:
         raise SystemExit(f"File job qualification failed: {exc}") from exc
-    print(f"Verified {hit['source_path']} ({VERSION}) | {hit['text']}")
     print(f"File job checks passed in {args.image}. Inspect {work}.")
 
 

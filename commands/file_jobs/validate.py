@@ -12,8 +12,7 @@ from types import SimpleNamespace
 
 SMOKE = (
     "normalizers", "sbom", "secrets", "osv-scanner", "image-scanner",
-    "re-lightweight", "intel-ingest", "rag-indexer", "diff-impact", "dependency-review",
-    "eval-runner",
+    "re-lightweight", "diff-impact",
 )
 
 

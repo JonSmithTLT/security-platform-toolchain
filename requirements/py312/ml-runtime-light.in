@@ -1,4 +1,0 @@
-# requirements/py312/ml-runtime-light.in
-# CPython 3.12 / linux_x86_64 — lightweight ML inference only (no training frameworks)
-onnxruntime
-numpy

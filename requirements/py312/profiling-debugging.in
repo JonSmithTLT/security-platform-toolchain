@@ -1,8 +1,0 @@
-# requirements/py312/profiling-debugging.in
-# CPython 3.12 / Rocky 8-compatible linux_x86_64 — runtime profiling and debugging helpers
-yappi
-memory-profiler
-objgraph
-psutil
-pyinstrument
-line-profiler

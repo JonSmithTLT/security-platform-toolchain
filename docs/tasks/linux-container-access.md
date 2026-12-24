@@ -10,7 +10,7 @@ filesystem**, including any filesystem used for persistent state.
 
 Use a trusted local image with `/bin/sh`, `id` and `cat`. The host needs
 Python 3.12 and a local Docker or Podman engine. Use the [probe](../../scripts/check_runtime_mounts.py)
-from the source tree or the transferred reader delivery. Set `image` to
+from the source tree or the folder that you received with the reader. Set `image` to
 the verified tag. Set `SPT_WORK_DIR` to an existing writable directory
 on the receiving filesystem. Select one engine.
 

@@ -33,8 +33,6 @@ on:
       - docs/images/qa-protocol.md
       - docs/tasks/qa-rocky8.md
       - examples/qa/**
-      - examples/pipelines/qa-native-rocky8.yaml
-      - examples/pipelines/qa-protocol-rocky8.yaml
       - images/qa-native/**
       - images/qa-protocol/**
       - commands/file_jobs/workers/result-normalizers.py

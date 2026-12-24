@@ -1,8 +1,9 @@
 # Moving from v0.1.2 to 1.0
 
-This guide lists what changes for users of v0.1.2 on `main` so far:
-scanner exit codes, TruffleHog's removal from `secrets`, eight images
-replaced by file jobs, four images replaced by `qa-native`, three C/C++ images
+This guide lists what changes for users of v0.1.2:
+scanner exit codes, TruffleHog's removal from `secrets`, four images
+replaced by file jobs, five images and the release, bundle and data commands
+[removed](#images-data-and-commands-that-are-gone), four images replaced by `qa-native`, three C/C++ images
 replaced by `native-rocky8`, three Ghidra
 images replaced by `ghidra-reader`, the removal of GitNexus and of the
 Semgrep, YARA, CodeQL and angr images with no replacement, one scanners
@@ -10,8 +11,6 @@ image in place of four, scanner and frontend images on Rocky Linux 8,
 Python 3.12 in the images, wheels and file jobs, and the Ghidra reader's
 changed results. A file job is a command that runs on ordinary files with
 CPython 3.12 and the reporting wheels. It needs no container.
-
-The guide grows as more changes land on `main`.
 
 ## Before you start
 
@@ -53,8 +52,7 @@ Keep every input and result below `work`, and give absolute paths. The `z`
 changes the SELinux label of both folders, so use a folder of its own for
 `work`. With rootless Podman, use `podman` and `--userns=keep-id` in place
 of `docker` and `--user`. `inventory --inspect` does not work in the image,
-because it has no `file` or `strings`. To make a snapshot for `candidates`
-there, replace the last item with `"$PWD/scripts/candidate_data.py"`.
+because it has no `file` or `strings`.
 
 ## Exit codes
 
@@ -73,12 +71,10 @@ In 1.0, gate on the exit code. Treat any other code, such as Docker's
 exit code.
 
 The file jobs below exit 0 when the job succeeds and 1 when it fails,
-for example when a case fails, a report cannot be converted, or there is
-nothing to read. They exit 2 when they refuse to start, for example for
+for example when a report cannot be converted, or there is nothing to read. They exit 2 when they refuse to start, for example for
 an unknown flag or an output folder that exists. In v0.1.2,
-`run-result-normalizers`, `run-intel-ingest`, `run-rag-indexer`,
-`run-eval-runner` and `run-schema-validator` exited 0 even when the job
-failed.
+`run-result-normalizers` and `run-schema-validator` exited 0 even when the
+job failed.
 
 ## Removed tools
 
@@ -92,9 +88,7 @@ To keep TruffleHog results, run TruffleHog outside SPT, save its JSONL as
 
 The retired `spt-re-lightweight` image also held ExifTool, `xxd` and the
 `python3-magic` module. Its command did not run them. No SPT image or file
-job has ExifTool or `xxd` now. For the module, use `python-magic` in the
-[`research-wheels` component](docs/tasks/wheel-components.md). For the
-other tools of that image, install the Rocky 8 packages `file` and
+job has ExifTool, `xxd` or the module now. For the other tools of that image, install the Rocky 8 packages `file` and
 `binutils`, which has `strings`, `readelf`, `objdump` and `nm`.
 
 ## Rocky Linux 8 scanner and frontend images
@@ -114,12 +108,13 @@ four ran on Ubuntu 24.04. Name the check after the image:
 - `spt-image-scanner` had a Grype database inside. `spt-scanners` has none, so a
   scan without one exits 20. Fetch it with `make data-fetch-grype-db` and
   [import it](docs/tasks/vulnerability-check.md#the-monthly-routine).
-  `make data-fetch` now fetches it too. Set `INCLUDE_GRYPE_DB=0` to skip it.
+  `make data-fetch` fetches it with the OSV data.
 - `run-sbom` exits 20 when Syft fails. It exited 0 before. `component_count` is
   in its job report only for `cyclonedx-json`. Syft is 1.58.0; it was 1.4.1.
 - `make scanners` builds it. The Make targets `secrets`, `osv-scanner`,
-  `image-scanner` and `sbom` are gone. The Compose services keep their names, but
-  only `secrets` builds the image: run `docker compose build secrets`.
+  `image-scanner` and `sbom` are gone. The file
+  `docker-compose.yml` is gone: start the commands with `docker run`, as
+  [the page](docs/images/scanners.md) shows.
 - `run-image-scanner` and `run-sbom` exit 20 when the target folder is empty or
   not readable in full. Both reported success before.
 
@@ -157,23 +152,18 @@ Ubuntu Playwright image. It has Chromium and Firefox, and no WebKit.
 
 These images are no longer built. Make and Compose have no target for
 them. Their Python workers are in `commands/file_jobs/workers/`, because the
-file jobs run them. `dependency-review` and `re-lightweight` had no separate
-worker.
+file jobs run them. `re-lightweight` had no separate worker.
 
 | v0.1.2 command | 1.0 command | Select in setup |
 |---|---|---|
 | `run-result-normalizers` in `spt-result-normalizers`, with `NORMALIZER_INPUT` and `NORMALIZER_FORMAT` | `"${jobs[@]}" convert --input PATH [--format KEY] --artifacts NEW_DIR` | `report-convert` |
-| `run-intel-ingest` in `spt-intel-ingest`, with `INTEL_INPUT`, `INTEL_DATASET` and `INTEL_VERSION` | `"${jobs[@]}" export --input PATH --dataset NAME --version LABEL --artifacts NEW_DIR` | `documents` |
-| `run-rag-indexer` in `spt-rag-indexer`, with `RAG_INPUT` | `"${jobs[@]}" index --input CHUNKS --chunks-sha256 DIGEST --artifacts NEW_DIR` | `documents` |
-| None in v0.1.2. Later builds of `spt-rag-indexer` had `search-documents` | `"${jobs[@]}" query --index DATABASE --index-sha256 DIGEST --chunks-sha256 DIGEST --query TEXT [--limit N] [--offset N]` | `documents` |
 | `run-diff-impact` in `spt-diff-impact`, with `TARGET_REPO`, `DIFF_BASE` and `DIFF_HEAD` | `"${jobs[@]}" diff --input DIR [--base REV] [--head REV] --artifacts NEW_DIR` | `source-diff` |
-| `run-eval-runner` in `spt-eval-runner`, with `EVAL_CASES` | `"${jobs[@]}" eval --cases FILE --artifacts NEW_DIR` | `qa-checks` |
 | `run-schema-validator` in `spt-schema-validator`, with `VALIDATE_TARGET` | `"${jobs[@]}" validate --mode schemas --input PATH --artifacts NEW_DIR` | `report-directory` |
-| `run-dependency-review` in `spt-dependency-review`, with `DEPENDENCY_INPUT` and `CVE_INDEX_DB` | `"${jobs[@]}" candidates --input FILE --data SNAPSHOT_DIR --data-sha256 DIGEST --max-age-days DAYS --artifacts NEW_DIR` | `candidate-lookup` |
 | `run-re-lightweight` in `spt-re-lightweight`, with `RE_TARGET` and `RE_MAX_FILES` | `"${jobs[@]}" inventory [--inspect] --input PATH --artifacts NEW_DIR` | `file-inventory` |
 
-**Later rows go here.** Add a row to this table when an image is retired
-on `main`, and not before.
+`spt-intel-ingest`, `spt-rag-indexer`, `spt-eval-runner` and
+`spt-dependency-review` are removed
+[without a file job](#images-data-and-commands-that-are-gone).
 
 What changes for each:
 
@@ -183,18 +173,9 @@ What changes for each:
   `results/result-normalizers/normalized/result-normalizers.sarif`, both
   under `--artifacts`. Text that is not UTF-8 now fails the conversion.
   See [convert saved reports](docs/tasks/file-conversion.md).
-- **export.** `--dataset` and `--version` are required. The old defaults
-  were `local` and `unknown`. The report gives `chunks_sha256`. See
-  [export a text snapshot](docs/tasks/file-documents.md).
-- **index.** Pass the approved chunk digest. A different file fails the
-  job. The report gives `index_sha256`.
-- **query.** Pass both digests. The reply is JSON on standard output.
-  It writes no artifact folder.
 - **diff.** Name the folder with `--input`. `--base` alone compares that
   commit with `HEAD`. A folder without `.git` gives an inventory of its
   files. See [check which paths changed](docs/tasks/file-diff.md).
-- **eval.** A case file with no cases now fails the job. See
-  [check a saved file](docs/tasks/file-evaluation.md).
 - **validate.** Without `--mode schemas`, a folder is checked as one
   complete job, and `--expect-job-id` and `--expect-tool` are required.
   - An empty folder, a missing path or an unknown file name now fails.
@@ -206,34 +187,6 @@ What changes for each:
     are relative to `--input`. The image wrote absolute container paths.
   - `SCHEMAS_DIR` has no flag. The job uses the schemas of its own version.
   - See [verify a saved job](docs/tasks/file-validation.md).
-- **candidates.** It reads one file and a dated snapshot of the CVE index.
-  - Name the file with `--input`. A folder fails. The image looked in
-    `TARGET_REPO` for `requirements.txt`, `requirements.lock`,
-    `sbom.cyclonedx.json` and `bom.json`, in that order.
-  - Make the snapshot from the SQLite index with
-    [`scripts/candidate_data.py prepare`](docs/tasks/file-candidate-data.md#sender)
-    in a 1.0 source checkout. The installed component cannot make one. Pass
-    the digest that it prints and the largest age in days that you accept.
-    An older snapshot fails.
-  - `prepare` refuses an index that `make cve-api` left with `-wal` and
-    `-shm` files. The same guide has the command that finishes the index.
-  - An empty file now fails. So does a requirements line other than `name`
-    or `name==version`, such as `requests>=2`, `requests[socks]`,
-    `-r other.txt` or a line with an environment marker or a `--hash`. The
-    image took the text before `==`, or the whole line, as the package name.
-    For a lock file with hashes,
-    [make a plain list first](docs/tasks/file-candidates.md#make-a-plain-list-from-a-lock-file).
-  - A requirements file needs a `.txt`, `.in` or `.lock` name. An SBOM needs
-    a `.json` name and `bomFormat` set to `CycloneDX`. Components inside
-    other components are now looked up too.
-  - Severities stay the same, and `severity_basis` tells where each comes
-    from. Finding ids now count the packages, such as
-    `dependency-review-1-1`. The image put the package name in the id, so
-    a repeated package gave the same id twice.
-  - v0.1.2 titles said "potentially affected". The job says "Candidate",
-    because it compares package names only. Read the advisory summary from
-    `raw/enrichment-candidates.json`, not from the finding.
-  - See [look up name candidates](docs/tasks/file-candidates.md).
 - **inventory.** It lists every file. The image stopped at `RE_MAX_FILES`,
   100 by default. That setting has no flag. On larger trees, for example
   with 1,000 files, the image exited 141 and wrote no job report.
@@ -277,20 +230,13 @@ The results keep their v0.1.2 folder names, such as
 `results/diff-impact/raw/impact.json`. Check the `job-report.json`
 fields your scripts read, because the file jobs write their own reports.
 
-Four example pipelines in `examples/pipelines/` are removed, because the
-images they ran are retired: `dependency-triage.yaml`,
-`release-validation.yaml`, `release-evidence-review.yaml` and
-`re-export-rag.yaml`. The validation step of the first three checked no files
-and passed. See
-[using file jobs alongside the image pipelines](examples/pipelines/README.md).
-
 ## Images that qa-native replaces
 
 `fuzzing`, `crash-triage`, `replay-runner` and `corpus-tools` are no longer
 built. One Rocky Linux 8 image, `qa-native`, does their
-work. Make and Compose have no target for it, and the offline image bundle
-does not hold it. Build it on a connected host from the repository root,
-because the build downloads packages and AFL++, and transfer it yourself:
+work. `make qa-native` builds it on a connected host, and the
+[testing pack](docs/tasks/testing-pack.md) carries it to an offline one. The
+commands below use a shorter name for it:
 
 ```bash
 docker build -t spt-qa-native -f images/qa-native/Dockerfile .
@@ -386,9 +332,7 @@ fields need a change:
 | Output of the program in a triage job | `logs/reproduce.stdout`, `logs/reproduce.stderr` | `raw/repro.log` |
 | `raw/` of a triage job | `sanitizer.log`, the whole log | `crash.log`, the first 16 MiB and the last 1 MiB of a log over 17 MiB |
 
-The example pipeline `fuzz-crash-replay.yaml` is removed. Use
-[qa-native-rocky8.yaml](examples/pipelines/qa-native-rocky8.yaml), which
-fuzzes, triages, replays and removes duplicates. The `--smoke` names `fuzz-afl`, `fuzz-libfuzzer`,
+The example pipeline `fuzz-crash-replay.yaml` is removed. The `--smoke` names `fuzz-afl`, `fuzz-libfuzzer`,
 `crash-triage`, `replay-runner` and `corpus-tools` of `"${jobs[@]}" validate`
 are removed.
 
@@ -435,9 +379,9 @@ not have it. A harness for libFuzzer runs under AFL++ or libFuzzer instead.
 ## Image that qa-protocol replaces
 
 `protocol-fuzzing` is no longer built. The Rocky Linux 8 image `qa-protocol`
-does its work. Make and Compose have no target for it, and the offline image
-bundle does not hold it. Build it on a connected host from the repository
-root and transfer it yourself:
+does its work. `make qa-protocol` builds it on a connected host, and the
+[testing pack](docs/tasks/testing-pack.md) carries it to an offline one. The
+commands below use a shorter name for it:
 
 ```bash
 docker build -t spt-qa-protocol -f images/qa-protocol/Dockerfile .
@@ -465,8 +409,7 @@ What changes:
 - Failed cases are findings in `tool-result.json` and in a SARIF file. The
   old report only counted them and left `findings` empty.
 - `"${jobs[@]}" validate --smoke` no longer accepts `protocol-fuzzing`.
-- The example pipeline `protocol-fuzzing.yaml` is removed. Use
-  [qa-protocol-rocky8.yaml](examples/pipelines/qa-protocol-rocky8.yaml).
+- The example pipeline `protocol-fuzzing.yaml` is removed.
 
 ## The Ubuntu base image
 
@@ -485,9 +428,9 @@ Linux 8.10, which has the same shared scripts, user and entrypoint:
 
 `c-cpp-analysis`, `coverage-tools` and `harness-builder` are no longer built.
 One Rocky Linux 8 image, `native-rocky8`, does their work, and also builds
-and tests your project. Make and Compose have no target for it, and the
-offline image bundle does not hold it. Build it on a connected host from the
-repository root and transfer it yourself:
+and tests your project. `make native-rocky8` builds it on a connected host, and the
+[testing pack](docs/tasks/testing-pack.md) carries it to an offline one. The
+commands below use a shorter name for it:
 
 ```bash
 docker build -t spt-native-rocky8 -f images/native-rocky8/Dockerfile .
@@ -537,9 +480,9 @@ What changes:
 
 `ghidra-base`, `ghidra-exporter` and `ghidra-mcp` are no longer built. One
 Rocky Linux 8 image, `ghidra-reader`, does their work with Ghidra 12.2 and
-Java 25. The old images had Ghidra 12.0.4 and Java 21. Make and Compose have
-no target for it, and the offline image bundle does not hold it.
-[Build it and transfer it yourself](docs/tasks/ghidra-reader.md#build-and-transfer-a-candidate).
+Java 25. The old images had Ghidra 12.0.4 and Java 21. The
+[testing pack](docs/tasks/testing-pack.md) carries it. Make has no target for
+it: [build it in a few steps](docs/tasks/ghidra-reader.md#build-and-transfer-a-candidate).
 A copy of an old image that you changed at your site keeps working. SPT no
 longer builds the images that it starts from, so keep those too.
 
@@ -678,16 +621,31 @@ If you still need one of them:
   report as `semgrep.json` or as SARIF and use `"${jobs[@]}" convert`. It
   still reads both. See [convert saved
   reports](docs/tasks/file-conversion.md).
-- For YARA from Python, `yara-python` is in the
-  `security-research-python` wheels.
+- For YARA from Python, install `yara-python` with pip.
 - The starter rules, queries and image recipes are in the
   [v0.1.2 source](https://github.com/JonSmithTLT/security-platform-toolchain/tree/v0.1.2).
 - Delete the three rule folders from your own data folder. Nothing reads
-  them any more, but a new data bundle would still include them.
+  them any more.
 
 If you installed components from a later build, the `report-directory`
-file job is now revision 8. `"${jobs[@]}" validate --smoke` no longer
+file job is now revision 11. `"${jobs[@]}" validate --smoke` no longer
 accepts `semgrep`, `yara` or `symbolic`.
+
+### Images, data and commands that are gone
+
+These were removed because nothing in SPT used their results any more, or
+because they no longer worked. Keep the v0.1.2 media if you need one.
+
+| v0.1.2 | What to use |
+|---|---|
+| Images `spt-intel-ingest` and `spt-rag-indexer` | The [always-running search](docs/tasks/program-search.md) finds text in documents, source and Ghidra exports. It has no import for the old files: point it at the documents |
+| Image `spt-eval-runner` | None |
+| Image `spt-dependency-review`, and the CVE index: `make cve-index`, `make cve-index-smoke`, `make cve-api` | [`run-osv-scanner` and `run-image-scanner`](docs/images/scanners.md), which compare versions and not only names |
+| `make bundle`, `make load-bundle`, `make verify-offline` and every `make release-…` command | [`make testing-pack`](docs/tasks/testing-pack.md) |
+| `make data-bundle`, `data-bundle-sanitized`, `data-delta-bundle` and `data-bundle-sign` | The testing pack carries the Grype and OSV databases in a folder of their own |
+| Data from NVD, CWE, CAPEC, ATT&CK, CISA KEV, EPSS, the GitHub advisories and vendors | None. Only the CVE index and the old data bundle read it. OSV has the GitHub advisories |
+| `make pipeline-…` and the examples in `examples/{pipelines,jenkins,cron,docker-compose,mcp}` | Start an image from your own CI as [its page](docs/images/README.md) shows. For agents, use the [always-running servers](docs/tasks/mcp-servers.md) |
+| Python wheel groups other than `core-python` | Download the packages with pip on a connected machine |
 
 ### GitNexus
 
@@ -715,17 +673,14 @@ Instead:
 
 Later builds added the call checks `source_calls`, `source_readiness`
 and `source_prepared`, and the `--smoke gitnexus` option of
-`"${jobs[@]}" validate`. They are removed too. If you installed
-components from a later build, `source-search` is now revision 7.
+`"${jobs[@]}" validate`. They are removed too. The `source-search` component is gone too: use the
+[always-running server](docs/tasks/mcp-servers.md) or [the command](docs/tasks/source-search.md).
 
 ## Python 3.12
 
-**Later rows go here.** Add a row, or a section, when another
-part of `main` moves to Python 3.12, and not before.
-
 Two things still need CPython 3.11: building the Ghidra reader from source,
 and the separate MCP SDK environment of the
-[source search server](docs/tasks/source-component.md). The host checks of the
+[source search session](docs/tasks/source-agent.md). The host checks of the
 native images still call `python3.11`.
 
 ### Wheelhouse and `python-runtime`
@@ -734,13 +689,13 @@ Both images are removed.
 
 | v0.1.2 | 1.0 |
 |---|---|
-| `spt-python-wheelhouse-py311`, CPython 3.11 wheels | A [package archive](docs/python-wheelhouse.md) with CPython 3.12 wheels. `make python-wheelhouse-archive` writes it. Wheels tagged `cp311-cp311` do not install on 3.12 |
+| `spt-python-wheelhouse-py311`, CPython 3.11 wheels | `scripts/fetch_wheelhouse.py` downloads the CPython 3.12 wheels of `core-python`. The other groups are gone. Wheels tagged `cp311-cp311` do not install on 3.12 |
 | `spt-python-runtime`, for file jobs | [`spt-search`](images/search/README.md). It has the same `core-python` packages, on Rocky Linux 8 with CPython 3.12, and it also runs the search servers |
-| `spt-python-runtime`, as the base of your own images | Start from `spt-tools-base` and install the groups that you need from the archive |
-| `orjson` in `api-future-fastapi` | Removed until a release without open advisories exists. Use `pydantic_core.to_json` and `from_json`, which `api-future-fastapi` and `core-python` hold. If you still need `orjson`, install `orjson<3.12` from your own index, because 3.12 and 3.13 add a second heap overflow |
+| `spt-python-runtime`, as the base of your own images | Start from `spt-tools-base` and install the packages that you need |
+| The group `api-future-fastapi`, with `orjson` | Removed. `core-python` has `pydantic_core.to_json` and `from_json`. If you still need `orjson`, install `orjson<3.12` from your own index, because 3.12 and 3.13 add a second heap overflow |
 
 - **Delete the old wheels.** Nothing reads `python-wheels/py311` in your
-  data folder any more, but a new data bundle would still include it.
+  data folder any more.
 - **Check glibc on the target.** The wheels need glibc 2.28 or newer, such
   as Rocky Linux 8. The v0.1.2 wheels needed 2.17.
 - **Build your own images again** if they start from `python-runtime`.
@@ -785,8 +740,7 @@ v0.1.2 had no components. For them, "Before" is an earlier build from
 `python3.12` on the host. The frontend images are the same as before.
 
 A Ghidra reader built from this version has a new build fingerprint and tag,
-because the manifest command in it changed. Give its component a higher
-version. It cannot
+because the manifest command in it changed. It cannot
 [continue a checkpoint](docs/tasks/ghidra-recovery.md) of an earlier build, so
 finish running exports with the old image first.
 
@@ -794,10 +748,9 @@ finish running exports with the old image first.
 |---|---|---|
 | Python on the receiving machine | CPython 3.11 | CPython 3.12. Setup with another version stops with the error code `PYTHON` and writes nothing |
 | glibc on the receiving machine | 2.17 or newer | 2.28 or newer, such as Rocky Linux 8 |
-| `reporting` | Revision 1 | Revision 2, with wheels for 3.12 |
-| `runtime-wheels`, `research-wheels`, `rag-wheels` | Revision 1 | Revision 2, with wheels for 3.12 |
-| `saved-jobs` | Revision 4 or lower. Needs `reporting` 1 | Revision 5. Needs `reporting` 2 |
-| File job components | Need `reporting` 1 | Each has a higher revision (`report-directory` 10, `documents` 4, the others 3) and needs `reporting` 2 |
+| `reporting` | Revision 1 or 2 | Revision 3, with wheels for 3.12 |
+| File job components | Need `reporting` 1 or 2 | Each has a higher revision (`report-directory` 11, the others 4) and needs `reporting` 3 |
+| `documents`, `qa-checks`, `candidate-lookup`, `saved-jobs`, `source-search`, `ghidra-reader`, `frontend-build`, `frontend-browser`, `runtime-wheels`, `research-wheels`, `rag-wheels` | Components of their own | Gone. The images travel in the [testing pack](docs/tasks/testing-pack.md) |
 | Type of `.md`, `.rst` and `.js` files in a `manifest.json` | Depended on the Python version and the machine | Always `text/markdown`, `text/x-rst` and `text/javascript` |
 
 - **Install Python 3.12 first.** On Rocky Linux 8, install the `python3.12`

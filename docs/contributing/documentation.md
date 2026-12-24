@@ -13,7 +13,7 @@ the parts that a machine can check.
 | Task guide | `docs/tasks/` | How do I do this one job, from start to result? | None. Aim for 1,500 words |
 | Contributor page | `docs/contributing/`, `docs/architecture/`, `docs/ci.md` | How do I change or check SPT? | None |
 | Recipe note | `images/FOLDER/README.md` | What is in this recipe, and how do I update it? | None. Link to the image page for use |
-| Release file | `RELEASE_*`, `MIGRATING-*`, `KNOWN_LIMITATIONS.md`, `SECURITY_NOTES.md` | What changed, and what must I know before I move? | None |
+| Release file | `MIGRATING-*`, `KNOWN_LIMITATIONS.md`, `SECURITY_NOTES.md` | What changed, and what must I know before I move? | None |
 
 A reader goes from the front page to an image page to a task guide, and never
 needs a page further down to finish the one above.

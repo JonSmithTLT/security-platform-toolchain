@@ -50,27 +50,22 @@ def supply(tmp_path, group):
     return folder, pins
 
 
-@pytest.mark.parametrize(("profile", "group"), [
-    ("reporting", "core-python"), ("runtime", "core-python"),
-    ("security-research", "security-research-python"), ("rag", "rag-light"),
-])
-def test_independent_profile_and_hash_locked_install_file(tmp_path, profile, group):
-    source, pins = supply(tmp_path, group)
+def test_independent_profile_and_hash_locked_install_file(tmp_path):
+    source, pins = supply(tmp_path, "core-python")
     target = tmp_path / "out"
-    selected = REPORTING if profile == "reporting" else set(pins)
     expected = []
     inventory = []
-    for name in sorted(selected):
+    for name in sorted(REPORTING):
         file = next(source.glob(f"{name.replace('-', '_')}-*.whl"))
         expected.append(f"{name}=={pins[name]} --hash=sha256:{sha(file)}")
         inventory.append({"filename": file.name, "sha256": sha(file), "size_bytes": file.stat().st_size})
-    digest = profiles.assemble(profile, source.parent, target, approve(source))
-    assert profiles.verify(profile, target, digest) == digest == sha(target / "wheel-profile.json")
-    lock = f"requirements/py312/{group}.lock"
+    digest = profiles.assemble("reporting", source.parent, target, approve(source))
+    assert profiles.verify("reporting", target, digest) == digest == sha(target / "wheel-profile.json")
+    lock = "requirements/py312/core-python.lock"
     install = ("\n".join(expected) + "\n").encode("ascii")
     manifest = {
         "format": "spt.wheel-profile/1",
-        "profile": profile,
+        "profile": "reporting",
         "target": "cp312-manylinux_2_28_x86_64",
         "source_lock": lock,
         "source_lock_sha256": hashlib.sha256((ROOT / lock).read_bytes().replace(b"\r\n", b"\n")).hexdigest(),
@@ -80,77 +75,42 @@ def test_independent_profile_and_hash_locked_install_file(tmp_path, profile, gro
     encoded = (json.dumps(manifest, indent=2, sort_keys=True) + "\n").encode("utf-8")
     assert (target / "wheel-profile.json").read_bytes() == encoded
     with pytest.raises(ValueError, match="digest"):
-        profiles.verify(profile, target, None)
+        profiles.verify("reporting", target, None)
     assert (target / "requirements.txt").read_bytes() == install
-    assert len(list((target / "wheels").iterdir())) == len(selected)
+    assert len(list((target / "wheels").iterdir())) == len(REPORTING)
     with pytest.raises(ValueError, match="new output"):
-        profiles.assemble(profile, source.parent, target, approve(source))
-    assert profiles.verify(profile, target, digest) == digest
+        profiles.assemble("reporting", source.parent, target, approve(source))
+    assert profiles.verify("reporting", target, digest) == digest
 
 
-def test_shared_core_supply_keeps_approvals_and_profiles_distinct(tmp_path):
+def test_a_wheel_cannot_borrow_the_approval_of_another_group(tmp_path):
     source, _ = supply(tmp_path, "core-python")
-    reporting, runtime = tmp_path / "reporting", tmp_path / "runtime"
-    sums = approve(source)
-    full = profiles.assemble("runtime", source.parent, runtime, sums)
-    small = profiles.assemble("reporting", source.parent, reporting, sums)
-    assert small != full
-    # Keep every wheel in the source but approve only those required for reporting.
-    wheels = list((reporting / "wheels").iterdir())
-    assert len(wheels) == 6
-    for path in wheels:
-        assert path.read_bytes() == (runtime / "wheels" / path.name).read_bytes()
-    sums.write_text("".join(f"{sha(path)}  core-python/{path.name}\n" for path in wheels))
-    assert profiles.assemble("reporting", source.parent, tmp_path / "again", sums) == small
-    with pytest.raises(ValueError, match="checksum"):
-        profiles.assemble("runtime", source.parent, tmp_path / "unapproved", sums)
-    assert not (tmp_path / "unapproved").exists()
-    with pytest.raises(ValueError, match="missing wheels"):
-        profiles.verify("runtime", reporting, small)
-    with pytest.raises(ValueError, match="unexpected package"):
-        profiles.verify("reporting", runtime, full)
-    with pytest.raises(ValueError, match="approved digest"):
-        profiles.verify("runtime", runtime, small)
-    assert profiles.verify("reporting", reporting, small) == small
-    assert profiles.verify("runtime", runtime, full) == full
-
-
-@pytest.mark.parametrize(("profile", "group"), [
-    ("rag", "rag-light"), ("security-research", "security-research-python"),
-])
-def test_optional_wheel_cannot_borrow_a_core_approval(tmp_path, profile, group):
-    source, _ = supply(tmp_path, group)
     sums = approve(source)
     # Correct bytes and filename, but one approval belongs to a different group.
-    sums.write_text(sums.read_text().replace(f"  {group}/", "  core-python/", 1))
+    sums.write_text(sums.read_text().replace("  core-python/attrs-", "  other/attrs-", 1))
     with pytest.raises(ValueError, match="checksum"):
-        profiles.assemble(profile, source.parent, tmp_path / "out", sums)
+        profiles.assemble("reporting", source.parent, tmp_path / "out", sums)
     assert not (tmp_path / "out").exists()
 
 
-@pytest.mark.parametrize("profile", ["reporting", "runtime"])
-def test_cli_accepts_compatible_native_and_abi3_wheels(tmp_path, profile):
+def test_cli_accepts_compatible_native_and_abi3_wheels(tmp_path):
     source, pins = supply(tmp_path, "core-python")
     for path in source.iterdir():
         path.unlink()
-    selected = REPORTING if profile == "reporting" else pins
-    for name in selected:
+    for name in REPORTING:
         tag = "cp312-cp312-manylinux_2_28_x86_64" if name == "rpds-py" else "cp39-abi3-manylinux2014_x86_64"
         wheel(source, name, pins[name], tag)
     target = tmp_path / "out"
     command = [sys.executable, str(SCRIPT)]
-    run = subprocess.run([*command, "assemble", profile, source.parent, target, "--checksums", approve(source)],
+    run = subprocess.run([*command, "assemble", "reporting", source.parent, target, "--checksums", approve(source)],
                          capture_output=True, check=True, timeout=10)
     digest = sha(target / "wheel-profile.json")
-    assert json.loads(run.stdout) == {"profile": profile, "manifest_sha256": digest}
-    check = [*command, "verify", profile, target, "--manifest-sha256"]
+    assert json.loads(run.stdout) == {"profile": "reporting", "manifest_sha256": digest}
+    check = [*command, "verify", "reporting", target, "--manifest-sha256"]
     assert subprocess.run([*check, digest], capture_output=True, check=True, timeout=10).stdout == run.stdout
     assert subprocess.run([*check, "0" * 64], capture_output=True, timeout=10).returncode == 1
 
 
-@pytest.mark.parametrize(("profile", "group", "name"), [
-    ("rag", "rag-light", "numpy"), ("runtime", "core-python", "pyyaml"),
-])
 @pytest.mark.parametrize("problem", [
     "missing", "extra", "duplicate", "version", "modified", "missing-hash", "duplicate-hash",
     "cp311-cp311-manylinux2014_x86_64", "cp313-cp313-manylinux2014_x86_64", "cp312-cp312-manylinux_2_29_x86_64",
@@ -158,8 +118,9 @@ def test_cli_accepts_compatible_native_and_abi3_wheels(tmp_path, profile):
     "internal-tag", "requires-python", "duplicate-name", "duplicate-version", "duplicate-python",
     "wrong-directory-name", "wrong-directory-version",
 ])
-def test_bad_input_never_publishes(tmp_path, problem, profile, group, name):
-    source, pins = supply(tmp_path, group)
+def test_bad_input_never_publishes(tmp_path, problem):
+    name = "attrs"
+    source, pins = supply(tmp_path, "core-python")
     path = next(source.glob(f"{name}-*.whl"))
     if problem == "extra":
         wheel(source, "extra", "1.0")
@@ -194,16 +155,15 @@ def test_bad_input_never_publishes(tmp_path, problem, profile, group, name):
         sums.write_text(sums.read_text() * 2)
     target = tmp_path / "out"
     with pytest.raises(ValueError):
-        profiles.assemble(profile, source.parent, target, sums)
+        profiles.assemble("reporting", source.parent, target, sums)
     assert not target.exists()
 
 
-@pytest.mark.parametrize(("profile", "group"), [("rag", "rag-light"), ("runtime", "core-python")])
 @pytest.mark.parametrize("problem", ["missing", "extra", "changed", "linked", "wheel-profile.json", "requirements.txt"])
-def test_transfer_must_match_approved_inventory(tmp_path, problem, profile, group):
-    source, _ = supply(tmp_path, group)
+def test_transfer_must_match_approved_inventory(tmp_path, problem):
+    source, _ = supply(tmp_path, "core-python")
     target = tmp_path / "out"
-    digest = profiles.assemble(profile, source.parent, target, approve(source))
+    digest = profiles.assemble("reporting", source.parent, target, approve(source))
     path = next((target / "wheels").iterdir())
     if problem == "missing":
         path.unlink()
@@ -217,37 +177,36 @@ def test_transfer_must_match_approved_inventory(tmp_path, problem, profile, grou
     else:
         (target / problem).write_text("")
     with pytest.raises(ValueError):
-        profiles.verify(profile, target, digest)
+        profiles.verify("reporting", target, digest)
 
 
 def test_split_metadata_is_rejected_before_publication(tmp_path):
-    source, pins = supply(tmp_path, "rag-light")
-    path = next(source.glob("numpy-*.whl"))
+    source, pins = supply(tmp_path, "core-python")
+    path = next(source.glob("attrs-*.whl"))
     with ZipFile(path, "w") as archive:
         archive.writestr("first.dist-info/WHEEL", "Wheel-Version: 1.0\nTag: py3-none-any\n")
-        archive.writestr("second.dist-info/METADATA", f"Name: numpy\nVersion: {pins['numpy']}\n")
+        archive.writestr("second.dist-info/METADATA", f"Name: attrs\nVersion: {pins['attrs']}\n")
     target = tmp_path / "out"
     with pytest.raises(ValueError, match="one metadata directory"):
-        profiles.assemble("rag", source.parent, target, approve(source))
+        profiles.assemble("reporting", source.parent, target, approve(source))
     assert not target.exists()
 
 
-@pytest.mark.parametrize("profile", ["reporting", "runtime"])
-def test_source_lock_line_endings_only_are_portable(tmp_path, monkeypatch, profile):
+def test_source_lock_line_endings_only_are_portable(tmp_path, monkeypatch):
     source, _ = supply(tmp_path, "core-python")
     lock = tmp_path / "core-python.lock"
     original = (profiles.LOCKS / lock.name).read_bytes().replace(b"\r\n", b"\n")
     monkeypatch.setattr(profiles, "LOCKS", tmp_path)
     lock.write_bytes(original.replace(b"\n", b"\r\n"))
     target = tmp_path / "out"
-    digest = profiles.assemble(profile, source.parent, target, approve(source))
+    digest = profiles.assemble("reporting", source.parent, target, approve(source))
     lock.write_bytes(original)
-    assert profiles.verify(profile, target, digest) == digest
+    assert profiles.verify("reporting", target, digest) == digest
     lock.write_bytes(original + b"# change\n")
     with pytest.raises(ValueError, match="approved digest"):
-        profiles.verify(profile, target, digest)
+        profiles.verify("reporting", target, digest)
     lock.write_bytes(original)
     install = target / "requirements.txt"
     install.write_bytes(install.read_bytes().replace(b"\n", b"\r\n"))
     with pytest.raises(ValueError, match="installation requirements"):
-        profiles.verify(profile, target, digest)
+        profiles.verify("reporting", target, digest)

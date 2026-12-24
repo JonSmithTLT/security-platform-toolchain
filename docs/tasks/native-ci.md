@@ -1,9 +1,8 @@
 # Build and test a C/C++ project inside Rocky Linux 8
 
 Use this opt-in image for a clean Ninja build and CTest run from project
-presets. Run from Bash on Linux x86-64 as the receiving user. The default
-bundle and Make targets do not build it: use its
-[recipe](../../images/native-rocky8/Dockerfile).
+presets. Run from Bash on Linux x86-64 as the receiving user. `make native-rocky8`
+builds it, and the [testing pack](testing-pack.md) carries it.
 
 To run a project's own build script in the mounted project instead, use
 [build mode](native-build.md). It also covers project images and static libraries.

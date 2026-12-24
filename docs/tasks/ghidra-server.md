@@ -41,16 +41,15 @@ The reader neither upgrades the project nor starts automatic analysis.
 {"id":"weather-lab","host":"ghidra.example.invalid","port":13100,"username":"viewer"}
 ```
 
-Use the Bash session from the transfer guide with `image` set to its
-verified ID or tag. Set `READER_SETTINGS` to the absolute path of the
+Use the Bash session from [the reader guide](ghidra-reader.md#start-with-a-transferred-image)
+with `image` set to its verified ID or tag. Set `READER_SETTINGS` to the absolute path of the
 dedicated directory. The `:Z` option relabels it for private use.
 Run readers sequentially or use a separate dedicated settings directory
 for each simultaneous container. Limit network access to the authorized
 service. No Internet service is required at runtime.
 
-For a component install, keep the `reader` array from its guide for
-Docker or rootless Podman. For a standalone Podman archive, set up
-that array and list the repositories as follows.
+Set up the `reader` array and list the repositories. For Docker, replace the
+`--userns` option with `--user "$(id -u):$(id -g)"`.
 
 ```bash
 settings="${READER_SETTINGS:?Set READER_SETTINGS to the absolute configuration directory}"
@@ -344,7 +343,7 @@ differ from `page.function_count`. `page.import_count` is measured
 separately. Comparing counts cannot establish which imports are functions.
 This interface does not describe all globals, structures, call edges,
 overlays, external locations or dynamic binding. No desktop, local copy
-of the original binary, embedding service or database is needed.
+of the original binary or database is needed.
 
 ### Keep raw backend output for yourself
 

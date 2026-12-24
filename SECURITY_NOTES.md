@@ -1,53 +1,36 @@
-# Security Notes
+# Security notes
 
-This repository builds offline security tooling and optional offline data
-bundles for vulnerability research, reverse engineering, and CI/CD security
-workflows.
+SPT builds security tools for machines without internet. This page says what in
+it can trigger an alarm, and how to handle it.
 
-## Data Bundle Content
+## The vulnerability databases
 
-The data bundle may trigger AV, EDR, DLP, mail gateway, or repository scanning
-alerts. Upstream advisory and intelligence datasets can contain:
+Antivirus, EDR, DLP and mail filters can report the Grype and OSV databases.
+They hold public advisories, and those can contain:
 
-- Proof-of-concept strings
-- Exploit commands
-- Webshell snippets
-- RCE payload examples
-- Malware family indicators
-- Suspicious filenames, hashes, domains, URLs, registry keys, or mutexes
-- Scanner test fixtures and intentionally vulnerable dependency metadata
+- proof-of-concept strings and exploit commands
+- webshell snippets and names of malware families
+- suspicious file names, hashes, domains and URLs
 
-This is expected for vulnerability intelligence content. The data bundle is not
-intended to contain:
+This is normal for such data. The databases hold no live malware, no real
+credentials and nothing of yours.
 
-- Live malware samples
-- Real credentials
-- Proprietary target data
-- Customer source code
-- Private incident data
+They are the only part of SPT that you may need an approval for. The
+[testing pack](docs/tasks/testing-pack.md#the-part-that-needs-approval) keeps
+them in a folder of their own, so you can leave them out. Then
+`run-image-scanner` and `run-osv-scanner` do not work, and everything else does.
 
-If a downstream environment cannot accept AV-sensitive advisory text, publish a
-sanitized data bundle variant that excludes or redacts PoC/exploit-heavy
-records. Sanitized bundles have reduced vulnerability and threat-intelligence
-coverage.
+## Test files
 
-## Bundle Types
+Some tests contain made-up secrets and programs with planted bugs, so that the
+scanners and fuzzers have something to find. They are small, and their guides
+say so.
 
-The image bundle contains Docker images and can be imported without the data
-bundle. This is enough to start tools offline and run fixture-based smoke tests.
+## Handling
 
-The data bundle is optional, but required for full offline vulnerability,
-advisory, and intelligence coverage. Examples include OSV databases, NVD,
-GitHub Advisory Database, CWE, CAPEC, MITRE ATT&CK, CISA KEV, and EPSS.
-
-## Handling Guidance
-
-- Keep generated image and data tarballs out of Git history.
-- Distribute generated bundles through GitHub Release assets, an internal
-  artifact store, an internal registry, or approved removable media.
-- Verify checksums before importing bundles.
-- Treat full data bundles as security research material that may require
-  exceptions in AV/DLP tooling.
-- Do not add live malware, real secrets, or proprietary target data to
-  `data-bundles/sources`.
-
+- Keep generated packs, images and databases out of Git.
+- Check the checksum of a pack before you load it. Get the checksum another way
+  than the pack itself. Images are not signed.
+- Never add live malware, real secrets or data of a customer to this repository.
+- Results can contain paths, code and crash inputs of your project. Keep them
+  where the project may be.

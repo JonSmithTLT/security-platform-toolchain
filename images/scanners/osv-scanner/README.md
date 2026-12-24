@@ -83,8 +83,8 @@ The image gives 20 when:
 
 ## Database
 
-OSV Scanner 2.8 reads `<cache>/osv-scalibr/<ecosystem>/all.zip`. The SPT data
-bundle fetcher writes the older `osv-scanner/<ecosystem>/all.zip` layout. The
+OSV Scanner 2.8 reads `<cache>/osv-scalibr/<ecosystem>/all.zip`. SPT's
+[`fetch-osv-db.sh`](../../../data-bundles/README.md#the-osv-database) writes the older `osv-scanner/<ecosystem>/all.zip` layout. The
 image reads either layout from `/osv-db`:
 
 ```text

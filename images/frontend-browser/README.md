@@ -30,8 +30,8 @@ one does not start, the build stops. To take the RPMs from your site's
 repository, set `SITE_REPOS` to the folder with its `.repo` files. The npm
 packages, the browsers and two libraries still come from the internet.
 
-`make build-all` and `make bundle` leave this image out. To send it to an
-offline receiver, use the [browser component](../../docs/tasks/frontend-components.md#send-the-optional-browser-when-needed).
+To send it to an offline machine, use the [testing pack](../../docs/tasks/testing-pack.md),
+or [move the build image and this one by hand](../../docs/tasks/frontend-build.md#on-the-connected-builder).
 
 ## Use
 
