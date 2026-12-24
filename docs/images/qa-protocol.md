@@ -119,7 +119,7 @@ Each finding is a lead until a replay brings it back.
 
 | You see | Why | Do this |
 |---|---|---|
-| `mount a fresh empty output directory` or `ARTIFACTS_NOT_EMPTY` | The result folder has an older job | Give each job a new folder |
+| `mount a fresh empty output directory` or `ARTIFACTS_NOT_EMPTY` | The result folder has an older job | Use a new folder |
 | `set JOB_ID` | The job has no name | Add `-e JOB_ID=NAME`, or put `JOB_ID=NAME` in front |
 | `TARGET_START_FAILED`, port did not answer | Your program listens on another port or starts slowly | Check `--port`, or raise `--target-ready-seconds`. Its output is in `raw/target/` |
 | `TARGET_HANDSHAKE_VERSION` | The repository and the image are of different versions | Build the image again from this repository |
@@ -130,7 +130,7 @@ Each finding is a lead until a replay brings it back.
 ## Limits
 
 - It knows only the messages that your script describes.
-- It doesn't see which code was reached.
+- It can't measure code coverage.
 - TLS: the data inside is fuzzed, not the handshake. DTLS and client certificates
   don't work.
 - A program that needs other services must bring them in its container.
