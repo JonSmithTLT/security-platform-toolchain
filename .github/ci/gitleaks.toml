@@ -1,3 +1,4 @@
+# The first path is where the test was until December 2026: old commits are scanned too.
 # Only exact values: the intentionally invalid three-line control in the scanner smoke test, and one version label.
 [extend]
 useDefault = true
@@ -6,7 +7,7 @@ useDefault = true
 targetRules = ["private-key"]
 description = "Synthetic functional smoke control"
 condition = "AND"
-paths = ['''^examples/functional-smoke/run-functional-smoke\.sh$''']
+paths = ['''^(?:examples|tests/containers)/functional-smoke/run-functional-smoke\.sh$''']
 regexTarget = "secret"
 regexes = ['''^-{5}BEGIN RSA PRIVATE KEY-{5}\r?\nMIIEpAIBAAKCAQEA(testonly){6}\r?\n-{5}END RSA PRIVATE KEY-{5}$''']
 

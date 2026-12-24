@@ -19,7 +19,7 @@ from commands.ghidra_reader.wire import ProtocolError
 ROOT = Path(__file__).resolve().parents[1]
 SAMPLES = ROOT / "tests/fixtures/reader-pcode"
 FIELDS = json.loads((SAMPLES / "fields.json").read_text(encoding="utf-8"))
-GS_KEY = json.loads((ROOT / "examples/global-struct-fixture/access_key.json").read_text(encoding="utf-8"))
+GS_KEY = json.loads((ROOT / "tests/fixtures/global-struct/access_key.json").read_text(encoding="utf-8"))
 SPACES = {"const": "const", "reg": "register", "uniq": "unique", "ram": "ram", "stack": "stack",
           "var": "VARIABLE"}
 LIBRARY = [(0x100000, 0x100fe3), (0x301df8, 0x302037), (0x302040, 0x48217f)]

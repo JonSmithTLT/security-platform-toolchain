@@ -37,7 +37,7 @@ FRONTEND_ENGINE="$engine" bash data-bundles/fetch/fetch-frontend-npm-cache.sh
 "$engine" build -f images/frontend-node-toolchain/Dockerfile -t "$node" .
 "$engine" image save -o "$delivery/node.tar" "$node"
 python3.12 scripts/image_config_id.py < "$delivery/node.tar" > "$delivery/node.id"
-git archive -o "$delivery/receiver.tar" HEAD -- scripts/qualify_frontend.py \
+git archive -o "$delivery/receiver.tar" HEAD -- tests/containers/qualify_frontend.py \
     scripts/check_runtime_mounts.py scripts/image_config_id.py examples/frontend-build requirements/frontend \
     images/frontend-node-toolchain docs/frontend-node-toolchain.md \
     docs/tasks/{frontend-build,frontend-browser-smoke,linux-container-access}.md
@@ -84,12 +84,12 @@ tar -xf receiver.tar -C receiver
 "$engine" image load -i node.tar
 node_id=$("$engine" image inspect --format '{{.Id}}' "$node")
 "$engine" image save "$node_id" | python3.12 receiver/scripts/image_config_id.py | cmp - node.id
-python3.12 receiver/scripts/qualify_frontend.py --engine "$engine" --output build "$node_id" > install.json
+python3.12 receiver/tests/containers/qualify_frontend.py --engine "$engine" --output build "$node_id" > install.json
 cat install.json
 ```
 
 Expect exit 0, `status: ok`, `result.build.tests: 2` and
-`result.browser.status: unavailable`. The [receiver](../../scripts/qualify_frontend.py)
+`result.browser.status: unavailable`. The [receiver](../../tests/containers/qualify_frontend.py)
 runs containers with `--pull=never --network=none`, a read-only root
 filesystem and your numeric identity. Podman also uses `--userns=keep-id`.
 It checks the carrier files, runs `npm ci --offline --ignore-scripts`
@@ -132,7 +132,7 @@ sha256sum --check browser.sha256
 "$engine" image load -i browser.tar
 browser_id=$("$engine" image inspect --format '{{.Id}}' "$browser")
 "$engine" image save "$browser_id" | python3.12 receiver/scripts/image_config_id.py | cmp - browser.id
-python3.12 receiver/scripts/qualify_frontend.py --engine "$engine" --output build \
+python3.12 receiver/tests/containers/qualify_frontend.py --engine "$engine" --output build \
     --browser "$browser_id" > interaction.json
 cat interaction.json
 ```

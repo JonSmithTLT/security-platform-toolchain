@@ -75,7 +75,7 @@ def producer(root, job_id="job-03", tool="sample", *, primary=True, **fields):
 
 
 def test_smoke_fixtures_stay_in_sync():
-    driver = (ROOT / "examples/functional-smoke/run-functional-smoke.sh").read_text(encoding="utf-8")
+    driver = (ROOT / "tests/containers/functional-smoke/run-functional-smoke.sh").read_text(encoding="utf-8")
     assert set(SMOKE) == set(re.findall(r"^assert_contract (\S+) ", driver, re.MULTILINE))
 
 

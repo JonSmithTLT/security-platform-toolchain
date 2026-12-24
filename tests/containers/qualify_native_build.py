@@ -15,7 +15,7 @@ import urllib.request
 import uuid
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 EXAMPLES = ROOT / "examples"
 HARDENED = ("--read-only", "--tmpfs", "/tmp:rw,exec,nosuid,nodev,size=512m", "--cap-drop=ALL",
             "--security-opt=no-new-privileges", "--network=none")

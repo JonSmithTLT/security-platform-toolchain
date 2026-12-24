@@ -49,7 +49,7 @@ rm -- image.tar
 docker image save "$tag" | python3.12 "$root/scripts/image_config_id.py" | cmp - config-id
 image=$(docker image inspect --format '{{.Id}}' "$tag")
 printf '%s\n' "$image" > loaded-id
-cp "$root"/examples/ghidra-reader/{local_session.py,settings.c,temperature.c} "$work"
+cp "$root"/examples/ghidra-reader/{settings.c,temperature.c} "$root/tests/containers/local_session.py" "$work"
 
 echo "Testing host ownership and reuse across two containers"
 python3.12 -B -E -s "$root/scripts/check_runtime_mounts.py" --engine docker --mode host \

@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from scripts import qualify_frontend as receiver
+from containers import qualify_frontend as receiver
 
 
 def test_runner_checks_without_npm_or_chromium():

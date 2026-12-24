@@ -34,5 +34,5 @@ the list changed, delete that folder and build again.
 To build it on a machine without internet, see
 [Build the search image without a network](../../docs/tasks/offline-search-image.md).
 
-[`qualify_mcp_servers.py`](../../scripts/qualify_mcp_servers.py) checks every
+[`qualify_mcp_servers.py`](../../tests/containers/qualify_mcp_servers.py) checks every
 tool with every argument, several clients, a crash, a hang and a Docker restart.

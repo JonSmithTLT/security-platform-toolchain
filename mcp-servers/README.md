@@ -1,0 +1,14 @@
+# mcp-servers
+
+Three servers that let an agent, such as Claude Code or Codex, search your
+code, Ghidra exports and documents. Docker keeps them running. To set them up,
+follow [the guide](../docs/tasks/mcp-servers.md). Do not start `compose.yml`
+yourself: it needs what `setup.py` prepares.
+
+| File | What it does |
+|---|---|
+| `setup.py` | Makes the token, starts the servers and tells Claude Code and Codex about them |
+| `compose.yml` | The servers, for Docker Compose |
+| `skills.py` | Copies [`skills/`](../skills/) and [`agents/`](../agents/) to where Claude Code and Codex read them |
+
+The programs themselves are in [`commands/`](../commands/README.md).

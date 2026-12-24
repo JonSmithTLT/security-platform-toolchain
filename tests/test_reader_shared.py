@@ -397,7 +397,7 @@ def test_the_other_tools_know_only_the_programs_of_their_client(tool, more):
         other = await room.open("b", "/v1/b")
         assert code(await room.ask("a", tool, program_id=other, **more)) == "UNKNOWN_PROGRAM"
         named = {"functions", "defined_data", "struct_layout", "close_program", "repositories", "browse", "programs", "open_program"}
-        # A new tool needs a call here or in the test above, and one in scripts/check_shared_reader.py.
+        # A new tool needs a call here or in the test above, and one in tests/containers/check_shared_reader.py.
         assert set(room.shared.tools) == named | set(research.TOOLS)
     running(work)
 

@@ -80,7 +80,7 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument(
         "--fixtures-dir",
-        default=str(ROOT / "examples" / "normalizer-fixtures"),
+        default=str(ROOT / "tests/fixtures/normalizers"),
         help="Directory containing <tool>/raw and expected.json fixtures.",
     )
     args = parser.parse_args()

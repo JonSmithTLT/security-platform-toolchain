@@ -94,10 +94,10 @@ test: ## Run the tests that need no image (first: pip install -r .github/ci/requ
 	@python3.12 -m pytest -q tests .github/ci/test_contracts.py
 
 test-normalizers: ## Run golden fixture contract tests for result normalizers
-	@python3 scripts/test-normalizer-fixtures.py
+	@python3 tests/normalizer_fixtures.py
 
 functional-smoke: ## Run small offline jobs in the scanners and search images
-	@bash examples/functional-smoke/run-functional-smoke.sh "$(REGISTRY)" "$(TAG)" "$(DATA_DIR)"
+	@bash tests/containers/functional-smoke/run-functional-smoke.sh "$(REGISTRY)" "$(TAG)" "$(DATA_DIR)"
 
 ## ── Python packages of the search image ──────────────────────────────────────
 
@@ -146,7 +146,7 @@ frontend-browser: ## Build spt-frontend-browser, Chromium and Firefox for Playwr
 	    -f images/frontend-browser/Dockerfile .
 
 frontend-npm-smoke: ## Offline npm install/import smoke for frontend dependency cache
-	@bash examples/frontend-npm-smoke/run-frontend-npm-smoke.sh "$(REGISTRY)" "$(TAG)"
+	@bash tests/containers/frontend-npm-smoke.sh "$(REGISTRY)" "$(TAG)"
 
 frontend-npm-verify: ## Match both frontend inputs and verify cache checksums
 	@$(check_frontend_cache)

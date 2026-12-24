@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# scripts/artifact-cache.sh
+# data-bundles/fetch/artifact-cache.sh
 # Content-addressed artifact cache for expensive fetch and build operations.
 #
 # Cache layout:
@@ -9,7 +9,7 @@
 #     <artifact files...>
 #
 # Usage:
-#   source scripts/artifact-cache.sh
+#   source data-bundles/fetch/artifact-cache.sh
 #   key=$(spt_cache_key "label" "$(cat lock.txt)")
 #   if spt_cache_restore "${key}" "/output/dir"; then
 #       echo "cache hit"

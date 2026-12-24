@@ -9,21 +9,22 @@ its longer guides are in `docs/tasks/`.
 | Folder | What is in it |
 |---|---|
 | [`images/`](../../images/) | One folder for each image, named after it, with its recipe. [The pages](../images/README.md) say what each one does |
-| [`commands/`](../../commands/) | The programs in the images: native checks, fuzzing, the Ghidra reader, the search servers. `file_jobs/` needs no image |
+| [`commands/`](../../commands/README.md) | The programs in the images: native checks, fuzzing, the Ghidra reader, the search servers. `file_jobs/` needs no image |
 | [`common/`](../../common/) | What several images copy: the entrypoint, log helpers, the report and manifest writers |
 | [`schemas/`](../../schemas/) | JSON Schemas of the results |
-| [`mcp-servers/`](../../mcp-servers/) | Setup and Compose file of the [always-running servers](../tasks/mcp-servers.md) for agents |
+| [`mcp-servers/`](../../mcp-servers/README.md) | Setup and Compose file of the [always-running servers](../tasks/mcp-servers.md) for agents |
 | [`agents/`](../../agents/), [`skills/`](../../skills/) | Agents and skills for Claude Code and Codex |
 | [`data-bundles/`](../../data-bundles/README.md) | Scripts that fetch the vulnerability databases and the npm packages |
 | [`requirements/`](../../requirements/) | Pinned Python and npm packages |
 | [`catalog/`](../../catalog/) | The file jobs with their versions, and the versions in the Ghidra reader |
-| [`scripts/`](../../scripts/) | Tools that people start: make a testing pack, build and check an image, check the documentation |
-| [`examples/`](../../examples/) | Small inputs that the guides and tests use |
-| [`tests/`](../../tests/) | Tests that need no image |
+| [`scripts/`](../../scripts/README.md) | Tools that people start: make a testing pack, install file jobs, pin packages, check the documentation |
+| [`examples/`](../../examples/README.md) | Small samples that the guides use, to try or to copy |
+| [`tests/`](../../tests/README.md) | Tests that need no image, their inputs in `fixtures/`, and the checks in the real images in `containers/` |
 | [`docs/`](../) | A page for each image in `images/`, guides in `tasks/`, rules for contributors in `contributing/` |
 | [`.github/`](../../.github/) | What [CI checks](../ci.md) |
 
-Two commands cover the daily work: `make help` lists what you can build, check
+[AGENTS.md](../../AGENTS.md) has the rules for a change, for people and for
+agents. Two commands cover the daily work: `make help` lists what you can build, check
 and pack, and `make test` runs the tests that need no image.
 
 ## Sources of truth

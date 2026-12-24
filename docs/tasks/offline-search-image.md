@@ -55,7 +55,7 @@ Run the [file jobs](file-jobs.md) in it, as your own user and without a network.
 Every job has a case that must pass and a case that must fail.
 
 ```bash
-python3.12 scripts/qualify_file_jobs.py --engine docker --output "$HOME/spt-check" \
+python3.12 tests/containers/qualify_file_jobs.py --engine docker --output "$HOME/spt-check" \
     registry.internal/security-platform/spt-search:latest
 ```
 

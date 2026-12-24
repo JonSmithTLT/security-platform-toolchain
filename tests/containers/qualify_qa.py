@@ -21,7 +21,7 @@ import zlib
 from collections.abc import Callable
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 EXAMPLES_NATIVE = ROOT / "examples/qa/native"
 
 # The planted-bug campaign target (examples/qa/native/campaign_bugs.h). For each key:

@@ -42,8 +42,8 @@ on:
       - schemas/**
       - scripts/check_smoke_job.py
       - scripts/file_jobs.py
-      - scripts/qualify_chain.py
-      - scripts/qualify_qa.py
+      - tests/containers/qualify_chain.py
+      - tests/containers/qualify_qa.py
       - scripts/spt
 
 permissions: {}
@@ -85,7 +85,7 @@ jobs:
         run: |
           set -euo pipefail
           tag="${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
-          "$RUNNER_TEMP/ci/bin/python" scripts/qualify_chain.py --engine docker \
+          "$RUNNER_TEMP/ci/bin/python" tests/containers/qualify_chain.py --engine docker \
             --output "$RUNNER_TEMP/chain-jobs" \
             --native-image "spt-chain-native:$tag" \
             --qa-image "spt-chain-qa-native:$tag" \

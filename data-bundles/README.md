@@ -12,7 +12,7 @@ the script that fills the package cache for the web app build image.
 | npm packages | `fetch/fetch-frontend-npm-cache.sh` | [The build of `frontend-node-toolchain`](../docs/frontend-node-toolchain.md) | Part of the image |
 
 `fetch/fetch-lib.sh` has what the scripts share: downloads, retries, checksums
-and the cache.
+and the cache, with `fetch/artifact-cache.sh`.
 
 ## Fetch the databases
 

@@ -1,0 +1,29 @@
+# scripts
+
+Tools that people and CI start from a checkout. `make help` starts the common
+ones for you. Checks that run in the real images are in
+[tests/containers](../tests/containers/README.md).
+
+| Script | What it does |
+|---|---|
+| **Move SPT to another machine** | |
+| `testing_pack.py` | Packs the images, tools and rebuild inputs into one folder: `make testing-pack`. [Guide](../docs/tasks/testing-pack.md) |
+| `testing-pack-receive.sh` | Checks, loads and tries that pack on the other machine. It travels in the pack |
+| `image_config_id.py` | Reads the ID of an image from its saved file, so that both sides can compare it |
+| **File jobs without an image** | |
+| `spt` | Installs and starts file job components. [Guide](../docs/tasks/component-setup.md) |
+| `file_jobs.py` | Runs one file job: convert, compare, validate or list files. [Guide](../docs/tasks/file-jobs.md) |
+| `file_job_pack.py` | Makes the file job components that `spt` installs |
+| `wheel_profile.py` | Makes and checks the folder of Python packages that the reporting jobs need |
+| `check_smoke_job.py` | Checks the output of a job against its manifest. The `validate` job uses it too |
+| **Pinned packages and versions** | |
+| `lock_wheels.py` | Updates or checks the pinned Python packages: `make python-wheel-locks` |
+| `fetch_wheelhouse.py` | Downloads exactly those packages, for `spt-search` |
+| `version_currency.py` | Reports pins that are behind. It runs [every week](../docs/dependencies.md) |
+| **Check a machine, an image or this repository** | |
+| `check_runtime_mounts.py` | Shows whether a container can read and write your folders. [Guide](../docs/tasks/linux-container-access.md) |
+| `container-structure-test.py` | Looks for files and settings in the built images: `make container-structure-test` |
+| `check_docs.py` | Checks the pages against the [documentation standard](../docs/contributing/documentation.md) |
+| `check_agent_text.py` | Finds [hidden characters](../docs/architecture/repository.md#hidden-text) in the files |
+| **Look at your code** | |
+| `source_census.py` | Counts how C code writes to its struct fields. [Guide](../docs/tasks/source-census.md) |

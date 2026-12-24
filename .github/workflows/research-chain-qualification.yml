@@ -16,7 +16,7 @@ on:
       - catalog/versions/ghidra-reader.json
       - commands/**
       - common/**
-      - examples/ghidra-reader/local_session.py
+      - tests/containers/local_session.py
       - examples/qa/native/**
       - images/ghidra-reader/**
       - images/native-rocky8/**
@@ -28,11 +28,12 @@ on:
       - requirements/py312-wheels.sha256
       - requirements/py312/**
       - schemas/**
-      - scripts/every_tool.py
-      - scripts/export_sample.py
+      - tests/containers/__init__.py
+      - tests/containers/every_tool.py
+      - tests/containers/export_sample.py
       - scripts/fetch_wheelhouse.py
-      - scripts/qualify_research_chain.py
-      - scripts/source_sample.py
+      - tests/containers/qualify_research_chain.py
+      - tests/containers/source_sample.py
       - tests/fixtures/research-chain/**
 
 permissions: {}
@@ -80,6 +81,6 @@ jobs:
           docker tag "$(jq -er .tag "$reader/built.json")" spt-ci/reader:check
       - name: Take one program through all of them
         run: |
-          "$RUNNER_TEMP/ci/bin/python" -B scripts/qualify_research_chain.py \
+          "$RUNNER_TEMP/ci/bin/python" -B tests/containers/qualify_research_chain.py \
             --native-image spt-ci/native:check --qa-image spt-ci/qa-native:check \
             --reader-image spt-ci/reader:check --search-image spt-ci/spt-search:check

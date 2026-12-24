@@ -15,7 +15,7 @@ from pathlib import Path
 import pytest
 
 from commands import source_git, source_search
-from scripts import source_sample as sample
+from containers import source_sample as sample
 
 
 @pytest.fixture

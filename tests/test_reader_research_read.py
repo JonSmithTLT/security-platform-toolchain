@@ -2,7 +2,7 @@
 
 The model derives every reply from one list of instructions, so the callers and the callees of a function agree
 as they do in Ghidra. The replies have the exact shapes that the pinned bridge sends: Lab.read() decodes them.
-scripts/ci/qualify-reader.sh asks the same tools about compiled programs in the real image.
+.github/ci/qualify-reader.sh asks the same tools about compiled programs in the real image.
 """
 
 import hashlib

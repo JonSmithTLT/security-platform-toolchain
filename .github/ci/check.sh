@@ -45,7 +45,7 @@ secrets)
     flags=(--config "$PWD/.github/ci/gitleaks.toml" --redact=100 --no-banner --ignore-gitleaks-allow
            --gitleaks-ignore-path "$work")
     # The smoke sample is deliberately invalid. A second, different match must still fail.
-    path=examples/functional-smoke/run-functional-smoke.sh
+    path=tests/containers/functional-smoke/run-functional-smoke.sh
     mkdir -p "$work/control/${path%/*}"
     cp "$path" "$work/control/$path"
     sed 's/testonly/testunit/g' "$path" >> "$work/control/$path"

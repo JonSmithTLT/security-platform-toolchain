@@ -37,8 +37,8 @@ if [[ "$engine" == docker ]]; then
 fi
 work=$(mktemp -d)
 python3.11 scripts/check_runtime_mounts.py --engine "$engine" --mode "$mode" --parent "$work" "$image"
-python3.11 scripts/qualify_native.py --engine "$engine" --output "$work/checks" "$image"
-python3.11 scripts/qualify_native_build.py --engine "$engine" --skip-project-image "$image"
+python3.11 tests/containers/qualify_native.py --engine "$engine" --output "$work/checks" "$image"
+python3.11 tests/containers/qualify_native_build.py --engine "$engine" --skip-project-image "$image"
 ```
 
 The last command checks [build mode](native-build.md). From `qualify_native.py`,
@@ -58,7 +58,7 @@ Seventeen of the cases build a small program with one planted bug for each
 supported pair in [Find memory and threading errors](#find-memory-and-threading-errors).
 Each must run cleanly without the bug and name its source line with it.
 Inspect the per-case evidence in `$work/checks`. See the
-[example](../../examples/native-ci/) and [qualification script](../../scripts/qualify_native.py).
+[example](../../examples/native-ci/) and [qualification script](../../tests/containers/qualify_native.py).
 
 ## Run one job
 
@@ -314,8 +314,9 @@ engine=podman  # or docker
 image="localhost/spt-native-ci:rocky8-$(date -u +%Y%m%dT%H%M%SZ)"
 "$engine" build --file images/native-rocky8/Dockerfile --tag "$image" .
 delivery=$(mktemp -d)
-mkdir -p "$delivery"/{scripts,examples,docs/tasks}
-cp scripts/{qualify_native,qualify_native_build,check_runtime_mounts}.py "$delivery/scripts/"
+mkdir -p "$delivery"/{scripts,tests/containers,examples,docs/tasks}
+cp scripts/check_runtime_mounts.py "$delivery/scripts/"
+cp tests/containers/qualify_native{,_build}.py "$delivery/tests/containers/"
 cp -R examples/native-ci examples/native-project-image "$delivery/examples/"
 cp docs/tasks/{native-ci,native-build,linux-container-access,package-list,vulnerability-check,offline-image-maintenance}.md \
     "$delivery/docs/tasks/"
@@ -323,7 +324,7 @@ cd "$delivery"
 printf '%s\n' "$image" > image.txt
 "$engine" image inspect --format '{{.Id}}' "$image" > image-id.txt
 "$engine" save -o native.tar "$image"
-find native.tar image*.txt examples scripts docs -type f -exec sha256sum {} + > SHA256SUMS
+find native.tar image*.txt examples scripts tests docs -type f -exec sha256sum {} + > SHA256SUMS
 sha256sum SHA256SUMS
 pwd
 ```

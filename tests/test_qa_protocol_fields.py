@@ -2,7 +2,7 @@
 (qa_protocol_boundary).
 
 These need the real boofuzz, which is installed in the protocol image but not where the offline suite
-runs, so they skip when boofuzz is missing. scripts/qualify_qa.py runs an equivalent check inside the
+runs, so they skip when boofuzz is missing. tests/containers/qualify_qa.py runs an equivalent check inside the
 built image, so the behaviour is covered in CI even though this file skips there.
 """
 

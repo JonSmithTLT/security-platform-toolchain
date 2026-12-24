@@ -11,7 +11,7 @@ umask 0000
 REGISTRY="${1:-${REGISTRY:-registry.internal/security-platform}}"
 TAG="${2:-${TAG:-latest}}"
 DATA_DIR="${3:-${DATA_DIR:-data-bundles/sources}}"
-ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 if [[ "${DATA_DIR}" != /* ]]; then
     DATA_DIR="${ROOT_DIR}/${DATA_DIR}"
 fi
@@ -184,7 +184,7 @@ docker run --rm --network none \
     python3 -c "import click, jsonschema, requests, rich, typer, yaml; print('search imports OK')"
 
 log "The convert file job converts a saved Semgrep report"
-file_job normalizers convert --input "${ROOT_DIR}/examples/normalizer-fixtures/semgrep/raw/semgrep.json"
+file_job normalizers convert --input "${ROOT_DIR}/tests/fixtures/normalizers/semgrep/raw/semgrep.json"
 assert_contract normalizers "${OUT_DIR}/normalizers"
 assert_file "${OUT_DIR}/normalizers/results/semgrep/tool-result.json"
 assert_json_number_gt "${OUT_DIR}/normalizers/results/semgrep/tool-result.json" "len(data.get('findings', []))" 0

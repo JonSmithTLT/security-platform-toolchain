@@ -12,7 +12,7 @@ import tempfile
 import time
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 SOURCE = ROOT / "examples/frontend-build"
 PACKAGE = ROOT / "requirements/frontend"
 FILES = ("index.html", "style.css", "main.jsx", "choice.mjs", "choice.test.mjs",

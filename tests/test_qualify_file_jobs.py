@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from scripts import qualify_file_jobs as proof
+from containers import qualify_file_jobs as proof
 
 
 ROOT = Path(__file__).resolve().parents[1]

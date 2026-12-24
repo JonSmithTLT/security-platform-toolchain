@@ -1,6 +1,6 @@
 """find_global, find_field, find_type, find_number, read_data and field_accesses.
 
-The replies come from examples/global-struct-fixture, built with -O2 and read through the pinned bridge. Its
+The replies come from tests/fixtures/global-struct, built with -O2 and read through the pinned bridge. Its
 hand-written access_key.json says which function touches which field. tests/fixtures/reader-field-replies.json
 keeps the parts of the replies that the tools use, with the p-code as in tests/fixtures/reader-pcode/README.md.
 Small made programs stand in for what that program lacks.
@@ -24,7 +24,7 @@ from test_reader_research_read import Ghidra, gaps, listing, program
 
 ROOT = Path(__file__).parents[1]
 RECORDED = json.loads((ROOT / "tests/fixtures/reader-field-replies.json").read_bytes())
-KEY = json.loads((ROOT / "examples/global-struct-fixture/access_key.json").read_bytes())["rows"]
+KEY = json.loads((ROOT / "tests/fixtures/global-struct/access_key.json").read_bytes())["rows"]
 FLAGS = ("is_register", "is_constant", "is_unique", "is_addrtied", "is_hash", "is_persistent")
 
 

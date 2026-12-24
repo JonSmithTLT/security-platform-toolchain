@@ -217,7 +217,7 @@ public repositories and PyPI.
 ## What is tested
 
 The [Native qualification workflow](../../.github/workflows/native-qualification.yml) runs
-`python scripts/qualify_native_build.py --engine docker --offline-rebuild "$image"`. It places exactly the
+`python tests/containers/qualify_native_build.py --engine docker --offline-rebuild "$image"`. It places exactly the
 image's packages, with their module metadata, in a local `file://` repository, and then:
 
 - rebuilds the build image with `--network=none`, from the base under a local name, and requires the same

@@ -1,7 +1,7 @@
 """Offline tests for qa-protocol's own boofuzz Session (session-child) and the run lifecycle around it.
 
 boofuzz is not installed where these run, so the session child is tested in-process against a small
-fake boofuzz module, and the run command against a fake child process. scripts/qualify_qa.py runs the
+fake boofuzz module, and the run command against a fake child process. tests/containers/qualify_qa.py runs the
 real thing in the built image.
 """
 

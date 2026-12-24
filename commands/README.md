@@ -1,0 +1,23 @@
+# commands
+
+The programs in the images. Start them through their image, as
+[its page](../docs/images/README.md) shows. Each file says what it does in its
+first lines.
+
+| Files | Image | What they are |
+|---|---|---|
+| `native_ci.py`, `native_tools.py`, `compile_db.py` | `native-rocky8` | Build C and C++ code, analyze it, measure coverage |
+| `fuzz_package.py` | `native-rocky8`, `qa-native` | Pack a fuzz build in one image, and check it in the other |
+| `qa_native.py`, `crash_report.py` | `qa-native` | Fuzz a program, sort its crashes, replay them |
+| `qa_tools.py` | `qa-native`, `qa-protocol` | What both kinds of fuzzing share |
+| `qa_protocol.py` and `qa_protocol_*.py` | `qa-protocol` | Fuzz a server over the network, watch it, replay what was found |
+| `qa_protocol_target.py`, `qa_protocol_target_line.py`, `qa_protocol_signals.py` | none | Run on your machine: start the server under test, and tell the fuzzer how it does |
+| `ghidra_reader/` | `ghidra-reader` | Open a program in Ghidra, answer an agent, export what Ghidra knows. `build.py` builds the image |
+| `source_*.py` | `search` | Search source at a commit, and trace where C code reads and changes a field |
+| `search_*.py`, `program_search.py` | `search` | Search Ghidra exports, source and documents together |
+| `mcp_http.py` | `search`, `ghidra-reader` | Keep a server for agents running |
+| `listing_client.py` | none | Reads a long listing from the Ghidra server, page by page. [Guide](../docs/tasks/ghidra-server.md) |
+| `file_jobs/` | none | The [file jobs](../docs/tasks/file-jobs.md). `scripts/file_jobs.py` starts them |
+
+The guides in [docs/tasks](../docs/tasks/README.md) say which ones also run
+without their image.

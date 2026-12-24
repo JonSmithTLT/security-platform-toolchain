@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
-FIXTURE = ROOT / "examples/reader-fixtures"
+FIXTURE = ROOT / "tests/fixtures/reader-programs"
 spec = importlib.util.spec_from_file_location("reader_fixtures_build", FIXTURE / "build.py")
 fixtures = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(fixtures)

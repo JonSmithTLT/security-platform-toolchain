@@ -642,6 +642,7 @@ because they no longer worked. Keep the v0.1.2 media if you need one.
 | Image `spt-eval-runner` | None |
 | Image `spt-dependency-review`, and the CVE index: `make cve-index`, `make cve-index-smoke`, `make cve-api` | [`run-osv-scanner` and `run-image-scanner`](docs/images/scanners.md), which compare versions and not only names |
 | `make bundle`, `make load-bundle`, `make verify-offline` and every `make release-…` command | [`make testing-pack`](docs/tasks/testing-pack.md) |
+| The checks `scripts/qualify…py`, the smoke scripts and the test programs in `examples/` | [`tests/containers/`](tests/containers/README.md) and `tests/fixtures/`. `make functional-smoke`, `make frontend-npm-smoke` and `make test-normalizers` work as before |
 | `make data-bundle`, `data-bundle-sanitized`, `data-delta-bundle` and `data-bundle-sign` | The testing pack carries the Grype and OSV databases in a folder of their own |
 | Data from NVD, CWE, CAPEC, ATT&CK, CISA KEV, EPSS, the GitHub advisories and vendors | None. Only the CVE index and the old data bundle read it. OSV has the GitHub advisories |
 | `make pipeline-…` and the examples in `examples/{pipelines,jenkins,cron,docker-compose,mcp}` | Start an image from your own CI as [its page](docs/images/README.md) shows. For agents, use the [always-running servers](docs/tasks/mcp-servers.md) |

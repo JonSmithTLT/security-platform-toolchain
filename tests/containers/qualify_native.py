@@ -15,7 +15,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 
-SAMPLE = Path(__file__).resolve().parents[1] / "examples/native-ci"
+SAMPLE = Path(__file__).resolve().parents[2] / "examples/native-ci"
 
 
 def require(condition, reason):

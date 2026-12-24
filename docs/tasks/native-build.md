@@ -208,11 +208,11 @@ them from the PowerTools repository, which the example's `dnf` line enables.
 
 ## What is tested
 
-The [qualification script](../../scripts/qualify_native_build.py) runs build mode on the image, with two user
+The [qualification script](../../tests/containers/qualify_native_build.py) runs build mode on the image, with two user
 IDs that the image does not know, and builds and uses the example project image:
 
 ```bash
-python3.11 scripts/qualify_native_build.py --engine docker "$image"  # or podman
+python3.11 tests/containers/qualify_native_build.py --engine docker "$image"  # or podman
 ```
 
 CI also runs it with `--offline-rebuild`, which rebuilds the image and the example project image from a local
@@ -229,6 +229,6 @@ The [sample multi-module project](../../examples/sample-multimodule-project/READ
 build: modules with their own CMake files, static libraries in a shared library, a static zlib, CMock mocks and
 Valgrind. Its script builds it in a root image and in a project image in build mode, and compares the build folders.
 
-The [trace bench](../../examples/trace-bench/README.md) also compiles in build mode. It builds small C programs at
+The [trace bench](../../tests/fixtures/trace-bench/README.md) also compiles in build mode. It builds small C programs at
 `-O0` and `-O2` and records which function and callers produce each log line, error code and crash, to score
 answers to tracing questions.

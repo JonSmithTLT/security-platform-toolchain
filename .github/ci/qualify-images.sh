@@ -90,4 +90,4 @@ docker run --rm --pull=never --network=none "$search" /bin/bash -ec '
     python3 -I -c "import sys, jsonschema, sqlite3, ssl; assert sys.version_info[:2] == (3, 12); sqlite3.connect(\":memory:\").execute(\"create virtual table t using fts5(text)\")"
     test -x /usr/bin/git
 '
-python3.12 scripts/qualify_file_jobs.py --engine docker --output "$work/file-jobs" "$search"
+python3.12 tests/containers/qualify_file_jobs.py --engine docker --output "$work/file-jobs" "$search"

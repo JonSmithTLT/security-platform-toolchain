@@ -7,7 +7,7 @@ import subprocess
 import pytest
 
 from commands import program_search, search_files, search_index, search_jobs
-from scripts.export_sample import STATION, export, function
+from containers.export_sample import STATION, export, function
 
 METER = '''#include "meter.h"
 /* Scaled to millivolts. */

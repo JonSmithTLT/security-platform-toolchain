@@ -3,7 +3,7 @@
 Small C programs with known answers, for testing tools that read struct fields, enums and other types from an
 analysed program. All names and values are invented. Nothing here runs Ghidra.
 
-The [global-struct fixture](../global-struct-fixture/README.md) tests one very large global. These programs add the
+The [global-struct fixture](../global-struct/README.md) tests one very large global. These programs add the
 cases it does not have.
 
 ## Programs
@@ -21,7 +21,7 @@ cases it does not have.
 ## Build
 
 ```sh
-python3 examples/reader-fixtures/build.py /path/to/new/dir   # CC and STRIP may be set
+python3 tests/fixtures/reader-programs/build.py /path/to/new/dir   # CC and STRIP may be set
 ```
 
 This needs GCC, `readelf` and `strip` on x86-64 Linux. Each program is built as `NAME-o0` (`-O0`) and `NAME-o2`
