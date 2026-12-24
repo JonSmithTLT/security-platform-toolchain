@@ -22,6 +22,7 @@ import shutil
 import signal
 import stat
 import subprocess
+import sys
 import tempfile
 import time
 from contextlib import contextmanager, suppress
@@ -134,9 +135,6 @@ def arguments(commands) -> None:
                         help="with --repository: new private file for Ghidra's raw output during the copy")
     export.add_argument("--no-analysis", action="store_true", help="skip automatic analysis")
     export.add_argument("--scratch-dir", type=Path, default=Path("/tmp"), help="local scratch directory")
-    export.add_argument("--json", action="store_true",
-                        help="for a program: print the result as one line of JSON and the progress as JSON lines, "
-                             "not as text")
     export.add_argument("--stall-function", default=None,
                         help="testing only: hold this function until its time limit to check the timeout path")
 
@@ -456,10 +454,10 @@ def clock(seconds: float) -> str:
     return f"{hours}:{minutes:02d}:{rest:02d}" if hours else f"{minutes}:{rest:02d}"
 
 
-def say(text: str) -> None:
-    """Print one line to stderr. If nobody reads it any more, the export goes on."""
+def say(text: str, stream: int = 2) -> None:
+    """Print text for a person, to stderr by default. If nobody reads it any more, the export goes on."""
     with suppress(OSError):
-        os.write(2, text.encode("utf-8", "backslashreplace") + b"\n")
+        os.write(stream, text.encode("utf-8", "backslashreplace") + b"\n")
 
 
 def shown(name: str) -> str:
@@ -518,7 +516,7 @@ class Screen:
         return "still at work"
 
 
-# Set while a person watches. None: the progress goes to a program, as JSON lines.
+# Set while stderr is a terminal. None: a program may read stderr, so the progress goes there as JSON lines.
 SCREEN: Screen | None = None
 
 
@@ -1074,7 +1072,7 @@ def _finish(output: Path, args, *, expected: dict, options: dict, program: dict,
 
 def execute(args) -> dict:
     global SCREEN
-    SCREEN = None if args.json else Screen(args)
+    SCREEN = Screen(args) if sys.stderr.isatty() else None
     try:
         return run(args)
     except (ExportError, local_mcp.LocalMcpError):

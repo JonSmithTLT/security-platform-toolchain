@@ -6,17 +6,30 @@ import json
 import os
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 from . import batch, local_batch, local_mcp, runtime, service, shared, verbose_export
 
 
 def report(args, error, stream=None):
-    """Print why a command failed: as JSON, or as text for a person who runs an export."""
-    if args.task == "export-verbose" and not args.json:
-        print(f"The export did not finish. {error['code']}: {error['message']}", file=sys.stderr)
-    else:
+    """Print why a command failed, as JSON. A full export says it to a person too."""
+    export = args.task == "export-verbose"
+    if not export or not sys.stdout.isatty():
         print(json.dumps({"status": "error", "result": None, "error": error}), file=stream)
+    if export:
+        tell(f"The export did not finish. {error['code']}: {error['message']}")
+
+
+def tell(text):
+    """Print text for a person: to the terminal, or to stderr if a program may read stdout."""
+    if sys.stdout.isatty():
+        verbose_export.say(text, 1)
+        return
+    sys.stdout.flush()
+    # Docker copies stdout and stderr separately. Without a pause the text can appear first.
+    time.sleep(0.2)
+    verbose_export.say(text)
 
 
 def main():
@@ -82,12 +95,10 @@ def main():
                          "verify-export"):
         print(json.dumps(result, allow_nan=False))
         return 0 if result["status"] in ("ok", "empty") else 1
-    if args.task == "export-verbose" and not args.json:
-        # A name that this terminal's encoding does not have must not make a finished export look failed.
-        sys.stdout.reconfigure(errors="backslashreplace")
-        print(verbose_export.summary(result))
-        return 0
-    print(json.dumps({"status": "ok", "result": result, "error": None}))
+    if args.task != "export-verbose" or not sys.stdout.isatty():
+        print(json.dumps({"status": "ok", "result": result, "error": None}))
+    if args.task == "export-verbose":
+        tell(verbose_export.summary(result))
     return 0
 
 

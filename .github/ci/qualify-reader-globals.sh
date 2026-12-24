@@ -16,7 +16,7 @@ export_one() {
     docker run --rm --pull=never --read-only --network=none --cap-drop=ALL --security-opt=no-new-privileges \
         --tmpfs '/tmp:rw,exec,nosuid,nodev,size=1g' --user "$(id -u):$(id -g)" \
         -v "$work/programs:/programs:ro,z" -v "$work/out:/out:rw,z" "$image" \
-        export-verbose "/programs/$1" --output "/out/$1" --json > "$work/$1.json" 2> "$work/$1.log"
+        export-verbose "/programs/$1" --output "/out/$1" > "$work/$1.json" 2> "$work/$1.log"
 }
 score() {
     cat "$work/out/$1/records/"*.jsonl "$work/out/$1/derived/"*.jsonl > "$work/$1.jsonl"

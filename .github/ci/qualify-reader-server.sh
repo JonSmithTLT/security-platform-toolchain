@@ -114,7 +114,7 @@ check "$work/repositories.json" '[.records[].repository] == ["Weather"]'
 check "$work/browse.json" '[.records[] | [.name, .revision]] == [["libsensor.so", 1], ["station", 2]]'
 saved=(--repository Weather --path /products/v1/station)
 for revision in 1 2; do
-    "${reader[@]}" export-verbose --json "${saved[@]}" --revision "$revision" --output "/out/r$revision" \
+    "${reader[@]}" export-verbose "${saved[@]}" --revision "$revision" --output "/out/r$revision" \
         > "$work/r$revision.json" 2> /dev/null &
 done
 wait
@@ -134,7 +134,7 @@ docker kill "$stopped" > /dev/null
 docker rm --volumes "$stopped" > /dev/null
 stored | cmp - "$work/before"
 docker stop "$server" > /dev/null
-"${reader[@]}" export-verbose --json "${saved[@]}" --revision 2 --output /out/stopped --resume \
+"${reader[@]}" export-verbose "${saved[@]}" --revision 2 --output /out/stopped --resume \
     > "$work/resumed.json" 2> /dev/null || true
 check "$work/resumed.json" '.status == "ok" and .result.runs == 2'
 docker start "$server" > /dev/null
@@ -193,10 +193,10 @@ refused() {
         exit 1
     fi
 }
-refused REVISION_NOT_FOUND "${reader[@]}" export-verbose --json "${saved[@]}" --revision 3 --output /out/none1
-refused REPOSITORY_NOT_FOUND "${reader[@]}" export-verbose --json --repository Other --path /x --revision 1 \
+refused REVISION_NOT_FOUND "${reader[@]}" export-verbose "${saved[@]}" --revision 3 --output /out/none1
+refused REPOSITORY_NOT_FOUND "${reader[@]}" export-verbose --repository Other --path /x --revision 1 \
     --output /out/none2
-refused PATH_NOT_FOUND "${reader[@]}" export-verbose --json --repository Weather --path /products --revision 1 \
+refused PATH_NOT_FOUND "${reader[@]}" export-verbose --repository Weather --path /products --revision 1 \
     --output /out/none5
 # The server answers under this name too, but its certificate is not for it.
 settings() { jq "$1" "$work/server.json" > "$work/settings/server.json"; }
@@ -205,17 +205,17 @@ for change in '.host = "other-name" CERTIFICATE_NOT_TRUSTED' '.host = "no-such-h
     '.port = 14100 CONNECTION_FAILED'; do
     settings "${change% *}"
     refused "${change##* }" "${reader[@]}" repositories
-    refused "${change##* }" "${reader[@]}" export-verbose --json "${saved[@]}" --revision 2 \
+    refused "${change##* }" "${reader[@]}" export-verbose "${saved[@]}" --revision 2 \
         --output "/out/none-${change##* }"
 done
 settings .
 mv "$work/settings/ca.crt" "$work/ca.crt"
 refused CERTIFICATE_NOT_TRUSTED "${reader[@]}" repositories
-refused CERTIFICATE_NOT_TRUSTED "${reader[@]}" export-verbose --json "${saved[@]}" --revision 2 --output /out/none3
+refused CERTIFICATE_NOT_TRUSTED "${reader[@]}" export-verbose "${saved[@]}" --revision 2 --output /out/none3
 mv "$work/ca.crt" "$work/settings/ca.crt"
 printf 'wrong' > "$work/settings/password"
 refused LOGIN_REFUSED "${reader[@]}" repositories
-refused LOGIN_REFUSED "${reader[@]}" export-verbose --json "${saved[@]}" --revision 2 --output /out/none4
+refused LOGIN_REFUSED "${reader[@]}" export-verbose "${saved[@]}" --revision 2 --output /out/none4
 
 # The restart folded the server's own index of the files. Everything else must be the same.
 diff <(stored | grep -v '/~index\.\|/~journal\.') <(grep -v '/~index\.\|/~journal\.' "$work/before")

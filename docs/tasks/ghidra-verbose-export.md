@@ -27,24 +27,25 @@ set -euo pipefail
 work=$(mktemp -d)
 mkdir "$work/sample" "$work/out"
 cp temperature "$work/sample/temperature"
-"${local_run[@]}" -v "$work/sample:/sample:ro,Z" -v "$work/out:/artifacts:rw,Z" \
+"${local_run[@]}" -t -v "$work/sample:/sample:ro,Z" -v "$work/out:/artifacts:rw,Z" \
   "$image" export-verbose /sample/temperature --output /artifacts/temperature
 ```
 
-You see what the reader does, a progress line every 5 seconds at first and
-less often later, and a table of what the export has at the end:
+With `-t` you see what the reader does, a progress line every 5 seconds at
+first and less often later, and a table of what the export has at the end:
 
 ```text
 Exporting. You can stop with Ctrl+C and go on later with the same command and --resume.
   2:30  1,234 of 5,000 functions (24%)
 ```
 
-**A program, such as a dashboard, starts it with `--json`.** Then stdout has
-the result as one line of JSON, and stderr has the
-[heartbeat](#heartbeat) as JSON lines. On success `status` is `ok` and
+**A program, such as a dashboard, starts it without `-t`.** Then stdout has
+the result as one line of JSON and nothing else, and stderr has the
+[heartbeat](#heartbeat) as JSON lines. After the result, stderr also gets the
+table, or why the export failed, as text. On success `status` is `ok` and
 `result.state` is `complete`, with the manifest SHA-256 and the counts. On an
 error `error.code` has one of the [codes](#errors) below. The exit code is 0
-only for a complete export, with or without `--json`.
+only for a complete export, with or without `-t`.
 
 Analysis and decompilation of a
 large program need memory and disk space. The analyzed program is kept in
@@ -59,14 +60,13 @@ disk mount for a large binary.
 | `--function-seconds` | 120 | Time limit for one item, 1 to 86400. |
 | `--total-seconds` | 172800 (48 hours) | Time limit for the export step of one run, 60 to 1209600 (14 days). Import and analysis are not counted. |
 | `--checkpoint-every` | 100 | Items between checkpoints. |
-| `--heartbeat-seconds` | 30 | Interval of `heartbeat.json` and the JSON progress lines. Without `--json` it is 5 at most. |
+| `--heartbeat-seconds` | 30 | Interval of `heartbeat.json` and the JSON progress lines. On a terminal it is 5 at most. |
 | `--part-mib` | 64 | Start a new part file after this size. |
 | `--analysis-seconds` | 21600 (6 hours) | Ghidra auto-analysis limit, 10 to 86400. |
 | `--no-analysis` | off | Export without auto-analysis. |
 | `--heap-mb` | 2048 | Java memory in MiB, 512 to 131072. Raise it for a large program. |
 | `--backend-log` | none | With `--repository`: a new private file for Ghidra's raw output during the copy. It can name the server and the account. A resume that needs no copy makes no file. |
 | `--resume` | off | Continue the export in `--output`. |
-| `--json` | off | For a program: print the result and the progress as JSON. |
 | `--stall-function NAME` | none | For tests only. Hold this function until its time limit. |
 
 There is no limit on the number of functions or records. Records go to
@@ -80,7 +80,7 @@ revision. Then name them in place of the file:
 
 ```bash
 out=$(mktemp -d)
-"${reader[@]}" -v "$out:/artifacts:rw,Z" "$image" export-verbose \
+"${reader[@]}" -t -v "$out:/artifacts:rw,Z" "$image" export-verbose \
   --repository Weather --path /products/v1/temperature --revision 4 \
   --output /artifacts/temperature
 ```
@@ -392,8 +392,8 @@ with `TIME_LIMIT`. Run the same command with `--resume` to continue.
 
 ## Heartbeat
 
-Every `--heartbeat-seconds` the reader rewrites `heartbeat.json`, and
-with `--json` prints the same JSON line to stderr. Without `--json` it does so at
+Every `--heartbeat-seconds` the reader rewrites `heartbeat.json` and
+prints the same JSON line to stderr. On a terminal it rewrites the file at
 least every 5 seconds, and prints a readable line now and then. `phase` is `analysis` during import
 and analysis, or `copy` during the copy from a server, then `export`, then `checking` while the reader checks
 every record, and finally `finished`, `stopped` or `failed`. During
@@ -416,7 +416,7 @@ with `--resume`. If the directory is still empty, `--resume` starts the
 export from the beginning.
 
 ```bash
-"${local_run[@]}" -v "$work/sample:/sample:ro,Z" -v "$work/out:/artifacts:rw,Z" \
+"${local_run[@]}" -t -v "$work/sample:/sample:ro,Z" -v "$work/out:/artifacts:rw,Z" \
   "$image" export-verbose /sample/temperature --output /artifacts/temperature --resume
 ```
 

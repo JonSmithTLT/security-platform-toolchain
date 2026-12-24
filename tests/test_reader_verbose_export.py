@@ -9,11 +9,11 @@ status word. The reader qualification runs the real script through a kill and a 
 import argparse
 import copy
 import hashlib
-import io
 import json
 import shlex
 import shutil
 import signal
+import sys
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -335,7 +335,7 @@ def args(env, name="export", **overrides):
     values = dict(file=env.binary, output=env.tmp / name, resume=False, kinds="all", function_seconds=120.0,
                   total_seconds=ve.DEFAULT_TOTAL_SECONDS, checkpoint_every=2, heartbeat_seconds=30, part_mib=64,
                   analysis_seconds=3600, max_file_mib=128, max_cpu=2, no_analysis=False,
-                  scratch_dir=env.tmp / "scratch", stall_function=None, heap_mb=None, backend_log=None, repository=None, path=None, json=True,
+                  scratch_dir=env.tmp / "scratch", stall_function=None, heap_mb=None, backend_log=None, repository=None, path=None,
                   revision=None)
     values.update(overrides)
     return SimpleNamespace(**values)
@@ -1036,15 +1036,17 @@ def test_cli_reports_a_fixed_error(monkeypatch, capsys):
         raise ve.ExportError("CHECKPOINT_MISMATCH", "checkpoint is for a different program")
 
     monkeypatch.setattr(ve, "execute", refuse)
-    monkeypatch.setattr("sys.argv", ["reader", "export-verbose", "/sample/x", "--output", "/artifacts/x", "--resume", "--json"])
+    monkeypatch.setattr("sys.argv", ["reader", "export-verbose", "/sample/x", "--output", "/artifacts/x", "--resume"])
     assert cli.main() == 1
     output = json.loads(capsys.readouterr().out)
     assert output == {"status": "error", "result": None,
                       "error": {"code": "CHECKPOINT_MISMATCH", "message": "checkpoint is for a different program"}}
 
 
-def watched(monkeypatch, capfd, env, *more, name="export"):
-    """Run the command as a person does. Return the exit code, stdout and the lines of stderr."""
+def watched(monkeypatch, capfd, env, *more, name="export", terminal=True):
+    """Run the command, by default on a terminal. Return the exit code, stdout and the lines of stderr."""
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: terminal)
+    monkeypatch.setattr(sys.stderr, "isatty", lambda: terminal)
     monkeypatch.setattr("sys.argv", ["reader", "export-verbose", str(env.binary), "--output", str(env.tmp / name),
                                      "--scratch-dir", str(env.tmp / "scratch"), "--checkpoint-every", "2", *more])
     monkeypatch.setenv("HOME", "/")
@@ -1068,17 +1070,23 @@ def test_a_person_gets_a_line_for_each_phase_and_a_table(env, monkeypatch, capfd
         assert ve.NAMES[part["kind"]].capitalize() in rows
 
 
-def test_a_program_gets_json_as_before(env, monkeypatch, capfd):
-    code, out, lines = watched(monkeypatch, capfd, env, "--json")
-    assert code == 0 and json.loads(out)["result"]["state"] == "complete"
-    assert [json.loads(line)["phase"] for line in lines][-1] == "finished"
+def test_a_program_gets_json_as_before_and_then_the_table_on_stderr(env, monkeypatch, capfd):
+    code, out, lines = watched(monkeypatch, capfd, env, terminal=False)
+    assert code == 0 and out.count("\n") == 1 and json.loads(out)["result"]["state"] == "complete"
+    end = next(at for at, line in enumerate(lines) if line.startswith("Exported sample."))
+    assert [json.loads(line)["phase"] for line in lines[:end]] == ["analysis", "export", "checking", "checking", "finished"]
+    assert json.loads((env.tmp / "export/manifest.json").read_bytes())["options"]["heartbeat_seconds"] == 30
 
 
-def test_a_person_reads_why_an_export_failed(env, monkeypatch, capfd):
+@pytest.mark.parametrize("terminal", [True, False])
+def test_a_person_reads_why_an_export_failed(env, monkeypatch, capfd, terminal):
     (env.tmp / "export").mkdir()
-    code, out, lines = watched(monkeypatch, capfd, env)
-    assert (code, out) == (1, "") and lines == [
-        "The export did not finish. TARGET_EXISTS: --output already exists; use --resume or a new name"]
+    code, out, lines = watched(monkeypatch, capfd, env, terminal=terminal)
+    why = "The export did not finish. TARGET_EXISTS: --output already exists; use --resume or a new name"
+    if terminal:
+        assert (code, out, lines) == (1, why + "\n", [])
+    else:
+        assert code == 1 and json.loads(out)["error"]["code"] == "TARGET_EXISTS" and lines == [why]
 
 
 def test_progress_comes_often_at_first_and_shows_no_control_characters(capfd):
@@ -1111,8 +1119,8 @@ def test_a_stop_while_it_checks_says_how_to_go_on(env, monkeypatch, capfd, numbe
     finalize = ve.finalize
     monkeypatch.setattr(ve, "finalize", lambda *a, **k: signal.raise_signal(number))
     code, out, lines = watched(monkeypatch, capfd, env)
-    assert (code, out) == (1, "") and beat(env.tmp / "export")["phase"] == "stopped"
-    assert lines[-1] == "The export did not finish. STOPPED: stopped by a signal; rerun with --resume to continue"
+    assert code == 1 and beat(env.tmp / "export")["phase"] == "stopped" and lines[-1] == "Checking every record."
+    assert out == "The export did not finish. STOPPED: stopped by a signal; rerun with --resume to continue\n"
     monkeypatch.setattr(ve, "finalize", finalize)
     code, out, _ = watched(monkeypatch, capfd, env, "--resume")
     assert code == 0 and out.startswith("Exported sample. This run took ")
@@ -1126,14 +1134,3 @@ def test_the_table_counts_what_failed_and_only_the_selected_kinds(env, monkeypat
     assert code == 0 and row[1:] == [str(manifest["counts"]["function"]["total"]), "1", "0"]
     assert "Ran out of time: function_1." in out and "Functions without decompiled C: 1." in out and "\nStrings " not in out
 
-
-def test_a_name_that_the_terminal_cannot_show_does_not_fail_the_export(env, monkeypatch):
-    env.binary = env.binary.rename(env.binary.with_name("\u6e29\u5ea6"))
-    screen = io.TextIOWrapper(io.BytesIO(), encoding="ascii")
-    monkeypatch.setattr("sys.stdout", screen)
-    monkeypatch.setattr("sys.argv", ["reader", "export-verbose", str(env.binary), "--output", str(env.tmp / "export"),
-                                     "--scratch-dir", str(env.tmp / "scratch")])
-    monkeypatch.setenv("HOME", "/")
-    assert cli.main() == 0
-    screen.flush()
-    assert screen.buffer.getvalue().startswith(b"Exported \\u6e29\\u5ea6.")
