@@ -1,5 +1,8 @@
 # frontend-browser
 
+To use the image, start with [its page](../../docs/images/frontend-browser.md). This is
+the reference for its recipe.
+
 Chromium and Firefox for Playwright on Rocky Linux 8.10 (x86-64 only), for checks of a
 built UI without internet. The browsers match the Playwright version in
 `requirements/frontend/package-lock.json`.

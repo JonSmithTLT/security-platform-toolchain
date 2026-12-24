@@ -1,0 +1,147 @@
+# qa-protocol
+
+**Bottom line:** sends thousands of wrong messages to a network program and tells
+you which ones break it. It keeps the exact bytes, so you can send them again.
+
+| | |
+|---|---|
+| **Image** | `registry.internal/security-platform/spt-qa-protocol:latest` |
+| **Needs** | Docker on Linux x86-64, or in WSL on Windows. Access to Docker for your own user. Python 3.11 or 3.12 to test a program in its own container |
+| **Network** | None to run it. Building the image needs internet |
+| **Size** | 0.6 GB, or 180 MB to transfer |
+
+## Use it for
+
+- Fuzzing a server that speaks TCP, UDP or TLS, with a script that describes its messages
+- Finding crashes, hangs, wrong answers, damaged data and messages that make it take a lot of memory
+- Sending a finding again, to see whether it is real or a fix worked
+
+To fuzz a function or a program that reads a file, take
+[qa-native](qa-native.md).
+
+## Get it
+
+From the [testing pack](../tasks/testing-pack.md), in the pack's folder:
+
+```bash
+bash spt-pack.sh load qa-protocol
+```
+
+Or build it, which takes a few minutes and needs internet:
+
+```bash
+docker build -f images/protocol-fuzzing/Dockerfile.rocky8 \
+    -t registry.internal/security-platform/spt-qa-protocol:latest .
+```
+
+`docker image ls | grep qa-protocol` shows it when it is there.
+
+## First run
+
+This fuzzes a small server with a planted bug. Both the server and the script that
+describes its messages are in the image. It takes about 10 seconds.
+
+```bash
+try=~/spt-try/qa-protocol
+rm -rf $try
+mkdir -p $try/result
+docker run --rm --network none --user "$(id -u):$(id -g)" \
+    -e JOB_ID=first-run -v "$try/result:/artifacts" \
+    registry.internal/security-platform/spt-qa-protocol:latest \
+    run --campaign /opt/spt/examples/qa/protocol/campaign_template.py \
+    --target-script /opt/spt/examples/qa/protocol/stateful_target.py \
+    --max-cases 0 --timeout 60 > $try/job.json
+cat $try/result/results/protocol-fuzzing/reports/protocol-summary.md
+```
+
+A good run finds the bug: a value with `%` in it gives an internal error.
+
+```text
+Stop reason: completed
+...
+Findings: 1
+...
+Protocol check failed: internal error reply
+```
+
+## Use it on your own work
+
+**1. Describe your messages.** Copy
+[the template](../../examples/qa/protocol/campaign_template.py) and replace its
+messages with yours. **Set `STATE_CHECKS = []`**, or your job stops at once: the
+ones in it ask questions that only the sample server knows. Change `check_reply`
+too: it names the answers that count as errors. Get one good message answered
+first, because a program drops a message whose fixed parts are wrong, and then
+nothing behind that check is tested. For a text with its length in front, use
+`ctx.text(...)`.
+
+**2. Run it against your program in its own container.** Start in the repository
+folder. After `--` comes the `docker run` line that starts your program:
+
+```bash
+JOB_ID=my-first-job python3.12 commands/qa_protocol_target.py run \
+    --fuzzer-image registry.internal/security-platform/spt-qa-protocol:latest \
+    --artifacts-dir ~/fuzz/job-1 --state-dir ~/fuzz/state \
+    --workspace ~/fuzz/scripts --campaign MY_CAMPAIGN.py \
+    --port 9000 --max-cases 0 --timeout 600 \
+    -- docker run MY_IMAGE
+```
+
+Make `~/fuzz` first, with your script in `~/fuzz/scripts`. `--port` is the port
+that your program listens on, and `--timeout` is in seconds. For UDP or TLS, add
+`--transport udp` or `--transport tls`. A program that crashes gets a new
+container, and the job goes on. To continue later, use a new `JOB_ID` and
+`--artifacts-dir`, the same `--state-dir`, and `--resume`.
+
+**3. Send the findings again.** This says which are `reproduced`:
+
+```bash
+JOB_ID=my-replay python3.12 commands/qa_protocol_target.py replay \
+    --fuzzer-image registry.internal/security-platform/spt-qa-protocol:latest \
+    --from-job ~/fuzz/job-1 --from-state-dir ~/fuzz/state \
+    --artifacts-dir ~/fuzz/replay-1 -- docker run MY_IMAGE
+```
+
+## Read the result
+
+**The exit code doesn't tell you whether it found something.** 0 means that the
+job ran to its end, with or without findings. 1 means that it did not: read
+the last line on the screen. 2 means a wrong option.
+
+| In `results/protocol-fuzzing/` | What it has |
+|---|---|
+| `reports/protocol-summary.md` | Start here: the counts and the findings |
+| `tool-result.json` | Every finding with its first case |
+| `normalized/protocol-fuzzing.sarif` | The same for tools that read SARIF |
+| `raw/` | The bytes that were sent and received. They can hold passwords |
+
+Each finding is a lead until a replay brings it back.
+
+## When it goes wrong
+
+| You see | Why | Do this |
+|---|---|---|
+| `mount a fresh empty output directory` or `ARTIFACTS_NOT_EMPTY` | The result folder has an older job | Use a new folder |
+| `set JOB_ID` | The job has no name | Add `-e JOB_ID=NAME`, or put `JOB_ID=NAME` in front |
+| `STATE_CHECK_UNUSABLE` | `STATE_CHECKS` still has the sample's questions | Set `STATE_CHECKS = []`, or [write your own](../tasks/qa-rocky8.md#state-checks) |
+| `TARGET_START_FAILED`, port did not answer | Your program listens on another port or starts slowly | Check `--port`, or raise `--target-ready-seconds`. Its output is in `raw/target/` |
+| `TARGET_HANDSHAKE_VERSION` | The repository and the image are of different versions | Build the image again from this repository |
+| `BOOFUZZ_FAILED`, and `not allowed to raise maximum limit` in the log | Docker limits core dumps on this machine | Set `LimitCORE=infinity` in Docker's service |
+| `LOCAL_TARGET_ONLY` | The program is on another machine | Test a copy here, or see [the guardrail](../tasks/qa-rocky8.md#guardrails-and-capture) |
+| Many cases and no findings at all | Often, the program drops every message at its first check | Look at its log, and correct your fixed parts |
+
+## Limits
+
+- It knows only the messages that your script describes.
+- It can't measure code coverage.
+- TLS: the data inside is fuzzed, not the handshake. DTLS and client certificates
+  don't work.
+- A program that needs other services must bring them in its container.
+
+## More
+
+- [Everything about protocol fuzzing](../tasks/qa-rocky8.md#protocol-qa-qa-protocol):
+  [state checks](../tasks/qa-rocky8.md#state-checks),
+  [UDP and TLS](../tasks/qa-rocky8.md#udp-and-tls-targets) and
+  [memory](../tasks/qa-rocky8.md#messages-that-take-a-lot-of-memory)
+- [The recipe](../../images/protocol-fuzzing/README.md)

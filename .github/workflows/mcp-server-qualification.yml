@@ -21,12 +21,15 @@ on:
       - commands/source_search.py
       - commands/source_trace.py
       - common/**
+      - docs/images/search.md
+      - examples/native-ci/**
       - images/search/**
       - images/tools-base/**
       - mcp-servers/**
       - requirements/py312-wheels.sha256
       - requirements/py312/**
       - schemas/**
+      - scripts/check_docs.py
       - scripts/every_tool.py
       - scripts/export_sample.py
       - scripts/fetch_wheelhouse.py
@@ -64,3 +67,7 @@ jobs:
         run: |
           "$RUNNER_TEMP/ci/bin/python" -B scripts/qualify_mcp_servers.py \
             --image spt-ci/spt-search:check --restart-docker "sudo systemctl restart docker"
+      - name: Run the first run of the image page as it is written
+        run: |
+          docker tag spt-ci/spt-search:check registry.internal/security-platform/spt-search:latest
+          python scripts/check_docs.py --run search

@@ -11,13 +11,17 @@ on:
       - .github/ci/qualify-frontend.sh
       - .gitattributes
       - data-bundles/fetch/fetch-frontend-npm-cache.sh
+      - docs/images/frontend-browser.md
+      - docs/images/frontend-node-toolchain.md
       - docs/tasks/component-setup.md
       - docs/tasks/frontend-build.md
       - docs/tasks/frontend-components.md
+      - examples/browser-tests/**
       - examples/frontend-build/**
       - images/frontend-browser/**
       - images/frontend-node-toolchain/Dockerfile
       - requirements/frontend/**
+      - scripts/check_docs.py
       - scripts/frontend_component.py
       - scripts/image_component.py
       - scripts/image_config_id.py

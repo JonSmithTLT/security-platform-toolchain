@@ -165,6 +165,8 @@ What moves out of a build that runs as root today:
 | caches and settings in `/root` | `HOME`, from a mounted directory if they must survive |
 | other output outside the project | a directory in the project, or another mount |
 
+### Take a folder over from root
+
 A build tree that the old build left behind still belongs to root. The checks above pass, and the build then fails with
 `Permission denied`. With Docker, take the project over once:
 

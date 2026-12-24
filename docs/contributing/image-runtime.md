@@ -56,3 +56,18 @@ through the application. Create only managed directories. Preserve the
 ownership and permissions of pre-existing source trees.
 Verify a known result, an invalid input and a restart if state is retained.
 Record the exact image digest and expected outputs with the release.
+
+## Add an image
+
+For an offline batch task on the shared base:
+
+1. Add a new image directory under `images/<name>/`.
+2. Include a `Dockerfile` that accepts `ARG BASE_IMAGE` and inherits
+   `FROM ${BASE_IMAGE}`. Use [`tools-base`](../../images/tools-base/README.md).
+3. Add a `run-<name>.sh` wrapper that sources `/usr/local/lib/spt/logging.sh`
+   and calls `emit-job-report` at the end.
+4. Ensure the wrapper can run with Docker `--network none`.
+5. Update `Makefile`, `docker-compose.yml`, and add a `README.md` for the image.
+6. [Document the task and test its examples](../architecture/repository.md#add-one-offline-batch-task).
+7. Write [its page](documentation.md#every-image-page-has-the-same-parts) in `docs/images/`,
+   and add the name to [the check](../../scripts/check_docs.py).

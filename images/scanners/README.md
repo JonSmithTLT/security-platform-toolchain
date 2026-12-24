@@ -1,5 +1,8 @@
 # scanners
 
+To use the image, start with [its page](../../docs/images/scanners.md). This is the
+reference for its recipe.
+
 One Rocky Linux 8 image with four checks. Each is a command of its own, with its
 own settings, exit codes and report. They all run offline.
 

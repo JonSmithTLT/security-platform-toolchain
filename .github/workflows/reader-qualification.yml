@@ -24,6 +24,7 @@ on:
       - common/write_export.py
       - docs/contributing/evidence-export.md
       - docs/contributing/ghidra-results.md
+      - docs/images/ghidra-reader.md
       - docs/tasks/component-setup.md
       - docs/tasks/ghidra-*.md
       - docs/tasks/linux-container-access.md
@@ -45,6 +46,7 @@ on:
       - schemas/job-report.schema.json
       - schemas/spt-export.schema.json
       - schemas/tool-result.schema.json
+      - scripts/check_docs.py
       - scripts/check_runtime_mounts.py
       - scripts/image_component.py
       - scripts/image_config_id.py
@@ -98,6 +100,12 @@ jobs:
         env:
           DOCKER_CONTEXT: spt-reader-receiver
         run: bash .github/ci/qualify-reader.sh receive
+      - name: Run the first run of the image page as it is written
+        env:
+          DOCKER_CONTEXT: spt-reader-receiver
+        run: |
+          docker tag "$(jq -er .result.image_id "$RUNNER_TEMP/spt-reader/loaded.json")" registry.internal/security-platform/spt-ghidra-reader:latest
+          python3.12 scripts/check_docs.py --run ghidra-reader
       - name: Find every field of a large global and the functions that use it
         env:
           DOCKER_CONTEXT: spt-reader-receiver
