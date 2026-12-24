@@ -8,7 +8,7 @@ crash and after a reboot. Agents need no access to Docker.
 |---|---|---|
 | `spt-source` | `http://127.0.0.1:8801/mcp` | Find exact text in your Git repositories, and [trace C fields, conditions and calls](source-trace.md), with commit, file and line |
 | `spt-ghidra` | `http://127.0.0.1:8802/mcp` | [Research saved programs](ghidra-research.md) on your Ghidra Server. Only if you [add it](#add-your-ghidra-server) |
-| `spt-search` | `http://127.0.0.1:8803/mcp` | [Search every program that you exported from Ghidra](program-search.md), with revision and address |
+| `spt-search` | `http://127.0.0.1:8803/mcp` | [Search programs exported from Ghidra, your repositories and your documents together](program-search.md), with links between them |
 
 ## Set it up
 
@@ -28,7 +28,8 @@ A search reads commits. It never reads changes that you have not committed.
 Only a trace also uses a `compile_commands.json` that it finds in the checkout.
 
 The setup also makes `~/spt-exports`. Full Ghidra exports that you put there
-become searchable by themselves. `--exports` names another folder.
+become searchable by themselves. `--exports` names another folder. In the same
+way it makes `~/spt-documents` for text documents, and `--documents` names another.
 
 The setup:
 
@@ -236,8 +237,8 @@ mistake.
 | A repository is missing | Ask the agent for `list_repositories` and read `skipped`. Only folders directly in the projects folder count. |
 | A linked worktree is skipped | Its main checkout must be in the projects folder too. A projects folder under `/tmp`, `/opt` or `/var`, or on Windows, cannot serve linked worktrees. |
 | A Ghidra program is missing | Ask the agent for `collection_status`. It names exports that are unfinished, unreadable or failed. |
-| The server does not come back after a reboot | The projects folder and the exports folder must be there when Docker starts. A network drive that is mounted later is not. Run `docker compose up -d`. |
-| `permission denied` on a host with SELinux enforcing | Docker needs a label on the projects folder, the exports folder and `~/.config/spt-mcp/index`. See the [container access guide](linux-container-access.md). |
+| The server does not come back after a reboot | The folders for projects, exports and documents must be there when Docker starts. A network drive that is mounted later is not. Run `docker compose up -d`. |
+| `permission denied` on a host with SELinux enforcing | Docker needs a label on the folders for projects, exports and documents, and on `~/.config/spt-mcp/index`. See the [container access guide](linux-container-access.md). |
 
 ## Who can reach it
 

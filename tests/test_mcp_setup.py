@@ -36,7 +36,7 @@ def home(tmp_path, monkeypatch):
 def options(home, **changes):
     return SimpleNamespace(**dict(dict(projects=str(home.parent / "code"), image="site/image:1", source_port=8801,
                                        ghidra=None, ghidra_image=None, ghidra_port=8802,
-                                       search_port=8803, exports=str(home.parent / "code"),
+                                       search_port=8803, exports=str(home.parent / "code"), documents=str(home.parent / "code"),
                                        new_token=False), **changes))
 
 
@@ -93,10 +93,10 @@ def test_the_ghidra_server_is_set_up_only_when_asked_for(home, tmp_path, monkeyp
     monkeypatch.setattr(setup.subprocess, "run",
                         lambda command, **_: seen.append(command) or subprocess.CompletedProcess(
                             command, 0, "0123abcd" if "ps" in command else ""))
-    setup.start(home, True)
+    setup.start(home, {}, True)
     assert [("rm" in command, "up" in command) for command in seen] == [(False, True)]
     # A setup without it takes the one of an earlier setup away, and says what stays.
-    setup.start(home)
+    setup.start(home, {})
     assert [next(word for word in ("ps", "rm", "up") if word in command) for command in seen[1:]] == ["ps", "rm", "up"]
     assert "Its entries in Codex and Claude Code are still there." in capsys.readouterr().out
     # The reader takes no links.
@@ -119,8 +119,9 @@ def test_the_exports_folder_is_made_only_when_it_is_the_default(home, tmp_path, 
     with pytest.raises(setup.Failure, match="no folder"):
         setup.configure(home, options(home, exports=str(tmp_path / "typo")))
     assert not home.exists()
-    setup.configure(home, options(home, exports=None))
+    setup.configure(home, options(home, exports=None, documents=None))
     assert f"SPT_EXPORTS='{tmp_path / 'spt-exports'}'" in (home / ".env").read_text()
+    assert f"SPT_DOCUMENTS='{tmp_path / 'spt-documents'}'" in (home / ".env").read_text()
     assert [stat.S_IMODE(folder.stat().st_mode) for folder in (tmp_path / "spt-exports", home / "index")] == [0o700, 0o700]
 
 
@@ -151,8 +152,16 @@ def test_variables_of_the_shell_do_not_change_the_servers(home, monkeypatch):
                         lambda command, env, **_: seen.append(env) or subprocess.CompletedProcess(command, 0))
     for name in ("COMPOSE_PROJECT_NAME", "SPT_SOURCE_PORT", "DOCKER_HOST"):
         monkeypatch.setenv(name, "x")
-    setup.start(home)
+    setup.start(home, {})
     assert not [name for name in seen[0] if name.startswith(("COMPOSE_", "SPT_"))] and seen[0]["DOCKER_HOST"] == "x"
+
+
+@pytest.mark.parametrize("there, hint", [(1, "There is no image own:1"), (0, "If a port is in use")])
+def test_a_missing_image_is_named(home, monkeypatch, there, hint):
+    monkeypatch.setattr(setup.subprocess, "run", lambda command, **options: subprocess.CompletedProcess(
+        command, there if command[1] == "image" else 1))
+    with pytest.raises(setup.Failure, match=hint):
+        setup.start(home, {"--image": "own:1"})
 
 
 @pytest.mark.parametrize("client", ["claude", "codex", "locked"])
