@@ -309,9 +309,9 @@ def has_data(pack):
     """Whether the Grype database is unpacked or in the pack, which can also have other data alone."""
     if (UNPACKED / "vulnerability-data").is_dir():
         return (UNPACKED / "vulnerability-data/grype-db/grype-db-manifest.json").is_file()
-    part = pack and pack / "needs-approval"
-    return bool(part and list(part.glob("vulnerability-data.tar.gz*"))
-                and "  grype-db/" in (part / "FILES.sha256").read_text(encoding="utf-8"))
+    archive = pack and pack / testing_pack.DATA
+    return bool(archive and list(archive.parent.glob(f"{archive.name}.tar.gz*"))
+                and "  grype-db/" in (archive.parent / "FILES.sha256").read_text(encoding="utf-8"))
 
 
 def ghidra_image():
@@ -400,7 +400,7 @@ def build_image(name):
 def add_data(pack):
     if not (UNPACKED / "vulnerability-data").is_dir():
         run("bash", pack / "spt-pack.sh", "check", "--once")
-        run("bash", pack / "spt-pack.sh", "unpack", UNPACKED, "needs-approval/vulnerability-data")
+        run("bash", pack / "spt-pack.sh", "unpack", UNPACKED, testing_pack.DATA)
     GRYPE.mkdir(exist_ok=True)
     run("docker", "run", "--rm", "--network", "none", "--user", f"{os.getuid()}:{os.getgid()}",
         "-v", f"{UNPACKED}/vulnerability-data/grype-db:/in:ro", "-v", f"{GRYPE}:/grype-db", tag("scanners"),
@@ -482,7 +482,9 @@ def set_up(chosen, pack, load, build, data, servers):
     heading("TRYING the example of each image")
     for name in images:
         if image_id(tag(name)) and not example(name):
-            problems.append(f"The example of {name} failed.")
+            old = "" if name in load + build else (f" The image was here before. If it is older than this repository, "
+                                                   f"remove it and run this again: docker image rm {tag(name)}")
+            problems.append(f"The example of {name} failed.{old}")
     if "search" in chosen and servers["projects"] and image_id(tag("search")):
         heading("STARTING the servers for agents")
         try:

@@ -138,7 +138,7 @@ def test_a_mistyped_folder_is_asked_for_again(machine, answers, tmp_path, capfd)
 
 
 def test_the_vulnerability_data_is_added_only_when_the_pack_has_the_database(machine, pack):
-    part = pack / "needs-approval"
+    part = (pack / first_run.testing_pack.DATA).parent
     part.mkdir()
     (part / "vulnerability-data.tar.gz").touch()
     (part / "FILES.sha256").write_text("0  osv/npm/all.zip\n")
@@ -171,7 +171,11 @@ def test_an_image_of_another_version_is_replaced_by_the_one_in_the_pack(machine,
 def test_an_example_that_fails_is_a_problem_and_the_exit_code_says_so(machine, pack, capfd):
     (machine / "broken").touch()
     assert first_run.main(["--for", "build", "--pack", str(pack)]) == 1
-    assert "PROBLEM   The example of native-rocky8 failed." in capfd.readouterr().out
+    shown = capfd.readouterr().out
+    assert "PROBLEM   The example of native-rocky8 failed." in shown and "docker image rm" not in shown
+    # The second time the image is not a new one.
+    assert first_run.main(["--for", "build"]) == 1
+    assert "docker image rm registry.internal/security-platform/spt-native-rocky8:latest" in capfd.readouterr().out
 
 
 @pytest.mark.parametrize("distribution, expected", [("", "sudo usermod -aG docker"),
