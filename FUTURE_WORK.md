@@ -25,9 +25,6 @@ identity, and final deduplication belong in platform/importer contracts.
 - [x] **Build timing report** — capture per-image build durations and final
   sizes in `artifacts/build-metrics/build-report.md`; prioritize the slowest
   images and catch build-time regressions
-- [x] **Backlog/release-state reconciliation** — mark which backlog items are
-  implemented, partial, or stale by comparing docs, Makefile targets, and
-  generated artifacts; keeps Future Work from drifting after rapid iteration
 - [x] **Host path safety guard** — warn or fail release targets when running
   from `/mnt/c`, OneDrive, or other known slow/sync-heavy paths unless
   `ALLOW_SLOW_WORKTREE=1` is set
