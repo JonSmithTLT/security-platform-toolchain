@@ -58,12 +58,12 @@ def test_kind_field_and_program_narrow_a_search(index, tmp_path):
     assert names(index, "sensor", kind="string") == ["s_sensor"]
     assert names(index, "printf", field="name") == [] and names(index, "printf", field="code") == ["station_report"]
     search_index.add(index, export(tmp_path / "exports/new", [function("readSensorValue", "00200000")], sha="b" * 64))
-    assert names(index, "readSensorValue", program="station@bbbb") == ["readSensorValue"]
-    with pytest.raises(search_index.Problem, match="PROGRAM_AMBIGUOUS") as caught:
-        search_index.search(index, "sensor", program="station")
+    assert names(index, "readSensorValue", collection="station@bbbb") == ["readSensorValue"]
+    with pytest.raises(search_index.Problem, match="COLLECTION_AMBIGUOUS") as caught:
+        search_index.search(index, "sensor", collection="station")
     assert caught.value.details == {"choices": ["station@" + "a" * 12, "station@" + "b" * 12]}
-    with pytest.raises(search_index.Problem, match="PROGRAM_UNKNOWN"):
-        search_index.search(index, "sensor", program="other")
+    with pytest.raises(search_index.Problem, match="COLLECTION_UNKNOWN"):
+        search_index.search(index, "sensor", collection="other")
 
 
 def test_an_excerpt_shows_the_line_and_its_number(index):
@@ -71,7 +71,7 @@ def test_an_excerpt_shows_the_line_and_its_number(index):
     assert hit["excerpts"] == [{"field": "code", "text": 'printf("sensor lost");', "line": 4}]
     hit, = search_index.search(index, "0x1f40")["hits"]
     assert {"field": "number", "text": "8000 (0x1f40)"} in hit["excerpts"]
-    assert (hit["program"], hit["revision"], hit["address"], hit["kind"]) == ("station@" + "a" * 12, None, "00101000", "function")
+    assert (hit["collection"], hit["revision"], hit["address"], hit["kind"]) == ("station@" + "a" * 12, None, "00101000", "function")
 
 
 def test_evidence_is_the_whole_record_with_its_source(index):
@@ -202,8 +202,8 @@ def test_a_new_revision_changes_only_what_differs(tmp_path):
     search_index.add(index, export(tmp_path / "e", revision=3))
     again = [function("readTemperature", "00101000", "  return adc[channel];"), *STATION[1:3], STATION[4], function("added_one", "00103000")]
     reply = search_index.add(index, export(tmp_path / "f", again, revision=4))
-    assert {key: reply[key] for key in ("program", "revision", "state", "added", "updated", "kept", "removed")} == {
-        "program": "lab/Weather/v1/station", "revision": 4, "state": "updated", "added": 1, "updated": 1, "kept": 3, "removed": 1}
+    assert {key: reply[key] for key in ("collection", "revision", "state", "added", "updated", "kept", "removed")} == {
+        "collection": "lab/Weather/v1/station", "revision": 4, "state": "updated", "added": 1, "updated": 1, "kept": 3, "removed": 1}
     assert names(index, "0x1f40") == [] and names(index, "millivolts") == [] and names(index, "readTemperature") == ["readTemperature"]
     # The result is the same as that of an index made from the new revision alone.
     search_index.add(other, tmp_path / "f")
@@ -219,9 +219,9 @@ def test_a_new_revision_changes_only_what_differs(tmp_path):
 
 def test_another_build_is_another_program(index, tmp_path):
     search_index.add(index, export(tmp_path / "exports/new", sha="b" * 64))
-    assert [row["program"] for row in search_index.programs(index)] == ["station@" + "a" * 12, "station@" + "b" * 12]
+    assert [row["collection"] for row in search_index.collections(index)] == ["station@" + "a" * 12, "station@" + "b" * 12]
     search_index.remove(index, "station@" + "a" * 12)
-    assert {hit["program"] for hit in search_index.search(index, "sensor")["hits"]} == {"station@" + "b" * 12}
+    assert {hit["collection"] for hit in search_index.search(index, "sensor")["hits"]} == {"station@" + "b" * 12}
 
 
 def damage(folder, how):
@@ -262,7 +262,7 @@ def test_items_that_ghidra_did_not_finish_are_counted_and_keep_their_name(tmp_pa
     late = {"format": search_index.FORMAT, "kind": "function", "id": "function:00100000", "name": "slow_one", "status": "timed_out",
             "stage": "decompile", "limit_seconds": 120}
     search_index.add(index, export(tmp_path / "e", [late]))
-    row, = search_index.programs(index)
+    row, = search_index.collections(index)
     assert row["missing"]["timed_out"] == 1 and names(index, "slow_one") == ["slow_one"]
 
 
@@ -276,7 +276,7 @@ def test_jobs_run_once_and_take_the_latest_revision(tmp_path):
     damage(export(root / "changed", name="other"), "part")
     search_jobs.scan(index, root)
     assert search_jobs.pending(index) == 3 and len(search_jobs.work(index, root)) == 3
-    states = {job["export"]: (job["state"], (job["error"] or {}).get("code")) for job in search_jobs.jobs(index)}
+    states = {job["source"]: (job["state"], (job["error"] or {}).get("code")) for job in search_jobs.jobs(index)}
     assert states == {"old": ("skipped", "EXPORT_OLDER"), "team/new": ("done", None), "changed": ("failed", "EXPORT_INVALID")}
     assert search_jobs.problems(root) == (["running"], ["bad"])
     # A second look, or a repeated request, gives the same job and does nothing.
@@ -289,7 +289,7 @@ def test_jobs_run_once_and_take_the_latest_revision(tmp_path):
     search_index.remove(index, "lab/Weather/v1/station")
     assert search_jobs.submit(index, root, "team/new")["state"] == "queued"
     search_jobs.work(index, root)
-    assert len(search_index.programs(index)) == 2
+    assert len(search_index.collections(index)) == 2
 
 
 @pytest.mark.parametrize("name, code", [("..", "EXPORT_UNKNOWN"), ("../secret", "EXPORT_UNKNOWN"), ("/etc", "EXPORT_UNKNOWN"),
@@ -331,7 +331,7 @@ def test_one_bad_folder_does_not_stop_the_others(tmp_path):
     export(root / "station")
     search_jobs.scan(index, root)
     search_jobs.work(index, root)
-    assert [job["export"] for job in search_jobs.jobs(index)] == ["station"] and names(index, "station_report")
+    assert [job["source"] for job in search_jobs.jobs(index)] == ["station"] and names(index, "station_report")
     waiting, broken = search_jobs.problems(root)
     assert waiting == ["pipe"] and sorted(broken) == ["a?", "deep"]
 
@@ -374,7 +374,7 @@ def test_an_export_that_ends_the_process_does_not_keep_the_others_waiting(tmp_pa
         if number >= search_jobs.ATTEMPTS:
             search_jobs.crashed(index)
     search_jobs.work(index, root)
-    assert {job["export"]: job["state"] for job in search_jobs.jobs(index)} == {"big": "failed", "station": "done"}
+    assert {job["source"]: job["state"] for job in search_jobs.jobs(index)} == {"big": "failed", "station": "done"}
 
 
 def test_only_the_import_that_ran_is_blamed_for_a_crash(tmp_path, monkeypatch):
@@ -398,12 +398,12 @@ def test_only_the_import_that_ran_is_blamed_for_a_crash(tmp_path, monkeypatch):
             search_jobs.watch(index, root)
         search_jobs.crashed(index)
     search_jobs.work(index, root)
-    assert {job["export"]: job["state"] for job in search_jobs.jobs(index)} == {"innocent": "done", "poison": "failed"}
+    assert {job["source"]: job["state"] for job in search_jobs.jobs(index)} == {"innocent": "done", "poison": "failed"}
     # The process can end after the import and before the note about it.
     with sqlite3.connect(tmp_path / "jobs.sqlite") as db:
-        db.execute("UPDATE job SET state = 'queued', attempts = ? WHERE export = 'innocent'", (search_jobs.ATTEMPTS,))
+        db.execute("UPDATE job SET state = 'queued', attempts = ? WHERE source = 'innocent'", (search_jobs.ATTEMPTS,))
     search_jobs.work(index, root)
-    assert {job["export"]: job["state"] for job in search_jobs.jobs(index)} == {"innocent": "done", "poison": "failed"}
+    assert {job["source"]: job["state"] for job in search_jobs.jobs(index)} == {"innocent": "done", "poison": "failed"}
 
 
 def test_an_older_copy_of_the_index_is_brought_up_to_date(tmp_path):
@@ -414,7 +414,7 @@ def test_an_older_copy_of_the_index_is_brought_up_to_date(tmp_path):
         search_jobs.scan(index, root)
         search_jobs.work(index, root)
         search_jobs.settle(index)
-        return [row["program"].split("@")[0] for row in search_index.programs(index)]
+        return [row["collection"].split("@")[0] for row in search_index.collections(index)]
 
     export(root / "one", name="one")
     assert cycle() == ["one"]
@@ -427,7 +427,7 @@ def test_an_older_copy_of_the_index_is_brought_up_to_date(tmp_path):
     (tmp_path / "copy").rename(index)
     assert cycle() == ["one", "two"]
     # A program that was taken out stays out.
-    search_index.remove(index, search_index.programs(index)[0]["program"])
+    search_index.remove(index, search_index.collections(index)[0]["collection"])
     assert cycle() == ["two"]
 
 
@@ -442,7 +442,7 @@ def test_a_manifest_that_makes_no_sense_is_named(tmp_path, change):
     path.write_text(json.dumps(json.loads(path.read_text()) | change))
     export(root / "good")
     search_jobs.scan(index, root)
-    assert [job["export"] for job in search_jobs.jobs(index)] == ["good"] and search_jobs.problems(root) == ([], ["odd"])
+    assert [job["source"] for job in search_jobs.jobs(index)] == ["good"] and search_jobs.problems(root) == ([], ["odd"])
     with pytest.raises(search_index.Problem, match="EXPORT_INVALID"):
         search_jobs.submit(index, root, "odd")
 
@@ -457,7 +457,7 @@ def test_kinds_of_a_later_export_are_left_out_and_named(tmp_path):
     path.write_text(json.dumps(data))
     index = tmp_path / "index.sqlite"
     assert search_index.add(index, tmp_path / "later")["added"] == len(STATION)
-    (details,) = search_index.programs(index)
+    (details,) = search_index.collections(index)
     assert details["missing"]["not_indexed"] == ["memory"] and "memory" not in details["records"]
 
 
@@ -482,7 +482,7 @@ def test_half_a_character_in_a_manifest_is_written_as_an_escape(tmp_path):
     data["program"]["file_name"] = "a\ud800"
     path.write_text(json.dumps(data))
     search_index.add(tmp_path / "index.sqlite", tmp_path / "odd")
-    assert search_index.programs(tmp_path / "index.sqlite")[0]["file"] == "a\\ud800"
+    assert search_index.collections(tmp_path / "index.sqlite")[0]["file"] == "a\\ud800"
 
 
 def test_a_number_in_a_name_is_no_word(tmp_path):
@@ -503,7 +503,7 @@ def test_an_export_made_again_or_closed_takes_its_failure_away(tmp_path):
     (root / "closed/manifest.json").write_text(json.dumps(manifest))
     search_jobs.scan(index, root)
     search_jobs.work(index, root)
-    assert {job["export"]: job["state"] for job in search_jobs.jobs(index)} == {"again": "done", "good": "done"}
+    assert {job["source"]: job["state"] for job in search_jobs.jobs(index)} == {"again": "done", "good": "done"}
     assert search_jobs.problems(root) == ([], ["closed"])
 
 
@@ -522,7 +522,7 @@ def test_a_failed_export_that_becomes_unreadable_does_not_stop_the_others(tmp_pa
     try:
         search_jobs.scan(index, root)
         search_jobs.work(index, root)
-        assert [job["export"] for job in search_jobs.jobs(index)] == ["good"]
+        assert [job["source"] for job in search_jobs.jobs(index)] == ["good"]
         assert sorted(search_jobs.problems(root)[1]) == ["bad", "part", "parts"]
         for name in ("bad", "part", "parts"):
             with pytest.raises(search_index.Problem, match="EXPORT_UNREADABLE"):
@@ -532,7 +532,7 @@ def test_a_failed_export_that_becomes_unreadable_does_not_stop_the_others(tmp_pa
         part.chmod(0o600)
         search_jobs.scan(index, root)
         search_jobs.work(index, root)
-        assert {job["export"]: job["state"] for job in search_jobs.jobs(index)} == {"good": "done", "part": "done"}
+        assert {job["source"]: job["state"] for job in search_jobs.jobs(index)} == {"good": "done", "part": "done"}
     finally:
         (root / "bad").chmod(0o700)
         (root / "parts/records").chmod(0o700)
@@ -548,7 +548,7 @@ def test_an_older_revision_comes_back_by_name_after_a_removal(tmp_path):
     search_index.remove(index, "lab/Weather/v1/station")
     assert search_jobs.submit(index, root, "r4")["state"] == "queued"
     search_jobs.work(index, root)
-    assert search_index.programs(index)[0]["revision"] == 4
+    assert search_index.collections(index)[0]["revision"] == 4
 
 
 def test_what_arrives_during_a_long_import_is_listed(tmp_path, monkeypatch):
@@ -578,7 +578,7 @@ def test_a_job_that_was_cut_off_runs_again(tmp_path, monkeypatch):
     with pytest.raises(KeyboardInterrupt):
         search_jobs.work(index, root)
     monkeypatch.undo()
-    assert search_jobs.jobs(index)[0]["state"] == "running" and search_index.programs(index) == []
+    assert search_jobs.jobs(index)[0]["state"] == "running" and search_index.collections(index) == []
     search_jobs.work(index, root)
     assert search_jobs.jobs(index)[0]["state"] == "done" and names(index, "station_report") == ["station_report"]
 
@@ -588,10 +588,15 @@ def test_the_command_covers_the_whole_way(tmp_path, capsys):
         code = program_search.main(["--index", str(tmp_path / "new/index.sqlite"), *map(str, arguments)])
         return code, json.loads(capsys.readouterr().out)
 
-    assert run("status")[1]["result"]["programs"] == []
+    assert run("status")[1]["result"]["collections"] == []
     assert run("search", "sensor")[1]["error"]["code"] == "INDEX_UNAVAILABLE"
     assert run("import", export(tmp_path / "e"))[0] == 0
     code, reply = run("search", "readSensorValue", "--limit", 1)
     assert code == 0 and run("evidence", reply["result"]["hits"][0]["evidence"])[1]["result"]["record"]["address"] == "00101000"
-    assert run("remove", "station")[1]["error"]["code"] == "PROGRAM_UNKNOWN"
-    assert run("remove", "station@" + "a" * 12)[0] == 0 and run("status")[1]["result"]["programs"] == []
+    assert run("remove", "station")[1]["error"]["code"] == "COLLECTION_UNKNOWN"
+    assert run("remove", "station@" + "a" * 12)[0] == 0 and run("status")[1]["result"]["collections"] == []
+
+
+def test_the_indexing_process_ends_when_its_server_is_already_gone(tmp_path):
+    (tmp_path / "exports").mkdir()
+    search_jobs.watch(tmp_path / "index.sqlite", tmp_path / "exports", 0.1, parent=2 ** 30)

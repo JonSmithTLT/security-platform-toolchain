@@ -38,5 +38,5 @@ Without internet, give the build a folder with the same wheels, such as
 make search SEARCH_WHEELS=/path/to/profile/wheels
 ```
 
-[`qualify_mcp_servers.py`](../../scripts/qualify_mcp_servers.py) checks several
-clients, a crash, a hang and a Docker restart.
+[`qualify_mcp_servers.py`](../../scripts/qualify_mcp_servers.py) checks every
+tool with every argument, several clients, a crash, a hang and a Docker restart.
