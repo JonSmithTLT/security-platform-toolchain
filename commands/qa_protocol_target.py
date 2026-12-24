@@ -370,6 +370,7 @@ class Runner:
         self.why_killed = ""
         self.killed = self.cancelled = False
         self.follower: subprocess.Popen[bytes] | None = None
+        self.follower_broke = False
         self.state: dict[str, Any] = {"version": handshake.VERSION, "state": "waiting", "answered": 0, "start": 0, "end": None,
                                       "error_code": "", "error": ""}
         self.facts: dict[str, Any] = {}
@@ -468,6 +469,11 @@ class Runner:
         self.waits[role] = subprocess.Popen(["docker", "wait", self.ids[role]], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                             stderr=subprocess.DEVNULL, start_new_session=True)
 
+    def _follow(self, *options: str) -> None:
+        """What the fuzzer says while it works goes to stderr here too. Its result comes last, in finish()."""
+        self.follower = subprocess.Popen(["docker", "logs", "--follow", *options, self.ids["fuzzer"]], stdin=subprocess.DEVNULL,
+                                         stdout=subprocess.DEVNULL, start_new_session=True)
+
     def start_holder(self) -> None:
         """The network outlives each target, so what a target leaves in it must not stop the next one."""
         self._run("holder", docker(
@@ -528,9 +534,7 @@ class Runner:
         self.kill_at = time.monotonic() + self.fuzzer.timeout + self.args.target_ready_seconds + STUCK_MARGIN_SECONDS
         self.why_killed = "The fuzzer did not end long after its time budget, so it was killed"
         self._run("fuzzer", container)
-        # What it says while it works goes to stderr here too. Its result comes last, in finish().
-        self.follower = subprocess.Popen(["docker", "logs", "--follow", container], stdin=subprocess.DEVNULL,
-                                         stdout=subprocess.DEVNULL, start_new_session=True)
+        self._follow()
         if self.cancelled:
             self._pass_stop()
 
@@ -736,6 +740,11 @@ class Runner:
         found = facts_of(self.ids[role])
         if found is not None and found["State"]["Running"]:
             self._watch(role)
+            if role == "fuzzer" and self.follower is not None:  # its connection is gone too, and something may be lost
+                self.follower_broke = True
+                self.follower.kill()
+                self.follower.wait()
+                self._follow("--since", f"{time.time():.3f}")
             return True
         return False
 
@@ -756,11 +765,11 @@ class Runner:
     # ---- the end of the job ----
 
     def _followed(self) -> bool:
-        """Whether the person has seen what the ended fuzzer wrote to stderr."""
+        """Whether all that the ended fuzzer wrote to stderr has come out here. If not, it is printed again at the end."""
         if self.follower is None:
             return False
         try:
-            return self.follower.wait(timeout=QUICK_SECONDS) == 0
+            return self.follower.wait(timeout=QUICK_SECONDS) == 0 and not self.follower_broke
         except subprocess.TimeoutExpired:
             self.follower.kill()
             self.follower.wait()
@@ -831,7 +840,7 @@ class Runner:
         said = self.private / FUZZER_RESULT
         if not said.is_file():
             said = self.private / FUZZER_OUTPUT
-        elif sys.stdout.isatty():
+        elif sys.stdout.isatty() and sys.stderr.isatty():
             said = None
         text = said.read_text(encoding="utf-8", errors="replace") if said is not None and said.is_file() else ""
         if not keep:

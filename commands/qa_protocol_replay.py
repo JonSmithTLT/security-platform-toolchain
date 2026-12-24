@@ -1098,7 +1098,7 @@ def _markdown(result: dict[str, Any], findings: list[dict[str, Any]]) -> str:
              f"- Stop reason: {result['stop_reason']}" + (" (time budget reached)" if result["budget_reached"] else ""),
              *(["- **Stopped early:** by Ctrl+C or a stop signal"] if result["stop_reason"] == "cancelled" else []),
              f"- Duration: {result['duration_seconds']}s", "", f"## Findings replayed: {len(result['results'])}", ""]
-    titles = {item["id"]: item["title"] for item in findings}
+    titles = {str(item.get("id", "")): str(item.get("title", "")) for item in findings}
     lines += qa_tools.markdown_table(("Result", "Came back", "Problem", "Needs", "Finding", "Remark"), [
         (item["verdict"].replace("_", " "), f"{item['reproduced']} of {item['of']}" if item["of"] else "not tried",
          findings_of.plain_text(titles.get(item["id"], ""), 200), item["needs"] or "", findings_of.plain_text(item["id"], 200), item["reason"] or "")

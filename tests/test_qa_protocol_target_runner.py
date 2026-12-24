@@ -746,7 +746,10 @@ report()
 
 
 @pytest.mark.parametrize("away", [False, True])
-def test_a_wait_that_breaks_is_not_an_end(bench, away):
+def test_a_wait_that_breaks_is_not_an_end(bench, monkeypatch, capfd, away):
+    for stream in (sys.stdout, sys.stderr):
+        monkeypatch.setattr(stream, "isatty", lambda: True)
+    bench.save(output="the report\n", said="the summary\n")
     play = f'''
 ask("reset", "first_start")
 if {away}:  # as when the engine restarts and the containers live on
@@ -764,6 +767,8 @@ report()
 '''
     assert bench.run(play) == 0, (bench.home / "play.log").read_text()
     assert bench.report()["ends"] == {"target-died-exit-3": 1}
+    said = capfd.readouterr().out  # the words of the fuzzer may have been lost with the connection, so they come again
+    assert "the summary" in said and "the report" in said
 
 
 @pytest.mark.parametrize("first, calls, said", [("rm", 2, "docker ps failed"), ("container", 1, "gave no facts")])
@@ -837,12 +842,15 @@ def test_a_reader_that_does_not_read_holds_no_container(bench):
     assert len(proc.communicate(timeout=10)[0]) == 200_001 and proc.returncode == 0
 
 
-def test_a_terminal_does_not_get_the_line_for_a_program(bench, monkeypatch, capfd):
+@pytest.mark.parametrize("errors_shown", [True, False])
+def test_a_terminal_does_not_get_the_line_for_a_program(bench, monkeypatch, capfd, errors_shown):
     bench.save(output="the report\n", said="the summary\n")
     monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
+    monkeypatch.setattr(sys.stderr, "isatty", lambda: errors_shown)
     assert bench.run(GO_ON) == 0
     said = capfd.readouterr()
-    assert said.out == "" and said.err.count("the summary") == 1
+    # With 2> FILE the summary is not on the terminal, so the report is.
+    assert said.out == ("" if errors_shown else "the report\n") and said.err.count("the summary") == 1
 
 
 @pytest.mark.parametrize("no_follow", [False, True])

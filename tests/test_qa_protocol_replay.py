@@ -1160,6 +1160,13 @@ def run_job(world, tmp_path, monkeypatch, act, *words):
     return code, out, [json.loads(line) for line in (tmp_path / "beats").read_text().splitlines()]
 
 
+def test_the_summary_needs_no_title_of_a_finding():
+    item = {"id": "a", "verdict": "reproduced", "reproduced": 3, "of": 3, "needs": "case", "reason": None}
+    result = {"source_job_id": "found", "same_image": True, "same_options": True, "stop_reason": "completed", "budget_reached": False,
+              "duration_seconds": 1.0, "results": [item]}
+    assert "| reproduced | 3 of 3    |         | case  | a       |" in qprp._markdown(result, [{"id": "a"}, {}])
+
+
 def test_a_job_reports_what_came_back(world, tmp_path, monkeypatch, capsys):
     world.job.part((b"PING\n", b"OK\r\n"), (b"ABORT\n", None), (b"BYE\n", b"OK\r\n"))
     world.job.finding("target-died-sigabrt", 2, first_case={"id": "case-0002", "index": 2, "name": "m", "evidence": {}}).finding("target-exited", 3)
