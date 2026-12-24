@@ -2,6 +2,7 @@
 
 This folder holds [Dockerfile.rocky8](Dockerfile.rocky8), the recipe of the
 Rocky Linux 8 image `native-rocky8`, and the files that only this image needs.
+To use the image, start with [its page](../../docs/images/native-rocky8.md).
 Its guides say how to [build, test, analyze and measure a
 project](../../docs/tasks/native-ci.md) and how to [run a project's own
 build](../../docs/tasks/native-build.md).

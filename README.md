@@ -6,6 +6,9 @@ air-gapped network without internet access. The repo provides pinned images,
 wrappers, schemas, and examples so external tools emit
 consistent artifacts for Jenkins, MCP workflows, and platform ingestion.
 
+**Use an image** · [One page for each image](docs/images/README.md) starts it
+with one command. The first page is written, and the others follow.
+
 **Try a task** · [Check a job report](docs/tasks/file-validation.md)
 with a small example that needs Python and no image.
 The [repository guide](docs/architecture/repository.md) explains how
@@ -467,7 +470,8 @@ The candidate is opt-in and leaves the standard bundle unchanged.
 
 ## Contributing
 
-Start with the [image runtime conventions](docs/contributing/image-runtime.md)
+Follow the [documentation standard](docs/contributing/documentation.md) for every
+page. Start with the [image runtime conventions](docs/contributing/image-runtime.md)
 for user identity, input and output mounts, configuration, logs and state.
 For an offline batch task using the shared base, follow these steps.
 
