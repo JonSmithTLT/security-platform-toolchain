@@ -41,8 +41,8 @@ def load(path, name):
 
 
 # The DWARF, ELF and GIMPLE readers of the global-struct fixture.
-gs = load(HERE.parent / "global-struct-fixture" / "oracle.py", "gs_fixture_oracle")
-gs_build = load(HERE.parent / "global-struct-fixture" / "build.py", "gs_fixture_build")
+gs = load(HERE.parent / "global-struct" / "oracle.py", "gs_fixture_oracle")
+gs_build = load(HERE.parent / "global-struct" / "build.py", "gs_fixture_build")
 require = gs.require
 
 

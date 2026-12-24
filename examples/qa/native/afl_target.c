@@ -4,7 +4,7 @@
 #include <unistd.h>
 
 /*
- * Benign isolated AFL++ / replay / afl-cmin fixture for Phase 12 P7 qualification.
+ * Benign isolated AFL++ / replay / afl-cmin example.
  *   "OK..."    -> exit 0 (distinct branch)
  *   "A..."     -> exit 0 (distinct coverage branch for afl-cmin)
  *   "B..."     -> exit 0 (distinct coverage branch for afl-cmin)

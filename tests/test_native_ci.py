@@ -1,4 +1,4 @@
-"""Fast Native task contracts. scripts/qualify_native.py checks the actual image."""
+"""Fast Native task contracts. tests/containers/qualify_native.py checks the actual image."""
 
 import json
 import os

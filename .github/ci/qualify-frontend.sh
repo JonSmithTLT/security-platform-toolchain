@@ -52,7 +52,7 @@ fi
 images=$(docker image ls --all --quiet)
 [[ -z $images ]]
 
-check=(python3.12 -B -E -s scripts/qualify_frontend.py --engine docker --output "$work/build")
+check=(python3.12 -B -E -s tests/containers/qualify_frontend.py --engine docker --output "$work/build")
 node_id=$(load node "$carrier")
 other=12345
 if [[ $(id -u) == "$other" ]]; then other=12346; fi

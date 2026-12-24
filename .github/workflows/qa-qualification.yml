@@ -38,7 +38,7 @@ on:
       - commands/file_jobs/workers/result-normalizers.py
       - scripts/check_docs.py
       - scripts/check_runtime_mounts.py
-      - scripts/qualify_qa.py
+      - tests/containers/qualify_qa.py
       - tests/test_crash_findings.py
       - tests/test_crash_report.py
       - tests/test_qa_tools.py
@@ -93,7 +93,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          python scripts/qualify_qa.py --engine docker \
+          python tests/containers/qualify_qa.py --engine docker \
             --work-dir "$RUNNER_TEMP/qa-qualify" \
             --native-image "spt-qa-native-check:${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" \
             --protocol-image "spt-qa-protocol-check:${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"

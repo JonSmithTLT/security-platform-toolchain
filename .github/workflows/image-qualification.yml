@@ -17,7 +17,6 @@ on:
       - commands/file_jobs/**
       - common/**
       - docs/tasks/offline-search-image.md
-      - examples/functional-smoke/run-functional-smoke.sh
       - examples/validate-job-report/**
       - images/search/**
       - images/tools-base/**
@@ -32,7 +31,7 @@ on:
       - scripts/fetch_wheelhouse.py
       - scripts/file_jobs.py
       - scripts/lock_wheels.py
-      - scripts/qualify_file_jobs.py
+      - tests/containers/qualify_file_jobs.py
       - scripts/spt
       - tests/conftest.py
       - tests/test_fetch_wheelhouse.py

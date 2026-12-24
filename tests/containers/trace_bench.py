@@ -1,6 +1,6 @@
 """Trace fixture, oracle and scorer for localisation questions on small native programs.
 
-  build    stage examples/trace-bench and build it in the Rocky 8 native image (host; Docker or Podman)
+  build    stage tests/fixtures/trace-bench and build it in the Rocky 8 native image (host; Docker or Podman)
   compile  compile the fixture, run its scenarios and write the oracle (inside the image)
   check    validate a questions file against an oracle
   render   fill in each question's per-build addresses
@@ -25,7 +25,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-FIXTURE = Path(__file__).resolve().parents[1] / "examples" / "trace-bench"
+FIXTURE = Path(__file__).resolve().parents[1] / "fixtures/trace-bench"
 ORACLE_FORMAT = "trace-bench-oracle/1"
 QUESTIONS_FORMAT = "trace-bench-questions/1"
 SCORE_FORMAT = "trace-bench-score/1"
@@ -1216,7 +1216,7 @@ def build_in_image(image, out, engine="docker", source=FIXTURE):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(prog="python3 -m commands.trace_bench", description=__doc__,
+    parser = argparse.ArgumentParser(prog="python3 tests/containers/trace_bench.py", description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="command", required=True)
     build = sub.add_parser("build", help="build the fixture in the native image")

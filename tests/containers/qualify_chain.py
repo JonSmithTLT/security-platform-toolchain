@@ -25,7 +25,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import qualify_qa as qa  # noqa: E402  (PLANTED_BUGS, run flags and the manifest check are shared)
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 FILE_JOBS = ROOT / "scripts/file_jobs.py"
 PLANTED_BUGS = qa.PLANTED_BUGS
 ASAN_KEYS = [key for key, bug in PLANTED_BUGS.items() if bug["libfuzzer"] is not None]

@@ -4,7 +4,7 @@
 #include <string.h>
 
 /*
- * Benign isolated libFuzzer fixture for Phase 12 P7 qualification.
+ * Benign isolated libFuzzer example.
  * Triggers a deterministic ASan heap-buffer-overflow on the 3-byte magic "BUG".
  */
 int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {

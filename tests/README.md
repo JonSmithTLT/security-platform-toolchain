@@ -1,0 +1,15 @@
+# tests
+
+`make test` runs everything here that needs no image. First install the
+packages of `.github/ci/requirements.txt`, as [CI checks](../docs/ci.md#reproduce-locally)
+shows. It takes several minutes. One file runs alone with
+`python3.12 -m pytest tests/test_compile_db.py`.
+
+| Where | What it is |
+|---|---|
+| `test_*.py`, `test_*.cjs` | The tests, one file for each program or rule |
+| `containers/` | [Checks that run in the real images](containers/README.md) |
+| `fixtures/` | Inputs and recorded answers with a known right result. Most folders say in their `README.md` how the answers were made |
+| `normalizer_fixtures.py` | Compares converted scanner reports with saved ones: `make test-normalizers` |
+| `conftest.py` | What several tests share |
+| `version_currency_responses.json` | Saved answers of the package sites, for `test_version_currency.py` |

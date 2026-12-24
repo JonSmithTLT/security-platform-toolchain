@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 
 from scripts import check_smoke_job as smoke
-from scripts import qualify_file_jobs as sample
+from containers import qualify_file_jobs as sample
 
 
 CLI = Path(__file__).resolve().parents[1] / "scripts/file_jobs.py"

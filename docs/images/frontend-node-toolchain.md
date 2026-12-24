@@ -98,7 +98,7 @@ place of its last line, and then `npm ci` again:
     npm uninstall --package-lock-only --offline PACKAGE
 ```
 
-To add a package, [update the lockfile and the image](../frontend-node-toolchain.md#updating-the-cache)
+To add a package, [update the lockfile and the image](../tasks/frontend-packages.md#updating-the-cache)
 on a machine with internet, and transfer the new image.
 
 ## Read the result
@@ -131,7 +131,7 @@ before. Your files, `node_modules` included, belong to you.
 
 ## More
 
-- [What is in it](../frontend-node-toolchain.md), and how to update the packages
+- [What is in it](../tasks/frontend-packages.md), and how to update the packages
 - [Move and check it as a verified delivery](../tasks/frontend-build.md)
 - [Test the app in a browser](frontend-browser.md)
 - [The recipe](../../images/frontend-node-toolchain/README.md)

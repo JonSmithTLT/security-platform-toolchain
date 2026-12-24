@@ -24,15 +24,15 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT))
+ROOT = Path(__file__).resolve().parents[2]
+sys.path[:0] = [str(ROOT), str(ROOT / "tests")]
 
 import httpx  # noqa: E402
 from mcp import ClientSession  # noqa: E402
 from mcp.client.streamable_http import streamablehttp_client  # noqa: E402
 
-from scripts import every_tool  # noqa: E402
-from scripts.source_sample import git  # noqa: E402
+from containers import every_tool  # noqa: E402
+from containers.source_sample import git  # noqa: E402
 
 FIXTURE = ROOT / "tests/fixtures/research-chain"
 LABEL = f"spt-research-chain={os.getpid()}"
@@ -142,7 +142,7 @@ def find_crash(image, project, work, frames):
     asked = [["open_program", {"program_path": "/badge-asan.stripped"}],
              ["at_address", {"frames": frames, "modules": [{"name": "badge-asan.stripped", "program_id": "HANDLE"}]}]]
     replies = json.loads(run(*reader(
-        image, f"{work}/project:/project:ro", f"{ROOT}/examples/ghidra-reader/local_session.py:/run/ask.py:ro",
+        image, f"{work}/project:/project:ro", f"{ROOT}/tests/containers/local_session.py:/run/ask.py:ro",
         options=("--entrypoint", "/opt/reader/bin/python")), "/run/ask.py", json.dumps(asked)))
     same("the reader's answers", [reply["status"] for reply in replies], ["ok", "ok"])
     program = project / "build/badge-asan"

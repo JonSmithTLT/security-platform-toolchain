@@ -26,14 +26,14 @@ on:
       - docs/images/ghidra-reader.md
       - docs/tasks/ghidra-*.md
       - docs/tasks/linux-container-access.md
-      - examples/ghidra-reader/local_session.py
+      - tests/containers/local_session.py
       - examples/ghidra-reader/settings.c
       - examples/ghidra-reader/temperature.c
-      - examples/global-struct-fixture/**
+      - tests/fixtures/global-struct/**
       - images/ghidra-reader/**
       - mcp-servers/compose.yml
-      - scripts/check_shared_reader.py
-      - scripts/check_stdio_reader.py
+      - tests/containers/check_shared_reader.py
+      - tests/containers/check_stdio_reader.py
       - requirements/ghidra/cp311/**
       - schemas/artifact-manifest.schema.json
       - schemas/ghidra-global-access.schema.json
@@ -48,7 +48,6 @@ on:
       - scripts/image_config_id.py
       - tests/fixtures/ghidra-server/**
       - tests/fixtures/global-access/**
-      - tests/image_engine.py
       - tests/test_image_config_id.py
       - tests/test_reader_build.py
       - tests/test_reader_compatibility.py

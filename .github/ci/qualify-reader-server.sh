@@ -169,7 +169,7 @@ networks:
 YAML
 compose=(docker compose --project-directory "$shared" -f "$shared/compose.yml" -f "$shared/compose.override.yml")
 "${compose[@]}" up --detach --wait ghidra > "$work/compose.log" 2>&1 || { cat "$work/compose.log" >&2; exit 1; }
-if ! python3 -I "$root/scripts/check_shared_reader.py" --url "http://127.0.0.1:$port/mcp" --repository Weather \
+if ! python3 -I "$root/tests/containers/check_shared_reader.py" --url "http://127.0.0.1:$port/mcp" --repository Weather \
     --binaries "$work/programs" \
     --container "$("${compose[@]}" ps --quiet ghidra)" --token-file "$shared/token" \
     --restart-server "docker restart $server" /products/v1/station:2 /products/v1/libsensor.so:1; then
@@ -183,7 +183,7 @@ for _ in $(seq 1 12); do
     if "${reader[@]}" repositories > "$work/restarted.json" 2> /dev/null; then break; fi
     sleep 1
 done
-if ! timeout 600 python3 -I "$root/scripts/check_stdio_reader.py" --reader "${reader[*]} mcp" --repository Weather \
+if ! timeout 600 python3 -I "$root/tests/containers/check_stdio_reader.py" --reader "${reader[*]} mcp" --repository Weather \
     --binaries "$work/programs" /products/v1/station:2 /products/v1/libsensor.so:1 2> "$work/own-reader.log"; then
     echo "The check of an agent's own reader failed or took over 10 minutes. The end of its messages:" >&2
     tail -n 60 "$work/own-reader.log" >&2

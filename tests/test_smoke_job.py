@@ -246,7 +246,7 @@ def test_expected_failures_need_their_own_evidence(tmp_path):
 
 def test_normalizer_preserves_original_results(tmp_path):
     producer = tmp_path / "semgrep"
-    shutil.copytree(ROOT / "examples/normalizer-fixtures/semgrep", producer)
+    shutil.copytree(ROOT / "tests/fixtures/normalizers/semgrep", producer)
     old = producer / "tool-result.json"
     old.write_text("original", encoding="utf-8")
     out = tmp_path / "normalizers"
@@ -260,7 +260,7 @@ def test_normalizer_preserves_original_results(tmp_path):
 
 
 def test_driver_checks_every_finalized_job_and_propagates_command_failures():
-    script = (ROOT / "examples/functional-smoke/run-functional-smoke.sh").read_text(encoding="utf-8")
+    script = (ROOT / "tests/containers/functional-smoke/run-functional-smoke.sh").read_text(encoding="utf-8")
     jobs = re.findall(r"^finalize_artifacts (\S+) (.+)$", script, re.MULTILINE)
     # File jobs write their own manifest into "${OUT_DIR}/<name>".
     files = [(name, f'"${{OUT_DIR}}/{name}"') for name in re.findall(r"^file_job (\S+) ", script, re.MULTILINE)]
@@ -273,7 +273,7 @@ def test_driver_checks_every_finalized_job_and_propagates_command_failures():
     # Cleanup has a separate best-effort ownership repair. Producer commands must stop on error.
     commands = script.replace("\\\n", " ").splitlines()
     assert not any("||" in line for line in commands if line.startswith("docker run "))
-    assert 'file_job normalizers convert --input "${ROOT_DIR}/examples/normalizer-fixtures/semgrep/raw/semgrep.json"' in script
+    assert 'file_job normalizers convert --input "${ROOT_DIR}/tests/fixtures/normalizers/semgrep/raw/semgrep.json"' in script
     # The default checker runs the validate file job in the Python runtime image.
     assert re.search(r'scripts/check_smoke_job\.py" "\$\{name\}" "\$\{dir\}" \\\n.*"\$\(image search\)"', script)
     # The fixtures hold findings, so each scanner must give the findings code 10.

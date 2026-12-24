@@ -13,7 +13,7 @@ types, without a cap, use the
 ## Run and verify
 
 Keep `image` and the offline `local_run` array from
-[the reader guide](ghidra-reader.md#start-with-a-transferred-image).
+[the reader guide](ghidra-reader.md#check-the-image).
 Use the [server walkthrough](ghidra-server.md) with the same engine
 to set the `reader` array for authorized server access. Choose a known
 program and current saved revision. Replace the sample selection below.
@@ -99,7 +99,7 @@ verified directory. A failed page or disconnect prevents handoff.
 The existing draft limits include 50,000 records (one reserved for the
 overview), 4 MiB per JSON line and 256 MiB for a snapshot. Leave room
 for temporary copies. `EXPORT_LIMIT` or `INVALID_EXPORT` may mean the
-selection exceeds this pilot. `TARGET_EXISTS` requires a new output
+selection exceeds this limit. `TARGET_EXISTS` requires a new output
 name. `OUTPUT_UNWRITABLE` means the initial check for a writable output mount
 failed before connecting. Confirm the host user's access and the container
 UID mapping, then retry with a dedicated writable directory.

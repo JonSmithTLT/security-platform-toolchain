@@ -32,11 +32,12 @@ on:
       - requirements/py312/**
       - schemas/**
       - scripts/check_docs.py
-      - scripts/every_tool.py
-      - scripts/export_sample.py
+      - tests/containers/__init__.py
+      - tests/containers/every_tool.py
+      - tests/containers/export_sample.py
       - scripts/fetch_wheelhouse.py
-      - scripts/qualify_mcp_servers.py
-      - scripts/source_sample.py
+      - tests/containers/qualify_mcp_servers.py
+      - tests/containers/source_sample.py
 
 permissions: {}
 
@@ -67,7 +68,7 @@ jobs:
         run: make search REGISTRY=spt-ci TAG=check
       - name: Check several clients, a crash, a hang and a Docker restart
         run: |
-          "$RUNNER_TEMP/ci/bin/python" -B scripts/qualify_mcp_servers.py \
+          "$RUNNER_TEMP/ci/bin/python" -B tests/containers/qualify_mcp_servers.py \
             --image spt-ci/spt-search:check --restart-docker "sudo systemctl restart docker"
       - name: Run the first run of the image page as it is written
         run: |

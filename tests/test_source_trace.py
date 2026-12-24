@@ -11,7 +11,7 @@ import pytest
 from jsonschema import Draft7Validator
 
 from commands import source_index, source_mcp, source_trace
-from scripts import source_sample as sample
+from containers import source_sample as sample
 from tests.test_source_graph_fixture import KEY, builder, compile_db, evaluate
 
 

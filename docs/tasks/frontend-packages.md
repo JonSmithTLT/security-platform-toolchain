@@ -1,14 +1,12 @@
-# Frontend Node Toolchain and Dependency Cache
+# The npm packages of the frontend image, and how to update them
 
-This lane builds a Node 22 frontend dependency/toolchain image for the
-operational UI of the downstream web application. It is a transport artifact
-for air-gapped frontend development and CI, not a mandate that every downstream
-image install every package.
+The [frontend image](../images/frontend-node-toolchain.md) carries Node 22 and a
+cache of npm packages, so that `npm ci` works without internet. This page says
+which packages it has, how to build the cache, and how to change it.
 
-## Scope
+## What is in it
 
-The package set is defined in `requirements/frontend/package.json` and follows
-the downstream web application's frontend stack:
+`requirements/frontend/package.json` names the packages:
 
 - React, Vite, TypeScript, React Router
 - OpenAPI-generated types and typed fetch
@@ -18,12 +16,9 @@ the downstream web application's frontend stack:
 - TanStack Table, React Flow, dagre, Recharts
 - forms, markdown/JSON/code artifact viewers, CSV/YAML helpers
 - Vitest, Testing Library, MSW, ESLint, Prettier
-- optional Playwright package dependencies
+- Playwright. Its browsers are in the [browser image](../images/frontend-browser.md)
 
-The first blessed validation path is npm because it maps cleanly to common
-Artifactory/internal npm registry setups. `pnpm` is included in the dependency
-pack, but the downstream project should choose one primary install path before
-its CI is finalized.
+The checks install with npm. `pnpm` is in the cache too, but nothing here tests it.
 
 ## Build
 
@@ -63,7 +58,7 @@ own `nodejs` and `npm` packages. To take those packages from your site's
 repository, set `SITE_REPOS` to the folder with the `.repo` files for the
 fetch and for `make frontend-node-toolchain`. A direct build needs
 `--build-context site-repos=DIR`. See
-[Maintain the images offline](tasks/offline-image-maintenance.md).
+[Maintain the images offline](offline-image-maintenance.md).
 It stages a fresh cache and replaces the generated `node22/` directory only
 after the fetch succeeds. Keep personal files outside that directory.
 
@@ -93,61 +88,16 @@ Read the actual Node version, lockfile SHA-256 and package count from
 `frontend-npm-manifest.json`. The count includes optional packages for
 other platforms. Measure the generated directory with `du -sh` on the build host.
 
-Compatibility decision:
+`eslint` and `@eslint/js` stay at version 9, because `eslint-plugin-jsx-a11y` needs it.
 
-| Package | Decision |
-|---|---|
-| `eslint` / `@eslint/js` | Pin to `^9` so `eslint-plugin-jsx-a11y` remains compatible |
+## Use it without internet
 
-## Offline Use
+[The image page](../images/frontend-node-toolchain.md) has a first run and the
+command for your own project. Keep your project's manifest and lockfile
+together. If the lockfile needs a package that is not in the cache, the
+install fails: add the package here first.
 
-To compile and inspect a real example, follow the [offline React build](tasks/frontend-build.md).
-It checks a fresh install, two builds and optional Chromium interactions
-using separate transfers for the Node carrier and browser.
+`make frontend-npm-smoke` installs everything that is in the image's cache, and
+loads the main packages.
 
-Run the example in a disposable container with networking disabled. It installs
-the package set shipped in the image and leaves the host project untouched.
-
-```bash
-docker run --rm --network none \
-  "$REGISTRY/spt-frontend-node-toolchain:$TAG" \
-  sh -ec '
-    cd /opt/spt-frontend
-    sha256sum --check --quiet SHA256SUMS
-    cp package/package.json package/package-lock.json /workspace/
-    cd /workspace
-    npm ci --offline --ignore-scripts
-    node -p "require(\"react\").version"
-  '
-```
-
-For your own project, keep its manifest and lockfile together. Run
-`npm ci --offline --ignore-scripts` in a disposable copy of that project.
-If its lock needs a tarball outside this cache, the offline install will fail.
-Resolve the difference on the connected side before transfer.
-
-## Air-Gap Notes
-
-- Validation must use the internal npm registry/cache only.
-- Do not allow public npm fallback in CI.
-- Commit and enforce the lockfile in the real frontend app.
-- Playwright package dependencies are included, but the browsers are in a
-  separate [browser image](../images/frontend-browser/README.md).
-  Use the [offline release selector](tasks/frontend-browser-smoke.md)
-  to verify a staged package and browser pair and detect a stale UI result.
-- Raw artifact HTML should never be rendered directly; markdown/code/JSON
-  viewers must sanitize or escape untrusted content.
-
-## Transfer
-
-The image can be pushed to Docker Hub or saved as a tar for transfer:
-
-```bash
-docker save "$REGISTRY/spt-frontend-node-toolchain:$TAG" \
-  -o "spt-frontend-node-toolchain-$TAG.tar"
-sha256sum "spt-frontend-node-toolchain-$TAG.tar" \
-  > "spt-frontend-node-toolchain-$TAG.tar.sha256"
-```
-
-Carry `frontend-npm-manifest.json`, `SHA256SUMS`, and the image digest with the
-transfer evidence.
+To move the image, [make a testing pack](testing-pack.md#make-a-pack).

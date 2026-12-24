@@ -1,4 +1,4 @@
-# Opt-in Linux x86-64 QA protocol image (P7: Boofuzz + Scapy on Rocky Linux 8.10).
+# Linux x86-64 image to fuzz network protocols (Boofuzz and Scapy on Rocky Linux 8.10).
 # Build with the repository root as context.
 # Needs BuildKit (Docker 23 or later) or podman build.
 # The main RUN sets pipefail itself: Podman ignores SHELL when it writes OCI images (its default).

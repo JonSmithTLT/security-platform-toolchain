@@ -1,11 +1,11 @@
-# Rocky Linux 8.10 QA (`qa-native` and `qa-protocol`)
+# Fuzzing reference: every option of `qa-native` and `qa-protocol`
 
-Phase 12 P7 adds two opt-in Rocky Linux 8.10 images that cover the Group H QA workflows (IDs `25`–`29`). The `Makefile` default does not build them:
+To start, use the image pages: [qa-native](../images/qa-native.md) fuzzes a program, and [qa-protocol](../images/qa-protocol.md) fuzzes a server over the network. This page explains each command, option and result of both.
 
 | Image | Recipe | Covers | Key contents |
 |---|---|---|---|
-| `qa-native` | `images/qa-native/Dockerfile` | `25 fuzzing`, `27 crash-triage`, `28 replay-runner`, `29 corpus-tools` | Rocky 8.10 `clang`/`compiler-rt` (libFuzzer), pinned AFL++ `v5.03c` (LLVM mode and GCC 8.5 plugin), `gdb` 17 (`gcc-toolset-16-gdb`), `valgrind`, `strace`, stdlib `commands/qa_tools.py` |
-| `qa-protocol` | `images/qa-protocol/Dockerfile` | `26 protocol-fuzzing` | Isolated `/opt/spt/venv` with `boofuzz==0.4.2` and `scapy==2.8.0`, `socat`, `sqlite`, `tcpdump`, stdlib `commands/qa_tools.py` |
+| `qa-native` | `images/qa-native/Dockerfile` | Fuzzing, crash triage, replay, and care of the saved inputs | Rocky 8.10 `clang`/`compiler-rt` (libFuzzer), pinned AFL++ `v5.03c` (LLVM mode and GCC 8.5 plugin), `gdb` 17 (`gcc-toolset-16-gdb`), `valgrind`, `strace`, stdlib `commands/qa_tools.py` |
+| `qa-protocol` | `images/qa-protocol/Dockerfile` | Protocol fuzzing and its replay | Isolated `/opt/spt/venv` with `boofuzz==0.4.2` and `scapy==2.8.0`, `socat`, `sqlite`, `tcpdump`, stdlib `commands/qa_tools.py` |
 
 ## Building
 
@@ -91,7 +91,7 @@ So `fuzz`, `replay` and `triage-log` end a target when it asks for more than 102
 
 ### Planted-bug campaign target
 
-`examples/qa/native/campaign_bugs.h` is a benign target with eight planted bugs, each behind its own three-byte key. `campaign_libfuzzer.c` and `campaign_file.c` are its libFuzzer and file-input (AFL++, replay) entry points, and `-DSPT_FIXED` builds a patched copy. `scripts/qualify_qa.py` (`PLANTED_BUGS`) runs real campaigns against it and checks the whole path: each sanitizer-visible bug is found, saved, named by `triage-log`, and reproduced; libFuzzer and AFL++ each find planted bugs from harmless seeds and save nothing unexpected; libFuzzer's find has the same crash key in the campaign's log and in its replay, which `--baseline` calls `same`; and every AFL++ crash replays against the plain build and is `fixed` against the patched build.
+`examples/qa/native/campaign_bugs.h` is a benign target with eight planted bugs, each behind its own three-byte key. `campaign_libfuzzer.c` and `campaign_file.c` are its libFuzzer and file-input (AFL++, replay) entry points, and `-DSPT_FIXED` builds a patched copy. `tests/containers/qualify_qa.py` (`PLANTED_BUGS`) runs real campaigns against it and checks the whole path: each sanitizer-visible bug is found, saved, named by `triage-log`, and reproduced; libFuzzer and AFL++ each find planted bugs from harmless seeds and save nothing unexpected; libFuzzer's find has the same crash key in the campaign's log and in its replay, which `--baseline` calls `same`; and every AFL++ crash replays against the plain build and is `not_reproduced` against the patched build.
 
 What the target shows about the image:
 
@@ -128,11 +128,11 @@ AFL++ `v5.03c` does not build its GCC plugin against GCC releases before 10 (it 
 
 ### Image chain
 
-`scripts/qualify_chain.py` (CI: `chain-qualification.yml`) runs the same target through native-rocky8, qa-native and `scripts/file_jobs.py`. Fuzz, triage and replay jobs read the earlier job directory as it was produced. Native fixtures and crash inputs are unpacked or copied on the host first, and checked against their recorded SHA-256s. The script checks each hand-off:
+`tests/containers/qualify_chain.py` (CI: `chain-qualification.yml`) runs the same target through native-rocky8, qa-native and `scripts/file_jobs.py`. Fuzz, triage and replay jobs read the earlier job directory as it was produced. Native fixtures and crash inputs are unpacked or copied on the host first, and checked against their recorded SHA-256s. The script checks each hand-off:
 
 - **Native fixtures.** native-rocky8 packages the target with `package-fixture --from-workspace`: plain and patched `unit-sanitized` builds and a plain `unit-derived` build. Each unpacked binary must match `binary_sha256`.
 - **libFuzzer per key.** For each sanitizer-visible key, `fuzz --build-source` saves its binary. `triage-log` and `replay` then use that saved binary from the fuzz job directory, with the same SHA-256s. Triage of the replay log must name the same bug, except that `ABR` becomes `asan` / `ABRT` because replay runs with `handle_abort=1`.
-- **Native replays.** The libFuzzer inputs replay against the native fixtures: all reproduce on the sanitized plain build and all are `not_reproduced` on the patched build. On `unit-derived`, exactly the bugs listed above as "not detected" are `fixed`. The gcc fixture's triage must name each bug as triage of the clang harness's replay does, `abort()` included.
+- **Native replays.** The libFuzzer inputs replay against the native fixtures: all reproduce on the sanitized plain build and all are `not_reproduced` on the patched build. On `unit-derived`, exactly the bugs listed above as "not detected" are `not_reproduced`. The gcc fixture's triage must name each bug as triage of the clang harness's replay does, `abort()` included.
 - **AFL++.** The AFL++ `--build-source` campaign must run its whole budget (`ended_early` false). Its crashes replay against its saved binary and against both sanitized fixtures.
 - **File jobs.** Every job directory passes `file_jobs.py validate --mode job` against the producer's manifest digest. `convert` turns the AFL++ crashes and every one of the fixture's sanitizer logs into findings. qa-protocol takes no part in the planted-bug hand-offs: it runs its own built-in clean campaign, which must report no failures, and its job directory is validated with the rest.
 

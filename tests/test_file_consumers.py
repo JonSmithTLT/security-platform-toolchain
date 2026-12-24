@@ -17,7 +17,7 @@ from test_file_validation import SUMMARY, digest, producer
 ROOT = Path(__file__).resolve().parents[1]
 RUNNER = ROOT / "scripts/file_jobs.py"
 COMMAND = [sys.executable, "-I", "-B", RUNNER]
-DRIVER = ROOT / "examples/functional-smoke/run-functional-smoke.sh"
+DRIVER = ROOT / "tests/containers/functional-smoke/run-functional-smoke.sh"
 
 
 def test_optional_smoke_driver_uses_actual_host_validator(tmp_path, installed):

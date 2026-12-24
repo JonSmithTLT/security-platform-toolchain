@@ -1,6 +1,6 @@
 """The sample history of the source search guide and tests is the same on every machine."""
 
-from scripts import source_sample
+from containers import source_sample
 
 
 def test_the_sample_history_is_the_same_every_time(tmp_path):

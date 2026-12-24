@@ -39,7 +39,7 @@ Mount a folder that holds your test and its `node_modules`:
 
 ```bash
 docker run --rm --network none --user "$(id -u):$(id -g)" -e HOME=/tmp \
-  -v "$PWD:/workspace:ro,Z" "$REGISTRY/spt-frontend-browser:$TAG" node check-ui.js
+  -v "$PWD:/workspace:ro,Z" registry.internal/security-platform/spt-frontend-browser:latest node check-ui.js
 ```
 
 If a test runner writes reports, mount a writable folder for them.

@@ -1,12 +1,11 @@
 # List the packages in a build image
 
 Find which version of a package the [build image](native-ci.md) contains, and
-what changed between two builds. Run from Bash on Linux x86-64 with Docker, in
-the directory of a [delivery](native-ci.md#start-with-a-delivery). No command
-here needs a network.
+what changed between two builds. Run from Bash on Linux x86-64 with Docker. No
+command here needs a network.
 
 ```bash
-image=$(cat image.txt)
+image=registry.internal/security-platform/spt-native-rocky8:latest
 scanners=registry.internal/security-platform/spt-scanners:latest
 ```
 
@@ -40,9 +39,10 @@ Beside it, `native-base.txt` names the base image that the build was given, and
 
 ## List a saved image without loading it
 
-Syft in the scanners image reads the archive that `docker save` wrote:
+Syft in the scanners image reads the archive that `docker save` writes:
 
 ```bash
+docker save -o native.tar "$image"
 docker run --rm --network=none --user "$(id -u):$(id -g)" -v "$PWD:/target:ro" \
     --entrypoint syft "$scanners" docker-archive:/target/native.tar -o syft-table > packages.txt
 head -4 packages.txt

@@ -1,9 +1,9 @@
 # Local Ghidra analysis, scripts and analyst modes
 
-The Rocky Linux 8.10 `ghidra-reader` image keeps all shared Ghidra Server
+The `ghidra-reader` image keeps all shared Ghidra Server
 operations (`repositories`, `browse`, `read`, `export`, `verify-export`, and
 `mcp`) **strictly read-only**. For local binaries you control, the same image
-provides explicit opt-in batch and interactive analyst modes. An agent can
+can also analyze, run scripts and start an interactive session. An agent can
 also [read a local project](#read-a-local-project-with-an-agent) without
 changing it.
 
@@ -25,19 +25,21 @@ write-capable session.
   local GUI already connected to one) still relies on running with
   `--network=none` and choosing only local projects.
 
-## Mapping from legacy images
+The commands below need `image`, and run in Bash with Docker. For Podman, see
+[Check the image](ghidra-reader.md#check-the-image).
 
-| Legacy mode | Replacement command | Notes |
-|---|---|---|
-| `ghidra-base` `analyzeHeadless` | [Ghidra itself](../../MIGRATING-1.0.md#run-your-own-ghidra-script) | For several scripts, helper classes or a script before the analysis. Emits no SPT artifacts. |
-| `ghidra-exporter` `headless-basic` | `analyze` | Local binary with analysis enabled by default; emits SPT artifacts. |
-| `ghidra-exporter` `direct-script` | `run-script` | Requires `--script-dir` and a leaf `.java` `--post-script` name. A `.py` name is accepted, but does not run. |
-| none | `export-verbose` | Experimental. Resumable JSON Lines export of every function, type, string and global. It can also export a [saved server program](ghidra-verbose-export.md#export-a-saved-program-from-a-ghidra-server). See [verbose export](ghidra-verbose-export.md). |
-| `ghidra-exporter` `mcp-scripted` | `export` | Existing read-only server export replaces the legacy port-check stub. |
-| `ghidra-mcp` `headless` | `headless` | Local project directory only; token auth enabled by default. |
-| `ghidra-mcp` `bridge` | `bridge` | Full upstream Bethington stdio bridge against a loopback endpoint only. |
+```bash
+image=registry.internal/security-platform/spt-ghidra-reader:latest
+```
+
+To get everything about a program, use the [verbose export](ghidra-verbose-export.md).
+To run several scripts, or one with helper classes,
+[start Ghidra itself](../../MIGRATING-1.0.md#run-your-own-ghidra-script).
 
 ## Batch analysis (`analyze`)
+
+Put the program at `sample/program` in your current folder. The results go to
+`out`.
 
 After its analysis, `analyze` and `run-script` add the [functions that Ghidra
 leaves out](ghidra-verbose-export.md#functions-that-ghidra-leaves-out) of a program
@@ -45,8 +47,9 @@ without symbols, such as `main`. They have the tag `found-by-reader`, and a
 project that you keep has them too. `--no-analysis` adds none.
 
 ```bash
-podman run --rm --pull=never --network=none --read-only \
-  --userns=keep-id:uid=1001,gid=1001 --cap-drop=ALL \
+mkdir -p out
+docker run --rm --pull=never --network=none --read-only \
+  --user "$(id -u):$(id -g)" --cap-drop=ALL \
   --security-opt=no-new-privileges --tmpfs /tmp:rw,exec,nosuid,nodev,size=1g \
   -v "$PWD/sample:/sample:ro,Z" \
   -v "$PWD/out:/artifacts:rw,Z" \
@@ -77,8 +80,9 @@ Outputs under `--output`:
 ## Allowlisted post-script (`run-script`)
 
 ```bash
-podman run --rm --pull=never --network=none --read-only \
-  --userns=keep-id:uid=1001,gid=1001 --cap-drop=ALL \
+mkdir -p out
+docker run --rm --pull=never --network=none --read-only \
+  --user "$(id -u):$(id -g)" --cap-drop=ALL \
   --security-opt=no-new-privileges --tmpfs /tmp:rw,exec,nosuid,nodev,size=1g \
   -v "$PWD/sample:/sample:ro,Z" \
   -v "$PWD/scripts:/scripts:ro,Z" \
@@ -104,15 +108,15 @@ Pass each argument of the script with `--script-arg`.
 ```bash
 # Start local-only headless server (generates 0600 .spt-headless-token in /project)
 # Give bridge access via --network=container:<headless-name> or run both on --network=host.
-podman run --rm --name spt-headless --pull=never --network=host \
-  --userns=keep-id:uid=1001,gid=1001 --cap-drop=ALL \
+docker run --rm --name spt-headless --pull=never --network=host \
+  --user "$(id -u):$(id -g)" --cap-drop=ALL \
   --security-opt=no-new-privileges \
   -v "$PWD/project:/project:rw,Z" \
   "$image" headless --project-dir /project --bind 127.0.0.1 --port 8089
 
 # Connect stdio bridge to the loopback headless endpoint
-podman run --rm -i --pull=never --network=container:spt-headless \
-  --userns=keep-id:uid=1001,gid=1001 --cap-drop=ALL \
+docker run --rm -i --pull=never --network=container:spt-headless \
+  --user "$(id -u):$(id -g)" --cap-drop=ALL \
   --security-opt=no-new-privileges \
   -v "$PWD/project/.spt-headless-token:/run/token:ro,Z" \
   "$image" bridge --url http://127.0.0.1:8089 --auth-token-file /run/token
@@ -133,9 +137,9 @@ the same [research tools](ghidra-research.md).
 Use a project that Ghidra 12.2 saved, or let this image make one:
 
 ```bash
-mkdir -m 700 project out
-podman run --rm --pull=never --network=none --read-only \
-  --userns=keep-id:uid=1001,gid=1001 --cap-drop=ALL \
+mkdir -p -m 700 project out
+docker run --rm --pull=never --network=none --read-only \
+  --user "$(id -u):$(id -g)" --cap-drop=ALL \
   --security-opt=no-new-privileges --tmpfs /tmp:rw,exec,nosuid,nodev,size=1g \
   -v "$PWD/sample:/sample:ro,Z" \
   -v "$PWD/project:/project:rw,Z" \
@@ -164,8 +168,8 @@ let Ghidra analyze it, save it and close the project.
 Let your MCP client run this command over stdio, with absolute host paths:
 
 ```bash
-podman run --rm -i --pull=never --network=none --read-only \
-  --userns=keep-id:uid=1001,gid=1001 --cap-drop=ALL \
+docker run --rm -i --pull=never --network=none --read-only \
+  --user "$(id -u):$(id -g)" --cap-drop=ALL \
   --security-opt=no-new-privileges --tmpfs /tmp:rw,exec,nosuid,nodev,size=1g \
   -v "$PWD/project:/project:ro,Z" \
   "$image" mcp --local-project /project

@@ -57,7 +57,7 @@ changes the Rocky 8 recipe, build context exclusions, example, command,
 report contracts, task guide or qualification checks. Review **Rocky 8
 build and offline tests** alongside the required SPT CI gate when it runs.
 
-The Linux runner builds the opt-in image with network access, saves it,
+The Linux runner builds the image with network access, saves it,
 removes its temporary tag and loads the archive into the same Docker engine.
 It checks the image ID before running the [native CI example](tasks/native-ci.md)
 without network access inside Rocky 8. It then checks [build mode](tasks/native-build.md)
@@ -78,7 +78,7 @@ a function of it, in both directions. The functions, calls, search hits and sour
 `objdump` or the source text, never with another SPT answer. A damaged export must be refused, and its good copy
 taken afterwards.
 
-To run it, build the four images and call `scripts/qualify_research_chain.py` as a normal user who may use Docker.
+To run it, build the four images and call `tests/containers/qualify_research_chain.py` as a normal user who may use Docker.
 It takes about a minute. It does not cover a Ghidra Server, which the reader qualification has, or protocol fuzzing.
 
 ## Sample project comparison
@@ -206,13 +206,13 @@ Check **Always-running MCP servers** alongside the required SPT CI gate.
 It builds the [search image](../images/search/README.md) and runs the setup. Then it calls every tool that the two
 servers offer, with every argument and every choice for one, and compares the answers with what the samples hold. Each
 tool also gets a wrong question, which it must refuse. A new tool or argument without a question in
-[`every_tool.py`](../scripts/every_tool.py) fails the check. Next it searches from six clients at once.
+[`every_tool.py`](../tests/containers/every_tool.py) fails the check. Next it searches from six clients at once.
 Then it kills the server process, freezes it, and restarts Docker. After
 each one a client that stayed open must get the right answer again, and
 nothing but Docker may start the server.
 
 To repeat, build with `make search`, then run
-`python scripts/qualify_mcp_servers.py --image IMAGE` from the
+`python tests/containers/qualify_mcp_servers.py --image IMAGE` from the
 [CI environment](#reproduce-locally) as a user who may use Docker. Add
 `--restart-docker "sudo systemctl restart docker"` only on a disposable
 host, because it stops every container there.
@@ -319,7 +319,7 @@ python3 scripts/check_agent_text.py
 python3 scripts/check_agent_text.py --commits origin/main..HEAD
 ```
 
-For the contract checks use Linux, CPython 3.12 with venv support, Bash, jq, GNU Make, cmp and flock. The [smoke job regressions](../examples/functional-smoke/README.md) run the shipped reporting commands with temporary files. The frontend cache fixtures use stand-ins for Docker and Podman and never fetch packages or build images. Put the disposable environment outside the repository. Use pip 23.0.1 or newer in it. With glibc 2.34 or newer, pip 22.3.1 picks a `cryptography` wheel whose hash is not pinned and stops.
+For the contract checks use Linux, CPython 3.12 with venv support, Bash, jq, GNU Make, cmp and flock. The [smoke job regressions](../tests/containers/functional-smoke/README.md) run the shipped reporting commands with temporary files. The frontend cache fixtures use stand-ins for Docker and Podman and never fetch packages or build images. Put the disposable environment outside the repository. Use pip 23.0.1 or newer in it. With glibc 2.34 or newer, pip 22.3.1 picks a `cryptography` wheel whose hash is not pinned and stops.
 
 ```bash
 venv=$(mktemp -d)

@@ -16,8 +16,8 @@ import pytest
 from jsonschema import Draft7Validator
 
 from commands import source_http, source_search
-from scripts import source_sample as sample
-from scripts.every_tool import lines
+from containers import source_sample as sample
+from containers.every_tool import lines
 
 ROOT = Path(__file__).resolve().parents[1]
 

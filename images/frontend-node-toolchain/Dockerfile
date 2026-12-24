@@ -1,5 +1,5 @@
 # images/frontend-node-toolchain/Dockerfile
-# Node 22 frontend dependency/cache carrier for the UI of the downstream web application.
+# Node 22 with the npm packages to build and check a React web app without internet.
 # This is both a toolchain image and a transport artifact for offline npm cache
 # contents, package manifests, lockfile, checksums, and manifest metadata.
 

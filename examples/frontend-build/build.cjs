@@ -1,4 +1,4 @@
-// Run by scripts/qualify_frontend.py inside the offline Node carrier.
+// Run by tests/containers/qualify_frontend.py inside the offline Node carrier.
 const crypto = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");

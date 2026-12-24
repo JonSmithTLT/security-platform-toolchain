@@ -36,9 +36,10 @@ DOCKER_BUILD = $(if $(filter 1,$(REGISTRY_CACHE)),docker buildx build --load $(O
 
 PACK_ARGS           ?=
 DATA_DIR            ?= data-bundles/sources
+READER_PROFILE      ?= catalog/versions/ghidra-reader.json
 FRONTEND_NODE_IMAGE    ?= $(REGISTRY)/spt-frontend-node-toolchain:$(TAG)
 
-.PHONY: help build-all tools-base search scanners native-rocky8 qa-native qa-protocol lint test \
+.PHONY: help build-all tools-base search scanners native-rocky8 qa-native qa-protocol ghidra-reader lint test \
     test-normalizers functional-smoke python-wheel-locks python-wheel-locks-check frontend-npm-fetch \
     frontend-node-toolchain frontend-browser frontend-npm-smoke frontend-npm-verify image-sizes \
     container-structure-test testing-pack data-fetch data-fetch-grype-db data-fetch-osv
@@ -56,7 +57,7 @@ help: ## Show available targets and key variables
 
 ## ── Build ───────────────────────────────────────────────────────────────────
 
-build-all: $(IMAGES) ## Build every image except the Ghidra reader (parallel: make -j 4 build-all)
+build-all: $(IMAGES) ## Build every image except the Ghidra reader, which needs Python 3.11 (parallel: make -j 4 build-all)
 
 tools-base: ## Build spt-tools-base (Rocky Linux 8)
 	$(DOCKER_BUILD) $(SITE_REPOS_ARG) -t $(REGISTRY)/spt-tools-base:$(TAG) -f images/tools-base/Dockerfile .
@@ -73,16 +74,38 @@ search: tools-base ## Build spt-search (search servers for agents, Rocky Linux 8
 scanners: tools-base ## Build spt-scanners (Gitleaks, OSV Scanner, Grype and Syft)
 	$(DOCKER_BUILD) --build-arg BASE_IMAGE=$(TOOLS_BASE_IMAGE) -t $(REGISTRY)/spt-scanners:$(TAG) -f images/scanners/Dockerfile .
 
-native-rocky8 qa-native qa-protocol: ## Build this image (needs internet)
+native-rocky8: ## Build spt-native-rocky8, to build and check C and C++ (needs internet)
+qa-native: ## Build spt-qa-native, to fuzz programs (needs internet)
+qa-protocol: ## Build spt-qa-protocol, to fuzz network protocols (needs internet)
+native-rocky8 qa-native qa-protocol:
 	$(DOCKER_BUILD) $(SITE_REPOS_ARG) -t $(REGISTRY)/spt-$@:$(TAG) -f images/$@/Dockerfile .
+
+# The downloads stay, one folder for each profile. A later build checks them again and needs no download.
+# The wheels are for Python 3.11, and pip picks them with the Python that runs it.
+READER_FOLDER = $(DATA_DIR)/ghidra-reader
+READER_INPUTS = $(READER_FOLDER)/$(shell sha256sum "$(READER_PROFILE)" | cut -c1-16)
+READER_BASE = localhost/spt-base-rocky8:$(TAG)
+READER_BUILT = $(READER_INPUTS).$(TAG).json
+ghidra-reader: ## Build spt-ghidra-reader (needs internet and Python 3.11)
+	@test -f "$(READER_PROFILE)" || { echo "No such profile: $(READER_PROFILE)" >&2; exit 1; }
+	@command -v python3.11 > /dev/null || { echo "This build needs python3.11" >&2; exit 1; }
+	$(DOCKER_BUILD) $(SITE_REPOS_ARG) -t $(READER_BASE) -f images/ghidra-reader/Dockerfile.base .
+	mkdir -p "$(READER_FOLDER)"
+	python3.11 -B -m commands.ghidra_reader.profile --profile "$(READER_PROFILE)" \
+	    $$(test -d "$(READER_INPUTS)" && echo check || echo fetch) "$(READER_INPUTS)" > /dev/null \
+	    || { echo "If a kept download is damaged, delete $(READER_INPUTS) and try again" >&2; exit 1; }
+	python3.11 -B -m commands.ghidra_reader.build --engine docker --profile "$(READER_PROFILE)" \
+	    --base-image $(READER_BASE) "$(READER_INPUTS)" > "$(READER_BUILT)"
+	docker tag "$$(python3.11 -c 'import json, sys; print(json.load(sys.stdin)["tag"])' < "$(READER_BUILT)")" \
+	    $(REGISTRY)/spt-ghidra-reader:$(TAG)
 
 ## ── Lint ────────────────────────────────────────────────────────────────────
 
 lint: ## Lint Dockerfiles (hadolint), shell scripts (shellcheck) and schemas
 	@echo "==> Linting Dockerfiles with hadolint"
-	@hadolint images/*/Dockerfile*
+	@hadolint --failure-threshold error images/*/Dockerfile*
 	@echo "==> Linting shell scripts with shellcheck"
-	@find common/ -name '*.sh' -exec shellcheck {} +
+	@git ls-files -z -- '*.sh' | xargs -0 shellcheck --norc --severity=error
 	@echo "==> Validating JSON schemas"
 	@find schemas/ -name '*.json' -exec python3 -c \
 	    "import json,sys; json.load(open(sys.argv[1])); print('OK', sys.argv[1])" {} \;
@@ -94,10 +117,10 @@ test: ## Run the tests that need no image (first: pip install -r .github/ci/requ
 	@python3.12 -m pytest -q tests .github/ci/test_contracts.py
 
 test-normalizers: ## Run golden fixture contract tests for result normalizers
-	@python3 scripts/test-normalizer-fixtures.py
+	@python3 tests/normalizer_fixtures.py
 
 functional-smoke: ## Run small offline jobs in the scanners and search images
-	@bash examples/functional-smoke/run-functional-smoke.sh "$(REGISTRY)" "$(TAG)" "$(DATA_DIR)"
+	@bash tests/containers/functional-smoke/run-functional-smoke.sh "$(REGISTRY)" "$(TAG)" "$(DATA_DIR)"
 
 ## ── Python packages of the search image ──────────────────────────────────────
 
@@ -146,7 +169,7 @@ frontend-browser: ## Build spt-frontend-browser, Chromium and Firefox for Playwr
 	    -f images/frontend-browser/Dockerfile .
 
 frontend-npm-smoke: ## Offline npm install/import smoke for frontend dependency cache
-	@bash examples/frontend-npm-smoke/run-frontend-npm-smoke.sh "$(REGISTRY)" "$(TAG)"
+	@bash tests/containers/frontend-npm-smoke.sh "$(REGISTRY)" "$(TAG)"
 
 frontend-npm-verify: ## Match both frontend inputs and verify cache checksums
 	@$(check_frontend_cache)

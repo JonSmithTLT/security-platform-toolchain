@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Benign isolated TCP line-protocol target for Phase 12 P7 Boofuzz qualification."""
+"""Benign isolated TCP line-protocol target for a Boofuzz campaign."""
 
 from __future__ import annotations
 

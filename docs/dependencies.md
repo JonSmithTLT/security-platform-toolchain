@@ -161,7 +161,7 @@ approve. A release that PyPI removed or yanked in the meantime is one possible r
    ```
 
    The build uses the fetched data in the Docker context. The smoke
-   installs with networking disabled. Follow the [frontend guide](frontend-node-toolchain.md)
+   installs with networking disabled. Follow the [frontend guide](tasks/frontend-packages.md)
    and exercise the changed tool on a small application. When changing
    Playwright, [rebuild the browser image](../images/frontend-browser/README.md#change-the-version).
 4. After merge, verify the default-branch run and GitHub's current dependency

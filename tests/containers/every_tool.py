@@ -8,7 +8,7 @@ are compared with what the samples below really hold: a good status alone proves
 import asyncio
 import json
 
-from scripts import export_sample, source_sample
+from containers import export_sample, source_sample
 
 GAUGE = """#define SENSOR_SCALE 8000
 struct Station {

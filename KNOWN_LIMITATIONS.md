@@ -12,37 +12,31 @@ built yet is in [Future Work](FUTURE_WORK.md).
 
 ## No call graph
 
-- GitNexus was removed. Its licence is noncommercial, and the LadybugDB search
-  extensions it needs can no longer be fetched.
+- No tool gives a call graph of a whole project, or the impact of a change.
 - For exact text, use [source-search](docs/tasks/source-search.md).
 - For C code, [source tracing](docs/tasks/source-trace.md) lists the callers
   of a function, the calls that lead to a line and the uses of a field. It
   names the lines that it could not follow. It reads the text of one commit, so
   it does not prove that a call ran.
-- Nothing replaces it for other languages, C++ included, or for the impact of
-  a change. Search names with the `search_source` agent tool, follow a
+- There is no tracing for other languages, C++ included. Search names with the `search_source` agent tool, follow a
   function with `git log -L`, and compare two commits with the `diff` command
   of the [`source-diff`](docs/tasks/file-diff.md) file job.
 
 ## No general source scan, YARA or symbolic execution
 
-- The `semgrep`, `yara`, `codeql` and `symbolic` images were removed with
-  [no replacement](MIGRATING-1.0.md#semgrep-yara-codeql-and-angr).
-- For C and C++, `native-rocky8` runs cppcheck and clang-tidy.
+- For C and C++, `native-rocky8` runs cppcheck and clang-tidy. No image checks the
+  source of other languages.
+- No image has Semgrep, YARA, CodeQL or angr. v0.1.2 did, and
+  [nothing replaces them](MIGRATING-1.0.md#semgrep-yara-codeql-and-angr).
 
 ## Fuzzing
 
-- The Ubuntu `fuzzing` image is removed. [`qa-native`](docs/tasks/qa-rocky8.md)
-  fuzzes with AFL++ and libFuzzer. See
+- [`qa-native`](docs/tasks/qa-rocky8.md) fuzzes with AFL++ and libFuzzer. There is
+  no Honggfuzz. If you used the fuzzing image of v0.1.2, see
   [the migration guide](MIGRATING-1.0.md#images-that-qa-native-replaces).
-- There is no Honggfuzz. The removed image had the program, but its
-  `FUZZ_ENGINE=honggfuzz` mode never started a campaign.
 
 ## Ghidra
 
-- The `ghidra-base`, `ghidra-exporter` and `ghidra-mcp` images are removed. The
-  [Ghidra reader](docs/tasks/ghidra-reader.md) replaces them. See
-  [the migration guide](MIGRATING-1.0.md#images-that-ghidra-reader-replaces).
 - Python scripts do not run. They need PyGhidra, which the image does not have.
 - The [reader qualification job](docs/ci.md#reader-qualification) loads the
   image into an empty store, imports a local example and reads and exports a
@@ -133,7 +127,7 @@ built yet is in [Future Work](FUTURE_WORK.md).
 - AFL++ keeps no output of the program, so its crashes have no crash key and
   errors that did not stop the campaign are not counted. Replay the inputs
   against a build with sanitizers to get both.
-- `fixed` in a replay means "did not crash this time". It is no proof that
+- `not_reproduced` in a replay means "did not crash this time". It is no proof that
   the bug is fixed.
 - The conversion of Valgrind text reports uses no crash keys.
 

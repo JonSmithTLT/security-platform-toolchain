@@ -608,10 +608,10 @@ def test_commands_inside_the_rocky8_images_name_the_installed_python():
         "images/native-rocky8/Dockerfile", "images/qa-native/Dockerfile",
         # These start Python only inside native-rocky8, or in an image built on it.
         "examples/native-project-image/Dockerfile", "examples/sample-multimodule-project/docker/new/Dockerfile",
-        "scripts/qualify_native_build.py", "commands/trace_bench.py", "docs/tasks/source-census.md",
+        "tests/containers/qualify_native_build.py", "tests/containers/trace_bench.py", "docs/tasks/source-census.md",
         "docs/tasks/offline-image-maintenance.md", "docs/tasks/native-build.md")}
     # In the build guide, a command that starts a script of the checkout runs on the host.
-    text["docs/tasks/native-build.md"] = re.sub(r"(?m)^python3\.\d+ scripts/", "", text["docs/tasks/native-build.md"])
+    text["docs/tasks/native-build.md"] = re.sub(r"(?m)^python3\.\d+ tests/containers/", "", text["docs/tasks/native-build.md"])
     python = re.search(r'\nENTRYPOINT \["/usr/bin/(python3\.\d+)"', text["images/native-rocky8/Dockerfile"])[1]
     for name in ("images/native-rocky8/Dockerfile", "images/qa-native/Dockerfile"):
         assert f"\n        {python} \\\n" in text[name], f"{name} does not install {python}"
@@ -834,7 +834,7 @@ def test_make_passes_the_site_repositories_to_the_rocky_base():
 
 def test_native_qualification_rebuilds_offline_and_keeps_the_public_update_check():
     workflow = (SCHEMAS.parent / ".github/workflows/native-qualification.yml").read_text(encoding="utf-8")
-    assert "python scripts/qualify_native_build.py --engine docker --offline-rebuild" in workflow
+    assert "python tests/containers/qualify_native_build.py --engine docker --offline-rebuild" in workflow
     assert "--enablerepo=powertools --quiet check-update" in workflow
 
 

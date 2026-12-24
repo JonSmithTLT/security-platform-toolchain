@@ -5,7 +5,7 @@ set -euo pipefail
 umask 077
 image=${1:?Give the reader image}
 root=$(cd "$(dirname "$0")/../.." && pwd)
-fixture="$root/examples/global-struct-fixture"
+fixture="$root/tests/fixtures/global-struct"
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 mkdir "$work/out"

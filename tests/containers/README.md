@@ -1,0 +1,25 @@
+# Checks in the real images
+
+These start containers and compare the answers with known right ones. CI runs
+them when an image or its check changes, and [every night](../../docs/ci.md#nightly-qualification),
+except the ones marked "by hand". The workflows in `.github/workflows/` and the
+`qualify-*` scripts in `.github/ci/` build the images first and start these
+files with the right arguments. The checks of `scanners`, and most of those of
+`ghidra-reader`, are in the `qualify-*` scripts themselves.
+
+| File | What it checks |
+|---|---|
+| `qualify_native.py`, `qualify_native_build.py` | `native-rocky8`: presets, reports, a project's own build, a rebuild without a network |
+| `qualify_qa.py` | `qa-native` and `qa-protocol`: every planted bug is found, sorted and replayed |
+| `qualify_chain.py` | A build goes through `native-rocky8`, `qa-native` and the file jobs, and so does a job of `qa-protocol` |
+| `qualify_research_chain.py` | One program goes through build, crash, Ghidra, search and source |
+| `qualify_mcp_servers.py` | The always-running search servers: each tool, several clients, a restart |
+| `check_shared_reader.py`, `check_stdio_reader.py` | The Ghidra tools, on the always-running server and started by one agent |
+| `qualify_file_jobs.py` | The file jobs, in `spt-search` |
+| `qualify_frontend.py` | A React app is built and opened in a browser, without a network |
+| `functional-smoke/` | [The scanners and file jobs together](functional-smoke/README.md): `make functional-smoke`, by hand |
+| `frontend-npm-smoke.sh` | The packages in the frontend image install and load: `make frontend-npm-smoke`, by hand |
+| `trace_bench.py` | Builds and scores the [trace questions](../fixtures/trace-bench/README.md). By hand |
+| `every_tool.py`, `local_session.py` | Parts of the checks above: the questions for each search tool, and a client for the Ghidra reader |
+| `export_sample.py`, `source_sample.py` | Make the small exports and the Git history that the checks and tests read |
+| `__init__.py` | Lets these files and the tests import each other |

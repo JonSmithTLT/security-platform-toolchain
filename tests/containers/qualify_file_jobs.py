@@ -15,7 +15,7 @@ import subprocess
 from pathlib import Path
 
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 # Copy only what the file jobs load in a checkout. Never mount the checkout itself.
 FILES = ("scripts/file_jobs.py", "scripts/spt", "catalog/file-jobs.json",
          "common/emit-job-report.py", "common/emit-artifact-manifest.py",

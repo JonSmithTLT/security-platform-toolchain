@@ -5,7 +5,7 @@ set -euo pipefail
 
 FETCH_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 FETCH_ROOT_DIR="$(cd "${FETCH_LIB_DIR}/../.." && pwd)"
-source "${FETCH_ROOT_DIR}/scripts/artifact-cache.sh"
+source "${FETCH_ROOT_DIR}/data-bundles/fetch/artifact-cache.sh"
 
 log() {
     printf '==> %s\n' "$*"

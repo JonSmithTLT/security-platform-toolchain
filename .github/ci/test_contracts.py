@@ -75,11 +75,11 @@ def test_rejects_empty_job_id(tmp_path):
 
 
 def test_normalizer_fixtures_and_sarif():
-    fixtures = ROOT / "examples/normalizer-fixtures"
+    fixtures = ROOT / "tests/fixtures/normalizers"
     expected = {p.name for p in fixtures.iterdir() if p.is_dir()}
     assert {"gitleaks", "osv", "semgrep", "trufflehog"} <= expected
     result = subprocess.run(
-        [sys.executable, str(ROOT / "scripts/test-normalizer-fixtures.py")],
+        [sys.executable, str(ROOT / "tests/normalizer_fixtures.py")],
         cwd=ROOT, check=True, capture_output=True, text=True, timeout=30,
     )
     passed = [line.removeprefix("PASS ") for line in result.stdout.splitlines()
@@ -124,7 +124,7 @@ BUILDS = {
     "scanners": ["tools-base/Dockerfile", "scanners/Dockerfile"],
     "frontend": ["frontend-node-toolchain/Dockerfile", "frontend-browser/Dockerfile"],
 }
-SCRIPT = re.compile(r"(?:\.github/ci|scripts|mcp-servers)/[\w.-]+\.(?:sh|py)")
+SCRIPT = re.compile(r"(?:\.github/ci|scripts|tests/containers|mcp-servers)/[\w.-]+\.(?:sh|py)")
 
 
 def named_files(text, folder, tracked):
@@ -139,7 +139,10 @@ def named_files(text, folder, tracked):
                 found |= {one for one in tracked if not one.endswith(".md") and (one == start or one.startswith(start + "/"))}
     for package, names in re.findall(r"^\s*from ([\w.]+) import ([\w, ]+)", text, re.MULTILINE):
         path = package.replace(".", "/")
-        found |= {f"{path}.py", f"{folder}/{path}.py", *(f"{path}/{name.strip()}.py" for name in names.split(","))} & tracked
+        # The checks in the real images import each other as a package below tests/.
+        for start in ("", f"{folder}/", "tests/"):
+            found |= {f"{start}{path}.py", f"{start}{path}/__init__.py", f"{start}{path.rpartition('/')[0]}/__init__.py",
+                      *(f"{start}{path}/{name.strip()}.py" for name in names.split(","))} & tracked
     return found | {f"{folder}/{name}.py" for name in re.findall(r"^\s*import (\w+)", text, re.MULTILINE)} & tracked
 
 

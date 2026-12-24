@@ -9,8 +9,8 @@ from pathlib import Path
 import pytest
 
 from commands import source_mcp, source_search
-from scripts import source_sample as sample
-from scripts.every_tool import lines
+from containers import source_sample as sample
+from containers.every_tool import lines
 
 try:
     from mcp import ClientSession, StdioServerParameters

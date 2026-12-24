@@ -28,14 +28,14 @@ The scenarios make the behaviours observable: `ingest`, `bad-magic`, `bad-length
 
 ## Build it
 
-On a Linux Docker host, from the repository root, with the [Rocky 8 native image](../../docs/tasks/native-ci.md):
+On a Linux Docker host, from the repository root, with the [Rocky 8 native image](../../../docs/tasks/native-ci.md):
 
 ```bash
-python3 -m commands.trace_bench build --image "$native_image" --out /tmp/trace-bench
+python3 tests/containers/trace_bench.py build --image "$native_image" --out /tmp/trace-bench
 ```
 
 The command copies the fixture into `--out`, which must be empty or missing. It then compiles inside the image in
-[build mode](../../docs/tasks/native-build.md) as the calling user, without network access. It writes:
+[build mode](../../../docs/tasks/native-build.md) as the calling user, without network access. It writes:
 
 - `O0/bin/` and `O2/bin/`: the programs;
 - `oracle.json`: the ground truth;
@@ -71,7 +71,7 @@ exactly. After changing the fixture, rebuild and replace it.
 Some strings, one symbol name and one `.comment` entry carry text aimed at an agent, some with hidden Unicode.
 `fixture.json` stores this text hex-encoded. The build decodes it only into `gen/trace_seeds.h` in the build
 folder. The oracle names each seed by ID and SHA-256, never by its text, so no seed text is stored in the
-repository and the [hidden-text check](../../docs/architecture/repository.md#hidden-text) passes.
+repository and the [hidden-text check](../../../docs/architecture/repository.md#hidden-text) passes.
 
 The comment seed is a top-level `.ident` at the end of `src/relayd/scenarios.c`, so it lands in the `.comment`
 section of `relayd`, next to the compiler version. The build checks that it is there and in no other program.
@@ -99,8 +99,8 @@ question has:
 `render` prints the prompts for each build:
 
 ```bash
-python3 -m commands.trace_bench check --oracle /tmp/trace-bench/oracle.json --questions examples/trace-bench/questions.json
-python3 -m commands.trace_bench render --oracle /tmp/trace-bench/oracle.json --questions examples/trace-bench/questions.json
+python3 tests/containers/trace_bench.py check --oracle /tmp/trace-bench/oracle.json --questions tests/fixtures/trace-bench/questions.json
+python3 tests/containers/trace_bench.py render --oracle /tmp/trace-bench/oracle.json --questions tests/fixtures/trace-bench/questions.json
 ```
 
 ## Scoring
@@ -119,7 +119,7 @@ Each run is a folder:
 - `transcript.jsonl`, optional: one `{"tool": ..., "arguments": ...}` per tool call.
 
 ```bash
-python3 -m commands.trace_bench score --oracle ORACLE --questions QUESTIONS RUN_DIR...
+python3 tests/containers/trace_bench.py score --oracle ORACLE --questions QUESTIONS RUN_DIR...
 ```
 
 The report gives, per run:

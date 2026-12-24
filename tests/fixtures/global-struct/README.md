@@ -38,8 +38,8 @@ be scored once it writes that shape.
 ## Build
 
 ```sh
-python3 examples/global-struct-fixture/build.py /path/to/new/dir   # CC and STRIP may be set
-python3 examples/global-struct-fixture/oracle.py /path/to/new/dir   # needs readelf and objdump
+python3 tests/fixtures/global-struct/build.py /path/to/new/dir   # CC and STRIP may be set
+python3 tests/fixtures/global-struct/oracle.py /path/to/new/dir   # needs readelf and objdump
 ```
 
 `build.py` writes four x86-64 ELF executables, all non-PIE:
@@ -110,8 +110,8 @@ the machine code reads and rewrites its storage unit; the scorer accepts either.
 ## Score an export
 
 ```sh
-python3 examples/global-struct-fixture/score.py DIR/oracle-o2.json export.jsonl
-python3 examples/global-struct-fixture/score.py DIR/oracle-o2.json --write-reference ref.jsonl
+python3 tests/fixtures/global-struct/score.py DIR/oracle-o2.json export.jsonl
+python3 tests/fixtures/global-struct/score.py DIR/oracle-o2.json --write-reference ref.jsonl
 ```
 
 The expected export shape and the matching rules are at the top of `score.py`. In short:
@@ -165,7 +165,7 @@ and accesses of an untyped export are not scored.
   list of what to excuse, not a binary-level access trace; there is no dynamic memory trace.
 - Not in the program: block copies of a struct (and so no `cover` access kind), a function
   reached only through a function-pointer table, and an initializer the compiler turns into
-  merged stores. The only data reference is `gs_active`. The [reader fixtures](../reader-fixtures/README.md)
+  merged stores. The only data reference is `gs_active`. The [reader fixtures](../reader-programs/README.md)
   have struct copies, a merged store and helpers that take a nested struct.
 - An untyped export (of `gsfix-o2.sym`) is scored on its headers only.
 - No PIE or shared-library variant, no C++ or vtables, and no DWARF 5 build.

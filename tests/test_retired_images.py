@@ -186,7 +186,7 @@ def test_the_check_sees_each_kind_of_use(path, text):
     "- images/qa-protocol/Dockerfile",
     "results/protocol-fuzzing/normalized/protocol-campaign.json",
     "results/fuzzing/normalized/crashes.json",
-    "--input examples/normalizer-fixtures/semgrep/raw/semgrep.json",
+    "--input tests/fixtures/normalizers/semgrep/raw/semgrep.json",
     "https://github.com/bethington/ghidra-mcp",
     "https://github.com/JonSmithTLT/security-platform-toolchain/blob/v0.1.2/images/ghidra-base/Dockerfile#L12-L31",
     "results/crash-triage/normalized/crash-triage.json",

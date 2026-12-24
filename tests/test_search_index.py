@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from commands import program_search, search_index, search_jobs  # noqa: E402
-from scripts.export_sample import STATION, export, function, text  # noqa: E402
+from containers.export_sample import STATION, export, function, text  # noqa: E402
 
 @pytest.fixture
 def index(tmp_path):

@@ -13,7 +13,7 @@ import pytest
 from jsonschema import Draft7Validator
 
 from commands import source_git, source_mcp, source_search, source_trace
-from scripts import source_sample as sample
+from containers import source_sample as sample
 
 
 class Registry:

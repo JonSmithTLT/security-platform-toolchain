@@ -16,7 +16,7 @@ import pytest
 from jsonschema import Draft7Validator
 
 from commands import search_http, search_index, search_jobs
-from scripts.export_sample import export
+from containers.export_sample import export
 from tests.test_search_index import damage
 
 ROOT = Path(__file__).resolve().parents[1]
