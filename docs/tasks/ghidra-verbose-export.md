@@ -28,13 +28,25 @@ work=$(mktemp -d)
 mkdir "$work/sample" "$work/out"
 cp temperature "$work/sample/temperature"
 "${local_run[@]}" -v "$work/sample:/sample:ro,Z" -v "$work/out:/artifacts:rw,Z" \
-  "$image" export-verbose /sample/temperature --output /artifacts/temperature \
-  > "$work/result.json" 2> "$work/progress.jsonl"
-cat "$work/result.json"
+  "$image" export-verbose /sample/temperature --output /artifacts/temperature
 ```
 
-On success `status` is `ok` and `result.state` is `complete`. The result
-gives the manifest SHA-256 and the counts. Analysis and decompilation of a
+You see what the reader does, a progress line every 5 seconds at first and
+less often later, and a table of what the export has at the end:
+
+```text
+Exporting. You can stop with Ctrl+C and go on later with the same command and --resume.
+  2:30  1,234 of 5,000 functions (24%)
+```
+
+**A program, such as a dashboard, starts it with `--json`.** Then stdout has
+the result as one line of JSON, and stderr has the
+[heartbeat](#heartbeat) as JSON lines. On success `status` is `ok` and
+`result.state` is `complete`, with the manifest SHA-256 and the counts. On an
+error `error.code` has one of the [codes](#errors) below. The exit code is 0
+only for a complete export, with or without `--json`.
+
+Analysis and decompilation of a
 large program need memory and disk space. The analyzed program is kept in
 the export directory until the export is complete, so give `--output`
 room for it. The staged binary goes to `/tmp`; pass `--scratch-dir` on a
@@ -54,6 +66,7 @@ disk mount for a large binary.
 | `--heap-mb` | 2048 | Java memory in MiB, 512 to 131072. Raise it for a large program. |
 | `--backend-log` | none | With `--repository`: a new private file for Ghidra's raw output during the copy. It can name the server and the account. A resume that needs no copy makes no file. |
 | `--resume` | off | Continue the export in `--output`. |
+| `--json` | off | For a program: print the result and the progress as JSON. |
 | `--stall-function NAME` | none | For tests only. Hold this function until its time limit. |
 
 There is no limit on the number of functions or records. Records go to
@@ -69,7 +82,7 @@ revision. Then name them in place of the file:
 out=$(mktemp -d)
 "${reader[@]}" -v "$out:/artifacts:rw,Z" "$image" export-verbose \
   --repository Weather --path /products/v1/temperature --revision 4 \
-  --output /artifacts/temperature > "$out/result.json" 2> "$out/progress.jsonl"
+  --output /artifacts/temperature
 ```
 
 The reader copies that one saved revision into `project/` in the export
@@ -380,7 +393,8 @@ with `TIME_LIMIT`. Run the same command with `--resume` to continue.
 ## Heartbeat
 
 Every `--heartbeat-seconds` the reader rewrites `heartbeat.json` and
-prints the same JSON line to stderr. `phase` is `analysis` during import
+with `--json` prints the same JSON line to stderr. Without `--json` it looks at the
+progress at least every 5 seconds. `phase` is `analysis` during import
 and analysis, or `copy` during the copy from a server, then `export`, then `checking` while the reader checks
 every record, and finally `finished`, `stopped` or `failed`. During
 `export`, `progress` gives the items done and the totals per kind, and

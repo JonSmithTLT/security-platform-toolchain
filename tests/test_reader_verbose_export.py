@@ -329,7 +329,7 @@ def args(env, name="export", **overrides):
     values = dict(file=env.binary, output=env.tmp / name, resume=False, kinds="all", function_seconds=120.0,
                   total_seconds=ve.DEFAULT_TOTAL_SECONDS, checkpoint_every=2, heartbeat_seconds=30, part_mib=64,
                   analysis_seconds=3600, max_file_mib=128, max_cpu=2, no_analysis=False,
-                  scratch_dir=env.tmp / "scratch", stall_function=None, heap_mb=None, backend_log=None, repository=None, path=None,
+                  scratch_dir=env.tmp / "scratch", stall_function=None, heap_mb=None, backend_log=None, repository=None, path=None, json=True,
                   revision=None)
     values.update(overrides)
     return SimpleNamespace(**values)
@@ -1030,8 +1030,63 @@ def test_cli_reports_a_fixed_error(monkeypatch, capsys):
         raise ve.ExportError("CHECKPOINT_MISMATCH", "checkpoint is for a different program")
 
     monkeypatch.setattr(ve, "execute", refuse)
-    monkeypatch.setattr("sys.argv", ["reader", "export-verbose", "/sample/x", "--output", "/artifacts/x", "--resume"])
+    monkeypatch.setattr("sys.argv", ["reader", "export-verbose", "/sample/x", "--output", "/artifacts/x", "--resume", "--json"])
     assert cli.main() == 1
     output = json.loads(capsys.readouterr().out)
     assert output == {"status": "error", "result": None,
                       "error": {"code": "CHECKPOINT_MISMATCH", "message": "checkpoint is for a different program"}}
+
+
+def watched(monkeypatch, capfd, env, *more, name="export"):
+    """Run the command as a person does. Return the exit code, stdout and the lines of stderr."""
+    monkeypatch.setattr("sys.argv", ["reader", "export-verbose", str(env.binary), "--output", str(env.tmp / name),
+                                     "--scratch-dir", str(env.tmp / "scratch"), "--checkpoint-every", "2", *more])
+    monkeypatch.setenv("HOME", "/")
+    code = cli.main()
+    out, err = capfd.readouterr()
+    return code, out, err.splitlines()
+
+
+def test_a_person_gets_a_line_for_each_phase_and_a_table(env, monkeypatch, capfd):
+    code, out, lines = watched(monkeypatch, capfd, env)
+    assert code == 0 and lines == [
+        "Ghidra analyzes sample. A large program can take hours. The limit is 6:00:00.",
+        "Exporting. You can stop with Ctrl+C and go on later with the same command and --resume.",
+        "Checking every record."]
+    manifest = json.loads((env.tmp / "export/manifest.json").read_bytes())
+    rows = {line[:line.index("  ")]: line.split()[-3:] for line in out.splitlines()[2:] if "  " in line}
+    assert out.startswith("Exported sample in 0:0") and "{" not in out and str(env.tmp / "export") in out
+    for kind, count in manifest["counts"].items():
+        assert rows[ve.NAMES[kind].capitalize()] == [str(count[key]) for key in ("total", "timed_out", "error")]
+    for part in manifest["derived"]:
+        assert ve.NAMES[part["kind"]].capitalize() in rows
+
+
+def test_a_program_gets_json_as_before(env, monkeypatch, capfd):
+    code, out, lines = watched(monkeypatch, capfd, env, "--json")
+    assert code == 0 and json.loads(out)["result"]["state"] == "complete"
+    assert [json.loads(line)["phase"] for line in lines][-1] == "finished"
+
+
+def test_a_person_reads_why_an_export_failed(env, monkeypatch, capfd):
+    (env.tmp / "export").mkdir()
+    code, out, lines = watched(monkeypatch, capfd, env)
+    assert (code, out) == (1, "") and lines == [
+        "The export did not finish. TARGET_EXISTS: --output already exists; use --resume or a new name"]
+
+
+def test_progress_comes_often_at_first_and_shows_no_control_characters(capfd):
+    screen = ve.Screen(args(SimpleNamespace(binary=Path("a\x1b[2Jb"), tmp=Path("/x"))))
+    progress = {"kind": "function", "done": {"function": 1234}, "totals": {"function": 5000}, "timed_out_this_run": 2,
+                "errors_this_run": 0, "current": {"id": "function:1", "name": "evil\x1b[31m\n", "elapsed_ms": 45000}}
+    for elapsed in range(0, 4000):
+        screen.show({"phase": "export" if elapsed else "analysis", "elapsed_seconds": elapsed, "progress": progress})
+    lines = capfd.readouterr().err.splitlines()
+    assert lines[2] == "  0:06  1,234 of 5,000 functions (24%), evil\\u{1b}[31m  takes 0:45 so far, 2 timed out"
+    assert lines[3].startswith("  0:11 ") and 130 < len(lines) < 145 and "\x1b" not in "".join(lines)
+    screen.show({"phase": "checking", "elapsed_seconds": 5000, "progress": {"checked": 0, "records": None}})
+    screen.show({"phase": "checking", "elapsed_seconds": 5005, "progress": {"checked": 10, "records": 2000}})
+    screen.show({"phase": "checking", "elapsed_seconds": 5400, "progress": {"checked": 2000, "records": 2000}})
+    assert capfd.readouterr().err.splitlines() == [
+        "Checking every record.", "  1:23:25  10 of 2,000 records",
+        "  1:30:00  all records are good, listing who uses which field"]

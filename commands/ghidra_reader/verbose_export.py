@@ -33,6 +33,7 @@ from jsonschema import Draft7Validator
 
 from . import config as server_config
 from . import global_access, local_batch, local_mcp, local_project, pointer_access, profile, routes, runtime
+from .research import escape
 
 
 FORMAT = "spt.ghidra-verbose/1-draft"
@@ -133,6 +134,9 @@ def arguments(commands) -> None:
                         help="with --repository: new private file for Ghidra's raw output during the copy")
     export.add_argument("--no-analysis", action="store_true", help="skip automatic analysis")
     export.add_argument("--scratch-dir", type=Path, default=Path("/tmp"), help="local scratch directory")
+    export.add_argument("--json", action="store_true",
+                        help="for a program: print the result as one line of JSON and the progress as JSON lines, "
+                             "not as text")
     export.add_argument("--stall-function", default=None,
                         help="testing only: hold this function until its time limit to check the timeout path")
 
@@ -405,7 +409,7 @@ def script_config(*, output: Path, status: Path, kinds, args, deadline_ms: int, 
         "function_ms": max(1, int(round(args.function_seconds * 1000))),
         "deadline_ms": deadline_ms,
         "checkpoint_every": args.checkpoint_every,
-        "heartbeat_ms": args.heartbeat_seconds * 1000,
+        "heartbeat_ms": beat_seconds(args) * 1000,
         "part_bytes": args.part_mib * 1024 * 1024,
         "stall_function": args.stall_function or "",
         "identity": canonical(expected).decode("ascii"),
@@ -439,6 +443,120 @@ def _read_json(path: Path, limit: int = 1 << 20):
         return None
 
 
+# What a person calls the records of each kind.
+NAMES = {"memory": "memory records", "data_type": "types", "string": "strings", "global": "globals",
+         "global_fields": "globals with fields", "function": "functions", "global_access": "uses of global fields",
+         "pointer_access": "uses behind global pointers"}
+
+
+def clock(seconds: float) -> str:
+    """A duration for a person: 0:05, 12:30 or 1:02:03."""
+    minutes, rest = divmod(int(seconds), 60)
+    hours, minutes = divmod(minutes, 60)
+    return f"{hours}:{minutes:02d}:{rest:02d}" if hours else f"{minutes}:{rest:02d}"
+
+
+def say(text: str) -> None:
+    """Print one line to stderr. If nobody reads it any more, the export goes on."""
+    with suppress(OSError):
+        os.write(2, text.encode("utf-8", "backslashreplace") + b"\n")
+
+
+def shown(name: str) -> str:
+    """A name from the program, safe for a terminal."""
+    name = escape(name).replace("\n", " ").replace("\t", " ")
+    return name if len(name) <= 60 else name[:57] + "..."
+
+
+class Screen:
+    """Tells the person who waits what the export does: a line for each phase, then one now and then."""
+
+    # The longest time between two looks at the progress.
+    SECONDS = 5
+
+    def __init__(self, args):
+        what = shown(args.path or (args.file.name if args.file else "the program"))
+        self.starts = {
+            "copy": f"Copying revision {args.revision} of {what} from the Ghidra Server.",
+            "analysis": f"Ghidra reads {what}." if args.no_analysis else
+                        f"Ghidra analyzes {what}. A large program can take hours. The limit is {clock(args.analysis_seconds)}.",
+            "export": "Exporting. You can stop with Ctrl+C and go on later with the same command and --resume.",
+            "checking": "Checking every record.",
+        }
+        self.phase, self.next = None, 0.0
+
+    def show(self, beat: dict) -> None:
+        phase, elapsed = beat["phase"], beat["elapsed_seconds"]
+        if phase not in self.starts:
+            return
+        if phase != self.phase:
+            self.phase, self.next = phase, elapsed + self.SECONDS
+            say(self.starts[phase])
+        elif elapsed >= self.next:
+            # More often at first, when it can look as if nothing happens.
+            self.next = elapsed + (self.SECONDS if elapsed < 60 else 30 if elapsed < 3600 else 300)
+            say(f"  {clock(elapsed)}  {self.text(phase, beat['progress'])}")
+
+    @staticmethod
+    def text(phase: str, progress) -> str:
+        if phase == "checking" and progress and progress["records"] is not None:
+            if progress["checked"] == progress["records"]:
+                return "all records are good, listing who uses which field"
+            return f"{progress['checked']:,} of {progress['records']:,} records"
+        if phase == "export" and progress and progress.get("kind") in progress.get("totals", {}):
+            kind = progress["kind"]
+            done, total = progress["done"].get(kind, 0), progress["totals"][kind]
+            parts = [f"{done:,} of {total:,} {NAMES.get(kind, kind)}" + (f" ({100 * done // total}%)" if total else "")]
+            current = progress.get("current")
+            if current and current["elapsed_ms"] >= 5000:
+                parts.append(f"{shown(current['name'] or current['id'])} takes {clock(current['elapsed_ms'] / 1000)} so far")
+            for key, word in (("timed_out_this_run", "timed out"), ("errors_this_run", "failed")):
+                if progress.get(key):
+                    parts.append(f"{progress[key]:,} {word}")
+            return ", ".join(parts)
+        return "still at work"
+
+
+# Set while a person watches. None: the progress goes to a program, as JSON lines.
+SCREEN: Screen | None = None
+
+
+def beat_seconds(args) -> int:
+    return args.heartbeat_seconds if SCREEN is None else min(args.heartbeat_seconds, SCREEN.SECONDS)
+
+
+def summary(result: dict) -> str:
+    """The end of an export for a person. manifest.json has all of it and more."""
+    output = Path(result["output"])
+    manifest = json.loads((output / "manifest.json").read_bytes())
+    source, runs = manifest["source"], result["runs"]
+    took = clock(json.loads((output / "heartbeat.json").read_bytes())["elapsed_seconds"])
+    lines = [f"Exported {shown(manifest['program']['file_name'])}" + (f", revision {source['revision']}" if source else "")
+             + (f" in {runs} runs. The last one took {took}." if runs > 1 else f" in {took}."), ""]
+    rows = [("", "Records", "Timed out", "Failed")]
+    rows += [(NAMES[kind].capitalize(), *(f"{count[key]:,}" for key in ("total", "timed_out", "error")))
+             for kind in reversed(ORDER) if (count := result["counts"].get(kind))]
+    rows += [(NAMES[part["kind"]].capitalize(), f"{part['records']:,}", "", "") for part in manifest["derived"]]
+    widths = [max(len(row[at]) for row in rows) for at in range(4)]
+    for at, row in enumerate(rows):
+        lines.append("  ".join([row[0].ljust(widths[0]), *(cell.rjust(width) for cell, width in zip(row[1:], widths[1:]))]).rstrip())
+        if at == 0:
+            lines.append("  ".join("-" * width for width in widths))
+    lines.append("")
+    for key, text in (("timeouts", "Ran out of time"), ("errors", "Failed")):
+        if names := [shown(item["name"] or item["id"]) for item in manifest[key][:5]]:
+            more = len(manifest[key]) - len(names)
+            lines.append(f"{text}: {', '.join(names)}" + (f" and {more:,} more." if more else "."))
+    if result["decompile_errors"]:
+        lines.append(f"Without decompiled C: {result['decompile_errors']:,} functions. Their instructions are in the export.")
+    if result["analysis_timed_out"]:
+        lines.append("Ghidra's analysis was cut at --analysis-seconds, so functions and types can be missing.")
+    for failed in manifest["derived_errors"]:
+        lines.append(f"Missing: {NAMES.get(failed['kind'], 'the functions that Ghidra leaves out')}, because that step failed.")
+    lines.append(f"The export is in {output}. Its manifest.json has these numbers, every item that failed and the checksums.")
+    return "\n".join(lines)
+
+
 def heartbeat(output: Path, phase: str, run_started: str, started: float, *, progress=None,
               emit: bool = True) -> dict:
     if progress is None and phase not in ("analysis", "copy"):
@@ -452,7 +570,9 @@ def heartbeat(output: Path, phase: str, run_started: str, started: float, *, pro
         "progress": progress,
     }
     _replace(output / "heartbeat.json", canonical(beat) + b"\n")
-    if emit:
+    if emit and SCREEN is not None:
+        SCREEN.show(beat)
+    elif emit:
         os.write(2, canonical(beat) + b"\n")
     return beat
 
@@ -774,7 +894,7 @@ def _import_and_analyze(args, target: Path, *, env: dict, root: Path, project: P
                 "-scriptPath", str(root / "scripts"), "-postScript", SCRIPT.name, str(config)]
     heartbeat(output, "analysis", run_started, started)
     code = _run_ghidra(command, env, root, log, output=output, phase="analysis", run_started=run_started,
-                       started=started, heartbeat_seconds=args.heartbeat_seconds,
+                       started=started, heartbeat_seconds=beat_seconds(args),
                        hard_deadline=time.monotonic() + args.analysis_seconds + ANALYSIS_GRACE_SECONDS,
                        late=ExportError("TIME_LIMIT", "import and analysis ran far past --analysis-seconds; "
                                                       "rerun with --resume to analyze again"))
@@ -810,7 +930,7 @@ def _copy_from_server(args, settings, *, env: dict, root: Path, project: Path, o
     except OSError:
         raise ExportError("OUTPUT_UNWRITABLE", LOG_UNWRITABLE) from None
     code = _run_ghidra(command, env, root, log, output=output, phase="copy", run_started=run_started,
-                       started=started, heartbeat_seconds=args.heartbeat_seconds,
+                       started=started, heartbeat_seconds=beat_seconds(args),
                        hard_deadline=time.monotonic() + COPY_SECONDS,
                        late=ExportError("TIME_LIMIT", "the copy from the server took more than six hours; "
                                                       "rerun with --resume to copy again"))
@@ -904,7 +1024,7 @@ def _run_locked(args, *, root: Path, target: Path | None, settings, output: Path
         (output / FOUND).unlink()
     heartbeat(output, "export", run_started, started)
     _run_ghidra(command, env, root, log, output=output, phase="export", run_started=run_started,
-                started=started, heartbeat_seconds=args.heartbeat_seconds,
+                started=started, heartbeat_seconds=beat_seconds(args),
                 hard_deadline=step + args.total_seconds + args.function_seconds + STOP_GRACE_SECONDS,
                 late=ExportError("TIME_LIMIT", "the run passed its time limit; rerun with --resume to continue"))
     outcome = _outcome(status)
@@ -936,12 +1056,14 @@ def _finish(output: Path, args, *, expected: dict, options: dict, program: dict,
 
     beat({"checked": 0, "records": None})
     result = finalize(output, expected=expected, options=options, program=program, beat=beat,
-                      beat_seconds=args.heartbeat_seconds)
+                      beat_seconds=beat_seconds(args))
     heartbeat(output, "finished", run_started, started)
     return result
 
 
 def execute(args) -> dict:
+    global SCREEN
+    SCREEN = None if args.json else Screen(args)
     try:
         return run(args)
     except (ExportError, local_mcp.LocalMcpError):

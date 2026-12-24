@@ -155,7 +155,7 @@ jq -e '.error.code == "batch_failed" and (.error.message | contains("script fail
 echo "Checking the experimental verbose export, its per-function time limit, and kill and resume"
 mkdir -m 700 "$work/verbose"
 verbose_run=("${runner[@]}" --user "$operator" "${mount[@]}" -v "$work/verbose:/artifacts:rw,Z")
-verbose=("$image" export-verbose /sample/temperature --kinds functions)
+verbose=("$image" export-verbose /sample/temperature --kinds functions --json)
 verbose_failed() {
     cat "$work/$1.json" >&2 || true
     tail -n 80 "$work/verbose/$2/logs/analyzeHeadless.log" >&2 || true
