@@ -301,7 +301,7 @@ async def search(client, http):
     found, record = await links("readSensorValue", "function")
     assert found == {("source_function", "src/gauge.c:11", "likely")}, record
     # The short answer has a name for each function, and the field has every call.
-    assert (record["callers"], record["callees"]) == (["station_report 00101100"], ["read_register 00101500"]), record
+    assert (record["callers"], record["callees"]) == (["station_report 00101100 (2 times)"], ["read_register 00101500"]), record
     evidence = (await hits("readSensorValue", kind="function"))[0]["evidence"]
     for field, rows in (("callers", CALLERS), ("callees", CALLEES)):
         assert (await ask("get_evidence", evidence=evidence, field=field))["record"] == {field: rows}, field

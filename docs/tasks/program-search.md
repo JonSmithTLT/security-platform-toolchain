@@ -50,7 +50,7 @@ needed to read C.
 |---|---|
 | `collection_status` | The programs, repositories and documents with their revision, digest or commit, what is missing from each, and imports that run or failed |
 | `search` | The best records from each side in turn, with where they are, up to three lines that match, and up to three links |
-| `get_evidence` | One record: the decompiled C with its strings, the names of its callers and callees and up to five links, or the lines of the file. `omitted` names every other field, such as constants, parameters and instructions, and `field` reads one of them, or every call site in `callers` |
+| `get_evidence` | One record: the decompiled C with its strings, the names of its callers and callees with how often they call and up to five links, or the lines of the file. `omitted` names every other field, such as constants, parameters and instructions, and `field` reads one of them, or every call site in `callers` |
 
 What a query finds:
 

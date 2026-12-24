@@ -40,7 +40,7 @@ DESCRIPTIONS = {
         "search_source is quicker. Every word must match; matched is any_word when no record has them all, and incomplete "
         "means that not all matches can be listed. Open the evidence before you rely on a hit."),
     EVIDENCE: (
-        "Open one hit or link: the decompiled code with strings, callers and callees as \"name address\", or the lines "
+        "Open one hit or link: the decompiled code with strings, callers and callees as \"name address\" and how often, or the lines "
         "of a file, the first of which is line first, with its links. "
         "certainty is strong when two independent things agree, likely when one does and nothing else fits as well, and possible "
         "when others fit too or something speaks against it: compare both sides before you use that one. links_total counts all links. Nothing proves that a program was built "

@@ -18,6 +18,7 @@ import stat
 import threading
 import time
 import zlib
+from collections import Counter
 from pathlib import Path
 
 from commands import search_links, search_text
@@ -770,7 +771,8 @@ def _brief(parts):
     for key, name, function, place in (("callers", "name", "function", "call_site"), ("callees", "name", "target", "call_site"),
                                        ("references", "function_name", "function", "from")):
         if isinstance(short.get(key), list):
-            short[key] = list(dict.fromkeys(_who(row, name, function, place) for row in short[key]))
+            lines = Counter(_who(row, name, function, place) for row in short[key])
+            short[key] = [f"{line} ({count} times)" if count > 1 else line for line, count in lines.items()]
     if "strings" in short:
         short["strings"] = list(dict.fromkeys(row["value"] if isinstance(row, dict) else row for row in short["strings"]))
     links = parts["links"]

@@ -614,7 +614,7 @@ def test_the_short_answer_for_agents_names_what_it_leaves_out(tmp_path):
     short, whole = (search_index.evidence(index, hit["evidence"], brief=brief) for brief in (True, False))
     record = short["record"]
     # An empty list of callers is an answer. Other empty fields say nothing.
-    assert record["callees"] == ["step 00200000"] and record["callers"] == [] and record["no_return"] is True and "is_inline" not in record
+    assert record["callees"] == ["step 00200000 (3 times)"] and record["callers"] == [] and record["no_return"] is True and "is_inline" not in record
     assert record["comments"]["function"] == "Runs it." and record["decompiled.c"] == whole["record"]["decompiled.c"]
     assert short["omitted"]["constants"] and "constants" not in record
     # Nothing that says something goes missing without a name, and each name can be read.
