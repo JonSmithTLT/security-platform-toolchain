@@ -54,7 +54,9 @@ TYPE = {"name": "int", "path": "/int", "size": 4}
 GLOBAL = {"format": export_sample.STATION[0]["format"], "kind": "global", "id": "global:00103000", "name": "g_stats", "status": "complete",
           "address": "00103000", "namespace": "Global", "label": "g_stats", "length": 4, "value": None, "data_type": TYPE, "comments": {}, "references": []}
 # The repository meter defines this one twice.
-RECORDS = [*export_sample.STATION, export_sample.function("meter_report", "00101300"), GLOBAL]
+CALLERS = [{"call_site": site, "function": "00101100", "name": "station_report"} for site in ("00101104", "00101110")]
+CALLEES = [{"call_site": "00101008", "is_external": False, "is_thunk": False, "name": "read_register", "target": "00101500"}]
+RECORDS = [dict(export_sample.STATION[0], callers=CALLERS, callees=CALLEES), *export_sample.STATION[1:], export_sample.function("meter_report", "00101300"), GLOBAL]
 NOTES = "# Notes\n\n`station_report()` prints the last value.\n"
 
 
@@ -276,14 +278,14 @@ async def search(client, http):
         """The links of a record, first as search shows them and then in full."""
         hit, = [hit for hit in await hits(query, kind=kind) if hit["name"] == query or kind == "document"][:1]
         record = (await ask("get_evidence", evidence=hit["evidence"]))["record"]
-        assert hit["links_total"] == len(record["links"]), (hit, record)
+        assert hit["links_total"] == len(record["links"]) == record.get("links_total", 0), (hit, record)
         assert all(link["because"] for link in record["links"]), record
         return {(link["kind"], link["where"], link["certainty"]) for link in record["links"]}, record
 
     document, both = ("document", "notes.md:1", "likely"), "strong"
     found, report_record = await links("station_report", "function")
     assert found == {("source_function", "src/gauge.c:19", both), document}, report_record
-    assert report_record["entry"] == "00101100" and report_record["strings"][0]["value"] == "sensor lost", report_record
+    assert report_record["address"] == "00101100" and report_record["strings"] == ["sensor lost"], report_record
     found, record = await links("station_report", "source_function")
     assert found == {("function", "00101100", both), document}, record
     assert (record["first"], record["last"], record["text"][2]) == (19, 24, "    if (readSensorValue(3) < last_value)"), record
@@ -292,6 +294,13 @@ async def search(client, http):
     # Only the name agrees.
     found, record = await links("readSensorValue", "function")
     assert found == {("source_function", "src/gauge.c:11", "likely")}, record
+    # The short answer has a name for each function, and the field has every call.
+    assert (record["callers"], record["callees"]) == (["station_report 00101100"], ["read_register 00101500"]), record
+    evidence = (await hits("readSensorValue", kind="function"))[0]["evidence"]
+    for field, rows in (("callers", CALLERS), ("callees", CALLEES)):
+        assert (await ask("get_evidence", evidence=evidence, field=field))["record"] == {field: rows}, field
+    left = (await ask("get_evidence", evidence=evidence))["omitted"]
+    assert {"constants", "disassembly", "parameters"} <= left.keys() and not left.keys() & record.keys(), left
     # Two definitions fit.
     found, record = await links("meter_report", "function")
     assert found == {("source_function", "src/decoy.c:2", "possible"), ("source_function", "src/meter.c:10", "possible")}, record
@@ -313,7 +322,7 @@ async def search(client, http):
     # The same questions without MCP, as a dashboard sends them.
     assert (await http("/v1/status", {}))["collections"]
     assert (await http("/v1/search", {"query": "readSensorValue", "limit": 1}))["hits"][0]["name"] == "readSensorValue"
-    assert (await http("/v1/evidence", {"evidence": evidence}))["record"]["name"] == "station_report"
+    assert (await http("/v1/evidence", {"evidence": evidence}))["record"]["strings"][0]["value"] == "sensor lost"
     job = await http("/v1/import", {"export": "station"})
     assert (await http("/v1/job", {"job": job["job"]}))["state"] in ("queued", "running", "done")
     return done + ", and the five HTTP paths"

@@ -65,7 +65,7 @@ async def look_up(client):
     hit = reply["result"]["hits"][0]
     assert (hit["name"], hit["address"]) == ("readSensorValue", "00101000"), hit
     record = (await client.call_tool("get_evidence", {"evidence": hit["evidence"]})).structuredContent
-    assert record["result"]["record"]["entry"] == "00101000", record
+    assert record["result"]["record"]["address"] == "00101000", record
 
 
 async def recovered(client, work, name, url, before, limit):
