@@ -188,8 +188,6 @@ docker build --network=none --build-arg BASE_IMAGE="$spt/spt-tools-base:latest" 
   libraries that are not in `rebuild/site-repos/packages`.
 - **Newer packages.** The Rocky packages are those of the day of the pack.
 - **The retired images**, such as `protocol-fuzzing` and the Ubuntu ones.
-- **The separate deliveries for saved programs and exact Git search.** The
-  `search` image and the repository have what they do.
 
 ## Make a pack
 
@@ -202,7 +200,7 @@ OSV_ECOSYSTEMS="Rocky Linux,PyPI,npm,OSS-Fuzz" bash data-bundles/fetch/fetch-osv
 make testing-pack
 ```
 
-It builds every image again, writes the pack to `offline-bundles/out/spt-testing-DATE-COMMIT`,
+It builds every image again, writes the pack to `artifacts/testing-pack/spt-testing-DATE-COMMIT`,
 and prints its sizes and the SHA-256 to send separately. Keep about 40 GB free. It takes about 20 minutes.
 Options go in `PACK_ARGS`:
 

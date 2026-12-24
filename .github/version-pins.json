@@ -20,6 +20,12 @@
       "source": {"type": "github", "repo": "anchore/syft"}
     },
     {
+      "name": "gitleaks (scanners)",
+      "file": "images/scanners/Dockerfile",
+      "pattern": "^ARG GITLEAKS_VERSION=(\\S+)$",
+      "source": {"type": "github", "repo": "gitleaks/gitleaks"}
+    },
+    {
       "name": "gitleaks (CI)",
       "file": ".github/ci/check.sh",
       "pattern": "/gitleaks/releases/download/v([^/]+)/",

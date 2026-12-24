@@ -3,7 +3,6 @@
 import re
 from pathlib import Path
 
-import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 TOOLS = "images/tools-base/Dockerfile"
@@ -16,7 +15,7 @@ def instructions(path):
 
 def test_tools_base_has_the_shared_files_and_the_non_root_user():
     lines = instructions(TOOLS)
-    assert sum(line.startswith("COPY common/") for line in lines) == 5
+    assert sum(line.startswith("COPY common/") for line in lines) == 4
     assert "COPY schemas/ /usr/local/share/spt/schemas/" in lines
     assert "groupadd --gid 1001 spt && useradd --uid 1001 --gid spt --shell /bin/bash --create-home spt" in " ".join(lines)
     assert lines[-5:] == ['VOLUME ["/artifacts"]', "WORKDIR /workspace", "USER spt",
@@ -48,9 +47,6 @@ def test_the_scanners_image_builds_and_qualifies_on_the_tools_base():
     makefile = (ROOT / "Makefile").read_text(encoding="utf-8")
     assert re.search(r"^scanners: tools-base ## .*\n\t\$\(DOCKER_BUILD\) --build-arg BASE_IMAGE=\$\(TOOLS_BASE_IMAGE\) ",
                      makefile, re.M)
-    compose = (ROOT / "docker-compose.yml").read_text(encoding="utf-8")
-    service = compose.split("dockerfile: images/scanners/Dockerfile\n", 1)[1].split("\n\n", 1)[0]
-    assert "/spt-tools-base:${TAG:-latest}" in service
     script = (ROOT / ".github/ci/qualify-scanners.sh").read_text(encoding="utf-8")
     assert '-f "$stage/images/tools-base/Dockerfile" -t "$base"' in script and "images/ghidra-reader/" not in script
     workflow = (ROOT / ".github/workflows/scanners-qualification.yml").read_text(encoding="utf-8")

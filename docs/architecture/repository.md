@@ -1,28 +1,45 @@
-# Where a task lives
+# How the repository is arranged
 
-Choose an outcome first. A **task** describes what to run, the evidence it
-produces and how to judge the result. An **image** packages the runtime. One
-image can support several tasks. A shared build layer may have none.
+**Bottom line:** SPT is nine Docker images and the programs in them. An image is
+in `images/`, its programs are in `commands/`, its page is in `docs/images/`, and
+its longer guides are in `docs/tasks/`.
 
-Start with [checking a saved job](../tasks/file-validation.md). The guide checks
-a correct report of a failed job, then a complete job, and shows that a changed
-file fails. An image needs a separate post-transfer check before use.
+## Folders
+
+| Folder | What is in it |
+|---|---|
+| [`images/`](../../images/) | One folder for each image, named after it, with its recipe. [The pages](../images/README.md) say what each one does |
+| [`commands/`](../../commands/) | The programs in the images: native checks, fuzzing, the Ghidra reader, the search servers. `file_jobs/` needs no image |
+| [`common/`](../../common/) | What several images copy: the entrypoint, log helpers, the report and manifest writers |
+| [`schemas/`](../../schemas/) | JSON Schemas of the results |
+| [`mcp-servers/`](../../mcp-servers/) | Setup and Compose file of the [always-running servers](../tasks/mcp-servers.md) for agents |
+| [`agents/`](../../agents/), [`skills/`](../../skills/) | Agents and skills for Claude Code and Codex |
+| [`data-bundles/`](../../data-bundles/README.md) | Scripts that fetch the vulnerability databases and the npm packages |
+| [`requirements/`](../../requirements/) | Pinned Python and npm packages |
+| [`catalog/`](../../catalog/) | The file jobs with their versions, and the versions in the Ghidra reader |
+| [`scripts/`](../../scripts/) | Tools that people start: make a testing pack, build and check an image, check the documentation |
+| [`examples/`](../../examples/) | Small inputs that the guides and tests use |
+| [`tests/`](../../tests/) | Tests that need no image |
+| [`docs/`](../) | A page for each image in `images/`, guides in `tasks/`, rules for contributors in `contributing/` |
+| [`.github/`](../../.github/) | What [CI checks](../ci.md) |
+
+Two commands cover the daily work: `make help` lists what you can build, check
+and pack, and `make test` runs the tests that need no image.
 
 ## Sources of truth
 
 | Question | Source |
 |---|---|
-| Which offline batch tasks have a machine-readable contract? | The [file job catalog](../../catalog/file-jobs.json). For an image task, a definition in `catalog/capabilities/` that follows the [batch task schema](../../schemas/capability.schema.json) |
-| Which guide fits my delivery or session? | [Find the guide for what you have](../tasks/README.md) covers image archives, component deliveries, interactive readers and local application jobs |
+| Which file jobs are there, and in which version? | The [file job catalog](../../catalog/file-jobs.json) |
+| Which guide fits my delivery or session? | [Find the guide for what you have](../tasks/README.md) covers the testing pack, code, programs, reports and file job components |
 | How do I select files and their prerequisites? | [Component setup](../tasks/component-setup.md) and the [launcher](../../scripts/spt) read a delivery catalog. Activation selects verified files. Loading and testing a runtime are separate steps. |
 | Where do I see commands, expected results and recovery steps? | [Task guides](../tasks/) and [sample input](../../examples/) |
 | Which versions should move together? | The [reader profile](../../catalog/versions/ghidra-reader.json) and [how to change it](../contributing/ghidra-reader.md) |
-| What builds and starts the image? | [Make](../../Makefile), [Compose](../../docker-compose.yml) and the Dockerfile and wrapper under [images](../../images/) |
+| What builds and starts the image? | [Make](../../Makefile) and the Dockerfile and wrapper under [images](../../images/) |
 | Which behavior is shared? | [Runtime conventions](../contributing/image-runtime.md), [common helpers](../../common/) and [artifact schemas](../../schemas/) |
 | How can another tool reuse and cite records? | [Draft evidence export](../contributing/evidence-export.md) with a writer and offline verifier |
 | What proves it? | [CI checks](../ci.md), [tests](../../tests/) and the documented checks on the delivered image |
 
-Keep existing wrapper paths and Make targets while adding task definitions.
 A change to a command, version, default, file format or persistent directory
 needs its associated check and guide in the same review. For a breaking
 change include the old and new invocation, data compatibility, migration
@@ -83,107 +100,6 @@ to FILE. Findings name the code point, never the character. Tests make
 planted characters with `chr()`, so no hidden character is stored in the
 repository.
 
-## Find the task list
-
-From the repository root, run `make tool-catalog` with the same `REGISTRY`
-and `TAG` as the transferred images. The [generator](../../scripts/generate-tool-catalog.py)
-uses source files and requires no running images. Under `artifacts/tool-catalog/`
-it writes these views.
-
-- `task-catalog.json` contains explicit `tasks`. Look up each task's `runtime`
-  in `images` to obtain the selected image reference. `images_without_tasks`
-  lists the remaining Dockerfile directories. An entry there makes no claim
-  about usefulness or delivery.
-- `tool-catalog.md` opens with the documented tasks and then lists image hints.
-- `tool-catalog.json` preserves the existing inferred inventory. Its generic
-  examples and mount hints can miss command-specific inputs. Prefer the task
-  definition and guide for an actual run.
-
-No image has a definition now, so `tasks` is empty. The
-[file jobs](../tasks/file-jobs.md) have their own
-[catalog](../../catalog/file-jobs.json).
-
-Paths in task definitions are relative to the repository, except for absolute
-container paths. Generating the catalog does not copy examples, load images
-or change the bundle contents. Keep the matching source snapshot available
-offline to use the linked guides and fixtures.
-
-## Add one offline batch task
-
-1. Pick an ID for the **outcome**. Copy the
-   [sample definition](../../tests/fixtures/task-definition.json)
-   to `catalog/capabilities/<id>.json`. Set the maintainer role, runtime
-   directory name and command as an argument array. Never execute catalog
-   fields as shell code.
-2. Declare inputs, writable output directories, any dedicated state mounts and
-   the non-sensitive settings the example needs. The caller supplies a fresh
-   `JOB_ID` on each run in addition to these settings. Use the paths from the
-   wrapper. Identify output schemas and the checks that establish success.
-   This first schema covers batch commands with networking disabled.
-3. Write `docs/tasks/<id>.md`. Give one reproducible command, prerequisites,
-   the expected result, a plausible failure, and how to recover. Put small
-   redistributable examples under `examples/<id>/`. Provide distinct accepted
-   and rejected inputs. Document how to detect a run that checked nothing.
-4. Point `test` at a test that runs the example and checks its content. Run
-   `python -m pytest -q tests/test_task_catalog.py tests/test_schema_validator_example.py`
-   with the [CI dependencies](../ci.md) and add your new test to the command.
-   Inspect the generated catalog and verify the actual image separately.
-
-Use JSON here so the generator can read the definitions with the Python
-standard library. CI validates the schema and links. A task definition alone
-cannot certify a release or advertise an MCP endpoint.
-
-## Folders
-
-```
-security-platform-toolchain/
-├── Makefile                    # build-all, lint, test, bundle, push
-├── docker-compose.yml          # Compose build and service definitions
-├── catalog/                    # explicit batch tasks and version records
-│
-├── commands/                   # the programs in the images, and the file jobs
-├── scripts/                    # build, pack, release and check scripts, and the spt launcher
-├── tests/                      # tests that need no image
-├── requirements/               # pinned Python and npm packages
-├── data-bundles/               # scripts that fetch vulnerability data
-│
-├── common/                     # shared utilities, copied into tools-base; the others take what they need
-│   ├── entrypoint.sh           # standard signal-safe entrypoint
-│   ├── logging.sh              # structured log helpers (info/warn/error/debug)
-│   ├── emit-job-report.py      # validates & writes job-report.json
-│   └── artifact-layout.md      # on-disk artifact directory specification
-│
-├── schemas/                    # JSON Schema (draft-07)
-│   ├── job-report.schema.json
-│   ├── artifact-manifest.schema.json
-│   └── tool-result.schema.json
-│
-├── images/                     # one folder for each image, named after it, with its recipe
-│   ├── native-rocky8/          # build, test and check C and C++
-│   ├── qa-native/              # fuzz C and C++ code, and study its crashes
-│   ├── qa-protocol/            # fuzz a program over the network
-│   ├── ghidra-reader/          # read programs in Ghidra
-│   ├── search/                 # search servers for agents, always running
-│   ├── scanners/               # secrets, known vulnerabilities and package lists
-│   ├── frontend-node-toolchain/  # Node 22 and the packages for web apps
-│   ├── frontend-browser/       # Chromium and Firefox for Playwright
-│   └── tools-base/             # the Rocky Linux 8.10 base of search and scanners
-│
-├── docs/                       # images/ has a page for each image, tasks/ the guides
-│
-├── mcp-servers/                # setup and Compose file for the always-running MCP servers
-│
-├── examples/
-│   ├── jenkins/Jenkinsfile     # declarative pipeline
-│   ├── cron/run-toolchain.sh   # nightly cron driver
-│   ├── mcp/toolchain.mcp.json  # MCP tool-call manifest
-│   ├── sample-multimodule-project/  # modelled C/C++ build: root image vs build mode
-│   └── docker-compose/         # standalone compose example
-│
-└── offline-bundles/
-    └── README.md               # air-gap bundle create/restore instructions
-```
-
 ## Schemas and results
 
 The scanners, the fuzzing images and the file jobs write their results in
@@ -194,7 +110,6 @@ The scanners, the fuzzing images and the file jobs write their results in
 | `job-report.schema.json` | Top-level run report |
 | `artifact-manifest.schema.json` | File manifest with checksums |
 | `tool-result.schema.json` | Normalised findings |
-| `capability.schema.json` | Definition of an offline batch task |
 | `spt-export.schema.json` | Draft evidence snapshot header and records |
 | `ghidra-verbose-record.schema.json` | Experimental verbose Ghidra export records |
 | `ghidra-global-access.schema.json` | Which functions use which fields of the globals, in a verbose Ghidra export |

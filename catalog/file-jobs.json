@@ -2,7 +2,7 @@
   "format": "spt.file-jobs/1",
   "roles": {
     "reporting": {
-      "version": 2,
+      "version": 3,
       "title": "Validate a job report with six pinned wheels",
       "requires": {},
       "guide": "docs/tasks/reporting-component.md",
@@ -16,10 +16,10 @@
       ]
     },
     "job-output": {
-      "version": 3,
+      "version": 4,
       "title": "Shared file job support only (select a task to run)",
       "requires": {
-        "reporting": 2
+        "reporting": 3
       },
       "guide": "docs/tasks/file-runner.md",
       "files": [
@@ -29,10 +29,10 @@
       ]
     },
     "report-convert": {
-      "version": 3,
+      "version": 4,
       "title": "Convert saved tool reports to JSON and SARIF",
       "requires": {
-        "job-output": 3
+        "job-output": 4
       },
       "guide": "docs/tasks/file-conversion.md",
       "module": "commands/file_jobs/convert.py",
@@ -44,31 +44,11 @@
         "commands/file_jobs/workers/result-normalizers.py"
       ]
     },
-    "documents": {
-      "version": 4,
-      "title": "Export text, build a local index or reopen a cited result",
-      "requires": {
-        "job-output": 3
-      },
-      "guide": "docs/tasks/file-documents.md",
-      "module": "commands/file_jobs/documents.py",
-      "commands": {
-        "export": "intel-ingest",
-        "index": "rag-indexer",
-        "query": "search-documents"
-      },
-      "files": [
-        "commands/file_jobs/workers/intel-ingest.py",
-        "commands/file_jobs/workers/rag-indexer.py",
-        "commands/file_jobs/workers/search-documents.py",
-        "examples/file-jobs/documents.sh"
-      ]
-    },
     "source-diff": {
-      "version": 3,
+      "version": 4,
       "title": "Compare local commits, a worktree or a source-only folder",
       "requires": {
-        "job-output": 3
+        "job-output": 4
       },
       "guide": "docs/tasks/file-diff.md",
       "module": "commands/file_jobs/diff.py",
@@ -79,26 +59,11 @@
         "commands/file_jobs/workers/diff-impact.py"
       ]
     },
-    "qa-checks": {
-      "version": 3,
-      "title": "Run file and text assertions with per-case results",
-      "requires": {
-        "job-output": 3
-      },
-      "guide": "docs/tasks/file-evaluation.md",
-      "module": "commands/file_jobs/evaluate.py",
-      "commands": {
-        "eval": "eval-runner"
-      },
-      "files": [
-        "commands/file_jobs/workers/eval-runner.py"
-      ]
-    },
     "report-directory": {
-      "version": 10,
+      "version": 11,
       "title": "Check a report, a complete job or a smoke fixture",
       "requires": {
-        "job-output": 3
+        "job-output": 4
       },
       "guide": "docs/tasks/file-validation.md",
       "module": "commands/file_jobs/validate.py",
@@ -107,8 +72,6 @@
       },
       "files": [
         "scripts/check_smoke_job.py",
-        "schemas/candidate-correlations.schema.json",
-        "schemas/capability.schema.json",
         "schemas/corpus-summary.schema.json",
         "schemas/crash-triage.schema.json",
         "schemas/crashes.schema.json",
@@ -118,38 +81,17 @@
         "schemas/ghidra-verbose-manifest.schema.json",
         "schemas/ghidra-verbose-record.schema.json",
         "schemas/harness-manifest.schema.json",
-        "schemas/pipeline.schema.json",
-        "schemas/platform-handoff-bundle.schema.json",
         "schemas/protocol-campaign.schema.json",
         "schemas/protocol-replay.schema.json",
         "schemas/replay-result.schema.json",
-        "schemas/spt-export.schema.json",
-        "schemas/vulnerability-enrichments.schema.json"
-      ]
-    },
-    "candidate-lookup": {
-      "version": 3,
-      "title": "Look up package names against a separate dated index",
-      "requires": {
-        "job-output": 3
-      },
-      "guide": "docs/tasks/file-candidates.md",
-      "module": "commands/file_jobs/candidates.py",
-      "commands": {
-        "candidates": "dependency-review"
-      },
-      "files": [
-        "scripts/cve-index-smoke.py",
-        "scripts/candidate_data.py",
-        "docs/tasks/file-candidate-data.md",
-        "examples/file-jobs/dependency-triage.sh"
+        "schemas/spt-export.schema.json"
       ]
     },
     "file-inventory": {
-      "version": 3,
+      "version": 4,
       "title": "Record and verify file sets, sizes and hashes",
       "requires": {
-        "job-output": 3
+        "job-output": 4
       },
       "guide": "docs/tasks/file-inventory.md",
       "module": "commands/file_jobs/inventory.py",

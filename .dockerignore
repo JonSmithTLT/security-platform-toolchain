@@ -5,8 +5,6 @@
 artifacts/
 artifacts-smoke/
 .tmp-smoke/
-offline-bundles/out/
-data-bundles/out/
 data-bundles/sources/frontend-npm/.fetch.*
 data-bundles/sources/python-wheels/.fetch.*
 data-bundles/sources/grype-db/

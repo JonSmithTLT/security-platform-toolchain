@@ -2,37 +2,28 @@
 
 Bring just the jobs you need. These commands use ordinary files, shared
 Python workers and six reporting wheels. They run as your account.
-Use trusted inputs, including any Git configuration
-and file paths in QA cases. Keep private reports on private storage.
+Use trusted inputs, including any Git configuration.
+Keep private reports on private storage. The [testing pack](testing-pack.md)
+has all of these jobs, prepared for the steps below.
 
 | Select in setup | Run | First useful check |
 |---|---|---|
-| `documents` | `export`, `index`, `query` | Reopen a phrase and check the text, file and chunk. |
 | `report-convert` | `convert` | Check a saved report against its JSON and SARIF projections. |
 | `source-diff` | `diff` | Distinguish a committed edit from the working tree. |
-| `qa-checks` | `eval` | Run one passing and one failing file assertion. |
 | `report-directory` | `validate` | Check producer identity, required artifacts and a trusted manifest. |
-| `candidate-lookup` | `candidates` | Compare a dependency list with a separately dated index. |
 | `file-inventory` | `inventory`, `verify` | Transfer files and reject an altered or missing file. |
 
 Use Linux x86-64 with glibc 2.28 or later, such as Rocky Linux 8 (the
 wheel target is `manylinux_2_28_x86_64`), CPython 3.12, `venv`, Bash, GNU coreutils and
 `jq`. Git comparisons need a local Git executable in `/usr/bin` or
-`/bin`. Only document indexing and queries need SQLite FTS5. No job
-requires a model, image pull, Internet access or a running service.
-Candidate lookup needs Python's SQLite module and a separate data
-directory. See `docs/tasks/file-candidate-data.md` in the candidate
-component for a synthetic example and data-only updates. Optional
+`/bin`. No job requires an image pull, Internet access or a running service. Optional
 `inventory --inspect` needs `file` with magic data and GNU `strings`.
 For an earlier file delivery see [upgrade](#upgrade-an-earlier-installation).
 Setup stops before it writes anything if `python3.12` does not run it.
 
 ## First visit
 
-Give this pilot its own new installation root. Leave an existing
-saved-jobs or research installation in its own root. Matching
-`reporting` identities mean the same bytes, with independent selections
-and environments in these instructions.
+Give the file jobs their own new installation root.
 
 Obtain the sender's JSON receipt independently. Set `media` to the
 absolute transfer directory and `receipt` to the trusted receipt's
@@ -64,14 +55,14 @@ spt=(python3.12 -I "$tools/spt")
 ```
 
 Choose one or more available IDs from the table. The example selects
-documents. To choose all seven set
-`chosen=(documents report-convert source-diff qa-checks report-directory candidate-lookup file-inventory)`. Setup adds
+the conversion. To choose all four set
+`chosen=(report-convert source-diff report-directory file-inventory)`. Setup adds
 `job-output` and `reporting` automatically. Selecting only the shared
 runner gives no runnable jobs. Review the destination,
 components, guide paths, sizes and digests before applying.
 
 ```bash
-chosen=(documents)
+chosen=(report-convert)
 request=(init "$media" --root "$root" --sha256 "$catalog_sha" --select "${chosen[@]}" --json)
 "${spt[@]}" "${request[@]}" | tee "$tools/preview.json"
 ```
@@ -87,7 +78,7 @@ plan=$(jq -er --slurpfile approved "$tools/receipt.json" '
     | .plan_sha256' "$tools/preview.json")
 "${spt[@]}" "${request[@]}" --apply "$plan" | tee "$tools/applied.json"
 "${spt[@]}" status --root "$root" --json > "$tools/selection.json"
-deps=$(jq -er '.result.active.reporting | select(.version==2) | .path' "$tools/selection.json")
+deps=$(jq -er '.result.active.reporting | select(.version==3) | .path' "$tools/selection.json")
 profile_sha=$(trusted profile_sha256)
 printf '%s  %s\n' "$profile_sha" "$deps/profile/wheel-profile.json" | sha256sum --strict --check -
 python3.12 -I -m venv "$tools/env"
@@ -140,37 +131,13 @@ These checks do not run a workload. Before relying on the job run the
 guide's positive and negative examples. Use `"${jobs[@]}" diff --help`
 for individual command options when that role is selected.
 
-## Run a text pipeline
-
-With `documents` selected, run this example from the verified
-installation. It exports UTF-8 text, builds from those exact chunks and
-compares a known query hit with the source record. Change the input,
-dataset, version and known phrase to try local documents.
-
-```bash
-documents=$(jq -er '.result.active.documents.path | select(type=="string")' "$tools/selection.json")
-sample=$(mktemp -d)
-echo "$sample"
-printf '%s\n' 'Aster service opens on Friday.' > "$sample/guide.md"
-bash "$documents/examples/file-jobs/documents.sh" "$sample/publication" \
-    "$sample/guide.md" timetable 003 Aster "${jobs[@]}"
-```
-
-Check `query.json` in the publication. A missing phrase must fail the
-pipeline. A direct query with no matches returns `empty`. Keep the
-previous publication until the new one passes. Use a new path on retry.
-Saved Ghidra listings still use the separate
-saved-jobs workflow.
-
 ## Review a set of files
 
 For release evidence, use `validate --mode schemas` on the directory.
 Check the list of skipped files. For a completed job use `validate`
 with the expected job ID, tool and independent manifest digest.
 Use `inventory` and `verify` for file transfer. See the individual
-guides from `check` for worked examples. For a candidate lookup handoff
-select all three new tasks and follow `docs/tasks/file-candidate-data.md`
-in the candidate component. The pipeline records each step separately.
+guides from `check` for worked examples.
 
 ## Read a job from an application
 
@@ -186,21 +153,19 @@ partial output as a successful replacement.
 Read `job-report.json`, `logs/<tool>.log` and
 `results/<tool>/tool-result.json`. Job reports keep the original tool
 IDs and add typed counts and exit codes. In particular, a failed conversion
-or assertion now exits nonzero even when its report was written. The
-read-only `query` command returns cited records directly without
-creating a job directory. See the document guide for pagination.
+exits nonzero even when its report was written.
 
 ## Add another job and roll back
 
-To add QA after documents, use the existing launcher, component root
+To add the file inventory after the conversion, use the existing launcher, component root
 and reporting environment. Set `media` to the new transfer. Only
-`catalog.json` and `parts/qa-checks/` are needed on that drive.
+`catalog.json` and `parts/file-inventory/` are needed on that drive.
 The catalog may list other unavailable tasks. There are two cases.
 
-- The original receipt already covers QA and the sender is using that
+- The original receipt already covers it and the sender is using that
   same catalog. Keep using `receipt`.
-- The sender prepared a new catalog with `roles=(qa-checks)`. Retain
-  its independently obtained receipt as `$tools/qa.json`. Keep the
+- The sender prepared a new catalog with `roles=(file-inventory)`. Retain
+  its independently obtained receipt as `$tools/added.json`. Keep the
   original too. The two deliveries must agree on both prerequisites,
   the launcher, runner and wheel profile.
 
@@ -208,16 +173,16 @@ Run the return checks first. Preview the addition with the matching
 receipt. Stop if the proposal changes anything else.
 
 ```bash
-qa_receipt="$receipt"
-if [[ -f "$tools/qa.json" ]]; then qa_receipt="$tools/qa.json"; fi
+added_receipt="$receipt"
+if [[ -f "$tools/added.json" ]]; then added_receipt="$tools/added.json"; fi
 catalog_sha=$(jq -er --slurpfile old "$receipt" '
     select(.status=="ok") | .result | $old[0].result as $before |
     select(.kind=="file-jobs" and .launcher_sha256==$before.launcher_sha256 and
            .runner_sha256==$before.runner_sha256 and .profile_sha256==$before.profile_sha256 and
            .component_sha256.reporting==$before.component_sha256.reporting and
            .component_sha256["job-output"]==$before.component_sha256["job-output"] and
-           .component_sha256["qa-checks"]) | .sha256' "$qa_receipt")
-add=(update "$media" --root "$root" --sha256 "$catalog_sha" --select qa-checks --json)
+           .component_sha256["file-inventory"]) | .sha256' "$added_receipt")
+add=(update "$media" --root "$root" --sha256 "$catalog_sha" --select file-inventory --json)
 "${spt[@]}" "${add[@]}" | tee "$tools/add.json"
 ```
 
@@ -225,77 +190,91 @@ After reviewing the plan, verify all three proposed identities before
 applying it. An earlier plan cannot authorize a different selection.
 
 ```bash
-plan=$(jq -er --slurpfile approved "$qa_receipt" '
-    .result | select(.changes=={"qa-checks":[null,3]}) | .proposed as $items |
-    select(["reporting","job-output","qa-checks"] |
+plan=$(jq -er --slurpfile approved "$added_receipt" '
+    .result | select(.changes=={"file-inventory":[null,4]}) | .proposed as $items |
+    select(["reporting","job-output","file-inventory"] |
         all($items[.].sha256 == $approved[0].result.component_sha256[.])) |
     .plan_sha256' "$tools/add.json")
 "${spt[@]}" "${add[@]}" --apply "$plan"
-qa_jobs=("$tools/env/bin/python" -I -B "$runner" --root "$root" --launcher "$launcher" --receipt "$qa_receipt")
-"${qa_jobs[@]}" check
+added_jobs=("$tools/env/bin/python" -I -B "$runner" --root "$root" --launcher "$launcher" --receipt "$added_receipt")
+"${added_jobs[@]}" check
 ```
 
-Detach and repeat the return checks. For a separate QA receipt, use
-`receipt="$tools/qa.json"` in the return block when running the QA
-guide. Use the original receipt to run documents. Stop on a
+Detach and repeat the return checks. For a separate receipt, use
+`receipt="$tools/added.json"` in the return block when running the
+inventory. Use the original receipt to run the conversion. Stop on a
 mismatched digest or stale plan. If interrupted, inspect `spt status`
 before reviewing a fresh plan. To undo this last selection, pause work
 and review `"${spt[@]}" rollback --root "$root" --json`. Compare
 the proposed paths to the saved prior selection. Only after approval
 repeat with `--apply` and that preview's `result.plan_sha256`. Return
 using the prior receipt and compatible environment. Rollback affects one
-component selection. Environments, jobs and databases retain their own
-state.
+component selection. Environments and jobs retain their own state.
 
 ## Upgrade an earlier installation
 
-Earlier deliveries have `reporting` 1 and `job-output` 1 or 2. Their wheels
-and their environment are for CPython 3.11. This delivery has `reporting` 2
-and `job-output` 3 for CPython 3.12, so every file job, the launcher and the
-environment change together. Install it beside the old one. Do not update the
-old root.
+This delivery has `reporting` 3 and `job-output` 4, so every file job and the
+launcher change together. Deliveries with `reporting` 1 also have wheels and an
+environment for CPython 3.11, not 3.12. Install the new delivery beside the old
+one. Do not update the old root.
 
-A delivery made before 24 December 2026 can have the same version numbers with
-other file paths. Setup then refuses an update with `VERSION_CONFLICT`. Install
-the new delivery beside it in the same way.
+The jobs `documents`, `qa-checks` and `candidate-lookup` are gone. Use the
+[always-running search](program-search.md) for text and the
+[scanners](vulnerability-check.md) for known vulnerabilities. An old
+installation keeps its jobs.
 
-1. Install `python3.12`. The old installation keeps using `python3.11`.
+1. Install `python3.12`. An old installation can keep using `python3.11`.
 2. Follow [First visit](#first-visit) with the new transfer and its own
    trusted receipt. It makes a new `tools` directory with its own launcher,
    component root and environment. Choose every task you use now.
 3. Follow [Return without the drive](#return-without-the-drive) with the new
    `tools`. Run a known task and its negative control. Compare the result
    with an earlier one. The type of `.js`, `.md` and `.rst` files in
-   `manifest.json` can differ. Reports, exports and indexes keep their format.
+   `manifest.json` can differ. Reports keep their format.
 4. Point your scripts at the new `jobs` array. Give new jobs new artifact
    folders, as always.
 
 Keep the old `tools` directory with its receipt, and `python3.11`, until your
 own checks pass. To go back, use the old `tools` directory in the return
 block of its own `START-HERE.md`. Both installations can stay side by side,
-because neither reads the other's files. Your inputs, snapshots, indexes and
-reports are outside both.
+because neither reads the other's files. Your inputs and reports are outside both.
 
-If you did select this delivery in an old root with `update`, the old
-environment no longer fits, and every job stops with `RUNTIME`. Review a
+If you did select this delivery in an old root with `update`, an environment
+for CPython 3.11 no longer fits, and every job stops with `RUNTIME`. Review a
 `rollback`, or make a new environment as in **First visit**.
 
 ## Prepare a delivery on the sender
 
-Start in a trusted Linux source checkout. Use Python 3.12 with the
-`packaging` library and local storage supporting atomic no-replace
-rename. Follow `docs/contributing/wheel-profiles.md` to prepare the
-six reporting wheels. Keep `folder` set to the profile directory,
-`digest` to its independently approved SHA-256 and `verify_py` to
-the verifier interpreter. Set `delivery` and `receipt` to fresh,
-separate absolute paths in existing directories. Select only needed
-roles. This example prepares all seven choices. To send only documents
-use `roles=(documents)`. The other two components are shared prerequisites.
+`make testing-pack` runs these steps for all four jobs. To send only the
+file jobs, start in a trusted Linux source checkout with Internet access and
+Python 3.12, on local storage that supports atomic no-replace rename. First
+fetch the wheels that the [checksum file](../../requirements/py312-wheels.sha256)
+of the checkout names, and take the six for the reports:
 
 ```bash
 set -euo pipefail
 umask 077
-roles=(documents report-convert source-diff qa-checks report-directory candidate-lookup file-inventory)
+work=$(mktemp -d "$HOME/file-jobs-send.XXXXXXXX")
+python3.12 -I -B scripts/fetch_wheelhouse.py --group core-python "$work/wheels"
+python3.12 -I -m venv "$work/verify"
+verify_py="$work/verify/bin/python"
+grep '^packaging==' .github/ci/requirements.txt > "$work/packaging.txt"
+"$verify_py" -I -m pip --isolated --disable-pip-version-check --no-cache-dir install \
+    --only-binary=:all: --require-hashes --no-deps -r "$work/packaging.txt"
+folder="$work/reporting"
+digest=$("$verify_py" -I -B scripts/wheel_profile.py assemble reporting "$work/wheels" "$folder" \
+    --checksums requirements/py312-wheels.sha256 | jq -er .manifest_sha256)
+delivery="$work/delivery"
+receipt="$work/receipt.json"
+```
+
+Then select only the needed roles. The other two components are shared
+prerequisites.
+
+```bash
+set -euo pipefail
+umask 077
+roles=(report-convert source-diff report-directory file-inventory)
 (
     set -o noclobber
     "${verify_py:?}" -I -B scripts/file_job_pack.py --profile "${folder:?}" \

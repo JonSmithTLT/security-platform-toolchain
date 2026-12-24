@@ -11,14 +11,17 @@ import pytest
 from commands.ghidra_reader import __main__ as cli
 from commands.ghidra_reader import (build, checkpoint, definitions, diagnostics, research, responses, routes,
                                     runtime, service, snapshot, transport)
-from scripts import reader_component as sender
 from test_reader_snapshot import Listing, stage
 
 
+ROOT = Path(__file__).resolve().parents[1]
+DECLARATION = ROOT / "commands/ghidra_reader/compatibility.json"
+
+
 def test_declaration_and_offline_discovery(monkeypatch, capsys):
-    expected = json.loads((sender.ROOT / sender.DECLARATION).read_bytes())
-    assert sender.DECLARATION in build.SOURCES
-    assert expected["schema"] == "spt.reader-compatibility/1" and expected["component"] == sender.COMPONENT
+    expected = json.loads((DECLARATION).read_bytes())
+    assert DECLARATION.relative_to(ROOT).as_posix() in build.SOURCES
+    assert expected["schema"] == "spt.reader-compatibility/1" and expected["component"] == "ghidra-reader"
     # A 0.x preview candidate takes a minor step, also for a breaking change.
     assert expected["previous"] == "0.11.0-dev.1" and expected["change"] == "minor"
     assert expected["candidate"] == "0.12.0-dev.1"
@@ -60,7 +63,7 @@ def test_declaration_and_offline_discovery(monkeypatch, capsys):
 
 
 def test_old_tools_and_export_keep_their_contracts(tmp_path, monkeypatch):
-    info = json.loads((sender.ROOT / sender.DECLARATION).read_bytes())["contracts"]
+    info = json.loads((DECLARATION).read_bytes())["contracts"]
     assert info["default_tools"] == list(routes.TOOLS) == [
         "repositories", "browse", "open_program", "programs", "functions", "close_program"]
     assert info["mcp_server_version"] == runtime.VERSION == info["producer_version"] == "1.0.0"
@@ -90,7 +93,7 @@ def test_old_tools_and_export_keep_their_contracts(tmp_path, monkeypatch):
 
 
 def test_data_tools_declaration_matches_the_routes():
-    info = json.loads((sender.ROOT / sender.DECLARATION).read_bytes())["data_tools"]
+    info = json.loads((DECLARATION).read_bytes())["data_tools"]
     assert info["default"] is True and info["enable"] == "mcp"
     assert info["tools"] == list(routes.DATA_TOOLS)
     layout = info["struct_layout"]
@@ -107,7 +110,7 @@ def test_data_tools_declaration_matches_the_routes():
 
 
 def test_research_declaration_matches_the_registry_and_its_code_ships():
-    info = json.loads((sender.ROOT / sender.DECLARATION).read_bytes())["research_tools"]
+    info = json.loads((DECLARATION).read_bytes())["research_tools"]
     assert info == {"stability": "experimental", "default": True, "enable": "mcp",
                     "tools": list(research.TOOLS), "local_project": "--local-project",
                     "open_programs": 4,
@@ -135,7 +138,7 @@ def export_options():
 
 
 def test_recovery_contract_requires_explicit_selection():
-    info = json.loads((sender.ROOT / sender.DECLARATION).read_bytes())["recovery"]
+    info = json.loads((DECLARATION).read_bytes())["recovery"]
     assert info == {"stability": "experimental", "default": False, "enable": "export --checkpoint",
                     "resume": "--resume-sha256", "store": checkpoint.FORMAT, "progress": "spt.capture-progress/1",
                     "same_build_only": True, "session_seconds": {"min": 1, "default": 3600, "max": 86400}}
@@ -157,7 +160,7 @@ def test_legacy_output_abbreviation_remains_required_and_unambiguous():
 
 
 def test_diagnostics_contract_and_build_inputs():
-    info = json.loads((sender.ROOT / sender.DECLARATION).read_bytes())["diagnostics"]
+    info = json.loads((DECLARATION).read_bytes())["diagnostics"]
     assert "commands/ghidra_reader/diagnostics.py" in build.SOURCES
     assert info == {"stability": "experimental", "default": False,
                     "enable": "export --checkpoint --diagnostics", "correlate": "--operation-id",

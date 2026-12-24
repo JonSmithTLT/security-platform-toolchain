@@ -150,11 +150,11 @@ class Job:
         self.log = None
 
     def prepare(self, args, schemas, protected):
-        source = getattr(args, "input", None) or args.cases
+        source = args.input
         output = args.artifacts.absolute()
         require(output == resolved(output) and not os.path.lexists(output),
                 "Choose a new artifact directory without links or '..'.", "NEW_DIRECTORY")
-        inputs = [source, getattr(args, "inventory", None), getattr(args, "data", None)]
+        inputs = [source, getattr(args, "inventory", None)]
         for path in [p for p in inputs if p is not None] + protected:
             for folder in (path.absolute(), resolved(path)):
                 require(not output.is_relative_to(folder) and not folder.is_relative_to(output),
@@ -283,17 +283,15 @@ def execute():
     entry = roles[role]
     module = runpy.run_path(str(paths[role] / entry["module"]))
     sub = Parser(prog=f"file_jobs.py {name}", description=module["__doc__"])
-    if name != "query":
-        sub.add_argument("--artifacts", type=Path, required=True, help="new directory outside all inputs")
+    sub.add_argument("--artifacts", type=Path, required=True, help="new directory outside all inputs")
     module["configure"](sub, name)
     args = sub.parse_args(options.arguments)
     args.command = name
     if receiving:
         check_runtime(paths["reporting"] / "profile")
     job = Job(entry["commands"][name], paths[role])
-    if name != "query":
-        protected = [options.root.absolute()] if receiving else []
-        job.prepare(args, paths["reporting"] / "schemas", protected)
+    protected = [options.root.absolute()] if receiving else []
+    job.prepare(args, paths["reporting"] / "schemas", protected)
     return module["execute"](args, job)
 
 

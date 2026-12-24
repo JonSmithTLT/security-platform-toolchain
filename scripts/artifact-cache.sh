@@ -79,17 +79,7 @@ JSON
     )
 }
 
-spt_cache_info() {
-    local key="$1"
-    local entry="${SPT_ARTIFACT_CACHE}/${key}"
-    [[ -f "${entry}/.spt-manifest.json" ]] && cat "${entry}/.spt-manifest.json"
-}
-
 spt_cache_invalidate() {
     local key="$1"
     rm -rf "${SPT_ARTIFACT_CACHE:?}/${key}"
-}
-
-spt_cache_size() {
-    [[ -d "${SPT_ARTIFACT_CACHE}" ]] && du -sh "${SPT_ARTIFACT_CACHE}" 2>/dev/null | awk '{print $1}'
 }

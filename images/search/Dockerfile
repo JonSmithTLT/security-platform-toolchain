@@ -4,7 +4,7 @@
 #
 # The packages come from a folder of wheels, given with --build-context wheels=DIR, and never from the network.
 # requirements/py312-wheels.sha256 names every wheel and its checksum. Any copy of the core-python wheels works:
-# one that "make search" fetched, or profile/wheels of a delivered runtime-wheels component.
+# one that "make search" fetched, or the wheels of a testing pack.
 
 ARG BASE_IMAGE=registry.internal/security-platform/spt-tools-base:latest
 

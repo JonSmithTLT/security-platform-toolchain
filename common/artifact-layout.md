@@ -47,13 +47,13 @@ tool's native output format.
 
 ### `results/<tool-name>/raw/`
 
-Unmodified output from the tool (SARIF, CodeQL BQRS/SARIF, AFL crash list,
+Unmodified output from the tool (SARIF, AFL++ crash files,
 Gitleaks JSON, Syft JSON, etc.).  Preserved for audit and re-analysis.
 
 ### `results/<tool-name>/evidence/`
 
 Binary artefacts referenced by findings: crashing inputs, PoC scripts,
-patched binaries, network captures, symbolic-execution witnesses.
+network captures, minimized corpora.
 
 ### `logs/<tool-name>.log`
 

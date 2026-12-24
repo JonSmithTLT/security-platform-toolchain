@@ -22,7 +22,7 @@
       "type": "string",
       "description": "Name of the tool that produced this report.",
       "minLength": 1,
-      "examples": ["semgrep", "codeql", "sbom", "secrets", "fuzzing"]
+      "examples": ["secrets", "osv-scanner", "image-scanner", "sbom"]
     },
     "status": {
       "type": "string",

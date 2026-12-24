@@ -1,25 +1,19 @@
 # Known Limitations
 
-This file records limitations for `v0.1.2` and for the changes made since then
-on the way to 1.0. These are not blockers for the offline bundle release, but
-they should be understood before treating the bundle as a polished production
-distribution.
+What SPT on `main` can't do, or does differently than you may expect. What isn't
+built yet is in [Future Work](FUTURE_WORK.md).
 
 ## Version Pinning
 
 - Tools installed with `dnf` are pinned only by the state of the package
   repositories at build time. Each image lists what it installed.
-- Some data sources are time-sensitive and should be represented in generated
-  bundle manifests and checksums.
+- The Grype and OSV databases change every day. The same scan can find more a
+  week later.
 
 ## No call graph
 
 - GitNexus was removed. Its licence is noncommercial, and the LadybugDB search
   extensions it needs can no longer be fetched.
-- Removed with it: the `spt-gitnexus` image and its Make targets, the call
-  checks `source_calls`, `source_readiness` and `source_prepared`, the
-  `--smoke gitnexus` option of `validate`, and the LadybugDB extensions in
-  data bundles.
 - For exact text, use [source-search](docs/tasks/source-search.md).
 - For C code, [source tracing](docs/tasks/source-trace.md) lists the callers
   of a function, the calls that lead to a line and the uses of a field. It
@@ -125,14 +119,11 @@ distribution.
   [hand-kept list](docs/tasks/package-list.md#keep-a-list-of-the-static-libraries)
   of these libraries.
 
-## Data Bundle Sensitivity
+## The vulnerability databases can alarm antivirus programs
 
-- Full data bundles may trigger AV, EDR, DLP, mail gateway, or repository
-  scanning tools.
-- Public advisory datasets can contain PoC strings, exploit commands,
-  suspicious indicators, RCE snippets, webshell examples, or scanner fixtures.
-- The bundle is not intended to contain live malware samples, real credentials,
-  proprietary target data, or private incident data.
+- Public advisories can contain proof-of-concept strings and exploit commands.
+  The testing pack keeps the databases in a folder of their own. See the
+  [security notes](SECURITY_NOTES.md).
 
 ## Crash keys
 
@@ -146,17 +137,11 @@ distribution.
   the bug is fixed.
 - The conversion of Valgrind text reports uses no crash keys.
 
-## CI Scope
+## What the checks don't cover
 
-- The current strongest validation is local Docker smoke testing.
-- A polished release candidate should add automated CI for schemas, shell
-  syntax, Makefile targets, documentation links, and generated manifest checks.
-- Full Docker image build and functional smoke may be too heavy for hosted CI,
-  but should be run on a controlled connected build host before release.
-
-## Restore Validation
-
-- Publishing is not complete until release assets are reassembled, checksummed,
-  loaded with `docker load`, and verified with `make verify-offline`.
-- A stronger release candidate should run at least one functional smoke from
-  the reloaded image bundle.
+- CI builds all nine images and runs jobs in each, on Docker. A merge to `main`
+  needs only the tests without an image. The image checks run on a pull request
+  that changes their files, and every night. See [what CI checks](docs/ci.md).
+- The testing pack is installed on a bare Rocky Linux 8 container without a
+  network. Podman, SELinux in enforcing mode and a real transfer were not tried.
+- Images are not signed.
