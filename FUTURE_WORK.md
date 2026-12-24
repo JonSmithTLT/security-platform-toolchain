@@ -34,10 +34,10 @@ Decide first which ones stay, because a command that goes needs no fix.
 - **`make data-bundle-sanitized`** leaves the `summary` of an advisory as it
   was, exploit text included.
 - **`make data-bundle-sign`** signs a manifest that does not hold the checksum
-  of the archive, so a changed archive goes unnoticed.
-- **`make tool-drift-check`** always fails, because it asks for the retired
-  `spt-base` image. `make release-policy-check` then fails too. It has no rule
-  for smoke tests or licenses.
+  of the archive, so the signature does not protect the archive.
+- **`make tool-drift-check`** always fails, because it asks for the old
+  base image, which is no longer built. `make release-policy-check` then fails
+  too. It has no rule for smoke tests or licenses.
 - **`make license-inventory`** gives `UNKNOWN` for most entries, and has none
   for single Python packages.
 - **`make container-structure-test`** fails on the frontend build image, which
@@ -50,13 +50,15 @@ Decide first which ones stay, because a command that goes needs no fix.
   builds. There is none for reverse engineering.
 
 Never shown to work: signing images and `make release-attest-images` (needs
-`cosign`), a real `make release-upload`, Renovate, and a build that gives the
+`cosign`), a real `make release-upload`, Renovate, the
+`make clean-…` commands, and a build that gives the
 same image twice. Before anyone signs, check whether `cosign` would write to
 its public log.
 
 These run correctly with sample data, but have no test: candidate
-correlations, the CVE API, the pipeline runner, the platform handoff bundle
-and the bundle caches.
+correlations, the CVE API, the pipeline runner, the platform handoff bundle,
+the caches, `make native-worktree`, the build report, the image size table,
+the release summary and the release screen (`make release-tui`).
 
 ## Analysis
 
