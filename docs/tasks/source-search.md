@@ -100,8 +100,8 @@ The options combine. For example `--mode regex --ignore-case --word`.
 written, send each guess in one call:
 `--query rx_drop --query rxDrop --query drop_count --ignore-case`. An agent
 sends `{"query": ["rx_drop", "rxDrop", "drop_count"], "ignore_case": true}`.
-Each row then has `matched`, the guesses found on that line, in request
-order. A row appears once however many guesses it matches. Totals, pages
+In the JSON of this command each row then has `matched`, the guesses found on
+that line, in request order. An agent gets plain lines without it. A row appears once however many guesses it matches. Totals, pages
 and limits count rows. With `--ignore-case`, the regex `rx_?drop|drop_count`
 finds the same lines, but cannot say which spelling matched.
 

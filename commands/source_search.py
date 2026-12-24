@@ -20,10 +20,12 @@ MAX_RESPONSE = 256 * 1_024
 # For plain output, which cuts long lines and counts what it does not show.
 PLAIN_LINES, PLAIN_LINE, PLAIN_CHARS = 200, 300, 24_000
 PLAIN_BYTES = 16 * 1_024 * 1_024
-SKIPPED = {"binary": "binary", "non_utf8": "not UTF-8", "path_encoding": "with a name that is not UTF-8"}
+SKIPPED = {"binary": "binary", "symlink": "symbolic links", "non_utf8": "not UTF-8", "path_encoding": "with a name that is not UTF-8"}
 MAX_QUERIES = 8
 MODES = ("literal", "regex")
 WORD = rb"[0-9A-Za-z_]"
+# Control characters except tab, line separators and marks that change the direction of text.
+HIDDEN = re.compile("[\x00-\x08\x0a-\x1f\x7f-\x9f\u200e\u200f\u2028-\u202e\u2066-\u2069]")
 MESSAGES = {
     "INVALID_REQUEST": "Check the repository ID, full commit ID, query, relative path and page limit.",
     "INVALID_CURSOR": "Use the latest next_cursor with the same selection, query and limit.",
@@ -38,6 +40,9 @@ MESSAGES = {
     "PATTERN_TOO_COMPLEX": "Use fewer or smaller {m,n} repeats and no backreferences, narrow the path, "
                            "or search with mode literal.",
 }
+PLAIN_MESSAGES = dict(MESSAGES, INVALID_REQUEST=(
+    f"Check the query (one line, up to 256 bytes), the relative path, limit (1 to {PLAIN_LINES}), offset and the names of the "
+    "arguments."))
 
 
 def _json(value):
@@ -239,6 +244,11 @@ def search_source(repo, commit, query, *, repository, path=None, limit=5, cursor
         return _error("SOURCE_READ_FAILED")
 
 
+def _visible(text):
+    """Text of a repository on one line. A character that moves the cursor or turns the text around could forge a result."""
+    return HIDDEN.sub(lambda match: json.dumps(match[0])[1:-1], text)
+
+
 def _numbers(numbers):
     return ", ".join(f"{count:,} {name}" for name, count in numbers if count)
 
@@ -251,15 +261,16 @@ def plain_search(repo, commit, query, *, repository, path=None, limit=50, offset
         check(type(offset) is int and offset >= 0, "INVALID_REQUEST")
         records, total, coverage = _scan(repo, request, offset, limit, plain=True)
     except SourceError as exc:
-        return False, "{code}: {message}".format(**_error(str(exc))["error"])
+        code = str(exc)
+        return False, f"{code}: {PLAIN_MESSAGES[code]}"
     except (OSError, ValueError):
-        return False, "{code}: {message}".format(**_error("SOURCE_READ_FAILED")["error"])
+        return False, f"SOURCE_READ_FAILED: {PLAIN_MESSAGES['SOURCE_READ_FAILED']}"
     rows, room = [], PLAIN_CHARS
     for record in records:
         text = record["text"]
         if len(text) > PLAIN_LINE:
             text = f"{text[:PLAIN_LINE]} [cut, {len(text):,} characters]"
-        row = f"{record['path']}:{record['line']}:{text}"
+        row = f"{_visible(record['path'])}:{record['line']}:{_visible(text)}"
         room -= len(row) + 1
         if room < 0 and rows:
             break
@@ -280,8 +291,8 @@ def plain_search(repo, commit, query, *, repository, path=None, limit=50, offset
     if skipped:
         notes.append(f"Files not searched: {skipped}.")
     if missing:
-        notes.append(f"Submodules not searched: {', '.join(missing[:5])}{' and others' * (len(missing) > 5)}.")
-    return True, "\n".join([*rows, f"[{repository} at {commit[:12]}. {' '.join(notes)}]"])
+        notes.append(f"Submodules not searched: {_visible(', '.join(missing[:5]))}{' and others' * (len(missing) > 5)}.")
+    return True, "\n".join([*rows, f"[{repository} at {commit}. {' '.join(notes)}]"])
 
 
 class Parser(argparse.ArgumentParser):

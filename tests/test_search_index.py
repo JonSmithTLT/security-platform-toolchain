@@ -606,7 +606,7 @@ def test_the_short_answer_for_agents_names_what_it_leaves_out(tmp_path):
     index = tmp_path / "index.sqlite"
     calls = [{"call_site": f"0010000{n}", "is_external": False, "is_thunk": False, "name": "step", "target": "00200000"} for n in range(3)]
     search_index.add(index, export(tmp_path / "e", [function(
-        "run", "00100000", "  step();\n  step();", callees=calls, callers=[], no_return=True, is_inline=False,
+        "run", "00100000", "  step();\n  step();", callees=calls, callers=[], no_return=True, is_inline=False, body_size=0, memory={"accesses": [{"at": n} for n in range(200)]},
         comments={"function": "Runs it.", "listing": [], "repeatable": None}, stack_frame={"frame_size": 0}, constants=[{"count": 1, "hex": "0x7", "signed": 7}])]))
     reply = search_index.search(index, "run")
     hit, = search_index.brief_hits(reply)["hits"]
@@ -618,8 +618,10 @@ def test_the_short_answer_for_agents_names_what_it_leaves_out(tmp_path):
     assert record["comments"]["function"] == "Runs it." and record["decompiled.c"] == whole["record"]["decompiled.c"]
     assert short["omitted"]["constants"] and "constants" not in record
     # Nothing that says something goes missing without a name, and each name can be read.
-    said = {key for key, value in whole["record"].items() if not search_index._blank(value)} - {"id", "status"}
-    assert said <= record.keys() | short["omitted"].keys()
+    gone = whole["record"].keys() - record.keys() - short["omitted"].keys()
+    assert gone == {"id", "status", "entry", "qualified_name", "namespace", "external", "is_inline", "locals", "strings", "tags",
+                    "decompiled.error", "decompiled.signature"}
+    assert short["omitted"]["body_size"] == 1 and short["omitted"]["memory"] > 1_000
     for key in short["omitted"]:
         assert search_index.evidence(index, hit["evidence"], field=key, brief=True)["record"][key] == whole["record"][key]
     assert search_index.evidence(index, hit["evidence"], field="callees", brief=True)["record"]["callees"] == calls
@@ -631,3 +633,13 @@ def test_no_code_is_said_in_the_short_answer(tmp_path):
     search_index.add(index, export(tmp_path / "e", [row]))
     record = search_index.evidence(index, search_index.search(index, "lost")["hits"][0]["evidence"], brief=True)["record"]
     assert record["decompiled.error"] == "timeout" and record["status"] == "partial" and record["signature"]
+
+
+def test_a_use_outside_every_function_keeps_its_place(tmp_path):
+    index = tmp_path / "index.sqlite"
+    callers = [{"call_site": site, "function": None, "name": None} for site in ("00300004", "00300008")]
+    callees = [{"call_site": "00100004", "is_external": False, "is_thunk": False, "name": None, "target": "00400000"}]
+    search_index.add(index, export(tmp_path / "e", [function("run", "00100000", callers=callers, callees=callees)]))
+    record = search_index.evidence(index, search_index.search(index, "run")["hits"][0]["evidence"], brief=True)["record"]
+    assert record["callers"] == ["(outside a function) 00300004", "(outside a function) 00300008"]
+    assert record["callees"] == ["(no name) 00400000"]

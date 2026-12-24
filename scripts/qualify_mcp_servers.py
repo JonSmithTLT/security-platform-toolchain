@@ -52,7 +52,7 @@ def signal(pid, name):
 async def search(client, commit, query="meter_report"):
     reply = await client.call_tool("search_source", {"repository": "meter", "query": query})
     found, note = every_tool.lines(reply)
-    assert not reply.isError and note.startswith(f"meter at {commit[:12]}. "), note
+    assert not reply.isError and note.startswith(f"meter at {commit}. "), note
     assert [row[:2] for row in found] == [("src/decoy.c", 2), ("src/meter.c", 10)], found
     reply = await client.call_tool("trace_source", {"repository": "meter", "function": "meter_report@src/meter.c"})
     assert reply.structuredContent["status"] == "ok", reply.structuredContent

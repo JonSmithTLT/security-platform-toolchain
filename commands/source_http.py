@@ -38,7 +38,8 @@ LIST_DESCRIPTION = (
     "skipped names folders that cannot be searched, with the reason."
 )
 SEARCH_DESCRIPTION = source_mcp.DESCRIPTION.replace(
-    "It searches committed files only.", "It searches the committed files of one repository.")
+    "It searches committed files only.", "It searches the committed files of one repository. "
+    "To go on with offset, or to ask again about the same code, give the commit from the last line.")
 TRACE_DESCRIPTION = source_mcp.TRACE_DESCRIPTION.replace(
     "at this commit", "of one repository, at commit or else at the commit checked out now").replace(
     "arguments with page", "arguments with commit from result.source and page")
@@ -106,7 +107,7 @@ def names(root):
     """The folders that can be searched by name, without a look inside."""
     try:
         return sorted(entry.name for entry in Path(root).iterdir()
-                      if re.fullmatch(NAME, entry.name) and os.path.lexists(entry / ".git"))[:50]
+                      if re.fullmatch(NAME, entry.name) and os.path.lexists(entry / ".git"))
     except OSError:
         return []
 
@@ -156,8 +157,11 @@ def search(root, arguments, tool=source_mcp.TOOL):
     def failed(code, message=None):
         if reader is source_trace:
             return _error(code, reader)
-        known = f" Repositories here: {', '.join(names(root)) or 'none'}." if code == "REPOSITORY_UNAVAILABLE" else ""
-        return source_mcp.failed(code, (message or _error(code)["error"]["message"]) + known)
+        known, here = "", names(root)
+        if code == "REPOSITORY_UNAVAILABLE":
+            more = f" and {len(here) - 50} more, see {LIST}" * (len(here) > 50)
+            known = f" Repositories here: {', '.join(here[:50]) or 'none'}{more}."
+        return source_mcp.failed(code, (message or MESSAGES.get(code) or source_search.PLAIN_MESSAGES[code]) + known)
 
     if type(arguments) is not dict:
         return failed("INVALID_REQUEST")
@@ -180,7 +184,8 @@ def search(root, arguments, tool=source_mcp.TOOL):
         return failed(code)
     reply = source_mcp.dispatch(target, tool, arguments)
     if reader is source_search:
-        return reply
+        code = reply[1].partition(":")[0]
+        return failed(code) if not reply[0] and code in MESSAGES else reply
     return _error(reply["error"]["code"], reader) if reply["status"] == "error" else reply
 
 

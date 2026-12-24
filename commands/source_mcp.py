@@ -174,7 +174,7 @@ def dispatch(target, name, arguments):
 
 
 def failed(code, message=None):
-    return False, f"{code}: {message or source_search.MESSAGES[code]}"
+    return False, f"{code}: {message or source_search.PLAIN_MESSAGES[code]}"
 
 
 def printed(types, reply):

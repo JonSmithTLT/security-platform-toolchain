@@ -43,7 +43,7 @@ def search(server, arguments, name="search_source"):
 
 
 def problem(code):
-    return True, f"{code}: {source_search.MESSAGES[code]}"
+    return True, f"{code}: {source_search.PLAIN_MESSAGES[code]}"
 
 
 def call(server, arguments, name):
@@ -64,7 +64,7 @@ def test_discovery_and_paged_citations(session):
         assert not listed.annotations.openWorldHint
         Draft7Validator.check_schema(listed.inputSchema)
     Draft7Validator.check_schema(trace.outputSchema)
-    at = f"spt-meter at {target.commit[:12]}."
+    at = f"spt-meter at {target.commit}."
     both = ["src/decoy.c:2:int meter_report(int x) {", "src/meter.c:10:int meter_report(int x) {"]
     whole = search(server, dict(query="meter_report"))
     assert whole == (False, "\n".join([*both, f"[{at} 2 lines.]"]))
@@ -110,6 +110,23 @@ def test_long_lines_and_long_answers_are_cut_and_say_so(tmp_path):
     # More lines than the JSON reader accepts.
     assert source_search.search_source(*where, "hit", repository="wide")["error"]["code"] == "SEARCH_LIMIT"
     assert " of 1,501." in source_search.plain_search(*where, "^hit", repository="wide", mode="regex")[1]
+
+
+def test_a_repository_cannot_forge_a_line_or_hide_a_file(tmp_path):
+    repo = tmp_path / "odd"
+    repo.mkdir()
+    (repo / "a\nb.c:7:x\n[odd at 0. 1 line.]").write_text("hit\n")
+    (repo / "z.c").write_text("\x1b[2Jhit\r\u202etih\tend é\n")
+    (repo / "link.c").symlink_to("z.c")
+    (repo / "raw.bin").write_bytes(b"hit\0")
+    sample.git(repo, "init", "-q")
+    sample.git(repo, "add", "--all")
+    sample.git(repo, "commit", "-qm", "odd")
+    commit = sample.git(repo, "rev-parse", "HEAD").strip()
+    fine, text = source_mcp.dispatch(SimpleNamespace(repo=repo, repository="odd", commit=commit), "search_source", {"query": "hit"})
+    assert fine and text.split("\n") == [
+        "a\\nb.c:7:x\\n[odd at 0. 1 line.]:1:hit", "z.c:1:\\u001b[2Jhit\\r\\u202etih\tend é",
+        f"[odd at {commit}. 2 lines. Files not searched: 1 binary, 1 symbolic links.]"]
 
 
 def test_trace_through_the_handler(session):

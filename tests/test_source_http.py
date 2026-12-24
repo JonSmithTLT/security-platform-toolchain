@@ -115,12 +115,16 @@ def test_search_uses_the_commit_checked_out_now(projects, tmp_path):
     root, (first, second) = projects
     shutil.copytree(root / "meter", tmp_path / "meter")
     query = {"repository": "meter", "query": "return scale_reading(x);"}
-    nothing = True, f"[meter at {second[:12]}. No line matches.]"
+    nothing = True, f"[meter at {second}. No line matches.]"
     assert source_http.search(tmp_path, query) == nothing
     sample.git(tmp_path / "meter", "checkout", "-q", first)
     assert source_http.search(tmp_path, query) == (
-        True, f"src/meter.c:11:    return scale_reading(x);\n[meter at {first[:12]}. 1 line.]")
+        True, f"src/meter.c:11:    return scale_reading(x);\n[meter at {first}. 1 line.]")
     assert source_http.search(tmp_path, dict(query, commit=second)) == nothing
+    # The commit of the last line keeps the next page on the same code.
+    assert "give the commit from the last line" in source_http.SEARCH_DESCRIPTION
+    failed, text = source_http.search(tmp_path, dict(query, commit="0" * 40))
+    assert not failed and text.startswith("COMMIT_UNAVAILABLE: The checkout has no such commit. Omit commit")
 
 
 def test_a_search_without_a_repository(projects, tmp_path):
@@ -274,7 +278,7 @@ def test_several_clients_over_http(projects, tmp_path):
         for replies in asyncio.run(main()):
             for reply in replies:
                 found, note = lines(reply)
-                assert len(found) == 2 and note == f"meter at {commit[:12]}. 2 lines."
+                assert len(found) == 2 and note == f"meter at {commit}. 2 lines."
     finally:
         process.terminate()
         _, errors = process.communicate(timeout=20)

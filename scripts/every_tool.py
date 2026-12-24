@@ -70,6 +70,7 @@ def samples(projects, exports, documents):
     (gauge / "tools").mkdir()
     (gauge / "tools/reset.c").write_text(RESET)
     (gauge / "tool.py").write_text("print('sensor lost')  # lostness\nlostness = 1\n")
+    (gauge / "logo.bin").write_bytes(b"lost\0lost")
     source_sample.git(gauge, "init", "-q")
     source_sample.git(gauge, "add", "--all")
     source_sample.git(gauge, "commit", "-qm", "gauge")
@@ -159,7 +160,7 @@ async def source(client, commits):
     # The older commit calls the other function.
     for commit, line in zip(commits, ("    return scale_reading(x);", "    return offset_reading(x);")):
         found, note = await find(repository="meter", query="return .*_reading", mode="regex", commit=commit)
-        assert [row[2] for row in found] == [line] and note == f"meter at {commit[:12]}. 1 line.", (found, note)
+        assert [row[2] for row in found] == [line] and note == f"meter at {commit}. 1 line.", (found, note)
         found = await ask("trace_source", repository="meter", function="meter_report@src/meter.c", commit=commit)
         assert [row["text"] for row in found["returns"]] == [line.split(maxsplit=1)[1].rstrip(";")], found
     assert await places(repository="meter", query="meter_[a-z]+\\(int", mode="regex") == both
@@ -174,6 +175,7 @@ async def source(client, commits):
     assert await places(**gauge, query="lost", limit=2, offset=2) == [("src/gauge.c", 22), ("src/gauge.c", 23)]
     found, note = await find(**gauge, query="lost|SENSOR")
     assert found == [] and "No line matches." in note and "Use mode regex" in note, note
+    assert note.endswith("Files not searched: 1 binary."), note
 
     async def trace(**arguments):
         return await ask("trace_source", **gauge, **arguments)
@@ -278,6 +280,9 @@ async def search(client, http):
         """The links of a record, first as search shows them and then in full."""
         hit, = [hit for hit in await hits(query, kind=kind) if hit["name"] == query or kind == "document"][:1]
         record = (await ask("get_evidence", evidence=hit["evidence"]))["record"]
+        # An agent opens the evidence for the reasons. Programs get them with the hit.
+        assert all(link.keys() == {"evidence", "kind", "name", "where", "certainty"} for link in hit["links"]), hit
+        assert hit["excerpts"] and not [row for row in hit["excerpts"] if row["text"] == hit["name"]], hit
         assert hit["links_total"] == len(record["links"]) == record.get("links_total", 0), (hit, record)
         assert all(link["because"] for link in record["links"]), record
         return {(link["kind"], link["where"], link["certainty"]) for link in record["links"]}, record
@@ -286,6 +291,7 @@ async def search(client, http):
     found, report_record = await links("station_report", "function")
     assert found == {("source_function", "src/gauge.c:19", both), document}, report_record
     assert report_record["address"] == "00101100" and report_record["strings"] == ["sensor lost"], report_record
+    assert report_record["comments"] == {"function": "Prints a warning when the probe fails."}, report_record
     found, record = await links("station_report", "source_function")
     assert found == {("function", "00101100", both), document}, record
     assert (record["first"], record["last"], record["text"][2]) == (19, 24, "    if (readSensorValue(3) < last_value)"), record
@@ -321,7 +327,10 @@ async def search(client, http):
 
     # The same questions without MCP, as a dashboard sends them.
     assert (await http("/v1/status", {}))["collections"]
-    assert (await http("/v1/search", {"query": "readSensorValue", "limit": 1}))["hits"][0]["name"] == "readSensorValue"
+    hit, = (await http("/v1/search", {"query": "readSensorValue", "limit": 1}))["hits"]
+    assert (hit["name"], hit["revision"], hit["excerpts"][0]) == (
+        "readSensorValue", None, {"field": "name", "text": "readSensorValue"}), hit
+    assert {"collection", "because"} <= hit["links"][0].keys(), hit
     assert (await http("/v1/evidence", {"evidence": evidence}))["record"]["strings"][0]["value"] == "sensor lost"
     job = await http("/v1/import", {"export": "station"})
     assert (await http("/v1/job", {"job": job["job"]}))["state"] in ("queued", "running", "done")

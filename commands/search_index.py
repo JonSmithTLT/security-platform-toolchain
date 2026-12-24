@@ -63,7 +63,7 @@ LINK_KEYS = ("evidence", "kind", "name", "where", "certainty")
 # Fields of a program record that few questions need, and fields of a source record that repeat its text.
 BRIEF_HIDDEN = {
     "body", "body_size", "calling_convention", "constants", "custom_storage", "data_references", "decompiled.signature", "disassembly",
-    "entry", "external", "has_varargs", "id", "imported_calls", "instruction_count", "label", "length", "locals", "parameters",
+    "entry", "external", "has_varargs", "id", "imported_calls", "instruction_count", "label", "length", "locals", "memory", "parameters",
     "qualified_name", "return_type", "signature_source", "stack_frame", "symbol_source", "tags", "thunk_target"}
 TEXT_HIDDEN = {"calls", "members", "numbers", "signature", "strings"}
 MESSAGES = {
@@ -745,7 +745,16 @@ def brief_hits(reply):
 
 
 def _blank(value):
-    return value in (None, False, "", [], {}) or isinstance(value, dict) and all(_blank(item) for item in value.values())
+    """Whether a field says nothing. A zero does say something."""
+    if isinstance(value, dict):
+        return all(_blank(item) for item in value.values())
+    return value is None or value is False or isinstance(value, (str, list)) and not value
+
+
+def _who(row, name, function, place):
+    """`name address` of a function, or the place itself where Ghidra knows no function. A reference also has its type."""
+    who = [row.get(name) or "(no name)", row[function]] if row.get(function) else ["(outside a function)", row.get(place)]
+    return " ".join(filter(None, [*who, row.get("type")]))
 
 
 def _brief(parts):
@@ -758,12 +767,10 @@ def _brief(parts):
     if isinstance(short.get("comments"), dict):
         short["comments"] = {key: value for key, value in short["comments"].items() if not _blank(value)}
     # A line for each function, not for each place in it.
-    for key, names, places in (("callers", "name", ("function",)), ("callees", "name", ("target",)),
-                               ("references", "function_name", ("function", "from"))):
+    for key, name, function, place in (("callers", "name", "function", "call_site"), ("callees", "name", "target", "call_site"),
+                                       ("references", "function_name", "function", "from")):
         if isinstance(short.get(key), list):
-            short[key] = list(dict.fromkeys(" ".join(filter(None, (
-                row.get(names) or "data", next((row[place] for place in places if row.get(place)), None), row.get("type"))))
-                for row in short[key]))
+            short[key] = list(dict.fromkeys(_who(row, name, function, place) for row in short[key]))
     if "strings" in short:
         short["strings"] = list(dict.fromkeys(row["value"] if isinstance(row, dict) else row for row in short["strings"]))
     links = parts["links"]
@@ -815,17 +822,19 @@ def evidence(path, reference, *, field=None, offset=0, brief=False):
         return {"source": source, "record": {field: (page := _page(parts[field], offset))[0]}, "omitted": {},
                 "offset": offset, "next_offset": page[1]}
     require(offset == 0, "INVALID_ARGUMENTS")
-    size = {key: len(json.dumps(value)) for key, value in parts.items()}
+    size = room_for = {key: len(json.dumps(value)) for key, value in parts.items()}
     if brief:
         whole, parts = parts, _brief(parts)
         # What says nothing, or what the answer says elsewhere, is not worth a name.
-        size = {key: size[key] for key in whole if not _blank(whole[key]) and key not in ("id", "status")} | {key: len(json.dumps(value)) for key, value in parts.items()}
+        same = {"entry": whole.get("address"), "qualified_name": whole.get("name"), "namespace": "Global", "status": "complete"}
+        size = {key: size[key] for key in whole if not _blank(whole[key]) and key != "id" and same.get(key, _blank) != whole[key]}
+        room_for = {key: len(json.dumps(value)) for key, value in parts.items()}
         source = {key: value for key, value in source.items() if value is not None and key != "record_sha256"}
     # Short fields first, but the code before the instructions, which repeat it.
     kept, room = {}, PAGE_CHARS
-    for key in sorted(parts, key=lambda key: (key == "disassembly", key != "links" or size[key] > PAGE_CHARS // 2, key != "decompiled.c" and size[key] > 2000, size[key])):
-        if size[key] <= room:
-            kept[key], room = parts[key], room - size[key]
+    for key in sorted(parts, key=lambda key: (key == "disassembly", key != "links" or room_for[key] > PAGE_CHARS // 2, key != "decompiled.c" and room_for[key] > 2000, room_for[key])):
+        if room_for[key] <= room:
+            kept[key], room = parts[key], room - room_for[key]
     return {"source": source, "record": {key: kept[key] for key in parts if key in kept},
             "omitted": {key: size[key] for key in size if key not in kept}, "offset": 0, "next_offset": None}
 
