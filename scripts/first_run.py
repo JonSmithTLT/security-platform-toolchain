@@ -6,6 +6,7 @@ Run it again to come back to the workspace or to add a job. Enter q at any quest
 """
 
 import argparse
+import functools
 import getpass
 import importlib.util
 import json
@@ -42,6 +43,8 @@ JOBS = {
     "scan": ("Find secrets, known vulnerabilities and packages", ["scanners"], []),
     "web": ("Build and test a web app", ["frontend-node-toolchain", "frontend-browser"], []),
 }
+# What `spt-pack.sh host` can install.
+IN_PACK = {"docker compose", "git", "jq", "make", "python3.11"}
 PACKAGES = {"docker compose": "docker-compose-plugin", "python3.11": "python3.11"}
 
 
@@ -130,7 +133,7 @@ def has(program):
 def install(programs, pack):
     """How to add programs. The pack has its own copies for a Rocky Linux 8 machine without internet."""
     release = Path("/etc/os-release")
-    if pack and list((pack / "other").glob("host-setup.tar.gz*")) and "platform:el8" in release.read_text(encoding="utf-8"):
+    if pack and IN_PACK.issuperset(programs) and list((pack / "other").glob("host-setup.tar.gz*")) and "platform:el8" in release.read_text(encoding="utf-8"):
         return as_root(f"bash {shlex.quote(str(pack / 'spt-pack.sh'))} host")
     names = " ".join(PACKAGES.get(name, name) for name in programs)
     return as_root(f"dnf install {names}") if shutil.which("dnf") else f"install {names} with your package manager"
@@ -188,6 +191,7 @@ def find_pack(given, saved):
         return pack
     if given:
         raise Problem(f"{pack} is not a testing pack: it has no spt-pack.sh and images.tsv.")
+    say(f"\nThe testing pack is not at {pack} now. Without it, new images are built, which needs internet.")
     return None
 
 
@@ -228,6 +232,7 @@ def choose(states):
         say("  Enter numbers from the list, all, or q to stop.")
 
 
+@functools.cache
 def server_setup():
     """The setup of the always-running servers, for its checks and its steps for Windows."""
     spec = importlib.util.spec_from_file_location("spt_server_setup", ROOT / "mcp-servers/setup.py")
@@ -300,14 +305,30 @@ def choose_servers(args, chosen):
 
 # The review
 
+def has_data(pack):
+    """Whether the Grype database is unpacked or in the pack, which can also have other data alone."""
+    if (UNPACKED / "vulnerability-data").is_dir():
+        return (UNPACKED / "vulnerability-data/grype-db/grype-db-manifest.json").is_file()
+    part = pack and pack / "needs-approval"
+    return bool(part and list(part.glob("vulnerability-data.tar.gz*"))
+                and "  grype-db/" in (part / "FILES.sha256").read_text(encoding="utf-8"))
+
+
+def ghidra_image():
+    """The reader that the servers use: the one of an earlier setup while it is here."""
+    old = server_settings().get("SPT_GHIDRA_IMAGE", "none")
+    return old if old != "none" and image_id(old) else tag("ghidra-reader")
+
+
 def review(chosen, missing, pack, packed, servers):
     """Show everything that will happen. Return the images to get and whether the vulnerability data comes along."""
     images = list(dict.fromkeys(name for job in chosen for name in JOBS[job][1]))
     wanted = [name for name in images if not ready(name, packed)]
+    if servers.get("ghidra") and not image_id(ghidra_image()) and "ghidra-reader" not in images:
+        images.append("ghidra-reader")
+        wanted.append("ghidra-reader")
     # import-grype-db writes the manifest last.
-    data = "scan" in chosen and not (GRYPE / "grype-db-manifest.json").is_file() and (
-        (UNPACKED / "vulnerability-data/grype-db").is_dir()
-        or bool(pack and list((pack / "needs-approval").glob("vulnerability-data.tar.gz*"))))
+    data = "scan" in chosen and not (GRYPE / "grype-db-manifest.json").is_file() and has_data(pack)
     heading("SETUP REVIEW")
     for label, job in zip(["Jobs", *[""] * len(chosen)], chosen):
         say(f"  {label:<10}{JOBS[job][0]}")
@@ -378,6 +399,7 @@ def build_image(name):
 
 def add_data(pack):
     if not (UNPACKED / "vulnerability-data").is_dir():
+        run("bash", pack / "spt-pack.sh", "check", "--once")
         run("bash", pack / "spt-pack.sh", "unpack", UNPACKED, "needs-approval/vulnerability-data")
     GRYPE.mkdir(exist_ok=True)
     run("docker", "run", "--rm", "--network", "none", "--user", f"{os.getuid()}:{os.getgid()}",
@@ -395,7 +417,7 @@ def start_servers(servers):
         if old.get(name):
             command += [option, old[name]]
     if servers["ghidra"]:
-        command += ["--ghidra", servers["ghidra"], "--ghidra-image", tag("ghidra-reader")]
+        command += ["--ghidra", servers["ghidra"], "--ghidra-image", ghidra_image()]
     # It prints its steps for Windows only in WSL. Here they come at the end, where they are not scrolled away.
     run(*command, env={name: value for name, value in os.environ.items() if name != "WSL_DISTRO_NAME"})
 
@@ -442,6 +464,7 @@ def set_up(chosen, pack, load, build, data, servers):
     """Do what the review said. A failure of one part does not stop the others. Return the problems."""
     problems, images = [], list(dict.fromkeys(name for job in chosen for name in JOBS[job][1]))
     if load:
+        run("bash", pack / "spt-pack.sh", "check", "--once")
         heading(f"LOADING {len(load)} of {len(images)} images, up to a minute each")
         run("bash", pack / "spt-pack.sh", "load", *load)
     for name in build:
@@ -464,6 +487,7 @@ def set_up(chosen, pack, load, build, data, servers):
         heading("STARTING the servers for agents")
         try:
             start_servers(servers)
+            servers["started"] = True
         except Problem:
             problems.append("The servers for agents are not completely set up. The reason is above.")
     return problems
@@ -534,8 +558,10 @@ def workspace(states, interactive):
 
 
 def remember(pack):
+    if pack is None:
+        return
     SAVED.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    SAVED.write_text(json.dumps({"pack": str(pack) if pack else None}) + "\n", encoding="utf-8")
+    SAVED.write_text(json.dumps({"pack": str(pack)}) + "\n", encoding="utf-8")
 
 
 def recall():
@@ -576,7 +602,7 @@ def main(argv=None):
             remember(pack)
             problems = set_up(chosen, pack, load, build, data, servers)
             states |= {job: all(image_id(tag(name)) for name in JOBS[job][1]) for job in chosen}
-        if servers["windows"] and not problems:
+        if servers["windows"] and servers.get("started"):
             heading("ON WINDOWS")
             say(windows_steps().strip())
             say("For SPT's skills there, copy the folders skills and agents as the same page says.")

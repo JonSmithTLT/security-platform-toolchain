@@ -31,6 +31,7 @@ esac
 """
 PACK = """#!/bin/bash
 echo "pack $*" >> "$STATE/calls"
+[[ $1 == load ]] || exit 0
 shift
 for name in "$@"; do
     mkdir -p "$STATE/registry.internal/security-platform"
@@ -113,7 +114,50 @@ def test_a_pack_is_remembered_and_only_missing_images_are_loaded(machine, pack, 
     assert first_run.main(["--for", "build", "--pack", str(pack)]) == 0
     # The second job shares an image with the first, and nobody names the pack again.
     first_run.main(["--for", "fuzz"])
-    assert [call for call in calls(machine) if call.startswith("pack")] == ["pack load native-rocky8", "pack load qa-native"]
+    assert [call for call in calls(machine) if call.startswith("pack")] == [
+        "pack check --once", "pack load native-rocky8", "pack check --once", "pack load qa-native"]
+
+
+def test_a_saved_pack_that_is_away_for_one_visit_is_not_forgotten(machine, pack, capfd):
+    assert first_run.main(["--for", "build", "--pack", str(pack)]) == 0
+    pack.rename(pack.with_name("away"))
+    assert first_run.main(["--for", "build"]) == 0
+    assert f"The testing pack is not at {pack} now" in capfd.readouterr().out
+    pack.with_name("away").rename(pack)
+    first_run.main(["--for", "fuzz"])
+    assert "pack load qa-native" in calls(machine)
+
+
+def test_a_mistyped_folder_is_asked_for_again(machine, answers, tmp_path, capfd):
+    (tmp_path / "home/code/app/.git").mkdir(parents=True)
+    answers += [str(tmp_path / "gone"), str(tmp_path / "home/code/app"), ""]
+    servers = first_run.choose_servers(first_run.argparse.Namespace(jobs=None, projects=None), ["search"])
+    assert servers["projects"] == tmp_path / "home/code"
+    shown = capfd.readouterr().out
+    assert "There is no folder" in shown and "is a checkout" in shown
+
+
+def test_the_vulnerability_data_is_added_only_when_the_pack_has_the_database(machine, pack):
+    part = pack / "needs-approval"
+    part.mkdir()
+    (part / "vulnerability-data.tar.gz").touch()
+    (part / "FILES.sha256").write_text("0  osv/npm/all.zip\n")
+    assert not first_run.has_data(pack)
+    (part / "FILES.sha256").write_text("0  grype-db/grype-db-manifest.json\n")
+    assert first_run.has_data(pack)
+    assert not first_run.has_data(None)
+
+
+def test_the_steps_for_windows_are_shown_also_when_an_example_failed(machine, monkeypatch, tmp_path, capfd):
+    (tmp_path / "code/app/.git").mkdir(parents=True)
+    monkeypatch.setenv("WSL_DISTRO_NAME", "rocky")
+    monkeypatch.setattr(first_run, "start_servers", lambda servers: None)
+    monkeypatch.setattr(first_run, "windows_steps", lambda: "THE STEPS")
+    (machine / "registry.internal/security-platform").mkdir(parents=True)
+    (machine / "registry.internal/security-platform/spt-search:latest").write_text("here")
+    monkeypatch.setattr(first_run, "example", lambda name: False)
+    assert first_run.main(["--for", "search", "--projects", str(tmp_path / "code")]) == 1
+    assert "THE STEPS" in capfd.readouterr().out
 
 
 def test_an_image_of_another_version_is_replaced_by_the_one_in_the_pack(machine, pack):
@@ -153,7 +197,9 @@ def test_a_missing_program_blocks_only_the_jobs_that_need_it(machine, pack, monk
 def test_a_later_setup_of_the_servers_keeps_the_ports_and_the_ghidra_server(machine, monkeypatch, tmp_path):
     first_run.SERVERS.mkdir(parents=True)
     (first_run.SERVERS / ".env").write_text("SPT_PROJECTS='/old'\nSPT_SOURCE_PORT='9001'\nCOMPOSE_PROFILES='ghidra'\n"
-                                            "SPT_GHIDRA_SETTINGS='/ghidra'\n")
+                                            "SPT_GHIDRA_SETTINGS='/ghidra'\nSPT_GHIDRA_IMAGE='mine/reader:1'\n")
+    (machine / "mine").mkdir()
+    (machine / "mine/reader:1").write_text("here")
     (tmp_path / "code/app/.git").mkdir(parents=True)
     servers = first_run.choose_servers(first_run.argparse.Namespace(jobs=["search"], projects=str(tmp_path / "code")), ["search"])
     seen = []
@@ -161,6 +207,7 @@ def test_a_later_setup_of_the_servers_keeps_the_ports_and_the_ghidra_server(mach
     first_run.start_servers(servers)
     command = " ".join(seen[0])
     assert f"--projects {tmp_path}/code" in command and "--source-port 9001" in command and "--ghidra /ghidra" in command
+    assert "--ghidra-image mine/reader:1" in command
 
 
 def test_every_job_has_images_with_a_page_and_a_recipe():

@@ -10,7 +10,7 @@ usage() {
 Usage: ./spt-pack.sh COMMAND
   init [OPTION...]     Do all of this for the jobs that you choose, try them and show how to start.
                        With --for JOB... it asks nothing. The other commands do one step each
-  check                Compare every file that is here with SHA256SUMS
+  check [--once]       Compare every file that is here with SHA256SUMS. With --once, not if that was done before
   host                 As root: install Docker, Python, Git, jq and make where they are missing
   unpack FOLDER [ARCHIVE...]
                        Unpack the tools, the rebuild inputs and the vulnerability data, or only these archives,
@@ -37,6 +37,19 @@ stream() {
     local files
     mapfile -t files < <(files_of "$1")
     cat -- "${files[@]}"
+}
+
+# What a check was about: the checksums, and the files that were here. An archive can be added later.
+identity() {
+    (cd "$pack" && { cat SHA256SUMS; find . -type f -printf '%P %s %T@\n' | sort; } | sha256sum | cut -d' ' -f1)
+}
+
+# Check, unless these same files were found intact before.
+check_once() {
+    [[ -f $pack/SHA256SUMS ]] || fail "SHA256SUMS is missing."
+    if grep -qsxF "$(identity)" "$HOME/.config/spt/checked-packs"; then return; fi
+    echo "Checking the files of the pack, about a minute"
+    check
 }
 
 # An archive can stay behind as a whole. One that is here in part is an error.
@@ -76,6 +89,8 @@ check() {
         fi
     done
     [[ $problems == 0 ]] || fail "Copy the files above again."
+    mkdir -p "$HOME/.config/spt"
+    identity >> "$HOME/.config/spt/checked-packs"
     echo "Every file that is here is intact."
 }
 
@@ -92,6 +107,9 @@ host() {
     command -v jq > /dev/null || wanted+=(jq)
     command -v docker > /dev/null ||
         wanted+=(docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin)
+    if command -v docker > /dev/null && ! docker compose version > /dev/null 2>&1; then
+        wanted+=(docker-compose-plugin)
+    fi
     if [[ ${#wanted[@]} == 0 ]]; then echo "Nothing is missing."; return; fi
     work=$(mktemp -d)
     # shellcheck disable=SC2064  # The path is known now and gone later.
@@ -134,7 +152,7 @@ unpack() {
 
 # Check, get the repository, and let its setup do the rest. Until the repository is here, only Bash is needed.
 init() {
-    local name commit absent=() repository=$HOME/spt tools=$HOME/spt-pack
+    local name commit heads absent=() repository=$HOME/spt tools=$HOME/spt-pack
     [[ $(id -u) != 0 ]] || fail "Run this as yourself and not as root."
     for name in docker git python3.12; do
         command -v "$name" > /dev/null || absent+=("$name")
@@ -159,13 +177,13 @@ init() {
     # shellcheck disable=SC2016  # The backticks are part of the text.
     commit=$(sed -n 's/^SPT commit `\([0-9a-f]*\)`.*/\1/p' "$pack/CONTENTS.md")
     [[ $commit ]] || fail "CONTENTS.md does not name the SPT commit."
-    # A later visit to the same pack does not read all of it again.
+    check_once
     if ! git -C "$repository" merge-base --is-ancestor "$commit" HEAD 2> /dev/null; then
-        for name in "$repository" "$tools/tools"; do
-            [[ ! -e $name ]] || fail "$name is from another version of SPT. Move it away, then run this again."
-        done
-        echo "Checking the files of the pack, about a minute"
-        check
+        [[ ! -e $repository ]] || fail "$repository is not from this version of SPT. Move it away, then run this again."
+        heads=$(git bundle list-heads "$tools/tools/spt.bundle" 2> /dev/null || true)
+        if [[ -e $tools/tools && $heads != "$commit "* ]]; then
+            fail "$tools is from another version of SPT. Move it away, then run this again."
+        fi
         unpack "$tools" other/tools
         [[ -f $tools/tools/spt.bundle ]] || fail "other/tools is not here."
         git clone --quiet --branch spt-testing-pack "$tools/tools/spt.bundle" "$repository"
@@ -289,7 +307,7 @@ command=${1:-}
 [[ $# == 0 ]] || shift
 case $command in
     init) init "$@" ;;
-    check) check ;;
+    check) if [[ ${1:-} == --once ]]; then check_once; else check; fi ;;
     host) host ;;
     unpack) unpack "$@" ;;
     load) load "$@" ;;
