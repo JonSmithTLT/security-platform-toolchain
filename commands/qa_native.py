@@ -305,9 +305,10 @@ def _run_job(args: argparse.Namespace) -> int:
     prev_sigint = signal.getsignal(signal.SIGINT)
 
     def _on_signal(_signum: int, _frame: Any) -> None:
-        if not cancel_event.is_set():
-            os.write(2, b"\nStopping, and saving the results.\n")
+        first = not cancel_event.is_set()
         cancel_event.set()
+        if first:
+            qa_tools.say_stopping()
 
     signal.signal(signal.SIGTERM, _on_signal)
     signal.signal(signal.SIGINT, _on_signal)
@@ -468,8 +469,10 @@ def _run_job(args: argparse.Namespace) -> int:
                     report["message"] = f"fixtures {args.mode} completed"
                 if writer is not None:
                     _add_findings(tool_result, findings, writer)
-                    # An empty SARIF file says that nothing is wrong. A crash log without a finding was not understood.
-                    if report["status"] != "error" and (findings or args.command != "triage-log"):
+                    # An empty SARIF file says that nothing is wrong. A crash log without a finding was not understood, and
+                    # a replay that was stopped did not run every input.
+                    unclear = args.command == "triage-log" or (args.command == "replay" and report["cancelled"])
+                    if report["status"] != "error" and (findings or not unclear):
                         qa_tools.write_json_atomic(
                             normalized_dir / f"{tool_name}.sarif", writer["tool_result_to_sarif"](tool_result)
                         )

@@ -96,7 +96,8 @@ __attribute__((constructor)) static void start(void) {
     find((void **)&real_realloc, "realloc");
     find((void **)&real__Znwm, "_Znwm");
     find((void **)&real__Znam, "_Znam");
-    if (text == NULL || *text == '\0') {
+    /* A program that the target starts, such as the symbolizer of AddressSanitizer, gets this library too. */
+    if (text == NULL || *text == '\0' || dlsym(RTLD_DEFAULT, "__asan_init") == NULL) {
         return;
     }
     errno = 0;

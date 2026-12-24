@@ -129,6 +129,58 @@ def test_a_stopped_replay_keeps_what_it_has_and_is_no_success(tmp_path, job, cap
     assert "after 1 of 3 inputs" in said and "because not every input ran to its end" in said
 
 
+def test_a_replay_that_was_stopped_reports_no_crash_of_its_own_and_no_clean_result(tmp_path, job):  # noqa: F811
+    # Ctrl+C in a terminal goes to the target too.
+    _exe(tmp_path / "app", f"#!/bin/sh\nkill -INT {os.getpid()}\nsleep 0.2\ntrap - INT\nkill -INT $$\n")
+    (tmp_path / "cases").mkdir()
+    for name in "ab":
+        (tmp_path / "cases" / name).write_text(name, encoding="utf-8")
+    code, out, result = job("replay-1", "replay", "--target", "app", "--cases", "cases")
+    replay = _normalized(out, "replay-result.json")
+    assert (code, replay["cancelled"], replay["case_count"], result["findings"]) == (2, True, 0, [])  # 2: no input ran to its end
+    assert not list(out.rglob("*.sarif"))
+
+
+def test_the_message_of_a_stopped_job_cannot_break_it(monkeypatch):
+    reader, writer = os.pipe()
+    os.close(reader)
+    kept = os.dup(2)
+    os.dup2(writer, 2)
+    try:
+        qa_tools.say_stopping()
+    finally:
+        os.dup2(kept, 2)
+        os.close(kept)
+        os.close(writer)
+
+
+def test_a_log_that_nobody_understands_ends_with_words_and_no_traceback(tmp_path, job, capsys):  # noqa: F811
+    (tmp_path / "empty.log").write_bytes(b"")
+    code, _out, _result = job("triage-1", "triage-log", "--log", "empty.log")
+    said = capsys.readouterr().out
+    assert code == 1 and "The job did all its work. Its exit code is 1: triage" in said
+
+
+def test_crashes_without_a_report_are_not_counted_as_different_bugs():
+    findings = [qa_tools._signal_finding(name, "SIGSEGV", []) for name in "abc"]
+    (_, line) = qa_tools._bug_table(findings)
+    assert line.startswith("Crashes without a report that says where: 3. ")
+
+
+def test_a_log_cannot_send_commands_to_the_terminal(tmp_path, capsys):
+    (tmp_path / "summary.md").write_text("a\x1b]0;x\x07b\n\tc\u009bd\n", encoding="utf-8")
+    qa_tools.print_result({"status": "success"}, tmp_path / "summary.md", "", as_json=False)
+    assert capsys.readouterr().out == "a?]0;x?b\n\tc?d\n\n"
+    assert qa_tools.markdown_table(("A",), [("x\x1b\ny",)])[-1] == "| x? y |"
+
+
+def test_the_progress_of_a_second_part_starts_at_once(capsys):
+    progress = qa_tools.Progress()
+    progress.line(600.0, "checking")
+    progress.line(5.0, "fuzzing")
+    assert capsys.readouterr().err == "  10:00  checking\n  0:05  fuzzing\n"
+
+
 # ---------------------------------------------------------------------------
 # Huge memory requests
 # ---------------------------------------------------------------------------
@@ -153,6 +205,21 @@ def test_a_huge_memory_request_is_one_finding_whoever_refused_it(line, asked):
     assert (finding["title"], finding["rule_id"], finding["severity"], finding["cwe"]) == (
         "Huge memory request", "crash-huge-allocation", "high", ["CWE-789"])
     assert ("16.0 GiB (17179869180 bytes) of memory at once in grow, load at /in/a.c:4" in finding["message"]) == bool(asked)
+
+
+@pytest.mark.parametrize("line, kind, asked", [
+    # Memory that ran out in small pieces is another problem than one huge request.
+    ("==1==ERROR: AddressSanitizer: out of memory: allocator is trying to allocate 0x20 bytes", "out-of-memory", None),
+    ("==1==WARNING: AddressSanitizer failed to allocate 0x1000 bytes\n"
+     "==1==AddressSanitizer's allocator is terminating the process instead of returning 0", "out-of-memory", None),
+    # A target can print anything.
+    ("==1==ERROR: AddressSanitizer: malloc(0123)", None, None),
+    ("==1==ERROR: AddressSanitizer: requested allocation size " + "9" * 5000, "huge-allocation", None),
+    ("==1==ERROR: AddressSanitizer: requested allocation size 0123", "huge-allocation", 123),
+])
+def test_other_words_about_memory(line, kind, asked):
+    (event,) = crash_report.parse_log(f"{line}\n    #0 0x2 in grow /in/a.c:4\n".encode())["events"]
+    assert kind in (None, event["kind"]) and event["requested_bytes"] == asked
 
 
 def test_the_limit_is_set_only_for_a_target_that_can_have_it(tmp_path, monkeypatch):

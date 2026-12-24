@@ -73,9 +73,9 @@ So `fuzz`, `replay` and `triage-log` end a target when it asks for more than 102
 
 - `--max-allocation-mb MB` changes the limit, for example for a program that takes one large pool when it starts. `0` turns it off. Give a replay the limit of its campaign.
 - The target must be built with AddressSanitizer. `max_allocation_mb` in `fuzz-campaign.json` and `replay-result.json` is `null` if there was no limit. Under `--valgrind` there is none.
-- It is the size of one request that counts. A program that takes much memory in small pieces is not noticed.
+- It is the size of one request that counts. A program that takes much memory in small pieces is not noticed. If AddressSanitizer itself reports that memory ran out at a request under 16 MiB, the kind is `out-of-memory`.
 - A target of clang holds its own AddressSanitizer. The limit then acts only after the memory was taken, so the machine can still refuse it first. The finding is the same, but the size can be missing.
-- libFuzzer has limits of its own. `qa-native` sets them to match: `-malloc_limit_mb` to the same value, and `-rss_limit_mb`, for all memory in use, to twice that and at least 2048.
+- libFuzzer has limits of its own. `qa-native` sets them to match: `-malloc_limit_mb` to the same value, and `-rss_limit_mb`, for all memory in use, to twice that and at least 2048. They also hold for a target without AddressSanitizer. A replay of such a target has no limit, so a huge request found there may not come back.
 
 ## Optional QA commands (`qa-native`)
 

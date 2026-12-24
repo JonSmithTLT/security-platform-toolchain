@@ -496,6 +496,15 @@ def clock_text(seconds: float) -> str:
     return f"{hours}:{minutes:02d}:{rest:02d}" if hours else f"{minutes}:{rest:02d}"
 
 
+STOPPING = "\nStopping, and saving the results.\n"
+
+
+def say_stopping() -> None:
+    """For a signal handler, which must not use print(). Set the event of the job first."""
+    with contextlib.suppress(OSError):
+        os.write(2, STOPPING.encode())
+
+
 def say(text: str, stream: Any = None) -> None:
     """Print to stderr, or to this stream. Whoever started the job may have stopped reading: that changes nothing."""
     try:
@@ -516,6 +525,7 @@ class Progress:
     def __init__(self) -> None:
         self.planned: float | None = None
         self.next = 4.5
+        self.last = 0.0
 
     def start(self, text: str, planned: float | None = None) -> None:
         self.planned = planned
@@ -523,6 +533,9 @@ class Progress:
 
     def line(self, elapsed: float, text: str) -> None:
         """Print this if it is time: every 5 seconds in the first minute, then every 30, after an hour every 5 minutes."""
+        if elapsed < self.last:
+            self.next = 4.5  # the next part of the job has a clock of its own
+        self.last = elapsed
         if elapsed < self.next:
             return
         self.next = elapsed + (4.5 if elapsed < 60 else 29.5 if elapsed < 3600 else 299.5)
@@ -890,21 +903,30 @@ def _fuzz_findings(engine: str, crashes: list[dict[str, Any]], report: dict[str,
     return findings
 
 
+def shown_text(text: str) -> str:
+    """Text of a log or a file name for a terminal, which would obey some control characters in it."""
+    return re.sub(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]", "?", text)
+
+
 def markdown_table(header: Sequence[str], rows: Sequence[Sequence[str]]) -> list[str]:
     """The lines of a table that is also easy to read as plain text."""
-    cells = [[cell.replace("|", "\\|") for cell in row] for row in (header, *rows)]
+    cells = [[" ".join(shown_text(cell).split()).replace("|", "\\|") for cell in row] for row in (header, *rows)]
     widths = [max(map(len, column)) for column in zip(*cells)]
     lines = ["| " + " | ".join(cell.ljust(width) for cell, width in zip(row, widths)) + " |" for row in cells]
     return [lines[0], "| " + " | ".join("-" * width for width in widths) + " |", *lines[1:]]
 
 
 def _bug_table(findings: list[dict[str, Any]]) -> list[str]:
-    """The different bugs that the logs of a job name, for its summary. A saved input without a log is not one."""
+    """The different bugs that the logs of a job name, for its summary. A crash that no log explains is not one."""
     import crash_report
 
-    bugs = [item for item in crash_report.job_findings(findings) if item["rule_id"].startswith("crash-")]
+    crashes = [item for item in crash_report.job_findings(findings) if item["rule_id"].startswith("crash-")]
+    bugs = [item for item in crashes if "raw" in item]
+    unexplained = sum(item["occurrences"] for item in crashes if "raw" not in item)
+    without_report = ["", f"Crashes without a report that says where: {unexplained}. They can be one bug or many. "
+                      "Replay them on a build with sanitizers."] if unexplained else []
     if not bugs:
-        return []
+        return without_report
     bugs.sort(key=lambda item: (item["severity"] != "high", -item["occurrences"]))
     rows, places = [], []
     for item in bugs[:MAX_SUMMARY_BUGS]:
@@ -924,7 +946,7 @@ def _bug_table(findings: list[dict[str, Any]]) -> list[str]:
         lines += ["", f"{len(bugs) - len(rows)} more are in tool-result.json."]
     if len(set(filter(None, places))) < len([place for place in places if place]):
         lines += ["", "Rows with the same place can be one bug that is reached through different callers."]
-    return lines
+    return lines + without_report
 
 
 def _files_section(root: str, files: Sequence[tuple[str, str]]) -> list[str]:
@@ -939,12 +961,13 @@ def print_result(report: dict[str, Any], summary: Path, log: str, *, as_json: bo
         print(json.dumps(report))
         return
     if summary.is_file():
-        print(summary.read_text(encoding="utf-8"))
+        print(shown_text(summary.read_text(encoding="utf-8")))
     if report["status"] == "error":
         code = f"{report['error_code']}: " if report.get("error_code") else ""
         print(f"The job failed. {code}{report.get('message', '')}\nThe log is {log} in the output folder.")
     elif report["status"] == "failure":
-        print(f"The job did all its work. Its exit code is {report['exit_code']}, because {report['failure_means']}.")
+        because = f", because {report['failure_means']}" if report.get("failure_means") else f": {report.get('message', '')}"
+        print(f"The job did all its work. Its exit code is {report['exit_code']}{because}.")
 
 
 def _runtime_errors(report: dict[str, Any]) -> tuple[int | None, list[dict[str, Any]]]:
@@ -2024,7 +2047,8 @@ def run_fuzz_native(
         "planned_seconds": timeout_seconds,
         "engine_seconds": engine_seconds,
         "ended_early": ended_early,
-        "max_allocation_mb": max_allocation_mb if limit_env else None,
+        # libFuzzer has a limit of its own, for every target.
+        "max_allocation_mb": (max_allocation_mb or None) if limit_env or spec.name == "libfuzzer" else None,
         "corpus_in": corpus_dir.as_posix() if corpus_dir is not None else "default-seed",
         "corpus_out": seeds_ev.as_posix(),
         "replay_commands": replay_commands,
@@ -2447,6 +2471,9 @@ def triage_crash_log(
             library_dir=library_dir,
             max_allocation_mb=max_allocation_mb,
         )
+        if cancel_event is not None and cancel_event.is_set() and repro["signal"] in ("SIGINT", "SIGTERM"):
+            # Ctrl+C in a terminal ends the target too.
+            repro.update(status="execution_error", detail="the job was stopped during the run")
         repro_cmd = command_text(binary_path.name, target_args, crash_input_path.name)
     else:
         repro = {
@@ -2810,6 +2837,9 @@ def replay_cases(
                         rel_name, input_sha, "not-run", f"The program could not be run on the input {rel_name}: {exc}"
                     ))
                 continue
+
+            if cancel_event is not None and cancel_event.is_set() and sig in ("SIGINT", "SIGTERM"):
+                break  # Ctrl+C in a terminal ends the target too. That says nothing about the input.
 
             stdout_text = read_bounded_text(out_log)
             stderr_text = read_bounded_text(err_log)

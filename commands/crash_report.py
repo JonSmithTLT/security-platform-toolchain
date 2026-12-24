@@ -74,11 +74,11 @@ SUMMARY_RE = re.compile(r"SUMMARY: (\w*Sanitizer|libFuzzer): (.*)")
 # GCC 8's sanitizers have no "ERROR:" line for a malloc() that they refuse. The stack follows. A line before it gives the
 # size, but not for calloc().
 REFUSED_RE = re.compile(r"==\d+==(\w*Sanitizer)'s (allocator is terminating the process instead of returning 0)$")
-NOT_ALLOCATED_RE = re.compile(r"WARNING: \w*Sanitizer failed to allocate 0x([0-9a-f]+) bytes")
+NOT_ALLOCATED_RE = re.compile(r"WARNING: \w*Sanitizer failed to allocate 0x([0-9a-f]{1,16}) bytes")
 # What images/fuzzing/malloc-limit.c prints when the program asks for more than the limit of the job.
-OVER_LIMIT_RE = re.compile(r"==\d+==SPT: (huge allocation) of (\d+) bytes, the limit is \d+ bytes$")
+OVER_LIMIT_RE = re.compile(r"==\d+==SPT: (huge allocation) of (\d{1,20}) bytes, the limit is \d{1,20} bytes$")
 # The size in the words of newer sanitizers and of libFuzzer.
-ASKED_RE = re.compile(r"(?:requested allocation size |trying to allocate |malloc\()(0x[0-9a-f]+|\d+)")
+ASKED_RE = re.compile(r"(?:requested allocation size |trying to allocate |malloc\()(?:0x([0-9a-f]{1,16})|(\d{1,20}))(?![0-9a-fx])")
 DEADLY_RE = re.compile(r"\b(\w*Sanitizer):DEADLYSIGNAL")
 UBSAN_MARK = ": runtime error: "
 VALGRIND_RE = re.compile(r"==\d+== ?(.*)")
@@ -111,6 +111,10 @@ SANITIZERS = set(TOOLS.values()) - {"libfuzzer"}
 
 # A program that asks for a huge amount of memory at once, for example because an input holds a huge length.
 HUGE_ALLOCATION = "huge-allocation"
+
+# A program that has used up its memory in small pieces also ends at a request, but not because of the size of that one.
+OUT_OF_MEMORY, SMALL_REQUEST = "out-of-memory", 16 << 20
+OUT_OF_MEMORY_RE = re.compile(r"^(?:out of memory: allocator is trying|allocator is terminating the process)")
 
 # One word for each kind of failure, so that a fuzz log and a replay log of one bug agree. First match wins.
 KINDS = tuple(
@@ -159,6 +163,13 @@ def kind_of(text: str) -> str:
     text = re.split(r" on (?:unknown )?address|: | \(", text, maxsplit=1)[0].lower()
     text = re.sub(r"(?<![\w-])-?\d[\w.+-]*", " ", text)
     return re.sub(r"[^a-z]+", "-", text).strip("-")[:60].strip("-") or "unknown"
+
+
+def _asked_bytes(match: re.Match[str] | None) -> int | None:
+    """The size that ASKED_RE found."""
+    if match is None:
+        return None
+    return int(match[1], 16) if match[1] else int(match[2])
 
 
 # What UBSan says about the errors that have no kind above.
@@ -700,6 +711,8 @@ class Event:
 
     def report_kind(self) -> str:
         kind = kind_of(self.text)
+        if self.asked is not None and self.asked < SMALL_REQUEST and OUT_OF_MEMORY_RE.match(self.text):
+            return OUT_OF_MEMORY
         stacks = self.crash_stacks()
         if kind == "deadly-signal" and stacks:
             # libFuzzer does not name the signal, but abort() is on the stack.
@@ -901,7 +914,7 @@ class _Reader:
                     self._skip = True
                     return True
                 asked = ASKED_RE.search(text)
-                self._start(Event(number, tool, crash_type, text, fatal, asked=int(asked[1], 0) if asked else None))
+                self._start(Event(number, tool, crash_type, text, fatal, asked=_asked_bytes(asked)))
                 return True
             match = REFUSED_RE.search(line.rstrip())
             if match:
