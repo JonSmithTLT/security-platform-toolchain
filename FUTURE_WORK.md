@@ -19,8 +19,8 @@ the platform that imports them, not here.
   runs as root. It does not check files or their permissions.
 
 Never shown to work: a build that gives the same image twice, and signing. The
-[testing pack](docs/tasks/testing-pack.md) has checksums, but no signature and no
-scan report for each image. Before anyone signs with `cosign`, check whether it
+[testing pack](docs/tasks/testing-pack.md) has checksums and a scan report for each
+image, but no signature. Before anyone signs with `cosign`, check whether it
 would write to its public log.
 
 `make image-sizes` runs correctly but has no test.

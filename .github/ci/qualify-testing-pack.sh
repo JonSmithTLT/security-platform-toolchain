@@ -35,6 +35,18 @@ grep -F "bash $pack/spt-pack.sh host" <<< "$said"
 step "Check"
 as_user "bash $pack/spt-pack.sh check"
 
+step "Each image has a package list and a list of known vulnerabilities"
+while read -r name _; do
+    gzip -cd "$pack/reports/$name.packages.json.gz" | grep -c '"purl"' > /dev/null
+    # Critical, high and lower in the table must add up to the rows of the list.
+    counted=$(awk -F' *[|] *' -v name="$name" '$2 == name { print $4 + $5 + $6 }' "$pack/reports/README.md")
+    [[ $counted -gt 0 && $(wc -l < "$pack/reports/$name.vulnerabilities.tsv") == $((counted + 1)) ]]
+done < "$pack/images.tsv"
+gzip -cd "$pack/reports/native-rocky8.packages.json.gz" | grep -F 'pkg:rpm/rocky/gcc@8.5.0' > /dev/null
+# The pinned base never changes, and this vulnerability of its pam has a fix.
+grep -P 'CVE-2024-10963\tpam\t1\.3\.1-33\.el8\t0:1\.3\.1-36\.el8_10$' "$pack/reports/rockylinux.vulnerabilities.tsv"
+cat "$pack/reports/README.md"
+
 step "Install Docker, Python 3.12, Git and jq"
 bash "$pack/spt-pack.sh" host
 usermod -aG docker tester
