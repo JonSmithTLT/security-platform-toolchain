@@ -46,6 +46,7 @@ also has:
 | Key | Meaning |
 |---|---|
 | `when` | The nearest conditions around the line. `early-exit` is an earlier `if` that would have left. A condition with `if` is only in some builds. One with `bypassed: true` does not have to hold, because a `goto` or `case` can enter behind it. |
+| `may_exit` | An earlier `if`, loop or `switch` that can leave from inside, so that this line is not always reached. `exits` has the line of each `return`, `goto`, `break`, endless loop or call such as `exit()`, with the conditions inside that lead to it. A `goto` back to an earlier line counts too. A function of the project that never returns is not known as one, so look at calls such as `panic()` yourself. |
 | `from_goto` | For code under a label, each `goto` that leads there, with its own condition. |
 | `also_changes` | Fields that the same straight run of code changes. They tell two sites of one counter apart. |
 | `if` | The `#if` lines around it. Both sides of an `#if` are read. |

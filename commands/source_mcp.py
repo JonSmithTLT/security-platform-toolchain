@@ -24,6 +24,7 @@ TRACE_DESCRIPTION = (
     "name: a global, a struct field or a key from a counter dump, to see every place that changes it (or reads it, "
     "with kinds), the conditions around each place, and the calls that lead there. A condition with bypassed does not "
     "have to hold there; one with `if` is only in builds with those #if lines. "
+    "may_exit lists earlier code that can leave from inside a statement, so that the place is not always reached. "
     "at (path:line): every condition around one line, and where the values in each condition come from. "
     "function: its callers, calls, returns and field uses. "
     "Only `ambiguous` needs another name from candidates. `empty` means that everything was read and no use was "
@@ -84,13 +85,15 @@ def _trace_output():
                    **_lists(returns=quote, set_by=quote, passed_by=quote, fields=text))
     condition = _some(("kind", "text", "line"), kind=text, text=text, line=line, bypassed=yes,
                       **_lists(reads=origin, **{"if": text}))
+    leaving = _some(("text", "line", "exits"), text=text, line=line,
+                    **_lists(exits=_some(("line",), line=line, **_lists(when=text, **{"if": text}))))
     jump = _some(("line",), line=line, **_lists(when=condition, also_changes=text))
     # One shape serves the sites of a field and the points of a line.
     site = _some(("kind",), at=text, code=text, function=text, kind=text, op=text, step=number, value=text,
                  passed_to=text, effect=text, index=text, through=text, macro=text, sure={"const": False}, why=text,
                  built={"type": "boolean"}, submodule=text, name=text, text=text,
                  arguments={"type": "array", "items": text},
-                 **_lists(fields=text, when=condition, from_goto=jump, also_changes=text, reads=origin,
+                 **_lists(fields=text, when=condition, may_exit=leaving, from_goto=jump, also_changes=text, reads=origin,
                           **{"if": text}))
     hop = _some(("function", "file"), function=text, file=text, calls_at=text, through_pointer=yes)
     route = _some(("function", "file", "complete", "chains"), function=text, file=text, complete={"type": "boolean"},
@@ -98,8 +101,8 @@ def _trace_output():
     field = _some(("name",), name=text, type=text, declared=text, note=text,
                   **_lists(printed_as=_object(key=text, at=text), members=text))
     caller = _some(("at", "arguments"), at=text, arguments={"type": "array", "items": text}, function=text,
-                   through_pointer=yes, **_lists(when=condition))
-    called = _some(("function", "line"), function=text, line=line, macro=text, **_lists(when=condition))
+                   through_pointer=yes, **_lists(when=condition, may_exit=leaving))
+    called = _some(("function", "line"), function=text, line=line, macro=text, **_lists(when=condition, may_exit=leaving))
     gap = _some(("why",), why=text, **_lists(at=text))
     module = _some(("path", "commit", "searched"), path=text, commit=commit, searched={"type": "boolean"}, reason=text)
     coverage = _some(("files", "lines", "build"), files=number, lines=number, path=text,

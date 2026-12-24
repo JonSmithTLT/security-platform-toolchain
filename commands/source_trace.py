@@ -361,6 +361,14 @@ def cut(out, key, items, most=MAX_LIST):
             out[key + "_total"] = len(items)
 
 
+def shorten(node):
+    """Keep only how many possible exits each place has, for an answer that is too large with all of them."""
+    for part in node.values() if type(node) is dict else node if type(node) is list else ():
+        shorten(part)
+    if type(node) is dict and "may_exit" in node:
+        node.setdefault("may_exit_total", len(node.pop("may_exit")))
+
+
 def clip(text, size=MAX_TEXT):
     text = " ".join(str(text).split())
     return text if len(text) <= size else text[:size - 1] + "\N{HORIZONTAL ELLIPSIS}"
@@ -400,14 +408,17 @@ class Answer:
         """
         found = {}
         for owner, held in [(function, guards), *((other, access.guards) for access, other in others)]:
-            skipped = {number for guard in held for number in owner.skips.get(guard, ())}
+            way = owner.jumps(held)
             for number in reversed(held):
-                kind, text, line, reads, needs = owner.guards[number]
-                if (kind, text, line) in found:
+                kind, text, line, reads, needs, _ = owner.guards[number]
+                if kind in ("join", "scope", "may-exit") or (kind, text, line) in found:
+                    continue
+                sure = kind == "label" or owner.passes(number, way)
+                if kind == "early-exit" and not sure:
                     continue
                 entry = {"kind": kind, "text": clip(text), "line": line}
                 cut(entry, "if", dict.fromkeys(clip(part[2]) for part in needs if part not in when), 8)
-                if number in skipped:
+                if not sure:
                     entry["bypassed"] = True
                 if full:
                     cut(entry, "reads", self.origins(owner, reads))
@@ -416,6 +427,45 @@ class Answer:
 
     def conditions(self, out, function, guards, when, most, others=()):
         cut(out, "when", self.guards(function, guards, when, others), most)
+
+    def exits(self, out, function, guards, when, others=(), full=False):
+        """Earlier code that can leave from inside an `if`, loop or switch, so that this place is not reached."""
+        found = {}
+        for owner, held in [(function, guards), *((other, access.guards) for access, other in others)]:
+            for text, line, number, exit in self.leaving(owner, held):
+                known = found.setdefault((text, line), {})
+                inner = [owner.guards[guard] for guard in exit.guards if guard >= number]
+                texts = tuple(clip(entry[1]) for entry in inner if entry[1] != text)
+                known.setdefault((exit.line, texts), dict.fromkeys(clip(part[2]) for part in exit.when if part not in when))
+        entries = []
+        for (text, line), known in sorted(found.items(), key=lambda item: -item[0][1]):
+            exits = []
+            for (at, texts), needs in sorted(known.items(), key=lambda item: item[0]):
+                exits.append({"line": at})
+                cut(exits[-1], "when", texts, 8)
+                cut(exits[-1], "if", needs, 8)
+            entry = {"text": clip(text), "line": line}
+            cut(entry, "exits", exits, MAX_LIST if full else 3)
+            entries.append(entry)
+        cut(out, "may_exit", entries, MAX_LIST if full else 2)
+
+    def leaving(self, function, guards):
+        """Every such exit, with the statement it is in and the first guard of that statement."""
+        # The guard of a label comes right after its join.
+        here, (start, last) = function.joined(guards) + 1, function.way(guards)
+        way, inside = function.jumps(guards), set(guards)
+        for number in reversed(guards):
+            kind = function.guards[number][0]
+            if kind == "early-exit" and function.passes(number, way):
+                continue
+            while number is not None and function.guards[number][5]:
+                _, text, line, _, _, (text, first, end, base, before) = function.guards[number]
+                for place, exit in enumerate(function.exits[first:end], first):
+                    # A goto to a label between that statement and this place comes back here.
+                    if ((place <= last or place >= start) and function.leaves(exit, base, number)
+                            and not (exit.kind == "goto" and function.lands(exit.label, number, here, inside))):
+                        yield text, line, base, exit
+                number = before
 
     def arrivals(self, function, guards, skip=None):
         """Where the gotos to the label above this code are, and what each one changed just before."""
@@ -475,6 +525,7 @@ class Answer:
             out["sure"] = False
             out["why"] = row.why or "the target of the pointer is not known"
         self.conditions(out, function, access.guards, access.when, MAX_NAMES if full else 2, row.others)
+        self.exits(out, function, access.guards, access.when, row.others)
         cut(out, "from_goto", self.arrivals(function, access.guards, access), MAX_NAMES if full else 5)
         cut(out, "also_changes", self.together(function, access.run, access), MAX_LIST if full else 8)
         cut(out, "if", dict.fromkeys(clip(text) for _, _, text in access.when), 8)
@@ -766,6 +817,7 @@ class Answer:
         out = {"function": {"name": first.name, "file": first.path, "line": first.line, "end": first.end,
                             "static": first.static}}
         cut(out, "callers", self.callers(key), MAX_NAMES)
+        self.around(out, "callers")
         calls = {}
         for reading in readings:
             for call in reading.calls:
@@ -773,9 +825,9 @@ class Answer:
                     entry = {"function": call.name, "line": call.line}
                     if call.macro:
                         entry["macro"] = call.macro
-                    self.conditions(entry, reading, call.guards, call.when, 1)
-                    calls.setdefault((call.name, call.line), entry)
+                    calls.setdefault((call.name, call.line), (entry, reading, call))
         cut(out, "calls", calls.values(), MAX_NAMES)
+        self.around(out, "calls")
         cut(out, "returns", self.returns(readings), MAX_LIST)
         out["gaps"] = []
         lines = sorted({line for reading in readings for line in reading.unread})
@@ -803,9 +855,16 @@ class Answer:
                 entry["function"] = caller.name
             if pointer:
                 entry["through_pointer"] = True
-            self.conditions(entry, caller, call.guards, call.when, 1)
-            found.append(entry)
+            found.append((entry, caller, call))
         return found
+
+    def around(self, out, key):
+        """Add the conditions to the calls that are left in a list, as they take the most time."""
+        for entry, function, call in out.get(key, ()):
+            self.conditions(entry, function, call.guards, call.when, 1)
+            self.exits(entry, function, call.guards, call.when)
+        if key in out:
+            out[key] = [entry for entry, *_ in out[key]]
 
     def returns(self, readings):
         found = {}
@@ -856,8 +915,8 @@ class Answer:
                     seen.add(mark)
                     entry = {"kind": "call", "function": call.name, "arguments": [clip(text) for text in call.texts]}
                     points.append(self.point(reading, call.guards, entry, call.when))
-            for kind, text, at, reads, _ in reading.guards:
-                if at == line and kind not in ("else", "early-exit", "label") and (kind, text) not in seen:
+            for kind, text, at, reads, *_ in reading.guards:
+                if at == line and kind not in ("else", "early-exit", "may-exit", "label", "join", "scope") and (kind, text) not in seen:
                     seen.add((kind, text))
                     entry = {"kind": "condition", "text": clip(text)}
                     cut(entry, "reads", self.origins(reading, reads))
@@ -879,8 +938,10 @@ class Answer:
 
     def point(self, function, guards, entry, when, others=()):
         """Add every condition around a place, with where the values in each one come from."""
-        entry.pop("when_total", None)
+        for key in ("when_total", "may_exit_total"):
+            entry.pop(key, None)
         cut(entry, "when", self.guards(function, guards, when, others, full=True), MAX_NAMES)
+        self.exits(entry, function, guards, when, others, full=True)
         return entry
 
     def origins(self, function, reads):
@@ -1011,6 +1072,8 @@ def trace_source(repo, commit, *, repository, name=None, function=None, at=None,
         project = _project(repo, commit, path, _database(repo, compile_commands), deadline)
         status, result = _trace(project, request, offset, limit, path)
         response = {"status": status, "result": result, "error": None}
+        if len(source_search._json(response)) > MAX_RESPONSE:
+            shorten(result)
         check(len(source_search._json(response)) <= MAX_RESPONSE, "TRACE_LIMIT")
         return copy.deepcopy(response)
     except SourceError as exc:
