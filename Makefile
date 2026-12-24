@@ -99,7 +99,7 @@ ghidra-reader: ## Build spt-ghidra-reader (needs internet and Python 3.11)
 
 lint: ## Lint Dockerfiles (hadolint), shell scripts (shellcheck) and schemas
 	@echo "==> Linting Dockerfiles with hadolint"
-	@hadolint images/*/Dockerfile*
+	@hadolint --failure-threshold error images/*/Dockerfile*
 	@echo "==> Linting shell scripts with shellcheck"
 	@git ls-files -z -- '*.sh' | xargs -0 shellcheck --norc --severity=error
 	@echo "==> Validating JSON schemas"

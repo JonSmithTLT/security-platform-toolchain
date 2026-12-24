@@ -144,6 +144,18 @@ def fetch_aflpp(folder):
         raise Problem("The AFL++ archive does not have the pinned SHA-256.")
 
 
+def build_reader(version, work, *options):
+    """Build the Ghidra reader. Its downloads go to the folder `work` and are removed again."""
+    reader_base, assets = f"localhost/spt-base-rocky8:{version}", work / "reader-assets"
+    run("docker", "build", *options, "-f", "images/ghidra-reader/Dockerfile.base", "-t", reader_base, ".")
+    # The reader's wheels are for Python 3.11, and pip picks them with the Python that runs it.
+    run("python3.11", "-B", "-m", "commands.ghidra_reader.profile", "fetch", assets, stdout=subprocess.DEVNULL)
+    built = output("python3.11", "-B", "-m", "commands.ghidra_reader.build", "--engine", "docker",
+                   "--base-image", reader_base, assets)
+    run("docker", "tag", json.loads(built)["tag"], tag("ghidra-reader", version))
+    shutil.rmtree(assets)
+
+
 def build_images(version, work, aflpp):
     """Build every image under the pack's own version, so that an old local image cannot get in.
 
@@ -162,14 +174,7 @@ def build_images(version, work, aflpp):
         if how == "base":
             run("docker", "tag", base, tag(name, version))
         elif how == "reader":
-            reader_base, assets = f"localhost/spt-base-rocky8:{version}", work / "reader-assets"
-            run("docker", "build", "--no-cache", "-f", "images/ghidra-reader/Dockerfile.base", "-t", reader_base, ".")
-            # The reader's wheels are for Python 3.11, and pip picks them with the Python that runs it.
-            run("python3.11", "-B", "-m", "commands.ghidra_reader.profile", "fetch", assets, stdout=subprocess.DEVNULL)
-            built = output("python3.11", "-B", "-m", "commands.ghidra_reader.build", "--engine", "docker",
-                           "--base-image", reader_base, assets)
-            run("docker", "tag", json.loads(built)["tag"], tag(name, version))
-            shutil.rmtree(assets)
+            build_reader(version, work, "--no-cache")
         else:
             run("docker", "build", "--no-cache", "--build-context", f"aflpp-source={aflpp}", "-f", how,
                 "-t", tag(name, version), ".")

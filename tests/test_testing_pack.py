@@ -17,8 +17,10 @@ pytestmark = pytest.mark.skipif(sys.platform != "linux", reason="the pack is mad
 
 
 def receive(pack, *arguments):
+    home = pack.parent / "home"
+    home.mkdir(exist_ok=True)
     return subprocess.run(["bash", str(pack / "spt-pack.sh"), *map(str, arguments)], capture_output=True, text=True,
-                          timeout=60)
+                          timeout=60, env={**os.environ, "HOME": str(home)})
 
 
 @pytest.fixture
@@ -127,3 +129,40 @@ def test_every_image_has_a_recipe_and_a_test():
         elif how.startswith("images/"):
             assert (ROOT / how).is_file()
         assert f" {name})" in receiver or f" {name} |" in receiver or f"| {name})" in receiver
+
+
+@pytest.mark.skipif(os.getuid() == 0, reason="the guided setup refuses root")
+def test_the_guided_setup_checks_each_pack_and_goes_on_after_a_stop(tmp_path, monkeypatch):
+    git = ["git", "-c", "user.name=a", "-c", "user.email=a@localhost"]
+    source = tmp_path / "tools"
+    (tmp_path / "code/scripts").mkdir(parents=True)
+    (tmp_path / "code/scripts/spt").write_text("import sys; print('SETUP', sys.argv[1:])\n")
+    for command in (["init", "-q", "-b", "spt-testing-pack"], ["add", "."], ["commit", "-qm", "one"]):
+        subprocess.run([*git, *command], cwd=tmp_path / "code", check=True)
+    commit = subprocess.run([*git, "rev-parse", "HEAD"], cwd=tmp_path / "code", check=True, capture_output=True, text=True).stdout
+    source.mkdir()
+    subprocess.run([*git, "bundle", "create", "-q", source / "spt.bundle", "spt-testing-pack"], cwd=tmp_path / "code", check=True)
+    folder = tmp_path / "pack"
+    folder.mkdir()
+    (folder / "spt-pack.sh").write_bytes((ROOT / testing_pack.RECEIVER).read_bytes())
+    (folder / "CONTENTS.md").write_text(f"SPT commit `{commit.strip()}`, packed now.\n")
+    testing_pack.save_folder(source, folder / "other/tools.tar.gz", 1 << 30)
+    testing_pack.checksums(folder)
+    programs = tmp_path / "bin"
+    programs.mkdir()
+    (programs / "docker").write_text("#!/bin/sh\n")
+    (programs / "docker").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{programs}:{os.environ['PATH']}")
+    first = receive(folder, "init", "--for", "build")
+    assert first.returncode == 0, first.stderr
+    assert "is intact" in first.stdout and f"SETUP ['init', '--pack', '{folder}', '--for', 'build']" in first.stdout
+    assert "is intact" not in receive(folder, "init").stdout
+    # The clone can fail after the tools are unpacked.
+    shutil.rmtree(tmp_path / "home/spt")
+    again = receive(folder, "init")
+    assert again.returncode == 0 and "SETUP" in again.stdout, again.stderr
+    # The same version in a pack that is not the same is checked again.
+    (folder / "CONTENTS.md").write_text(f"SPT commit `{commit.strip()}`, changed.\n")
+    (folder / "SHA256SUMS").write_text((folder / "SHA256SUMS").read_text() + f"{'0' * 64}  other.md\n")
+    changed = receive(folder, "init")
+    assert changed.returncode != 0 and "DAMAGED  CONTENTS.md" in changed.stdout and "SETUP" not in changed.stdout

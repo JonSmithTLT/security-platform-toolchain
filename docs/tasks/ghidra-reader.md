@@ -89,5 +89,5 @@ make ghidra-reader READER_PROFILE=/path/to/profile.json TAG=trial
 
 The [builder](../../commands/ghidra_reader/build.py) also gives the image the
 name `localhost/spt-ghidra-reader:FINGERPRINT`. The fingerprint is that of the
-recipe, the programs and the profile. The first 24 characters of
+recipe, the programs, the profile and the base image. The first 24 characters of
 `result.build_sha256`, which `doctor` prints, are the same.

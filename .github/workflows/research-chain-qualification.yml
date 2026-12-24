@@ -70,17 +70,9 @@ jobs:
           docker build --pull --file images/native-rocky8/Dockerfile --tag spt-ci/native:check .
           docker build --pull --file images/qa-native/Dockerfile --tag spt-ci/qa-native:check .
           make search REGISTRY=spt-ci TAG=check
-          reader="$RUNNER_TEMP/reader"
-          mkdir "$reader"
-          python3.11 -m commands.ghidra_reader.profile plan > "$reader/plan.json"
-          docker pull "$(jq -er .image "$reader/plan.json")" > /dev/null
-          docker build --pull=false --file images/ghidra-reader/Dockerfile.base --tag localhost/spt-base-rocky8:check .
-          python3.11 -m commands.ghidra_reader.profile fetch "$reader/assets" > "$reader/fetch.json"
-          python3.11 -m commands.ghidra_reader.build --engine docker --base-image localhost/spt-base-rocky8:check \
-            "$reader/assets" > "$reader/built.json"
-          docker tag "$(jq -er .tag "$reader/built.json")" spt-ci/reader:check
+          make ghidra-reader REGISTRY=spt-ci TAG=check
       - name: Take one program through all of them
         run: |
           "$RUNNER_TEMP/ci/bin/python" -B tests/containers/qualify_research_chain.py \
             --native-image spt-ci/native:check --qa-image spt-ci/qa-native:check \
-            --reader-image spt-ci/reader:check --search-image spt-ci/spt-search:check
+            --reader-image spt-ci/spt-ghidra-reader:check --search-image spt-ci/spt-search:check

@@ -6,6 +6,8 @@ ones for you. Checks that run in the real images are in
 
 | Script | What it does |
 |---|---|
+| **Set SPT up** | |
+| `first_run.py` | The guided setup behind `spt init`. It asks what you want to do, then loads or builds only that |
 | **Move SPT to another machine** | |
 | `testing_pack.py` | Packs the images, tools and rebuild inputs into one folder: `make testing-pack`. [Guide](../docs/tasks/testing-pack.md) |
 | `testing-pack-receive.sh` | Checks, loads and tries that pack on the other machine. It travels in the pack |

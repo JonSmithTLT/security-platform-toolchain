@@ -23,6 +23,14 @@ step "The machine is bare"
 [[ $(echo /sys/class/net/*) == /sys/class/net/lo ]] || { echo "There is a network." >&2; exit 1; }
 for tool in docker git jq python3.12; do if command -v "$tool"; then exit 1; fi; done
 useradd --create-home --uid 1234 tester
+# This one uses only the guided setup.
+useradd --create-home --uid 1235 newcomer
+as_newcomer() { runuser -u newcomer -- env -C /home/newcomer HOME=/home/newcomer bash -euo pipefail -c "$1"; }
+
+step "The guided setup says what is missing"
+if said=$(as_newcomer "bash $pack/spt-pack.sh init --for build" 2>&1); then exit 1; fi
+grep -F 'Missing on this machine: docker git python3.12' <<< "$said"
+grep -F "bash $pack/spt-pack.sh host" <<< "$said"
 
 step "Check"
 as_user "bash $pack/spt-pack.sh check"
@@ -30,6 +38,7 @@ as_user "bash $pack/spt-pack.sh check"
 step "Install Docker, Python 3.12, Git and jq"
 bash "$pack/spt-pack.sh" host
 usermod -aG docker tester
+usermod -aG docker newcomer
 # With cgroup v2, a group that holds processes cannot give its limits to containers. systemd arranges that on a real
 # machine. Here, move the processes to a group of their own first, as Docker's own docker:dind image does.
 if [[ -f /sys/fs/cgroup/cgroup.controllers ]]; then
@@ -43,6 +52,10 @@ fi
 dockerd > /var/log/dockerd.log 2>&1 &
 for _ in $(seq 60); do if docker info > /dev/null 2>&1; then break; fi; sleep 1; done
 docker info --format 'Docker {{.ServerVersion}}, {{.Driver}}, {{.OperatingSystem}}'
+
+step "The guided setup loads only what one job needs, and tries it"
+as_newcomer "bash $pack/spt-pack.sh init --for build"
+[[ $(docker image ls --format '{{.Repository}}' | sort -u) == */spt-native-rocky8 ]]
 
 step "Load"
 as_user "bash $pack/spt-pack.sh load"
@@ -90,6 +103,13 @@ as_user 'mkdir -p ~/code && git clone --quiet ~/spt ~/code/sample
     python3.12 ~/spt/mcp-servers/setup.py --projects ~/code --no-clients
     docker compose --project-directory ~/.config/spt-mcp ps
     docker compose --project-directory ~/.config/spt-mcp down'
+
+step "The guided setup adds the other jobs on a later visit"
+as_newcomer 'mkdir ~/code && git clone --quiet ~/spt ~/code/sample
+    ~/spt/scripts/spt init --for all --projects ~/code
+    docker compose --project-directory ~/.config/spt-mcp ps
+    docker compose --project-directory ~/.config/spt-mcp down
+    rm -rf ~/grype-db ~/spt-pack ~/spt-try'
 
 step "Take the commands from the guide: add a package, and rebuild the images"
 cat > /home/guide.py <<'PY'
