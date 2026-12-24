@@ -63,6 +63,31 @@ Docker can print `Your kernel does not support swap limit capabilities` while
 it starts the servers. This is harmless: the memory limit of the servers then
 does not count swap.
 
+## Skills and agents that come with it
+
+The setup also installs SPT's skills and agents for you, in each client that it
+sets up. They work in all your repositories.
+
+| | Claude Code | Codex |
+|---|---|---|
+| Every folder of [`skills/`](../../skills) | `~/.claude/skills` | `~/.agents/skills` |
+| Every file of [`agents/`](../../agents) | `~/.claude/agents` | `~/.codex/agents` |
+
+| Name | For | Needs |
+|---|---|---|
+| Skill `spt-reverse-engineer-binary` and agent `spt-reverse-engineer` | [Questions about compiled programs](ghidra-research.md) | `spt-ghidra` or a full export |
+| Skill `spt-write-protocol-fuzz-campaign` | [Campaign scripts for `qa-protocol`](qa-rocky8.md#campaign-scripts) | The `qa-protocol` image, to run them |
+
+Claude Code picks an agent by its description. Codex starts one when you ask for
+it by name, or when a skill says so. Run the setup again to update them. A file
+that you changed, or that you had before, is left alone, and the setup says so when
+it differs. To get SPT's version, move yours away and run the setup again. A small
+file `.spt-installed-*.json` in each folder tells the setup which files are its own.
+`--no-clients` installs none.
+
+For Claude Code on Windows, copy the folders `skills` and `agents` of this checkout
+into `%USERPROFILE%\.claude` yourself.
+
 ## Clients on Windows
 
 When SPT runs in WSL and Claude Code on Windows, the setup does not find Claude
