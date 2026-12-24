@@ -67,6 +67,37 @@ as_user "bash $pack/spt-pack.sh unpack ~/spt-pack
     git clone --quiet --branch spt-testing-pack ~/spt-pack/tools/spt.bundle ~/spt
     git -C ~/spt log --oneline -1"
 
+step "Install the file jobs from the pack, as their guide says"
+as_user 'export media=~/spt-pack/tools/file-jobs receipt=~/spt-pack/tools/file-jobs-receipt.json
+    cat > ~/blocks.py <<"PY"
+# Print one Bash block of the guide, by the heading that it follows and its place there.
+import pathlib, re, sys
+text = pathlib.Path(sys.argv[1]).read_text()
+part = re.split(r"^## ", text.split(f"\n## {sys.argv[2]}\n", 1)[1], flags=re.MULTILINE)[0]
+print(re.findall(r"^```bash\n(.*?)^```$", part, re.MULTILINE | re.DOTALL)[int(sys.argv[3])], end="")
+PY
+    guide() { python3.12 ~/blocks.py "$media/START-HERE.md" "$@"; }
+    guide "First visit" 0 > ~/install.sh
+    guide "First visit" 1 | sed "s/^chosen=.*/chosen=(report-convert source-diff report-directory file-inventory)/" >> ~/install.sh
+    guide "First visit" 2 >> ~/install.sh
+    echo "printf %s \"\$tools\" > ~/tools" >> ~/install.sh
+    bash ~/install.sh
+    guide "Return without the drive" 0 > ~/return.sh
+    cat >> ~/return.sh <<"SH"
+mkdir ~/sent && echo first > ~/sent/file.txt
+JOB_ID=send "${jobs[@]}" inventory --input ~/sent --artifacts ~/sent-list
+list=~/sent-list/results/re-lightweight/raw/inventory.jsonl
+sum=$(sha256sum "$list" | cut -d" " -f1)
+JOB_ID=same "${jobs[@]}" verify --input ~/sent --inventory "$list" --inventory-sha256 "$sum" --artifacts ~/same
+echo changed > ~/sent/file.txt
+if JOB_ID=changed "${jobs[@]}" verify --input ~/sent --inventory "$list" --inventory-sha256 "$sum" --artifacts ~/changed; then
+    echo "The file jobs accepted a changed file" >&2
+    exit 1
+fi
+JOB_ID=report "${jobs[@]}" validate --input ~/sent-list --expect-job-id send --expect-tool re-lightweight --artifacts ~/report
+SH
+    tools=$(cat ~/tools) bash ~/return.sh'
+
 step "Start the MCP servers"
 as_user 'mkdir -p ~/code && git clone --quiet ~/spt ~/code/sample
     python3.12 ~/spt/mcp-servers/setup.py --projects ~/code --no-clients

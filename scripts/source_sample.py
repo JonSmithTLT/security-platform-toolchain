@@ -20,9 +20,8 @@ int meter_report(int x) {
     return CALLEE(x);
 }
 """
-# The sample once fed a removed graph tool, which kept its index in a .gitnexus
-# folder. Keep this ignore line: without it both commit IDs change, and so do
-# the bundle bytes that the source-search component ships.
+# An ignore line of an old tool. The exact answers that tests/test_source_search.py
+# expects hold the commit IDs, and those change with this line.
 IGNORE = ".gitnexus\n"
 
 

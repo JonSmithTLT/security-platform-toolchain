@@ -31,12 +31,8 @@ The build itself installs them without a network and refuses any wheel that
 [the checksum list](../../requirements/py312-wheels.sha256) does not name. If
 the list changed, delete that folder and build again.
 
-Without internet, give the build a folder with the same wheels, such as
-`profile/wheels` of a delivered [`runtime-wheels` component](../../docs/tasks/wheel-components.md):
-
-```bash
-make search SEARCH_WHEELS=/path/to/profile/wheels
-```
+To build it on a machine without internet, see
+[Build the search image without a network](../../docs/tasks/offline-search-image.md).
 
 [`qualify_mcp_servers.py`](../../scripts/qualify_mcp_servers.py) checks every
 tool with every argument, several clients, a crash, a hang and a Docker restart.

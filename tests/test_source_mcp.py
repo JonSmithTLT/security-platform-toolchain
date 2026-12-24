@@ -3,7 +3,10 @@
 import asyncio
 import json
 import logging
+import subprocess
+import sys
 import threading
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -244,3 +247,14 @@ def test_submodules_and_worktrees_are_searched(tmp_path):
         source_mcp.register(server, types, target)
         failed, text = search(server, dict(query="meter_report", path="lib/meter/src/meter.c"))
         assert not failed and text.startswith("lib/meter/src/meter.c:10:") and text.endswith("1 line.]")
+
+
+def test_without_the_sdk_the_server_names_what_is_missing(tmp_path):
+    first, _ = sample.history(tmp_path)
+    # -S leaves out the installed packages, and so the SDK.
+    server = subprocess.run(
+        [sys.executable, "-B", "-E", "-s", "-S", "-m", "commands.source_mcp", "--repo", tmp_path / "original",
+         "--repository", "spt-meter", "--commit", first],
+        cwd=Path(__file__).resolve().parents[1], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30)
+    assert server.returncode == 1 and not server.stdout
+    assert json.loads(server.stderr) == {"status": "error", "error": {"code": "MISSING_MCP_DEPENDENCIES"}}

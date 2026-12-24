@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Check the scanners image's run-osv-scanner and its exit codes offline:
 # 0 clean, 10 findings, 20 did not scan. The OSV data is a one-advisory fixture
-# made here, in the layout the data bundle fetcher writes. Run from the
+# made here, in the layout fetch-osv-db.sh writes. Run from the
 # repository root as a non-root user on a disposable Linux x86-64 Docker host
 # with jq.
 set -euo pipefail

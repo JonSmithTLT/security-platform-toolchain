@@ -1,6 +1,6 @@
 # Read an offline functional smoke result
 
-Use the [functional smoke target](../../docs/contributing/make-targets.md#run-functional-smoke-tests) on a disposable Linux runner with Bash, Python 3, Docker, the matching image set and the staged data directory. The [driver](run-functional-smoke.sh) creates its own fixtures. It replaces `artifacts/functional-smoke` at startup, including when the offline egress audit reruns it. Copy any evidence you need before the next run.
+Run `make functional-smoke` on a disposable Linux runner with Bash, Python 3, Docker, the matching image set and the staged data directory. The [driver](run-functional-smoke.sh) creates its own fixtures. It replaces `artifacts/functional-smoke` at startup. Copy any evidence you need before the next run.
 
 ## Choose the validator
 
@@ -18,17 +18,17 @@ variable to return to the image. The other driver steps still require Docker. Th
 
 ## Inspect one result
 
-After a run reaches the evaluation step, use these paths from the repository root.
+After a run reaches the inventory step, use these paths from the repository root.
 
 ```bash
 out=artifacts/functional-smoke
-cat "$out/eval-runner/job-report.json"
-cat "$out/eval-runner/results/eval-runner/raw/eval-results.json"
-cat "$out/validation/eval-runner/job-report.json"
-cat "$out/validation/eval-runner/results/schema-validator/raw/validation-summary.json"
+cat "$out/re-lightweight/job-report.json"
+cat "$out/re-lightweight/results/re-lightweight/raw/inventory.jsonl"
+cat "$out/validation/re-lightweight/job-report.json"
+cat "$out/validation/re-lightweight/results/schema-validator/raw/validation-summary.json"
 ```
 
-The first report must name `functional-eval-runner`, report `success` and show one passing case. The raw output must identify the expected file and case. The second report belongs to `functional-eval-runner-validator`. Its summary must show successful checks for the job report, manifest and tool result. A failed evaluation can produce a perfectly valid report. That evaluation still fails smoke.
+The first report must name `functional-re-lightweight`, and report `success`. The raw output must list the expected files with their digests. The second report belongs to `functional-re-lightweight-validator`. Its summary must show successful checks for the job report, manifest and tool result.
 
 ## Interpret the checks
 
@@ -38,7 +38,7 @@ The first report must name `functional-eval-runner`, report `success` and show o
 - The checker compares every artifact with the manifest by path, size and digest. All producers except the secrets wrapper must supply their tool result. The normalizer must supply both its aggregate and the converted Semgrep result. Zero validations, omitted checks, duplicate paths or schema errors fail the run. See [verify a saved job](../../docs/tasks/file-validation.md) for a single-file example.
 - Three negative controls require a producer status of `failure` and matching fixture evidence. The `secrets` job must exit 10, and its redacted report must identify the synthetic sample file. The `osv-scanner` job must exit 10 offline, and its report must name the one advisory of its fixture database. The `image-scanner` job must exit 10 offline, its Grype report must have a match for `requests` 2.31.0, and `finding_count` must equal the number of matches. A command error cannot satisfy any of these checks.
 - The conversion job reads the saved Semgrep report in `examples/normalizer-fixtures/semgrep/`. It writes to `normalizers/`, including `normalizers/results/semgrep/tool-result.json`.
-- Seven steps run [file jobs](../../docs/tasks/file-jobs.md) from the checkout inside the `search` image, as the host user: `convert` writes `normalizers/`, `export` writes `intel-ingest/`, `index` writes `rag-indexer/`, `diff` writes `diff-impact/`, `eval` writes `eval-runner/`, `inventory` writes `re-lightweight/` and `candidates` writes `dependency-review/`. Each file job writes its own manifest. The driver then makes the directory readable to later containers.
+- Three steps run [file jobs](../../docs/tasks/file-jobs.md) from the checkout inside the `search` image, as the host user: `convert` writes `normalizers/`, `diff` writes `diff-impact/` and `inventory` writes `re-lightweight/`. Each file job writes its own manifest. The driver then makes the directory readable to later containers.
 - The inventory step leaves out `--inspect`, because `search` has no `file` or `strings` command. The run does not check file types, descriptions or strings.
 
 The [source checks](../../tests/test_smoke_job.py) run without a container daemon as part of [repository CI](../../docs/ci.md#reproduce-locally). For a focused check in the same environment, run `python -m pytest -q tests/test_smoke_job.py`. The full image run is separate. A pass covers only the assertions in the driver. For example, a saved server program needs its own acceptance checks.

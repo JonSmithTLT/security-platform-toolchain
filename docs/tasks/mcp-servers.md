@@ -142,7 +142,7 @@ example by opening a window of it.
 
 ## Add your Ghidra Server
 
-You need the image of the [Ghidra reader](reader-component.md) and a folder
+You need the image of the [Ghidra reader](../images/ghidra-reader.md#get-it) and a folder
 with `server.json`, `password` and `ca.crt`, as the
 [server guide](ghidra-server.md) describes. Your own user must be able to
 read them. Use an account that may only read. Then run the setup with two

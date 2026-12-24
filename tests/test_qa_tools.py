@@ -1557,18 +1557,6 @@ def test_qa_native_cli_finds_gdb_off_path_and_can_skip_it(tmp_path, monkeypatch,
     assert isinstance(seen["cancel_event"], threading.Event) and not seen["cancel_event"].is_set()
 
 
-def test_qa_pipelines_conform_to_schema():
-    yaml = pytest.importorskip("yaml")
-    schema = _load_schema("pipeline.schema.json")
-    validator = Draft7Validator(schema)
-    for rel in (
-        "examples/pipelines/qa-native-rocky8.yaml",
-        "examples/pipelines/qa-protocol-rocky8.yaml",
-    ):
-        data = yaml.safe_load((ROOT / rel).read_text(encoding="utf-8"))
-        validator.validate(data)
-
-
 # A stand-in for a libFuzzer binary that is a real ELF program with its code in a shared library.
 _ELF_TARGET = """
 #include <stdio.h>

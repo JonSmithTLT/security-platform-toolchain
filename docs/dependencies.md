@@ -86,13 +86,10 @@ CPython on Rocky Linux 8 (glibc 2.28, x86-64). It writes one lock per group and
 the ledger `requirements/py3XX-wheels.sha256`, which names one exact wheel and its
 SHA-256 for every pin. It installs nothing and accepts wheels only, so no package code runs.
 
-Both `make` targets below use `requirements/py312` only. The
-[package archive](python-wheelhouse.md), the
-[`spt-search` image](../images/search/README.md) and the
-[wheel components](tasks/wheel-components.md) all use those locks.
-Dependabot does not update them. A change of the `core-python`, `rag-light` or
-`security-research-python` lock changes what a receiver installs, so raise the
-version of each component that holds it before the next delivery.
+There is one group, `core-python`. The [`spt-search` image](../images/search/README.md)
+holds all of it, and the [file jobs](tasks/file-jobs.md) use six of its packages.
+Dependabot does not update it. When one of those six changes, raise the version of
+the `reporting` component in the [file job catalog](../catalog/file-jobs.json).
 
 In a `.in` file, write one package name per line, with version limits if you need them.
 The script refuses options, URLs, paths and `@` references, because they could change

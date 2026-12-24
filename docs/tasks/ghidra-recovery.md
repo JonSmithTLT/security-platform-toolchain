@@ -14,10 +14,10 @@ resume from.
 
 ## Check the reader first
 
-1. Follow [install and load](reader-component.md#install-on-the-receiving-host)
-   and [prove a local import](reader-component.md#prove-a-local-import).
-   Keep that Bash session, `tools`, `image` and the `local_run` array.
-2. Read the installed `commands/ghidra_reader/compatibility.json`.
+1. Follow [start with a transferred image](ghidra-reader.md#start-with-a-transferred-image)
+   to load the reader and import a local program. Keep that Bash session,
+   `image` and the `local_run` array.
+2. Read the output of the `version` command, which step 3 runs.
    Candidate `0.1.0-dev.1` added recovery. Candidate `0.2.0-dev.1` added
    an optional private diagnostic report. Candidate `0.3.0-dev.1` added
    local batch and analyst modes, and `0.4.0-dev.1` added the experimental
@@ -41,15 +41,12 @@ resume from.
    optional, logs in to servers that never ask for a user name, and says
    why a login failed. Candidate `0.12.0-dev.1` makes `mcp` the one
    research server and removes its options `--research` and `--with-data`.
-   Exports and progress events keep their shape. Earlier
-   deliveries still use their own declarations and readers. Component
-   candidates are independent of integer transfer revisions, MCP versions
-   and export producer versions. Require an approved image and its exact
+   Exports and progress events keep their shape. Candidates are
+   independent of MCP versions and export producer versions. Require an approved image and its exact
    build fingerprint.
-3. Check discovery without a connection. An older ordinary delivery can
-   keep using the [original workflow](ghidra-export.md). If an explicitly
-   selected recovery delivery lacks `version` or its declaration differs,
-   stop. Restore your previous selection or obtain matching media.
+3. Check the declaration without a connection. If the image has no `version`
+   command or the check below fails, it cannot resume a read. Use the
+   [ordinary export](ghidra-export.md) or a newer image.
 
 ```bash
 set -euo pipefail
@@ -60,7 +57,7 @@ umask 077
          .result.contracts.functions.continue_with == "next_offset"'
 ```
 
-Follow [read a saved program](reader-component.md#read-a-saved-program)
+Follow [configure a source](ghidra-server.md#configure-a-source)
 and [verify the selection](ghidra-server.md#find-and-check-the-exact-file).
 Keep the `reader` array with the same account and mount mapping. Use a
 dedicated Linux container with its own PID namespace for each export.
@@ -83,7 +80,7 @@ the attempt, see [the optional flags](#diagnose-one-attempt) **before**
 running the capture.
 
 ```bash
-job=$(mktemp -d "$tools/capture.XXXXXXXX")
+job=$(mktemp -d "$HOME/spt-capture.XXXXXXXX")
 echo "$job"
 mkdir -m 700 "$job/files"
 selection=(--repository Weather --path /products/v1/temperature --revision 4)
@@ -283,30 +280,3 @@ and their spans when checking two runs. A new reader build needs its own
 trusted fingerprint. Establish a fresh comparison baseline if the client
 requires matching producers. Retain the earlier reader and its data for
 rollback. Never use a new build to resume an old checkpoint.
-
-## Send a recovery-enabled delivery
-
-Both parties must explicitly choose this development candidate.
-`--with-recovery` verifies the feature and includes this guide. A read
-uses recovery only when the operator passes `export --checkpoint`.
-On the sender, follow [prepare a delivery](reader-component.md#prepare-a-delivery-on-the-sender)
-through the build step. **Replace** its final pack command with the one
-below. Choose a fresh, increasing integer for changed payloads. The
-example uses 3 for a test series whose prior recovery delivery used 2.
-
-```bash
-python3.11 -B -E -s scripts/reader_component.py pack --engine "$engine" \
-  --with-recovery --version 3 --profile "$profile" \
-  --build-receipt "$work/reader.json" --delivery "$work/delivery" |
-  tee "$work/receipt.json"
-```
-
-The sender and installed loader verify that `version` matches the
-included declaration offline. `RECOVERY_MISMATCH` means to check the
-selected image and its matching tools before continuing. Send only
-`delivery/` and convey the launcher and catalog hashes independently.
-Install in a separate private root for the trial or follow
-[update and recovery](reader-component.md#update-or-recover). Keep the
-earlier launcher and catalog. The integer selection and transfer format
-are unchanged. The declaration describes the pilot and grants no
-installation or release approval.

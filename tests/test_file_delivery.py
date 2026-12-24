@@ -11,18 +11,15 @@ from pathlib import Path
 import pytest
 
 from scripts import wheel_profile
-from test_component_setup import ROOT, SETUP, apply, digest, invoke, select
-from test_research_delivery import bash
-from test_source_component import blocks
+from test_component_setup import ROOT, apply, bash, blocks, digest, invoke, select
 from test_wheel_profile import approve, supply
 
 
 RUNNER = ROOT / "scripts/file_jobs.py"
 PACK = ROOT / "scripts/file_job_pack.py"
 GUIDE = ROOT / "docs/tasks/file-jobs.md"
-DISCOVER, CHOOSE, INSTALL, RETURN, PIPELINE, PREVIEW, ADD, SEND = blocks(GUIDE)
-LEGACY = {"documents", "source-diff", "report-convert", "qa-checks"}
-NEW = {"report-directory", "candidate-lookup", "file-inventory"}
+DISCOVER, CHOOSE, INSTALL, RETURN, PREVIEW, ADD, WHEELS, SEND = blocks(GUIDE)
+ROLES = {"report-convert", "source-diff", "report-directory", "file-inventory"}
 
 
 def cli(script, *args, error=None, flags=()):
@@ -50,7 +47,7 @@ def pack(home, sender, role="all"):
     media = home / f"{role} incoming"
     receipt = home / f"{role}.json"
     command = SEND if role == "all" else SEND.replace(
-        "roles=(documents report-convert source-diff qa-checks report-directory candidate-lookup file-inventory)", f"roles=({role})")
+        "roles=(report-convert source-diff report-directory file-inventory)", f"roles=({role})")
     bash(home, command, builder=True, delivery=media, receipt=receipt, **sender)
     result = json.loads(receipt.read_bytes())["result"]
     assert result["sha256"] == digest((media / "catalog.json").read_bytes())
@@ -59,23 +56,29 @@ def pack(home, sender, role="all"):
     assert result["launcher_sha256"] == digest((media / "spt").read_bytes())
     assert result["transfer_bytes"] == sum(p.stat().st_size for p in media.rglob("*") if p.is_file())
     assert result["profile_sha256"] == sender["digest"]
-    roles = LEGACY | NEW if role == "all" else {role}
+    roles = ROLES if role == "all" else {role}
     assert result["tasks"].keys() == roles
-    versions = {name: {"report-directory": 10, "documents": 4}.get(name, 3) for name in roles}
-    assert result["versions"] == dict(versions, **{"job-output": 3, "reporting": 2})
+    versions = {name: 11 if name == "report-directory" else 4 for name in roles}
+    assert result["versions"] == dict(versions, **{"job-output": 4, "reporting": 3})
     assert result["versions"].keys() == result["component_sha256"].keys()
     return media, receipt, result
 
 
-def test_new_guides_link_only_to_files_in_their_own_component():
+def test_guides_link_only_to_files_in_their_own_component():
     roles = json.loads((ROOT / "catalog/file-jobs.json").read_bytes())["roles"]
-    for name in NEW:
+    for name in ("report-directory", "file-inventory"):
         shipped = {roles[name]["guide"], *roles[name]["files"]}
         for guide in (path for path in shipped if path.endswith(".md")):
             text = (ROOT / guide).read_text(encoding="utf-8")
             links = {posixpath.normpath(posixpath.join(posixpath.dirname(guide), link))
                      for link in re.findall(r"\]\(([^)#:]+)[^):]*\)", text)}
             assert links <= shipped, (name, guide, links - shipped)
+
+
+def test_the_fetch_step_sets_what_the_send_step_needs():
+    needed = set(re.findall(r"\$\{(\w+):\?\}", SEND))
+    assert needed == {"verify_py", "folder", "digest", "delivery", "receipt"}
+    assert not [name for name in needed if not re.search(rf"^{name}=", WHEELS, re.MULTILINE)]
 
 
 def test_command_map_is_scoped_to_approved_task_bytes(tmp_path, sender):
@@ -89,7 +92,7 @@ def test_command_map_is_scoped_to_approved_task_bytes(tmp_path, sender):
     runner = Path(active["job-output"]["path"]) / "scripts/file_jobs.py"
     args = [runner, "--root", root, "--receipt", receipt, "--launcher", media / "spt"]
     assert cli(*args, "list")["commands"].keys() == {"validate"}
-    cli(*args, "eval", error="NOT_INSTALLED")
+    cli(*args, "convert", error="NOT_INSTALLED")
     cli(*args, "typo", error="USAGE")
     original = receipt.read_bytes()
     for field, replacement in [("module", "scripts/check_smoke_job.py"), ("commands", {"check": "sample"}),
@@ -127,34 +130,24 @@ def test_new_installation_beside_an_earlier_one_leaves_it_usable(tmp_path, sende
     media, _, bundle = pack(tmp_path, sender)
     old = tmp_path / "prior source"
     spec = {}
-    for name, needs in (("reporting", {}), ("job-output", {"reporting": 1}), ("documents", {"job-output": 2})):
+    for name, needs in (("reporting", {}), ("job-output", {"reporting": 1}), ("report-convert", {"job-output": 2})):
         spec[name] = dict(version=2 if needs else 1, guide="prior.md", title="Prior " + name, requires=needs)
         (old / name).mkdir(parents=True)
         (old / name / "prior.md").write_text("Original material.")
     (old / "components.json").write_text(json.dumps(spec))
     previous = invoke("pack", old, tmp_path / "prior kit")
     before = apply(select("init", tmp_path / "old tools", [previous["delivery"], "--sha256", previous["sha256"]],
-                          "documents"))["active"]
+                          "report-convert"))["active"]
     fresh = [media, "--sha256", bundle["sha256"]]
-    after = apply(select("init", tmp_path / "new tools", fresh, "documents", "qa-checks"))["active"]
+    after = apply(select("init", tmp_path / "new tools", fresh, "report-convert", "source-diff"))["active"]
     assert {name: row["version"] for name, row in after.items()} == {
-        "reporting": 2, "job-output": 3, "documents": 4, "qa-checks": 3}
+        "reporting": 3, "job-output": 4, "report-convert": 4, "source-diff": 4}
     assert invoke("status", "--root", tmp_path / "old tools")["active"] == before
     # Whoever updates the old root instead changes all of it at once, and can review a rollback.
-    changed = apply(select("update", tmp_path / "old tools", fresh, "documents"))["active"]
+    changed = apply(select("update", tmp_path / "old tools", fresh, "report-convert"))["active"]
     assert changed == {name: dict(after[name], path=changed[name]["path"], guide=changed[name]["guide"])
                        for name in before}
     assert apply(["rollback", "--root", tmp_path / "old tools"])["active"] == before
-
-
-def test_reporting_is_identical_to_the_saved_jobs_delivery(tmp_path, sender):
-    _, _, result = pack(tmp_path, sender)
-    first = blocks(ROOT / "docs/tasks/saved-job-components.md")[0]
-    lines = bash(tmp_path, first, builder=True, **sender)
-    old = json.loads(lines[-2])["result"]
-    entries, _ = SETUP["receive"](Path(lines[-1]), old["sha256"])
-    material = SETUP["material"](entries["reporting"])
-    assert result["component_sha256"]["reporting"] == digest(SETUP["encode"](material))
 
 
 def test_reopen_without_media_then_detect_damage_in_scope(tmp_path, sender):
@@ -162,36 +155,35 @@ def test_reopen_without_media_then_detect_damage_in_scope(tmp_path, sender):
     root = tmp_path / "my jobs"
     launcher = tmp_path / "verified spt"
     shutil.copyfile(media / "spt", launcher)
-    request = select("init", root, [media, "--sha256", result["sha256"]], "documents", "qa-checks")
+    request = select("init", root, [media, "--sha256", result["sha256"]], "report-convert", "source-diff")
     active = apply(request)["active"]
     media.rename(tmp_path / "disconnected")
     installed = Path(active["job-output"]["path"]) / "scripts/file_jobs.py"
     args = [installed, "--root", root, "--launcher", launcher, "--receipt", receipt]
     selected = cli(*args, "list")
     assert selected["mode"] == "installed" and not selected["reporting_versions_checked"]
-    assert set(selected["commands"]) == {"export", "index", "query", "eval"}
+    assert set(selected["commands"]) == {"convert", "diff"}
     assert all(Path(row["guide"]).is_file() for row in selected["commands"].values())
     cli(installed, "list", error="USAGE")
-    cli(*args, "diff", "--help", error="NOT_INSTALLED")
-    Path(active["qa-checks"]["guide"]).write_text("changed")
+    cli(*args, "validate", "--help", error="NOT_INSTALLED")
+    Path(active["source-diff"]["guide"]).write_text("changed")
     cli(*args, "list", error="DAMAGED_STATE")
-    cli(*args, "eval", error="DAMAGED_STATE")
-    # Input validation can still run for documents, before any real wheels are needed.
-    cli(*args, "export", error="USAGE")
-    cli(*args, "query", error="USAGE")
+    cli(*args, "diff", error="DAMAGED_STATE")
+    # Input validation can still run for the conversion, before any real wheels are needed.
+    cli(*args, "convert", error="USAGE")
     launcher.write_text("changed")
     cli(*args, "list", error="TRUST_MISMATCH")
 
 
 def test_independent_receipt_only_adds_the_reviewed_file_job(tmp_path, sender):
-    media, receipt, result = pack(tmp_path, sender, "documents")
-    extra, qa_receipt, approved = pack(tmp_path, sender, "qa-checks")
+    media, receipt, result = pack(tmp_path, sender, "report-convert")
+    extra, added_receipt, approved = pack(tmp_path, sender, "file-inventory")
     root = tmp_path / "files"
-    before = apply(select("init", root, [media, "--sha256", result["sha256"]], "documents"))["active"]
+    before = apply(select("init", root, [media, "--sha256", result["sha256"]], "report-convert"))["active"]
     target = tmp_path / "second transfer"
     target.mkdir()
     shutil.copyfile(extra / "catalog.json", target / "catalog.json")
-    shutil.copytree(extra / "parts/qa-checks", target / "parts/qa-checks")
+    shutil.copytree(extra / "parts/file-inventory", target / "parts/file-inventory")
     launcher = tmp_path / "spt"
     shutil.copyfile(media / "spt", launcher)
     media.rename(tmp_path / "first detached")
@@ -200,30 +192,30 @@ def test_independent_receipt_only_adds_the_reviewed_file_job(tmp_path, sender):
     options = dict(tools=tmp_path, receipt=receipt, launcher=launcher, runner=runner, root=root, media=target)
     step = 'set -euo pipefail\nspt=(python3.12 -I "$launcher")\n' + PREVIEW
     # Verify identity disagreement stops before any selection change.
-    altered = json.loads(qa_receipt.read_bytes())
+    altered = json.loads(added_receipt.read_bytes())
     altered["result"]["component_sha256"]["job-output"] = "0" * 64
-    (tmp_path / "qa.json").write_text(json.dumps(altered))
+    (tmp_path / "added.json").write_text(json.dumps(altered))
     bash(tmp_path, step, failure=True, **options)
     assert not (tmp_path / "add.json").exists()
-    shutil.copyfile(qa_receipt, tmp_path / "qa.json")
+    shutil.copyfile(added_receipt, tmp_path / "added.json")
     # Use list with the metadata-only test wheels. The real receiver also runs check.
-    bash(tmp_path, step + ADD.split("qa_jobs=(")[0], **options)
+    bash(tmp_path, step + ADD.split("added_jobs=(")[0], **options)
     after = invoke("status", "--root", root)["active"]
-    assert after.keys() - before.keys() == {"qa-checks"}
+    assert after.keys() - before.keys() == {"file-inventory"}
     assert all(after[name] == before[name] for name in before)
-    assert after["qa-checks"]["sha256"] == approved["component_sha256"]["qa-checks"]
+    assert after["file-inventory"]["sha256"] == approved["component_sha256"]["file-inventory"]
     args = [runner, "--root", root, "--launcher", launcher, "--receipt"]
-    assert set(cli(*args, receipt, "list")["commands"]) == {"export", "index", "query"}
-    assert set(cli(*args, qa_receipt, "list")["commands"]) == {"eval"}
+    assert set(cli(*args, receipt, "list")["commands"]) == {"convert"}
+    assert set(cli(*args, added_receipt, "list")["commands"]) == {"inventory", "verify"}
     plan = json.loads((tmp_path / "add.json").read_bytes())["result"]["plan_sha256"]
-    invoke(*select("update", root, [target, "--sha256", approved["sha256"]], "qa-checks"),
+    invoke(*select("update", root, [target, "--sha256", approved["sha256"]], "file-inventory"),
            "--apply", plan, error="STALE_PLAN")
     assert apply(["rollback", "--root", root])["active"] == before
-    cli(*args, qa_receipt, "eval", error="NOT_INSTALLED")
+    cli(*args, added_receipt, "verify", error="NOT_INSTALLED")
 
 
 def test_reject_no_task_bad_profile_and_existing_destination(tmp_path, sender):
-    media, receipt, result = pack(tmp_path, sender, "documents")
+    media, receipt, result = pack(tmp_path, sender, "report-convert")
     root = tmp_path / "state"
     active = apply(select("init", root, [media, "--sha256", result["sha256"]], "job-output"))["active"]
     runner = Path(active["job-output"]["path"]) / "scripts/file_jobs.py"
@@ -232,15 +224,15 @@ def test_reject_no_task_bad_profile_and_existing_destination(tmp_path, sender):
     new = tmp_path / "new"
     args = [PACK, "--profile", sender["folder"], "--manifest-sha256", sender["digest"]]
     cli(*args, "--delivery", new, "--select", "job-output", error="SELECTION")
-    cli(*args, "--delivery", new, "--select", "documents", "documents", error="SELECTION")
-    cli(*args, "--delivery", media, "--select", "documents", error="NEW_DELIVERY")
-    cli(*args[:-1], "0" * 64, "--delivery", new, "--select", "documents", error="INVALID_SOURCE")
+    cli(*args, "--delivery", new, "--select", "report-convert", "report-convert", error="SELECTION")
+    cli(*args, "--delivery", media, "--select", "report-convert", error="NEW_DELIVERY")
+    cli(*args[:-1], "0" * 64, "--delivery", new, "--select", "report-convert", error="INVALID_SOURCE")
     assert not new.exists() and digest((media / "catalog.json").read_bytes()) == result["sha256"]
 
 
 @pytest.mark.parametrize("field", ["launcher_sha256", "start_sha256"])
 def test_guide_stops_before_launch_for_missing_receipt_digest(tmp_path, sender, field):
-    media, receipt, _ = pack(tmp_path, sender, "qa-checks")
+    media, receipt, _ = pack(tmp_path, sender, "source-diff")
     data = json.loads(receipt.read_bytes())
     del data["result"][field]
     receipt.write_text(json.dumps(data))
@@ -258,24 +250,3 @@ def test_cli_rejects_link_loop_blank_and_missing_validation_before_writing(tmp_p
     cli(RUNNER, "diff", "--input", "one", "--input", "two", "--artifacts", out, error="USAGE")
     cli(RUNNER, "diff", "--input", tmp_path / "files", "--artifacts", out, flags=["-S"], error="RUNTIME")
     assert not out.exists()
-
-
-def test_pipeline_requires_a_real_cited_hit(tmp_path):
-    source = tmp_path / "notes"
-    source.write_text("The copper ferry arrives on Friday.\n")
-    script = ROOT / "examples/file-jobs/documents.sh"
-
-    def run(name, phrase):
-        return subprocess.run(["bash", script, tmp_path / name, source, "notes", "001",
-                               phrase, sys.executable, "-I", "-B", RUNNER],
-                              text=True, capture_output=True, timeout=30)
-
-    hit = run("site", "copper")
-    assert hit.returncode == 0, hit
-    record, = json.loads(hit.stdout)["result"]["records"]
-    assert record["dataset_version"] == "001" and record["text"] == source.read_text().strip()
-    assert record["source_path"] == str(source)
-    assert run("site", "missing").returncode != 0
-    miss = run("retry", "missing")
-    assert miss.returncode != 0 and not miss.stdout and "No verified hit" in miss.stderr
-    assert (tmp_path / "site/query.json").read_text() == hit.stdout

@@ -46,13 +46,12 @@ BASE = {
     "docker-compose.yml": re.compile(r"^  base:|^\s*depends_on:.*(?<![\w-])base(?![\w-])|^\s*- ['\"]?base['\"]?\s*$"),
 }
 # These files tell readers of an old version what replaced an image.
-HISTORY = re.compile(r"MIGRATING-1\.0\.md|RELEASE_NOTES_.*\.md")
+HISTORY = re.compile(r"MIGRATING-1\.0\.md")
 # Redirects and the guides of the new jobs may name an old command in a paragraph that calls it retired.
 REDIRECTS = {
     "KNOWN_LIMITATIONS.md",
     *(f"docs/tasks/{name}.md" for name in (
-        "file-conversion", "file-diff", "file-documents", "file-evaluation",
-        "file-inventory", "validate-job-report")),
+        "file-conversion", "file-diff", "file-inventory")),
 }
 
 

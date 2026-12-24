@@ -8,8 +8,6 @@ access is needed for setup. Individual tasks can have their own prerequisites.
 The launcher verifies and installs **files**. It never executes a payload,
 extracts a tar, loads an image, restarts a service or edits a client
 configuration. Run the installed task guide to check the actual workload.
-Use the matching restore instructions for an older combined image archive.
-Splitting that archive into smaller pieces does not make its images selectable.
 
 ## First visit
 
@@ -45,6 +43,21 @@ Use a private local filesystem with atomic rename and directory locks.
 4. On a later visit run `python3.12 -I /path/to/verified/spt status`. It
    rechecks all active files and prints each guide location. The first visit
    does not need to be repeated.
+
+## See what is installed and what a delivery adds
+
+`"${spt[@]}" tasks` verifies the active files and prints the guide and a first
+check for each task, also without the transfer drive. It never runs a check.
+With a delivery, `"${spt[@]}" tasks DELIVERY --sha256 DIGEST` also lists each
+incoming task on its own: `add`, `update`, `unchanged` or `blocked`, with its
+size, the prerequisites it would **include** from the delivery and those that it
+would **reuse** from the installation.
+
+This looks at the catalog and at the names and sizes of the parts. It does not
+read their contents, so a damaged part of the right size can still pass.
+[Preview a selection](#scripted-use) to check the contents. With `--json`,
+`result.kind` is `tasks`, `result.available` holds the offers by ID, and
+`result.checks` says what was checked.
 
 ## Add, replace or roll back
 

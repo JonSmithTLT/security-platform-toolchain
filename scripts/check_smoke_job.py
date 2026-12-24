@@ -88,12 +88,6 @@ def check_fixture(name, root, report):
                 "missing fixture inputs from inventory")
         expect(impact, mode="inventory", changed_file_count=len(names))
         expect(report, mode="inventory", changed_file_count=len(names))
-    elif name == "eval-runner":
-        expect(report, pass_count=1, fail_count=0)
-        evaluation = read(root / "results/eval-runner/raw/eval-results.json")
-        expect(evaluation, case_count=1, pass_count=1, fail_count=0)
-        row, = evaluation["results"]
-        expect(row, name="advisory mentions CWE", file=str(root.parent / "intel/advisory.md"), passed=True)
 
 
 def check_manifest(root, job_id):

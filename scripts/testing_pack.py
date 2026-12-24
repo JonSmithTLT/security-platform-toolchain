@@ -389,7 +389,7 @@ def make(args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    parser.add_argument("--output", type=Path, default=ROOT / "offline-bundles/out", help="folder for the pack")
+    parser.add_argument("--output", type=Path, default=ROOT / "artifacts/testing-pack", help="folder for the pack")
     parser.add_argument("--version", help="default: testing-DATE-COMMIT")
     parser.add_argument("--split", type=bytes_of, default="1900M", metavar="SIZE", help="largest file (default 1900M)")
     parser.add_argument("--data-dir", type=Path, default=ROOT / "data-bundles/sources")

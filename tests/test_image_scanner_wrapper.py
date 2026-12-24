@@ -438,16 +438,6 @@ def test_the_image_installs_every_command():
         assert command == "list-scanners" or f"  {command} " in usage
 
 
-def test_grype_updates_name_the_fetcher_schema():
-    renovate = json.loads((ROOT / "renovate.json").read_text(encoding="utf-8"))
-    rules = [rule for rule in renovate["packageRules"] if "anchore/grype" in rule.get("matchDepNames", [])]
-    notes = " ".join(rules[0]["prBodyNotes"]) if rules else ""
-    assert "GRYPE_SHA256" in notes and "Supported DB Schema" in notes
-    assert "SCHEMA_MAJOR" in notes and "fetch-grype-db.sh" in notes
-    fetcher = (ROOT / "data-bundles/fetch/fetch-grype-db.sh").read_text(encoding="utf-8")
-    assert re.search(r"^SCHEMA_MAJOR=[0-9]+$", fetcher, re.M)
-
-
 def test_results_from_an_earlier_run_are_not_reused(scan):
     raw = scan.out / "results/image-scanner/raw/grype.json"
     raw.parent.mkdir(parents=True)

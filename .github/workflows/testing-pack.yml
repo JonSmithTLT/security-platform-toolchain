@@ -11,11 +11,16 @@ on:
     paths:
       - .github/workflows/testing-pack.yml
       - .github/ci/qualify-testing-pack.sh
+      - catalog/file-jobs.json
+      - docs/tasks/file-jobs.md
       - docs/tasks/testing-pack.md
+      - scripts/file_job_pack.py
+      - scripts/file_jobs.py
       - scripts/first_run.py
       - scripts/spt
       - scripts/testing-pack-receive.sh
       - scripts/testing_pack.py
+      - scripts/wheel_profile.py
 
 permissions: {}
 
@@ -49,7 +54,7 @@ jobs:
       - name: Fetch the vulnerability data
         run: |
           make data-fetch-grype-db
-          OSV_ECOSYSTEMS="Rocky Linux,PyPI,npm,OSS-Fuzz" bash data-bundles/fetch/fetch-osv-db.sh data-bundles/sources
+          make data-fetch-osv OSV_ECOSYSTEMS="Rocky Linux,PyPI,npm,OSS-Fuzz"
       - name: Build and pack
         env:
           PACK_ARGS: --output ${{ runner.temp }}/pack

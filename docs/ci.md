@@ -19,15 +19,14 @@ The qualification of each image below also runs the first run of
 
 The separate [Reader qualification workflow](../.github/workflows/reader-qualification.yml)
 runs on manual dispatch, [nightly](#nightly-qualification) and on pull
-requests matching its reader, profile, transfer, guide and test paths.
+requests matching its reader, profile, guide and test paths.
 Review **Linux Docker reader** alongside the required SPT CI gate
 when it runs.
 
 The [script](../.github/ci/qualify-reader.sh) checks pinned inputs, builds
-with networking disabled for build steps and packs a [reader component](tasks/reader-component.md).
-A second Docker daemon starts with an empty image store. The receiver
-verifies the launcher and catalog, installs from parts, sets the media
-aside and checks the loaded image configuration, build fingerprint,
+with networking disabled for build steps and saves the image.
+A second Docker daemon starts with an empty image store. It loads the image
+and checks that its configuration is the same, then its build fingerprint,
 versions and runtime identity. It tests private mounts under two different
 users and imports a locally compiled example with networking disabled.
 Then a [second script](../.github/ci/qualify-reader-server.sh) starts a
@@ -104,11 +103,10 @@ SPT CI gate. A disposable Docker runner builds the
 saves and reloads them on that runner and verifies their IDs. It
 then runs the [file jobs](tasks/file-jobs.md) inside `spt-search`,
 with networking disabled and a read-only copy of the job files:
-[conversion](tasks/file-conversion.md), [evaluation](tasks/file-evaluation.md),
+[conversion](tasks/file-conversion.md),
 [path comparison](tasks/file-diff.md) between two commits and in a worktree,
-[document export, index and query](tasks/file-documents.md),
 [report checks](tasks/file-validation.md) on a valid and an invalid report,
-[name lookup](tasks/file-candidates.md) and [file inventory](tasks/file-inventory.md).
+and [file inventory](tasks/file-inventory.md).
 Each has a passing case and a case that must fail. The image's own report
 and manifest commands are checked the same way. The report
 command of the tools base must also refuse an invalid report.
@@ -116,8 +114,8 @@ command of the tools base must also refuse an invalid report.
 To repeat, run `bash .github/ci/qualify-images.sh` as a non-root user from
 the repository root on a disposable Linux x86-64 Docker host with Bash,
 CPython 3.12, Git, pip and internet access for the build. The script
-downloads only the approved core wheels, sends them through `spt init` as to an
-offline host, and builds `spt-search` from them without a network. A changed wheel
+downloads only the approved core wheels and builds `spt-search` from them
+without a network. A changed wheel
 must stop that build. The script leaves local build images and
 prints the temporary directory containing reports. It publishes nothing. This covers the
 parents and a same-engine round trip. Qualify the actual transfer and
@@ -154,7 +152,7 @@ Gitleaks must be the only secret scanner in the image:
 
 **OSV Scanner**, from [`qualify-osv-scanner.sh`](../.github/ci/qualify-osv-scanner.sh).
 The script makes a small data set with one made-up PyPI advisory for `requests`
-before 2.32.0, in the layout that the data bundle fetcher writes, with its
+before 2.32.0, in the layout that [`fetch-osv-db.sh`](../data-bundles/README.md#the-osv-database) writes, with its
 `metadata.json`. No case may look up a host name:
 
 - `requests==2.32.4` gives 0;
@@ -224,17 +222,15 @@ host, because it stops every container there.
 The [frontend workflow](../.github/workflows/frontend-qualification.yml)
 runs on manual dispatch, [nightly](#nightly-qualification) and on relevant
 pull requests. Check **Offline frontend build and Chromium** alongside the
-required SPT CI gate. The workflow prepares two [component deliveries](tasks/frontend-components.md).
-The receiver uses an empty Docker daemon. It installs the build component,
-checks the image configuration, rejects the wrong user and builds the
-[example](tasks/frontend-build.md) offline. It discards the original build
-media before requesting the browser. It rejects an incorrect catalog digest
-and a damaged part, then adds the browser and checks the saved UI.
-Rolling back makes the add-on inactive. The check separately removes the
-test image, rejects a substitute without Chromium, reselects the add-on and
-reloads the original image. The build receipt, browser ID, executable digest
-and results must match. Timings and engine size estimates can vary.
-It publishes no images or archives.
+required SPT CI gate. The workflow builds the
+[build image](images/frontend-node-toolchain.md) and the
+[browser image](images/frontend-browser.md), runs the first run of both pages
+and saves the images. A receiver with an empty Docker daemon loads the build
+image first, checks its configuration, tries it as another user and builds the
+[example](tasks/frontend-build.md) offline. The build image must not pass as a
+browser. Then the browser image arrives, and Chromium checks the site that was
+built before. The build receipt must be the same, and both Chromium and Firefox
+must start. It publishes no images or archives.
 
 The sender also takes a [TypeScript and Tailwind app](../examples/react-app/) through both
 images: types, lint, unit tests, build, and browser tests in Chromium and Firefox. One of its
@@ -244,8 +240,7 @@ app is then built without the Tailwind plugin, and the browser tests must notice
 To repeat, select **Actions → Frontend qualification → Run workflow**.
 The CI helper needs `RUNNER_TEMP` shared between its `send` and `receive`
 steps and a fresh `spt-frontend-receiver` Docker context. For your own
-Linux Docker or rootless Podman host, follow the [component guide](tasks/frontend-components.md)
-or the [standalone archive guide](tasks/frontend-build.md).
+Linux Docker or rootless Podman host, follow the [frontend guide](tasks/frontend-build.md).
 Check the actual application and target user separately.
 
 ## Testing pack
@@ -341,9 +336,9 @@ To investigate a failure, rerun the affected command privately. The hosted workf
 ## Maintaining the checks
 
 - [Evidence export tests](../tests/test_evidence_export.py) cover the [draft snapshot contract](contributing/evidence-export.md). Recompute the inventory when testing a semantic error so a stale checksum cannot mask it.
-- [Task catalog checks](../tests/test_task_catalog.py) validate explicit definitions, a sample definition and generated coverage. [Job report examples](../tests/test_schema_validator_example.py) exercise the source validator, including the zero-file case. Follow the [task guide for contributors](architecture/repository.md#add-one-offline-batch-task) for new commands.
+- The [job report examples](../tests/test_schema_validator_example.py) exercise the report checker, including the zero-file case.
 - The [entrypoint test](../tests/test_entrypoint.py) exercises Bash directly. Keep command arguments intact, startup diagnostics on stderr and the child's exit status visible. See the [runtime conventions](contributing/image-runtime.md).
-- The [search image tests](../tests/test_search_image.py) run the wheel check of its recipe against changed, missing and extra files. The [wheel tests](../tests/test_fetch_wheelhouse.py) run the fetch and the smoke with stand-ins for pip, Python and Docker. Keep the declarations and the checks together when migrating Python. Verify the rebuilt runtime on Linux and run `make python-wheelhouse-smoke` for the actual offline install.
+- The [search image tests](../tests/test_search_image.py) run the wheel check of its recipe against changed, missing and extra files. The [wheel tests](../tests/test_fetch_wheelhouse.py) run the fetch with a stand-in for pip. [Image qualification](#image-qualification) does the actual offline install.
 - Review action upgrades against the upstream release and pin the complete commit ID. Keep persisted checkout credentials disabled. Run untrusted changes on hosted runners with the `pull_request` event.
 - The [retired image check](../tests/test_retired_images.py) fails when a tracked file names a removed image as something to build or run. When you retire an image, add its name to that test.
 - For an analyzer update, check the release digest and archive member in [check.sh](../.github/ci/check.sh). Verify the tool version, controls and failure exit status on Linux. Pin Python wheels for the same target in [requirements.txt](../.github/ci/requirements.txt).

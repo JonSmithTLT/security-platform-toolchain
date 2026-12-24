@@ -67,8 +67,7 @@ For an offline batch task on the shared base:
 3. Add a `run-<name>.sh` wrapper that sources `/usr/local/lib/spt/logging.sh`
    and calls `emit-job-report` at the end.
 4. Ensure the wrapper can run with Docker `--network none`.
-5. Update `Makefile` and `docker-compose.yml`, add a `README.md` for the image, and list it in
+5. Update `Makefile`, add a `README.md` for the image, and list it in
    [`images/README.md`](../../images/README.md).
-6. [Document the task and test its examples](../architecture/repository.md#add-one-offline-batch-task).
-7. Write [its page](documentation.md#every-image-page-has-the-same-parts) in `docs/images/`,
+6. Write [its page](documentation.md#every-image-page-has-the-same-parts) in `docs/images/`,
    and add the name to [the check](../../scripts/check_docs.py).
