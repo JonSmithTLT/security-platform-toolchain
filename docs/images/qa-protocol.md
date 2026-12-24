@@ -57,11 +57,11 @@ cat result/results/protocol-fuzzing/reports/protocol-summary.md
 A good run finds the bug: a value with `%` in it gives an internal error.
 
 ```text
-- Stop reason: completed
+Stop reason: completed
 ...
-- Findings: 1 (each is a lead, not a confirmed bug)
+Findings: 1
 ...
-- Protocol check failed: internal error reply
+Protocol check failed: internal error reply
 ```
 
 ## Use it on your own work
