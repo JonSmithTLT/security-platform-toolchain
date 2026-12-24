@@ -1,0 +1,85 @@
+name: Research chain qualification
+
+# Build a program, crash it, find the crash in Ghidra, export it, and search the export and the source.
+# The pull request paths are those of the four images: each part is somebody else's input.
+on:
+  schedule:
+    - cron: '54 3 * * *' # 03:54
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .dockerignore
+      - .gitattributes
+      - .github/ci/requirements.txt
+      - .github/workflows/research-chain-qualification.yml
+      - catalog/versions/ghidra-reader.json
+      - commands/**
+      - common/**
+      - examples/ghidra-reader/local_session.py
+      - examples/qa/native/**
+      - images/base/Dockerfile.rocky8
+      - images/c-cpp-analysis/**
+      - images/fuzzing/**
+      - images/ghidra-mcp/Dockerfile.reader
+      - images/harness-builder/templates/**
+      - images/result-normalizers/result-normalizers.py
+      - images/search/**
+      - images/tools-base/**
+      - mcp-servers/**
+      - requirements/ghidra/**
+      - requirements/py312-wheels.sha256
+      - requirements/py312/**
+      - schemas/**
+      - scripts/fetch_wheelhouse.py
+      - scripts/qualify_research_chain.py
+      - scripts/source_sample.py
+      - tests/fixtures/research-chain/**
+
+permissions: {}
+
+concurrency:
+  group: research-chain-qualification-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  research-chain:
+    name: One program through build, crash, Ghidra and search
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: |
+            3.11
+            3.12
+      - name: Install the pinned MCP client
+        run: |
+          python3.12 -m venv "$RUNNER_TEMP/ci"
+          "$RUNNER_TEMP/ci/bin/python" -m pip install --disable-pip-version-check \
+            --require-hashes --only-binary=:all: -r .github/ci/requirements.txt
+      - name: Build the four images
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker build --pull --file images/c-cpp-analysis/Dockerfile.rocky8 --tag spt-ci/native:check .
+          docker build --pull --file images/fuzzing/Dockerfile.rocky8 --tag spt-ci/qa-native:check .
+          make search REGISTRY=spt-ci TAG=check
+          reader="$RUNNER_TEMP/reader"
+          mkdir "$reader"
+          python3.11 -m commands.ghidra_reader.profile plan > "$reader/plan.json"
+          docker pull "$(jq -er .image "$reader/plan.json")" > /dev/null
+          docker build --pull=false --file images/base/Dockerfile.rocky8 --tag localhost/spt-base-rocky8:check .
+          python3.11 -m commands.ghidra_reader.profile fetch "$reader/assets" > "$reader/fetch.json"
+          python3.11 -m commands.ghidra_reader.build --engine docker --base-image localhost/spt-base-rocky8:check \
+            "$reader/assets" > "$reader/built.json"
+          docker tag "$(jq -er .tag "$reader/built.json")" spt-ci/reader:check
+      - name: Take one program through all of them
+        run: |
+          "$RUNNER_TEMP/ci/bin/python" -B scripts/qualify_research_chain.py \
+            --native-image spt-ci/native:check --qa-image spt-ci/qa-native:check \
+            --reader-image spt-ci/reader:check --search-image spt-ci/spt-search:check

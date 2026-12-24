@@ -10,6 +10,7 @@ on:
       - .gitattributes
       - .github/workflows/reader-qualification.yml
       - .github/ci/qualify-reader.sh
+      - .github/ci/qualify-reader-globals.sh
       - .github/ci/qualify-reader-server.sh
       - catalog/versions/ghidra-reader.json
       - commands/ghidra_reader/**

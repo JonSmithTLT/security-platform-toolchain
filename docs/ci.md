@@ -63,6 +63,18 @@ from a local repository that holds the image's packages.
 This tests the archive round trip on one host. Qualify the receiving engine, actual project presets and mounts
 separately. No image or archive is published.
 
+## Research chain qualification
+
+The [research chain workflow](../.github/workflows/research-chain-qualification.yml) takes one small program
+through every image that a person uses on it. It builds the [program](../tests/fixtures/research-chain/Makefile) in the
+build image, crashes the stripped copy in the native fuzzing image and gives the addresses of that crash to the
+Ghidra reader. It then exports the program in full, puts the export into the always-running search server and
+asks the source server about the same function. Each answer is compared with `nm`, `objdump` or the source text, never
+with another SPT answer. A damaged export must be refused, and its good copy taken afterwards.
+
+To run it, build the four images and call `scripts/qualify_research_chain.py` as a normal user who may use Docker.
+It takes about a minute. It does not cover a Ghidra Server, which the reader qualification has, or protocol fuzzing.
+
 ## Sample project comparison
 
 The [sample project workflow](../.github/workflows/sample-project-comparison.yml)
@@ -220,7 +232,7 @@ Check the actual application and target user separately.
 
 ## Nightly qualification
 
-The eight qualification workflows also run every night on `main`. This catches
+The nine qualification workflows also run every night on `main`. This catches
 changes outside the repository, such as new Rocky packages, base images or
 tool downloads, when no pull request touches the workflow paths. The start
 times are UTC and spread out, so only one or two jobs normally run at once:
@@ -234,6 +246,7 @@ times are UTC and spread out, so only one or two jobs normally run at once:
 | [Reader qualification](../.github/workflows/reader-qualification.yml) | 03:12 |
 | [Image qualification](../.github/workflows/image-qualification.yml) | 03:26 |
 | [Frontend qualification](../.github/workflows/frontend-qualification.yml) | 03:39 |
+| [Research chain qualification](../.github/workflows/research-chain-qualification.yml) | 03:54 |
 | [MCP server qualification](../.github/workflows/mcp-server-qualification.yml) | 04:21 |
 
 The nightly image run covers **Offline parents and file jobs**. A failed QA or chain run keeps its evidence

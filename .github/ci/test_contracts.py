@@ -1,5 +1,6 @@
 """Small repository contracts. No image pulls, registry credentials or live services."""
 
+import fnmatch
 import json
 import re
 import subprocess
@@ -89,6 +90,54 @@ def test_frontend_lock_matches_manifest():
     for key in ("name", "version", "dependencies", "devDependencies",
                 "peerDependencies", "optionalDependencies"):
         assert package.get(key) == lock.get(key), key
+
+
+def recipe_files(recipe, tracked):
+    """The tracked files that a Dockerfile takes from the repository, and the Dockerfile itself."""
+    found = {recipe}
+    text = (ROOT / recipe).read_text(encoding="utf-8").replace("\\\n", " ")
+    for line in re.findall(r"^COPY\s+(.+)$", text, re.MULTILINE):
+        words = line.split()
+        if any(word.startswith("--from=") for word in words):
+            continue
+        for source in [word.rstrip("/") for word in words if not word.startswith("--")][:-1]:
+            found |= {name for name in tracked if name == source or name.startswith(source + "/")
+                      or fnmatch.fnmatchcase(name, source) and name.count("/") == source.count("/")}
+    return found
+
+
+# What each qualification builds. The reader's own recipe copies a staged folder, so its files are named here.
+BUILDS = {
+    "chain": ["c-cpp-analysis/Dockerfile.rocky8", "fuzzing/Dockerfile.rocky8", "protocol-fuzzing/Dockerfile.rocky8"],
+    "image": ["base/Dockerfile", "tools-base/Dockerfile", "search/Dockerfile"],
+    "mcp-server": ["tools-base/Dockerfile", "search/Dockerfile"],
+    "native": ["c-cpp-analysis/Dockerfile.rocky8"],
+    "qa": ["fuzzing/Dockerfile.rocky8", "protocol-fuzzing/Dockerfile.rocky8"],
+    "reader": ["base/Dockerfile.rocky8"],
+    "research-chain": ["base/Dockerfile.rocky8", "c-cpp-analysis/Dockerfile.rocky8", "fuzzing/Dockerfile.rocky8",
+                       "tools-base/Dockerfile", "search/Dockerfile"],
+    "scanners": ["tools-base/Dockerfile", "scanners/Dockerfile"],
+    "frontend": ["frontend-node-toolchain/Dockerfile"],
+}
+
+
+@pytest.mark.parametrize("path", sorted((ROOT / ".github/workflows").glob("*-qualification.yml")), ids=lambda path: path.stem)
+def test_a_change_to_any_file_of_an_image_starts_its_qualification(path):
+    """A file that an image or its check uses, but the paths leave out, can break the image unseen until the night."""
+    tracked = subprocess.run(["git", "ls-files"], cwd=ROOT, check=True, capture_output=True, text=True).stdout.splitlines()
+    text = path.read_text(encoding="utf-8")
+    block = re.search(r"^    paths:\n((?:      - .+\n)+)", text, re.MULTILINE)
+    assert block, path.name
+    patterns = [re.compile(re.escape(name.strip("'\"")).replace(r"\*\*/", "(?:.*/)?").replace(r"\*\*", ".*").replace(r"\*", "[^/]*"))
+                for name in re.findall(r"^      - (.+)$", block[1], re.MULTILINE)]
+    needed = {path.relative_to(ROOT).as_posix()}
+    for recipe in BUILDS[path.stem.removesuffix("-qualification")]:
+        needed |= recipe_files(f"images/{recipe}", tracked)
+    # The scripts that the jobs run, by their full path.
+    needed |= set(re.findall(r"(?<![\w./-])(?:\.github/ci|scripts)/[\w./-]+\.(?:sh|py)", text[block.end():])) & set(tracked)
+    assert len(needed) > 2
+    missing = sorted(name for name in needed if not any(pattern.fullmatch(name) for pattern in patterns))
+    assert not missing, f"{path.name} does not start when these change"
 
 
 def test_nightly_qualification_schedules_match_docs():
