@@ -38,9 +38,9 @@ make scanners
 
 `docker image ls | grep scanners` shows it when it is there.
 
-**The vulnerability data is separate**, because it changes and can set off
-antivirus programs. The pack has it as the part that needs approval, and
-[unpacks it](../tasks/testing-pack.md#the-part-that-needs-approval) to the folder
+**The vulnerability data is separate**, because it changes, and because it quotes
+exploit code that can set off antivirus programs. The pack has it
+[in a folder of its own](../tasks/testing-pack.md#the-vulnerability-data) and unpacks it to the folder
 below. With internet, run the
 [two fetch commands](../tasks/testing-pack.md#make-a-pack) in the repository and
 use `data=$PWD/data-bundles/sources` instead. Import the Grype part once, which

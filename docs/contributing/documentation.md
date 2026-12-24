@@ -75,6 +75,12 @@ Images differ, so these may change:
 - Keep a fact in one place and link to it from the others.
 - Use short, plain sentences, and one name for one thing.
 - Say what was measured or tested, and what was not.
+- **Write only what this repository shows.** Anyone can read it, so a page knows
+  nothing about the reader's workplace, its rules or its machines. State the fact
+  and leave the decision to the reader: not "this part needs approval" but "these
+  advisories quote exploit code, so antivirus programs can warn about them". A step
+  that depends on the reader's setup starts with "if". This goes for folder names,
+  command output and code comments too.
 - A limit of a tool goes in its page, not in the summary that a run prints.
 
 ## When a page changes

@@ -256,7 +256,7 @@ def test_plain_string_is_not_forced_first():
 
 
 def test_signed_integer_gets_its_negative_and_minimum_forced_first():
-    # Jon's standard is "huge negative, 0, huge positive in every field, first". boofuzz stores a signed field's
+    # The first pass tries "huge negative, 0, huge positive in every field". boofuzz stores a signed field's
     # negatives as two's complement in its unsigned library, so the first pass must map to that representation or
     # the negative extremes vanish.
     from boofuzz.primitives.bit_field import BitField

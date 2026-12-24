@@ -83,11 +83,14 @@ The file jobs in `~/spt-pack/tools/file-jobs` need no image. Follow its
 `START-HERE.md`, with `~/spt-pack/tools/file-jobs-receipt.json` as the receipt.
 The check in step 1 covers that receipt.
 
-## The part that needs approval
+## The vulnerability data
 
-`needs-approval/` has only public vulnerability data. Antivirus programs can
-report such data, because advisories quote attack code. Nothing in it runs.
-`needs-approval/FILES.sha256` lists every file in the archive.
+`data/` has the two databases that the vulnerability scanners read, from Grype
+and OSV. They hold public advisories. Some of those quote exploit code and
+proofs of concept (PoCs), and both list known malicious packages. Antivirus
+programs and other security filters can therefore warn about these files or
+block them, which is why they have a folder of their own. The databases are
+only read, never run. `data/FILES.sha256` lists every file in the archive.
 
 You can leave the whole folder behind. To add it later, copy it into the pack
 and run `check` and `unpack ~/spt-pack` again. Without it:
@@ -206,6 +209,6 @@ Options go in `PACK_ARGS`:
 | Option | Use it to |
 |---|---|
 | `--split 650M` | Make no file larger than this, for a transfer with a size limit |
-| `--data` | Leave out the part that needs approval. Name folders to choose others |
+| `--data` | Leave out the vulnerability data. Name folders to choose others |
 | `--extra-rpm NAME...` | Add Rocky packages, with what they need, for your project images |
 | `--output FOLDER` | Write the pack somewhere else |
