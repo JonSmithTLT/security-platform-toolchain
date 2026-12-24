@@ -2,12 +2,12 @@
 
 At the end it prints how far the messages came: {"frames": .., "bad_frame": .., "bad_session": .., "put": ..}."""
 
+import argparse
 import json
 import secrets
 import signal
 import socketserver
 import struct
-import sys
 import zlib
 
 COUNTS = {"frames": 0, "bad_frame": 0, "bad_session": 0, "bad_body": 0, "hello": 0, "put": 0}
@@ -46,13 +46,20 @@ class Server(socketserver.TCPServer):
     allow_reuse_address = True
 
 
+parser = argparse.ArgumentParser()
+# SPT gives both options to a --target-script.
+parser.add_argument("--host", default="127.0.0.1")
+parser.add_argument("--port", type=int, required=True)
+args = parser.parse_args()
+
+
 def stop(*_):
     raise SystemExit
 
 
 signal.signal(signal.SIGTERM, stop)
 try:
-    with Server(("127.0.0.1", int(sys.argv[1])), Handler) as server:
+    with Server((args.host, args.port), Handler) as server:
         server.serve_forever()
 finally:
     print(json.dumps(COUNTS), flush=True)

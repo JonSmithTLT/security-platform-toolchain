@@ -25,7 +25,7 @@ Ask about what you cannot see. Do not guess a checksum.
 
 ## 2. Get the valid messages accepted
 
-Write the script with the normal value in every field. Start from `examples/qa/protocol/campaign_template.py`. For a frame with a length, a checksum and a session number, copy from [the framed example](references/framed_campaign.py). It runs against [this server](references/framed_server.py).
+Write the script with the normal value in every field. Start from `examples/qa/protocol/campaign_template.py`. For a frame with a length, a checksum and a session number, copy from [the framed example](references/framed_campaign.py). It runs against [this server](references/framed_server.py), also as `--target-script`.
 
 Send the normal messages to the target and read the answers. Then send one with a wrong checksum or magic. **Go on only when the target treats the two differently.** If both get silence, look at the target's log or a counter, or ask the person how to see that a message was accepted.
 
@@ -42,11 +42,12 @@ Send the normal messages to the target and read the answers. Then send one with 
 - Do not use `s_size` with `s_string`: such a field is never empty, and its length is never wrong. SPT prints `CAMPAIGN WARNING` for it.
 - Give every field a name. Findings and later jobs are compared by it.
 - Keep the normal value valid. SPT sends it before each case and in its first checks.
+- An inner text with a 2-byte length inside a frame with a 2-byte length loses its longest cases, because the frame cannot hold them. Say so in the result.
 - To test the outer length or checksum itself, add one small message of its own for it.
 
 ## 4. Order the messages
 
-`session.connect(s_get("hello"), s_get("put"))` sends a normal `hello` before each `put` case. Put the messages that do the most work first. A login with many text fields can use up the whole time otherwise.
+`session.connect(s_get("hello"), s_get("put"))` sends a normal `hello` before each `put` case. The cases of `hello` run before those of `put`, and a login with many text fields can use up the whole time. So give the texts of such a first message `deep=False`, which sends only their extremes. Or connect the real work after a login with fixed values, and connect a second login message with changed fields last.
 
 Add a check of the answer with `log_fail`, and start its text with fixed words. A server that answers wrong messages with silence needs a sign of life, such as a ping after each case. If SPT runs the target in its own container, add `STATE_CHECKS` for data that must survive.
 

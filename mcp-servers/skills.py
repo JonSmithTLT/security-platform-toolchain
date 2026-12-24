@@ -9,6 +9,7 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parent.parent
+RECORD = ".spt-installed.json"
 
 
 def agent(path):
@@ -24,47 +25,91 @@ def toml(path):
     return "".join(f"{key} = {json.dumps(value, ensure_ascii=False)}\n" for key, value in zip(keys, agent(path)))
 
 
+def sources():
+    """Every file of every folder in skills/, without what editors and Python leave behind."""
+    for path in sorted((ROOT / "skills").rglob("*")):
+        parts = path.relative_to(ROOT / "skills").parts
+        if path.is_file() and not any(part.startswith(".") or part == "__pycache__" for part in parts):
+            yield Path("skills", *parts), path.read_bytes()
+
+
 def wanted(client):
-    """Every file for one client, as {path: bytes}."""
+    """What a client gets, as {folder: {relative path: bytes}}."""
+    agents = sorted((ROOT / "agents").glob("*.md"))
     if client == "claude":
         base = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
-        skills = base / "skills"
-        files = {base / "agents" / path.name: path.read_bytes() for path in sorted((ROOT / "agents").glob("*.md"))}
-    else:
-        base = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
-        # Codex reads skills from here, also when CODEX_HOME names another folder.
-        skills = Path.home() / ".agents" / "skills"
-        files = {base / "agents" / f"{path.stem}.toml": toml(path).encode() for path in sorted((ROOT / "agents").glob("*.md"))}
-    for path in sorted((ROOT / "skills").rglob("*")):
-        if path.is_file():
-            files[skills / path.relative_to(ROOT / "skills")] = path.read_bytes()
-    return files
+        return {base: {Path("agents", path.name): path.read_bytes() for path in agents} | dict(sources())}
+    base = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
+    # Codex reads skills from .agents, also when CODEX_HOME names another folder.
+    return {base: {Path("agents", f"{path.stem}.toml"): toml(path).encode() for path in agents},
+            Path.home() / ".agents": dict(sources())}
 
 
 def digest(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def install(home, client):
-    """Write the files and return those that were left alone, because somebody else wrote or changed them.
+def replace(path, data):
+    """Write a file in one step, so that a stop leaves the old file or the new one, and never half of it."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(f".{path.name}.spt-new")
+    temporary.write_bytes(data)
+    os.replace(temporary, path)
 
-    The settings folder keeps what was installed. So a later setup updates its own files, removes those that SPT
-    no longer has, and never touches a file of yours."""
-    record = home / f"installed-{client}.json"
-    before = json.loads(record.read_text(encoding="utf-8")) if record.exists() else {}
-    files, now, kept = wanted(client), {}, []
-    for path, data in files.items():
-        if os.path.lexists(path):
-            current = digest(path.read_bytes()) if path.is_file() else None
-            if current not in (digest(data), before.get(str(path))):
-                kept.append(path)
-                continue
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(data)
-        now[str(path)] = digest(data)
-    for name, old in before.items():
-        path = Path(name)
-        if path not in files and path.is_file() and digest(path.read_bytes()) == old:
-            path.unlink()
-    record.write_text(json.dumps(now, indent=1) + "\n", encoding="utf-8")
-    return kept
+
+def install(client):
+    """Write the files and return a message for each one that could not be written or was left alone."""
+    return [message for base, files in wanted(client).items() for message in update(base, files)]
+
+
+def update(base, files):
+    """Bring one folder up to date. RECORD in it has the digests of what SPT wrote there.
+
+    So SPT updates and removes only its own files, and never touches one that you wrote or changed."""
+    record = base / RECORD
+    try:
+        before = {name: list(digests) for name, digests in json.loads(record.read_text(encoding="utf-8")).items()}
+    except (OSError, ValueError, AttributeError, TypeError):
+        before = {}
+    problems, write, remove = [], {}, []
+    after = {}
+    for name in sorted({*map(str, files), *before}):
+        path, data, known = base / name, files.get(Path(name)), before.get(name, [])
+        try:
+            there = os.path.lexists(path)
+            current = digest(path.read_bytes()) if path.is_file() and not path.is_symlink() else None
+        except OSError as exc:
+            problems.append(f"{path} could not be read: {exc.strerror}")
+            after[name] = known
+            continue
+        if data is None:
+            if current in known:
+                remove.append(name)
+                after[name] = known
+        elif there and current not in known:
+            if current != digest(data):
+                problems.append(f"{path} is not SPT's, or you changed it, so it was left alone.")
+        else:
+            write[name] = data
+            after[name] = [*({current} - {None, digest(data)}), digest(data)]
+    if not write and not remove:
+        return problems
+    # Say what comes before writing it. After a stop in the middle, the next setup still knows its own files.
+    replace(record, (json.dumps(after, indent=1) + "\n").encode())
+    for name, data in write.items():
+        try:
+            replace(base / name, data)
+            after[name] = [digest(data)]
+        except OSError as exc:
+            problems.append(f"{base / name} could not be written: {exc.strerror}")
+    for name in remove:
+        try:
+            (base / name).unlink()
+            del after[name]
+            for folder in list(Path(name).parents)[:-2]:
+                (base / folder).rmdir()
+        except OSError:
+            # A folder that still has a file of yours stays.
+            pass
+    replace(record, (json.dumps(after, indent=1) + "\n").encode())
+    return problems

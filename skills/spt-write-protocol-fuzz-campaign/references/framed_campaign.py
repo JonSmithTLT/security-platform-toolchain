@@ -34,10 +34,11 @@ def check_reply(target, fuzz_data_logger, session, **_kwargs):
 
 
 def define_campaign(session, ctx) -> None:
-    # The encoder makes the length and the CRC after a field was changed. So each case passes the first checks.
+    # The encoder makes the length and the CRC after a field was changed, so a case passes the first checks.
+    # The exception is a body over 65,535 bytes, which the length cannot say: the longest texts of put.name.
     s_initialize("hello")
     with s_block("hello-frame", encoder=lambda body: frame(HELLO, body)):
-        ctx.text("client", b"spt", length_bytes=1)
+        ctx.text("client", b"spt", length_bytes=1, deep=False)  # only the extremes, so that PUT comes soon
 
     s_initialize("put")
     with s_block("put-frame", encoder=lambda body: frame(PUT, body)):

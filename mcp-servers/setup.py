@@ -379,18 +379,26 @@ def main(argv=None):
     failed = missing = False
     # A problem with one client must not leave the other one with an old token or port.
     for title, register in (("Claude Code", claude), ("Codex", codex)):
+        found = True
         try:
-            if register(home, urls):
+            found = register(home, urls)
+            if found:
                 print(f"{title}: set up. Start a new session to use the servers.")
-                # They need the servers, so a client without the servers does not get them.
-                for path in skills.install(home, "codex" if title == "Codex" else "claude"):
-                    print(f"{title}: {path} is not SPT's, or you changed it, so it was left alone.")
             else:
                 missing = missing or title == "Claude Code"
                 print(f"{title}: not found here, so not set up. If you install it here later, run this again.")
         except (Failure, OSError) as exc:
             failed = True
             print(f"{title}: NOT set up: {exc}", file=sys.stderr)
+        if not found:
+            continue
+        # Also after a problem with a server: the skills do not depend on it.
+        try:
+            for problem in skills.install("codex" if title == "Codex" else "claude"):
+                print(f"{title}, skills and agents: {problem}")
+        except OSError as exc:
+            failed = True
+            print(f"{title}: skills and agents NOT installed: {exc}", file=sys.stderr)
     if missing and (steps := windows_steps(home, urls)):
         print(steps)
     return int(failed)
