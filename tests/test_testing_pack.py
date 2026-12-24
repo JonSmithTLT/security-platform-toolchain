@@ -206,3 +206,20 @@ def test_the_reports_name_each_vulnerability_once_and_quote_no_advisory(tmp_path
     (tmp_path / "empty").mkdir()
     with pytest.raises(testing_pack.Problem, match="no packages"):
         testing_pack.reports("v1", tmp_path / "empty", tmp_path / "work", None)
+
+
+@pytest.mark.parametrize("manifest, message", [(None, "no manifest"), ("{}", "no manifest"), ('{"built": 1}', "no manifest"),
+                                               ('{"built": "2020-01-01T00:00:00Z"}', "days old")])
+def test_a_grype_database_that_cannot_scan_is_refused_before_the_slow_steps(tmp_path, manifest, message):
+    folder = tmp_path / "grype-db"
+    folder.mkdir()
+    if manifest:
+        (folder / "grype-db-manifest.json").write_text(manifest)
+    with pytest.raises(testing_pack.Problem, match=message):
+        testing_pack.data_part(tmp_path, tmp_path, tmp_path, ["grype-db"], 1000)
+
+
+def test_a_severity_that_is_not_known_comes_last():
+    found = [{"vulnerability": {"id": "CVE-1", "severity": severity, "fix": {"versions": []}},
+              "artifact": {"name": "a", "version": "1"}} for severity in ("", "New", "Unknown", "High")]
+    assert [row[0] for row in testing_pack.findings(found)] == ["High", "Unknown", "", "New"]

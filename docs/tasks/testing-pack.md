@@ -133,13 +133,18 @@ once, as `docs/tasks/vulnerability-check.md` shows, and mount `osv` at `/osv-db`
 `reports/README.md` in the pack counts the packages of each image and the known
 vulnerabilities on the day of the pack. For each image it has:
 
-- `NAME.packages.json.gz`: every package, as Syft lists them.
-- `NAME.vulnerabilities.tsv`: one row for each known vulnerability, with its
-  severity, the package and the version that fixes it. The advisory texts are not
-  in it. A pack without `grype-db` doesn't have this file.
+- `NAME.packages.json.gz`: the packages that Syft finds. Programs that were built
+  from source, such as AFL++, are not in it.
+- `NAME.vulnerabilities.tsv`: one row for each known vulnerability of a package,
+  with its severity and the version that fixes it. The advisory texts are not in it. A pack without `grype-db` doesn't have this file.
 
-To check the same list again later, with a newer database, unpack it with
-`gunzip -k` and use it as the stored list in `docs/tasks/vulnerability-check.md`.
+Copy `reports/` with the pack even when you leave archives behind: `check` expects
+it. To check a list again later, with a newer database, unpack it in your own
+folder and follow "Check a stored list" in `docs/tasks/vulnerability-check.md`:
+
+```bash
+gzip -cd /path/to/pack/reports/native-rocky8.packages.json.gz > packages.syft.json
+```
 
 ## Rebuild or extend an image without internet
 
@@ -238,7 +243,7 @@ make testing-pack
 ```
 
 It builds every image again, writes the pack to `artifacts/testing-pack/spt-testing-DATE-COMMIT`,
-and prints its sizes and the SHA-256 to send separately. Keep about 40 GB free. It takes about 30 minutes.
+and prints its sizes and the SHA-256 to send separately. Keep about 45 GB free. It takes about 30 minutes.
 Options go in `PACK_ARGS`:
 
 | Option | Use it to |

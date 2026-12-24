@@ -224,7 +224,7 @@ def findings(matches):
     """One row for each vulnerability of a package. No descriptions: those quote the exploits that alarm antivirus."""
     rows = {(match["vulnerability"]["severity"], match["vulnerability"]["id"], match["artifact"]["name"],
              match["artifact"]["version"], ", ".join(match["vulnerability"]["fix"]["versions"])) for match in matches}
-    return sorted(rows, key=lambda row: (SEVERITIES.index(row[0]), row[1:]))
+    return sorted(rows, key=lambda row: (SEVERITIES.index(row[0]) if row[0] in SEVERITIES else len(SEVERITIES), row))
 
 
 def reports(version, pack, work, grype_db):
@@ -247,7 +247,7 @@ def reports(version, pack, work, grype_db):
     for name in IMAGES:
         say(f"Listing the packages of {name}")
         run("docker", "image", "save", "-o", scratch / "image.tar", tag(name, version))
-        scanner("syft", "docker-archive:/scan/image.tar", "-q", "-o", "syft-json=/scan/packages.json")
+        scanner("syft", "docker-archive:/scan/image.tar", "-o", "syft-json=/scan/packages.json")
         (scratch / "image.tar").unlink()
         packages = (scratch / "packages.json").read_bytes()
         count = len(json.loads(packages)["artifacts"])
@@ -256,7 +256,7 @@ def reports(version, pack, work, grype_db):
         (folder / f"{name}.packages.json.gz").write_bytes(gzip.compress(packages, mtime=0))
         row = [name, count]
         if built:
-            scanner("grype", "sbom:/scan/packages.json", "-q", "-o", "json=/scan/found.json")
+            scanner("grype", "sbom:/scan/packages.json", "-o", "json=/scan/found.json")
             rows = findings(json.loads((scratch / "found.json").read_bytes())["matches"])
             (folder / f"{name}.vulnerabilities.tsv").write_text(
                 "".join("\t".join(line) + "\n" for line in
@@ -268,12 +268,13 @@ def reports(version, pack, work, grype_db):
     shutil.rmtree(scratch)
     heads = ["Image", "Packages", *(["Critical", "High", "Lower or unknown", "Critical or high with a fix"] if built else [])]
     text = [f"# What is in the images of {version}\n",
-            "`NAME.packages.json.gz` lists every package that Syft found in the image, in Syft's own JSON.",
+            "`NAME.packages.json.gz` lists the packages that Syft found in the image, in Syft's own JSON.",
             *([f"`NAME.vulnerabilities.tsv` lists what Grype knew about them on {built}, the date of its database.",
                "The database changes every day, so these lists age. `docs/tasks/vulnerability-check.md` in the repository",
                "shows how to check a package list again with a newer database.\n",
-               "Many rows have no fix yet. A row says that the package has a known vulnerability, and not that the",
-               "image can be attacked with it.\n"] if built else
+               "The numbers below count its rows: one for each package that a vulnerability is in, so one CVE can count",
+               "several times. Many have no fix yet. A row says that the package has a known vulnerability,",
+               "and not that the image can be attacked with it.\n"] if built else
               ["The pack was made without the Grype database, so there is no list of known vulnerabilities.\n"]),
             "| " + " | ".join(heads) + " |", "|---" + "|---:" * (len(heads) - 1) + "|",
             *("| " + " | ".join(map(str, row)) + " |" for row in summary), ""]
@@ -348,6 +349,17 @@ def check_osv(folder):
         raise Problem(f"{folder} has no data for: {', '.join(missing) or 'any ecosystem'}. Fetch it again.")
 
 
+def check_grype(folder):
+    """The scan of the images comes after all the slow steps, and Grype refuses a database older than 90 days."""
+    try:
+        built = datetime.fromisoformat(json.loads((folder / "grype-db-manifest.json").read_text(encoding="utf-8"))["built"])
+        age = (datetime.now(timezone.utc) - built).days
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        raise Problem(f"{folder} has no manifest with the date of the database. Fetch it again.") from exc
+    if age >= 90:
+        raise Problem(f"The database in {folder} is {age} days old. Fetch it again.")
+
+
 def data_part(pack, work, source, names, split):
     folder = work / "vulnerability-data"
     folder.mkdir()
@@ -356,6 +368,8 @@ def data_part(pack, work, source, names, split):
             raise Problem(f"There is no {source / name}. Fetch it first, or leave {name} out of --data.")
         if name == "osv":
             check_osv(source / name)
+        if name == "grype-db":
+            check_grype(source / name)
         shutil.copytree(source / name, folder / name)
     save_folder(folder, pack / f"{DATA}.tar.gz", split)
     listed = "".join(f"{digest(path)}  {path.relative_to(folder)}\n" for path in sorted(folder.rglob("*")) if path.is_file())
@@ -465,6 +479,7 @@ def main():
                         help="folders of --data-dir to pack as the vulnerability data. Without a name: none")
     parser.add_argument("--extra-rpm", nargs="+", default=[], metavar="NAME", help="more Rocky packages for project images")
     args = parser.parse_args()
+    args.data = [name.rstrip("/") for name in args.data]
     try:
         make(args)
     except Problem as exc:
