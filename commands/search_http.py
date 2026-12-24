@@ -34,22 +34,21 @@ DESCRIPTIONS = {
         "and the documents folder. It says what each one is missing, and which imports still run or failed. Call it first, "
         "and when a search finds nothing."),
     SEARCH: (
-        "Find code and text in exported Ghidra programs, source repositories and documents at once. Results from each side "
-        "come in turn, best first. Give words, identifiers or parts of them, a \"quoted phrase\", a number such as 0x1f40 or "
-        "8000, or an address, which also finds the function around it. Every word must match. matched is any_word when no "
-        "record has them all. incomplete means that more records match than can be listed. "
-        "links shows what a hit connects to, such as the source of a decompiled function or a document that names it, with "
-        "how sure that is and why. links_total counts all of them, which the evidence has. "
-        "Open the evidence before you rely on a hit: decompiled code is Ghidra's reading of the binary, and names can be a "
-        "person's guess."),
+        "Find a function, type, string, number, address or topic in Ghidra programs, source and documents at once, and see what "
+        "belongs together: links lead from a decompiled function to its source and to documents that name it, and back. "
+        "Use it for programs without source, and to get from one side to the other. For plain text in a checkout, rg or "
+        "search_source is quicker. Every word must match; matched is any_word when no record has them all, and incomplete "
+        "means that not all matches can be listed. Open the evidence before you rely on a hit."),
     EVIDENCE: (
-        "Open one hit or link in full, with its source: decompiled code, callers, callees, strings, constants, types and "
-        "comments, or the lines of a source file or document, which start at line first. "
-        "links leads to the same thing elsewhere: from a program to its source and to documents that name it, and back. "
+        "Open one hit or link: the decompiled code with strings, callers and callees as \"name address\" and how often, or the lines "
+        "of a file, the first of which is line first, with its links. "
         "certainty is strong when two independent things agree, likely when one does and nothing else fits as well, and possible "
-        "when others fit too. because gives the reasons. Nothing proves that a program was built from the commit that is indexed. "
-        "omitted names the fields that are too long, with their size. Read one with field, and continue with "
-        "offset from next_offset until it is null. Cite program, revision and address, or repository, commit, path and line."),
+        "when others fit too or something speaks against it: compare both sides before you use that one. links_total counts all links. Nothing proves that a program was built "
+        "from the commit that is indexed. omitted names the other fields with their size, such as disassembly and constants. "
+        "Read one in full with field, also callers, callees, references, strings or links with every place and reason, and go on "
+        "with offset from next_offset until it is null. "
+        "Decompiled code is Ghidra's reading of the binary, and a name can be a person's guess. "
+        "Cite program and address, or repository, commit, path and line."),
 }
 
 
@@ -104,14 +103,19 @@ class Service:
         self._calls = {
             STATUS: (self._status, INPUTS[STATUS]),
             SEARCH: (self._search, INPUTS[SEARCH]),
-            EVIDENCE: (lambda evidence, **options: search_index.evidence(index, evidence, **options), INPUTS[EVIDENCE]),
+            EVIDENCE: (self._evidence, INPUTS[EVIDENCE]),
             "import": (lambda export: search_jobs.submit(index, exports, export), IMPORT_INPUT),
             "job": (lambda job: search_jobs.job(index, job), JOB_INPUT),
         }
         self._validators = {name: Draft7Validator(schema) for name, (_, schema) in self._calls.items()}
 
-    def _search(self, query, **options):
+    def _evidence(self, evidence, brief=False, **options):
+        return search_index.evidence(self._index, evidence, brief=brief, **options)
+
+    def _search(self, query, brief=False, **options):
         result = search_index.search(self._index, query, **options)
+        if brief:
+            result = search_index.brief_hits(result)
         # Say so when something can still be missing.
         return dict(result, not_indexed_yet=search_jobs.pending(self._index))
 
@@ -121,12 +125,15 @@ class Service:
         result["jobs"] = [job for job in result["jobs"] if job["state"] in ("queued", "running", "failed")]
         return dict(result, indexing=self._indexing())
 
-    async def call(self, name, arguments):
+    async def call(self, name, arguments, agent=False):
+        """Answer one question. An agent gets the short form, since it pays for every word. A program gets every field."""
         function, _ = self._calls[name]
         try:
             require(self._validators[name].is_valid(arguments), "INVALID_ARGUMENTS")
             # JSON Schema takes 5.0 for an integer.
             arguments = {key: int(value) if isinstance(value, float) else value for key, value in arguments.items()}
+            if agent and name in (SEARCH, EVIDENCE):
+                arguments["brief"] = True
             return {"status": "ok", "error": None, "result": await self.queue.run(lambda: function(**arguments))}
         except Problem as exc:
             return error(exc.code, **exc.details)
@@ -176,7 +183,7 @@ def build(service):
     async def call(name, arguments):
         if name not in INPUTS:
             raise ValueError("Unknown tool.")
-        reply = await service.call(name, arguments)
+        reply = await service.call(name, arguments, agent=True)
         text = json.dumps(reply, allow_nan=False, separators=(",", ":"), ensure_ascii=False)
         return types.CallToolResult(structuredContent=reply, content=[types.TextContent(type="text", text=text)],
                                     isError=reply["status"] == "error")

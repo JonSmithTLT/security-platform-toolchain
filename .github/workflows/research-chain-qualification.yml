@@ -31,6 +31,8 @@ on:
       - requirements/py312-wheels.sha256
       - requirements/py312/**
       - schemas/**
+      - scripts/every_tool.py
+      - scripts/export_sample.py
       - scripts/fetch_wheelhouse.py
       - scripts/qualify_research_chain.py
       - scripts/source_sample.py

@@ -524,7 +524,7 @@ class Answer:
         elif doubtful(row):
             out["sure"] = False
             out["why"] = row.why or "the target of the pointer is not known"
-        self.conditions(out, function, access.guards, access.when, MAX_NAMES if full else 2, row.others)
+        self.conditions(out, function, access.guards, access.when, MAX_NAMES if full else 8, row.others)
         self.exits(out, function, access.guards, access.when, row.others)
         cut(out, "from_goto", self.arrivals(function, access.guards, access), MAX_NAMES if full else 5)
         cut(out, "also_changes", self.together(function, access.run, access), MAX_LIST if full else 8)

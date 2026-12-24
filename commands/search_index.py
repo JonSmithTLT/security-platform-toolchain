@@ -18,6 +18,7 @@ import stat
 import threading
 import time
 import zlib
+from collections import Counter
 from pathlib import Path
 
 from commands import search_links, search_text
@@ -58,6 +59,14 @@ LINE_CHARS = 200
 LINES = 3
 # Links that a hit in a search shows. The evidence has them all.
 HIT_LINKS = 3
+BRIEF_LINKS = 5
+LINK_KEYS = ("evidence", "kind", "name", "where", "certainty")
+# Fields of a program record that few questions need, and fields of a source record that repeat its text.
+BRIEF_HIDDEN = {
+    "body", "body_size", "calling_convention", "constants", "custom_storage", "data_references", "decompiled.signature", "disassembly",
+    "entry", "external", "has_varargs", "id", "imported_calls", "instruction_count", "label", "length", "locals", "memory", "parameters",
+    "qualified_name", "return_type", "signature_source", "stack_frame", "symbol_source", "tags", "thunk_target"}
+TEXT_HIDDEN = {"calls", "members", "numbers", "signature", "strings"}
 MESSAGES = {
     "INVALID_QUERY": "Give up to 16 words, numbers or \"quoted phrases\", at least one with a letter or digit.",
     "INVALID_ARGUMENTS": "Check the arguments against the tool's schema.",
@@ -726,8 +735,59 @@ def _best(links):
     return [{key: row[key] for key in short} for row in (first + rest)[:HIT_LINKS]]
 
 
-def evidence(path, reference, *, field=None, offset=0):
-    """Open one record. Long fields are named in omitted, and can be read one at a time."""
+def brief_hits(reply):
+    """The answer to a search without what the evidence says again."""
+    hits = []
+    for hit in reply["hits"]:
+        rows = [row for row in hit["excerpts"] if (row["field"], row["text"]) != ("name", hit["name"])]
+        links = [{key: row[key] for key in LINK_KEYS} for row in hit["links"]]
+        hits.append({key: value for key, value in dict(hit, excerpts=rows, links=links).items() if value is not None or key == "links_total"})
+    return dict(reply, hits=hits)
+
+
+def _blank(value):
+    """Whether a field says nothing. A zero does say something."""
+    if isinstance(value, dict):
+        return all(_blank(item) for item in value.values())
+    return value is None or value is False or isinstance(value, (str, list)) and not value
+
+
+def _who(row, name, function, place):
+    """`name address` of a function, or the place itself where Ghidra knows no function. A reference also has its type."""
+    who = [row.get(name) or "(no name)", row.get(function)] if row.get(function) or row.get(name) else ["(outside a function)", row.get(place)]
+    return " ".join(filter(None, [*who, row.get("type")]))
+
+
+def _brief(parts):
+    """What answers most questions about a record. The caller names the rest."""
+    hidden = BRIEF_HIDDEN | (TEXT_HIDDEN if parts.get("text") else set()) | ({"signature"} if parts.get("decompiled.c") else set())
+    short = {key: value for key, value in parts.items() if key not in hidden and (not _blank(value) or key in ("callers", "callees"))}
+    for key, plain in (("status", "complete"), ("namespace", "Global")):
+        if short.get(key) == plain:
+            del short[key]
+    if isinstance(short.get("comments"), dict):
+        short["comments"] = {key: value for key, value in short["comments"].items() if not _blank(value)}
+    # A line for each function, not for each place in it.
+    for key, name, function, place in (("callers", "name", "function", "call_site"), ("callees", "name", "target", "call_site"),
+                                       ("references", "function_name", "function", "from")):
+        if isinstance(short.get(key), list):
+            lines = Counter(_who(row, name, function, place) for row in short[key])
+            short[key] = [f"{line} ({count} times)" if count > 1 else line for line, count in lines.items()]
+    if "strings" in short:
+        short["strings"] = list(dict.fromkeys(row["value"] if isinstance(row, dict) else row for row in short["strings"]))
+    links = parts["links"]
+    if links:
+        links = [row for row in links if row["certainty"] != "possible"] or links
+        links = [{key: row[key] for key in (*LINK_KEYS, "because", "through") if key in row} for row in links[:BRIEF_LINKS]]
+        short["links_total"] = len(parts["links"])
+    short["links"] = links
+    return short
+
+
+def evidence(path, reference, *, field=None, offset=0, brief=False):
+    """Open one record. Long fields are named in omitted, and can be read one at a time.
+
+    brief keeps to the code, the names of what calls and is called, the strings and the links, and names the rest in omitted."""
     match = re.fullmatch(r"(.+)#([0-9a-f]{16})", reference, re.DOTALL) if isinstance(reference, str) else None
     require(match and type(offset) is int and offset >= 0 and (field is None or isinstance(field, str)),
             "INVALID_ARGUMENTS")
@@ -764,14 +824,21 @@ def evidence(path, reference, *, field=None, offset=0):
         return {"source": source, "record": {field: (page := _page(parts[field], offset))[0]}, "omitted": {},
                 "offset": offset, "next_offset": page[1]}
     require(offset == 0, "INVALID_ARGUMENTS")
+    size = room_for = {key: len(json.dumps(value)) for key, value in parts.items()}
+    if brief:
+        whole, parts = parts, _brief(parts)
+        # What says nothing, or what the answer says elsewhere, is not worth a name.
+        same = {"entry": whole.get("address"), "qualified_name": whole.get("name"), "namespace": "Global", "status": "complete"}
+        size = {key: size[key] for key in whole if not _blank(whole[key]) and key != "id" and same.get(key, _blank) != whole[key]}
+        room_for = {key: len(json.dumps(value)) for key, value in parts.items()}
+        source = {key: value for key, value in source.items() if value is not None and key != "record_sha256"}
     # Short fields first, but the code before the instructions, which repeat it.
-    size = {key: len(json.dumps(value)) for key, value in parts.items()}
     kept, room = {}, PAGE_CHARS
-    for key in sorted(parts, key=lambda key: (key == "disassembly", key != "links" or size[key] > PAGE_CHARS // 2, key != "decompiled.c" and size[key] > 2000, size[key])):
-        if size[key] <= room:
-            kept[key], room = parts[key], room - size[key]
+    for key in sorted(parts, key=lambda key: (key == "disassembly", key != "links" or room_for[key] > PAGE_CHARS // 2, key != "decompiled.c" and room_for[key] > 2000, room_for[key])):
+        if room_for[key] <= room:
+            kept[key], room = parts[key], room - room_for[key]
     return {"source": source, "record": {key: kept[key] for key in parts if key in kept},
-            "omitted": {key: size[key] for key in parts if key not in kept}, "offset": 0, "next_offset": None}
+            "omitted": {key: size[key] for key in size if key not in kept}, "offset": 0, "next_offset": None}
 
 
 def _page(value, offset):

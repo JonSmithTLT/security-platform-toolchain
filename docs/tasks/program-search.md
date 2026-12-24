@@ -50,7 +50,7 @@ needed to read C.
 |---|---|
 | `collection_status` | The programs, repositories and documents with their revision, digest or commit, what is missing from each, and imports that run or failed |
 | `search` | The best records from each side in turn, with where they are, up to three lines that match, and up to three links |
-| `get_evidence` | One record in full with all its links: decompiled C, callers, callees, strings, constants, types, comments and instructions, or the lines of the file |
+| `get_evidence` | One record: the decompiled C with its strings, the names of its callers and callees with how often they call and up to five links, or the lines of the file. `omitted` names every other field, such as constants, parameters and instructions, and `field` reads one of them, or every call site in `callers` |
 
 What a query finds:
 
@@ -66,8 +66,8 @@ What a query finds:
 
 Every word must match. If no record has them all, records with some of them
 come back, and `matched` says `any_word`. `collection`, `kind` and `field` narrow a
-search. A field that is too long for one answer is named in `omitted` and can
-be read in parts. `incomplete` says that more records match than the pages can
+search. A field that is not in the answer is named in `omitted` and can
+be read with `field`, a long one in parts. `incomplete` says that more records match than the pages can
 list, so narrow the search.
 
 Decompiled code is Ghidra's reading of the binary, and a name can be a person's
@@ -124,8 +124,8 @@ curl --noproxy '*' -H "$header" -H 'Content-Type: application/json' \
 | `/v1/import` | `{"export": "folder"}`, below the exports folder | A job. The same export always has the same job, so a repeated request does no work twice. A failed one is tried again. |
 | `/v1/job` | `{"job": "..."}` | `state` is `queued`, `running`, `done`, `skipped` or `failed`. `done` and `total` count records while it runs. |
 | `/v1/status` | `{}` | The same as `collection_status` |
-| `/v1/search` | `query`, and optional `collection`, `kind`, `field`, `limit`, `cursor` | The same as `search` |
-| `/v1/evidence` | `evidence`, and optional `field`, `offset` | The same as `get_evidence` |
+| `/v1/search` | `query`, and optional `collection`, `kind`, `field`, `limit`, `cursor` | The same hits as `search`, with the reasons of each link |
+| `/v1/evidence` | `evidence`, and optional `field`, `offset` | One record with every field and all links. Only what is too long is left out and named in `omitted` |
 
 Every answer of these paths has `status`, `result` and `error`. An error has a
 stable `code`. A request that the server refuses before that, such as one with a
