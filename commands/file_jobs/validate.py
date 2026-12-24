@@ -11,9 +11,7 @@ from types import SimpleNamespace
 
 
 SMOKE = (
-    "normalizers", "sbom", "secrets", "osv-scanner", "image-scanner", "c-cpp-analysis",
-    "harness-builder-afl", "harness-builder-libfuzzer",
-    "protocol-fuzzing", "coverage-tools",
+    "normalizers", "sbom", "secrets", "osv-scanner", "image-scanner", "protocol-fuzzing",
     "re-lightweight", "intel-ingest", "rag-indexer", "diff-impact", "dependency-review",
     "eval-runner",
 )
@@ -120,7 +118,7 @@ def _check_job(args, expected, validations, smoke, job):
     checked = {row["path"]: row["schema"] for row in validations}
     primary = f"results/{expected['tool']}/tool-result.json"
     required = {"job-report.json", "manifest.json"}
-    if args.smoke not in ("secrets", "c-cpp-analysis"):
+    if args.smoke != "secrets":
         required.add(primary)
     if args.smoke == "normalizers":
         required.add("results/semgrep/tool-result.json")

@@ -5,7 +5,7 @@ how did the program get there?” It reads the C code of one Git commit,
 submodules included. It needs no build, no compiler and no network. You need
 Linux, Git, CPython 3.11 or later and a trusted local checkout.
 
-An agent uses the `trace_source` tool of the [source server](source-agent.md),
+An agent uses the `trace_source` tool of the [always-running server](mcp-servers.md) or of a [pinned session](source-agent.md),
 next to `search_source`. On a command line, run it from the SPT checkout:
 
 ```bash

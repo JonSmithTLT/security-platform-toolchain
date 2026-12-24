@@ -1,26 +1,11 @@
 # harness-builder
 
-Generates, builds, validates, smokes, and packages fuzz harness skeletons.
+This folder holds the harness templates. The Rocky Linux 8 image `native-rocky8`
+builds and packs `unit-derived` with
+[`package-fixture`](../../docs/tasks/native-ci.md#analysis-coverage-and-fixture-packaging).
+Copy `afl-c` or `libfuzzer-c` to start a harness of your own, then build and run
+it with [`qa-native`](../../docs/tasks/qa-rocky8.md). The other folders are
+notes for templates that are not written yet.
 
-Supported first-class templates:
-
-- `afl-c`
-- `libfuzzer-c`
-
-Reserved template slots:
-
-- `honggfuzz-c`
-- `unit-derived`
-- `parser-file`
-- `packet-replay`
-- `boofuzz-protocol`
-
-Key variables:
-
-| Variable | Default | Description |
-| --- | --- | --- |
-| `HARNESS_ENGINE` | `libfuzzer` | `afl` or `libfuzzer` |
-| `HARNESS_NAME` | `spt_harness` | Output binary name |
-| `HARNESS_TEMPLATE` | `${HARNESS_ENGINE}-c` | Template directory |
-| `HARNESS_WORK_DIR` | `/artifacts/results/harness-builder/raw/generated` | Generated source directory |
-| `HARNESS_BUILD_DIR` | `/artifacts/results/harness-builder/raw/build` | Build output directory |
+The older Ubuntu image `harness-builder` is retired. See
+[what replaces it](../../MIGRATING-1.0.md#images-that-native-rocky8-replaces).
