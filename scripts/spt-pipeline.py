@@ -133,7 +133,8 @@ def docker_cmd(
     base: Path,
 ) -> list[str]:
     network = step.get("network", {}).get("mode", runtime.get("default_network", "none"))
-    cmd = ["docker", "run", "--rm"]
+    # Write the results as the caller. The images' own user may not write to the caller's folders.
+    cmd = ["docker", "run", "--rm", "--user", f"{os.getuid()}:{os.getgid()}"]
     if network == "none":
         cmd.extend(["--network", "none"])
     for key, value in env.items():
