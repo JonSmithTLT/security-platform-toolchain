@@ -302,7 +302,7 @@ def build(root, queue, tracing, trace):
     # name: (call, tool, reply when the queue is full, reply after an unexpected failure)
     failed = {"status": "error", "repositories": [], "skipped": []}
     tools = {
-        LIST: (lambda arguments: list_repositories(root),
+        LIST: (lambda arguments: dict(failed, error={"code": "INVALID_REQUEST", "message": "This tool takes no arguments."}) if arguments else list_repositories(root),
                types.Tool(name=LIST, description=LIST_DESCRIPTION, inputSchema=LIST_INPUT, outputSchema=LIST_OUTPUT,
                           annotations=readonly),
                lambda code: dict(failed, error=_error(code)["error"])),
