@@ -29,6 +29,8 @@ SYSTEM = ("artifacts", "bin", "dev", "documents", "etc", "exports", "index", "li
 # The first line in each Codex table that this script writes, so that it never changes a table of yours.
 MARK = "# SPT's setup.py wrote this table and updates url and http_headers."
 TIMEOUT = 120
+# The exit code when the servers run, but a client or its skills are not set up. scripts/first_run.py reads it.
+CLIENTS_FAILED = 3
 
 
 class Failure(Exception):
@@ -404,7 +406,7 @@ def main(argv=None):
             print(f"{title}, skills and agents: {error}", file=sys.stderr)
     if missing and (steps := windows_steps(home, urls)):
         print(steps)
-    return int(failed)
+    return CLIENTS_FAILED if failed else 0
 
 
 if __name__ == "__main__":

@@ -384,7 +384,9 @@ def review(chosen, missing, pack, packed, servers):
 def run(*command, **options):
     done = subprocess.run([str(part) for part in command], cwd=ROOT, **options)
     if done.returncode:
-        raise Problem(f"This command failed with exit code {done.returncode}: {' '.join(map(str, command))}")
+        problem = Problem(f"This command failed with exit code {done.returncode}: {' '.join(map(str, command))}")
+        problem.code = done.returncode
+        raise problem
 
 
 def build_image(name):
@@ -491,8 +493,11 @@ def set_up(chosen, pack, load, build, data, servers):
         try:
             start_servers(servers)
             servers["started"] = True
-        except Problem:
-            problems.append("The servers for agents are not completely set up. The reason is above.")
+        except Problem as exc:
+            # The servers can run although a client in this Linux is not set up. Windows can use them then.
+            servers["started"] = getattr(exc, "code", None) == server_setup().CLIENTS_FAILED
+            problems.append("The servers for agents run, but Claude Code or Codex is not completely set up here. The reason "
+                            "is above." if servers["started"] else "The servers for agents are not set up. The reason is above.")
     return problems
 
 
@@ -509,8 +514,20 @@ def summary(name):
     return " ".join(found[1].split())
 
 
+def place(link):
+    """A link of an image's page for a terminal: its text, and the file and section to open."""
+    text, target = link.groups()
+    if "://" in target:
+        return f"{text} ({target})"
+    path, _, section = target.partition("#")
+    if not path:
+        return text
+    where = (ROOT / check_docs.PAGES / path).resolve()
+    return f"{text} ({where}" + (f', section "{section.replace("-", " ")}")' if section else ")")
+
+
 def plain(markdown):
-    """Text of a page for a terminal: links become their text, table rows a list, and code is indented."""
+    """Text of a page for a terminal: links get their full path, table rows become a list, and code is indented."""
     lines, code = [], False
     rows = markdown.splitlines()
     for number, line in enumerate(rows):
@@ -524,7 +541,7 @@ def plain(markdown):
                 lines.append("- " + ": ".join(filter(None, (cell.strip() for cell in line.split("|")))))
         else:
             lines.append(line)
-    return re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", "\n".join(lines)).replace("**", "")
+    return re.sub(r"\[([^\]]+)\]\(([^)]+)\)", place, "\n".join(lines)).replace("**", "")
 
 
 def open_job(job):

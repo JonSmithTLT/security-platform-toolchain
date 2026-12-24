@@ -69,13 +69,14 @@ address.
 
 ## Use it on your own work
 
-Put your program in a folder and run the same command with its name:
+Put your program in a folder and run the same command with its name. `-t` shows
+progress and a summary to read:
 
 ```bash
 cd MY_FOLDER
-mkdir -p ~/ghidra-exports
-docker run --rm --network none --user "$(id -u):$(id -g)" \
-    -v "$PWD:/sample:ro" -v ~/ghidra-exports:/artifacts \
+mkdir -p ~/spt-exports
+docker run -t --rm --network none --user "$(id -u):$(id -g)" \
+    -v "$PWD:/sample:ro" -v ~/spt-exports:/artifacts \
     registry.internal/security-platform/spt-ghidra-reader:latest \
     export-verbose /sample/MY_PROGRAM --output /artifacts/MY_PROGRAM
 ```
@@ -85,14 +86,15 @@ docker run --rm --network none --user "$(id -u):$(id -g)" \
 - **A program on your Ghidra Server** keeps the names and types that people gave
   it. [Set up the connection](../tasks/ghidra-server.md#configure-a-source), then
   [export it from there](../tasks/ghidra-verbose-export.md#export-a-saved-program-from-a-ghidra-server).
-- **To let agents search it**, put the export in `~/spt-exports`. The
-  [search server](../tasks/program-search.md#add-a-program) finds it by itself.
+- **Agents can search it** as soon as it is complete: the
+  [search server](../tasks/program-search.md#add-a-program) looks in `~/spt-exports`.
 - **Your own script** must be Java: see
   [`run-script`](../tasks/ghidra-local.md#allowlisted-post-script-run-script).
 
 ## Read the result
 
-The last line is the outcome. Exit code 0 comes with `"status": "ok"`, and any
+With `-t`, the end is a table of what was exported. Without it, the last line
+is the outcome as JSON. Exit code 0 comes with `"status": "ok"`, and any
 other with `"status": "error"` and a `code` and `message`.
 
 | In the export's folder | What it has |

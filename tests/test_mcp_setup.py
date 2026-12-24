@@ -194,7 +194,7 @@ def test_a_problem_with_the_skills_of_one_client_is_an_error_and_the_other_gets_
         return [], ["not written"] if client == "claude" else []
 
     monkeypatch.setattr(setup.skills, "install", install)
-    assert skills_setup(home, monkeypatch) == 1 and clients == ["claude", "codex"]
+    assert skills_setup(home, monkeypatch) == setup.CLIENTS_FAILED and clients == ["claude", "codex"]
     assert capsys.readouterr().err.startswith("Claude Code, skills and agents: not ")
 
 
@@ -213,7 +213,7 @@ def test_a_problem_with_one_client_leaves_the_other_one_up_to_date(home, tmp_pat
     monkeypatch.setattr(setup.shutil, "which", lambda name: name)
     monkeypatch.setattr(setup.subprocess, "run", lambda command, **_: commands.append(command)
                         or subprocess.CompletedProcess(command, 0, "", ""))
-    assert setup.main(["--projects", str(tmp_path / "code"), "--home", str(home)]) == 1
+    assert setup.main(["--projects", str(tmp_path / "code"), "--home", str(home)]) == setup.CLIENTS_FAILED
     out, errors = capsys.readouterr()
     # The skills do not need the servers.
     assert installed == ["claude", "codex"]
