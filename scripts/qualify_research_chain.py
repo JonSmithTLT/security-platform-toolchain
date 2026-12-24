@@ -192,9 +192,14 @@ class Dashboard:
 
     def first(self, query, program, **options):
         """The best hit in one program, and its whole record."""
-        hits = self("search", query=query, program=program, **options)["hits"]
+        hits = self("search", query=query, collection=program, **options)["hits"]
         require(hits, f"{query} is not in {program}")
         return hits[0], self("evidence", evidence=hits[0]["evidence"])["record"]
+
+
+def programs(ask):
+    """The exported programs that the search covers, without the source and the documents."""
+    return [row["collection"] for row in ask("status")["collections"] if "sha256" in row]
 
 
 def damage(exports):
@@ -210,7 +215,7 @@ def check_damage(ask, part, good):
     """The damaged export is refused, and the same export goes in once it is copied again."""
     ask.load("badge", "failed")
     same("the programs after a damaged export",
-         [row["program"] for row in ask("status")["programs"] if ".stripped" not in row["program"]], [])
+         [name for name in programs(ask) if ".stripped" not in name], [])
     part.write_bytes(good)
     ask.load("badge")
     print("PASS damage: a damaged export is refused, and its good copy is taken afterwards")
@@ -218,10 +223,10 @@ def check_damage(ask, part, good):
 
 def check_search(ask, project):
     ask.load("badge.stripped")
-    programs = [row["program"] for row in ask("status")["programs"]]
-    require(len(programs) == 2, f"the programs are {programs}")
-    stripped, = (program for program in programs if ".stripped" in program)
-    named, = (program for program in programs if program != stripped)
+    names = programs(ask)
+    require(len(names) == 2, f"the programs are {names}")
+    stripped, = (name for name in names if ".stripped" in name)
+    named, = (name for name in names if name != stripped)
     names = symbols(project / "build/badge")
 
     def place(name):
@@ -242,23 +247,60 @@ def check_search(ask, project):
             same(f"search by {label} in {program}", [hit["address"], record["entry"]], [place(wanted)] * 2)
     # The other kinds of record, and the decompiled code. The text stands at the same place in both files.
     text = (project / "build/badge").read_bytes().index(b"badge record refused")
-    for query, options, programs, wanted in (
+    for query, options, where, wanted in (
             ("g_badge_stats", {"kind": "global"}, [named], [("g_badge_stats", place("g_badge_stats"))]),
             ("badge_stats", {"kind": "data_type"}, [named], [("badge_stats", None)]),
             ('"badge record refused"', {"kind": "string"}, [named, stripped], [(None, f"{BASE + text:08x}")]),
             ('"void copy_owner"', {"kind": "function", "field": "signature"}, [named], [("copy_owner", place("copy_owner"))]),
             ("copy_owner", {"kind": "function", "field": "code"}, [named],
              [("badge_read", place("badge_read")), ("copy_owner", place("copy_owner"))])):
-        for program in programs:
-            hits = ask("search", query=query, program=program, **options)["hits"]
+        for program in where:
+            hits = ask("search", query=query, collection=program, **options)["hits"]
             same(f"search for {query} in {options} of {program}",
                  sorted((hit["name"] if wanted[0][0] else None, hit["address"]) for hit in hits), wanted)
     _, record = ask.first("badge_stats", named, kind="data_type")
     same("the fields of a structure", [(row["name"], row["offset"]) for row in record["members"]], [("accepted", 0), ("rejected", 4)])
-    same("a name that the stripped program has not", ask("search", query="copy_owner", program=stripped)["hits"], [])
-    same("a program that is not there", ask("search", 404, query="main", program="no-such-program"), "PROGRAM_UNKNOWN")
+    same("a name that the stripped program has not", ask("search", query="copy_owner", collection=stripped)["hits"], [])
+    same("a program that is not there", ask("search", 404, query="main", collection="no-such-program"), "COLLECTION_UNKNOWN")
     same("an export that is not there", ask("import", 404, export="no-such-export"), "EXPORT_UNKNOWN")
     print("PASS search: names, an address, a number and texts lead to the right functions of both real exports")
+
+
+def check_links(ask, project):
+    """From the program to its source and to a document, and back. A link that only might be right says possible."""
+    end = time.monotonic() + 120
+    while True:
+        names = [row["collection"] for row in ask("status")["collections"]]
+        if {"badge", "documents/"} <= set(names) and not ask("search", query="badge")["not_indexed_yet"]:
+            break
+        require(time.monotonic() < end, f"the source and the document are not indexed: {names}")
+        time.sleep(0.5)
+    stripped, = (name for name in names if ".stripped" in name)
+    named, = (name for name in names if name.startswith("badge@"))
+    places = {name: f"{BASE + value:08x}" for name, value in symbols(project / "build/badge").items()}
+    lines = {name: f"src/{file}:{line_of(file, text)}" for name, file, text in (
+        ("badge_read", "badge.c", "int badge_read("), ("copy_owner", "badge.c", "static void copy_owner("),
+        ("main", "main.c", "int main("), ("badge_stats", "badge.h", "struct badge_stats {"),
+        ("g_badge_stats", "badge.c", "struct badge_stats g_badge_stats;"))}
+    sure = {"strong", "likely"}
+    for query, collection, kind, address, linked, wanted, certainty in (
+            ("badge_read", named, "function", places["badge_read"], "source_function", {lines["badge_read"]}, sure),
+            ("copy_owner", named, "function", places["copy_owner"], "source_function", {lines["copy_owner"]}, sure),
+            ("badge_stats", named, "data_type", None, "source_type", {lines["badge_stats"]}, sure),
+            ("g_badge_stats", named, "global", places["g_badge_stats"], "source_variable", {lines["g_badge_stats"]}, sure),
+            # These two have no name in the program, only what they use.
+            ('"usage badge FILE"', stripped, "function", places["main"], "source_function", {lines["main"]}, sure),
+            ("0x5bad6e01", stripped, "function", places["badge_read"], "source_function", {lines["badge_read"]}, sure | {"possible"}),
+            ("main", "badge", "source_function", None, "function", {places["main"]}, sure),
+            ("badge_read", named, "function", places["badge_read"], "document", {"badge-format.md:1"}, sure),
+            ("refuses", "documents/", "document", None, "function", {places["badge_read"]}, sure)):
+        hits = [hit for hit in ask("search", query=query, collection=collection)["hits"]
+                if hit["kind"] == kind and (address is None or hit["address"] == address)]
+        require(hits, f"{query} finds no {kind} in {collection}")
+        links = [link for link in hits[0]["links"] if link["kind"] == linked]
+        same(f"the {linked} of {query} in {collection}", {link["where"] for link in links}, wanted)
+        require({link["certainty"] for link in links} <= certainty, f"the certainty of {links}")
+    print("PASS links: the program leads to its source and to the document that names it, and both lead back")
 
 
 async def check_source(url, token, commit):
@@ -299,11 +341,14 @@ def main():
         del os.environ[name]
     require(os.getuid() != 0, "run as a normal user")
     work = Path(tempfile.mkdtemp(prefix="spt-research-", dir=Path.home()))
-    home, projects, exports = work / "settings", work / "projects", work / "exports"
+    home, projects, exports, documents = (work / name for name in ("settings", "projects", "exports", "documents"))
     compose = ["docker", "compose", "--project-directory", str(home)]
     try:
         projects.mkdir()
         exports.mkdir()
+        documents.mkdir()
+        (documents / "badge-format.md").write_text(
+            "# Badge records\n\nThe function badge_read refuses a record without the magic number.\n", encoding="utf-8")
         project = projects / "badge"
         commit = build(args.native_image, project)
         frames = crash(args.qa_image, project, work)
@@ -311,12 +356,13 @@ def main():
         export(args.reader_image, project, exports)
         damaged = damage(exports)   # Before the search server starts, because it looks for exports at once.
         run(sys.executable, ROOT / "mcp-servers/setup.py", "--projects", projects, "--image", args.search_image,
-            "--home", home, "--source-port", args.port, "--search-port", args.port + 2, "--exports", exports, "--no-clients")
+            "--home", home, "--source-port", args.port, "--search-port", args.port + 2, "--exports", exports, "--documents", documents, "--no-clients")
         token = (home / "token").read_text().strip()
         try:
             dashboard = Dashboard(f"http://127.0.0.1:{args.port + 2}", token)
             check_damage(dashboard, *damaged)
             check_search(dashboard, project)
+            check_links(dashboard, project)
             asyncio.run(check_source(f"http://127.0.0.1:{args.port}/mcp", token, commit))
         except BaseException:
             subprocess.run([*compose, "logs", "--tail", "40"], check=False)

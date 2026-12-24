@@ -68,11 +68,13 @@ separately. No image or archive is published.
 ## Research chain qualification
 
 The [research chain workflow](../.github/workflows/research-chain-qualification.yml) takes one small program
-through every image that a person uses on it. It builds the [program](../tests/fixtures/research-chain/Makefile) in the
-build image, crashes the stripped copy in the native fuzzing image and gives the addresses of that crash to the
-Ghidra reader. It then exports the program in full, puts the export into the always-running search server and
-asks the source server about the same function. The functions, calls, search hits and source lines are compared with `nm`,
-`objdump` or the source text, never with another SPT answer. A damaged export must be refused, and its good copy taken afterwards.
+through every image that a person uses on it. It builds the [program](../tests/fixtures/research-chain/Makefile) in
+the build image, crashes the stripped copy in the native fuzzing image and gives the addresses of that crash to the
+Ghidra reader. It then exports the program in full, puts the export into the always-running search server and asks
+the source server about the same function. The search has to link the program, its source and a document that names
+a function of it, in both directions. The functions, calls, search hits and source lines are compared with `nm`,
+`objdump` or the source text, never with another SPT answer. A damaged export must be refused, and its good copy
+taken afterwards.
 
 To run it, build the four images and call `scripts/qualify_research_chain.py` as a normal user who may use Docker.
 It takes about a minute. It does not cover a Ghidra Server, which the reader qualification has, or protocol fuzzing.
