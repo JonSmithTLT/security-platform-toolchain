@@ -56,6 +56,11 @@ FETCH_RPMS = r"""
 set -euo pipefail
 kind=$1 owner=$2
 shift 2
+# The mirrors do not all have the same versions, and an image can have one that the next mirror lacks. The main server
+# has every one.
+sed -i -E \
+    's|^mirrorlist=|#&|; s|^#baseurl=http://dl.rockylinux.org/[$]contentdir/|baseurl=https://dl.rockylinux.org/pub/rocky/|' \
+    /etc/yum.repos.d/Rocky-*.repo
 dnf -y -q install dnf-plugins-core createrepo_c
 options=(--enablerepo=powertools)
 rpm -qa --qf '%{NAME}\n' | { grep -vx gpg-pubkey || true; } | sort -u > /tmp/installed
