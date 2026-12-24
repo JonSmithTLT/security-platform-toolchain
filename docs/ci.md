@@ -31,7 +31,9 @@ Then a [second script](../.github/ci/qualify-reader-server.sh) starts a
 real Ghidra Server from the same image, with its default options. It
 saves two programs there, reads and exports one as a read-only account,
 stops an export, finishes it with the server down, and checks that the
-server still holds the same bytes.
+server still holds the same bytes. It also calls each research tool against
+that server, through the always-running reader and through a reader that an
+agent starts itself, and compares the answers with the compiled programs.
 The research tools run on a
 [local project](tasks/ghidra-local.md#read-a-local-project-with-an-agent)
 made from that example, and their answers are compared with `nm`,

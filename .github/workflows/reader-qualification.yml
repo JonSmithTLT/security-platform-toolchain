@@ -36,6 +36,7 @@ on:
       - images/base/Dockerfile.rocky8
       - mcp-servers/compose.yml
       - scripts/check_shared_reader.py
+      - scripts/check_stdio_reader.py
       - images/ghidra-mcp/Dockerfile.reader
       - requirements/ghidra/cp311/**
       - schemas/artifact-manifest.schema.json

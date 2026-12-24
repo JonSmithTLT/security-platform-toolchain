@@ -177,11 +177,15 @@ if ! python3 -I "$root/scripts/check_shared_reader.py" --url "http://127.0.0.1:$
 fi
 "${compose[@]}" down > "$work/compose.log" 2>&1
 
-echo "Checking that each refusal says why"
+echo "Comparing the same answers for an agent that starts its own reader"
 for _ in $(seq 1 12); do
     if "${reader[@]}" repositories > "$work/restarted.json" 2> /dev/null; then break; fi
     sleep 1
 done
+python3 -I "$root/scripts/check_stdio_reader.py" --reader "${reader[*]} mcp" --repository Weather \
+    --binaries "$work/programs" /products/v1/station:2 /products/v1/libsensor.so:1
+
+echo "Checking that each refusal says why"
 check "$work/restarted.json" '.status == "ok"'
 refused() {
     local code=$1 rc=0
