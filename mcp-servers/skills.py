@@ -46,7 +46,8 @@ def wanted(client):
     """What a client gets, as (folder, name of the record in it, {relative path: bytes}).
 
     Each has a record of its own, because two of the folders can be links to the same one."""
-    agents = sorted((ROOT / "agents").glob("*.md"))
+    # iterdir() says when the folder cannot be read. glob() would find nothing, and SPT's own agents would go.
+    agents = sorted(path for path in (ROOT / "agents").iterdir() if path.suffix == ".md" and path.name[0] != ".")
     if client == "claude":
         base = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
         return [(base, ".spt-installed-claude.json",
@@ -90,10 +91,12 @@ def look(base, name):
 
 
 def remembered(path):
-    """The record: {relative path: digests of what SPT wrote there}. A damaged one counts as none."""
+    """The record: {relative path: digests of what SPT wrote there}. A damaged one counts as none.
+
+    One that cannot be read is an error, because what SPT wrote would be forgotten."""
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError, RecursionError):
+    except (FileNotFoundError, NotADirectoryError, ValueError, RecursionError):
         return {}
     if not isinstance(data, dict):
         return {}
@@ -107,7 +110,7 @@ def install(client):
     for base, record, files in wanted(client):
         try:
             more = update(base, record, files)
-        except OSError as exc:
+        except (OSError, ValueError) as exc:
             # The other folder of Codex can still be fine.
             more = [], [f"{base} was not updated: {exc}"]
         notes += more[0]
@@ -132,7 +135,8 @@ def update(base, record, files):
                 remove.append(name)
                 after[name] = known
         elif current is None or current in known:
-            write.append(name)
+            if current != digest(data):
+                write.append(name)
             after[name] = [*({current} - {None, digest(data)}), digest(data)]
         else:
             if known:
@@ -141,7 +145,7 @@ def update(base, record, files):
             if current != digest(data):
                 notes.append(f"{base / name} is not SPT's, or you changed it, so it was left alone. "
                              "To get SPT's, move it away and run this again.")
-    if not write and not remove:
+    if after == before:
         return notes, errors
     # Say what comes before doing it. After a stop in the middle, the next setup still knows its own files.
     save(base / record, after)

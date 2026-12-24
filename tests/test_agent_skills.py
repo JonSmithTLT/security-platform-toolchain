@@ -152,6 +152,35 @@ def test_a_file_that_cannot_be_read_or_removed_is_an_error_and_is_not_forgotten(
     assert update(base, {"agents/a.md": b"two"}) == ([], []) and tree(base) == {"agents/a.md": b"two"}
 
 
+def test_a_setup_with_nothing_new_writes_nothing(base, monkeypatch):
+    update(base, {"agents/a.md": b"one"})
+    monkeypatch.setattr(skills, "replace", lambda *_: pytest.fail("written"))
+    assert update(base, {"agents/a.md": b"one"}) == ([], [])
+
+
+def test_a_record_that_cannot_be_read_is_an_error(user, monkeypatch):
+    skills.install("claude")
+    real = Path.read_text
+
+    def refuse(path, **options):
+        if path.name.startswith(".spt-installed"):
+            raise PermissionError(13, "Permission denied")
+        return real(path, **options)
+
+    monkeypatch.setattr(Path, "read_text", refuse)
+    notes, errors = skills.install("claude")
+    assert not notes and len(errors) == 1
+
+
+def test_a_checkout_without_agents_removes_none(user, tmp_path, monkeypatch):
+    skills.install("claude")
+    (tmp_path / "checkout/skills").mkdir(parents=True)
+    monkeypatch.setattr(skills, "ROOT", tmp_path / "checkout")
+    with pytest.raises(OSError):
+        skills.install("claude")
+    assert (user / ".claude/agents/spt-reverse-engineer.md").exists()
+
+
 @pytest.mark.parametrize("damaged", ["", "[]", '{"agents/a.md"', '{"agents/a.md": 1}', "[" * 100_000])
 def test_a_damaged_record_is_no_error(base, damaged):
     update(base, {"agents/a.md": b"one"})
