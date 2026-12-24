@@ -52,7 +52,7 @@ import qa_tools  # noqa: E402
 
 LABEL = "spt.qa-target"
 ROLES = ("fuzzer", "target", "holder")  # in the order in which they are removed
-FUZZER_OUTPUT = "fuzzer-output.txt"
+FUZZER_OUTPUT, FUZZER_RESULT = "fuzzer-output.txt", "fuzzer-result.txt"
 # Limits of the calls to the engine. The fuzzer waits 300 seconds for a whole reset, and ends the session after that.
 QUICK_SECONDS, REMOVE_SECONDS, START_SECONDS = 30, 60, 60
 AWAY_SECONDS = 60
@@ -232,11 +232,12 @@ def kept_data(facts: dict[str, Any]) -> list[str]:
     ])
 
 
-def output_end(container: str, path: Path) -> str:
-    """Write the end of a container's output to path. Returns why there is none."""
+def output_end(container: str, path: Path, *, errors: bool = True) -> str:
+    """Write the end of a container's output to path, with what it wrote to stderr or without. Returns why there is none."""
     kept = b""
     with subprocess.Popen(["docker", "logs", "--tail", str(LOG_LINES), container], stdin=subprocess.DEVNULL,
-                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True) as proc:
+                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT if errors else subprocess.DEVNULL,
+                          start_new_session=True) as proc:
         timer = threading.Timer(QUICK_SECONDS, proc.kill)
         timer.start()
         try:
@@ -368,6 +369,7 @@ class Runner:
         self.kill_at = float("inf")
         self.why_killed = ""
         self.killed = self.cancelled = False
+        self.follower: subprocess.Popen[bytes] | None = None
         self.state: dict[str, Any] = {"version": handshake.VERSION, "state": "waiting", "answered": 0, "start": 0, "end": None,
                                       "error_code": "", "error": ""}
         self.facts: dict[str, Any] = {}
@@ -526,6 +528,9 @@ class Runner:
         self.kill_at = time.monotonic() + self.fuzzer.timeout + self.args.target_ready_seconds + STUCK_MARGIN_SECONDS
         self.why_killed = "The fuzzer did not end long after its time budget, so it was killed"
         self._run("fuzzer", container)
+        # What it says while it works goes to stderr here too. Its result comes last, in finish().
+        self.follower = subprocess.Popen(["docker", "logs", "--follow", container], stdin=subprocess.DEVNULL,
+                                         stdout=subprocess.DEVNULL, start_new_session=True)
         if self.cancelled:
             self._pass_stop()
 
@@ -750,6 +755,17 @@ class Runner:
 
     # ---- the end of the job ----
 
+    def _followed(self) -> bool:
+        """Whether the person has seen what the ended fuzzer wrote to stderr."""
+        if self.follower is None:
+            return False
+        try:
+            return self.follower.wait(timeout=QUICK_SECONDS) == 0
+        except subprocess.TimeoutExpired:
+            self.follower.kill()
+            self.follower.wait()
+            return False
+
     def _remove_all(self) -> tuple[int, str, list[str]]:
         """Remove what is left in order: fuzzer, target, holder. Returns the fuzzer's exit code and what it means, and
         the containers that could not be removed."""
@@ -764,6 +780,8 @@ class Runner:
                 code = found["State"]["ExitCode"]
                 how = "out of memory" if found["State"]["OOMKilled"] else f"exit code {code}"
                 output_end(self.ids["fuzzer"], self.private / FUZZER_OUTPUT)
+                if self._followed():
+                    output_end(self.ids["fuzzer"], self.private / FUZZER_RESULT, errors=False)
             for role in ROLES:
                 try:
                     if role == "target":
@@ -809,8 +827,13 @@ class Runner:
             notes.append(f"containers of this job are left ({'; '.join(left)}); qa_protocol_target.py cleanup removes them")
         if keep:
             notes.append(f"what is known of the target is in {self.private}")
-        said = self.private / FUZZER_OUTPUT
-        text = said.read_text(encoding="utf-8", errors="replace") if said.is_file() else ""
+        # The summary has gone to stderr with the rest. What is left is the report as a line of JSON, for a program.
+        said = self.private / FUZZER_RESULT
+        if not said.is_file():
+            said = self.private / FUZZER_OUTPUT
+        elif sys.stdout.isatty():
+            said = None
+        text = said.read_text(encoding="utf-8", errors="replace") if said is not None and said.is_file() else ""
         if not keep:
             shutil.rmtree(self.private)
         if text:
@@ -897,6 +920,7 @@ def run(args: argparse.Namespace, fuzzer_words: list[str], line_words: list[str]
     error = None
     try:
         runner.prepare(line_words)
+        say("Starting the target once, to see that it answers.")
         runner.start_holder()
         # A trial: a line that SPT cannot take over is refused before the fuzzer starts.
         runner.create_target()

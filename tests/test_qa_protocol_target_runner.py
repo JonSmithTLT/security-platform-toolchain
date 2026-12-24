@@ -202,6 +202,10 @@ elif args[0] == "logs" and "-f" in args:
 elif args[0] == "cp":
     fail("Could not find the file in container")
 elif args[0] == "logs":
+    if "--follow" in args and plan.get("no_follow"):
+        fail("the connection is gone")
+    sys.stderr.write(plan.get("said", ""))
+    sys.stderr.flush()
     sys.stdout.write(plan.get("output", "output\n"))
 elif args[0] == "stop" and (C / args[-1] / "pid").exists():
     os.kill(int((C / args[-1] / "pid").read_text()), signal.SIGTERM)
@@ -831,6 +835,26 @@ def test_a_reader_that_does_not_read_holds_no_container(bench):
         time.sleep(0.02)
     assert proc.poll() is None  # it still wants to print
     assert len(proc.communicate(timeout=10)[0]) == 200_001 and proc.returncode == 0
+
+
+def test_a_terminal_does_not_get_the_line_for_a_program(bench, monkeypatch, capfd):
+    bench.save(output="the report\n", said="the summary\n")
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
+    assert bench.run(GO_ON) == 0
+    said = capfd.readouterr()
+    assert said.out == "" and said.err.count("the summary") == 1
+
+
+@pytest.mark.parametrize("no_follow", [False, True])
+def test_the_words_of_the_fuzzer_come_while_it_works_and_its_result_at_the_end(bench, capfd, no_follow):
+    bench.save(output="the report\n", said="  0:05 of 1:00  7 test cases\n", no_follow=no_follow)
+    assert bench.run(GO_ON) == 0
+    said = capfd.readouterr()
+    assert said.err.startswith("Starting the target once, to see that it answers.\n")
+    if no_follow:  # then all of it comes at the end
+        assert "7 test cases" in said.out and said.out.count("the report") == 1
+    else:
+        assert said.out == "the report\n" and said.err.count("7 test cases") == 1
 
 
 @pytest.mark.parametrize("play, code", [(GO_ON, 0), ('ask("reset", "first_start")\nos.kill(os.getpid(), 9)\n', 1)])

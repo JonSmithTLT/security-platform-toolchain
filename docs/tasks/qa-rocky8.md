@@ -56,11 +56,11 @@ For a real project, compile the target on the build side and pass it with `--pac
 
 ### What a job prints
 
-A job says on stderr what it starts and how long that takes. While it fuzzes or replays, it prints a line every 5 seconds in the first minute, then every 30 seconds, and after an hour every 5 minutes. Ctrl+C or `SIGTERM` ends it early and keeps the results, and the summary then says so. A replay first finishes the input that runs.
+This holds for `qa-native`, `qa-protocol` and `qa_protocol_target.py`. A job says on stderr what it starts and how long that takes. While it fuzzes or replays, it prints a line every 5 seconds in the first minute, then every 30 seconds, and after an hour every 5 minutes. Ctrl+C or `SIGTERM` ends it early and keeps the results, and the summary then says so. A replay of `qa-native` first finishes the input that runs.
 
 At the end the job prints its summary, which is also in `reports/` below its results folder. The summary names the different bugs with their place and where the files are.
 
-A program can read `job-report.json` from stdout, as one line. If stdout is no terminal, the job prints that line there, and then the summary on stderr. With `docker run -t` stdout is a terminal, and there is only the summary. `job-report.json` is written in both cases.
+A program can read `job-report.json` from stdout, as one line. If stdout is no terminal, the job prints that line there, and then the summary on stderr. With `docker run -t`, or when `qa_protocol_target.py` runs in a terminal, there is only the summary. `job-report.json` is written in both cases.
 
 The summary of a campaign does not repeat what an engine can never tell:
 
@@ -227,7 +227,7 @@ Almost every field should try its extremes — a huge negative value, 0, a huge 
 
 ### Findings and SARIF
 
-A failed check becomes a finding in `tool-result.json` and a result in `normalized/protocol-fuzzing.sarif` (SARIF 2.1.0). Each finding is a lead, not a confirmed bug: one check failed in one or more test cases, and nothing was replayed (see **Replaying findings**). So its `severity` is `high` and its `confidence` is `low`. The job still exits 0. `protocol-summary.md` lists the first 20 findings.
+A failed check becomes a finding in `tool-result.json` and a result in `normalized/protocol-fuzzing.sarif` (SARIF 2.1.0). Each finding is a lead, not a confirmed bug: one check failed in one or more test cases, and nothing was replayed (see **Replaying findings**). So its `severity` is `high` and its `confidence` is `low`. The job still exits 0. `protocol-summary.md` has a table of the first 20 findings, and below it what each of them says.
 
 - **One finding for each kind of failure in one place.** Repeats are counted, not listed again. The key is the check that failed, the message path (such as `set->get`) and the changed field (such as `get.String6`). A finding holds:
   - `occurrences`, the number of cases that failed this check here;
