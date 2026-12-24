@@ -19,10 +19,11 @@ URLS = {"spt-source": "http://127.0.0.1:8801/mcp"}
 
 
 @pytest.fixture(autouse=True)
-def installed(monkeypatch):
-    """The clients that would get the skills. No test here writes into the real home folder."""
+def installed(tmp_path, monkeypatch):
+    """The clients that got the skills. No test here writes into the real home folder."""
     clients = []
-    monkeypatch.setattr(setup.skills, "install", lambda client: clients.append(client) or [])
+    monkeypatch.setattr(setup.Path, "home", lambda: tmp_path)
+    monkeypatch.setattr(setup.skills, "install", lambda client: clients.append(client) or ([], []))
     return clients
 
 
@@ -164,8 +165,41 @@ def test_a_missing_image_is_named(home, monkeypatch, there, hint):
         setup.start(home, {"--image": "own:1"})
 
 
+def skills_setup(home, monkeypatch, claude=True):
+    monkeypatch.setattr(setup.shutil, "which", lambda name: name)
+    monkeypatch.setattr(setup, "start", lambda *_: None)
+    monkeypatch.setattr(setup, "claude", lambda *_: claude)
+    monkeypatch.setattr(setup, "codex", lambda *_: True)
+    return setup.main(["--projects", str(home.parent / "code"), "--home", str(home)])
+
+
+def test_a_client_that_is_not_there_gets_no_skills(home, monkeypatch, installed):
+    assert skills_setup(home, monkeypatch, claude=False) == 0 and installed == ["codex"]
+
+
+def test_a_skill_that_was_left_alone_is_said_and_is_no_error(home, monkeypatch, capsys):
+    monkeypatch.setattr(setup.skills, "install", lambda client: (["yours"], []))
+    assert skills_setup(home, monkeypatch) == 0
+    assert "Codex, skills and agents: yours" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("problem", [OSError("full"), RecursionError("deep"), None])
+def test_a_problem_with_the_skills_of_one_client_is_an_error_and_the_other_gets_its_own(home, monkeypatch, capsys, problem):
+    clients = []
+
+    def install(client):
+        clients.append(client)
+        if client == "claude" and problem:
+            raise problem
+        return [], ["not written"] if client == "claude" else []
+
+    monkeypatch.setattr(setup.skills, "install", install)
+    assert skills_setup(home, monkeypatch) == 1 and clients == ["claude", "codex"]
+    assert capsys.readouterr().err.startswith("Claude Code, skills and agents: not ")
+
+
 @pytest.mark.parametrize("client", ["claude", "codex", "locked"])
-def test_a_problem_with_one_client_leaves_the_other_one_up_to_date(home, tmp_path, monkeypatch, capsys, client):
+def test_a_problem_with_one_client_leaves_the_other_one_up_to_date(home, tmp_path, monkeypatch, capsys, installed, client):
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
     monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex"))
     (tmp_path / "codex").mkdir()
@@ -181,6 +215,8 @@ def test_a_problem_with_one_client_leaves_the_other_one_up_to_date(home, tmp_pat
                         or subprocess.CompletedProcess(command, 0, "", ""))
     assert setup.main(["--projects", str(tmp_path / "code"), "--home", str(home)]) == 1
     out, errors = capsys.readouterr()
+    # The skills do not need the servers.
+    assert installed == ["claude", "codex"]
     assert errors.count("NOT set up") == 1 and errors.startswith("Claude" if client == "claude" else "Codex")
     assert out.count("set up. Start") == 1
     if client == "claude":

@@ -394,11 +394,14 @@ def main(argv=None):
             continue
         # Also after a problem with a server: the skills do not depend on it.
         try:
-            for problem in skills.install("codex" if title == "Codex" else "claude"):
-                print(f"{title}, skills and agents: {problem}")
-        except OSError as exc:
+            notes, errors = skills.install("codex" if title == "Codex" else "claude")
+        except Exception as exc:  # whatever it is, the other client still gets its turn
+            notes, errors = [], [f"not installed: {exc}"]
+        for note in notes:
+            print(f"{title}, skills and agents: {note}")
+        for error in errors:
             failed = True
-            print(f"{title}: skills and agents NOT installed: {exc}", file=sys.stderr)
+            print(f"{title}, skills and agents: {error}", file=sys.stderr)
     if missing and (steps := windows_steps(home, urls)):
         print(steps)
     return int(failed)

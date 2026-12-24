@@ -5,11 +5,12 @@ The files in skills/ and agents/ are the only source. Codex takes agents as TOML
 import hashlib
 import json
 import os
+import stat
+import tempfile
 from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parent.parent
-RECORD = ".spt-installed.json"
 
 
 def agent(path):
@@ -27,22 +28,33 @@ def toml(path):
 
 def sources():
     """Every file of every folder in skills/, without what editors and Python leave behind."""
-    for path in sorted((ROOT / "skills").rglob("*")):
-        parts = path.relative_to(ROOT / "skills").parts
-        if path.is_file() and not any(part.startswith(".") or part == "__pycache__" for part in parts):
-            yield Path("skills", *parts), path.read_bytes()
+    def stop(error):
+        # A folder that cannot be read must not look like one that SPT no longer has.
+        raise error
+
+    found = {}
+    for folder, folders, names in os.walk(ROOT / "skills", onerror=stop):
+        folders[:] = sorted(name for name in folders if not name.startswith(".") and name != "__pycache__")
+        for name in sorted(names):
+            if not name.startswith("."):
+                path = Path(folder, name)
+                found[str(path.relative_to(ROOT))] = path.read_bytes()
+    return found
 
 
 def wanted(client):
-    """What a client gets, as {folder: {relative path: bytes}}."""
+    """What a client gets, as (folder, name of the record in it, {relative path: bytes}).
+
+    Each has a record of its own, because two of the folders can be links to the same one."""
     agents = sorted((ROOT / "agents").glob("*.md"))
     if client == "claude":
         base = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
-        return {base: {Path("agents", path.name): path.read_bytes() for path in agents} | dict(sources())}
+        return [(base, ".spt-installed-claude.json",
+                 {f"agents/{path.name}": path.read_bytes() for path in agents} | sources())]
     base = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
     # Codex reads skills from .agents, also when CODEX_HOME names another folder.
-    return {base: {Path("agents", f"{path.stem}.toml"): toml(path).encode() for path in agents},
-            Path.home() / ".agents": dict(sources())}
+    return [(base, ".spt-installed-codex.json", {f"agents/{path.stem}.toml": toml(path).encode() for path in agents}),
+            (Path.home() / ".agents", ".spt-installed-agents.json", sources())]
 
 
 def digest(data):
@@ -52,64 +64,109 @@ def digest(data):
 def replace(path, data):
     """Write a file in one step, so that a stop leaves the old file or the new one, and never half of it."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_name(f".{path.name}.spt-new")
-    temporary.write_bytes(data)
-    os.replace(temporary, path)
+    handle, temporary = tempfile.mkstemp(prefix=".spt-", dir=path.parent)
+    try:
+        with open(handle, "wb") as stream:
+            stream.write(data)
+        os.chmod(temporary, 0o644)
+        os.replace(temporary, path)
+    except BaseException:
+        os.unlink(temporary)
+        raise
+
+
+def look(base, name):
+    """The digest of a file, None if there is nothing, or "" for a link or anything else that is not a plain file."""
+    path = base / name
+    # Not the first folder: .claude/skills itself may well be a link.
+    if any((base / folder).is_symlink() for folder in list(Path(name).parents)[:-2]):
+        return ""
+    try:
+        if not stat.S_ISREG(os.lstat(path).st_mode):
+            return ""
+        return digest(path.read_bytes())
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+
+
+def remembered(path):
+    """The record: {relative path: digests of what SPT wrote there}. A damaged one counts as none."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    return {name: [one for one in digests if isinstance(one, str) and one] for name, digests in data.items()
+            if isinstance(digests, list) and Path(name).parts[:1] in (("agents",), ("skills",)) and ".." not in Path(name).parts}
 
 
 def install(client):
-    """Write the files and return a message for each one that could not be written or was left alone."""
-    return [message for base, files in wanted(client).items() for message in update(base, files)]
-
-
-def update(base, files):
-    """Bring one folder up to date. RECORD in it has the digests of what SPT wrote there.
-
-    So SPT updates and removes only its own files, and never touches one that you wrote or changed."""
-    record = base / RECORD
-    try:
-        before = {name: list(digests) for name, digests in json.loads(record.read_text(encoding="utf-8")).items()}
-    except (OSError, ValueError, AttributeError, TypeError):
-        before = {}
-    problems, write, remove = [], {}, []
-    after = {}
-    for name in sorted({*map(str, files), *before}):
-        path, data, known = base / name, files.get(Path(name)), before.get(name, [])
+    """Return notes about files that were left alone, and errors."""
+    notes, errors = [], []
+    for base, record, files in wanted(client):
         try:
-            there = os.path.lexists(path)
-            current = digest(path.read_bytes()) if path.is_file() and not path.is_symlink() else None
+            more = update(base, record, files)
         except OSError as exc:
-            problems.append(f"{path} could not be read: {exc.strerror}")
+            # The other folder of Codex can still be fine.
+            more = [], [f"{base} was not updated: {exc}"]
+        notes += more[0]
+        errors += more[1]
+    return notes, errors
+
+
+def update(base, record, files):
+    """Bring one folder up to date. SPT updates and removes only files that still are as it wrote them."""
+    before, after = remembered(base / record), {}
+    notes, errors, write, remove = [], [], [], []
+    for name in sorted({*files, *before}):
+        data, known = files.get(name), before.get(name, [])
+        try:
+            current = look(base, name)
+        except OSError as exc:
+            errors.append(f"{base / name} could not be read: {exc.strerror}")
             after[name] = known
             continue
         if data is None:
             if current in known:
                 remove.append(name)
                 after[name] = known
-        elif there and current not in known:
-            if current != digest(data):
-                problems.append(f"{path} is not SPT's, or you changed it, so it was left alone.")
-        else:
-            write[name] = data
+        elif current is None or current in known:
+            write.append(name)
             after[name] = [*({current} - {None, digest(data)}), digest(data)]
+        else:
+            if known:
+                # If you undo your change, SPT looks after the file again.
+                after[name] = known
+            if current != digest(data):
+                notes.append(f"{base / name} is not SPT's, or you changed it, so it was left alone. "
+                             "To get SPT's, move it away and run this again.")
     if not write and not remove:
-        return problems
-    # Say what comes before writing it. After a stop in the middle, the next setup still knows its own files.
-    replace(record, (json.dumps(after, indent=1) + "\n").encode())
-    for name, data in write.items():
-        try:
-            replace(base / name, data)
-            after[name] = [digest(data)]
-        except OSError as exc:
-            problems.append(f"{base / name} could not be written: {exc.strerror}")
+        return notes, errors
+    # Say what comes before doing it. After a stop in the middle, the next setup still knows its own files.
+    save(base / record, after)
     for name in remove:
         try:
-            (base / name).unlink()
-            del after[name]
+            (base / name).unlink(missing_ok=True)
+        except OSError as exc:
+            errors.append(f"{base / name} could not be removed: {exc.strerror}")
+            continue
+        del after[name]
+        try:
             for folder in list(Path(name).parents)[:-2]:
                 (base / folder).rmdir()
         except OSError:
             # A folder that still has a file of yours stays.
             pass
-    replace(record, (json.dumps(after, indent=1) + "\n").encode())
-    return problems
+    for name in write:
+        try:
+            replace(base / name, files[name])
+            after[name] = [digest(files[name])]
+        except OSError as exc:
+            errors.append(f"{base / name} could not be written: {exc.strerror}")
+    save(base / record, after)
+    return notes, errors
+
+
+def save(path, data):
+    replace(path, (json.dumps(data, indent=1) + "\n").encode())
