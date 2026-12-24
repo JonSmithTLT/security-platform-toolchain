@@ -200,7 +200,8 @@ def checked_end(value: Any) -> dict[str, Any]:
     For a state check also: untouched, what a new target answered, untouched_seconds, for how long that was watched, age_seconds,
     how old the target was, and also, the other checks that it answered wrongly.
     For a jump of its memory also: untouched, untouched_seconds and age_seconds as above, used_mb, reserved_mb, limit_mb, grew_seconds, and
-    same_field, whether all cases that can be the cause changed the same fields.
+    same_field, whether all cases that can be the cause changed the same fields, and normal_tried, whether their messages were sent
+    with nothing in them fuzzed too.
     """
     if not (isinstance(value, dict) and isinstance(value.get("rule_id"), str) and _END_RULE_RE.fullmatch(value["rule_id"])
             and value.get("basis") in END_BASES and value.get("clean_start") in START_STATES
@@ -212,7 +213,7 @@ def checked_end(value: Any) -> dict[str, Any]:
     if value["rule_id"].startswith(STATE_RULES) != (value["basis"] == "since_check"):
         raise ValueError("the end of a target has the wrong basis")
     if (value["rule_id"] == MEMORY_RULE) != (value["basis"] == "by_memory") or (value["basis"] == "by_memory" and not (
-            value.get("untouched") in ("kept", "not_compared") and isinstance(value.get("same_field"), bool)
+            value.get("untouched") in ("kept", "not_compared") and isinstance(value.get("same_field"), bool) and isinstance(value.get("normal_tried"), bool)
             and all(_is_count(value.get(name)) for name in ("used_mb", "reserved_mb", "limit_mb"))
             and all(isinstance(value.get(name), (int, float)) and value[name] >= 0
                     for name in ("untouched_seconds", "age_seconds", "grew_seconds")))):
@@ -570,6 +571,8 @@ def _end_message(end: dict[str, Any], earlier_job: bool) -> str:
         cause += (f" A target without these cases did not do that within {end['untouched_seconds']:g} s. This one was {end['age_seconds']:g} s old."
                   if end["untouched"] == "kept" else
                   " It was not compared with a new target, because there was no time. So the target may do this by itself.")
+        if end["untouched"] == "kept" and not end["normal_tried"]:
+            cause += " The same message with nothing in it fuzzed was not tried, so it may need as much."
         cause += f" The limit is {end['limit_mb']} MiB asked for, or a quarter of that used (--target-memory-mb)."
     elif not end["cases_since_start"]:
         cause = "No case was sent since this start of the target, so the target ended for another reason."
@@ -587,7 +590,7 @@ def _end_finding(finding: dict[str, Any], group: dict[str, Any], end: dict[str, 
     title, silent = group["check"][0].upper() + group["check"][1:], group["rule_id"] == NOT_ANSWERING_RULE
     state, memory = group["rule_id"].startswith(STATE_RULES), group["rule_id"] == MEMORY_RULE
     # An untouched target that was watched for less time than this one lived can still change its answer later.
-    unsure = (state or memory) and (end["untouched"] != "kept" or end["untouched_seconds"] + 1 < end["age_seconds"])
+    unsure = (state or memory) and (end["untouched"] != "kept" or (memory and not end["normal_tried"]) or end["untouched_seconds"] + 1 < end["age_seconds"])
     finding.update(
         title=title,
         severity="medium" if state or group["rule_id"] in _MILD_ENDS else "high",
@@ -965,7 +968,8 @@ class SignalReport:
         """
         for finding in findings:
             start = finding.get("attribution", {}).get("start")
-            if start is None or "carried_from" in finding or finding["attribution"]["basis"] not in END_BASES:
+            if start is None or "carried_from" in finding or finding["attribution"]["basis"] not in END_BASES \
+                    or finding["rule_id"] == MEMORY_RULE:  # that target lived on, and its end can be the work of a later case
                 continue
             said = [{"name": name, "count": facts["count"], "file": f"raw/target/{marked_name(start)}" if facts["line"] else "",
                      "line": facts["line"]} for name, facts in sorted(self._at_end.get(start, {}).items()) if name not in self._routine]

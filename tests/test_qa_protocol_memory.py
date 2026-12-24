@@ -73,6 +73,13 @@ def test_a_fork_does_not_count_what_it_inherited_but_what_it_takes_then():
         (10, 10, 50, 50), (10, 10, 2050, 2050)]
 
 
+def test_a_worker_that_is_started_again_takes_its_memory_again_without_growth():
+    boss, worker = status(), status(size=700, used=400, private=600)
+    looks = totals({1: boss, 2: worker}, {1: boss}, {1: boss, 3: status()}, {1: boss, 3: worker}, {1: boss, 3: status(size=1100, used=800, private=1000)})
+    assert looks[0] == looks[1] == looks[2] == looks[3] == (410, 410, 650, 650)
+    assert looks[4][0] == 800 and looks[4][2] == 1000  # without the 10 and 50 MiB that the new one inherited
+
+
 def test_another_program_in_the_same_process_begins_anew():
     big, small = status(size=9000, private=8000, used=700), status(size=300, private=200, used=100)
     assert totals({1: status()}, {1: big}, {1: small})[2] == (0, 0, 0, 0)
@@ -309,7 +316,8 @@ def test_the_same_request_with_each_case_does_not_add_up(meter, seen):
         assert seen.look() is None
 
 
-def test_more_readings_than_the_file_keeps_are_no_error(meter, seen):
+def test_more_readings_than_the_file_keeps_are_no_error(meter, seen, monkeypatch):
+    monkeypatch.setattr(qpm, "PLACES", 500)
     seen.sent((1, "m1"))
     for _ in range(qpm.PLACES + 100):
         meter.tick()
@@ -353,6 +361,7 @@ class Metered(Client):
 def job(tmp_path, meter):
     made = Watched(tmp_path, "a", Metered(meter), resume=False)
     made.watch.begin(iter(()), 0)
+    made.watch.normal = lambda: iter([("kv", meter.tick)])
     made.meter = meter
 
     def fuzz(during=lambda: None, **more):
@@ -476,12 +485,49 @@ def test_a_target_that_does_it_by_itself_gives_no_finding(tmp_path, job):
     assert job.ends() == [] and job.watch.judge.facts["by_itself"] >= 1 and job.client.asked == ["memory_jump"]
 
 
+def test_a_target_that_grows_slowly_by_itself_gives_no_finding(job, monkeypatch):
+    job.fuzz()
+    grown = {}
+
+    def grow():
+        for _ in range(40):
+            job.meter.used += 10 * MIB
+            job.meter.tick(0.1)
+
+    restart, sleep = job.meter.restart, qpw.time.sleep
+
+    def again():
+        restart()
+        grown["on"] = True
+
+    def slept(seconds):
+        if grown.get("on"):
+            job.meter.used += int(seconds * 100 * MIB)
+        sleep(seconds)
+
+    job.meter.restart = again
+    monkeypatch.setattr(qpw.time, "sleep", slept)
+    job.fuzz(grow)  # 400 MiB in 4 seconds, and so does a target without a case
+    job.fuzz()
+    assert job.ends() == [] and job.watch.judge.facts["by_itself"] == 1
+
+
+def test_a_message_that_was_not_tried_unfuzzed_lowers_the_confidence(tmp_path, job):
+    job.watch.normal = lambda: iter([("other", job.meter.tick)])
+    job.fuzz(lambda: job.meter.brief(3000))
+    job.fuzz()
+    finding = finding_of(tmp_path, job)
+    assert finding["confidence"] == "low" and "was not tried, so it may need as much" in finding["message"]
+
+
 def test_what_a_good_message_needs_too_is_no_finding(job):
+    meter_tick = job.meter.tick
+
     def good():
         job.meter.brief(2900)
         job.meter.tick()
 
-    job.watch.normal = lambda: iter([("m", good)])
+    job.watch.normal = lambda: iter([("other", meter_tick), ("kv", good)])
     for _ in range(3):
         job.fuzz(lambda: job.meter.brief(3000))
     job.fuzz()
@@ -648,3 +694,12 @@ def test_what_does_not_confirm_a_jump(world, replayed, size, alone, own, verdict
     _found(world, 2)
     (said,) = replayed(lambda server, line: size if line == "HUGE" else 0, alone=alone, own=own, attempts=1)
     assert said["verdict"] == verdict, json.dumps(said)
+
+
+def test_what_the_log_said_at_a_later_crash_is_not_told_of_the_jump():
+    signals = types.SimpleNamespace(_at_end={1: {"asan": {"count": 1, "line": 3}}}, _routine=set(), _steady={}, _found={}, _finding=lambda *args, **more: {})
+    end = {"start": 1, "basis": "by_memory"}
+    jump, crash = {"rule_id": qpf.MEMORY_RULE, "attribution": end, "message": "m"}, {"rule_id": "target-died-sigabrt", "message": "m",
+                                                                                    "attribution": {"start": 1, "basis": "in_flight"}}
+    qpf.SignalReport.explain_ends(signals, "kv", [jump, crash])
+    assert "target_log_at_end" not in jump and crash["target_log_at_end"][0]["name"] == "asan"

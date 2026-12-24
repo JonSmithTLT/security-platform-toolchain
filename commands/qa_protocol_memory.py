@@ -27,14 +27,15 @@ DEFAULT_MB = 1024
 # Reserving memory costs a program little, and a new thread reserves up to 136 MiB. Used memory counts from this part on.
 USED_SHARE = 4
 # At most this part of one processor goes into the readings.
-SAMPLE_SECONDS, SAMPLE_SHARE = 0.002, 20
+SAMPLE_SECONDS, MAX_SAMPLE_SECONDS, SAMPLE_SHARE = 0.002, 0.1, 20
 MAX_PROCESSES = 200
 # No server asks for this much. AddressSanitizer and others reserve it when a program starts.
 SHADOW_KIB = 1 << 30
 # Number, start of the target, when that was, both times of the reading, then in KiB: used, most used, reserved, most reserved. And the number again: a
 # record that is read while it is written has two different ones. The first place has a copy of the newest record.
 RECORD = struct.Struct("<QQdddQQQQQ")
-PLACES = 4096
+# Two minutes. A sparse file, so a short job uses little of its 5 MiB.
+PLACES = 65536
 # Memory that fills slowly counts as one growth when it happens within this time, or within one case.
 WINDOW_SECONDS = 0.25
 # The part of a growth that the cases to name have to explain.
@@ -80,19 +81,31 @@ class Totals:
         self._known: dict[int, Memory] = {}
         # What does not count of each process: (used, reserved).
         self._inherited: dict[int, tuple[int, int]] = {}
+        # What each process counts for at least: as much as the one that it came after. A worker that is started again takes its
+        # memory again, and that is no growth.
+        self._floors: dict[int, tuple[int, int]] = {}
+        self._ended: list[tuple[int, int]] = []
 
     def add(self, now: dict[int, Memory]) -> tuple[int, int, int, int]:
         """used, the most that was used since the last call, reserved, the most that was reserved since then."""
         known, inherited = self._known, self._inherited
         # A new process begins as a copy of another one.
         parent = (max(memory.used for memory in known.values()), max(memory.reserved for memory in known.values())) if known else (0, 0)
-        used = reserved = more_used = more_reserved = 0
+        for pid in known.keys() - now.keys():
+            floor, base = self._floors.pop(pid), inherited.pop(pid)
+            self._ended.append((max(floor[0], known[pid].used - base[0]), max(floor[1], known[pid].reserved - base[1])))
+        self._ended.sort(key=sum)
+        used = sum(item[0] for item in self._ended)
+        reserved = sum(item[1] for item in self._ended)
+        more_used = more_reserved = 0
         for pid, memory in now.items():
             before = known.get(pid)
             if before is not None and memory.reserved_peak < before.reserved_peak:  # it started another program
                 inherited[pid], before = (memory.used, memory.reserved), None
             elif before is None:
                 inherited[pid] = (min(memory.used, parent[0]), min(memory.reserved, parent[1]))
+                self._floors[pid] = floor = self._ended.pop() if self._ended else (0, 0)
+                used, reserved = used - floor[0], reserved - floor[1]
             if memory.reserved - (before.reserved if before is not None else inherited[pid][1]) >= SHADOW_KIB:
                 inherited[pid] = (inherited[pid][0], memory.reserved)
             top_used, top_reserved = memory.used, memory.reserved
@@ -100,13 +113,12 @@ class Totals:
                 top_used = max(top_used, memory.used_peak - max(memory.files, before.files))
             if before is not None and SHADOW_KIB > memory.reserved_peak - before.reserved_peak > 0:
                 top_reserved = max(top_reserved, memory.reserved_peak - max(memory.other, before.other))
-            used += max(0, memory.used - inherited[pid][0])
-            reserved += max(0, memory.reserved - inherited[pid][1])
-            more_used = max(more_used, top_used - max(memory.used, inherited[pid][0]))
-            more_reserved = max(more_reserved, top_reserved - max(memory.reserved, inherited[pid][1]))
+            floor = self._floors[pid]
+            used += max(floor[0], memory.used - inherited[pid][0])
+            reserved += max(floor[1], memory.reserved - inherited[pid][1])
+            more_used = max(more_used, top_used - max(memory.used, inherited[pid][0] + floor[0]))
+            more_reserved = max(more_reserved, top_reserved - max(memory.reserved, inherited[pid][1] + floor[1]))
         self._known = now
-        for pid in inherited.keys() - now.keys():
-            del inherited[pid]
         return used, used + more_used, reserved, reserved + more_reserved
 
 
@@ -155,7 +167,7 @@ class Sampler:
                 return
             with open(self._path, "r+b", buffering=0) as place:
                 while not self._over.is_set():
-                    began = time.monotonic()
+                    began, worked = time.monotonic(), time.thread_time()  # on a busy host a look takes longer, but no more work
                     try:
                         pids = [int(pid) for pid in processes.read_bytes().split()[:MAX_PROCESSES]]
                     except (FileNotFoundError, ProcessLookupError):
@@ -166,7 +178,7 @@ class Sampler:
                         raise exc
                     if self.look(pids, began, place.fileno()):
                         self.unread = ""
-                    self._over.wait(max(SAMPLE_SECONDS, SAMPLE_SHARE * (time.monotonic() - began)))
+                    self._over.wait(max(SAMPLE_SECONDS, min(MAX_SAMPLE_SECONDS, SAMPLE_SHARE * (time.thread_time() - worked))))
         except Exception as exc:  # noqa: BLE001 - this is extra: it must not end a campaign
             self.unread = f"{type(exc).__name__}: {exc}"
 
@@ -182,6 +194,8 @@ class Sampler:
             if memory is not None:
                 now[pid] = memory
         if not now:
+            if self.unread:
+                self.unread = "the container's list of processes had none with memory"
             return False
         used, most_used, reserved, most_reserved = self.totals.add(now)
         self.number += 1
@@ -240,7 +254,7 @@ class Watch:
     """The fuzzer's side: which cases ran while the memory grew."""
 
     def __init__(self, path: Path, limit_mb: int, window: float = WINDOW_SECONDS) -> None:
-        self.limit, self._window = limit_mb << 10, window
+        self.limit, self.window = limit_mb << 10, window
         self._place = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0))
         self._start = self._number = 0
         self._unread = 0  # targets in a row
@@ -321,7 +335,7 @@ class Watch:
         # One case can take seconds, so all since it was sent counts.
         begun = self._cases[-1][0] if self._cases else float("inf")
         for position, now in enumerate(readings):
-            while len(seen) > 1 and seen[1].ended <= min(now.began - self._window, begun):
+            while len(seen) > 1 and seen[1].ended <= min(now.began - self.window, begun):
                 seen.popleft()
             if seen and self.exceeds(now.most_used - min(item.used for item in seen), now.most_reserved - min(item.reserved for item in seen)):
                 return self._jump(now, readings[position:])
@@ -377,6 +391,7 @@ class Judge:
         self.facts: dict[str, Any] = {"limit_mb": limit_mb, "jumps": 0, "by_itself": 0, "like_normal": 0, "not_compared": 0,
                                       "normal_used_mb": None, "normal_reserved_mb": None}
         self._own: list[Jump] = []
+        self._tried: set[str] = set()  # message paths
         self._calm = self._spent = 0.0
         self._began = time.monotonic()
 
@@ -398,6 +413,10 @@ class Judge:
         """Whether a target without traffic did about the same at about this age."""
         return any(abs(jump.age - own.age) <= max(AGE_MARGIN_SECONDS, own.age / 10) and _like(jump, own.used, own.reserved) for own in self._own)
 
+    def untried(self, jump: Jump) -> set[str]:
+        """The messages of these cases that were not sent with nothing in them fuzzed."""
+        return {name.partition(":[")[0] for _, name in jump.cases} - self._tried
+
     def worth_a_target(self) -> bool:
         return self.facts["jumps"] < FREE_FINDS or self._spent <= SHARE * (time.monotonic() - self._began)
 
@@ -416,8 +435,11 @@ class Judge:
         used, reserved = self.facts["normal_used_mb"], self.facts["normal_reserved_mb"]
         return used is not None and _like(jump, used << 10, reserved << 10)
 
-    def normal(self, used: int, reserved: int) -> None:
-        self.facts.update(normal_used_mb=used >> 10, normal_reserved_mb=reserved >> 10)
+    def normal(self, paths: Iterable[str], used: int, reserved: int) -> None:
+        """What these messages needed at most."""
+        self._tried.update(paths)
+        self.facts.update(normal_used_mb=max(self.facts["normal_used_mb"] or 0, used >> 10),
+                          normal_reserved_mb=max(self.facts["normal_reserved_mb"] or 0, reserved >> 10))
 
 
 def checked_facts(value: Any) -> dict[str, Any] | None:

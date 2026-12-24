@@ -49,6 +49,7 @@ LATER_STEPS = 6
 DEFAULT_RESET_SECONDS = 600
 RESET_PER_START_SECOND = 20
 POLL_SECONDS = 0.01
+MAX_PATHS = 10_000  # messages of a campaign that are looked through for one
 CASE_TIME_SECONDS = 1.0
 # Of the cases since the last answer. The first ones are those that can be blamed.
 MAX_SILENT_PORTS = 10_000
@@ -958,7 +959,7 @@ class TargetWatch:
         new target: the old one can keep the memory, and then a second jump would hide."""
         assert self.memory is not None
         began, start, tape, result, seconds = time.monotonic(), None, qa_protocol_state.Tape(), "not_compared", 0.0
-        alone = self.judge.alone
+        alone, window = self.judge.alone, self.memory.window
         if self.checks is not None:
             # The last chance to see other damage of this target. It is not compared, because that needs new targets of its own.
             self._ask(self.checks.due(True), last=True)
@@ -970,9 +971,10 @@ class TargetWatch:
                 self.memory.new_target(start["container_start"])
                 self.memory.ready(self._stopping)
                 result, seconds = self._grows_alone(jump)
-                if result == "kept" and self.judge.facts["normal_used_mb"] is None:
-                    self._try_normal(tape)
+                if result == "kept" and self.judge.untried(jump):
+                    self._try_normal(self.judge.untried(jump), tape)
         finally:  # also when no new target starts
+            self.memory.window = window
             if result == "by_itself":
                 self.judge.facts["by_itself"] += 1
             elif self.judge.is_normal(jump):
@@ -998,6 +1000,8 @@ class TargetWatch:
         wait, before = self.judge.idle_seconds(found.age), self.judge.alone
         if not wait:
             return "kept", self.judge.calm
+        # As the growth of one case can take long, that of this target may too.
+        self.memory.window = max(qa_protocol_memory.WINDOW_SECONDS, 2 * (found.until - found.since))
         while self.memory.age() < wait:
             jump = self.memory.look()
             if jump is not None:
@@ -1011,29 +1015,36 @@ class TargetWatch:
             self.judge.lived(wait)
         return "kept", wait
 
-    def _try_normal(self, tape: qa_protocol_state.Tape) -> None:
-        """Send the campaign's own messages, unchanged, and note how much memory the target needs for one."""
+    def _try_normal(self, wanted: set[str], tape: qa_protocol_state.Tape) -> None:
+        """Send the campaign's own messages, unchanged, and note how much memory the target needs for one. wanted: those of the
+        jump, which come first. The others come only the first time."""
         assert self.memory is not None
         if self.normal is None or getattr(self._session, "_reuse_target_connection", False):
             return
         connection = self._session.targets[0]._target_connection
         recorded = type(connection) is qa_protocol_record.RecordingConnection
         store, used, reserved, began = connection._spt_store if recorded else None, 0, 0, time.monotonic()
+        tried: list[str] = []
         try:
             if recorded:  # the segment that these belong to begins later
                 connection._spt_store = tape
-            for _path, send in itertools.islice(self.normal(), qa_protocol_memory.MAX_NORMAL):
+            messages = list(itertools.islice(self.normal(), MAX_PATHS))
+            first = [item for item in messages if item[0] in wanted]
+            if self.judge.facts["normal_used_mb"] is None:
+                first += [item for item in messages if item[0] not in wanted][:qa_protocol_memory.MAX_NORMAL]
+            for path, send in first:
                 self.memory.ready()
                 send()
                 self.memory.fresh(self._stopping)
                 grown = self.memory.grown()
                 used, reserved = max(used, grown[0]), max(reserved, grown[1])
+                tried.append(path)
                 if time.monotonic() - began >= qa_protocol_memory.NORMAL_SECONDS or self._stopping():
                     break
         finally:
             if recorded:
                 connection._spt_store = store
-        self.judge.normal(used, reserved)
+        self.judge.normal(tried, used, reserved)
 
     def _count_jump(self, jump: qa_protocol_memory.Jump, result: str, seconds: float) -> None:
         facts, end = self.judge.facts, self.seen()
@@ -1046,4 +1057,5 @@ class TargetWatch:
             **end, "first_case": first, "last_case": last, "last_name": name[: self._tracker.NAME_CHARS], "rule_id": qa_protocol_findings.MEMORY_RULE,
             "exit_code": None, "basis": "by_memory", "untouched": result, "untouched_seconds": round(seconds, 1), "age_seconds": round(jump.age, 1),
             "used_mb": jump.used >> 10, "reserved_mb": jump.reserved >> 10, "limit_mb": facts["limit_mb"],
-            "grew_seconds": round(max(0.0, jump.until - jump.since), 3), "same_field": len(fields) == 1})
+            "grew_seconds": round(max(0.0, jump.until - jump.since), 3), "same_field": len(fields) == 1,
+            "normal_tried": not self.judge.untried(jump)})

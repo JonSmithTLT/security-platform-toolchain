@@ -47,7 +47,7 @@ def an_end(basis="in_flight", first=1, last=1, *, rule="target-died-sigabrt", co
     if basis == "by_memory":
         return qpf.checked_end({**an_end("later", first, last, start=start), "basis": basis, "rule_id": qpf.MEMORY_RULE, "exit_code": None,
                                 "untouched": "kept", "untouched_seconds": 2.0, "age_seconds": 2.0, "used_mb": 3, "reserved_mb": 3000,
-                                "limit_mb": 1024, "grew_seconds": 0.004, "same_field": True})
+                                "limit_mb": 1024, "grew_seconds": 0.004, "same_field": True, "normal_tried": True})
     return qpf.checked_end({
         "rule_id": rule, "exit_code": code, "basis": basis, "first_case": first, "last_case": last,
         "last_name": f"kv:[kv.key:{last}]", "cases_since_start": last, "clean_start": "clean", "start": start,

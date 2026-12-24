@@ -151,7 +151,8 @@
             "reserved_mb": { "type": "integer", "minimum": 0, "description": "Only by_memory: the same for memory that it asked for, used or not." },
             "limit_mb": { "type": "integer", "minimum": 1, "description": "Only by_memory: the limit for reserved_mb. That for used_mb is a quarter of it." },
             "grew_seconds": { "type": "number", "minimum": 0, "description": "Only by_memory: the time in which it grew, as far as it is known." },
-            "same_field": { "type": "boolean", "description": "Only by_memory: all cases from first_case to last_case changed the same fields of the same message." }
+            "same_field": { "type": "boolean", "description": "Only by_memory: all cases from first_case to last_case changed the same fields of the same message." },
+            "normal_tried": { "type": "boolean", "description": "Only by_memory: whether the messages of these cases were also sent with nothing in them fuzzed, and did not need as much." }
           }
         },
         "target_log": {

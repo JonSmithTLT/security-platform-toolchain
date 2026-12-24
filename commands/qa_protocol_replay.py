@@ -588,6 +588,7 @@ class Replay:
         limit = source.memory_mb() if client.state()["container"].get("settings", {}).get("memory_mb", 0) else 0
         self._memory = client.memory(limit) if limit else None
         self._jumps: list[memory_of.Jump] = []  # of the last target
+        self._grew: list[float] = []  # twice the seconds of each growth in the attempts of this finding
         self._answering: dict[tuple[int, int, bool], list[tuple[float, bool]]] = {}
         # For each state check, how long each target without traffic was watched before it gave the same answer again.
         self._kept: dict[str, list[float]] = {}
@@ -601,6 +602,7 @@ class Replay:
         if self.broken is not None or self._stopping():
             return {**said, "reason": self._why_stopped()}
         try:
+            self._grew = []
             plan = Plan(self._source, finding)
             self._same_log_options(plan)
             if plan.by_memory and self._memory is None:
@@ -797,6 +799,7 @@ class Replay:
         if seen is None or player is None:
             return None
         self.attempts += 1
+        self._grew += [2 * (jump.until - jump.since) for jump in self._jumps]
         if plan.by_memory and not self._memory_known():
             raise NotReplayableError("the memory of a new target could not be read")
         if player.compared() == "different":
@@ -967,11 +970,13 @@ class Replay:
                 if answered is None:
                     return "no control"
                 seen.append((need, answered))
+        # As the growth of one case can take long, that of a target without traffic may too.
+        window = max([memory_of.WINDOW_SECONDS, *self._grew]) if plan.by_memory else 0.0
         while True:
             for _, idle, after in self._idle:
                 if self._same_end(plan, idle) and after.get(plan.rule, after[""]) <= need + CONTROL_MARGIN_SECONDS + POLL_SECONDS * 5:
                     return "a target that gets no traffic does the same, so the recorded messages are not the cause"
-            enough = [idle for seconds, idle, _ in self._idle if seconds >= need]
+            enough = [idle for seconds, idle, _ in self._idle if seconds >= need and idle["window"] >= window]
             unread = [idle["target_log_unread"] for idle in enough if idle["target_log_unread"]] if plan.rule.startswith(findings_of.LOG_RULE) else []
             if plan.by_memory:
                 unread = ["the host command got nothing" for idle in enough if not idle["memory_known"]]
@@ -981,10 +986,16 @@ class Replay:
                 what = "memory" if plan.by_memory else "log"
                 return f"the {what} of a target that gets no traffic could not be read in full, so there is nothing to compare with: {unread[-1]}"
             self.controls += 1
-            idle = self._with_target(lambda ended: self._settle(ended, need + CONTROL_MARGIN_SECONDS))
+            if self._memory is not None:
+                self._memory.window = max(window, memory_of.WINDOW_SECONDS)
+            try:
+                idle = self._with_target(lambda ended: self._settle(ended, need + CONTROL_MARGIN_SECONDS))
+            finally:
+                if self._memory is not None:
+                    self._memory.window = memory_of.WINDOW_SECONDS
             if idle is None:
                 return "no control"
-            self._idle.append((need, {**idle, "memory_known": self._memory_known()}, self._failed_after))
+            self._idle.append((need, {**idle, "memory_known": self._memory_known(), "window": window}, self._failed_after))
 
     def _changes_by_itself(self, plan: Plan, need: float, wanted: int) -> str:
         """Whether a target without traffic changes its answer to a state check, as _by_itself says it."""
