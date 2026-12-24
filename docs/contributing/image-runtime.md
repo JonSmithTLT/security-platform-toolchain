@@ -6,7 +6,7 @@ different success conditions. State which one the image provides.
 
 ## Startup and configuration
 
-- Use a non-root final user. The [SPT base](../../images/base/Dockerfile) creates
+- Use a non-root final user. The [SPT base](../../images/tools-base/Dockerfile) creates
   `spt` with UID and GID 1001. Document the actual identity and any writable
   paths. Test the site's UID mapping with a read-only input and a new output
   directory. A bind mount keeps its host permissions.

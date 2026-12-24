@@ -786,8 +786,8 @@ def qualify_native(engine: str, image: str, work: Path, summary: dict) -> None:
     rpl_data = json.loads((rpl_out / "results/replay-runner/normalized/replay-result.json").read_bytes())
     require(rpl_data["status"] == "mixed", f"expected mixed replay, got {rpl_data['status']}")
     require(rpl_data["case_count"] == 3, "expected 3 replay entries")
-    require(rpl_data["fixed_count"] == 1 and rpl_data["reproduced_count"] == 1 and rpl_data["timeout_count"] == 1, "bad replay counts")
-    summary["replay_mixed"] = {k: rpl_data[k] for k in ("status", "case_count", "fixed_count", "reproduced_count", "timeout_count")}
+    require(rpl_data["not_reproduced_count"] == 1 and rpl_data["reproduced_count"] == 1 and rpl_data["timeout_count"] == 1, "bad replay counts")
+    summary["replay_mixed"] = {k: rpl_data[k] for k in ("status", "case_count", "not_reproduced_count", "reproduced_count", "timeout_count")}
 
     # 8. replay zero-case rejection
     z_out, _z_rep, _ = _run_case(
@@ -985,9 +985,9 @@ def _campaign_facts(out: Path, campaign: dict) -> str:
 def _finding_keys(out: Path) -> dict[str, list[bytes]]:
     """Group a fuzz job's saved findings by kind ("crash" or "hang") and planted key."""
     found: dict[str, list[bytes]] = {"crash": [], "hang": []}
-    for item in sorted((out / "results/fuzzing/evidence/crashes").iterdir()):
-        kind = "hang" if item.name.startswith("hang-") else "crash"
-        found[kind].append(item.read_bytes()[:3])
+    for kind, folder in (("crash", "crashes"), ("hang", "hangs")):
+        for item in sorted((out / "results/fuzzing/evidence" / folder).glob("*")):
+            found[kind].append(item.read_bytes()[:3])
     return found
 
 
@@ -1172,7 +1172,7 @@ def qualify_planted(engine: str, image: str, ws: Path, bin_dir: Path, out_root: 
             (replay_dir / item.name).write_bytes(item.read_bytes())
     for label, binary, expect_exit, field in (
         ("plain", "bin/campaign_plain", 1, "reproduced_count"),
-        ("fixed", "bin/campaign_fixed", 0, "fixed_count"),
+        ("fixed", "bin/campaign_fixed", 0, "not_reproduced_count"),
     ):
         rp_out, _rep, _ = _run_case(
             f"planted-replay-{label}", engine, image, out_root, mounts,
@@ -1363,7 +1363,7 @@ def qualify_planted_gcc(engine: str, image: str, ws: Path, bin_dir: Path, out_ro
     replays = {}
     for label, binary, expect_exit, field in (
         ("asan", "bin/gcc_asan", 1, "reproduced_count"),
-        ("fixed", "bin/gcc_fixed", 0, "fixed_count"),
+        ("fixed", "bin/gcc_fixed", 0, "not_reproduced_count"),
     ):
         rp_out, _rep, _ = _run_case(
             f"planted-gcc-replay-{label}", engine, image, out_root, mounts,

@@ -7,8 +7,8 @@ distribution.
 
 ## Version Pinning
 
-- Several tools installed through Ubuntu packages are pinned only by the Ubuntu
-  base image and package repository state at build time.
+- Tools installed with `dnf` are pinned only by the state of the package
+  repositories at build time. Each image lists what it installed.
 - Some data sources are time-sensitive and should be represented in generated
   bundle manifests and checksums.
 

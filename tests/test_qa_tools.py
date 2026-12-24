@@ -525,7 +525,7 @@ def test_replay_cases_zero_and_mixed(tmp_path):
             log_stream=ls,
         )
     assert st_empty == "error" and res_empty["reason"] == "no_cases_found"
-    assert res_empty["fixed_count"] == 0 and res_empty["reproduced_count"] == 0
+    assert res_empty["not_reproduced_count"] == 0 and res_empty["reproduced_count"] == 0
     assert res_empty["timeout_count"] == 0 and res_empty["environment_error_count"] == 0
     Draft7Validator(_load_schema("replay-result.schema.json")).validate(res_empty)
 
@@ -548,7 +548,7 @@ def test_replay_cases_zero_and_mixed(tmp_path):
         )
     assert st_mix == "failure"
     assert res_mix["status"] == "mixed"
-    assert res_mix["fixed_count"] == 1
+    assert res_mix["not_reproduced_count"] == 1
     assert res_mix["reproduced_count"] == 1
     assert res_mix["timeout_count"] == 1
     Draft7Validator(_load_schema("replay-result.schema.json")).validate(res_mix)
@@ -896,13 +896,16 @@ def test_collect_crashes_names_saved_target_and_crash_for_both_engines(tmp_path)
             (raw / rel).write_bytes(rel.encode())
         evidence = tmp_path / engine / "ev" / "crashes"
         crashes, hangs, commands = qa_tools._collect_crashes(
-            engine, f"target/{engine}_target", raw, evidence, tmp_path / engine / "crashes.json", "crashes/"
+            engine, f"target/{engine}_target", raw, evidence, tmp_path / engine / "crashes.json", True
         )
         assert (crashes, hangs) == (1, 1)
         for command in commands:
             binary_rel, case_rel = command.split(" ", 1)
             assert binary_rel == f"target/{engine}_target"
             assert (evidence.parent / case_rel).is_file()
+        # A hang is not in the folder of the crashes, so a replay of the crashes has only crashes.
+        assert [path.name.split("-")[0] for path in evidence.iterdir()] == ["crash"]
+        assert [path.name.split("-")[0] for path in evidence.with_name("hangs").iterdir()] == ["hang"]
 
 
 def test_afl_build_source_keeps_the_binary_and_names_it_in_replay_commands(tmp_path, monkeypatch):
@@ -1708,14 +1711,14 @@ def test_target_arguments_reach_the_engine_and_the_state(tmp_path, monkeypatch):
 def test_replay_and_triage_pass_target_arguments(tmp_path, monkeypatch):
     monkeypatch.setenv("JOB_ID", "args")
     target = tmp_path / "tool"
-    # Crashes only with the option, so a job that drops it reports "fixed".
+    # Crashes only with the option, so a job that drops it reports "not_reproduced".
     _exe(target, '#!/bin/bash\n[ "$1" = "--strict" ] && [ -f "$2" ] && kill -SEGV $$\nexit 0\n')
     cases = tmp_path / "cases"
     cases.mkdir()
     (cases / "a").write_bytes(b"x")
     log = tmp_path / "crash.log"
     log.write_text("nothing\n", encoding="utf-8")
-    for name, extra, status in (("r1", [], "fixed"), ("r2", ["--target-arg=--strict"], "still_repro")):
+    for name, extra, status in (("r1", [], "not_reproduced"), ("r2", ["--target-arg=--strict"], "still_repro")):
         out = tmp_path / name
         out.mkdir()
         qa_native.main(["replay", "--target", str(target), "--cases", str(cases), "--workspace", str(tmp_path),

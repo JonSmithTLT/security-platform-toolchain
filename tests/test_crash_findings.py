@@ -320,7 +320,7 @@ def test_a_replay_compares_each_crash_with_the_earlier_one(tmp_path, job):
     assert "no proof that the bug is fixed" in rows["fine"]["comparison_reason"]
     # The old words keep their meaning, and so does the exit code.
     assert code == 1 and {row["status"] for name, row in rows.items() if name != "fine"} == {"still_repro"}
-    assert rows["fine"]["status"] == "fixed"
+    assert rows["fine"]["status"] == "not_reproduced"
     assert replay["comparison_counts"] == {
         "same": 1, "changed": 1, "not_comparable": 2, "not_reproduced": 1, "no_baseline": 2}
     assert (replay["baseline"]["file"], replay["baseline"]["input_count"]) == ("crashes.json", 5)
@@ -496,7 +496,7 @@ def test_a_replay_without_cases_leaves_no_empty_sarif(tmp_path, job):
     assert code == 2 and result["status"] == "error" and not list(out.rglob("*.sarif"))
 
 
-def test_a_replay_without_a_baseline_says_so(tmp_path, job):
+def test_a_replay_without_a_baseline_compares_nothing(tmp_path, job):
     _cases(tmp_path, "gcc-replay/HOF", "gcc-replay/total")
     code, out, result = job("replay-1", "replay", "--target", "app", "--cases", "cases")
     replay = _check("replay-result.schema.json", _normalized(out, "replay-result.json"))
@@ -504,7 +504,7 @@ def test_a_replay_without_a_baseline_says_so(tmp_path, job):
     assert {(row["comparison"], row["matched_prior_crash"], row["signature_changed"]) for row in replay["results"]} == {
         ("no_baseline", False, False)}
     assert replay["results"][0]["crash_key"] == REPORTS["gcc-replay/HOF"]["crash_key"]
-    assert "Compared with the baseline: none given" in (
+    assert "baseline" not in (
         out / "results/replay-runner/reports/replay-summary.md").read_text(encoding="utf-8")
 
 

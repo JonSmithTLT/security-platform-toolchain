@@ -21,7 +21,6 @@ on:
       - docs/tasks/wheel-components.md
       - examples/functional-smoke/run-functional-smoke.sh
       - examples/validate-job-report/**
-      - images/base/**
       - images/diff-impact/**
       - images/eval-runner/**
       - images/intel-ingest/**
