@@ -133,6 +133,9 @@ def main():
     parser.add_argument("--port", type=int, default=18801)
     parser.add_argument("--restart-docker", type=shlex.split, help="command that restarts the Docker service")
     args = parser.parse_args()
+    # Compose prefers these to the settings file. COMPOSE_PROJECT_NAME would even make the clean-up remove another project.
+    for name in [name for name in os.environ if name.startswith(("COMPOSE_", "SPT_"))]:
+        del os.environ[name]
     if os.getuid() == 0:
         raise SystemExit("Run as a normal user.")
     work = Path(tempfile.mkdtemp(prefix="spt-mcp-check-", dir=Path.home()))

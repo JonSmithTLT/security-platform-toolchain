@@ -11,6 +11,10 @@ import pytest
 from jsonschema import Draft7Validator
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT))
+
+from commands.ghidra_reader import build as ghidra_build
+
 SCHEMAS = ROOT / "schemas"
 
 
@@ -106,10 +110,10 @@ def recipe_files(recipe, tracked):
     return found
 
 
-# What each qualification builds. The reader's own recipe copies a staged folder, so its files are named here.
+# What each qualification builds from the repository. Its scripts name the other files.
 BUILDS = {
     "chain": ["c-cpp-analysis/Dockerfile.rocky8", "fuzzing/Dockerfile.rocky8", "protocol-fuzzing/Dockerfile.rocky8"],
-    "image": ["base/Dockerfile", "tools-base/Dockerfile", "search/Dockerfile"],
+    "image": ["tools-base/Dockerfile", "search/Dockerfile"],
     "mcp-server": ["tools-base/Dockerfile", "search/Dockerfile"],
     "native": ["c-cpp-analysis/Dockerfile.rocky8"],
     "qa": ["fuzzing/Dockerfile.rocky8", "protocol-fuzzing/Dockerfile.rocky8"],
@@ -117,25 +121,58 @@ BUILDS = {
     "research-chain": ["base/Dockerfile.rocky8", "c-cpp-analysis/Dockerfile.rocky8", "fuzzing/Dockerfile.rocky8",
                        "tools-base/Dockerfile", "search/Dockerfile"],
     "scanners": ["tools-base/Dockerfile", "scanners/Dockerfile"],
-    "frontend": ["frontend-node-toolchain/Dockerfile"],
+    "frontend": ["frontend-node-toolchain/Dockerfile", "frontend-browser/Dockerfile.rocky8"],
 }
+SCRIPT = re.compile(r"(?:\.github/ci|scripts|mcp-servers)/[\w.-]+\.(?:sh|py)")
+
+
+def named_files(text, folder, tracked):
+    """The tracked files that a workflow or a script names: by path, by a folder they are in, or by an import."""
+    found = set()
+    text = re.sub(r"^\s*#.*$", "", text, flags=re.MULTILINE)
+    for name in re.findall(r"[\w.-]+(?:/[\w.-]+)+", text):
+        # A path can follow a variable, such as $root/scripts/check.py.
+        for start in (name.rstrip("./"), name.rstrip("./").partition("/")[2]):
+            if "/" in start:
+                # A script names a guide in its messages.
+                found |= {one for one in tracked if not one.endswith(".md") and (one == start or one.startswith(start + "/"))}
+    for package, names in re.findall(r"^\s*from ([\w.]+) import ([\w, ]+)", text, re.MULTILINE):
+        path = package.replace(".", "/")
+        found |= {f"{path}.py", f"{folder}/{path}.py", *(f"{path}/{name.strip()}.py" for name in names.split(","))} & tracked
+    return found
 
 
 @pytest.mark.parametrize("path", sorted((ROOT / ".github/workflows").glob("*-qualification.yml")), ids=lambda path: path.stem)
-def test_a_change_to_any_file_of_an_image_starts_its_qualification(path):
-    """A file that an image or its check uses, but the paths leave out, can break the image unseen until the night."""
-    tracked = subprocess.run(["git", "ls-files"], cwd=ROOT, check=True, capture_output=True, text=True).stdout.splitlines()
+def test_a_change_to_a_file_of_an_image_or_its_check_starts_its_qualification(path):
+    """A file that the paths leave out can break the image or the check unseen until the night.
+
+    This finds what the recipes copy, what the reader's build stages, and what the scripts of the job name, also through
+    one other script. A path that a script puts together from parts is not found.
+    """
+    tracked = set(subprocess.run(["git", "ls-files"], cwd=ROOT, check=True, capture_output=True, text=True).stdout.splitlines())
     text = path.read_text(encoding="utf-8")
     block = re.search(r"^    paths:\n((?:      - .+\n)+)", text, re.MULTILINE)
     assert block, path.name
-    patterns = [re.compile(re.escape(name.strip("'\"")).replace(r"\*\*/", "(?:.*/)?").replace(r"\*\*", ".*").replace(r"\*", "[^/]*"))
-                for name in re.findall(r"^      - (.+)$", block[1], re.MULTILINE)]
-    needed = {path.relative_to(ROOT).as_posix()}
+    names = [name.strip("'\"") for name in re.findall(r"^      - (.+)$", block[1], re.MULTILINE)]
+    assert not [name for name in names if name.startswith("!")], "an exclusion can hide a file from this test"
+    patterns = [re.compile(re.escape(name).replace(r"\*\*/", "(?:.*/)?").replace(r"\*\*", ".*").replace(r"\*", "[^/]*")) for name in names]
+    job = text[block.end():]
+    needed, waiting, seen = {path.relative_to(ROOT).as_posix()}, [(job, "", 0)], set()
     for recipe in BUILDS[path.stem.removesuffix("-qualification")]:
         needed |= recipe_files(f"images/{recipe}", tracked)
-    # The scripts that the jobs run, by their full path.
-    needed |= set(re.findall(r"(?<![\w./-])(?:\.github/ci|scripts)/[\w./-]+\.(?:sh|py)", text[block.end():])) & set(tracked)
-    assert len(needed) > 2
+    while waiting:
+        words, folder, depth = waiting.pop(0)
+        found = named_files(words, folder, tracked)
+        needed |= found
+        for name in sorted(found - seen):
+            seen.add(name)
+            if depth < 2 and SCRIPT.fullmatch(name):
+                waiting.append(((ROOT / name).read_text(encoding="utf-8"), name.rpartition("/")[0], depth + 1))
+    if "images/base/Dockerfile.rocky8" in needed:
+        needed |= {*ghidra_build.SOURCES, ghidra_build.RECIPE, "catalog/versions/ghidra-reader.json"}
+        needed |= {name for name in tracked if name.startswith("requirements/ghidra/cp311/")}
+    if re.search(r"^\s*(?:run: )?make ", job, re.MULTILINE):
+        needed |= {"Makefile", ".dockerignore", "scripts/fetch_wheelhouse.py"}
     missing = sorted(name for name in needed if not any(pattern.fullmatch(name) for pattern in patterns))
     assert not missing, f"{path.name} does not start when these change"
 

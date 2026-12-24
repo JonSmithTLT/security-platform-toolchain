@@ -12,6 +12,7 @@ on:
       - .gitattributes
       - .github/ci/requirements.txt
       - .github/workflows/research-chain-qualification.yml
+      - Makefile
       - catalog/versions/ghidra-reader.json
       - commands/**
       - common/**

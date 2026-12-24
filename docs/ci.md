@@ -71,8 +71,8 @@ The [research chain workflow](../.github/workflows/research-chain-qualification.
 through every image that a person uses on it. It builds the [program](../tests/fixtures/research-chain/Makefile) in the
 build image, crashes the stripped copy in the native fuzzing image and gives the addresses of that crash to the
 Ghidra reader. It then exports the program in full, puts the export into the always-running search server and
-asks the source server about the same function. Each answer is compared with `nm`, `objdump` or the source text, never
-with another SPT answer. A damaged export must be refused, and its good copy taken afterwards.
+asks the source server about the same function. The functions, calls, search hits and source lines are compared with `nm`,
+`objdump` or the source text, never with another SPT answer. A damaged export must be refused, and its good copy taken afterwards.
 
 To run it, build the four images and call `scripts/qualify_research_chain.py` as a normal user who may use Docker.
 It takes about a minute. It does not cover a Ghidra Server, which the reader qualification has, or protocol fuzzing.
@@ -176,6 +176,9 @@ It first fetches the current Grype database and imports it with
   at least one match, not an exact number;
 - the same target with `IMAGE_SCAN_DB_WARN_DAYS=0` still gives 10, with
   `grype_db_freshness` set to `warn` and a `warning` in the job report;
+- an image that `docker save` wrote, with `requests` 2.31.0 in its layer, gives
+  10, and the matches come from an image. A cut-off copy of it gives 20 and a
+  reason;
 - a target that does not exist, `IMAGE_SCAN_DB_MAX_AGE_DAYS=0`, a limit that
   is not a number, and a database folder with no database each give 20 and a
   reason. Grype does not run for the last three.

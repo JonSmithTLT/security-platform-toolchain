@@ -182,8 +182,12 @@ for _ in $(seq 1 12); do
     if "${reader[@]}" repositories > "$work/restarted.json" 2> /dev/null; then break; fi
     sleep 1
 done
-python3 -I "$root/scripts/check_stdio_reader.py" --reader "${reader[*]} mcp" --repository Weather \
-    --binaries "$work/programs" /products/v1/station:2 /products/v1/libsensor.so:1
+if ! timeout 600 python3 -I "$root/scripts/check_stdio_reader.py" --reader "${reader[*]} mcp" --repository Weather \
+    --binaries "$work/programs" /products/v1/station:2 /products/v1/libsensor.so:1 2> "$work/own-reader.log"; then
+    echo "The check of an agent's own reader failed or took over 10 minutes. The end of its messages:" >&2
+    tail -n 60 "$work/own-reader.log" >&2
+    exit 1
+fi
 
 echo "Checking that each refusal says why"
 check "$work/restarted.json" '.status == "ok"'

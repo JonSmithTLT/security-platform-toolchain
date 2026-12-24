@@ -13,7 +13,9 @@ done
 
 work=$(mktemp -d "${RUNNER_TEMP:-/tmp}/spt-image-scanner.XXXXXXXX")
 image=${SCANNERS_IMAGE:?Run .github/ci/qualify-scanners.sh, which builds the image and sets this.}
+saved_image="spt-image-scanner-saved:$$"
 cleanup() {
+    docker image rm "$saved_image" > /dev/null 2>&1 || true
     rm -rf -- "$work"
 }
 trap cleanup EXIT
@@ -138,10 +140,9 @@ package="$saved/context/usr/lib/python3.12/site-packages/requests-2.31.0.dist-in
 mkdir -p "$package"
 printf 'Metadata-Version: 2.1\nName: requests\nVersion: 2.31.0\n' > "$package/METADATA"
 printf 'FROM scratch\nCOPY usr /usr\n' > "$saved/context/Dockerfile"
-docker build --quiet --tag spt-image-scanner-saved:check "$saved/context" > /dev/null
+docker build --quiet --tag "$saved_image" "$saved/context" > /dev/null
 mkdir "$saved/target"
-docker save --output "$saved/target/image.tar" spt-image-scanner-saved:check
-docker image rm spt-image-scanner-saved:check > /dev/null
+docker save --output "$saved/target/image.tar" "$saved_image"
 run saved-image 10 "$saved/target" "$database"' and .finding_count >= 1 and .fixable_count >= 1' \
     IMAGE_SCAN_TARGET=docker-archive:/workspace/image.tar
 jq -e '.source.type == "image" and all(.matches[]; .artifact.name == "requests" and .artifact.version == "2.31.0")' \

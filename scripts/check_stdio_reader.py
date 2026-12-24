@@ -5,7 +5,6 @@ ones that check_shared_reader.py expects of the always-running server. Give the 
 """
 
 import argparse
-import atexit
 import json
 import shlex
 import subprocess
@@ -21,9 +20,7 @@ class Client:
     """One reader process, and one MCP client that talks to it."""
 
     def __init__(self, command):
-        self.process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                                        text=True)
-        atexit.register(self.close)
+        self.process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
         self.number = 0
         self.request("initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
                                     "clientInfo": {"name": "check", "version": "1"}})
@@ -39,6 +36,8 @@ class Client:
         for line in self.process.stdout:
             reply = json.loads(line)
             if reply.get("id") == self.number:
+                if "result" not in reply:
+                    raise SystemExit(f"FAIL: the reader answered {method} {json.dumps(params)} with {line}")
                 return reply["result"]
         raise SystemExit(f"FAIL: the reader ended during {method}, exit {self.process.wait()}")
 
@@ -52,9 +51,14 @@ class Client:
 
     def close(self):
         """An agent that ends closes the input, and its reader must end by itself."""
-        if self.process.poll() is None:
-            self.process.stdin.close()
-            assert self.process.wait(60) == 0, self.process.returncode
+        self.process.stdin.close()
+        try:
+            code = self.process.wait(60)
+        except subprocess.TimeoutExpired:
+            self.process.kill()
+            raise SystemExit("FAIL: the reader was still running 60 seconds after its agent ended") from None
+        if code:
+            raise SystemExit(f"FAIL: the reader ended with exit {code} after its agent ended")
 
 
 def main():
@@ -65,7 +69,15 @@ def main():
     parser.add_argument("programs", nargs=2, metavar="PATH:REVISION")
     args = parser.parse_args()
     selections = [(path, int(revision)) for path, _, revision in (one.rpartition(":") for one in args.programs)]
-    names = every_tool(lambda: Client(args.reader), args.repository, *zip(*selections), args.binaries)
+    clients = []
+
+    def connect():
+        clients.append(Client(args.reader))
+        return clients[-1]
+
+    names = every_tool(connect, args.repository, *zip(*selections), args.binaries)
+    for client in clients:
+        client.close()
     print(f"PASS the content of each of the {len(names)} tools of an agent's own reader")
 
 

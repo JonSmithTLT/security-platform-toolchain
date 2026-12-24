@@ -7,9 +7,11 @@ on:
   workflow_dispatch:
   pull_request:
     paths:
+      - .dockerignore
       - .gitattributes
       - .github/ci/requirements.txt
       - .github/workflows/mcp-server-qualification.yml
+      - Makefile
       - commands/mcp_http.py
       - commands/program_search.py
       - commands/search_*.py

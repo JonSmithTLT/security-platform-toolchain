@@ -34,7 +34,8 @@ from mcp.client.streamable_http import streamablehttp_client  # noqa: E402
 from scripts.source_sample import git  # noqa: E402
 
 FIXTURE = ROOT / "tests/fixtures/research-chain"
-LIMITS = ["--rm", "--init", "--pull=never", "--network=none", "--cap-drop=ALL", "--security-opt=no-new-privileges",
+LABEL = f"spt-research-chain={os.getpid()}"
+LIMITS = ["--rm", "--label", LABEL, "--init", "--pull=never", "--network=none", "--cap-drop=ALL", "--security-opt=no-new-privileges",
           "--user", f"{os.getuid()}:{os.getgid()}"]
 # Ghidra puts a program without a fixed address here.
 BASE = 0x100000
@@ -111,14 +112,19 @@ def crash(image, project, work):
         "-v", f"{out}:/artifacts", "-e", "JOB_ID=research-chain", image, "replay", "--target", "badge-asan.stripped", "--cases", "/cases", "--timeout", "10",
         code=1)
     results = json.loads((out / "results/replay-runner/normalized/replay-result.json").read_bytes())["results"]
-    same("replay", {row["input"]: row["status"] for row in results}, {"long": "still_repro", "good": "fixed", "other": "fixed"})
+    same("replay", {row["input"]: row["status"] for row in results}, {"long": "still_repro", "good": "not_reproduced", "other": "not_reproduced"})
     number = [row["input"] for row in results].index("long") + 1
+    row = results[number - 1]
+    same("the image's own reading of the crash", [report["crash_type"] for report in row["reports"]], ["heap-buffer-overflow"])
     report = (out / f"results/replay-runner/raw/case-{number:04d}.stderr.log").read_text()
     require("heap-buffer-overflow" in report, f"another crash: {report[:400]}")
     frames = re.findall(r"^    #\d+ 0x[0-9a-f]+ +\((\S+)\+(0x[0-9a-f]+)\)", report.partition("is located")[0], re.MULTILINE)
     require(len(frames) >= len(STACK), f"the crash names no places in the program: {report[:1200]}")
+    frames = frames[:len(STACK)]
+    same("the places in the crash key", [[place.rpartition("+")[2] for place in stack] for stack in (row["crash_key"] or {}).get("stacks", [])],
+         [[offset for _, offset in frames]])
     print("PASS crash: qa-native crashed the stripped program, and its report has addresses and no names")
-    return [{"module": module, "offset": offset} for module, offset in frames[:len(STACK)]]
+    return [{"module": module, "offset": offset} for module, offset in frames]
 
 
 def reader(image, *mounts, options=()):
@@ -143,6 +149,9 @@ def find_crash(image, project, work, frames):
     answer = replies[1]["records"][0]
     same("the functions of the crash", [(row["frame"], row["id"]) for row in answer["rows"]],
          [(number, f"function:{BASE + names[name]:08x}") for number, name in enumerate(STACK)])
+    same("the places in those functions", [(row["address"], row["function_offset"]) for row in answer["rows"]],
+         [(f"{BASE + int(frame['offset'], 16):08x}", hex(int(frame["offset"], 16) - names[name]))
+          for frame, name in zip(frames, STACK)])
     for row, caller, callee in zip(answer["rows"][1:], STACK[1:], STACK):
         same(f"the call in {caller}", [int(row["call"]["address"], 16) - BASE], sites[caller, callee])
     print("PASS Ghidra: the crash addresses lead to the right functions and calls of the stripped program")
@@ -231,6 +240,21 @@ def check_search(ask, project):
         for program in (named, stripped):
             hit, record = ask.first(query, program, **options)
             same(f"search by {label} in {program}", [hit["address"], record["entry"]], [place(wanted)] * 2)
+    # The other kinds of record, and the decompiled code. The text stands at the same place in both files.
+    text = (project / "build/badge").read_bytes().index(b"badge record refused")
+    for query, options, programs, wanted in (
+            ("g_badge_stats", {"kind": "global"}, [named], [("g_badge_stats", place("g_badge_stats"))]),
+            ("badge_stats", {"kind": "data_type"}, [named], [("badge_stats", None)]),
+            ('"badge record refused"', {"kind": "string"}, [named, stripped], [(None, f"{BASE + text:08x}")]),
+            ('"void copy_owner"', {"kind": "function", "field": "signature"}, [named], [("copy_owner", place("copy_owner"))]),
+            ("copy_owner", {"kind": "function", "field": "code"}, [named],
+             [("badge_read", place("badge_read")), ("copy_owner", place("copy_owner"))])):
+        for program in programs:
+            hits = ask("search", query=query, program=program, **options)["hits"]
+            same(f"search for {query} in {options} of {program}",
+                 sorted((hit["name"] if wanted[0][0] else None, hit["address"]) for hit in hits), wanted)
+    _, record = ask.first("badge_stats", named, kind="data_type")
+    same("the fields of a structure", [(row["name"], row["offset"]) for row in record["members"]], [("accepted", 0), ("rejected", 4)])
     same("a name that the stripped program has not", ask("search", query="copy_owner", program=stripped)["hits"], [])
     same("a program that is not there", ask("search", 404, query="main", program="no-such-program"), "PROGRAM_UNKNOWN")
     same("an export that is not there", ask("import", 404, export="no-such-export"), "EXPORT_UNKNOWN")
@@ -270,6 +294,9 @@ def main():
         parser.add_argument(f"--{name}-image", required=True)
     parser.add_argument("--port", type=int, default=18811)
     args = parser.parse_args()
+    # Compose prefers these to the settings file. COMPOSE_PROJECT_NAME would even make the clean-up remove another project.
+    for name in [name for name in os.environ if name.startswith(("COMPOSE_", "SPT_"))]:
+        del os.environ[name]
     require(os.getuid() != 0, "run as a normal user")
     work = Path(tempfile.mkdtemp(prefix="spt-research-", dir=Path.home()))
     home, projects, exports = work / "settings", work / "projects", work / "exports"
@@ -295,9 +322,16 @@ def main():
             subprocess.run([*compose, "logs", "--tail", "40"], check=False)
             raise
     finally:
-        if home.exists():
-            subprocess.run([*compose, "down", "--volumes"], check=False, capture_output=True)
-        shutil.rmtree(work, ignore_errors=True)
+        # A command that took too long has left its container running.
+        left = subprocess.run(["docker", "ps", "--all", "--quiet", "--filter", f"label={LABEL}"], capture_output=True, text=True)
+        if left.stdout.split():
+            subprocess.run(["docker", "rm", "--force", *left.stdout.split()], check=False, capture_output=True)
+        down = home.exists() and subprocess.run([*compose, "down", "--volumes"], check=False, capture_output=True, text=True)
+        if down and down.returncode:
+            print(f"The servers of {home} are still there: {down.stderr[-1000:]}", file=sys.stderr)
+        else:
+            shutil.rmtree(work, ignore_errors=True)
+    require(not (down and down.returncode), "the clean-up did not end the servers")
     print("ALL RESEARCH CHAIN CHECKS PASSED")
 
 

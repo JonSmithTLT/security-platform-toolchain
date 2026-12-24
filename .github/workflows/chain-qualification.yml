@@ -49,6 +49,7 @@ on:
       - scripts/file_jobs.py
       - scripts/qualify_chain.py
       - scripts/qualify_qa.py
+      - scripts/spt
 
 permissions: {}
 
