@@ -414,7 +414,7 @@ JOB_ID=app-0008 python3.11 commands/qa_protocol_target.py replay \
 
 ### Look at traffic by hand
 
-SPT's own records already have every message of a campaign, without any extra rights. `records --hex` prints them:
+SPT's own records already have every message of a campaign, without any extra rights. `records --hex` prints them, here those of the failing cases. The other messages are in the `part-*.spr` files below the same folder:
 
 ```bash
 docker run --rm --network=none --user "$(id -u):$(id -g)" -v "$PWD/campaign-1:/job:ro" \
