@@ -12,6 +12,8 @@ import hashlib
 import json
 import shlex
 import shutil
+import signal
+import sys
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -137,6 +139,7 @@ class FakeScript:
     def __init__(self, items):
         self.items = items
         self.undecompiled = set()
+        self.slow = set()
         self.crash_after = None
         self.torn = False
         self.finder_ends = True
@@ -259,6 +262,9 @@ class FakeScript:
                 row = record(kind, index)
                 if kind == "function" and index in self.undecompiled:
                     row["decompiled"] = {"c": None, "signature": None, "error": "Low-level Error: bad data"}
+                if kind == "function" and index in self.slow:
+                    row = {**{key: row[key] for key in ("format", "kind", "id", "name")}, "status": "timed_out",
+                           "stage": "decompile", "limit_seconds": 120.0}
                 line = ve.canonical(row) + b"\n"
                 with (out / parts[-1]["path"]).open("ab") as stream:
                     stream.write(line)
@@ -1035,3 +1041,96 @@ def test_cli_reports_a_fixed_error(monkeypatch, capsys):
     output = json.loads(capsys.readouterr().out)
     assert output == {"status": "error", "result": None,
                       "error": {"code": "CHECKPOINT_MISMATCH", "message": "checkpoint is for a different program"}}
+
+
+def watched(monkeypatch, capfd, env, *more, name="export", terminal=True):
+    """Run the command, by default on a terminal. Return the exit code, stdout and the lines of stderr."""
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: terminal)
+    monkeypatch.setattr(sys.stderr, "isatty", lambda: terminal)
+    monkeypatch.setattr("sys.argv", ["reader", "export-verbose", str(env.binary), "--output", str(env.tmp / name),
+                                     "--scratch-dir", str(env.tmp / "scratch"), "--checkpoint-every", "2", *more])
+    monkeypatch.setenv("HOME", "/")
+    code = cli.main()
+    out, err = capfd.readouterr()
+    return code, out, err.splitlines()
+
+
+def test_a_person_gets_a_line_for_each_phase_and_a_table(env, monkeypatch, capfd):
+    code, out, lines = watched(monkeypatch, capfd, env)
+    assert code == 0 and lines == [
+        "Ghidra analyzes sample. A large program can take hours. The limit is 6:00:00.",
+        "Exporting. You can stop with Ctrl+C and go on later with the same command and --resume.",
+        "Checking every record."]
+    manifest = json.loads((env.tmp / "export/manifest.json").read_bytes())
+    rows = {line[:line.index("  ")]: line.split()[-3:] for line in out.splitlines()[2:] if "  " in line}
+    assert out.startswith("Exported sample. This run took 0:0") and "{" not in out and str(env.tmp / "export") in out
+    for kind, count in manifest["counts"].items():
+        assert rows[ve.NAMES[kind].capitalize()] == [str(count[key]) for key in ("total", "timed_out", "error")]
+    for part in manifest["derived"]:
+        assert ve.NAMES[part["kind"]].capitalize() in rows
+
+
+def test_a_program_gets_json_as_before_and_then_the_table_on_stderr(env, monkeypatch, capfd):
+    code, out, lines = watched(monkeypatch, capfd, env, terminal=False)
+    assert code == 0 and out.count("\n") == 1 and json.loads(out)["result"]["state"] == "complete"
+    end = next(at for at, line in enumerate(lines) if line.startswith("Exported sample."))
+    assert [json.loads(line)["phase"] for line in lines[:end]] == ["analysis", "export", "checking", "checking", "finished"]
+    assert json.loads((env.tmp / "export/manifest.json").read_bytes())["options"]["heartbeat_seconds"] == 30
+
+
+@pytest.mark.parametrize("terminal", [True, False])
+def test_a_person_reads_why_an_export_failed(env, monkeypatch, capfd, terminal):
+    (env.tmp / "export").mkdir()
+    code, out, lines = watched(monkeypatch, capfd, env, terminal=terminal)
+    why = "The export did not finish. TARGET_EXISTS: --output already exists; use --resume or a new name"
+    if terminal:
+        assert (code, out, lines) == (1, why + "\n", [])
+    else:
+        assert code == 1 and json.loads(out)["error"]["code"] == "TARGET_EXISTS" and lines == [why]
+
+
+def test_progress_comes_often_at_first_and_shows_no_control_characters(capfd):
+    screen = ve.Screen(args(SimpleNamespace(binary=Path("a\x1b[2Jb"), tmp=Path("/x"))))
+    progress = {"kind": "function", "done": {"function": 1234}, "totals": {"function": 5000}, "timed_out_this_run": 2,
+                "errors_this_run": 0, "current": {"id": "function:1", "name": "evil\x1b[31m\n", "elapsed_ms": 45000}}
+    for elapsed in range(0, 4000):
+        screen.show({"phase": "export" if elapsed else "analysis", "elapsed_seconds": elapsed, "progress": progress})
+    lines = capfd.readouterr().err.splitlines()
+    assert lines[2] == "  0:06  1,234 of 5,000 functions (24%), evil\\u{1b}[31m  takes 0:45 so far, 2 timed out in this run"
+    assert lines[3].startswith("  0:11 ") and 130 < len(lines) < 145 and "\x1b" not in "".join(lines)
+    screen.show({"phase": "checking", "elapsed_seconds": 5000, "progress": {"checked": 0, "records": None}})
+    screen.show({"phase": "checking", "elapsed_seconds": 5005, "progress": {"checked": 10, "records": 2000}})
+    screen.show({"phase": "checking", "elapsed_seconds": 5400, "progress": {"checked": 2000, "records": 2000}})
+    assert capfd.readouterr().err.splitlines() == [
+        "Checking every record.", "  1:23:25  10 of 2,000 records",
+        "  1:30:00  every record is read, finishing"]
+
+
+def test_odd_progress_files_do_not_end_an_export(tmp_path, monkeypatch, capfd):
+    monkeypatch.setattr(ve, "SCREEN", ve.Screen(args(SimpleNamespace(binary=Path("a"), tmp=Path("/x")))))
+    for content in ("[1]", '{"kind": "function", "totals": {"function": 5}}', '{"kind": [], "totals": {}}', "{", "7"):
+        (tmp_path / ".progress.json").write_text(content)
+        ve.SCREEN.phase, ve.SCREEN.next = "export", 0
+        assert ve.heartbeat(tmp_path, "export", "", 0.0)["phase"] == "export"
+
+
+@pytest.mark.parametrize("number", [signal.SIGINT, signal.SIGTERM])
+def test_a_stop_while_it_checks_says_how_to_go_on(env, monkeypatch, capfd, number):
+    finalize = ve.finalize
+    monkeypatch.setattr(ve, "finalize", lambda *a, **k: signal.raise_signal(number))
+    code, out, lines = watched(monkeypatch, capfd, env)
+    assert code == 1 and beat(env.tmp / "export")["phase"] == "stopped" and lines[-1] == "Checking every record."
+    assert out == "The export did not finish. STOPPED: stopped by a signal; rerun with --resume to continue\n"
+    monkeypatch.setattr(ve, "finalize", finalize)
+    code, out, _ = watched(monkeypatch, capfd, env, "--resume")
+    assert code == 0 and out.startswith("Exported sample. This run took ")
+
+
+def test_the_table_counts_what_failed_and_only_the_selected_kinds(env, monkeypatch, capfd):
+    env.script.slow, env.script.undecompiled = {1}, {2}
+    code, out, _ = watched(monkeypatch, capfd, env, "--kinds", "functions")
+    manifest = json.loads((env.tmp / "export/manifest.json").read_bytes())
+    row = next(line.split() for line in out.splitlines() if line.startswith("Functions "))
+    assert code == 0 and row[1:] == [str(manifest["counts"]["function"]["total"]), "1", "0"]
+    assert "Ran out of time: function_1." in out and "Functions without decompiled C: 1." in out and "\nStrings " not in out
+

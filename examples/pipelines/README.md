@@ -12,6 +12,7 @@ from the repository root with the reporting wheels installed.
 | `dependency-triage.yaml`, removed | [Lookup, validate and inventory](../../docs/tasks/file-candidate-data.md#validate-a-handoff) | Input identity, approved index and date, candidate rows, manifest and inventory digest. |
 | `release-validation.yaml` and `release-evidence-review.yaml`, removed | [Review an evidence directory](#review-an-evidence-directory) with `report-directory`, and `file-inventory` for transfers | Selected schemas, skipped JSON, integrity evidence and separately retained approval. |
 | `fuzz-crash-replay.yaml`, removed | None. [qa-native-rocky8.yaml](qa-native-rocky8.yaml) runs the [`qa-native` image](../../docs/tasks/qa-rocky8.md) instead | Campaign, triage, replay and corpus results, each with its job report. |
+| `protocol-fuzzing.yaml`, removed | None. [qa-protocol-rocky8.yaml](qa-protocol-rocky8.yaml) runs the [`qa-protocol` image](../../docs/tasks/qa-rocky8.md#protocol-qa-qa-protocol) instead | Campaign results with their job report. |
 | `re-export-rag.yaml`, removed | `file-inventory` for the initial inventory, then `documents` for text. For a program, [`ghidra-reader analyze`](../../docs/tasks/ghidra-local.md#batch-analysis-analyze) | Relative paths, file lengths, hashes and optional identification. |
 
 The removed pipelines set `TARGET_DIR` for their validation step. The
@@ -32,7 +33,7 @@ For `make release-evidence`, use the folder of one tag, such as
 nothing to check and fails. In the tag folder it checks only
 `manifest.json`, because the summary and the reports have no SPT schema.
 Each scan has its own folder with a job report, such as
-`images/spt-base/sbom`. Check each of them with its own run.
+`images/spt-search/sbom`. Check each of them with its own run.
 
 ```bash
 set -euo pipefail

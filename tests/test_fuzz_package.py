@@ -197,7 +197,7 @@ def test_replay_and_triage_run_the_packaged_target_with_its_libraries(packed, bu
     (cases / "bad").write_text("BOOM")
     (cases / "good").write_text("fine")
     code, report = job(monkeypatch, tmp_path / "replay", "replay", "--package", packed, "--cases", cases)
-    assert (code, report["replay"]["fixed_count"], report["replay"]["reproduced_count"]) == (1, 1, 1)
+    assert (code, report["replay"]["not_reproduced_count"], report["replay"]["reproduced_count"]) == (1, 1, 1)
     assert report["package"]["manifest_sha256"] == fuzz_package.sha256(packed / fuzz_package.MANIFEST)
     assert "parsed 7" in (tmp_path / "replay/results/replay-runner/raw/case-0002.stdout.log").read_text()
 

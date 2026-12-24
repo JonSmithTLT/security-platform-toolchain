@@ -45,7 +45,7 @@ qa-native fuzz --engine afl --target bin/decoder-v2 --state-dir /state/v2 --from
 - When no input can be a seed, the job ends with `EMPTY_CORPUS` and still reports the findings. A job that is stopped during the check ends as a success with `cancelled: true`. Its `fuzz-campaign.json` has no executions and says in `limitations` that the engine did not start. Neither writes to `--state-dir`, so the same command can start again.
 - Seeds from `--corpus` are added, without this check.
 - The check tells whether the new build can run an input, not whether the input still makes sense to it. The engine sorts that out by coverage.
-- The crashes of the old campaign are not used as seeds. Run them on the new build with `replay`, for example `--cases` on the `evidence/crashes` folder of the old job.
+- The crashes of the old campaign are not used as seeds. Run them on the new build with `replay`, for example `--cases` on the `evidence/crashes` folder of the old job. Its hangs are in `evidence/hangs`.
 - Use it in the first job only. Later jobs of the new campaign use `--resume`.
 
 Pass an argument to the target with `--target-arg`, once for each: `--target bin/decoder --target-arg=--strict --target-arg=--in=@@`. `@@` is the input file. Without `@@` the input file goes last. Write `--target-arg=-x`, with the equals sign, for one that starts with a dash. The target runs in a private directory, so give files as absolute paths. `triage-log`, `replay` and `fixtures --mode minimise` take the same option: give them the arguments that the campaign had. `replay_commands` shows them. A libFuzzer target gets the arguments after `-ignore_remaining_args=1`, so only its `LLVMFuzzerInitialize` reads them, and `@@` is refused. To replay an input with such a target, pass `--target-arg=@@ --target-arg=-ignore_remaining_args=1` before them. A resume with other arguments is refused (`RESUME_MISMATCH`).
@@ -54,15 +54,40 @@ Pass an argument to the target with `--target-arg`, once for each: `--target bin
 
 For a real project, compile the target on the build side and pass it with `--package`: see [Compile a fuzz build in your project image](fuzz-build.md). `qa-native` checks the package against its manifest and runs the target with the packaged libraries. In `fuzz-campaign.json`, `package` holds the manifest's SHA-256, and `compiler`, `instrumentation` and `sanitizers` then describe the package's build.
 
+### What a job prints
+
+A job says on stderr what it starts and how long that takes. While it fuzzes or replays, it prints a line every 5 seconds in the first minute, then every 30 seconds, and after an hour every 5 minutes. Ctrl+C or `SIGTERM` ends it early and keeps the results, and the summary then says so. A replay first finishes the input that runs.
+
+At the end the job prints its summary, which is also in `reports/` below its results folder. The summary names the different bugs with their place and where the files are.
+
+A program can read `job-report.json` from stdout, as one line. If stdout is no terminal, the job prints that line there, and then the summary on stderr. With `docker run -t` stdout is a terminal, and there is only the summary. `job-report.json` is written in both cases.
+
+The summary of a campaign does not repeat what an engine can never tell:
+
+- AFL++ keeps nothing that the target prints. So its campaigns cannot say how many different bugs the crashes are, or which errors the target reported and survived. Replay the crashes to see that.
+- libFuzzer stops at its first crash, so its campaign has one at most.
+
+### Huge memory requests
+
+An input that makes a program ask for a huge amount of memory is a security problem: whoever sends it can use up the memory of the machine. The operating system decides what happens next. One machine refuses the request and the program crashes. Another one grants it, and the program becomes slow, which looks like a hang, or works as if nothing had happened.
+
+So `fuzz`, `replay` and `triage-log` end a target when it asks for more than 1024 MiB at once. That is a crash on every machine, with a finding of its own: rule `crash-huge-allocation`, severity `high`, `CWE-789`. It names the size and the place in the code that asked.
+
+- `--max-allocation-mb MB` changes the limit, for example for a program that takes one large pool when it starts. `0` turns it off. Give a replay the limit of its campaign.
+- The target must be built with AddressSanitizer. `max_allocation_mb` in `fuzz-campaign.json` and `replay-result.json` is `null` if there was no limit. Under `--valgrind` there is none.
+- It is the size of one request that counts. A program that takes much memory in small pieces is not noticed. If AddressSanitizer itself reports that memory ran out at a request under 16 MiB, the kind is `out-of-memory`.
+- A target of clang holds its own AddressSanitizer. The limit then acts only after the memory was taken, so the machine can still refuse it first. The finding is the same, but the size can be missing.
+- libFuzzer has limits of its own. `qa-native` sets them to match: `-malloc_limit_mb` to the same value, and `-rss_limit_mb`, for all memory in use, to twice that and at least 2048. They also hold for a target without AddressSanitizer. A replay of such a target has no limit, so a huge request found there may not come back.
+
 ## Optional QA commands (`qa-native`)
 
 - **`triage-log`** (`27`): Deterministic parser for ASan, UBSan, TSan, MSan, Valgrind, and signal crash logs. Distinguishes `parsed`, `malformed` (empty / binary null bytes), and `unrecognized`. Emits an explicit `reproduction` object (`not_attempted`, `reproduced`, `not_reproduced`, `timeout`, or `execution_error`). A reproduced crash then runs once more under gdb, and the `debugger` object keeps where it stopped: `status` (`captured`, `no_stop`, `timeout`, `unavailable`, `execution_error` or `not_attempted`), `signal`, `top_frame` and up to 64 `frames`. gdb writes its own output to `raw/gdb.log` through its logging file; the target's output under gdb goes to `raw/gdb-run.log`. So a target that prints lines shaped like gdb's, for example by echoing a crafted input, cannot pass them off as gdb's stop line or backtrace, even from a child it forked. This guards against what the target prints, not against a target that opens `raw/gdb.log` by name and writes to it. gdb runs in batch mode with no init files, no scripts loaded from the binary and no debuginfod. Its result never changes the job's status, the frames read from the log or the hashes. It can decide which report counts as fatal, the `confidence`, and whether there is a [crash key](crash-key.md). `--no-gdb` skips it. A stopped job (`SIGTERM` or Ctrl-C) ends the gdb run within 5 seconds; the reproduction run before it still runs to its end or to `--repro-timeout`. gdb detaches any process the target forks, so a timed-out gdb run can leave those processes running; in the one-shot container they end with the job, but on a host run they do not. triage-log uses gcc-toolset-16's gdb when it is installed, else the first `gdb` on `PATH`. Never swallows reproduction failures with `|| true`. Scheduling and model-assisted review remain in the downstream orchestrator, outside SPT.
   `crash-triage.json` also lists every report of the log, a crash key that stays the same between a campaign and its replay, and, with `--campaign DIR`, the fuzzing job that found the input: see [Compare two crashes](crash-key.md).
-- **`replay`** (`28`): Replays every regular non-symlink file in `--cases` against `--target` (optional `--valgrind`). Emits a 1:1 entry per case in `replay-result.json`, distinguishing `fixed`, `still_repro`, and `environment_error` (including timeouts and zero-case directories). `fixed` means that the input did not crash this time, not that the bug is fixed. With `--baseline FILE` each crash is also compared with the earlier one of the same input: see [Compare a replay with an earlier job](crash-key.md#compare-a-replay-with-an-earlier-job).
+- **`replay`** (`28`): Replays every regular non-symlink file in `--cases` against `--target` (optional `--valgrind`). Emits a 1:1 entry per case in `replay-result.json`, distinguishing `not_reproduced`, `still_repro`, and `environment_error` (including timeouts and zero-case directories). `not_reproduced` means that the input did not crash this time, which does not prove that the bug is fixed. The exit code is 0 if no input crashed, 1 if one did or if some did not run to their end, and 2 if none did, so a script can use it as a regression check. With `--baseline FILE` each crash is also compared with the earlier one of the same input: see [Compare a replay with an earlier job](crash-key.md#compare-a-replay-with-an-earlier-job).
 - **Core dumps:** `qa-native` turns core dumps off for everything it runs, by setting the core limit to 1. A limit of 0 does not turn off dumps that go to a program of the host, such as `systemd-coredump`, and a crash then ends only when that program has read the dump. If the container starts with a hard limit of 0 (`--ulimit core=0`), `qa-native` cannot change it. `replay` and `triage-log` then wait up to 60 seconds longer for a program that is writing a core dump, but AFL++ can save a slow crash as a hang. Use `--ulimit core=1` or leave the option out.
 - **`fixtures`** (`29`): Supports `--mode deduplicate`, `--mode merge`, and `--mode minimise` (`afl-cmin`). Operates on copies, disambiguates filename collisions deterministically, and verifies input directory immutability via before/after SHA-256 manifests.
 
-`triage-log` names an ASan report by its own `ERROR: AddressSanitizer:` line (`attempting double-free` is `double-free`, `attempting free` is `bad-free`). `replay` and `triage-log`'s reproduction run targets with `ASAN_OPTIONS=abort_on_error=1:symbolize=1:detect_leaks=0:handle_abort=1:disable_coredump=0`, so in an ASan build `abort()` and a failed `assert()` print an ASan `ABRT` report with a stack; without `handle_abort=1` they leave no report and `triage-log` calls the empty log `malformed`. Fuzzing keeps ASan's defaults, so the same `abort()` in an ASan libFuzzer harness is `libfuzzer` / `deadly-signal` in the campaign log and `asan` / `ABRT` in `replay` output: compare such crashes by input or [crash key](crash-key.md), not by `crash_type`. In a campaign's own log, a crash that only libFuzzer's handler reports, such as `abort()` or a failed `assert()` in a harness, is `sanitizer: "libfuzzer"`, `crash_type: "deadly-signal"`. That line also counts as a reproduced crash, because libFuzzer exits 77 without a signal.
+`triage-log` names an ASan report by its own `ERROR: AddressSanitizer:` line (`attempting double-free` is `double-free`, `attempting free` is `bad-free`). `replay` and `triage-log`'s reproduction run targets with `ASAN_OPTIONS=abort_on_error=1:symbolize=1:detect_leaks=0:handle_abort=1:disable_coredump=0:verify_asan_link_order=0`, so in an ASan build `abort()` and a failed `assert()` print an ASan `ABRT` report with a stack; without `handle_abort=1` they leave no report and `triage-log` calls the empty log `malformed`. Fuzzing keeps ASan's defaults, so the same `abort()` in an ASan libFuzzer harness is `libfuzzer` / `deadly-signal` in the campaign log and `asan` / `ABRT` in `replay` output: compare such crashes by input or [crash key](crash-key.md), not by `crash_type`. In a campaign's own log, a crash that only libFuzzer's handler reports, such as `abort()` or a failed `assert()` in a harness, is `sanitizer: "libfuzzer"`, `crash_type: "deadly-signal"`. That line also counts as a reproduced crash, because libFuzzer exits 77 without a signal.
 
 ### Planted-bug campaign target
 
@@ -107,7 +132,7 @@ AFL++ `v5.03c` does not build its GCC plugin against GCC releases before 10 (it 
 
 - **Native fixtures.** native-rocky8 packages the target with `package-fixture --from-workspace`: plain and patched `unit-sanitized` builds and a plain `unit-derived` build. Each unpacked binary must match `binary_sha256`.
 - **libFuzzer per key.** For each sanitizer-visible key, `fuzz --build-source` saves its binary. `triage-log` and `replay` then use that saved binary from the fuzz job directory, with the same SHA-256s. Triage of the replay log must name the same bug, except that `ABR` becomes `asan` / `ABRT` because replay runs with `handle_abort=1`.
-- **Native replays.** The libFuzzer inputs replay against the native fixtures: all reproduce on the sanitized plain build and all are `fixed` on the patched build. On `unit-derived`, exactly the bugs listed above as "not detected" are `fixed`. The gcc fixture's triage must name each bug as triage of the clang harness's replay does, `abort()` included.
+- **Native replays.** The libFuzzer inputs replay against the native fixtures: all reproduce on the sanitized plain build and all are `not_reproduced` on the patched build. On `unit-derived`, exactly the bugs listed above as "not detected" are `fixed`. The gcc fixture's triage must name each bug as triage of the clang harness's replay does, `abort()` included.
 - **AFL++.** The AFL++ `--build-source` campaign must run its whole budget (`ended_early` false). Its crashes replay against its saved binary and against both sanitized fixtures.
 - **File jobs.** Every job directory passes `file_jobs.py validate --mode job` against the producer's manifest digest. `convert` turns the AFL++ crashes and every one of the fixture's sanitizer logs into findings. qa-protocol takes no part in the planted-bug hand-offs: it runs its own built-in clean campaign, which must report no failures, and its job directory is validated with the rest.
 
@@ -432,8 +457,40 @@ JOB_ID=app-0008 python3.11 commands/qa_protocol_target.py replay \
 ### Guardrails and capture
 
 - **Loopback guardrail:** Non-loopback `--host` values are refused (`LOCAL_TARGET_ONLY`) unless `--allow-non-loopback` is explicitly supplied. The internal `session-child` command checks the host again, so starting it directly does not skip the guardrail. The guardrail is a safe default, not a security boundary.
-- **Optional packet capture:** Passing `--pcap` attempts `tcpdump -i lo` and records `pcap_status: "unavailable_unprivileged"` cleanly when running without `CAP_NET_RAW`. Pass `--require-pcap` to fail explicitly if capture is unavailable.
+- **Optional packet capture:** Passing `--pcap` attempts `tcpdump -i lo` and records `pcap_status: "unavailable_unprivileged"` cleanly when it may not capture. That includes the image's own user, also with `--cap-add NET_RAW`: add `--user 0:0` to `docker run`, and the job's files then belong to root. Pass `--require-pcap` to fail explicitly if capture is unavailable.
 - **Limits:** `--max-cases` runs from 0 to 1,000,000,000, and 0 means no case limit: the campaign runs to its time budget. `--timeout` runs from 1 second to 72 hours (259,200 seconds). These ceilings are fixed; each run sets its own values within them. The defaults stay small (8 cases, 45 seconds) for quick checks.
+
+### Look at traffic by hand
+
+SPT [records the messages of a campaign](#traffic-records) without any extra rights, unless you turn that off. `records --hex` prints them, here those of the failing cases:
+
+```bash
+docker run --rm --network=none --user "$(id -u):$(id -g)" -v "$PWD/campaign-1:/job:ro" \
+    spt-qa-protocol records --file /job/results/protocol-fuzzing/raw/segments/cases.spr --hex
+```
+
+Without a failing case there is no `cases.spr`. The messages of the other cases are in the `part-*.spr` files: below the same folder, or with `--state-dir` in `STATE_DIR/segments/`.
+
+To watch any program that runs in a container, start `tcpdump` from this image in the program's network. For a program named `app` on port 9000:
+
+```bash
+mkdir "$PWD/traffic"
+docker run --rm -it --user 0:0 --network container:app -v "$PWD/traffic:/traffic" --entrypoint tcpdump \
+    spt-qa-protocol -i any -U -Z root -w /traffic/app.pcap port 9000
+```
+
+Stop it with Ctrl-C. Leave out `-w /traffic/app.pcap` and add `-nn -A` to see the messages as they pass. For a target that `qa_protocol_target.py` started, use the container whose name starts with `spt-qa-` and ends with `-holder` in `docker ps`. It owns the network and stays when SPT replaces the target.
+
+Read the file with `tcpdump`, or take it apart with Scapy:
+
+```bash
+docker run --rm --network=none --user "$(id -u):$(id -g)" -v "$PWD/traffic:/traffic:ro" --entrypoint tcpdump \
+    spt-qa-protocol -nn -A -r /traffic/app.pcap
+docker run --rm --network=none --user "$(id -u):$(id -g)" -v "$PWD/traffic:/traffic:ro" --entrypoint /opt/spt/venv/bin/python \
+    spt-qa-protocol -c 'from scapy.all import rdpcap; [packet.show() for packet in rdpcap("/traffic/app.pcap")]'
+```
+
+The image has no `tshark`. Open the file in Wireshark on another machine when you need its protocol decoders. A TLS connection stays encrypted in a capture, but SPT's records have its messages in plain text. Both hold everything that was exchanged, so treat them as secret.
 
 ## Campaign lifecycle (orchestrator / site supervision)
 
@@ -446,6 +503,6 @@ Both `qa-native doctor` and `qa-protocol doctor` advertise `"lifecycle": {"grace
 - **Persistent `--state-dir` / `--resume`:** Mount a writable directory at `--state-dir` to persist `campaign-state.json` (`protocol-state.json` for `qa-protocol`), plus AFL++ `afl-state/` (resumed with `AFL_AUTORESUME=1` and `-i -`) or libFuzzer `libfuzzer-corpus/`. `qa-native` records the engine, the target's SHA-256, its shared libraries and its arguments before the engine starts; `qa-protocol` records what gives its case numbers their meaning: the protocol, mode, campaign script SHA-256, boofuzz and Python version, transport, host and port, and with a target container its image and options. It saves `last_case_index` during the run, so a run that fails or is killed goes on after the last case that ended (see **After a kill or an error**). After a crash-threshold skip that index is approximate, so a resume may repeat a few cases (see **Counts, logs and database size**). `protocol-state.json` also records `exhausted`: a `--resume` of a campaign that ran out of cases starts no target and no session, and ends as `completed` with 0 cases and `exhausted: true` (exit 0), so a chain of jobs can tell the end of the campaign from a failure. Every later run verifies the recorded identity and refuses a mismatch (`RESUME_MISMATCH`). For `qa-protocol` the message names each value that differs. `--port 0` stays the same port for this check, although each job then picks another one. A directory that already holds a campaign needs `--resume` (`STATE_EXISTS`), and engine data without a state file is refused (`STATE_UNVERIFIED`). Use an empty directory for a new campaign. On resume, AFL++ moves earlier `crashes/` and `hangs/` aside to timestamped backups in `afl-state/default/`. Each job reports only its own findings, even when it is stopped before AFL++ starts, with one exception: findings saved by a job that was killed before it could report them (its state still says `running`) are reported by the next job, with `,from-killed-job` added to their names. New `--corpus` seeds are added to a resumed libFuzzer corpus, compared by content: a seed edited under the same name is added, and one already in the corpus is not added again. A resumed AFL++ job reports `exec_count` for the whole campaign, because AFL++ restores its execution count, while `crash_count` covers only that job. `qa-protocol --resume` works for any campaign script, because SPT sets the session's first case. A changed script is refused (`RESUME_MISMATCH`), because its case numbers would name other messages. A `protocol-state.json` from before the traffic records is taken over if it has the protocol, mode and script SHA-256 (`state_upgraded: true`). The cases of its earlier jobs have no records. One without them is refused (`STATE_UNVERIFIED`), and so are records without the state file that lists them. A malformed state is refused (`STATE_CORRUPT`), and so is one from a newer SPT (`STATE_VERSION_UNSUPPORTED`).
 - **Live JSONL heartbeat:** Pass `--heartbeat-file <path> --heartbeat-interval <seconds>` (minimum `0.5s`, default `5.0s`) to append compact JSON status lines (exec/case counts, crashes/failures, elapsed time, `state`) without scraping stdout. A symlink is refused at start. The heartbeat is best effort: a write failure during the run is logged, further heartbeats stop, the campaign continues, and the error is recorded in `heartbeat_error`. `qa-protocol` writes `starting` once the arguments and the state are checked, before it starts the target, then `running`. Its lines have `last_case_index`, `segment`, `record_bytes` (what the campaign keeps) and `records_dropped` too, and with a target container `target_state`, `target_starts` and `target_deaths`. Every exit path ends with one final line: its `state` is the stop reason (`completed`, with `budget_reached`, `exhausted` and `target_unreachable`, or `cancelled`), or `error` with the `error_code` and a `message`. That includes errors in the arguments or the state, which write only that line, a used `ARTIFACTS_DIR` and unexpected errors, whose `error_code` is empty.
 
-## Legacy hold
+## Retired images
 
-The Ubuntu Dockerfile of `protocol-fuzzing` stays until explicit retirement approval, and so does its `Makefile` entry. The `fuzzing`, `crash-triage`, `replay-runner` and `corpus-tools` images are retired: `fuzz`, `triage-log`, `replay` and `fixtures` replace them. [Moving to 1.0](../../MIGRATING-1.0.md#images-that-qa-native-replaces) lists the commands and what differs.
+The Ubuntu images `fuzzing`, `crash-triage`, `replay-runner`, `corpus-tools` and `protocol-fuzzing` are retired. In `qa-native`, `fuzz`, `triage-log`, `replay` and `fixtures` replace the first four. `qa-protocol` replaces the last. Moving to 1.0 lists the commands and what differs, for [`qa-native`](../../MIGRATING-1.0.md#images-that-qa-native-replaces) and for [`qa-protocol`](../../MIGRATING-1.0.md#image-that-qa-protocol-replaces).

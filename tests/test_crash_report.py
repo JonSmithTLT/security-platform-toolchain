@@ -472,8 +472,8 @@ def test_an_allocation_that_gcc_8_refuses_is_a_report_with_a_key():
     log = REFUSED.format(note="", address="0x400a73", caller="load")
     report = crash_report.parse_log(log.encode())
     event, = report["events"]
-    assert (report["parse_status"], report["sanitizer"], report["crash_type"]) == ("parsed", "asan", "allocation-refused")
-    assert (event["fatal"], event["kind"], report["crash_key"]["stacks"]) == (True, "allocation-refused", [["grow", "load"]])
+    assert (report["parse_status"], report["sanitizer"], report["crash_type"]) == ("parsed", "asan", "huge-allocation")
+    assert (event["fatal"], event["kind"], report["crash_key"]["stacks"]) == (True, "huge-allocation", [["grow", "load"]])
     again = _key(REFUSED.format(note=note, address="0x400a99", caller="load").encode())
     other = _key(REFUSED.format(note=note, address="0x400a73", caller="save").encode())
     assert again["value"] == report["crash_key"]["value"] != other["value"]

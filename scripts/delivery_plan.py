@@ -11,9 +11,7 @@ from typing import NamedTuple
 ROOT = Path(__file__).resolve().parents[1]
 # Compare literal inputs. Do not ask Make to evaluate a checkout or local overrides.
 MAKE_IMAGES = tuple("""
-    base tools-base frontend-node-toolchain search
-    protocol-fuzzing
-    scanners
+    tools-base frontend-node-toolchain search scanners
 """.split())
 READER = "images/ghidra-mcp/Dockerfile.reader"
 BROWSER = "images/frontend-browser/Dockerfile.rocky8"
@@ -111,7 +109,7 @@ def comparison(root):
         if name not in MAKE_IMAGES:
             continue
         deps = line.partition("#")[0].split()
-        known = {"base", "tools-base"}
+        known = {"tools-base"}
         if name in prerequisites or set(deps) - known:
             raise PlanError("INVENTORY_DRIFT", f"Review the single literal {name} rule in Makefile.")
         prerequisites[name] = deps

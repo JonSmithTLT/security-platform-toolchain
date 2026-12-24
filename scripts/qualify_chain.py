@@ -189,7 +189,8 @@ def check_campaign(out: Path, engine: str) -> tuple[dict, dict]:
     require(target.is_file() and sha256(target) == camp["target_sha256"],
             f"{out.name}: saved {engine} target differs from target_sha256")
     for crash in crashes:
-        saved = evidence / "crashes" / Path(crash["path"]).name
+        folder = "hangs" if crash["kind"] == "hang" else "crashes"
+        saved = evidence / folder / Path(crash["path"]).name
         require(saved.is_file() and sha256(saved) == crash["sha256"], f"{out.name}: {crash['id']} differs from crashes.json")
         binary_rel, case_rel = crash["replay_command"].split(" ", 1)
         require((evidence / binary_rel).resolve() == target.resolve() and (evidence / case_rel).resolve() == saved.resolve(),
@@ -375,7 +376,7 @@ def stage_native_replay(chain: Chain, image: str, work: Path, per_key: dict[byte
                                   "cases-libfuzzer", dict.fromkeys(names, "still_repro"),
                                   baseline="campaigns.json", compared=dict.fromkeys(names, "same"))
     replay_set(chain, image, "replay-native-sanitized-fixed", stage, rel["sanitized-fixed"],
-               "cases-libfuzzer", dict.fromkeys(names, "fixed"),
+               "cases-libfuzzer", dict.fromkeys(names, "not_reproduced"),
                baseline="campaigns.json", compared=dict.fromkeys(names, "not_reproduced"))
     swapped = {k.decode(): "changed" if k in SWAPPED_KEYS else "same" for k in per_key}
     replay_set(chain, image, "replay-native-sanitized-swapped", stage, rel["sanitized-swapped"],
@@ -384,7 +385,7 @@ def stage_native_replay(chain: Chain, image: str, work: Path, per_key: dict[byte
     # Its crashes print no report, so there is nothing to compare.
     silent = {k.decode(): PLANTED_BUGS[k]["plain"] is None for k in per_key}
     replay_set(chain, image, "replay-native-derived-plain", stage, rel["derived-plain"], "cases-libfuzzer",
-               {name: "fixed" if quiet else "still_repro" for name, quiet in silent.items()}, baseline="campaigns.json",
+               {name: "not_reproduced" if quiet else "still_repro" for name, quiet in silent.items()}, baseline="campaigns.json",
                compared={name: "not_reproduced" if quiet else "not_comparable" for name, quiet in silent.items()})
     gcc_classes = {}
     for key, info in per_key.items():
@@ -471,7 +472,7 @@ def stage_afl(chain: Chain, image: str, work: Path, per_key: dict[bytes, dict], 
     require(os.access(original, os.X_OK), "AFL++ saved target is not executable")
     replay_set(chain, image, "replay-afl-saved", stage, "results/fuzzing/evidence/target/afl_target",
                "cases-afl", dict.fromkeys(names, "still_repro"), job=fz)
-    for label, status in (("sanitized-fixed", "fixed"), ("sanitized-plain", "still_repro")):
+    for label, status in (("sanitized-fixed", "not_reproduced"), ("sanitized-plain", "still_repro")):
         replayed, results = replay_set(chain, image, f"replay-afl-native-{label}", stage,
                                        fixtures[label].relative_to(stage).as_posix(), "cases-afl",
                                        dict.fromkeys(names, status))
