@@ -273,6 +273,10 @@ def _tracked(node):
     return node.size == 8 and node.space not in ("const", "ram")
 
 
+# The most pointers in a row that name a place.
+_POINTERS = 3
+
+
 class _Readings:
     """For each 8-byte read, the operations that can have made its value.
 
@@ -653,7 +657,14 @@ class _Values:
         return _SCALAR if op.name in _ARITHMETIC else _NOTHING
 
     def _loaded(self, site, place):
-        named = place.base[0] not in ("loaded", "unknown") and not place.varying
+        named = place.base[0] != "unknown" and not place.varying
+        inner, depth = place.base, 0
+        while named and inner[0] == "loaded":
+            # A pointer from a struct behind another pointer, as in state->peer->port. In a loop over a list, the
+            # same link would otherwise get a new name in each turn.
+            depth += 1
+            named = type(inner[1]) is tuple and depth < _POINTERS and inner[1][1] != place.offset
+            inner = inner[1][0] if named else (None,)
         return _Place(("loaded", (place.base, place.offset) if named else site), 0, False, place.certain)
 
     def _times(self, k, n, scale):

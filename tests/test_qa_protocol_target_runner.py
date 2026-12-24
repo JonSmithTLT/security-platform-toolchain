@@ -773,8 +773,9 @@ except qa_tools.QAToolError as exc:
     assert exc.code == "TARGET_RESET_FAILED" and {said!r} in str(exc), exc
     report()
 '''
-    # Without signals, whose own calls would take the failures that are planned here.
-    assert bench.run(play, "--target-signal-off", "log", "--target-signal-off", "threads") == 0, (bench.home / "play.log").read_text()
+    # Without signals and the memory, whose own calls would take the failures that are planned here.
+    assert bench.run(play, "--target-signal-off", "log", "--target-signal-off", "threads", "--target-memory-mb",
+                     "0") == 0, (bench.home / "play.log").read_text()
     assert bench.report()["starts"] == 1 and bench.report()["ends"] == {} and bench.left() == []
 
 

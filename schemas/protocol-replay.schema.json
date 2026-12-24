@@ -214,7 +214,7 @@
               "object",
               "null"
             ],
-            "description": "Only for a reproduced finding of a state check: the case after which the answer was wrong for the first time, on one more target. null when that target did not give the wrong answer.",
+            "description": "Only for a reproduced finding of a state check or of the target's memory: the case after which the answer was wrong for the first time, or the memory grew, on one more target. null when that target did not do it.",
             "required": [
               "index",
               "name"
@@ -306,6 +306,19 @@
                     "type": "string"
                   },
                   "description": "The names of what the target's log had, as in target-log-NAME."
+                },
+                "memory_grew": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "required": ["used_mb", "reserved_mb"],
+                    "additionalProperties": false,
+                    "properties": {
+                      "used_mb": { "type": "integer", "minimum": 0 },
+                      "reserved_mb": { "type": "integer", "minimum": 0 }
+                    }
+                  },
+                  "description": "Each time that the target's memory grew by more than the limit of the job that found it. Empty also when it was not looked at."
                 },
                 "seconds": {
                   "type": "number",

@@ -42,6 +42,7 @@ if str(ROOT / "commands") not in sys.path:
 import qa_protocol  # noqa: E402
 import qa_protocol_findings  # noqa: E402
 import qa_protocol_handshake as handshake  # noqa: E402
+import qa_protocol_memory  # noqa: E402
 import qa_protocol_replay  # noqa: E402
 import qa_protocol_signals  # noqa: E402
 import qa_protocol_target_line as target_line  # noqa: E402
@@ -359,6 +360,8 @@ class Runner:
         self.logs = 0
         self.plan = qa_protocol_signals.Plan(args.target_log_text, args.target_log_file, args.target_signal_off)
         self.signals: qa_protocol_signals.Signals | None = None
+        self.memory: qa_protocol_memory.Sampler | None = None
+        self.memory_number = 0  # of the last reading, over all targets
         self.marked_bytes = self.word_bytes = 0
         self.stop_at = ""
         self.end_due = False  # the start of now has no end line yet
@@ -409,6 +412,8 @@ class Runner:
         self.line = target_line.read(line_words, docker)
         for name in (handshake.RUNNER_DIR, handshake.FUZZER_DIR):
             (self.private / name).mkdir()
+        if self.args.target_memory_mb:
+            (self.dir / handshake.MEMORY_NAME).touch()
         try:
             self.lock = handshake.take_lock(self.dir / handshake.LOCK_NAME)  # until this process ends
         except OSError as exc:
@@ -420,7 +425,8 @@ class Runner:
             say(f"qa-protocol: left alone: {note}")
         self.image_id = self.line.prepare(self.private, f"spt-qa-{self.token}")
         settings = {"reset_seconds": self.args.target_reset_seconds, "ready_seconds": self.args.target_ready_seconds,
-                    "stop_seconds": self.args.target_stop_seconds, "silence_seconds": self.args.target_silence_seconds}
+                    "stop_seconds": self.args.target_stop_seconds, "silence_seconds": self.args.target_silence_seconds,
+                    "memory_mb": self.args.target_memory_mb}
         self.facts = {
             "image": self.line.image, "image_id": self.image_id, "options_sha256": "", "start_state": "unknown", "kept_data": [],
             "started_with": self.line.kind, "dropped_options": self.line.dropped, "services_not_started": self.line.not_started,
@@ -428,6 +434,8 @@ class Runner:
             "engine": engine, "core_dumps": core_dumps(), "settings": settings, "signals_sha256": self.plan.sha256,
             "signals": {"off": sorted(self.args.target_signal_off), "file": self.plan.log and self.plan.log_file is not None,
                         "log_lines": 0, "sources": {}, "threads": None},
+            **({"memory": {"starts_read": 0, "starts_unread": 0, "unread": "", "most_used_mb": 0, "most_reserved_mb": 0}}
+               if self.args.target_memory_mb else {}),
         }
 
     def put(self, **changes: Any) -> None:
@@ -561,6 +569,7 @@ class Runner:
                 not after["Running"] and (code not in (0, 137, 128 + self.stop_signal) or (code == 137 and new_oom))))
         if self.end_due:
             end, log = self.state["end"], ""
+            self._end_memory()
             self._end_signals(end["start"], why)
             if end["by_itself"] or why != "schedule":
                 log = handshake.log_name(end["start"])
@@ -577,6 +586,24 @@ class Runner:
         remove(self.ids["target"], self.volumes)
         del self.ids["target"]
         self.waits.pop("target", None)
+
+    def _end_memory(self) -> None:
+        memory, self.memory = self.memory, None
+        if memory is None:
+            return
+        memory.end()
+        self.memory_number = memory.number
+        sums = self.facts["memory"]
+        sums["starts_unread" if memory.unread else "starts_read"] += 1
+        sums["unread"] = sums["unread"] or qa_protocol_findings.plain_text(memory.unread, 200)
+        sums["most_used_mb"] = max(sums["most_used_mb"], memory.most_used >> 10)
+        sums["most_reserved_mb"] = max(sums["most_reserved_mb"], memory.most_reserved >> 10)
+
+    def _processes(self, container: str) -> Path | None:
+        """The file with the IDs of a container's processes, None when it has ended."""
+        facts = facts_of(container)
+        pid = facts["State"]["Pid"] if facts is not None else 0
+        return qa_protocol_signals.thread_file(pid).with_name("cgroup.procs") if pid else None
 
     def _end_signals(self, start: int, why: str) -> None:
         """Read the signals of this start to their end, before its container goes."""
@@ -658,6 +685,10 @@ class Runner:
             self._watch("target")
             signals.started()
             self.signals = signals
+            if self.args.target_memory_mb:
+                container = self.ids["target"]
+                self.memory = qa_protocol_memory.Sampler(self.dir / handshake.MEMORY_NAME, number, self.memory_number)
+                self.memory.begin(lambda: self._processes(container))
             self.put(state="running", answered=request["n"])
             if not first:
                 seconds = round(time.monotonic() - began, 3)
@@ -755,6 +786,8 @@ class Runner:
         code, how, left = self._remove_all() if self.facts else (1, "", [])  # without facts no container was made
         if self.signals is not None:  # the target could not be ended
             self.signals.close()
+        if self.memory is not None:
+            self.memory.end()
         reported = all((self.artifacts / name).is_file() for name in ("job-report.json", "manifest.json"))
         if error is None and not reported:
             if self.killed:
@@ -897,6 +930,9 @@ def main(argv: list[str] | None = None) -> int:
         command.add_argument("--heartbeat-file", type=Path, help="A file of this host for progress lines")
         command.add_argument("--target-ready-seconds", type=int, default=60, metavar="N", help="How long a start may take until the port answers")
         command.add_argument("--target-stop-seconds", type=int, default=10, metavar="N", help="What the target gets to stop in order")
+        command.add_argument("--target-memory-mb", type=int, default=qa_protocol_memory.DEFAULT_MB, metavar="N",
+                             help="Report a message after which the target asked for this many MiB more, or used a quarter of it more "
+                                  "(default %(default)s, 0: do not look at its memory)")
         command.add_argument("--target-log-file", metavar="PATH", help="Also read this log file inside the target's container")
         command.add_argument("--target-log-text", action="append", default=[], metavar="NAME=TEXT",
                              help="A text whose line in the target's log is a finding, target-log-NAME. Can be given 20 times")
@@ -923,7 +959,8 @@ def main(argv: list[str] | None = None) -> int:
             left = cleanup(args.job)
             say("\n".join(left) or "nothing is left", sys.stdout)
             return 1 if left else 0
-        for name, low in (("target_ready_seconds", 1), ("target_reset_seconds", 0), ("target_stop_seconds", 0), ("target_silence_seconds", 0)):
+        for name, low in (("target_ready_seconds", 1), ("target_reset_seconds", 0), ("target_stop_seconds", 0), ("target_silence_seconds", 0),
+                          ("target_memory_mb", 0)):
             if getattr(args, name) is not None and getattr(args, name) < low:
                 parser.error(f"--{name.replace('_', '-')} must be at least {low}")
         wrong = qa_protocol_signals.options_error(args.target_log_text, args.target_log_file, args.target_signal_off)

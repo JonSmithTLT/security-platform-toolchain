@@ -27,8 +27,9 @@ files. The tools answer one question at a time.
 
 **The first call can need a second one.** In a large program Ghidra needs
 more than the 20 seconds of one call to list all strings or data.
-`unknown` then has `time_budget`, and `more.next` goes on. Later calls use
-what was read. In a test with 53,507 functions the first `find_function`
+The answer then has `"unfinished": true`, also if it has no rows yet.
+`unknown` has `time_budget`, and `more.next` goes on. Later calls use what
+was read. In a test with 53,507 functions the first `find_function`
 and `read_function` took about 21 seconds, and `find_global` needed
 several calls.
 
@@ -71,6 +72,11 @@ How to read each answer:
 
 - `answer` is `none` only when nothing matched and nothing was skipped.
   `unknown` says what was skipped, and why.
+- `unfinished` means that work is left, mostly because the time of the
+  call ran out. Make the call in `more.next` before you conclude anything,
+  above all if there are no rows. If `unknown` has `bridge_gave_up` or
+  `backend_busy`, Ghidra is still at work on something. Wait a minute
+  first. If the bridge gives up a second time, the session ends.
 - `detail` is `brief`, `standard` or `full`. It changes how much you see,
   not the facts or the ids. `searched.left_out` counts what is left out.
   For `at_address`, `full` is the same as `standard`.
@@ -298,9 +304,12 @@ steps. No row then does not mean that there is no way.
 
 **A walk up ends where a function is called only through a pointer.**
 `unknown` then has `indirect_target`. If a table holds the function, ask
-`references` who uses the table, and go on from there. A walk down from
-`main` with `reach` is often shorter. One call follows at most 200
-functions.
+`references` who uses the table, and go on from there. Or walk down from
+`main` with `reach`.
+
+One call follows at most 200 functions. In a large program a walk down
+from `main` reaches that limit early, and can then have no rows. Start from the
+other end: walk up from the function that you want to reach.
 
 ### references
 
@@ -345,3 +354,22 @@ needs at least 6 characters and does not work with `ignore_case` or
 place where a longer text ends with yours is only counted, as
 `longer_strings`. Compilers share such ends, so look at them with
 `contains`.
+
+## Questions about every function
+
+These tools look for one thing at a time. A question about the whole
+program, such as a ranking, needs all functions at once. Make a
+[full export](ghidra-verbose-export.md) and search its JSON. From the
+export's folder:
+
+```bash
+# The five most complex functions
+jq -r '[.cyclomatic_complexity // 0, .entry, .name] | @tsv' records/function-*.jsonl | sort -rn | head -5
+# Functions that call themselves
+jq -r 'select(.entry as $e | any(.callees[]?; .target == $e)) | "\(.entry) \(.name)"' records/function-*.jsonl
+# Every call of one function, with the caller
+jq -r '. as $f | .callees[]? | select(.name == "memcpy") | "\(.call_site) \($f.name)"' records/function-*.jsonl
+# Every write of 4 bytes at offset 4 of a parameter or of new memory, whatever its type
+jq -r '. as $f | .memory.accesses[]? | select(.kind == "write" and (.base.kind | IN("parameter", "result"))
+  and .steps == [] and .offset == 4 and .width == 4) | "\(.instruction) \($f.name)"' records/function-*.jsonl
+```

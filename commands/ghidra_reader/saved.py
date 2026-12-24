@@ -78,6 +78,23 @@ async def browse(client, repository, path):
     return sorted(rows, key=lambda row: row["name"]), cut
 
 
+async def _exists(client, repository, path):
+    """Raise PATH_NOT_FOUND if a complete list of a folder on the way does not have the path, or NOT_A_PROGRAM."""
+    folder, names = "/", path.split("/")[1:]
+    for at, name in enumerate(names):
+        try:
+            rows, cut = await browse(client, repository, folder)
+        except (wire.ProtocolError, ReaderError):
+            # Then nobody knows, and the first error stands.
+            return
+        kind = next((row["kind"] for row in rows if row["name"] == name), None)
+        if cut is not None and kind is None:
+            return
+        require(kind == "folder" or kind is not None and at == len(names) - 1, "PATH_NOT_FOUND")
+        require(kind == "program" or at < len(names) - 1, "NOT_A_PROGRAM")
+        folder = join(folder, name)
+
+
 async def revision(client, repository, path, expected):
     row = await client.call("server_repository_file", repo=repository, path=path)
     require(remote_path(row) == path and row["name"] == basename(path) and row["type"] == "Program",
@@ -136,7 +153,13 @@ class Server:
 
     async def find(self, client, selection):
         await visible(client, selection["repository"])
-        await revision(client, selection["repository"], selection["program_path"], selection["revision"])
+        try:
+            await revision(client, selection["repository"], selection["program_path"], selection["revision"])
+        except wire.ProtocolError as exc:
+            # Upstream has the same error for a path that does not exist and for a failure.
+            if str(exc) == "TOOL_ERROR":
+                await _exists(client, selection["repository"], selection["program_path"])
+            raise
 
     async def open_project(self, client, selection):
         repository = selection["repository"]

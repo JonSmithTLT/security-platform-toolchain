@@ -230,6 +230,22 @@ Linux Docker or rootless Podman host, follow the [component guide](tasks/fronten
 or the [standalone archive guide](tasks/frontend-build.md).
 Check the actual application and target user separately.
 
+## Testing pack
+
+The [Testing pack workflow](../.github/workflows/testing-pack.yml) runs by
+request, or when a pull request changes the pack's scripts or guide. It builds
+[the pack](tasks/testing-pack.md) from the commit and installs it in a bare
+Rocky Linux 8 container that has no network, with the commands of the guide:
+check, install Docker, load, test, start the MCP servers, add a package to the
+build image, and rebuild three images. The summary of the run lists the sizes.
+
+With `keep`, a run by request keeps the pack for 5 days. The repository is
+public, so anyone with a GitHub account can then download it.
+
+Run the same check on a pack of your own with
+`bash .github/ci/qualify-testing-pack.sh FOLDER`, as a user with access to
+Docker, on a machine that allows privileged containers.
+
 ## Nightly qualification
 
 The nine qualification workflows also run every night on `main`. This catches

@@ -48,33 +48,181 @@ class Client:
         return result["records"][0]["program_id"]
 
 
-def every_tool(client, repository, path, revision):
-    """Call each tool that the server offers at least once, on the program station of tests/fixtures/ghidra-server."""
-    handle = client.open(repository, path, revision)
-    one, many = {"program_id": handle}, {"program_ids": [handle]}
-    main_function = client("find_function", **many, query="main", mode="exact")["records"][0]["rows"][0]
-    address = "0x" + main_function["id"].removeprefix("function:")
-    calls = {
-        "repositories": {}, "browse": {"repository": repository, "path": path.rpartition("/")[0] or "/"}, "programs": {},
-        "open_program": {"repository": repository, "program_path": path, "revision": revision},
-        "functions": {**one, "offset": 0, "limit": 5}, "defined_data": {**one, "offset": 0, "limit": 5},
-        "struct_layout": {**one, "name": "station_config"},
-        "program_info": one, "find_function": {**many, "query": "main"},
-        "at_address": {"modules": [{"name": "station", **one}], "frames": [{"module": "station", "address": address}]},
-        "read_function": {**one, "functions": ["main"]}, "calls": {**one, "function": "main", "direction": "callees"},
-        "references": {**one, "target": "g_station"}, "find_string": {**many, "query": "gave no reading"},
-        "find_global": {**many, "query": "g_station"}, "find_field": {**many, "query": "interval_seconds"},
-        "find_type": {**many, "query": "station_config"}, "find_number": {**one, "value": "0x57a71011"},
-        "read_data": {**one, "target": "g_station.interval_seconds"}, "field_accesses": {**one, "field": "g_station.magic"},
-        "close_program": one}
-    offered = [tool["name"] for tool in client.request("tools/list", {})["tools"]]
-    assert sorted(offered) == sorted(calls), f"no call here for {set(offered) ^ set(calls)}"
-    for name, arguments in calls.items():
-        result = client(name, **arguments)
-        assert result["status"] == "ok" and result["records"], (name, result)
-        # A research tool answers with one record, also when it found nothing.
-        assert result["records"][0].get("rows", True), (name, result)
-    return list(calls)
+class Binary:
+    """What nm, objdump and the file itself say about a program, at the addresses that Ghidra gives it."""
+
+    def __init__(self, path, base=0):
+        self.path, self.base, self.data = path, base, path.read_bytes()
+        rows = [line.split() for line in run("nm", str(path)).splitlines()]
+        self.symbols = {row[2]: int(row[0], 16) + base for row in rows if len(row) == 3}
+        self.sections = {row[1]: [int(value, 16) for value in row[2:6]] for row in (
+            line.split() for line in run("objdump", "-h", "-w", str(path)).splitlines()) if row and row[0].isdigit()}
+        self.code = run("objdump", "-d", "--no-show-raw-insn", str(path)).splitlines()
+
+    def address(self, name):
+        return f"{self.symbols[name]:08x}"
+
+    def function(self, name):
+        return "function:" + self.address(name)
+
+    def lines(self, function, text):
+        """Return the addresses of the instructions of one function with this text."""
+        start = next(at for at, line in enumerate(self.code) if line.endswith(f"<{function}>:"))
+        body = self.code[start + 1:self.code.index("", start) if "" in self.code[start:] else None]
+        return [f"{int(line.split(':')[0], 16) + self.base:08x}" for line in body if text in line]
+
+    def text(self, text):
+        """Return the address of a string constant."""
+        size, start, _, offset = self.sections[".rodata"]
+        return f"{self.data.index(text.encode(), offset, offset + size) - offset + start + self.base:08x}"
+
+
+def every_tool(connect, repository, paths, revisions, binaries):
+    """Call each tool that the server offers, and compare what it says with the source and the compiled programs.
+
+    The two programs are station and libsensor.so of tests/fixtures/ghidra-server. Both are open all the time, so
+    an answer about the wrong one shows.
+    """
+    client = connect()
+    station, library = Binary(binaries / "station"), Binary(binaries / "libsensor.so", 0x100000)
+    first, second = (client.open(repository, path, revision) for path, revision in zip(paths, revisions))
+    handles = [first, second]
+    one, two, both = {"program_id": first}, {"program_id": second}, {"program_ids": [first, second]}
+    called = set()
+
+    def ask(tool, **arguments):
+        called.add(tool)
+        result = client(tool, **arguments)
+        assert result["status"] == "ok", (tool, arguments, result)
+        record = result["records"][0] if result["records"] else {}
+        if result["source"] is not None:
+            same(result["source"]["program_path"], paths[handles.index(arguments["program_id"])])
+        # A research tool repeats the question that it understood.
+        assert record.get("query", arguments) == arguments, (tool, arguments, record["query"])
+        return result["records"]
+
+    def rows(tool, *keys, **arguments):
+        return [tuple(row.get(key) for key in keys) for row in ask(tool, **arguments)[0]["rows"]]
+
+    def same(found, expected):
+        assert found == expected, f"found    {found}\nexpected {expected}"
+
+    def listed(tool, **arguments):
+        found, at = [], 0
+        while at is not None:
+            result = client(tool, **arguments, offset=at, limit=20)
+            called.add(tool)
+            assert result["status"] == "ok" and result["page"]["offset"] == at, result
+            found, at = found + result["records"], result["page"]["next_offset"]
+        same(len(found), result["page"]["total"])
+        return found
+
+    folder = paths[0].rpartition("/")[0]
+    same([row["repository"] for row in ask("repositories")], [repository])
+    same({(row["path"], row["revision"]) for row in ask("browse", repository=repository, path=folder)},
+         set(zip(paths, revisions)))
+    same([(row["program_id"], row["program_path"], row["revision"]) for row in ask("programs")],
+         [(first, paths[0], revisions[0]), (second, paths[1], revisions[1])])
+    for handle, binary, names in ((one, station, ("main", "poll_sensor", "report_failure", "_start")),
+                                  (two, library, ("in_range", "sensor_read", "_init"))):
+        found = {row["name"]: row["address"] for row in listed("functions", **handle) if not row["is_thunk"]}
+        same({name: found.get(name) for name in names}, {name: binary.address(name) for name in names})
+    same([(row["address"], row["type"], row["size"], row["block"]) for row in listed("defined_data", **one)
+          if row["label"] == "g_station"], [(station.address("g_station"), "station_config", 56, ".data")])
+    assert "g_station" not in [row["label"] for row in listed("defined_data", **two)]
+    same([(row["offset"], row["size"], row["name"]) for row in ask("struct_layout", **one, name="station_config")[0]["fields"]],
+         [(0, 4, "magic"), (4, 24, "indoor"), (28, 24, "outdoor"), (52, 4, "interval_seconds")])
+    same([(row["offset"], row["size"], row["name"]) for row in ask("struct_layout", **two, name="sensor_config")[0]["fields"]],
+         [(0, 16, "name"), (16, 4, "channel"), (20, 4, "retries")])
+
+    for handle, binary, name, base in ((one, station, "station", 0x400000), (two, library, "libsensor.so", 0x100000)):
+        row, = ask("program_info", **handle)[0]["rows"]
+        size, start = binary.sections[".text"][:2]
+        text, = (part for part in row["segments"] if part["name"] == ".text")
+        same((row["program"], row["image_base"], text["start"], text["size"]),
+             (name, f"{base:08x}", f"{start + binary.base:08x}", size))
+    same(rows("find_function", "program", "id", **both, query="in_range", mode="exact"),
+         [("libsensor.so", library.function("in_range"))])
+    same(rows("find_function", "program", "id", **both, query="_init", mode="exact"),
+         [("station", station.function("_init")), ("libsensor.so", library.function("_init"))])
+
+    # Two modules with names that say nothing, in an order that is not the one of the frames.
+    modules = [{"name": "b", **two, "load_base": "0x7f0000000000"}, {"name": "a", **one}]
+    inside, lines = station.lines("poll_sensor", "sensor_read")[0], library.lines("sensor_read", "0x2a7")[0]
+    loaded = 0x7f0000000000 + int(lines, 16) - library.base
+    frames = [{"module": "a", "address": f"0x{inside}"}, {"module": "b", "offset": f"{int(lines, 16) - library.base:x}"},
+              {"module": "b", "address": f"0x{loaded:x}", "kind": "fault"}, {"module": "a", "offset": "1000", "kind": "fault"}]
+    offset = f"0x{int(lines, 16) - library.symbols['sensor_read']:x}"
+    same(sorted(rows("at_address", "frame", "program", "id", "function_offset", modules=modules, frames=frames)),
+         [(0, "station", station.function("poll_sensor"), f"0x{int(inside, 16) - station.symbols['poll_sensor']:x}"),
+          (1, "libsensor.so", library.function("sensor_read"), offset),
+          (2, "libsensor.so", library.function("sensor_read"), offset),
+          (3, "station", station.function("_init"), "0x0")])
+
+    row, = ask("read_function", **one, functions=["poll_sensor"])[0]["rows"]
+    same((row["id"], row["size"], row["comment"], [caller["name"] for caller in row["callers"]]),
+         (station.function("poll_sensor"), station.symbols["main"] - station.symbols["poll_sensor"],
+          "Reviewed on the server", ["main"]))
+    assert "sensor_read(config,&celsius)" in row["c"]["text"], row
+    assert "0x2a7" in ask("read_function", **two, functions=["sensor_read"])[0]["rows"][0]["c"]["text"]
+    poll = station.lines("main", "<poll_sensor>")
+    same(rows("calls", "caller_id", "callee_id", "site_count", **one, function="main", direction="callees"),
+         [(station.function("main"), station.function("poll_sensor"), len(poll))])
+    # From one program into the other.
+    same(rows("calls", "program", "caller_id", "callee_id", **one, function="main", direction="callees", reach="in_range"),
+         [("station", station.function("main"), station.function("poll_sensor")),
+          ("station", station.function("poll_sensor"), library.function("sensor_read")),
+          ("libsensor.so", library.function("sensor_read"), library.function("in_range"))])
+    magic, = station.lines("main", "0x57a71011")
+    used = rows("references", "from", "kind", "offset", "function", **one, target="g_station")
+    same([(kind, offset, function) for _, kind, offset, function in used],
+         [("read", None, "main"), ("address", 4, "main"), ("address", 28, "main")])
+    same(used[0][0], magic)
+    message = "station: %s sensor gave no reading (code %d)\n"
+    row, = ask("find_string", **both, query="station: outdoor sensor gave no reading (code 679)", mode="line")[0]["rows"]
+    same((row["program"], row["id"], row["text"], [user["name"] for user in row["users"]]),
+         ("station", "string:" + station.text(message), message, ["report_failure"]))
+    same(rows("find_global", "program", "id", "type", "size", **both, query="g_station"),
+         [("station", "global:" + station.address("g_station"), "station_config", 56)])
+    start = station.symbols["g_station"]
+    same(rows("find_field", "program", "path", "offset", "address", **both, query="retries"),
+         [("station", "g_station.indoor.retries", 24, f"{start + 24:08x}"),
+          ("station", "g_station.outdoor.retries", 48, f"{start + 48:08x}"), ("libsensor.so", "sensor_config.retries", 20, None)])
+    same(rows("find_type", "program", "name", "size", **both, query="sensor_config"),
+         [("station", "sensor_config", 24), ("libsensor.so", "sensor_config", 24)])
+    same(rows("find_type", "program", "name", "size", **both, query="station_config"), [("station", "station_config", 56)])
+    same(rows("find_number", "address", "function", **two, value="679"), [(lines, "sensor_read")])
+    same(rows("find_number", "address", "function", **one, value="679"), [])
+    same(rows("read_data", "path", "value", **one, target="g_station.outdoor"),
+         [("g_station.outdoor.name", "outdoor"), ("g_station.outdoor.channel", "9"), ("g_station.outdoor.retries", "5")])
+    same(rows("field_accesses", "function", "kind", "sites", **one, field="g_station.magic"), [("main", "read", [magic])])
+    same(rows("field_accesses", "function", "kind", **two, field="sensor_config.channel"), [("sensor_read", "read")])
+
+    # Each way to name a program: one that does not exist, one of another client, and no name at all.
+    alone = connect()
+    alone.open(repository, paths[0], revisions[0])
+    for tool, more, name in (
+            ("functions", {"offset": 0, "limit": 5}, lambda handle: {"program_id": handle}),
+            ("read_function", {"functions": ["main"]}, lambda handle: {"program_id": handle}),
+            ("find_function", {"query": "main"}, lambda handle: {"program_ids": [first, handle]}),
+            ("at_address", {"frames": [{"module": "a", "offset": "1000"}]},
+             lambda handle: {"modules": [{"name": "a", **one}, {"name": "b", "program_id": handle}]}),
+            ("close_program", {}, lambda handle: {"program_id": handle})):
+        for handle, code in (("nothing", "UNKNOWN_PROGRAM"), (second, "UNKNOWN_PROGRAM"), (7, "INVALID_ARGUMENT")):
+            result = alone(tool, **more, **name(handle))
+            assert result["status"] == "error" and result["error"]["code"] == code and not result["records"], (tool, handle, result)
+    for change, code in (({"revision": 1}, "REVISION_MISMATCH"), ({"revision": 99}, "REVISION_MISMATCH"), ({"program_path": folder + "/none"}, "PATH_NOT_FOUND"),
+                         ({"program_path": "/none/station"}, "PATH_NOT_FOUND"), ({"program_path": folder}, "NOT_A_PROGRAM"),
+                         ({"repository": "None"}, "REPOSITORY_NOT_FOUND"), ({"revision": "2"}, "INVALID_ARGUMENT")):
+        result = connect()("open_program", **{"repository": repository, "program_path": paths[0], "revision": 2, **change})
+        assert result["status"] == "error" and result["error"]["code"] == code, (change, result)
+
+    same(ask("close_program", **one), [{"program_id": first}])
+    same([row["program_id"] for row in ask("programs")], [second])
+    called.add("open_program")
+    offered = {tool["name"] for tool in client.request("tools/list", {})["tools"]}
+    assert offered == called, f"no check here for {offered ^ called}"
+    return sorted(called)
 
 
 def main():
@@ -82,6 +230,7 @@ def main():
     for name in ("url", "container", "repository", "restart-server"):
         parser.add_argument(f"--{name}", required=True)
     parser.add_argument("--token-file", required=True, type=Path)
+    parser.add_argument("--binaries", required=True, type=Path, help="folder with the two compiled programs")
     parser.add_argument("programs", nargs=2, metavar="PATH:REVISION")
     args = parser.parse_args()
     token = args.token_file.read_text().strip()
@@ -99,8 +248,8 @@ def main():
     foreign = ask(clients[0], handles[1])
     assert foreign["error"] == {"code": "UNKNOWN_PROGRAM", "session": "open"}, foreign
     print("PASS two clients at once, each with its own program")
-    names = every_tool(Client(args.url, token), args.repository, *selections[0])
-    print(f"PASS each of the {len(names)} tools: {', '.join(names)}")
+    names = every_tool(lambda: Client(args.url, token), args.repository, *zip(*selections), args.binaries)
+    print(f"PASS the content of each of the {len(names)} tools: {', '.join(names)}")
 
     def processes(text):
         rows = run("docker", "top", args.container, "-eo", "pid,args").splitlines()[1:]
