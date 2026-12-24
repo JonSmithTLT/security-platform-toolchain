@@ -11,7 +11,7 @@ from test_trace_bench import repository_files
 
 ROOT = Path(__file__).resolve().parents[1]
 RETIRED = ("c-cpp-analysis", "codeql", "corpus-tools", "coverage-tools", "crash-triage", "dependency-review", "diff-impact", "eval-runner", "fuzzing",
-           "ghidra-base", "ghidra-exporter", "ghidra-mcp", "gitnexus", "harness-builder", "intel-ingest",
+           "ghidra-base", "ghidra-exporter", "ghidra-mcp", "gitnexus", "harness-builder", "intel-ingest", "protocol-fuzzing",
            "python-runtime", "python-wheelhouse-py312", "rag-indexer", "re-lightweight", "replay-runner", "result-normalizers", "schema-validator",
            "semgrep", "symbolic", "yara")
 NAME = rf"(?:{'|'.join(RETIRED)})(?![\w-])"
@@ -19,7 +19,7 @@ USES = re.compile("|".join((
     rf"spt-{NAME}",                                       # image reference
     rf"(?<![\w-])(?:run-{NAME}(?!-)|run-replay|manage-corpus|triage-crash|hash-crash|reproduce-crash|"
     r"run-(?:afl|libfuzzer|honggfuzz)|collect-crashes|(?:build|generate|package|smoke|validate)-harness|"
-    r"symbolize-stack|emit-triage-report|parse-(?:asan|msan|tsan|ubsan|valgrind))(?![\w-])",  # image command
+    r"symbolize-stack|run-boofuzz(?!\.db)|capture-pcap|replay-boofuzz-case|emit-protocol-report|emit-triage-report|parse-(?:asan|msan|tsan|ubsan|valgrind))(?![\w-])",  # image command
     rf"images/{NAME}/(?:Dockerfile(?!\.(?:reader|rocky8))|run-)",                # recipe or launcher
     r"images/(?:codeql|python-runtime|corpus-tools|coverage-tools|crash-triage|dependency-review|ghidra-base|ghidra-exporter|gitnexus|re-lightweight|replay-runner|semgrep|symbolic|yara)(?![\w-])",  # these folders are gone
     rf"\bimage ['\"\\]*{NAME}",                           # $(image NAME) in the smoke driver
@@ -33,7 +33,17 @@ USES = re.compile("|".join((
     rf"\bcompose\b.*\b(?:run|up|build)\b.* {NAME}",       # Compose command
     rf"^\s*\"{NAME}\|",                                   # tool version probe
     rf"\b(?:IMAGES|img in)\b.*(?<![\w-]){NAME}",          # image list
+    r"spt-base(?![\w-])|images/base/(?:Dockerfile(?!\.)|\*\*)|\$\(image ['\"\\]*base(?![\w-])",  # the Ubuntu base
+    r"(?<![\w-])(?:start|stop)-target(?![\w-])|images/protocol-fuzzing/[\w-]+\.(?:sh|py)|pipelines/protocol-fuzzing\.yaml",
+    r"(?:\bmake|\$\(MAKE\))(?: (?:-\S+|\w+=\S*))* base(?![\w-])",
+    r"\bcompose\b.*\b(?:run|up|build)\b(?: -\S+)* base(?![\w-])",
+    r"\b(?:IMAGES\s*[:+?]?=|(?:img|image) in\b).*(?<![\w-])base(?![\w-])",
 )))
+# "base" is a common word, so a bare one counts only in these two files.
+BASE = {
+    "Makefile": re.compile(r"^\.PHONY:.*(?<![\w-])base(?![\w-])|^base:|^[\w-]+:(?: [\w-]+)* base(?![\w-])"),
+    "docker-compose.yml": re.compile(r"^  base:|^\s*depends_on:.*(?<![\w-])base(?![\w-])|^\s*- ['\"]?base['\"]?\s*$"),
+}
 # These files tell readers of an old version what replaced an image.
 HISTORY = re.compile(r"MIGRATING-1\.0\.md|RELEASE_NOTES_.*\.md")
 # Redirects and the guides of the new jobs may name an old command in a paragraph that calls it retired.
@@ -60,7 +70,8 @@ def uses(path, text):
     for block in blocks:
         if path in REDIRECTS and re.search(r"\b(?:retired|removed)\b", block, re.I):
             continue
-        found += [line.strip() for line in re.sub(r"\\\r?\n\s*", " ", block).splitlines() if USES.search(line)]
+        found += [line.strip() for line in re.sub(r"\\\r?\n\s*", " ", block).splitlines()
+                  if USES.search(line) or (path in BASE and BASE[path].search(line))]
     return found
 
 
@@ -107,8 +118,30 @@ def test_no_tracked_file_builds_or_runs_a_retired_image():
     ("examples/x.sh", "FUZZ_ENGINE=afl run-fuzzing\n"),
     ("examples/x.sh", "docker run spt run-libfuzzer\n"),
     ("README.md", "docker run --rm registry.internal/spt-fuzzing:latest\n"),
-    ("Makefile", "IMAGES := base fuzzing protocol-fuzzing\n"),
+    ("Makefile", "IMAGES := tools-base fuzzing scanners\n"),
     ("Makefile", "IMAGES := base image-scanner yara\n"),
+    ("Makefile", "IMAGES := tools-base protocol-fuzzing\n"),
+    ("examples/x.sh", "docker run spt-protocol-fuzzing capture-pcap\n"),
+    ("examples/x.sh", "docker run spt replay-boofuzz-case case.bin\n"),
+    ("ci.yml", "- images/protocol-fuzzing/Dockerfile\n"),
+    ("Dockerfile", "ARG BASE_IMAGE=registry.internal/spt-base:latest\n"),
+    ("x.sh", "docker build -f images/base/Dockerfile .\n"),
+    ("Makefile", "IMAGES := base tools-base\n"),
+    ("Makefile", "scanners: base ## Build it\n"),
+    ("Makefile", ".PHONY: base search\n"),
+    ("Makefile", "\t$(MAKE) base\n"),
+    ("README.md", "make TAG=1 base\n"),
+    ("README.md", "docker compose build base\n"),
+    ("README.md", "docker compose run --rm base\n"),
+    ("docker-compose.yml", "    depends_on: [base]\n"),
+    ("docker-compose.yml", "    depends_on:\n      - base\n"),
+    ("examples/x.sh", 'docker run "$(image base)"\n'),
+    ("examples/x.sh", "for image in base search; do\n"),
+    ("ci.yml", "- images/base/**\n"),
+    ("examples/x.sh", "docker run spt start-target\n"),
+    ("ci.yml", "- images/protocol-fuzzing/toy-target.py\n"),
+    ("Makefile", "PLAYBOOKS := examples/pipelines/protocol-fuzzing.yaml\n"),
+    ("docker-compose.yml", "services:\n  base:\n    image: x\n"),
     ("Makefile", "symbolic: tools-base ## Build it\n"),
     ("README.md", "docker run --rm registry.internal/spt-semgrep:latest\n"),
     ("ci.yml", "- images/codeql/**\n"),
@@ -138,8 +171,17 @@ def test_the_check_sees_each_kind_of_use(path, text):
     "- images/fuzzing/Dockerfile.rocky8",
     "- images/c-cpp-analysis/Dockerfile.rocky8",
     "- images/harness-builder/templates/**",
-    "docker run spt-protocol-fuzzing run-protocol-fuzzing",
-    "IMAGES := base protocol-fuzzing",
+    "docker run spt-qa-protocol run",
+    "docker build -t spt-base-rocky8 -f images/base/Dockerfile.rocky8 .",
+    "docker run spt-tools-base:latest",
+    "make tools-base",
+    "  base: 4",
+    "Warning: the base is old",
+    "make sure that the base image is current",
+    "It gives the image base, the processor and the counts",
+    "IMAGES are built on a base layer",
+    "- images/protocol-fuzzing/Dockerfile.rocky8",
+    "results/protocol-fuzzing/normalized/protocol-campaign.json",
     "results/fuzzing/normalized/crashes.json",
     "--input examples/normalizer-fixtures/semgrep/raw/semgrep.json",
     "https://github.com/bethington/ghidra-mcp",

@@ -34,6 +34,7 @@
         "occurrences": { "type": "integer", "minimum": 1, "description": "How often the log reports this error." },
         "top_frame": { "type": "string" },
         "source_location": { "type": "string" },
+        "requested_bytes": { "type": ["integer", "null"], "description": "How much memory a huge-allocation report says the program asked for at once. null for other reports, and if it is not known." },
         "frame_start": { "type": "integer", "minimum": 0, "description": "The index in frames of the first frame of this report." },
         "frame_count": { "type": "integer", "minimum": 0 },
         "crash_key": { "$ref": "#/definitions/crash_key" },

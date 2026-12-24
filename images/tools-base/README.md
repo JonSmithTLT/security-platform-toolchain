@@ -4,8 +4,8 @@ To build on this image, start with [its page](../../docs/images/tools-base.md). 
 the reference for its recipe.
 
 Rocky Linux 8.10 base for the tool images. It has the same commands, shared
-files, user and entrypoint as [`base`](../base/README.md), which is Ubuntu.
-Images move to it one at a time by using it as their `BASE_IMAGE`.
+files, user and entrypoint as the retired Ubuntu image `base`. Images use it
+as their `BASE_IMAGE`.
 
 ## Contents
 
@@ -24,7 +24,7 @@ Images move to it one at a time by using it as their `BASE_IMAGE`.
 | `/opt/spt/tools-base-rpms.txt` | Every installed RPM |
 | `/opt/spt/tools-base-repos.txt` | The repositories that dnf used |
 
-Unlike `base`, it does not have `wget` or `unzip`. An image that needs another
+Unlike the old base, it does not have `wget` or `unzip`. An image that needs another
 package installs it with `dnf`.
 
 Rocky's Python leaves `/usr/local` out of its path when it runs with `-I`, so

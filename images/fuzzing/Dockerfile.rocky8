@@ -117,6 +117,12 @@ RUN --mount=type=bind,from=site-repos,target=/run/site-repos \
     && chmod 0644 /opt/spt/afl/commit.txt /opt/spt/afl-version.txt /opt/spt/qa-native-rpms.txt /opt/spt/qa-native-repos.txt
 
 COPY --from=app /opt/spt/ /opt/spt/
+# The library that ends a target when it asks for too much memory at once (qa-native fuzz --max-allocation-mb).
+# Without symbols (-s), a stack names the library itself. crash_report.py knows it by its name.
+RUN --mount=type=bind,source=images/fuzzing/malloc-limit.c,target=/tmp/malloc-limit.c \
+    mkdir -m 0755 /opt/spt/lib \
+    && gcc -O2 -Wall -Wextra -Werror -shared -fPIC -s -o /opt/spt/lib/spt-malloc-limit.so /tmp/malloc-limit.c -ldl \
+    && chmod 0755 /opt/spt/lib/spt-malloc-limit.so
 
 WORKDIR /opt/spt
 ENV HOME=/tmp/spt \

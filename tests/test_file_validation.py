@@ -212,7 +212,7 @@ def test_expected_failure_is_explicit(tmp_path, installed):
     assert accepted["producer_status"] == "failure" and accepted["receipt_checked"] is False
 
 
-@pytest.mark.parametrize("name", ["secrets", "osv-scanner", "normalizers", "protocol-fuzzing"])
+@pytest.mark.parametrize("name", ["secrets", "osv-scanner", "normalizers", "re-lightweight"])
 def test_fixture_specific_coverage(tmp_path, installed, name):
     root = tmp_path / "incoming"
     job_id = f"functional-{name}"

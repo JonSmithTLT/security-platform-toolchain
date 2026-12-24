@@ -72,7 +72,7 @@ security-platform-toolchain/
 │   └── tool-result.schema.json
 │
 ├── images/                     # one sub-directory per tool image
-│   ├── base/                   # Ubuntu 24.04 base layer + shared scripts
+│   ├── base/                   # recipe of the Rocky Linux 8 base of the Ghidra reader
 │   ├── tools-base/             # Rocky Linux 8.10 base layer + shared scripts
 │   ├── search/                 # search servers for agents, always running
 │   ├── schema-validator/       # worker that checks reports, used by the validate file job (image retired)
@@ -80,7 +80,7 @@ security-platform-toolchain/
 │   ├── c-cpp-analysis/         # recipe of the Rocky Linux 8 native-rocky8 image
 │   ├── harness-builder/        # harness templates (image retired)
 │   ├── fuzzing/                # recipe of the Rocky Linux 8 qa-native image
-│   ├── protocol-fuzzing/       # boofuzz protocol/session fuzzing
+│   ├── protocol-fuzzing/       # recipe of the Rocky Linux 8 qa-protocol image
 │   ├── scanners/               # one image with the four checks below
 │   ├── sbom/                   # run-sbom: Syft (CycloneDX / SPDX)
 │   ├── osv-scanner/            # run-osv-scanner: OSV dependency scanning
@@ -426,18 +426,16 @@ The example uses a local folder and requires no running service.
 
 ## Planned image phases
 
-The images have first-pass implementations so
-they can travel in the offline bundle and run useful offline workflows. They
-should be deepened in this order:
-
-1. `protocol-fuzzing`
-2. `scanners`
+The images have first-pass implementations so they can travel in the offline
+bundle and run useful offline workflows. `scanners` is the next one to deepen.
 
 File jobs replace the retired `result-normalizers`, `intel-ingest`,
 `rag-indexer`, `diff-impact`, `eval-runner`, `schema-validator`,
 `dependency-review` and `re-lightweight` images. The
 [`qa-native` image](docs/tasks/qa-rocky8.md) replaces the retired
 `fuzzing`, `crash-triage`, `replay-runner` and `corpus-tools` images, the
+[`qa-protocol` image](docs/tasks/qa-rocky8.md#protocol-qa-qa-protocol) the
+retired `protocol-fuzzing` image, the
 [`native-rocky8` image](docs/tasks/native-ci.md) the retired `c-cpp-analysis`,
 `coverage-tools` and `harness-builder` images, and the
 [`ghidra-reader` image](docs/tasks/ghidra-reader.md) the retired
@@ -460,12 +458,12 @@ The candidate is opt-in and leaves the standard bundle unchanged.
 |-------|----------------|
 | [`native-rocky8`](docs/tasks/native-ci.md), `package-fixture` | Build, smoke, and package unit-test harnesses. |
 | [`qa-native`](docs/tasks/qa-rocky8.md), `fuzz` | Run coverage-guided compiled/in-process harness fuzzing with AFL++ and libFuzzer. |
-| `protocol-fuzzing` | Run boofuzz/network/session fuzzing and capture failing protocol cases. |
+| [`qa-protocol`](docs/tasks/qa-rocky8.md#protocol-qa-qa-protocol), `run` and `replay` | Run boofuzz/network/session fuzzing and capture and replay failing protocol cases. |
 | `qa-native`, `triage-log` | Explain, deduplicate, symbolize, classify, and reproduce crash evidence. |
 | `qa-native`, `fixtures` | Minimize, merge, deduplicate and summarize corpora. |
-| `qa-native`, `replay` | Replay known crashes/tests/regression cases and classify them as `fixed` (did not crash this time), `still_repro`, or `environment_error`. |
+| `qa-native`, `replay` | Replay known crashes/tests/regression cases and classify them as `not_reproduced` (did not crash this time), `still_repro`, or `environment_error`. |
 
-`qa-native` is a Rocky Linux 8 image. `make build-all` does not build it.
+`make build-all` does not build these images.
 
 ---
 
@@ -478,7 +476,7 @@ For an offline batch task using the shared base, follow these steps.
 
 1. Add a new image directory under `images/<name>/`.
 2. Include a `Dockerfile` that accepts `ARG BASE_IMAGE` and inherits
-   `FROM ${BASE_IMAGE}`.
+   `FROM ${BASE_IMAGE}`. Use [`tools-base`](images/tools-base/README.md).
 3. Add a `run-<name>.sh` wrapper that sources `/usr/local/lib/spt/logging.sh`
    and calls `emit-job-report` at the end.
 4. Ensure the wrapper can run with Docker `--network none`.

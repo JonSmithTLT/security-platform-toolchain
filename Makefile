@@ -5,14 +5,13 @@
 
 REGISTRY   ?= registry.internal/security-platform
 TAG        ?= latest
-BASE_IMAGE ?= $(REGISTRY)/spt-base:$(TAG)
 TOOLS_BASE_IMAGE ?= $(REGISTRY)/spt-tools-base:$(TAG)
 # A folder with the site's .repo files, for the images that install Rocky packages. Empty: the public mirrors.
 SITE_REPOS ?=
 SITE_REPOS_ARG = $(if $(SITE_REPOS),--build-context site-repos="$(SITE_REPOS)")
 # The core-python wheels for the search image. "make search" fetches them when this folder does not exist.
 SEARCH_WHEELS ?= data-bundles/sources/python-wheels/search/core-python
-IMAGES     := base tools-base frontend-node-toolchain search protocol-fuzzing scanners
+IMAGES     := tools-base frontend-node-toolchain search scanners
 TARGET_REGISTRY ?= $(REGISTRY)
 SOURCE_REGISTRY ?= $(REGISTRY)
 INCLUDE_GITHUB_ADVISORY_DB ?= 0
@@ -105,7 +104,7 @@ COSIGN_KEY          ?=
 REQUIRE_IMAGE_SIGNATURES ?= 0
 TOOL_CATALOG_OUT ?= artifacts/tool-catalog
 PIPELINE_FILE ?= examples/pipelines/pipeline-smoke.yaml
-PIPELINE_PLAYBOOKS := examples/pipelines/protocol-fuzzing.yaml examples/pipelines/qa-native-rocky8.yaml
+PIPELINE_PLAYBOOKS := examples/pipelines/qa-native-rocky8.yaml examples/pipelines/qa-protocol-rocky8.yaml
 PLATFORM_HANDOFF_DIR ?= artifacts/platform-handoff
 PLATFORM_HANDOFF_TAR ?= $(PLATFORM_HANDOFF_DIR)/spt-platform-handoff-$(TAG).tar
 ALLOW_EGRESS_AUDIT_FINDINGS ?= 0
@@ -162,9 +161,6 @@ build-report: ## Build images serially and write per-image timing/size metrics
 registry-cache-build: ## Build all images with BuildKit registry cache export/import
 	@$(MAKE) build-all REGISTRY_CACHE=1
 
-base: ## Build spt-base
-	$(DOCKER_BUILD) -t $(REGISTRY)/spt-base:$(TAG) -f images/base/Dockerfile .
-
 tools-base: ## Build spt-tools-base (Rocky Linux 8)
 	$(DOCKER_BUILD) $(SITE_REPOS_ARG) -t $(REGISTRY)/spt-tools-base:$(TAG) -f images/tools-base/Dockerfile .
 
@@ -176,9 +172,6 @@ search: tools-base ## Build spt-search (search servers for agents, Rocky Linux 8
 	fi
 	$(DOCKER_BUILD) --build-arg BASE_IMAGE=$(TOOLS_BASE_IMAGE) --build-context wheels="$(SEARCH_WHEELS)" \
 	    -t $(REGISTRY)/spt-search:$(TAG) -f images/search/Dockerfile .
-
-protocol-fuzzing: base ## Build spt-protocol-fuzzing
-	$(DOCKER_BUILD) --build-arg BASE_IMAGE=$(BASE_IMAGE) -t $(REGISTRY)/spt-protocol-fuzzing:$(TAG) -f images/protocol-fuzzing/Dockerfile .
 
 scanners: tools-base ## Build spt-scanners (Gitleaks, OSV Scanner, Grype and Syft)
 	$(DOCKER_BUILD) --build-arg BASE_IMAGE=$(TOOLS_BASE_IMAGE) -t $(REGISTRY)/spt-scanners:$(TAG) -f images/scanners/Dockerfile .

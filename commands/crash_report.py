@@ -71,9 +71,14 @@ LOC_RE = re.compile(r"(?<!\S)(\S+:\d+:\d+|\S+:\d+)")
 SIGNAL_RE = re.compile(r"\b(SIGSEGV|SIGABRT|SIGILL|SIGFPE|SIGBUS|SIGTRAP|SIGTERM|SIGKILL)\b")
 HEADER_RE = re.compile(r"(ERROR|WARNING): ?(\w*Sanitizer|libFuzzer)\b(:?) ?(.*)")
 SUMMARY_RE = re.compile(r"SUMMARY: (\w*Sanitizer|libFuzzer): (.*)")
-# GCC 8's sanitizers have no "ERROR:" line for a malloc() that they refuse. The stack follows. Newer ones say why they
-# refuse it, for example "requested allocation size 0x... exceeds maximum supported size", so their kinds differ.
+# GCC 8's sanitizers have no "ERROR:" line for a malloc() that they refuse. The stack follows. A line before it gives the
+# size, but not for calloc().
 REFUSED_RE = re.compile(r"==\d+==(\w*Sanitizer)'s (allocator is terminating the process instead of returning 0)$")
+NOT_ALLOCATED_RE = re.compile(r"WARNING: \w*Sanitizer failed to allocate 0x([0-9a-f]{1,16}) bytes")
+# What images/fuzzing/malloc-limit.c prints when the program asks for more than the limit of the job.
+OVER_LIMIT_RE = re.compile(r"==\d+==SPT: (huge allocation) of (\d{1,20}) bytes, the limit is \d{1,20} bytes$")
+# The size in the words of newer sanitizers and of libFuzzer.
+ASKED_RE = re.compile(r"(?:requested allocation size |trying to allocate |malloc\()(?:0x([0-9a-f]{1,16})|(\d{1,20}))(?![0-9a-fx])")
 DEADLY_RE = re.compile(r"\b(\w*Sanitizer):DEADLYSIGNAL")
 UBSAN_MARK = ": runtime error: "
 VALGRIND_RE = re.compile(r"==\d+== ?(.*)")
@@ -104,6 +109,13 @@ TOOLS = {
 }
 SANITIZERS = set(TOOLS.values()) - {"libfuzzer"}
 
+# A program that asks for a huge amount of memory at once, for example because an input holds a huge length.
+HUGE_ALLOCATION = "huge-allocation"
+
+# A program that has used up its memory in small pieces also ends at a request, but not because of the size of that one.
+OUT_OF_MEMORY, SMALL_REQUEST = "out-of-memory", 16 << 20
+OUT_OF_MEMORY_RE = re.compile(r"^(?:out of memory: allocator is trying|allocator is terminating the process)")
+
 # One word for each kind of failure, so that a fuzz log and a replay log of one bug agree. First match wins.
 KINDS = tuple(
     (re.compile(pattern), kind)
@@ -133,7 +145,8 @@ KINDS = tuple(
         (r"misaligned address", "misaligned"),
         (r"^Invalid (?:read|write) of size|^Jump to the invalid address", "invalid-access"),
         (r"^timeout after ", "timeout"),
-        (r"^allocator is terminating the process", "allocation-refused"),
+        (r"^huge allocation|^allocator is terminating the process|^requested allocation size", HUGE_ALLOCATION),
+        (r"^allocation-size-too-big|^out of memory: allocator is trying|^out-of-memory \(malloc\(", HUGE_ALLOCATION),
     )
 )
 # Of the other kinds, one tool's words can stand for a failure that another tool names exactly.
@@ -150,6 +163,13 @@ def kind_of(text: str) -> str:
     text = re.split(r" on (?:unknown )?address|: | \(", text, maxsplit=1)[0].lower()
     text = re.sub(r"(?<![\w-])-?\d[\w.+-]*", " ", text)
     return re.sub(r"[^a-z]+", "-", text).strip("-")[:60].strip("-") or "unknown"
+
+
+def _asked_bytes(match: re.Match[str] | None) -> int | None:
+    """The size that ASKED_RE found."""
+    if match is None:
+        return None
+    return int(match[1], 16) if match[1] else int(match[2])
 
 
 # What UBSan says about the errors that have no kind above.
@@ -413,7 +433,7 @@ _LIBC_MODULE = re.compile(
     r"(?:^|/)(?:libc|libpthread|librt|libm|libdl|ld|ld-linux[\w-]*)(?:-[\d.]+)?\.so|\[vdso\]|linux-vdso"
 )
 _RUNTIME_MODULE = re.compile(
-    r"(?:^|/)(?:lib(?:(?:hw)?asan|[tlm]san|ubsan|clang_rt\.[\w-]+|stdc\+\+|c\+\+(?:abi)?|gcc_s|unwind)\.so|vgpreload_)"
+    r"(?:^|/)(?:lib(?:(?:hw)?asan|[tlm]san|ubsan|clang_rt\.[\w-]+|stdc\+\+|c\+\+(?:abi)?|gcc_s|unwind)\.so|vgpreload_|spt-malloc-limit\.so)"
     r"|^<unknown module>$"
 )
 _RUNTIME_PLACE = re.compile(
@@ -472,8 +492,10 @@ _START_UP = re.compile(
 _THREAD_START = {"start_thread": "pthread_create", "clone": "clone", "clone3": "clone3"}
 _ENTRY_NAMES = {"main", "LLVMFuzzerTestOneInput"}
 _ABORT_NAMES = {"raise", "gsignal", "abort", "__GI_raise", "__GI_abort", "pthread_kill", "__pthread_kill_implementation"}
-# A sanitizer that ends the program after its own report, because of -fno-sanitize-recover.
-_SANITIZER_END = re.compile(r"\b__sanitizer::(?:Die|Abort) ?\(|\b__ubsan_handle_\w+_abort\b|/libubsan\.so")
+# A sanitizer that ends the program after its own report, because of -fno-sanitize-recover, or SPT's allocation limit.
+_SANITIZER_END = re.compile(
+    r"\b__sanitizer::(?:Die|Abort) ?\(|\b__ubsan_handle_\w+_abort\b|/libubsan\.so|/spt-malloc-limit\.so"
+)
 
 
 def _has_source(frame: Frame) -> bool:
@@ -657,6 +679,7 @@ class Event:
     frame_start: int = 0
     frame_count: int = 0
     thread: str = ""  # gdb: the thread that got the signal
+    asked: int | None = None  # of a huge allocation: how many bytes
     stacks: list[tuple[str, list[str]]] = field(default_factory=list)
 
     def crash_stacks(self) -> list[list[str]]:
@@ -688,6 +711,8 @@ class Event:
 
     def report_kind(self) -> str:
         kind = kind_of(self.text)
+        if self.asked is not None and self.asked < SMALL_REQUEST and OUT_OF_MEMORY_RE.match(self.text):
+            return OUT_OF_MEMORY
         stacks = self.crash_stacks()
         if kind == "deadly-signal" and stacks:
             # libFuzzer does not name the signal, but abort() is on the stack.
@@ -755,6 +780,7 @@ class _Reader:
         self._heading: tuple[int, str] | None = None
         self._settled = True
         self._skip = False
+        self._asked: int | None = None  # the size in the last line that says that memory could not be allocated
 
     def _start(self, event: Event, label: str = "crash") -> None:
         self.settle()
@@ -873,6 +899,8 @@ class _Reader:
             if match:
                 level, name, colon, text = match.groups()
                 if level == "WARNING" and not colon:
+                    match = NOT_ALLOCATED_RE.search(line)
+                    self._asked = int(match[1], 16) if match else None
                     return False  # "AddressSanitizer failed to allocate 0x... bytes": a note, and no report of an error
                 tool = TOOLS.get(name, name.lower())
                 named = text if colon else ""
@@ -885,12 +913,14 @@ class _Reader:
                     # malloc(), between the lines of libFuzzer's report.
                     self._skip = True
                     return True
-                self._start(Event(number, tool, crash_type, text, fatal))
+                asked = ASKED_RE.search(text)
+                self._start(Event(number, tool, crash_type, text, fatal, asked=_asked_bytes(asked)))
                 return True
             match = REFUSED_RE.search(line.rstrip())
             if match:
                 name, text = match.groups()
-                self._start(Event(number, TOOLS.get(name, name.lower()), "allocation-refused", text, True))
+                self._start(Event(number, TOOLS.get(name, name.lower()), HUGE_ALLOCATION, text, True, asked=self._asked))
+                self._asked = None
                 return True
             match = SUMMARY_RE.search(line) or DEADLY_RE.search(line)
             if match:
@@ -901,6 +931,11 @@ class _Reader:
                     if self._open is not None and match[1] == "UndefinedBehaviorSanitizer":
                         self._open.sure = True
                     self.settle()
+                return True
+        if "==SPT: " in line:
+            match = OVER_LIMIT_RE.search(line.rstrip())
+            if match:
+                self._start(Event(number, "asan", HUGE_ALLOCATION, match[1], True, asked=int(match[2])))
                 return True
         if " signal SIG" in line:
             match = GDB_STOP_RE.match(line)
@@ -1443,6 +1478,7 @@ def _record(
         "frame_count": event.frame_count if in_frames else 0,
         "crash_key": key,
         "same_place_as": same_place,
+        "requested_bytes": event.asked if key["kind"] == HUGE_ALLOCATION else None,
     }
 
 
@@ -1456,7 +1492,8 @@ BEYOND_LIMIT_RULE = "crashes-beyond-finding-limit"
 
 def listed_report(event: dict[str, Any]) -> dict[str, Any]:
     """What a campaign or a replay keeps of an entry of `events`."""
-    names = ("line", "tool", "crash_type", "kind", "fatal", "occurrences", "top_frame", "source_location", "crash_key")
+    names = ("line", "tool", "crash_type", "kind", "fatal", "occurrences", "top_frame", "source_location", "crash_key",
+             "requested_bytes")
     return {name: event[name] for name in names}
 
 
@@ -1527,6 +1564,14 @@ def _plain(text: str, limit: int) -> str:
     return text if len(text) <= limit else f"{text[:limit]}..."
 
 
+def size_text(count: int) -> str:
+    """A number of bytes for a person: "4.0 GiB", or "300 bytes"."""
+    for unit, size in (("GiB", 1 << 30), ("MiB", 1 << 20)):
+        if count >= size:
+            return f"{count / size:,.1f} {unit}"
+    return f"{count} bytes"
+
+
 def _finding(name: str, kind: str, severity: str, message: str, source: str) -> dict[str, Any]:
     kind = _plain(kind, 60) or "unknown"
     return {
@@ -1574,7 +1619,13 @@ def log_findings(report: dict[str, Any], source: str, *, log: str = "", saved_in
         if event["same_place_as"] is not None:
             continue
         key, place = event["crash_key"], _place(report, event)
-        text = f"{TOOL_NAMES.get(event['tool'], event['tool'])} reported {event['crash_type']}"
+        huge, asked = event["kind"] == HUGE_ALLOCATION, event["requested_bytes"]
+        if huge:
+            text = "The program asked for " + (
+                f"{size_text(asked)} ({asked} bytes) of memory at once" if asked is not None
+                else "more memory at once than it can get")
+        else:
+            text = f"{TOOL_NAMES.get(event['tool'], event['tool'])} reported {event['crash_type']}"
         if key["stacks"]:
             text += f" in {' and '.join(', '.join(stack) for stack in key['stacks'])}"
         if place:
@@ -1592,8 +1643,13 @@ def log_findings(report: dict[str, Any], source: str, *, log: str = "", saved_in
         name = key["value"] or hashlib.sha256(words.encode()).hexdigest()
         finding = _finding(name, event["kind"], "high" if event["fatal"] else "medium", text, source)
         finding["occurrences"] = event["occurrences"]
+        if huge:
+            # Whoever controls the input can use up the memory of the machine.
+            finding.update(title="Huge memory request", cwe=["CWE-789"])
         if place:
             finding["location"] = place
+        if log:
+            finding["evidence"] = {"file": log}
         functions = [name for stack in key["stacks"] for name in stack if name != "in ?" and "+0x" not in name]
         if functions:
             finding["logical_locations"] = [
