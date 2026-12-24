@@ -25,6 +25,7 @@ def test_the_pages_of_this_repository_follow_the_standard():
 
 
 @pytest.mark.parametrize("old, new, message", [
+    ("**Bottom line:** builds", "Builds", "must start with '**Bottom line:**'"),
     ("## Limits\n", "## Notes\n", "the parts must be"),
     ("# native-rocky8\n", "# The build image\n", "the title must be"),
     ("| **Needs** |", "| **Wants** |", "has no 'Needs'"),

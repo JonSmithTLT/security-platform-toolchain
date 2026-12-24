@@ -1,5 +1,8 @@
 # tools-base
 
+To build on this image, start with [its page](../../docs/images/tools-base.md). This is
+the reference for its recipe.
+
 Rocky Linux 8.10 base for the tool images. It has the same commands, shared
 files, user and entrypoint as [`base`](../base/README.md), which is Ubuntu.
 Images move to it one at a time by using it as their `BASE_IMAGE`.

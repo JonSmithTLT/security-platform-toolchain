@@ -25,7 +25,7 @@ people see. Use these headings, in this order:
 
 | Part | What it must have |
 |---|---|
-| Title and first sentence | The image's name, then what you get from it. Not how it is built |
+| Title and bottom line | The image's name, then two or three lines that start with `**Bottom line:**`. They say what you get, so that a reader can stop there. Not how it is built |
 | Table of facts | `Image`, `Needs`, `Network` and `Size` |
 | `## Use it for` | The jobs it does, and which image to take for the jobs that people expect here but that are elsewhere |
 | `## Get it` | How to load it, how to build it and how to see that it is there |
@@ -41,7 +41,8 @@ Images differ, so these may change:
 - **A server** starts in its first run and answers one real question. Its
   result is that answer.
 - **A base image** is never run by itself. Its page has only `## Use it for`,
-  `## Get it`, `## Build on it`, `## Limits` and `## More`.
+  `## Get it`, `## Build on it`, `## Limits` and `## More`. `## Build on it` starts with a
+  command and its output, as a first run does.
 - **An extra part** goes under one of these headings with `###`, not beside them.
   If it makes the page too long, it belongs in a task guide.
 
@@ -67,7 +68,8 @@ Images differ, so these may change:
 
 ## Words
 
-- Start with what the reader gets or does. Reasons and history come later or
+- **Put the bottom line up front.** The first lines of every page say what the
+  reader gets or does, before any background. Reasons and history come later or
   not at all: what an older version did belongs in `MIGRATING-1.0.md`.
 - Keep a fact in one place and link to it from the others.
 - Use short, plain sentences, and one name for one thing.
@@ -89,19 +91,19 @@ python3.12 scripts/check_docs.py
 CI runs this for every pull request. It fails when:
 
 - a link in any page leads to a file or heading that does not exist;
-- an image has no page, or a page lacks a part or has them in another order;
+- an image has no page, or its page lacks the bottom line or a part, or has the
+  parts in another order;
 - the [list of image pages](../images/README.md) misses a page;
 - an image page is longer than its limit.
 
-With the image loaded, this runs the first run of a page as it stands, and
+With the image loaded, this runs the first run of a page as it stands, twice, and
 compares what it prints with the output on the page:
 
 ```bash
 python3.12 scripts/check_docs.py --run native-rocky8
 ```
 
-The image's qualification workflow should run this too, as the
-[native one](../../.github/workflows/native-qualification.yml) does.
+The qualification workflow of each image runs this too. Add it there with the page.
 
 It can't check whether a page is clear or whether the other commands work.
 That is for the author and the reviewer.

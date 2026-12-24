@@ -1,7 +1,7 @@
 # native-rocky8
 
-Builds, tests and checks your C or C++ project in a clean Rocky Linux 8, so you
-need no compiler on your own machine.
+**Bottom line:** builds, tests and checks your C or C++ project in a clean Rocky
+Linux 8 with one command. You need no compiler on your own machine.
 
 | | |
 |---|---|

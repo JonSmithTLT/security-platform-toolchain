@@ -24,14 +24,15 @@ PARTS = ["Use it for", "Get it", "First run", "Use it on your own work", "Read t
 BASE_PARTS = ["Use it for", "Get it", "Build on it", "Limits", "More"]
 FACTS = ["Image", "Needs", "Network", "Size"]
 # Every image that people get. A base image is never run by itself, so its page is shorter.
-IMAGES = {"native-rocky8": PARTS}
+IMAGES = dict.fromkeys(("native-rocky8", "scanners", "frontend-node-toolchain", "frontend-browser", "search",
+                        "qa-native", "qa-protocol", "ghidra-reader"), PARTS)
 BASES = {"tools-base": BASE_PARTS}
 # Images whose page is not written yet. Move each one up with its page.
-WITHOUT_PAGE = {"tools-base", "scanners", "frontend-node-toolchain", "frontend-browser", "search", "qa-native",
-                "qa-protocol", "ghidra-reader"}
+WITHOUT_PAGE = {"search", "qa-native", "qa-protocol", "ghidra-reader"}
 WORDS = {"image page": 900}
 
 FENCE = re.compile(r"^ *(```+|~~~+).*?^ *\1 *$", re.MULTILINE | re.DOTALL)
+ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 LINK = re.compile(r"\]\(<?([^)>\s]+)>?(?:\s+\"[^\"]*\")?\)")
 
 
@@ -75,6 +76,8 @@ def check_image_page(name, parts, text):
     found = headings(text)
     if not found or found[0] != ("#", name):
         yield f"{page}: the title must be '# {name}'"
+    if not re.match(rf"# {re.escape(name)}\n\n\*\*Bottom line:\*\* ", text):
+        yield f"{page}: the first line after the title must start with '**Bottom line:**'"
     sections = [title for level, title in found if level == "##"]
     if sections != parts:
         yield f"{page}: the parts must be {', '.join(parts)}. They are {', '.join(sections) or 'missing'}"
@@ -84,13 +87,13 @@ def check_image_page(name, parts, text):
     words = len(text.split())
     if words > WORDS["image page"]:
         yield f"{page}: {words} words, over the limit of {WORDS['image page']}"
-    if "First run" in parts and not first_run(text):
-        yield f"{page}: 'First run' needs a bash block and then a text block with the output"
+    if not first_run(text):
+        yield f"{page}: 'First run' or 'Build on it' needs a bash block and then a text block with the output"
 
 
 def first_run(text):
     """The command and the expected output of a page, or None."""
-    section = re.search(r"^## First run *\n(.*?)(?=^## |\Z)", text, re.MULTILINE | re.DOTALL)
+    section = re.search(r"^## (?:First run|Build on it) *\n(.*?)(?=^## |\Z)", text, re.MULTILINE | re.DOTALL)
     found = section and re.search(r"^```bash\n(.*?)^```$.*?^```text\n(.*?)^```$", section[1], re.MULTILINE | re.DOTALL)
     return found and found.groups()
 
@@ -132,9 +135,10 @@ def run_page(name):
             print(f"==> {name}, {attempt} time", flush=True)
             result = subprocess.run(["bash", "-c", command], cwd=ROOT, env=env, text=True, stdout=subprocess.PIPE,
                                     stderr=subprocess.STDOUT)
-            print(result.stdout, end="")
+            output = ANSI.sub("", result.stdout)
+            print(output, end="")
             missing = [line for line in map(str.strip, expected.splitlines())
-                       if line and line != "..." and line not in result.stdout]
+                       if line and line != "..." and line not in output]
             for line in missing:
                 print(f"Not printed: {line}", file=sys.stderr)
             if missing or result.returncode:

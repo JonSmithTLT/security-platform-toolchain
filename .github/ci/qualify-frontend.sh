@@ -36,6 +36,11 @@ if [[ $1 == send ]]; then
     # again and checks the saved UI with Chromium.
     docker build -t "$browser" -f "$stage/images/frontend-browser/Dockerfile.rocky8" "$stage"
     pack frontend-browser --build-version 1
+    # The image pages use the public names. Run their first command as it is written.
+    docker tag "$carrier" registry.internal/security-platform/spt-frontend-node-toolchain:latest
+    docker tag "$browser" registry.internal/security-platform/spt-frontend-browser:latest
+    python3.12 scripts/check_docs.py --run frontend-node-toolchain
+    python3.12 scripts/check_docs.py --run frontend-browser
     exit 0
 fi
 
