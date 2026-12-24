@@ -5,7 +5,6 @@ umask 077
 work=$(mktemp -d "${RUNNER_TEMP:-/tmp}/spt-check.XXXXXXXX")
 echo "Qualification files: $work"
 tag=${work##*/}
-base="spt-base:$tag"
 tools="spt-tools-base:$tag"
 search="spt-search:$tag"
 
@@ -13,10 +12,9 @@ search="spt-search:$tag"
 # scripts and schemas even when the builder used owner-only input files.
 parent_context="$work/base"
 for file in common/{entrypoint.sh,logging.sh,emit-job-report.py,emit-artifact-manifest.py,spt-stub-tool.sh} \
-            schemas/*.schema.json images/base/Dockerfile images/tools-base/{Dockerfile,requirements.txt}; do
+            schemas/*.schema.json images/tools-base/{Dockerfile,requirements.txt}; do
     install -D -m 0600 "$file" "$parent_context/$file"
 done
-docker build --pull -f "$parent_context/images/base/Dockerfile" -t "$base" "$parent_context"
 # The report writer must refuse an invalid report. Without jsonschema it only warns.
 check_base() {
     docker run --rm --pull=never --network=none -e ARTIFACTS_DIR=/tmp/check "$1" /bin/bash -ec '
@@ -32,7 +30,6 @@ check_base() {
         test ! -e /tmp/check/job-report.json
     '
 }
-check_base "$base"
 docker build --pull -f "$parent_context/images/tools-base/Dockerfile" -t "$tools" "$parent_context"
 check_base "$tools"
 # The tools base is Rocky Linux 8 with its own Python 3.12, and the commands that the tool wrappers call.
@@ -93,14 +90,14 @@ build_search "$pack/profile/wheels" "$search"
 
 # Reload the images from an archive, then use the search image as the file jobs' host, with
 # no source checkout mounted. validate must accept a valid report and reject an invalid one.
-images=("$base" "$tools" "$search")
+images=("$tools" "$search")
 expected=$(docker image inspect --format '{{.Id}}' "${images[@]}")
 docker image save --output "$work/images.tar" "${images[@]}"
 docker image rm --no-prune "${images[@]}"
 docker image load --input "$work/images.tar"
 restored=$(docker image inspect --format '{{.Id}}' "${images[@]}")
 [[ $restored == "$expected" ]]
-echo "Restored base, tools-base and search $restored"
+echo "Restored tools-base and search $restored"
 rm -- "$work/images.tar"
 docker run --rm --pull=never --network=none "$search" /bin/bash -ec '
     test "$(id -u)" -ne 0

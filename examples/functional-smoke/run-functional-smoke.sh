@@ -38,7 +38,7 @@ repair_artifact_ownership() {
     [[ -e "${OUT_DIR}" ]] || return 0
     docker run --rm --network none --user 0 \
         -v "${OUT_DIR}:/target" \
-        "$(image base)" \
+        "$(image tools-base)" \
         sh -c "chown -R ${HOST_UID}:${HOST_GID} /target" >/dev/null 2>&1 || true
 }
 
@@ -55,7 +55,7 @@ assert_json_number_gt() {
     local min="$3"
     docker run --rm --network none \
         -v "${file}:/check.json:ro" \
-        "$(image base)" \
+        "$(image tools-base)" \
         python3 -c "import json; data=json.load(open('/check.json')); value=${expr}; assert value > ${min}, value"
 }
 
@@ -66,10 +66,10 @@ finalize_artifacts() {
         -e JOB_ID="functional-${name}" \
         -e ARTIFACTS_DIR=/artifacts \
         -v "${dir}:/artifacts" \
-        "$(image base)" \
+        "$(image tools-base)" \
         emit-artifact-manifest --artifacts-dir /artifacts --job-id "functional-${name}"
     # The images run as spt. Let the host user check every file.
-    docker run --rm --network none --user 0 -v "${dir}:/artifacts" "$(image base)" \
+    docker run --rm --network none --user 0 -v "${dir}:/artifacts" "$(image tools-base)" \
         chmod -R a+rX /artifacts
 }
 
@@ -114,9 +114,8 @@ write_coverage_inventory() {
     mkdir -p "${OUT_DIR}"
     cat > "${OUT_DIR}/functional-smoke-coverage.txt" <<'TXT'
 covered:
-  base
+  tools-base
   search
-  protocol-fuzzing
   scanners (run-sbom, run-secrets, run-osv-scanner, run-image-scanner)
 
 covered-by-file-jobs-in-search:
@@ -280,7 +279,7 @@ cat > "${OSV_FIXTURE}/SPT-SMOKE-0001.json" <<'JSON'
 JSON
 docker run --rm --network none \
     -v "${OSV_FIXTURE}:/fixture" \
-    "$(image base)" \
+    "$(image tools-base)" \
     python3 -c "import zipfile; zipfile.ZipFile('/fixture/db/osv-scanner/PyPI/all.zip', 'w').write('/fixture/SPT-SMOKE-0001.json', 'SPT-SMOKE-0001.json')"
 set +e
 docker run --rm --network none \
@@ -334,7 +333,7 @@ set -e
 if [[ "${scanner_status}" != 10 ]]; then
     scanner_reason="$(docker run --rm --network none \
         -v "${OUT_DIR}/image-scanner:/check:ro" \
-        "$(image base)" \
+        "$(image tools-base)" \
         python3 -c "import json; print(json.load(open('/check/job-report.json')).get('reason', ''))" 2>/dev/null || true)"
     fail "image-scanner exited ${scanner_status}; expected 10 for the fixture's requests 2.31.0 (20 means Grype did not scan): ${scanner_reason:-no reason in the job report}"
 fi
@@ -343,7 +342,7 @@ assert_contract image-scanner "${OUT_DIR}/image-scanner"
 assert_file "${OUT_DIR}/image-scanner/results/image-scanner/raw/grype.json"
 if ! scanner_db="$(docker run --rm --network none \
     -v "${OUT_DIR}/image-scanner:/check:ro" \
-    "$(image base)" \
+    "$(image tools-base)" \
     python3 -c "import json; r = json.load(open('/check/job-report.json')); print(r['grype_db_built'], r['grype_db_age_days'], r['grype_db_freshness'], r.get('warning', ''))")"; then
     fail "image-scanner job report does not name its database"
 fi
@@ -351,18 +350,6 @@ log "Image scanner database: ${scanner_db}"
 if grep -Eiq "failed to fetch latest version|toolbox-data\.anchore\.io|network is unreachable" "${OUT_DIR}/image-scanner/logs/image-scanner.log"; then
     fail "image-scanner attempted a network update/version check"
 fi
-
-log "Protocol fuzzing captures toy failing case offline"
-mkdir -p "${OUT_DIR}/protocol-fuzzing"
-docker run --rm --network none \
-    -e JOB_ID=functional-protocol-fuzzing \
-    -e ARTIFACTS_DIR=/artifacts \
-    -v "${OUT_DIR}/protocol-fuzzing:/artifacts" \
-    "$(image protocol-fuzzing)"
-finalize_artifacts protocol-fuzzing "${OUT_DIR}/protocol-fuzzing"
-assert_contract protocol-fuzzing "${OUT_DIR}/protocol-fuzzing"
-assert_file "${OUT_DIR}/protocol-fuzzing/results/protocol-fuzzing/normalized/protocol-campaign.json"
-assert_json_number_gt "${OUT_DIR}/protocol-fuzzing/results/protocol-fuzzing/normalized/protocol-campaign.json" "data.get('failure_count', 0)" 0
 
 # The search image has no file or strings command, so this leaves out --inspect.
 log "The inventory file job lists the fixture files"

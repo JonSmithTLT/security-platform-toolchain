@@ -1,6 +1,6 @@
 # images/tools-base/Dockerfile
 # Rocky Linux 8.10 base for the tool images: Python 3.12, git, jq, curl, tini, the shared scripts and schemas, and
-# the non-root user. It has the same interface as images/base/Dockerfile, which is Ubuntu.
+# the non-root user.
 # Build with the repository root as context. Needs BuildKit (Docker 23 or later) or podman build.
 
 # The site's dnf repository files, given with --build-context site-repos=DIR. Empty by default: dnf then uses the

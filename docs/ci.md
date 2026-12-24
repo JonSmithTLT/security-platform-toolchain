@@ -80,7 +80,7 @@ real project. No image is published.
 The [image workflow](../.github/workflows/image-qualification.yml) runs on
 manual dispatch, [nightly](#nightly-qualification) and on relevant pull
 requests. Check **Offline parents and file jobs** alongside the required
-SPT CI gate. A disposable Docker runner builds the base, the
+SPT CI gate. A disposable Docker runner builds the
 [Rocky 8 tools base](../images/tools-base/README.md) and `spt-search`,
 saves and reloads them on that runner and verifies their IDs. It
 then runs the [file jobs](tasks/file-jobs.md) inside `spt-search`,
@@ -92,7 +92,7 @@ with networking disabled and a read-only copy of the job files:
 [name lookup](tasks/file-candidates.md) and [file inventory](tasks/file-inventory.md).
 Each has a passing case and a case that must fail. The image's own report
 and manifest commands are checked the same way. The report
-command of both base images must also refuse an invalid report.
+command of the tools base must also refuse an invalid report.
 
 To repeat, run `bash .github/ci/qualify-images.sh` as a non-root user from
 the repository root on a disposable Linux x86-64 Docker host with Bash,

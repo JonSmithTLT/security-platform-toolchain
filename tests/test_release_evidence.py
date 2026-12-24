@@ -47,7 +47,7 @@ esac
 exit 0
 """
 
-GRYPE = "grype spt-base"
+GRYPE = "grype spt-search"
 SECRETS = "secret scan repository"
 OSV = "osv scan repository"
 IMPORT = "grype database import"
@@ -94,7 +94,7 @@ def collect(tmp_path):
             base_env,
             REGISTRY="registry.test/spt",
             TAG="t1",
-            IMAGES="base",
+            IMAGES="search",
             RELEASE_EVIDENCE_DIR="evidence",
             OSV_DB_DIR="osv-db",
             GRYPE_DB_BUNDLE_DIR=bundle,
@@ -123,7 +123,7 @@ def test_scanner_exit_codes_are_recorded(collect, code):
     proc, events, calls = collect(grype=code, secrets=code, osv=code)
     assert proc.returncode == 0, proc.stdout + proc.stderr
     events = by_name(events)
-    scans = {GRYPE: "images/spt-base/grype", SECRETS: "repo/secrets", OSV: "repo/osv-scanner"}
+    scans = {GRYPE: "images/spt-search/grype", SECRETS: "repo/secrets", OSV: "repo/osv-scanner"}
     for name, folder in scans.items():
         event = events.pop(name)
         if code == 0:
@@ -135,7 +135,7 @@ def test_scanner_exit_codes_are_recorded(collect, code):
             assert event == dict(event, status="failed", note="exit_code=20")
     # Every other step passed, so the scans above are what the codes decided.
     assert all(event["status"] == "success" for event in events.values())
-    assert "-e IMAGE_SCAN_TARGET=registry.test/spt/spt-base:t1" in calls
+    assert "-e IMAGE_SCAN_TARGET=registry.test/spt/spt-search:t1" in calls
     # The database is imported once, and the scans mount the same folder.
     imported, = re.findall(r"-v (\S+):/grype-db registry\.test/spt/spt-scanners:t1 import-grype-db /in\n", calls)
     assert calls.count(f"-v {imported}:/grype-db:ro ") == 1
@@ -154,7 +154,7 @@ def test_no_grype_database_is_a_failure(collect, problem):
 
 def test_a_failed_sbom_is_recorded(collect):
     _, events, _ = collect(sbom=20)
-    assert by_name(events)["sbom spt-base"]["status"] == "failed"
+    assert by_name(events)["sbom spt-search"]["status"] == "failed"
 
 
 @pytest.mark.parametrize("scanner, name", [("grype", GRYPE), ("secrets", SECRETS), ("osv", OSV)])
