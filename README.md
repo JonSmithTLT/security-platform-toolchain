@@ -7,7 +7,7 @@ wrappers, schemas, and examples so external tools emit
 consistent artifacts for Jenkins, MCP workflows, and platform ingestion.
 
 **Use an image** · [One page for each image](docs/images/README.md) starts it
-with one command. The page for agent search follows.
+with one command.
 
 **Try a task** · [Check a job report](docs/tasks/file-validation.md)
 with a small example that needs Python and no image.

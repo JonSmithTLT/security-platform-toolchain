@@ -1,0 +1,137 @@
+# search
+
+**Bottom line:** lets Claude Code and Codex search your code, your documents and
+the programs that you exported from Ghidra, and shows how they connect. You set
+it up once, and Docker keeps it running.
+
+| | |
+|---|---|
+| **Image** | `registry.internal/security-platform/spt-search:latest` |
+| **Needs** | Docker 25 or later with Compose, on Linux x86-64 or in WSL on Windows. Access to Docker for your own user. Python 3.12 |
+| **Network** | None to run it. It answers only on your own machine. Building the image needs internet |
+| **Size** | 0.8 GB, or 200 MB to transfer |
+
+## Use it for
+
+- Asking an agent where something is, with the commit, file and line as proof
+- Finding the source of a function in a program without symbols, and the documents that name it
+- Tracing which code changes a field of a C struct, and under which conditions
+
+To export a program first, or to let agents read your Ghidra Server, add
+[ghidra-reader](ghidra-reader.md).
+
+## Get it
+
+From the [testing pack](../tasks/testing-pack.md), in the pack's folder:
+
+```bash
+bash spt-pack.sh load search
+```
+
+Or build it, which needs internet:
+
+```bash
+make search
+```
+
+`docker image ls | grep spt-search` shows it when it is there.
+
+## First run
+
+This starts the servers for a small sample, asks where a function is, and removes
+them again. It takes about 20 seconds and needs `git` and `jq`. It doesn't
+touch a setup that you already have.
+
+```bash
+try=~/spt-try/search
+rm -rf $try
+mkdir -p $try/projects $try/documents $try/exports
+cp -R examples/native-ci $try/projects/sample
+git -C $try/projects/sample init -q
+git -C $try/projects/sample add .
+git -C $try/projects/sample -c user.name=me -c user.email=me@localhost commit -qm first
+echo 'Call `sum_gcc_major()` to see which GCC built the program.' > $try/documents/notes.md
+python3.12 mcp-servers/setup.py --no-clients --home $try/settings \
+    --projects $try/projects --documents $try/documents --exports $try/exports \
+    --source-port 8821 --search-port 8823
+sleep 10
+curl -s --noproxy '*' -H 'Content-Type: application/json' \
+    -H "Authorization: $(jq -r .Authorization $try/settings/headers.json)" \
+    -d '{"query": "sum_gcc_major"}' http://127.0.0.1:8823/v1/search |
+    jq -r '.result.hits[0] | "\(.name) is in \(.path), line \(.line)",
+        (.links[] | "\(.certainty) link to \(.where)")'
+docker compose --project-directory $try/settings down
+```
+
+A good run finds the function, and the document that names it:
+
+```text
+sum_gcc_major is in sum.c, line 5
+likely link to notes.md:1
+```
+
+## Use it on your own work
+
+**1. Set it up once.** `~/code` is the folder that **contains** your checkouts.
+Agents can read every commit in all of them.
+
+```bash
+python3.12 mcp-servers/setup.py --projects ~/code
+```
+
+This also adds the servers to Claude Code and Codex, if they are on the same
+machine. **If you use the Claude app on Windows** and SPT in WSL, the setup
+prints a text. Paste it into a session of the app, then quit the app and open it
+again. [More about Windows](../tasks/mcp-servers.md#clients-on-windows).
+
+**2. Add what you want to find:**
+
+| To search | Do this |
+|---|---|
+| A Git repository | Clone it into `~/code`. Only what you committed is searched |
+| Documents | Put them in `~/spt-documents`, as Markdown, HTML or text |
+| A program | [Export it from Ghidra](ghidra-reader.md#use-it-on-your-own-work) into a folder in `~/spt-exports` |
+
+The server finds them by itself, small ones within about 15 seconds.
+
+**3. Ask in a new session**, for example: "Use spt-search to find where the
+sensor value is read, and which document describes it."
+
+## Read the result
+
+The agent gets each hit with its place and its links. Every link says how sure it is:
+
+| Certainty | Meaning |
+|---|---|
+| `strong` | Two separate things agree, such as the name and a text |
+| `likely` | One thing says so, and nothing else fits as well |
+| `possible` | Something else fits too. Check it first |
+
+`cd ~/.config/spt-mcp && docker compose ps` shows whether the servers run. Each
+line must say `healthy`. The setup ends with exit code 0, or with 1
+and the reason.
+
+## When it goes wrong
+
+| You see | Why | Do this |
+|---|---|---|
+| `There is no image` | The image isn't loaded, or has another tag | Load it, or give its name with `--image` |
+| `port is already allocated` | Another program, or another person's setup, has the port | Choose others with `--source-port` and `--search-port` |
+| `Claude Code: not found here` | It isn't on this machine, or runs on Windows | Follow what the setup prints below it |
+| `401`, or the client can't connect | The client has an old token | Run the setup again, and start a new session |
+| A repository, document or program is missing | It isn't committed, isn't finished or can't be read | Ask the agent for `collection_status`. It gives the reason |
+| The servers are gone after you closed WSL | Windows stopped WSL | [Keep WSL running](../tasks/mcp-servers.md#clients-on-windows) |
+
+## Limits
+
+- It finds words, names, numbers and addresses, not meanings.
+- PDF and Word files aren't read.
+- A link doesn't prove that a program was built from that commit.
+- Not tested: Docker Desktop, rootless Docker and SELinux in enforcing mode.
+
+## More
+
+- [Everything about the servers](../tasks/mcp-servers.md), and how to [add your Ghidra Server](../tasks/mcp-servers.md#add-your-ghidra-server)
+- [How search and links work](../tasks/program-search.md), also from a script or a dashboard
+- [Trace a field, a condition or a call](../tasks/source-trace.md)
+- [The recipe](../../images/search/README.md)

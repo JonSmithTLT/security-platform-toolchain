@@ -61,7 +61,7 @@ are at the end of `CONTENTS.md`.
 | Fuzz a component | `docs/images/qa-native.md` | `native-rocky8`, `qa-native` |
 | Fuzz a network protocol | `docs/images/qa-protocol.md` | `qa-protocol` |
 | Export a Ghidra program | `docs/images/ghidra-reader.md` | `ghidra-reader` |
-| Let agents search code and programs | `docs/tasks/mcp-servers.md` | `search` |
+| Let agents search code and programs | `docs/images/search.md` | `search` |
 | Look for secrets and known vulnerabilities, list packages | `docs/images/scanners.md` | `scanners` |
 | Build and check a web frontend | `docs/images/frontend-node-toolchain.md`, `docs/images/frontend-browser.md` | both frontend images |
 

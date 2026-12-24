@@ -27,8 +27,6 @@ FACTS = ["Image", "Needs", "Network", "Size"]
 IMAGES = dict.fromkeys(("native-rocky8", "scanners", "frontend-node-toolchain", "frontend-browser", "search",
                         "qa-native", "qa-protocol", "ghidra-reader"), PARTS)
 BASES = {"tools-base": BASE_PARTS}
-# Images whose page is not written yet. Move each one up with its page.
-WITHOUT_PAGE = {"search"}
 WORDS = {"image page": 900}
 
 FENCE = re.compile(r"^ *(```+|~~~+).*?^ *\1 *$", re.MULTILINE | re.DOTALL)
@@ -113,10 +111,7 @@ def check_images(root):
             yield f"{PAGES}/{page.name}: no image has this name in {Path(__file__).name}"
     for name, parts in known.items():
         page = folder / f"{name}.md"
-        if name in WITHOUT_PAGE:
-            if page.exists():
-                yield f"{PAGES}/{name}.md: written, so take it out of WITHOUT_PAGE"
-        elif not page.exists():
+        if not page.exists():
             yield f"{PAGES}/{name}.md: this image has no page"
         else:
             yield from check_image_page(name, parts, page.read_text(encoding="utf-8"))

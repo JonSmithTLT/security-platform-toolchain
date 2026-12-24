@@ -1,7 +1,7 @@
 # search
 
 SPT's search servers for agents, on the [Rocky 8 tools base](../tools-base/README.md).
-One image holds them all. Each server runs in its own container, so one crash
+[Its page](../../docs/images/search.md) starts it with one command. One image holds them all. Each server runs in its own container, so one crash
 stops one server. People set them up with the
 [always-running MCP servers guide](../../docs/tasks/mcp-servers.md).
 
