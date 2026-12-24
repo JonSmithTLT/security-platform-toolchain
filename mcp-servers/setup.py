@@ -14,6 +14,9 @@ import sys
 import tomllib
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import skills  # noqa: E402
+
 
 HERE = Path(__file__).resolve().parent
 IMAGE = "registry.internal/security-platform/spt-search:latest"
@@ -373,6 +376,9 @@ def main(argv=None):
         try:
             if register(home, urls):
                 print(f"{title}: set up. Start a new session to use the servers.")
+                # They need the servers, so a client without the servers does not get them.
+                for path in skills.install(home, "codex" if title == "Codex" else "claude"):
+                    print(f"{title}: {path} is not SPT's, or you changed it, so it was left alone.")
             else:
                 missing = missing or title == "Claude Code"
                 print(f"{title}: not found here, so not set up. If you install it here later, run this again.")
