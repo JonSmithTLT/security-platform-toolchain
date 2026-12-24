@@ -111,12 +111,6 @@ def stage_project(source):
         os.chmod(directory, 0o700)
 
 
-def stage_tree_for_read(source):
-    shutil.copytree(WORKSPACE, source, symlinks=True, ignore=lambda _d, names: {".git"}.intersection(names))
-    for directory, _, _ in os.walk(source, followlinks=False):
-        os.chmod(directory, 0o700)
-
-
 def find_ninja_build_dir(source):
     # Read CMake's effective generator, including inherited presets. An embedded
     # dependency using its own generator says nothing about the parent project.
@@ -245,27 +239,32 @@ def execute_preset(args, raw, log, report, result):
             report["analysis"] = result["analysis"] = summary
             report["completeness"] = result["completeness"] = summary["completeness"]
             result["findings"] = findings
-    report.update(status="success", message="build and tests passed")
+    report.update(status="success", message="build and tests passed" + coverage_gaps(report.get("coverage", {})))
 
 
 def execute_analyze_source(args, raw, log, report, result):
     _check_rocky8(report, raw)
     report["stage"] = "analysis"
-    with tempfile.TemporaryDirectory(prefix="native-analysis-") as scratch:
-        source = Path(scratch) / "src"
-        stage_tree_for_read(source)
-        summary, findings = native_tools.run_source_analysis(
-            source,
-            None,
-            raw,
-            log,
-            require_compile_commands=not args.allow_missing_compile_commands,
-            checks=args.checks,
-        )
-        report["analysis"] = result["analysis"] = summary
-        report["completeness"] = result["completeness"] = summary["completeness"]
-        result["findings"] = findings
+    # Read the project in place. compile_commands.json names its files by path, and for any other path
+    # clang-tidy guesses: it takes the flags of a file with a similar name.
+    summary, findings = native_tools.run_source_analysis(
+        WORKSPACE,
+        None,
+        raw,
+        log,
+        require_compile_commands=not args.allow_missing_compile_commands,
+        checks=args.checks,
+    )
+    report["analysis"] = result["analysis"] = summary
+    report["completeness"] = result["completeness"] = summary["completeness"]
+    result["findings"] = findings
     report.update(status="success", exit_code=0, message="source analysis completed")
+
+
+def coverage_gaps(cov):
+    """Return the end of the message about what the coverage lacks."""
+    return "".join(f"; {name.replace('_', ' ')}: {cov[name]}"
+                   for name in ("sources_not_found", "folders_not_read") if cov.get(name))
 
 
 def execute_collect_coverage(args, raw, log, report, result):
@@ -280,7 +279,7 @@ def execute_collect_coverage(args, raw, log, report, result):
         raise ValueError("--coverage-root must be an existing directory")
     cov = native_tools.collect_gcov_coverage(target, WORKSPACE, raw, log)
     report["coverage"] = result["coverage"] = cov
-    report.update(status="success", exit_code=0, message="coverage collected")
+    report.update(status="success", exit_code=0, message="coverage collected" + coverage_gaps(cov))
 
 
 def execute_package_fixture(args, raw, normalized, log, report, result):

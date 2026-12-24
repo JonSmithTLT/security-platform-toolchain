@@ -101,17 +101,22 @@ pipeline {
         stage('C/C++ static analysis') {
             when { expression { fileExists("${WORKSPACE}/src/compile_commands.json") } }
             steps {
+                // Make does not build native-rocky8: see docs/tasks/native-ci.md. Push it to
+                // the registry first. The job needs an empty folder, so it has its own.
+                // The stage fails when Clang cannot parse a file. Add "|| true" to go on.
                 sh '''
-                    docker run --rm \
+                    rm -rf "${ARTIFACTS}/c-cpp-analysis"
+                    mkdir -p "${ARTIFACTS}/c-cpp-analysis"
+                    docker run --rm --network none --user "$(id -u):$(id -g)" \
                         -e JOB_ID="${JOB_ID}" \
                         -v "${WORKSPACE}/src:/workspace:ro" \
-                        -v "${ARTIFACTS}:/artifacts" \
-                        "${SPT_REGISTRY}/spt-c-cpp-analysis:${SPT_TAG}"
+                        -v "${ARTIFACTS}/c-cpp-analysis:/artifacts" \
+                        "${SPT_REGISTRY}/spt-native-rocky8:${SPT_TAG}" analyze-source
                 '''
             }
             post {
                 always {
-                    archiveArtifacts artifacts: 'artifacts/results/c-cpp-analysis/**', allowEmptyArchive: true
+                    archiveArtifacts artifacts: 'artifacts/c-cpp-analysis/**', allowEmptyArchive: true
                 }
             }
         }

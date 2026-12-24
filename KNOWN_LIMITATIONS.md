@@ -34,7 +34,7 @@ distribution.
 
 - The `semgrep`, `yara`, `codeql` and `symbolic` images were removed with
   [no replacement](MIGRATING-1.0.md#semgrep-yara-codeql-and-angr).
-- For C and C++, `native-rocky8` still runs cppcheck and clang-tidy.
+- For C and C++, `native-rocky8` runs cppcheck and clang-tidy.
 
 ## Fuzzing
 

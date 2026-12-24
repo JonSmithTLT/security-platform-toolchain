@@ -1,33 +1,10 @@
 # c-cpp-analysis
 
-C/C++ analysis toolset covering **clang-tidy**, **cppcheck**, **sanitizers**
-(ASan, UBSan, TSan), **scan-build**, **Valgrind/Helgrind**, compiler hardening
-flags, and **libFuzzer** integration.
+This folder holds [Dockerfile.rocky8](Dockerfile.rocky8), the recipe of the
+Rocky Linux 8 image `native-rocky8`, and the files that only this image needs.
+Its guides say how to [build, test, analyze and measure a
+project](../../docs/tasks/native-ci.md) and how to [run a project's own
+build](../../docs/tasks/native-build.md).
 
-## Environment Variables
-
-| Variable | Default | Description |
-|----------|---------|-------------|
-| `TARGET_REPO` | `/workspace` | Path to checked-out source tree |
-| `ARTIFACTS_DIR` | `/artifacts` | Output directory |
-| `CPPCHECK_SEVERITY` | `warning` | Minimum cppcheck severity (`information`, `warning`, `error`) |
-| `CLANG_TIDY_CHECKS` | `-*,clang-analyzer-*,cert-*,bugprone-*` | Clang-tidy check pattern |
-| `JOB_ID` | `unknown` | Pipeline run identifier |
-
-## Outputs
-
-```
-$ARTIFACTS_DIR/
-├── job-report.json
-├── logs/c-cpp-analysis.log
-└── results/c-cpp-analysis/
-    └── raw/
-        ├── cppcheck.xml
-        └── clang-tidy.txt        # only if compile_commands.json present
-```
-
-## Notes
-
-* `clang-tidy` requires a `compile_commands.json` in `TARGET_REPO`.
-  Generate one with `cmake -DCMAKE_EXPORT_COMPILE_COMMANDS=ON` or `bear make`.
-* The image runs as the non-root `spt` user.
+The older Ubuntu image `c-cpp-analysis` is retired. See
+[what replaces it](../../MIGRATING-1.0.md#images-that-native-rocky8-replaces).
