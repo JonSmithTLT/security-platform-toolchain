@@ -384,7 +384,9 @@ def review(chosen, missing, pack, packed, servers):
 def run(*command, **options):
     done = subprocess.run([str(part) for part in command], cwd=ROOT, **options)
     if done.returncode:
-        raise Problem(f"This command failed with exit code {done.returncode}: {' '.join(map(str, command))}")
+        problem = Problem(f"This command failed with exit code {done.returncode}: {' '.join(map(str, command))}")
+        problem.code = done.returncode
+        raise problem
 
 
 def build_image(name):
@@ -491,8 +493,11 @@ def set_up(chosen, pack, load, build, data, servers):
         try:
             start_servers(servers)
             servers["started"] = True
-        except Problem:
-            problems.append("The servers for agents are not completely set up. The reason is above.")
+        except Problem as exc:
+            # The servers can run although a client in this Linux is not set up. Windows can use them then.
+            servers["started"] = getattr(exc, "code", None) == server_setup().CLIENTS_FAILED
+            problems.append("The servers for agents run, but Claude Code or Codex is not completely set up here. The reason "
+                            "is above." if servers["started"] else "The servers for agents are not set up. The reason is above.")
     return problems
 
 

@@ -164,6 +164,25 @@ def test_the_steps_for_windows_are_shown_also_when_an_example_failed(machine, mo
     assert "THE STEPS" in capfd.readouterr().out
 
 
+@pytest.mark.parametrize("code, shown", [(3, True), (1, False)])
+def test_the_steps_for_windows_need_running_servers_but_no_client_here(machine, monkeypatch, tmp_path, capfd, code, shown):
+    (tmp_path / "code/app/.git").mkdir(parents=True)
+    monkeypatch.setenv("WSL_DISTRO_NAME", "rocky")
+    monkeypatch.setattr(first_run, "windows_steps", lambda: "THE STEPS")
+    monkeypatch.setattr(first_run, "example", lambda name: True)
+    (machine / "registry.internal/security-platform").mkdir(parents=True)
+    (machine / "registry.internal/security-platform/spt-search:latest").write_text("here")
+    # The real command runs, with a Python that only gives the exit code of mcp-servers/setup.py.
+    program = tmp_path / "python"
+    program.write_text(f"#!/bin/sh\nexit {code}\n")
+    program.chmod(0o755)
+    monkeypatch.setattr(first_run.sys, "executable", str(program))
+    assert first_run.main(["--for", "search", "--projects", str(tmp_path / "code")]) == 1
+    output = capfd.readouterr().out
+    assert ("THE STEPS" in output) is shown
+    assert ("The servers for agents run, but" in output) is shown
+
+
 def test_an_image_of_another_version_is_replaced_by_the_one_in_the_pack(machine, pack):
     image = machine / "registry.internal/security-platform/spt-native-rocky8:latest"
     image.parent.mkdir(parents=True)
