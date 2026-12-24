@@ -11,7 +11,7 @@
 # repository files of the base. They are mounted only while dnf runs, so they never become part of the image.
 FROM scratch AS site-repos
 
-FROM docker.io/library/rockylinux:8.10@sha256:d4eb7e54a7d6ca9b6409975c94fea6f03b351f9da7806808601f548b2a881d5b AS runtime
+FROM docker.io/library/rockylinux:8.10@sha256:bb506c7fb739275cb4af329f8ff21c558af43b4398bf1bb3d93ae417dac92732 AS runtime
 
 # The pinned base carries the packages of its release. Upgrade them first, in this layer, so that the image gets
 # Rocky's current fixes and frontend-browser-rpms.txt lists what is really installed.
