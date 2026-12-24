@@ -918,7 +918,22 @@ def arguments():
     return args
 
 
+def first_run(arguments):
+    """The setup of a repository, unless `init` was given a delivery or an option of its own."""
+    setup = Path(__file__).resolve().with_name("first_run.py")
+    own = {"--json", "--root", "--sha256", "--select", "--apply"}
+    if arguments[:1] != ["init"] or not setup.is_file() or Path("catalog.json").exists():
+        return None
+    options = arguments[1:]
+    if options and not options[0].startswith("-") or any(option.split("=")[0] in own for option in options):
+        return None
+    return [sys.executable, "-I", "-B", str(setup), *options]
+
+
 def main():
+    setup = first_run(sys.argv[1:])
+    if setup:
+        os.execv(setup[0], setup)
     os.umask(0o077)
     try:
         args = arguments()

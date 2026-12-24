@@ -8,10 +8,34 @@ there. It is a first testing build, not a release.
 x86-64 (another Linux with Docker works too), about three times the size of the
 pack as free space, and access to Docker for your own user.
 
-## Load it
+## Start here
 
 Work in the pack's folder. In WSL, copy it to your Linux home folder first,
-because files under `/mnt/c` are slow.
+because files under `/mnt/c` are slow. Then run one command, as yourself:
+
+```bash
+bash spt-pack.sh init
+```
+
+It checks the files. Compare the first line that this prints with the SHA-256
+that you got separately from the pack. Then it checks this machine, asks what
+you want to do, and shows the whole plan before it changes anything. It loads
+only the images for your choice, tries each one with a small example, and ends
+in your workspace, which shows how to start on your own work. If something is
+missing on the machine, it says how to fix it, and you run it again.
+
+The repository with all guides is then in `~/spt`. To come back or to add a
+job, run `~/spt/scripts/spt init`. Keep the pack for that, because later jobs
+load their images from it.
+
+`q` stops at any question. Without questions, name the jobs:
+`bash spt-pack.sh init --for build fuzz`. They are `build`, `fuzz`, `protocol`,
+`ghidra`, `search`, `scan`, `web` or `all`. For `search`, add `--projects` with the
+folder that contains your Git checkouts.
+
+## Load it
+
+These are the same steps by hand. Skip them if you used `init`.
 
 1. **Check the files.** Compare the first line that this prints with the
    SHA-256 that you got separately from the pack:

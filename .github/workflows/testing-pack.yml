@@ -12,6 +12,8 @@ on:
       - .github/workflows/testing-pack.yml
       - .github/ci/qualify-testing-pack.sh
       - docs/tasks/testing-pack.md
+      - scripts/first_run.py
+      - scripts/spt
       - scripts/testing-pack-receive.sh
       - scripts/testing_pack.py
 
