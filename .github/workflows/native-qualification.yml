@@ -9,6 +9,7 @@ on:
     paths:
       - .github/workflows/native-qualification.yml
       - .dockerignore
+      - commands/compile_db.py
       - commands/fuzz_package.py
       - commands/native_ci.py
       - commands/native_tools.py
@@ -19,6 +20,7 @@ on:
       - examples/native-project-image/**
       - images/c-cpp-analysis/Dockerfile.rocky8
       - images/c-cpp-analysis/afl-gcc-fast.sh
+      - images/c-cpp-analysis/record-compile.c
       - images/c-cpp-analysis/templates-rocky8/**
       - images/harness-builder/templates/**
       - schemas/artifact-manifest.schema.json

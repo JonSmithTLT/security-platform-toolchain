@@ -116,9 +116,6 @@ write_coverage_inventory() {
 covered:
   base
   search
-  c-cpp-analysis
-  coverage-tools
-  harness-builder
   protocol-fuzzing
   scanners (run-sbom, run-secrets, run-osv-scanner, run-image-scanner)
 
@@ -355,48 +352,6 @@ if grep -Eiq "failed to fetch latest version|toolbox-data\.anchore\.io|network i
     fail "image-scanner attempted a network update/version check"
 fi
 
-log "C/C++ analysis executes cppcheck offline"
-mkdir -p "${OUT_DIR}/c-cpp-analysis"
-docker run --rm --network none \
-    -e JOB_ID=functional-c-cpp-analysis \
-    -e ARTIFACTS_DIR=/artifacts \
-    -v "${FIXTURE_DIR}:/workspace:ro" \
-    -v "${OUT_DIR}/c-cpp-analysis:/artifacts" \
-    "$(image c-cpp-analysis)"
-finalize_artifacts c-cpp-analysis "${OUT_DIR}/c-cpp-analysis"
-assert_contract c-cpp-analysis "${OUT_DIR}/c-cpp-analysis"
-assert_file "${OUT_DIR}/c-cpp-analysis/results/c-cpp-analysis/raw/cppcheck.xml"
-
-log "Harness builder generates/builds/smokes AFL harness"
-mkdir -p "${OUT_DIR}/harness-builder-afl"
-docker run --rm --network none \
-    -e JOB_ID=functional-harness-builder-afl \
-    -e ARTIFACTS_DIR=/artifacts \
-    -e HARNESS_ENGINE=afl \
-    -e HARNESS_NAME=afl_smoke \
-    -v "${OUT_DIR}/harness-builder-afl:/artifacts" \
-    "$(image harness-builder)"
-finalize_artifacts harness-builder-afl "${OUT_DIR}/harness-builder-afl"
-assert_contract harness-builder-afl "${OUT_DIR}/harness-builder-afl"
-assert_file "${OUT_DIR}/harness-builder-afl/results/harness-builder/normalized/harness-manifest.json"
-assert_file "${OUT_DIR}/harness-builder-afl/results/harness-builder/raw/generated/harness.c"
-assert_file "${OUT_DIR}/harness-builder-afl/results/harness-builder/raw/build/afl_smoke"
-
-log "Harness builder generates/builds/smokes libFuzzer harness"
-mkdir -p "${OUT_DIR}/harness-builder-libfuzzer"
-docker run --rm --network none \
-    -e JOB_ID=functional-harness-builder-libfuzzer \
-    -e ARTIFACTS_DIR=/artifacts \
-    -e HARNESS_ENGINE=libfuzzer \
-    -e HARNESS_NAME=libfuzzer_smoke \
-    -v "${OUT_DIR}/harness-builder-libfuzzer:/artifacts" \
-    "$(image harness-builder)"
-finalize_artifacts harness-builder-libfuzzer "${OUT_DIR}/harness-builder-libfuzzer"
-assert_contract harness-builder-libfuzzer "${OUT_DIR}/harness-builder-libfuzzer"
-assert_file "${OUT_DIR}/harness-builder-libfuzzer/results/harness-builder/normalized/harness-manifest.json"
-assert_file "${OUT_DIR}/harness-builder-libfuzzer/results/harness-builder/raw/generated/harness.c"
-assert_file "${OUT_DIR}/harness-builder-libfuzzer/results/harness-builder/raw/build/libfuzzer_smoke"
-
 log "Protocol fuzzing captures toy failing case offline"
 mkdir -p "${OUT_DIR}/protocol-fuzzing"
 docker run --rm --network none \
@@ -408,17 +363,6 @@ finalize_artifacts protocol-fuzzing "${OUT_DIR}/protocol-fuzzing"
 assert_contract protocol-fuzzing "${OUT_DIR}/protocol-fuzzing"
 assert_file "${OUT_DIR}/protocol-fuzzing/results/protocol-fuzzing/normalized/protocol-campaign.json"
 assert_json_number_gt "${OUT_DIR}/protocol-fuzzing/results/protocol-fuzzing/normalized/protocol-campaign.json" "data.get('failure_count', 0)" 0
-
-log "Coverage tools emit coverage artifacts"
-mkdir -p "${OUT_DIR}/coverage-tools"
-docker run --rm --network none \
-    -e JOB_ID=functional-coverage-tools \
-    -e ARTIFACTS_DIR=/artifacts \
-    -v "${OUT_DIR}/coverage-tools:/artifacts" \
-    "$(image coverage-tools)"
-finalize_artifacts coverage-tools "${OUT_DIR}/coverage-tools"
-assert_contract coverage-tools "${OUT_DIR}/coverage-tools"
-assert_file "${OUT_DIR}/coverage-tools/results/coverage-tools/tool-result.json"
 
 # The search image has no file or strings command, so this leaves out --inspect.
 log "The inventory file job lists the fixture files"
