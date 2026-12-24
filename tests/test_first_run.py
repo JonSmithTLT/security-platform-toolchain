@@ -3,6 +3,7 @@
 import importlib.util
 import json
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -46,13 +47,16 @@ def machine(tmp_path, monkeypatch):
     state, programs, home = (tmp_path / name for name in ("state", "bin", "home"))
     for folder in (state, programs, home):
         folder.mkdir()
-    for name in ("docker", "jq", "curl", "git", "make"):
+    # Nothing else of the real machine is there, so that the tests do not depend on it.
+    for name in ("bash", "cat", "dirname", "mkdir"):
+        (programs / name).symlink_to(shutil.which(name))
+    for name in ("docker", "jq", "curl", "git", "make", "python3.11"):
         (programs / name).write_text(DOCKER if name == "docker" else "#!/bin/sh\n")
         (programs / name).chmod(0o755)
     monkeypatch.setenv("STATE", str(state))
     monkeypatch.setenv("USER", "someone")
     monkeypatch.setenv("HOME", str(home))
-    monkeypatch.setenv("PATH", f"{programs}:/usr/bin:/bin")
+    monkeypatch.setenv("PATH", str(programs))
     monkeypatch.delenv("WSL_DISTRO_NAME", raising=False)
     monkeypatch.setattr(first_run.os, "getuid", lambda: 1234)
     monkeypatch.setattr(first_run.platform, "machine", lambda: "x86_64")
