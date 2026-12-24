@@ -113,7 +113,8 @@ Python packages of the search image.
 FROM registry.internal/security-platform/spt-native-rocky8:latest
 USER 0:0
 RUN --mount=type=bind,from=site-repos,target=/run/site-repos \
-    dnf -y --setopt=reposdir=/run/site-repos --setopt=install_weak_deps=False install openssl-devel && dnf clean all
+    dnf -y --setopt=reposdir=/run/site-repos '--setopt=*.gpgcheck=1' --setopt=install_weak_deps=False \
+        install openssl-devel && dnf clean all
 USER 1001:1001
 ```
 
@@ -129,7 +130,8 @@ folder. The original stays as it is, for builds without a network. Copy only the
 
 ```bash
 repos="$HOME/spt-site-repos"
-cp -r ~/spt-pack/rebuild/site-repos "$repos"
+mkdir -p "$repos" && rm -rf "$repos/packages"   # packages of an older pack
+cp -r ~/spt-pack/rebuild/site-repos/. "$repos"/
 cp /etc/yum.repos.d/YOUR-MIRROR.repo "$repos"/
 sitednf() {
     docker run --rm --user 0:0 --entrypoint dnf -v "$repos:/run/site-repos:ro" \
@@ -144,7 +146,8 @@ sitednf provides '*/cJSON.h'
 `-devel` packages are in PowerTools, and some, such as `cjson-devel`, are only in
 EPEL, so look for those two as well. `list` answers for one package, and
 `provides` finds the package that has a file. Then build with this folder and
-with a network:
+with a network. dnf refuses packages without a valid signature, whatever the
+`.repo` file says:
 
 ```bash
 docker build --build-context site-repos="$HOME/spt-site-repos" -t my-build:1 .
