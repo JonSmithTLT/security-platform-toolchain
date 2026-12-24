@@ -11,6 +11,10 @@ The image commands here (`build-all`, `bundle`, `push-registry`, `pull-bundle`,
 handle only the images in the Makefile's `IMAGES` list: tools-base,
 frontend-node-toolchain, search and scanners. They are due to be retired.
 
+Several commands on this page fail or give a wrong result, `make data-fetch`
+and `make release-smoke` among them. Before you use one, look it up in
+[the list of what needs a fix](../../FUTURE_WORK.md#release-and-data-commands-that-need-a-fix).
+
 ## Release drivers
 
 Read these first: [the checklist](../../RELEASE_CHECKLIST.md),
