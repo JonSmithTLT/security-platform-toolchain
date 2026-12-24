@@ -14,8 +14,6 @@ ROOT = Path(__file__).resolve().parents[1]
 SCHEMAS = ROOT / "schemas"
 TOOL_ALIASES = {
     "normalizers": "result-normalizers",
-    "harness-builder-afl": "harness-builder",
-    "harness-builder-libfuzzer": "harness-builder",
 }
 
 
@@ -128,7 +126,7 @@ def required_validations(root, name, *schema_dirs):
         "manifest.json": "artifact-manifest.schema.json",
     }
     # A missing file must not silently reduce the minimum coverage.
-    if name not in {"c-cpp-analysis", "secrets"}:
+    if name != "secrets":
         tool = TOOL_ALIASES.get(name, name)
         required[f"results/{tool}/tool-result.json"] = "tool-result.schema.json"
     if name == "normalizers":

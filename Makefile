@@ -12,7 +12,7 @@ SITE_REPOS ?=
 SITE_REPOS_ARG = $(if $(SITE_REPOS),--build-context site-repos="$(SITE_REPOS)")
 # The core-python wheels for the search image. "make search" fetches them when this folder does not exist.
 SEARCH_WHEELS ?= data-bundles/sources/python-wheels/search/core-python
-IMAGES     := base tools-base frontend-node-toolchain search c-cpp-analysis coverage-tools harness-builder protocol-fuzzing scanners
+IMAGES     := base tools-base frontend-node-toolchain search protocol-fuzzing scanners
 TARGET_REGISTRY ?= $(REGISTRY)
 SOURCE_REGISTRY ?= $(REGISTRY)
 INCLUDE_GITHUB_ADVISORY_DB ?= 0
@@ -173,15 +173,6 @@ search: tools-base ## Build spt-search (search servers for agents, Rocky Linux 8
 	fi
 	$(DOCKER_BUILD) --build-arg BASE_IMAGE=$(TOOLS_BASE_IMAGE) --build-context wheels="$(SEARCH_WHEELS)" \
 	    -t $(REGISTRY)/spt-search:$(TAG) -f images/search/Dockerfile .
-
-c-cpp-analysis: base ## Build spt-c-cpp-analysis
-	$(DOCKER_BUILD) --build-arg BASE_IMAGE=$(BASE_IMAGE) -t $(REGISTRY)/spt-c-cpp-analysis:$(TAG) -f images/c-cpp-analysis/Dockerfile .
-
-coverage-tools: base ## Build spt-coverage-tools
-	$(DOCKER_BUILD) --build-arg BASE_IMAGE=$(BASE_IMAGE) -t $(REGISTRY)/spt-coverage-tools:$(TAG) -f images/coverage-tools/Dockerfile .
-
-harness-builder: base ## Build spt-harness-builder
-	$(DOCKER_BUILD) --build-arg BASE_IMAGE=$(BASE_IMAGE) -t $(REGISTRY)/spt-harness-builder:$(TAG) -f images/harness-builder/Dockerfile .
 
 protocol-fuzzing: base ## Build spt-protocol-fuzzing
 	$(DOCKER_BUILD) --build-arg BASE_IMAGE=$(BASE_IMAGE) -t $(REGISTRY)/spt-protocol-fuzzing:$(TAG) -f images/protocol-fuzzing/Dockerfile .

@@ -18,15 +18,14 @@ FROM scratch AS aflpp-source
 FROM ${ROCKY_IMAGE} AS app
 ARG ROCKY_IMAGE
 COPY common/emit-artifact-manifest.py /opt/spt/common/
-COPY commands/fuzz_package.py commands/native_ci.py commands/native_tools.py /opt/spt/commands/
+COPY commands/compile_db.py commands/fuzz_package.py commands/native_ci.py commands/native_tools.py /opt/spt/commands/
 COPY images/harness-builder/templates/ /opt/spt/harness-templates/
-# Rocky 8-only templates; the legacy harness-builder image does not copy this directory.
 COPY images/c-cpp-analysis/templates-rocky8/ /opt/spt/harness-templates/
 RUN chmod 0755 /opt/spt /opt/spt/common /opt/spt/commands /opt/spt/harness-templates \
     && chmod 0644 /opt/spt/common/emit-artifact-manifest.py \
         /opt/spt/commands/native_ci.py \
         /opt/spt/commands/native_tools.py \
-    && chmod 0755 /opt/spt/commands/fuzz_package.py \
+    && chmod 0755 /opt/spt/commands/compile_db.py /opt/spt/commands/fuzz_package.py \
     && /usr/libexec/platform-python -c 'import os, pathlib; r = pathlib.Path("/opt/spt/harness-templates"); [os.chmod(p, 0o755 if (p.is_dir() or p.suffix == ".sh") else 0o644) for p in r.rglob("*") if not p.is_symlink()]' \
     && printf '%s\n' "$ROCKY_IMAGE" > /opt/spt/native-base.txt \
     && chmod 0644 /opt/spt/native-base.txt
@@ -167,13 +166,22 @@ RUN for bin in /opt/spt/afl/gcc8/bin /opt/spt/afl/gcc16/bin /opt/spt/afl/bin; do
     && chmod -R u=rwX,go=rX /opt/spt/afl \
     && chmod 0755 /opt/spt/afl/*/bin/* /opt/spt/afl/bin/*
 
+# The library that record-compile-commands loads into a build.
+FROM native AS recorder
+COPY images/c-cpp-analysis/record-compile.c /tmp/record-compile.c
+RUN mkdir -p /opt/spt/lib \
+    && gcc -O2 -Wall -Wextra -Werror -shared -fPIC -o /opt/spt/lib/record-compile.so /tmp/record-compile.c \
+    && chmod 0755 /opt/spt/lib /opt/spt/lib/record-compile.so
+
 FROM native
 
 LABEL org.opencontainers.image.description="Build, analyze, measure coverage, and package fixtures on Rocky Linux 8"
 
 COPY --from=afl /opt/spt/afl/ /opt/spt/afl/
 RUN ln -s /opt/spt/afl/bin/afl-gcc-fast /opt/spt/afl/bin/afl-g++-fast /usr/local/bin/ \
-    && ln -s /opt/spt/commands/fuzz_package.py /usr/local/bin/spt-fuzz-package
+    && ln -s /opt/spt/commands/fuzz_package.py /usr/local/bin/spt-fuzz-package \
+    && ln -s /opt/spt/commands/compile_db.py /usr/local/bin/record-compile-commands
+COPY --from=recorder /opt/spt/lib/ /opt/spt/lib/
 COPY --from=app /opt/spt/ /opt/spt/
 
 WORKDIR /opt/spt

@@ -2,7 +2,8 @@
 
 This guide lists what changes for users of v0.1.2 on `main` so far:
 scanner exit codes, TruffleHog's removal from `secrets`, eight images
-replaced by file jobs, four images replaced by `qa-native`, three Ghidra
+replaced by file jobs, four images replaced by `qa-native`, three C/C++ images
+replaced by `native-rocky8`, three Ghidra
 images replaced by `ghidra-reader`, the removal of GitNexus and of the
 Semgrep, YARA, CodeQL and angr images with no replacement, one scanners
 image in place of four, scanner and frontend images on Rocky Linux 8,
@@ -432,6 +433,58 @@ docker run --rm --network=none --user "$(id -u):$(id -g)" -e HOME=/tmp -e AFL_NO
 An experiment that ran `honggfuzz` itself does not convert: `qa-native` does
 not have it. A harness for libFuzzer runs under AFL++ or libFuzzer instead.
 
+## Images that native-rocky8 replaces
+
+`c-cpp-analysis`, `coverage-tools` and `harness-builder` are no longer built.
+One Rocky Linux 8 image, `native-rocky8`, does their work, and also builds
+and tests your project. Make and Compose have no target for it, and the
+offline image bundle does not hold it. Build it on a connected host from the
+repository root and transfer it yourself:
+
+```bash
+docker build -t spt-native-rocky8 -f images/c-cpp-analysis/Dockerfile.rocky8 .
+```
+
+| v0.1.2 command | 1.0 command |
+|---|---|
+| `run-analysis` in `spt-c-cpp-analysis`, with `CLANG_TIDY_CHECKS` | `analyze-source [--checks CHECKS]`. Without a `compile_commands.json` it fails, unless you add `--allow-missing-compile-commands` |
+| `CPPCHECK_SEVERITY` | None. The old image ignored it |
+| `bear make` in `spt-c-cpp-analysis` | [`build -- record-compile-commands make`](docs/tasks/native-build.md#record-compile_commandsjson) |
+| `scan-build` in `spt-c-cpp-analysis` | None. `analyze-source` runs the same Clang analyzer checks (`clang-analyzer-*`) through clang-tidy, without the HTML report |
+| `run-coverage-tools` in `spt-coverage-tools`, with `COVERAGE_ROOT` | `collect-coverage [--coverage-root SUBDIR]`. It fails without `.gcda` files, where the old image wrote an empty result |
+| `gcovr`, `lcov`, `genhtml`, `llvm-cov` and `llvm-profdata` in `spt-coverage-tools` | None. The JSON, LCOV and Cobertura files are still written. Make HTML from `coverage.info` with `genhtml` on another machine |
+| `run-harness-builder` in `spt-harness-builder`, with `HARNESS_ENGINE` | `qa-native fuzz --build-source FILE` builds and runs a harness. Copy a starting point from `images/harness-builder/templates/` |
+| `package-harness` in `spt-harness-builder` | `package-fixture` for unit-test harnesses. For fuzz builds, [`spt-fuzz-package`](docs/tasks/fuzz-build.md) |
+
+For example, to check the project in `work`:
+
+```bash
+mkdir "$PWD/checks-1"
+docker run --rm --network=none --user "$(id -u):$(id -g)" -e JOB_ID=checks-1 \
+    -v "${work:?}:/workspace:ro" -v "$PWD/checks-1:/artifacts" \
+    spt-native-rocky8 analyze-source
+```
+
+What changes:
+
+- `compile_commands.json` must have been made with the project at
+  `/workspace`, as in the old image. With other paths `analyze-source` fails.
+- Results are in `results/native-ci/` in place of `results/c-cpp-analysis/`
+  and `results/coverage-tools/`. Each job needs an empty output folder.
+- `analyze-source` exits 1 when cppcheck or clang-tidy fails, for example on a
+  file that Clang cannot parse. `run-analysis` wrote `failure` in its report
+  and exited 0. Add `|| true` where a pipeline must go on.
+- `native-rocky8` has no `git`, which `harness-builder` had.
+- cppcheck runs its warning, style, performance and portability checks. The
+  old image used `--enable=all`, which also lists unused functions and
+  missing headers.
+- `coverage.xml` has line counts only. The old one also had branches.
+- Coverage comes from GCC builds, with the `gcov` of the GCC that built them.
+  Build the project on Rocky Linux 8 with GCC 8.5 or 16. Files from another
+  GCC version are refused.
+- `"${jobs[@]}" validate --smoke` no longer accepts `c-cpp-analysis`,
+  `coverage-tools`, `harness-builder-afl` or `harness-builder-libfuzzer`.
+
 ## Images that ghidra-reader replaces
 
 `ghidra-base`, `ghidra-exporter` and `ghidra-mcp` are no longer built. One
@@ -696,7 +749,7 @@ finish running exports with the old image first.
 | `reporting` | Revision 1 | Revision 2, with wheels for 3.12 |
 | `runtime-wheels`, `research-wheels`, `rag-wheels` | Revision 1 | Revision 2, with wheels for 3.12 |
 | `saved-jobs` | Revision 4 or lower. Needs `reporting` 1 | Revision 5. Needs `reporting` 2 |
-| File job components | Need `reporting` 1 | Each has a higher revision (`report-directory` 8, `documents` 4, the others 3) and needs `reporting` 2 |
+| File job components | Need `reporting` 1 | Each has a higher revision (`report-directory` 9, `documents` 4, the others 3) and needs `reporting` 2 |
 | Type of `.md`, `.rst` and `.js` files in a `manifest.json` | Depended on the Python version and the machine | Always `text/markdown`, `text/x-rst` and `text/javascript` |
 
 - **Install Python 3.12 first.** On Rocky Linux 8, install the `python3.12`

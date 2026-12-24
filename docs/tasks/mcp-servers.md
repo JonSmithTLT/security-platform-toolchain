@@ -6,12 +6,9 @@ crash and after a reboot. Agents need no access to Docker.
 
 | Server | Address | What agents can do |
 |---|---|---|
-| `spt-source` | `http://127.0.0.1:8801/mcp` | Find exact text in your Git repositories, with commit, file and line |
+| `spt-source` | `http://127.0.0.1:8801/mcp` | Find exact text in your Git repositories, and [trace C fields, conditions and calls](source-trace.md), with commit, file and line |
 | `spt-ghidra` | `http://127.0.0.1:8802/mcp` | [Research saved programs](ghidra-research.md) on your Ghidra Server. Only if you [add it](#add-your-ghidra-server) |
 | `spt-search` | `http://127.0.0.1:8803/mcp` | [Search every program that you exported from Ghidra](program-search.md), with revision and address |
-
-To [trace a C field or function](source-trace.md), use
-[one pinned session](source-agent.md). This server does not have that tool yet.
 
 ## Set it up
 
@@ -28,6 +25,7 @@ python3.12 mcp-servers/setup.py --projects ~/code
 it shows up by itself. Agents can read every committed file in all of them,
 old commits included, so choose a folder that holds only what they may see.
 A search reads commits. It never reads changes that you have not committed.
+Only a trace also uses a `compile_commands.json` that it finds in the checkout.
 
 The setup also makes `~/spt-exports`. Full Ghidra exports that you put there
 become searchable by themselves. `--exports` names another folder.
@@ -175,12 +173,16 @@ In `spt-source`:
 - `search_source` searches one repository. Without `commit` it reads the
   commit that is checked out at that moment. The
   [reader guide](source-search.md) explains the search modes and limits.
+- `trace_source` answers which code changes a C field, under which conditions,
+  and which calls lead there. It needs no build. The first question about a
+  large project takes several calls, because the server reads the project then.
+  The [tracing guide](source-trace.md) explains the answers.
 
 The three tools of `spt-search` have [their own guide](program-search.md).
 
-Several agents can search at once. Two source searches and four program
-searches run together, and the others wait their turn. A call that waits longer
-than 30 seconds gets `SEARCH_BUSY`,
+Several agents can search at once. Two source searches, one trace and four
+program searches run together, and the others wait their turn. A call that waits
+longer than 30 seconds gets `SEARCH_BUSY`,
 and the agent can send it again.
 
 When a server goes away in the middle of a call, that call fails. The next ones

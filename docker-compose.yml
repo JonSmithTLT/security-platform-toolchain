@@ -3,7 +3,7 @@
 # Override REGISTRY, TAG, WORKSPACE, and TARGET_REPO at runtime.
 #
 #   docker-compose run --rm sbom
-#   WORKSPACE=/path/to/repo docker-compose run --rm c-cpp-analysis
+#   WORKSPACE=/path/to/repo docker-compose run --rm osv-scanner
 
 version: "3.9"
 
@@ -33,32 +33,6 @@ services:
       context: .
       dockerfile: images/tools-base/Dockerfile
 
-  c-cpp-analysis:
-    <<: *common
-    image: ${REGISTRY:-registry.internal/security-platform}/spt-c-cpp-analysis:${TAG:-latest}
-    build:
-      context: .
-      dockerfile: images/c-cpp-analysis/Dockerfile
-      args:
-        BASE_IMAGE: ${REGISTRY:-registry.internal/security-platform}/spt-base:${TAG:-latest}
-    environment:
-      - LOG_LEVEL=${LOG_LEVEL:-info}
-      - JOB_ID=${JOB_ID:-local}
-      - ARTIFACTS_DIR=/artifacts
-      - TARGET_REPO=/workspace
-    volumes:
-      - ${WORKSPACE:-.}:/workspace:ro
-      - artifacts:/artifacts
-
-  coverage-tools:
-    <<: *common
-    image: ${REGISTRY:-registry.internal/security-platform}/spt-coverage-tools:${TAG:-latest}
-    build:
-      context: .
-      dockerfile: images/coverage-tools/Dockerfile
-      args:
-        BASE_IMAGE: ${REGISTRY:-registry.internal/security-platform}/spt-base:${TAG:-latest}
-
   osv-scanner:
     <<: *common
     image: ${REGISTRY:-registry.internal/security-platform}/spt-scanners:${TAG:-latest}
@@ -80,15 +54,6 @@ services:
       # A folder that import-grype-db filled. Only the user who imported it can read it, so run
       # chmod -R a+rX on it once. See docs/tasks/vulnerability-check.md.
       - ${GRYPE_DB_DIR:-./artifacts/grype-db}:/grype-db:ro
-
-  harness-builder:
-    <<: *common
-    image: ${REGISTRY:-registry.internal/security-platform}/spt-harness-builder:${TAG:-latest}
-    build:
-      context: .
-      dockerfile: images/harness-builder/Dockerfile
-      args:
-        BASE_IMAGE: ${REGISTRY:-registry.internal/security-platform}/spt-base:${TAG:-latest}
 
   protocol-fuzzing:
     <<: *common

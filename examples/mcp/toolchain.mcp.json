@@ -47,15 +47,15 @@
       }
     },
     {
-      "id": "spt-c-cpp-analysis",
-      "description": "Run cppcheck and clang-tidy static analysis on a C/C++ project.",
-      "image": "${REGISTRY}/spt-c-cpp-analysis:${TAG}",
+      "id": "spt-native-analyze",
+      "description": "Run cppcheck and clang-tidy static analysis on a C/C++ project with a compile_commands.json. ARTIFACTS must be a new or empty folder.",
+      "image": "${REGISTRY}/spt-native-rocky8:${TAG}",
+      "network_mode": "none",
+      "user": "${SPT_UID}:${SPT_GID}",
+      "command": ["analyze-source"],
       "environment": {
-        "JOB_ID":             "${JOB_ID}",
-        "TARGET_REPO":        "/workspace",
-        "CPPCHECK_SEVERITY":  "${CPPCHECK_SEVERITY:-warning}",
-        "ARTIFACTS_DIR":      "/artifacts",
-        "LOG_LEVEL":          "${LOG_LEVEL:-info}"
+        "JOB_ID":        "${JOB_ID}",
+        "ARTIFACTS_DIR": "/artifacts"
       },
       "volumes": {
         "${WORKSPACE}": { "bind": "/workspace", "mode": "ro" },
@@ -63,7 +63,7 @@
       },
       "output": {
         "job_report":  "artifacts/job-report.json",
-        "raw_results": "artifacts/results/c-cpp-analysis/raw/"
+        "raw_results": "artifacts/results/native-ci/raw/"
       }
     },
     {
