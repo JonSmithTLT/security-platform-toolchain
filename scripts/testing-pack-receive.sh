@@ -41,7 +41,8 @@ stream() {
 
 # What a check was about: the checksums, and the files that were here. An archive can be added later.
 identity() {
-    (cd "$pack" && { cat SHA256SUMS; find . -type f -printf '%P %s %T@\n' | sort; } | sha256sum | cut -d' ' -f1)
+    # A minimal machine has no find.
+    (shopt -s globstar && cd "$pack" && { cat SHA256SUMS; stat -c '%n %F %s %Y' -- **; } | sha256sum | cut -d' ' -f1)
 }
 
 # Check, unless these same files were found intact before.
