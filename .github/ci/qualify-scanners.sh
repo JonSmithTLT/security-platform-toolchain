@@ -42,4 +42,11 @@ bash .github/ci/qualify-secrets.sh
 bash .github/ci/qualify-osv-scanner.sh
 bash .github/ci/qualify-sbom.sh
 bash .github/ci/qualify-image-scanner.sh
+
+# The image pages use the public names. Run their first command as it is written.
+names=registry.internal/security-platform
+docker tag "$SCANNERS_IMAGE" "$names/spt-scanners:latest"
+docker tag "$base" "$names/spt-tools-base:latest"
+python3 scripts/check_docs.py --run scanners
+python3 scripts/check_docs.py --run tools-base
 echo "All scanner checks passed"

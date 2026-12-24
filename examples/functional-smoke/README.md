@@ -1,6 +1,6 @@
 # Read an offline functional smoke result
 
-Use the [functional smoke target](../../README.md#run-functional-smoke-tests) on a disposable Linux runner with Bash, Python 3, Docker, the matching image set and the staged data directory. The [driver](run-functional-smoke.sh) creates its own fixtures. It replaces `artifacts/functional-smoke` at startup, including when the offline egress audit reruns it. Copy any evidence you need before the next run.
+Use the [functional smoke target](../../docs/contributing/make-targets.md#run-functional-smoke-tests) on a disposable Linux runner with Bash, Python 3, Docker, the matching image set and the staged data directory. The [driver](run-functional-smoke.sh) creates its own fixtures. It replaces `artifacts/functional-smoke` at startup, including when the offline egress audit reruns it. Copy any evidence you need before the next run.
 
 ## Choose the validator
 

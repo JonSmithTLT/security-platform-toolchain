@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>Release picker</title>
+  </head>
+  <body>
+    <label>Release <select><option>1.8</option><option>1.9</option></select></label>
+    <button>Show</button>
+    <p role="status"></p>
+    <script>
+      document.querySelector("button").addEventListener("click", () => {
+        document.querySelector("p").textContent = `Release ${document.querySelector("select").value} is ready`;
+      });
+    </script>
+  </body>
+</html>

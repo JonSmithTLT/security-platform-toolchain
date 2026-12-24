@@ -13,7 +13,7 @@ file fails. An image needs a separate post-transfer check before use.
 | Question | Source |
 |---|---|
 | Which offline batch tasks have a machine-readable contract? | The [file job catalog](../../catalog/file-jobs.json). For an image task, a definition in `catalog/capabilities/` that follows the [batch task schema](../../schemas/capability.schema.json) |
-| Which guide fits my delivery or session? | [Start with what you received](../../README.md#start-with-what-you-received) covers image archives, component deliveries, interactive readers and local application jobs |
+| Which guide fits my delivery or session? | [Find the guide for what you have](../tasks/README.md) covers image archives, component deliveries, interactive readers and local application jobs |
 | How do I select files and their prerequisites? | [Component setup](../tasks/component-setup.md) and the [launcher](../../scripts/spt) read a delivery catalog. Activation selects verified files. Loading and testing a runtime are separate steps. |
 | Where do I see commands, expected results and recovery steps? | [Task guides](../tasks/) and [sample input](../../examples/) |
 | Which versions should move together? | The [reader profile](../../catalog/versions/ghidra-reader.json) and [how to change it](../contributing/ghidra-reader.md) |
@@ -132,3 +132,86 @@ offline to use the linked guides and fixtures.
 Use JSON here so the generator can read the definitions with the Python
 standard library. CI validates the schema and links. A task definition alone
 cannot certify a release or advertise an MCP endpoint.
+
+## Folders
+
+```
+security-platform-toolchain/
+├── Makefile                    # build-all, lint, test, bundle, push
+├── docker-compose.yml          # Compose build and service definitions
+├── catalog/                    # explicit batch tasks and version records
+│
+├── commands/                   # the programs in the images, and the file jobs
+├── scripts/                    # build, pack, release and check scripts, and the spt launcher
+├── tests/                      # tests that need no image
+├── requirements/               # pinned Python and npm packages
+├── data-bundles/               # scripts that fetch vulnerability data
+│
+├── common/                     # shared utilities, copied into tools-base; the others take what they need
+│   ├── entrypoint.sh           # standard signal-safe entrypoint
+│   ├── logging.sh              # structured log helpers (info/warn/error/debug)
+│   ├── emit-job-report.py      # validates & writes job-report.json
+│   └── artifact-layout.md      # on-disk artifact directory specification
+│
+├── schemas/                    # JSON Schema (draft-07)
+│   ├── job-report.schema.json
+│   ├── artifact-manifest.schema.json
+│   └── tool-result.schema.json
+│
+├── images/                     # one sub-directory per tool image
+│   ├── base/                   # recipe of the Rocky Linux 8 base of the Ghidra reader
+│   ├── tools-base/             # Rocky Linux 8.10 base layer + shared scripts
+│   ├── frontend-node-toolchain/  # Node 22 and the packages for web apps
+│   ├── frontend-browser/       # Chromium and Firefox for Playwright
+│   ├── search/                 # search servers for agents, always running
+│   ├── schema-validator/       # worker that checks reports, used by the validate file job (image retired)
+│   ├── result-normalizers/     # worker for the convert file job (image retired)
+│   ├── c-cpp-analysis/         # recipe of the Rocky Linux 8 native-rocky8 image
+│   ├── harness-builder/        # harness templates (image retired)
+│   ├── fuzzing/                # recipe of the Rocky Linux 8 qa-native image
+│   ├── protocol-fuzzing/       # recipe of the Rocky Linux 8 qa-protocol image
+│   ├── scanners/               # one image with the four checks below
+│   ├── sbom/                   # run-sbom: Syft (CycloneDX / SPDX)
+│   ├── osv-scanner/            # run-osv-scanner: OSV dependency scanning
+│   ├── secrets/                # run-secrets: Gitleaks secret scanning
+│   ├── image-scanner/          # run-image-scanner: Grype image/filesystem scanning
+│   ├── intel-ingest/           # worker for the export file job (image retired)
+│   ├── rag-indexer/            # workers for the index and query file jobs (image retired)
+│   ├── diff-impact/            # worker for the diff file job (image retired)
+│   ├── ghidra-mcp/             # recipe of the Rocky 8 Ghidra reader (old image retired)
+│   └── eval-runner/            # worker for the eval file job (image retired)
+│
+├── docs/                       # images/ has a page for each image, tasks/ the guides
+│
+├── mcp-servers/                # setup and Compose file for the always-running MCP servers
+│
+├── examples/
+│   ├── jenkins/Jenkinsfile     # declarative pipeline
+│   ├── cron/run-toolchain.sh   # nightly cron driver
+│   ├── mcp/toolchain.mcp.json  # MCP tool-call manifest
+│   ├── sample-multimodule-project/  # modelled C/C++ build: root image vs build mode
+│   └── docker-compose/         # standalone compose example
+│
+└── offline-bundles/
+    └── README.md               # air-gap bundle create/restore instructions
+```
+
+## Schemas and results
+
+The scanners, the fuzzing images and the file jobs write their results in
+[one layout](../../common/artifact-layout.md). The [shared schemas](../../schemas/) include these interfaces.
+
+| Schema | Purpose |
+|--------|---------|
+| `job-report.schema.json` | Top-level run report |
+| `artifact-manifest.schema.json` | File manifest with checksums |
+| `tool-result.schema.json` | Normalised findings |
+| `capability.schema.json` | Definition of an offline batch task |
+| `spt-export.schema.json` | Draft evidence snapshot header and records |
+| `ghidra-verbose-record.schema.json` | Experimental verbose Ghidra export records |
+| `ghidra-global-access.schema.json` | Which functions use which fields of the globals, in a verbose Ghidra export |
+| `ghidra-pointer-access.schema.json` | Which functions use which fields of the structs that a global points to, in a verbose Ghidra export |
+| `ghidra-verbose-manifest.schema.json` | Experimental verbose Ghidra export manifest and checkpoint |
+
+For text with traceable source bytes, [write and verify a sample export](../contributing/evidence-export.md).
+The example uses a local folder and requires no running service.

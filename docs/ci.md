@@ -7,10 +7,13 @@
 | Gitleaks | A match in the history reachable from the checked-out commit or in the working tree, a shallow checkout, a scanner failure, or a control that fails to detect a second synthetic match. |
 | Source analysis | Invalid Actions workflows, medium or higher findings from offline zizmor, a Bash parse error, ShellCheck or Hadolint errors, or selected Ruff correctness checks. ShellCheck warnings and Ruff defaults also apply to the CI scripts. |
 | Hidden text | A bidi control, a zero-width, invisible or tag character, or a control character other than tab, LF or a line-ending CR in a tracked file or file name, in a commit message of the pull request (or, on a push, of the pushed commits), or in the pull request title and description as they were when the run started. In messages and PR text, U+200B directly after `@` is allowed. Also a tracked file that is not UTF-8, unless its `text` attribute is unset. Every step runs, so one run reports every problem. See [hidden text](architecture/repository.md#hidden-text). |
-| Repository contracts | A proposed dependency change fails [dependency review](dependencies.md#how-the-ci-comparison-works), the image list and Dockerfiles disagree, a JSON Schema is invalid, a frontend lockfile disagrees with its manifest, or a report or normalizer fixture fails. Runs the tests under `tests/` when that directory is present. |
+| Repository contracts | A proposed dependency change fails [dependency review](dependencies.md#how-the-ci-comparison-works), the image list and Dockerfiles disagree, a JSON Schema is invalid, a frontend lockfile disagrees with its manifest, a page breaks the [documentation standard](contributing/documentation.md#what-is-checked), or a report or normalizer fixture fails. Runs the tests under `tests/` when that directory is present. |
 | SPT CI gate | Any of the four jobs failed, was skipped or was cancelled. Use this stable check name when configuring a branch rule after a successful trial. |
 
 This workflow checks source and small fixtures. A green gate makes no claim about image builds, offline transfer, registry access, or application compatibility. Repository-managed CodeQL and Dependabot run independently.
+
+The qualification of each image below also runs the first run of
+[its page](images/README.md) as it is written, and compares the output.
 
 ## Reader qualification
 
@@ -31,7 +34,9 @@ Then a [second script](../.github/ci/qualify-reader-server.sh) starts a
 real Ghidra Server from the same image, with its default options. It
 saves two programs there, reads and exports one as a read-only account,
 stops an export, finishes it with the server down, and checks that the
-server still holds the same bytes.
+server still holds the same bytes. It also calls each research tool against
+that server, through the always-running reader and through a reader that an
+agent starts itself, and compares the answers with the compiled programs.
 The research tools run on a
 [local project](tasks/ghidra-local.md#read-a-local-project-with-an-agent)
 made from that example, and their answers are compared with `nm`,
@@ -62,6 +67,20 @@ Last, it [rebuilds both without network access](tasks/offline-image-maintenance.
 from a local repository that holds the image's packages.
 This tests the archive round trip on one host. Qualify the receiving engine, actual project presets and mounts
 separately. No image or archive is published.
+
+## Research chain qualification
+
+The [research chain workflow](../.github/workflows/research-chain-qualification.yml) takes one small program
+through every image that a person uses on it. It builds the [program](../tests/fixtures/research-chain/Makefile) in
+the build image, crashes the stripped copy in the native fuzzing image and gives the addresses of that crash to the
+Ghidra reader. It then exports the program in full, puts the export into the always-running search server and asks
+the source server about the same function. The search has to link the program, its source and a document that names
+a function of it, in both directions. The functions, calls, search hits and source lines are compared with `nm`,
+`objdump` or the source text, never with another SPT answer. A damaged export must be refused, and its good copy
+taken afterwards.
+
+To run it, build the four images and call `scripts/qualify_research_chain.py` as a normal user who may use Docker.
+It takes about a minute. It does not cover a Ghidra Server, which the reader qualification has, or protocol fuzzing.
 
 ## Sample project comparison
 
@@ -162,6 +181,9 @@ It first fetches the current Grype database and imports it with
   at least one match, not an exact number;
 - the same target with `IMAGE_SCAN_DB_WARN_DAYS=0` still gives 10, with
   `grype_db_freshness` set to `warn` and a `warning` in the job report;
+- an image that `docker save` wrote, with `requests` 2.31.0 in its layer, gives
+  10, and the matches come from an image. A cut-off copy of it gives 20 and a
+  reason;
 - a target that does not exist, `IMAGE_SCAN_DB_MAX_AGE_DAYS=0`, a limit that
   is not a number, and a database folder with no database each give 20 and a
   reason. Grype does not run for the last three.
@@ -239,7 +261,7 @@ Docker, on a machine that allows privileged containers.
 
 ## Nightly qualification
 
-The eight qualification workflows also run every night on `main`. This catches
+The nine qualification workflows also run every night on `main`. This catches
 changes outside the repository, such as new Rocky packages, base images or
 tool downloads, when no pull request touches the workflow paths. The start
 times are UTC and spread out, so only one or two jobs normally run at once:
@@ -253,6 +275,7 @@ times are UTC and spread out, so only one or two jobs normally run at once:
 | [Reader qualification](../.github/workflows/reader-qualification.yml) | 03:12 |
 | [Image qualification](../.github/workflows/image-qualification.yml) | 03:26 |
 | [Frontend qualification](../.github/workflows/frontend-qualification.yml) | 03:39 |
+| [Research chain qualification](../.github/workflows/research-chain-qualification.yml) | 03:54 |
 | [MCP server qualification](../.github/workflows/mcp-server-qualification.yml) | 04:21 |
 
 The nightly image run covers **Offline parents and file jobs**. A failed QA or chain run keeps its evidence

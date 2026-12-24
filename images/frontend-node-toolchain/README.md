@@ -1,5 +1,8 @@
 # frontend-node-toolchain
 
+To use the image, start with [its page](../../docs/images/frontend-node-toolchain.md).
+This is the reference for its recipe.
+
 Node 22 frontend toolchain and npm dependency-cache artifact for the operational
 UI of the downstream web application.
 

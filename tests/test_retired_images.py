@@ -50,8 +50,8 @@ HISTORY = re.compile(r"MIGRATING-1\.0\.md|RELEASE_NOTES_.*\.md")
 REDIRECTS = {
     "KNOWN_LIMITATIONS.md",
     *(f"docs/tasks/{name}.md" for name in (
-        "diff-impact", "file-conversion", "file-diff", "file-documents", "file-evaluation",
-        "file-inventory", "index-documents", "ingest-documents", "validate-job-report")),
+        "file-conversion", "file-diff", "file-documents", "file-evaluation",
+        "file-inventory", "validate-job-report")),
     *(f"images/{name}/README.md" for name in RETIRED),
 }
 
@@ -154,7 +154,7 @@ def test_no_tracked_file_builds_or_runs_a_retired_image():
     ("docker-compose.yml", "    depends_on:\n      - schema-validator\n"),
     ("examples/x.sh", "docker run \"$(image 'schema-validator')\"\n"),
     ("catalog/capabilities/x.json", '  "runtime": "schema-validator",\n'),
-    ("docs/tasks/diff-impact.md", "The old image is retired.\n\nRun `run-diff-impact` now.\n"),
+    ("docs/tasks/file-diff.md", "The old image is retired.\n\nRun `run-diff-impact` now.\n"),
 ])
 def test_the_check_sees_each_kind_of_use(path, text):
     assert uses(path, text)

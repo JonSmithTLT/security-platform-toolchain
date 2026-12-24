@@ -11,6 +11,7 @@ on:
       - .github/ci/requirements.txt
       - .dockerignore
       - catalog/file-jobs.json
+      - commands/compile_db.py
       - commands/crash_report.py
       - commands/file_jobs/**
       - commands/fuzz_package.py
@@ -18,6 +19,8 @@ on:
       - commands/native_tools.py
       - commands/qa_native.py
       - commands/qa_protocol.py
+      - commands/qa_protocol_boundary.py
+      - commands/qa_protocol_fields.py
       - commands/qa_protocol_findings.py
       - commands/qa_protocol_handshake.py
       - commands/qa_protocol_hangs.py
@@ -25,6 +28,7 @@ on:
       - commands/qa_protocol_record.py
       - commands/qa_protocol_memory.py
       - commands/qa_protocol_state.py
+      - commands/qa_protocol_target.py
       - commands/qa_protocol_transport.py
       - commands/qa_protocol_watch.py
       - commands/qa_tools.py
@@ -46,6 +50,7 @@ on:
       - scripts/file_jobs.py
       - scripts/qualify_chain.py
       - scripts/qualify_qa.py
+      - scripts/spt
 
 permissions: {}
 

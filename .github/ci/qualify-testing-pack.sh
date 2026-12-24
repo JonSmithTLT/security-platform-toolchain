@@ -72,7 +72,7 @@ as_user 'guide() { python3.12 /home/guide.py ~/spt-pack-guide.md "$1"; }
     cp /media/pack/START-HERE.md ~/spt-pack-guide.md
     mkdir ~/product && cd ~/product
     guide "FROM " > Dockerfile
-    guide "docker build " > build.sh
+    guide "docker build --network=none " > build.sh
     bash -euo pipefail build.sh
     docker run --rm --network=none --entrypoint rpm my-build:1 -q openssl-devel
     cd ~/spt

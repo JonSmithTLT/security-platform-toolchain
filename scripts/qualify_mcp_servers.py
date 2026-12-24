@@ -134,6 +134,9 @@ def main():
     parser.add_argument("--port", type=int, default=18801)
     parser.add_argument("--restart-docker", type=shlex.split, help="command that restarts the Docker service")
     args = parser.parse_args()
+    # Compose prefers these to the settings file. COMPOSE_PROJECT_NAME would even make the clean-up remove another project.
+    for name in [name for name in os.environ if name.startswith(("COMPOSE_", "SPT_"))]:
+        del os.environ[name]
     if os.getuid() == 0:
         raise SystemExit("Run as a normal user.")
     work = Path(tempfile.mkdtemp(prefix="spt-mcp-check-", dir=Path.home()))
@@ -176,8 +179,12 @@ def main():
         subprocess.run([*compose, "logs", "--tail", "40"], check=False)
         raise
     finally:
-        subprocess.run([*compose, "down", "--volumes"], check=False, capture_output=True)
-        shutil.rmtree(work, ignore_errors=True)
+        down = subprocess.run([*compose, "down", "--volumes"], check=False, capture_output=True, text=True)
+        if down.returncode:
+            print(f"The servers of {work} are still there: {down.stderr[-1000:]}", file=sys.stderr)
+        else:
+            shutil.rmtree(work, ignore_errors=True)
+    assert down.returncode == 0, "the clean-up did not end the servers"
     print("All always-running server checks passed")
 
 

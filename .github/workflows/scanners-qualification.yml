@@ -17,6 +17,8 @@ on:
       - common/**
       - data-bundles/fetch/fetch-grype-db.sh
       - data-bundles/fetch/fetch-lib.sh
+      - docs/images/scanners.md
+      - docs/images/tools-base.md
       - images/image-scanner/**
       - images/osv-scanner/**
       - images/sbom/**
@@ -24,6 +26,7 @@ on:
       - images/secrets/**
       - images/tools-base/**
       - schemas/**
+      - scripts/check_docs.py
 
 permissions: {}
 

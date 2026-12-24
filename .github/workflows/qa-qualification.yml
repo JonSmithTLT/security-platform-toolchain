@@ -13,6 +13,8 @@ on:
       - commands/fuzz_package.py
       - commands/qa_native.py
       - commands/qa_protocol.py
+      - commands/qa_protocol_boundary.py
+      - commands/qa_protocol_fields.py
       - commands/qa_protocol_findings.py
       - commands/qa_protocol_handshake.py
       - commands/qa_protocol_hangs.py
@@ -27,6 +29,8 @@ on:
       - commands/qa_protocol_watch.py
       - commands/qa_tools.py
       - common/emit-artifact-manifest.py
+      - docs/images/qa-native.md
+      - docs/images/qa-protocol.md
       - docs/tasks/qa-rocky8.md
       - examples/qa/**
       - examples/pipelines/qa-native-rocky8.yaml
@@ -34,6 +38,7 @@ on:
       - images/fuzzing/Dockerfile.rocky8
       - images/protocol-fuzzing/Dockerfile.rocky8
       - images/result-normalizers/result-normalizers.py
+      - scripts/check_docs.py
       - scripts/check_runtime_mounts.py
       - scripts/qualify_qa.py
       - tests/test_crash_findings.py
@@ -94,6 +99,12 @@ jobs:
             --work-dir "$RUNNER_TEMP/qa-qualify" \
             --native-image "spt-qa-native-check:${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" \
             --protocol-image "spt-qa-protocol-check:${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+      - name: Run the first run of both image pages as they are written
+        run: |
+          docker tag "spt-qa-protocol-check:${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" registry.internal/security-platform/spt-qa-protocol:latest
+          docker tag "spt-qa-native-check:${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" registry.internal/security-platform/spt-qa-native:latest
+          python scripts/check_docs.py --run qa-protocol
+          python scripts/check_docs.py --run qa-native
       # Every job's report, logs and findings: what a failed run needs to be diagnosed. AFL++ names
       # its files with ':', which upload-artifact refuses, so the work directory is uploaded as a tarball.
       - name: Pack the qualification evidence of a failed run
