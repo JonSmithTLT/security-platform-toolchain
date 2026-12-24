@@ -13,6 +13,7 @@ import os
 from pathlib import Path
 import platform
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -126,12 +127,16 @@ def has(program):
     return shutil.which(program) is not None
 
 
-def install(programs):
+def install(programs, pack):
+    """How to add programs. The pack has its own copies for a Rocky Linux 8 machine without internet."""
+    release = Path("/etc/os-release")
+    if pack and list((pack / "other").glob("host-setup.tar.gz*")) and "platform:el8" in release.read_text(encoding="utf-8"):
+        return as_root(f"bash {shlex.quote(str(pack / 'spt-pack.sh'))} host")
     names = " ".join(PACKAGES.get(name, name) for name in programs)
     return as_root(f"dnf install {names}") if shutil.which("dnf") else f"install {names} with your package manager"
 
 
-def check_machine():
+def check_machine(pack):
     heading("THIS MACHINE")
     if sys.platform != "linux" or platform.machine() != "x86_64":
         raise Problem("SPT needs Linux on x86-64. On Windows, run it in WSL.")
@@ -146,7 +151,7 @@ def check_machine():
     missing = [name for name in dict.fromkeys(sum((needs for _, _, needs in JOBS.values()), [])) if not has(name)]
     for name in missing:
         jobs = ", ".join(job for job, (_, _, needs) in JOBS.items() if name in needs)
-        say(f"  missing  {name}, only needed for: {jobs}. To add it: {install([name])}")
+        say(f"  missing  {name}, only needed for: {jobs}. To add it: {install([name], pack)}")
     if str(ROOT).startswith("/mnt/"):
         say("  note     This folder is on a Windows drive, which is slow. Your Linux home folder is much faster.")
     return missing
@@ -340,7 +345,7 @@ def review(chosen, missing, pack, packed, servers):
     if "ghidra-reader" in build and not has("python3.11"):
         needs.append("python3.11")
     if needs:
-        blocks.append(f"{', '.join(needs)} missing. To add: {install(needs)}")
+        blocks.append(f"{', '.join(needs)} missing. To add: {install(needs, pack)}")
     if free is not None and free < need:
         blocks.append(f"There is not enough free space in {root}.")
     if data and (free_space(Path.home()) or 5) < 5:
@@ -556,7 +561,7 @@ def main(argv=None):
     try:
         say("WELCOME TO SPT\nIt checks this machine, asks what you want to do and sets up only that. Enter q to stop.")
         pack = find_pack(args.pack, recall())
-        missing = check_machine()
+        missing = check_machine(pack)
         packed = pack_images(pack)
         states = {job: all(ready(name, packed) for name in images) for job, (_, images, _) in JOBS.items()}
         chosen = args.jobs or choose(states)
