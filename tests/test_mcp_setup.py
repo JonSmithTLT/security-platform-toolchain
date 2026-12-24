@@ -18,6 +18,14 @@ SPEC.loader.exec_module(setup)
 URLS = {"spt-source": "http://127.0.0.1:8801/mcp"}
 
 
+@pytest.fixture(autouse=True)
+def installed(monkeypatch):
+    """The clients that would get the skills. No test here writes into the real home folder."""
+    clients = []
+    monkeypatch.setattr(setup.skills, "install", lambda home, client: clients.append(client) or [])
+    return clients
+
+
 @pytest.fixture
 def home(tmp_path, monkeypatch):
     monkeypatch.setattr(setup, "owner", lambda: (1234, 5678))
