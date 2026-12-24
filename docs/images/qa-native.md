@@ -29,7 +29,7 @@ bash spt-pack.sh load native-rocky8 qa-native
 Or build it, which takes 5 to 15 minutes and needs internet:
 
 ```bash
-docker build -f images/fuzzing/Dockerfile.rocky8 \
+docker build -f images/qa-native/Dockerfile \
     -t registry.internal/security-platform/spt-qa-native:latest .
 ```
 
@@ -153,4 +153,4 @@ The job prints its summary at the end. These are in the output folder, below
   [huge memory requests](../tasks/qa-rocky8.md#huge-memory-requests)
 - [Explain a crash log with `triage-log`, or merge and shrink inputs with `fixtures`](../tasks/qa-rocky8.md#optional-qa-commands-qa-native)
 - [Compare two crashes](../tasks/crash-key.md)
-- [The recipe](../../images/fuzzing/README.md)
+- [The recipe](../../images/qa-native/README.md)

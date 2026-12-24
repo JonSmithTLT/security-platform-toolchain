@@ -255,6 +255,10 @@ and `job-output` 3 for CPython 3.12, so every file job, the launcher and the
 environment change together. Install it beside the old one. Do not update the
 old root.
 
+A delivery made before 24 December 2026 can have the same version numbers with
+other file paths. Setup then refuses an update with `VERSION_CONFLICT`. Install
+the new delivery beside it in the same way.
+
 1. Install `python3.12`. The old installation keeps using `python3.11`.
 2. Follow [First visit](#first-visit) with the new transfer and its own
    trusted receipt. It makes a new `tools` directory with its own launcher,

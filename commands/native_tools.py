@@ -49,8 +49,6 @@ TEMPLATE_ENGINE_MAP = {
     "unit-sanitized": "unit",
     "libfuzzer-c": "libfuzzer",
     "afl-c": "afl",
-    "honggfuzz-c": "honggfuzz",
-    "boofuzz-protocol": "boofuzz",
 }
 
 SUPPORTED_ROCKY8_TEMPLATES = frozenset({"unit-derived", "unit-sanitized"})

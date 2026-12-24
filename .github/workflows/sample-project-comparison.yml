@@ -12,9 +12,7 @@ on:
       - commands/native_tools.py
       - common/emit-artifact-manifest.py
       - examples/sample-multimodule-project/**
-      - images/c-cpp-analysis/Dockerfile.rocky8
-      - images/c-cpp-analysis/templates-rocky8/**
-      - images/harness-builder/templates/**
+      - images/native-rocky8/**
 
 permissions: {}
 
@@ -42,7 +40,7 @@ jobs:
         run: |
           set -euo pipefail
           tag="${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
-          docker build --pull --file images/c-cpp-analysis/Dockerfile.rocky8 --tag "spt-sample-native:$tag" .
+          docker build --pull --file images/native-rocky8/Dockerfile --tag "spt-sample-native:$tag" .
           cd examples/sample-multimodule-project
           docker build --pull --file docker/old/Dockerfile --tag "spt-sample-old:$tag" docker
           docker build --target parts --build-arg NATIVE_IMAGE="spt-sample-native:$tag" \

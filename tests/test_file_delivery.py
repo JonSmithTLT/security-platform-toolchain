@@ -110,7 +110,7 @@ def test_command_map_is_scoped_to_approved_task_bytes(tmp_path, sender):
 def test_installed_conversion_has_all_it_needs_to_read_a_crash_log(tmp_path, sender):
     media, _receipt, bundle = pack(tmp_path, sender, "report-convert")
     active = apply(select("init", tmp_path / "components", [media, "--sha256", bundle["sha256"]], "report-convert"))["active"]
-    worker = Path(active["report-convert"]["path"]) / "images/result-normalizers/result-normalizers.py"
+    worker = Path(active["report-convert"]["path"]) / "commands/file_jobs/workers/result-normalizers.py"
     log = tmp_path / "sanitizer.log"
     log.write_text("/src/app/a.c:3:4: runtime error: division by zero\n", encoding="utf-8")
     subprocess.run(

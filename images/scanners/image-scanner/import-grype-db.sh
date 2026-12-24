@@ -1,0 +1,66 @@
+#!/usr/bin/env bash
+# images/scanners/image-scanner/import-grype-db.sh
+# Imports a Grype database bundle from data-bundles/fetch/fetch-grype-db.sh
+# into GRYPE_DB_CACHE_DIR (/grype-db in the image), a folder that the caller
+# owns, can write and mounts there.
+#
+#   import-grype-db [BUNDLE_DIR]    (default /in)
+#
+# It checks the archive against the bundle's manifest and the schema against
+# this Grype, imports, copies the manifest next to the database, and checks
+# that Grype reports the build date of the manifest. Exit 0 on success, 1 on
+# any problem.
+
+set -euo pipefail
+
+BUNDLE="${1:-/in}"
+MANIFEST="${BUNDLE}/grype-db-manifest.json"
+
+fail() {
+    printf 'import-grype-db: %s\n' "$*" >&2
+    exit 1
+}
+
+[[ -n "${GRYPE_DB_CACHE_DIR:-}" ]] || fail "set GRYPE_DB_CACHE_DIR to the folder to import into"
+[[ -d "${GRYPE_DB_CACHE_DIR}" && -w "${GRYPE_DB_CACHE_DIR}" ]] \
+    || fail "${GRYPE_DB_CACHE_DIR} is not a folder that this user can write (run as its owner with --user)"
+[[ -f "${MANIFEST}" ]] || fail "no grype-db-manifest.json in ${BUNDLE}"
+
+read_field() {
+    jq -er --arg key "$1" '.[$key] | strings' "${MANIFEST}" 2> /dev/null \
+        || fail "grype-db-manifest.json has no '$1'"
+}
+ARCHIVE=$(read_field archive)
+SHA256=$(read_field archive_sha256)
+BUILT=$(read_field built)
+SCHEMA=$(read_field schema_version)
+[[ "${ARCHIVE}" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || fail "unexpected archive name '${ARCHIVE}'"
+[[ "${SHA256}" =~ ^[0-9a-f]{64}$ ]] || fail "unexpected archive_sha256 '${SHA256}'"
+[[ -f "${BUNDLE}/${ARCHIVE}" ]] || fail "the archive ${ARCHIVE} is missing from ${BUNDLE}"
+
+# A Grype version reads one database schema. Compare the major numbers.
+SUPPORTED=$(grype version 2> /dev/null | sed -n 's/^Supported DB Schema:[[:space:]]*\([0-9][0-9]*\).*/\1/p')
+[[ -n "${SUPPORTED}" ]] || fail "cannot read the database schema that this Grype supports"
+[[ "${SCHEMA}" =~ ^v?([0-9]+)\. ]] || fail "unexpected schema_version '${SCHEMA}'"
+(( BASH_REMATCH[1] == SUPPORTED )) \
+    || fail "the database has schema ${SCHEMA}, but this Grype reads schema ${SUPPORTED}. Fetch the database for this image's Grype version"
+
+printf 'Checking %s\n' "${ARCHIVE}"
+printf '%s  %s\n' "${SHA256}" "${BUNDLE}/${ARCHIVE}" | sha256sum --check --status - \
+    || fail "${ARCHIVE} does not match archive_sha256 in the manifest"
+
+printf 'Importing into %s (about a minute, and about 4.3 GB)\n' "${GRYPE_DB_CACHE_DIR}"
+grype db import "${BUNDLE}/${ARCHIVE}" || fail "grype db import failed"
+cp -- "${MANIFEST}" "${GRYPE_DB_CACHE_DIR}/grype-db-manifest.json"
+
+STATUS=$(GRYPE_DB_VALIDATE_AGE=false grype db status -o json 2> /dev/null) || true
+REPORTED=$(jq -r '.built // ""' <<< "${STATUS}" 2> /dev/null || true)
+[[ "$(jq -r '.valid' <<< "${STATUS}" 2> /dev/null || true)" == true ]] \
+    || fail "Grype does not accept the imported database: $(jq -r '.error // "no status"' <<< "${STATUS}" 2> /dev/null || true)"
+# Compare the instants: Grype and the listing may write the same time differently.
+[[ -n "${REPORTED}" ]] && [[ "$(date -u -d "${REPORTED}" +%s 2> /dev/null)" == "$(date -u -d "${BUILT}" +%s 2> /dev/null)" ]] \
+    || fail "Grype reports build date '${REPORTED}', the manifest says '${BUILT}'"
+
+AGE_DAYS=$(( ( $(date -u +%s) - $(date -u -d "${BUILT}" +%s) ) / 86400 ))
+printf 'Imported: built %s (%s days ago), schema %s, archive sha256 %s\n' "${BUILT}" "${AGE_DAYS}" "${SCHEMA}" "${SHA256}"
+printf 'Mount this folder read-only at /grype-db for every scan.\n'

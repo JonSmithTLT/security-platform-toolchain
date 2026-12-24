@@ -158,28 +158,16 @@ security-platform-toolchain/
 │   ├── artifact-manifest.schema.json
 │   └── tool-result.schema.json
 │
-├── images/                     # one sub-directory per tool image
-│   ├── base/                   # recipe of the Rocky Linux 8 base of the Ghidra reader
-│   ├── tools-base/             # Rocky Linux 8.10 base layer + shared scripts
+├── images/                     # one folder for each image, named after it, with its recipe
+│   ├── native-rocky8/          # build, test and check C and C++
+│   ├── qa-native/              # fuzz C and C++ code, and study its crashes
+│   ├── qa-protocol/            # fuzz a program over the network
+│   ├── ghidra-reader/          # read programs in Ghidra
+│   ├── search/                 # search servers for agents, always running
+│   ├── scanners/               # secrets, known vulnerabilities and package lists
 │   ├── frontend-node-toolchain/  # Node 22 and the packages for web apps
 │   ├── frontend-browser/       # Chromium and Firefox for Playwright
-│   ├── search/                 # search servers for agents, always running
-│   ├── schema-validator/       # worker that checks reports, used by the validate file job (image retired)
-│   ├── result-normalizers/     # worker for the convert file job (image retired)
-│   ├── c-cpp-analysis/         # recipe of the Rocky Linux 8 native-rocky8 image
-│   ├── harness-builder/        # harness templates (image retired)
-│   ├── fuzzing/                # recipe of the Rocky Linux 8 qa-native image
-│   ├── protocol-fuzzing/       # recipe of the Rocky Linux 8 qa-protocol image
-│   ├── scanners/               # one image with the four checks below
-│   ├── sbom/                   # run-sbom: Syft (CycloneDX / SPDX)
-│   ├── osv-scanner/            # run-osv-scanner: OSV dependency scanning
-│   ├── secrets/                # run-secrets: Gitleaks secret scanning
-│   ├── image-scanner/          # run-image-scanner: Grype image/filesystem scanning
-│   ├── intel-ingest/           # worker for the export file job (image retired)
-│   ├── rag-indexer/            # workers for the index and query file jobs (image retired)
-│   ├── diff-impact/            # worker for the diff file job (image retired)
-│   ├── ghidra-mcp/             # recipe of the Rocky 8 Ghidra reader (old image retired)
-│   └── eval-runner/            # worker for the eval file job (image retired)
+│   └── tools-base/             # the Rocky Linux 8.10 base of search and scanners
 │
 ├── docs/                       # images/ has a page for each image, tasks/ the guides
 │

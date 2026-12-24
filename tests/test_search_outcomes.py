@@ -17,7 +17,7 @@ from scripts import qualify_file_jobs as proof
 
 ROOT = Path(__file__).resolve().parents[1]
 JOBS = ROOT / "scripts/file_jobs.py"
-SEARCH = ROOT / "images/rag-indexer/search-documents.py"
+SEARCH = ROOT / "commands/file_jobs/workers/search-documents.py"
 EXAMPLES = {"ingest": ROOT / "examples/ingest-documents", "index": ROOT / "examples/index-documents"}
 
 
@@ -193,7 +193,7 @@ def test_bad_line_fails_and_leaves_the_earlier_database(tmp_path, invalid):
     assert not any(run("index", tmp_path / "retry", chunks, 0).iterdir())
     # The file job refuses an existing folder, so run the worker itself over the earlier database.
     worker = subprocess.run(
-        [sys.executable, "-I", "-B", str(ROOT / "images/rag-indexer/rag-indexer.py"), f"--input={chunks}",
+        [sys.executable, "-I", "-B", str(ROOT / "commands/file_jobs/workers/rag-indexer.py"), f"--input={chunks}",
          "--sqlite-out", str(raw / "rag-index.sqlite"), "--manifest-out", str(raw / "rag-index-manifest.json")],
         capture_output=True, text=True, timeout=20,
     )

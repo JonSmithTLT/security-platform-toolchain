@@ -161,7 +161,7 @@ def _check_job(args, expected, validations, smoke, job):
 
 
 def execute(args, job):
-    validator = job.schemas.parent / "images/schema-validator/schema-validator.py"
+    validator = job.schemas.parent / "commands/file_jobs/workers/schema-validator.py"
     worker = SimpleNamespace(**runpy.run_path(str(validator)))
     smoke = SimpleNamespace(**runpy.run_path(str(job.path("scripts/check_smoke_job.py"))))
     source = args.input

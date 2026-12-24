@@ -21,8 +21,7 @@ ROOT = Path(__file__).resolve().parents[1]
 FILES = ("scripts/file_jobs.py", "scripts/spt", "catalog/file-jobs.json",
          "common/emit-job-report.py", "common/emit-artifact-manifest.py",
          "scripts/check_smoke_job.py", "scripts/candidate_data.py", "scripts/cve-index-smoke.py")
-FOLDERS = ("commands/file_jobs", "schemas", "images/schema-validator", "images/result-normalizers",
-           "images/intel-ingest", "images/rag-indexer", "images/diff-impact", "images/eval-runner")
+FOLDERS = ("commands/file_jobs", "commands/file_jobs/workers", "schemas")
 SAMPLES = ROOT / "examples/validate-job-report"
 DATASET, VERSION = "bulletins", "issue-7"
 SOURCES = {
@@ -107,7 +106,7 @@ def stage(code):
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(ROOT / name, target)
     for name in FOLDERS:
-        (code / name).mkdir(parents=True)
+        (code / name).mkdir(parents=True, exist_ok=True)
         for source in sorted((ROOT / name).iterdir()):
             if source.is_file() and source.suffix in (".py", ".json"):
                 shutil.copyfile(source, code / name / source.name)

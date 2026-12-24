@@ -30,7 +30,7 @@ import fuzz_package  # noqa: E402
 import qa_tools  # noqa: E402
 
 # The SARIF writer that the report conversion job uses too.
-SARIF_WRITER = ROOT / "images/result-normalizers/result-normalizers.py"
+SARIF_WRITER = ROOT / "commands/file_jobs/workers/result-normalizers.py"
 BUILTIN_NATIVE_EXAMPLES = ROOT / "examples/qa/native"
 RPM_LIST = ROOT / "qa-native-rpms.txt"
 AFL_VERSION = ROOT / "afl-version.txt"

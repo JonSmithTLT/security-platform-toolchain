@@ -55,7 +55,7 @@ the epoch where a package has one, and no architecture. It also listed 7
 list. Check the TYPE column: the same name can belong to a Python package with
 another version.
 
-The image's [`run-sbom`](../../images/sbom/README.md) writes the same table, with a
+The image's [`run-sbom`](../../images/scanners/sbom/README.md) writes the same table, with a
 job report:
 
 ```bash

@@ -22,7 +22,7 @@ if [[ $1 == send ]]; then
     # COPY retains input modes. Exercise owner-only originals.
     stage="$work/stage"
     for file in requirements/frontend/package{,-lock}.json images/frontend-node-toolchain/Dockerfile \
-                images/frontend-browser/{Dockerfile.rocky8,check.cjs} \
+                images/frontend-browser/{Dockerfile,check.cjs} \
                 data-bundles/fetch/fetch-frontend-npm-cache.sh; do
         install -D -m 0600 "$file" "$stage/$file"
     done
@@ -34,7 +34,7 @@ if [[ $1 == send ]]; then
     pack frontend-build
     # The build starts Chromium and Firefox once each. The receiver starts both
     # again and checks the saved UI with Chromium.
-    docker build -t "$browser" -f "$stage/images/frontend-browser/Dockerfile.rocky8" "$stage"
+    docker build -t "$browser" -f "$stage/images/frontend-browser/Dockerfile" "$stage"
     pack frontend-browser --build-version 1
     # The image pages use the public names. Run their first command as it is written.
     docker tag "$carrier" registry.internal/security-platform/spt-frontend-node-toolchain:latest

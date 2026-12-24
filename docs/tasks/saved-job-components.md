@@ -58,7 +58,7 @@ files+=(docs/tasks/ghidra-export.md docs/tasks/saved-vector-recovery.md docs/tas
 cp --parents -- "${files[@]}" "$client/"
 (cd "$client" && sha256sum "${files[@]}" > SHA256SUMS)
 cp -R -- "$folder" "$deps/profile"
-cp --parents -- docs/tasks/reporting-component.md images/schema-validator/schema-validator.py \
+cp --parents -- docs/tasks/reporting-component.md commands/file_jobs/workers/schema-validator.py \
     schemas/{job-report,tool-result,artifact-manifest}.schema.json \
     examples/validate-job-report/{valid,invalid}/job-report.json LICENSE "$deps/"
 "$verify_py" -I scripts/wheel_profile.py verify reporting "$deps/profile" --manifest-sha256 "$digest"

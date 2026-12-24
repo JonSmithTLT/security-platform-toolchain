@@ -147,7 +147,7 @@ def _write(path, data):
 
 
 def execute(args, job):
-    worker = runpy.run_path(str(job.path("images/result-normalizers/result-normalizers.py")))
+    worker = runpy.run_path(str(job.path("commands/file_jobs/workers/result-normalizers.py")))
     target = str(args.input)
     normalized, errors, findings = [], [], []
     try:

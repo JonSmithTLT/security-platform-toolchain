@@ -77,7 +77,7 @@ Firefox on Rocky Linux 8. The build starts both. The receiver checks the
 saved UI with Chromium.
 
 ```bash
-"$engine" build -f images/frontend-browser/Dockerfile.rocky8 -t localhost/spt-frontend-browser:1 .
+"$engine" build -f images/frontend-browser/Dockerfile -t localhost/spt-frontend-browser:1 .
 "${pack[@]}" frontend-browser --engine "$engine" --version 1 --build-version 1 \
     --delivery "$out/browser" | tee "$out/browser.json"
 ```

@@ -579,17 +579,14 @@ def test_package_fixture_sanitized_template_records_sanitizers_and_skips_leak_ch
     assert packed == manifest
 
 
-def test_unit_sanitized_template_ships_only_in_the_rocky8_image():
+def test_unit_sanitized_template_ships_in_the_image():
     root = SCHEMAS.parent
-    template = root / "images/c-cpp-analysis/templates-rocky8/unit-sanitized"
+    template = root / "images/native-rocky8/templates/unit-sanitized"
     build = (template / "build.sh").read_text(encoding="utf-8")
     assert "-fsanitize=address,undefined" in build and "sanitize-recover" not in build
     assert "-Werror" in build and (template / "harness.c").is_file()
-    assert not (root / "images/harness-builder/templates/unit-sanitized").exists()
-    rocky8 = (root / "images/c-cpp-analysis/Dockerfile.rocky8").read_text(encoding="utf-8")
-    assert "COPY images/c-cpp-analysis/templates-rocky8/ /opt/spt/harness-templates/" in rocky8
-    for legacy in (root / "images").glob("*/Dockerfile"):
-        assert "templates-rocky8" not in legacy.read_text(encoding="utf-8")
+    rocky8 = (root / "images/native-rocky8/Dockerfile").read_text(encoding="utf-8")
+    assert "COPY images/native-rocky8/templates/ /opt/spt/harness-templates/" in rocky8
     assert native_tools.TEMPLATE_SANITIZERS.keys() <= native_tools.SUPPORTED_ROCKY8_TEMPLATES
 
 
@@ -602,21 +599,21 @@ SITE_OPTIONS = ("set -- --setopt=reposdir=/run/site-repos '--setopt=*.gpgcheck=1
 def _recipes():
     root = SCHEMAS.parent
     return {name: (root / name).read_text(encoding="utf-8")
-            for name in ("images/c-cpp-analysis/Dockerfile.rocky8", "examples/native-project-image/Dockerfile")}
+            for name in ("images/native-rocky8/Dockerfile", "examples/native-project-image/Dockerfile")}
 
 
 def test_commands_inside_the_rocky8_images_name_the_installed_python():
     root = SCHEMAS.parent
     text = {name: (root / name).read_text(encoding="utf-8") for name in (
-        "images/c-cpp-analysis/Dockerfile.rocky8", "images/fuzzing/Dockerfile.rocky8",
+        "images/native-rocky8/Dockerfile", "images/qa-native/Dockerfile",
         # These start Python only inside native-rocky8, or in an image built on it.
         "examples/native-project-image/Dockerfile", "examples/sample-multimodule-project/docker/new/Dockerfile",
         "scripts/qualify_native_build.py", "commands/trace_bench.py", "docs/tasks/source-census.md",
         "docs/tasks/offline-image-maintenance.md", "docs/tasks/native-build.md")}
     # In the build guide, a command that starts a script of the checkout runs on the host.
     text["docs/tasks/native-build.md"] = re.sub(r"(?m)^python3\.\d+ scripts/", "", text["docs/tasks/native-build.md"])
-    python = re.search(r'\nENTRYPOINT \["/usr/bin/(python3\.\d+)"', text["images/c-cpp-analysis/Dockerfile.rocky8"])[1]
-    for name in ("images/c-cpp-analysis/Dockerfile.rocky8", "images/fuzzing/Dockerfile.rocky8"):
+    python = re.search(r'\nENTRYPOINT \["/usr/bin/(python3\.\d+)"', text["images/native-rocky8/Dockerfile"])[1]
+    for name in ("images/native-rocky8/Dockerfile", "images/qa-native/Dockerfile"):
         assert f"\n        {python} \\\n" in text[name], f"{name} does not install {python}"
     for name, content in text.items():
         assert set(re.findall(r"python3\.\d+", content)) == {python}, name
@@ -696,7 +693,7 @@ def test_rocky8_recipes_stop_when_a_mount_cannot_be_listed(tmp_path):
 def test_recipes_take_the_aflpp_source_from_a_local_archive(tmp_path):
     root = SCHEMAS.parent
     recipes = [(root / name).read_text(encoding="utf-8")
-               for name in ("images/c-cpp-analysis/Dockerfile.rocky8", "images/fuzzing/Dockerfile.rocky8")]
+               for name in ("images/native-rocky8/Dockerfile", "images/qa-native/Dockerfile")]
     # A fuzz build and the fuzzer that runs it must come from the same AFL++.
     pins = [set(re.findall(r"^ARG (AFLPP_(?:COMMIT|SHA256)=\S+)$", recipe, re.M)) for recipe in recipes]
     assert len(pins[0]) == 2 and pins[0] == pins[1]
@@ -722,7 +719,7 @@ def test_recipes_take_the_aflpp_source_from_a_local_archive(tmp_path):
 
 
 def test_rocky8_base_is_a_build_argument_and_recorded():
-    recipe = _recipes()["images/c-cpp-analysis/Dockerfile.rocky8"]
+    recipe = _recipes()["images/native-rocky8/Dockerfile"]
     assert f"\nARG ROCKY_IMAGE={ROCKY_BASE}\n" in recipe
     assert [line.split()[1] for line in recipe.splitlines() if line.startswith("FROM ")] == [
         "scratch", "scratch", "${ROCKY_IMAGE}", "${ROCKY_IMAGE}", "native", "native", "native"]
@@ -743,7 +740,7 @@ def test_project_template_takes_local_wheels_with_hashes():
 
 @pytest.mark.skipif(shutil.which("awk") is None, reason="needs awk")
 def test_rocky8_repository_list_drops_credentials_and_queries():
-    recipe = _recipes()["images/c-cpp-analysis/Dockerfile.rocky8"].replace("\\\n", "")
+    recipe = _recipes()["images/native-rocky8/Dockerfile"].replace("\\\n", "")
     program = recipe.split("| awk '", 1)[1].split("' ", 1)[0]
     shown = "\n".join([
         "Loaded plugins: builddep",
@@ -774,19 +771,19 @@ def test_rocky8_repository_list_drops_credentials_and_queries():
 # The other Rocky 8 recipes: the option each gives dnf without site repository files, and the prefix of the lists
 # each writes. They keep their pinned base.
 UPGRADED_RECIPES = {
-    "images/base/Dockerfile.rocky8": ("", "rocky8-base"),
-    "images/fuzzing/Dockerfile.rocky8": ("--enablerepo=powertools", "qa-native"),
-    "images/protocol-fuzzing/Dockerfile.rocky8": ("", "qa-protocol"),
+    "images/ghidra-reader/Dockerfile.base": ("", "rocky8-base"),
+    "images/qa-native/Dockerfile": ("--enablerepo=powertools", "qa-native"),
+    "images/qa-protocol/Dockerfile": ("", "qa-protocol"),
     "images/tools-base/Dockerfile": ("", "tools-base"),
     "images/frontend-node-toolchain/Dockerfile": ("", "frontend-node"),
-    "images/frontend-browser/Dockerfile.rocky8": ("", "frontend-browser"),
+    "images/frontend-browser/Dockerfile": ("", "frontend-browser"),
 }
 
 
 @pytest.mark.skipif(shutil.which("bash") is None or shutil.which("ls") is None, reason="needs bash and ls")
 def test_other_rocky8_recipes_upgrade_from_the_site_repositories_when_given(tmp_path):
     root = SCHEMAS.parent
-    native = _recipes()["images/c-cpp-analysis/Dockerfile.rocky8"].replace("\\\n", "")
+    native = _recipes()["images/native-rocky8/Dockerfile"].replace("\\\n", "")
     redact = native.split("| awk '", 1)[1].split("' ", 1)[0]
     empty, given = tmp_path / "empty", tmp_path / "given"
     empty.mkdir()

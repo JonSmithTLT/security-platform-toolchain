@@ -1038,7 +1038,7 @@ def test_a_signal_that_the_log_explains_leaves_the_key(tmp_path):
 # Findings, and a crash compared with an earlier one
 # ---------------------------------------------------------------------------
 
-WRITER = runpy.run_path(str(ROOT / "images/result-normalizers/result-normalizers.py"))
+WRITER = runpy.run_path(str(ROOT / "commands/file_jobs/workers/result-normalizers.py"))
 
 
 def _findings(*names: str) -> list[dict]:
@@ -1511,17 +1511,17 @@ def test_sarif_has_a_valid_uri_that_gives_the_path_again(tmp_path, path, uri):
 
 
 def test_the_native_image_copies_the_module():
-    native = (ROOT / "images/fuzzing/Dockerfile.rocky8").read_text(encoding="utf-8")
+    native = (ROOT / "images/qa-native/Dockerfile").read_text(encoding="utf-8")
     assert re.search(r"^COPY commands/crash_report\.py .*/opt/spt/commands/$", native, re.M)
-    assert "\nCOPY images/result-normalizers/result-normalizers.py /opt/spt/images/result-normalizers/\n" in native
+    assert "\nCOPY commands/file_jobs/workers/result-normalizers.py /opt/spt/commands/file_jobs/workers/\n" in native
 
 
 def test_the_protocol_image_loads_its_files_without_the_module(tmp_path):
     copied = re.findall(r"^COPY (commands/.*) /opt/spt/commands/$",
-                        (ROOT / "images/protocol-fuzzing/Dockerfile.rocky8").read_text(encoding="utf-8"), re.M)
+                        (ROOT / "images/qa-protocol/Dockerfile").read_text(encoding="utf-8"), re.M)
     names = copied[0].split()
     assert "commands/qa_tools.py" in names and "commands/crash_report.py" not in names
-    for name in [*names, "images/result-normalizers/result-normalizers.py"]:
+    for name in [*names, "commands/file_jobs/workers/result-normalizers.py"]:
         shutil.copy(ROOT / name, tmp_path)
     code = (
         "import sys, runpy; sys.path.insert(0, sys.argv[1]); import qa_tools\n"

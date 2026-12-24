@@ -30,7 +30,7 @@ bash spt-pack.sh load qa-protocol
 Or build it, which takes a few minutes and needs internet:
 
 ```bash
-docker build -f images/protocol-fuzzing/Dockerfile.rocky8 \
+docker build -f images/qa-protocol/Dockerfile \
     -t registry.internal/security-platform/spt-qa-protocol:latest .
 ```
 
@@ -144,4 +144,4 @@ Each finding is a lead until a replay brings it back.
   [state checks](../tasks/qa-rocky8.md#state-checks),
   [UDP and TLS](../tasks/qa-rocky8.md#udp-and-tls-targets) and
   [memory](../tasks/qa-rocky8.md#messages-that-take-a-lot-of-memory)
-- [The recipe](../../images/protocol-fuzzing/README.md)
+- [The recipe](../../images/qa-protocol/README.md)

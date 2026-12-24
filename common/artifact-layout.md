@@ -70,5 +70,5 @@ Supported formats: `cyclonedx-json`, `cyclonedx-xml`, `spdx-json`.
 * All timestamps are **UTC ISO-8601** (`2026-04-25T00:00:00Z`).
 * All file paths inside JSON are **relative to `$ARTIFACTS_DIR`**.
 * SHA-256 hex digests are lower-case, 64 characters.
-* Tool names are lower-case, hyphen-separated (e.g. `c-cpp-analysis`).
+* Tool names are lower-case, hyphen-separated (e.g. `image-scanner`).
 * Each tool run appends to, never overwrites, the `logs/` directory.

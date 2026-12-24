@@ -1,7 +1,7 @@
 """Read a crash log: its reports, the hashes SPT always had, a crash key, and findings.
 
 Used by commands/qa_tools.py (fuzz, triage-log and replay) and by the conversion of saved reports
-(images/result-normalizers). It reads what AddressSanitizer, UBSan, ThreadSanitizer, MemorySanitizer, LeakSanitizer, libFuzzer, Valgrind and gdb print.
+(commands/file_jobs/workers/result-normalizers.py). It reads what AddressSanitizer, UBSan, ThreadSanitizer, MemorySanitizer, LeakSanitizer, libFuzzer, Valgrind and gdb print.
 
 A log can hold several reports. Each becomes an event with its own crash key. The key names the kind of
 failure and the first functions of the program on the crash stack. It holds no address, path or line
@@ -75,7 +75,7 @@ SUMMARY_RE = re.compile(r"SUMMARY: (\w*Sanitizer|libFuzzer): (.*)")
 # size, but not for calloc().
 REFUSED_RE = re.compile(r"==\d+==(\w*Sanitizer)'s (allocator is terminating the process instead of returning 0)$")
 NOT_ALLOCATED_RE = re.compile(r"WARNING: \w*Sanitizer failed to allocate 0x([0-9a-f]{1,16}) bytes")
-# What images/fuzzing/malloc-limit.c prints when the program asks for more than the limit of the job.
+# What images/qa-native/malloc-limit.c prints when the program asks for more than the limit of the job.
 OVER_LIMIT_RE = re.compile(r"==\d+==SPT: (huge allocation) of (\d{1,20}) bytes, the limit is \d{1,20} bytes$")
 # The size in the words of newer sanitizers and of libFuzzer.
 ASKED_RE = re.compile(r"(?:requested allocation size |trying to allocate |malloc\()(?:0x([0-9a-f]{1,16})|(\d{1,20}))(?![0-9a-fx])")

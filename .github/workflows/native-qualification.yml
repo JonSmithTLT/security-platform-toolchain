@@ -19,11 +19,7 @@ on:
       - docs/tasks/native-ci.md
       - examples/native-ci/**
       - examples/native-project-image/**
-      - images/c-cpp-analysis/Dockerfile.rocky8
-      - images/c-cpp-analysis/afl-gcc-fast.sh
-      - images/c-cpp-analysis/record-compile.c
-      - images/c-cpp-analysis/templates-rocky8/**
-      - images/harness-builder/templates/**
+      - images/native-rocky8/**
       - schemas/artifact-manifest.schema.json
       - schemas/harness-manifest.schema.json
       - schemas/job-report.schema.json
@@ -61,7 +57,7 @@ jobs:
           set -euo pipefail
           image="spt-native-check:${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
           archive="$RUNNER_TEMP/native.tar"
-          docker build --pull --file images/c-cpp-analysis/Dockerfile.rocky8 --tag "$image" .
+          docker build --pull --file images/native-rocky8/Dockerfile --tag "$image" .
           expected=$(docker image inspect --format '{{.Id}}' "$image")
           docker image save --output "$archive" "$image"
           docker image rm --no-prune "$image"

@@ -12,8 +12,8 @@ from pathlib import Path
 from . import profile
 
 
-RECIPE = "images/ghidra-mcp/Dockerfile.reader"
-BASE_RECIPE = "images/base/Dockerfile.rocky8"
+RECIPE = "images/ghidra-reader/Dockerfile"
+BASE_RECIPE = "images/ghidra-reader/Dockerfile.base"
 SOURCES = (
     "commands/ghidra_reader/__main__.py",
     "commands/ghidra_reader/compatibility.json",

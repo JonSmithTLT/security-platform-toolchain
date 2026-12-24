@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from images.secrets import archive_names
+from images.scanners.secrets import archive_names
 from scripts import check_smoke_job as smoke
 
 
@@ -65,7 +65,7 @@ def scan(tmp_path, installed):
 
     def run(cwd=None, **env):
         settings = {
-            "PATH": path, "TARGET_REPO": str(target), "SECRETS_CONFIG": str(ROOT / "images/secrets/gitleaks.toml"),
+            "PATH": path, "TARGET_REPO": str(target), "SECRETS_CONFIG": str(ROOT / "images/scanners/secrets/gitleaks.toml"),
             "FAKE_LOG": str(calls), "FAKE_RC": "0", "FAKE_REPORT": "[]",
         }
         settings.update(env)
@@ -96,7 +96,7 @@ def test_clean_folder_scan_uses_the_pinned_options(scan):
     cwd, args = call.split("|", 1)
     assert cwd == str(scan.target.resolve())
     for option in ("dir ", "--redact=100", "--ignore-gitleaks-allow", "--max-archive-depth 4",
-                   "--config " + str(ROOT / "images/secrets/gitleaks.toml"), "--exit-code 42"):
+                   "--config " + str(ROOT / "images/scanners/secrets/gitleaks.toml"), "--exit-code 42"):
         assert option in args
     assert args.endswith(" .")
     assert smoke.read(scan.out / "results/secrets/raw/gitleaks.json") == []
@@ -388,7 +388,7 @@ def test_image_pins_match_the_repository_check():
     digest = re.search(r"^ARG GITLEAKS_SHA256=([0-9a-f]{64})$", dockerfile, re.M)[1]
     assert f"/v{version}/gitleaks_{version}_linux_x64.tar.gz" in check and f"'{digest}'" in check
     assert re.search(r"^\s+SECRETS_TOOLS=gitleaks \\$", dockerfile, re.M)
-    wrapper = (ROOT / "images/secrets/run-secrets.sh").read_text(encoding="utf-8")
+    wrapper = (ROOT / "images/scanners/secrets/run-secrets.sh").read_text(encoding="utf-8")
     assert ': "${SECRETS_TOOLS:=gitleaks}"' in wrapper
 
 

@@ -7,7 +7,7 @@
       "requires": {},
       "guide": "docs/tasks/reporting-component.md",
       "files": [
-        "images/schema-validator/schema-validator.py",
+        "commands/file_jobs/workers/schema-validator.py",
         "schemas/job-report.schema.json",
         "schemas/tool-result.schema.json",
         "schemas/artifact-manifest.schema.json",
@@ -41,7 +41,7 @@
       },
       "files": [
         "commands/crash_report.py",
-        "images/result-normalizers/result-normalizers.py"
+        "commands/file_jobs/workers/result-normalizers.py"
       ]
     },
     "documents": {
@@ -58,9 +58,9 @@
         "query": "search-documents"
       },
       "files": [
-        "images/intel-ingest/intel-ingest.py",
-        "images/rag-indexer/rag-indexer.py",
-        "images/rag-indexer/search-documents.py",
+        "commands/file_jobs/workers/intel-ingest.py",
+        "commands/file_jobs/workers/rag-indexer.py",
+        "commands/file_jobs/workers/search-documents.py",
         "examples/file-jobs/documents.sh"
       ]
     },
@@ -76,7 +76,7 @@
         "diff": "diff-impact"
       },
       "files": [
-        "images/diff-impact/diff-impact.py"
+        "commands/file_jobs/workers/diff-impact.py"
       ]
     },
     "qa-checks": {
@@ -91,7 +91,7 @@
         "eval": "eval-runner"
       },
       "files": [
-        "images/eval-runner/eval-runner.py"
+        "commands/file_jobs/workers/eval-runner.py"
       ]
     },
     "report-directory": {

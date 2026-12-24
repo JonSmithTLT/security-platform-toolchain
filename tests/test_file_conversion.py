@@ -104,7 +104,7 @@ def test_codeql_key_matches_the_worker(tmp_path):
     # Call the worker with the arguments the retired image wrapper passed.
     (old / SUMMARY).parent.mkdir(parents=True)
     subprocess.run(
-        [sys.executable, "-I", "-B", ROOT / "images/result-normalizers/result-normalizers.py",
+        [sys.executable, "-I", "-B", ROOT / "commands/file_jobs/workers/result-normalizers.py",
          "--input", source, "--format", "codeql", "--summary-out", old / SUMMARY,
          "--aggregate-out", old / RESULT / "tool-result.json", "--output", old / per_tool,
          "--sarif-out", old / SARIF],
@@ -179,7 +179,7 @@ def test_two_logs_of_one_crash_are_one_finding_in_the_batch(tmp_path):
     # The worker alone joins them too.
     batch.rename(tmp_path / "raw")
     subprocess.run(
-        [sys.executable, "-I", "-B", ROOT / "images/result-normalizers/result-normalizers.py", "--input", tmp_path / "raw",
+        [sys.executable, "-I", "-B", ROOT / "commands/file_jobs/workers/result-normalizers.py", "--input", tmp_path / "raw",
          "--summary-out", tmp_path / "summary.json", "--aggregate-out", tmp_path / "aggregate.json"],
         cwd=tmp_path, check=True, capture_output=True, timeout=20,
     )

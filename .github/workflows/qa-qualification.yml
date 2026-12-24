@@ -35,9 +35,9 @@ on:
       - examples/qa/**
       - examples/pipelines/qa-native-rocky8.yaml
       - examples/pipelines/qa-protocol-rocky8.yaml
-      - images/fuzzing/Dockerfile.rocky8
-      - images/protocol-fuzzing/Dockerfile.rocky8
-      - images/result-normalizers/result-normalizers.py
+      - images/qa-native/**
+      - images/qa-protocol/**
+      - commands/file_jobs/workers/result-normalizers.py
       - scripts/check_docs.py
       - scripts/check_runtime_mounts.py
       - scripts/qualify_qa.py
@@ -71,8 +71,8 @@ jobs:
           set -euo pipefail
           native_img="spt-qa-native-check:${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
           proto_img="spt-qa-protocol-check:${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
-          docker build --pull --file images/fuzzing/Dockerfile.rocky8 --tag "$native_img" .
-          docker build --pull --file images/protocol-fuzzing/Dockerfile.rocky8 --tag "$proto_img" .
+          docker build --pull --file images/qa-native/Dockerfile --tag "$native_img" .
+          docker build --pull --file images/qa-protocol/Dockerfile --tag "$proto_img" .
           for pair in "$native_img:qa-native.tar" "$proto_img:qa-protocol.tar"; do
             img="${pair%:*}"
             tarname="${pair##*:}"

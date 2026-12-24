@@ -23,7 +23,7 @@ def run_validator(tmp_path, report):
 
     proc = subprocess.run(
         [
-            sys.executable, str(ROOT / "images/schema-validator/schema-validator.py"),
+            sys.executable, str(ROOT / "commands/file_jobs/workers/schema-validator.py"),
             "--target", str(report),
             "--schemas-dir", str(SCHEMAS),
             "--summary-out", str(summary_path),

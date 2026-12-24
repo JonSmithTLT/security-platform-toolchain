@@ -54,12 +54,12 @@ A build given this directory with `--build-context site-repos="$HOME/site-repos"
 Without `--build-context site-repos`, both recipes use the public mirrors, as before.
 
 The other Rocky 8 recipes take the same `--build-context site-repos` for their dnf steps:
-`images/base/Dockerfile.rocky8` (the base of the Ghidra reader), `images/tools-base/Dockerfile` (the
+`images/ghidra-reader/Dockerfile.base` (the base of the Ghidra reader), `images/tools-base/Dockerfile` (the
 [base for tool images](../../images/tools-base/README.md)),
 `images/frontend-node-toolchain/Dockerfile` (the [frontend image](../frontend-node-toolchain.md#updating-the-cache)),
-`images/frontend-browser/Dockerfile.rocky8` (the [browser image](../../images/frontend-browser/README.md)),
-`images/fuzzing/Dockerfile.rocky8` (qa-native) and
-`images/protocol-fuzzing/Dockerfile.rocky8` (qa-protocol). They name the repositories in
+`images/frontend-browser/Dockerfile` (the [browser image](../../images/frontend-browser/README.md)),
+`images/qa-native/Dockerfile` (qa-native) and
+`images/qa-protocol/Dockerfile` (qa-protocol). They name the repositories in
 `/opt/spt/rocky8-base-repos.txt`, `tools-base-repos.txt`, `frontend-node-repos.txt`, `frontend-browser-repos.txt`, `qa-native-repos.txt` and `qa-protocol-repos.txt`. They keep
 their pinned public base. The base for tool images still downloads tini and the jsonschema wheels from the internet.
 The browser image downloads its browsers, npm packages and two
@@ -95,7 +95,7 @@ directory of its own, under the name `aflpp.tar.gz`. The commit is in both recip
 
 ```bash
 mkdir -p "$HOME/aflpp-source"
-commit=$(sed -n 's/^ARG AFLPP_COMMIT=//p' images/fuzzing/Dockerfile.rocky8)
+commit=$(sed -n 's/^ARG AFLPP_COMMIT=//p' images/qa-native/Dockerfile)
 curl -fL -o "$HOME/aflpp-source/aflpp.tar.gz" "https://github.com/AFLplusplus/AFLplusplus/archive/$commit.tar.gz"
 ```
 
@@ -111,7 +111,7 @@ image=registry.example.internal/spt/native-rocky8:$(date -u +%Y%m%d)
 docker pull "$base"
 docker build --no-cache --build-arg ROCKY_IMAGE="$base" --build-context site-repos="$HOME/site-repos" \
     --build-context aflpp-source="$HOME/aflpp-source" \
-    --file images/c-cpp-analysis/Dockerfile.rocky8 --tag "$image" .
+    --file images/native-rocky8/Dockerfile --tag "$image" .
 docker push "$image"
 docker image inspect --format '{{index .RepoDigests 0}}' "$image"
 ```
