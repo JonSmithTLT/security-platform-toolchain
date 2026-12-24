@@ -343,7 +343,7 @@ class TargetWatch:
         # Linux keeps the highest values of a process, so after a jump of this target a smaller one would not be seen.
         self._masked = self._jumped = False
         # Gives the campaign's own messages with nothing in them fuzzed (qa_protocol._normal_messages).
-        self.normal: Callable[[], Iterable[tuple[str, Callable[[], None]]]] | None = None
+        self.normal: Callable[[], Iterable[tuple[str, Callable[[], bool | None]]]] | None = None
         self.cases_skipped = 0
         self._hangs_in_row = self._answered_since = 0
         self._new_target(state["start"], state["container"]["start_state"], 0.0)
@@ -1001,7 +1001,7 @@ class TargetWatch:
         if not wait:
             return "kept", self.judge.calm
         # As the growth of one case can take long, that of this target may too.
-        self.memory.window = max(qa_protocol_memory.WINDOW_SECONDS, 2 * (found.until - found.since))
+        self.memory.window = max(qa_protocol_memory.WINDOW_SECONDS, 2 * found.seconds)
         while self.memory.age() < wait:
             jump = self.memory.look()
             if jump is not None:
@@ -1025,6 +1025,8 @@ class TargetWatch:
         recorded = type(connection) is qa_protocol_record.RecordingConnection
         store, used, reserved, began = connection._spt_store if recorded else None, 0, 0, time.monotonic()
         tried: list[str] = []
+        # boofuzz keeps the message that it fuzzes there, and going through the messages changes it.
+        node = getattr(self._session, "fuzz_node", None)
         try:
             if recorded:  # the segment that these belong to begins later
                 connection._spt_store = tape
@@ -1034,14 +1036,17 @@ class TargetWatch:
                 first += [item for item in messages if item[0] not in wanted][:qa_protocol_memory.MAX_NORMAL]
             for path, send in first:
                 self.memory.ready()
-                send()
-                self.memory.fresh(self._stopping)
+                if send() is False or not self.memory.fresh(self._stopping):
+                    if not self.memory.current() or self._stopping():
+                        break
+                    continue  # it did not get there
                 grown = self.memory.grown()
                 used, reserved = max(used, grown[0]), max(reserved, grown[1])
                 tried.append(path)
                 if time.monotonic() - began >= qa_protocol_memory.NORMAL_SECONDS or self._stopping():
                     break
         finally:
+            self._session.fuzz_node = node
             if recorded:
                 connection._spt_store = store
         self.judge.normal(tried, used, reserved)
@@ -1057,5 +1062,5 @@ class TargetWatch:
             **end, "first_case": first, "last_case": last, "last_name": name[: self._tracker.NAME_CHARS], "rule_id": qa_protocol_findings.MEMORY_RULE,
             "exit_code": None, "basis": "by_memory", "untouched": result, "untouched_seconds": round(seconds, 1), "age_seconds": round(jump.age, 1),
             "used_mb": jump.used >> 10, "reserved_mb": jump.reserved >> 10, "limit_mb": facts["limit_mb"],
-            "grew_seconds": round(max(0.0, jump.until - jump.since), 3), "same_field": len(fields) == 1,
+            "grew_seconds": round(jump.seconds, 3), "same_field": len(fields) == 1,
             "normal_tried": not self.judge.untried(jump)})

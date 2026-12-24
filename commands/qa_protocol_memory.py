@@ -29,6 +29,8 @@ USED_SHARE = 4
 # At most this part of one processor goes into the readings.
 SAMPLE_SECONDS, MAX_SAMPLE_SECONDS, SAMPLE_SHARE = 0.002, 0.1, 20
 MAX_PROCESSES = 200
+# A process that lived this long is a worker, and the next one takes its place.
+WORKER_SECONDS = 1.0
 # No server asks for this much. AddressSanitizer and others reserve it when a program starts.
 SHADOW_KIB = 1 << 30
 # Number, start of the target, when that was, both times of the reading, then in KiB: used, most used, reserved, most reserved. And the number again: a
@@ -81,19 +83,23 @@ class Totals:
         self._known: dict[int, Memory] = {}
         # What does not count of each process: (used, reserved).
         self._inherited: dict[int, tuple[int, int]] = {}
-        # What each process counts for at least: as much as the one that it came after. A worker that is started again takes its
-        # memory again, and that is no growth.
+        # What each process counts for at least: as much as the worker that it came after. A worker that is started again takes
+        # its memory again, and that is no growth. A process that lived only for one connection is no such worker.
         self._floors: dict[int, tuple[int, int]] = {}
+        self._since: dict[int, float] = {}  # when each was seen first
         self._ended: list[tuple[int, int]] = []
 
-    def add(self, now: dict[int, Memory]) -> tuple[int, int, int, int]:
-        """used, the most that was used since the last call, reserved, the most that was reserved since then."""
+    def add(self, now: dict[int, Memory], at: float) -> tuple[int, int, int, int]:
+        """at: the time. Returns used, the most that was used since the last call, reserved, the most that was reserved since then."""
         known, inherited = self._known, self._inherited
         # A new process begins as a copy of another one.
         parent = (max(memory.used for memory in known.values()), max(memory.reserved for memory in known.values())) if known else (0, 0)
         for pid in known.keys() - now.keys():
             floor, base = self._floors.pop(pid), inherited.pop(pid)
-            self._ended.append((max(floor[0], known[pid].used - base[0]), max(floor[1], known[pid].reserved - base[1])))
+            if at - self._since.pop(pid) >= WORKER_SECONDS:
+                floor = max(floor[0], known[pid].used - base[0]), max(floor[1], known[pid].reserved - base[1])
+            if any(floor):
+                self._ended.append(floor)
         self._ended.sort(key=sum)
         used = sum(item[0] for item in self._ended)
         reserved = sum(item[1] for item in self._ended)
@@ -104,6 +110,7 @@ class Totals:
                 inherited[pid], before = (memory.used, memory.reserved), None
             elif before is None:
                 inherited[pid] = (min(memory.used, parent[0]), min(memory.reserved, parent[1]))
+                self._since[pid] = at if known else float("-inf")
                 self._floors[pid] = floor = self._ended.pop() if self._ended else (0, 0)
                 used, reserved = used - floor[0], reserved - floor[1]
             if memory.reserved - (before.reserved if before is not None else inherited[pid][1]) >= SHADOW_KIB:
@@ -197,7 +204,7 @@ class Sampler:
             if self.unread:
                 self.unread = "the container's list of processes had none with memory"
             return False
-        used, most_used, reserved, most_reserved = self.totals.add(now)
+        used, most_used, reserved, most_reserved = self.totals.add(now, began)
         self.number += 1
         self.most_used, self.most_reserved = max(self.most_used, most_used), max(self.most_reserved, most_reserved)
         write(place, Reading(self.number, self._start, self._born, began, time.monotonic(), used, most_used, reserved, most_reserved))
@@ -248,6 +255,14 @@ class Jump(NamedTuple):
     until: float
     age: float  # of the target then
     cases: tuple[tuple[int, str], ...]  # those that can be the cause
+
+    @property
+    def seconds(self) -> float:
+        return max(0.0, self.until - self.since)
+
+    def excused_by(self, seconds: float) -> bool:
+        """Whether growth without any case that took this long is of the same kind. Slow growth says nothing of a sudden one."""
+        return seconds <= max(WINDOW_SECONDS, 2 * self.seconds)
 
 
 class Watch:
@@ -304,14 +319,15 @@ class Watch:
         reading = newest(self._place)
         return reading if reading is not None and reading.start == self._start else None
 
-    def fresh(self, stop: Callable[[], bool] = lambda: False) -> None:
-        """Wait for a look at the target that began after now. Not for long: the target can have ended."""
+    def fresh(self, stop: Callable[[], bool] = lambda: False) -> bool:
+        """Wait for a look at the target that began after now. Not for long: the target can have ended. Whether there was one."""
         now = time.monotonic()
         while not stop() and time.monotonic() < now + FRESH_SECONDS:
             reading = self._newest()
             if reading is not None and reading.began >= now:
-                return
+                return True
             time.sleep(SAMPLE_SECONDS)
+        return False
 
     def exceeds(self, used: int, reserved: int) -> bool:
         return used * USED_SHARE >= self.limit or reserved >= self.limit
@@ -334,12 +350,30 @@ class Watch:
         self._number = last.number
         # One case can take seconds, so all since it was sent counts.
         begun = self._cases[-1][0] if self._cases else float("inf")
+        # The lowest values of all in seen, first the lowest one and then those that will be it when that is gone.
+        used: collections.deque[Reading] = collections.deque()
+        reserved: collections.deque[Reading] = collections.deque()
+
+        def _keep(item: Reading) -> None:
+            while used and used[-1].used >= item.used:
+                used.pop()
+            while reserved and reserved[-1].reserved >= item.reserved:
+                reserved.pop()
+            used.append(item)
+            reserved.append(item)
+
+        for item in seen:
+            _keep(item)
         for position, now in enumerate(readings):
             while len(seen) > 1 and seen[1].ended <= min(now.began - self.window, begun):
-                seen.popleft()
-            if seen and self.exceeds(now.most_used - min(item.used for item in seen), now.most_reserved - min(item.reserved for item in seen)):
+                gone = seen.popleft()
+                for lowest in (used, reserved):
+                    if lowest[0] is gone:
+                        lowest.popleft()
+            if seen and self.exceeds(now.most_used - used[0].used, now.most_reserved - reserved[0].reserved):
                 return self._jump(now, readings[position:])
             seen.append(now)
+            _keep(now)
         while len(self._cases) > 1 and self._cases[1][0] < seen[0].began:
             self._cases.popleft()
         return None
@@ -411,7 +445,8 @@ class Judge:
 
     def own(self, jump: Jump) -> bool:
         """Whether a target without traffic did about the same at about this age."""
-        return any(abs(jump.age - own.age) <= max(AGE_MARGIN_SECONDS, own.age / 10) and _like(jump, own.used, own.reserved) for own in self._own)
+        return any(abs(jump.age - own.age) <= max(AGE_MARGIN_SECONDS, own.age / 10) 
+                   and jump.excused_by(own.seconds) and _like(jump, own.used, own.reserved) for own in self._own)
 
     def untried(self, jump: Jump) -> set[str]:
         """The messages of these cases that were not sent with nothing in them fuzzed."""

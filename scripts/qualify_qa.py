@@ -2266,7 +2266,7 @@ def _state_checks(jobs: _TargetJobs) -> None:
 
 def _memory_checks(jobs: _TargetJobs) -> None:
     """One message that makes the target take a lot of memory, and growth that is no finding."""
-    reserve = jobs.campaign("reserve", [["PING"] * 20 + ["RESERVE"] + ["PING"] * 20])
+    reserve = jobs.campaign("reserve", [["PING"] * 20 + ["RESERVE"] + ["PING"] * 20, ["PONG"] * 5])
     fill = jobs.campaign("fill", [["PING"] * 20 + ["FILL"] + ["PING"] * 20 + ["FILL", "PING"]])
     running = {
         "reserve": jobs.start("protocol-target-memory-reserve", reserve),
@@ -2293,6 +2293,12 @@ def _memory_checks(jobs: _TargetJobs) -> None:
                 and target["resets"] == {"memory_jump": len(cases)} and target["ends"] == {} and report["campaign"]["exhausted"]
                 and report["campaign"]["target_memory"]["jumps"] == len(cases) and target["memory"]["starts_unread"] == 0
                 and target["memory"]["most_reserved_mb"] >= reserved, f"memory {name}: {findings}, {target}, {report['campaign'].get('target_memory')}")
+    # SPT sends the campaign's own messages in between. boofuzz must go on with the right one.
+    segments = running["reserve"][1] / "results/protocol-fuzzing/raw/segments"
+    bodies = {item["case"]: item["body"] for path in sorted(segments.glob("seg-*/part-*.spr")) for item in _read_spr(path)
+              if item["kind"] == SPR_SEND and item["case"]}
+    require([bodies.get(number) for number in range(1, 47)] == [b"PING\r\n"] * 20 + [b"RESERVE\r\n"] + [b"PING\r\n"] * 20 + [b"PONG\r\n"] * 5,
+            f"memory reserve: not the cases of the campaign: {bodies}")
     for name, quiet in (("off", None), ("raised", {}), ("hungry", {"like_normal": 1}), ("swells", {"by_itself": 1}), ("leak", {})):
         report, target, findings = ended[name]
         facts = report["campaign"].get("target_memory")

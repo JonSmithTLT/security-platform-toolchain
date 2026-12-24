@@ -38,10 +38,11 @@ def status(size=100, peak=None, used=10, used_peak=None, files=4, private=50, sh
             f"RssAnon:\t{used * MIB} kB\nRssFile:\t{files * MIB} kB\nRssShmem:\t{shared * MIB} kB\nVmData:\t{private * MIB} kB\nThreads:\t1\n").encode()
 
 
-def totals(*looks):
+def totals(*looks, seconds=10):
     """What each look gives, in MiB. looks: {pid: status} each."""
     made = qpm.Totals()
-    return [tuple(value >> 10 for value in made.add({pid: qpm.parse(data) for pid, data in look.items()})) for look in looks]
+    return [tuple(value >> 10 for value in made.add({pid: qpm.parse(data) for pid, data in look.items()}, number * seconds))
+            for number, look in enumerate(looks)]
 
 
 # --------------------------------------------------------------------------------------------------
@@ -78,6 +79,14 @@ def test_a_worker_that_is_started_again_takes_its_memory_again_without_growth():
     looks = totals({1: boss, 2: worker}, {1: boss}, {1: boss, 3: status()}, {1: boss, 3: worker}, {1: boss, 3: status(size=1100, used=800, private=1000)})
     assert looks[0] == looks[1] == looks[2] == looks[3] == (410, 410, 650, 650)
     assert looks[4][0] == 800 and looks[4][2] == 1000  # without the 10 and 50 MiB that the new one inherited
+
+
+def test_a_server_with_a_process_for_each_connection_is_judged_by_each_of_them():
+    looks = []
+    for number, size in enumerate((500, 900, 1400, 1900), 2):
+        looks += [{1: status()}, {1: status(), number: status(size=size, private=size)}]
+    reserved = [now[2] for now in totals(*looks, seconds=0.1)]
+    assert reserved == [50, 500, 50, 900, 50, 1400, 50, 1900]
 
 
 def test_another_program_in_the_same_process_begins_anew():
@@ -510,6 +519,46 @@ def test_a_target_that_grows_slowly_by_itself_gives_no_finding(job, monkeypatch)
     job.fuzz(grow)  # 400 MiB in 4 seconds, and so does a target without a case
     job.fuzz()
     assert job.ends() == [] and job.watch.judge.facts["by_itself"] == 1
+
+
+def test_slow_growth_without_traffic_does_not_excuse_a_sudden_one():
+    judge = qpm.Judge(1024)
+    slow = qpm.Jump(400 * MIB, 0, 1.0, 5.0, 5.0, ())
+    judge.grew_alone(slow)
+    assert judge.own(slow) and not judge.own(slow._replace(since=4.99))
+
+
+@pytest.mark.parametrize("sends", [lambda: False, None])
+def test_a_message_that_did_not_get_there_was_not_tried(job, sends):
+    def silent():
+        job.meter.silent = True
+        Clock.now += 0.001
+
+    job.watch.normal = lambda: iter([("kv", sends or silent)])
+    job.session.fuzz_node = "mine"
+    job.fuzz(lambda: job.meter.brief(3000))
+    job.fuzz()
+    assert job.watch.judge._tried == set() and job.session.fuzz_node == "mine" and len(job.ends()) == 1
+
+
+def test_a_long_case_is_looked_through_quickly(meter, seen):
+    seen.sent((1, "m1"))
+    for _ in range(15_000):
+        meter.tick()
+    began = time.process_time()
+    assert seen.look() is None and time.process_time() - began < 3
+
+
+def test_the_campaign_goes_on_with_the_message_that_it_was_at(job):
+    def through():
+        for path in ("kv", "other"):
+            job.session.fuzz_node = path
+            yield path, job.meter.tick
+
+    job.watch.normal, job.session.fuzz_node = through, "kv"
+    job.fuzz(lambda: job.meter.brief(3000))
+    job.fuzz()
+    assert job.session.fuzz_node == "kv" and job.watch.judge._tried == {"kv", "other"}
 
 
 def test_a_message_that_was_not_tried_unfuzzed_lowers_the_confidence(tmp_path, job):

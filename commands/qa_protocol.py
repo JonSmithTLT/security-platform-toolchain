@@ -824,12 +824,13 @@ class _NoLog:
         return lambda *_args, **_kwargs: None
 
 
-def _normal_messages(session: Any, boofuzz: Any) -> Iterator[tuple[str, Callable[[], None]]]:
-    """Each message of the campaign with nothing in it changed: (its path, what sends it and those that lead to it)."""
+def _normal_messages(session: Any, boofuzz: Any) -> Iterator[tuple[str, Callable[[], bool]]]:
+    """Each message of the campaign with nothing in it changed: (its path, what sends it and those that lead to it, and says
+    whether that worked)."""
     from boofuzz.mutation_context import MutationContext  # noqa: PLC0415 - only the session child needs boofuzz
 
-    def _sender(path: list[Any]) -> Callable[[], None]:
-        def _send() -> None:
+    def _sender(path: list[Any]) -> Callable[[], bool]:
+        def _send() -> bool:
             target, logger = session.targets[0], session._fuzz_data_logger
             quiet = _NoLog()
             session._fuzz_data_logger = quiet
@@ -843,8 +844,9 @@ def _normal_messages(session: Any, boofuzz: Any) -> Iterator[tuple[str, Callable
                     context.protocol_session = boofuzz.ProtocolSession(previous_message=session.nodes[edge.src], current_message=node)
                     data = session._callback_current_node(node=node, edge=edge, test_case_context=context.protocol_session)
                     session.transmit_normal(target, node, edge, callback_data=data, mutation_context=context)
+                return True
             except Exception:  # noqa: BLE001 - only what it does to the target counts here, and the state checks ask for that
-                pass
+                return False
             finally:
                 target.close()
                 session._fuzz_data_logger = logger

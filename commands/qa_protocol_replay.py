@@ -799,7 +799,7 @@ class Replay:
         if seen is None or player is None:
             return None
         self.attempts += 1
-        self._grew += [2 * (jump.until - jump.since) for jump in self._jumps]
+        self._grew += [2 * jump.seconds for jump in self._jumps]
         if plan.by_memory and not self._memory_known():
             raise NotReplayableError("the memory of a new target could not be read")
         if player.compared() == "different":
@@ -995,7 +995,8 @@ class Replay:
                     self._memory.window = memory_of.WINDOW_SECONDS
             if idle is None:
                 return "no control"
-            self._idle.append((need, {**idle, "memory_known": self._memory_known(), "window": window}, self._failed_after))
+            self._idle.append((need, {**idle, "memory_known": self._memory_known(), "window": window,
+                                      "grew_seconds": [jump.seconds for jump in self._jumps]}, self._failed_after))
 
     def _changes_by_itself(self, plan: Plan, need: float, wanted: int) -> str:
         """Whether a target without traffic changes its answer to a state check, as _by_itself says it."""
@@ -1021,7 +1022,7 @@ class Replay:
         if plan.rule.startswith(findings_of.LOG_RULE):
             return plan.rule.removeprefix(findings_of.LOG_RULE) in idle["target_log"]
         if plan.by_memory:
-            return bool(idle["memory_grew"])
+            return any(seconds <= max([memory_of.WINDOW_SECONDS, *self._grew]) for seconds in idle["grew_seconds"])
         return bool(idle["ended"]) if plan.rule == findings_of.UNREACHABLE_RULE else idle["ended"] == plan.rule
 
     def _new_target_answers(self, plan: Plan, seconds: float) -> bool | None:
