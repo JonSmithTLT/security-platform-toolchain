@@ -36,7 +36,10 @@ the platform that imports them, not here.
 
 ## Checks
 
-- **Schemas:** write one for every normalized output that has none.
+- **Schemas:** `normalized/ghidra-export.json` is the one normalized output
+  without a schema.
+- **Smoke tests:** `make functional-smoke` and `make data-bundle-smoke` run only
+  by hand. CI starts neither.
 
 ## Only when someone needs it
 
