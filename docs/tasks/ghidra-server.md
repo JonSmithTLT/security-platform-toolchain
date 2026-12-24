@@ -302,6 +302,7 @@ short diagnostic on stderr and exits before exposing tools.
 | `CONNECTION_FAILED`, `TIMEOUT` | Check the host, the three ports and the network, and that `ca.crt` holds a PEM certificate. `--backend-log` keeps Ghidra's own message. |
 | `INVALID_ARGUMENT`, `REPOSITORY_NOT_FOUND`, `UNKNOWN_PROGRAM` | Correct the input. A research tool names the wrong `argument`, or lists the `arguments` that it takes. With neither, two arguments do not go together, or the tool needs one of two. Use canonical paths with no repeated separators, dot segments or trailing slash. List current handles. |
 | `DUPLICATE_NAME`, `PROGRAM_LIMIT`, `OTHER_REPOSITORY` | Close a handle or start a separate session. The limit is four programs per reader. Open programs need different file names, because upstream names a program in its replies by the file name only. |
+| `PATH_NOT_FOUND`, `NOT_A_PROGRAM` | The repository has no such program. Use a path from `browse`. If it worked before, somebody moved or deleted the program. |
 | `REVISION_MISMATCH`, `PROGRAM_MISMATCH`, `UNSAFE_WORKING_COPY` | Recheck the saved revision and checkout state with the owner. Never silently substitute the latest revision. |
 | `BUSY` | Only for research tools. Another call was still running after 5 seconds. Nothing was read. Ask again. |
 | `BRIDGE_GAVE_UP` | Only for research tools. The bridge stopped waiting for Ghidra twice, so the session has ended. Restart the client. |

@@ -154,7 +154,7 @@ you remove them. In `server.json` give the name of the server and not
   seconds.
 - **`UNKNOWN_PROGRAM`** comes after a restart of the container. The agent
   then opens the program again.
-- **`REVISION_MISMATCH`** means that somebody saved a newer revision, or
+- **`REVISION_MISMATCH`** or **`PATH_NOT_FOUND`** means that somebody saved a newer revision, or
   moved or deleted the program. The agent closes it and opens what `browse`
   shows. An answer about its other programs can say `newer_revision`, with
   the name of the one that was left out.

@@ -48,8 +48,8 @@ LOST = {"UPSTREAM_FAILED", "INCONSISTENT_RESULT", "SESSION_ENDED"}
 HEAP_MB = 3072
 PORT = 8000
 SHARED = (" This server keeps running and is shared, but only you see and close your programs. After STARTING or BUSY, "
-          "wait some seconds and make the same call again. After REVISION_MISMATCH, somebody saved a newer revision or moved the "
-          "program: close it, and open what browse shows. After UNKNOWN_PROGRAM or CURSOR_STALE, open the program "
+          "wait some seconds and make the same call again. After REVISION_MISMATCH or PATH_NOT_FOUND, somebody saved a newer "
+          "revision or moved the program, or the path is wrong: close it, and open what browse shows. After UNKNOWN_PROGRAM or CURSOR_STALE, open the program "
           "again or ask again without the cursor.")
 
 

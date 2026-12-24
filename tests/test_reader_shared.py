@@ -52,6 +52,12 @@ class Server(Lab):
         return {"name": basename(path), "path": path, "type": "DataTypeArchive" if path in self.other else "Program",
                 "version": self.newer.get(path, 4)}
 
+    def server_repository_files(self, repo, path):
+        files = [self.server_repository_file(repo, f"{path}/{name}") for name in "abcdefghijkl"
+                 if path != "/" and f"{path}/{name}" not in self.deleted]
+        folders = ["v1", "v2"] if path == "/" else []
+        return {"repository": repo, "path": path, "folders": folders, "files": files, "total_count": len(files) + len(folders)}
+
     def open_project(self, path):
         assert self.project is None
         self.project = path.rpartition("/")[2]
@@ -647,8 +653,20 @@ def test_a_deleted_program_matters_only_to_its_client(path):
         lab.failing.add("search_strings")
         assert code(await room.find("c", yours)) == "UPSTREAM_FAILED"
         lab.failing.clear()
-        assert code(await room.find("a", mine)) in ("REVISION_MISMATCH", "UPSTREAM_FAILED") and len(room.labs) == 1
+        assert code(await room.find("a", mine)) == "PATH_NOT_FOUND" and len(room.labs) == 1
         assert (await room.ask("a", "close_program", program_id=mine))["status"] == "ok"
+    running(work)
+
+
+@pytest.mark.parametrize("path, error", [
+    ("/v1/none", "PATH_NOT_FOUND"), ("/none/a", "PATH_NOT_FOUND"), ("/v1/a/b", "PATH_NOT_FOUND"), ("/v1", "NOT_A_PROGRAM")])
+def test_a_wrong_path_says_so(path, error):
+    async def work(room):
+        await room.ask("a", "repositories")
+        room.labs[0].deleted.add(path)
+        result = await room.ask("a", "open_program", repository="Weather", program_path=path, revision=4)
+        assert result["error"] == {"code": error, "session": "open"} and len(room.labs) == 1
+        assert await room.open("a", "/v1/a")
     running(work)
 
 
