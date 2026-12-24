@@ -200,6 +200,12 @@ def holds(condition, last):
     ("if(a) goto bad;\nif(b) { if(c) return 1; }\nreturn 0;\nbad: g.n++;", ["bad"], []),
     ("for(;;){ int r = ({ if(a) break; 1; }); if(b) return r; }\ng.n++;", [], [("for ()", "b")]),
     ("if(a){ if(b){ hang: h(); goto hang; } }\ng.n++;", [], [("a", "b")]),
+    # And the third.
+    ("h();\nx: g.n++;\nif(b) return 1;\ngoto *(&&x + a);", ["x"], []),
+    ("static void *t[] = {&&x, &&y};\nif(b) return 1;\nx: g.n++;\ny: h();\ngoto *t[a];", ["x", "!(b)"], []),
+    ('asm goto("x" : : "r"(c) : "memory" : L);\nif(b) return 1;\nL: g.n++;', ["L"], [("b",)]),
+    ('asm goto("x" : : : : out, L);\ng.n++;\nout: L:', [], [("asm goto",)]),
+    ('if(b) return 1;\nasm("nop" : : : "memory");\nL: g.n++;', ["L", "!(b)"], []),
     ("a || (abort(), 0);\ng.n++;", [], [("an expression", "!(a)")]),
     ("if(({ if(b) return 1; c; })) h();\ng.n++;", [], [("an expression", "b")]),
     ("if(b) (void)exit(1);\ng.n++;", ["!(b)"], []),

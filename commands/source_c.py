@@ -947,7 +947,7 @@ class Function:
             if exit.kind == "goto":
                 jumped[exit.label] = place
         known, last, seen = name, jumped.get(None, -1), set()
-        while known in self.labels and known not in seen:
+        while known is not None and known not in seen:
             seen.add(known)
             last, start = max(last, jumped.get(known, -1)), self.labels[known]["at"]
             if not self.labels[known]["falls"]:
@@ -2187,6 +2187,8 @@ class Walker:
                 if self.falls:
                     self.join(None, node[2], [above], size)     # the code above goes on into this case
             return False
+        if kind in ("loose", "asm"):
+            self.jumped(node[1], node[2])
         if kind == "loose":
             self.loose(node[1], node[2])
         elif kind == "asm":
@@ -2825,6 +2827,23 @@ class Walker:
                 queue += reversed(node[2])
                 continue
             queue += reversed(parts(node))
+
+    def jumped(self, start, end):
+        """Keep each goto in a statement that did not parse, and the labels at the end of an asm goto."""
+        words = [token[0] for token in self.p.t[start:end]]
+        self.p.meter.spend(len(words))
+        if "goto" not in words:
+            return
+        first, base, line = len(self.f.exits), len(self.f.guards), self.p.t[start][1]
+        names = [after for word, after in zip(words, words[1:]) if word == "goto"]
+        if "(" in names:
+            names += words[len(words) - words[::-1].index(":"):] if ":" in words else []
+        for name in dict.fromkeys(names):
+            if WORD.match(name) and name not in KEYWORDS:
+                self.label(name)["gotos"].append((line, self.held(), self.p.run))
+                self.leave("goto", line, name)
+        self.may_leave("a statement that was not understood" if words[0] not in ATTRIBUTES else "asm goto", line, first,
+                       len(self.f.exits), base)
 
     def loose(self, start, end):
         """Keep the names in a statement that did not parse, with what happens to them unknown."""
