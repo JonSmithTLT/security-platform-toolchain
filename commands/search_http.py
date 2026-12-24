@@ -43,7 +43,7 @@ DESCRIPTIONS = {
         "Open one hit or link: the decompiled code with strings, callers and callees as \"name address\", or the lines "
         "of a file, the first of which is line first, with its links. "
         "certainty is strong when two independent things agree, likely when one does and nothing else fits as well, and possible "
-        "when others fit too or something speaks against it. links_total counts all links. Nothing proves that a program was built "
+        "when others fit too or something speaks against it: compare both sides before you use that one. links_total counts all links. Nothing proves that a program was built "
         "from the commit that is indexed. omitted names the other fields with their size, such as disassembly and constants. "
         "Read one in full with field, also callers, callees, references, strings or links with every place and reason, and go on "
         "with offset from next_offset until it is null. "
