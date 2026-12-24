@@ -6,9 +6,30 @@ import json
 import os
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 from . import batch, local_batch, local_mcp, runtime, service, shared, verbose_export
+
+
+def report(args, error, stream=None):
+    """Print why a command failed, as JSON. A full export says it to a person too."""
+    export = args.task == "export-verbose"
+    if not export or not sys.stdout.isatty():
+        print(json.dumps({"status": "error", "result": None, "error": error}), file=stream)
+    if export:
+        tell(f"The export did not finish. {error['code']}: {error['message']}")
+
+
+def tell(text):
+    """Print text for a person: to the terminal, or to stderr if a program may read stdout."""
+    if sys.stdout.isatty():
+        verbose_export.say(text, 1)
+        return
+    sys.stdout.flush()
+    # Docker copies stdout and stderr separately. Without a pause the text can appear first.
+    time.sleep(0.2)
+    verbose_export.say(text)
 
 
 def main():
@@ -46,27 +67,27 @@ def main():
                 result = service.execute(Path(home), args)
     except local_mcp.LocalMcpError as exc:
         error = {"code": exc.code, "message": exc.message}
-        print(json.dumps({"status": "error", "result": None, "error": error}), file=sys.stderr)
+        report(args, error, sys.stderr)
         return 1
     except verbose_export.ExportError as exc:
         error = {"code": exc.code, "message": exc.message}
-        print(json.dumps({"status": "error", "result": None, "error": error}))
+        report(args, error)
         return 1
     except batch.BatchError as exc:
         code = "import_failed" if args.task == "describe" else "batch_failed"
         error = {"code": code, "message": str(exc)}
-        print(json.dumps({"status": "error", "result": None, "error": error}))
+        report(args, error)
         return 1
     except (Exception, asyncio.CancelledError, KeyboardInterrupt) as exc:
         # Child process output can include local paths. Keep it off the wire.
         if args.task in ("headless", "bridge"):
             error = {"code": "runtime_failed", "message": "Check the selected image and writable scratch space."}
-            print(json.dumps({"status": "error", "result": None, "error": error}), file=sys.stderr)
+            report(args, error, sys.stderr)
             return 1
         if args.task not in ("version", "doctor", "describe", "analyze", "run-script", "export-verbose"):
             return service.report_failure(args.task, service.error_code(exc))
         error = {"code": "runtime_failed", "message": "Check the selected image and writable scratch space."}
-        print(json.dumps({"status": "error", "result": None, "error": error}))
+        report(args, error)
         return 1
     if args.task == "mcp":
         return 0
@@ -74,7 +95,10 @@ def main():
                          "verify-export"):
         print(json.dumps(result, allow_nan=False))
         return 0 if result["status"] in ("ok", "empty") else 1
-    print(json.dumps({"status": "ok", "result": result, "error": None}))
+    if args.task != "export-verbose" or not sys.stdout.isatty():
+        print(json.dumps({"status": "ok", "result": result, "error": None}))
+    if args.task == "export-verbose":
+        tell(verbose_export.summary(result))
     return 0
 
 

@@ -457,8 +457,40 @@ JOB_ID=app-0008 python3.11 commands/qa_protocol_target.py replay \
 ### Guardrails and capture
 
 - **Loopback guardrail:** Non-loopback `--host` values are refused (`LOCAL_TARGET_ONLY`) unless `--allow-non-loopback` is explicitly supplied. The internal `session-child` command checks the host again, so starting it directly does not skip the guardrail. The guardrail is a safe default, not a security boundary.
-- **Optional packet capture:** Passing `--pcap` attempts `tcpdump -i lo` and records `pcap_status: "unavailable_unprivileged"` cleanly when running without `CAP_NET_RAW`. Pass `--require-pcap` to fail explicitly if capture is unavailable.
+- **Optional packet capture:** Passing `--pcap` attempts `tcpdump -i lo` and records `pcap_status: "unavailable_unprivileged"` cleanly when it may not capture. That includes the image's own user, also with `--cap-add NET_RAW`: add `--user 0:0` to `docker run`, and the job's files then belong to root. Pass `--require-pcap` to fail explicitly if capture is unavailable.
 - **Limits:** `--max-cases` runs from 0 to 1,000,000,000, and 0 means no case limit: the campaign runs to its time budget. `--timeout` runs from 1 second to 72 hours (259,200 seconds). These ceilings are fixed; each run sets its own values within them. The defaults stay small (8 cases, 45 seconds) for quick checks.
+
+### Look at traffic by hand
+
+SPT [records the messages of a campaign](#traffic-records) without any extra rights, unless you turn that off. `records --hex` prints them, here those of the failing cases:
+
+```bash
+docker run --rm --network=none --user "$(id -u):$(id -g)" -v "$PWD/campaign-1:/job:ro" \
+    spt-qa-protocol records --file /job/results/protocol-fuzzing/raw/segments/cases.spr --hex
+```
+
+Without a failing case there is no `cases.spr`. The messages of the other cases are in the `part-*.spr` files: below the same folder, or with `--state-dir` in `STATE_DIR/segments/`.
+
+To watch any program that runs in a container, start `tcpdump` from this image in the program's network. For a program named `app` on port 9000:
+
+```bash
+mkdir "$PWD/traffic"
+docker run --rm -it --user 0:0 --network container:app -v "$PWD/traffic:/traffic" --entrypoint tcpdump \
+    spt-qa-protocol -i any -U -Z root -w /traffic/app.pcap port 9000
+```
+
+Stop it with Ctrl-C. Leave out `-w /traffic/app.pcap` and add `-nn -A` to see the messages as they pass. For a target that `qa_protocol_target.py` started, use the container whose name starts with `spt-qa-` and ends with `-holder` in `docker ps`. It owns the network and stays when SPT replaces the target.
+
+Read the file with `tcpdump`, or take it apart with Scapy:
+
+```bash
+docker run --rm --network=none --user "$(id -u):$(id -g)" -v "$PWD/traffic:/traffic:ro" --entrypoint tcpdump \
+    spt-qa-protocol -nn -A -r /traffic/app.pcap
+docker run --rm --network=none --user "$(id -u):$(id -g)" -v "$PWD/traffic:/traffic:ro" --entrypoint /opt/spt/venv/bin/python \
+    spt-qa-protocol -c 'from scapy.all import rdpcap; [packet.show() for packet in rdpcap("/traffic/app.pcap")]'
+```
+
+The image has no `tshark`. Open the file in Wireshark on another machine when you need its protocol decoders. A TLS connection stays encrypted in a capture, but SPT's records have its messages in plain text. Both hold everything that was exchanged, so treat them as secret.
 
 ## Campaign lifecycle (orchestrator / site supervision)
 
@@ -471,6 +503,6 @@ Both `qa-native doctor` and `qa-protocol doctor` advertise `"lifecycle": {"grace
 - **Persistent `--state-dir` / `--resume`:** Mount a writable directory at `--state-dir` to persist `campaign-state.json` (`protocol-state.json` for `qa-protocol`), plus AFL++ `afl-state/` (resumed with `AFL_AUTORESUME=1` and `-i -`) or libFuzzer `libfuzzer-corpus/`. `qa-native` records the engine, the target's SHA-256, its shared libraries and its arguments before the engine starts; `qa-protocol` records what gives its case numbers their meaning: the protocol, mode, campaign script SHA-256, boofuzz and Python version, transport, host and port, and with a target container its image and options. It saves `last_case_index` during the run, so a run that fails or is killed goes on after the last case that ended (see **After a kill or an error**). After a crash-threshold skip that index is approximate, so a resume may repeat a few cases (see **Counts, logs and database size**). `protocol-state.json` also records `exhausted`: a `--resume` of a campaign that ran out of cases starts no target and no session, and ends as `completed` with 0 cases and `exhausted: true` (exit 0), so a chain of jobs can tell the end of the campaign from a failure. Every later run verifies the recorded identity and refuses a mismatch (`RESUME_MISMATCH`). For `qa-protocol` the message names each value that differs. `--port 0` stays the same port for this check, although each job then picks another one. A directory that already holds a campaign needs `--resume` (`STATE_EXISTS`), and engine data without a state file is refused (`STATE_UNVERIFIED`). Use an empty directory for a new campaign. On resume, AFL++ moves earlier `crashes/` and `hangs/` aside to timestamped backups in `afl-state/default/`. Each job reports only its own findings, even when it is stopped before AFL++ starts, with one exception: findings saved by a job that was killed before it could report them (its state still says `running`) are reported by the next job, with `,from-killed-job` added to their names. New `--corpus` seeds are added to a resumed libFuzzer corpus, compared by content: a seed edited under the same name is added, and one already in the corpus is not added again. A resumed AFL++ job reports `exec_count` for the whole campaign, because AFL++ restores its execution count, while `crash_count` covers only that job. `qa-protocol --resume` works for any campaign script, because SPT sets the session's first case. A changed script is refused (`RESUME_MISMATCH`), because its case numbers would name other messages. A `protocol-state.json` from before the traffic records is taken over if it has the protocol, mode and script SHA-256 (`state_upgraded: true`). The cases of its earlier jobs have no records. One without them is refused (`STATE_UNVERIFIED`), and so are records without the state file that lists them. A malformed state is refused (`STATE_CORRUPT`), and so is one from a newer SPT (`STATE_VERSION_UNSUPPORTED`).
 - **Live JSONL heartbeat:** Pass `--heartbeat-file <path> --heartbeat-interval <seconds>` (minimum `0.5s`, default `5.0s`) to append compact JSON status lines (exec/case counts, crashes/failures, elapsed time, `state`) without scraping stdout. A symlink is refused at start. The heartbeat is best effort: a write failure during the run is logged, further heartbeats stop, the campaign continues, and the error is recorded in `heartbeat_error`. `qa-protocol` writes `starting` once the arguments and the state are checked, before it starts the target, then `running`. Its lines have `last_case_index`, `segment`, `record_bytes` (what the campaign keeps) and `records_dropped` too, and with a target container `target_state`, `target_starts` and `target_deaths`. Every exit path ends with one final line: its `state` is the stop reason (`completed`, with `budget_reached`, `exhausted` and `target_unreachable`, or `cancelled`), or `error` with the `error_code` and a `message`. That includes errors in the arguments or the state, which write only that line, a used `ARTIFACTS_DIR` and unexpected errors, whose `error_code` is empty.
 
-## Legacy hold
+## Retired images
 
-The Ubuntu Dockerfile of `protocol-fuzzing` stays until explicit retirement approval, and so does its `Makefile` entry. The `fuzzing`, `crash-triage`, `replay-runner` and `corpus-tools` images are retired: `fuzz`, `triage-log`, `replay` and `fixtures` replace them. [Moving to 1.0](../../MIGRATING-1.0.md#images-that-qa-native-replaces) lists the commands and what differs.
+The Ubuntu images `fuzzing`, `crash-triage`, `replay-runner`, `corpus-tools` and `protocol-fuzzing` are retired. In `qa-native`, `fuzz`, `triage-log`, `replay` and `fixtures` replace the first four. `qa-protocol` replaces the last. Moving to 1.0 lists the commands and what differs, for [`qa-native`](../../MIGRATING-1.0.md#images-that-qa-native-replaces) and for [`qa-protocol`](../../MIGRATING-1.0.md#image-that-qa-protocol-replaces).
