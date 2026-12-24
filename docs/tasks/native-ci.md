@@ -15,7 +15,8 @@ default. GCC 16 is installed beside it for projects that
 [select it](#choose-the-compiler).
 
 Run this in Bash on Linux x86-64, in the repository folder. The commands on this
-page use these names. For Docker, it must not remap user IDs.
+page use these names. For Docker, it must not remap user IDs. Podman has its own
+store: copy a built image there with `docker save "$image" | podman load`.
 
 ```bash
 engine=docker  # or podman, rootless
@@ -259,7 +260,7 @@ Use a connected Linux x86-64 builder and a clean source snapshot.
 The base digest is pinned. Rocky package repositories can change.
 The build upgrades every package that the base brought, so the image has
 Rocky's fixes as of the build day, and CI fails when an update is still
-available. Rebuild with `--no-cache` to pick up later fixes, for example
+available. Rebuild with `make native-rocky8 NO_CACHE=1` to pick up later fixes, for example
 monthly: a cached build reuses the packages of the earlier one. Compare the
 installed versions in `results/native-ci/raw/native-rpms.txt` between builds
 and retain the exact tested image ID and archive. To list the image's

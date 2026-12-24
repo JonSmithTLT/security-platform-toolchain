@@ -1,5 +1,5 @@
 #!/usr/bin/env -S python3.12 -I
-"""Pack, preview and activate verified components on a disconnected Linux host."""
+"""Set up SPT with `init`, and install file job components on a machine without internet."""
 
 import argparse
 import fcntl
@@ -735,7 +735,7 @@ def arguments():
     commands = parser.add_subparsers(dest="command", required=True)
     for command, help_text in [
         ("pack", "Build an offline delivery from a curated directory"),
-        ("init", "Choose components for a new installation"),
+        ("init", "Choose what you want to do and set up only that"),
         ("update", "Add or replace components in an existing selection"),
         ("tasks", "Check installed files and compare tasks with an optional delivery"),
         ("status", "Verify active files and find the task guides"),

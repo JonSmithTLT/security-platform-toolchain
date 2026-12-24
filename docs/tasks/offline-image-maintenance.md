@@ -66,7 +66,7 @@ The browser image downloads its browsers, npm packages and two
 libraries. qa-protocol downloads Boofuzz and Scapy: see [Rocky 8 QA](qa-rocky8.md#building).
 
 `make tools-base SITE_REPOS="$HOME/site-repos"` passes the directory on, and so do `make native-rocky8`,
-`make qa-native`, `make qa-protocol`, `make frontend-npm-fetch`, `make frontend-node-toolchain` and `make frontend-browser`.
+`make qa-native`, `make qa-protocol`, `make frontend-npm-fetch`, `make frontend-node-toolchain`, `make frontend-browser` and `make ghidra-reader`.
 
 ## Put the Rocky base in the local registry
 

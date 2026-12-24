@@ -85,14 +85,18 @@ native-rocky8 qa-native qa-protocol:
 READER_FOLDER = $(DATA_DIR)/ghidra-reader
 READER_INPUTS = $(READER_FOLDER)/$(shell sha256sum "$(READER_PROFILE)" | cut -c1-16)
 READER_BASE = localhost/spt-base-rocky8:$(TAG)
+READER_BUILT = $(READER_INPUTS).$(TAG).json
 ghidra-reader: ## Build spt-ghidra-reader (needs internet and Python 3.11)
+	@test -f "$(READER_PROFILE)" || { echo "No such profile: $(READER_PROFILE)" >&2; exit 1; }
+	@command -v python3.11 > /dev/null || { echo "This build needs python3.11" >&2; exit 1; }
 	$(DOCKER_BUILD) $(SITE_REPOS_ARG) -t $(READER_BASE) -f images/ghidra-reader/Dockerfile.base .
 	mkdir -p "$(READER_FOLDER)"
 	python3.11 -B -m commands.ghidra_reader.profile --profile "$(READER_PROFILE)" \
-	    $$(test -d "$(READER_INPUTS)" && echo check || echo fetch) "$(READER_INPUTS)" > "$(READER_FOLDER)/inputs.json"
+	    $$(test -d "$(READER_INPUTS)" && echo check || echo fetch) "$(READER_INPUTS)" > /dev/null \
+	    || { echo "If a kept download is damaged, delete $(READER_INPUTS) and try again" >&2; exit 1; }
 	python3.11 -B -m commands.ghidra_reader.build --engine docker --profile "$(READER_PROFILE)" \
-	    --base-image $(READER_BASE) "$(READER_INPUTS)" > "$(READER_FOLDER)/built.json"
-	docker tag "$$(python3.11 -c 'import json, sys; print(json.load(sys.stdin)["tag"])' < "$(READER_FOLDER)/built.json")" \
+	    --base-image $(READER_BASE) "$(READER_INPUTS)" > "$(READER_BUILT)"
+	docker tag "$$(python3.11 -c 'import json, sys; print(json.load(sys.stdin)["tag"])' < "$(READER_BUILT)")" \
 	    $(REGISTRY)/spt-ghidra-reader:$(TAG)
 
 ## ── Lint ────────────────────────────────────────────────────────────────────

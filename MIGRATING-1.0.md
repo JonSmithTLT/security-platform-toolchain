@@ -481,8 +481,8 @@ What changes:
 `ghidra-base`, `ghidra-exporter` and `ghidra-mcp` are no longer built. One
 Rocky Linux 8 image, `ghidra-reader`, does their work with Ghidra 12.2 and
 Java 25. The old images had Ghidra 12.0.4 and Java 21. The
-[testing pack](docs/tasks/testing-pack.md) carries it. Make has no target for
-it: `make ghidra-reader` [builds it](docs/tasks/ghidra-reader.md#build-it).
+[testing pack](docs/tasks/testing-pack.md) carries it, and
+`make ghidra-reader` [builds it](docs/tasks/ghidra-reader.md#build-it).
 A copy of an old image that you changed at your site keeps working. SPT no
 longer builds the images that it starts from, so keep those too.
 

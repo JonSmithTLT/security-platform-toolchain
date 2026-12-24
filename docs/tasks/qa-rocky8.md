@@ -91,7 +91,7 @@ So `fuzz`, `replay` and `triage-log` end a target when it asks for more than 102
 
 ### Planted-bug campaign target
 
-`examples/qa/native/campaign_bugs.h` is a benign target with eight planted bugs, each behind its own three-byte key. `campaign_libfuzzer.c` and `campaign_file.c` are its libFuzzer and file-input (AFL++, replay) entry points, and `-DSPT_FIXED` builds a patched copy. `tests/containers/qualify_qa.py` (`PLANTED_BUGS`) runs real campaigns against it and checks the whole path: each sanitizer-visible bug is found, saved, named by `triage-log`, and reproduced; libFuzzer and AFL++ each find planted bugs from harmless seeds and save nothing unexpected; libFuzzer's find has the same crash key in the campaign's log and in its replay, which `--baseline` calls `same`; and every AFL++ crash replays against the plain build and is `fixed` against the patched build.
+`examples/qa/native/campaign_bugs.h` is a benign target with eight planted bugs, each behind its own three-byte key. `campaign_libfuzzer.c` and `campaign_file.c` are its libFuzzer and file-input (AFL++, replay) entry points, and `-DSPT_FIXED` builds a patched copy. `tests/containers/qualify_qa.py` (`PLANTED_BUGS`) runs real campaigns against it and checks the whole path: each sanitizer-visible bug is found, saved, named by `triage-log`, and reproduced; libFuzzer and AFL++ each find planted bugs from harmless seeds and save nothing unexpected; libFuzzer's find has the same crash key in the campaign's log and in its replay, which `--baseline` calls `same`; and every AFL++ crash replays against the plain build and is `not_reproduced` against the patched build.
 
 What the target shows about the image:
 

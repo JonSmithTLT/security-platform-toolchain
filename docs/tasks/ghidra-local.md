@@ -38,12 +38,16 @@ To run several scripts, or one with helper classes,
 
 ## Batch analysis (`analyze`)
 
+Put the program at `sample/program` in your current folder. The results go to
+`out`.
+
 After its analysis, `analyze` and `run-script` add the [functions that Ghidra
 leaves out](ghidra-verbose-export.md#functions-that-ghidra-leaves-out) of a program
 without symbols, such as `main`. They have the tag `found-by-reader`, and a
 project that you keep has them too. `--no-analysis` adds none.
 
 ```bash
+mkdir -p out
 docker run --rm --pull=never --network=none --read-only \
   --user "$(id -u):$(id -g)" --cap-drop=ALL \
   --security-opt=no-new-privileges --tmpfs /tmp:rw,exec,nosuid,nodev,size=1g \
@@ -76,6 +80,7 @@ Outputs under `--output`:
 ## Allowlisted post-script (`run-script`)
 
 ```bash
+mkdir -p out
 docker run --rm --pull=never --network=none --read-only \
   --user "$(id -u):$(id -g)" --cap-drop=ALL \
   --security-opt=no-new-privileges --tmpfs /tmp:rw,exec,nosuid,nodev,size=1g \
@@ -132,7 +137,7 @@ the same [research tools](ghidra-research.md).
 Use a project that Ghidra 12.2 saved, or let this image make one:
 
 ```bash
-mkdir -m 700 project out
+mkdir -p -m 700 project out
 docker run --rm --pull=never --network=none --read-only \
   --user "$(id -u):$(id -g)" --cap-drop=ALL \
   --security-opt=no-new-privileges --tmpfs /tmp:rw,exec,nosuid,nodev,size=1g \

@@ -1,5 +1,5 @@
 /*
- * Planted-bug campaign target for the Phase 12 QA qualification.
+ * Planted-bug campaign target: eight bugs that a fuzzer must find.
  *
  * Benign: every bug damages only this process. Each bug sits behind a
  * three-byte key that is checked one byte at a time, with a volatile write

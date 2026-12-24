@@ -31,8 +31,8 @@ You need Docker on Linux x86-64, or in WSL on Windows
 you want to do, sets up only that and shows you how to start, all without
 internet. [Its guide](docs/tasks/testing-pack.md#start-here) has the details.
 
-**You have internet.** Clone this repository and run `scripts/spt init` in it. It
-asks the same and builds only the images that you need. Each page also has the
+**You have internet.** You also need Python 3.12. Clone this repository and run
+`scripts/spt init` in it. It asks the same and builds only the images that you need. Each page also has the
 command to build its image. `registry.internal` in the names is only a local
 name: there is nothing to pull from.
 

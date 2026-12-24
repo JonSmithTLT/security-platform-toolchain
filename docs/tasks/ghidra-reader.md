@@ -27,7 +27,8 @@ local_run=(docker run --rm --pull=never --network=none --read-only
 
 For rootless Podman, write `podman` for `docker`, here and in the other Ghidra
 guides, and replace the `--user` option with
-`--userns=keep-id:uid=1001,gid=1001`. If a container can't read or write your
+`--userns=keep-id:uid=1001,gid=1001`. Podman has its own store: copy the image
+there with `docker save "$image" | podman load`. If a container can't read or write your
 folders, use the [Linux access check](linux-container-access.md).
 
 `doctor` should print `status` equal to `ok`. It checks the installed compiler,
@@ -75,7 +76,8 @@ make ghidra-reader
 
 It downloads Ghidra, the JDK and the Python packages, checks each against its
 pinned checksum, and keeps it in `data-bundles/sources/ghidra-reader/` for the
-next build. The image gets the
+next build. The first build takes about four minutes and needs 700 MB for the
+downloads. The image gets the
 name that all guides use. To move it to another machine,
 [make a testing pack](testing-pack.md#make-a-pack).
 
@@ -86,6 +88,9 @@ that file:
 ```bash
 make ghidra-reader READER_PROFILE=/path/to/profile.json TAG=trial
 ```
+
+A testing pack holds only the version of the repository. Move an image of your own
+with `docker save -o reader.tar IMAGE`, and load it with `docker load -i reader.tar`.
 
 The [builder](../../commands/ghidra_reader/build.py) also gives the image the
 name `localhost/spt-ghidra-reader:FINGERPRINT`. The fingerprint is that of the

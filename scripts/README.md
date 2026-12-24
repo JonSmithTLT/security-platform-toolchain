@@ -13,7 +13,7 @@ ones for you. Checks that run in the real images are in
 | `testing-pack-receive.sh` | Checks, loads and tries that pack on the other machine. It travels in the pack |
 | `image_config_id.py` | Reads the ID of an image from its saved file, so that both sides can compare it |
 | **File jobs without an image** | |
-| `spt` | Installs and starts file job components. [Guide](../docs/tasks/component-setup.md) |
+| `spt` | `spt init` starts the guided setup. The other commands install and start file job components. [Guide](../docs/tasks/component-setup.md) |
 | `file_jobs.py` | Runs one file job: convert, compare, validate or list files. [Guide](../docs/tasks/file-jobs.md) |
 | `file_job_pack.py` | Makes the file job components that `spt` installs |
 | `wheel_profile.py` | Makes and checks the folder of Python packages that the reporting jobs need |
