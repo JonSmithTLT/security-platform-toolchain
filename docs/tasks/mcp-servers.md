@@ -6,12 +6,9 @@ crash and after a reboot. Agents need no access to Docker.
 
 | Server | Address | What agents can do |
 |---|---|---|
-| `spt-source` | `http://127.0.0.1:8801/mcp` | Find exact text in your Git repositories, with commit, file and line |
+| `spt-source` | `http://127.0.0.1:8801/mcp` | Find exact text in your Git repositories, and [trace C fields, conditions and calls](source-trace.md), with commit, file and line |
 | `spt-ghidra` | `http://127.0.0.1:8802/mcp` | [Research saved programs](ghidra-research.md) on your Ghidra Server. Only if you [add it](#add-your-ghidra-server) |
 | `spt-search` | `http://127.0.0.1:8803/mcp` | [Search every program that you exported from Ghidra](program-search.md), with revision and address |
-
-To [trace a C field or function](source-trace.md), use
-[one pinned session](source-agent.md). This server does not have that tool yet.
 
 ## Set it up
 
@@ -28,6 +25,7 @@ python3.12 mcp-servers/setup.py --projects ~/code
 it shows up by itself. Agents can read every committed file in all of them,
 old commits included, so choose a folder that holds only what they may see.
 A search reads commits. It never reads changes that you have not committed.
+Only a trace also uses a `compile_commands.json` that it finds in the checkout.
 
 The setup also makes `~/spt-exports`. Full Ghidra exports that you put there
 become searchable by themselves. `--exports` names another folder.
@@ -58,6 +56,62 @@ setup says what to remove.
 Docker must start at boot, or nothing comes back after a reboot. Check with
 `systemctl is-enabled docker`. Docker Desktop has its own setting for this and
 starts when you sign in.
+
+Docker can print `Your kernel does not support swap limit capabilities` while
+it starts the servers. This is harmless: the memory limit of the servers then
+does not count swap.
+
+## Clients on Windows
+
+When SPT runs in WSL and Claude Code on Windows, the setup does not find Claude
+Code. It then prints two ways to add the servers there, with your own names and
+folders filled in. Windows reaches servers in WSL at the same address.
+
+**In the Claude desktop app:** start a local session in the Code tab and paste
+the text that the setup prints. Claude then adds the servers to `.claude.json` in
+your Windows home folder, which the app reads. Quit the app, open it again and
+start a new session.
+
+**In PowerShell**, if you have the `claude` command. The desktop app does not
+bring it; `irm https://claude.ai/install.ps1 | iex` installs it.
+
+```powershell
+$env:Path += ";$env:USERPROFILE\.local\bin"
+$t = wsl.exe -d 'NAME' -u 'YOU' -- cat '/home/YOU/.config/spt-mcp/token'
+claude mcp add --transport http --scope user spt-source http://127.0.0.1:8801/mcp --header "Authorization: Bearer $t"
+claude mcp add --transport http --scope user spt-search http://127.0.0.1:8803/mcp --header "Authorization: Bearer $t"
+claude mcp list
+```
+
+Both ways keep a copy of the token in your settings on Windows. After
+`--new-token`, or with another port, paste the new text in the app again. In
+PowerShell, first run `claude mcp remove --scope user` with each name. After you
+[add your Ghidra Server](#add-your-ghidra-server), the text and the commands of
+the setup have `spt-ghidra` too, so use them again in the same way.
+
+For Codex on Windows, add this to `%USERPROFILE%\.codex\config.toml`, and the
+same for `spt-search` with port 8803 and, if you have it, `spt-ghidra` with 8802:
+
+```toml
+[mcp_servers.spt-source]
+url = "http://127.0.0.1:8801/mcp"
+http_headers = { "Authorization" = "Bearer THE-TOKEN" }
+tool_timeout_sec = 120
+```
+
+**Keep WSL running.** With Docker Desktop the servers run as long as Docker
+Desktop does. With Docker installed inside your WSL distribution, Windows stops
+the distribution about 15 seconds after you close its last window, and the
+servers with it. To prevent that, put this in `%USERPROFILE%\.wslconfig` and run
+`wsl --shutdown` once:
+
+```ini
+[general]
+instanceIdleTimeout=-1
+```
+
+After you start Windows, that distribution still has to be started once, for
+example by opening a window of it.
 
 ## Add your Ghidra Server
 
@@ -119,12 +173,16 @@ In `spt-source`:
 - `search_source` searches one repository. Without `commit` it reads the
   commit that is checked out at that moment. The
   [reader guide](source-search.md) explains the search modes and limits.
+- `trace_source` answers which code changes a C field, under which conditions,
+  and which calls lead there. It needs no build. The first question about a
+  large project takes several calls, because the server reads the project then.
+  The [tracing guide](source-trace.md) explains the answers.
 
 The three tools of `spt-search` have [their own guide](program-search.md).
 
-Several agents can search at once. Two source searches and four program
-searches run together, and the others wait their turn. A call that waits longer
-than 30 seconds gets `SEARCH_BUSY`,
+Several agents can search at once. Two source searches, one trace and four
+program searches run together, and the others wait their turn. A call that waits
+longer than 30 seconds gets `SEARCH_BUSY`,
 and the agent can send it again.
 
 When a server goes away in the middle of a call, that call fails. The next ones
@@ -175,5 +233,7 @@ machine needs other ports, such as
 
 - Docker restarts were checked. A real reboot, Docker Desktop, rootless Docker
   and SELinux enforcing were not.
+- The steps for clients on Windows, and the setting that keeps WSL running, were
+  written from the documentation and not run on Windows.
 - Codex 0.180 and Claude Code 2.1.357 were checked on Linux. Older versions
   were not.

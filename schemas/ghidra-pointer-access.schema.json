@@ -1,0 +1,29 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://github.com/JonSmithTLT/security-platform-toolchain/schemas/ghidra-pointer-access.schema.json",
+  "title": "Uses of structs behind a global pointer in a verbose Ghidra export (spt.ghidra-pointer-access/1-draft)",
+  "description": "One JSON Lines row: a function reads or writes a field of a struct that a global points to, or hands its address on.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["format", "kind", "function", "function_name", "pointer", "way", "offset", "width", "steps", "access_kind", "struct", "path", "name", "possible", "others", "instructions"],
+  "properties": {
+    "format": {"const": "spt.ghidra-pointer-access/1-draft"},
+    "kind": {"const": "pointer_access"},
+    "function": {"description": "The id of the function record.", "type": "string"},
+    "function_name": {"type": "string"},
+    "pointer": {"description": "The global that holds the pointer, and where in it.", "type": "object", "additionalProperties": false, "required": ["global", "global_name", "address", "offset", "steps", "path"], "properties": {"global": {"type": "string"}, "global_name": {"type": "string"}, "address": {"type": "string"}, "offset": {"type": "integer", "minimum": 0}, "steps": {"description": "The bytes between the elements that an index or a loop chooses. Empty if there is none.", "type": "array", "items": {"type": "integer", "minimum": 0}}, "path": {"type": ["string", "null"]}}},
+    "way": {"description": "More pointers to follow from there. Each one is a place in the struct before it. Empty if the global points to the struct itself. In a loop over a list the link is not repeated.", "type": "array", "maxItems": 3, "items": {"type": "object", "additionalProperties": false, "required": ["offset", "steps"], "properties": {"offset": {"type": "integer"}, "steps": {"description": "The bytes between the elements that an index or a loop chooses. Empty if there is none.", "type": "array", "items": {"type": "integer", "minimum": 0}}}}},
+    "offset": {"description": "Where the field is in the struct. Negative if the code goes back from the pointer.", "type": "integer"},
+    "width": {"type": "integer", "minimum": 1},
+    "steps": {"description": "The bytes between the elements that an index or a loop chooses. Empty if there is none.", "type": "array", "items": {"type": "integer", "minimum": 0}},
+    "access_kind": {"enum": ["read", "write", "rmw", "addr"]},
+    "struct": {"description": "The type of the struct, if the program has it.", "type": ["string", "null"]},
+    "path": {"description": "The field in the struct. Null without a type, for bytes that no field has, and for the rest after 64 fields.", "type": ["string", "null"]},
+    "name": {"description": "The field as in C, such as config->servers->port. Null in the same cases, except that a buffer has its element, such as text[3].", "type": ["string", "null"]},
+    "passed_to": {"description": "The function that gets the address.", "type": "string"},
+    "note": {"type": "string"},
+    "possible": {"description": "True if the code can also mean something else here. note can say what.", "type": "boolean"},
+    "others": {"description": "True if the pointer can also come from a place that is not known.", "type": "boolean"},
+    "instructions": {"type": "array", "minItems": 1, "items": {"type": "string"}}
+  }
+}

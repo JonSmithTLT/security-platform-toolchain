@@ -120,7 +120,8 @@
       "functions",
       "data-types",
       "strings",
-      "globals"
+      "globals",
+      "memory"
     ],
     "server_access": true,
     "same_build_only": true,
