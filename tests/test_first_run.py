@@ -1,0 +1,252 @@
+"""The guided setup, `spt init`, with a Docker that only pretends."""
+
+import importlib.util
+import json
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+SPEC = importlib.util.spec_from_file_location("first_run", ROOT / "scripts/first_run.py")
+first_run = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(first_run)
+
+pytestmark = pytest.mark.skipif(sys.platform != "linux", reason="the setup runs on Linux")
+
+# Images are files. "run" prints what the pages expect of native-rocky8, or fails when told to.
+DOCKER = """#!/bin/bash
+echo "$*" >> "$STATE/calls"
+case "$1 $2" in
+    "info --format") [[ ! -e $STATE/denied ]] || { echo "permission denied" >&2; exit 1; }
+        if [[ $3 == *Root* ]]; then echo /; else echo 29.0; fi ;;
+    "compose version") echo v5 ;;
+    "image inspect") file="$STATE/${@: -1}"; [[ -e $file ]] && cat "$file" ;;
+    "build -f") while [[ $1 != -t ]]; do shift; done; mkdir -p "$STATE/${2%/*}"; echo built > "$STATE/$2" ;;
+    "run "*) [[ ! -e $STATE/broken ]] || exit 1
+        printf '1/2 Test #1: arithmetic\\n2/2 Test #2: instrumentation\\n100%% tests passed, 0 tests failed out of 2\\n' ;;
+esac
+"""
+PACK = """#!/bin/bash
+echo "pack $*" >> "$STATE/calls"
+[[ $1 == load ]] || exit 0
+shift
+for name in "$@"; do
+    mkdir -p "$STATE/registry.internal/security-platform"
+    for tag in 1 latest; do echo "$name" > "$STATE/registry.internal/security-platform/spt-$name:$tag"; done
+done
+"""
+
+
+@pytest.fixture
+def machine(tmp_path, monkeypatch):
+    """A machine with a home folder of its own and the pretended Docker. Returns the folder of its state."""
+    state, programs, home = (tmp_path / name for name in ("state", "bin", "home"))
+    for folder in (state, programs, home):
+        folder.mkdir()
+    # Nothing else of the real machine is there, so that the tests do not depend on it.
+    for name in ("bash", "cat", "dirname", "mkdir"):
+        (programs / name).symlink_to(shutil.which(name))
+    for name in ("docker", "jq", "curl", "git", "make", "python3.11"):
+        (programs / name).write_text(DOCKER if name == "docker" else "#!/bin/sh\n")
+        (programs / name).chmod(0o755)
+    monkeypatch.setenv("STATE", str(state))
+    monkeypatch.setenv("USER", "someone")
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("PATH", str(programs))
+    monkeypatch.delenv("WSL_DISTRO_NAME", raising=False)
+    monkeypatch.setattr(first_run.os, "getuid", lambda: 1234)
+    monkeypatch.setattr(first_run.platform, "machine", lambda: "x86_64")
+    monkeypatch.setattr(first_run, "SAVED", home / ".config/spt/setup.json")
+    monkeypatch.setattr(first_run, "SERVERS", home / ".config/spt-mcp")
+    monkeypatch.setattr(first_run, "UNPACKED", home / "spt-pack")
+    monkeypatch.setattr(first_run, "GRYPE", home / "grype-db")
+    return state
+
+
+@pytest.fixture
+def pack(tmp_path):
+    folder = tmp_path / "pack"
+    (folder / "images").mkdir(parents=True)
+    (folder / "spt-pack.sh").write_text(PACK)
+    rows = []
+    for name in ("native-rocky8", "qa-native"):
+        (folder / f"images/{name}.tar.gz").touch()
+        rows.append(f"{name}\tregistry.internal/security-platform/spt-{name}:1\tlayers\n")
+    (folder / "images.tsv").write_text("".join(rows))
+    return folder
+
+
+@pytest.fixture
+def answers(monkeypatch):
+    """Answer the questions in order. A question too many ends the test."""
+    given = []
+    monkeypatch.setattr("builtins.input", lambda question: (print(question), given.pop(0))[1])
+    monkeypatch.setattr(first_run, "terminal", lambda: True)
+    return given
+
+
+def calls(state):
+    return (state / "calls").read_text().splitlines()
+
+
+def test_it_builds_only_the_chosen_job_after_the_review_and_ends_in_the_workspace(machine, answers, capfd):
+    answers += ["9", "1", "", "1", "", ""]
+    assert first_run.main([]) == 0
+    assert answers == []
+    built = [call for call in calls(machine) if call.startswith("build")]
+    assert len(built) == 1 and "spt-native-rocky8:latest" in built[0]
+    shown = capfd.readouterr().out
+    order = ["THIS MACHINE", "1  What do you want", "Enter numbers from the list", "SETUP REVIEW", "Press Enter to start",
+             "BUILDING native-rocky8", "TRYING", "YOUR WORKSPACE", "ON YOUR OWN WORK", "build -- ./build.sh"]
+    places = [shown.index(text) for text in order]
+    assert places == sorted(places)
+    assert "```" not in shown and "|---" not in shown
+
+
+def test_nothing_changes_before_the_review_is_accepted(machine, answers, tmp_path):
+    answers += ["1", "q"]
+    assert first_run.main([]) == 130
+    assert not [call for call in calls(machine) if call.startswith(("build", "run", "pack"))]
+    assert list((tmp_path / "home").iterdir()) == []
+
+
+def test_a_pack_is_remembered_and_only_missing_images_are_loaded(machine, pack, capfd):
+    assert first_run.main(["--for", "build", "--pack", str(pack)]) == 0
+    # The second job shares an image with the first, and nobody names the pack again.
+    first_run.main(["--for", "fuzz"])
+    assert [call for call in calls(machine) if call.startswith("pack")] == [
+        "pack check --once", "pack load native-rocky8", "pack check --once", "pack load qa-native"]
+
+
+def test_a_saved_pack_that_is_away_for_one_visit_is_not_forgotten(machine, pack, capfd):
+    assert first_run.main(["--for", "build", "--pack", str(pack)]) == 0
+    pack.rename(pack.with_name("away"))
+    assert first_run.main(["--for", "build"]) == 0
+    assert f"The testing pack is not at {pack} now" in capfd.readouterr().out
+    pack.with_name("away").rename(pack)
+    first_run.main(["--for", "fuzz"])
+    assert "pack load qa-native" in calls(machine)
+
+
+def test_a_mistyped_folder_is_asked_for_again(machine, answers, tmp_path, capfd):
+    (tmp_path / "home/code/app/.git").mkdir(parents=True)
+    answers += [str(tmp_path / "gone"), str(tmp_path / "home/code/app"), ""]
+    servers = first_run.choose_servers(first_run.argparse.Namespace(jobs=None, projects=None), ["search"])
+    assert servers["projects"] == tmp_path / "home/code"
+    shown = capfd.readouterr().out
+    assert "There is no folder" in shown and "is a checkout" in shown
+
+
+def test_the_vulnerability_data_is_added_only_when_the_pack_has_the_database(machine, pack):
+    part = (pack / first_run.testing_pack.DATA).parent
+    part.mkdir()
+    (part / "vulnerability-data.tar.gz").touch()
+    (part / "FILES.sha256").write_text("0  osv/npm/all.zip\n")
+    assert not first_run.has_data(pack)
+    (part / "FILES.sha256").write_text("0  grype-db/grype-db-manifest.json\n")
+    assert first_run.has_data(pack)
+    assert not first_run.has_data(None)
+
+
+def test_the_steps_for_windows_are_shown_also_when_an_example_failed(machine, monkeypatch, tmp_path, capfd):
+    (tmp_path / "code/app/.git").mkdir(parents=True)
+    monkeypatch.setenv("WSL_DISTRO_NAME", "rocky")
+    monkeypatch.setattr(first_run, "start_servers", lambda servers: None)
+    monkeypatch.setattr(first_run, "windows_steps", lambda: "THE STEPS")
+    (machine / "registry.internal/security-platform").mkdir(parents=True)
+    (machine / "registry.internal/security-platform/spt-search:latest").write_text("here")
+    monkeypatch.setattr(first_run, "example", lambda name: False)
+    assert first_run.main(["--for", "search", "--projects", str(tmp_path / "code")]) == 1
+    assert "THE STEPS" in capfd.readouterr().out
+
+
+def test_an_image_of_another_version_is_replaced_by_the_one_in_the_pack(machine, pack):
+    image = machine / "registry.internal/security-platform/spt-native-rocky8:latest"
+    image.parent.mkdir(parents=True)
+    image.write_text("old")
+    assert first_run.main(["--for", "build", "--pack", str(pack)]) == 0
+    assert "pack load native-rocky8" in calls(machine)
+
+
+def test_an_example_that_fails_is_a_problem_and_the_exit_code_says_so(machine, pack, capfd):
+    (machine / "broken").touch()
+    assert first_run.main(["--for", "build", "--pack", str(pack)]) == 1
+    shown = capfd.readouterr().out
+    assert "PROBLEM   The example of native-rocky8 failed." in shown and "docker image rm" not in shown
+    # The second time the image is not a new one.
+    assert first_run.main(["--for", "build"]) == 1
+    assert "docker image rm registry.internal/security-platform/spt-native-rocky8:latest" in capfd.readouterr().out
+
+
+@pytest.mark.parametrize("distribution, expected", [("", "sudo usermod -aG docker"),
+                                                    ("rocky", "wsl.exe -d rocky -u root -- usermod -aG docker")])
+def test_docker_that_refuses_this_user_comes_with_the_fix(machine, monkeypatch, capfd, distribution, expected):
+    (machine / "denied").touch()
+    monkeypatch.setenv("WSL_DISTRO_NAME", distribution)
+    real = first_run.shutil.which
+    monkeypatch.setattr(first_run.shutil, "which",
+                        lambda name: ("/usr/bin/sudo" if not distribution else None) if name == "sudo" else real(name))
+    assert first_run.main(["--for", "build"]) == 1
+    assert expected in capfd.readouterr().out
+
+
+def test_a_missing_program_blocks_only_the_jobs_that_need_it(machine, pack, monkeypatch, capfd):
+    real = first_run.shutil.which
+    monkeypatch.setattr(first_run.shutil, "which", lambda name: None if name == "jq" else real(name))
+    assert first_run.main(["--for", "ghidra"]) == 1
+    assert "BLOCKED   jq missing" in capfd.readouterr().out
+    assert first_run.main(["--for", "build", "--pack", str(pack)]) == 0
+
+
+def test_a_later_setup_of_the_servers_keeps_the_ports_and_the_ghidra_server(machine, monkeypatch, tmp_path):
+    first_run.SERVERS.mkdir(parents=True)
+    (first_run.SERVERS / ".env").write_text("SPT_PROJECTS='/old'\nSPT_SOURCE_PORT='9001'\nCOMPOSE_PROFILES='ghidra'\n"
+                                            "SPT_GHIDRA_SETTINGS='/ghidra'\nSPT_GHIDRA_IMAGE='mine/reader:1'\n")
+    (machine / "mine").mkdir()
+    (machine / "mine/reader:1").write_text("here")
+    (tmp_path / "code/app/.git").mkdir(parents=True)
+    servers = first_run.choose_servers(first_run.argparse.Namespace(jobs=["search"], projects=str(tmp_path / "code")), ["search"])
+    seen = []
+    monkeypatch.setattr(first_run, "run", lambda *command, **options: seen.append([str(part) for part in command]))
+    first_run.start_servers(servers)
+    command = " ".join(seen[0])
+    assert f"--projects {tmp_path}/code" in command and "--source-port 9001" in command and "--ghidra /ghidra" in command
+    assert "--ghidra-image mine/reader:1" in command
+
+
+def test_every_job_has_images_with_a_page_and_a_recipe():
+    for title, images, _ in first_run.JOBS.values():
+        assert title
+        for name in images:
+            assert first_run.check_docs.first_run(first_run.page(name)), name
+            assert first_run.gigabytes(name) > 0 and first_run.summary(name), name
+            assert name in first_run.testing_pack.IMAGES
+        assert first_run.section(images[-1], "Use it on your own work")
+
+
+@pytest.mark.parametrize("arguments, guided", [
+    (["init"], True), (["init", "--for", "build"], True), (["init", "--help"], True), (["init", "folder"], False),
+    (["init", "--sha256", "0"], False), (["init", "--root=x"], False), (["status"], False)])
+def test_init_without_a_delivery_is_the_guided_setup(tmp_path, arguments, guided):
+    script = ("import importlib.machinery, sys; loader = importlib.machinery.SourceFileLoader('spt', sys.argv[1]); "
+              "import json; print(json.dumps(bool(loader.load_module().first_run(sys.argv[2:]))))")
+
+    def answer():
+        done = subprocess.run([sys.executable, "-B", "-W", "ignore", "-c", script, ROOT / "scripts/spt", *arguments],
+                              cwd=tmp_path, capture_output=True, text=True, check=True)
+        return json.loads(done.stdout)
+
+    assert answer() is guided
+    # In a delivery, init means that delivery, as before.
+    (tmp_path / "catalog.json").touch()
+    assert answer() is False
+
+
+def test_the_setup_starts_isolated_through_spt(tmp_path):
+    done = subprocess.run([sys.executable, "-I", "-B", ROOT / "scripts/spt", "init", "--help"], cwd=tmp_path,
+                          env={**os.environ, "HOME": str(tmp_path)}, capture_output=True, text=True)
+    assert done.returncode == 0 and "--projects" in done.stdout

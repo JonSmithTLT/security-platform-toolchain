@@ -27,11 +27,13 @@ GitHub, v0.1.2, holds [other, older images](MIGRATING-1.0.md).
 You need Docker on Linux x86-64, or in WSL on Windows
 ([what was tested](docs/images/README.md)).
 
-**You got a testing pack.** Follow [its guide](docs/tasks/testing-pack.md). It
-checks the files, loads the images and tries each one, all without internet.
+**You got a testing pack.** Run `bash spt-pack.sh init` in its folder. It asks what
+you want to do, sets up only that and shows you how to start, all without
+internet. [Its guide](docs/tasks/testing-pack.md#start-here) has the details.
 
-**You have internet.** Clone this repository and build only the image that you
-need. Its page has the command.
+**You have internet.** Clone this repository and run `scripts/spt init` in it. It
+asks the same and builds only the images that you need. Each page also has the
+command to build its image.
 
 **You need to move SPT to a machine without internet.**
 [Make a testing pack](docs/tasks/testing-pack.md#make-a-pack), which has all the
