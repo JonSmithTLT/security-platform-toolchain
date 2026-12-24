@@ -7,6 +7,7 @@ import json
 import os
 import re
 import time
+import unicodedata
 from contextlib import closing
 from pathlib import Path
 
@@ -24,8 +25,8 @@ SKIPPED = {"binary": "binary", "symlink": "symbolic link(s)", "non_utf8": "not U
 MAX_QUERIES = 8
 MODES = ("literal", "regex")
 WORD = rb"[0-9A-Za-z_]"
-# Control characters except tab, line separators, invisible marks and marks that change the direction of text.
-HIDDEN = re.compile("[\x00-\x08\x0a-\x1f\x7f-\x9f\u00ad\u061c\u180e\u200b\u200e\u200f\u2028-\u202e\u2060-\u2069\u3164\ufeff\U000e0000-\U000e007f]")
+# Control and format characters and line separators, and a letter that shows nothing. Tab and the joiners of scripts and emoji are fine.
+HIDDEN, SHOWN = ("Cc", "Cf", "Zl", "Zp"), "\t\u200c\u200d"
 MESSAGES = {
     "INVALID_REQUEST": "Check the repository ID, full commit ID, query, relative path and page limit.",
     "INVALID_CURSOR": "Use the latest next_cursor with the same selection, query and limit.",
@@ -246,7 +247,8 @@ def search_source(repo, commit, query, *, repository, path=None, limit=5, cursor
 
 def _visible(text):
     """Text of a repository on one line. A character that moves the cursor or turns the text around could forge a result."""
-    return HIDDEN.sub(lambda match: json.dumps(match[0])[1:-1], text)
+    return "".join(json.dumps(char)[1:-1] if char not in SHOWN and unicodedata.category(char) in HIDDEN or char == "\u3164" else char
+                   for char in text)
 
 
 def _numbers(numbers):
