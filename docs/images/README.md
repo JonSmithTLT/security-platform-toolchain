@@ -15,3 +15,7 @@ when it goes wrong.
 | Build and test a web app | [frontend-node-toolchain](frontend-node-toolchain.md) |
 | Test a web page in Chromium and Firefox | [frontend-browser](frontend-browser.md) |
 | Make a tool image of my own | [tools-base](tools-base.md) |
+
+Every first run is checked in CI, on Linux. In WSL on Windows, only fuzzing a
+program and the servers for agents were tried by hand, with Docker inside WSL.
+Docker Desktop was not tried.

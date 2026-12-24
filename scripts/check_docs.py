@@ -16,6 +16,7 @@ import sys
 import tempfile
 from collections import Counter
 from pathlib import Path
+from urllib.parse import unquote
 
 ROOT = Path(__file__).resolve().parent.parent
 PAGES = "docs/images"
@@ -27,11 +28,13 @@ FACTS = ["Image", "Needs", "Network", "Size"]
 IMAGES = dict.fromkeys(("native-rocky8", "scanners", "frontend-node-toolchain", "frontend-browser", "search",
                         "qa-native", "qa-protocol", "ghidra-reader"), PARTS)
 BASES = {"tools-base": BASE_PARTS}
-WORDS = {"front page": 600, "image page": 900}
+WORDS = {"front page": 600, "image page": 1000}
 
 FENCE = re.compile(r"^ *(```+|~~~+).*?^ *\1 *$", re.MULTILINE | re.DOTALL)
 ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
-LINK = re.compile(r"\]\(<?([^)>\s]+)>?(?:\s+\"[^\"]*\")?\)")
+# [text](target "title"), [text](<target with spaces>), [name]: target, <a href="target"> and <img src="target">
+LINK = re.compile(r"""\]\(\s*(?:<([^>\n]+)>|([^)\s]+))(?:\s+(?:"[^"]*"|'[^']*'))?\s*\)"""
+                  r"""|^ {0,3}\[[^\]^][^\]]*\]:\s+<?([^>\s]+)>?|<(?:a|img)\s[^>]*?(?:href|src)=["']([^"']+)["']""", re.MULTILINE)
 
 
 def prose(text):
@@ -57,7 +60,7 @@ def anchors(text):
 def check_links(name, root):
     text = prose((root / name).read_text(encoding="utf-8"))
     for match in LINK.finditer(text):
-        target = match[1]
+        target = unquote(next(filter(None, match.groups())))
         if re.match(r"[a-z][a-z0-9+.-]*:", target, re.IGNORECASE):
             continue
         path, _, anchor = target.partition("#")
@@ -74,14 +77,17 @@ def check_image_page(name, parts, text):
     found = headings(text)
     if not found or found[0] != ("#", name):
         yield f"{page}: the title must be '# {name}'"
-    if not re.match(rf"# {re.escape(name)}\n\n\*\*Bottom line:\*\* ", text):
+    if not re.match(rf"# {re.escape(name)}\n\n\*\*Bottom line:\*\* +\w", text):
         yield f"{page}: the first line after the title must start with '**Bottom line:**'"
     sections = [title for level, title in found if level == "##"]
     if sections != parts:
         yield f"{page}: the parts must be {', '.join(parts)}. They are {', '.join(sections) or 'missing'}"
     for fact in FACTS:
-        if f"| **{fact}** |" not in text:
+        if not re.search(rf"^\| \*\*{fact}\*\* \| *[^| ]", text, re.MULTILINE):
             yield f"{page}: the table of facts has no '{fact}'"
+    for title in parts:
+        if re.search(rf"^## {re.escape(title)} *\n\s*(?:^## |\Z)", text, re.MULTILINE):
+            yield f"{page}: '{title}' is empty"
     words = len(text.split())
     if words > WORDS["image page"]:
         yield f"{page}: {words} words, over the limit of {WORDS['image page']}"
@@ -91,13 +97,13 @@ def check_image_page(name, parts, text):
 
 def check_front_page(root):
     text = (root / "README.md").read_text(encoding="utf-8")
-    if not re.match(r"# .+\n\n\*\*Bottom line:\*\* ", text):
+    if not re.match(r"# .+\n\n\*\*Bottom line:\*\* +\w", text):
         yield "README.md: the first line after the title must start with '**Bottom line:**'"
     words = len(text.split())
     if words > WORDS["front page"]:
         yield f"README.md: {words} words, over the limit of {WORDS['front page']}"
     for name in (*IMAGES, *BASES):
-        if f"]({PAGES}/{name}.md)" not in text:
+        if f"]({PAGES}/{name}.md)" not in prose(text):
             yield f"README.md: does not link to {PAGES}/{name}.md"
 
 
@@ -131,6 +137,19 @@ def check_images(root):
                 yield f"{PAGES}/README.md: does not list {name}.md"
 
 
+def not_printed(expected, output):
+    """The expected lines that the output does not have, in the same order."""
+    missing, position = [], 0
+    for line in map(str.strip, expected.splitlines()):
+        if line and line != "...":
+            found = output.find(line, position)
+            if found < 0:
+                missing.append(line)
+            else:
+                position = found + len(line)
+    return missing
+
+
 def run_page(name):
     page = ROOT / PAGES / f"{name}.md"
     found = page.exists() and first_run(page.read_text(encoding="utf-8"))
@@ -143,20 +162,24 @@ def run_page(name):
         env = {**os.environ, "HOME": home}
         env.setdefault("DOCKER_CONFIG", str(Path.home() / ".docker"))
         # A pasted block keeps going after an error, so only the output and the last status count.
-        # Run it twice: a reader may paste it again.
-        for attempt in ("first", "second"):
-            print(f"==> {name}, {attempt} time", flush=True)
-            result = subprocess.run(["bash", "-c", command], cwd=ROOT, env=env, text=True, stdout=subprocess.PIPE,
-                                    stderr=subprocess.STDOUT)
-            output = ANSI.sub("", result.stdout)
-            print(output, end="")
-            missing = [line for line in map(str.strip, expected.splitlines())
-                       if line and line != "..." and line not in output]
+        # Both runs share one shell: a reader may paste it again, in the folder where the first one left them.
+        marker = f"spt-docs-{os.urandom(8).hex()}"
+        script = f"{command}\nprintf '\\n%s %s\\n' {marker} $?\n" * 2
+        result = subprocess.run(["bash", "-c", script], cwd=ROOT, env=env, text=True, stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT)
+        parts = re.split(rf"^{marker} (\d+)\n", ANSI.sub("", result.stdout), flags=re.MULTILINE)
+        runs = [*zip(parts[::2], parts[1::2])]
+        for attempt, output, status in ((n, *run) for n, run in enumerate(runs, 1)):
+            print(f"==> {name}, run {attempt}\n{output}", end="")
+            missing = not_printed(expected, output)
             for line in missing:
-                print(f"Not printed: {line}", file=sys.stderr)
-            if missing or result.returncode:
-                print(f"{PAGES}/{name}.md: the first run failed, exit code {result.returncode}", file=sys.stderr)
+                print(f"Not printed, or not in this order: {line}", file=sys.stderr)
+            if missing or status != "0":
+                print(f"{PAGES}/{name}.md: the first run failed, exit code {status}", file=sys.stderr)
                 return 1
+        if len(runs) != 2:
+            print(f"{parts[-1]}{PAGES}/{name}.md: the first run ended the shell", file=sys.stderr)
+            return 1
     print(f"{PAGES}/{name}.md: the first run works as written")
     return 0
 

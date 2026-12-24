@@ -9,7 +9,7 @@ it up once, and Docker keeps it running.
 | **Image** | `registry.internal/security-platform/spt-search:latest` |
 | **Needs** | Docker 25 or later with Compose, on Linux x86-64 or in WSL on Windows. Access to Docker for your own user. Python 3.12 |
 | **Network** | None to run it. It answers only on your own machine. Building the image needs internet |
-| **Size** | 0.8 GB, or 200 MB to transfer |
+| **Size** | 0.6 GB, or 200 MB to transfer |
 
 ## Use it for
 
@@ -28,7 +28,7 @@ From the [testing pack](../tasks/testing-pack.md), in the pack's folder:
 bash spt-pack.sh load search
 ```
 
-Or build it, which needs internet:
+Or build it, which takes a few minutes and needs internet:
 
 ```bash
 make search
@@ -39,8 +39,9 @@ make search
 ## First run
 
 This starts the servers for a small sample, asks where a function is, and removes
-them again. It takes about 20 seconds and needs `git` and `jq`. It doesn't
-touch a setup that you already have.
+them again, in about 20 seconds. It needs `git` and `jq`, and leaves a setup that
+you already have alone. Paste it in the repository folder, which is
+`~/spt` if you used the [testing pack](../tasks/testing-pack.md#load-it).
 
 ```bash
 try=~/spt-try/search
@@ -72,17 +73,17 @@ likely link to notes.md:1
 
 ## Use it on your own work
 
-**1. Set it up once.** `~/code` is the folder that **contains** your checkouts.
-Agents can read every commit in all of them.
+**1. Set it up once**, in the repository folder. `~/code` is the folder that
+**contains** your Git checkouts, at least one. Agents can read every commit in all of them.
 
 ```bash
 python3.12 mcp-servers/setup.py --projects ~/code
 ```
 
 This also adds the servers to Claude Code and Codex, if they are on the same
-machine. **If you use the Claude app on Windows** and SPT in WSL, the setup
-prints a text. Paste it into a session of the app, then quit the app and open it
-again. [More about Windows](../tasks/mcp-servers.md#clients-on-windows).
+machine. **If you use the Claude app on Windows** and SPT in WSL, follow
+[Clients on Windows](../tasks/mcp-servers.md#clients-on-windows). The setup prints
+a text to paste into the app, unless WSL has a `claude` command too.
 
 **2. Add what you want to find:**
 
@@ -103,7 +104,7 @@ The agent gets each hit with its place and its links. Every link says how sure i
 
 | Certainty | Meaning |
 |---|---|
-| `strong` | Two separate things agree, such as the name and a text |
+| `strong` | Two separate things agree, or a longer text that nothing else has |
 | `likely` | One thing says so, and nothing else fits as well |
 | `possible` | Something else fits too. Check it first |
 
@@ -117,6 +118,7 @@ and the reason.
 |---|---|---|
 | `There is no image` | The image isn't loaded, or has another tag | Load it, or give its name with `--image` |
 | `port is already allocated` | Another program, or another person's setup, has the port | Choose others with `--source-port` and `--search-port` |
+| `There is no folder`, or `No folder directly in` | `--projects` is wrong, or has no Git checkout in it | Clone your project into it first |
 | `Claude Code: not found here` | It isn't on this machine, or runs on Windows | Follow what the setup prints below it |
 | `401`, or the client can't connect | The client has an old token | Run the setup again, and start a new session |
 | A repository, document or program is missing | It isn't committed, isn't finished or can't be read | Ask the agent for `collection_status`. It gives the reason |
@@ -127,7 +129,8 @@ and the reason.
 - It finds words, names, numbers and addresses, not meanings.
 - PDF and Word files aren't read.
 - A link doesn't prove that a program was built from that commit.
-- Not tested: Docker Desktop, rootless Docker and SELinux in enforcing mode.
+- Not tested: the steps for Windows clients, Docker Desktop, rootless Docker and
+  SELinux in enforcing mode.
 
 ## More
 

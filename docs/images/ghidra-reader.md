@@ -38,21 +38,22 @@ Building it takes several steps: see
 
 ## First run
 
-This exports `cat`, a program that every Linux has, and then asks which of its
-functions has the text "write error". It takes about 20 seconds, shows progress
+This exports `rev`, a small Linux program that is in the image, and then asks
+which of its functions has the text "write error". It takes about 20 seconds, shows progress
 every few seconds, and needs `jq` for the question.
 
 ```bash
-rm -rf ~/spt-try/ghidra-reader
-mkdir -p ~/spt-try/ghidra-reader/export
-cp /usr/bin/cat ~/spt-try/ghidra-reader
-cd ~/spt-try/ghidra-reader
+try=~/spt-try/ghidra-reader
+rm -rf $try
+mkdir -p $try/export
+docker run --rm --network none --entrypoint cat \
+    registry.internal/security-platform/spt-ghidra-reader:latest /usr/bin/rev > $try/rev
 docker run --rm --network none --user "$(id -u):$(id -g)" \
-    -v "$PWD:/sample:ro" -v "$PWD/export:/artifacts" \
+    -v "$try:/sample:ro" -v "$try/export:/artifacts" \
     registry.internal/security-platform/spt-ghidra-reader:latest \
-    export-verbose /sample/cat --output /artifacts/cat
+    export-verbose /sample/rev --output /artifacts/rev
 jq -r 'select(any(.strings[]?; tostring | contains("write error"))) | .decompiled.c' \
-    export/cat/records/function-*.jsonl
+    $try/export/rev/records/function-*.jsonl
 ```
 
 A good run ends the export with `ok`, and then prints that function in C:
@@ -63,7 +64,7 @@ A good run ends the export with `ok`, and then prints that function in C:
 "write error"
 ```
 
-`cat` has no names for its own functions, so Ghidra calls them `FUN_` and an
+`rev` has no names for its own functions, so Ghidra calls them `FUN_` and an
 address.
 
 ## Use it on your own work
@@ -108,7 +109,7 @@ other with `"status": "error"` and a `code` and `message`.
 | You see | Why | Do this |
 |---|---|---|
 | `expected a readable regular file` | The program isn't in the mounted folder, or you may not read it | Check the first `-v` and the name after `/sample/` |
-| `--output already exists` | There is an export with this name | Add `--resume` to go on with it, or use a new name |
+| `--output already exists` | There is an export with this name | Use a new name. If that export stopped early, add `--resume` to go on with it |
 | `SERVER_WRITE_FORBIDDEN` | A `GHIDRA_SERVER_` setting is passed to a command for local programs | Leave it out |
 | `the export failed` | Often, it can't write to the result folder | Make the folder yourself, and add `--user "$(id -u):$(id -g)"` |
 | `LOGIN_REFUSED` | The Ghidra Server doesn't accept the account | Check the [settings folder](../tasks/ghidra-server.md#interpret-failures-and-coverage) |

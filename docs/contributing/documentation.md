@@ -9,7 +9,7 @@ the parts that a machine can check.
 | Kind | Where | Answers | Limit |
 |---|---|---|---|
 | Front page | `README.md` | What is SPT, and which page do I open for my work? | 600 words |
-| Image page | `docs/images/NAME.md` | What does this image do, and how do I run it now? | 900 words |
+| Image page | `docs/images/NAME.md` | What does this image do, and how do I run it now? | 1,000 words |
 | Task guide | `docs/tasks/` | How do I do this one job, from start to result? | None. Aim for 1,500 words |
 | Contributor page | `docs/contributing/`, `docs/architecture/`, `docs/ci.md` | How do I change or check SPT? | None |
 | Recipe note | `images/FOLDER/README.md` | What is in this recipe, and how do I update it? | None. Link to the image page for use |
@@ -52,8 +52,9 @@ Images differ, so these may change:
 
 - **Run every command before it goes on a page**, as an ordinary user, and
   again when you change it. Say in the pull request what you ran.
-- A block works when it is pasted whole. It starts in the repository folder,
-  unless the text above it says otherwise.
+- A block works when it is pasted whole. If it must start in the repository
+  folder, the text above it says so. It leaves the reader in the folder where they
+  were: use full paths and no `cd`.
 - A first run writes only below `~/spt-try/`, never into the repository, and
   works again when you repeat it.
 - Use the full name, `registry.internal/security-platform/spt-NAME:latest`. The
@@ -79,7 +80,8 @@ Images differ, so these may change:
 ## When a page changes
 
 A change to a command, a default, an exit code or a message changes its page in
-the same pull request. A new image needs its page before it merges. A retired
+the same pull request. Pages from before this standard follow it when they are
+next changed for another reason. A new image needs its page before it merges. A retired
 image loses its page and gets a line in `MIGRATING-1.0.md`.
 
 ## What is checked
@@ -91,8 +93,9 @@ python3.12 scripts/check_docs.py
 CI runs this for every pull request. It fails when:
 
 - a link in any page leads to a file or heading that does not exist;
-- an image has no page, or its page lacks the bottom line or a part, or has the
-  parts in another order;
+- an image in the testing pack or the Makefile has no page;
+- an image page lacks the bottom line, a fact or a part, has an empty one, or has
+  the parts in another order;
 - the [list of image pages](../images/README.md) misses a page;
 - the front page has no bottom line, or doesn't link to every image page;
 - the front page or an image page is longer than its limit.
@@ -106,5 +109,6 @@ python3.12 scripts/check_docs.py --run native-rocky8
 
 The qualification workflow of each image runs this too. Add it there with the page.
 
-It can't check whether a page is clear or whether the other commands work.
-That is for the author and the reviewer.
+It can't check whether a page is clear, whether the other commands work, or
+whether a run writes outside `~/spt-try/`. That is for the author and for a
+reviewer who did not write the page and tries its commands.

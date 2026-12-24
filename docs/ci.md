@@ -7,10 +7,13 @@
 | Gitleaks | A match in the history reachable from the checked-out commit or in the working tree, a shallow checkout, a scanner failure, or a control that fails to detect a second synthetic match. |
 | Source analysis | Invalid Actions workflows, medium or higher findings from offline zizmor, a Bash parse error, ShellCheck or Hadolint errors, or selected Ruff correctness checks. ShellCheck warnings and Ruff defaults also apply to the CI scripts. |
 | Hidden text | A bidi control, a zero-width, invisible or tag character, or a control character other than tab, LF or a line-ending CR in a tracked file or file name, in a commit message of the pull request (or, on a push, of the pushed commits), or in the pull request title and description as they were when the run started. In messages and PR text, U+200B directly after `@` is allowed. Also a tracked file that is not UTF-8, unless its `text` attribute is unset. Every step runs, so one run reports every problem. See [hidden text](architecture/repository.md#hidden-text). |
-| Repository contracts | A proposed dependency change fails [dependency review](dependencies.md#how-the-ci-comparison-works), the image list and Dockerfiles disagree, a JSON Schema is invalid, a frontend lockfile disagrees with its manifest, or a report or normalizer fixture fails. Runs the tests under `tests/` when that directory is present. |
+| Repository contracts | A proposed dependency change fails [dependency review](dependencies.md#how-the-ci-comparison-works), the image list and Dockerfiles disagree, a JSON Schema is invalid, a frontend lockfile disagrees with its manifest, a page breaks the [documentation standard](contributing/documentation.md#what-is-checked), or a report or normalizer fixture fails. Runs the tests under `tests/` when that directory is present. |
 | SPT CI gate | Any of the four jobs failed, was skipped or was cancelled. Use this stable check name when configuring a branch rule after a successful trial. |
 
 This workflow checks source and small fixtures. A green gate makes no claim about image builds, offline transfer, registry access, or application compatibility. Repository-managed CodeQL and Dependabot run independently.
+
+The qualification of each image below also runs the first run of
+[its page](images/README.md) as it is written, and compares the output.
 
 ## Reader qualification
 

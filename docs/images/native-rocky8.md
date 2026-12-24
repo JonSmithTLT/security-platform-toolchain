@@ -7,7 +7,7 @@ Linux 8 with one command. You need no compiler on your own machine.
 |---|---|
 | **Image** | `registry.internal/security-platform/spt-native-rocky8:latest` |
 | **Needs** | Docker on Linux x86-64, or in WSL on Windows. Access to Docker for your own user |
-| **Network** | None to run it. Building the image needs Rocky's packages |
+| **Network** | None to run it. Building the image needs internet |
 | **Size** | 1.7 GB, or 620 MB to transfer |
 
 ## Use it for
@@ -39,15 +39,16 @@ docker build -f images/c-cpp-analysis/Dockerfile.rocky8 \
 
 ## First run
 
-This copies a small sample project, builds it and runs its two tests. It takes
-a few seconds.
+This builds a small sample project and runs its two tests, in a few seconds.
+Paste it in the repository folder, which is
+`~/spt` if you used the [testing pack](../tasks/testing-pack.md#load-it).
 
 ```bash
-mkdir -p ~/spt-try/native-rocky8
-cp -R examples/native-ci/. ~/spt-try/native-rocky8
-cd ~/spt-try/native-rocky8
+try=~/spt-try/native-rocky8
+mkdir -p $try
+cp -R examples/native-ci/. $try
 docker run --rm --init --network none --user "$(id -u):$(id -g)" \
-    -v "$PWD:$PWD" -w "$PWD" \
+    -v "$try:$try" -w "$try" \
     registry.internal/security-platform/spt-native-rocky8:latest \
     build -- bash -c 'cmake --preset debug && cmake --build --preset debug && ctest --preset debug'
 ```
@@ -113,9 +114,10 @@ first run with `failing` in place of `debug`. It ends with:
 
 | You see | Why | Do this |
 |---|---|---|
-| `running as root` | `--user` is missing or names root | Add `--user "$(id -u):$(id -g)"` |
+| `uid 1001 cannot write to` your folder | `--user` is missing | Add `--user "$(id -u):$(id -g)"` |
+| `running as root` | `--user` names root | The same |
 | `results would be lost` | Your project isn't mounted | Add `-v "$PWD:$PWD" -w "$PWD"` |
-| `cannot write to` your folder | It belongs to somebody else, often root after an older build | [Take the folder over](../tasks/native-build.md#make-a-project-image) once |
+| `Permission denied` in the build, or `cannot write to` with your own number | Files belong to root after an older build | [Take the folder over](../tasks/native-build.md#take-a-folder-over-from-root) once |
 | `No such file or directory` for a header such as `openssl/ssl.h` | The library isn't in the image | [Make a project image](../tasks/native-build.md#make-a-project-image) |
 | `git: command not found`, or another tool | The image has no `git`, `perl`, `patch` or `unzip` | The same: add it to a project image |
 | `permission denied` for `docker.sock` | Your user may not use Docker | Ask for the `docker` group, then sign in again |

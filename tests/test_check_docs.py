@@ -1,6 +1,7 @@
 """The pages follow docs/contributing/documentation.md, and the check notices when they do not."""
 
 import importlib.util
+import re
 import shutil
 import subprocess
 import sys
@@ -30,7 +31,9 @@ def test_the_pages_of_this_repository_follow_the_standard():
     ("# native-rocky8\n", "# The build image\n", "the title must be"),
     ("| **Needs** |", "| **Wants** |", "has no 'Needs'"),
     ("```text\n", "```\n", "needs a bash block"),
-    ("## More\n", "## More\n" + "word " * 900, "over the limit"),
+    ("| **Size** | 1.7 GB, or 620 MB to transfer |", "| **Size** | |", "has no 'Size'"),
+    ("## More\n", "## More\n\n## More\n", "'More' is empty"),
+    ("## More\n", "## More\n" + "word " * 1000, "over the limit"),
 ])
 def test_an_image_page_that_breaks_a_rule_is_reported(old, new, message):
     text = (ROOT / check.PAGES / f"{PAGE}.md").read_text(encoding="utf-8")
@@ -57,6 +60,22 @@ def test_a_front_page_that_is_too_long_or_misses_an_image_is_reported(tmp_path):
     assert list(check.check_front_page(tmp_path)) == [f"README.md: does not link to {check.PAGES}/{PAGE}.md"]
 
 
+@pytest.mark.parametrize("link", ["[x]: gone.md", "[x](<gone away.md>)", "[x](gone.md 'title')", '<a href="gone.md">x</a>',
+                                  '<img alt="x" src="gone.png">', "[x](gone%20away.md)"])
+def test_every_form_of_a_link_is_checked(tmp_path, link):
+    (tmp_path / "a.md").write_text(link + "\n", encoding="utf-8")
+    assert len(list(check.check_links("a.md", tmp_path))) == 1
+
+
+def test_every_image_that_is_packed_or_built_by_make_needs_a_page(monkeypatch):
+    monkeypatch.syspath_prepend(str(ROOT))
+    from scripts import testing_pack
+    known = {*check.IMAGES, *check.BASES}
+    assert set(testing_pack.IMAGES) - {"rockylinux"} == known  # That one is Rocky's own image.
+    made = re.search(r"^IMAGES +:= (.*)$", (ROOT / "Makefile").read_text(encoding="utf-8"), re.MULTILINE)
+    assert set(made[1].split()) <= known
+
+
 def test_an_image_without_a_page_and_an_unknown_page_are_reported(tmp_path):
     shutil.copytree(ROOT / check.PAGES, tmp_path / check.PAGES)
     (tmp_path / check.PAGES / f"{PAGE}.md").rename(tmp_path / check.PAGES / "other.md")
@@ -70,7 +89,9 @@ def test_the_output_of_a_first_run_can_have_a_heading_in_it():
     assert check.first_run(page.replace("```text", "```")) is None
 
 
-@pytest.mark.parametrize("command, code", [("echo good", 0), ("echo bad", 1), ("echo good; exit 3", 1)])
+@pytest.mark.parametrize("command, code", [("echo good", 0), ("echo bad", 1), ("echo good; exit 3", 1),
+                                           ("echo good; false", 1), ("echo good; cd /", 0),
+                                           ("cat docs/images/x.md | tail -n 2; cd /", 1)])
 def test_a_first_run_must_print_what_the_page_shows(tmp_path, monkeypatch, command, code):
     (tmp_path / check.PAGES).mkdir(parents=True)
     (tmp_path / check.PAGES / "x.md").write_text(

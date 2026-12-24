@@ -26,7 +26,7 @@ From the [testing pack](../tasks/testing-pack.md), in the pack's folder:
 bash spt-pack.sh load frontend-node-toolchain
 ```
 
-Or build it, which needs internet:
+Or build it, which takes a few minutes and needs internet:
 
 ```bash
 make frontend-npm-fetch
@@ -38,15 +38,16 @@ make frontend-node-toolchain
 ## First run
 
 This copies a small React app, installs its packages, runs its two tests and
-builds it, all without a network. It takes about 20 seconds.
+builds it, all without a network. It takes about 20 seconds. Paste it in the repository folder, which is
+`~/spt` if you used the [testing pack](../tasks/testing-pack.md#load-it).
 
 ```bash
-mkdir -p ~/spt-try/frontend-node-toolchain
+try=~/spt-try/frontend-node-toolchain
+mkdir -p $try
 cp -R examples/frontend-build/. requirements/frontend/package.json \
-    requirements/frontend/package-lock.json ~/spt-try/frontend-node-toolchain
-cd ~/spt-try/frontend-node-toolchain
+    requirements/frontend/package-lock.json $try
 docker run --rm --init --network none --user "$(id -u):$(id -g)" -e HOME=/tmp \
-    -v "$PWD:$PWD" -w "$PWD" \
+    -v "$try:$try" -w "$try" \
     registry.internal/security-platform/spt-frontend-node-toolchain:latest \
     bash -c 'npm ci --offline --ignore-scripts && npm test && npm run build'
 ```
@@ -67,8 +68,9 @@ The built app is in `dist/`. To see it, start a small server and open
 http://127.0.0.1:4173 in your browser. Ctrl-C stops it.
 
 ```bash
+try=~/spt-try/frontend-node-toolchain
 docker run --rm -it --init --user "$(id -u):$(id -g)" -e HOME=/tmp \
-    -v "$PWD:$PWD" -w "$PWD" -p 127.0.0.1:4173:4173 \
+    -v "$try:$try" -w "$try" -p 127.0.0.1:4173:4173 \
     registry.internal/security-platform/spt-frontend-node-toolchain:latest \
     npx vite preview --host 0.0.0.0
 ```
@@ -77,17 +79,16 @@ docker run --rm -it --init --user "$(id -u):$(id -g)" -e HOME=/tmp \
 
 **Without internet, your app can use only the packages and versions in the
 image.** npm finds them through the lockfile, so start your app from the two
-files that came with it:
+files that came with it. In the repository folder:
 
 ```bash
 mkdir -p MY_APP
 cp requirements/frontend/package.json requirements/frontend/package-lock.json MY_APP
-cd MY_APP
 ```
 
-Then run your own npm scripts with the command of the first run. To remove a
-package that you don't use, run this in place of its last line. It also updates
-the lockfile:
+Then run your own npm scripts with the `docker run` of the first run, with
+`try=$PWD/MY_APP` before it. To remove a package that you don't use, run this in
+place of its last line, and then `npm ci` again:
 
 ```bash
     npm uninstall --package-lock-only --offline PACKAGE
@@ -101,7 +102,7 @@ on a machine with internet, and transfer the new image.
 The output and the exit code are those of npm: 0 when all is well, and anything
 else when a step failed. The steps after a failed one don't run.
 
-A failed test shows `✗` or `FAIL` with its name, and `dist/` keeps the build from
+A failed test shows `×` or `FAIL` with its name, and `dist/` keeps the build from
 before. Your files, `node_modules` included, belong to you.
 
 ## When it goes wrong
@@ -116,12 +117,13 @@ before. Your files, `node_modules` included, belong to you.
 
 ## Limits
 
-- `npm install NAME` can't add a package without internet.
+- `npm install NAME` can't add a package without internet. It waits for a minute or
+  more before it says so.
 - `--ignore-scripts` skips the install scripts of packages. All that the sample
   uses works without them. A package that needs its script may not.
 - It has no `git`, Python or C compiler, so npm can't compile a native package.
-- Not tested: an internal npm registry instead of the packages in the image, and
-  `pnpm`, which is included.
+- It has no `pnpm` command. Not tested: an internal npm registry instead of the
+  packages in the image.
 
 ## More
 

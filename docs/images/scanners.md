@@ -39,13 +39,18 @@ make scanners
 `docker image ls | grep scanners` shows it when it is there.
 
 **The vulnerability data is separate**, because it changes and can set off
-antivirus programs. The pack has it as the part that needs approval, and unpacks
-it to `~/spt-pack/vulnerability-data`. With internet, `make data-fetch` gets it. Import the Grype part once, which takes a minute and 4.3 GB:
+antivirus programs. The pack has it as the part that needs approval, and
+[unpacks it](../tasks/testing-pack.md#the-part-that-needs-approval) to the folder
+below. With internet, run the
+[two fetch commands](../tasks/testing-pack.md#make-a-pack) in the repository and
+use `data=$PWD/data-bundles/sources` instead. Import the Grype part once, which
+takes a minute and 4.3 GB:
 
 ```bash
-mkdir -p ~/grype-db
+data=~/spt-pack/vulnerability-data
+ls $data/grype-db/grype-db-manifest.json && mkdir -p ~/grype-db &&
 docker run --rm --network none --user "$(id -u):$(id -g)" \
-    -v ~/spt-pack/vulnerability-data/grype-db:/in:ro -v ~/grype-db:/grype-db \
+    -v $data/grype-db:/in:ro -v ~/grype-db:/grype-db \
     registry.internal/security-platform/spt-scanners:latest import-grype-db /in
 ```
 
@@ -55,11 +60,11 @@ This finds a false GitHub token in a file. It takes a few seconds
 and needs no data.
 
 ```bash
-mkdir -p ~/spt-try/scanners/source ~/spt-try/scanners/result
-cd ~/spt-try/scanners
-echo "token = 'ghp_$(echo spt | sha256sum | head -c 36)'" > source/settings.py
+try=~/spt-try/scanners
+mkdir -p $try/source $try/result
+echo "token = 'ghp_$(echo spt | sha256sum | head -c 36)'" > $try/source/settings.py
 docker run --rm --network none --user "$(id -u):$(id -g)" \
-    -v "$PWD/source:/workspace:ro" -v "$PWD/result:/artifacts" \
+    -v "$try/source:/workspace:ro" -v "$try/result:/artifacts" \
     registry.internal/security-platform/spt-scanners:latest run-secrets
 echo "exit code: $?"
 ```
@@ -91,7 +96,7 @@ For the other checks, change the last word, the result folder and add this:
 | Check | Add before the image's name |
 |---|---|
 | `run-sbom` | Nothing |
-| `run-osv-scanner` | `-v ~/spt-pack/vulnerability-data/osv:/osv-db:ro` |
+| `run-osv-scanner` | `-v ~/spt-pack/vulnerability-data/osv:/osv-db:ro`, or your `osv` folder |
 | `run-image-scanner` | `-v ~/grype-db:/grype-db:ro` |
 
 To check an image, save it with `docker save -o my-image.tar MY_IMAGE`, mount
@@ -129,7 +134,7 @@ vulnerabilities without a fix. Look at `fixable` in the job report first.
 | `Cannot write to ARTIFACTS_DIR` | Docker made the result folder, so it belongs to root | Remove it, run `mkdir -p` yourself and scan again |
 | `no OSV database at /osv-db` | The OSV data isn't mounted | [Get it](#get-it) and add its `-v` line |
 | `the vulnerability database is missing` | The Grype data isn't imported or mounted | The same |
-| The scan is refused because the database is old | It is over 90 days old | [Fetch a new one](../tasks/vulnerability-check.md#the-monthly-routine) |
+| `more than 90 days ago, which is over the limit` | The Grype data is old | [Fetch a new one](../tasks/vulnerability-check.md#the-monthly-routine) |
 
 ## Limits
 

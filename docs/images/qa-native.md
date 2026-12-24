@@ -8,7 +8,7 @@ breaks. It tells you which bugs it found and in which line, and keeps the inputs
 | **Image** | `registry.internal/security-platform/spt-qa-native:latest` |
 | **Needs** | Docker on Linux x86-64, or in WSL on Windows. Access to Docker for your own user. [native-rocky8](native-rocky8.md) to compile your own program |
 | **Network** | None to run it. Building the image needs internet |
-| **Size** | 2 GB, or 520 MB to transfer |
+| **Size** | 1.4 GB, or 520 MB to transfer |
 
 ## Use it for
 
@@ -26,7 +26,7 @@ From the [testing pack](../tasks/testing-pack.md), in the pack's folder:
 bash spt-pack.sh load native-rocky8 qa-native
 ```
 
-Or build it, which needs internet:
+Or build it, which takes 5 to 15 minutes and needs internet:
 
 ```bash
 docker build -f images/fuzzing/Dockerfile.rocky8 \
@@ -41,14 +41,14 @@ This compiles and fuzzes a small function with a planted bug. The function is in
 the image. It takes a few seconds.
 
 ```bash
-rm -rf ~/spt-try/qa-native
-mkdir -p ~/spt-try/qa-native/result
-cd ~/spt-try/qa-native
+try=~/spt-try/qa-native
+rm -rf $try
+mkdir -p $try/result
 docker run --rm --network none --user "$(id -u):$(id -g)" \
-    -e JOB_ID=first-run -v "$PWD/result:/artifacts" \
+    -e JOB_ID=first-run -v "$try/result:/artifacts" \
     registry.internal/security-platform/spt-qa-native:latest \
     fuzz --engine libfuzzer --allow-default-seed --timeout 60 \
-    --build-source /opt/spt/examples/qa/native/libfuzzer_target.c > job.json
+    --build-source /opt/spt/examples/qa/native/libfuzzer_target.c > $try/job.json
 ```
 
 A good run finds the bug and names its line:
@@ -115,7 +115,7 @@ The job prints its summary at the end. These are in the output folder, below
 | Where | What it has |
 |---|---|
 | `reports/` | The same summary |
-| `evidence/crashes/` | The inputs that crash your program |
+| `evidence/crashes/` | The inputs that crash your program. After a replay, `evidence/` has them |
 | `tool-result.json` | All findings, for a script |
 | `normalized/*.sarif` | The same for tools that read SARIF |
 
@@ -151,5 +151,6 @@ The job prints its summary at the end. These are in the output folder, below
 - [Compile a fuzz build](../tasks/fuzz-build.md), also with your own libraries
 - [All commands and options](../tasks/qa-rocky8.md), with
   [huge memory requests](../tasks/qa-rocky8.md#huge-memory-requests)
+- [Explain a crash log with `triage-log`, or merge and shrink inputs with `fixtures`](../tasks/qa-rocky8.md#optional-qa-commands-qa-native)
 - [Compare two crashes](../tasks/crash-key.md)
 - [The recipe](../../images/fuzzing/README.md)

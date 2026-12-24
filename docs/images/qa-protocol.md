@@ -27,7 +27,7 @@ From the [testing pack](../tasks/testing-pack.md), in the pack's folder:
 bash spt-pack.sh load qa-protocol
 ```
 
-Or build it, which needs internet:
+Or build it, which takes a few minutes and needs internet:
 
 ```bash
 docker build -f images/protocol-fuzzing/Dockerfile.rocky8 \
@@ -42,16 +42,16 @@ This fuzzes a small server with a planted bug. Both the server and the script th
 describes its messages are in the image. It takes about 10 seconds.
 
 ```bash
-rm -rf ~/spt-try/qa-protocol
-mkdir -p ~/spt-try/qa-protocol/result
-cd ~/spt-try/qa-protocol
+try=~/spt-try/qa-protocol
+rm -rf $try
+mkdir -p $try/result
 docker run --rm --network none --user "$(id -u):$(id -g)" \
-    -e JOB_ID=first-run -v "$PWD/result:/artifacts" \
+    -e JOB_ID=first-run -v "$try/result:/artifacts" \
     registry.internal/security-platform/spt-qa-protocol:latest \
     run --campaign /opt/spt/examples/qa/protocol/campaign_template.py \
     --target-script /opt/spt/examples/qa/protocol/stateful_target.py \
-    --max-cases 0 --timeout 60 > job.json
-cat result/results/protocol-fuzzing/reports/protocol-summary.md
+    --max-cases 0 --timeout 60 > $try/job.json
+cat $try/result/results/protocol-fuzzing/reports/protocol-summary.md
 ```
 
 A good run finds the bug: a value with `%` in it gives an internal error.
@@ -68,10 +68,12 @@ Protocol check failed: internal error reply
 
 **1. Describe your messages.** Copy
 [the template](../../examples/qa/protocol/campaign_template.py) and replace its
-messages with yours. This is most of the work: a program drops a message whose fixed parts are wrong,
-and then nothing behind that check is tested. Get one good message answered first. The extremes of every number and
-text field are tried first by themselves. For a text with its length in front,
-use `ctx.text(...)`.
+messages with yours. **Set `STATE_CHECKS = []`**, or your job stops at once: the
+ones in it ask questions that only the sample server knows. Change `check_reply`
+too: it names the answers that count as errors. Get one good message answered
+first, because a program drops a message whose fixed parts are wrong, and then
+nothing behind that check is tested. For a text with its length in front, use
+`ctx.text(...)`.
 
 **2. Run it against your program in its own container.** Start in the repository
 folder. After `--` comes the `docker run` line that starts your program:
@@ -104,7 +106,7 @@ JOB_ID=my-replay python3.12 commands/qa_protocol_target.py replay \
 
 **The exit code doesn't tell you whether it found something.** 0 means that the
 job ran to its end, with or without findings. 1 means that it did not: read
-`message` in `job-report.json`. 2 means a wrong option.
+the last line on the screen. 2 means a wrong option.
 
 | In `results/protocol-fuzzing/` | What it has |
 |---|---|
@@ -121,6 +123,7 @@ Each finding is a lead until a replay brings it back.
 |---|---|---|
 | `mount a fresh empty output directory` or `ARTIFACTS_NOT_EMPTY` | The result folder has an older job | Use a new folder |
 | `set JOB_ID` | The job has no name | Add `-e JOB_ID=NAME`, or put `JOB_ID=NAME` in front |
+| `STATE_CHECK_UNUSABLE` | `STATE_CHECKS` still has the sample's questions | Set `STATE_CHECKS = []`, or [write your own](../tasks/qa-rocky8.md#state-checks) |
 | `TARGET_START_FAILED`, port did not answer | Your program listens on another port or starts slowly | Check `--port`, or raise `--target-ready-seconds`. Its output is in `raw/target/` |
 | `TARGET_HANDSHAKE_VERSION` | The repository and the image are of different versions | Build the image again from this repository |
 | `BOOFUZZ_FAILED`, and `not allowed to raise maximum limit` in the log | Docker limits core dumps on this machine | Set `LimitCORE=infinity` in Docker's service |
@@ -141,4 +144,4 @@ Each finding is a lead until a replay brings it back.
   [state checks](../tasks/qa-rocky8.md#state-checks),
   [UDP and TLS](../tasks/qa-rocky8.md#udp-and-tls-targets) and
   [memory](../tasks/qa-rocky8.md#messages-that-take-a-lot-of-memory)
-- [The recipe](../../images/protocol-fuzzing/Dockerfile.rocky8)
+- [The recipe](../../images/protocol-fuzzing/README.md)

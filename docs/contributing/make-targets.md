@@ -1,7 +1,8 @@
 # Bundle, data and check commands
 
 **Bottom line:** `make` commands for people who maintain SPT: vulnerability data,
-bundles, a release and its checks. To use SPT, you need none of them. To move it
+bundles, a release and its checks. To use SPT, you need only the commands that
+[its pages](../images/README.md) name. To move it
 to a machine without internet, use [the testing pack](../tasks/testing-pack.md),
 which has every image.
 
@@ -51,6 +52,13 @@ functional smoke from the restored artifacts.
 ```bash
 make build-all REGISTRY=registry.internal/security-platform TAG=0.1.0
 ```
+
+## Compose
+
+The checks in [docker-compose.yml](../../docker-compose.yml) don't work with a fresh
+checkout: they stop with `Cannot write to ARTIFACTS_DIR`, and `osv-scanner` and
+`image-scanner` don't look at `WORKSPACE`. Run them
+[as the image page says](../images/scanners.md#use-it-on-your-own-work).
 
 ## Create an offline bundle
 

@@ -21,7 +21,8 @@ has one command that you can paste and the output that you should see.
 
 ## Get it
 
-You need Docker on Linux x86-64, or in WSL on Windows.
+You need Docker on Linux x86-64, or in WSL on Windows
+([what was tested](docs/images/README.md)).
 
 **You got a testing pack.** Follow [its guide](docs/tasks/testing-pack.md). It
 checks the files, loads the images and tries each one, all without internet.
@@ -38,8 +39,9 @@ images.
 
 ## How the images behave
 
-- **No network.** They run with `--network none`. Only the servers for agents
-  listen, and only on your own machine.
+- **They need no network.** The pages run them with `--network none`, except where
+  you may need one, as in your own build. What you open in a browser and the servers
+  for agents listen only on your own machine.
 - **Your files stay yours.** You mount your folder and give your own user, so the
   results belong to you.
 - **The exit code counts.** Each page says what it means. For fuzzing, 0 means

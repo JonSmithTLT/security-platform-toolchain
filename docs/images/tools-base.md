@@ -27,7 +27,7 @@ From the [testing pack](../tasks/testing-pack.md), in the pack's folder:
 bash spt-pack.sh load tools-base
 ```
 
-Or build it, which needs internet:
+Or build it, which takes a few minutes and needs internet:
 
 ```bash
 make tools-base
@@ -41,20 +41,20 @@ This makes an image with one small script, and runs it. It works without
 internet.
 
 ```bash
-mkdir -p ~/spt-try/tools-base
-cd ~/spt-try/tools-base
-cat > hello.sh <<'END'
+try=~/spt-try/tools-base
+mkdir -p $try
+cat > $try/hello.sh <<'END'
 #!/bin/bash
 source /usr/local/lib/spt/logging.sh
 log_info "Hello from my tool, as user $(id -un)"
 END
-cat > Dockerfile <<'END'
+cat > $try/Dockerfile <<'END'
 FROM registry.internal/security-platform/spt-tools-base:latest
 COPY --chmod=0755 hello.sh /usr/local/bin/hello
 CMD ["hello"]
 END
-docker build -t my-tool:1 .
-docker run --rm --network none my-tool:1
+docker build -t spt-try-tool:1 $try
+docker run --rm --network none spt-try-tool:1
 ```
 
 A good run ends like this:
@@ -77,7 +77,7 @@ That step needs Rocky's repositories or [your site's copy](../tasks/offline-imag
 |---|---|---|
 | `Could not resolve host` from `dnf` | The build has no internet | Give it your site's repository, as in the link above |
 | `Permission denied` when writing | The image runs as `spt`, number 1001 | Write to `/tmp` or a mounted folder, and add `--user "$(id -u):$(id -g)"` |
-| `No module named jsonschema` with `python3 -I` | Rocky's Python leaves `/usr/local` out with `-I` | Install what you need in an environment of its own |
+| `No module named 'jsonschema'` with `python3 -I` | Rocky's Python leaves `/usr/local` out with `-I` | Install what you need in an environment of its own |
 
 ## Limits
 

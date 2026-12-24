@@ -141,7 +141,13 @@ security-platform-toolchain/
 ├── docker-compose.yml          # Compose build and service definitions
 ├── catalog/                    # explicit batch tasks and version records
 │
-├── common/                     # shared utilities (copied into every image)
+├── commands/                   # the programs in the images, and the file jobs
+├── scripts/                    # build, pack, release and check scripts, and the spt launcher
+├── tests/                      # tests that need no image
+├── requirements/               # pinned Python and npm packages
+├── data-bundles/               # scripts that fetch vulnerability data
+│
+├── common/                     # shared utilities, copied into tools-base; the others take what they need
 │   ├── entrypoint.sh           # standard signal-safe entrypoint
 │   ├── logging.sh              # structured log helpers (info/warn/error/debug)
 │   ├── emit-job-report.py      # validates & writes job-report.json
