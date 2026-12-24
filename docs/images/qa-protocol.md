@@ -17,7 +17,7 @@ you which ones break it. It keeps the exact bytes, so you can send them again.
 - Sending a finding again, to see whether it is real or a fix worked
 
 To fuzz a function or a program that reads a file, take
-[qa-native](../tasks/qa-rocky8.md).
+[qa-native](qa-native.md).
 
 ## Get it
 

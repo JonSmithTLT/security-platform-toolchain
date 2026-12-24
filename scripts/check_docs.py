@@ -28,7 +28,7 @@ IMAGES = dict.fromkeys(("native-rocky8", "scanners", "frontend-node-toolchain", 
                         "qa-native", "qa-protocol", "ghidra-reader"), PARTS)
 BASES = {"tools-base": BASE_PARTS}
 # Images whose page is not written yet. Move each one up with its page.
-WITHOUT_PAGE = {"search", "qa-native"}
+WITHOUT_PAGE = {"search"}
 WORDS = {"image page": 900}
 
 FENCE = re.compile(r"^ *(```+|~~~+).*?^ *\1 *$", re.MULTILINE | re.DOTALL)
@@ -93,8 +93,14 @@ def check_image_page(name, parts, text):
 
 def first_run(text):
     """The command and the expected output of a page, or None."""
-    section = re.search(r"^## (?:First run|Build on it) *\n(.*?)(?=^## |\Z)", text, re.MULTILINE | re.DOTALL)
-    found = section and re.search(r"^```bash\n(.*?)^```$.*?^```text\n(.*?)^```$", section[1], re.MULTILINE | re.DOTALL)
+    # Find the part by its headings only: the output that a page shows can have lines that start with '## ' too.
+    outline = prose(text)
+    section = re.search(r"^## (?:First run|Build on it) *\n(.*?)(?=^## |\Z)", outline, re.MULTILINE | re.DOTALL)
+    if not section:
+        return None
+    start, end = (outline.count("\n", 0, position) for position in section.span(1))
+    part = "".join(text.splitlines(keepends=True)[start:end])
+    found = re.search(r"^```bash\n(.*?)^```$.*?^```text\n(.*?)^```$", part, re.MULTILINE | re.DOTALL)
     return found and found.groups()
 
 

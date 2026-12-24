@@ -17,7 +17,7 @@ Linux 8 with one command. You need no compiler on your own machine.
 - Checking the source with cppcheck and clang-tidy, and measuring test coverage
 - Compiling a program so that it can be fuzzed
 
-To run the fuzzing itself, take `qa-native`.
+To run the fuzzing itself, take [qa-native](qa-native.md).
 
 ## Get it
 

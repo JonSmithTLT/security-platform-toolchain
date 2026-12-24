@@ -53,6 +53,12 @@ def test_an_image_without_a_page_and_an_unknown_page_are_reported(tmp_path):
     assert "other.md: no image has this name" in found and f"{PAGE}.md: this image has no page" in found
 
 
+def test_the_output_of_a_first_run_can_have_a_heading_in_it():
+    page = "# x\n\n## First run\n\n```bash\necho\n```\n\n```text\n## Bugs: 1\nlast\n```\n\n## Limits\n"
+    assert check.first_run(page) == ("echo\n", "## Bugs: 1\nlast\n")
+    assert check.first_run(page.replace("```text", "```")) is None
+
+
 @pytest.mark.parametrize("command, code", [("echo good", 0), ("echo bad", 1), ("echo good; exit 3", 1)])
 def test_a_first_run_must_print_what_the_page_shows(tmp_path, monkeypatch, command, code):
     (tmp_path / check.PAGES).mkdir(parents=True)
