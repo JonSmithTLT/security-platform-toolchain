@@ -75,6 +75,14 @@ def samples(projects, exports, documents):
     return commits
 
 
+def lines(reply):
+    """What search_source printed, as (path, line, text), and its last line without the brackets."""
+    text, = (part.text for part in reply.content)
+    *rows, note = text.split("\n")
+    assert reply.structuredContent is None and note[0] + note[-1] == "[]", text
+    return [(path, int(line), found) for path, line, found in (row.split(":", 2) for row in rows)], note[1:-1]
+
+
 def _choices(schema):
     """Every argument of a tool, as (argument, value): the value for a choice, the type where there are several, else None."""
     for name, rule in schema["properties"].items():
@@ -101,7 +109,10 @@ class Asked:
 
     async def __call__(self, tool, /, **arguments):
         for _ in range(60):
-            body = (await self.client.call_tool(tool, arguments)).structuredContent
+            reply = await self.client.call_tool(tool, arguments)
+            body = reply.structuredContent or {"status": "error" if reply.isError else "ok", "result": reply}
+            if reply.isError and "SEARCH_BUSY" in reply.content[0].text:
+                body["error"] = {"code": "SEARCH_BUSY"}
             if (body.get("error") or {}).get("code") not in ("TRACE_NOT_READY", "SEARCH_BUSY"):
                 break
             await asyncio.sleep(0.5)
@@ -113,7 +124,8 @@ class Asked:
     async def refuses(self, tool, code, /, **arguments):
         """A wrong question must get an error that says what is wrong, and not an empty answer."""
         reply = await self.client.call_tool(tool, arguments)
-        body = reply.structuredContent
+        code_, _, message = reply.content[0].text.partition(": ")
+        body = reply.structuredContent or {"status": "error", "error": {"code": code_, "message": message}}
         assert reply.isError and body["status"] == "error" and body["error"]["code"] == code, (tool, arguments, body)
         assert len(body["error"]["message"]) > 20, body
         self.refused.add(tool)
@@ -134,27 +146,32 @@ async def source(client, commits):
     assert [row["repository"] for row in listed["repositories"]] == ["gauge", "meter"], listed
     assert listed["repositories"][1]["commit"] == commits[1], listed
 
-    async def lines(**arguments):
-        return [(row["path"], row["line"]) for row in (await ask("search_source", **arguments))["records"]]
+    async def find(**arguments):
+        return lines(await ask("search_source", **arguments))
+
+    async def places(**arguments):
+        return [row[:2] for row in (await find(**arguments))[0]]
 
     gauge, both = {"repository": "gauge"}, [("src/decoy.c", 2), ("src/meter.c", 10)]
-    assert await lines(repository="meter", query="meter_report", mode="literal") == both
+    assert await places(repository="meter", query="meter_report", mode="literal") == both
     # The older commit calls the other function.
     for commit, line in zip(commits, ("    return scale_reading(x);", "    return offset_reading(x);")):
-        found = await ask("search_source", repository="meter", query="return .*_reading", mode="regex", commit=commit)
-        assert [row["text"] for row in found["records"]] == [line], found
+        found, note = await find(repository="meter", query="return .*_reading", mode="regex", commit=commit)
+        assert [row[2] for row in found] == [line] and note == f"meter at {commit[:12]}. 1 line.", (found, note)
         found = await ask("trace_source", repository="meter", function="meter_report@src/meter.c", commit=commit)
         assert [row["text"] for row in found["returns"]] == [line.split(maxsplit=1)[1].rstrip(";")], found
-    assert await lines(repository="meter", query="meter_[a-z]+\\(int", mode="regex") == both
-    assert await lines(repository="meter", query="METER_REPORT", ignore_case=True, path="src/meter.c") == both[1:]
-    assert await lines(**gauge, query="lost", word=True, limit=20) == [("src/gauge.c", 6), ("src/gauge.c", 14), ("src/gauge.c", 22),
+    assert await places(repository="meter", query="meter_[a-z]+\\(int", mode="regex") == both
+    assert await places(repository="meter", query="METER_REPORT", ignore_case=True, path="src/meter.c") == both[1:]
+    assert await places(**gauge, query="lost", word=True, limit=20) == [("src/gauge.c", 6), ("src/gauge.c", 14), ("src/gauge.c", 22),
                                                              ("src/gauge.c", 23), ("tool.py", 1)]
-    assert await lines(**gauge, query=["last_value", "SENSOR_SCALE 8000"], limit=10) == [
+    assert await places(**gauge, query=["last_value", "SENSOR_SCALE 8000"], limit=10) == [
         ("src/gauge.c", 1), ("src/gauge.c", 9), ("src/gauge.c", 15), ("src/gauge.c", 21),
         ("tools/reset.c", 1), ("tools/reset.c", 4)]
-    first = await ask("search_source", **gauge, query="lost", limit=2)
-    again = dict(gauge, query="lost", limit=2, commit=first["source"]["commit"], cursor=first["page"]["next_cursor"])
-    assert await lines(**again) == [("src/gauge.c", 22), ("src/gauge.c", 23)]
+    _, note = await find(**gauge, query="lost", limit=2)
+    assert "Lines 1 to 2 of 6." in note and "offset 2." in note, note
+    assert await places(**gauge, query="lost", limit=2, offset=2) == [("src/gauge.c", 22), ("src/gauge.c", 23)]
+    found, note = await find(**gauge, query="lost|SENSOR")
+    assert found == [] and "No line matches." in note and "Use mode regex" in note, note
 
     async def trace(**arguments):
         return await ask("trace_source", **gauge, **arguments)
@@ -173,10 +190,10 @@ async def source(client, commits):
             assert found["counts"] == {"changes": 2, "reads": 0, "not_sure": 0}, found
             assert found["paths"][0]["chains"] == [leads], found
     write, read, reset = "src/gauge.c:15", "src/gauge.c:21", "tools/reset.c:4"
-    for options, places in (({}, [write, reset]), ({"kinds": "changes"}, [write, reset]), ({"kinds": "reads"}, [read]),
+    for options, wanted in (({}, [write, reset]), ({"kinds": "changes"}, [write, reset]), ({"kinds": "reads"}, [read]),
                             ({"kinds": "all"}, [write, read, reset]), ({"path": "src"}, [write]), ({"path": "tools"}, [reset])):
         found = await trace(name="last_value", **options)
-        assert [site["at"] for site in found["sites"]] == places, (options, found)
+        assert [site["at"] for site in found["sites"]] == wanted, (options, found)
     assert told((await trace(name="last_value", path="src"))["sites"][0]) == (
         write, "readSensorValue", "write", "last_value = channel;", [])
     for name in ("readSensorValue", "readSensorValue@src/gauge.c"):

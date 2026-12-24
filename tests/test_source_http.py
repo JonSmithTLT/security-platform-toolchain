@@ -17,6 +17,7 @@ from jsonschema import Draft7Validator
 
 from commands import source_http, source_search
 from scripts import source_sample as sample
+from scripts.every_tool import lines
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -113,35 +114,28 @@ def test_a_missing_projects_folder_is_an_error_and_not_an_empty_list(tmp_path):
 def test_search_uses_the_commit_checked_out_now(projects, tmp_path):
     root, (first, second) = projects
     shutil.copytree(root / "meter", tmp_path / "meter")
-    validator = Draft7Validator(source_http.search_output())
     query = {"repository": "meter", "query": "return scale_reading(x);"}
-    before = source_http.search(tmp_path, query)
-    validator.validate(before)
-    assert before["status"] == "empty" and before["result"]["source"]["commit"] == second
+    nothing = True, f"[meter at {second[:12]}. No line matches.]"
+    assert source_http.search(tmp_path, query) == nothing
     sample.git(tmp_path / "meter", "checkout", "-q", first)
-    after = source_http.search(tmp_path, query)
-    validator.validate(after)
-    row, = after["result"]["records"]
-    assert (row["repository"], row["commit"], row["path"], row["line"]) == ("meter", first, "src/meter.c", 11)
-    assert source_http.search(tmp_path, dict(query, commit=second))["status"] == "empty"
+    assert source_http.search(tmp_path, query) == (
+        True, f"src/meter.c:11:    return scale_reading(x);\n[meter at {first[:12]}. 1 line.]")
+    assert source_http.search(tmp_path, dict(query, commit=second)) == nothing
 
 
-def test_a_page_never_continues_at_another_commit(projects, tmp_path):
-    root, (first, second) = projects
-    shutil.copytree(root / "meter", tmp_path / "meter")
-    query = {"repository": "meter", "query": "meter_report", "limit": 1}
-    page = source_http.search(tmp_path, query)["result"]["page"]
-    more = dict(query, cursor=page["next_cursor"])
-    assert source_http.search(tmp_path, more)["result"]["page"]["next_cursor"] is None
-    sample.git(tmp_path / "meter", "checkout", "-q", first)
-    assert source_http.search(tmp_path, more)["error"]["code"] == "INVALID_CURSOR"
-    assert source_http.search(tmp_path, dict(more, commit=second))["status"] == "ok"
+def test_a_search_without_a_repository(projects, tmp_path):
+    root, _ = projects
+    fine, text = source_http.search(root, {"query": "meter_report"})
+    assert not fine and text == ("REPOSITORY_UNAVAILABLE: Say which repository to search. Repositories here: "
+                                 f"{', '.join(source_http.names(root))}.")
+    shutil.copytree(root / "meter", tmp_path / "only")
+    fine, text = source_http.search(tmp_path, {"query": "meter_report"})
+    assert fine and text.startswith("src/decoy.c:2:") and text.count("\n") == 2
+    assert not source_http.search(tmp_path / "gone", {"query": "x"})[0]
 
 
 @pytest.mark.parametrize("arguments, code", [
     (None, "INVALID_REQUEST"),
-    ({}, "INVALID_REQUEST"),
-    ({"query": "x"}, "INVALID_REQUEST"),
     ({"repository": "meter"}, "INVALID_REQUEST"),
     ({"repository": "..", "query": "x"}, "INVALID_REQUEST"),
     ({"repository": "../meter", "query": "x"}, "INVALID_REQUEST"),
@@ -164,9 +158,17 @@ def test_bad_requests_get_a_stable_code(projects, arguments, code, tool):
     if trace and arguments and "query" in arguments:
         arguments = {{"query": "name"}.get(key, key): value for key, value in arguments.items()}
     reply = source_http.search(projects[0], arguments, tool)
-    Draft7Validator(source_http.source_mcp.TRACE_OUTPUT if trace else source_http.search_output()).validate(reply)
-    assert reply["error"]["code"] == code and reply["result"] is None
+    if trace:
+        Draft7Validator(source_http.source_mcp.TRACE_OUTPUT).validate(reply)
+        assert reply["error"]["code"] == code and reply["result"] is None
+    else:
+        assert not reply[0] and reply[1].startswith(f"{code}: ")
     assert str(projects[0]) not in str(reply)
+
+
+def test_a_trace_needs_a_repository(projects):
+    for arguments in ({}, {"name": "x"}):
+        assert source_http.search(projects[0], arguments, "trace_source")["error"]["code"] == "INVALID_REQUEST"
 
 
 def test_trace_uses_the_commit_checked_out_now(projects, tmp_path):
@@ -186,15 +188,11 @@ def test_trace_uses_the_commit_checked_out_now(projects, tmp_path):
     assert "commit checked out now" in source_http.TRACE_DESCRIPTION and "commit from result" in source_http.TRACE_DESCRIPTION
 
 
-def test_schemas_describe_any_repository_and_commit():
-    schema = source_http.search_output()
-    Draft7Validator.check_schema(schema)
+def test_the_schema_accepts_any_repository_and_commit():
     Draft7Validator.check_schema(source_http.SEARCH_INPUT)
-    text = str(schema)
-    assert "'const': 'one'" not in text and "0" * 40 not in text and "{40}(?" not in text
     accepts = Draft7Validator(source_http.SEARCH_INPUT).is_valid
     assert accepts({"repository": "meter", "query": "x"}) and accepts({"repository": "m", "query": ["x"], "commit": "a" * 64})
-    assert not accepts({"query": "x"}) and not accepts({"repository": "../m", "query": "x"})
+    assert accepts({"query": "x"}) and not accepts({"repository": "../m", "query": "x"})
 
 
 def test_every_wait_and_search_fits_in_the_time_a_client_allows():
@@ -258,7 +256,7 @@ def test_several_clients_over_http(projects, tmp_path):
             traced = await session.call_tool("trace_source", {"repository": "meter", "function": "meter_report@src/meter.c"})
             assert traced.structuredContent["status"] == "ok" and not traced.isError
             bad = await session.call_tool("search_source", {"repository": "nope", "query": "x"})
-            assert bad.isError and bad.structuredContent["error"]["code"] == "REPOSITORY_UNAVAILABLE"
+            assert bad.isError and bad.content[0].text.startswith("REPOSITORY_UNAVAILABLE: ")
             return await asyncio.gather(*[session.call_tool("search_source", query) for _ in range(4)])
 
     async def main():
@@ -275,9 +273,8 @@ def test_several_clients_over_http(projects, tmp_path):
                 time.sleep(0.05)
         for replies in asyncio.run(main()):
             for reply in replies:
-                body = reply.structuredContent
-                assert body["status"] == "ok" and body["result"]["source"]["commit"] == commit
-                assert len(body["result"]["records"]) == 2
+                found, note = lines(reply)
+                assert len(found) == 2 and note == f"meter at {commit[:12]}. 2 lines."
     finally:
         process.terminate()
         _, errors = process.communicate(timeout=20)

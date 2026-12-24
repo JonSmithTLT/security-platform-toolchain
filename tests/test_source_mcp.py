@@ -34,7 +34,19 @@ def session(tmp_path):
     return server, target, second, argv
 
 
-def call(server, arguments, name="search_source"):
+def search(server, arguments, name="search_source"):
+    """The text of a search, and whether it is an error."""
+    reply = asyncio.run(server.call(name, arguments))
+    text, = reply.content
+    assert text.type == "text" and not hasattr(reply, "structuredContent")
+    return reply.isError, text.text
+
+
+def problem(code):
+    return True, f"{code}: {source_search.MESSAGES[code]}"
+
+
+def call(server, arguments, name):
     reply = asyncio.run(server.call(name, arguments))
     body = reply.structuredContent
     assert reply.isError is (body["status"] == "error")
@@ -50,56 +62,54 @@ def test_discovery_and_paged_citations(session):
     for listed in (tool, trace):
         assert listed.annotations.readOnlyHint and not listed.annotations.destructiveHint
         assert not listed.annotations.openWorldHint
-        for schema in (listed.inputSchema, listed.outputSchema):
-            Draft7Validator.check_schema(schema)
+        Draft7Validator.check_schema(listed.inputSchema)
+    Draft7Validator.check_schema(trace.outputSchema)
+    at = f"spt-meter at {target.commit[:12]}."
+    both = ["src/decoy.c:2:int meter_report(int x) {", "src/meter.c:10:int meter_report(int x) {"]
+    whole = search(server, dict(query="meter_report"))
+    assert whole == (False, "\n".join([*both, f"[{at} 2 lines.]"]))
     query = dict(query="meter_report", limit=1)
     assert Draft7Validator(tool.inputSchema).is_valid(query)
-    output = Draft7Validator(tool.outputSchema)
-    first = call(server, query)
-    assert first == source_search.search_source(target.repo, target.commit, repository=target.repository, **query)
-    cursor = first["result"]["page"]["next_cursor"]
-    last = call(server, dict(query, cursor=cursor))
-    assert [part["result"]["records"][0]["path"] for part in (first, last)] == ["src/decoy.c", "src/meter.c"]
-    assert last["result"]["page"] == dict(offset=1, returned=1, total=2, limit=1, next_offset=None, next_cursor=None)
-    selected = call(server, dict(query="return scale_reading(x);", path="src/meter.c"))
-    assert selected["result"]["records"][0]["line"] == 11
-    empty = call(server, dict(query="return offset_reading(x);", path="src/meter.c"))
-    assert empty["status"] == "empty" and empty["result"]["coverage"]["complete"]
-    failure = call(server, dict(query, cursor=cursor, path="src"))
-    assert failure["error"]["code"] == "INVALID_CURSOR"
-    for reply in (first, last, selected, empty, failure):
-        output.validate(reply)
-    assert not output.is_valid(dict(first, status="empty"))
-    assert not output.is_valid(dict(failure, result=last["result"]))
-    last["result"]["page"]["next_cursor"] = cursor
-    assert not output.is_valid(last)
-    first["result"]["records"][0]["commit"] = second
-    assert not output.is_valid(first)
+    assert search(server, query) == (False, f"{both[0]}\n[{at} Lines 1 to 1 of 2. Narrow it with path or a longer query, "
+                                            "or go on with offset 1.]")
+    assert search(server, dict(query, offset=1)) == (False, f"{both[1]}\n[{at} 2 lines.]")
+    assert search(server, dict(query, offset=2)) == (False, f"[{at} Only 2 lines match.]")
+    assert search(server, dict(query="return offset_reading(x);", path="src/meter.c")) == (False, f"[{at} No line matches.]")
 
 
 def test_modes_and_query_lists_through_the_handler(session):
-    server, target, _, _ = session
+    server, _, _, _ = session
     tool, _ = asyncio.run(server.tools())
-    inputs, output = Draft7Validator(tool.inputSchema), Draft7Validator(tool.outputSchema)
-    guesses = ["meter_report", "meterReport", r"scale_[a-z]+\(x\)"]
-    for request in (dict(query=guesses, mode="regex", limit=2), dict(query="METER_REPORT", ignore_case=True),
-                    dict(query="meter", word=True, mode="literal"), dict(query=guesses, mode="regex", word=True)):
+    inputs = Draft7Validator(tool.inputSchema)
+
+    def places(**request):
         assert inputs.is_valid(request)
-        reply = call(server, request)
-        output.validate(reply)
-        assert reply == source_search.search_source(target.repo, target.commit, repository=target.repository,
-                                                    **request)
-        assert reply["status"] == "ok"
-    listed = call(server, dict(query=guesses, mode="regex"))["result"]
-    assert [(r["line"], r["matched"]) for r in listed["records"]] == [
-        (2, ["meter_report"]), (10, ["meter_report"]), (11, [r"scale_[a-z]+\(x\)"])]
-    # A pattern can match an empty line. Its empty text is still a valid answer.
-    blank = call(server, dict(query="^$", mode="regex", path="src/meter.c"))
-    output.validate(blank)
-    assert [(r["line"], r["text"]) for r in blank["result"]["records"]] == [(5, ""), (9, "")]
-    bad = call(server, dict(query=["meter_report", "("], mode="regex"))
-    output.validate(bad)
-    assert bad == source_search._error("INVALID_PATTERN")
+        failed, text = search(server, request)
+        assert not failed
+        return [row.split(":")[1] for row in text.split("\n")[:-1]]
+
+    guesses = ["meter_report", "meterReport", r"scale_[a-z]+\(x\)"]
+    assert places(query=guesses, mode="regex") == ["2", "10", "11"]
+    assert places(query="METER_REPORT", ignore_case=True) == ["2", "10"] and places(query="METER_REPORT") == []
+    assert places(query="report", word=True) == []
+    assert places(query="^$", mode="regex", path="src/meter.c") == ["5", "9"]
+    assert search(server, dict(query=["meter_report", "("], mode="regex")) == problem("INVALID_PATTERN")
+    # Many agents write a pattern without a word about the mode.
+    assert "Use mode regex" in search(server, dict(query="meter_report|scale"))[1]
+    assert "Use mode regex" not in search(server, dict(query="scale(y)"))[1]
+
+
+def test_long_lines_and_long_answers_are_cut_and_say_so(tmp_path):
+    from tests.test_source_trace import project
+
+    where = project(tmp_path / "wide", {"a.txt": f"hit {'x' * 5000}\n" + f"hit {'y' * 280}\n" * 1500, "b.bin": b"hit\0"})
+    fine, text = source_search.plain_search(*where, "hit", repository="wide", limit=200)
+    first, *rows, note = text.split("\n")
+    assert fine and first.endswith("x [cut, 5,004 characters]") and len(first) < 350 and len(text) < 25_000
+    assert f"Lines 1 to {len(rows) + 1} of 1,501." in note and f"offset {len(rows) + 1}." in note and "1 binary" in note
+    # More lines than the JSON reader accepts.
+    assert source_search.search_source(*where, "hit", repository="wide")["error"]["code"] == "SEARCH_LIMIT"
+    assert " of 1,501." in source_search.plain_search(*where, "^hit", repository="wide", mode="regex")[1]
 
 
 def test_trace_through_the_handler(session):
@@ -130,7 +140,7 @@ def test_pinned_fields_and_bad_arguments_cannot_read_git(session, monkeypatch):
     tool, _ = asyncio.run(server.tools())
     inputs = Draft7Validator(tool.inputSchema)
     for overrides in (dict(repo=str(target.repo)), dict(repository="other"), dict(commit=second),
-                      dict(offset=1), dict(limit=True), dict(limit=21), dict(query=""),
+                      dict(offset=-1), dict(offset=True), dict(cursor="1.a"), dict(limit=True), dict(limit=201), dict(query=""),
                       dict(query="a\nb"), dict(path=None), dict(path="src/../src"),
                       dict(path="/tmp"), dict(path="src/"), dict(cursor=None),
                       dict(query=[]), dict(query=["a", "a"]), dict(query=["a", ""]), dict(query=list("abcdefghi")),
@@ -138,11 +148,10 @@ def test_pinned_fields_and_bad_arguments_cannot_read_git(session, monkeypatch):
                       dict(ignore_case=1), dict(ignore_case=None), dict(mode="regex", word=0)):
         args = dict({"query": "meter_report"}, **overrides)
         assert not inputs.is_valid(args)
-        assert call(server, args) == source_search._error("INVALID_REQUEST")
+        assert search(server, args) == problem("INVALID_REQUEST")
     for args in ({}, None, [], {"query": "β" * 129}, {"query": "x", "limit": 1.0}):
-        assert call(server, args) == source_search._error("INVALID_REQUEST")
-    assert call(server, {"query": "x"}, "other") == source_search._error("INVALID_REQUEST")
-    assert call(server, {"query": "x", "cursor": "bad"}) == source_search._error("INVALID_CURSOR")
+        assert search(server, args) == problem("INVALID_REQUEST")
+    assert search(server, {"query": "x"}, "other") == problem("INVALID_REQUEST")
     assert inputs.is_valid({"query": "\t-β", "path": "src/:\t\n*"})
 
 
@@ -168,7 +177,9 @@ def test_unexpected_reader_failures_withhold_private_data(session, monkeypatch):
 
     for worker in (fail, lambda *args: {"status": "ok", "result": str(target.repo), "error": None}):
         monkeypatch.setattr(source_mcp, "dispatch", worker)
-        assert call(server, {"query": "x"}) == source_search._error("SOURCE_READ_FAILED")
+        assert call(server, {"name": "x"}, "trace_source") == source_trace._error("SOURCE_READ_FAILED")
+    monkeypatch.setattr(source_mcp, "dispatch", fail)
+    assert search(server, {"query": "x"}) == problem("SOURCE_READ_FAILED")
 
 
 def test_cancelled_call_still_owns_worker_slot(session, monkeypatch):
@@ -178,7 +189,7 @@ def test_cancelled_call_still_owns_worker_slot(session, monkeypatch):
     def delayed(*args):
         started.set()
         assert release.wait(5)
-        return source_search._error("SEARCH_TIMEOUT")
+        return problem("SEARCH_TIMEOUT")
 
     monkeypatch.setattr(source_mcp, "dispatch", delayed)
 
@@ -190,14 +201,14 @@ def test_cancelled_call_still_owns_worker_slot(session, monkeypatch):
             with pytest.raises(asyncio.CancelledError):
                 await pending
             busy = await server.call("search_source", {"query": "x"})
-            assert busy.isError and busy.structuredContent["error"]["code"] == "SEARCH_BUSY"
+            assert busy.isError and busy.content[0].text.startswith("SEARCH_BUSY: ")
         finally:
             release.set()
 
     asyncio.run(exercise())
 
 
-def test_submodule_rows_and_worktrees_fit_the_schema(tmp_path):
+def test_submodules_and_worktrees_are_searched(tmp_path):
     sample.history(tmp_path)
     app = tmp_path / "app"
     app.mkdir()
@@ -214,6 +225,5 @@ def test_submodule_rows_and_worktrees_fit_the_schema(tmp_path):
         assert target.repo == root
         server = Registry()
         source_mcp.register(server, types, target)
-        reply = call(server, dict(query="meter_report", path="lib/meter/src/meter.c"))
-        row, = reply["result"]["records"]
-        assert row["submodule"]["path"] == "lib/meter" and reply["result"]["coverage"]["submodules"][0]["searched"]
+        failed, text = search(server, dict(query="meter_report", path="lib/meter/src/meter.c"))
+        assert not failed and text.startswith("lib/meter/src/meter.c:10:") and text.endswith("1 line.]")
