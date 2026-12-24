@@ -19,13 +19,6 @@ x-common: &common
 
 services:
 
-  base:
-    <<: *common
-    image: ${REGISTRY:-registry.internal/security-platform}/spt-base:${TAG:-latest}
-    build:
-      context: .
-      dockerfile: images/base/Dockerfile
-
   tools-base:
     <<: *common
     image: ${REGISTRY:-registry.internal/security-platform}/spt-tools-base:${TAG:-latest}
@@ -54,15 +47,6 @@ services:
       # A folder that import-grype-db filled. Only the user who imported it can read it, so run
       # chmod -R a+rX on it once. See docs/tasks/vulnerability-check.md.
       - ${GRYPE_DB_DIR:-./artifacts/grype-db}:/grype-db:ro
-
-  protocol-fuzzing:
-    <<: *common
-    image: ${REGISTRY:-registry.internal/security-platform}/spt-protocol-fuzzing:${TAG:-latest}
-    build:
-      context: .
-      dockerfile: images/protocol-fuzzing/Dockerfile
-      args:
-        BASE_IMAGE: ${REGISTRY:-registry.internal/security-platform}/spt-base:${TAG:-latest}
 
   sbom:
     <<: *common

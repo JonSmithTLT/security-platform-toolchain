@@ -6,7 +6,6 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
-UBUNTU = "images/base/Dockerfile"
 TOOLS = "images/tools-base/Dockerfile"
 
 
@@ -15,17 +14,13 @@ def instructions(path):
     return [" ".join(line.split()) for line in source.splitlines() if line.strip() and not line.startswith("#")]
 
 
-def test_tools_base_has_the_interface_of_the_ubuntu_base():
-    ubuntu, tools = instructions(UBUNTU), instructions(TOOLS)
-    # The shared files, their modes, the volume, the user and the entrypoint: from the first shared folder to the end.
-    start = "RUN mkdir -p /usr/local/lib/spt"
-    shared = [[line for line in lines[next(i for i, line in enumerate(lines) if line.startswith(start)):]
-               if not line.startswith("RUN groupadd ")] for lines in (ubuntu, tools)]
-    assert shared[0] == shared[1]
-    assert sum(line.startswith("COPY common/") for line in shared[1]) == 5
-    assert "COPY schemas/ /usr/local/share/spt/schemas/" in shared[1]
-    user = "groupadd --gid 1001 spt && useradd --uid 1001 --gid spt --shell /bin/bash --create-home spt"
-    assert all(user in " ".join(lines) for lines in (ubuntu, tools))
+def test_tools_base_has_the_shared_files_and_the_non_root_user():
+    lines = instructions(TOOLS)
+    assert sum(line.startswith("COPY common/") for line in lines) == 5
+    assert "COPY schemas/ /usr/local/share/spt/schemas/" in lines
+    assert "groupadd --gid 1001 spt && useradd --uid 1001 --gid spt --shell /bin/bash --create-home spt" in " ".join(lines)
+    assert lines[-5:] == ['VOLUME ["/artifacts"]', "WORKDIR /workspace", "USER spt",
+                          'ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/entrypoint.sh"]', 'CMD ["/bin/bash"]']
 
 
 def test_tools_base_python_pins_match_the_core_wheels():
@@ -55,7 +50,7 @@ def test_the_scanners_image_builds_and_qualifies_on_the_tools_base():
                      makefile, re.M)
     compose = (ROOT / "docker-compose.yml").read_text(encoding="utf-8")
     service = compose.split("dockerfile: images/scanners/Dockerfile\n", 1)[1].split("\n\n", 1)[0]
-    assert "/spt-tools-base:${TAG:-latest}" in service and "/spt-base:" not in service
+    assert "/spt-tools-base:${TAG:-latest}" in service
     script = (ROOT / ".github/ci/qualify-scanners.sh").read_text(encoding="utf-8")
     assert '-f "$stage/images/tools-base/Dockerfile" -t "$base"' in script and "images/base/" not in script
     workflow = (ROOT / ".github/workflows/scanners-qualification.yml").read_text(encoding="utf-8")

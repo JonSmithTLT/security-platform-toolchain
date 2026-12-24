@@ -134,8 +134,8 @@ The rest matters only if you build on this image or start other programs in it:
 - `python3` is Rocky's Python 3.12. It does not find the installed modules
   when it runs with `-I`.
 
-Its parent is `spt-tools-base`, not `spt-base`. If you pass `BASE_IMAGE`
-to `make`, pass `TOOLS_BASE_IMAGE` for it.
+Its parent is `spt-tools-base`, not `spt-base`. `make` takes
+its name from `TOOLS_BASE_IMAGE`.
 
 `frontend-node-toolchain` also runs on Rocky Linux 8.10. In v0.1.2 it ran on
 Debian. It has Node 22 and npm from Rocky's packages. If you build on it or
@@ -432,6 +432,51 @@ docker run --rm --network=none --user "$(id -u):$(id -g)" -e HOME=/tmp -e AFL_NO
 
 An experiment that ran `honggfuzz` itself does not convert: `qa-native` does
 not have it. A harness for libFuzzer runs under AFL++ or libFuzzer instead.
+
+## Image that qa-protocol replaces
+
+`protocol-fuzzing` is no longer built. The Rocky Linux 8 image `qa-protocol`
+does its work. Make and Compose have no target for it, and the offline image
+bundle does not hold it. Build it on a connected host from the repository
+root and transfer it yourself:
+
+```bash
+docker build -t spt-qa-protocol -f images/protocol-fuzzing/Dockerfile.rocky8 .
+```
+
+| v0.1.2 command in `spt-protocol-fuzzing` | 1.0 command |
+|---|---|
+| `run-protocol-fuzzing` with its built-in target | `run --builtin-benign` |
+| `run-protocol-fuzzing` or `run-boofuzz`, with `BOOFUZZ_SCRIPT` | `run --campaign FILE`. The script needs a [new form](docs/tasks/qa-rocky8.md#campaign-scripts) |
+| `start-target` and `stop-target`, with `TARGET_START_CMD` | `run --target-script FILE` for a Python target. For any other, [`qa_protocol_target.py run`](docs/tasks/qa-rocky8.md#a-target-in-its-own-container) starts it in its own container and restarts it after a crash |
+| `PROTOCOL_TARGET_HOST`, `PROTOCOL_TARGET_PORT` | `--host`, `--port` |
+| `capture-pcap`, with `PCAP_TIMEOUT` | `run --pcap`, for the whole campaign. It needs `--user 0:0`. As its own user the old image captured nothing either. SPT also [records every message](docs/tasks/qa-rocky8.md#look-at-traffic-by-hand) without it |
+| `replay-boofuzz-case FILE` | `qa_protocol_target.py replay`, which sends a finding's messages to a fresh target and says whether it fails again |
+| `emit-protocol-report` | None. `run` writes the report |
+| `tshark` | None. [`tcpdump` and Scapy](docs/tasks/qa-rocky8.md#look-at-traffic-by-hand) are in the image. Open captures in Wireshark on another machine |
+| `nc` | `socat` |
+
+What changes:
+
+- A campaign script no longer opens connections or writes files. It defines
+  `define_campaign(session, ctx)` and describes the messages. SPT connects,
+  sends, records and reports.
+- `JOB_ID` is required, and the output folder must be empty.
+- Failed cases are findings in `tool-result.json` and in a SARIF file. The
+  old report only counted them and left `findings` empty.
+- `"${jobs[@]}" validate --smoke` no longer accepts `protocol-fuzzing`.
+
+## The Ubuntu base image
+
+`spt-base` is no longer built. No SPT image uses Ubuntu as its base. An
+image of your own that builds on it can use `spt-tools-base`, on Rocky
+Linux 8.10, which has the same shared scripts, user and entrypoint:
+
+- Install packages with `dnf`, not `apt-get`.
+- `wget` and `unzip` are not installed.
+- The settings `DEBIAN_FRONTEND` and `PIP_BREAK_SYSTEM_PACKAGES` are gone.
+- `make base` and the Compose service `base` are gone. Use `tools-base`, and
+  `TOOLS_BASE_IMAGE` in place of `BASE_IMAGE` for `make`.
 
 ## Images that native-rocky8 replaces
 
@@ -749,7 +794,7 @@ finish running exports with the old image first.
 | `reporting` | Revision 1 | Revision 2, with wheels for 3.12 |
 | `runtime-wheels`, `research-wheels`, `rag-wheels` | Revision 1 | Revision 2, with wheels for 3.12 |
 | `saved-jobs` | Revision 4 or lower. Needs `reporting` 1 | Revision 5. Needs `reporting` 2 |
-| File job components | Need `reporting` 1 | Each has a higher revision (`report-directory` 9, `documents` 4, the others 3) and needs `reporting` 2 |
+| File job components | Need `reporting` 1 | Each has a higher revision (`report-directory` 10, `documents` 4, the others 3) and needs `reporting` 2 |
 | Type of `.md`, `.rst` and `.js` files in a `manifest.json` | Depended on the Python version and the machine | Always `text/markdown`, `text/x-rst` and `text/javascript` |
 
 - **Install Python 3.12 first.** On Rocky Linux 8, install the `python3.12`

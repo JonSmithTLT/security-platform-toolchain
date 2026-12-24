@@ -42,7 +42,7 @@ def test_pilot_contract_and_existing_sender_examples():
 def test_compare_inventory_with_separate_build_test_and_transfer_roles():
     plan = delivery.plan(["saved-jobs", "source-search"])
     old = plan["comparison"]
-    assert len(old["make_images"]) == len(set(old["make_images"])) == 6
+    assert len(old["make_images"]) == len(set(old["make_images"])) == 4
     assert set(old["make_images"]) == {p.parent.name for p in ROOT.glob("images/*/Dockerfile")}
     assert old["make_prerequisites"]["scanners"] == ["tools-base"]
     assert old["make_prerequisites"]["search"] == ["tools-base"]

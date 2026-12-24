@@ -32,7 +32,7 @@ For `make release-evidence`, use the folder of one tag, such as
 nothing to check and fails. In the tag folder it checks only
 `manifest.json`, because the summary and the reports have no SPT schema.
 Each scan has its own folder with a job report, such as
-`images/spt-base/sbom`. Check each of them with its own run.
+`images/spt-search/sbom`. Check each of them with its own run.
 
 ```bash
 set -euo pipefail

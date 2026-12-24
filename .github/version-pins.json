@@ -57,21 +57,8 @@
       "hold": "boofuzz-0.4"
     },
     {
-      "name": "boofuzz (legacy protocol image)",
-      "file": "images/protocol-fuzzing/Dockerfile",
-      "pattern": "boofuzz==(\\S+)",
-      "source": {"type": "pypi", "package": "boofuzz"},
-      "hold": "boofuzz-0.4"
-    },
-    {
       "name": "scapy (QA protocol image)",
       "file": "images/protocol-fuzzing/Dockerfile.rocky8",
-      "pattern": "scapy==(\\S+)",
-      "source": {"type": "pypi", "package": "scapy"}
-    },
-    {
-      "name": "scapy (legacy protocol image)",
-      "file": "images/protocol-fuzzing/Dockerfile",
       "pattern": "scapy==(\\S+)",
       "source": {"type": "pypi", "package": "scapy"}
     },
