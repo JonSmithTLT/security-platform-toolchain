@@ -47,6 +47,7 @@ RUN mkdir /tmp/tools \
 
 COPY images/secrets/gitleaks.toml /usr/local/share/spt/secrets/gitleaks.toml
 COPY images/secrets/run-secrets.sh /usr/local/bin/run-secrets
+COPY --chmod=0644 images/secrets/archive_names.py /usr/local/lib/spt/archive_names.py
 COPY images/osv-scanner/run-osv-scanner.sh /usr/local/bin/run-osv-scanner
 COPY images/image-scanner/run-image-scanner.sh /usr/local/bin/run-image-scanner
 COPY images/image-scanner/import-grype-db.sh /usr/local/bin/import-grype-db

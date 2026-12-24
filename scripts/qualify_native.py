@@ -41,7 +41,6 @@ MODERN = {
     }),
     "CMakeLists.txt": """cmake_minimum_required(VERSION 3.21)
 project(modern LANGUAGES C CXX)
-set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 set(CMAKE_CXX_STANDARD 23)
 # The mixed preset finds GCC 8.5's libstdc++ first, which lacks the function behind these assertions.
 add_compile_definitions(_GLIBCXX_NO_ASSERTIONS)

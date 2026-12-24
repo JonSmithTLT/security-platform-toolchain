@@ -104,10 +104,17 @@ The image writes no `tool-result.json`. The
   only checkouts you would run git in.
 - A clean result means no recognised keys or tokens. Ordinary passwords are
   often missed.
-- Archives are read, four deep. A text file in one whose name has `.br`, `.zip` or
-  a similar ending anywhere, such as `main.browser.js`, stops gitleaks from reading
-  the rest. Then the scan exits 20 and names the archive: unpack it and scan the
-  folder. This is checked in zip and tar files, but not in an archive within another.
+- Archives are read, four deep, if the name has an ending such as `.zip`, `.tar.gz` or
+  `.7z`. Files named `.tgz`, `.tbz2`, `.txz`, `.jar` and `.whl` are not read: unpack them first.
+- Gitleaks goes by the name alone, so `main.browser.js` (`.br`) or `app.tar.gz.sig` is an
+  archive for it. The image scans a copy of each such file under another name. In a
+  zip or tar file, gitleaks reads nothing after such a file. Then the scan exits 20 and
+  names the archive: unpack it and scan the folder.
+- That check does not cover an archive within another, an archive in git history, `.7z`,
+  `.rar`, `.tar.zst` and other rare kinds, or a damaged archive. The log names those in the
+  folder, and the job report counts them as `unchecked_archives`.
+- A rule of your own policy that matches the whole path, or such an ending, does not match
+  the copy. Its path is `0/docs/notes_zip.md` for `docs/notes.zip.md`.
 
 ## Policy
 

@@ -1,15 +1,18 @@
 """Run the secrets wrapper with a stand-in scanner, without a container daemon."""
 
+import io
 import os
 import re
 import shutil
 import subprocess
 import sys
+import tarfile
 import zipfile
 from pathlib import Path
 
 import pytest
 
+from images.secrets import archive_names
 from scripts import check_smoke_job as smoke
 
 
@@ -27,6 +30,10 @@ for arg in "$@"; do [ "$prev" = --report-path ] && out=$arg; prev=$arg; done
 report=$FAKE_REPORT
 if [ "$1" = git ] && [ -n "${FAKE_REPORT_GIT:-}" ]; then report=$FAKE_REPORT_GIT; fi
 case "$(pwd)" in
+    */probe)
+        find * -type f -path '*/node_modules/*' | sed 's/.*/9:00PM DBG skipping file: global allowlist path=&/' >&2
+        exit 0
+        ;;
     */plain) report=${FAKE_REPORT_PLAIN:-[]}; FAKE_STDERR=; FAKE_RC=0; [ "$report" = '[]' ] || FAKE_RC=42 ;;
 esac
 [ "$report" = none ] || printf '%s' "$report" > "$out"
@@ -37,6 +44,7 @@ if [ "$1" = git ] && [ -n "${FAKE_BYTES_GIT:-}" ]; then bytes=$FAKE_BYTES_GIT; f
 [ "$bytes" = none ] || echo "9:00PM INF scanned ~$bytes bytes ($bytes) in 1ms" >&2
 exit "${FAKE_RC:-0}"
 """
+GZIP = b"\x1f\x8b\x08\0"
 HIT = '[{"File":"app.cfg","StartLine":3,"RuleID":"generic-api-key","Secret":"REDACTED","Commit":""}]'
 
 
@@ -188,18 +196,104 @@ def test_an_archive_that_cannot_be_read_is_not_a_clean_result(scan, path):
     assert proc.returncode == 20 and "reported an error" in job["reason"]
 
 
-def test_a_text_file_named_like_an_archive_inside_one_is_not_a_clean_result(scan):
-    with zipfile.ZipFile(scan.target / "app.jar", "w") as jar:
-        jar.writestr("inner.zip", b"PK\3\4\0\0")
-        jar.writestr("token.py", "x\n")
+def test_a_finding_in_a_copy_does_not_replace_others(scan):
+    (scan.target / "a.zip.txt").write_text("x\n", encoding="utf-8")
+    # Two tokens in one encoded string have the same place.
+    twice = HIT[:-1] + "," + HIT[1:]
+    copy = HIT.replace("app.cfg", "0/a_zip.txt")
+    proc, job, _ = scan(FAKE_RC="42", FAKE_REPORT=twice, FAKE_REPORT_PLAIN=copy, FAKE_BYTES="100")
+    assert proc.returncode == 10 and job["finding_count"] == 3 and job["gitleaks_dir_bytes"] == 200
+    # gitleaks can also read such a file under its own name. Then it counts once.
+    proc, job, _ = scan(FAKE_RC="42", FAKE_REPORT=HIT.replace("app.cfg", "a.zip.txt"), FAKE_REPORT_PLAIN=copy)
+    assert proc.returncode == 10 and job["finding_count"] == 1
+
+
+@pytest.mark.parametrize("report", ["none", "{}"])
+def test_a_failed_scan_of_the_copies_is_not_a_clean_result(scan, report):
+    (scan.target / "a.zip.txt").write_text("x\n", encoding="utf-8")
+    proc, job, _ = scan(FAKE_REPORT_PLAIN=report)
+    assert proc.returncode == 20 and "gitleaks plain wrote" in job["reason"]
+
+
+def write_zip(path, **members):
+    with zipfile.ZipFile(path, "w") as archive:
+        for name, data in members.items():
+            archive.writestr(name, data)
+
+
+@pytest.mark.parametrize("name,data", [
+    ("web/main.browser.js", b"x\n"), ("notes.zip.txt", b""), ("app.tar.gz.sig", b"\x89\0\1"), ("main.browser.js.gz", GZIP),
+])
+@pytest.mark.parametrize("archive", ["app.zip", "app.tar.gz"])
+def test_an_archive_that_gitleaks_does_not_read_to_the_end_is_not_a_clean_result(scan, archive, name, data):
+    def write(path):
+        if archive.endswith("zip"):
+            write_zip(path, **{"inner.zip": b"PK\3\4\0\0", "log.gz": GZIP, name: data})
+        else:
+            with tarfile.open(path, "w:gz") as tar:
+                for member, content in (("log.gz", GZIP), (name, data)):
+                    info = tarfile.TarInfo(member)
+                    info.size = len(content)
+                    tar.addfile(info, io.BytesIO(content))
+
+    write(scan.target / archive)
     proc, job, _ = scan()
-    assert proc.returncode == 0, job
-    with zipfile.ZipFile(scan.target / "app.jar", "a") as jar:
-        jar.writestr("web/main.browser.js", "x\n")
-    proc, job, _ = scan()
-    assert proc.returncode == 20 and "app.jar!web/main.browser.js" in job["reason"]
+    assert proc.returncode == 20 and f"{archive}!{name}" in job["reason"]
     proc, _, _ = scan(SECRETS_MAX_ARCHIVE_DEPTH="0")
     assert proc.returncode == 0
+    # The policy skips this folder, and gitleaks does not open files with these names.
+    (scan.target / "node_modules/p").mkdir(parents=True)
+    (scan.target / archive).rename(scan.target / "node_modules/p" / archive)
+    for other in ("app.jar", "app.whl", "app.tgz"):
+        write(scan.target / other)
+    proc, job, _ = scan()
+    assert proc.returncode == 0, job
+
+
+def test_members_that_the_policy_skips_do_not_count(scan):
+    write_zip(scan.target / "cache.zip", **{"node_modules/nanoid/index.browser.js": b"x\n", "log.gz": GZIP})
+    proc, job, _ = scan()
+    assert proc.returncode == 0, job
+
+
+def test_archives_that_cannot_be_checked_are_named(scan):
+    (scan.target / "a.tar.zst").write_bytes(b"\x28\xb5\x2f\xfd\0")
+    (scan.target / "damaged.zip").write_bytes(b"PK\3\4\0\0")
+    proc, job, _ = scan()
+    assert proc.returncode == 0 and job["unchecked_archives"] == 2
+    log = (scan.out / "logs/secrets.log").read_text(encoding="utf-8")
+    assert "a.tar.zst" in log and "damaged.zip" in log
+
+
+def test_the_scanned_folder_cannot_replace_python_modules(scan):
+    (scan.target / "zipfile.py").write_text("raise SystemExit(3)\n", encoding="utf-8")
+    proc, job, _ = scan(cwd=scan.target)
+    assert proc.returncode == 0, job
+
+
+@pytest.mark.parametrize("name,start,expected", [
+    ("main.c", b"x\n", None),
+    ("main.browser.ts", b"x\n", "main_browser.ts"),
+    ("Notes.ZIP.txt", b"\0x\n", "Notes_ZIP.txt"),
+    ("notes.zip.txt.gz", GZIP, "notes_zip.txt_gz.gz"),
+    ("site.br.tar.gz", GZIP, "site_br_tar_gz.tar.gz"),
+    ("old.gz", b"PK\3\4", "old_gz.zip"),
+    ("real.zip", b"PK\3\4", None),
+    ("real.tar.gz", GZIP, None),
+    ("real.tar", b"\0" * 257 + b"ustar", None),
+    ("real.br", b"\x0b\2\x80", None),
+    ("real.s2", b"\xff\x06\0\0S2sTwO", None),
+    ("page.zz", b"\x78\x9c", None),
+])
+def test_a_copy_has_a_name_that_fits_its_content(name, start, expected):
+    assert archive_names.fitting_name(name, start) == expected
+    assert not expected or archive_names.fitting_name(expected, start) is None
+
+
+@pytest.mark.parametrize("ending", ["7z", "br", "bz2", "gz", "lz", "lz4", "mz", "rar", "s2", "sz", "tar", "xz", "zip",
+                                    "zst", "zz"])
+def test_every_ending_that_gitleaks_takes_for_an_archive_is_known(ending):
+    assert archive_names.fitting_name(f"a.{ending}x.md", b"x\n") == f"a_{ending}x.md"
 
 
 def test_output_from_older_images_is_removed(scan):

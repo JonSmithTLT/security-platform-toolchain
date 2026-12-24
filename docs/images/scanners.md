@@ -145,7 +145,8 @@ vulnerabilities without a fix. Look at `fixable` in the job report first.
 - The results are only as new as the data.
 - The secret scan finds known patterns, not every secret. It misses passwords that
   are easy to guess, and those in an address such as `postgres://user:password@host`,
-  in XML and in `.netrc`.
+  in XML and in `.netrc`. It reads `.zip` and `.tar.gz` files, but not `.tgz`, `.jar`
+  or `.whl` files: unpack those first.
 
 ## More
 

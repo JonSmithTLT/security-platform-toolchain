@@ -144,7 +144,7 @@ The job prints its summary at the end. These are in the output folder, below
 - Without `-fsanitize=address`, many memory errors go unnoticed.
 - No crash doesn't mean no bug. Look at the number of executions, and give it
   more time and better examples.
-- Not tried with C++ projects, or for campaigns of many hours.
+- Tried with one small C++ program, not with a large C++ project. Not tried for campaigns of many hours.
 
 ## More
 
