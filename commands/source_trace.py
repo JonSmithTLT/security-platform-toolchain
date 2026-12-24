@@ -452,7 +452,7 @@ class Answer:
     def leaving(self, function, guards):
         """Every such exit, with the statement it is in and the first guard of that statement."""
         # The guard of a label comes right after its join.
-        here, limit = function.joined(guards) + 1, self.behind(function, guards)
+        here, (start, last) = function.joined(guards) + 1, function.way(guards)
         way, inside = function.jumps(guards), set(guards)
         for number in reversed(guards):
             kind = function.guards[number][0]
@@ -460,25 +460,12 @@ class Answer:
                 continue
             while number is not None and function.guards[number][5]:
                 _, text, line, _, _, (text, first, end, base, before) = function.guards[number]
-                for exit in function.exits[first:end]:
+                for place, exit in enumerate(function.exits[first:end], first):
                     # A goto to a label between that statement and this place comes back here.
-                    if (exit.line <= limit and function.leaves(exit, base, number)
+                    if ((place <= last or place >= start) and function.leaves(exit, base, number)
                             and not (exit.kind == "goto" and function.lands(exit.label, number, here, inside))):
                         yield text, line, base, exit
                 number = before
-
-    @staticmethod
-    def behind(function, guards):
-        """The last line that leads here, if only gotos do. What leaves after it does not matter here."""
-        label = next((function.guards[n] for n in reversed(guards) if function.guards[n][0] == "label"), None)
-        known, last = label and function.labels.get(label[1]), 0
-        computed = (function.labels.get(None) or {"gotos": ()})["gotos"]
-        while known:
-            last = max([last, *(line for line, *_ in [*known["gotos"], *computed])])
-            if not known["falls"]:
-                return last
-            known = function.labels.get(known.get("above"))
-        return float("inf")
 
     def arrivals(self, function, guards, skip=None):
         """Where the gotos to the label above this code are, and what each one changed just before."""
@@ -830,6 +817,7 @@ class Answer:
         out = {"function": {"name": first.name, "file": first.path, "line": first.line, "end": first.end,
                             "static": first.static}}
         cut(out, "callers", self.callers(key), MAX_NAMES)
+        self.around(out, "callers")
         calls = {}
         for reading in readings:
             for call in reading.calls:
@@ -837,10 +825,9 @@ class Answer:
                     entry = {"function": call.name, "line": call.line}
                     if call.macro:
                         entry["macro"] = call.macro
-                    self.conditions(entry, reading, call.guards, call.when, 1)
-                    self.exits(entry, reading, call.guards, call.when)
-                    calls.setdefault((call.name, call.line), entry)
+                    calls.setdefault((call.name, call.line), (entry, reading, call))
         cut(out, "calls", calls.values(), MAX_NAMES)
+        self.around(out, "calls")
         cut(out, "returns", self.returns(readings), MAX_LIST)
         out["gaps"] = []
         lines = sorted({line for reading in readings for line in reading.unread})
@@ -868,10 +855,16 @@ class Answer:
                 entry["function"] = caller.name
             if pointer:
                 entry["through_pointer"] = True
-            self.conditions(entry, caller, call.guards, call.when, 1)
-            self.exits(entry, caller, call.guards, call.when)
-            found.append(entry)
+            found.append((entry, caller, call))
         return found
+
+    def around(self, out, key):
+        """Add the conditions to the calls that are left in a list, as they take the most time."""
+        for entry, function, call in out.get(key, ()):
+            self.conditions(entry, function, call.guards, call.when, 1)
+            self.exits(entry, function, call.guards, call.when)
+        if key in out:
+            out[key] = [entry for entry, *_ in out[key]]
 
     def returns(self, readings):
         found = {}

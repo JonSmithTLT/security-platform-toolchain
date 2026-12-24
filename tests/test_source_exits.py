@@ -64,7 +64,7 @@ class Program:
                 self.step("jump", None)) if word in ("break", "continue") else self.step("jump", 10 ** 9)
 
     def statement(self, depth, out, again, waiting):
-        kind = self.dice.choice(["use", "if", "if", "if", "while", "do", "once", "switch"]) if depth else "use"
+        kind = self.dice.choice(["use", "if", "if", "if", "while", "do", "once", "ever", "switch"]) if depth else "use"
         leaves = (*self.leaves, *(["break"] if out is not None else []), *(["continue"] if again is not None else []))
         if kind == "use":
             self.use()
@@ -97,12 +97,13 @@ class Program:
             head[2][None] = len(self.steps)
             self.land(ends)
         else:
-            name, start, ends, turns = "0" if kind == "once" else self.test(), len(self.steps), [], []
-            self.add(f"while ({name}) {{" if kind == "while" else "do {")
+            name = {"once": "0", "ever": ""}[kind] if kind in ("once", "ever") else self.test()
+            start, ends, turns = len(self.steps), [], []
+            self.add({"while": f"while ({name}) {{", "ever": "for (;;) {"}.get(kind, "do {"))
             if kind == "while":
                 ends.append(self.step("test", name, None))
             self.block(depth - 1, (*self.leaves, "break", "continue"), ends, turns, waiting)
-            self.add("}" if kind == "while" else f"}} while ({name});")
+            self.add("}" if kind in ("while", "ever") else f"}} while ({name});")
             self.land(turns)
             if kind == "do":
                 ends.append(self.step("test", name, None))
@@ -113,22 +114,6 @@ class Program:
     def land(self, steps):
         for step in steps:
             step[-1] = len(self.steps)
-
-    def direct(self):
-        """The lines that a way without any goto can reach. Behind a label, from_goto explains the others."""
-        ways, seen = [0], set()
-        while ways:
-            at = ways.pop()
-            if at in seen or at >= len(self.steps):
-                continue
-            seen.add(at)
-            kind, name, *rest = self.steps[at]
-            if kind == "jump":
-                ways += [name] if name not in self.marks else []
-            else:
-                ways += [at + 1] if kind != "switch" else []
-                ways += rest if kind == "test" else [at for label, at in rest[0].items() if label or "default" not in rest[0]] if kind == "switch" else []
-        return {self.steps[at][1] for at in seen if self.steps[at][0] == "ran"}
 
     def run(self):
         """Take a random way through. Return the lines that ran, each with the last value of every condition before it.
@@ -168,6 +153,18 @@ def false(condition, seen):
     return (name, text.startswith("!")) in seen
 
 
+def before(answer, function, point):
+    """The conditions of the gotos to the label above a line, and of those to a label above such a goto."""
+    names, out = [entry["text"] for entry in point.get("when", ()) if entry["kind"] == "label"], []
+    for name in names:
+        for _, guards, _ in function.labels[name]["gotos"]:
+            out += answer.guards(function, guards, ())
+            names += [entry["text"] for entry in out if entry["kind"] == "label" and entry["text"] not in names]
+        above = function.labels[name]["above"]
+        names += [above] if above and above not in names else []
+    return out
+
+
 def holds(condition, last):
     kind, text = condition["kind"], condition["text"]
     if kind == "label" or condition.get("bypassed"):
@@ -191,12 +188,25 @@ def holds(condition, last):
     ("if(a){ if(b) return 1; if(c) return 2; }\ng.n++;", [], [("a", "b"), ("a", "c")]),
     ("if(a){ if(b) while(1); }\ng.n++;", [], [("a", "b")]),
     ("switch(a){ case 1: { if(b) return 1;\ncase 2: g.n++; } }", ["switch (a) case 2", "switch (a) case 1"], [("b",)]),
+    # What the second review found.
+    ("h2(HERE);\nh2(HERE);\ng.n++;", ["here"], []),
+    ("if(a) goto x;\nreturn 0;\nx:\nif(b) { if(c) return 1; }\ng.n++;", ["x"], [("b", "c")]),
+    ("for(;;){\n if(b){ if(c) return 1; }\n if(a) goto out;\n}\nout: g.n++;", ["out"], [("for ()", "b", "c")]),
+    ("for(;;){\n if(a) goto out;\n if(b) return 1;\n}\nout: g.n++;", ["out"], [("for ()", "b")]),
+    ("again:\nif(b){ if(c) return 1; }\nif(a) goto out;\nif(h()) return 2;\ngoto again;\nout: g.n++;", ["out"],
+     [("h()",), ("b", "c")]),
+    ("switch(a){ case 1: if(b) return 1; goto out; default: goto out; }\nout: g.n++;", ["out"],
+     [("switch (a)", "switch (a) case 1", "b")]),
+    ("if(a) goto bad;\nif(b) { if(c) return 1; }\nreturn 0;\nbad: g.n++;", ["bad"], []),
+    ("for(;;){ int r = ({ if(a) break; 1; }); if(b) return r; }\ng.n++;", [], [("for ()", "b")]),
+    ("if(a){ if(b){ hang: h(); goto hang; } }\ng.n++;", [], [("a", "b")]),
     ("a || (abort(), 0);\ng.n++;", [], [("an expression", "!(a)")]),
     ("if(({ if(b) return 1; c; })) h();\ng.n++;", [], [("an expression", "b")]),
     ("if(b) (void)exit(1);\ng.n++;", ["!(b)"], []),
 ])
 def test_one_exit(tmp_path, body, when, may):
-    text = ("struct s { int n; } g; int h(void);\n#define CHECK(x) do { if (!(x)) goto out; } while (0)\n"
+    text = ("struct s { int n; } g; int h(void); void h2(unsigned long);\n"
+            "#define HERE ({ __label__ here; here: (unsigned long)&&here; })\n#define CHECK(x) do { if (!(x)) goto out; } while (0)\n"
             f"int f(int a, int b, int c) {{\n{body}\nreturn 0; }}\n")
     line = next(number for number, row in enumerate(text.split("\n"), 1) if "g.n++" in row)
     answer = result(project(tmp_path / "one", {"a.c": text}), at=f"a.c:{line}")
@@ -234,17 +244,18 @@ def test_every_line_that_did_not_run_has_a_reason(tmp_path, labels):
         points = {line: answer.at(f"f{number}.c:{line}")[1]["points"][0]
                   for line, text in enumerate(program.lines, 1) if text == "g.n++;"}
         ways = [way for way in (program.run() for _ in range(150)) if way]
-        direct = program.direct()
+        function = next(one for facts in [known.index.facts[f"f{number}.c"]] for one in facts.functions)
         for line, point in points.items():
             when = point.get("when", ())
             exits = {at["line"] for entry in point.get("may_exit", ()) for at in entry["exits"]}
+            why = [*when, *before(answer, function, point)]
             if not any(line in ran for ran, _ in ways):
                 continue        # only behind code that always leaves
             listed |= {(number, line, at) for at in exits if any(at in ran for ran, _ in ways)}
             for ran, seen in ways:
-                if line not in ran and line in direct:
+                if line not in ran:
                     taken |= {(number, line, at) for at in exits if at in ran}
-                    if not any(false(condition, seen) for condition in when) and not any(at in ran for at in exits):
+                    if not any(false(condition, seen) for condition in why) and not any(at in ran for at in exits):
                         missing.append((number, line))
                 wrong += [(number, line, condition["text"]) for condition in when
                           if not all(holds(condition, last) for last in ran.get(line, ()))]
