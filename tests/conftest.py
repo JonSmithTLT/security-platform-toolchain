@@ -25,7 +25,7 @@ def installed(tmp_path):
     for image in (
         "secrets", "osv-scanner", "image-scanner", "sbom",
     ):
-        directory = ROOT / "images" / image
+        directory = ROOT / "images/scanners" / image
         for program in directory.glob("*.py"):
             shutil.copy(program, lib)
         for program in directory.glob("*.sh"):

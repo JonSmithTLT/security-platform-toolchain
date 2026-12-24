@@ -30,7 +30,8 @@ def test_image_inventory_matches_build_inputs():
     names = declarations[0].split()
     assert names and len(names) == len(set(names))
     images = {p.parent.name for p in (ROOT / "images").glob("*/Dockerfile") if p.is_file()}
-    assert set(names) == images
+    # These have a build of their own: their guides and make testing-pack show it.
+    assert set(names) == images - {"frontend-browser", "ghidra-reader", "native-rocky8", "qa-native", "qa-protocol"}
 
 
 def test_schemas_are_valid_and_have_distinct_ids():
@@ -112,16 +113,16 @@ def recipe_files(recipe, tracked):
 
 # What each qualification builds from the repository. Its scripts name the other files.
 BUILDS = {
-    "chain": ["c-cpp-analysis/Dockerfile.rocky8", "fuzzing/Dockerfile.rocky8", "protocol-fuzzing/Dockerfile.rocky8"],
+    "chain": ["native-rocky8/Dockerfile", "qa-native/Dockerfile", "qa-protocol/Dockerfile"],
     "image": ["tools-base/Dockerfile", "search/Dockerfile"],
     "mcp-server": ["tools-base/Dockerfile", "search/Dockerfile"],
-    "native": ["c-cpp-analysis/Dockerfile.rocky8"],
-    "qa": ["fuzzing/Dockerfile.rocky8", "protocol-fuzzing/Dockerfile.rocky8"],
-    "reader": ["base/Dockerfile.rocky8"],
-    "research-chain": ["base/Dockerfile.rocky8", "c-cpp-analysis/Dockerfile.rocky8", "fuzzing/Dockerfile.rocky8",
+    "native": ["native-rocky8/Dockerfile"],
+    "qa": ["qa-native/Dockerfile", "qa-protocol/Dockerfile"],
+    "reader": ["ghidra-reader/Dockerfile.base"],
+    "research-chain": ["ghidra-reader/Dockerfile.base", "native-rocky8/Dockerfile", "qa-native/Dockerfile",
                        "tools-base/Dockerfile", "search/Dockerfile"],
     "scanners": ["tools-base/Dockerfile", "scanners/Dockerfile"],
-    "frontend": ["frontend-node-toolchain/Dockerfile", "frontend-browser/Dockerfile.rocky8"],
+    "frontend": ["frontend-node-toolchain/Dockerfile", "frontend-browser/Dockerfile"],
 }
 SCRIPT = re.compile(r"(?:\.github/ci|scripts|mcp-servers)/[\w.-]+\.(?:sh|py)")
 
@@ -170,7 +171,7 @@ def test_a_change_to_a_file_of_an_image_or_its_check_starts_its_qualification(pa
             seen.add(name)
             if depth < 2 and SCRIPT.fullmatch(name):
                 waiting.append(((ROOT / name).read_text(encoding="utf-8"), name.rpartition("/")[0], depth + 1))
-    if "images/base/Dockerfile.rocky8" in needed:
+    if "images/ghidra-reader/Dockerfile.base" in needed:
         needed |= {*ghidra_build.SOURCES, ghidra_build.RECIPE, "catalog/versions/ghidra-reader.json"}
         needed |= {name for name in tracked if name.startswith("requirements/ghidra/cp311/")}
     if re.search(r"^\s*(?:run: )?make ", job, re.MULTILINE):
@@ -254,6 +255,6 @@ def test_dependabot_ignores_only_the_planned_platform_moves():
     assert ignored == {
         ("docker", "/images/frontend-browser"): {"library/rockylinux": [">= 9"]},
         ("docker", "/images/frontend-node-toolchain"): {"library/rockylinux": [">= 9"]},
-        ("docker", "/images/base"): {"library/rockylinux": [">= 9"]},
+        ("docker", "/images/ghidra-reader"): {"library/rockylinux": [">= 9"]},
         ("docker", "/images/tools-base"): {"library/rockylinux": [">= 9"]},
     }

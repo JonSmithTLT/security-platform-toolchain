@@ -174,7 +174,7 @@ MAX_SUMMARY_BUGS = 20
 # verify_asan_link_order=0 lets the library of the allocation limit come before ASan's.
 REPLAY_ASAN_OPTIONS = "abort_on_error=1:symbolize=1:detect_leaks=0:handle_abort=1:disable_coredump=0:verify_asan_link_order=0"
 # A target with AddressSanitizer ends when it asks for more memory than this at once, on every machine. Without the limit,
-# a machine that grants the request shows the same input as a hang, or as a good one. images/fuzzing/malloc-limit.c.
+# a machine that grants the request shows the same input as a hang, or as a good one. images/qa-native/malloc-limit.c.
 MALLOC_LIMIT_LIBRARY = Path(__file__).resolve().parents[1] / "lib/spt-malloc-limit.so"
 DEFAULT_MAX_ALLOCATION_MB = 1024
 MAX_ALLOCATION_MB_LIMIT = 1024 * 1024

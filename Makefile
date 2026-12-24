@@ -293,7 +293,7 @@ frontend-node-toolchain: ## Build spt-frontend-node-toolchain carrier/toolchain 
 frontend-browser: ## Build spt-frontend-browser, Chromium and Firefox for Playwright on Rocky 8 (needs internet)
 	$(FRONTEND_BUILD) $(SITE_REPOS_ARG) \
 	    -t $(REGISTRY)/spt-frontend-browser:$(TAG) \
-	    -f images/frontend-browser/Dockerfile.rocky8 .
+	    -f images/frontend-browser/Dockerfile .
 
 frontend-npm-smoke: ## Offline npm install/import smoke for frontend dependency cache
 	@bash examples/frontend-npm-smoke/run-frontend-npm-smoke.sh "$(REGISTRY)" "$(TAG)"

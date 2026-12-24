@@ -49,7 +49,7 @@ import qa_tools  # noqa: E402
 
 BUILTIN_PROTOCOL_EXAMPLES = ROOT / "examples/qa/protocol"
 # The SARIF writer that the report conversion job uses too.
-SARIF_WRITER = ROOT / "images/result-normalizers/result-normalizers.py"
+SARIF_WRITER = ROOT / "commands/file_jobs/workers/result-normalizers.py"
 SARIF_NAME = "protocol-fuzzing.sarif"
 RPM_LIST = ROOT / "qa-protocol-rpms.txt"
 PIP_LIST = ROOT / "qa-protocol-pip.txt"

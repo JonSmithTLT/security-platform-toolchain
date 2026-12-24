@@ -20,8 +20,9 @@ USES = re.compile("|".join((
     rf"(?<![\w-])(?:run-{NAME}(?!-)|run-replay|manage-corpus|triage-crash|hash-crash|reproduce-crash|"
     r"run-(?:afl|libfuzzer|honggfuzz)|collect-crashes|(?:build|generate|package|smoke|validate)-harness|"
     r"symbolize-stack|run-boofuzz(?!\.db)|capture-pcap|replay-boofuzz-case|emit-protocol-report|emit-triage-report|parse-(?:asan|msan|tsan|ubsan|valgrind))(?![\w-])",  # image command
-    rf"images/{NAME}/(?:Dockerfile(?!\.(?:reader|rocky8))|run-)",                # recipe or launcher
-    r"images/(?:codeql|python-runtime|corpus-tools|coverage-tools|crash-triage|dependency-review|ghidra-base|ghidra-exporter|gitnexus|re-lightweight|replay-runner|semgrep|symbolic|yara)(?![\w-])",  # these folders are gone
+    rf"images/{NAME}",                                    # these folders are gone
+    r"images/(?:secrets|osv-scanner|image-scanner|sbom)(?![\w-])",  # now in images/scanners/
+    r"Dockerfile\.(?:rocky8|reader)",                     # every image's recipe is Dockerfile
     rf"\bimage ['\"\\]*{NAME}",                           # $(image NAME) in the smoke driver
     rf"(?:\bmake|\$\(MAKE\))(?: [\w./$(){{}}=:-]+)* {NAME}",  # Make target, after any options
     rf"^\.PHONY:.*(?<![\w-]){NAME}",                      # Make list
@@ -33,8 +34,8 @@ USES = re.compile("|".join((
     rf"\bcompose\b.*\b(?:run|up|build)\b.* {NAME}",       # Compose command
     rf"^\s*\"{NAME}\|",                                   # tool version probe
     rf"\b(?:IMAGES|img in)\b.*(?<![\w-]){NAME}",          # image list
-    r"spt-base(?![\w-])|images/base/(?:Dockerfile(?!\.)|\*\*)|\$\(image ['\"\\]*base(?![\w-])",  # the Ubuntu base
-    r"(?<![\w-])(?:start|stop)-target(?![\w-])|images/protocol-fuzzing/[\w-]+\.(?:sh|py)|pipelines/protocol-fuzzing\.yaml",
+    r"spt-base(?![\w-])|images/base(?![\w-])|\$\(image ['\"\\]*base(?![\w-])",  # the Ubuntu base
+    r"(?<![\w-])(?:start|stop)-target(?![\w-])|pipelines/protocol-fuzzing\.yaml",
     r"(?:\bmake|\$\(MAKE\))(?: (?:-\S+|\w+=\S*))* base(?![\w-])",
     r"\bcompose\b.*\b(?:run|up|build)\b(?: -\S+)* base(?![\w-])",
     r"\b(?:IMAGES\s*[:+?]?=|(?:img|image) in\b).*(?<![\w-])base(?![\w-])",
@@ -52,7 +53,6 @@ REDIRECTS = {
     *(f"docs/tasks/{name}.md" for name in (
         "file-conversion", "file-diff", "file-documents", "file-evaluation",
         "file-inventory", "validate-job-report")),
-    *(f"images/{name}/README.md" for name in RETIRED),
 }
 
 
@@ -138,6 +138,10 @@ def test_no_tracked_file_builds_or_runs_a_retired_image():
     ("examples/x.sh", 'docker run "$(image base)"\n'),
     ("examples/x.sh", "for image in base search; do\n"),
     ("ci.yml", "- images/base/**\n"),
+    ("ci.yml", "- images/base/Dockerfile.rocky8\n"),
+    ("x.sh", "install images/secrets/run-secrets.sh x\n"),
+    ("x.sh", "docker build -f images/frontend-browser/Dockerfile.rocky8 .\n"),
+    ("x.sh", "docker build -f images/fuzzing/Dockerfile.rocky8 .\n"),
     ("examples/x.sh", "docker run spt start-target\n"),
     ("ci.yml", "- images/protocol-fuzzing/toy-target.py\n"),
     ("Makefile", "PLAYBOOKS := examples/pipelines/protocol-fuzzing.yaml\n"),
@@ -163,16 +167,16 @@ def test_the_check_sees_each_kind_of_use(path, text):
 @pytest.mark.parametrize("text", [
     "results/schema-validator/raw/validation-summary.json",
     '"validate": "schema-validator"',
-    "python3 images/schema-validator/schema-validator.py --target x",
+    "python3 commands/file_jobs/workers/schema-validator.py --target x",
     "--expect-tool schema-validator",
     "file_job re-lightweight inventory --input x",
-    "- images/ghidra-mcp/Dockerfile.reader",
+    "- images/ghidra-reader/Dockerfile",
     "docker run localhost/spt-ghidra-reader:1 doctor",
-    "- images/fuzzing/Dockerfile.rocky8",
-    "- images/c-cpp-analysis/Dockerfile.rocky8",
-    "- images/harness-builder/templates/**",
+    "- images/qa-native/Dockerfile",
+    "- images/native-rocky8/Dockerfile",
+    "- images/native-rocky8/templates/**",
     "docker run spt-qa-protocol run",
-    "docker build -t spt-base-rocky8 -f images/base/Dockerfile.rocky8 .",
+    "docker build -t spt-base-rocky8 -f images/ghidra-reader/Dockerfile.base .",
     "docker run spt-tools-base:latest",
     "make tools-base",
     "  base: 4",
@@ -180,7 +184,7 @@ def test_the_check_sees_each_kind_of_use(path, text):
     "make sure that the base image is current",
     "It gives the image base, the processor and the counts",
     "IMAGES are built on a base layer",
-    "- images/protocol-fuzzing/Dockerfile.rocky8",
+    "- images/qa-protocol/Dockerfile",
     "results/protocol-fuzzing/normalized/protocol-campaign.json",
     "results/fuzzing/normalized/crashes.json",
     "--input examples/normalizer-fixtures/semgrep/raw/semgrep.json",
@@ -190,5 +194,5 @@ def test_the_check_sees_each_kind_of_use(path, text):
     'tool="replay-runner", expect_exit=1',
     'assert_contract dependency-review "${OUT_DIR}/dependency-review"',
 ])
-def test_the_check_allows_result_folders_tool_names_and_kept_workers(text):
+def test_the_check_allows_result_folders_tool_names_and_current_paths(text):
     assert not uses("README.md", text + "\n")

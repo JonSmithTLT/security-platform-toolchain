@@ -12,7 +12,7 @@ from typing import Any
 
 
 ROOT = Path(__file__).resolve().parents[1]
-NORMALIZER = ROOT / "images" / "result-normalizers" / "result-normalizers.py"
+NORMALIZER = ROOT / "commands/file_jobs/workers/result-normalizers.py"
 
 
 def load_normalizer_module() -> Any:

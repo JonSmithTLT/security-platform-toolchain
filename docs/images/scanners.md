@@ -149,8 +149,8 @@ vulnerabilities without a fix. Look at `fixable` in the job report first.
 
 - [Check a build image for fixes](../tasks/vulnerability-check.md) every month
 - [List the packages of an image](../tasks/package-list.md) and compare two builds
-- All settings: [run-secrets](../../images/secrets/README.md),
-  [run-sbom](../../images/sbom/README.md),
-  [run-osv-scanner](../../images/osv-scanner/README.md) and
-  [run-image-scanner](../../images/image-scanner/README.md)
+- All settings: [run-secrets](../../images/scanners/secrets/README.md),
+  [run-sbom](../../images/scanners/sbom/README.md),
+  [run-osv-scanner](../../images/scanners/osv-scanner/README.md) and
+  [run-image-scanner](../../images/scanners/image-scanner/README.md)
 - [The recipe](../../images/scanners/README.md)

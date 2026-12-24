@@ -53,7 +53,7 @@ def test_file_assertion_verdict_and_rows_match_the_worker(tmp_path, second, expe
     cases.write_text("\n".join(map(json.dumps, items)) + "\n", encoding="utf-8")
     old, new = tmp_path / "worker.json", tmp_path / "files"
     worker = subprocess.run(
-        [sys.executable, "-I", "-B", ROOT / "images/eval-runner/eval-runner.py", "--cases", cases,
+        [sys.executable, "-I", "-B", ROOT / "commands/file_jobs/workers/eval-runner.py", "--cases", cases,
          "--results-out", old], cwd=tmp_path, capture_output=True, timeout=20,
     )
     report = run(cases, new, code=int(not expected))

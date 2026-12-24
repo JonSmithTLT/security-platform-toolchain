@@ -126,4 +126,4 @@ other with `"status": "error"` and a `code` and `message`.
 - [Everything about the export](../tasks/ghidra-verbose-export.md) and [which functions use a field](../tasks/ghidra-globals.md)
 - [Research with an agent](../tasks/ghidra-research.md)
 - [Local projects and scripts](../tasks/ghidra-local.md)
-- [The recipe](../../images/ghidra-mcp/README.md), and how to [check a delivered image](../tasks/ghidra-reader.md)
+- [The recipe](../../images/ghidra-reader/README.md), and how to [check a delivered image](../tasks/ghidra-reader.md)

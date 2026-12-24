@@ -102,7 +102,7 @@ docker run --rm --network none --user "$(id -u):$(id -g)" \
 ```
 
 `run-osv-scanner` exits 0 clean, 10 with findings and 20 when it did not
-scan. It reads this fetcher's layout. See its [README](../images/osv-scanner/README.md).
+scan. It reads this fetcher's layout. See its [README](../images/scanners/osv-scanner/README.md).
 
 ## Recommended Sources
 

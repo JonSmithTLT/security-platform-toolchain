@@ -27,7 +27,7 @@ def test_pilot_contract_and_existing_sender_examples():
     components = plan["recipient"]["components"]
     assert {key: row["version"] for key, row in components.items()} == expected
     assert plan["recipient"]["images"] == ["ghidra-reader"]
-    assert plan["sender"]["image_recipes"] == ["images/ghidra-mcp/Dockerfile.reader"]
+    assert plan["sender"]["image_recipes"] == ["images/ghidra-reader/Dockerfile"]
     assert all(row["kind"] == ("image" if key == "ghidra-reader" else "files")
                for key, row in components.items())
     for guide in ("saved-job-components", "source-component"):
@@ -43,15 +43,15 @@ def test_compare_inventory_with_separate_build_test_and_transfer_roles():
     plan = delivery.plan(["saved-jobs", "source-search"])
     old = plan["comparison"]
     assert len(old["make_images"]) == len(set(old["make_images"])) == 4
-    assert set(old["make_images"]) == {p.parent.name for p in ROOT.glob("images/*/Dockerfile")}
+    assert set(old["make_images"]) < {p.parent.name for p in ROOT.glob("images/*/Dockerfile")}
     assert old["make_prerequisites"]["scanners"] == ["tools-base"]
     assert old["make_prerequisites"]["search"] == ["tools-base"]
-    assert old["alternate_recipes"] == ["images/base/Dockerfile.rocky8",
-                                        "images/c-cpp-analysis/Dockerfile.rocky8",
-                                        "images/frontend-browser/Dockerfile.rocky8",
-                                        "images/fuzzing/Dockerfile.rocky8",
-                                        "images/ghidra-mcp/Dockerfile.reader",
-                                        "images/protocol-fuzzing/Dockerfile.rocky8"]
+    assert old["alternate_recipes"] == ["images/ghidra-reader/Dockerfile.base",
+                                        "images/native-rocky8/Dockerfile",
+                                        "images/frontend-browser/Dockerfile",
+                                        "images/qa-native/Dockerfile",
+                                        "images/ghidra-reader/Dockerfile",
+                                        "images/qa-protocol/Dockerfile"]
     assert set(old["release_evidence_tools"]) == {"scanners"}
     assert "make verify-offline" in old["existing_checks"]
     assert plan["sender"]["image_recipes"] == plan["recipient"]["images"] == []
@@ -187,9 +187,9 @@ def test_missing_selected_input_and_recipe_drift(tree):
     assert proc.returncode == 2 and not proc.stderr
     error = json.loads(proc.stdout)["error"]
     assert error["code"] == "MISSING_INPUT" and "commands/saved_jobs.files" in error["message"]
-    (tree / "images/base/Dockerfile.extra").touch()
+    (tree / "images/ghidra-reader/Dockerfile.extra").touch()
     with pytest.raises(delivery.PlanError, match="unlisted"):
         delivery.plan(["source-search"], root=tree)
-    (tree / "images/ghidra-mcp/Dockerfile.reader").unlink()
-    with pytest.raises(delivery.PlanError, match="Dockerfile.reader"):
+    (tree / "images/ghidra-reader/Dockerfile").unlink()
+    with pytest.raises(delivery.PlanError, match="images/ghidra-reader/Dockerfile"):
         delivery.plan(["source-search"], root=tree)

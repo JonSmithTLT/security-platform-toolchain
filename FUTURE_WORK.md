@@ -65,9 +65,8 @@ the release summary and the release screen (`make release-tui`).
 - **Source tracing:** show the impact of a change and the tests it affects,
   rank the sites of a whole counter dump, and read C++. See
   [Trace a C field](docs/tasks/source-trace.md#what-it-cannot-tell-you).
-- **Harness templates:** in [the template folder](images/harness-builder/templates/),
-  `parser-file`, `packet-replay`, `boofuzz-protocol` and `honggfuzz-c` hold
-  only a placeholder. `package-fixture` refuses `afl-c` and `libfuzzer-c`.
+- **Harness templates:** `package-fixture` refuses two of
+  [the templates](images/native-rocky8/templates/), `afl-c` and `libfuzzer-c`.
 - **Ghidra:** check a site's own Ghidra Server and projects, and record how a
   fresh analysis differs from a program that analysts have worked on. See
   [acceptance before switching](docs/contributing/ghidra-reader.md#acceptance-before-switching).

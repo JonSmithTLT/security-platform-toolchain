@@ -18,12 +18,9 @@ on:
       - common/**
       - examples/ghidra-reader/local_session.py
       - examples/qa/native/**
-      - images/base/Dockerfile.rocky8
-      - images/c-cpp-analysis/**
-      - images/fuzzing/**
-      - images/ghidra-mcp/Dockerfile.reader
-      - images/harness-builder/templates/**
-      - images/result-normalizers/result-normalizers.py
+      - images/ghidra-reader/**
+      - images/native-rocky8/**
+      - images/qa-native/**
       - images/search/**
       - images/tools-base/**
       - mcp-servers/**
@@ -69,14 +66,14 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          docker build --pull --file images/c-cpp-analysis/Dockerfile.rocky8 --tag spt-ci/native:check .
-          docker build --pull --file images/fuzzing/Dockerfile.rocky8 --tag spt-ci/qa-native:check .
+          docker build --pull --file images/native-rocky8/Dockerfile --tag spt-ci/native:check .
+          docker build --pull --file images/qa-native/Dockerfile --tag spt-ci/qa-native:check .
           make search REGISTRY=spt-ci TAG=check
           reader="$RUNNER_TEMP/reader"
           mkdir "$reader"
           python3.11 -m commands.ghidra_reader.profile plan > "$reader/plan.json"
           docker pull "$(jq -er .image "$reader/plan.json")" > /dev/null
-          docker build --pull=false --file images/base/Dockerfile.rocky8 --tag localhost/spt-base-rocky8:check .
+          docker build --pull=false --file images/ghidra-reader/Dockerfile.base --tag localhost/spt-base-rocky8:check .
           python3.11 -m commands.ghidra_reader.profile fetch "$reader/assets" > "$reader/fetch.json"
           python3.11 -m commands.ghidra_reader.build --engine docker --base-image localhost/spt-base-rocky8:check \
             "$reader/assets" > "$reader/built.json"

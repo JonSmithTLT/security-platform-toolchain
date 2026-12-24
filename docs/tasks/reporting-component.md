@@ -72,7 +72,7 @@ check_report() {
     [[ ${report##*/} == job-report.json && -f $report && -r $report ]] || return 2
     out=$(mktemp -d "$device/check.XXXXXXXX") || return 2
     echo "$out"
-    "$py" -B -I "$deps/images/schema-validator/schema-validator.py" \
+    "$py" -B -I "$deps/commands/file_jobs/workers/schema-validator.py" \
         --target "$report" --schemas-dir "$deps/schemas" \
         --summary-out "$out/summary.json" --tool-result-out "$out/tool-result.json" || code=$?
     jq -e --arg path "$report" '.validated_count == 1 and .validations[0].path == $path

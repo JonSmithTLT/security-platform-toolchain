@@ -8,10 +8,10 @@ own settings, exit codes and report. They all run offline.
 
 | Command | Tool | Finds | Mount besides `/workspace` and `/artifacts` |
 |---|---|---|---|
-| [`run-secrets`](../secrets/README.md) | Gitleaks | Secrets in a folder and its git history | |
-| [`run-osv-scanner`](../osv-scanner/README.md) | OSV Scanner | Known vulnerabilities in lockfiles | The OSV data at `/osv-db` |
-| [`run-image-scanner`](../image-scanner/README.md) | Grype | Known vulnerabilities in an image or folder | A Grype database at `/grype-db` |
-| [`run-sbom`](../sbom/README.md) | Syft | The packages in an image or folder | |
+| [`run-secrets`](secrets/README.md) | Gitleaks | Secrets in a folder and its git history | |
+| [`run-osv-scanner`](osv-scanner/README.md) | OSV Scanner | Known vulnerabilities in lockfiles | The OSV data at `/osv-db` |
+| [`run-image-scanner`](image-scanner/README.md) | Grype | Known vulnerabilities in an image or folder | A Grype database at `/grype-db` |
+| [`run-sbom`](sbom/README.md) | Syft | The packages in an image or folder | |
 
 Name the command after the image:
 

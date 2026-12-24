@@ -24,11 +24,9 @@ def utc_now() -> str:
 
 
 def detect_wrapper(image_dir: Path) -> Path | None:
-    run_wrappers = sorted(image_dir.glob("run-*.sh"))
-    if run_wrappers:
-        return run_wrappers[0]
-    shell_files = sorted(path for path in image_dir.glob("*.sh") if path.name != "entrypoint.sh")
-    return shell_files[0] if shell_files else None
+    # list-*.sh names the commands of an image that has several.
+    wrappers = sorted(image_dir.glob("run-*.sh")) + sorted(image_dir.glob("list-*.sh"))
+    return wrappers[0] if wrappers else None
 
 
 def parse_env_defaults(wrapper: Path) -> dict[str, str]:
@@ -121,7 +119,6 @@ def main() -> int:
     mcp_examples = load_mcp_examples(ROOT / "examples" / "mcp" / "toolchain.mcp.json")
     tools: list[dict[str, Any]] = []
 
-    # A folder without a Dockerfile holds only workers that file jobs reuse. It is not an image.
     for image_dir in sorted(path.parent for path in (ROOT / "images").glob("*/Dockerfile")):
         wrapper = detect_wrapper(image_dir)
         defaults = parse_env_defaults(wrapper) if wrapper else {}

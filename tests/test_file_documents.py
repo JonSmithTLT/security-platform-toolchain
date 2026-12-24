@@ -82,7 +82,7 @@ def rows(path):
 
 
 def worker(name, *args):
-    subprocess.run([sys.executable, "-I", "-B", ROOT / "images" / name / f"{name}.py", *args],
+    subprocess.run([sys.executable, "-I", "-B", ROOT / "commands/file_jobs/workers" / f"{name}.py", *args],
                    check=True, capture_output=True, timeout=20)
 
 

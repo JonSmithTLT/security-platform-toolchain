@@ -22,7 +22,7 @@ if [[ $phase != receive ]]; then
     base=$(jq -er .image "$work/plan.json")
     docker pull "$base" >/dev/null
     base_tag="localhost/spt-base-rocky8:qualify"
-    docker build --pull=false -f images/base/Dockerfile.rocky8 -t "$base_tag" . >/dev/null
+    docker build --pull=false -f images/ghidra-reader/Dockerfile.base -t "$base_tag" . >/dev/null
     python3.11 -m commands.ghidra_reader.profile fetch "$work/assets" > "$work/fetch.json"
     python3.11 -m commands.ghidra_reader.profile check "$work/assets" > "$work/checked.json"
     echo "Building with networking disabled for build steps"

@@ -123,7 +123,7 @@ cat "$work/plan.json"
 base=$(python3.11 -c 'import json,sys; print(json.load(open(sys.argv[1]))["image"])' "$work/plan.json")
 podman pull "$base"
 base_tag="localhost/spt-base-rocky8:8.10"
-podman build --pull=never -f images/base/Dockerfile.rocky8 -t "$base_tag" .
+podman build --pull=never -f images/ghidra-reader/Dockerfile.base -t "$base_tag" .
 "${reader[@]}" fetch "$work/assets"
 ```
 

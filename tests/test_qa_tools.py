@@ -416,7 +416,7 @@ def test_triage_without_gdb_or_without_a_reproduction(tmp_path, monkeypatch):
 
 
 def test_qa_native_image_ships_the_toolset_gdb_that_triage_looks_for():
-    recipe = (ROOT / "images/fuzzing/Dockerfile.rocky8").read_text(encoding="utf-8")
+    recipe = (ROOT / "images/qa-native/Dockerfile").read_text(encoding="utf-8")
     assert "        gcc-toolset-16-gdb \\" in recipe.splitlines()
     assert "        gdb \\" not in recipe.splitlines()
     assert f"&& ln -s {qa_tools.GDB_CANDIDATES[0].as_posix()} /usr/local/bin/gdb \\" in recipe

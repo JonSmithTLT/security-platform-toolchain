@@ -31,7 +31,7 @@ Or build it, which takes 5 to 15 minutes and needs internet or
 [a local mirror](../tasks/offline-image-maintenance.md):
 
 ```bash
-docker build -f images/c-cpp-analysis/Dockerfile.rocky8 \
+docker build -f images/native-rocky8/Dockerfile \
     -t registry.internal/security-platform/spt-native-rocky8:latest .
 ```
 
@@ -139,4 +139,4 @@ first run with `failing` in place of `debug`. It ends with:
 - [Build with CMake presets](../tasks/native-ci.md), with reports for CI
 - [List the image's packages](../tasks/package-list.md) and [check them for fixes](../tasks/vulnerability-check.md)
 - [A larger sample](../../examples/sample-multimodule-project/README.md) with several modules
-- [The recipe](../../images/c-cpp-analysis/README.md)
+- [The recipe](../../images/native-rocky8/README.md)
