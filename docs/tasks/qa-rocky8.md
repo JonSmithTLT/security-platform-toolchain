@@ -414,12 +414,14 @@ JOB_ID=app-0008 python3.11 commands/qa_protocol_target.py replay \
 
 ### Look at traffic by hand
 
-SPT's own records already have every message of a campaign, without any extra rights. `records --hex` prints them, here those of the failing cases. The other messages are in the `part-*.spr` files below the same folder:
+SPT [records the messages of a campaign](#traffic-records) without any extra rights, unless you turn that off. `records --hex` prints them, here those of the failing cases:
 
 ```bash
 docker run --rm --network=none --user "$(id -u):$(id -g)" -v "$PWD/campaign-1:/job:ro" \
     spt-qa-protocol records --file /job/results/protocol-fuzzing/raw/segments/cases.spr --hex
 ```
+
+Without a failing case there is no `cases.spr`. The messages of the other cases are in the `part-*.spr` files: below the same folder, or with `--state-dir` in `STATE_DIR/segments/`.
 
 To watch any program that runs in a container, start `tcpdump` from this image in the program's network. For a program named `app` on port 9000:
 
@@ -434,9 +436,9 @@ Stop it with Ctrl-C. Leave out `-w /traffic/app.pcap` and add `-nn -A` to see th
 Read the file with `tcpdump`, or take it apart with Scapy:
 
 ```bash
-docker run --rm --network=none -v "$PWD/traffic:/traffic:ro" --entrypoint tcpdump \
+docker run --rm --network=none --user "$(id -u):$(id -g)" -v "$PWD/traffic:/traffic:ro" --entrypoint tcpdump \
     spt-qa-protocol -nn -A -r /traffic/app.pcap
-docker run --rm --network=none -v "$PWD/traffic:/traffic:ro" --entrypoint /opt/spt/venv/bin/python \
+docker run --rm --network=none --user "$(id -u):$(id -g)" -v "$PWD/traffic:/traffic:ro" --entrypoint /opt/spt/venv/bin/python \
     spt-qa-protocol -c 'from scapy.all import rdpcap; [packet.show() for packet in rdpcap("/traffic/app.pcap")]'
 ```
 

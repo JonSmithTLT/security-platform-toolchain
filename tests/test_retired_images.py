@@ -33,9 +33,17 @@ USES = re.compile("|".join((
     rf"\bcompose\b.*\b(?:run|up|build)\b.* {NAME}",       # Compose command
     rf"^\s*\"{NAME}\|",                                   # tool version probe
     rf"\b(?:IMAGES|img in)\b.*(?<![\w-]){NAME}",          # image list
-    # The Ubuntu base. Its name is a common word, so only these forms count.
-    r"spt-base(?![\w-])|images/base/Dockerfile(?!\.)|^base:|^  base:|^[\w-]+:(?: [\w-]+)* base(?: |$)|\b(?:IMAGES|img in)\b.*(?<![\w-])base(?![\w-])",
+    r"spt-base(?![\w-])|images/base/(?:Dockerfile(?!\.)|\*\*)|\$\(image ['\"\\]*base(?![\w-])",  # the Ubuntu base
+    r"(?<![\w-])(?:start|stop)-target(?![\w-])|images/protocol-fuzzing/[\w-]+\.(?:sh|py)|pipelines/protocol-fuzzing\.yaml",
+    r"(?:\bmake|\$\(MAKE\))(?: (?:-\S+|\w+=\S*))* base(?![\w-])",
+    r"\bcompose\b.*\b(?:run|up|build)\b(?: -\S+)* base(?![\w-])",
+    r"\b(?:IMAGES\s*[:+?]?=|(?:img|image) in\b).*(?<![\w-])base(?![\w-])",
 )))
+# "base" is a common word, so a bare one counts only in these two files.
+BASE = {
+    "Makefile": re.compile(r"^\.PHONY:.*(?<![\w-])base(?![\w-])|^base:|^[\w-]+:(?: [\w-]+)* base(?![\w-])"),
+    "docker-compose.yml": re.compile(r"^  base:|^\s*depends_on:.*(?<![\w-])base(?![\w-])|^\s*- ['\"]?base['\"]?\s*$"),
+}
 # These files tell readers of an old version what replaced an image.
 HISTORY = re.compile(r"MIGRATING-1\.0\.md|RELEASE_NOTES_.*\.md")
 # Redirects and the guides of the new jobs may name an old command in a paragraph that calls it retired.
@@ -62,7 +70,8 @@ def uses(path, text):
     for block in blocks:
         if path in REDIRECTS and re.search(r"\b(?:retired|removed)\b", block, re.I):
             continue
-        found += [line.strip() for line in re.sub(r"\\\r?\n\s*", " ", block).splitlines() if USES.search(line)]
+        found += [line.strip() for line in re.sub(r"\\\r?\n\s*", " ", block).splitlines()
+                  if USES.search(line) or (path in BASE and BASE[path].search(line))]
     return found
 
 
@@ -119,6 +128,19 @@ def test_no_tracked_file_builds_or_runs_a_retired_image():
     ("x.sh", "docker build -f images/base/Dockerfile .\n"),
     ("Makefile", "IMAGES := base tools-base\n"),
     ("Makefile", "scanners: base ## Build it\n"),
+    ("Makefile", ".PHONY: base search\n"),
+    ("Makefile", "\t$(MAKE) base\n"),
+    ("README.md", "make TAG=1 base\n"),
+    ("README.md", "docker compose build base\n"),
+    ("README.md", "docker compose run --rm base\n"),
+    ("docker-compose.yml", "    depends_on: [base]\n"),
+    ("docker-compose.yml", "    depends_on:\n      - base\n"),
+    ("examples/x.sh", 'docker run "$(image base)"\n'),
+    ("examples/x.sh", "for image in base search; do\n"),
+    ("ci.yml", "- images/base/**\n"),
+    ("examples/x.sh", "docker run spt start-target\n"),
+    ("ci.yml", "- images/protocol-fuzzing/toy-target.py\n"),
+    ("Makefile", "PLAYBOOKS := examples/pipelines/protocol-fuzzing.yaml\n"),
     ("docker-compose.yml", "services:\n  base:\n    image: x\n"),
     ("Makefile", "symbolic: tools-base ## Build it\n"),
     ("README.md", "docker run --rm registry.internal/spt-semgrep:latest\n"),
@@ -152,6 +174,12 @@ def test_the_check_sees_each_kind_of_use(path, text):
     "docker run spt-qa-protocol run",
     "docker build -t spt-base-rocky8 -f images/base/Dockerfile.rocky8 .",
     "docker run spt-tools-base:latest",
+    "make tools-base",
+    "  base: 4",
+    "Warning: the base is old",
+    "make sure that the base image is current",
+    "It gives the image base, the processor and the counts",
+    "IMAGES are built on a base layer",
     "- images/protocol-fuzzing/Dockerfile.rocky8",
     "results/protocol-fuzzing/normalized/protocol-campaign.json",
     "results/fuzzing/normalized/crashes.json",

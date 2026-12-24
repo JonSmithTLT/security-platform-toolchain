@@ -109,7 +109,7 @@ def comparison(root):
         if name not in MAKE_IMAGES:
             continue
         deps = line.partition("#")[0].split()
-        known = {"base", "tools-base"}
+        known = {"tools-base"}
         if name in prerequisites or set(deps) - known:
             raise PlanError("INVENTORY_DRIFT", f"Review the single literal {name} rule in Makefile.")
         prerequisites[name] = deps

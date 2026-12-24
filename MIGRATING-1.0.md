@@ -388,8 +388,7 @@ fields need a change:
 
 The example pipeline `fuzz-crash-replay.yaml` is removed. Use
 [qa-native-rocky8.yaml](examples/pipelines/qa-native-rocky8.yaml), which
-fuzzes, triages, replays and removes duplicates. `protocol-fuzzing.yaml` no
-longer has a triage step. The `--smoke` names `fuzz-afl`, `fuzz-libfuzzer`,
+fuzzes, triages, replays and removes duplicates. The `--smoke` names `fuzz-afl`, `fuzz-libfuzzer`,
 `crash-triage`, `replay-runner` and `corpus-tools` of `"${jobs[@]}" validate`
 are removed.
 
@@ -449,12 +448,13 @@ docker build -t spt-qa-protocol -f images/protocol-fuzzing/Dockerfile.rocky8 .
 | `run-protocol-fuzzing` with its built-in target | `run --builtin-benign` |
 | `run-protocol-fuzzing` or `run-boofuzz`, with `BOOFUZZ_SCRIPT` | `run --campaign FILE`. The script needs a [new form](docs/tasks/qa-rocky8.md#campaign-scripts) |
 | `start-target` and `stop-target`, with `TARGET_START_CMD` | `run --target-script FILE` for a Python target. For any other, [`qa_protocol_target.py run`](docs/tasks/qa-rocky8.md#a-target-in-its-own-container) starts it in its own container and restarts it after a crash |
-| `PROTOCOL_TARGET_HOST`, `PROTOCOL_TARGET_PORT` | `--host`, `--port` |
-| `capture-pcap`, with `PCAP_TIMEOUT` | `run --pcap`, for the whole campaign. It needs `--user 0:0`. As its own user the old image captured nothing either. SPT also [records every message](docs/tasks/qa-rocky8.md#look-at-traffic-by-hand) without it |
-| `replay-boofuzz-case FILE` | `qa_protocol_target.py replay`, which sends a finding's messages to a fresh target and says whether it fails again |
+| `PROTOCOL_TARGET_HOST`, `PROTOCOL_TARGET_PORT`, `PROTOCOL_NAME` | `--host`, `--port`, `--protocol`. A host other than loopback also needs `--allow-non-loopback` |
+| `capture-pcap`, with `PCAP_TIMEOUT` | `run --pcap`, for the whole campaign. It needs `--user 0:0`. As its own user the old image captured nothing either. `qa_protocol_target.py` refuses `--pcap`: [capture beside it](docs/tasks/qa-rocky8.md#look-at-traffic-by-hand). SPT also records the messages without a capture |
+| `replay-boofuzz-case FILE` | `qa_protocol_target.py replay`, for a campaign whose target ran in its own container. It sends a finding's messages to a fresh target and says whether it fails again. To send one file: `socat -t 2 - TCP:HOST:PORT < FILE` |
 | `emit-protocol-report` | None. `run` writes the report |
 | `tshark` | None. [`tcpdump` and Scapy](docs/tasks/qa-rocky8.md#look-at-traffic-by-hand) are in the image. Open captures in Wireshark on another machine |
 | `nc` | `socat` |
+| `ps`, `ss`, `ip`, `killall`, `git`, `jq`, `wget`, `unzip` | None in this image |
 
 What changes:
 
@@ -465,6 +465,8 @@ What changes:
 - Failed cases are findings in `tool-result.json` and in a SARIF file. The
   old report only counted them and left `findings` empty.
 - `"${jobs[@]}" validate --smoke` no longer accepts `protocol-fuzzing`.
+- The example pipeline `protocol-fuzzing.yaml` is removed. Use
+  [qa-protocol-rocky8.yaml](examples/pipelines/qa-protocol-rocky8.yaml).
 
 ## The Ubuntu base image
 
@@ -473,7 +475,8 @@ image of your own that builds on it can use `spt-tools-base`, on Rocky
 Linux 8.10, which has the same shared scripts, user and entrypoint:
 
 - Install packages with `dnf`, not `apt-get`.
-- `wget` and `unzip` are not installed.
+- `wget`, `unzip`, `perl`, `ps`, `diff`, `which`, `openssl` and the command
+  `pip` are not installed. `pip3` is.
 - The settings `DEBIAN_FRONTEND` and `PIP_BREAK_SYSTEM_PACKAGES` are gone.
 - `make base` and the Compose service `base` are gone. Use `tools-base`, and
   `TOOLS_BASE_IMAGE` in place of `BASE_IMAGE` for `make`.

@@ -54,4 +54,4 @@ def test_the_scanners_image_builds_and_qualifies_on_the_tools_base():
     script = (ROOT / ".github/ci/qualify-scanners.sh").read_text(encoding="utf-8")
     assert '-f "$stage/images/tools-base/Dockerfile" -t "$base"' in script and "images/base/" not in script
     workflow = (ROOT / ".github/workflows/scanners-qualification.yml").read_text(encoding="utf-8")
-    assert "      - images/tools-base/**\n" in workflow and "images/base/**" not in workflow
+    assert "      - images/tools-base/**\n" in workflow
