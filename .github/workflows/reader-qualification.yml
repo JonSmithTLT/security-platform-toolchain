@@ -7,9 +7,11 @@ on:
   workflow_dispatch:
   pull_request:
     paths:
+      - .dockerignore
       - .gitattributes
       - .github/workflows/reader-qualification.yml
       - .github/ci/qualify-reader.sh
+      - .github/ci/qualify-reader-globals.sh
       - .github/ci/qualify-reader-server.sh
       - catalog/versions/ghidra-reader.json
       - commands/ghidra_reader/**
@@ -36,6 +38,7 @@ on:
       - images/base/Dockerfile.rocky8
       - mcp-servers/compose.yml
       - scripts/check_shared_reader.py
+      - scripts/check_stdio_reader.py
       - images/ghidra-mcp/Dockerfile.reader
       - requirements/ghidra/cp311/**
       - schemas/artifact-manifest.schema.json
