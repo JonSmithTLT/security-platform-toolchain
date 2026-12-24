@@ -496,6 +496,7 @@ def clock_text(seconds: float) -> str:
     return f"{hours}:{minutes:02d}:{rest:02d}" if hours else f"{minutes}:{rest:02d}"
 
 
+STREAM_ORDER_SECONDS = 0.2  # Docker copies stdout and stderr each by itself, so what comes second must wait a little
 STOPPING = "\nStopping, and saving the results.\n"
 
 
@@ -955,19 +956,24 @@ def _files_section(root: str, files: Sequence[tuple[str, str]]) -> list[str]:
     return ["", f"## Files, in {root} of the output folder", "", *(f"- {name.ljust(width)}  {text}" for name, text in files)]
 
 
-def print_result(report: dict[str, Any], summary: Path, log: str, *, as_json: bool) -> None:
-    """End a job on stdout: with its summary, the file that the job wrote, or with job-report.json for a program."""
-    if as_json:
-        print(json.dumps(report))
-        return
+def print_result(report: dict[str, Any], summary: Path, log: str) -> None:
+    """End a job. A person gets the summary, the file that the job wrote. A program that reads stdout gets
+    job-report.json there, as one line. If stdout is no terminal, nobody knows who reads it: then the summary goes to
+    stderr, after the line, so that it is the last thing on a screen that shows both."""
+    if sys.stdout.isatty():
+        stream = sys.stdout
+    else:
+        print(json.dumps(report), flush=True)
+        stream = sys.stderr
+        time.sleep(STREAM_ORDER_SECONDS)
     if summary.is_file():
-        print(shown_text(summary.read_text(encoding="utf-8")))
+        say(shown_text(summary.read_text(encoding="utf-8")), stream)
     if report["status"] == "error":
         code = f"{report['error_code']}: " if report.get("error_code") else ""
-        print(f"The job failed. {code}{report.get('message', '')}\nThe log is {log} in the output folder.")
+        say(f"The job failed. {code}{report.get('message', '')}\nThe log is {log} in the output folder.", stream)
     elif report["status"] == "failure":
         because = f", because {report['failure_means']}" if report.get("failure_means") else f": {report.get('message', '')}"
-        print(f"The job did all its work. Its exit code is {report['exit_code']}{because}.")
+        say(f"The job did all its work. Its exit code is {report['exit_code']}{because}.", stream)
 
 
 def _runtime_errors(report: dict[str, Any]) -> tuple[int | None, list[dict[str, Any]]]:

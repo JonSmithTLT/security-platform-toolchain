@@ -57,20 +57,23 @@ def test_progress_goes_on_when_the_heartbeat_file_or_the_reader_fails(tmp_path, 
     progress.line(99.0, "nobody reads this")
 
 
-def test_a_campaign_says_what_it_does_and_ends_with_its_summary(tmp_path, job, capsys):  # noqa: F811
+def test_a_campaign_says_what_it_does_and_ends_with_its_summary(tmp_path, job, monkeypatch, capsys):  # noqa: F811
     target = _fuzzer(tmp_path, "T", LOGS["fuzz/HOF"], extra='printf A > "${prefix}crash-abc"; exit 77')
     words = ["fuzz", "--engine", "libfuzzer", "--target", target, "--timeout", "90", "--allow-default-seed"]
     code, out, _result = job("fuzz-1", *words)
     said = capsys.readouterr()
     assert code == 0 and said.err.startswith(f"Fuzzing {target} with libFuzzer for 1:30. Ctrl+C ends it early")
     summary = (out / "results/fuzzing/reports/fuzz-summary.md").read_text(encoding="utf-8")
-    assert said.out == summary + "\n" and "{" not in summary
+    # A program that reads stdout gets the report there, as always. The summary comes last, on stderr.
+    assert json.loads(said.out) == json.loads((out / "job-report.json").read_text(encoding="utf-8"))
+    assert said.err.endswith("\n" + summary + "\n") and "{" not in summary
     assert "## Different bugs: 1" in summary and "| campaign_bugs.h:48 | spt_heap_overflow < " in summary
     assert "raw/libfuzzer.log" in summary and "evidence/crashes" in summary and "evidence/hangs" not in summary
     assert "not known" not in summary and "Stopped early" not in summary
-    # A program can still have the report itself.
-    code, out, _result = job("fuzz-2", *words, "--json")
-    assert json.loads(capsys.readouterr().out) == json.loads((out / "job-report.json").read_text(encoding="utf-8"))
+    # On a terminal there is only the summary.
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
+    code, out, _result = job("fuzz-2", *words)
+    assert capsys.readouterr().out == (out / "results/fuzzing/reports/fuzz-summary.md").read_text(encoding="utf-8") + "\n"
 
 
 def test_a_stopped_campaign_says_who_stopped_it(tmp_path, job, capsys):  # noqa: F811
@@ -79,13 +82,13 @@ def test_a_stopped_campaign_says_who_stopped_it(tmp_path, job, capsys):  # noqa:
         "fuzz-1", "fuzz", "--engine", "libfuzzer", "--target", target, "--timeout", "60", "--allow-default-seed")
     said = capsys.readouterr()
     assert code == 0 and _normalized(out, "fuzz-campaign.json")["stop_reason"] == "crash_found"
-    assert "- **Stopped early:** by Ctrl+C or a stop signal, after " in said.out and " of 60 s\n" in said.out
+    assert "- **Stopped early:** by Ctrl+C or a stop signal, after " in said.err and " of 60 s\n" in said.err
 
 
 def test_a_failed_job_says_why_and_where_its_log_is(tmp_path, job, capsys):  # noqa: F811
     code, _out, _result = job("fuzz-1", "fuzz", "--engine", "libfuzzer", "--target", "missing", "--allow-default-seed")
-    said = capsys.readouterr().out
-    assert code == 1 and said.startswith("The job failed. TARGET_MISSING: ") and "logs/fuzzing.log" in said
+    said = capsys.readouterr().err
+    assert code == 1 and "\nThe job failed. TARGET_MISSING: " in said and "logs/fuzzing.log" in said
 
 
 # ---------------------------------------------------------------------------
@@ -99,12 +102,12 @@ def test_a_replay_lists_the_different_bugs_with_the_most_frequent_first(tmp_path
     code, _out, _result = job("replay-1", "replay", "--target", "app", "--cases", "cases")
     said = capsys.readouterr()
     assert code == 1 and said.err.startswith("Replaying 4 inputs on app, each for at most 15 s.")
-    assert "- Crashed again: 3\n- Did not crash this time: 1 (this is no proof" in said.out
-    rows = [line for line in said.out.splitlines() if line.startswith("| ")]
+    assert "- Crashed again: 3\n- Did not crash this time: 1 (this is no proof" in said.err
+    rows = [line for line in said.err.splitlines() if line.startswith("| ")]
     assert [row.split("|")[1].strip() for row in rows] == ["Times", "-----", "2", "1"]
     assert len({len(row) for row in rows}) == 1
-    assert "Did not finish" not in said.out and "baseline" not in said.out
-    assert said.out.endswith("Its exit code is 1, because an input still crashes the target.\n")
+    assert "Did not finish" not in said.err and "baseline" not in said.err
+    assert said.err.endswith("Its exit code is 1, because an input still crashes the target.\n")
 
 
 def test_rows_with_one_place_can_be_one_bug():
@@ -124,7 +127,7 @@ def test_a_stopped_replay_keeps_what_it_has_and_is_no_success(tmp_path, job, cap
     for name in "abc":
         (tmp_path / "cases" / name).write_text(name, encoding="utf-8")
     code, out, _result = job("replay-1", "replay", "--target", "app", "--cases", "cases")
-    replay, said = _normalized(out, "replay-result.json"), capsys.readouterr().out
+    replay, said = _normalized(out, "replay-result.json"), capsys.readouterr().err
     assert (code, replay["cancelled"], replay["case_count"], replay["status"]) == (1, True, 1, "not_reproduced")
     assert "after 1 of 3 inputs" in said and "because not every input ran to its end" in said
 
@@ -157,7 +160,7 @@ def test_the_message_of_a_stopped_job_cannot_break_it(monkeypatch):
 def test_a_log_that_nobody_understands_ends_with_words_and_no_traceback(tmp_path, job, capsys):  # noqa: F811
     (tmp_path / "empty.log").write_bytes(b"")
     code, _out, _result = job("triage-1", "triage-log", "--log", "empty.log")
-    said = capsys.readouterr().out
+    said = capsys.readouterr().err
     assert code == 1 and "The job did all its work. Its exit code is 1: triage" in said
 
 
@@ -169,8 +172,8 @@ def test_crashes_without_a_report_are_not_counted_as_different_bugs():
 
 def test_a_log_cannot_send_commands_to_the_terminal(tmp_path, capsys):
     (tmp_path / "summary.md").write_text("a\x1b]0;x\x07b\n\tc\u009bd\n", encoding="utf-8")
-    qa_tools.print_result({"status": "success"}, tmp_path / "summary.md", "", as_json=False)
-    assert capsys.readouterr().out == "a?]0;x?b\n\tc?d\n\n"
+    qa_tools.print_result({"status": "success"}, tmp_path / "summary.md", "")
+    assert capsys.readouterr().err == "a?]0;x?b\n\tc?d\n\n"
     assert qa_tools.markdown_table(("A",), [("x\x1b\ny",)])[-1] == "| x? y |"
 
 

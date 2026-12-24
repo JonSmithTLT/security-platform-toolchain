@@ -42,8 +42,7 @@ PACKAGE_HELP = (
     "A fuzz package made by spt-fuzz-package on the build side, instead of a target path. Its files are checked "
     "against its manifest before the target runs, with the shared libraries of the package"
 )
-JSON_HELP = "End with the report of the job as one line of JSON, for a program, and not with the summary"
-# The file that a job ends with on stdout.
+# The file that a job ends with.
 SUMMARIES = {"fuzz": "fuzz-summary.md", "triage-log": "triage.md", "replay": "replay-summary.md", "fixtures": "corpus-summary.md"}
 
 
@@ -147,8 +146,6 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
             help="A target with AddressSanitizer that asks for more memory than this at once ends there, and that is "
                  "reported (default: %(default)s). 0 is no limit",
         )
-    for command in (fuzz, triage, replay, fix):
-        command.add_argument("--json", action="store_true", help=JSON_HELP)
 
     args = parser.parse_args(argv)
     args.job_id = os.environ.get("JOB_ID", "").strip()
@@ -514,7 +511,7 @@ def _run_job(args: argparse.Namespace) -> int:
         signal.signal(signal.SIGINT, prev_sigint)
 
     qa_tools.print_result(
-        report, report_dir / SUMMARIES[args.command], f"logs/{tool_name}.log", as_json=args.json
+        report, report_dir / SUMMARIES[args.command], f"logs/{tool_name}.log"
     )
     return int(report["exit_code"])
 

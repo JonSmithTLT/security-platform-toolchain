@@ -58,7 +58,9 @@ For a real project, compile the target on the build side and pass it with `--pac
 
 A job says on stderr what it starts and how long that takes. While it fuzzes or replays, it prints a line every 5 seconds in the first minute, then every 30 seconds, and after an hour every 5 minutes. Ctrl+C or `SIGTERM` ends it early and keeps the results, and the summary then says so. A replay first finishes the input that runs.
 
-At the end the job prints its summary on stdout, which is also in `reports/` below its results folder. The summary names the different bugs with their place and where the files are. A program that wants `job-report.json` on stdout passes `--json`. Nothing else there changes, and the file is always written.
+At the end the job prints its summary, which is also in `reports/` below its results folder. The summary names the different bugs with their place and where the files are.
+
+A program can read `job-report.json` from stdout, as one line. If stdout is no terminal, the job prints that line there, and then the summary on stderr. With `docker run -t` stdout is a terminal, and there is only the summary. `job-report.json` is written in both cases.
 
 The summary of a campaign does not repeat what an engine can never tell:
 
