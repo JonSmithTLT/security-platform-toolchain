@@ -1,6 +1,7 @@
-"""Index the finished Ghidra exports of one folder, one after another.
+"""Index finished Ghidra exports, Git repositories and documents, one after another.
 
-Each export is one job, named after its manifest. So a repeated request gives
+Each export is one job, named after its manifest, and so is each commit of a
+repository and each state of the documents folder. So a repeated request gives
 the same job and does no work twice. Jobs are kept in their own small file,
 because an import can hold the index for minutes.
 """
@@ -16,7 +17,7 @@ import time
 import traceback
 from pathlib import Path
 
-from commands import search_index
+from commands import search_files, search_index
 from commands.search_index import Problem, require
 
 
@@ -29,11 +30,12 @@ PAUSE = 15
 # keep the others waiting.
 ATTEMPTS = 3
 RETRY_SECONDS = 300
+VERSION = 2
 TABLE = """CREATE TABLE IF NOT EXISTS job (
-    id TEXT PRIMARY KEY, export TEXT NOT NULL, program TEXT, revision INTEGER, exported TEXT NOT NULL, state TEXT NOT NULL,
+    id TEXT PRIMARY KEY, type TEXT NOT NULL, source TEXT NOT NULL, collection TEXT, revision INTEGER, exported TEXT NOT NULL, state TEXT NOT NULL,
     done INTEGER NOT NULL, total INTEGER NOT NULL, result TEXT, error TEXT, updated TEXT NOT NULL,
     attempts INTEGER NOT NULL DEFAULT 0)"""
-COLUMNS = ("id", "export", "program", "revision", "exported", "state", "done", "total", "result", "error", "updated", "attempts")
+COLUMNS = ("id", "type", "source", "collection", "revision", "exported", "state", "done", "total", "result", "error", "updated", "attempts")
 
 
 @contextlib.contextmanager
@@ -43,6 +45,11 @@ def _opened(index):
     try:
         db = sqlite3.connect(path, timeout=10, isolation_level=None)
         path.chmod(0o600)
+        if db.execute("PRAGMA user_version").fetchone()[0] != VERSION:
+            with search_index.transaction(db):
+                # An older list has other columns. The folders say what there is to do.
+                db.execute("DROP TABLE IF EXISTS job")
+                db.execute(f"PRAGMA user_version = {VERSION}")
         db.execute(TABLE)
         db.execute("CREATE TABLE IF NOT EXISTS belongs (identity TEXT NOT NULL, generation INTEGER NOT NULL)")
         yield db
@@ -135,12 +142,25 @@ def submit(index, root, export, *, again=True):
         else:
             # Asked for by name, an export comes back after its program was removed.
             wanted = not old or again and (old[0] == "done" and not _indexed(index, "manifest", digest)
-                                           or old[0] == "skipped" and not _indexed(index, "name", details["program"]))
+                                           or old[0] == "skipped" and not _indexed(index, "name", details["collection"]))
         if wanted:
             db.execute(f"REPLACE INTO job VALUES ({', '.join('?' * len(COLUMNS))})",
-                       (digest, str(folder.relative_to(root)), details["program"], details["revision"], details["exported"],
+                       (digest, "program", str(folder.relative_to(root)), details["collection"], details["revision"], details["exported"],
                         "queued", 0, sum(details["records"].values()), None, None, _now(), attempts))
         return _shown(db.execute("SELECT * FROM job WHERE id = ?", (digest,)).fetchone())
+
+
+def _offer(index, source):
+    """Queue a repository or the documents folder, unless the index has it as it is now."""
+    with _opened(index) as db, search_index.transaction(db):
+        # Only the latest state of it counts.
+        db.execute("DELETE FROM job WHERE type = ? AND source = ? AND id != ? AND state != 'running'", (source.type, source.name, source.digest))
+        old = db.execute("SELECT state, attempts, updated FROM job WHERE id = ?", (source.digest,)).fetchone()
+        retry = old and old[0] == "failed" and old[1] < ATTEMPTS and old[2] < _now(-RETRY_SECONDS)
+        if not old and not _indexed(index, "manifest", source.digest) or retry:
+            db.execute(f"REPLACE INTO job VALUES ({', '.join('?' * len(COLUMNS))})",
+                       (source.digest, source.type, source.name, source.name, None, _now(), "queued", 0, 0, None, None, _now(),
+                        old[1] if old else 0))
 
 
 def _indexed(index, column, value):
@@ -179,7 +199,7 @@ def scan(index, root):
             submit(index, root, os.path.relpath(folder, root), again=False)
     # A failure of an export that is gone, or that was made again, is of no use to anyone.
     with _opened(index) as db:
-        for number, export in db.execute("SELECT id, export FROM job WHERE state = 'failed'").fetchall():
+        for number, export in db.execute("SELECT id, source FROM job WHERE state = 'failed' AND type = 'program'").fetchall():
             now = None
             with contextlib.suppress(Exception):
                 now = _describe(root / export)[1]
@@ -191,6 +211,45 @@ def crashed(index):
     """Count that the process ended in the middle of an import. A normal stop of the server does not count."""
     with _opened(index) as db:
         db.execute("UPDATE job SET attempts = attempts + 1, state = 'queued' WHERE state = 'running'")
+
+
+def look(index, projects=None, documents=None):
+    """Queue what is new in the repositories and the documents, and take out what is gone.
+
+    A checkout that cannot be read for now stays in the index.
+    """
+    if projects is None and documents is None:
+        return
+    sources, skipped = search_files.found(projects, documents)
+    for source in sources:
+        _offer(index, source)
+    kept = {type_: {source.name for source in sources if source.type == type_} for type_ in ("repository", "documents")}
+    kept["repository"] |= {row["folder"] for row in skipped or ()}
+    # An empty projects folder is more likely a drive that is missing.
+    known = {"repository": projects is not None and skipped is not None and kept["repository"],
+             "documents": documents is not None and Path(documents).is_dir()}
+    for row in search_index.collections(index):
+        if known.get(row["type"]) and row["collection"] not in kept[row["type"]]:
+            search_index.remove(index, row["collection"])
+    with _opened(index) as db:
+        for number, type_, name in db.execute("SELECT id, type, source FROM job WHERE type != 'program'").fetchall():
+            if known[type_] and name not in kept[type_]:
+                db.execute("DELETE FROM job WHERE id = ?", (number,))
+
+
+def _import(index, root, projects, documents, number, type_, source, progress):
+    """Do the work of one job."""
+    if type_ == "program":
+        folder = Path(root) / source
+        require(folder.is_dir(), "EXPORT_UNKNOWN")
+        # The folder can hold another export by now. That one has a job of its own.
+        require(search_index.read_manifest(folder)[1] == number, "EXPORT_INVALID")
+        return search_index.add(index, folder, progress)
+    for found in search_files.found(projects, documents)[0]:
+        if (found.type, found.name) == (type_, source) and found.digest == number:
+            listed, details = found.list()
+            return search_index.add_files(index, details, number, listed, found.read, progress)
+    raise Problem("SOURCE_CHANGED")
 
 
 def settle(index):
@@ -207,14 +266,14 @@ def settle(index):
             jobs_.execute("INSERT INTO belongs VALUES (?, ?)", (identity, generation))
 
 
-def work(index, root):
-    """Run the queued jobs until none is left. Of two revisions the later one goes first, and the other is skipped."""
+def work(index, root, projects=None, documents=None):
+    """Run the queued jobs until none is left, repositories and documents first. Of two revisions the later one goes first, and the other is skipped."""
     ran = []
     looked = time.monotonic()
     while True:
         with _opened(index) as db:
-            row = db.execute("SELECT id, export, attempts FROM job WHERE state IN ('queued', 'running') "
-                             "ORDER BY revision DESC, exported DESC, id LIMIT 1").fetchone()
+            row = db.execute("SELECT id, source, attempts, type FROM job WHERE state IN ('queued', 'running') "
+                             "ORDER BY type = 'program', revision DESC, exported DESC, id LIMIT 1").fetchone()
             if not row:
                 return ran
 
@@ -237,13 +296,13 @@ def work(index, root):
                 continue
             note(state="running", done=0)
             try:
-                folder = Path(root) / row[1]
-                require(folder.is_dir(), "EXPORT_UNKNOWN")
-                # The folder can hold another export by now. That one has a job of its own.
-                require(search_index.read_manifest(folder)[1] == row[0], "EXPORT_INVALID")
-                result = search_index.add(index, folder, progress)
-                note(state="done", done=result["added"] + result["updated"] + result["kept"], result=json.dumps(result))
+                result = _import(index, root, projects, documents, row[0], row[3], row[1], progress)
+                note(state="done", done=result["added"] + result.get("updated", 0) + result["kept"], result=json.dumps(result))
             except Problem as exc:
+                if exc.code == "SOURCE_CHANGED":
+                    # The next look finds what is there now.
+                    db.execute("DELETE FROM job WHERE id = ?", row[:1])
+                    continue
                 note(state="skipped" if exc.code == "EXPORT_OLDER" else "failed", error=exc.code, attempts=row[2] + 1)
             except Exception:
                 traceback.print_exc()
@@ -251,17 +310,20 @@ def work(index, root):
         ran.append(row[0])
 
 
-def watch(index, root, pause=PAUSE):
-    """Index what appears in the folder, for as long as the process that started this one lives."""
-    parent = os.getppid()
+def watch(index, root, pause=PAUSE, projects=None, documents=None, parent=None):
+    """Index what appears in the folders, for as long as the process that started this one lives."""
+    # The parent can be gone before this line, so it gives its number.
+    parent = parent or os.getppid()
     # A job that a stop cut off waits again. Only the one that really runs may then be blamed for a crash.
     with _opened(index) as db:
         db.execute("UPDATE job SET state = 'queued' WHERE state = 'running'")
     while os.getppid() == parent:
         try:
             settle(index)
+            with contextlib.suppress(Problem):   # The exports go on when the documents cannot be read.
+                look(index, projects, documents)
             scan(index, root)
-            work(index, root)
+            work(index, root, projects, documents)
             settle(index)
         except Exception:
             traceback.print_exc()
