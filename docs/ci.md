@@ -200,7 +200,10 @@ The [MCP server workflow](../.github/workflows/mcp-server-qualification.yml)
 runs on manual dispatch, [nightly](#nightly-qualification) and on pull
 requests that change the [always-running servers](tasks/mcp-servers.md).
 Check **Always-running MCP servers** alongside the required SPT CI gate.
-It builds the [search image](../images/search/README.md), runs the setup, and searches from six clients at once.
+It builds the [search image](../images/search/README.md) and runs the setup. Then it calls every tool that the two
+servers offer, with every argument and every choice for one, and compares the answers with what the samples hold. Each
+tool also gets a wrong question, which it must refuse. A new tool or argument without a question in
+[`every_tool.py`](../scripts/every_tool.py) fails the check. Next it searches from six clients at once.
 Then it kills the server process, freezes it, and restarts Docker. After
 each one a client that stayed open must get the right answer again, and
 nothing but Docker may start the server.

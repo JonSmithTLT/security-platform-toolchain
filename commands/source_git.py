@@ -20,6 +20,16 @@ MAX_TREE = 4 * 1024 * 1024
 MAX_BLOB = 4 * 1024 * 1024
 MAX_BYTES = 32 * 1024 * 1024
 MAX_PATH = 1024
+
+
+class Limits(NamedTuple):
+    """What one commit may hold: entries, bytes of Git's listing, and bytes of files."""
+
+    entries: int = MAX_ENTRIES
+    tree: int = MAX_TREE
+    bytes: int = MAX_BYTES
+
+
 # Longest path that a .git file or a file beside it can hold.
 MAX_LINK = 8 * 1024
 SECONDS = 15
@@ -305,22 +315,23 @@ def _link_above(source, scope, deadline):
     return None
 
 
-def _manifest(source, scope, coverage, deadline, wanted=None, large=None):
+def _manifest(source, scope, coverage, deadline, wanted=None, large=None, limits=None):
     """List the regular files of one commit and of its submodules as (source, path, blob ID, size).
 
     `wanted` tells from a file's name in bytes whether to read it. The others do not count toward the size limits.
     With a list for `large`, a file over the size limit goes there instead of ending the call.
     """
+    limits = limits or Limits(MAX_ENTRIES, MAX_TREE, MAX_BYTES)
     with _view(source.store, source.commit, deadline) as (directory, env):
         args = ["ls-tree", "-r", "-l", "-z", "--full-tree", source.commit, "--", *[scope] * (scope is not None)]
-        listing = _git(directory, env, args, MAX_TREE, deadline).getvalue()
+        listing = _git(directory, env, args, limits.tree, deadline).getvalue()
     skipped = coverage["skipped"]
     if not listing and scope is not None:
         link = _link_above(source, scope, deadline)
         check(link is not None, "PATH_NOT_FOUND")
         coverage["entries"] += 1
-        return _submodule(source, *link, scope[len(link[0]) + 1:], True, coverage, deadline, wanted, large)
-    check(listing.count(b"\0") + coverage["entries"] <= MAX_ENTRIES, "SEARCH_LIMIT")
+        return _submodule(source, *link, scope[len(link[0]) + 1:], True, coverage, deadline, wanted, large, limits)
+    check(listing.count(b"\0") + coverage["entries"] <= limits.entries, "SEARCH_LIMIT")
     # The files of this repository count first, so that a large submodule never takes their place.
     parts = []
     links = []
@@ -348,10 +359,10 @@ def _manifest(source, scope, coverage, deadline, wanted=None, large=None):
             large.append(path)
             continue
         coverage["bytes"] += count
-        check(count <= MAX_BLOB and coverage["bytes"] <= MAX_BYTES, "SEARCH_LIMIT")
+        check(count <= MAX_BLOB and coverage["bytes"] <= limits.bytes, "SEARCH_LIMIT")
         parts.append([(source, path, oid, count)])
     for place, raw, oid in links:
-        parts[place] = _submodule(source, raw, oid, None, raw == scope, coverage, deadline, wanted, large)
+        parts[place] = _submodule(source, raw, oid, None, raw == scope, coverage, deadline, wanted, large, limits)
     return [item for part in parts for item in part]
 
 
@@ -363,7 +374,7 @@ def _join(source, raw):
     return path
 
 
-def _submodule(source, raw, oid, scope, asked, coverage, deadline, wanted, large=None):
+def _submodule(source, raw, oid, scope, asked, coverage, deadline, wanted, large=None, limits=None):
     """List the files of a submodule. One that cannot be searched is an error if it was asked for, else skipped.
 
     The caller has counted the link as one entry. The files of the submodule take its place.
@@ -383,7 +394,7 @@ def _submodule(source, raw, oid, scope, asked, coverage, deadline, wanted, large
     inner = _follow(source, raw.decode("utf-8"), commit, deadline)
     if inner is not None:
         try:
-            files = _manifest(inner, scope, trial, deadline, wanted, large)
+            files = _manifest(inner, scope, trial, deadline, wanted, large, limits)
             # Callers hold on to the inner dict, so change it in place.
             coverage["skipped"].update(trial.pop("skipped"))
             coverage.update(trial)
@@ -497,8 +508,16 @@ def blobs(repo, commit, path, coverage, deadline, wanted=None, large=None):
 
     The files of a submodule come at the place of its link in the tree.
     """
-    source = Source(open_store(repo, deadline), commit, "")
-    listed = _manifest(source, path, coverage, deadline, wanted, large)
+    yield from read(listing(repo, commit, path, coverage, deadline, wanted, large), deadline)
+
+
+def listing(repo, commit, path, coverage, deadline, wanted=None, large=None, limits=None):
+    """List the files of a commit and its submodules as (source, path, blob ID, size), without reading them."""
+    return _manifest(Source(open_store(repo, deadline), commit, ""), path, coverage, deadline, wanted, large, limits)
+
+
+def read(listed, deadline):
+    """Read files that listing() gave. They are all held in memory, so give a part of them if they are large."""
     # One batch reads neighbours of one repository, after every tree and size limit has passed.
     for source, group in groupby(listed, key=lambda item: item[0]):
         files = list(group)

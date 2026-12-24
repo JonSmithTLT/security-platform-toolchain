@@ -114,8 +114,8 @@ ALLOW_EGRESS_AUDIT_FINDINGS ?= 0
     lint test test-normalizers test-offline verify-offline \
 	functional-smoke data-bundle-smoke offline-egress-audit \
     release-smoke release-restore comprehensive-smoke release-upload release-summary release-tui release-ledger-summary release-evidence release-provenance release-sign-images release-verify-image-signatures release-attest-images release-sboms-cache-store release-sboms-cache-restore release-sboms-cache-info release-policy-check scan-platform container-structure-test \
-    python-wheel-locks python-wheel-locks-check python-wheelhouse-fetch python-wheelhouse-archive python-wheelhouse-smoke python-wheelhouse-verify python-wheelhouse-plan \
-    frontend-npm-fetch frontend-node-toolchain frontend-browser frontend-npm-smoke frontend-npm-verify frontend-stack-plan \
+    python-wheel-locks python-wheel-locks-check python-wheelhouse-fetch python-wheelhouse-archive python-wheelhouse-smoke python-wheelhouse-verify \
+    frontend-npm-fetch frontend-node-toolchain frontend-browser frontend-npm-smoke frontend-npm-verify \
 	data-fetch data-fetch-quick data-fetch-full data-fetch-grype-db data-bundle data-bundle-sanitized data-bundle-sign data-bundle-verify-signature data-delta-bundle data-verify data-check-freshness data-bundle-cache-store data-bundle-cache-restore data-bundle-cache-info \
 	cve-index-smoke cve-api \
 	tool-catalog \
@@ -124,7 +124,7 @@ ALLOW_EGRESS_AUDIT_FINDINGS ?= 0
 	pipeline-validate pipeline-dry-run pipeline-run-sample pipeline-smoke pipeline-playbooks-validate \
 	platform-handoff-bundle \
     bundle bundle-save testing-pack load-bundle image-list pull-bundle image-bundle-cache-store image-bundle-cache-restore image-bundle-cache-info push push-registry \
-    image-sizes tool-versions-declared tool-versions-installed tool-drift-check backlog-status license-inventory cve-index cve-index-cache-store cve-index-cache-restore cve-index-cache-info \
+    image-sizes tool-versions-declared tool-versions-installed tool-drift-check license-inventory cve-index cve-index-cache-store cve-index-cache-restore cve-index-cache-info \
     artifact-cache-list artifact-cache-size artifact-cache-verify artifact-cache-prune \
     clean clean-bundles clean-artifacts clean-data-sources clean-all-generated \
     $(IMAGES)
@@ -257,9 +257,6 @@ python-wheelhouse-smoke: ## Offline install and import smoke for all wheel group
 python-wheelhouse-verify: ## Compare the fetched wheels with the checksum file of this checkout
 	@bash data-bundles/fetch/fetch-python-wheels.sh --check "$(DATA_DIR)/python-wheels/py312"
 
-python-wheelhouse-plan: ## Show the path of the Python wheelhouse guide
-	@printf 'docs/python-wheelhouse.md\n'
-
 ## ── Frontend Node Toolchain (Node 22 / npm cache) ───────────────────────────
 
 FRONTEND_NPM_DIR = $(DATA_DIR)/frontend-npm/node22
@@ -308,9 +305,6 @@ frontend-npm-verify: ## Match both frontend inputs and verify cache checksums
 	    docker.io/library/busybox \
 	    sh -c "cd /frontend-npm && sha256sum -c -s SHA256SUMS && echo 'frontend npm SHA256SUMS OK'"
 
-frontend-stack-plan: ## Show the frontend stack/toolchain docs
-	@printf 'docs/frontend-node-toolchain.md\n'
-
 ## ── Inspection ──────────────────────────────────────────────────────────────
 
 image-sizes: ## Print a markdown table of virtual image sizes for all built images
@@ -347,9 +341,6 @@ tool-versions-installed: ## Probe installed tool versions from built images
 
 tool-drift-check: ## Fail if installed tool probes fail or declared versions drift
 	@REGISTRY="$(REGISTRY)" TAG="$(TAG)" bash scripts/tool-version-inventory.sh drift-check
-
-backlog-status: ## Compare FUTURE_WORK Tier 1 checkboxes with repo evidence
-	@python3 scripts/backlog-status.py
 
 artifact-cache-list: ## List content-addressed artifact cache entries
 	@python3 scripts/artifact-cache-admin.py --cache-root "$(SPT_ARTIFACT_CACHE)" list
