@@ -62,21 +62,25 @@ Docker can print `Your kernel does not support swap limit capabilities` while
 it starts the servers. This is harmless: the memory limit of the servers then
 does not count swap.
 
-## The skill and the agent that come with it
+## Skills and agents that come with it
 
-The setup also gives each client that it sets up a skill and an agent for
-[questions about compiled programs](ghidra-research.md). They work in all your
-repositories, and need `spt-ghidra` or a full export.
+The setup also installs SPT's skills and agents for you, in each client that it
+sets up. They work in all your repositories.
 
 | | Claude Code | Codex |
 |---|---|---|
-| Skill `spt-reverse-engineer-binary` | `~/.claude/skills` | `~/.agents/skills` |
-| Agent `spt-reverse-engineer` | `~/.claude/agents` | `~/.codex/agents` |
+| Every folder of [`skills/`](../../skills) | `~/.claude/skills` | `~/.agents/skills` |
+| Every file of [`agents/`](../../agents) | `~/.claude/agents` | `~/.codex/agents` |
 
-Claude Code picks the agent by its description. Codex starts it when you ask for
-it by name, or when it reads the skill. Run the setup again to update them. A file
+| Name | For | Needs |
+|---|---|---|
+| Skill `spt-reverse-engineer-binary` and agent `spt-reverse-engineer` | [Questions about compiled programs](ghidra-research.md) | `spt-ghidra` or a full export |
+| Skill `spt-write-protocol-fuzz-campaign` | [Campaign scripts for `qa-protocol`](qa-rocky8.md#campaign-scripts) | The `qa-protocol` image, to run them |
+
+Claude Code picks an agent by its description. Codex starts one when you ask for
+it by name, or when a skill says so. Run the setup again to update them. A file
 that you changed, or that you had before, is left alone, and the setup says so.
-`--no-clients` installs neither.
+`--no-clients` installs none.
 
 For Claude Code on Windows, copy the folders `skills` and `agents` of this checkout
 into `%USERPROFILE%\.claude` yourself.

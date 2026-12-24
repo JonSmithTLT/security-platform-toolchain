@@ -1,7 +1,13 @@
 """SPT's skills and agents, and how the setup installs them for one user."""
 
 import importlib.util
+import json
+import os
 import re
+import socket
+import subprocess
+import sys
+import time
 import tomllib
 from pathlib import Path
 
@@ -71,3 +77,33 @@ def test_a_file_that_was_there_before_the_first_setup_stays(user):
     path.parent.mkdir(parents=True)
     path.write_text("mine")
     assert skills.install(user / "settings", "claude") == [path] and path.read_text() == "mine"
+
+
+def test_the_framed_example_gets_past_the_first_checks(tmp_path):
+    """Runs only where boofuzz is installed. The unit tests of CI do not have it."""
+    pytest.importorskip("boofuzz")
+    example = ROOT / "skills/spt-write-protocol-fuzz-campaign/references"
+    with socket.socket() as free:
+        free.bind(("127.0.0.1", 0))
+        port = str(free.getsockname()[1])
+    server = subprocess.Popen([sys.executable, str(example / "framed_server.py"), port], stdout=subprocess.PIPE, text=True)
+    try:
+        for _ in range(50):
+            with socket.socket() as probe:
+                if probe.connect_ex(("127.0.0.1", int(port))) == 0:
+                    break
+            time.sleep(0.1)
+        out = tmp_path / "out"
+        out.mkdir()
+        done = subprocess.run([sys.executable, str(ROOT / "commands/qa_protocol.py"), "run", "--campaign",
+                               str(example / "framed_campaign.py"), "--port", port, "--max-cases", "0", "--timeout", "5",
+                               "--artifacts-dir", str(out), "--workspace", str(tmp_path)],
+                              env=os.environ | {"JOB_ID": "example"}, capture_output=True, text=True)
+        assert done.returncode == 0, done.stdout + done.stderr
+        assert "CAMPAIGN WARNING" not in done.stdout + done.stderr
+    finally:
+        server.terminate()
+        counts = json.loads(server.communicate(timeout=10)[0])
+    # Only a body that is too long for the length field is dropped at the frame. No case has a wrong session number.
+    assert counts["put"] > 20 and counts["bad_session"] == 0
+    assert counts["bad_frame"] < counts["frames"] / 10
