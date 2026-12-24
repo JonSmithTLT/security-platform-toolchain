@@ -57,7 +57,7 @@ changes the Rocky 8 recipe, build context exclusions, example, command,
 report contracts, task guide or qualification checks. Review **Rocky 8
 build and offline tests** alongside the required SPT CI gate when it runs.
 
-The Linux runner builds the opt-in image with network access, saves it,
+The Linux runner builds the image with network access, saves it,
 removes its temporary tag and loads the archive into the same Docker engine.
 It checks the image ID before running the [native CI example](tasks/native-ci.md)
 without network access inside Rocky 8. It then checks [build mode](tasks/native-build.md)

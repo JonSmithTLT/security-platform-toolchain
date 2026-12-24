@@ -133,7 +133,7 @@ built yet is in [Future Work](FUTURE_WORK.md).
 - AFL++ keeps no output of the program, so its crashes have no crash key and
   errors that did not stop the campaign are not counted. Replay the inputs
   against a build with sanitizers to get both.
-- `fixed` in a replay means "did not crash this time". It is no proof that
+- `not_reproduced` in a replay means "did not crash this time". It is no proof that
   the bug is fixed.
 - The conversion of Valgrind text reports uses no crash keys.
 

@@ -322,7 +322,7 @@ fields need a change:
 | `job-report.json` of a replay | `crashes_total`, `crashes_reproduced` | `replay.case_count`, `replay.reproduced_count` |
 | `replay-result.json` | `input` is a path, such as `/crashes/crash-1` | `input` is a name inside `--cases`, such as `crash-1` |
 | `replay-result.json` | `exit_code` of a crash is 128 and the signal, such as 134 | It is the signal with a minus, such as -6 |
-| `replay-result.json` | `status` is `fixed` or `still_repro` | It can also be `mixed` or `environment_error` |
+| `replay-result.json` | `status` is `fixed` or `still_repro` | `fixed` is now `not_reproduced`. It can also be `mixed` or `environment_error` |
 | `crash-triage.json` | `input` and `binary` are paths | They are file names |
 | `evidence/` of a replay | `crash-1` | `0001-crash-1`, numbered by input |
 | `raw/replay-results.json` of a replay | `crash`, `reproduced` | `case`, `status` |
@@ -482,7 +482,7 @@ What changes:
 Rocky Linux 8 image, `ghidra-reader`, does their work with Ghidra 12.2 and
 Java 25. The old images had Ghidra 12.0.4 and Java 21. The
 [testing pack](docs/tasks/testing-pack.md) carries it. Make has no target for
-it: [build it in a few steps](docs/tasks/ghidra-reader.md#build-and-transfer-a-candidate).
+it: `make ghidra-reader` [builds it](docs/tasks/ghidra-reader.md#build-it).
 A copy of an old image that you changed at your site keeps working. SPT no
 longer builds the images that it starts from, so keep those too.
 
@@ -793,9 +793,6 @@ See [structured results](docs/contributing/ghidra-results.md).
 | `read_function`, `calls`, `references`, `find_string` | `0.12.0-dev.1` | Not available | Experimental. They [read and follow code](docs/tasks/ghidra-research.md#read-and-follow-code) |
 | `find_global`, `find_field`, `find_type`, `find_number`, `read_data`, `field_accesses` | `0.12.0-dev.1` | Not available | Experimental. They [find data and follow a field of a global](docs/tasks/ghidra-globals.md) |
 | Local project | `0.10.0-dev.1` | Not available | Experimental, with `mcp --local-project`. It [reads a project on disk](docs/tasks/ghidra-local.md#read-a-local-project-with-an-agent) without a server. `source` then has other keys |
-
-**Later rows go here.** Add a row when a reader change on `main` changes
-these results.
 
 What a caller must do:
 

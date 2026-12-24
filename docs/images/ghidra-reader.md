@@ -31,8 +31,11 @@ From the [testing pack](../tasks/testing-pack.md), in the pack's folder:
 bash spt-pack.sh load ghidra-reader
 ```
 
-Building it takes several steps: see
-[Build and transfer](../tasks/ghidra-reader.md#build-and-transfer-a-candidate).
+Or build it from the repository, with internet and Python 3.11:
+
+```bash
+make ghidra-reader
+```
 
 `docker image ls | grep ghidra-reader` shows it when it is there.
 

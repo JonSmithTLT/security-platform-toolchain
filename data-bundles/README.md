@@ -9,7 +9,7 @@ the script that fills the package cache for the web app build image.
 |---|---|---|---|
 | Grype database | `fetch/fetch-grype-db.sh` | `run-image-scanner` and [the monthly check](../docs/tasks/vulnerability-check.md) | About 244 MB |
 | OSV database | `fetch/fetch-osv-db.sh` | [`run-osv-scanner`](../images/scanners/osv-scanner/README.md) | Depends on the ecosystems |
-| npm packages | `fetch/fetch-frontend-npm-cache.sh` | [The build of `frontend-node-toolchain`](../docs/frontend-node-toolchain.md) | Part of the image |
+| npm packages | `fetch/fetch-frontend-npm-cache.sh` | [The build of `frontend-node-toolchain`](../docs/tasks/frontend-packages.md) | Part of the image |
 
 `fetch/fetch-lib.sh` has what the scripts share: downloads, retries, checksums
 and the cache, with `fetch/artifact-cache.sh`.

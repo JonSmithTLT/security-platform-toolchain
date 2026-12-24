@@ -1,4 +1,4 @@
-# Opt-in Linux x86-64 QA native image (P7: libFuzzer, AFL++ v5.03c, triage-log, replay, fixtures).
+# Linux x86-64 image to fuzz programs (libFuzzer, AFL++ v5.03c, triage-log, replay, fixtures).
 # honggfuzz is deferred on Rocky 8.10; ENGINE_REGISTRY in commands/qa_tools.py preserves room for expansion.
 # Build with the repository root as context.
 # Needs BuildKit (Docker 23 or later) or podman build.

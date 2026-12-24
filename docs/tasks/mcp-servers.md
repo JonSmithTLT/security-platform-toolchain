@@ -150,7 +150,7 @@ more options:
 
 ```bash
 python3.12 mcp-servers/setup.py --projects ~/code \
-  --ghidra ~/.config/spt-ghidra --ghidra-image localhost/spt-ghidra-reader:TAG
+  --ghidra ~/.config/spt-ghidra --ghidra-image registry.internal/security-platform/spt-ghidra-reader:latest
 ```
 
 Give both options again each time that you run the setup. Without them it

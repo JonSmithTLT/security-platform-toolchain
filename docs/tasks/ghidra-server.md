@@ -1,6 +1,6 @@
 # Read one saved program without a desktop
 
-Use the [opt-in reader image](ghidra-reader.md) with a reachable, authorized
+Use the [Ghidra reader image](../images/ghidra-reader.md) with a reachable, authorized
 Ghidra Server. First find the file by browsing, then verify a name or
 annotation saved in that program. Use the shell for individual reads or the
 stdio MCP server to keep two programs open while you work.
@@ -11,7 +11,7 @@ for everything about a program, with its decompiled C, callers and types.
 Without a server, an agent can [read a local
 project](ghidra-local.md#read-a-local-project-with-an-agent).
 
-The pilot targets Linux x86-64, Ghidra 12.2 on both sides, a read-only
+This works on Linux x86-64, with Ghidra 12.2 on both sides, a read-only
 username and password, and a server certificate that is checked. It reads
 the **current saved revision** of one exact path. If revision 4 has been
 replaced by revision 5, asking for 4 fails. A different product version
@@ -41,21 +41,21 @@ The reader neither upgrades the project nor starts automatic analysis.
 {"id":"weather-lab","host":"ghidra.example.invalid","port":13100,"username":"viewer"}
 ```
 
-Use the Bash session from [the reader guide](ghidra-reader.md#start-with-a-transferred-image)
-with `image` set to its verified ID or tag. Set `READER_SETTINGS` to the absolute path of the
+In Bash, set `READER_SETTINGS` to the absolute path of the
 dedicated directory. The `:Z` option relabels it for private use.
 Run readers sequentially or use a separate dedicated settings directory
 for each simultaneous container. Limit network access to the authorized
 service. No Internet service is required at runtime.
 
-Set up the `reader` array and list the repositories. For Docker, replace the
-`--userns` option with `--user "$(id -u):$(id -g)"`.
+Set up the `reader` array and list the repositories. For Podman, see
+[Check the image](ghidra-reader.md#check-the-image).
 
 ```bash
+image=registry.internal/security-platform/spt-ghidra-reader:latest
 settings="${READER_SETTINGS:?Set READER_SETTINGS to the absolute configuration directory}"
 [[ "$settings" == /* && -d "$settings" ]] || exit 1
-reader=(podman run --rm --pull=never --read-only
-  --userns=keep-id:uid=1001,gid=1001 --cap-drop=ALL
+reader=(docker run --rm --pull=never --read-only
+  --user "$(id -u):$(id -g)" --cap-drop=ALL
   --security-opt=no-new-privileges --tmpfs /tmp:rw,exec,nosuid,nodev,size=1g
   -v "$settings:/run/spt:ro,Z")
 "${reader[@]}" "$image" repositories

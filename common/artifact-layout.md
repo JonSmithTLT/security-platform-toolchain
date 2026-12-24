@@ -1,8 +1,8 @@
 # Artifact Layout
 
 Every tool image writes its outputs into a shared `$ARTIFACTS_DIR` volume.
-The layout below is **mandatory** so that platform ingestion, the MCP server,
-and Jenkins post-steps can reliably locate files without per-tool configuration.
+The layout below is **mandatory** so that the file jobs, your CI and any
+program that reads the results find the files without settings for each tool.
 
 ```
 $ARTIFACTS_DIR/                         # e.g. /artifacts  (Docker volume)

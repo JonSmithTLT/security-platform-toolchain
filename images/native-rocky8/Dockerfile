@@ -1,4 +1,4 @@
-# Opt-in Linux x86-64 developer image (Native P6: presets, source analysis, coverage, fixture packaging).
+# Linux x86-64 image to build and check C and C++ (presets, source analysis, coverage, fixture packaging).
 # Build with the repository root as context. Needs BuildKit (Docker 23 or later) or podman build.
 # Without internet: docs/tasks/offline-image-maintenance.md.
 

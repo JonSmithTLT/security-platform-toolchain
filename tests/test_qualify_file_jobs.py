@@ -72,6 +72,8 @@ def test_every_proof_runs(tmp_path, monkeypatch):
     for name in names:
         monkeypatch.setattr(proof, name, lambda run, work, name=name: seen.append(name))
     monkeypatch.setattr(sys, "argv", ["qualify", "--engine", "docker", "--output", str(tmp_path / "out"), "image"])
+    # The program refuses to run as root, and a cloud agent often is root.
+    monkeypatch.setattr(proof.os, "getuid", lambda: 1000)
     proof.main()
     assert seen == names
 

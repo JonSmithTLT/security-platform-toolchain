@@ -1,6 +1,6 @@
 # Load the SPT testing pack
 
-This folder brings SPT to a machine without internet: the images, the
+A testing pack is one folder that brings SPT to a machine without internet: the images, the
 repository with its guides, and what you need to rebuild the build images
 there. It is a first testing build, not a release.
 

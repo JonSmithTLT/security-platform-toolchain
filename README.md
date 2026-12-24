@@ -31,7 +31,8 @@ You need Docker on Linux x86-64, or in WSL on Windows
 checks the files, loads the images and tries each one, all without internet.
 
 **You have internet.** Clone this repository and build only the image that you
-need. Its page has the command.
+need. Its page has the command. `registry.internal` in the names is only a local
+name: there is nothing to pull from.
 
 **You need to move SPT to a machine without internet.**
 [Make a testing pack](docs/tasks/testing-pack.md#make-a-pack), which has all the

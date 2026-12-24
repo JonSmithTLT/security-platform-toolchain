@@ -14,36 +14,12 @@ resume from.
 
 ## Check the reader first
 
-1. Follow [start with a transferred image](ghidra-reader.md#start-with-a-transferred-image)
-   to load the reader and import a local program. Keep that Bash session,
-   `image` and the `local_run` array.
-2. Read the output of the `version` command, which step 3 runs.
-   Candidate `0.1.0-dev.1` added recovery. Candidate `0.2.0-dev.1` added
-   an optional private diagnostic report. Candidate `0.3.0-dev.1` added
-   local batch and analyst modes, and `0.4.0-dev.1` added the experimental
-   [verbose export](ghidra-verbose-export.md). Each of these MINOR changes
-   preserves ordinary exports, progress, receipts and MCP results.
-   Candidate `0.5.0-dev.1` adds a fixed reason and a session marker to
-   errors, an optional private backend log, and `asked_again` and
-   `cut_lists` counts in the diagnostic report. It steps MCP results to
-   `spt.tool-result/2`, a breaking change for MCP callers; see the
+1. Follow [Check the image](ghidra-reader.md#check-the-image) and import its
+   local program. Keep that Bash session, `image` and the `local_run` array.
+2. Read the output of the `version` command, which step 3 runs. Every reader
+   from `0.1.0-dev.1` on can resume. The versions of the reader do not depend on
+   those of MCP or of an export. What changed in each one is in the
    [migration guide](../../MIGRATING-1.0.md#ghidra-reader-results).
-   Candidate `0.6.0-dev.1` pages and widens `struct_layout`, and adds two
-   required keys to its records. That breaks a strict validator of the
-   earlier record; the same guide lists it.
-   Candidate `0.7.0-dev.1` adds the experimental option `mcp --research`.
-   Candidate `0.8.0-dev.1` adds `struct_layout`, four open programs and
-   more Java memory to it, and the option `mcp --heap-mb`. Candidate
-   `0.9.0-dev.1` adds the first three research tools to it. Candidate
-   `0.10.0-dev.1` adds the option `mcp --research --local-project`. Without
-   these options nothing changes. Candidate `0.11.0-dev.1` lets
-   `export-verbose` read a saved program from a server, makes `ca.crt`
-   optional, logs in to servers that never ask for a user name, and says
-   why a login failed. Candidate `0.12.0-dev.1` makes `mcp` the one
-   research server and removes its options `--research` and `--with-data`.
-   Exports and progress events keep their shape. Candidates are
-   independent of MCP versions and export producer versions. Require an approved image and its exact
-   build fingerprint.
 3. Check the declaration without a connection. If the image has no `version`
    command or the check below fails, it cannot resume a read. Use the
    [ordinary export](ghidra-export.md) or a newer image.

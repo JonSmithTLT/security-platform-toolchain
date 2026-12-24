@@ -22,7 +22,7 @@ ones for you. Checks that run in the real images are in
 | `version_currency.py` | Reports pins that are behind. It runs [every week](../docs/dependencies.md) |
 | **Check a machine, an image or this repository** | |
 | `check_runtime_mounts.py` | Shows whether a container can read and write your folders. [Guide](../docs/tasks/linux-container-access.md) |
-| `container-structure-test.py` | Looks for files and settings in the built images: `make container-structure-test` |
+| `container-structure-test.py` | Compares the user, labels and other settings of the built images: `make container-structure-test` |
 | `check_docs.py` | Checks the pages against the [documentation standard](../docs/contributing/documentation.md) |
 | `check_agent_text.py` | Finds [hidden characters](../docs/architecture/repository.md#hidden-text) in the files |
 | **Look at your code** | |

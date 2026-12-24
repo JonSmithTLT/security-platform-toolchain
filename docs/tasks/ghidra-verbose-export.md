@@ -10,7 +10,7 @@ a program's analysis that other tools can read later without Ghidra.
 [Program search](program-search.md) makes such exports searchable for agents
 and dashboards.
 
-This is an **experimental, opt-in** command of the Ghidra reader image.
+This is an **experimental** command of the Ghidra reader image.
 Its format is `spt.ghidra-verbose/1-draft`. It is separate from the
 saved-program listing export, which keeps `spt.export/1-draft`, its
 limits and its verifier unchanged. It connects to a server only when you
