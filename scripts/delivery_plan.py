@@ -13,15 +13,15 @@ ROOT = Path(__file__).resolve().parents[1]
 MAKE_IMAGES = tuple("""
     tools-base frontend-node-toolchain search scanners
 """.split())
-READER = "images/ghidra-mcp/Dockerfile.reader"
-BROWSER = "images/frontend-browser/Dockerfile.rocky8"
+READER = "images/ghidra-reader/Dockerfile"
+BROWSER = "images/frontend-browser/Dockerfile"
 ALTERNATES = (
-    "images/base/Dockerfile.rocky8",
-    "images/c-cpp-analysis/Dockerfile.rocky8",
+    "images/ghidra-reader/Dockerfile.base",
+    "images/native-rocky8/Dockerfile",
     BROWSER,
-    "images/fuzzing/Dockerfile.rocky8",
+    "images/qa-native/Dockerfile",
     READER,
-    "images/protocol-fuzzing/Dockerfile.rocky8",
+    "images/qa-protocol/Dockerfile",
 )
 EVIDENCE = ("scanners",)
 DUTIES = (".github/workflows/ci.yml", "make test", "make verify-offline")
@@ -45,7 +45,7 @@ TASKS = {
         "reporting-component", "Validator, samples, schemas and six reporting wheels", ("venv", "jq"),
         "Accept the valid report and reject the invalid one.",
         ("docs/tasks/saved-job-components.md", "scripts/wheel_profile.py", "requirements/py312/core-python.lock",
-         "images/schema-validator/schema-validator.py"),
+         "commands/file_jobs/workers/schema-validator.py"),
     ),
     "saved-jobs": Task(
         "saved-job-components", "Saved-program client", ("SQLite via Python sqlite3",),
@@ -64,7 +64,7 @@ TASKS = {
         ("jq", "matching Docker or rootless Podman with keep-id:uid=1001,gid=1001", "cc for the sample"),
         "Load explicitly and check the local sample offline. Check saved server access separately.",
         ("scripts/reader_component.py", "catalog/versions/ghidra-reader.json",
-         "commands/ghidra_reader/build.py", "images/base/Dockerfile.rocky8", READER),
+         "commands/ghidra_reader/build.py", "images/ghidra-reader/Dockerfile.base", READER),
     ),
 }
 REQUIRES = {"saved-jobs": {"reporting": 2}}

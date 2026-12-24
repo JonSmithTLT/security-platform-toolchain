@@ -124,7 +124,7 @@ def check_roles(items, verify_version):
     require(len(wheels) == 6, "WRONG_COMPONENT", "Request the verified six-wheel reporting profile.")
     reporting = wheels | {
         "LICENSE", "docs/tasks/reporting-component.md", MANIFEST, "profile/requirements.txt",
-        "images/schema-validator/schema-validator.py", "schemas/job-report.schema.json",
+        "commands/file_jobs/workers/schema-validator.py", "schemas/job-report.schema.json",
         "schemas/tool-result.schema.json", "schemas/artifact-manifest.schema.json",
         "examples/validate-job-report/valid/job-report.json", "examples/validate-job-report/invalid/job-report.json",
     }

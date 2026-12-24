@@ -26,9 +26,9 @@ RECEIVER = "scripts/testing-pack-receive.sh"
 DATA = "needs-approval/vulnerability-data"
 # Name: (Make target or recipe, what it is for).
 IMAGES = {
-    "native-rocky8": ("images/c-cpp-analysis/Dockerfile.rocky8", "Build, test and check C and C++, compile fuzz builds"),
-    "qa-native": ("images/fuzzing/Dockerfile.rocky8", "Fuzz a program with AFL++ or libFuzzer, triage and replay"),
-    "qa-protocol": ("images/protocol-fuzzing/Dockerfile.rocky8", "Fuzz a network protocol"),
+    "native-rocky8": ("images/native-rocky8/Dockerfile", "Build, test and check C and C++, compile fuzz builds"),
+    "qa-native": ("images/qa-native/Dockerfile", "Fuzz a program with AFL++ or libFuzzer, triage and replay"),
+    "qa-protocol": ("images/qa-protocol/Dockerfile", "Fuzz a network protocol"),
     "ghidra-reader": ("reader", "Read and export Ghidra programs"),
     "search": ("make search", "The always-running MCP servers"),
     "scanners": ("make scanners", "Find secrets and known vulnerabilities, list packages"),
@@ -163,7 +163,7 @@ def build_images(version, work, aflpp):
             run("docker", "tag", base, tag(name, version))
         elif how == "reader":
             reader_base, assets = f"localhost/spt-base-rocky8:{version}", work / "reader-assets"
-            run("docker", "build", "--no-cache", "-f", "images/base/Dockerfile.rocky8", "-t", reader_base, ".")
+            run("docker", "build", "--no-cache", "-f", "images/ghidra-reader/Dockerfile.base", "-t", reader_base, ".")
             # The reader's wheels are for Python 3.11, and pip picks them with the Python that runs it.
             run("python3.11", "-B", "-m", "commands.ghidra_reader.profile", "fetch", assets, stdout=subprocess.DEVNULL)
             built = output("python3.11", "-B", "-m", "commands.ghidra_reader.build", "--engine", "docker",

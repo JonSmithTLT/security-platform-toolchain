@@ -62,7 +62,7 @@ distribution.
 
 - `run-osv-scanner` scans offline only, against the OSV database mounted
   at `/osv-db`. It exits 0 clean, 10 with findings and 20 when it did not scan.
-  See its [README](images/osv-scanner/README.md).
+  See its [README](images/scanners/osv-scanner/README.md).
 - An ecosystem missing from the database gives 20, even when the other
   ecosystems were checked.
 - OSV Scanner reads lockfiles and some manifests by name. Files with other
@@ -95,8 +95,8 @@ distribution.
 
 ## Rocky 8 Build Images
 
-- The Rocky 8 recipes (`images/base`, `images/c-cpp-analysis`, `images/fuzzing`
-  and `images/protocol-fuzzing`, file `Dockerfile.rocky8`), the
+- The Rocky 8 recipes (`images/ghidra-reader`, `images/native-rocky8`, `images/qa-native`
+  and `images/qa-protocol`), the
   [base for tool images](images/tools-base/README.md), the
   [frontend image](images/frontend-node-toolchain/README.md), the
   [browser image](images/frontend-browser/README.md) and the

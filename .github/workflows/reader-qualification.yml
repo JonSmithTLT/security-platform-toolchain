@@ -35,11 +35,10 @@ on:
       - examples/ghidra-reader/settings.c
       - examples/ghidra-reader/temperature.c
       - examples/global-struct-fixture/**
-      - images/base/Dockerfile.rocky8
+      - images/ghidra-reader/**
       - mcp-servers/compose.yml
       - scripts/check_shared_reader.py
       - scripts/check_stdio_reader.py
-      - images/ghidra-mcp/Dockerfile.reader
       - requirements/ghidra/cp311/**
       - schemas/artifact-manifest.schema.json
       - schemas/ghidra-global-access.schema.json

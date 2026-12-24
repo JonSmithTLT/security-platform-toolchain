@@ -6,7 +6,7 @@ set -euo pipefail
 if [[ ${1:-} != inside ]]; then
     pack=$(cd "${1:?Give the pack folder}" && pwd)
     here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-    rocky=$(sed -n 's/^ARG ROCKY_IMAGE=//p' "$here/../../images/c-cpp-analysis/Dockerfile.rocky8")
+    rocky=$(sed -n 's/^ARG ROCKY_IMAGE=//p' "$here/../../images/native-rocky8/Dockerfile")
     store=$(docker volume create)
     home=$(docker volume create)
     trap 'docker volume rm "$store" "$home" > /dev/null' EXIT

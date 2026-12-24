@@ -52,6 +52,6 @@ def test_the_scanners_image_builds_and_qualifies_on_the_tools_base():
     service = compose.split("dockerfile: images/scanners/Dockerfile\n", 1)[1].split("\n\n", 1)[0]
     assert "/spt-tools-base:${TAG:-latest}" in service
     script = (ROOT / ".github/ci/qualify-scanners.sh").read_text(encoding="utf-8")
-    assert '-f "$stage/images/tools-base/Dockerfile" -t "$base"' in script and "images/base/" not in script
+    assert '-f "$stage/images/tools-base/Dockerfile" -t "$base"' in script and "images/ghidra-reader/" not in script
     workflow = (ROOT / ".github/workflows/scanners-qualification.yml").read_text(encoding="utf-8")
     assert "      - images/tools-base/**\n" in workflow

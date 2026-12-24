@@ -49,7 +49,7 @@ def execute(args, job):
     raw = job.raw / "eval-results.json"
     try:
         expected = _cases(args.cases)
-        worker = job.run("images/eval-runner/eval-runner.py", f"--cases={target}", "--results-out", str(raw))
+        worker = job.run("commands/file_jobs/workers/eval-runner.py", f"--cases={target}", "--results-out", str(raw))
         if not raw.is_file():
             raise ValueError("Evaluation did not produce results. Check the case files and job log.")
         counts = _counts(json.loads(raw.read_text(encoding="utf-8")), expected, worker.returncode)

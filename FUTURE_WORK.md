@@ -288,10 +288,9 @@ there is a concrete workflow that needs them.
 
 ## Fuzzing And Triage
 
-- Expand the harness templates in `images/harness-builder/templates/`.
+- Expand the harness templates in `images/native-rocky8/templates/`.
   - `afl-c`
   - `libfuzzer-c`
-  - `honggfuzz-c`
   - `parser-file`
   - `packet-replay`
   - `boofuzz-protocol`

@@ -3,7 +3,7 @@
 Use this opt-in image for a clean Ninja build and CTest run from project
 presets. Run from Bash on Linux x86-64 as the receiving user. The default
 bundle and Make targets do not build it: use its
-[recipe](../../images/c-cpp-analysis/Dockerfile.rocky8).
+[recipe](../../images/native-rocky8/Dockerfile).
 
 To run a project's own build script in the mounted project instead, use
 [build mode](native-build.md). It also covers project images and static libraries.
@@ -313,7 +313,7 @@ builder (`DOCKER_BUILDKIT=0`) cannot read its `RUN --mount` lines.
 set -euo pipefail
 engine=podman  # or docker
 image="localhost/spt-native-ci:rocky8-$(date -u +%Y%m%dT%H%M%SZ)"
-"$engine" build --file images/c-cpp-analysis/Dockerfile.rocky8 --tag "$image" .
+"$engine" build --file images/native-rocky8/Dockerfile --tag "$image" .
 delivery=$(mktemp -d)
 mkdir -p "$delivery"/{scripts,examples,docs/tasks}
 cp scripts/{qualify_native,qualify_native_build,check_runtime_mounts}.py "$delivery/scripts/"
@@ -395,4 +395,4 @@ They replace the retired Ubuntu images `c-cpp-analysis`, `coverage-tools` and
   because a host can forbid the `ptrace` call that leak detection needs; `--smoke` sets this
   and also stops on any UBSan report. The `qa-native` image has the
   runtimes, so `qa-native replay --target` can use the extracted binary. The
-  template lives in `images/c-cpp-analysis/templates-rocky8/`.
+  template lives in `images/native-rocky8/templates/`.

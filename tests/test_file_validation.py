@@ -97,7 +97,7 @@ def test_same_files_as_worker_and_same_smoke_receipt(tmp_path):
     evaluate(root, case, job_id)
     before = {path: path.read_bytes() for path in root.rglob("*") if path.is_file()}
     # The retired image ran this worker with these arguments.
-    subprocess.run([sys.executable, ROOT / "images/schema-validator/schema-validator.py", "--target", ".",
+    subprocess.run([sys.executable, ROOT / "commands/file_jobs/workers/schema-validator.py", "--target", ".",
                     "--schemas-dir", ROOT / "schemas", "--summary-out", old,
                     "--tool-result-out", tmp_path / "worker-result.json"], cwd=root, timeout=20, check=True)
     summary = validate(".", new, "--smoke", "eval-runner", cwd=root, job_id=job_id + "-validator")

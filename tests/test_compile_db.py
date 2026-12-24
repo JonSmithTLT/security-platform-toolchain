@@ -23,7 +23,7 @@ NEEDS_BUILD = pytest.mark.skipif(sys.platform != "linux" or not shutil.which("gc
 def library(tmp_path_factory):
     path = tmp_path_factory.mktemp("library") / "record-compile.so"
     subprocess.run(["gcc", "-O2", "-Wall", "-Wextra", "-Werror", "-shared", "-fPIC", "-o", path,
-                    ROOT / "images/c-cpp-analysis/record-compile.c"], check=True)
+                    ROOT / "images/native-rocky8/record-compile.c"], check=True)
     return path
 
 

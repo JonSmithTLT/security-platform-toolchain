@@ -38,7 +38,7 @@ current Rocky packages into both the old and the new image:
 
 ```bash
 native=native-rocky8
-docker build --pull --no-cache -t "$native" -f images/c-cpp-analysis/Dockerfile.rocky8 .
+docker build --pull --no-cache -t "$native" -f images/native-rocky8/Dockerfile .
 cd examples/sample-multimodule-project
 docker build --pull --no-cache -t sample-project-old -f docker/old/Dockerfile docker
 docker build -t sample-project-parts --target parts --build-arg NATIVE_IMAGE="$native" -f docker/new/Dockerfile docker

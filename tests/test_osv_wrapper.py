@@ -196,7 +196,7 @@ def test_the_same_package_in_two_lockfiles_gives_two_findings(scan):
 def test_the_result_normalizer_keeps_the_image_findings(scan):
     proc, _, _ = scan(FAKE_RC="1", FAKE_REPORT=VULN)
     assert proc.returncode == 10
-    normalizers = runpy.run_path(str(ROOT / "images/result-normalizers/result-normalizers.py"))
+    normalizers = runpy.run_path(str(ROOT / "commands/file_jobs/workers/result-normalizers.py"))
     tool, normalized = normalizers["normalize_osv"](scan.out / "results/osv-scanner/raw/osv-scanner.json")
     image = tool_result(scan)
     assert tool == "osv-scanner" and normalized["summary"] == image["summary"]

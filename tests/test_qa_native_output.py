@@ -22,7 +22,7 @@ from test_crash_findings import _cases, _fuzzer, _normalized, job  # noqa: E402,
 from test_crash_report import LOGS  # noqa: E402
 from test_qa_tools import _exe  # noqa: E402
 
-LIMIT_SOURCE = ROOT / "images/fuzzing/malloc-limit.c"
+LIMIT_SOURCE = ROOT / "images/qa-native/malloc-limit.c"
 
 
 # ---------------------------------------------------------------------------
@@ -296,6 +296,6 @@ def test_a_request_over_the_limit_ends_the_program_with_a_report(tmp_path, monke
 
 
 def test_the_image_has_the_library_where_qa_native_looks_for_it():
-    recipe = (ROOT / "images/fuzzing/Dockerfile.rocky8").read_text(encoding="utf-8")
+    recipe = (ROOT / "images/qa-native/Dockerfile").read_text(encoding="utf-8")
     place = qa_tools.MALLOC_LIMIT_LIBRARY.relative_to(ROOT).as_posix()
-    assert f"-o /opt/spt/{place} " in recipe and "images/fuzzing/malloc-limit.c" in recipe
+    assert f"-o /opt/spt/{place} " in recipe and "images/qa-native/malloc-limit.c" in recipe

@@ -54,7 +54,7 @@
         "google/osv-scanner"
       ],
       "prBodyNotes": [
-        "Update `OSV_SCANNER_SHA256` in `images/scanners/Dockerfile` from the release's `osv-scanner_SHA256SUMS` file. The image build fails until it matches. Check that the offline database layout and exit codes in `images/osv-scanner/README.md` still hold."
+        "Update `OSV_SCANNER_SHA256` in `images/scanners/Dockerfile` from the release's `osv-scanner_SHA256SUMS` file. The image build fails until it matches. Check that the offline database layout and exit codes in `images/scanners/osv-scanner/README.md` still hold."
       ]
     },
     {

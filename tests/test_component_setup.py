@@ -81,7 +81,7 @@ def test_component_text_is_identical_in_lf_and_crlf_git_archives(tmp_path):
     """Check tracked sender inputs before adding the verified wheels or generated Git bundle."""
     paths = (
         "LICENSE", "scripts/spt",
-        "docs/tasks/reporting-component.md", "images/schema-validator/schema-validator.py",
+        "docs/tasks/reporting-component.md", "commands/file_jobs/workers/schema-validator.py",
         "schemas/job-report.schema.json", "schemas/tool-result.schema.json", "schemas/artifact-manifest.schema.json",
         "examples/validate-job-report/valid/job-report.json", "examples/validate-job-report/invalid/job-report.json",
         "docs/tasks/source-component.md", "commands/source_git.py", "commands/source_search.py",

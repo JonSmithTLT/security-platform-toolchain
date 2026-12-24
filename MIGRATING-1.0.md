@@ -156,8 +156,8 @@ Ubuntu Playwright image. It has Chromium and Firefox, and no WebKit.
 ## Retired images and their file jobs
 
 These images are no longer built. Make and Compose have no target for
-them. Their Python workers stay in `images/<name>/`, because the file
-jobs run them. `dependency-review` and `re-lightweight` had no separate
+them. Their Python workers are in `commands/file_jobs/workers/`, because the
+file jobs run them. `dependency-review` and `re-lightweight` had no separate
 worker, so their folders are gone.
 
 | v0.1.2 command | 1.0 command | Select in setup |
@@ -293,7 +293,7 @@ does not hold it. Build it on a connected host from the repository root,
 because the build downloads packages and AFL++, and transfer it yourself:
 
 ```bash
-docker build -t spt-qa-native -f images/fuzzing/Dockerfile.rocky8 .
+docker build -t spt-qa-native -f images/qa-native/Dockerfile .
 ```
 
 | v0.1.2 command | 1.0 command |
@@ -440,7 +440,7 @@ bundle does not hold it. Build it on a connected host from the repository
 root and transfer it yourself:
 
 ```bash
-docker build -t spt-qa-protocol -f images/protocol-fuzzing/Dockerfile.rocky8 .
+docker build -t spt-qa-protocol -f images/qa-protocol/Dockerfile .
 ```
 
 | v0.1.2 command in `spt-protocol-fuzzing` | 1.0 command |
@@ -490,7 +490,7 @@ offline image bundle does not hold it. Build it on a connected host from the
 repository root and transfer it yourself:
 
 ```bash
-docker build -t spt-native-rocky8 -f images/c-cpp-analysis/Dockerfile.rocky8 .
+docker build -t spt-native-rocky8 -f images/native-rocky8/Dockerfile .
 ```
 
 | v0.1.2 command | 1.0 command |
@@ -501,7 +501,7 @@ docker build -t spt-native-rocky8 -f images/c-cpp-analysis/Dockerfile.rocky8 .
 | `scan-build` in `spt-c-cpp-analysis` | None. `analyze-source` runs the same Clang analyzer checks (`clang-analyzer-*`) through clang-tidy, without the HTML report |
 | `run-coverage-tools` in `spt-coverage-tools`, with `COVERAGE_ROOT` | `collect-coverage [--coverage-root SUBDIR]`. It fails without `.gcda` files, where the old image wrote an empty result |
 | `gcovr`, `lcov`, `genhtml`, `llvm-cov` and `llvm-profdata` in `spt-coverage-tools` | None. The JSON, LCOV and Cobertura files are still written. Make HTML from `coverage.info` with `genhtml` on another machine |
-| `run-harness-builder` in `spt-harness-builder`, with `HARNESS_ENGINE` | `qa-native fuzz --build-source FILE` builds and runs a harness. Copy a starting point from `images/harness-builder/templates/` |
+| `run-harness-builder` in `spt-harness-builder`, with `HARNESS_ENGINE` | `qa-native fuzz --build-source FILE` builds and runs a harness. Copy a starting point from `images/native-rocky8/templates/` |
 | `package-harness` in `spt-harness-builder` | `package-fixture` for unit-test harnesses. For fuzz builds, [`spt-fuzz-package`](docs/tasks/fuzz-build.md) |
 
 For example, to check the project in `work`:

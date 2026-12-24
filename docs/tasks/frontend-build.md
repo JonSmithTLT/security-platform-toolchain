@@ -51,7 +51,7 @@ check on the receiver uses Chromium.
 
 ```bash
 browser=localhost/spt-ui-browser:example-1
-"$engine" build -f images/frontend-browser/Dockerfile.rocky8 -t "$browser" .
+"$engine" build -f images/frontend-browser/Dockerfile -t "$browser" .
 "$engine" image save -o "$delivery/browser.tar" "$browser"
 python3.12 scripts/image_config_id.py < "$delivery/browser.tar" > "$delivery/browser.id"
 (cd "$delivery" && sha256sum browser.tar browser.id > browser.sha256)

@@ -587,7 +587,7 @@ def check_offline_rebuild(runner):
         "sslcacert=/run/site-repos/site-ca.pem\nenabled=0\n")
     (site / "site-ca.pem").write_text(f"{secret}\n")
 
-    dockerfile = ROOT / "images/c-cpp-analysis/Dockerfile.rocky8"
+    dockerfile = ROOT / "images/native-rocky8/Dockerfile"
     commit = re.search(r"^ARG AFLPP_COMMIT=(\w+)$", dockerfile.read_text(), re.MULTILINE)[1]
     source = runner.project("aflpp-source", runner.me)
     with urllib.request.urlopen(f"https://github.com/AFLplusplus/AFLplusplus/archive/{commit}.tar.gz", timeout=120) as page:

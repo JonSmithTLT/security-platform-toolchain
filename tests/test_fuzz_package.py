@@ -20,8 +20,8 @@ import qa_native  # noqa: E402
 import qa_tools  # noqa: E402
 
 pytestmark = pytest.mark.skipif(not (shutil.which("gcc") and shutil.which("ldd")), reason="needs gcc and ldd")
-WRAPPER = ROOT / "images/c-cpp-analysis/afl-gcc-fast.sh"
-RECIPES = ("images/c-cpp-analysis/Dockerfile.rocky8", "images/fuzzing/Dockerfile.rocky8")
+WRAPPER = ROOT / "images/native-rocky8/afl-gcc-fast.sh"
+RECIPES = ("images/native-rocky8/Dockerfile", "images/qa-native/Dockerfile")
 # afl-fuzz sets __AFL_SHM_ID, and what afl-gcc-fast links in reads it. The text is all that a package looks for.
 AFL_MARK = 'const char *mark = "__AFL_SHM_ID"; const char *shown(void) { return mark; }\n'
 

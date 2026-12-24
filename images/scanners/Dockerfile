@@ -45,12 +45,12 @@ RUN mkdir /tmp/tools \
     && install -m 0755 gitleaks osv-scanner grype syft /usr/local/bin/ \
     && rm -rf /tmp/tools
 
-COPY images/secrets/gitleaks.toml /usr/local/share/spt/secrets/gitleaks.toml
-COPY images/secrets/run-secrets.sh /usr/local/bin/run-secrets
-COPY images/osv-scanner/run-osv-scanner.sh /usr/local/bin/run-osv-scanner
-COPY images/image-scanner/run-image-scanner.sh /usr/local/bin/run-image-scanner
-COPY images/image-scanner/import-grype-db.sh /usr/local/bin/import-grype-db
-COPY images/sbom/run-sbom.sh /usr/local/bin/run-sbom
+COPY images/scanners/secrets/gitleaks.toml /usr/local/share/spt/secrets/gitleaks.toml
+COPY images/scanners/secrets/run-secrets.sh /usr/local/bin/run-secrets
+COPY images/scanners/osv-scanner/run-osv-scanner.sh /usr/local/bin/run-osv-scanner
+COPY images/scanners/image-scanner/run-image-scanner.sh /usr/local/bin/run-image-scanner
+COPY images/scanners/image-scanner/import-grype-db.sh /usr/local/bin/import-grype-db
+COPY images/scanners/sbom/run-sbom.sh /usr/local/bin/run-sbom
 COPY images/scanners/list-scanners.sh /usr/local/bin/list-scanners
 RUN cd /usr/local/bin \
     && sed -i 's/\r$//' run-secrets run-osv-scanner run-image-scanner import-grype-db run-sbom list-scanners \

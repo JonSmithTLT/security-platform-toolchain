@@ -164,12 +164,12 @@ docker build --build-context site-repos="$HOME/spt-site-repos" -t my-build:1 .
 ```bash
 in="$HOME/spt-pack/rebuild"
 spt=registry.internal/security-platform
-rocky=$(sed -n 's/^ARG ROCKY_IMAGE=//p' images/c-cpp-analysis/Dockerfile.rocky8)
+rocky=$(sed -n 's/^ARG ROCKY_IMAGE=//p' images/native-rocky8/Dockerfile)
 offline=(--network=none --build-context site-repos="$in/site-repos" --build-context aflpp-source="$in/aflpp-source"
          --build-context "$rocky=docker-image://$spt/spt-rockylinux:latest")
 
-docker build "${offline[@]}" -f images/c-cpp-analysis/Dockerfile.rocky8 -t "$spt/spt-native-rocky8:mine" .
-docker build "${offline[@]}" -f images/fuzzing/Dockerfile.rocky8 -t "$spt/spt-qa-native:mine" .
+docker build "${offline[@]}" -f images/native-rocky8/Dockerfile -t "$spt/spt-native-rocky8:mine" .
+docker build "${offline[@]}" -f images/qa-native/Dockerfile -t "$spt/spt-qa-native:mine" .
 docker build --network=none --build-arg BASE_IMAGE="$spt/spt-tools-base:latest" \
     --build-context wheels="$in/search-wheels" -f images/search/Dockerfile -t "$spt/spt-search:mine" .
 ```

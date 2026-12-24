@@ -62,7 +62,7 @@ def export(args, job, raw):
     chunks = raw / "chunks.jsonl"
     receipt = raw / "ingest-manifest.json"
     worker = job.run(
-        "images/intel-ingest/intel-ingest.py", f"--input={args.input}",
+        "commands/file_jobs/workers/intel-ingest.py", f"--input={args.input}",
         f"--dataset={args.dataset}", f"--version={args.version}",
         "--chunks-out", str(chunks), "--manifest-out", str(receipt),
     )
@@ -101,7 +101,7 @@ def index(args, job, raw):
     database = raw / "rag-index.sqlite"
     receipt = raw / "rag-index-manifest.json"
     worker = job.run(
-        "images/rag-indexer/rag-indexer.py", f"--input={args.input}",
+        "commands/file_jobs/workers/rag-indexer.py", f"--input={args.input}",
         "--sqlite-out", str(database), "--manifest-out", str(receipt),
     )
     if worker.returncode:
@@ -131,7 +131,7 @@ def query(args, job):
         if digest(args.index) != args.index_sha256:
             return error("INDEX_MISMATCH", "Select the approved database or rebuild it from verified chunks.")
         worker = job.run(
-            "images/rag-indexer/search-documents.py", f"--index={args.index}",
+            "commands/file_jobs/workers/search-documents.py", f"--index={args.index}",
             f"--chunks-sha256={args.chunks_sha256}", f"--query={args.query}",
             f"--limit={args.limit}", f"--offset={args.offset}",
         )
