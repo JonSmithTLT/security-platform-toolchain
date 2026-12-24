@@ -1,0 +1,83 @@
+#!/usr/bin/env bash
+# Install a testing pack on a clean Rocky Linux 8 machine without a network, as its guide says.
+# The machine is a privileged container with no Docker, no Python 3.12 and only a loopback interface.
+set -euo pipefail
+
+if [[ ${1:-} != inside ]]; then
+    pack=$(cd "${1:?Give the pack folder}" && pwd)
+    here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+    rocky=$(sed -n 's/^ARG ROCKY_IMAGE=//p' "$here/../../images/c-cpp-analysis/Dockerfile.rocky8")
+    store=$(docker volume create)
+    home=$(docker volume create)
+    trap 'docker volume rm "$store" "$home" > /dev/null' EXIT
+    docker run --rm --privileged --network=none --ulimit core=-1 -v "$pack:/media/pack:ro" -v "$here:/ci:ro" \
+        -v "$store:/var/lib/docker" -v "$home:/home" "$rocky" bash /ci/qualify-testing-pack.sh inside
+    exit
+fi
+
+step() { printf '\n==> %s (%s s)\n' "$*" "$SECONDS"; }
+pack=/media/pack
+as_user() { runuser -u tester -- env -C /home/tester HOME=/home/tester bash -euo pipefail -c "$1"; }
+
+step "The machine is bare"
+[[ $(echo /sys/class/net/*) == /sys/class/net/lo ]] || { echo "There is a network." >&2; exit 1; }
+for tool in docker git jq python3.12; do if command -v "$tool"; then exit 1; fi; done
+useradd --create-home --uid 1234 tester
+
+step "Check"
+as_user "bash $pack/spt-pack.sh check"
+
+step "Install Docker, Python 3.12, Git and jq"
+bash "$pack/spt-pack.sh" host
+usermod -aG docker tester
+# With cgroup v2, a group that holds processes cannot give its limits to containers. systemd arranges that on a real
+# machine. Here, move the processes to a group of their own first, as Docker's own docker:dind image does.
+if [[ -f /sys/fs/cgroup/cgroup.controllers ]]; then
+    mkdir /sys/fs/cgroup/init
+    mapfile -t running < /sys/fs/cgroup/cgroup.procs
+    # One that has ended since cannot be moved.
+    for process in "${running[@]}"; do echo "$process" > /sys/fs/cgroup/init/cgroup.procs || true; done
+    sed 's/ / +/g; s/^/+/' /sys/fs/cgroup/cgroup.controllers > /sys/fs/cgroup/cgroup.subtree_control
+fi
+# A container has no systemd. Docker's data must not be on the container's own overlay.
+dockerd > /var/log/dockerd.log 2>&1 &
+for _ in $(seq 60); do if docker info > /dev/null 2>&1; then break; fi; sleep 1; done
+docker info --format 'Docker {{.ServerVersion}}, {{.Driver}}, {{.OperatingSystem}}'
+
+step "Load"
+as_user "bash $pack/spt-pack.sh load"
+step "Test"
+as_user "bash $pack/spt-pack.sh test" || { tail -n 30 /home/tester/spt-pack-test.*/*.log; exit 1; }
+
+step "Unpack, and get the repository"
+as_user "bash $pack/spt-pack.sh unpack ~/spt-pack
+    git clone --quiet --branch spt-testing-pack ~/spt-pack/tools/spt.bundle ~/spt
+    git -C ~/spt log --oneline -1"
+
+step "Start the MCP servers"
+as_user 'mkdir -p ~/code && git clone --quiet ~/spt ~/code/sample
+    python3.12 ~/spt/mcp-servers/setup.py --projects ~/code --no-clients
+    docker compose --project-directory ~/.config/spt-mcp ps
+    docker compose --project-directory ~/.config/spt-mcp down'
+
+step "Take the commands from the guide: add a package, and rebuild the images"
+cat > /home/guide.py <<'PY'
+# Print the only block of the guide that starts with the given words.
+import pathlib, re, sys
+blocks = re.findall(r"^```\w+\n(.*?)^```", pathlib.Path(sys.argv[1]).read_text(), re.MULTILINE | re.DOTALL)
+found, = (block for block in blocks if block.startswith(sys.argv[2]))
+print(found, end="")
+PY
+as_user 'guide() { python3.12 /home/guide.py ~/spt-pack-guide.md "$1"; }
+    cp /media/pack/START-HERE.md ~/spt-pack-guide.md
+    mkdir ~/product && cd ~/product
+    guide "FROM " > Dockerfile
+    guide "docker build " > build.sh
+    bash -euo pipefail build.sh
+    docker run --rm --network=none --entrypoint rpm my-build:1 -q openssl-devel
+    cd ~/spt
+    guide "in=" > ~/rebuild.sh
+    bash -euo pipefail ~/rebuild.sh
+    docker image ls --format "{{.Repository}}:{{.Tag}} {{.Size}}" | grep ":mine "'
+
+step "Every step of the guide worked"

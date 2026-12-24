@@ -15,6 +15,7 @@ import socket
 import sys
 import threading
 import time
+import types
 from pathlib import Path
 
 import pytest
@@ -25,6 +26,7 @@ if str(ROOT / "commands") not in sys.path:
     sys.path.insert(0, str(ROOT / "commands"))
 
 import qa_protocol_findings as qpf  # noqa: E402
+import qa_protocol_memory as qpm  # noqa: E402
 import qa_protocol_record as qpr  # noqa: E402
 import qa_protocol_replay as qprp  # noqa: E402
 import qa_protocol_state as qps  # noqa: E402
@@ -195,6 +197,14 @@ def test_a_failed_case_and_a_scheduled_replacement_are_reasons_to_ask(tmp_path, 
     Clock.now += 60
     job.fuzz()
     assert job.ends() == [("since_check", 2, 3, 1)] and job.client.asked == ["state_changed"]
+
+
+def test_a_target_that_is_replaced_for_its_memory_is_asked_first(tmp_path, target):
+    job = Checked(tmp_path, target, {**FLAG, "every": 100})
+    job.fuzz(during=lambda: setattr(target, "kept", b"broken"))
+    job.watch.memory = types.SimpleNamespace(window=0.25, new_target=lambda start: None, ready=lambda stop: None, age=lambda: 9.0, current=lambda: True)
+    job.watch._compare_jump(qpm.Jump(0, 3 << 20, 1.0, 1.1, 1.0, ((1, "kv:[kv.key:1]"),)))
+    assert job.ends() == [("since_check", 1, 1, 1), ("by_memory", 1, 1, 1)] and job.client.asked == ["memory_jump"] and target.kept == b"ready"
 
 
 def test_all_wrong_checks_are_one_finding(tmp_path, target):

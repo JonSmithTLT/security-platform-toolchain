@@ -169,6 +169,7 @@ YAML
 compose=(docker compose --project-directory "$shared" -f "$shared/compose.yml" -f "$shared/compose.override.yml")
 "${compose[@]}" up --detach --wait ghidra > "$work/compose.log" 2>&1 || { cat "$work/compose.log" >&2; exit 1; }
 if ! python3 -I "$root/scripts/check_shared_reader.py" --url "http://127.0.0.1:$port/mcp" --repository Weather \
+    --binaries "$work/programs" \
     --container "$("${compose[@]}" ps --quiet ghidra)" --token-file "$shared/token" \
     --restart-server "docker restart $server" /products/v1/station:2 /products/v1/libsensor.so:1; then
     "${compose[@]}" logs ghidra >&2

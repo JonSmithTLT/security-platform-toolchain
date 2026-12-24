@@ -12,7 +12,7 @@ FROM scratch AS site-repos
 FROM docker.io/library/rockylinux:8.10@sha256:d4eb7e54a7d6ca9b6409975c94fea6f03b351f9da7806808601f548b2a881d5b AS app
 COPY common/emit-artifact-manifest.py /opt/spt/common/
 COPY commands/qa_protocol.py commands/qa_protocol_findings.py commands/qa_protocol_record.py commands/qa_tools.py /opt/spt/commands/
-COPY commands/qa_protocol_handshake.py commands/qa_protocol_hangs.py commands/qa_protocol_replay.py commands/qa_protocol_state.py /opt/spt/commands/
+COPY commands/qa_protocol_handshake.py commands/qa_protocol_hangs.py commands/qa_protocol_memory.py commands/qa_protocol_replay.py commands/qa_protocol_state.py /opt/spt/commands/
 COPY commands/qa_protocol_transport.py commands/qa_protocol_watch.py /opt/spt/commands/
 COPY commands/qa_protocol_fields.py commands/qa_protocol_boundary.py /opt/spt/commands/
 COPY images/result-normalizers/result-normalizers.py /opt/spt/images/result-normalizers/
