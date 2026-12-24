@@ -5,14 +5,13 @@
 
 REGISTRY   ?= registry.internal/security-platform
 TAG        ?= latest
-BASE_IMAGE ?= $(REGISTRY)/spt-base:$(TAG)
 TOOLS_BASE_IMAGE ?= $(REGISTRY)/spt-tools-base:$(TAG)
 # A folder with the site's .repo files, for the images that install Rocky packages. Empty: the public mirrors.
 SITE_REPOS ?=
 SITE_REPOS_ARG = $(if $(SITE_REPOS),--build-context site-repos="$(SITE_REPOS)")
 # The core-python wheels for the search image. "make search" fetches them when this folder does not exist.
 SEARCH_WHEELS ?= data-bundles/sources/python-wheels/search/core-python
-IMAGES     := base tools-base frontend-node-toolchain search protocol-fuzzing scanners
+IMAGES     := tools-base frontend-node-toolchain search scanners
 TARGET_REGISTRY ?= $(REGISTRY)
 SOURCE_REGISTRY ?= $(REGISTRY)
 INCLUDE_GITHUB_ADVISORY_DB ?= 0
@@ -34,11 +33,14 @@ OCI_LABEL_ARGS = \
 COMMA := ,
 REGISTRY_CACHE ?= 0
 REGISTRY_CACHE_REF_PREFIX ?= $(REGISTRY)/spt-build-cache
+# 1: run every step again, so that an image gets the packages of today.
+NO_CACHE ?= 0
 DOCKER_CACHE_ARGS = $(if $(filter 1,$(REGISTRY_CACHE)),--cache-from type=registry$(COMMA)ref=$(REGISTRY_CACHE_REF_PREFIX)-$@:$(TAG) --cache-to type=registry$(COMMA)ref=$(REGISTRY_CACHE_REF_PREFIX)-$@:$(TAG)$(COMMA)mode=max,)
-DOCKER_BUILD = $(if $(filter 1,$(REGISTRY_CACHE)),docker buildx build --load $(OCI_LABEL_ARGS) $(DOCKER_CACHE_ARGS),docker build $(OCI_LABEL_ARGS))
+DOCKER_BUILD = $(if $(filter 1,$(REGISTRY_CACHE)),docker buildx build --load $(OCI_LABEL_ARGS) $(DOCKER_CACHE_ARGS),docker build $(OCI_LABEL_ARGS))$(if $(filter 1,$(NO_CACHE)), --no-cache)
 
 ## ── Bundle paths ────────────────────────────────────────────────────────────
 BUNDLE_DIR          ?= offline-bundles/out
+PACK_ARGS           ?=
 RESTORE_DIR         ?= artifacts/release-restore/$(TAG)
 RESTORED_DATA_DIR   ?= $(RESTORE_DIR)/spt-data
 SKIP_DOCKER_LOAD    ?= 0
@@ -102,7 +104,7 @@ COSIGN_KEY          ?=
 REQUIRE_IMAGE_SIGNATURES ?= 0
 TOOL_CATALOG_OUT ?= artifacts/tool-catalog
 PIPELINE_FILE ?= examples/pipelines/pipeline-smoke.yaml
-PIPELINE_PLAYBOOKS := examples/pipelines/protocol-fuzzing.yaml examples/pipelines/qa-native-rocky8.yaml
+PIPELINE_PLAYBOOKS := examples/pipelines/qa-native-rocky8.yaml examples/pipelines/qa-protocol-rocky8.yaml
 PLATFORM_HANDOFF_DIR ?= artifacts/platform-handoff
 PLATFORM_HANDOFF_TAR ?= $(PLATFORM_HANDOFF_DIR)/spt-platform-handoff-$(TAG).tar
 ALLOW_EGRESS_AUDIT_FINDINGS ?= 0
@@ -121,7 +123,7 @@ ALLOW_EGRESS_AUDIT_FINDINGS ?= 0
 	vulnerability-enrichments \
 	pipeline-validate pipeline-dry-run pipeline-run-sample pipeline-smoke pipeline-playbooks-validate \
 	platform-handoff-bundle \
-    bundle bundle-save load-bundle image-list pull-bundle image-bundle-cache-store image-bundle-cache-restore image-bundle-cache-info push push-registry \
+    bundle bundle-save testing-pack load-bundle image-list pull-bundle image-bundle-cache-store image-bundle-cache-restore image-bundle-cache-info push push-registry \
     image-sizes tool-versions-declared tool-versions-installed tool-drift-check license-inventory cve-index cve-index-cache-store cve-index-cache-restore cve-index-cache-info \
     artifact-cache-list artifact-cache-size artifact-cache-verify artifact-cache-prune \
     clean clean-bundles clean-artifacts clean-data-sources clean-all-generated \
@@ -159,9 +161,6 @@ build-report: ## Build images serially and write per-image timing/size metrics
 registry-cache-build: ## Build all images with BuildKit registry cache export/import
 	@$(MAKE) build-all REGISTRY_CACHE=1
 
-base: ## Build spt-base
-	$(DOCKER_BUILD) -t $(REGISTRY)/spt-base:$(TAG) -f images/base/Dockerfile .
-
 tools-base: ## Build spt-tools-base (Rocky Linux 8)
 	$(DOCKER_BUILD) $(SITE_REPOS_ARG) -t $(REGISTRY)/spt-tools-base:$(TAG) -f images/tools-base/Dockerfile .
 
@@ -173,9 +172,6 @@ search: tools-base ## Build spt-search (search servers for agents, Rocky Linux 8
 	fi
 	$(DOCKER_BUILD) --build-arg BASE_IMAGE=$(TOOLS_BASE_IMAGE) --build-context wheels="$(SEARCH_WHEELS)" \
 	    -t $(REGISTRY)/spt-search:$(TAG) -f images/search/Dockerfile .
-
-protocol-fuzzing: base ## Build spt-protocol-fuzzing
-	$(DOCKER_BUILD) --build-arg BASE_IMAGE=$(BASE_IMAGE) -t $(REGISTRY)/spt-protocol-fuzzing:$(TAG) -f images/protocol-fuzzing/Dockerfile .
 
 scanners: tools-base ## Build spt-scanners (Gitleaks, OSV Scanner, Grype and Syft)
 	$(DOCKER_BUILD) --build-arg BASE_IMAGE=$(TOOLS_BASE_IMAGE) -t $(REGISTRY)/spt-scanners:$(TAG) -f images/scanners/Dockerfile .
@@ -526,6 +522,9 @@ bundle-save: ## Save all images to a bundle tar + SHA256
 	@echo "==> Generating SHA-256 checksum"
 	@sha256sum $(BUNDLE_TAR) > $(BUNDLE_TAR).sha256
 	@cat $(BUNDLE_TAR).sha256
+
+testing-pack: ## Pack the current images, tools and rebuild inputs for a machine without internet (options in PACK_ARGS)
+	@python3.12 -I -B scripts/testing_pack.py $(PACK_ARGS)
 
 image-bundle-cache-store: ## Store image bundle artifacts in the content-addressed cache
 	@SPT_ARTIFACT_CACHE="$(SPT_ARTIFACT_CACHE)" TAG="$(TAG)" BUNDLE_DIR="$(BUNDLE_DIR)" BUNDLE_TAR="$(BUNDLE_TAR)" BUNDLE_MANIFEST="$(BUNDLE_MANIFEST)" bash scripts/cache-image-bundle.sh store

@@ -8,6 +8,7 @@
         log-000003.txt        the end of the output of start 3
         signals.jsonl         one line for each start that has marked lines, gaps or enough thread samples
         log-000003-marked.txt the marked lines of start 3
+        memory.bin            the newest readings of the target's memory (qa_protocol_memory.RECORD)
       fuzzer/                 only the fuzzer writes here
         request.json          its newest request (read_request)
         case-times.txt        about once a second, which case runs (qa_protocol_findings.case_times)
@@ -29,10 +30,10 @@ import qa_tools
 from qa_protocol_record import open_regular
 
 # Raise it with every change that the other side must know of: both sides must come from the same SPT.
-VERSION = 5
+VERSION = 6
 RUNNER_DIR, FUZZER_DIR = "runner", "fuzzer"
 LOCK_NAME, STATE_NAME, STARTS_NAME, REQUEST_NAME = "lock", "target.json", "starts.jsonl", "request.json"
-SIGNALS_NAME, TIMES_NAME = "signals.jsonl", "case-times.txt"
+SIGNALS_NAME, TIMES_NAME, MEMORY_NAME = "signals.jsonl", "case-times.txt", "memory.bin"
 # With this name in --target-signal-off, the fuzzer runs also the values that keep hanging the target.
 HANG_SKIP = "hang-skip"
 MAX_REQUEST_BYTES = 4096
@@ -42,7 +43,7 @@ MAX_STATE_BYTES = 1 << 20
 # look: read the log file of the target now, which is ready and gets its first case next.
 # check: ask the engine whether the target still runs, and say how it ended if not.
 WANTS = ("reset", "stop", "look", "check")
-WHY = ("first_start", "start_failed", "target_died", "not_answering", "state_changed", "schedule", "session_ended", "replay")
+WHY = ("first_start", "start_failed", "target_died", "not_answering", "state_changed", "memory_jump", "schedule", "session_ended", "replay")
 # failed: the host command can start no more targets, and error says why.
 STATES = ("waiting", "running", "exited", "stopped", "failed")
 # clean: the start had nothing of an earlier target. unknown: it had data that outlives a container.
@@ -129,7 +130,7 @@ def read_state(path: Path) -> dict[str, Any]:
             and isinstance(container.get("signals"), dict) and _count(container["signals"].get("log_lines"))
             and (settings.get("reset_seconds", "") is None or _count(settings["reset_seconds"]))
             and _count(settings.get("ready_seconds"), 1)
-            and all(_count(settings.get(name)) for name in ("stop_seconds", "silence_seconds"))):
+            and all(_count(settings.get(name)) for name in ("stop_seconds", "silence_seconds", "memory_mb"))):
         raise ValueError(f"{path.name} is malformed")
     return value
 

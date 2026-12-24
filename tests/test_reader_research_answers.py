@@ -7,6 +7,7 @@ import pytest
 
 from commands.ghidra_reader import research_data, research_fields, research_read, research_routes
 from commands.ghidra_reader.wire import ProtocolError
+from test_reader_research import refused
 from test_reader_research_data import Typed, gaps, pair, session
 from test_reader_research_find import block, code, function
 from test_reader_research_read import app as calling
@@ -147,6 +148,221 @@ def test_a_helper_without_types_is_followed_from_an_address_below(monkeypatch):
         assert seen(record, "function", "kind", "method") == {("other", "write", "join")}
         # The code at 0x3000 is in no function.
         assert ("functions", "no_function_at_address") in gaps(record)
+    session(monkeypatch, work, app=app)
+
+
+def test_the_memory_behind_a_pointer_without_a_type_is_asked_for_by_its_offset(monkeypatch):
+    app = pair([("g_state", 8, "undefined8")], pointers=[(0x2000, 0x5000, "READ")])
+    app.segments[0] = code(".text", 0x2000, 0x2000)
+    for start, name in ((0x2000, "touch"), (0x2100, "other")):
+        about(app, start, name, f"undefined {name}(void)")
+    # g_state->0x18 = 7; other(g_state + 0x10)
+    body(app, "00002000 uniq:200:8 = INT_ADD ram:5000:8 const:18:8", "00002000 STORE const:1:8 uniq:200:8 const:7:4",
+         "00002004 uniq:300:8 = INT_ADD ram:5000:8 const:10:8", "00002004 CALL ram:2100:8 uniq:300:8",
+         # g_state->0x30->0x4 = 7
+         "00002006 uniq:400:8 = INT_ADD ram:5000:8 const:30:8", "00002006 uniq:500:8 = LOAD const:1:8 uniq:400:8",
+         "00002006 uniq:600:8 = INT_ADD uniq:500:8 const:4:8", "00002006 STORE const:1:8 uniq:600:8 const:7:4")
+    # other(p): p->0x8 = 7
+    body(app, "00002100 uniq:100:8 = INT_ADD reg:38:8 const:8:8", "00002100 STORE const:1:8 uniq:100:8 const:7:4", start=0x2100)
+
+    async def work(go, lab):
+        for field in ("0x5000->0x18", "g_state->0x18"):
+            record = await go("field_accesses", field=field, length=4)
+            assert seen(record, "function", "path", "kind", "method", "possible") == {
+                ("touch", field, "write", "global-alias", None), ("other", field, "write", "join", None)}
+            # A pointer that is kept elsewhere is not followed.
+            assert ("accesses", "pointer_accesses_not_complete") in gaps(record)
+        assert seen(await go("field_accesses", field="g_state->0x30->0x4"), "function", "kind") == {("touch", "write")}
+        assert (await go("field_accesses", field="g_state->0x20"))["rows"] == []
+        assert ("field", "outside_program") in gaps(await go("field_accesses", field="0x99999->0x20"))
+        # The answer for a function says how to ask for the others.
+        assert seen(await go("field_accesses", function="touch"), "path", "kind") >= {
+            ("g_state->0x18", "write"), ("g_state->0x30", "read"), ("g_state->0x30->0x4", "write")}
+    session(monkeypatch, work, app=app)
+
+
+def test_memory_that_a_function_fills_before_it_saves_the_pointer_is_the_same_memory(monkeypatch):
+    app = pair([("g_state", 8, "undefined8")], pointers=[(0x2004, 0x5000, "WRITE")])
+    app.segments[0] = code(".text", 0x2000, 0x2000)
+    for start, name in ((0x2000, "touch"), (0x2100, "other"), (0x2200, "make")):
+        about(app, start, name, f"undefined {name}(void)")
+    # other(p): p->0x8 = 7
+    body(app, "00002100 uniq:100:8 = INT_ADD reg:38:8 const:8:8", "00002100 STORE const:1:8 uniq:100:8 const:7:4", start=0x2100)
+
+    async def work(go, lab):
+        # p = make(); p->0x18 = 7; other(p + 0x10); g_state = p. Other memory from make() does not count.
+        body(app, "00002000 reg:0:8 = CALL ram:2200:8", "00002001 reg:18:8 = CALL ram:2200:8",
+             "00002002 uniq:200:8 = INT_ADD reg:0:8 const:18:8", "00002002 STORE const:1:8 uniq:200:8 const:7:4",
+             "00002003 uniq:300:8 = INT_ADD reg:18:8 const:18:8", "00002003 STORE const:1:8 uniq:300:8 const:7:4",
+             "00002004 ram:5000:8 = COPY reg:0:8",
+             "00002005 uniq:400:8 = INT_ADD reg:0:8 const:10:8", "00002005 CALL ram:2100:8 uniq:400:8")
+        record = await go("field_accesses", field="g_state->0x18", length=4)
+        assert {(row["function"], row["kind"], tuple(row["sites"]), row.get("possible")) for row in record["rows"]} == {
+            # Nothing says that the function always saves the pointer.
+            ("touch", "write", ("00002002",), True), ("other", "write", ("00002100",), True)}
+
+    session(monkeypatch, work, app=app)
+
+
+def test_a_struct_in_a_frame_is_the_memory_behind_the_pointer_to_it(monkeypatch):
+    app = pair([("g_state", 8, "undefined8")], pointers=[(0x2004, 0x5000, "WRITE")])
+    app.segments[0] = code(".text", 0x2000, 0x2000)
+    for start, name in ((0x2000, "touch"), (0x2100, "other")):
+        about(app, start, name, f"undefined {name}(void)")
+    # struct s; s.0x18 = 7; other(&s.0x10); g_state = &s. The struct starts at -0x80 in the frame.
+    body(app, "00002002 uniq:200:8 = INT_ADD reg:20:8 const:ffffffffffffff98:8",
+         "00002002 STORE const:1:8 uniq:200:8 const:7:4",
+         "00002004 uniq:300:8 = INT_ADD reg:20:8 const:ffffffffffffff80:8", "00002004 ram:5000:8 = COPY uniq:300:8",
+         "00002005 uniq:400:8 = INT_ADD reg:20:8 const:ffffffffffffff90:8", "00002005 CALL ram:2100:8 uniq:400:8",
+         # Another variable, before the struct.
+         "00002006 uniq:500:8 = INT_ADD reg:20:8 const:ffffffffffffff70:8", "00002006 CALL ram:2100:8 uniq:500:8")
+    # other(p): p->0x8 = 7
+    body(app, "00002100 uniq:100:8 = INT_ADD reg:38:8 const:8:8", "00002100 STORE const:1:8 uniq:100:8 const:7:4", start=0x2100)
+
+    async def work(go, lab):
+        # Nothing says where the struct ends, so another variable could be there.
+        record = await go("field_accesses", field="g_state->0x18", length=4)
+        assert seen(record, "function", "kind", "possible") == {("touch", "write", True), ("other", "write", True)}
+        assert (await go("field_accesses", field="g_state->0x8"))["rows"] == []
+    session(monkeypatch, work, app=app)
+
+
+HELPER = ("00002100 uniq:100:8 = INT_ADD reg:38:8 const:8:8", "00002100 STORE const:1:8 uniq:100:8 const:7:4")
+
+
+def state(*lines, helper=HELPER, item=("g_state", 8, "undefined8")):
+    """A program with a pointer without a type. touch has these lines, and other(p) writes p->0x8."""
+    app = pair([item], pointers=[(0x2000, 0x5000, "READ")])
+    app.segments[0] = code(".text", 0x2000, 0x2000)
+    for start, name in ((0x2000, "touch"), (0x2100, "other"), (0x2200, "make")):
+        about(app, start, name, f"undefined {name}(void)")
+    body(app, *lines)
+    body(app, *helper, start=0x2100)
+    return app
+
+
+@pytest.mark.parametrize("field, lines, helper, expected", [
+    # void set(struct s *p) { p->0x18 = 7; g_state = p; }
+    ("g_state->0x18", ["00002000 uniq:200:8 = INT_ADD reg:38:8 const:18:8", "00002000 STORE const:1:8 uniq:200:8 const:7:4",
+                       "00002004 ram:5000:8 = COPY reg:38:8"], HELPER, {("touch", "write", True)}),
+    # p = make(); q = make(); p->0x10 = q; g_state = p; q->0x8 = 7
+    ("g_state->0x10->0x8", ["00002000 reg:0:8 = CALL ram:2200:8", "00002001 reg:18:8 = CALL ram:2200:8",
+                            "00002002 uniq:200:8 = INT_ADD reg:0:8 const:10:8", "00002002 STORE const:1:8 uniq:200:8 reg:18:8",
+                            "00002004 ram:5000:8 = COPY reg:0:8", "00002006 uniq:300:8 = INT_ADD reg:18:8 const:8:8",
+                            "00002006 STORE const:1:8 uniq:300:8 const:7:4"], HELPER, {("touch", "write", True)}),
+    # other(&g_state), and other does (*p)->0x18 = 7
+    ("g_state->0x18", ["00002000 CALL ram:2100:8 const:5000:8"],
+     ["00002100 uniq:100:8 = LOAD const:1:8 reg:38:8", "00002100 uniq:200:8 = INT_ADD uniq:100:8 const:18:8",
+      "00002100 STORE const:1:8 uniq:200:8 const:7:4"], {("other", "write", True)}),
+    # other(&g_state->0x30), and other goes back to g_state->0x10, whose 0x8 it writes
+    ("g_state->0x10->0x8", ["00002000 uniq:200:8 = INT_ADD ram:5000:8 const:30:8", "00002000 CALL ram:2100:8 uniq:200:8"],
+     ["00002100 uniq:100:8 = INT_ADD reg:38:8 const:ffffffffffffffe0:8", "00002100 uniq:200:8 = LOAD const:1:8 uniq:100:8",
+      "00002100 uniq:300:8 = INT_ADD uniq:200:8 const:8:8", "00002100 STORE const:1:8 uniq:300:8 const:7:4"],
+     {("other", "write", None)}),
+    # A field before the struct, as in a list node inside another struct.
+    ("g_state->-0x8", ["00002000 uniq:200:8 = INT_ADD ram:5000:8 const:fffffffffffffff8:8",
+                       "00002000 STORE const:1:8 uniq:200:8 const:7:4"], HELPER, {("touch", "write", None)}),
+])
+def test_ways_to_the_memory_behind_a_pointer(field, lines, helper, expected, monkeypatch):
+    async def work(go, lab):
+        assert seen(await go("field_accesses", field=field, length=4), "function", "kind", "possible") == expected
+    session(monkeypatch, work, app=state(*lines, helper=helper))
+
+
+def test_the_same_address_passed_often_counts_once(monkeypatch):
+    app = state(*["00002000 CALL ram:2100:8 ram:5000:8"] * 40, "00002004 uniq:200:8 = INT_ADD ram:5000:8 const:10:8",
+                "00002004 CALL ram:2100:8 uniq:200:8")
+
+    async def work(go, lab):
+        record = await go("field_accesses", field="g_state->0x18", length=4)
+        assert seen(record, "function", "kind") == {("other", "write")}
+        assert ("accesses", "match_limit") not in gaps(record)
+    session(monkeypatch, work, app=app)
+
+
+def test_later_fields_leave_room_for_the_next_pointer(monkeypatch):
+    # other(&g_state->0x20), other(&g_state->0x28) and so on for 33 fields, then other(g_state->0x10).
+    passed = [line for at in range(33) for line in (
+        f"{0x2000 + at:08x} uniq:{0x1000 + 16 * at:x}:8 = INT_ADD ram:5000:8 const:{0x20 + 8 * at:x}:8",
+        f"{0x2000 + at:08x} CALL ram:2100:8 uniq:{0x1000 + 16 * at:x}:8")]
+    app = state(*passed, "00002040 uniq:200:8 = INT_ADD ram:5000:8 const:10:8",
+                "00002040 uniq:300:8 = LOAD const:1:8 uniq:200:8", "00002040 CALL ram:2100:8 uniq:300:8")
+
+    async def work(go, lab):
+        record = await go("field_accesses", field="g_state->0x10->0x8", length=4)
+        assert seen(record, "function", "kind", "possible") == {("other", "write", None)}
+        assert ("accesses", "match_limit") in gaps(record)
+    session(monkeypatch, work, app=app)
+
+
+def test_a_call_that_gets_a_later_field_is_not_counted(monkeypatch):
+    app = state("00002000 uniq:200:8 = INT_ADD ram:5000:8 const:30:8", "00002001 uniq:900:8 = LOAD const:1:8 ram:5000:8",
+                "00002002 CALLIND uniq:900:8 uniq:200:8")
+
+    async def work(go, lab):
+        assert ("accesses", "helper_accesses_not_included") not in gaps(await go("field_accesses", field="g_state->0x10->0x8"))
+    session(monkeypatch, work, app=app)
+
+
+def test_a_call_that_is_not_followed_is_counted(monkeypatch):
+    app = state("00002000 uniq:200:8 = LOAD const:1:8 ram:5000:8", "00002001 uniq:300:8 = INT_ADD ram:5000:8 const:4:8",
+                "00002002 CALLIND uniq:200:8 ram:5000:8 uniq:300:8")
+
+    async def work(go, lab):
+        record = await go("field_accesses", field="g_state->0x8", length=4)
+        assert record["rows"] == [] and ("accesses", "helper_accesses_not_included") in gaps(record)
+        # One call, although it gets two addresses.
+        assert [gap["subject"][:2] for gap in record["unknown"] if gap["reason"] == "helper_accesses_not_included"] == ["1 "]
+    session(monkeypatch, work, app=app)
+
+
+def test_a_stub_leads_to_the_function_of_the_program(monkeypatch):
+    app = state("00002000 uniq:200:8 = INT_ADD ram:5000:8 const:10:8", "00002000 CALL ram:1000:8 uniq:200:8")
+    app.functions.insert(0, {**function("other", 0x1000), "is_thunk": True, "size": 16})
+    app.parts[0x1000] = []
+    app.segments.insert(0, code(".plt", 0x1000, 0x100))
+
+    async def work(go, lab):
+        record = await go("field_accesses", field="g_state->0x18", length=4)
+        assert seen(record, "function", "kind", "method") == {("other", "write", "join")}
+    session(monkeypatch, work, app=app)
+
+
+def test_an_array_of_pointers_is_asked_for_by_element(monkeypatch):
+    app = state("00002000 uniq:200:8 = INT_ADD ram:5008:8 const:8:8", "00002000 STORE const:1:8 uniq:200:8 const:7:4",
+                item=("g_tab", 32, "node *[4]"))
+    app.pointers = [(0x2000, 0x5008, "READ")]
+
+    async def work(go, lab):
+        assert seen(await go("field_accesses", field="g_tab[1]->0x8", length=4), "function", "kind") == {("touch", "write")}
+        record = await go("field_accesses", field="g_tab[]->0x8", length=4)
+        assert record["answer"] == "unknown" and ("field", "not_searched") in gaps(record)
+    session(monkeypatch, work, app=app)
+
+
+def test_a_function_lists_the_memory_that_it_hands_on(monkeypatch):
+    app = state("00002000 uniq:200:8 = INT_ADD ram:5000:8 const:18:8", "00002000 CALL ram:2100:8 uniq:200:8")
+
+    async def work(go, lab):
+        record = await go("field_accesses", function="touch")
+        assert ("g_state->0x18", "addr", "other") in seen(record, "path", "kind", "passed_to")
+        assert ("accesses", "helper_accesses_not_included") in gaps(record)
+    session(monkeypatch, work, app=app)
+
+
+def test_all_of_the_raw_bytes_that_were_asked_for_are_shown(monkeypatch):
+    app = pair([("g_node", 16, "node")], memory={
+        0x5000: bytes(range(200)) + b"deadbeef" + bytes.fromhex("deadbeef") + bytes(16) + b"3333"})
+
+    async def work(go, lab):
+        [shown] = (await go("read_data", target="0x5000", length=200))["rows"]
+        assert shown["value"] == bytes(range(200)).hex() and "length" not in shown
+        # Bytes that are also a text have both, so that neither is taken for the other.
+        for start, saved, more in ((200, b"deadbeef", {"text": "deadbeef"}), (208, bytes.fromhex("deadbeef"), {}),
+                                   (212, bytes(16), {}),
+                                   (228, b"3333", {"text": "3333"})):
+            [shown] = (await go("read_data", target=f"0x{0x5000 + start:x}", length=len(saved)))["rows"]
+            assert {key: shown[key] for key in ("value", "text") if key in shown} == {"value": saved.hex(), **more}
     session(monkeypatch, work, app=app)
 
 
@@ -398,7 +614,7 @@ def test_an_address_outside_the_program_keeps_the_session(monkeypatch):
     async def work(go, lab):
         for asked in ({"target": "0xfffffffffffffff8", "length": 16}, {"target": "0xffffffffffffffff", "length": 1 << 20}):
             result = await go.reader.dispatch("references", {"program_id": go.first, **asked})
-            assert result["error"] == {"code": "INVALID_ARGUMENT", "session": "open"}
+            assert refused(result)
         for tool, arguments in (("references", {"target": "0x0"}), ("read_data", {"target": "0xffffffffffffffff", "length": 99}),
                                 ("field_accesses", {"field": "0xffffffffffffffff", "length": 99})):
             record = await go(tool, **arguments)
@@ -618,7 +834,7 @@ def test_an_odd_place_of_a_saved_number(monkeypatch):
         assert short["rows"] == [] and any("packed" in gap.get("subject", "") for gap in short["unknown"])
         assert any("1 byte" in gap.get("subject", "") for gap in short["unknown"])
         large = await go.reader.dispatch("find_number", {"program_id": go.first, "value": "18446744073709551625"})
-        assert large["error"] == {"code": "INVALID_ARGUMENT", "session": "open"}
+        assert refused(large)
     session(monkeypatch, work, app=app)
 
 

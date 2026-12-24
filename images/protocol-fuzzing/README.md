@@ -1,7 +1,8 @@
 # protocol-fuzzing
 
-Boofuzz-focused protocol/session fuzzing image.
+This folder holds [Dockerfile.rocky8](Dockerfile.rocky8), the recipe of the
+Rocky Linux 8 image `qa-protocol`. Its [guide](../../docs/tasks/qa-rocky8.md#protocol-qa-qa-protocol)
+says how to fuzz a network program with boofuzz and replay what it found.
 
-Default mode runs a toy local TCP service and a deterministic campaign that
-captures a known failing case. Real campaigns can mount a custom
-`BOOFUZZ_SCRIPT` and target startup command.
+The older Ubuntu image `protocol-fuzzing` is retired. See
+[what replaces it](../../MIGRATING-1.0.md#image-that-qa-protocol-replaces).

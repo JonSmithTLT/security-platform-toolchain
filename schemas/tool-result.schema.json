@@ -132,8 +132,8 @@
           "properties": {
             "basis": {
               "type": "string",
-              "enum": ["in_flight", "silent", "later", "by_time", "since_check"],
-              "description": "by_time: the target lived; the cases are those that ran when its log line was written, or all of the start. in_flight: exactly one case was unanswered: it is the cause, or an earlier case is. silent: several were, and the first of them or the one before it is the likely cause. later: the traffic does not show the cause, so any case since the start can be it. since_check: a state check of the campaign still had the right answer before first_case, and a wrong one after last_case."
+              "enum": ["in_flight", "silent", "later", "by_time", "since_check", "by_memory"],
+              "description": "by_time: the target lived; the cases are those that ran when its log line was written, or all of the start. in_flight: exactly one case was unanswered: it is the cause, or an earlier case is. silent: several were, and the first of them or the one before it is the likely cause. later: the traffic does not show the cause, so any case since the start can be it. since_check: a state check of the campaign still had the right answer before first_case, and a wrong one after last_case. by_memory: the target took a lot of memory while the cases from first_case to last_case ran, and lived."
             },
             "first_case": { "type": "integer", "minimum": 0, "description": "The first case that can be the cause." },
             "last_case": { "type": "integer", "minimum": 0, "description": "The last case that the target got." },
@@ -143,10 +143,16 @@
             "unread_after": { "type": "boolean", "description": "Only for UDP: the target read first_case, and then no longer all that came. So the unread messages are not the cause." },
             "exit_code": { "type": ["integer", "null"], "minimum": 0, "description": "null when the target still ran but no longer answered." },
             "start": { "type": "integer", "minimum": 1, "description": "Which start of the container it was. raw/target/ has what is known of it." },
-            "untouched": { "type": "string", "enum": ["kept", "same_damage", "not_compared"], "description": "Only since_check: what a new target without any case answered. kept: the right answer. same_damage: the wrong one too, so the damage is in data that a reset does not touch, or the target does it by itself. not_compared: there was no time to ask one." },
-            "untouched_seconds": { "type": "number", "minimum": 0, "description": "Only since_check: for how long a new target was seen to keep the right answer." },
-            "age_seconds": { "type": "number", "minimum": 0, "description": "Only since_check: how old the target with the wrong answer was." },
-            "also": { "type": "array", "items": { "type": "string" }, "description": "Only since_check: the other state checks with a wrong answer." }
+            "untouched": { "type": "string", "enum": ["kept", "same_damage", "not_compared"], "description": "Only since_check and by_memory: what a new target without any case did. kept: the right answer, or no such growth. same_damage: the wrong one too, so the damage is in data that a reset does not touch, or the target does it by itself. not_compared: there was no time to ask one." },
+            "untouched_seconds": { "type": "number", "minimum": 0, "description": "Only since_check and by_memory: for how long a new target was seen to do so." },
+            "age_seconds": { "type": "number", "minimum": 0, "description": "Only since_check and by_memory: how old the target of the finding was." },
+            "also": { "type": "array", "items": { "type": "string" }, "description": "Only since_check: the other state checks with a wrong answer." },
+            "used_mb": { "type": "integer", "minimum": 0, "description": "Only by_memory: by how many MiB the memory that the target had written to grew." },
+            "reserved_mb": { "type": "integer", "minimum": 0, "description": "Only by_memory: the same for memory that it asked for, used or not." },
+            "limit_mb": { "type": "integer", "minimum": 1, "description": "Only by_memory: the limit for reserved_mb. That for used_mb is a quarter of it." },
+            "grew_seconds": { "type": "number", "minimum": 0, "description": "Only by_memory: the time in which it grew, as far as it is known." },
+            "same_field": { "type": "boolean", "description": "Only by_memory: all cases from first_case to last_case changed the same fields of the same message." },
+            "normal_tried": { "type": "boolean", "description": "Only by_memory: whether the messages of these cases were also sent with nothing in them fuzzed, and did not need as much." }
           }
         },
         "target_log": {

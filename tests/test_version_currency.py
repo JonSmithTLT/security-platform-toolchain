@@ -29,9 +29,7 @@ PINNED = {
     "Ghidra (reader)": "12.2",
     "GhidraMCP (reader)": "7.1.0",
     "boofuzz (QA protocol image)": "0.4.2",
-    "boofuzz (legacy protocol image)": "0.4.2",
     "scapy (QA protocol image)": "2.8.0",
-    "scapy (legacy protocol image)": "2.5.0",
     "mcp (Ghidra reader bridge)": "1.30.0",
     "mcp (CI checks)": "1.30.0",
     "Playwright (frontend npm lock)": "1.59.1",
@@ -106,9 +104,7 @@ def test_report_on_recorded_answers():
         "Ghidra (reader)": vc.CURRENT,
         "GhidraMCP (reader)": vc.BEHIND,
         "boofuzz (QA protocol image)": vc.CURRENT,
-        "boofuzz (legacy protocol image)": vc.CURRENT,
         "scapy (QA protocol image)": vc.CURRENT,
-        "scapy (legacy protocol image)": vc.BEHIND,
         "mcp (Ghidra reader bridge)": vc.HELD,
         "mcp (CI checks)": vc.HELD,
         "Playwright (frontend npm lock)": vc.BEHIND,
@@ -125,7 +121,7 @@ def test_report_on_recorded_answers():
     assert all(url.startswith("https://") for url in fetch.calls)
 
     text, findings = vc.report(list(rows.values()), holds, DAY)
-    assert findings == 5
+    assert findings == 4
     assert "- Node (frontend toolchain): behind" in text
     # Every row shows its notes, including the limits of rows that need no attention.
     lock = "`requirements/frontend/package-lock.json`"

@@ -41,10 +41,11 @@ kind, top frame, source line and crash key.
 - A line such as `script.lua:3: runtime error: ...`, which some interpreters print, is not a report. UBSan's line counts
   if it has words that UBSan uses, or a stack or UBSan's `SUMMARY` line after it. `limitations` gives the number of
   lines that were not counted. AddressSanitizer's note that it `failed to allocate` memory is not a report either.
-- **Refused allocations.** ASan stops the program when it asks for more memory than ASan can give, for example because
-  an input holds a huge length. Without ASan, `malloc()` mostly returns `NULL` there, and the program may handle that.
-  To fuzz past it, set `allocator_may_return_null=1` in the program with `__asan_default_options()`. GCC 8 does not say
-  how much was asked for: `crash_type` and `kind` are then `allocation-refused`.
+- **Huge memory requests.** `kind` is `huge-allocation` when the program asks for more memory at once than it may have,
+  for example because an input holds a huge length. `requested_bytes` is the size, or `null` if the log does not have it.
+  `qa-native` sets a [limit](qa-rocky8.md#huge-memory-requests), and ASan and libFuzzer have limits too. All of them give
+  the same key. Without ASan, `malloc()` mostly returns `NULL` there, and the program may handle that. To fuzz past it,
+  use `--max-allocation-mb 0` and set `allocator_may_return_null=1` in the program with `__asan_default_options()`.
 
 ## The crash key
 
@@ -200,7 +201,7 @@ harmless error that every run prints. So all errors of both runs are compared, w
   So is a run with an error that has no key, or with more than 200 errors.
 
 - `status` still says only whether the input crashed. A sanitizer's report counts as a crash, also if the program went
-  on. `fixed` means that it **did not crash this time**. This is no proof that the bug is fixed: another build, other
+  on. `not_reproduced` means that it **did not crash this time**. This is no proof that the bug is fixed: another build, other
   memory contents or another thread order can hide it.
 - `matched_prior_crash` is true only for `same`, and `signature_changed` only for `changed`. Without a baseline both are
   false.

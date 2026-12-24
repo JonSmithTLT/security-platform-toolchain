@@ -80,7 +80,7 @@ real project. No image is published.
 The [image workflow](../.github/workflows/image-qualification.yml) runs on
 manual dispatch, [nightly](#nightly-qualification) and on relevant pull
 requests. Check **Offline parents and file jobs** alongside the required
-SPT CI gate. A disposable Docker runner builds the base, the
+SPT CI gate. A disposable Docker runner builds the
 [Rocky 8 tools base](../images/tools-base/README.md) and `spt-search`,
 saves and reloads them on that runner and verifies their IDs. It
 then runs the [file jobs](tasks/file-jobs.md) inside `spt-search`,
@@ -92,7 +92,7 @@ with networking disabled and a read-only copy of the job files:
 [name lookup](tasks/file-candidates.md) and [file inventory](tasks/file-inventory.md).
 Each has a passing case and a case that must fail. The image's own report
 and manifest commands are checked the same way. The report
-command of both base images must also refuse an invalid report.
+command of the tools base must also refuse an invalid report.
 
 To repeat, run `bash .github/ci/qualify-images.sh` as a non-root user from
 the repository root on a disposable Linux x86-64 Docker host with Bash,
@@ -217,6 +217,22 @@ steps and a fresh `spt-frontend-receiver` Docker context. For your own
 Linux Docker or rootless Podman host, follow the [component guide](tasks/frontend-components.md)
 or the [standalone archive guide](tasks/frontend-build.md).
 Check the actual application and target user separately.
+
+## Testing pack
+
+The [Testing pack workflow](../.github/workflows/testing-pack.yml) runs by
+request, or when a pull request changes the pack's scripts or guide. It builds
+[the pack](tasks/testing-pack.md) from the commit and installs it in a bare
+Rocky Linux 8 container that has no network, with the commands of the guide:
+check, install Docker, load, test, start the MCP servers, add a package to the
+build image, and rebuild three images. The summary of the run lists the sizes.
+
+With `keep`, a run by request keeps the pack for 5 days. The repository is
+public, so anyone with a GitHub account can then download it.
+
+Run the same check on a pack of your own with
+`bash .github/ci/qualify-testing-pack.sh FOLDER`, as a user with access to
+Docker, on a machine that allows privileged containers.
 
 ## Nightly qualification
 

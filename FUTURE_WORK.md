@@ -38,7 +38,6 @@ identity, and final deduplication belong in platform/importer contracts.
 - [x] **Data manifest checksum modes** — `DATA_MANIFEST_CHECKSUM_MODE=full|dataset|metadata-only`; default `dataset` avoids per-file hashing during normal release iteration
 - [x] **Tool version inventory / drift report** — `make tool-versions-declared`, `make tool-versions-installed`, and `make tool-drift-check` capture declared pins, installed probes, and drift evidence
 - [x] **Parallel builds** — `make -j N build-all`; explicit dep edges already mostly exist
-- [x] **BuildKit cache mounts** — apt, pip, npm, and Maven-heavy Dockerfile steps use BuildKit cache mounts
 - [x] **pigz / gzip bundle compression** — `docker save` and data bundle tars pipe through `pigz` (falls back to `gzip`); 50–65% smaller image bundle, 70–80% smaller data bundle; `docker load` handles gzip natively
 - [x] **Data bundle freshness dashboard** — `make data-check-freshness` reads `metadata.json` timestamps and reports age vs. expected cadence
 - [x] **Incremental NVD fetch** — `NVD_INCREMENTAL=1 make data-fetch` uses `lastModStartDate`/`lastModEndDate` from prior metadata when available and falls back to full feeds otherwise
@@ -224,7 +223,7 @@ there is a concrete workflow that needs them.
 
 ## Build Efficiency
 
-- Completed build-efficiency quick wins are tracked in Tier 1 only: parallel builds, auto-detected build job count, BuildKit cache mounts, `make help`, image size tracking, pigz compression, and gzip bundle output.
+- Completed build-efficiency quick wins are tracked in Tier 1 only: parallel builds, auto-detected build job count, `make help`, image size tracking, pigz compression, and gzip bundle output.
 - `--cache-from` registry cache — after a successful release, push images with `--cache-to type=registry` so subsequent builds pull the previous layer cache and only rebuild changed layers; large saving when only wrapper scripts changed.
 
 ## Platform Self-Security

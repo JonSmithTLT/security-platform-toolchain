@@ -5,6 +5,11 @@ created by `make bundle`. Bundles are built on a connected machine, then loaded
 and run on hosts without internet access. No bundle files are committed to git;
 they are generated locally and distributed via Nexus, S3, or physical media.
 
+`make bundle` packs only the images of the Makefile's `IMAGES` list. It leaves
+out the build image, both fuzzing images, the Ghidra reader and the browser
+image. To move SPT to a machine without internet, use `make testing-pack`: see
+[Load the SPT testing pack](../docs/tasks/testing-pack.md).
+
 ---
 
 ## Creating a bundle
@@ -167,7 +172,7 @@ make functional-smoke \
 ```bash
 INTERNAL_REGISTRY=registry.internal.example.com:5000
 
-for img in base tools-base frontend-node-toolchain search protocol-fuzzing scanners; do
+for img in tools-base frontend-node-toolchain search scanners; do
     docker tag registry.internal/security-platform/spt-${img}:1.2.3 \
                ${INTERNAL_REGISTRY}/spt-${img}:1.2.3
     docker push ${INTERNAL_REGISTRY}/spt-${img}:1.2.3
