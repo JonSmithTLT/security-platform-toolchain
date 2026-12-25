@@ -579,12 +579,37 @@ def say_stopping() -> None:
     if board is not None:
         board.stopping()
         return
+    if screen is not None:
+        screen.ask(STOPPING)
+        return
     with contextlib.suppress(OSError):
         os.write(2, STOPPING.encode())
 
 
 # The live_screen.LiveProgress that has the terminal now, if one has.
 dashboard: Any = None
+# result_screen.SCREEN while a job works: what it writes to stderr never waits for whoever should read it.
+screen: Any = None
+
+
+def take_screen() -> None:
+    """From here on, a terminal that nobody reads can't hold up the job: say() leaves the writing to a thread."""
+    global screen
+    common = str(Path(__file__).resolve().parents[1] / "common")
+    if common not in sys.path:
+        sys.path.append(common)
+    import result_screen
+
+    result_screen.SCREEN.start()
+    screen = result_screen.SCREEN
+
+
+def give_screen() -> None:
+    """Wait until all of it is written. Everything that the job must leave behind has to be in its files before."""
+    global screen
+    if screen is not None:
+        screen.finish()
+        screen = None
 
 
 def say(text: str, stream: Any = None) -> None:
@@ -594,7 +619,7 @@ def say(text: str, stream: Any = None) -> None:
         board.tell(text)
         return
     try:
-        print(text, file=stream or sys.stderr, flush=True)
+        print(text, file=stream or screen or sys.stderr, flush=True)
     except (OSError, ValueError):
         pass
 
@@ -1310,9 +1335,11 @@ def print_result(report: dict[str, Any], summary: Path, log: str) -> None:
     job-report.json there, as one line. If stdout is no terminal, nobody knows who reads it: then the summary goes to
     stderr, after the line, so that it is the last thing on a screen that shows both."""
     if sys.stdout.isatty():
+        give_screen()
         stream = sys.stdout
     else:
         print(json.dumps(report), flush=True)
+        give_screen()
         stream = sys.stderr
         time.sleep(STREAM_ORDER_SECONDS)
     if summary.is_file():

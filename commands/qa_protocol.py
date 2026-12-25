@@ -1762,6 +1762,7 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
     }
     log_path = logs_dir / "protocol-fuzzing.log"
     cancel_event = threading.Event()
+    qa_tools.take_screen()
     prev_sigterm = signal.getsignal(signal.SIGTERM)
     prev_sigint = signal.getsignal(signal.SIGINT)
 

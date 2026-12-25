@@ -88,7 +88,7 @@ def say(text: str, stream: Any = None) -> None:
     if qa_tools.dashboard is not None and stream is None:
         qa_tools.dashboard.tell(text)
         return
-    stream = stream or sys.stderr
+    stream = stream or qa_tools.screen or sys.stderr
     try:
         print(text, file=stream, flush=True)
     except (OSError, ValueError):
@@ -900,6 +900,7 @@ class Runner:
         text = said.read_text(encoding="utf-8", errors="replace") if said is not None and said.is_file() else ""
         if not keep:
             shutil.rmtree(self.private)
+        qa_tools.give_screen()
         if text:
             say(text.removesuffix("\n"), sys.stdout)
         for note in notes:
@@ -1049,6 +1050,7 @@ def run(args: argparse.Namespace, fuzzer_words: list[str], line_words: list[str]
         if signal.getsignal(number) is not signal.SIG_IGN:  # as nohup and a shell's & set it
             signal.signal(number, runner.cancel)
     runner.take_directory()
+    qa_tools.take_screen()
     error = None
     try:
         runner.prepare(line_words)

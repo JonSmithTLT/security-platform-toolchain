@@ -612,10 +612,10 @@ class LiveProgress(qa_tools.Progress):
             before, quiet = termios.tcgetattr(terminal), termios.tcgetattr(terminal)
             quiet[3] &= ~termios.ECHO
             quiet[6][termios.VSUSP] = b"\0"
-            termios.tcsetattr(terminal, termios.TCSADRAIN, quiet)
+            termios.tcsetattr(terminal, termios.TCSANOW, quiet)
             self.keyboard = before
         qa_tools.dashboard = self
-        self.window = terminal_ui.window(self.board.name, sys.stderr)
+        self.window = terminal_ui.window(self.board.name, qa_tools.screen or sys.stderr)
         with contextlib.suppress(OSError, ValueError):
             self.window.__enter__()
         atexit.register(self.close)
@@ -643,11 +643,13 @@ class LiveProgress(qa_tools.Progress):
     def _write(self, text: str) -> None:
         """Whoever watched may be gone. That must not end the campaign."""
         with contextlib.suppress(OSError, ValueError):
-            sys.stderr.write(text)
-            sys.stderr.flush()
+            print(text, end="", file=qa_tools.screen or sys.stderr, flush=True)
 
     def _draw(self) -> None:
         assert self.board is not None
+        if qa_tools.screen is not None and qa_tools.screen.busy():  # it is slow, or nobody reads it now
+            self.drawn_at = time.monotonic()
+            return
         found = terminal_ui.size(sys.stderr)
         size = (found.columns, found.lines)
         cells = [[(letter, role) for text, role in line for letter in text] for line in self.board.lines(*size)]
@@ -664,7 +666,7 @@ class LiveProgress(qa_tools.Progress):
         self.size, self.cells = size, cells
         if clear or news:  # all at once, where the terminal can do that
             self._write(f"\x1b[?2026h{clear}{news}\x1b[?2026l")
-        self.drawn_at = time.monotonic()  # not before: a slow line can take seconds for it
+        self.drawn_at = time.monotonic()
 
     def close(self) -> None:
         """Give the terminal back as it was, with the lines that came meanwhile."""
@@ -687,6 +689,6 @@ class LiveProgress(qa_tools.Progress):
         if self.keyboard is not None and in_front():  # from the background, this would stop the job
             with contextlib.suppress(OSError, ValueError, termios.error):
                 termios.tcflush(sys.stderr.fileno(), termios.TCIFLUSH)
-                termios.tcsetattr(sys.stderr.fileno(), termios.TCSADRAIN, self.keyboard)
+                termios.tcsetattr(sys.stderr.fileno(), termios.TCSANOW, self.keyboard)  # DRAIN would wait for a reader
         for text in self.kept:
             qa_tools.say(text)
