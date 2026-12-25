@@ -80,6 +80,12 @@ def test_a_folder_that_a_mount_cannot_take_is_not_printed():
     assert "FOLDER_AT_ARTIFACTS:/fuzzed:ro" in run and "/home/me/tiff:/workspace:ro" in run
 
 
+def test_a_name_that_is_no_utf_8_does_not_break_the_summary():
+    _made, run = _command(_lines(job="/home/j\udcfcrgen/out"))
+    assert "FOLDER_AT_ARTIFACTS:/fuzzed:ro" in run
+    assert _lines(target_args=["\udcfc"]) == []
+
+
 def test_without_a_mounted_output_folder_there_is_no_command():
     assert _lines(artifacts=Path("/tmp/out")) == [] and _lines(mounts=[]) == []
 
@@ -93,6 +99,8 @@ def test_without_a_mounted_output_folder_there_is_no_command():
     (["-e", "PASSWORD=a b", "broker", "-c", "x=1"], ["-e", "PASSWORD=VALUE", "broker", "-c", "x=1"], True),
     (["--env=KEY=s", "broker"], ["--env=KEY=VALUE", "broker"], True),
     (["--env", "KEY=s", "-ie", "B=t", "broker"], ["--env", "KEY=VALUE", "-ie", "B=VALUE", "broker"], True),
+    (["-ePASSWORD=x", "-e=TOKEN=abc", "-itePIN=1", "broker"], ["-ePASSWORD=VALUE", "-e=TOKEN=VALUE", "-itePIN=VALUE", "broker"], True),
+    (["-veA=/b:/c", "-pe=1", "broker"], ["-veA=/b:/c", "-pe=1", "broker"], False),  # the values of -v and -p
     (["-e", "HOME", "-v", "/a=b:/c", "broker"], ["-e", "HOME", "-v", "/a=b:/c", "broker"], False),
 ])
 def test_the_values_of_variables_are_not_printed(line, shown, hidden):

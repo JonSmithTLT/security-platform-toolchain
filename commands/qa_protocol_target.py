@@ -906,13 +906,24 @@ class Runner:
 
 def without_values(line_words: list[str]) -> tuple[list[str], bool]:
     """The target's line without the values of its environment variables, which can be passwords, and whether it had one."""
-    shown, hidden = [], False
-    for number, word in enumerate(line_words):
-        option = "--env=" if word.startswith("--env=") else ""
-        if option or (number and re.fullmatch(r"--env|-[A-Za-z]*e", line_words[number - 1])):
-            name, equals, _ = word.removeprefix(option).partition("=")
+    shown, hidden, is_next = [], False, False
+    for word in line_words:
+        # Where the setting starts in this word: -e A=1, --env=A=1, and as Docker takes them too, -eA=1, -e=A=1 and -iteA=1.
+        start = 0 if is_next else len("--env=") if word.startswith("--env=") else None
+        is_next = not is_next and word == "--env"
+        if start is None and re.match(r"-[^-]", word):
+            for place, letter in enumerate(word[1:], 2):
+                name = target_line.SHORT.get(letter, "")
+                if name == "env" and place == len(word):
+                    is_next = True
+                elif name == "env":
+                    start = place + word[place:].startswith("=")
+                if name in target_line.WITH_VALUE or not name:
+                    break
+        if start is not None:
+            name, equals, _ = word[start:].partition("=")
             if equals:
-                word, hidden = f"{option}{name}=VALUE", True
+                word, hidden = f"{word[:start]}{name}=VALUE", True
         shown.append(word)
     return shown, hidden
 

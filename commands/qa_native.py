@@ -390,25 +390,26 @@ def _run_job(args: argparse.Namespace) -> int:
                     qa_tools.say(f"Reading {log_in.name}" + (
                         f", and running the input again for at most {qa_tools.clock_text(args.repro_timeout)}"
                         + ("" if args.no_gdb else ", then once more in gdb") + "." if binary is not None and crash_in is not None else "."))
-                    triage, status = qa_tools.triage_crash_log(
-                        log_in,
-                        binary_path=binary,
-                        crash_input_path=crash_in,
-                        target_args=args.target_args,
-                        library_dir=library_dir,
-                        max_allocation_mb=args.max_allocation_mb,
-                        campaign_dir=_resolve_input_path(args.campaign, workspace),
-                        job_id=args.job_id,
-                        repro_timeout=args.repro_timeout,
-                        require_repro=args.require_repro,
-                        gdb_backtrace=not args.no_gdb,
-                        cancel_event=cancel_event,
-                        raw_dir=raw_dir,
-                        normalized_dir=normalized_dir,
-                        report_dir=report_dir,
-                        log_stream=log_stream,
-                        findings=findings,
-                    )
+                    with heartbeat.alive():
+                        triage, status = qa_tools.triage_crash_log(
+                            log_in,
+                            binary_path=binary,
+                            crash_input_path=crash_in,
+                            target_args=args.target_args,
+                            library_dir=library_dir,
+                            max_allocation_mb=args.max_allocation_mb,
+                            campaign_dir=_resolve_input_path(args.campaign, workspace),
+                            job_id=args.job_id,
+                            repro_timeout=args.repro_timeout,
+                            require_repro=args.require_repro,
+                            gdb_backtrace=not args.no_gdb,
+                            cancel_event=cancel_event,
+                            raw_dir=raw_dir,
+                            normalized_dir=normalized_dir,
+                            report_dir=report_dir,
+                            log_stream=log_stream,
+                            findings=findings,
+                        )
                     report["triage"] = triage
                     tool_result["target"] = log_in.name
                     report["status"] = status
@@ -463,20 +464,21 @@ def _run_job(args: argparse.Namespace) -> int:
                     inputs = [_resolve_input_path(p, workspace) for p in args.inputs]
                     input_dirs = [p for p in inputs if p is not None]
                     target = package.target if package is not None else _resolve_input_path(args.target, workspace)
-                    summary, status = qa_tools.manage_fixtures(
-                        args.mode,
-                        input_dirs,
-                        results_dir / "corpus-out",
-                        target_path=target,
-                        target_args=args.target_args,
-                        library_dir=library_dir,
-                        timeout_seconds=args.timeout,
-                        raw_dir=raw_dir,
-                        normalized_dir=normalized_dir,
-                        report_dir=report_dir,
-                        log_stream=log_stream,
-                        progress=qa_tools.Progress(),
-                    )
+                    with heartbeat.alive():
+                        summary, status = qa_tools.manage_fixtures(
+                            args.mode,
+                            input_dirs,
+                            results_dir / "corpus-out",
+                            target_path=target,
+                            target_args=args.target_args,
+                            library_dir=library_dir,
+                            timeout_seconds=args.timeout,
+                            raw_dir=raw_dir,
+                            normalized_dir=normalized_dir,
+                            report_dir=report_dir,
+                            log_stream=log_stream,
+                            progress=qa_tools.Progress(),
+                        )
                     report["fixtures"] = {
                         k: summary[k]
                         for k in ("mode", "input_file_count", "output_file_count", "unique_hashes", "duplicate_count", "inputs_immutable")

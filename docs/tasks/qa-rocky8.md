@@ -99,7 +99,7 @@ A site or a script that watches a job reads `heartbeat.json` in the output folde
 | Field | What it says |
 | --- | --- |
 | `finished` | `false` while the job runs. The last one has `true`, and `state` then says how it ended |
-| `timestamp` | When it was written. If the job is not finished and this is over a minute old, the job was probably killed |
+| `timestamp` | When it was written. A running job writes every few seconds. If `state` is `running` and this is over a minute old, the job was probably killed. A larger `--heartbeat-interval` makes this slower |
 | `state` | `starting`, `checking_seeds` or `running`, and at the end the stop reason, `completed`, `cancelled` or `error` |
 | `elapsed_seconds`, `planned_seconds` | How far the job is. `planned_runs` or `planned_cases` are there if the job has such a limit |
 | `exec_count`, `crash_count`, `hang_count` | The counts of `fuzz` |
@@ -108,7 +108,7 @@ A site or a script that watches a job reads `heartbeat.json` in the output folde
 | `test_case_count`, `failure_count`, `cases_per_second`, `changing`, `target_deaths` | The columns of a protocol campaign. `changing` is a list |
 | `inputs_done`, `inputs_total`, `reproduced_count` | How far a `replay` of `qa-native` is |
 
-A field that is not known yet is missing. If there is no file, the job stopped before it could use the output folder, and its last lines say why. To keep every heartbeat and not only the last, add `--heartbeat-file`: see [the lifecycle](#campaign-lifecycle-orchestrator--site-supervision).
+A field that is not known yet is missing. A `--heartbeat-file` with this same path gets its lines, as before, and there is no such object then. If there is no file, the job stopped before it could use the output folder, and its last lines say why. To keep every heartbeat and not only the last, add `--heartbeat-file`: see [the lifecycle](#campaign-lifecycle-orchestrator--site-supervision).
 
 ### Huge memory requests
 

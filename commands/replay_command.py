@@ -21,7 +21,7 @@ ENGINE_FOLDERS = ("/var/lib/docker/containers/", "/var/lib/containers/storage/")
 FUZZED = "/fuzzed"  # where the replay sees the output of the fuzzing job
 CRASHES = "results/fuzzing/evidence/crashes"
 # What a -v option cannot take.
-UNFIT = re.compile(r"[:\x00-\x1f\x7f-\x9f]")
+UNFIT = re.compile(r"[:\x00-\x1f\x7f-\x9f\ud800-\udfff]")  # the last are bytes that are no UTF-8
 
 
 class Mount(NamedTuple):
@@ -96,6 +96,11 @@ def lines(
     note = (["", "Replace " + " and ".join(
         f"{placeholder} with the full path of the folder that you mounted at {place.removesuffix(':ro') if place != f'{FUZZED}:ro' else '/artifacts'}"
         for folder, placeholder, place in folders if placeholder in unknown) + ". This container can't see it."] if unknown else [])
-    return ["", "## Replay the crashes", "", "This runs each crash again, and says how many different bugs there are and where. "
+    text = ["", "## Replay the crashes", "", "This runs each crash again, and says how many different bugs there are and where. "
             "If your image has another name, put it in:",
             "", "```bash", *command, "```", *note]
+    try:
+        "\n".join(text).encode("utf-8")
+    except UnicodeEncodeError:  # in an argument of the target. The summary must not fail for that
+        return []
+    return text

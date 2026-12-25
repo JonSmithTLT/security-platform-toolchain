@@ -8,6 +8,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -422,3 +423,24 @@ def test_a_slow_input_of_a_replay_does_not_look_hung(tmp_path, capsys, job):  # 
     (tmp_path / "cases/one").write_bytes(b"x")
     job("replay-1", "replay", "--target", "slow", "--cases", "cases")
     assert "\n  0:05  0 of 1 inputs, 0 crashed again\n" in capsys.readouterr().err
+
+
+def test_work_without_counts_stays_fresh(tmp_path, monkeypatch):
+    beats = qa_tools.HeartbeatWriter(None, {}, latest=tmp_path / "heartbeat.json")
+    beats.emit(state="starting", elapsed_seconds=0.0)
+    with pytest.raises(ValueError), beats.alive():
+        time.sleep(5.5)
+        last = json.loads((tmp_path / "heartbeat.json").read_text(encoding="utf-8"))
+        assert last["state"] == "running" and last["finished"] is False and last["elapsed_seconds"] >= 5
+        raise ValueError
+    beats.emit(state="error", elapsed_seconds=6.0)
+    time.sleep(0.2)
+    assert json.loads((tmp_path / "heartbeat.json").read_text(encoding="utf-8"))["state"] == "error"
+
+
+def test_lines_that_a_job_asked_for_under_the_same_name_are_kept(tmp_path):
+    path = tmp_path / "heartbeat.json"
+    beats = qa_tools.HeartbeatWriter(path, {}, latest=path)
+    for state in ("starting", "running", "completed"):
+        beats.emit(state=state)
+    assert [json.loads(line)["state"] for line in path.read_text(encoding="utf-8").splitlines()] == ["starting", "running", "completed"]

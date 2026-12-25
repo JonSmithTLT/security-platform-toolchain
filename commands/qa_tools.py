@@ -22,7 +22,7 @@ import sys
 import tempfile
 import threading
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -642,11 +642,31 @@ class HeartbeatWriter:
     def active(self) -> bool:
         return self.progress is not None or self.latest is not None or (self.path is not None and not self.error)
 
+    @contextlib.contextmanager
+    def alive(self) -> Iterator[None]:
+        """Keep the state "running" fresh while the block runs, for work that has no counts of its own."""
+        ended, began = threading.Event(), time.monotonic()
+
+        def _beat() -> None:
+            while True:
+                self.emit(state="running", elapsed_seconds=round(time.monotonic() - began, 2))
+                if ended.wait(5):
+                    return
+
+        thread = threading.Thread(target=_beat, daemon=True)
+        thread.start()
+        try:
+            yield
+        finally:
+            ended.set()
+            thread.join()
+
     def emit(self, **fields: Any) -> None:
         if self.progress is not None:
             self.progress.show(fields)
         payload = {"timestamp": utc_now(), **self.base, **fields, "finished": fields.get("state") not in RUNNING_STATES}
-        if self.latest is not None:
+        # A job can have asked for its lines in a file of the same name. That file stays as it was asked for.
+        if self.latest is not None and (self.path is None or os.path.realpath(self.path) != os.path.realpath(self.latest)):
             try:
                 write_json_atomic(self.latest, payload)
             except (QAToolError, OSError) as exc:
