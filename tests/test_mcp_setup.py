@@ -146,6 +146,27 @@ def test_a_readable_password_is_not_forgotten_when_a_setup_stops(home, tmp_path)
     assert setup.old_login(home) is None
 
 
+@pytest.mark.parametrize("change, reminded", [
+    (None, False),                                            # Checked, told once, and kept by choice.
+    ("another server still reads it", True),
+    ("the password was changed after the check", True)])
+def test_the_setup_reminds_of_a_readable_password_until_it_is_dealt_with(home, tmp_path, monkeypatch, capsys, change, reminded):
+    folder = tmp_path / "old"
+    folder.mkdir()
+    (folder / "password").write_text("example")
+    monkeypatch.setattr(setup.shutil, "which", lambda name: name)
+    monkeypatch.setattr(setup, "ghidra_storage", lambda args: "spt-ghidra-1234")
+    monkeypatch.setattr(setup, "start", lambda *_: None)
+    monkeypatch.setattr(setup.ghidra_login, "served_from", lambda _: change == "another server still reads it")
+    monkeypatch.setattr(setup.sys, "stdin", SimpleNamespace(isatty=lambda: False))
+    setup.old_login(home, folder, 1 if change and "changed" in change else setup.ghidra_login.changed(folder))
+    run = ["--projects", str(home.parent / "code"), "--home", str(home), "--no-clients", "--ghidra", "--ghidra-image", "a:1"]
+    assert setup.main(run) == 0
+    assert str(folder) in capsys.readouterr().out and (folder / "password").is_file()
+    assert setup.main(run) == 0
+    assert (str(folder) in capsys.readouterr().out) == reminded
+
+
 def test_two_people_on_one_machine_get_their_own_servers(home, tmp_path):
     names = set()
     for folder in (home, tmp_path / "other"):

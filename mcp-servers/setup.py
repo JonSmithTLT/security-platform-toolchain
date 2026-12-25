@@ -433,7 +433,8 @@ def main(argv=None):
             # Only now, when no server reads the folder any more.
             if (plain[0] / "password").is_file():
                 ghidra_login.offer_to_delete(*plain)
-            if plain[1] == ghidra_login.changed(plain[0]) or not (plain[0] / "password").is_file():
+            if (plain[1] == ghidra_login.changed(plain[0]) and not ghidra_login.served_from(plain[0])
+                    or not (plain[0] / "password").is_file()):
                 (home / "old-login.json").unlink(missing_ok=True)
         if args.no_clients:
             print(f"Clients were not changed. They send the header in {home / 'headers.json'}.")
