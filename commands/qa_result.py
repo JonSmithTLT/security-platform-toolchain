@@ -11,7 +11,7 @@ import sys
 import textwrap
 from collections.abc import Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT / "common") not in sys.path:
@@ -40,6 +40,9 @@ FACTS = {
     "Traffic records": "Traffic", "Packet capture": "Capture",
     "Findings of job": "Job", "Same target image": "Image", "Same target options": "Options",
 }
+# The results of a comparison with an earlier job, in words.
+COMPARED = {"same": "the same", "changed": "changed", "not_comparable": "that can't be compared", "not_reproduced": "that did not crash now",
+            "no_baseline": "not in it"}
 # How a campaign can end that the outcome or a note says already.
 SAID_OF_BUGS = ("Crashes without a report", "Rows with the same place", "Each one is a lead")  # what the tables of a summary note
 SAID = ("crash_found", "hang_found", "cancelled", "completed", "timeout_reached")
@@ -68,12 +71,14 @@ class ReplayProgress(Live, qa_tools.Progress):
         with self.lock:
             self.progress.text = f"{done:,} of {total:,} inputs"
             found = [f"{crashed:,} crashed again" if crashed else "", f"{hung:,} did not finish" if hung else ""]
-            stopping = self.progress.stopped
-            self.progress.below = list(filter(None, (
-                ", ".join(filter(None, found)), "" if stopping else f"Now {qa_tools.shown_text(now)}",
-                "Stopping, and saving the results" if stopping else "Ctrl+C ends it early and keeps the results")))
-            if done == total:
-                self.progress.text = many(total, "input")
+            below = list(filter(None, (", ".join(filter(None, found)), f"Now {qa_tools.shown_text(now)}",
+                                       "Ctrl+C ends it early and keeps the results")))
+            if not self.progress.stopped:
+                self.progress.below = below
+
+    def replay_ended(self, done: int, total: int) -> None:
+        with self.lock:
+            self.progress.text = f"{done:,} of {total:,} inputs" if done < total else many(total, "input")
 
     def start_screen(self) -> None:
         Live.start(self)
@@ -82,8 +87,9 @@ class ReplayProgress(Live, qa_tools.Progress):
         qa_tools.say(text)
 
     def stopping(self) -> None:
-        """For a signal handler, so it only sets a flag."""
+        """For a signal handler, so it takes no lock."""
         self.progress.stopped = True
+        self.progress.below = ["Stopping, and saving the results"]
 
     def tell(self, text: str) -> None:
         with self.lock:
@@ -106,47 +112,71 @@ def named(raw: dict[str, Any], kind: str) -> str:
     return words[:1].upper() + words[1:]
 
 
-def bugs(findings: list[dict[str, Any]]) -> list[tuple[str, str, str, list[str]]]:
-    """(role, problem, how often, what else to know) of each different problem, the worst first."""
-    found, hangs = [], {}
+class Problem(NamedTuple):
+    role: str
+    name: str
+    place: str
+    count: int
+    more: list[str]
+    known: bool  # whether a report says what and where it is, so that it counts as one bug
+
+
+def problem(item: dict[str, Any]) -> Problem:
+    """One finding, as the screen shows it."""
+    place, names = qa_tools._stack_text(item)
+    role = "bad" if item["severity"] in ("critical", "high") else "warn"
+    name, count, log = item["title"], item.get("occurrences", 1), (item.get("evidence") or {}).get("file", "")
+    if item["rule_id"].startswith("crash-") and name.startswith("Program error: "):
+        name = named(item.get("raw") or {}, item["rule_id"].removeprefix("crash-"))
+    # The end of a message is for whoever reads one finding alone.
+    message = item["message"].partition(" This is a lead")[0]
+    if not isinstance(item.get("raw"), dict):
+        return Problem(role, name, place, count, [names, message] if names else [message], False)
+    asked = item["raw"].get("requested_bytes")
+    return Problem(role, name, place, count, [names, log] + ([f"It asked for {asked:,} bytes"] if asked is not None else []), True)
+
+
+def problems(findings: list[dict[str, Any]]) -> list[Problem]:
+    """Each different problem, the worst first. The crashes that AFL++ saved are not listed: it does not say what they are."""
+    found: list[Problem] = []
+    hangs: dict[str, list[dict[str, Any]]] = {}
+    not_run: list[dict[str, Any]] = []
     for item in findings:
-        place, names = qa_tools._stack_text(item)
-        log = (item.get("evidence") or {}).get("file", "")
         if item["rule_id"] == "replay-timeout":
-            hangs.setdefault(names, []).append((place, log, str(item.get("raw_source") or "")))
-        elif "message_path" in item or "fields" in item:
-            # It names the message and the field. The end is for whoever reads one finding alone.
-            found.append((item, "", [item["message"].partition(" This is a lead")[0]]))
-        elif isinstance(item.get("raw"), dict):
-            asked = item["raw"].get("requested_bytes")
-            found.append((item, place, [names, log] + ([f"It asked for {asked:,} bytes"] if asked is not None else [])))
-    found.sort(key=lambda one: (one[0]["severity"] != "high", -one[0].get("occurrences", 1)))
-    rows = [("bad", named(item["raw"], item["rule_id"].removeprefix("crash-")) if isinstance(item.get("raw"), dict) and place + "".join(more[:1])
-             and item["rule_id"].startswith("crash-") else item["title"], place, item.get("occurrences", 1), more) for item, place, more in found]
-    rows += [("warn", "Did not finish", items[0][0], len(items),
-              [names, items[0][1]] if names else [", ".join(name for _, _, name in items[:3]) + (" and others" if len(items) > 3 else "")])
-             for names, items in sorted(hangs.items(), key=lambda hang: -len(hang[1]))]
-    return [(role, name, place, [many(count, "time") if count > 1 else "", *more]) for role, name, place, count, more in rows]
+            hangs.setdefault(qa_tools._stack_text(item)[1], []).append(item)
+        elif item["rule_id"] == "replay-not-run":
+            not_run.append(item)
+        elif not item["rule_id"].startswith("afl-"):
+            found.append(problem(item))
+    found.sort(key=lambda one: (one.role != "bad", -one.count))
+    for names, items in sorted(hangs.items(), key=lambda hang: -len(hang[1])):
+        inputs = ", ".join(str(item.get("raw_source") or "") for item in items[:3]) + (" and others" if len(items) > 3 else "")
+        found.append(Problem("warn", "Did not finish", qa_tools._stack_text(items[0])[0], len(items),
+                             [names, items[0]["evidence"]["file"]] if names else [inputs], False))
+    if not_run:
+        found.append(Problem("warn", "Could not be run", "", len(not_run), [not_run[0]["message"]], False))
+    return found
 
 
-def show_bugs(findings: list[dict[str, Any]]) -> None:
-    rows = bugs(findings)
-    if rows:
-        title("What went wrong")
-    first = min(max((ui.cells(name) for _, name, _, _ in rows[:ROWS]), default=0) + 3, width() // 2 if any(row[2] for row in rows) else width() - 16)
-    for role, name, place, (often, *more) in rows[:ROWS]:
-        name, more = qa_tools.shown_text(name), [qa_tools.shown_text(text) for text in more if text]
-        beside = "  ".join(filter(None, (qa_tools.shown_text(place), often)))
-        out(f"  {paint(sign('bad' if role == 'bad' else 'warn'), role)} {paint(fit(name, first, 2), 'bold')}{cut(beside, max(width() - first - 5, 1))}")
-        if len(more) > 1 and ui.cells("     ".join(more[:2])) < width() - 6:  # the functions and the log
-            more[:2] = [f"  {sign('dot')}  ".join(more[:2])]
+def show_problems(rows: list[Problem]) -> None:
+    if not rows:
+        return
+    title("What went wrong")
+    first = min(max(ui.cells(row.name) for row in rows[:ROWS]) + 3, width() // 2 if any(row.place for row in rows) else width() - 16)
+    for role, name, place, count, more, _ in rows[:ROWS]:
+        name, place, more = qa_tools.shown_text(name), qa_tools.shown_text(place), [qa_tools.shown_text(text) for text in more if text]
+        often, room = many(count, "time") if count > 1 else "", max(width() - first - 5, 1)
+        if ui.cells(f"{place}  {often}") > room:
+            place, more = "", [place, *more]
+        out(f"  {paint(sign('bad' if role == 'bad' else 'warn'), role)} {paint(fit(name, first, 2), 'bold')}{cut('  '.join(filter(None, (place, often))), room)}")
+        if len(more) == 2 and ui.cells("     ".join(more)) < width() - 6:  # the functions and the log
+            more = [f"  {sign('dot')}  ".join(more)]
         for text in more:
             lines = textwrap.wrap(ui.cut(text, 2000), max(width() - 6, 20))
-            for line in [*lines[:1], *([cut(" ".join(lines[1:]), width() - 6)] if lines[1:] else [])]:
+            for line in [*lines[:2], *([cut(" ".join(lines[2:]), width() - 6)] if lines[2:] else [])]:
                 out(f"    {paint(line, 'dim')}")
-    if rows:
-        rest(len(rows) - ROWS, "problems, in tool-result.json")
-        out()
+    rest(len(rows) - ROWS, "problems, in tool-result.json")
+    out()
 
 
 def shares(parts: Sequence[tuple[int, str, str]]) -> None:
@@ -155,73 +185,93 @@ def shares(parts: Sequence[tuple[int, str, str]]) -> None:
     total, room = sum(count for count, _, _ in parts), min(60, width() - 6)
     if not total:
         return
+    # Without colors, the kinds have different letters.
+    blocks = [block] * len(parts) if paint(block, "bad") != block else ("█▓▒░" if ui.rich(sys.stderr) else "#=+.")
     # Each kind has at least one cell. The largest gives up what that takes.
     cells = [max(1, count * room // total) for count, _, _ in parts]
     cells[cells.index(max(cells))] += room - sum(cells)
-    out("  " + "".join(paint(block * size, role) for size, (_, role, _) in zip(cells, parts)))
-    out("  " + "   ".join(f"{paint(block, role)} {count:,} {text}" for count, role, text in parts))
+    out("  " + "".join(paint(one * size, role) for one, size, (_, role, _) in zip(blocks, cells, parts)))
+    words = [f"{count:,} {text}" for count, _, text in parts]
+    gap = "   " if sum(ui.cells(text) + 5 for text in words) < width() else "\n  "
+    out("  " + gap.join(f"{paint(one, role)} {text}" for one, (_, role, _), text in zip(blocks, parts, words)))
     out()
 
 
-def outcome(report: dict[str, Any], summary: str, findings: list[dict[str, Any]]) -> None:
+def outcome(report: dict[str, Any], kind: str, findings: list[dict[str, Any]], rows: list[Problem]) -> None:
     """The band with what came out."""
+    def said(role: str, text: str, beside: str = "") -> None:
+        band(role, text, beside)
+        if len(text) + len(beside) + 4 > width() - 4 and beside:  # the band has no room for it
+            note("dim", beside)
+            out()
+
     seconds = report.get("duration_seconds") or 0
-    after, kind = f"after {took(seconds)}" if seconds >= 1 else "in less than a second", summary.partition("\n")[0].removeprefix("# ")
-    replay, campaign = report.get("replay") or {}, report.get("campaign") or {}
-    different = len([row for row in bugs(findings) if row[0] == "bad"])
-    several = many(different, "different bug") if different else ""
+    after = f"after {took(seconds)}" if seconds >= 1 else "in less than a second"
+    replay, campaign, stopped = report.get("replay") or {}, report.get("campaign") or {}, bool(report.get("cancelled"))
+    different = len([row for row in rows if row.known])
     if kind == "Replay Summary" and replay.get("case_count"):
         crashed, total, late = replay["reproduced_count"], replay["case_count"], replay["timeout_count"]
         failed = replay["environment_error_count"] - late
         if crashed:
-            band("bad", f"{crashed:,} OF {many(total, 'INPUT', 'INPUTS')} CRASHED", ", ".join(filter(None, (several, after))))
+            said("bad", f"{crashed:,} OF {many(total, 'INPUT', 'INPUTS')} CRASHED",
+                 ", ".join(filter(None, (many(different, "different bug") if different else "", after))))
         elif late or failed:
-            band("warn", f"{many(late, 'INPUT', 'INPUTS')} DID NOT FINISH" if late else f"{many(failed, 'INPUT', 'INPUTS')} DID NOT RUN", after)
-        elif report.get("cancelled"):
-            band("warn", "STOPPED", f"{many(total, 'input')} without a crash")
+            said("warn", f"{many(late, 'INPUT', 'INPUTS')} DID NOT FINISH" if late else f"{many(failed, 'INPUT', 'INPUTS')} DID NOT RUN", after)
+        elif stopped:
+            said("warn", "STOPPED", f"{many(total, 'input')} without a crash")
         else:
-            band("good", "NO INPUT CRASHED", f"{many(total, 'input')}, {after}")
+            said("good", "NO INPUT CRASHED", f"{many(total, 'input')}, {after}")
         shares(((crashed, "bad", "crashed"), (late, "warn", "did not finish"), (failed, "warn", "did not run"),
                 (replay["not_reproduced_count"], "good", "did not crash")))
         if replay["not_reproduced_count"]:
             note("dim", "An input that did not crash this time is no proof that its bug is fixed.")
             out()
     elif report["status"] == "error":
-        band("warn" if report.get("cancelled") else "bad", "STOPPED" if report.get("cancelled") else "NO RESULT", after)
+        # What was found before the error counts too.
+        said("warn" if stopped else "bad", "STOPPED" if stopped else "ENDED WITH AN ERROR" if findings else "NO RESULT", after)
         code = f"{report['error_code']}: " if report.get("error_code") else ""
-        note("bad", qa_tools.shown_text(f"{code}{report.get('message', '')}"))
+        if stopped and kind == "Replay Summary":
+            note("warn", "It was stopped before an input had run to its end.")
+        else:
+            note("warn" if stopped else "bad", qa_tools.shown_text(f"{code}{report.get('message', '')}"))
         out()
     elif kind == "Fuzz Summary":
         crashes, hangs = campaign["crash_count"], campaign["hang_count"]
         ran = f"{many(campaign['exec_count'], 'run')} in {took(campaign['duration_seconds'])}"
         if crashes:
-            band("bad", f"{many(different, 'DIFFERENT BUG', 'DIFFERENT BUGS')} FOUND" if different else f"{many(crashes, 'CRASH', 'CRASHES')} FOUND", ran)
+            said("bad", f"{many(different, 'DIFFERENT BUG', 'DIFFERENT BUGS')} FOUND" if different else f"{many(crashes, 'CRASH', 'CRASHES')} FOUND", ran)
         elif hangs:
-            band("warn", f"{many(hangs, 'INPUT', 'INPUTS')} DID NOT FINISH", ran)
+            said("warn", f"{many(hangs, 'INPUT', 'INPUTS')} DID NOT FINISH", ran)
         else:
-            band("good", "NO CRASH FOUND", ran)
+            said("good" if campaign["exec_count"] else "warn", "NO CRASH FOUND" if campaign["exec_count"] else "NOTHING RAN", ran)
     elif kind == "Crash Triage":
-        if different:
-            band("bad", bugs(findings)[0][1].upper(), "reproduced" if report["triage"]["reproduction"]["status"] == "reproduced" else "")
+        again = "reproduced" if report["triage"]["reproduction"]["status"] == "reproduced" else ""
+        if rows:
+            said("bad", qa_tools.shown_text(rows[0].name).upper(), again)
         else:
-            band("warn", "NO CRASH FOUND IN THE LOG")
+            said("warn", "NO CRASH FOUND IN THE LOG", again)
     elif kind == "Corpus Summary":
         made = report["fixtures"]
-        band("good", f"{many(made['output_file_count'], 'INPUT', 'INPUTS')} KEPT", f"of {made['input_file_count']:,}, {after}")
+        said("good", f"{many(made['output_file_count'], 'INPUT', 'INPUTS')} KEPT", f"of {made['input_file_count']:,}, {after}")
     elif kind == "Protocol Fuzzing Summary":
-        cases = many(campaign.get("test_case_count", 0), "case")
-        if findings:
-            band("bad", f"{many(len(findings), 'FINDING', 'FINDINGS')}", f"{cases}, {after}")
+        count = campaign.get("test_case_count", 0)
+        ran = f"{many(count, 'case')}, {after}"
+        if report.get("target_unreachable"):
+            said("bad", "THE TARGET STOPPED ANSWERING", f"{many(len(findings), 'finding')}, {ran}")
+        elif findings:
+            said("bad", many(len(findings), "FINDING", "FINDINGS"), ran)
         else:
-            band("warn" if report.get("target_unreachable") else "good",
-                 "THE TARGET STOPPED ANSWERING" if report.get("target_unreachable") else "NO FAILURE FOUND", f"{cases}, {after}")
+            said("good" if count else "warn", "NO FAILURE FOUND" if count else "NO CASE RAN", ran)
     elif kind == "Protocol Replay Summary":
         verdicts = replay["verdicts"]
         came, total = verdicts.get("reproduced", 0) + verdicts.get("flaky", 0), sum(verdicts.values())
-        band("bad" if came else "good" if verdicts.get("not_reproduced", 0) == total else "warn",
-             f"{came:,} OF {many(total, 'FINDING', 'FINDINGS')} CAME BACK", after)
+        if total:
+            said("bad" if came else "good" if verdicts.get("not_reproduced", 0) == total else "warn",
+                 f"{came:,} OF {many(total, 'FINDING', 'FINDINGS')} CAME BACK", after)
+        else:
+            said("warn", "STOPPED" if stopped else "NOTHING WAS REPLAYED", after)
     else:
-        band("good" if report["status"] == "success" else "bad", "DONE" if report["status"] == "success" else "FAILED", after)
+        said("good" if report["status"] == "success" else "bad", "DONE" if report["status"] == "success" else "FAILED", after)
 
 
 def sections(summary: str) -> list[tuple[str, list[str]]]:
@@ -249,10 +299,12 @@ def show_facts(lines: Sequence[str], explained: bool) -> None:
             noted = True
         elif known == "Inputs" and (counts := re.fullmatch(r"([\d,]+)/([\d,]+)", value)):
             facts.append((known, f"{counts[1]} at the start, {counts[2]} at the end"))
-        elif known == "Ended" and value in SAID or value in ("none", "0") or known == "Place" and explained:
+        elif known == "Ended" and value in SAID or (known, value) in (("Hangs", "0"), ("Signal", "none")) or known == "Place" and explained:
             continue
         elif known == "Runs" and " (" not in value:
             continue  # the band has it
+        elif known == "Baseline":
+            facts.append((known, re.sub(r"\b(?:" + "|".join(COMPARED) + r")\b", lambda word: COMPARED[word[0]], value)))
         elif known in ("Image", "Options") and value in ("yes", "no"):
             facts.append((known, "the same as before" if value == "yes" else "not the same as before"))
         elif known in ("Before", "After"):
@@ -304,9 +356,9 @@ def show(report: dict[str, Any], summary: Path, log: str, *, on_host: bool = Fal
     text = qa_tools.shown_text(summary.read_text(encoding="utf-8")) if summary.is_file() else ""
     results = summary.parents[1]
     findings = json.loads((results / "tool-result.json").read_text(encoding="utf-8")).get("findings") or []
-    outcome(report, text, findings)
-    parts = sections(text)
-    show_bugs(findings)
+    parts, rows = sections(text), problems(findings)
+    outcome(report, parts[0][0] if parts else "", findings, rows)
+    show_problems(rows)
     shown = [line for _, lines in parts[1:] for line in lines if line.startswith(SAID_OF_BUGS)]
     for line in shown:
         note("dim", line)
@@ -320,7 +372,7 @@ def show(report: dict[str, Any], summary: Path, log: str, *, on_host: bool = Fal
     shown = parts[0][1] if parts else []
     if parts and parts[0][0] == "Replay Summary":
         shown = [line for line in shown if not line.startswith("- Target")]  # the start says it
-    show_facts([line for line in shown if line], bool(bugs(findings)))
+    show_facts([line for line in shown if line], bool(rows))
     output = results.parents[1]
     folder = str(output) if on_host else host_path(output)
     fact("Results", f"{folder or output}/{results.relative_to(output)}", "accent")

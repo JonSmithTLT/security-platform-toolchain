@@ -922,7 +922,9 @@ class Runner:
             report = handshake._load(self.artifacts / "job-report.json", qa_protocol_replay.MAX_JSON_BYTES)
         except (OSError, ValueError):
             return False
-        return qa_tools.drawn_result(report, self.artifacts / "results/protocol-fuzzing/reports/protocol-summary.md", "", on_host=True)
+        log = "logs/protocol-fuzzing.log"
+        return qa_tools.drawn_result(report, self.artifacts / "results/protocol-fuzzing/reports/protocol-summary.md",
+                                     log if (self.artifacts / log).is_file() else "", on_host=True)
 
     def _say_replay(self) -> None:
         """End with the command that replays the findings of this job, if it has some."""

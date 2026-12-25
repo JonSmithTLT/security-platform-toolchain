@@ -707,6 +707,9 @@ class Progress:
         """How far a replay is. now is the input that runs."""
         self.line(elapsed, f"{done} of {total} inputs, {crashed} crashed again")
 
+    def replay_ended(self, done: int, total: int) -> None:
+        """The last input has run. The summary says what came of them."""
+
     def _time(self, elapsed: float) -> str:
         return clock_text(elapsed) + (f" of {clock_text(self.planned)}" if self.planned else "")
 
@@ -769,7 +772,7 @@ def campaign_progress(every: float = 0.0) -> Progress:
 
 def drawn() -> bool:
     """Whether a person sees a drawn result instead of the text of the summary."""
-    if not sys.stdout.isatty():
+    if sys.stdout is None or not sys.stdout.isatty():
         return False
     import qa_result  # only here, because it needs a terminal
 
@@ -1404,7 +1407,7 @@ def drawn_result(report: dict[str, Any], summary: Path, log: str, *, on_host: bo
         import qa_result
 
         qa_result.show(report, summary, log, on_host=on_host)
-    except (OSError, ValueError, LookupError, TypeError, AttributeError) as exc:
+    except Exception as exc:  # noqa: BLE001 - whatever it is, the summary follows
         say(f"This screen could not show the result ({type(exc).__name__}). The job itself says:")
         return False
     return True
@@ -3828,7 +3831,8 @@ def replay_cases(
                 }
             )
 
-    _say_progress()
+    if progress is not None:
+        progress.replay_ended(len(results), len(cases))
     cancelled = len(results) < len(cases)
     if cancelled:
         print(f"replay: stopped after {len(results)} of {len(cases)} cases", file=log_stream, flush=True)

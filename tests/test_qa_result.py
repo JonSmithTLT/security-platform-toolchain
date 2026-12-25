@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -169,6 +170,7 @@ This runs each crash again:
     ({"campaign": CAMPAIGN | {"crash_count": 1}}, "1 CRASH FOUND"),
     ({"campaign": CAMPAIGN | {"crash_count": 0, "hang_count": 2}}, "2 INPUTS DID NOT FINISH"),
     ({"campaign": CAMPAIGN | {"crash_count": 0}}, "NO CRASH FOUND"),
+    ({"campaign": CAMPAIGN | {"crash_count": 0, "exec_count": 0}}, "NOTHING RAN"),
     ({"campaign": CAMPAIGN, "status": "error", "exit_code": 1, "message": "engine \x1b[31mgone"}, "NO RESULT"),
 ])
 def test_the_band_of_a_campaign(result, report, band):
@@ -186,14 +188,63 @@ def test_a_protocol_campaign_and_its_replay(result):
     assert re.search(r"1 FINDING +1,966 cases, after 12 s", shown) and "internal error reply   5 times" in shown
     assert "    5 cases failed the check. Message set, changed field set.String3.\n" in shown
     assert "Script   app.py\n" in shown and "Ended    disk\n" in shown
-    assert "THE TARGET STOPPED ANSWERING" in result("# Protocol Fuzzing Summary\n", campaign={}, target_unreachable=True)
     table = "\n".join(qa_tools.markdown_table(("Result", "Came back", "Problem"), [("reproduced", "3 of 3", "It died"), ("not run", "not tried", "a|b")]))
     shown = plain(result(f"# Protocol Replay Summary\n\n- Findings of job: one\n\n## Findings replayed: 2\n\n{table}\n", [finding],
                          replay={"verdicts": {"reproduced": 1, "flaky": 0, "not_run": 1}}))
     assert "1 OF 2 FINDINGS CAME BACK" in shown and "reproduced  3 of 3  It died" in shown and "not run  not tried  a|b" in shown
 
 
-def test_a_result_that_cannot_be_drawn_is_still_said(tmp_path, monkeypatch, capsys):
+SIGNAL = {"id": "crash-signal-1", "rule_id": "crash-bad-access", "title": "Program error: bad-access", "severity": "high", "occurrences": 1,
+          "message": "The run on in ended with SIGSEGV.", "raw_source": "in"}
+GONE = {"id": "target-unreachable", "rule_id": "protocol-target-unreachable", "title": "The target stopped accepting connections", "severity": "high",
+        "occurrences": 1, "message": "The last case was case-0012."}
+
+
+def test_no_finding_is_only_counted(result):
+    """Not each has a report of a sanitizer or a message of a protocol."""
+    shown = plain(result("# Protocol Fuzzing Summary\n\n## Findings: 1\n", [GONE], campaign={"test_case_count": 12}, target_unreachable=True))
+    assert "THE TARGET STOPPED ANSWERING" in shown and "1 finding, 12 cases" in shown
+    assert "✗ The target stopped accepting connections" in shown and "The last case was case-0012." in shown
+    shown = plain(result("# Crash Triage\n\n- Signal: none\n", [SIGNAL], triage={"reproduction": {"status": "reproduced"}}))
+    assert re.search(r"BAD ACCESS +reproduced", shown) and "ended with SIGSEGV" in shown and "Signal " not in shown
+    late = {"rule_id": "replay-not-run", "title": "A replayed input could not be run", "severity": "medium", "message": "Exec format error: "}
+    counts = {"case_count": 5, "reproduced_count": 0, "timeout_count": 0, "environment_error_count": 5, "not_reproduced_count": 0}
+    shown = plain(result("# Replay Summary\n", [late | {"id": str(number)} for number in range(5)], replay=counts, status="error", exit_code=2))
+    assert "5 INPUTS DID NOT RUN" in shown and re.search(r"! Could not be run +5 times\n +Exec format error", shown)
+
+
+def test_an_error_does_not_hide_what_was_found_before(result):
+    shown = plain(result("", [SIGNAL], status="error", exit_code=1, message="it broke"))
+    assert "ENDED WITH AN ERROR" in shown and "it broke" in shown and "Bad access" in shown and "NO RESULT" not in shown
+
+
+def test_the_bar_fits_and_needs_no_colors(monkeypatch, capsys):
+    monkeypatch.setattr(ui, "rich", lambda _stream=None: True)
+    monkeypatch.setenv("COLUMNS", "40")
+    monkeypatch.setattr(qa_result, "paint", lambda text, *_: text)
+    qa_result.shares(((7, "bad", "crashed"), (2, "warn", "did not finish"), (0, "warn", "did not run"), (9, "good", "did not crash")))
+    bar, *words, last = capsys.readouterr().err.splitlines()
+    assert re.fullmatch("  █+▓+▒+", bar) and [word.strip()[2:] for word in words] == ["7 crashed", "2 did not finish", "9 did not crash"]
+    assert last == "" and all(ui.cells(line) <= 38 for line in (bar, *words))
+
+
+def test_a_closed_stdout_does_not_cost_the_job(tmp_path):
+    (tmp_path / "cases").mkdir()
+    (tmp_path / "out").mkdir()
+    (tmp_path / "target").write_text(TARGET)
+    (tmp_path / "target").chmod(0o755)
+    (tmp_path / "cases/fine").write_text("x")
+    subprocess.run(["sh", "-c", 'exec "$@" >&-', "sh", sys.executable, str(ROOT / "commands/qa_native.py"), "replay", "--target", "target",
+                    "--cases", "cases", "--workspace", str(tmp_path), "--artifacts-dir", str(tmp_path / "out")],
+                   env={**os.environ, "JOB_ID": "job"}, capture_output=True, timeout=60)
+    assert json.loads((tmp_path / "out/job-report.json").read_text())["replay"]["not_reproduced_count"] == 1
+
+
+@pytest.mark.parametrize("fault", [ValueError, ZeroDivisionError, RecursionError])
+def test_a_result_that_cannot_be_drawn_is_still_said(tmp_path, monkeypatch, capsys, fault):
+    def broken(*_, **__):
+        raise fault
+    monkeypatch.setattr(qa_result, "show", broken)
     monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
     monkeypatch.setattr(qa_result, "wanted", lambda: True)
     (tmp_path / "summary.md").write_text("# Fuzz Summary\n\n- Target: app\n")
