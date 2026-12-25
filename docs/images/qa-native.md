@@ -96,7 +96,7 @@ docker run --rm -it --network none --user "$(id -u):$(id -g)" -e JOB_ID=job-1 \
 ```
 
 While it runs, a [dashboard](../tasks/qa-rocky8.md#the-dashboard) fills the
-window. In a script, leave out `-it`: then you get
+window. Scripts leave out `-it` and get
 [a table](../tasks/qa-rocky8.md#the-table-of-a-running-campaign).
 To go on later, use a new `JOB_ID` and output folder, leave out `--corpus` and
 add `--resume`. If your program takes options, see
