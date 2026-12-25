@@ -26,6 +26,7 @@ STUCK_SECONDS = 4 * source_git.SECONDS
 TRACE_WAIT = 25
 # A single step of reading a large project can take a minute. After this the process that reads it is stopped.
 TRACE_SECONDS = 3600
+SLICE = 2           # seconds that a new question waits at most for a project that is read between questions
 # Far more than any real question. A longer one could fill the pipe to that process.
 MAX_QUESTION = 32_000
 MAX_FOLDERS = 1_000
@@ -195,6 +196,11 @@ def search(root, arguments, tool=source_mcp.TOOL):
     return reply
 
 
+def _project(arguments):
+    """What of a question says which code has to be read for it."""
+    return tuple(json.dumps(arguments.get(name)) for name in ("repository", "commit", "path"))
+
+
 class Tracer:
     """Trace in a process of its own.
 
@@ -206,7 +212,8 @@ class Tracer:
         self._command = [sys.executable, "-E", "-s", "-B", "-m", "commands.source_http", "--root", str(root), "--trace"]
         self._changed = threading.Condition()
         self._child = self._reply = None
-        self._asked = False
+        self._asked = None      # the project of the question that has no answer yet
+        self._reading = set()   # the projects whose last answer said that they are still being read
         self._since = 0
 
     def _start(self):
@@ -232,7 +239,8 @@ class Tracer:
 
     def close(self):
         with self._changed:
-            child, self._child, self._asked, self._reply = self._child, None, False, None
+            child, self._child, self._asked, self._reply = self._child, None, None, None
+            self._reading.clear()
             self._changed.notify_all()
         if child is not None:
             child.kill()
@@ -244,7 +252,12 @@ class Tracer:
         if self._reply is None and self._child is not None:
             return None
         # No answer and no process: it ran out of memory, or somebody stopped it.
-        reply, self._reply, self._asked = self._reply or _error("TRACE_LIMIT", source_trace), None, False
+        reply, asked = self._reply or _error("TRACE_LIMIT", source_trace), self._asked
+        self._reply = self._asked = None
+        if (reply["error"] or {}).get("code") == "TRACE_NOT_READY":
+            self._reading.add(asked)
+        else:
+            self._reading.discard(asked)
         return reply
 
     def __call__(self, arguments):
@@ -253,16 +266,24 @@ class Tracer:
         question = json.dumps(arguments).encode() + b"\n"
         if len(question) > MAX_QUESTION:
             return _error("INVALID_REQUEST", source_trace)
+        project = _project(arguments)
         with self._changed:
             if self._asked:
                 # An earlier question took longer than its caller waited. Its answer can be about a commit that is not
                 # checked out any more, so ask again. The project is in memory now.
-                if self._wait(end) is None:
+                asked, late = self._asked, self._wait(end)
+                if late and late["status"] == "error" and asked == project:
+                    return late         # to ask again would only start the same work again
+                if late is None:
                     if time.monotonic() - self._since < TRACE_SECONDS:
                         return _error("TRACE_NOT_READY", source_trace)
                     self._child.kill()
-                    self._child, self._asked = None, False
+                    self._child = self._asked = None
                     return _error("TRACE_LIMIT", source_trace)
+            if self._child is None and project in self._reading:
+                # It ended between two questions, while it went on reading. Starting again without a word would never end.
+                self._reading.clear()
+                return _error("TRACE_LIMIT", source_trace)
             for _ in range(2):
                 if self._child is None:
                     self._start()
@@ -272,15 +293,19 @@ class Tracer:
                     break
                 except OSError:   # It ended since the last question.
                     self._child = None
-            self._asked, self._since = True, time.monotonic()
+            self._asked, self._since = project, time.monotonic()
             return self._wait(end) or _error("TRACE_NOT_READY", source_trace)
 
 
 def answer_traces(root):
-    """Be the process of a Tracer: one question per line in, one answer per line out, until the server ends."""
+    """Be the process of a Tracer: one question per line in, one answer per line out, until the server ends.
+
+    A project that is not read yet goes on between the questions, a little at a time, so that questions about others
+    do not wait for it. If it fails then, the next question about it gets that answer.
+    """
     questions = queues.SimpleQueue()
-    # Nobody has to ask again to keep the work going. The server tells its caller how far it is.
-    source_trace.SECONDS = TRACE_SECONDS
+    unread, failed = {}, {}     # project -> (question, when it was asked first), and -> answer
+    whole, pause = source_trace.SECONDS, 0
 
     def read():
         for line in sys.stdin.buffer:
@@ -288,12 +313,36 @@ def answer_traces(root):
         os._exit(0)   # Also in the middle of a long trace.
 
     threading.Thread(target=read, daemon=True).start()
-    while True:
+
+    def answer(arguments, seconds):
+        source_trace.SECONDS = seconds
         try:
-            reply = search(root, json.loads(questions.get()), source_mcp.TRACE)
+            return search(root, arguments, source_mcp.TRACE)
         except Exception as exc:
             print(f"A trace failed: {type(exc).__name__}", file=sys.stderr, flush=True)
-            reply = _error("SOURCE_READ_FAILED", source_trace)
+            return _error("SOURCE_READ_FAILED", source_trace)
+
+    while True:
+        try:
+            arguments = json.loads(questions.get(timeout=pause if unread else None))
+        except queues.Empty:
+            project, (arguments, since) = next(reversed(unread.items()))    # the one that was asked for last
+            began = time.monotonic()
+            reply = answer(arguments, SLICE) if time.monotonic() - since < TRACE_SECONDS else _error("TRACE_LIMIT", source_trace)
+            if reply["status"] != "error":
+                del unread[project]
+            elif reply["error"]["code"] != "TRACE_NOT_READY":
+                del unread[project]
+                failed[project] = reply
+            pause = 0 if time.monotonic() - began > SLICE / 2 else 1        # it waits for something else
+            continue
+        project = _project(arguments)
+        reply = failed.pop(project, None) or answer(arguments, whole)
+        _, since = unread.pop(project, (None, time.monotonic()))
+        if reply["status"] == "error" and reply["error"]["code"] == "TRACE_NOT_READY":
+            unread[project] = arguments, since
+            while len(unread) > source_trace.MAX_INDEXES:
+                del unread[next(iter(unread))]
         sys.stdout.buffer.write(json.dumps(reply, allow_nan=False).encode() + b"\n")
         sys.stdout.buffer.flush()
 

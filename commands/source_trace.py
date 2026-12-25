@@ -20,8 +20,19 @@ from commands.source_git import SourceError, check
 from commands.source_index import ELSEWHERE, spell_chain
 
 
-# C code in all projects in memory. Each MiB of it takes about 60 MiB there.
-MAX_BYTES = 100 * 1024 * 1024
+ROOM = 100          # bytes of memory for each byte of C code: 50 to 80 to keep it, the rest to read it
+
+
+def _most():
+    """How much C code the projects in memory can have together: what the memory of this container or computer is enough for."""
+    limits = [os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")]
+    limit = source_read.allowed("memory.max", "memory/memory.limit_in_bytes")
+    if limit.isdigit():
+        limits.append(int(limit))
+    return min(limits) // ROOM
+
+
+MAX_BYTES = _most()
 LISTED = source_git.Limits(1_000_000, 512 * 1024 * 1024, 1 << 40, source_git.MAX_BLOB)
 MAX_NAMED = 8       # directories that an answer names when there is too much C
 LOAD_SECONDS = 60
@@ -93,7 +104,7 @@ class Project:
         self.coverage, self.modules, self.notes = {}, {}, []
         self.expires, self.problem = None, None
         self.size = 0           # bytes of C
-        self.broken = False
+        self.broken = self.dropped = False
         self.used = time.monotonic()
 
     def load(self):
@@ -162,7 +173,8 @@ class Project:
         return source.when_line(line) if source else ()
 
     def close(self):
-        """End the processes that still read it, unless a call goes on with them now."""
+        """End the processes that still read it. If a call goes on with them now, it ends them after that."""
+        self.dropped = True
         if self.index is not None and self.lock.acquire(blocking=False):
             try:
                 self.index.stop()
@@ -189,6 +201,7 @@ class Project:
         try:
             # Someone else's call may have failed while this one waited. A half-read index answers nothing.
             check(not self.broken)
+            check(self.names is not None or not self.dropped, "TRACE_NOT_READY")
             if self.index is None:
                 self.load()
             if self.names is None:
@@ -198,8 +211,8 @@ class Project:
                 try:
                     for _ in self.index.work:
                         check(time.monotonic() < deadline, "TRACE_NOT_READY")
-                except source_read.Ended:
-                    check(False, "TRACE_LIMIT")     # it ran out of memory
+                except source_read.Ended as exc:
+                    check(False, "TRACE_LIMIT" if exc.killed else "SOURCE_READ_FAILED")
                 finally:
                     if collecting:
                         gc.enable()
@@ -209,6 +222,8 @@ class Project:
             raise
         finally:
             self.lock.release()
+            if self.dropped:
+                self.close()
 
 
 _projects, _guard = OrderedDict(), threading.Lock()
@@ -915,6 +930,8 @@ class Answer:
         wanted, _, file = name.partition("@")
         wanted = wanted.strip().removesuffix("()")
         found = {(f.name, f.path): f for f in self.index.functions.get(wanted, ()) if not file or f.path == file}
+        if not found and not file and wanted in self.index.outside:
+            return self.library(wanted)
         if not found:
             out = {"note": "No C function with this name has a body in the code that was read."}
             cut(out, "similar", difflib.get_close_matches(wanted, self.index.functions, n=5))
@@ -958,16 +975,32 @@ class Answer:
         order = sorted(rows.values(), key=lambda group: (group[0].line, group[0].access.offset))
         return None, out, [(sorted(group, key=lambda row: not row.sure), ()) for group in order]
 
+    def library(self, name):
+        """A function from outside the project: who calls it."""
+        found = {}
+        for caller, call in self.index.outside.get(name, ()):
+            found.setdefault((caller.path, caller.name, call.line), (self.called(caller, call), caller, call))
+        out = {"function": name, "note": "No C function with this name has a body in the code that was read. These are the lines that use it."}
+        cut(out, "callers", [found[key] for key in sorted(found, key=lambda key: (key[0], key[2]))], MAX_NAMES)
+        self.around(out, "callers")
+        out["gaps"] = self.unread([name])
+        places = self.index.uses_of(name)
+        if places:
+            gap = {"why": "these lines use the function in a way that was not followed, so callers may be missing"}
+            cut(gap, "at", (place(*where) for where in places))
+            out["gaps"].append(gap)
+        return "ok", out, []
+
+    def called(self, caller, call, pointer=False):
+        entry = {"at": place(caller.path, call.line), "arguments": [clip(text) for text in call.texts]}
+        if caller.name:
+            entry["function"] = caller.name
+        if pointer:
+            entry["through_pointer"] = True
+        return entry
+
     def callers(self, key):
-        found = []
-        for caller, call, pointer in self.index.edges(key):
-            entry = {"at": place(caller.path, call.line), "arguments": [clip(text) for text in call.texts]}
-            if caller.name:
-                entry["function"] = caller.name
-            if pointer:
-                entry["through_pointer"] = True
-            found.append((entry, caller, call))
-        return found
+        return [(self.called(caller, call, pointer), caller, call) for caller, call, pointer in self.index.edges(key)]
 
     def around(self, out, key):
         """Add the conditions to the calls that are left in a list, as they take the most time."""

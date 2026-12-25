@@ -1,6 +1,7 @@
 """Trace C fields without a build: the fixture's answer key, small projects with one trap each, and the call itself."""
 
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -1021,6 +1022,40 @@ def test_too_much_code_names_the_directories_that_fit(tmp_path, monkeypatch):
     assert [item.path for item in source_trace._projects.values()] == ["big/two", "small"]
 
 
+def test_a_function_from_outside_the_project_has_callers(tmp_path):
+    where = project(tmp_path / "app", {"a.c": (
+        "#include <lib.h>\nint lib_read(void *p, int n);\nstatic int (*g_reader)(void *, int) = lib_read;\n"
+        "int get(void *p) {\n    if (p)\n        return lib_read(p, 4);\n    return 0;\n}\n")})
+    found = trace(where, function="lib_read")
+    assert found["status"] == "ok"
+    caller, = found["result"]["callers"]
+    assert (caller["at"], caller["function"], caller["arguments"]) == ("a.c:6", "get", ["p", "4"])
+    assert caller["when"][0]["text"] == "p"
+    assert found["result"]["gaps"][0]["at"] == ["a.c:3"]
+    assert trace(where, function="lib_write")["status"] == "unknown"
+
+
+def test_a_pointer_to_a_function_that_returns_a_type_from_outside_is_followed(tmp_path):
+    # Mosquitto: a header of its tests makes ssize_t a type that no file here declares.
+    where = project(tmp_path / "app", {"a.c": (
+        "intptr_t net_read(int n) { return n; }\nintptr_t web_read(int n) { return n; }\n"
+        "static intptr_t one(intptr_t (*via)(int)) { return via(1); }\n"
+        "int get(int web) {\n    intptr_t (*via)(int);\n    intptr_t (*all[2])(int);\n"
+        "    if (web) { via = web_read; } else { via = net_read; }\n    all[0] = via;\n    return one(via) + all[0](2);\n}\n")})
+    found = result(where, function="net_read")
+    assert [(row["at"], row.get("through_pointer")) for row in found["callers"]] == [("a.c:3", True), ("a.c:9", True)]
+    assert not found["gaps"]
+
+
+def test_the_shortest_call_of_several_makes_the_path(tmp_path):
+    where = project(tmp_path / "app", {"a.c": (
+        "int g;\nstatic void set(void) { g = 1; }\nstatic void via(void) { set(); }\nstatic void step(void) {\n"
+        "#ifdef ODD\n    set();\n#endif\n    set();\n}\nint main(void) { step(); via(); return 0; }\n")})
+    index = source_index.Index({"a.c": (where[0] / "a.c").read_text()}, None)
+    assert {upper[0]: hop[1] for upper, _, hop in index._above(("set", "a.c"))} == {"via": "a.c:3", "step": "a.c:8"}
+    assert [step for (name, _), step, _ in index._above(("set", "a.c")) if name == "step"] == [3, 1]
+
+
 # ---------------------------------------------------------------- several processes
 
 
@@ -1056,13 +1091,21 @@ def test_several_processes_read_the_same_as_one(fixture, helpers, tmp_path, monk
         if path.is_file() and path.suffix in (".c", ".h", ".def", ".inc"):
             texts[str(path.relative_to(root))] = path.read_text()
     texts["bad.c"] = "int before; void f(void) { before = " + "(" * 400 + "1" + ")" * 400 + "; }"
+    texts["over.c"] = "#if A\n" * 6_000 + "int over;\n" + "#endif\n" * 6_000
+    # No reading but that of the build has the first condition and the last value together.
+    texts["pick.c"] = ("int g_pick;\nvoid pick(int a, int b)\n{\n#ifdef A\n    if (a)\n#else\n    if (b)\n#endif\n"
+                       "#ifdef B\n        g_pick = 1;\n#else\n        g_pick = 2;\n#endif\n}\n")
     texts["é.c"] = "/* é */ int g_é; #define X 1\nvoid h(void) { g_é = X; }"
     database = None
     if build:
         shutil.copytree(root, tmp_path / "copy")
         compile_db.main([str(tmp_path / "copy"), "--config", "trace"])
-        database = source_index.Build((tmp_path / "copy/compile_commands.json").read_text(), list(texts))
+        entries = json.loads((tmp_path / "copy/compile_commands.json").read_text())
+        folder = entries[0]["directory"]
+        entries.append({"directory": folder, "file": str(tmp_path / "copy/pick.c"), "command": "cc -DA -c pick.c"})
+        database = source_index.Build(json.dumps(entries), list(texts))
     many = source_index.Index(texts, database)
+    assert [row.line for row in many.rows["g_pick"]] == ([12, 10] if build else [10, 12]) and many.unread == ["over.c"]
     assert len(helpers) == 1 and helpers[0].process.returncode is not None
     monkeypatch.setattr(source_read, "cores", lambda: 1)
     assert everything(many) == everything(source_index.Index(texts, database)) and len(helpers) == 1
@@ -1077,13 +1120,49 @@ def test_a_helper_that_is_killed_costs_one_answer(port, helpers, monkeypatch):
     assert trace(port, name="dropped")["status"] == "ok" and len(helpers) == 2
 
 
+def test_a_killed_worker_is_told_from_one_that_fails(port, helpers, monkeypatch):
+    texts = {f"{number}.c": f"int g{number};" for number in range(400)}
+    for end, killed in (("os.kill(os.getpid(), 9)", True), ("os._exit(1)", False)):
+        body = (f"import os\nfrom commands import source_index, source_read\n"
+                f"source_index.Index.lex = lambda self, path: {end}\nraise SystemExit(source_read.main())")
+        with monkeypatch.context() as patch:
+            real = subprocess.Popen
+            patch.setattr(source_read.subprocess, "Popen", lambda command, **more: real([sys.executable, "-c", body], **more))
+            with pytest.raises(source_read.Ended) as ended:
+                source_index.Index(texts, None)
+        assert ended.value.killed is killed
+
+
+def test_a_helper_that_cannot_start_costs_time_but_no_answer(port, helpers, monkeypatch):
+    def refuse(*_, **__):
+        raise OSError("no process left")
+
+    monkeypatch.setattr(source_read, "Reader", refuse)
+    assert trace(port, name="dropped")["status"] == "ok"
+
+
+def test_the_limits_follow_the_container(monkeypatch):
+    files = {"memory.max": "1073741824\n", "cpu.max": "150000 100000\n"}
+    monkeypatch.setattr(source_read, "allowed", lambda *names: next((files[name].strip() for name in names if name in files), ""))
+    assert source_trace._most() == 1073741824 // source_trace.ROOM
+    monkeypatch.setattr(source_read.os, "sched_getaffinity", lambda _: range(6))
+    assert source_read.cores() == 2
+    files.update({"memory.max": "max", "cpu.max": "max 100000"})
+    assert source_trace._most() > 1 << 20 and source_read.cores() == 6
+
+
 def test_a_project_that_makes_room_leaves_no_process_behind(port, helpers, tmp_path, monkeypatch):
     monkeypatch.setattr(source_trace, "SECONDS", 0)
     monkeypatch.setattr(source_trace, "WAITING", 0)
     trace(port, name="dropped")
+    first = helpers[0].process.pid
     for name in ("one", "two"):
         trace(project(tmp_path / name, {"a.c": "int g;\n"}), name="g")
     assert len(helpers) == 3 and helpers[0].process.returncode is not None
+    with pytest.raises(ProcessLookupError):
+        for _ in range(100):        # its workers are gone too
+            os.killpg(first, 0)
+            time.sleep(0.05)
     for helper in helpers:
         helper.close()
 
@@ -1102,7 +1181,7 @@ def test_a_missing_submodule_is_looked_for_again_without_reading_everything(fixt
 
 def test_sharing_keeps_values_and_types_apart():
     facts = source_c.Facts("a.c")
-    facts.named = {("a", 1000), ("b", 1000)}
+    facts.named = {("a", 1000)}         # one, because the order of more is not the same each time
     leave = source_c.Exit("goto", 5000, (1, 2), None, -1, ())
     facts.functions = [("x", (1, True)), ("x", (True, 1)), "".join(("lo", "ng")), ("long", (1, True)), leave, ("goto", 5000)]
     facts.enums = {"e": [("x", (1, True))]}

@@ -78,7 +78,8 @@ the arguments that callers pass, or what a called function returns. Repeat
 with one of those lines to go another step back.
 
 **`function`: one function.** Its callers with their arguments, its calls,
-what it returns, and the fields it uses. If several files have a function of
+what it returns, and the fields it uses. For a function from outside the
+project, such as `SSL_read`, the answer has only its callers. If several files have a function of
 that name, use `name@path` from the `candidates`. Function pointers are
 followed through tables, structures, parameters and return values. A path has
 `complete: false`, and `gaps` names the lines, if something else could call the
@@ -98,6 +99,8 @@ function: a library that got its address, assembler, C++, or a lookup by name.
 another use, with the lines or files:
 
 - Lines that mention the field, but its owner or what they do is not known.
+- Fields with the name of the variable that you asked for. The answer is only about the variable,
+  so ask for each field too.
 - Lines that store the address of the field, for example in a table.
 - Lines that give a pointer to the field, or to its structure, to code outside
   the project.
@@ -127,14 +130,15 @@ While it reads, the helper processes use more: up to @@PEAK@@ in all for FFmpeg.
 core, the first question takes about 1.5 to 2 times as long.
 
 - `TRACE_NOT_READY` means that the project is still being read. Send the same call again. The
-  server goes on reading in between. The command line waits by itself, but it reads the project
-  again on every run.
-- The server keeps up to two projects, together at most 100 MiB of C code. Another one takes the place of
-  the one that was used least recently, and that one is read again when it is asked for.
-- `TRACE_LIMIT` means that one commit has more than 100 MiB of C code, as the Linux kernel
-  does, or that the memory ran out. The message names directories that fit. Send the call with one of them
-  as `path`. Uses outside that directory are then missing, and `gaps` says so. Without this
-  error, do not set `path`.
+  server goes on reading in between, and answers questions about other projects meanwhile. The
+  command line waits by itself, but it reads the project again on every run.
+- `TRACE_LIMIT` means that one commit has too much C code, as the Linux kernel does, or that the
+  memory ran out. One hundredth of the server's memory can be C code, so 82 MiB with the usual 8 GiB.
+  [Give it more memory](mcp-servers.md#give-a-server-more-memory), or
+  send the call with one of the directories that the message names as `path`. Uses outside that
+  directory are then missing, and `gaps` says so. Without this error, do not set `path`.
+- The server keeps up to two projects, if they fit in that limit together. Another one takes the
+  place of the one that was used least recently, and that one is read again when it is asked for.
 - `BUILD_CHANGED` means that `compile_commands.json` is another one than on the page before, so
   start again without the cursor.
 

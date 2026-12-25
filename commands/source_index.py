@@ -173,7 +173,7 @@ class Index:
     def _every(self, function, paths):
         """Do one step for every file. The result is in the order of the files, whichever is ready first."""
         done, bad = dict.fromkeys(paths), set()
-        for path, value, failed in self.reader.results(self, len(paths)) if self.reader else map(function, paths):
+        for path, value, failed in self.reader.results(self, function, len(paths)) if self.reader else map(function, paths):
             if path is not None:
                 done[path] = value
                 if failed:
@@ -1024,6 +1024,7 @@ class Index:
 
     def _callers(self):
         self.callers, self.stores = {}, {}
+        self.outside = {}       # name of a function without a body here -> [(function, call)]
         self.pointed_at = {}    # function -> {(path, line) that uses its address: the slots it goes to}
         self.taken = set()      # globals whose own address is used
         indirect = []
@@ -1035,6 +1036,8 @@ class Index:
                         self.callers.setdefault(target, []).append((function, call))
                     if not local and self.variable(call.name, function.path):
                         indirect.append((function, call, (("global", call.name), ())))
+                    elif not local:
+                        self.outside.setdefault(call.name, []).append((function, call))
                 elif call.chain:
                     indirect.append((function, call, call.chain))
             for access in function.accesses:
@@ -1148,6 +1151,15 @@ class Index:
         self.indirect = {target: list({id(call): (function, call) for function, call in edges}.values())
                          for target, edges in self.indirect.items() if edges}
         self.open_calls = {(function.path, call.line) for function, call, _ in indirect if id(call) not in answered}
+
+    def uses_of(self, name):
+        """Where the address of a function from outside the project is used, as sorted [(path, line)]."""
+        if name in self.functions or name in self.macros or name in self.enums:
+            return []
+        found = {(function.path, access.line) for function in self.everything() for access in function.accesses
+                 if access.chain == (("global", name), ()) and self.variable(name, function.path) is None}
+        found.update((item.path, line) for item in self.globals.values() for _, given, line in item.init if given == name)
+        return sorted(found)
 
     def _leaks(self, fields):
         """Fields with a function pointer in objects that code outside the project gets: slot -> (path, line)."""

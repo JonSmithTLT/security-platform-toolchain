@@ -1794,7 +1794,18 @@ class Parser:
         step = 1
         while self.word(step) == "*" or self.word(step) in QUALIFIERS:
             step += 1
-        return step > 1 and bool(self.name(step)) and self.word(step + 1) in (";", "=", ",", "[")
+        if step > 1:
+            return bool(self.name(step)) and self.word(step + 1) in (";", "=", ",", "[")
+        # A function pointer that returns a type from outside the project: intptr_t (*read)(int);
+        step = 2
+        while self.word(1) == "(" and self.word(step) == "*":
+            step += 1
+        if step == 2 or not self.name(step):
+            return False
+        step += 1
+        while self.word(step) == "[" and self.word(step + 2) == "]":
+            step += 3
+        return self.word(step) == ")" and self.word(step + 1) == "("
 
     def local(self, line):
         type_, flags = self.specifiers()

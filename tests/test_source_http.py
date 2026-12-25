@@ -368,6 +368,76 @@ def test_a_trace_that_takes_long_goes_on_and_the_next_call_gets_it(tracer, monke
     assert tracer(TRACE)["status"] == "ok" and child.wait(5) == -signal.SIGKILL
 
 
+SLOW = """
+import os, signal, sys, time
+from commands import source_http
+source_http.SLICE = 0.2
+parts = {}
+
+def search(root, arguments, tool):
+    name = arguments["repository"]
+    if name == "small":
+        return {"status": "ok", "result": None, "error": None}
+    time.sleep(min(source_http.source_trace.SECONDS, 0.3))
+    parts[name] = parts.get(name, 0) + 1
+    if parts[name] < 8:
+        return source_http._error("TRACE_NOT_READY", source_http.source_trace)
+    if name == "killed":
+        os.kill(os.getpid(), signal.SIGKILL)
+    if name == "failed":
+        del parts[name]
+        return source_http._error("TRACE_LIMIT", source_http.source_trace)
+    return {"status": "ok", "result": {"parts": parts[name]}, "error": None}
+
+source_http.search = search
+source_http.answer_traces(None)
+"""
+
+
+@pytest.fixture
+def slow(tmp_path):
+    """A tracer whose process needs eight parts for every project but one."""
+    made = source_http.Tracer(tmp_path)
+    made._command = [sys.executable, "-c", SLOW]
+    yield made
+    made.close()
+
+
+def test_a_large_project_goes_on_between_questions_and_holds_up_no_other(slow):
+    assert slow({"repository": "large"})["error"]["code"] == "TRACE_NOT_READY"
+    for _ in range(4):
+        began = time.monotonic()
+        assert slow({"repository": "small"})["status"] == "ok"
+        assert time.monotonic() - began < 1
+        time.sleep(0.5)
+    time.sleep(1)
+    reply = slow({"repository": "large"})
+    assert reply["status"] == "ok" and reply["result"]["parts"] >= 8, reply
+
+
+@pytest.mark.parametrize("name", ["failed", "killed"])
+def test_a_trace_that_fails_when_nobody_waits_is_not_started_again_without_a_word(slow, name):
+    for _ in range(2):
+        assert slow({"repository": name})["error"]["code"] == "TRACE_NOT_READY"
+        assert slow({"repository": "small"})["status"] == "ok"
+        time.sleep(3)
+        assert slow({"repository": name})["error"]["code"] == "TRACE_LIMIT"
+
+
+def test_a_late_error_reaches_the_one_who_asked_for_it(slow, monkeypatch):
+    monkeypatch.setattr(slow, "_command", [sys.executable, "-c", SLOW.replace("< 8", "< 0").replace("0.3)", "1)")])
+    monkeypatch.setattr(source_http, "TRACE_WAIT", 0.5)
+    assert slow({"repository": "failed"})["error"]["code"] == "TRACE_NOT_READY"
+    monkeypatch.setattr(source_http, "TRACE_WAIT", 20)
+    assert slow({"repository": "failed"})["error"]["code"] == "TRACE_LIMIT"
+
+
+def test_too_much_code_to_trace_names_directories_here_too(projects, monkeypatch):
+    monkeypatch.setattr(source_http.source_trace, "MAX_BYTES", 100)
+    error = source_http.search(projects[0], TRACE, source_http.source_mcp.TRACE)["error"]
+    assert error["code"] == "TRACE_LIMIT" and "Set path to the directory that matters" in error["message"], error
+
+
 def test_a_slow_start_of_a_trace_says_to_ask_again(projects, monkeypatch):
     def slow(checkout):
         raise source_http.source_git.SourceError("SEARCH_TIMEOUT")

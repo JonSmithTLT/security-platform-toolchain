@@ -439,7 +439,7 @@ def main(argv=None):
     parser.add_argument("--ghidra-image", metavar="TAG", help="image of the Ghidra reader, for --ghidra")
     parser.add_argument("--ghidra-port", type=int, default=SERVERS["spt-ghidra"][1], help="default: %(default)s")
     for option, help_text in (
-            ("source_memory_mb", "most memory of spt-source in MiB. Raise it if it ends while it traces a very large project"),
+            ("source_memory_mb", "most memory of spt-source in MiB. Raise it if a trace of a very large project says TRACE_LIMIT"),
             ("search_memory_mb", "most memory of spt-search in MiB. Raise it if it ends while it indexes a very large export"),
             ("ghidra_heap_mb", f"memory of Java in spt-ghidra in MiB. The container gets {GHIDRA_EXTRA_MB} more. Raise it for "
                                "large programs")):

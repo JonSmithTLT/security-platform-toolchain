@@ -25,19 +25,41 @@ HEAD = 8                    # bytes for the length of a message
 WAIT = 0.5
 
 
+KILLED = 3                  # what the helper returns if a worker was killed
+
+
 class Ended(Exception):
-    """The helper is gone before it was done. Most likely the memory ran out."""
+    """The helper is gone before it was done. `killed` says whether somebody ended it, most likely as the memory ran out."""
+
+    def __init__(self, killed):
+        super().__init__("The helper process ended.")
+        self.killed = killed
+
+
+def allowed(*files):
+    """The first line of the first of these files of the container's limits, or an empty text."""
+    for file in files:
+        try:
+            return Path("/sys/fs/cgroup", file).read_text().strip()
+        except (OSError, ValueError):
+            pass
+    return ""
 
 
 def cores():
-    return min(WORKERS, len(os.sched_getaffinity(0)))
+    quota, _, period = allowed("cpu.max").partition(" ")
+    most = max(1, -(-int(quota) // int(period))) if quota.isdigit() and period.isdigit() else WORKERS
+    return min(WORKERS, most, len(os.sched_getaffinity(0)))
 
 
 def start(index, paths):
     """Return a Reader for these files, or None if one process reads them just as well."""
     if cores() < 2 or sum(len(index.texts[path]) for path in paths) < LEAST:
         return None
-    return Reader(index, paths)
+    try:
+        return Reader(index, paths)
+    except OSError:         # no memory or no process left for a helper
+        return None
 
 
 class Reader:
@@ -52,10 +74,15 @@ class Reader:
                 pickle.dump((sys.getrecursionlimit(), {path: index.texts[path] for path in paths}, index.build), out, -1)
             self.process.stdin.close()
         except BrokenPipeError:
-            self.close()
-            raise Ended from None
+            raise self.ended() from None
 
-    def results(self, index, count):
+    def ended(self):
+        """What to raise when there is nothing more to read."""
+        code = self.process.wait()
+        self.close()
+        return Ended(code < 0 or code == KILLED)
+
+    def results(self, index, function, count):
         """Give (path, value, whether something could not be read) for each file, or a path of None while waiting."""
         source = self.process.stdout.fileno()
         while count:
@@ -65,10 +92,10 @@ class Reader:
             try:
                 data = message(source)
             except EOFError:
-                raise Ended from None
+                raise self.ended() from None
             path, value, bad = pickle.loads(data)
             if value is None:       # nothing that can be sent
-                path, value, bad = index.read(path)
+                path, value, bad = function(path)
             elif hasattr(value, "attach"):
                 value.attach(index.texts[path])
             count -= 1
@@ -112,9 +139,9 @@ def work(function, paths, orders, results):
     gc.enable()
     while order := os.read(orders, HEAD):
         path, value, bad = function(paths[int.from_bytes(order, "big")])
-        if isinstance(value, source_c.Facts):
-            source_c.share(value)
         try:
+            if isinstance(value, source_c.Facts):
+                source_c.share(value)
             data = pickle.dumps((path, value, bad), -1)
         except (RecursionError, MemoryError):
             data = pickle.dumps((path, None, bad), -1)
@@ -158,7 +185,7 @@ def share(function, paths, sizes, target, keep):
     left = len(paths)
     while left:
         for results in select.select(list(workers), [], [])[0]:
-            data = message(results)     # a worker that is gone ends this process too
+            data = message(results)     # a worker that is gone ends this process too, see main()
             order, busy = workers[results]
             busy[0] -= 1
             give(order, busy)
@@ -187,6 +214,8 @@ def main():
     sources = dict.fromkeys(texts)
 
     def keep(path, source, _):
+        if source is None:
+            source = index.lex(path)[1]
         source.attach(texts[path])
         sources[path] = source
 
@@ -194,8 +223,11 @@ def main():
         share(index.lex, list(texts), sizes, target, keep)
         index.gather(sources)
         share(index.read, [path for path in texts if path.endswith(source_index.C_FILES)], sizes, target, None)
-    except (EOFError, BrokenPipeError):
+    except BrokenPipeError:
         return 1
+    except EOFError:
+        _, status = os.wait()       # the worker that is gone
+        return KILLED if os.WIFSIGNALED(status) else 1
     return 0
 
 
