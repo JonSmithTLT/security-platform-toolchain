@@ -241,7 +241,7 @@ class Tracer:
     def __init__(self, root, state=None):
         # A trace that takes longer than its caller waited goes on, and the state shows it.
         self._state, self._work = state or server_state.State("spt-source"), None
-        self._about = None      # the project that the work is about, if a question named it
+        self._works = {}        # project -> its work, until it is read
         self._command = [sys.executable, "-E", "-s", "-B", "-m", "commands.source_http", "--root", str(root), "--trace"]
         self._changed = threading.Condition()
         self._child = self._reply = None
@@ -254,6 +254,7 @@ class Tracer:
         """The process is gone, also from the projects that it read between the questions."""
         self._child = None
         self._end()
+        self._works.clear()
         for project in self._reading:
             self._failed.add(project, _error("TRACE_LIMIT", source_trace))
         self._reading.clear()
@@ -272,17 +273,22 @@ class Tracer:
             with self._changed:
                 if child is self._child:
                     if "step" in reply:
-                        if self._work is None:
-                            self._begin()       # It goes on with a project between the questions.
-                        self._work.at(*reply["step"])
+                        project = tuple(reply["of"])
+                        if self._asked and self._reply is None and project != self._asked:
+                            self._work.at(source_trace.WAITS)       # It has not come to this question yet.
+                        else:
+                            self._begin(project)
+                            self._work.at(*reply["step"])
                         continue
                     if "rest" in reply:
                         if not self._asked or self._reply:      # else there is a question that it has not seen yet
                             self._end()
+                            self._works.clear()
                         continue
                     if (reply.get("error") or {}).get("code") == "TRACE_NOT_READY":
                         reply = self._not_ready()   # The process goes on with this project now.
                     else:
+                        self._works.pop(self._asked, None)
                         self._end()
                     self._reply = reply
                     self._changed.notify_all()
@@ -293,14 +299,17 @@ class Tracer:
                 self._end()
                 self._changed.notify_all()
 
-    def _begin(self, project=None):
-        """Show the work of the process, also when nobody waits for it any more."""
-        if self._work is None or project != self._about:
+    def _begin(self, project):
+        """Show the work for this project, also when nobody waits for it any more."""
+        work = self._works.get(project)
+        if work is None:
+            work = self._works[project] = server_state.Work(source_mcp.TRACE, server_state.CLIENT.get())
+            work.running()
+            work.at("Reading the project")
+        if work is not self._work:
             self._end()
-            self._work, self._about = server_state.Work(source_mcp.TRACE, server_state.CLIENT.get()), project
-            self._work.running()
-            self._work.at("Reading the project")
-            self._state.others.add(self._work)
+            self._work = work
+            self._state.others.add(work)
         if (request := server_state.REQUEST.get()) is not None:
             request.work = self._work
 
@@ -325,6 +334,7 @@ class Tracer:
         with self._changed:
             self._end()
             child, self._child, self._asked, self._reply = self._child, None, None, None
+            self._works.clear()
             self._reading.clear()
             self._failed.clear()
             self._changed.notify_all()
@@ -385,22 +395,34 @@ class Tracer:
                     if reply := self._failed.take(project):
                         return reply
             self._asked, self._since = project, time.monotonic()
-            self._begin(project)
+            if self._child is not None:
+                self._begin(project)
             return self._wait(end) or self._not_ready()
 
 
 class _Steps(server_state.Work):
-    """Sends the steps of a trace to the server, a few in a second at most."""
+    """Sends the steps of a trace to the server, a few in a second at most, with the project that they are about."""
 
     def __init__(self, write):
         super().__init__(source_mcp.TRACE)
-        self._write, self._sent = write, (None, 0)
+        self._write, self._sent, self._project = write, (None, 0), None
+        self._last = {}         # project -> its last step
+
+    def about(self, project):
+        """Go on with this project. One step can take long, so say again which one it is at."""
+        self._project, self._sent = project, (None, 0)
+        if project in self._last:
+            self.at(*self._last[project])
+
+    def only(self, projects):
+        self._last = {project: step for project, step in self._last.items() if project in projects}
 
     def at(self, text, done=None, total=None):
+        self._last[self._project] = text, done, total
         moment = time.monotonic()
         if text != self._sent[0] or moment - self._sent[1] > 0.5:
             self._sent = text, moment
-            self._write({"step": [text, done, total]})
+            self._write({"step": [text, done, total], "of": self._project})
 
 
 def answer_traces(root):
@@ -418,7 +440,8 @@ def answer_traces(root):
         sys.stdout.buffer.write(json.dumps(message, allow_nan=False).encode() + b"\n")
         sys.stdout.buffer.flush()
 
-    server_state.CURRENT.set(_Steps(write))
+    steps = _Steps(write)
+    server_state.CURRENT.set(steps)
 
     def read():
         for line in sys.stdin.buffer:
@@ -428,6 +451,8 @@ def answer_traces(root):
     threading.Thread(target=read, daemon=True).start()
 
     def answer(arguments, seconds):
+        steps.only(unread)
+        steps.about(_project(arguments))
         source_trace.SECONDS = seconds
         try:
             return search(root, arguments, source_mcp.TRACE)

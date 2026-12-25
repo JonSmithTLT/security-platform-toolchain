@@ -375,7 +375,8 @@ def test_a_trace_that_takes_long_goes_on_and_the_next_call_gets_it(tracer, monke
 
 def test_a_trace_that_stops_reading_for_now_says_where_it_is(projects, monkeypatch):
     # Here the process answers in time, because its own time for one call is up.
-    script = ("import json, sys\nsys.stdin.readline()\nprint(json.dumps({'step': ['Reading the C code', 1200, 4000]}))\n"
+    script = (f"import json, sys\nsys.stdin.readline()\nof = {source_http._project(TRACE)}\n"
+              "print(json.dumps({'step': ['Reading the C code', 1200, 4000], 'of': of}))\n"
               "print(json.dumps({'status': 'error', 'result': None, 'error': {'code': 'TRACE_NOT_READY', 'message': 'x'}}), flush=True)\n"
               "sys.stdin.readline()\n")
     tracer = source_http.Tracer(projects[0])
@@ -393,25 +394,30 @@ def test_the_state_shows_what_is_read_between_the_questions(projects, monkeypatc
     # The first line of a question says what the process does: its answer, and the lines after that.
     script = """
 import json, sys, time
+from commands import source_http
 def say(**message):
     print(json.dumps(message), flush=True)
+def asked():
+    return source_http._project(json.loads(sys.stdin.readline()))
 def not_ready():
     say(status="error", result=None, error={"code": "TRACE_NOT_READY", "message": "x"})
-sys.stdin.readline()
-say(step=["Reading the C code", 1, 4])
+first = asked()
+say(step=["Reading the C code", 1, 4], of=first)
 not_ready()
 time.sleep(0.3)
-say(step=["Reading the C code", 3, 4])
-sys.stdin.readline()
+say(step=["Reading the C code", 3, 4], of=first)
+other = asked()
+say(step=["Reading the C code", 4, 4], of=first)
+time.sleep(0.5)
 say(status="ok", result=None, error=None)
-say(step=["Matching functions and calls", None, None])
+say(step=["Matching functions and calls", None, None], of=first)
 sys.stdin.readline()
 time.sleep(0.6)
 not_ready()
 say(rest=True)
 sys.stdin.readline()
 say(rest=True)
-say(step=["Following the code", None, None])
+say(step=["Following the code", None, None], of=first)
 time.sleep(0.6)
 sys.stdin.readline()
 """
@@ -431,8 +437,16 @@ sys.stdin.readline()
         time.sleep(0.6)
         assert shown(["Reading the C code"]) == [3]
         # An answer about another project does not hide that the first one goes on.
-        assert tracer(dict(TRACE, repository="old"))["status"] == "ok"
+        first, = state.others
+        reply = []
+        asking = threading.Thread(target=lambda: reply.append(tracer(dict(TRACE, repository="old"))))
+        asking.start()
+        # Until the process comes to the new question, it has nothing to say about it.
+        assert shown([source_http.source_trace.WAITS]) == [None]
+        asking.join()
+        assert reply[0]["status"] == "ok"
         shown(["Matching functions and calls"])
+        assert state.others == {first}
         # The process can be done before anybody comes for its answer.
         monkeypatch.setattr(source_http, "TRACE_WAIT", 0.2)
         assert tracer(TRACE)["error"]["code"] == "TRACE_NOT_READY"
@@ -449,8 +463,8 @@ def test_a_long_trace_says_where_it_is_also_when_nobody_waits(projects, monkeypa
     state = source_http.server_state.State("spt-source", "1")
     tracer = source_http.Tracer(projects[0], state)
     state.details = source_http.details(projects[0], tracer)
-    steps = ('import json, sys, time\nfor line in sys.stdin:\n for done in (10, 20):\n'
-             '  print(json.dumps({"step": ["Reading C files", done, 40]}), flush=True)\n'
+    steps = (f'import json, sys, time\nof = {source_http._project(TRACE)}\nfor line in sys.stdin:\n for done in (10, 20):\n'
+             '  print(json.dumps({"step": ["Reading C files", done, 40], "of": of}), flush=True)\n'
              ' time.sleep(0.6)\n print(json.dumps({"status": "ok"}), flush=True)\n')
     tracer._command = [sys.executable, "-c", steps]
     monkeypatch.setattr(source_http, "TRACE_WAIT", 0.4)
@@ -468,8 +482,12 @@ def test_a_long_trace_says_where_it_is_also_when_nobody_waits(projects, monkeypa
         # Its own process names its steps too.
         sent = []
         own = source_http._Steps(sent.append)
+        own.about("a")
         own.at("Reading", 1, 9), own.at("Reading", 2, 9), own.at("Following")
-        assert sent == [{"step": ["Reading", 1, 9]}, {"step": ["Following", None, None]}]
+        own.about("b")
+        own.only(["a", "b"]), own.about("a"), own.only(["b"]), own.about("a")
+        assert [(one["of"], *one["step"]) for one in sent] == [
+            ("a", "Reading", 1, 9), ("a", "Following", None, None), ("a", "Following", None, None)]
     finally:
         tracer.close()
 
