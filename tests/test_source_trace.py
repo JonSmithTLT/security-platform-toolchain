@@ -91,7 +91,7 @@ def score(index, config="all"):
         for chain in index.routes((name, site["file"]))[0]:
             hops = [{"function": hop[0]} if at is None else
                     {"function": hop[0], "edge": "indirect" if pointer else "direct", "line": int(at.split(":")[1])}
-                    for hop, at, pointer in chain]
+                    for hop, at, pointer, _ in chain]
             paths.append({"site": site, "chain": hops})
     return rows, labels, paths
 
@@ -506,6 +506,59 @@ def test_product_callers_come_before_tests(tmp_path):
     hit, only = result(where, name="g")["paths"]
     assert [[hop["function"] for hop in chain] for chain in hit["chains"]] == [["task", "hit"]] and not hit["complete"]
     assert only["only_from_tests"] and only["chains"][0][0]["function"] == "t1"
+
+
+PROGRAMS = {
+    # Two programs share lib/, where read_one() calls the handle() of the program that it is linked into.
+    "lib/read.c": "#include \"all.h\"\nint read_one(void) { return handle(); }\n",
+    "lib/handle.c": "#include \"all.h\"\nint handle(void) { return 1; }\n",
+    "lib/loop.c": "#include \"all.h\"\nint loop(void) { return read_one(); }\n",
+    "lib/all.h": "int handle(void);\nint read_one(void);\nint loop(void);\nint wait_all(void);\nint login(void);\n",
+    "client/client.c": "#include \"../lib/all.h\"\nint main(void) { return loop(); }\n",
+    "src/server.c": ("#include \"../lib/all.h\"\nint on_web(void), on_web_too(void), on_web_again(void);\nint clients;\nint main(void)\n{\n"
+                     "#ifdef WITH_WEB\n  web_register(on_web, on_web_too, on_web_again);\n#endif\n  return wait_all();\n}\n"),
+    "src/wait.c": ("#include \"../lib/all.h\"\nstatic int each(void) { return read_one(); }\n"
+                   "static int some(void) { return each(); }\n"
+                   "#ifdef WITH_POLL\nint wait_all(void) { return some(); }\n#endif\n"),
+    "src/handle.c": "#include \"../lib/all.h\"\nint handle(void) { if (clients) return login(); return login() + again(); }\n",
+    "src/login.c": "extern int clients;\nint login(void) { clients++; return 0; }\nint again(void) { return login(); }\n",
+    "src/web.c": ("#include \"../lib/all.h\"\n#ifdef WITH_WEB\nint on_web(void) { return handle(); }\n"
+                  "int on_web_too(void) { return handle(); }\nint on_web_again(void) { return handle(); }\n#endif\n"),
+    "tests/t.c": "int login(void);\nint main(void) { return login(); }\n"}
+
+
+def test_a_path_starts_at_the_main_of_the_right_program(tmp_path):
+    where = project(tmp_path / "app", PROGRAMS)
+
+    def chains(name):
+        path, = result(where, function=name)["paths"]
+        return [[(hop["function"], hop["file"], hop.get("if")) for hop in chain] for chain in path["chains"]]
+
+    # The callbacks in web.c are nearer, but only some builds have them.
+    first = [("main", "src/server.c", None), ("wait_all", "src/wait.c", ["defined(WITH_POLL)"]), ("some", "src/wait.c", None),
+             ("each", "src/wait.c", None), ("read_one", "lib/read.c", None), ("handle", "src/handle.c", None)]
+    found = chains("login")
+    assert found[0] == [*first, ("login", "src/login.c", None)]
+    assert found[1] == [*first, ("again", "src/login.c", None), ("login", "src/login.c", None)]
+    assert [(name, needs) for name, _, needs in found[2]][:1] == [("on_web", ["defined(WITH_WEB)"])]
+    # The client has a handle() of its own, so it never gets to the one of the server, and the other way round.
+    assert not any(hop[1].startswith(("client/", "tests/")) for name in ("login", "handle@src/handle.c") for chain in chains(name) for hop in chain)
+    assert chains("handle@lib/handle.c") == [[("main", "client/client.c", None), ("loop", "lib/loop.c", None),
+                                              ("read_one", "lib/read.c", None), ("handle", "lib/handle.c", None)]]
+    assert {chain[0][1] for chain in chains("read_one")} == {"client/client.c", "src/server.c"}
+
+
+def test_a_path_starts_at_main_and_not_at_what_calls_it(tmp_path):
+    where = project(tmp_path / "app", {"app.c": (
+        "static int run(void) { return 1; }\nint main(void) { return run(); }\n"
+        "#ifdef WIN32\nint WinMain(void) { return main(); }\n#endif\n")})
+
+    def chains(name):
+        path, = result(where, function=name)["paths"]
+        return [[hop["function"] for hop in chain] for chain in path["chains"]]
+
+    assert chains("run") == [["main", "run"]]
+    assert chains("main") == [["WinMain", "main"]]
 
 
 @pytest.mark.parametrize("text", [
@@ -987,3 +1040,181 @@ def test_a_build_never_calls_code_unbuilt_when_it_cannot_tell():
     index = source_index.Index(texts, source_index.Build(json.dumps(database), list(texts)))
     built = {row.access.value: row.built for row in index.rows["g"]}
     assert built == {"1": True, "2": True, "3": None, "4": None, "5": False, "6": False, "7": False}
+
+
+def test_a_counter_that_two_programs_can_reach_starts_in_the_one_that_has_it(tmp_path):
+    where = project(tmp_path / "app", {
+        "lib/send.h": "#ifdef SERVER\nextern int lost;\n#define LOST() (lost++)\n#else\n#define LOST()\n#endif\nint send_one(int n);\nint each(int n);\n",
+        "lib/send.c": "#include \"send.h\"\nint send_one(int n) { if (n > 9) { LOST(); return 1; } return 0; }\n",
+        "a/client.c": "#include \"../lib/send.h\"\nint main(void) { send_one(1); send_one(2); send_one(3); return send_one(4); }\n",
+        "src/count.c": "int lost;\nint ready;\nvoid show(void) { printf(\"%d\", ready); }\n",
+        "src/server.c": ("#include \"../lib/send.h\"\nint each(int n) { return send_one(n); }\n"
+                         "int main(void) { show(); return each(1); }\n")})
+    answer = result(where, name="lost")
+    assert places(answer) == ["lib/send.c:2"] and answer["note"] == source_trace.COUNTED
+    path, = answer["paths"]
+    assert path["chains"][0][0] == {"function": "main", "file": "src/server.c", "calls_at": "src/server.c:3"}
+    assert not any(hop["file"].startswith("a/") for chain in path["chains"] for hop in chain)
+    assert "note" not in result(where, name="lost", kinds="reads")
+
+
+def test_a_key_whose_value_is_not_known_leads_to_its_place(tmp_path):
+    where = project(tmp_path / "app", {
+        "a.c": ("int n_lost, n_sent;\nvoid f(void) { n_lost++; }\nvoid report(void)\n{\n  char buf[9];\n  int last = n_sent;\n  put(\"$SYS/sent\", last);\n"
+                "  last = n_lost;\n  snprintf(buf, 9, \"%d\", last);\n  put(\"$SYS/lost\", buf);\n}\n")})
+    answer = trace(where, name="$SYS/lost")
+    assert answer["status"] == "unknown" and "a.c:10" in answer["result"]["note"]
+    assert answer["result"]["similar"][0] == "n_lost"
+    nothing = trace(where, name="$SYS/gone")
+    assert nothing["status"] == "unknown" and nothing["result"]["note"].startswith("No global") and "similar" not in nothing["result"]
+
+
+# --- What the program of a path is, where that is not plain ---
+
+GO = "int go(void) { return 1; }\n"
+CALL_GO = "int go(void);\nint main(void) { return go(); }\n"
+
+
+def starts(where, name):
+    path, = result(where, function=name)["paths"]
+    return [(chain[0]["function"], chain[0]["file"]) for chain in path["chains"]], path["complete"], path.get("only_from_tests", False)
+
+
+@pytest.mark.parametrize("condition", ["#ifdef STANDALONE", "#ifndef NOPE", "#ifdef LATEST"])
+def test_a_file_with_an_optional_main_still_belongs_to_the_real_program(tmp_path, condition):
+    where = project(tmp_path / "app", {"src/server.c": CALL_GO, "src/util.c": f"{GO}{condition}\nint main(void) {{ return go(); }}\n#endif\n"})
+    assert starts(where, "go") == ([("main", "src/server.c"), ("main", "src/util.c")], True, False)
+
+
+def test_a_program_whose_main_has_a_condition_is_not_taken_for_a_test(tmp_path):
+    where = project(tmp_path / "app", {"src/server.c": f"#ifdef HAVE_DOMAIN_SOCKETS\n{CALL_GO}#endif\n", "tool.c": CALL_GO, "src/go.c": GO})
+    assert set(starts(where, "go")[0]) == {("main", "src/server.c"), ("main", "tool.c")}
+
+
+@pytest.mark.parametrize("entry", ["wmain", "plugin_init"])
+def test_an_entry_that_no_program_is_known_to_have_is_shown_last(tmp_path, entry):
+    where = project(tmp_path / "app", {"srv.c": f"int go(void);\nint {entry}(void) {{ return go(); }}\n", "tool.c": CALL_GO, "go.c": GO})
+    assert starts(where, "go") == ([("main", "tool.c"), (entry, "srv.c")], True, False)
+
+
+def test_a_path_through_a_file_of_another_program_is_never_complete(tmp_path):
+    where = project(tmp_path / "app", {
+        "client.c": "int read_one(void);\nint main(void) { return read_one(); }\n", "lib/read.c": "int handle(void);\nint read_one(void) { return handle(); }\n",
+        "lib/handle.c": "int handle(void) { return 0; }\n", "src/handle.c": "int go(void);\nint handle(void) { return go(); }\nint note(void) { return 2; }\n",
+        "src/server.c": "int note(void);\nint main(void) { return note(); }\n", "src/go.c": GO})
+    # The client has the other handle(), and the server never calls this one.
+    assert starts(where, "go") == ([("main", "client.c")], False, False)
+
+
+def test_code_for_another_system_is_shown_although_a_stub_is_nearer(tmp_path):
+    where = project(tmp_path / "app", {"src/main.c": "int wait1(void);\nint near(void);\nint main(void) { return wait1() + near(); }\n",
+                                       "src/near.c": "int go(void);\nint near(void) { return go(); }\n", "src/stub.c": "int wait1(void) { return 0; }\n",
+                                       "os/linux.c": "int go(void);\nint wait1(void) { return go(); }\n", "go.c": GO})
+    assert starts(where, "go") == ([("main", "src/main.c")] * 2, True, False)
+
+
+def test_the_path_from_main_is_found_behind_many_other_callers(tmp_path):
+    wrappers = "".join(f"int w{number:02}(void) {{ return go(); }}\n" for number in range(12))
+    where = project(tmp_path / "app", {"main.c": "int w11(void);\nint main(void) { return w11(); }\n", "w.c": "int go(void);\n" + wrappers, "go.c": GO})
+    chains, complete, _ = starts(where, "go")
+    assert chains[0] == ("main", "main.c") and len(chains) == 3 and not complete
+
+
+def test_callers_in_a_circle_are_not_called_tests(tmp_path):
+    circle = "".join(f"int l{at}(int n) {{ return n ? l{(at + 1) % 6}(n - 1) + l{(at + 2) % 6}(n - 1) : pub(); }}\n" for at in range(6))
+    where = project(tmp_path / "app", {"main.c": "int pub(void);\nint other(void);\nint main(void) { return other(); }\n",
+                                       "pub.c": "int pub(void) { return 1; }\nint other(void) { return 2; }\n", "plugins/p.c": "int pub(void);\n" + circle})
+    chains, complete, tests = starts(where, "pub")
+    assert chains and chains[0][1] == "plugins/p.c" and not complete and not tests
+    assert not any(hop["function"] == "pub" for chain in result(where, function="pub")["paths"][0]["chains"] for hop in chain[:-1])
+
+
+def test_what_was_asked_before_does_not_change_an_answer(tmp_path):
+    """A test links the plugin, so its files are in a program as soon as somebody asks for what only tests call."""
+    where = project(tmp_path / "app", {
+        "main.c": "int tick(void);\nint mine(void);\nint main(void) { return tick() + mine(); }\n", "tick.c": "int (*hook)(void);\nint tick(void) { return hook(); }\n",
+        "go.c": GO + "int lonely(void) { return 2; }\nint mine(void) { return 3; }\n",
+        "plugin/p.c": "int go(void);\nextern int (*hook)(void);\nstatic int on_tick(void) { return go(); }\nint plugin_init(void) { hook = on_tick; return 0; }\n",
+        "test/t.c": "int plugin_init(void);\nint lonely(void);\nint main(void) { return plugin_init() + lonely(); }\n"})
+    before = result(where, function="go")["paths"]
+    assert any(hop["file"] == "plugin/p.c" for chain in before[0]["chains"] for hop in chain)
+    assert starts(where, "lonely") == ([("main", "test/t.c")], False, True)
+    assert result(where, function="go")["paths"] == before
+
+
+def test_a_function_that_only_tests_reach_is_not_shown_with_a_path_of_another_program(tmp_path):
+    """The tool has a stub of store(). The server calls the real one, so its path cannot lead to the stub."""
+    where = project(tmp_path / "app", {
+        "server.c": "int store(void);\nint main(void) { return store(); }\n", "store.c": "int store(void) { return 1; }\n",
+        "tool/tool.c": "int other(void);\nint main(void) { return other(); }\n",
+        "tool/stub.c": "int store(void) { return 0; }\nint other(void) { return 2; }\n",
+        "test/t.c": "int store(void);\nint main(void) { return store(); }\n"})
+    path, = result(where, function="store@tool/stub.c")["paths"]
+    assert path["only_from_tests"] and {chain[0]["file"] for chain in path["chains"]} == {"test/t.c"}
+
+
+def test_only_one_of_two_mains_can_be_in_a_program(tmp_path):
+    """Both sides of an #else have a main(), so this file is a program in every build."""
+    where = project(tmp_path / "app", {
+        "a.c": "int go(void);\nint shared(void) { return 1; }\n#ifdef WIN32\nint main(void) { return go(); }\n#else\nint main(int n) { return go(); }\n#endif\n",
+        "b.c": "int shared(void);\nint go(void);\nint main(void) { return shared() + go(); }\n", "go.c": GO})
+    index = source_index.Index({name: (where[0] / name).read_text() for name in ("a.c", "b.c", "go.c")})
+    assert sorted(index.programs("a.c")) == ["a.c"] and sorted(index.programs("go.c")) == ["a.c", "b.c"]
+
+
+def test_an_example_and_an_optional_main_come_after_the_program(tmp_path):
+    calls = "".join(f"int c{number}(void) {{ return go(); }}\n" for number in range(4))
+    main = "int c0(void);\nint main(void) { return c0(); }\n"
+    where = project(tmp_path / "app", {"example.c": main, "deep/er/server.c": main, "calls.c": f"int go(void);\n{calls}#ifdef ALONE\n{main}#endif\n", "go.c": GO})
+    chains, complete, _ = starts(where, "go")
+    assert chains[0] == ("main", "deep/er/server.c") and not complete
+
+
+# --- Counters, keys and pages ---
+
+
+@pytest.mark.parametrize("code, counts", [
+    ("int n;\nvoid f(void) { n++; }\n", True), ("int n;\nvoid f(void) { n = n + 1; }\n", True), ("int n;\nvoid f(void) { __sync_fetch_and_add(&n, 1); }\n", True),
+    ("int n;\nvoid f(void) { InterlockedIncrement(&n); }\n", True), ("int n;\nvoid f(void) { InterlockedExchange(&n, 0); }\n", False),
+    ("int n;\nvoid f(void) { sync_address(&n); }\n", False),
+    ("int n;\nvoid f(void) { n |= 4; }\n", False), ("char *n;\nvoid f(int a) { n += a; }\n", False)])
+def test_only_a_counter_gets_the_note_on_what_is_not_counted(tmp_path, code, counts):
+    assert ("changes the counter" in result(project(tmp_path / "app", {"a.c": code}), name="n").get("note", "")) is counts
+
+
+def test_a_key_in_the_code_leads_to_what_its_own_statement_reads(tmp_path):
+    where = project(tmp_path / "app", {"a.c": (
+        "int n_sent, n_lost;\nvoid flush(void) { }\nvoid report(void)\n{\n  put(\"$SYS/sent\", fmt(n_sent));\n  put(\"$SYS/Lost\",\n      fmt(n_lost));\n"
+        "  put(\"flush\", fmt(n_sent));\n}\n/* put(\"$SYS/old\", 1) */\n")})
+    lost = trace(where, name="$sys/lost")["result"]
+    assert "a.c:6" in lost["note"] and lost["similar"][0] == "n_lost"
+    assert "a.c" not in trace(where, name="$SYS/old")["result"]["note"]
+    assert "a.c:8" in trace(where, name="flush")["result"]["note"]
+
+
+def test_the_name_of_a_function_in_a_table_of_commands_is_a_function(tmp_path):
+    where = project(tmp_path / "app", {"a.c": "void flush(void) { }\nstruct { char *name; void (*run)(void); } commands[] = {{\"flush\", flush}};\n"})
+    assert trace(where, name="flush")["result"]["note"].startswith("This is a function")
+
+
+def test_of_many_places_of_a_text_the_ones_with_a_value_come_first(tmp_path):
+    places = "".join(f"void h{number}(void) {{ help(\"k.y\"); }}\n" for number in range(6))
+    where = project(tmp_path / "app", {"a.c": f"int n_lost;\n{places}void report(void) {{ put(\"k.y\", fmt(n_lost)); }}\n"})
+    answer = trace(where, name="k.y")["result"]
+    assert "at a.c:8, " in answer["note"] and "2 more places" in answer["note"] and answer["similar"][0] == "n_lost"
+
+
+def test_a_page_of_another_build_is_refused(tmp_path):
+    root, commit = project(tmp_path / "app", {"a.c": "int n;\nvoid f(void)\n{\n#ifdef F\n  n++;\n#else\n  n--;\n#endif\n}\n"})
+
+    def build(flag):
+        (root / "compile_commands.json").write_text(json.dumps([{"directory": str(root), "file": "a.c", "command": f"cc {flag} -c a.c"}]))
+
+    build("-DF")
+    cursor = result((root, commit), name="n", limit=1)["page"]["next_cursor"]
+    assert trace((root, commit), name="n", limit=1, cursor=cursor)["status"] == "ok"
+    build("-UF")
+    assert trace((root, commit), name="n", limit=1, cursor=cursor)["error"]["code"] == "BUILD_CHANGED"
+    (root / "compile_commands.json").unlink()
+    assert trace((root, commit), name="n", limit=1, cursor=cursor)["error"]["code"] == "BUILD_CHANGED"
+    assert trace((root, commit), name="n", limit=2, cursor=cursor)["error"]["code"] == "INVALID_CURSOR"

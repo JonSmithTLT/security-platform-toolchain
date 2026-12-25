@@ -225,7 +225,7 @@ def test_exits_that_do_not_fit_are_only_counted(tmp_path, monkeypatch):
     where = project(tmp_path / "large", {"a.c": "int n;\nvoid f(int a, int b) {\n" + "if (a) { if (b) return; }\n" * 9 + "n++;\n}\n"})
     whole = result(where, name="n")["sites"][0]
     assert len(whole["may_exit"]) == 2 and whole["may_exit_total"] == 9
-    monkeypatch.setattr(source_trace, "MAX_RESPONSE", 700)
+    monkeypatch.setattr(source_trace, "MAX_RESPONSE", 900)
     short = result(where, name="n")["sites"][0]
     assert "may_exit" not in short and short["may_exit_total"] == 9
 

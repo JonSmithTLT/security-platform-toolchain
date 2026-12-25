@@ -3,6 +3,7 @@
 import ast
 import bisect
 import copy
+import heapq
 import itertools
 import json
 import posixpath
@@ -30,6 +31,7 @@ MAX_NEST = 10
 MAX_FOLLOW = 60
 MAX_BYTES = 4               # objects whose bytes one line can use, before it is only a hint for each
 MAX_AGAIN = 20
+MAX_PROGRAMS = 50           # files with a main() for which the files of the program are worked out
 MAX_PLACES = 64             # objects that one pointer can be, before only their type is kept
 ELSEWHERE = "elsewhere"     # something with no name, such as a local number
 
@@ -138,6 +140,8 @@ class Index:
         """
         self.texts, self.build = texts, build
         self.other = {path: text for path, text in texts.items() if path.endswith(OTHER_C)}
+        # File with main -> files of that program, and those that it has in every build. Made when first asked for.
+        self.linked, self.firm, self.needs_of, self.known = {}, {}, None, None
         self.work = self._work()
         if wait:
             for _ in self.work:
@@ -1212,21 +1216,30 @@ class Index:
                     seen.add(mark)
                     yield caller, call, pointer
 
-    def routes(self, key, limit=3, depth=12, budget=4_000, skip=lambda path: False):
-        """Shortest call chains from an entry point down to a function. Return (chains, whether all fit).
+    def routes(self, key, limit=3, depth=12, budget=4_000, skip=lambda path: False, homes=(), strict=False):
+        """Call chains from an entry point down to a function. Return (chains, whether all fit).
 
-        Callers in files that `skip` names are left out, and then the answer is not complete.
+        Each step of a chain is ((name, file), place of the call to it, whether that goes through a pointer, the
+        `#if` conditions of that call). If all chains fit, all are there. If not, those from the `main` of a program
+        that has this function come first, by different callers, because the nearest entry is often a callback that few
+        builds have. Callers in files that `skip` names are left out, and then the answer is not complete.
+        Of several programs, those with all `homes` count, such as the file that defines the variable in question.
+        With `strict`, there is no chain if the only ones go through a file of another program.
         """
-        chains, queue, complete = [], [((key, None, None),)], True
-        used, visited = 0, {}
-        while queue and len(chains) < limit:
+        chains, queue, complete = [], [((key, None, None, ()),)], True
+        used, visited, cut = 0, {}, False
+        while queue and len(chains) < limit and not cut:
             chain = queue.pop(0)
             top = chain[0][0]
             complete = complete and not self.hidden(top)
             used += 1
             if used > budget:
-                return chains, False
+                cut = True
+                break
             names = {hop[0] for hop in chain}
+            if top[0] == "main" and len(chain) > 1:
+                chains.append(chain)        # what calls main(), such as WinMain(), says nothing more
+                continue
             above = [(caller, call, pointer) for caller, call, pointer in self.edges(top)
                      if caller.name and (caller.name, caller.path) not in names]
             if above:
@@ -1239,16 +1252,273 @@ class Index:
                 chains.append(chain)
                 continue
             if len(chain) >= depth:
-                complete = False
+                cut = True
                 continue
             for caller, call, pointer in above:
                 upper = (caller.name, caller.path)
                 visited[upper] = visited.get(upper, 0) + 1
                 if visited[upper] > limit:
-                    complete = False
+                    cut = True
                     continue
-                queue.append(((upper, None, None), (top, f"{caller.path}:{call.line}", pointer), *chain[1:]))
-        return chains, complete and not queue
+                queue.append(((upper, None, None, ()), (top, f"{caller.path}:{call.line}", pointer, call.when), *chain[1:]))
+        programs = self.programs(key[1], skip)
+        for known in (self.firm, programs):         # a program that has them in every build comes first
+            fits = {main: files for main, files in programs.items() if known[main].issuperset(homes)}
+            if fits:
+                programs = fits
+                break
+        if not cut and not queue:
+            # A chain that starts in another program, or goes through its files, cannot happen.
+            ranks = [self._fits(chain, programs) for chain in chains]
+            fits = [chain for _, chain in sorted(zip(ranks, chains), key=lambda row: (
+                row[0], row[1][0][0][0] != "main", row[1][0][0][1] not in self.needs_of[3])) if _ < 2]
+            return fits or ([] if strict else chains), complete and 2 not in ranks
+        found = self._chosen(key, programs, limit, skip)
+        for more in (chains, None):         # what the search above met by chance, and then whatever there is
+            if more is None:
+                more = [] if found else [chain for _, chain in self._nearest(key, None, skip)]
+            for chain in sorted(more, key=lambda chain: self._fits(chain, programs)):
+                if len(found) < limit and chain not in found and self._fits(chain, programs) < (2 if strict or found else 3):
+                    found.append(chain)
+        return found, False
+
+    def _fits(self, chain, programs):
+        """0 if a program has all of a chain, 1 if that is not known, 2 if a file on the way is only in other programs."""
+        if not programs:
+            return 0
+        ranks, (start, first) = [2], chain[0][0]
+        known = self._in_programs()
+        if start == "main" and first not in self.linked:
+            return 1                # one of so many that its program was not worked out
+        for main, files in programs.items():
+            if start != "main" or first == main:
+                missing = {hop[0][1] for hop in chain} - files
+                ranks.append(0 if not missing else 2 if missing & known else 1)
+        return min(ranks)
+
+    def _in_programs(self):
+        """The files that some program is known to have. The others can be a plugin or start in another way.
+
+        Programs of tests do not count. An answer must not depend on what was asked before.
+        """
+        if self.known is None:
+            self.programs("", TESTS.search)
+            self.known = set().union(*(files for main, files in self.linked.items() if not TESTS.search(main)))
+        return self.known
+
+    def _chosen(self, key, programs, limit, skip):
+        """The chains that say most, if not all can be shown."""
+        pool, found = [], []
+        direct = [upper for upper in dict.fromkeys((caller.name, caller.path) for caller, _, _ in self.edges(key))
+                  if upper[0] and upper != key][:8]
+        # Examples are programs too, but nobody asks about them first.
+        ranked = sorted(programs, key=lambda main: (
+            EXAMPLES.search(main) is not None, main not in self.needs_of[3], main.count("/"), main))[:8]
+        for main in ranked:
+            for caller in (None, *direct):          # with None by any caller, because only some are looked at one by one
+                if caller is None or caller[1] in programs[main]:
+                    pool += [(EXAMPLES.search(main) is not None, *way) for way in self._nearest(key, programs[main], skip, main, caller)]
+        while pool and len(found) < limit:
+            callers, mains = {chain[-2][0] for chain in found}, {chain[0][0] for chain in found}
+            best = min(pool, key=lambda way: (way[2][-2][0] in callers, way[2][0][0] in mains, way[0], way[1]))
+            pool.remove(best)
+            if best[2] not in found:
+                found.append(best[2])
+        # Where nothing in the program calls it, such as a callback or a thread.
+        for files in ([programs[main] for main in ranked] or [None]):
+            if len(found) >= limit:
+                break
+            for _, chain in self._nearest(key, files, skip):
+                # Above a main() there is only the system. An entry beside one that is shown already adds nothing.
+                known = programs and any(hop[0][0] == "main" for hop in chain) or any(chain[1:] == other[1:] for other in found)
+                if len(found) < limit and not known:
+                    found.append(chain)
+        # Last, through files that no program is known to have, such as a plugin or the code of another system.
+        known = self._in_programs()
+        for main in ranked:
+            for start in (main, None) if len(found) < limit else ():
+                for _, chain in self._nearest(key, programs[main], skip, start, known=known):
+                    if len(found) < limit and len(chain) > 1 and self._fits(chain, programs) == 1 and chain not in found:
+                        found.append(chain)
+        return found
+
+    def _nearest(self, key, files, skip, main=None, through=None, budget=4_000, known=None):
+        """The shortest chain from `main`, or from each function that nothing calls, as [(length, chain)].
+
+        A call that only some builds have, or that goes through a pointer, counts as longer. `files` is where the chain
+        may go, and `through` the function that has to make the last call. With `known`, it may also go through files
+        that are not in there. If every caller is in a circle, the one farthest up is taken for the start.
+        """
+        heap, below, done, ends = [(0, 0, key)], {key: None}, set(), []
+        best, order = {key: 0}, itertools.count(1)
+        while heap and len(done) < budget:
+            length, _, top = heapq.heappop(heap)
+            if top in done:
+                continue
+            done.add(top)
+            if main and top == ("main", main):
+                ends.append((length, top))
+                break
+            if top[0] == "main" and top != key:     # nothing in a program comes before its main()
+                ends += [(length, top)] * (not main)
+                continue
+            called = left_out = False
+            for caller, call, pointer in self.edges(top):
+                upper = caller.name, caller.path
+                if not caller.name or upper == top:
+                    continue
+                called = True
+                if skip(caller.path) or files is not None and caller.path not in files and (
+                        known is None or caller.path in known):
+                    left_out = True
+                    continue
+                if upper in done or top == key and through and upper != through:
+                    continue
+                built = self.build.state(self, caller.path, call.when) if self.build else None
+                far = length + 1 + (pointer is True) + (100 if built is False else 2 * bool(call.when) if built is None else 0)
+                if far < best.get(upper, far + 1):
+                    best[upper], below[upper] = far, (top, f"{caller.path}:{call.line}", pointer, call.when)
+                    heapq.heappush(heap, (far, next(order), upper))
+            if not called and not left_out and not main:
+                ends.append((length, top))
+            last = length, top
+        if not ends and not main and files is None and last[1] != key:
+            ends.append(last)
+        out = []
+        for length, top in ends[:20]:
+            chain = [(top, None, None, ())]
+            while below[chain[-1][0]]:
+                chain.append(below[chain[-1][0]])
+            out.append((length, tuple(chain)))
+        return out
+
+    def programs(self, path, skip=lambda path: False):
+        """The programs that a file is linked into: {file with main: files of that program}. Empty if none is known.
+
+        There is no build to ask. So this takes the file with `main` and, again and again, the files that define what
+        the files so far use. If several define a name, one that is already there counts, then one next to `main`,
+        then one next to the user.
+        """
+        if self.needs_of is None:
+            needs = {}              # file -> {files that define one name: whether only some builds need it}
+            homes = {}              # file -> functions that it alone may define in a program
+
+            def some(place):
+                """Whether only some builds have this, or have it in this form."""
+                return bool(place.when) or any(macro.when for macro in self.macros.get(place.macro, ()))
+
+            def need(user, definers, when=False):
+                if definers and user not in definers:
+                    known = needs.setdefault(user, {})
+                    # A test often brings a stand-in for a real function.
+                    definers = frozenset([path for path in definers if not TESTS.search(path)] or definers)
+                    known[definers] = known.get(definers, True) and bool(when)
+
+            for function in self.everything():
+                if function.name and not function.static and not function.when and function.name not in self.weak:
+                    homes.setdefault(function.path, set()).add(function.name)
+                for call in function.calls:
+                    if call.name and call.name != "main":
+                        need(function.path, {target.path for target in self.callee(call.name, function.path)}, some(call))
+                for access in function.accesses:
+                    if access.chain[0][0] == "global":
+                        item = self.variable(access.chain[0][1], function.path)
+                        if item and item.declared and not item.static:
+                            need(function.path, {item.path, *(path for path, _ in item.also)}, some(access))
+            uses = {}
+            for (name, target), places in self.pointed_at.items():
+                for user, line in places:
+                    uses.setdefault((user, line, name), set()).add(target)
+            for (user, line, _), definers in uses.items():
+                need(user, definers, self.sources[user].when_line(line))
+            # A main() under #ifdef X_TEST belongs to no program that anybody ships.
+            starts = [function for function in self.functions.get("main", ()) if not any(
+                SELF_TEST.search(text) and "!" not in text for _, _, text in function.when)]
+            mains = sorted({function.path for function in starts}, key=lambda path: (path.count("/"), path))
+            # A file with one main() under an #if can also be linked into another program, in a build without it.
+            # Two of them are usually the two sides of an #else.
+            count = Counter(function.path for function in starts)
+            alone = {function.path for function in starts if not function.when or count[function.path] > 1}
+            self.needs_of = needs, homes, mains, alone, {}
+        needs, homes, mains, alone, certain = self.needs_of
+        found = {}
+        for main in [main for main in mains if not skip(main)][:MAX_PROGRAMS]:
+            if main not in self.linked:
+                self.linked[main], self.firm[main] = self._linked(main, needs, homes, {other for other in alone if not TESTS.search(other)}, certain)
+            if path in self.linked[main]:
+                found[main] = self.linked[main]
+        return found
+
+    @staticmethod
+    def _linked(main, needs, homes, mains, certain):
+        others = mains - {main}
+
+        def sure(path):
+            """The files that come with this one in every build, because nothing else defines what they define."""
+            if path not in certain:
+                found, queue = {path}, [path]
+                while queue:
+                    for definers, some in needs.get(queue.pop(), {}).items():
+                        if not some and len(definers) == 1 and not definers <= found:
+                            found |= definers
+                            queue += definers
+                certain[path] = found
+            return certain[path]
+
+        def clash(files, new):
+            """Whether these files would bring a second main() or a second definition of a function."""
+            names = set().union(*(homes.get(path, ()) for path in files))
+            if new & others or any(names & homes.get(path, set()) for path in new - files):
+                return True
+            # What only a file with another main() defines cannot be there either.
+            return any(definers <= others for path in new - files for definers in needs.get(path, ()))
+
+        def grow(files, start):
+            """Add a file and all that it needs in every build."""
+            files, queue, open_ = files | start, sorted(start), {}
+            while queue or open_:
+                while queue:
+                    user = queue.pop()
+                    for definers, some in needs.get(user, {}).items():
+                        if some or definers & files:
+                            continue
+                        if len(definers) > 1:
+                            open_.setdefault(definers, user)
+                        elif not any(sure(path) & others for path in definers):
+                            files |= definers
+                            queue += definers
+                if open_:
+                    definers = min(open_, key=sorted)
+                    user = open_.pop(definers)
+                    if not definers & files:
+                        near = nearest({path for path in definers if not sure(path) & others} or definers - others, user)
+                        files |= near
+                        queue += sorted(near)
+            return files
+
+        def nearest(definers, user):
+            for home in (posixpath.dirname(main), posixpath.dirname(user)):
+                near = {path for path in definers if posixpath.dirname(path) == home}
+                if near:
+                    return near
+            return set(definers)
+
+        files, refused, more = grow(set(), {main}), set(), True
+        firm = files
+        while more:
+            more = False
+            for user in sorted(files):
+                for definers, some in needs.get(user, {}).items():
+                    if not some or definers & files or definers in refused:
+                        continue
+                    # Code under #if can be there for another program. It is, if it brings a second main() or a second
+                    # definition of a function along.
+                    wider = grow(files, nearest(definers, user))
+                    if clash(files, wider):
+                        refused.add(definers)
+                    else:
+                        files, more = wider, True
+        return files, firm
 
     def hidden(self, key):
         """Whether something may call this function where no call was found."""
@@ -2079,6 +2349,12 @@ class Build:
 SYSTEM_FAMILIES = frozenset("AF CLOCK E EPOLL EVFILT F FD FIONREAD IFF INADDR INT IP IPPROTO IPV6 LLONG LONG MAP MSG "
                             "O PATH PF POLL PTHREAD RLIMIT S SA SCHED SIG SIZE SO SOCK SSIZE SYS TCP UDP UINT ULLONG "
                             "ULONG WCHAR WIN32".split())
+
+
+# Folders of tests. How a test reaches a function says little about the product, so product code goes first.
+TESTS = re.compile(r"(?:^|/)(?:tests?|unit[-_]?tests?|fuzz(?:ing)?)/")
+SELF_TEST = re.compile(r"(?i)(?:^|[^a-z])(?:self|unit)?(?:tests?|testing|main|demo|examples?|bench(?:mark)?)(?:$|[^a-z])")
+EXAMPLES = re.compile(r"(?:^|/)(?:(?:examples?|samples?|demos?|contrib|docs?)/|(?:example|demo)[^/]*\.c$)")
 
 
 def divided(one, two):
