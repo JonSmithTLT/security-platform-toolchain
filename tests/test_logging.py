@@ -54,10 +54,16 @@ trap on_exit EXIT
 """
 
 
+def _hear_ctrl_c():
+    # Tests that a shell runs in the background ignore Ctrl+C, and so would every program that they start.
+    signal.signal(signal.SIGINT, signal.SIG_DFL)
+
+
 def _stoppable(tmp_path, seconds, end="exit 10"):
     script = tmp_path / "scan.sh"
     script.write_text(STOPPABLE.format(logging=LOGGING, seconds=seconds, end=end), encoding="utf-8")
-    return subprocess.Popen(["bash", str(script), "two words", ""], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    return subprocess.Popen(["bash", str(script), "two words", ""], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                            preexec_fn=_hear_ctrl_c)
 
 
 @pytest.mark.parametrize("number", [signal.SIGINT, signal.SIGTERM])
@@ -79,7 +85,8 @@ source '{LOGGING}'
 spt_stoppable "$@"
 bash -c 'trap "trap - TERM" TERM; echo ready; for i in {{1..300}}; do sleep 0.1 || true; done'
 """, encoding="utf-8")
-    run = subprocess.Popen(["bash", str(script)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    run = subprocess.Popen(["bash", str(script)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                           preexec_fn=_hear_ctrl_c)
     assert run.stdout.readline() == "ready\n"
     started = time.monotonic()
     run.send_signal(signal.SIGINT)
