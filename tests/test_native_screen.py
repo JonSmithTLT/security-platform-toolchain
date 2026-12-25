@@ -405,9 +405,10 @@ native_screen.SCREEN.finish()"""
     assert run.returncode == 0 and run.stderr.startswith("a line\n") and re.search(r"Build +(\x1b\S+)?9 of 9", run.stderr), run.stderr
 
 
-def test_a_stop_at_any_moment_leaves_the_lines_free():
+@pytest.mark.parametrize("during", ["r.SCREEN.write('x')", "r.SCREEN.write('x'); r.SCREEN.finish(); signal.setitimer(signal.ITIMER_REAL, 0); break"])
+def test_a_stop_at_any_moment_leaves_the_lines_free(during):
     code = """
-import signal, time
+import random, signal, time
 class Stop(Exception): pass
 def stop(*_): raise Stop
 signal.signal(signal.SIGALRM, stop)
@@ -415,10 +416,30 @@ stops, end = 0, time.monotonic() + 3
 import faulthandler; faulthandler.dump_traceback_later(20, exit=True)
 while time.monotonic() < end:
     try:
-        signal.setitimer(signal.ITIMER_REAL, 0.0002)
-        while True: r.SCREEN.write("x")
+        signal.setitimer(signal.ITIMER_REAL, random.uniform(0.00002, 0.0004))
+        while True: DURING
     except Stop: stops += 1
-    if stops % 50 == 0: r.SCREEN.finish(); r.SCREEN.start()
-r.out("\\nthe end"); r.SCREEN.finish(); print(stops)"""
+    # The next call after a stop finds nothing broken by it.
+    if stops % 20 == 0 or r.SCREEN.thread is None: r.SCREEN.finish(); r.SCREEN.start()
+r.out("\\nthe end"); r.SCREEN.finish(); print(stops)""".replace("DURING", during)
     run = lines_of(code)
-    assert run.returncode == 0 and run.stderr.endswith("\nthe end\n") and int(run.stdout) > 1000
+    assert run.returncode == 0 and run.stderr.endswith("\nthe end\n") and int(run.stdout) > 100
+
+
+def test_a_stop_in_the_middle_of_waking_the_thread():
+    """Python's notify() wakes it and then takes it off a list. A stop between the two loses the next one."""
+    code = """
+import faulthandler, threading, time
+faulthandler.dump_traceback_later(20, exit=True)
+class Stop(Exception): pass
+class Waiters(type(r.SCREEN.change._waiters)):
+    def remove(self, waiter): raise Stop
+time.sleep(0.2)
+r.SCREEN.change._waiters = Waiters(r.SCREEN.change._waiters)
+try: r.SCREEN.write("a line\\n")
+except Stop: print("stopped")
+time.sleep(0.2)
+r.SCREEN.change._waiters = type(r.SCREEN.change._waiters).__mro__[1](r.SCREEN.change._waiters)
+r.SCREEN.finish()"""
+    run = lines_of(code)
+    assert (run.returncode, run.stdout, run.stderr) == (0, "stopped\n", "a line\n")

@@ -32,10 +32,10 @@ class Terminal:
 
     def __init__(self):
         # A stop can raise an exception anywhere in the main thread. Python takes and gives back a plain lock in one piece, and
-        # a Condition not, so `with` always has the lock itself.
+        # a Condition or an Event not, so `with` always has a lock itself.
         self.lock = threading.Lock()
         self.change = threading.Condition(self.lock)
-        self.lines, self.newest, self.thread, self.ending, self.ended = [], "", None, False, threading.Event()
+        self.lines, self.newest, self.thread, self.ending = [], "", None, False
 
     def __getattr__(self, name):
         # isatty, fileno and encoding, for terminal_ui
@@ -48,8 +48,10 @@ class Terminal:
             return
         sys.stderr.flush()
         self.ending = False
-        self.ended.clear()
-        thread = threading.Thread(target=self._write, args=(place, sys.stderr.encoding or "utf-8", sys.stderr.errors or "replace"), daemon=True)
+        # The thread gives it back at its end.
+        self.writing = threading.Lock()
+        self.writing.acquire()
+        thread = threading.Thread(target=self._write, args=(self.writing, place, sys.stderr.encoding or "utf-8", sys.stderr.errors or "replace"), daemon=True)
         try:
             thread.start()
         except RuntimeError:  # The container may have no more threads.
@@ -71,8 +73,13 @@ class Terminal:
                 self.ending = True
                 self.change.notify()
             # Not join(): after a stop during it, Python 3.12 takes the thread for ended.
-            self.ended.wait()
-            self.thread = None
+            with self.writing:
+                self.thread = None
+            # What came after a stop during an earlier finish(), when the thread had already ended.
+            left, self.lines = "".join(self.lines), []
+            if left:
+                with contextlib.suppress(OSError):
+                    print(left, end="", file=sys.stderr, flush=True)
 
     def write(self, text):
         if self.thread is None:
@@ -97,11 +104,11 @@ class Terminal:
             self.newest = text
             self.change.notify()
 
-    def _write(self, place, encoding, errors):
+    def _write(self, writing, place, encoding, errors):
         try:
             self._write_all(place, encoding, errors)
         finally:
-            self.ended.set()
+            writing.release()
 
     def _write_all(self, place, encoding, errors):
         gone = False
