@@ -49,6 +49,12 @@ def stop(*_):
     raise KeyboardInterrupt
 
 
+def deaf():
+    """From here on only clean up. A second Ctrl-C must not leave an image of 4 GB behind."""
+    for signum in (signal.SIGHUP, signal.SIGTERM, signal.SIGINT):
+        signal.signal(signum, signal.SIG_IGN)
+
+
 def containers(image):
     """The names of the two containers that a temporary image gets: one asks what it is, and one tries it."""
     return [f"spt-replace-{word}-{image.rpartition(':')[2]}" for word in ("ask", "try")]
@@ -117,28 +123,37 @@ def build(image, name, package, without_plugins, work):
     command = ["docker", "build", "--progress=plain", "--network=none", "--pull=false", "--build-arg", f"READER={image}",
                *(["--build-arg", "WITHOUT_PLUGINS=yes"] if without_plugins else []), "--tag", name, "-"]
     lines = []
-    with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as child:
-        def read():
-            for line in io.TextIOWrapper(child.stdout, encoding="utf-8", errors="replace"):
-                lines.append(line)
-                said = SAID.search(line)
-                if said:
-                    work.text = said[1]
 
-        reading = threading.Thread(target=read)
+    def read():
+        for line in io.TextIOWrapper(child.stdout, encoding="utf-8", errors="replace"):
+            lines.append(line)
+            said = SAID.search(line)
+            if said:
+                work.text = said[1]
+
+    # A process group of its own, because `docker build` starts another program that does the work.
+    child = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                             start_new_session=True)
+    reading = threading.Thread(target=read, daemon=True)
+    try:
         reading.start()
-        try:
+        with contextlib.suppress(BrokenPipeError):
             send(package, child.stdin, lambda text: setattr(work, "text", text))
+        with contextlib.suppress(BrokenPipeError):
             child.stdin.close()
-        except BrokenPipeError:
-            pass
-        except BaseException:
-            child.kill()
-            raise
-        finally:
-            with contextlib.suppress(BrokenPipeError):
-                child.stdin.close()
-            reading.join()
+        child.wait()
+    except BaseException:
+        # Docker must have ended before the cleanup, or it can still finish the image after it.
+        deaf()
+        for signum in (signal.SIGTERM, signal.SIGKILL):
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(child.pid, signum)
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                child.wait(10)
+                break
+        raise
+    finally:
+        reading.join(10)
     if child.returncode:
         text = "".join(lines)
         stopped = re.search(r"SPT: STOPPED: (.*)", text)
@@ -148,8 +163,8 @@ def build(image, name, package, without_plugins, work):
 def try_out(name, work):
     """Run each part of the new image, and return what it says about them."""
     said = []
-    command = ["docker", "run", "--rm", "--name", containers(name)[1], "--pull=never", "--network=none", "--read-only", "--cap-drop=ALL",
-               "--security-opt=no-new-privileges", *user(), "--tmpfs", "/tmp:rw,exec,nosuid,nodev,size=2g",
+    command = ["docker", "run", "--rm", "--name", containers(name)[1], "--pull=never", "--network=none", "--read-only",
+               "--cap-drop=ALL", "--security-opt=no-new-privileges", *user(), "--tmpfs", "/tmp:rw,exec,nosuid,nodev,size=2g",
                "--entrypoint", PYTHON, name,
                "-B", "-m", "commands.ghidra_reader.try_out"]
     with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as child:
@@ -251,9 +266,11 @@ def main():
     out = sys.stdout
     if args.json:
         sys.stdout = sys.stderr
-    temporary = []
+    temporary, name = [], None
     for signum in (signal.SIGHUP, signal.SIGTERM):
-        signal.signal(signum, stop)
+        # nohup ignores SIGHUP, so that the command goes on when the terminal closes.
+        if signal.getsignal(signum) is not signal.SIG_IGN:
+            signal.signal(signum, stop)
     try:
         package = args.package.expanduser()
         check(args.image, package)
@@ -272,10 +289,11 @@ def main():
                     why_without = "because not every part worked with them"
                     built, result, tried = again
         good = works(tried["parts"])
-        name = f"{READER}:ghidra-{result['ghidra']}"
-        earlier = number(name)
-        if docker("tag", built, name).returncode:
-            raise Problem(f"Docker could not name the image {name}")
+        wanted = f"{READER}:ghidra-{result['ghidra']}"
+        earlier = number(wanted)
+        if docker("tag", built, wanted).returncode:
+            raise Problem(f"Docker could not name the image {wanted}")
+        name = wanted
         show(result, tried, why_without)
         if earlier and earlier != number(name):
             ui.note("dim", f"An earlier image had this name. It is still there as {earlier}.")
@@ -285,23 +303,22 @@ def main():
         return 0 if good else 3
     except (Problem, OSError) as exc:
         print()
-        ui.note("bad", f"{exc}\nNo new image was made. The one you have is as it was.")
+        ui.note("bad", f"{exc}\n" + (f"The new image is there: {name}" if name else "No new image was made.")
+                + " The one you have is as it was.")
         if args.json:
             print(json.dumps({"status": "error", "error": str(exc)}), file=out)
         return 1
     except KeyboardInterrupt:
-        print("\nStopped. The image you have is as it was.")
+        print("\nStopped. " + (f"The new image is there: {name}. " if name else "") + "The image you have is as it was.")
         if args.json:
             print(json.dumps({"status": "error", "error": "stopped"}), file=out)
         return 130
     finally:
-        # A second Ctrl-C must not leave an image of 4 GB behind.
-        for signum in (signal.SIGHUP, signal.SIGTERM, signal.SIGINT):
-            signal.signal(signum, signal.SIG_IGN)
-        for name in temporary:
+        deaf()
+        for made in temporary:
             # After a stop, Docker's client has ended and the container can still go on.
-            docker("rm", "--force", *containers(name))
-            docker("image", "rm", name)
+            docker("rm", "--force", *containers(made))
+            docker("image", "rm", made)
 
 
 if __name__ == "__main__":

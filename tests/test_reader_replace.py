@@ -251,6 +251,7 @@ if words[0] == "rm": end(0)
 if words[0] == "build":
     sys.stdin.buffer.read(); without = "WITHOUT_PLUGINS=yes" in words
     reason = plan.get("stop_without" if without else "stop")
+    print("#5 RUN", flush=True); (home / "trying").touch(); time.sleep(plan.get("slow_build", 0))
     if reason: end(1, "#7 SPT: STOPPED: " + reason + "\\n")
     images[words[words.index("--tag") + 1]] = ("b" if without else "a") * 64; end(0)
 if "test" in words: end(plan.get("test", 0), error=plan.get("test_error", ""))
@@ -260,7 +261,7 @@ if words[-1] == "doctor":
     kept = plugins if plan.get("plugins") and image[0] == "a" else []
     end(0, json.dumps({"status": "ok", "result": {"ghidra": "12.1.4", "replaced": {"was": "12.2", "sha256": "c" * 64,
         "official_release": None, "plugins": kept, "left_out": [] if kept else plugins, "warnings": []}}}))
-print("1 of 1: Try", file=sys.stderr, flush=True); (home / "trying").touch(); time.sleep(plan.get("sleep", 0))
+print("1 of 1: Try", file=sys.stderr, flush=True); (home / "asked").touch(); time.sleep(plan.get("sleep", 0))
 good = image[0] not in plan.get("broken", "")
 end(0, json.dumps({"status": "ok" if good else "partial", "plugin_errors": [],
                    "parts": [{"part": "import", "text": "Try", "works": good, "problem": None if good else "it broke"}]}))
@@ -278,15 +279,20 @@ class Lab:
         self.package = folder / "mine.zip"
         self.package.write_bytes(b"x")
 
-    def start(self, *options, **plan):
+    def start(self, *options, ignored=(), **plan):
+        def signals():
+            # Tests that a shell runs in the background ignore Ctrl+C, and so would the command.
+            signal.signal(signal.SIGINT, signal.SIG_DFL)
+            for signum in ignored:
+                signal.signal(signum, signal.SIG_IGN)
+
         (self.home / "plan").write_text(json.dumps(plan))
         path = f"{self.home / 'bin'}{os.pathsep}{os.environ['PATH']}"
         return subprocess.Popen(
             [sys.executable, "-B", str(Path(__file__).parents[1] / "scripts/replace_ghidra.py"), "--json", *options,
              str(self.package)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
             env=os.environ | {"LAB": str(self.home), "PATH": path},
-            # Tests that a shell runs in the background ignore Ctrl+C, and so would the command.
-            preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL))
+            preexec_fn=signals)
 
     def run(self, *options, **plan):
         with self.start(*options, **plan) as child:
@@ -341,11 +347,38 @@ def test_a_stop_says_why_and_makes_nothing(lab, plan, reason):
     assert lab.images == {f"{READER}:latest": "0" * 64}
 
 
+@pytest.mark.parametrize("signum", [signal.SIGINT, signal.SIGTERM])
+def test_a_stop_during_the_build_ends_docker_first(lab, signum):
+    with lab.start(slow_build=4) as child:
+        end = time.monotonic() + 30
+        while not (lab.home / "trying").exists() and time.monotonic() < end:
+            time.sleep(0.05)
+        started = time.monotonic()
+        child.send_signal(signum)
+        out, said = child.communicate(timeout=20)
+        assert time.monotonic() - started < 3
+    assert child.returncode == 130 and json.loads(out) == {"status": "error", "error": "stopped"}
+    assert "Traceback" not in said and "Exception" not in said
+    # The build would have made its image by now.
+    time.sleep(max(0, started + 5 - time.monotonic()))
+    assert json.loads((lab.home / "images").read_text()) == {f"{READER}:latest": "0" * 64}
+
+
+def test_nohup_goes_on_when_the_terminal_closes(lab):
+    with lab.start(slow_build=1, ignored=[signal.SIGHUP]) as child:
+        end = time.monotonic() + 30
+        while not (lab.home / "trying").exists() and time.monotonic() < end:
+            time.sleep(0.05)
+        child.send_signal(signal.SIGHUP)
+        child.communicate(timeout=60)
+    assert child.returncode == 0
+
+
 @pytest.mark.parametrize("signum", [signal.SIGINT, signal.SIGTERM, signal.SIGHUP])
 def test_a_stop_in_the_middle_leaves_nothing(lab, signum):
     with lab.start(sleep=30) as child:
         end = time.monotonic() + 30
-        while not (lab.home / "trying").exists() and time.monotonic() < end:
+        while not (lab.home / "asked").exists() and time.monotonic() < end:
             time.sleep(0.05)
         child.send_signal(signum)
         out, _ = child.communicate(timeout=20)

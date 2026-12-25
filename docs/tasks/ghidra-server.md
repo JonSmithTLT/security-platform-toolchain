@@ -117,12 +117,14 @@ show a folder of Windows as open to everyone, so use the stored login there.
 
 ## Server certificates
 
-The reader always checks the certificate of the server, and no option
-turns that off. With `ca.crt`, it trusts only what that file holds.
+With the Ghidra of the image, the reader always checks the certificate of
+the server, and no option turns that off. With `ca.crt`, it trusts only what that file holds.
 Without it, it trusts the public authorities that the image and its Java
-trust. If you [put in a Ghidra before 12.2](ghidra-replace.md), nothing is
-checked without `ca.crt`, so always give the certificate there. Most Ghidra Servers have a certificate of their own or of the
+trust. Most Ghidra Servers have a certificate of their own or of the
 site, and then the reader stops with `CERTIFICATE_NOT_TRUSTED`.
+
+If you [put in a Ghidra before 12.2](ghidra-replace.md), nothing is checked
+without `ca.crt`, so always give the certificate there.
 
 If nobody can send you the certificate, answer `server` when
 `ghidra_login.py` asks for it. It shows the fingerprint of the certificate
