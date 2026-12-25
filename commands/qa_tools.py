@@ -1985,12 +1985,22 @@ def run_fuzz_native(
             for item in sorted(folder.iterdir())[:200] if item.is_file() and not item.is_symlink()
         ]
         # A check of the memory needs one run of the target, which "one core" does not need to wait for.
-        each_bytes = 0 if cores == "1" else fuzz_cores.ENGINE_BYTES + fuzz_cores.target_bytes(
-            lambda name: target_command(str(binary), replay_args, name), samples,
-            clean_env(work_dir, {"ASAN_OPTIONS": REPLAY_ASAN_OPTIONS, **limits_env}), work_dir / "memory-check",
-        ) + (fuzz_cores.QUARANTINE_BYTES
-             if fuzz_cores.holds_quarantine(spec.name, binary) else 0)
-        cores_plan = fuzz_cores.plan(cores, each_bytes)
+        def process_bytes(program_file: Path, libraries: Path | None) -> int:
+            limits = {**library_env(libraries), **allocation_limit_env(program_file, max_allocation_mb)}
+            return fuzz_cores.ENGINE_BYTES + fuzz_cores.target_bytes(
+                lambda name: target_command(str(program_file), replay_args, name), samples,
+                clean_env(work_dir, {"ASAN_OPTIONS": REPLAY_ASAN_OPTIONS, **limits}), work_dir / "memory-check",
+            ) + (fuzz_cores.QUARANTINE_BYTES if fuzz_cores.holds_quarantine(spec.name, program_file) else 0)
+
+        if cores == "1":
+            cores_plan = fuzz_cores.plan(cores, 0)
+        else:
+            others = [process_bytes(*(variants or {})[name]) for name in {
+                fuzz_cores.build_for(number, variants or {}) for number in range(1, 9)} if name]
+            whole = process_bytes(binary, library_dir)
+            # Without a plain build, some of the others run the target too.
+            all_other = bool(others) and "plain" in (variants or {})
+            cores_plan = fuzz_cores.plan(cores, whole, max(others) if all_other else None)
         many = cores_plan.cores > 1
         if progress is not None and cores != "1":
             say(cores_plan.text)

@@ -197,11 +197,11 @@ def check_cores(cores: str) -> None:
         raise qa_tools.QAToolError("BAD_CORES", f"--cores must be half, all or a number from 1 to {MAX_CORES}, not {cores!r}")
 
 
-def plan(asked: str, each_bytes: int) -> Plan:
+def plan(asked: str, each_bytes: int, others_bytes: int | None = None) -> Plan:
     """How many cores to use. Never more than there are, and never more than fit in memory, but always one.
 
     "half" is half of a machine, which leaves it usable for other work. A container with a CPU limit was already given
-    its share, so there it is all of that.
+    its share, so there it is all of that. others_bytes is what each process but the first needs, if it is not the same.
     """
     check_cores(asked)
     usable, machine = usable_cpus()
@@ -209,21 +209,24 @@ def plan(asked: str, each_bytes: int) -> Plan:
     wanted = usable if asked == "all" or (asked == "half" and limited) else max(1, usable // 2) if asked == "half" else int(asked)
     cores = min(wanted, usable)
     free = memory().get("free", 0)
-    fits = free // each_bytes if free and each_bytes else cores
+    others = each_bytes if others_bytes is None else others_bytes
+    fits = 0 if free < each_bytes else 1 + (free - each_bytes) // others if free and others else cores
     by_memory = fits < cores
     cores = max(1, min(cores, fits))
     of = f"{cores} of {usable} CPU core{'s' if usable != 1 else ''}" + (" that this container may use" if limited else "")
+    needs = f"each needs about {size(each_bytes)}" if others == each_bytes else (
+        f"the first needs about {size(each_bytes)} and each other one {size(others)}")
     lines, short = [f"It uses {of}, with one fuzzing process on each." if cores > 1 else f"It uses {of}."], ""
     if by_memory:
-        short = (f"Memory for {fits or 'not even one'} fuzzing process{'es' if fits != 1 else ''}: each needs about "
-                 f"{size(each_bytes)}, and {size(free)} is free. {wanted} {'were' if wanted != 1 else 'was'} wanted.")
+        short = (f"Memory for {fits or 'not even one'} fuzzing process{'es' if fits != 1 else ''}: {needs}"
+                 f", and {size(free)} is free. {wanted} {'were' if wanted != 1 else 'was'} wanted.")
     elif wanted > usable:
         short = f"{wanted} cores were wanted, and this job may use {usable}."
     if short:
         lines.append(short)
     elif cores < usable:
         lines.append("--cores all uses them all, and --cores NUMBER as many as you say.")
-    lines.append(f"Each process needs about {size(each_bytes)} of memory, and {size(free)} is free." if free and not by_memory else "")
+    lines.append(f"Of memory, {needs}, and {size(free)} is free." if free and not by_memory else "")
     return Plan(cores, asked, usable, machine, each_bytes, free, " ".join(filter(None, lines)), short)
 
 

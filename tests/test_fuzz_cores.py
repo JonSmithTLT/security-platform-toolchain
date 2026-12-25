@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import os
+import resource
 import sys
 import threading
 import time
@@ -93,6 +94,13 @@ def test_a_limit_without_a_number_is_none(machine):
     assert fuzz_cores.killed_for_memory() is None
 
 
+def test_the_faster_builds_need_less_memory(machine):
+    plan = fuzz_cores.plan("all", 4 * GB, GB)
+    assert plan.cores == 7 and plan.short.startswith("Memory for 7 fuzzing processes: the first needs about 4.0 GB and each other one 1.0 GB, and 10.0 GB")
+    assert fuzz_cores.plan("all", 4 * GB, GB // 2).cores == 8
+    assert fuzz_cores.plan("all", 11 * GB, GB).cores == 1
+
+
 def test_less_than_one_cpu_and_too_little_memory_still_leave_one_process(machine):
     plan = fuzz_cores.plan("all", 4 * GB)
     assert plan.cores == 2 and plan.short == "Memory for 2 fuzzing processes: each needs about 4.0 GB, and 10.0 GB is free. 8 were wanted."
@@ -116,8 +124,8 @@ def test_the_memory_of_a_target_is_measured(tmp_path):
     program = "import sys,time; n=len(open(sys.argv[1]).read()); b=bytearray(n*40000000); time.sleep(n==1 and 30)"
     began = time.monotonic()
     took = fuzz_cores.target_bytes(lambda name: [sys.executable, "-c", program, name], seeds, {}, tmp_path / "work")
-    # The small one never ends by itself.
-    assert 80_000_000 <= took < 160_000_000 and time.monotonic() - began < 8
+    # The small one never ends by itself. Linux counts at least the memory of the program that starts another one.
+    assert 80_000_000 <= took < max(160_000_000, 1024 * resource.getrusage(resource.RUSAGE_SELF).ru_maxrss + 20_000_000) and time.monotonic() - began < 8
 
 
 def test_each_process_has_its_own_job():

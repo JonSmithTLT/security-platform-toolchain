@@ -67,7 +67,7 @@ For a real project, compile the target on the build side and pass it with `--pac
 A campaign never gets more processes than there are cores, or than fit in the free memory of the machine or the container, and always at least one. The job says at its start how many it takes and why, and so do `limitations` and the summary if it is fewer than asked for:
 
 ```text
-It uses 4 of 8 CPU cores, with one fuzzing process on each. --cores all uses them all, and --cores NUMBER as many as you say. Each process needs about 160 MB of memory, and 11.8 GB is free.
+It uses 4 of 8 CPU cores, with one fuzzing process on each. --cores all uses them all, and --cores NUMBER as many as you say. Of memory, each needs about 160 MB, and 11.8 GB is free.
 ```
 
 To measure the memory, the job runs the target on up to five inputs. An input that makes the target take much more later is not foreseen. If memory runs out, the system ends programs in the container, and the summary says how many.
@@ -79,7 +79,6 @@ libFuzzer processes share one folder of inputs. The first crash ends them all, a
 **One result.** The runs, the speed and the crashes are those of all processes together. With different builds, `Edges` is the number of the build that reached the most. Each AFL++ process saves its own crashes, so the same one is often there several times. The job runs each saved input once more and leaves out those that reach only code that another one reaches, which is AFL++'s own rule within a process. `duplicate_count` says how many, and they are in `left-out-crashes` and `left-out-hangs` in the folders of `raw/afl-out/`. Several libFuzzer processes can crash before all have ended: a crash with the same [key](crash-key.md) as another one is left out, and stays in `raw/libfuzzer-out/`.
 
 One case needs care: each input is compared in the build with the sanitizer. If that build stops at a known bug before it gets to another one that only the plain build reached, the input counts as a copy. After you fix a bug, run the left out inputs on the new build with `replay` too.
-
 
 **When a process ends by itself** without a finding, for example because memory ran out, the others go on. If it had begun to fuzz, it is started again with its inputs. After short runs the wait before that grows, up to ten minutes. The summary names it, and `workers` has its exit code and its log.
 
