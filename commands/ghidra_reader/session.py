@@ -17,7 +17,7 @@ _SOFT = {"INVALID_ARGUMENT", "DUPLICATE_NAME", "PROGRAM_LIMIT", "UNKNOWN_PROGRAM
          "OTHER_REPOSITORY", "REPOSITORY_NOT_FOUND", "PATH_NOT_FOUND", "NOT_A_PROGRAM", "SESSION_ENDED"}
 # Errors in one answered reply. The session goes on if a recheck of every
 # open program passes afterwards.
-_ITEM = {"INCONSISTENT_RESULT", "UNSUPPORTED_ADDRESS_SPACE", "PROGRAM_RENAMED", "PROGRAM_NEEDS_UPGRADE",
+_ITEM = {"INCONSISTENT_RESULT", "UNSUPPORTED_ADDRESS_SPACE", "PROGRAM_RENAMED",
          *research_tools.REFUSALS}
 # How long a research call waits for the call before it. A default tool waits as long as it takes.
 LOCK_SECONDS = 5
@@ -85,7 +85,8 @@ async def _rows(client, program, offset, limit):
     for item, detail in zip(inventory, details, strict=True):
         require(detail["name"] == item["name"])
         if "revision" in detail:
-            require(detail["revision"]["unsaved_changes"] is False, "UNSAFE_WORKING_COPY")
+            # The change token says if anything changed after Ghidra converted the program.
+            require(detail["revision"]["unsaved_changes"] is False or program.get("converted"), "UNSAFE_WORKING_COPY")
         rows.append({
             "name": item["name"], "address": item["address"],
             "is_thunk": item["is_thunk"], "is_external": item["is_external"],
@@ -212,7 +213,7 @@ class Reader:
             await place.opened(self.upstream, program, data["name"])
             await saved.verify_open(self.client, self.opened.values())
             if self.research:
-                self.tokens[handle] = await self._token(program)
+                self.tokens[handle] = await self._first_token(program)
             metadata = await self.client.call("get_metadata", program=path)
             require(metadata["program_name"] == basename(path)
                     and saved.count(metadata["function_count"], total), "PROGRAM_MISMATCH")
@@ -266,6 +267,21 @@ class Reader:
         self.place.same_version(program, token)
         return token["token"]
 
+    async def _first_token(self, program):
+        """Read the token of a program that was just opened.
+
+        If an older Ghidra saved it, this one has converted it in memory and says that it has changes that nobody saved.
+        Later changes still show, because they move the token.
+        """
+        try:
+            return await self._token(program)
+        except ReaderError as exc:
+            if str(exc) != "UNSAFE_WORKING_COPY":
+                raise
+        self.upstream.converted.add(program["program_path"])
+        program["converted"] = True
+        return await self._token(program)
+
     async def _unmoved(self, program):
         require(await self._token(program) == self.tokens[program["program_id"]], "UNSAFE_WORKING_COPY")
 
@@ -286,6 +302,8 @@ class Reader:
 
     async def _close(self, program_id):
         program = self.opened[program_id]
+        if program.get("converted"):
+            self.upstream.converted.discard(program["program_path"])
         with self._changing():
             closed = await self.client.call("close_program", name=program["program_path"], save=False)
             require(saved.count(closed["closed_count"], 1)

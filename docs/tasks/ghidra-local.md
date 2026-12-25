@@ -182,8 +182,10 @@ let Ghidra analyze it, save it and close the project.
 - **A full disk:** when the disk has no room for the finished project,
   `analyze` says how much it needs and waits. Make room, and it goes on. With
   `run-script` or `--no-analysis` it fails instead, and says so.
-- **A project of an older Ghidra:** open each program in Ghidra 12.2, let
-  Ghidra convert it, and save it. Or make the project again with `analyze`.
+- **A project of an older Ghidra:** the reader opens it, and says
+  `converted: true`. Ghidra 12.2 converts each program in memory every time,
+  which can take minutes for a large one. To do it only once, open the program
+  in Ghidra 12.2 and save it.
 
 ### Start the session
 
@@ -297,7 +299,6 @@ a server. After you change the project in Ghidra, start a new session.
 |---|---|
 | `PATH_NOT_FOUND` | The project has no such folder or program. Use the paths from `browse`. |
 | `NOT_A_PROGRAM` | The path is a folder, a link or another kind of file. |
-| `PROGRAM_NEEDS_UPGRADE` | An older Ghidra saved this program, and Ghidra 12.2 converts it when it opens it. Open it in Ghidra 12.2, save it and close the project. The other programs stay open. |
 | `PROGRAM_RENAMED` | The file has another name than the program in it. This comes from **Rename**, **Save As** or a copy in the same folder. Right-click the file in Ghidra, choose **About Program**, and rename the file to the **Program Name** you see there. If that name is taken, move the file to a folder of its own first. Or import the program again under the new name. The other programs stay open. |
 | `UNSAFE_WORKING_COPY` | The program is no longer as it was saved. The session has ended. Start a new one, and do not use the last answer. Your project is not changed. |
 | `INCONSISTENT_RESULT` from `browse` | A name in this folder can have a character that the reader refuses, such as a no-break space. No program of the folder opens then. Move that file to a folder of its own. |

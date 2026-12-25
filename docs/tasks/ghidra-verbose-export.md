@@ -85,6 +85,7 @@ goes to `/tmp`; pass `--scratch-dir` on a disk mount for a large binary.
 | `--cores` | `half` | [CPU cores](#cpu-cores) to use: a number, `half` or `all`. |
 | `--backend-log` | none | With `--repository`: a new private file for Ghidra's raw output during the copy. It can name the server and the account. A resume that needs no copy makes no file. |
 | `--resume` | off | Continue the export in `--output`. |
+| `--fill-gaps` | off | [Export only the missing items](#fill-the-gaps-of-an-export) of a finished export again. |
 | `--stall-function NAME` | none | For tests only. Hold this function until its time limit. |
 
 There is no limit on the number of functions or records. Records go to
@@ -126,7 +127,7 @@ the copy is killed, for example with `docker kill`, the account's name can
 stay in `project/` until you resume or delete that directory.
 
 The copy needs about the size of the program in the repository, and it
-is removed when the export is complete. It can take as long as it needs,
+is removed when the export is complete and [has no gaps](#fill-the-gaps-of-an-export). It can take as long as it needs,
 and the progress counts the blocks that have arrived. A server that no
 longer answers gives no error. If nothing arrives for an hour, the reader
 stops with `TIME_LIMIT`, and a resume copies again from the start.
@@ -147,7 +148,7 @@ temperature/
   derived/global_access-00001.jsonl    which functions use which fields of the globals
   derived/pointer_access-00001.jsonl   the same for the memory that a global points to
   logs/analyzeHeadless.log
-  project/              the program with its analysis, removed when the export is complete
+  project/              the program with its analysis, removed when the export is complete and has no gaps
 ```
 
 Kinds are written in that order, each sorted: memory, strings and
@@ -391,7 +392,7 @@ set the first three of these:
 |---|---|---|
 | Analysis, `--analysis-timeout` | none | What Ghidra has found by then. The export goes on with it. |
 | Export step, `--timeout` | none | Every record. `--resume` goes on from there. |
-| One item, `--function-timeout` | 2 minutes | A record that says `timed_out`. The export goes on. |
+| One item, `--function-timeout` | 2 minutes | A record that says `timed_out`. The export goes on, and you can [fill the gap](#fill-the-gaps-of-an-export) later. |
 | Copy from a server that sends nothing | 1 hour, fixed | Nothing. `--resume` copies again. |
 
 Write a time as `90m`, `12h`, `3d` or `1d12h`, or as a number of seconds.
@@ -403,7 +404,8 @@ item, writes a record with `status` set to `timed_out`, the `stage` it
 reached and `limit_seconds`, and moves on. An item that fails gets
 `status` set to `error` with the stage and error type. One slow or
 broken function never stops the export. The manifest lists every
-timed-out and failed item.
+timed-out and failed item, and [one command](#fill-the-gaps-of-an-export)
+exports only those again.
 
 When only the decompiler fails, the record stays `complete` with
 `decompiled.c` set to null and the decompiler's message in
@@ -544,12 +546,20 @@ export from the beginning.
   "$image" export-verbose /sample/temperature --output /artifacts/temperature --resume
 ```
 
+A resume can have another `--function-timeout`. The new limit holds for what is
+still to come. A function that ran out of time before stays listed, and you
+[fill that gap](#fill-the-gaps-of-an-export) at the end. The image can be a newer
+one, as long as it has the same Ghidra. The manifest's `runs` then name the `reader` of
+the later run.
+
 Before it changes anything, the reader checks that the checkpoint has
-the same format version, program SHA-256 and size, kinds, item time
-limit, analysis mode and time limit, reader version and build, and
+the same format version, program SHA-256 and size, kinds, analysis mode and
 Ghidra version. For a server program it checks the source instead of the
-SHA-256 and size. Any difference gives `CHECKPOINT_MISMATCH`, so a resume
-never mixes two programs or two format versions. It then checks the
+SHA-256 and size. If the analysis was cut, its time limit must be the same too.
+Any difference gives `CHECKPOINT_MISMATCH`, so a resume
+never mixes two programs or two format versions. Only a run that ended before the
+analysis was saved is less strict: the program must be the same, and nothing else is kept.
+The reader then checks the
 digest of every part up to its checkpointed size. A changed part gives
 `INVALID_CHECKPOINT`.
 
@@ -562,16 +572,59 @@ The first run imports and analyzes the binary and saves the result in
 `project/`. Every later run opens that saved program read-only and does
 not analyze again, so all records of one export come from one analysis,
 even a cut one. A stop during import and analysis leaves no records;
-the resume deletes the partial project and analyzes again. The same
-happens if Ghidra cannot open the saved program before the first item.
-If Ghidra is killed or runs out of memory there, the analysis stays.
+the resume deletes the partial project and analyzes again. Once the analysis is
+saved, no resume repeats it. If Ghidra can never open it, start a new export.
 Once records exist, a resume without the saved project gives
 `INVALID_CHECKPOINT`.
 As a further check, the script compares the list of items, with each
 function's signature and body ranges, against the checkpoint. A
 difference stops the resume with `CHECKPOINT_MISMATCH` before any record
-is written. The time budget starts again with each run, but the
-per-item limit is part of the identity and cannot change.
+is written. The time budget starts again with each run.
+
+## Fill the gaps of an export
+
+A few huge functions can run out of time while all others are done. Such an
+export is complete, with gaps, and keeps the analysis in `project/`. Its last
+lines have the command that exports only the missing items again and puts them
+into the export. It needs neither the program nor the server:
+
+```bash
+"${local_run[@]}" -t -v "$work/out:/artifacts:rw,Z" \
+  "$image" export-verbose --output /artifacts/temperature --fill-gaps --function-timeout 10m
+```
+
+- It takes what the manifest lists: `timeouts`, `errors`, and the functions
+  without C in `decompile_errors`. Nothing is analyzed again.
+- `--function-timeout` is the new limit for each of them. If an item ran out of time, the
+  printed command has five times the longest limit that a listed item had, up to a day. If one ran out of
+  memory, it also has twice the `--heap-mb`. `--cores` works as in any export.
+- Ghidra gives up on a function with more than 100,000 instructions. For the functions
+  in `decompile_errors` this limit is raised to 10,000,000, and the one on the
+  size of the result from 50 MiB to 1 GiB. Such a function can take very long.
+- All other records stay as they are, byte for byte. The files in `derived/`
+  and the manifest are made again. The manifest's last entry in `runs` has
+  `gaps`: how many `items` it tried, how many it `filled`, how many
+  `timed_out` or were `out_of_memory` again, and their longest `limit_seconds`.
+- What fails again stays listed, and the end has the next command. A
+  function that had everything but its C keeps that record, and so does one that
+  ran out of time under a longer limit. There is no next command if it could not help:
+  all of them failed again although time and memory were enough, or had the most there is.
+- **A stop is safe at any time.** The old export stays whole until the new records are
+  on the disk. The same command goes on: it keeps the items that were done, up
+  to the first one that was not. If the stop came while the records were put in place,
+  the manifest can be missing until you run the command again. That run only finishes the
+  change and exports nothing, so its `--function-timeout` has no effect.
+- `--timeout` limits the export step, as in any export. What is done by then, up to the
+  first item that is not, goes into the export. The rest stays listed.
+- On the disk it needs room for a second copy of each part that has a missing
+  item.
+- Run it as often as you like. Without gaps it says `ALREADY_COMPLETE` and
+  changes nothing.
+
+`project/` goes away when no gap is left. If you don't want to fill the gaps,
+delete it yourself. A program finds the arguments of the command in
+`result.fill_gaps`, which is null if there is nothing to fill or another try is of no use.
+The image can be a newer one with the same Ghidra. After it, [index the export](program-search.md) again if you search it.
 
 ## Check a finished export
 
@@ -581,8 +634,10 @@ candidate, the options of the last run, the analysis, counts per kind
 and status, timed-out and failed items, decompiler failures, every part
 and every `derived` file with its size, record count and SHA-256, and each run with its own
 options. Before writing it, the reader checks every record against the
-record schema and the counts against the checkpoint. Then it deletes
-`project/`. If the rows on the uses of globals cannot be made, the export
+record schema and the counts against the checkpoint. A record that does not match the
+schema is replaced by an error with the stage `check` and the type `InvalidRecord`, and
+`logs/invalid-records.jsonl` keeps the original. Then it deletes
+`project/`, unless the export has [gaps](#fill-the-gaps-of-an-export). If the rows on the uses of globals cannot be made, the export
 is still complete, and `derived_errors` says so. The following checks the parts again offline.
 
 ```bash
@@ -611,16 +666,16 @@ refuses a checkpoint from another version.
 
 | Code | Meaning |
 |---|---|
-| `CONFIG_INVALID`, `PASSWORD_EXPOSED`, `LOGIN_REFUSED`, `CERTIFICATE_NOT_TRUSTED`, `SERVER_NOT_FOUND`, `CONNECTION_FAILED` | The server cannot be reached with these settings. See the [server guide](ghidra-server.md#interpret-failures-and-coverage), then resume. |
+| `CONFIG_INVALID`, `PASSWORD_EXPOSED`, `LOGIN_REFUSED`, `CERTIFICATE_NOT_TRUSTED`, `SERVER_NOT_FOUND`, `SERVER_VERSION_UNSUPPORTED`, `CONNECTION_FAILED` | The server cannot be reached with these settings. See the [server guide](ghidra-server.md#interpret-failures-and-coverage), then resume. |
 | `REPOSITORY_NOT_FOUND`, `PATH_NOT_FOUND`, `NOT_A_PROGRAM`, `REVISION_NOT_FOUND` | The server has no such program for this account. `browse` shows the exact names. |
 | `TARGET_EXISTS` | `--output` exists: use `--resume` or a new name. Or `--backend-log` exists: use a new name. |
-| `ALREADY_COMPLETE` | The export has a manifest. Nothing to resume. |
-| `CHECKPOINT_MISMATCH` | Another program, build, format version or option. Start a new export. |
+| `ALREADY_COMPLETE` | The export has a manifest, so there is nothing to resume. Or it has no gaps to fill. |
+| `CHECKPOINT_MISMATCH` | Another program, Ghidra, format version or option. The message names it. Resume with the same one, or start a new export. |
 | `INVALID_CHECKPOINT` | Missing or changed checkpoint, part or saved analysis. Start a new export. |
 | `TIME_LIMIT` | The message says which [limit](#time-limits) it was, and whether to resume or to start again. |
 | `STOPPED` | The run got a stop signal. Resume. |
 | `EXPORT_FAILED` | Ghidra ended without finishing. If it ran out of memory, the message says so. Otherwise check `logs/analyzeHeadless.log`. Then resume. |
-| `INVALID_EXPORT` | A part or record failed the final check. This is a reader fault: a resume repeats the same check. Keep the directory and report it. |
+| `INVALID_EXPORT` | A part failed the final check, or a line that is no record of any item. This is a reader fault: a resume repeats the same check. Keep the directory and report it. |
 | `EXPORT_BUSY` | Another run is using the directory. |
 
 ## Limits

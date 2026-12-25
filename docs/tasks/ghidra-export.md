@@ -98,8 +98,10 @@ closes without saving and disconnects before the writer publishes a
 verified directory. A failed page or disconnect prevents handoff.
 The existing draft limits include 50,000 records (one reserved for the
 overview), 4 MiB per JSON line and 256 MiB for a snapshot. Leave room
-for temporary copies. `EXPORT_LIMIT` or `INVALID_EXPORT` may mean the
-selection exceeds this limit. `TARGET_EXISTS` requires a new output
+for temporary copies. A larger program ends with `EXPORT_LIMIT`, before
+any function is read if it has too many of them. The message names
+`export-verbose`, which has no such limits. `INVALID_EXPORT` can also mean
+that the finished snapshot would be larger than 256 MiB. `TARGET_EXISTS` requires a new output
 name. `OUTPUT_UNWRITABLE` means the initial check for a writable output mount
 failed before connecting. Confirm the host user's access and the container
 UID mapping, then retry with a dedicated writable directory.
