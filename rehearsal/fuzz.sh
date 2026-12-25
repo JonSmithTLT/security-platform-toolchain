@@ -12,7 +12,7 @@ say "servers"
 small_build() {
     mkdir -p "$W/small"; cd "$W/small"
     native bash -c "'$W/projects/FFmpeg/configure' --disable-x86asm --disable-doc --disable-network --disable-everything \
-        --enable-protocol=file --enable-demuxer=mov,avi,wav --enable-decoder=mpeg4,aac && make -j$(nproc) ffprobe && strip -g ffprobe"
+        --enable-protocol=file --enable-demuxer=mov,avi,wav --enable-decoder=mpeg4,aac && make -j$(nproc) ffprobe && strip -g -o ffprobe ffprobe_g"
     cd "$R"
 }
 timed small-build small_build
@@ -49,11 +49,11 @@ fuzz() {  # NAME SECONDS [OPTIONS]
         fuzz --engine afl --package package --corpus seeds --cores all --state-dir /state --timeout "$seconds" "$@" \
         > "$OUT/$name.json" 2> "$OUT/$name.log" || true
 }
-watch() { python3.12 "$R/rehearsal/watch.py" "$1" "$2" "$OUT/watch-$1.jsonl" 2>> "$OUT/watch.err" & }
+watch() { python3.12 "$R/rehearsal/watch.py" "$1" "$2" state "$OUT/watch-$1.jsonl" 2>> "$OUT/watch.err" & }
 ended() { say "$1: exit $(docker inspect "$1" --format '{{.State.ExitCode}}, killed for memory: {{.State.OOMKilled}}, from {{.State.StartedAt}} to {{.State.FinishedAt}}')"; }
 
 say "first campaign, to be stopped after $half s"
-mkdir -p first second; watch first "$W/stop-first"; watch state "$W/stop"
+mkdir -p first second; watch first "$W/stop-first"
 fuzz first $((half * 4)) & campaign=$!
 sleep $((half / 2))
 victim=$(pgrep afl-fuzz | tail -n 1)
@@ -70,17 +70,19 @@ watch second "$W/stop"
 fuzz second "$half" --resume; ended second; du -sm state second | tee -a "$OUT/diary.txt"
 
 say "replay of each crash"
-crashes=$(find second -type d -name crashes -path '*evidence*' | head -n 1)
+for name in first second; do
+crashes=$(find $name -type d -name crashes -path '*evidence*' | head -n 1)
 if [ -n "$crashes" ] && [ -n "$(ls -A "$crashes")" ]; then
-    mkdir -p replay
-    docker run "${limits[@]}" --init --tmpfs /tmp:rw,exec,nosuid,nodev,size=1g -e JOB_ID=replay -v "$W:/workspace:ro" -v "$W/replay:/artifacts" \
-        $I/spt-qa-native:latest replay --package package --cases "$crashes" > "$OUT/replay.json" 2> "$OUT/replay.log" || say "replay: exit $?"
+    mkdir -p replay-$name
+    docker run "${limits[@]}" --init --tmpfs /tmp:rw,exec,nosuid,nodev,size=1g -e JOB_ID=replay-$name -v "$W:/workspace:ro" -v "$W/replay-$name:/artifacts" \
+        $I/spt-qa-native:latest replay --package package --cases "$crashes" > "$OUT/replay-$name.json" 2> "$OUT/replay-$name.log" || say "replay-$name: exit $?"
 fi
+done
 python3.12 "$R/mcp-servers/status.py" > "$OUT/servers-at-the-end.txt" 2>&1 || true
 touch stop; wait
 for one in $(docker ps -aq --filter name=spt-mcp); do
     docker inspect "$one" --format '{{.Name}} restarts {{.RestartCount}}, killed for memory {{.State.OOMKilled}}, {{.State.Health.Status}}' | tee -a "$OUT/diary.txt"
     docker logs "$one" > "$OUT/$(docker inspect "$one" --format '{{slice .Name 1}}').log" 2>&1
 done
-for name in first second replay; do if [ -d $name ]; then tar -C "$W" -czf "$OUT/$name.tar.gz" --exclude='*/queue/*' --exclude='*/corpus/*' $name; fi; done
+for name in first second replay-first replay-second; do if [ -d $name ]; then tar -C "$W" -czf "$OUT/$name.tar.gz" --exclude='*/queue/*' --exclude='*/corpus/*' $name; fi; done
 say "done"

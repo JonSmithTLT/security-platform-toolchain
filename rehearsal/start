@@ -1,3 +1,4 @@
-fuzz 20
+fuzz 8
 checks 10m 4
 export 75 60
+big 100 600 big
