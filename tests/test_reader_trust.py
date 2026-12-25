@@ -366,6 +366,13 @@ def test_a_damaged_table_of_functions_is_said(tmp_path):
     assert one(report, "table_unread") == 1 and any(".eh_frame" in line for line in report["cannot_know"])
 
 
+def test_large_filling_needs_no_memory():
+    script = ("import resource; from commands.ghidra_reader.export_check import FILLING; "
+              "assert FILLING.fullmatch(b'\\x90' * 12_000_000); print(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)")
+    done = subprocess.run([sys.executable, "-c", script], cwd=ROOT, capture_output=True, text=True, timeout=60, check=True)
+    assert int(done.stdout) < 400 * 1024   # It took 2.8 GB.
+
+
 def test_a_large_place_that_no_function_has_can_be_read(tmp_path):
     check = export_check.Check(write(tmp_path / "e", [record(), HELPER], WHOLE))
     # A gigabyte of code comes in records of 4,096 bytes, far more than calls can stand in each other.
@@ -659,6 +666,7 @@ def test_one_place_that_the_c_knows_does_not_stand_for_all(tmp_path):
         return export_check.check(write(folder, [work, HELPER], [(0x101000, 1000, False), WHOLE[1]]))["code"]["reasons"]
 
     assert "cut_short" in with_places(tmp_path / "e", [61])
+    assert "cut_short" in with_places(tmp_path / "g", [200]) and "cut_short" in with_places(tmp_path / "h", [61, 990])
     assert "listing_cut" in with_places(tmp_path / "f", range(61, 1000, 100))
 
 
@@ -831,6 +839,10 @@ def test_a_switch_that_ghidra_could_not_follow_is_told_from_a_call_at_the_end(tm
     assert trust.check(jumps(False)).ok and trust.check(jumps(True)).grade == "partial"
     whole_ = export_check.check(write(tmp_path / "a", [jumps(False), HELPER], WHOLE))
     assert whole_["verdict"] == "nothing_found"
+    # A jump through a table of addresses is a switch or a call at the end. That stays a doubt.
+    table_ = jumps(False)
+    table_["disassembly"][50]["text"] = "NOTRACK JMP qword ptr [RAX*0x8 + 0x402010]"
+    assert export_check.check(write(tmp_path / "t", [table_, HELPER], WHOLE))["code"]["reasons"] == {"lost_jump": 1}
     report = export_check.check(write(tmp_path / "b", [jumps(True), HELPER], WHOLE))
     assert "lost_switch" in report["code"]["reasons"] and report["verdict"] == "doubts"
     # The table gives the function more code, which another record has. So the jump can lead there.
@@ -864,6 +876,45 @@ def test_the_evidence_names_code_that_was_not_read_after_a_call(tmp_path):
     hit = next(hit for hit in search_index.search(tmp_path / "i", "work")["hits"] if hit["name"] == "work")
     told = search_index.evidence(tmp_path / "i", hit["evidence"])["trust"]
     assert "trust" not in hit and told["grade"] == "good" and "did not read 40 bytes" in told["text"]
+    assert "from 0010103c on" in told["text"] and "0010103c" in told["try_again"]
+
+
+def test_code_that_an_exception_can_enter_is_not_excused(tmp_path, monkeypatch):
+    folder, read = after_call(tmp_path, [(0x101000, 100, False), WHOLE[1]]), eh_frame.functions
+
+    def catches(*args, catching, **options):
+        catching.add(0x101000)
+        return read(*args, **options)
+
+    monkeypatch.setattr(eh_frame, "functions", catches)
+    report = export_check.check(folder)
+    assert one(report, "functions_partial") == 1 and report["code"]["reasons"] == {"cut_after_call": 1}
+
+
+def test_a_moved_part_with_such_a_call_does_not_make_its_owner_doubtful(tmp_path):
+    work = dict(record(count=60, calls=()), body=[{"start": "00101000", "end": "0010103b"}, {"start": "00101103", "end": "00101107"}])
+    work["disassembly"].append({"address": "00101103", "bytes": "9090909090", "text": "CALL 0x00102000"})
+    work["callees"] = [{"call_site": "00101103", "target": "00102000", "name": "helper", "external": False}]
+    folder = write(tmp_path / "e", [work, DIES], [*WHOLE, (0x101103, 50, True)])
+    assert export_check.check(folder)["verdict"] == "nothing_found"
+    assert export_check.for_search(folder)[1]["function:00101000"]["behind_calls"] == 45
+
+
+def test_whoever_jumps_to_a_missing_function_is_told(tmp_path):
+    work = record()
+    work["disassembly"][40]["text"] = "JMP 0x00103000"
+    folder = searchable(write(tmp_path / "e", [work, HELPER], [*WHOLE, (0x103000, 80, False)]))
+    search_index.add(tmp_path / "i", folder)
+    hit = next(hit for hit in search_index.search(tmp_path / "i", "work")["hits"] if hit["name"] == "work")
+    told = search_index.evidence(tmp_path / "i", hit["evidence"])["trust"]
+    assert "jumps to code that is in no function" in hit["trust"]["text"] and "00103000" in told["try_again"]
+
+
+def test_a_bare_system_call_is_a_doubt():
+    work = record("\nlong getuid(void)\n\n{\n  syscall();\n  return 0x66;\n}\n\n", calls=(), count=6)
+    assert trust.check(work).ok and not trust.check(work).reasons
+    work["disassembly"][2]["text"] = "SYSCALL"
+    assert trust.check(work).ok and trust.check(work).reasons == ("system_call",)
 
 
 def test_a_function_that_catches_exceptions_says_so():

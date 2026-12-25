@@ -39,12 +39,14 @@ CUT_BYTES, CUT_SHARE = 16, 0.02
 SEEN_EVERY = 256
 # One place that it met says enough only about so many bytes.
 CLEAR = 64
+# A jump of x86 to an address, also one with a condition.
+JUMP_TO = re.compile(r"J[A-Z]+\s+0x([0-9a-f]+)$", re.IGNORECASE)
 # So much code can follow a call that the compiler wrongly takes for one that returns. More is code with another way in.
 NEVER_RUNS = 128
 # Code sections where a function table has entries that are no functions of the program.
 STUBS = re.compile(r"\.plt|\.init$|\.fini$")
-# What fills the space between functions: NOPs of x86 with any prefix, INT3, zeros, and the NOP of 64-bit ARM.
-FILLING = re.compile(rb"(?:[\x66\x2e]{0,14}(?:\x90|\x0f\x1f(?:[\x00\x03]|[\x40\x43].|\x44..|\x80.{4}|\x84.{5}))|\xcc|\x00|\x1f\x20\x03\xd5)+",
+# What fills the space between functions (++ keeps no way back, which costs gigabytes in large filling): NOPs of x86 with any prefix, INT3, zeros, and the NOP of 64-bit ARM.
+FILLING = re.compile(rb"(?:[\x66\x2e]{0,14}(?:\x90|\x0f\x1f(?:[\x00\x03]|[\x40\x43].|\x44..|\x80.{4}|\x84.{5}))|\xcc|\x00|\x1f\x20\x03\xd5)++",
                      re.DOTALL)
 # Names that Ghidra makes up when it knows none.
 MADE_UP = re.compile(r"(?:FUN|SUB|LAB|DAT|thunk_FUN|caseD)_[0-9a-fA-F]+")
@@ -221,6 +223,8 @@ class Check:
         self.spans: list[tuple[int, int, int]] = []
         self.moved: set[int] = set()
         self.catching: set[int] = set()
+        # Where functions jump to outside of their own code, with the functions.
+        self.jumps_out: dict[int, list[int]] = defaultdict(list)
         self.memory: dict[str, list] = defaultdict(list)
         self.calls, self.called = set(), set()
         self.uses: Counter = Counter()
@@ -451,7 +455,10 @@ class Check:
         if judged.lost:
             entry["lost"] = judged.lost
         if "lost_jump" in judged.reasons:
-            entry["own"] = body
+            entry["own"], entry["table_jump"] = body, trust.has_table_jump(record)
+        for line in record["disassembly"]:
+            if (jump := JUMP_TO.match(line["text"])) and not body.holds(to := int(jump[1], 16)):
+                self.jumps_out[to].append(at)
         if record["memory"]["status"] not in ("complete", "external"):
             entry["memory"] = record["memory"]["status"]
         self.functions[at] = entry
@@ -588,6 +595,12 @@ class Check:
         for start, entry in self.functions.items():
             if self.stub(start) and "lost_jump" in entry.get("reasons", ()):
                 entry["reasons"].remove("lost_jump")  # The way to a function of another library.
+        for item in self.absent:
+            for start in self.jumps_out.get(int(item["address"], 16), ()):
+                entry = self.functions[start]
+                if "goes_on_elsewhere" not in entry["reasons"]:
+                    entry["reasons"].append("goes_on_elsewhere")
+                    entry["goes_to"] = item["address"]
         behind = Listed()
         for start, size in sorted(self.no_way_in.items()):
             behind.add({"address": f"{start:08x}", "bytes": size})
@@ -609,13 +622,14 @@ class Check:
             return gaps
         self.no_way_in.update({begin: end - begin for begin, end in idle})
         if idle:
+            entry.setdefault("behind_from", f"{idle[0][0]:08x}")
             entry["behind_calls"] = entry.get("behind_calls", 0) + sum(end - begin for begin, end in idle)
         return []
 
     def is_all(self, entry: dict, start: int, length: int) -> bool:
         """Whether the function itself has all the code that the table gives it, and no other."""
         own = entry["own"]
-        return ":x86:" in f":{self.language}" and all(self.only_filling(*gap) for gap in own.outside(start, start + length)) and all(
+        return self.language.startswith("x86:") and not entry["table_jump"] and all(self.only_filling(*gap) for gap in own.outside(start, start + length)) and all(
             start <= low and high <= start + length for low, high in own.merge())
 
     @staticmethod
@@ -912,7 +926,7 @@ class Check:
         size = entry.get("full_bytes", entry["bytes"])
         found = {"id": entry["id"], "name": entry["name"], "grade": entry["grade"], "bytes": size or None,
                  "reasons": entry["reasons"]}
-        for key in ("missing_bytes", "missing_from", "after_call_of", "holds", "behind_calls", "lost", "stage", "limit_seconds", "error"):
+        for key in ("missing_bytes", "missing_from", "after_call_of", "holds", "goes_to", "behind_calls", "behind_from", "lost", "stage", "limit_seconds", "error"):
             if key in entry:
                 found[key] = entry[key]
         return found
@@ -1059,7 +1073,8 @@ def findings(report: dict, absent: int) -> list[dict]:
             "Often it is what runs after an exception.")
         count = sum(entry["grade"] == trust.GOOD and not trust.NOTES.isdisjoint(entry["reasons"]) for entry in functions)
         add("doubts", "functions_with_a_note", count, f"{many(count, 'function')} with C that seems whole, but Ghidra had a doubt: "
-            "a jump that it could not follow, instructions that overlap, a stack that it lost, or a little code that it left out.")
+            "a jump that it could not follow, instructions that overlap, a stack that it lost, a system call "
+            "that it shows without its result, or a little code that it left out.")
         count = code["found_by_table"]["unclear"]["count"]
         add("doubts", "functions_unclear", count, f"{many(count, 'entry', 'entries')} of the program's own table without a record. They can be "
             "functions that Ghidra did not find, or parts of the functions that failed.")
@@ -1142,6 +1157,6 @@ def for_search(folder: Path) -> tuple[dict, dict[str, dict], list[dict]]:
     report = checked.report()
     summary = {key: report[key] for key in ("verdict", "headline")}
     summary["findings"] = [item["text"] for item in report["findings"]]
-    return summary, {entry["id"]: {key: entry[key] for key in ("grade", "reasons", "lost", "missing_bytes", "missing_from", "after_call_of", "holds", "behind_calls")
+    return summary, {entry["id"]: {key: entry[key] for key in ("grade", "reasons", "lost", "missing_bytes", "missing_from", "after_call_of", "holds", "goes_to", "behind_calls", "behind_from")
                                   if key in entry} | ({} if entry["reasons"] else {"reasons": ["after_no_return"]})
                      for entry in checked.all_functions() if (checked.doubtful(entry) or "behind_calls" in entry) and entry["grade"] not in FAILED}, checked.absent
