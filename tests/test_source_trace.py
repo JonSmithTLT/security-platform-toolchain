@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 from jsonschema import Draft7Validator
 
-from commands import source_index, source_mcp, source_trace
+from commands import source_c, source_index, source_mcp, source_read, source_trace
 from containers import source_sample as sample
 from tests.test_source_graph_fixture import KEY, builder, compile_db, evaluate
 
@@ -458,6 +458,19 @@ def test_a_pointer_that_could_be_several_objects_is_not_sure(tmp_path):
         "void f(int i) { struct s *p = pick(i); p->hits++; g_a.hits = 0; }\n")})
     sure, maybe = result(where, name="g_a.hits")["sites"]
     assert "sure" not in sure and maybe["sure"] is False and "2 globals" in maybe["why"]
+
+
+def test_a_variable_never_hides_a_field_of_the_same_name(tmp_path):
+    where = project(tmp_path / "app", {
+        "a.c": "struct s { int hits; } g_s;\nint hits;\nvoid f(struct s *p) { hits++; p->hits++; g_s.hits = 0; }\n",
+        "b.c": "static int many;\nvoid b(void) { many++; }\n",
+        "c.c": "static int many;\nstruct t { int many; };\nvoid c(struct t *p) { p->many++; many = 0; }\n"})
+    answer = result(where, name="hits")
+    assert places(answer) == ["a.c:3"] and answer["counts"]["changes"] == 1
+    assert answer["gaps"][0]["at"] == ["g_s.hits"] and "same name" in answer["gaps"][0]["why"]
+    assert not any("same name" in gap["why"] for gap in result(where, name="g_s.hits")["gaps"])
+    names = [option["name"] for option in trace(where, name="many")["result"]["candidates"]]
+    assert sorted(names) == ["many@b.c", "many@c.c", "struct t.many"]
 
 
 def test_uses_on_the_heap_are_found_by_type(tmp_path):
@@ -989,6 +1002,129 @@ def test_bad_requests_and_limits_have_stable_codes(port, tmp_path, monkeypatch):
     monkeypatch.setattr(source_trace, "MAX_BYTES", 100)
     assert trace(port, name="g_port", path="src/stats.h")["error"]["code"] == "TRACE_LIMIT"
     assert not source_trace._projects
+
+
+def test_too_much_code_names_the_directories_that_fit(tmp_path, monkeypatch):
+    size = 1 << 20
+    where = project(tmp_path / "app", {
+        "big/one/a.c": "int a;" + " " * 2 * size, "big/two/deep/b.c": "int b;" + " " * 3 * size,
+        "big/c.c": "int c;" + " " * size, "small/d.c": "int d;" + " " * size, "e.c": "int e;", "notes.txt": "x" * 4 * size})
+    monkeypatch.setattr(source_trace, "MAX_BYTES", 4 * size + 100)
+    message = trace(where, name="a")["error"]["message"]
+    assert "7 MiB of C code here, and one trace reads at most 4 MiB" in message
+    assert "such as big/two (3 MiB), big/one (2 MiB), small (1 MiB). " in message
+    assert result(where, name="a", path="big/one")["fields"][0]["name"] == "a"
+    # Two projects that do not fit together: the older one goes.
+    result(where, name="b", path="big/two")
+    assert [item.path for item in source_trace._projects.values()] == ["big/two"]
+    result(where, name="d", path="small")
+    assert [item.path for item in source_trace._projects.values()] == ["big/two", "small"]
+
+
+# ---------------------------------------------------------------- several processes
+
+
+@pytest.fixture
+def helpers(monkeypatch):
+    """Read every project in several processes, however small it is. Return those that were started."""
+    started, real = [], source_read.Reader
+
+    def start(*args):
+        started.append(real(*args))
+        return started[-1]
+
+    monkeypatch.setattr(source_read, "Reader", start)
+    monkeypatch.setattr(source_read, "LEAST", 0)
+    monkeypatch.setattr(source_read, "cores", lambda: 3)
+    return started
+
+
+def everything(index):
+    """All that an index knows, for a comparison."""
+    rows = [(field, row.path, row.line, row.kind, row.sure, row.why, row.method, row.expr, row.built, row.function.name,
+             row.access.guards, row.access.when, row.access.value) for field, found in index.rows.items() for row in found]
+    seen = {name: [index.unexplained(name, member) for member in (True, False)]
+            for name in {field.rpartition(".")[2] for field in index.rows}}
+    return rows, seen, index.fields, index.keys, index.unread, index.live, index.loose, index.spoken, index.expanded
+
+
+@pytest.mark.parametrize("build", [False, True])
+def test_several_processes_read_the_same_as_one(fixture, helpers, tmp_path, monkeypatch, build):
+    root, _ = fixture
+    texts = {}
+    for path in sorted(root.rglob("*")):
+        if path.is_file() and path.suffix in (".c", ".h", ".def", ".inc"):
+            texts[str(path.relative_to(root))] = path.read_text()
+    texts["bad.c"] = "int before; void f(void) { before = " + "(" * 400 + "1" + ")" * 400 + "; }"
+    texts["é.c"] = "/* é */ int g_é; #define X 1\nvoid h(void) { g_é = X; }"
+    database = None
+    if build:
+        shutil.copytree(root, tmp_path / "copy")
+        compile_db.main([str(tmp_path / "copy"), "--config", "trace"])
+        database = source_index.Build((tmp_path / "copy/compile_commands.json").read_text(), list(texts))
+    many = source_index.Index(texts, database)
+    assert len(helpers) == 1 and helpers[0].process.returncode is not None
+    monkeypatch.setattr(source_read, "cores", lambda: 1)
+    assert everything(many) == everything(source_index.Index(texts, database)) and len(helpers) == 1
+
+
+def test_a_helper_that_is_killed_costs_one_answer(port, helpers, monkeypatch):
+    with monkeypatch.context() as patch:
+        patch.setattr(source_trace, "SECONDS", 0)
+        assert trace(port, name="dropped")["error"]["code"] == "TRACE_NOT_READY"
+    helpers[0].process.kill()
+    assert trace(port, name="dropped")["error"]["code"] == "TRACE_LIMIT"
+    assert trace(port, name="dropped")["status"] == "ok" and len(helpers) == 2
+
+
+def test_a_project_that_makes_room_leaves_no_process_behind(port, helpers, tmp_path, monkeypatch):
+    monkeypatch.setattr(source_trace, "SECONDS", 0)
+    monkeypatch.setattr(source_trace, "WAITING", 0)
+    trace(port, name="dropped")
+    for name in ("one", "two"):
+        trace(project(tmp_path / name, {"a.c": "int g;\n"}), name="g")
+    assert len(helpers) == 3 and helpers[0].process.returncode is not None
+    for helper in helpers:
+        helper.close()
+
+
+def test_a_missing_submodule_is_looked_for_again_without_reading_everything(fixture, tmp_path, monkeypatch):
+    root, commit = fixture
+    alone = tmp_path / "alone"
+    subprocess.run(["git", "clone", "-q", str(root), str(alone)], check=True, timeout=60)
+    monkeypatch.setattr(source_trace, "RECHECK", 0)
+    result((alone, commit), name="g_link.stats.errors")
+    first, = source_trace._projects.values()
+    time.sleep(0.01)
+    result((alone, commit), name="g_link.stats.errors")
+    assert list(source_trace._projects.values()) == [first]
+
+
+def test_sharing_keeps_values_and_types_apart():
+    facts = source_c.Facts("a.c")
+    facts.named = {("a", 1000), ("b", 1000)}
+    leave = source_c.Exit("goto", 5000, (1, 2), None, -1, ())
+    facts.functions = [("x", (1, True)), ("x", (True, 1)), "".join(("lo", "ng")), ("long", (1, True)), leave, ("goto", 5000)]
+    facts.enums = {"e": [("x", (1, True))]}
+    before = repr(facts.__dict__)
+    source_c.share(facts)
+    assert repr(facts.__dict__) == before and type(facts.functions[4]) is source_c.Exit
+    assert facts.functions[0] is facts.enums["e"][0] and facts.functions[2] is facts.functions[3][0]
+
+
+def test_tokens_are_the_same_whichever_way_they_are_read():
+    text = "int a, ab;\n#if A\nint a = 1; /* a */\n#define a 2\nchar *s = \"a\";\n#endif\nint aa = a;"
+    source = source_c.Source("a.c", text)
+    for kind, tokens, _, _ in source.items:
+        if kind == "text":
+            every = list(tokens)
+            assert len(tokens) == len(every) and [tokens[n] for n in range(len(every))] == every
+            assert tokens[-1] == every[-1] and tokens[1:3] == every[1:3] and tokens[2:1] == [] and tokens[-2:] == every[-2:]
+            assert all(text[start:end] == word for word, _, start, end, _ in every)
+            with pytest.raises(IndexError):
+                tokens[len(every)]
+    found = [(tokens[place], bool(when)) for tokens, place, when in source.find("a")]
+    assert [(token[1], when) for token, when in found] == [(1, False), (3, True), (7, False)]
 
 
 def test_a_long_first_read_goes_on_over_several_calls(port, monkeypatch):

@@ -25,7 +25,7 @@ STUCK_SECONDS = 4 * source_git.SECONDS
 # How long one call waits for a trace. The work goes on, and the next call gets the answer.
 TRACE_WAIT = 25
 # A single step of reading a large project can take a minute. After this the process that reads it is stopped.
-TRACE_SECONDS = 600
+TRACE_SECONDS = 3600
 # Far more than any real question. A longer one could fill the pipe to that process.
 MAX_QUESTION = 32_000
 MAX_FOLDERS = 1_000
@@ -114,13 +114,15 @@ def names(root):
         return []
 
 
-def list_repositories(root):
+def list_repositories(root, only=None):
+    """Every checkout below root with its commit, or the one that is asked for."""
     found, skipped = [], []
     try:
         # os.path.exists() is false for a link that cannot be followed, where Path.exists() stops with an error.
         folders = sorted(entry for entry in Path(root).iterdir()
                          if os.path.lexists(entry / ".git") or entry.is_symlink() and not os.path.exists(entry)
                          or os.path.isdir(entry) and not os.access(entry, os.X_OK))
+        folders = [entry for entry in folders if only in (None, entry.name)]
     except OSError:
         folders = None
     if folders is None or len(folders) > MAX_FOLDERS:
@@ -188,7 +190,9 @@ def search(root, arguments, tool=source_mcp.TOOL):
     if reader is source_search:
         code = reply[1].partition(":")[0]
         return reply if reply[0] else failed(code)
-    return _error(reply["error"]["code"], reader) if reply["status"] == "error" else reply
+    if reply["status"] == "error" and reply["error"]["code"] in MESSAGES:
+        return _error(reply["error"]["code"], reader)
+    return reply
 
 
 class Tracer:
@@ -275,6 +279,8 @@ class Tracer:
 def answer_traces(root):
     """Be the process of a Tracer: one question per line in, one answer per line out, until the server ends."""
     questions = queues.SimpleQueue()
+    # Nobody has to ask again to keep the work going. The server tells its caller how far it is.
+    source_trace.SECONDS = TRACE_SECONDS
 
     def read():
         for line in sys.stdin.buffer:
