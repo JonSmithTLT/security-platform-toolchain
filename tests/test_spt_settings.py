@@ -20,7 +20,7 @@ def test_a_time_is_read(text, expected):
     assert spt_settings.seconds(text) == expected
 
 
-@pytest.mark.parametrize("text", ["", "3 days", "h", "-5", "1.5h", "12h1d", "3dd", "\u0663d", "9" * 50])
+@pytest.mark.parametrize("text", ["", "3 days", "h", "-5m", "1.5h", "12h1d", "3dd", "\u0663d", "9" * 50])
 def test_what_is_no_time_is_refused(text):
     with pytest.raises(argparse.ArgumentTypeError, match="is not a time"):
         spt_settings.seconds(text)

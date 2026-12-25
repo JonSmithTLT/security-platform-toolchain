@@ -81,7 +81,8 @@ docker run --rm --network none --user "$(id -u):$(id -g)" \
 ```
 
 **2. Fuzz it.** It runs until you press Ctrl+C, and keeps everything.
-Finding bugs takes hours or days. `--timeout SECONDS` sets an end.
+Finding bugs takes hours or days. `--timeout 3d` sets an end, and
+[a settings file](../tasks/settings.md) keeps such choices for your project.
 
 ```bash
 mkdir -p fuzz/job-1 fuzz/state

@@ -1,6 +1,6 @@
 # Fuzzing reference: every option of `qa-native` and `qa-protocol`
 
-To start, use the image pages: [qa-native](../images/qa-native.md) fuzzes a program, and [qa-protocol](../images/qa-protocol.md) fuzzes a server over the network. This page explains each command, option and result of both.
+To start, use the image pages: [qa-native](../images/qa-native.md) fuzzes a program, and [qa-protocol](../images/qa-protocol.md) fuzzes a server over the network. This page explains each command, option and result of both. Limits that stay the same for your project can go in [its settings file](settings.md).
 
 | Image | Recipe | Covers | Key contents |
 |---|---|---|---|
@@ -507,7 +507,7 @@ JOB_ID=app-0008 python3.11 commands/qa_protocol_target.py replay \
 
 - **Loopback guardrail:** Non-loopback `--host` values are refused (`LOCAL_TARGET_ONLY`) unless `--allow-non-loopback` is explicitly supplied. The internal `session-child` command checks the host again, so starting it directly does not skip the guardrail. The guardrail is a safe default, not a security boundary.
 - **Optional packet capture:** Passing `--pcap` attempts `tcpdump -i lo` and records `pcap_status: "unavailable_unprivileged"` cleanly when it may not capture. That includes the image's own user, also with `--cap-add NET_RAW`: add `--user 0:0` to `docker run`, and the job's files then belong to root. Pass `--require-pcap` to fail explicitly if capture is unavailable.
-- **Limits:** `--max-cases` runs from 0 to 1,000,000,000, and 0, the default, means no case limit. `--timeout` is in seconds. 0, the default, means no end, and there is no largest value. So without either, a campaign runs until you stop it or no case is left. `qa-native fuzz` has the same `--timeout`. In a script, always give a time.
+- **Limits:** `--max-cases` runs from 0 to 1,000,000,000, and 0, the default, means no case limit. `--timeout` takes `90m`, `12h`, `3d` or a number of seconds. 0, the default, means no end, and there is no largest value. So without either, a campaign runs until you stop it or no case is left. `qa-native fuzz` has the same `--timeout`. In a script, always give a time.
 
 ### Look at traffic by hand
 

@@ -1013,7 +1013,7 @@ def test_without_options_a_campaign_has_no_end(tmp_path, monkeypatch, fake_child
     rc, _report, camp, beats = _run(tmp_path, monkeypatch, ["--max-cases", "0", "--timeout", "0"])
     said = capsys.readouterr().err
     assert rc == 0 and (camp["planned_seconds"], camp["max_cases"], beats[-1]["planned_seconds"]) == (0, 0, 0)
-    assert "until you stop it or no case is left. Ctrl+C or docker stop ends it and keeps the results. --timeout SECONDS sets an end.\n" in said
+    assert "until you stop it or no case is left. Ctrl+C or docker stop ends it and keeps the results. --timeout 12h, or timeout in spt.toml, sets an end.\n" in said
     assert "It cannot go on after it ends, because it has no --state-dir.\n" in said and "s of 0s" not in said
 
 

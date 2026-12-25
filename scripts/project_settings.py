@@ -17,15 +17,24 @@ GUIDE = "docs/tasks/settings.md"
 
 
 def show(path):
-    """What the file sets, and a check that each setting exists. A job checks the values when it starts."""
+    """What the file sets, and what is wrong in it. A job checks how large or small a value may be when it starts."""
     data, _ = spt_settings.load(path)
-    known = spt_settings.names(EXAMPLE.read_text(encoding="utf-8"))
+    known = spt_settings.defaults(EXAMPLE.read_text(encoding="utf-8"))
     lines = []
     for section, values in data.items():
         for option, value in values.items():
             if option not in known[section]:
                 raise spt_settings.SettingsError(spt_settings.unknown(path, section, option, known[section]))
-            lines.append(f"  [{section}] {option} = {spt_settings.shown(value)}")
+            usual = known[section][option]
+            text = spt_settings.shown(value)
+            if isinstance(usual, str) and usual[:1].isdigit():
+                try:
+                    spt_settings.exact_seconds(str(value))
+                except argparse.ArgumentTypeError as exc:
+                    raise spt_settings.SettingsError(f"{path}: [{section}] {option}: {exc}") from exc
+            elif isinstance(usual, int) and (not isinstance(value, int) or isinstance(value, bool)):
+                raise spt_settings.SettingsError(f"{path}: [{section}] {option} must be a whole number, not {text}")
+            lines.append(f"  [{section}] {option} = {text}")
     return lines
 
 

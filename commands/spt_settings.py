@@ -10,14 +10,15 @@ import argparse
 import difflib
 import re
 import textwrap
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from pathlib import Path
 from typing import Any
 
 FILE_NAME = "spt.toml"
 MAX_BYTES = 64 * 1024
 # One file serves all images, and each image reads only its own parts. So a program knows the names of the others too.
-SECTIONS = ("fuzz", "replay", "protocol", "protocol-target", "ghidra-export", "analysis")
+SECTIONS = ("fuzz", "replay", "triage-log", "protocol", "protocol-target", "analysis", "ghidra-export")
+NO_FILE = "none"  # as --settings none
 UNITS = {"w": 7 * 86400, "d": 86400, "h": 3600, "m": 60, "s": 1}
 TIME_RE = re.compile(r"(?:(\d+)w)?(?:(\d+)d)?(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?")
 
@@ -27,9 +28,9 @@ class SettingsError(ValueError):
 
 
 def seconds(text: str) -> int:
-    """The seconds of "90", "90s", "15m", "12h", "3d", "1w" or "1d12h"."""
+    """The seconds of "90", "90s", "15m", "12h", "3d", "1w" or "1d12h". A job itself refuses a number below 0, with its report."""
     text = text.strip().lower()
-    if re.fullmatch(r"[0-9]{1,12}", text):
+    if re.fullmatch(r"-?[0-9]{1,12}", text):
         return int(text)
     found = TIME_RE.fullmatch(text) if text.isascii() and len(text) <= 40 else None
     if not text or found is None:
@@ -39,7 +40,7 @@ def seconds(text: str) -> int:
 
 def exact_seconds(text: str) -> float:
     """As seconds(), and also parts of a second such as 1.5."""
-    if re.fullmatch(r"[0-9]{1,12}\.[0-9]{1,6}", text.strip()):
+    if re.fullmatch(r"[0-9]{0,12}\.[0-9]{1,6}", text.strip()):
         return float(text)
     return float(seconds(text))
 
@@ -68,15 +69,11 @@ def unknown(where: Any, section: str, option: str, known: Iterable[str]) -> str:
     return f"{where}: [{section}] has no setting {option!r}. {hint}"
 
 
-def names(example: str) -> dict[str, list[str]]:
-    """The settings that the example file has, by section. All are switched off there."""
-    found: dict[str, list[str]] = {}
-    for line in example.splitlines():
-        if part := re.fullmatch(r"\[([a-z-]+)\]", line):
-            options = found.setdefault(part[1], [])
-        elif option := re.match(r"# ([a-z][a-z0-9-]*) = ", line):
-            options.append(option[1])
-    return found
+def defaults(example: str) -> dict[str, dict[str, Any]]:
+    """The settings that the example file has, by section, with the values that it shows. All are switched off there."""
+    import tomllib
+
+    return tomllib.loads(re.sub(r"^# (?=[a-z][a-z0-9-]* = )", "", example, flags=re.MULTILINE))
 
 
 def shown(value: Any) -> str:
@@ -92,9 +89,12 @@ def _text(value: Any) -> str:
 class Section:
     """The options of one command that spt.toml can set."""
 
-    def __init__(self, name: str, parser: argparse.ArgumentParser, options: Iterable[str]) -> None:
+    def __init__(
+        self, name: str, parser: argparse.ArgumentParser, options: Iterable[str], examples: dict[str, str] | None = None,
+    ) -> None:
+        """examples has a value to show for each option without a default, as spt.toml writes it."""
         assert name in SECTIONS, name
-        self.name, self.parser = name, parser
+        self.name, self.examples = name, examples or {}
         actions = {_name(action): action for action in parser._actions if any(name.startswith("--") for name in action.option_strings)}
         self.actions = {option: actions[option] for option in options}
         self.defaults = {option: action.default for option, action in self.actions.items()}
@@ -128,12 +128,23 @@ class Section:
         for option, value in found.items():
             self.actions[option].default = value
 
+    def words(self, values: dict[str, Any]) -> list[str]:
+        """The values as options, for a command that hands them on to another one."""
+        found = []
+        for option, value in values.items():
+            if self.actions[option].nargs == 0:
+                found += [f"--{option}"] if value else []
+            else:
+                found.append(f"--{option}={_text(value)}")
+        return found
+
     def template(self) -> str:
         """This part of the example file: each setting with what it does and its default, switched off."""
         lines = [f"[{self.name}]"]
         for option, action in self.actions.items():
             default = self.defaults[option]
             help_text = " ".join((action.help or "").split()) % {"default": default} if action.help else ""
+            help_text = help_text[:1].upper() + help_text[1:]
             lines.append("")
             lines += [f"# {line}" for line in textwrap.wrap(help_text, 96)]
             if action.choices is not None:
@@ -141,7 +152,7 @@ class Section:
             if action.nargs == 0:
                 shown = "false"
             elif default is None:
-                shown = '""   # not set'
+                shown = f"{self.examples[option]}   # an example: it has no fixed default"
             elif action.type in (seconds, exact_seconds) and default == int(default):
                 shown = f'"{time_text(default)}"'
             else:
@@ -152,7 +163,8 @@ class Section:
 
 def add_option(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--settings", type=Path, default=None, metavar="FILE",
-                        help=f"Settings of the project (default: {FILE_NAME} in the project folder, if there is one)")
+                        help=f"Settings of the project (default: {FILE_NAME} in the project folder, if there is one). "
+                             f"{NO_FILE}: use no file")
 
 
 def load(path: Path) -> tuple[dict[str, dict[str, Any]], Path | None]:
@@ -184,40 +196,46 @@ def load(path: Path) -> tuple[dict[str, dict[str, Any]], Path | None]:
     return data, path
 
 
+def note_text(path: Path | None, values: dict[str, Any], over: Sequence[str]) -> str:
+    """What came from the file. over names the settings that the command line replaces."""
+    used = [f"{option} {_text(value)}" for option, value in values.items() if option not in over]
+    replaced = f". The command line replaces {', '.join(over)}" if over else ""
+    return f"Settings from {path}: {', '.join(used) or 'none'}{replaced}."
+
+
 def parse(
     parser: argparse.ArgumentParser, argv: Sequence[str] | None, sections: dict[str, Section], *, folder: Any,
-    command: str = "command",
+    command: str = "command", read: Callable[[Sequence[str] | None], argparse.Namespace] | None = None,
 ) -> argparse.Namespace:
     """parse_args, with the settings of the project as the defaults.
 
     sections has the Section of each command that has one, and args.<command> names the command. folder(args) is the folder
-    of the project, where spt.toml is unless --settings names another file. The result has settings_note, a line that says
-    what came from the file, or "".
+    of the project, where spt.toml is unless --settings names another file, or None. read replaces parser.parse_args. The
+    result has settings_note, a line that says what came from the file or "", settings_path and settings_values, all parts.
     """
-    args = parser.parse_args(argv)
-    args.settings_note = ""
+    read = read or parser.parse_args
+    args = read(argv)
+    args.settings_note, args.settings_values, args.settings_path = "", {}, None
     section = sections.get(getattr(args, command, "") or "")
     if section is None:
         return args
     named = getattr(args, "settings", None)
+    place = folder(args) if named is None else None
+    if str(named) == NO_FILE or (named is None and place is None):
+        return args
     try:
-        data, path = load(named or Path(folder(args)) / FILE_NAME)
+        data, path = load(named or Path(place) / FILE_NAME)
         if named is not None and path is None:
             raise SettingsError(f"there is no settings file {named}")
+        args.settings_path, args.settings_values = path, data
         values = data.get(section.name, {})
         if not values:
             return args
         section.apply(values, str(path))
     except SettingsError as exc:
         parser.exit(2, f"The settings are not right, so nothing was started. {exc}\n")
-    given = parser.parse_args(argv)
-    used, over = [], []
-    for option, value in values.items():
-        action = section.actions[option]
-        same = getattr(given, action.dest) == action.default
-        (used if same else over).append(f"{option} {_text(value)}" if same else option)
-    note = f"Settings from {path}: " + (", ".join(used) or "none")
-    if over:
-        note += f". The command line replaces {', '.join(over)}"
-    given.settings_note = note + "."
+    given = read(argv)
+    given.settings_path, given.settings_values = path, data
+    over = [option for option in values if getattr(given, section.actions[option].dest) != section.actions[option].default]
+    given.settings_note = note_text(path, values, over)
     return given

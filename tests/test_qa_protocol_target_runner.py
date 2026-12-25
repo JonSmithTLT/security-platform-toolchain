@@ -1447,3 +1447,38 @@ def test_a_job_with_compose(bench):
     assert bench.left() == [] and len([call for call in bench.calls("compose") if "up" in call]) == 4
     used = json.loads((bench.home / "compose-used.json").read_text())["services"]["app"]["labels"]
     assert used["spt.qa-target.role"] == "target"
+
+
+@pytest.fixture
+def started(monkeypatch):
+    """What main() would start, without an engine."""
+    calls = []
+    monkeypatch.setattr(qpt, "run", lambda args, words, line: calls.append((args, words)) or 0)
+    return calls
+
+
+def test_the_settings_of_the_project_reach_the_target_and_the_fuzzer(tmp_path, started, capsys):
+    (tmp_path / "spt.toml").write_text(
+        '[protocol]\ntimeout = "3d"\nrecord = "off"\n[protocol-target]\ntarget-ready-seconds = "5m"\ntarget-memory-mb = 2048\n')
+    common = ["run", "--fuzzer-image", "x", "--artifacts-dir", str(tmp_path / "out")]
+    workspace = ["--workspace", str(tmp_path)]
+    assert qpt.main([*common, *workspace, "--target-memory-mb", "7", "--port", "9", "--record", "on", "--", "docker", "run", "y"]) == 0
+    args, words = started.pop()
+    assert (args.target_ready_seconds, args.target_memory_mb) == (300, 7)
+    assert words == ["--settings=none", "--timeout=3d", "--record=off", "--port", "9", "--record", "on"]
+    parsed = qpt.qa_protocol.parser_and_settings()[0].parse_args(["run", *words])
+    assert (parsed.timeout, parsed.record) == (259200, "on")
+    said = capsys.readouterr().err
+    assert "target-ready-seconds 5m. The command line replaces target-memory-mb." in said
+    assert "timeout 3d. The command line replaces record." in said
+    # Without --workspace there is no project, and an image from before the settings gets no new option.
+    assert qpt.main([*common, "--port", "9", "--", "docker", "run", "y"]) == 0
+    args, words = started.pop()
+    assert args.target_ready_seconds == 60 and words == ["--port", "9"]
+
+
+def test_a_mistake_in_the_settings_starts_no_target(tmp_path, started, capsys):
+    (tmp_path / "spt.toml").write_text('[protocol]\ntimeuot = "3d"\n')
+    with pytest.raises(SystemExit) as stopped:
+        qpt.main(["run", "--fuzzer-image", "x", "--artifacts-dir", str(tmp_path / "out"), "--workspace", str(tmp_path), "--", "docker"])
+    assert stopped.value.code == 2 and started == [] and "Did you mean timeout?" in capsys.readouterr().err

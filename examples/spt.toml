@@ -1,0 +1,142 @@
+# Settings of SPT for this project. Keep this file in the folder that you mount into the images.
+#
+# Every setting is here with its default, switched off. Remove the # in front of one to change it.
+# An option on the command line wins over this file. docs/tasks/settings.md has more.
+#
+# Write a time as "90s", "15m", "12h", "3d" or "1d12h".
+
+
+# --- Fuzzing a program: qa-native fuzz ---
+[fuzz]
+
+# End the campaign after this time (default 0: it runs until you stop it)
+# timeout = "0s"
+
+# Optional maximum executions cap
+# max-runs = 1000000   # an example: it has no fixed default
+
+# A target with AddressSanitizer that asks for more memory than this at once ends there, and that
+# is reported (default: 1024). 0 is no limit
+# max-allocation-mb = 1024
+
+# How often the progress files are written (default 5s)
+# heartbeat-interval = "5s"
+
+
+# --- Running crashes again: qa-native replay ---
+[replay]
+
+# How long each input may take, such as 90s or 5m (default 15s)
+# timeout = "15s"
+
+# A target with AddressSanitizer that asks for more memory than this at once ends there, and that
+# is reported (default: 1024). 0 is no limit
+# max-allocation-mb = 1024
+
+
+# --- Explaining one crash: qa-native triage-log ---
+[triage-log]
+
+# How long the input may take when it runs again (default 15s)
+# repro-timeout = "15s"
+
+# A target with AddressSanitizer that asks for more memory than this at once ends there, and that
+# is reported (default: 1024). 0 is no limit
+# max-allocation-mb = 1024
+
+
+# --- Fuzzing a server: qa-protocol run, also under qa_protocol_target.py ---
+[protocol]
+
+# End the campaign after this time (default 0: it runs until you stop it or no case is left)
+# timeout = "0s"
+
+# End the campaign after this many test cases (default 0: no such limit; at most 1000000000)
+# max-cases = 0
+
+# Try every field's extreme values (empty/0/min/max/oversized) first, before the ordinary campaign
+# (default on)
+# One of: on, off
+# boundary-first = "on"
+
+# Record every message that is sent and received (default on)
+# One of: on, off
+# record = "on"
+
+# Limit on the traffic records kept in --state-dir (default 8589934592, 8 GiB)
+# record-max-bytes = 8589934592
+
+# Limit on the traffic records in this job's artifacts, raw/segments (default 268435456, 256 MiB)
+# record-artifact-max-bytes = 268435456
+
+# Keep only this many passing cases before each failure in the boofuzz DB (default 100; 0 keeps
+# all, which can take 20 GB a day)
+# db-pass-cases = 100
+
+# Cap on the campaign's own log (raw/boofuzz.log), in characters (default 16777216)
+# log-max-bytes = 16777216
+
+# How often the progress files are written (default 5s)
+# heartbeat-interval = "5s"
+
+
+# --- The server under test in its own container: qa_protocol_target.py run ---
+[protocol-target]
+
+# How long a start may take until the port answers (default 1m)
+# target-ready-seconds = "1m"
+
+# Replace a target that lives this long (default 10m, or 20 times what the last replacement took
+# if that is more; 0: never)
+# target-reset-seconds = "10m"   # an example: it has no fixed default
+
+# Replace a target that gave no answer for this long and to 10 cases, though a target of this job
+# did (default 30s, 0: never)
+# target-silence-seconds = "30s"
+
+# What the target gets to stop in order (default 10s)
+# target-stop-seconds = "10s"
+
+# Report a message after which the target asked for this many MiB more, or used a quarter of it
+# more (default 1024, 0: do not look at its memory)
+# target-memory-mb = 1024
+
+
+# --- Code analysis in native-rocky8: --with-analysis and analyze-source ---
+[analysis]
+
+# Stop cppcheck, and clang-tidy, after this time each and keep what it found (default 0: no limit)
+# analysis-timeout = "0s"
+
+
+# --- Exporting a program with Ghidra: export-verbose ---
+[ghidra-export]
+
+# Time limit for Ghidra's analysis, such as 12h or 30d, 10s to 365d (default 14d); at the limit
+# the export goes on with what Ghidra has found
+# analysis-timeout = "14d"
+
+# Time limit for the export step of this run, such as 12h or 30d, 1m to 365d (default 14d);
+# --resume goes on after it
+# timeout = "14d"
+
+# Time limit for one item, such as 90s or 1h, 1s to 1d (default 2m)
+# function-timeout = "2m"
+
+# JVM max heap in MiB, 512-131072 (default half of the container's memory, 2048-31744)
+# heap-mb = 8192   # an example: it has no fixed default
+
+# Ghidra max CPU count (1-16, default 2)
+# max-cpu = 2
+
+# Maximum binary size in MiB (1-1024, default 128)
+# max-file-mib = 128
+
+# Write a checkpoint after this many items, 1-1000000 (default 100)
+# checkpoint-every = 100
+
+# Heartbeat interval, 1s to 1h (default 30s)
+# heartbeat-interval = "30s"
+
+# Start a new part file after this many MiB, 1-4096 (default 64)
+# part-mib = 64

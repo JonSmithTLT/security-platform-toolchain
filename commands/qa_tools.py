@@ -526,7 +526,7 @@ def campaign_length_text(timeout: float, other_limit: str, *, state_dir: bool) -
     """How long a campaign runs, how to change that, and whether it can go on later, for its start line."""
     if timeout == NO_LIMIT:
         lines = [f"until you stop it{f' or {other_limit}' if other_limit else ''}. "
-                 "Ctrl+C or docker stop ends it and keeps the results. --timeout SECONDS sets an end."]
+                 "Ctrl+C or docker stop ends it and keeps the results. --timeout 12h, or timeout in spt.toml, sets an end."]
     else:
         lines = [f"for {clock_text(timeout)}{f' or {other_limit}' if other_limit else ''}. "
                  "Ctrl+C ends it early and keeps the results."]

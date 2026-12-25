@@ -158,7 +158,7 @@ def arguments(commands) -> spt_settings.Section:
     spt_settings.add_option(export)
     return spt_settings.Section("ghidra-export", export, (
         "analysis-timeout", "timeout", "function-timeout", "heap-mb", "max-cpu", "max-file-mib", "checkpoint-every",
-        "heartbeat-interval", "part-mib"))
+        "heartbeat-interval", "part-mib"), {"heap-mb": "8192"})
 
 
 def settings_folder(args) -> Path:
