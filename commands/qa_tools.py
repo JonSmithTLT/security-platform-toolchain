@@ -1556,8 +1556,10 @@ def _add_worker_reports(
     import crash_report
 
     def mark_of(event: dict[str, Any]) -> tuple[str, ...]:
-        # The rule of crash_report.Event.same_error: its place and kind, not the numbers in its text.
-        return event["tool"], event["kind"], event["source_location"] or event["crash_key"]["value"] or event["crash_type"]
+        # As in crash_report.Event.same_error, only UndefinedBehaviorSanitizer names the place of the error itself, and the
+        # numbers in its text do not count. Others name the top of the stack, which can be a function such as memcpy.
+        place = event["source_location"] if event["tool"] == "ubsan" else ""
+        return event["tool"], event["kind"], place or event["crash_key"]["value"] or event["crash_type"]
 
     known = {mark_of(event): event for event in reversed(report["events"])}
     for log in logs:

@@ -536,7 +536,7 @@ while :; do sleep 0.05; done
 """)
     target.chmod(0o755)
     # It dies at about 0.5 and 3 seconds, and the third start would be at about 7.
-    found, _, out = campaign("job", "2", engine="libfuzzer", target=target, seconds=5)
+    found, _, out = campaign("job", "2", engine="libfuzzer", target=target, seconds=6)
     assert [w["exec_count"] for w in found["workers"]] == [500, 80] and found["exec_count"] == 580
     assert [w["restart_count"] for w in found["workers"]] == [0, 1]
     assert "ended by itself 2 times (SIGKILL) and was started again 1 time." in "".join(found["limitations"])
@@ -574,6 +574,28 @@ def test_a_runtime_error_that_several_processes_report_counts_once(tmp_path):
         qa_tools._add_worker_reports(report, [second], None, None)
         # Two places in one function are two errors, and other numbers at one place are the same one.
         assert [(event["source_location"].removeprefix("/src/"), event["occurrences"]) for event in report["events"]] == [("p.c:3:4", 2), ("p.c:9:4", 1)]
+
+
+def test_races_that_meet_in_the_same_library_function_stay_two(tmp_path):
+    import crash_report
+    logs = []
+    for name in ("fa", "fb"):
+        logs.append(tmp_path / f"{name}.log")
+        logs[-1].write_text(f"""==================
+WARNING: ThreadSanitizer: data race (pid=1)
+  Write of size 8 at 0x7b0400000010 by thread T1:
+    #0 memcpy /src/tsan_interceptors.inc:5:1 (t+0x1)
+    #1 {name} /src/{name}.c:7:3 (t+0x2)
+
+  Previous write of size 8 at 0x7b0400000010 by main thread:
+    #0 main /src/main.c:9:3 (t+0x3)
+
+SUMMARY: ThreadSanitizer: data race /src/{name}.c:7:3 in {name}
+==================
+""")
+    report = crash_report.read_report(logs[0])
+    qa_tools._add_worker_reports(report, logs[1:] + logs[:1], None, None)
+    assert [event["occurrences"] for event in report["events"]] == [2, 1]
 
 
 def test_only_quick_ends_give_a_campaign_up(tmp_path, monkeypatch):
