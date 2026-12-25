@@ -51,6 +51,7 @@ class GhidraScreen(Live):
         if self.fills:
             kept = _manifest(args.output)
         self.gaps = set(gaps.listed(kept)) if kept else set()
+        self.partial = {item["id"] for item in kept.get("untrusted_c", ()) if item["grade"] == trust.PARTIAL}
         self.analyzed = kept["identity"]["analysis"] != "disabled" if kept else not args.no_analysis
         server = self.task == "export-verbose" and args.path
         self.what = verbose_export.shown(kept["program"]["file_name"] if kept else args.path or "" if server else args.file.name if args.file
@@ -213,17 +214,23 @@ class GhidraScreen(Live):
         self.progress.stopped = stopped
         self.leave()
         if error["code"] == "ALREADY_COMPLETE":
-            kept = _manifest(Path(self.args.output))
-            listed = kept.get("untrusted_c") if kept else []
+            # Not _manifest(): an export of another Ghidra version is complete too.
+            listed, missing = None, 0
+            with contextlib.suppress(OSError, ValueError, KeyError, TypeError, AttributeError):
+                kept = json.loads((Path(self.args.output) / "manifest.json").read_bytes())
+                missing, listed = len(gaps.listed(kept)), kept.get("untrusted_c")
             poor = sum(item["grade"] == trust.UNUSABLE for item in listed or ())
-            sure = listed is not None and not any(item["grade"] in (trust.UNUSABLE, "unknown") for item in listed)
+            known = listed is not None and not any(item["grade"] == "unknown" for item in listed)
+            sure = known and not poor and not missing
             band("good" if sure else "warn", "NOTHING TO FILL" if self.fills else "ALREADY COMPLETE")
             text = verbose_export.shown_text(error["message"])
             note("dim", f"{text[:1].upper()}{text[1:]}.")
+            if missing:
+                note("warn", f"{many(missing, 'item has', 'items have')} no usable result yet.")
             if poor:
                 note("warn", f"The C of {many(poor, 'function')} is blank or leaves out most of the code. untrusted_c in manifest.json names them.")
-            elif not sure:
-                note("warn", "Nobody checked the C of all its functions, so some of it can be blank or leave out code.")
+            if not known:
+                note("warn", "It is not known whether the C of all functions can be used. Some of it can be blank or leave out code.")
             out()
             return
         band("warn" if stopped else "bad", ("TIME LIMIT REACHED" if error["code"] == "TIME_LIMIT" else "STOPPED") if stopped else "GAPS NOT FILLED" if self.fills else FAILED[self.task],
@@ -309,7 +316,8 @@ class GhidraScreen(Live):
         if again:
             # Not again["filled"]: that also counts a function that has everything but its C now, which is still a gap. And C that
             # is as poor as before is no longer listed when it had all the time it needed.
-            poor = {("function", item["id"]) for item in manifest["untrusted_c"] if gaps._poor(item)}
+            poor = {("function", item["id"]) for item in manifest["untrusted_c"]
+                    if item["grade"] in (trust.UNUSABLE, "unknown") or item["id"] in self.partial and gaps._poor(item)}
             before = len(self.gaps) or again["items"]
             filled = len(self.gaps - set(gaps.listed(manifest)) - poor) if self.gaps else min(again["filled"], before)
             whole = whole and filled == before

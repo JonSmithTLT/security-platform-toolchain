@@ -283,20 +283,26 @@ def test_a_gap_that_another_try_left_as_poor_is_not_filled(made, tmp_path, monke
         item = poor | {"grade": grade, "reasons": [reason]}
         assert "1 OF 2 GAPS FILLED" in filled(late | {"untrusted_c": [item | {"limit_seconds": 60}]}, [item], **more)
         assert "0 OF 1 GAP FILLED" in filled({"untrusted_c": [item | {"limit_seconds": 60}]}, [item], **more)
+    # Nobody knows whether this one is better. The next one has C now, which it did not have.
+    assert "0 OF 1 GAP FILLED" in filled(late, [poor | {"id": "2", "grade": "unknown"}], unchecked_c=1)
+    assert " GAPS FILLED" in filled(late, [poor | {"id": "2", "grade": "partial", "reasons": ["no_memory_uses"]}], partial_c=1)
     text = filled(late, [])
     assert " GAPS FILLED 9 records" in text and " OF " not in text
 
 
-@pytest.mark.parametrize("listed,says", [([], None), ([{"grade": "partial"}], None), ([{"grade": "unusable"}], "The C of 1 function is blank"),
-                                         ([{"grade": "unknown"}], "Nobody checked"), (None, "Nobody checked")])
-def test_a_complete_export_still_says_which_c_is_poor(made, tmp_path, monkeypatch, listed, says):
-    monkeypatch.setattr(screen.gaps, "_read", lambda path: json.loads(path.read_text()))
+@pytest.mark.parametrize("kept,says", [({"untrusted_c": []}, None), ({"untrusted_c": [{"grade": "partial", "reasons": []}]}, None),
+                                       ({"untrusted_c": [{"grade": "unusable"}]}, "The C of 1 function is blank"),
+                                       ({"untrusted_c": [{"grade": "unknown", "reasons": []}]}, "It is not known"), ({}, "It is not known"),
+                                       ({"untrusted_c": [], "decompile_errors": [{"id": "1"}]}, "1 item has no usable result yet")])
+def test_a_complete_export_still_says_which_c_is_poor(made, tmp_path, monkeypatch, kept, says):
     bands = []
     monkeypatch.setattr(screen, "band", lambda role, *_: bands.append(role))
-    (tmp_path / "manifest.json").write_text(json.dumps({"runs": []} | ({} if listed is None else {"untrusted_c": listed})))
+    (tmp_path / "manifest.json").write_text(json.dumps({"timeouts": [], "errors": [], "decompile_errors": []} | kept))
     made("export-verbose").failed({"code": "ALREADY_COMPLETE", "message": "this export is already complete"})
     text = made.read()
-    assert bands == ["warn" if says else "good"] and (says in text if says else "The C of" not in text and "Nobody" not in text)
+    assert bands == ["warn" if says else "good"]
+    assert [words for words in ("The C of 1 function is blank", "It is not known", "no usable result yet") if words in text] == [
+        words for words in ("The C of 1 function is blank", "It is not known", "no usable result yet") if says and words in says]
 
 
 def test_a_file_with_the_name_interrupted_is_not_a_stop(made):
