@@ -737,12 +737,12 @@ def run_source_analysis(
         for files, count, given in runs:
             if cpp_exit != 0:
                 break
-            before = cppcheck_files
             what = ", without compile flags" if given[0].startswith("--file-list") else ""
             report, cppcheck_txt = (Path(scratch) / f"cppcheck-{len(reports)}.{suffix}" for suffix in ("xml", "txt"))
             if steps is not None:
                 steps.begin(f"Checking {len(files):,} source {'file' if len(files) == 1 else 'files'} with cppcheck{what}.", cppcheck_txt,
-                            name="Check the rest with cppcheck" if before else "Check with cppcheck")
+                            name="Check with cppcheck" if not reports else
+                            "Check the rest with cppcheck" if what else "Check more with cppcheck")
             # Without a folder for its notes, cppcheck leaves out what it finds across files when it runs several jobs.
             notes = Path(tempfile.mkdtemp(dir=scratch))
             cpp_exit = None
@@ -775,9 +775,10 @@ def run_source_analysis(
             said += cpp_text
             if cpp_exit == 0:
                 finished |= files
-                cppcheck_files = len(finished)
+                cppcheck_files, done = len(finished), len(files)
             else:   # A file that is compiled twice counts twice in what cppcheck says.
-                cppcheck_files += max(0, _cppcheck_files_done(cpp_text) - (count - len(files)))
+                done = max(0, _cppcheck_files_done(cpp_text) - (count - len(files)))
+                cppcheck_files += done
             cppcheck_status = ("ran" if cpp_exit == 0 else f"exit_{cpp_exit}" if cpp_exit is not None else
                                "stopped" if stopped else "timeout")
             if cpp_exit != 0:
@@ -786,7 +787,7 @@ def run_source_analysis(
                 reports.append(report)
             if steps is not None:
                 its = parse_cppcheck_xml(report, source_root)
-                steps.came_of(f"{len(its):,} finding{'s'[:len(its) != 1]} in {cppcheck_files - before:,} of {len(files):,} files",
+                steps.came_of(f"{len(its):,} finding{'s'[:len(its) != 1]} in {done:,} of {len(files):,} files",
                               good=cpp_exit == 0 and not _gave_up(its, cpp_text, source_root))
         if reports:
             _join_cppcheck_xml(cppcheck_xml, reports)

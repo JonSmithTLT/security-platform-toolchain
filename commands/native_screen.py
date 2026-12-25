@@ -277,7 +277,7 @@ def show_analysis(checked: dict, findings: list[dict], output: Path, explained: 
         if unread:
             fact("Note", f"clang-tidy could not read {many(len(unread), 'file')} as the compiler does: {', '.join(unread[:3])}"
                          + (f" and {len(unread) - 3:,} more" if len(unread) > 3 else "") + ".")
-    if checked["cppcheck_files_without_flags"] and checked["compile_commands"] == "present":
+    if checked["cppcheck_files_without_flags"] and checked["compile_commands"] == "present" and checked["cppcheck"] == "ran":
         fact("Note", f"cppcheck read {many(checked['cppcheck_files_without_flags'], 'file')} without compile flags, and so with less certainty.")
     if gaps := native_tools.not_in_full(checked):
         fact("Note", gaps + ".")

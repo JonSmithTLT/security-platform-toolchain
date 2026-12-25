@@ -26,7 +26,7 @@ import native_screen  # noqa: E402
 COPY = "/tmp/native-ab_12xyz/src/"
 RAW = "results/native-ci/raw/"
 ANALYSIS = {"sources_total": 13, "clang_tidy": "ran", "clang_tidy_diagnostics": 0, "completeness": "complete",
-            "cppcheck_files_without_flags": 0, "compile_commands": "present"}
+            "cppcheck_files_without_flags": 0, "compile_commands": "present", "cppcheck": "ran"}
 COVERAGE = {"lines_hit": 49, "lines_total": 69, "files": 2, "objects_never_run": 0, "sources_not_found": 0, "folders_not_read": 0}
 
 
@@ -160,6 +160,8 @@ def test_files_that_cppcheck_knows_less_about(show):
         "completeness": "partial", "cppcheck_files_without_flags": 2,
         "cppcheck_not_in_full": [{"file": "a.c", "line": 3, "rule_id": "syntaxError"}]})
     assert "cppcheck read 2 files without compile flags" in shown and "cppcheck gave up in 1 file: a.c." in shown
+    shown = show("error", "analysis", "stopped", mode="analyze-source", analysis=ANALYSIS | {"cppcheck": "timeout", "cppcheck_files_without_flags": 2})
+    assert "without compile flags" not in shown  # They may never have been read.
 
 
 def test_percent_never_rounds_up():
