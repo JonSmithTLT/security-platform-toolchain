@@ -5,6 +5,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import tarfile
@@ -293,6 +294,31 @@ def verify_artifacts(out, job):
                     "wrong artifact size or digest")
 
 
+def check_screens(command, image, output):
+    """What a person sees of a job in a terminal, for results that are known."""
+    for preset, options, code, words in (
+        ("sanitized", (), 0, ("BUILD AND TEST", "Configure GCC 8.5.0", "Build 3 of 3", "Test 2 passed", "ALL 2 TESTS PASSED")),
+        ("failing", (), 8, ("Test 1 passed, 1 failed", "1 OF 2 TESTS FAILED", "arithmetic", "Expected 9, got 7")),
+        ("missing", (), 1, ("CMAKE FAILED", 'No such preset in the project: "missing"', "Presets debug, sanitized, failing")),
+        ("debug", ("--with-coverage",), 1, ("Test 2 passed", "NO COVERAGE 2 tests passed", "no .gcda coverage measurements found")),
+        ("coverage", ("--with-coverage",), 0, ("ALL 2 TESTS PASSED", "Coverage", "lines ran, in 2 files", "Most lines that never ran", "main.cpp")),
+    ):
+        out = output / f"screen-{preset}"
+        out.mkdir(mode=0o700)
+        print(f"Checking {out.name}", flush=True)
+        run = subprocess.run(
+            [*command, "-t", "-v", f"{out}:/artifacts:rw,Z", "-e", f"JOB_ID={out.name}-{uuid.uuid4().hex[:12]}", "-e", "TERM=xterm-256color",
+             image, preset, *options],
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=120,
+        )
+        shown = " ".join(re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", run.stdout.decode()).split())
+        at = 0
+        for text in (*words, "Results"):
+            require(text in shown[at:], f"{out.name}: {text!r} is not on the screen, or not in this order:\n{shown}")
+            at = shown.index(text, at) + len(text)
+        require(run.returncode == code and '"schema_version"' not in shown, f"{out.name}: exit {run.returncode}")
+
+
 def qualify(engine, image, source, output):
     identity = (["--userns=keep-id:uid=1001,gid=1001"] if engine == "podman" else
                 ["--user", f"{os.getuid()}:{os.getgid()}"])
@@ -373,6 +399,8 @@ def qualify(engine, image, source, output):
             versions = (raw / "native-rpms.txt").read_text().splitlines()
             print(meta["os"], marker)
             print(*[rpm for rpm in versions if rpm.startswith(("cmake-", "gcc-", "libasan", "ninja-build-"))])
+
+    check_screens(command, image, output)
 
     # ── P6: coverage + analysis (inside preset build before build tree discard) ──
     for preset, expected, major in (("coverage", "2", "8"), ("coverage-gcc16", "3", "16")):
@@ -619,7 +647,7 @@ def qualify(engine, image, source, output):
 
     verify_planted_bugs(command, image, output)
 
-    print("All forty-one Native qualification cases passed.")
+    print("All forty-six Native qualification cases passed.")
 
 
 def main():
