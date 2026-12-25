@@ -3,7 +3,8 @@
 **Bottom line:** a site can search over HTTP, call the agent tools with one
 `POST`, and start jobs with `docker run`. This guide has a real request, answer
 and failure for each, and the [rules](#best-practices) that keep a site correct
-when something is slow, stopped or changed.
+when something is slow, stopped or changed. Before you write a parser, read
+[the answer formats](#answer-formats): each part has its own.
 
 | Your site wants to | Use | It gets |
 |---|---|---|
@@ -11,6 +12,42 @@ when something is slow, stopped or changed.
 | Find exact text in Git, or trace a C field | [The `spt-source` tools](#find-text-and-trace-code) | Text for a search, JSON for a trace |
 | Ask about programs on a Ghidra Server | [The `spt-ghidra` tools](#ask-about-programs-on-a-ghidra-server) | JSON |
 | Export a program, fuzz or scan | [A job](#run-a-job) | A folder with JSON files, and progress while it runs |
+
+## Answer formats
+
+**SPT has no common answer format.** Each server and each kind of job answers in its own
+way, so one parser for everything does not work. Plan one small reader for each row that
+you use:
+
+| Source | A good answer | An error | An answer that is not complete |
+|---|---|---|---|
+| `/v1/...` of `spt-search` | JSON: `status`, `result`, `error` | HTTP 4xx or 5xx, and `error.code` with `error.message`. A refused request has only `{"error": "text"}` | `next_cursor` is not null, `incomplete` is true, or `not_indexed_yet` is not empty |
+| `spt-search` tools, `trace_source` and `list_repositories` | A tool answer with JSON: `status`, and `result` or `repositories` | `isError` is true, and `error.code` with `error.message` | Search: as above. Trace: `page.next_cursor`, `gaps`, or `status` is `unknown` or `ambiguous` |
+| `search_source` | A tool answer with **plain text**: lines of `path:line:text`, then one line in brackets | `isError` is true, and the text `CODE: message` | The last line says `NOT COMPLETE` with a `start` to go on, or `Lines 1 to 2 of 6` with an `offset` |
+| `spt-ghidra` tools | A tool answer with JSON: `status`, `source`, `records`, `page`. Many put what they found in `records[0].rows` | `isError` is true, and `error.code` **without a message** | `page.next_offset`, `more.next` or `unfinished` in a record, or `unknown` is not empty |
+| `export-verbose` | One line of JSON on stdout: `status`, `result`, `error`. The records are files with one JSON object on each line | `error.code` with `error.message` on stdout. For a wrong option only text on stderr | `result.timeouts` or `result.errors` is above 0, although `status` is `ok` and the exit code is 0 |
+| `fuzz`, `replay` and protocol fuzzing | One line of JSON on stdout: `status`, `exit_code`, `error_code`, `message`. The findings are in `results/.../tool-result.json` | The same line. If the job was refused before its start, only text on stderr | `cancelled` is true, or `stop_reason` says why it ended |
+| Scanners | `job-report.json` in the output folder. Nothing on stdout is JSON | `status` is `error` in that file, with `reason`. `failure` means findings | An exit code other than 0 and 10 |
+
+**A tool answer holds its JSON twice.** The three `/mcp` servers wrap every answer in the
+same envelope. `result.structuredContent` is real JSON. `result.content[0].text` is the same
+JSON **as a string**, for clients that show only text:
+
+```json
+{"jsonrpc": "2.0", "id": 1, "result": {"isError": false,
+ "content": [{"type": "text", "text": "{\"status\":\"ok\",\"result\":{...}}"}],
+ "structuredContent": {"status": "ok", "result": {...}}}}
+```
+
+So take a tool answer apart in this order:
+
+1. If the HTTP status is not 200, show the body as text. It can be `{"error": "text"}`, an
+   `error` of the envelope, or no JSON at all, such as `Invalid Host header`.
+2. If the envelope has `error` and no `result`, the call itself was wrong.
+3. If there is a `structuredContent`, use it and leave the text alone. Look at its `status`,
+   because `unknown` and `ambiguous` are not errors.
+4. If there is none, the text is all there is. That is so for `search_source`, and on every server for
+   a tool name that does not exist.
 
 ## Set up a sample
 
@@ -285,17 +322,19 @@ settings.c:11:    uint32_t timeout_ms;
 [weather at ... Lines 1 to 1 of 6. Narrow it with path or a longer query, or go on with offset 1.]
 ```
 
-- **Read `structuredContent`.** Only `search_source` has none, because it answers in
-  text. A program that wants JSON for exact text runs
+- **`search_source` answers in text.** [The others have JSON](#answer-formats). A program that wants JSON for exact text runs
   [the command](source-search.md) `commands.source_search` from a checkout.
 - **Pages.** A trace has `page.next_cursor`. Repeat the call with it as `cursor`, and with
   `commit` from `result.source`. A text search goes on with `offset`, and with the
   commit from its last line.
+- **A text search can run out of time.** In a very large project the last line then says `NOT
+  COMPLETE` and names a file. Send the same search with that file as `start` and without `offset`. Until
+  that line is gone, `No line matches` is true only for the files searched so far.
 - **A trace has more answers than yes and no.** `ambiguous` has `candidates` to choose
   from. `unknown` means that something could hide a use. Show it as "not known",
   never as "none". [All of them](source-trace.md#read-the-status-and-the-gaps).
 - **The first trace of a large project takes several calls.** On `TRACE_NOT_READY`, send the
-  same call again.
+  same call again. The server goes on reading in between, about 5 minutes for a project like PostgreSQL.
 
 **A failed tool call has HTTP status 200.** Look at `isError`:
 
@@ -373,12 +412,12 @@ instead: calls to Ghidra run one after the other.
 | Nothing yet | Wait up to 60 seconds for `/v1`, and 120 for a tool. A call can stand in a queue for 30 to 45 seconds first |
 | No connection, or it breaks off | The server is starting again. Try for a minute. Searches and traces can be repeated safely |
 | `503`, `SEARCH_BUSY`, `BUSY` or `STARTING` | Send it again after a few seconds, a few times |
-| `TRACE_NOT_READY` | Send the same call again at once |
+| `TRACE_NOT_READY` | Send the same call again, at once or later. The server goes on reading |
 | `INDEX_CHANGED` or `CURSOR_STALE` | Start again at the first page |
 | `504` or `SEARCH_TIMEOUT` | Ask something narrower |
 | `INDEX_UPGRADING` | Try again in a few minutes. After ten, look at the log of `spt-search` |
 | `BUILD_CHANGED` in a trace | Start again without the cursor |
-| `TRACE_LIMIT` | Set `path` to one folder. Uses outside it are then missing |
+| `TRACE_LIMIT` | There is too much C code for the server's memory. Show the message: it names folders that fit as `path`. Uses outside the folder are then missing |
 | `500` or `SEARCH_FAILED` | Look at the log of the server |
 | `401` | Read the token again, once |
 | Any other `4xx` or tool error | Do not repeat it. The question is wrong, or what it names is not there |
