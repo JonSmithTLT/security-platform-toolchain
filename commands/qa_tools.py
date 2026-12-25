@@ -173,7 +173,7 @@ MAX_RUNTIME_ERRORS = 50
 SHELL_CHARACTER = re.compile(r"""^[~#]|[\s'"`$&|;<>()*?\[\]{}\\]""")
 HANG_REPORT_SECONDS = 8  # to print the stack of a program that hangs. A stop has to wait for it
 LONE_CHECK_SECONDS, LONE_HANG_SECONDS = 4, 10  # a stop has to wait for it
-LIBFUZZER_CRASHING = "libfuzzer-crashing"  # in a state directory: inputs that this build crashes with
+LIBFUZZER_CRASHING = "libfuzzer-crashing"  # in a state directory or raw/: inputs that this build crashes with
 SEED_CHECK_SECONDS = {"afl": 1, "libfuzzer": 10}
 # How many of the inputs that fail this check get a finding of their own. fuzz-campaign.json lists them all.
 MAX_REJECTED_FINDINGS = 50
@@ -2237,7 +2237,15 @@ def run_fuzz_native(
 
             crashes_found = fuzz_cores.Crashes(out_dir, raw_dir, read_log, _add_survived_errors)
             live_corpus, crashing_dir = work_corpus, work_dir / LIBFUZZER_CRASHING
-            if state_dir is not None:
+            if state_dir is None:
+                # In the results from the start, so that a killed container leaves what the campaign learned.
+                # A folder that already holds the inputs of another job must not become this one's corpus.
+                if not seeds_ev.is_symlink() and not any(seeds_ev.iterdir()):
+                    for src in collect_regular_files(work_corpus, reject_symlinks=True):
+                        shutil.copyfile(src, seeds_ev / src.name)
+                    # Beside them: an input is set aside by a rename, which can't go to another file system.
+                    live_corpus, crashing_dir = seeds_ev, raw_dir / LIBFUZZER_CRASHING
+            else:
                 crashing_dir = state_dir / LIBFUZZER_CRASHING
                 if crashing_dir.is_symlink():
                     raise QAToolError("SYMLINK_REJECTED", f"Refusing symlink: {crashing_dir}")
@@ -2514,7 +2522,8 @@ def run_fuzz_native(
                 job_status = "error"
             corpus_out_count = 0
             for item in collect_regular_files(live_corpus):
-                shutil.copyfile(item, seeds_ev / item.name)
+                if live_corpus != seeds_ev:
+                    shutil.copyfile(item, seeds_ev / item.name)
                 corpus_out_count += 1
         elif spec.name == "afl":
             afl_fuzz = shutil.which("afl-fuzz")
