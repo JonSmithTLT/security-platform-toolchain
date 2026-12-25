@@ -114,12 +114,13 @@ The colored band at the top says how the campaign is:
 | Green, `RUNNING` | It works, and found nothing new in the last 10 minutes |
 | Red, `NEW CRASH` or `NEW PROBLEM` | The last new one is less than 10 minutes old. A problem of a protocol is new if its check or its message field is, also compared with the earlier jobs of a campaign that goes on. Only a problem of several fields changed at once is new in each job |
 | Red, `TARGET DOWN` | The server accepts no connection, or its container has not run for more than 10 seconds since its last start |
-| Yellow, `STALLED` | AFL++ found no new input for more than half of the run, once that is over 10 minutes |
+| Yellow, `STALLED` | AFL++ found no new input for more than half of the run, once the run is over 10 minutes |
 | Yellow, `STUCK` or `NO NEWS` | No new run or test case for 30 seconds, or no word from the fuzzer for a minute. With a long `--heartbeat-interval`, three intervals. libFuzzer has no `STUCK`: it ends by itself at an input that takes 20 minutes |
-| Yellow, `PROCESS ENDED` | One of several fuzzing processes ended, and the others go on |
+| Yellow, `PROCESS ENDED` | One of several fuzzing processes ended, and the others go on. [It can be started again](#several-cpu-cores) |
+| Red, `NO PROCESS RUNS` | All of them ended |
 | `STARTING`, `STOPPING`, `TIME IS UP`, `ENDED` | It tries the first inputs, or it has ended and saves the results |
 
-Below it are the numbers of [the table](#the-table-of-a-running-campaign), the speed and the progress over the whole run, and what happened, the last first. In a small window the less important parts are left out. AFL++ does not say where a crash is: the replay after the campaign does. libFuzzer says its count of runs only now and then, so `Runs` is then the least that it can be.
+Below it are the numbers of [the table](#the-table-of-a-running-campaign), the speed and the progress over the whole run, and what happened, the last first. In a small window the less important parts are left out. The crashes of the single processes can add up to more than the total, which leaves out the copies. AFL++ does not say where a crash is: the replay after the campaign does. libFuzzer says its count of runs only now and then, so `Runs` is then the least that it can be.
 
 `Ctrl+C` stops the campaign and keeps the results. `Ctrl+Z` does nothing. Docker keeps what a container prints until it is removed, which is about 65 to 100 MB for each day of a dashboard. `--log-driver none` after `docker run` avoids that. For the table instead of the dashboard, set `TERM=dumb`, with Docker as `-e TERM=dumb`. `NO_COLOR=1` turns the colors off. If a job was killed and the terminal stays odd, type `reset`.
 

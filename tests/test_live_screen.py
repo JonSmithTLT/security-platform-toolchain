@@ -110,6 +110,10 @@ def test_the_band_says_what_matters_most(clock):
     assert band(board({**AFL, "elapsed_seconds": 60.0}, planned=60)) == ("good", "TIME IS UP")
     ended = [{**WORKERS[0], "state": "ended"}, *WORKERS[1:]]
     assert band(board({**AFL, "workers": ended})) == ("warn", "PROCESS ENDED")
+    assert band(board({**AFL, "workers": [{**worker, "state": "ended"} for worker in WORKERS]})) == ("bad", "NO PROCESS RUNS")
+    never = {name: value for name, value in AFL.items() if name != "seconds_since_new_input"}
+    assert band(board({**never, "elapsed_seconds": 7200.0})) == ("warn", "STALLED")  # AFL++ found nothing in this job
+    assert band(board({**never, "elapsed_seconds": 500.0})) == ("good", "RUNNING")
 
 
 def test_a_target_that_is_replaced_is_not_down(clock):
@@ -185,8 +189,14 @@ def test_new_finds_are_told_once_and_those_of_an_earlier_job_are_not_new(clock):
     made = board({**AFL, "crash_count": 2}, {**AFL, "crash_count": 2}, {**AFL, "crash_count": 3, "hang_count": 1}, clock=clock)
     assert [event[1:] for event in made.events] == [
         ("bad", "2 new crashes"), ("bad", "1 new crash (3 in total)"), ("warn", "1 new hang")]
-    again = board({**AFL, "crash_count": 2, "resumed": True}, {**AFL, "crash_count": 2, "resumed": True}, clock=clock)
-    assert again.events == [] and again.status()[1] == "RUNNING"
+    # The counts are those of this job. Only its processes go on with their own.
+    workers = [{"name": "default", "state": "running", "crash_count": 7}, {"name": "core-02", "state": "running", "crash_count": 0}]
+    again = board({**AFL, "crash_count": 0, "resumed": True, "workers": workers}, clock=clock)
+    assert again.events == [] and again.status()[1] == "RUNNING" and "crash" not in text(again).partition("Processes")[2]
+    again.update({**AFL, "crash_count": 1, "resumed": True, "workers": [{**workers[0], "crash_count": 8}, workers[1]]})
+    assert again.status()[1] == "NEW CRASH" and re.search(r"default +-  1 crash ", text(again).replace("running", "-"))
+    first = board({**AFL, "crash_count": 2, "resumed": True}, clock=clock)
+    assert first.status()[1] == "NEW CRASH" and first.events[0][2] == "2 new crashes"
 
 
 def test_a_failure_of_a_known_problem_is_not_new(clock):
@@ -250,11 +260,11 @@ def test_it_fits_in_every_window(monkeypatch, terminal, beat):
 
 
 def test_the_processes_are_shown_and_the_ended_ones_come_first(clock):
-    workers = [*WORKERS, {"name": "last", "state": "ended", "execs_per_second": 5.0}]
+    workers = [*({**worker, "cpu_percent": 95} for worker in WORKERS), {"name": "last", "state": "ended", "execs_per_second": 5.0}]
     shown = text(board({**AFL, "workers": workers, "cpu_percent": 93.4, "cores": 17, "memory_bytes": 3 << 30, "memory_limit_bytes": 8 << 30}))
     assert "16 of 17 run" in shown and re.search(r"last +ended", shown) and re.search(r"core2 +1,002/s  2 crashes", shown)
     assert shown.index("last ") < shown.index("core0 ")
-    assert re.search(r"CPU +93% of 17 cores", shown) and re.search(r"Memory +3\.0 GiB of 8\.0 GiB", shown)
+    assert re.search(r"CPU +15\.2 of 17 cores", shown) and re.search(r"Memory +3\.0 GiB of 8\.0 GiB", shown)
     many = text(board({**AFL, "workers": WORKERS * 8}))
     assert re.search(r"and \d+ more", many) and "128 of 128 run" in many
 

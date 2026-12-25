@@ -245,6 +245,7 @@ class Dashboard:
         self.speeds, self.growth = History(), History()
         self.events: list[tuple[float, str, str]] = []  # when, a role, and a text
         self.seen: dict[str, float] = {}
+        self.earlier: dict[str, float] = {}  # the crashes that each process had before this job
         self.problems: set[tuple[str, ...]] = set()  # the different ones of a protocol, by their places
         self.found_at: float | None = None  # when the last find came
         self.new_at: float | None = None  # when the last one came that is not known to be an old problem
@@ -264,14 +265,18 @@ class Dashboard:
         elif self.down_at is None or fields.get("target_starts") != self.fields.get("target_starts"):
             self.down_at = now  # each start that failed since is a new target
         self.fields, self.at = {**self.fields, **fields}, now
+        if self.fields.get("resumed"):
+            # An AFL++ process goes on with its own count of the earlier jobs.
+            for worker in fields.get("workers", ()):
+                if "crash_count" in worker:
+                    worker["crash_count"] = max(worker["crash_count"] - self.earlier.setdefault(worker["name"], worker["crash_count"]), 0)
         if not self.counted():
             return
         if self.protocol:
             self._take_failures(fields, now)
         else:
             for name, role, one, many in (("crash_count", "bad", "crash", "crashes"), ("hang_count", "warn", "hang", "hangs")):
-                # AFL++ goes on with what an earlier job of the campaign had found.
-                new, count = self._more(name, fields, before=bool(self.fields.get("resumed")))
+                new, count = self._more(name, fields)
                 if new > 0:
                     self.tell(f"{new:,} new {one if new == 1 else many}" + (f" ({count:,} in total)" if count > new else ""), role)
                     if name == self.find:
@@ -281,10 +286,10 @@ class Dashboard:
             if name in fields:
                 history.add(fields[name])
 
-    def _more(self, name: str, fields: dict[str, Any], before: bool = False) -> tuple[int, int]:
-        """How much a count grew, and what it is now. The first one is no growth if it can be from before."""
+    def _more(self, name: str, fields: dict[str, Any]) -> tuple[int, int]:
+        """How much a count of this job grew, and what it is now."""
         count = int(fields.get(name, self.seen.get(name, 0)))
-        new = count - int(self.seen.get(name, count if before else 0))
+        new = count - int(self.seen.get(name, 0))
         self.seen[name] = count
         return new, count
 
@@ -371,11 +376,15 @@ class Dashboard:
         if self.new_at is not None and now - self.new_at < NEW_SECONDS:
             return "bad", "NEW PROBLEM" if self.protocol else "NEW CRASH", f"{clock(now - self.new_at)} ago, {self.finds()}"
         ended = [worker["name"] for worker in self.fields.get("workers", ()) if worker.get("state") == "ended"]
+        if ended and len(ended) == len(self.fields["workers"]):
+            return "bad", "NO PROCESS RUNS", "SPT starts them again after a wait, or ends the campaign"
         if ended:
             return "warn", "PROCESS ENDED", f"{len(ended)} of {len(self.fields['workers'])}: {', '.join(ended)}. The others go on"
         if not self.rarely and now - self.worked_at > max(STILL_SECONDS, self.slack):
             return "warn", "STUCK", f"No new {'test case' if self.protocol else 'run'} for {clock(now - self.worked_at)}"
         quiet = self.quiet()
+        if quiet is None and self.engine == "AFL++":
+            quiet = self.elapsed()  # it found none in this job
         if quiet is not None and self.elapsed() > 600 and quiet > self.elapsed() / 2:
             return "warn", "STALLED", f"Nothing new for {clock(quiet)}. Better seeds may help more than more time"
         return "good", "RUNNING", self.finds()
@@ -435,8 +444,10 @@ class Dashboard:
                   ("Edges reached", self.count("edges_found"), "")]
         machine = []
         if "cpu_percent" in self.fields:
-            cores = f" of {self.count('cores')} cores" if self.fields.get("cores") else ""
-            machine.append(("CPU", f"{self.fields['cpu_percent']:.0f}%{cores}", ""))
+            # The field itself is a share of all cores that the job may use, also of those that it leaves free.
+            used = [worker["cpu_percent"] for worker in self.fields.get("workers", ()) if "cpu_percent" in worker]
+            of = f"{len(self.fields.get('workers', ()))} core{'s' if len(self.fields.get('workers', ())) != 1 else ''}"
+            machine.append(("CPU", f"{sum(used) / 100:.1f} of {of}" if used else f"{self.fields['cpu_percent']:.0f}%", ""))
         if "memory_bytes" in self.fields:
             limit = f" of {gib(self.fields['memory_limit_bytes'])}" if self.fields.get("memory_limit_bytes") else ""
             machine.append(("Memory", f"{gib(self.fields['memory_bytes'])}{limit}", ""))
@@ -511,7 +522,7 @@ class Dashboard:
             numbers = [fitted([(f" {title:<18}", "dim"), (value, f"{role} bold".strip())], wide) for title, value, role in facts][:max(rest, 0)]
         rest -= len(numbers)
         processes: list[Line] = []
-        if two and self.fields.get("workers") and rest >= 3:
+        if two and len(self.fields.get("workers", ())) > 1 and rest >= 3:
             processes = self.processes(wide, max(rest // 3 - 2, 1))
             rest -= len(processes)
         events: list[Line] = []
