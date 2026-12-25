@@ -12,6 +12,12 @@
 # End the campaign after this time (default 0: it runs until you stop it)
 # timeout = "0s"
 
+# CPU cores to fuzz on, with one process on each: a number, all, or half of the machine (default:
+# half). If the container has a CPU limit, half is all that it may use. Never more than fit in
+# memory
+# all, half or a number
+# cores = "half"
+
 # Optional maximum executions cap
 # max-runs = 1000000   # an example: it has no fixed default
 

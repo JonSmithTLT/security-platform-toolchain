@@ -1494,7 +1494,7 @@ def listed_report(event: dict[str, Any]) -> dict[str, Any]:
     """What a campaign or a replay keeps of an entry of `events`."""
     names = ("line", "tool", "crash_type", "kind", "fatal", "occurrences", "top_frame", "source_location", "crash_key",
              "requested_bytes")
-    return {name: event[name] for name in names}
+    return {name: event[name] for name in (*names, "log") if name in event}
 
 
 def compare_runs(earlier: dict[str, Any], now: dict[str, Any]) -> tuple[str, str]:
@@ -1619,6 +1619,7 @@ def log_findings(report: dict[str, Any], source: str, *, log: str = "", saved_in
         if event["same_place_as"] is not None:
             continue
         key, place = event["crash_key"], _place(report, event)
+        its_log = f"raw/{event['log']}" if "log" in event else log  # a campaign on several cores has several
         huge, asked = event["kind"] == HUGE_ALLOCATION, event["requested_bytes"]
         if huge:
             text = "The program asked for " + (
@@ -1636,7 +1637,7 @@ def log_findings(report: dict[str, Any], source: str, *, log: str = "", saved_in
             if key["suggestion"] and not key["stacks"]:
                 text += f" Suggestion: {key['suggestion']}."
         if log:
-            text += f" See line {event['line']} of {log}."
+            text += f" See line {event['line']} of {its_log}."
         if saved_input and event["index"] == report["main_event"]:
             text += f" The input is {saved_input}."
         words = "|".join((source, str(event["index"]), event["kind"], event["source_location"], event["crash_type"]))
@@ -1649,7 +1650,7 @@ def log_findings(report: dict[str, Any], source: str, *, log: str = "", saved_in
         if place:
             finding["location"] = place
         if log:
-            finding["evidence"] = {"file": log}
+            finding["evidence"] = {"file": its_log}
         functions = [name for stack in key["stacks"] for name in stack if name != "in ?" and "+0x" not in name]
         if functions:
             finding["logical_locations"] = [

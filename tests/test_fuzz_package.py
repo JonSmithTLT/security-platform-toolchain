@@ -15,6 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT / "commands") not in sys.path:
     sys.path.insert(0, str(ROOT / "commands"))
 
+import fuzz_cores  # noqa: E402
 import fuzz_package  # noqa: E402
 import qa_native  # noqa: E402
 import qa_tools  # noqa: E402
@@ -215,7 +216,7 @@ def test_a_changed_package_never_runs(packed, tmp_path, monkeypatch):
         stream.write(b"x")
     monkeypatch.setattr(qa_tools, "run_fuzz_native", lambda *_a, **_k: pytest.fail("the target ran"))
     monkeypatch.setattr(qa_tools, "replay_cases", lambda *_a, **_k: pytest.fail("the target ran"))
-    for number, command in enumerate((["fuzz", "--engine", "afl", "--allow-default-seed"], ["replay", "--cases", packed])):
+    for number, command in enumerate((["fuzz", "--cores", "1", "--engine", "afl", "--allow-default-seed"], ["replay", "--cases", packed])):
         code, report = job(monkeypatch, tmp_path / str(number), *command, "--package", packed)
         assert (code, report["error_code"]) == (1, "PACKAGE_CHANGED")
         assert "lib/libparse.so.1 changed" in report["message"]
@@ -239,20 +240,23 @@ def test_fuzz_needs_the_right_instrumentation_and_afl_release(packed, tmp_path, 
 def test_afl_gets_the_libraries_for_the_target_alone(packed, tmp_path, monkeypatch):
     seen = {}
 
-    def engine(cmd, *, env, stdout_path, **_kwargs):
-        seen.update(cmd=cmd, env=env)
-        stdout_path.write_text("Entering queue cycle 1\n")
+    def engine(workers, **_kwargs):
+        (worker,) = workers
+        cmd = worker.command
+        seen.update(cmd=cmd, env=worker.env)
+        worker.log.write_text("Entering queue cycle 1\n")
         out = Path(cmd[cmd.index("-o") + 1]) / "default"
         (out / "queue").mkdir(parents=True)
         (out / "fuzzer_stats").write_text("execs_done : 5\n")
-        return 0, True, "", False
+        worker.exit_code = 0
+        return True, False
 
-    monkeypatch.setattr(qa_tools, "run_managed", engine)
+    monkeypatch.setattr(fuzz_cores, "run", engine)
     which = shutil.which
     monkeypatch.setattr(shutil, "which", lambda name, **more: "/afl-fuzz" if name == "afl-fuzz" else which(name, **more))
     state = tmp_path / "state"
     state.mkdir()
-    fuzz = ["fuzz", "--engine", "afl", "--allow-default-seed", "--package", packed, "--timeout", "1", "--state-dir", state]
+    fuzz = ["fuzz", "--cores", "1", "--engine", "afl", "--allow-default-seed", "--package", packed, "--timeout", "1", "--state-dir", state]
     code, report = job(monkeypatch, tmp_path / "first", *fuzz)
     assert code == 0, report
     assert seen["cmd"][-2:] == [str(packed / "bin/target"), "@@"]
@@ -288,15 +292,18 @@ def test_a_static_program_needs_no_libraries_and_libnsl_is_packed(tmp_path):
 
 
 def test_a_resume_notices_a_changed_library_that_the_program_opens_later(build, tmp_path, monkeypatch):
-    def engine(cmd, *, stdout_path, **_kwargs):
-        stdout_path.write_text("Entering queue cycle 1\n")
+    def engine(workers, **_kwargs):
+        (worker,) = workers
+        cmd = worker.command
+        worker.log.write_text("Entering queue cycle 1\n")
         out = Path(cmd[cmd.index("-o") + 1]) / "default"
         (out / "queue").mkdir(parents=True, exist_ok=True)
         (out / "queue/id:000000").write_text("A")
         (out / "fuzzer_stats").write_text("execs_done : 5\n")
-        return 0, True, "", False
+        worker.exit_code = 0
+        return True, False
 
-    monkeypatch.setattr(qa_tools, "run_managed", engine)
+    monkeypatch.setattr(fuzz_cores, "run", engine)
     which = shutil.which
     monkeypatch.setattr(shutil, "which", lambda name, **more: "/afl-fuzz" if name == "afl-fuzz" else which(name, **more))
     monkeypatch.setenv("LD_LIBRARY_PATH", str(build))
@@ -309,7 +316,7 @@ def test_a_resume_notices_a_changed_library_that_the_program_opens_later(build, 
 
     state = tmp_path / "state"
     state.mkdir()
-    fuzz = ["fuzz", "--engine", "afl", "--timeout", "1", "--state-dir", state, "--package"]
+    fuzz = ["fuzz", "--cores", "1", "--engine", "afl", "--timeout", "1", "--state-dir", state, "--package"]
     code, report = job(monkeypatch, tmp_path / "start", *fuzz, first, "--allow-default-seed")
     assert code == 0, report
     code, report = job(monkeypatch, tmp_path / "same", *fuzz, first, "--resume")
@@ -379,3 +386,46 @@ def test_the_wrapper_names_a_static_library_without_coverage(tmp_path):
     run = wrapper(tmp_path, "8", "main.o", "plain.a", "covered.a", "-o", "x")
     assert run.returncode == 0 and run.stderr.count("warning") == 1 and "warning: plain.a was not" in run.stderr
     assert not wrapper(tmp_path, "8", "-c", "x.c", "plain.a").stderr
+
+
+def afl_build(build, name, *marks, sanitizer=False):
+    """A package of a program with the marks that AFL++'s compiler leaves. It is not really instrumented."""
+    texts = ["__AFL_SHM_ID", *marks, *(["__asan_init"] if sanitizer else [])]
+    (build / f"{name}.c").write_text("".join(f'__attribute__((used)) static const char m{n}[] = "{text}";\n' for n, text in enumerate(texts))
+                                     + "int parse(const char *);\nint main(int c, char **v) { return parse(v[c - 1]); }\n")
+    gcc(build, f"{name}.c", "libparse.so.1", "-o", name)
+    return build / name
+
+
+def test_a_package_takes_other_builds_along(build, tmp_path, monkeypatch):
+    monkeypatch.setenv("LD_LIBRARY_PATH", str(build))
+    target = afl_build(build, "app", sanitizer=True)
+    gcc(build, "main.c", "libparse.so.1", "-o", "normal")
+    packages = {}
+    for name, program in (("plain", afl_build(build, "app-plain")), ("cmplog", afl_build(build, "app-cmplog", "__cmplog_ins_hook1")),
+                          ("asan", target), ("normal", build / "normal")):
+        packages[name] = tmp_path / name
+        fuzz_package.create(program, packages[name], [])
+    output = tmp_path / "all"
+
+    def refused_with(**variants):
+        with pytest.raises(fuzz_package.PackageError) as error:
+            fuzz_package.create(target, output, [], variants)
+        assert not output.exists()
+        return error.value.code
+
+    assert refused_with(plain=packages["asan"]) == "VARIANT_HAS_SANITIZER"
+    assert refused_with(plain=packages["normal"]) == "VARIANT_NOT_INSTRUMENTED"
+    assert refused_with(cmplog=packages["plain"]) == "VARIANT_NOT_CMPLOG"
+    assert refused_with(plain=build / "app-plain") == "PACKAGE_MISSING"
+
+    fuzz_package.create(target, output, [], {name: packages[name] for name in ("plain", "cmplog")})
+    package = fuzz_package.verify(output)
+    assert package.target == output / "bin/app" and package.variants == {
+        "plain": (output / "bin-plain/app-plain", output / "lib-plain"), "cmplog": (output / "bin-cmplog/app-cmplog", output / "lib-cmplog")}
+    for name, (program, libraries) in package.variants.items():
+        assert program.read_bytes() == (build / f"app-{name}").read_bytes() and (libraries / "libparse.so.1").is_file()
+    # A changed file of another build counts as much as one of the target.
+    with (output / "lib-plain/libparse.so.1").open("ab") as stream:
+        stream.write(b"x")
+    assert refused(output)[0] == "PACKAGE_CHANGED"
