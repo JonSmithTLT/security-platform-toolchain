@@ -141,7 +141,7 @@ def test_recovery_contract_requires_explicit_selection():
     info = json.loads((DECLARATION).read_bytes())["recovery"]
     assert info == {"stability": "experimental", "default": False, "enable": "export --checkpoint",
                     "resume": "--resume-sha256", "store": checkpoint.FORMAT, "progress": "spt.capture-progress/1",
-                    "same_build_only": True, "session_seconds": {"min": 1, "default": 3600, "max": 86400}}
+                    "same_build_only": True, "session_seconds": {"min": 1, "default": 3600, "max": 1209600}}
     parser, request = export_options()
     args = parser.parse_args(request)
     assert args.checkpoint is args.resume_sha256 is args.timeout_seconds is None
