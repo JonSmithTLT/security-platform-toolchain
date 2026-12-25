@@ -31,7 +31,7 @@ REQUIREMENTS = Path(__file__).resolve().parents[1] / "requirements"
 # Give "pip download --python-version" the same full version. A bare 3.12 means 3.12.0, which some pins refuse.
 PYTHONS = {"3.12": "3.12.16"}
 # Leave at least seven days between a release and its use. Later uploads do not exist for the resolver.
-CUTOFF = "2026-12-14T00:00:00Z"
+CUTOFF = "2026-12-18T00:00:00Z"
 # A security fix can need a later release. Name it here: {"package": ("its own cutoff", "the advisory it fixes")}.
 LATER = {}
 UV = "0.13.15"

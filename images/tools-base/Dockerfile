@@ -7,7 +7,7 @@
 # repository files of the base. They are mounted only while dnf runs, so they never become part of the image.
 FROM scratch AS site-repos
 
-FROM docker.io/library/rockylinux:8.10@sha256:d4eb7e54a7d6ca9b6409975c94fea6f03b351f9da7806808601f548b2a881d5b
+FROM docker.io/library/rockylinux:8.10@sha256:bb506c7fb739275cb4af329f8ff21c558af43b4398bf1bb3d93ae417dac92732
 
 LABEL org.opencontainers.image.source="https://github.com/JonSmithTLT/security-platform-toolchain" \
       org.opencontainers.image.description="SPT Rocky Linux 8.10 base for tool images" \

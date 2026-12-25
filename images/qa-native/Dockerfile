@@ -14,14 +14,14 @@ FROM scratch AS site-repos
 FROM scratch AS aflpp-source
 
 # Application files, with modes normalized once (minimal Rocky 8.10 omits findutils).
-FROM docker.io/library/rockylinux:8.10@sha256:d4eb7e54a7d6ca9b6409975c94fea6f03b351f9da7806808601f548b2a881d5b AS app
+FROM docker.io/library/rockylinux:8.10@sha256:bb506c7fb739275cb4af329f8ff21c558af43b4398bf1bb3d93ae417dac92732 AS app
 COPY common/emit-artifact-manifest.py /opt/spt/common/
 COPY commands/crash_report.py commands/fuzz_package.py commands/qa_native.py commands/qa_tools.py /opt/spt/commands/
 COPY commands/file_jobs/workers/result-normalizers.py /opt/spt/commands/file_jobs/workers/
 COPY examples/qa/native/ /opt/spt/examples/qa/native/
 RUN /usr/libexec/platform-python -c 'import os, pathlib; r = pathlib.Path("/opt/spt"); os.chmod(r, 0o755); [os.chmod(p, 0o755 if p.is_dir() else 0o644) for p in r.rglob("*") if not p.is_symlink()]'
 
-FROM docker.io/library/rockylinux:8.10@sha256:d4eb7e54a7d6ca9b6409975c94fea6f03b351f9da7806808601f548b2a881d5b
+FROM docker.io/library/rockylinux:8.10@sha256:bb506c7fb739275cb4af329f8ff21c558af43b4398bf1bb3d93ae417dac92732
 
 LABEL org.opencontainers.image.description="SPT Rocky Linux 8.10 QA native image (libFuzzer, AFL++, triage, replay, fixtures)"
 

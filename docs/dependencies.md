@@ -10,33 +10,51 @@ Check the files changed by a PR before deciding which verification applies.
 | Input | Routine PR limit | Review focus |
 |---|---:|---|
 | Frontend npm lock in `requirements/frontend/` | 5 | Check the resolved versions, peer requirements and the offline build. |
-| Rocky base in `images/frontend-node-toolchain/` | 1 | Refetch the cache and rebuild with the same base. Node itself comes from Rocky's `nodejs:22` stream. |
-| Rocky base in `images/frontend-browser/` | 1 | Rebuild the image. The build starts both browsers. |
-| CI wheels in `.github/ci/` | 1 | Keep pins and hashes together. Run the [contract checks](ci.md#reproduce-locally) in a fresh environment. |
+| CI wheels in `.github/ci/` | 1 | [Change the reader and search locks too](#update-the-ci-python-packages). |
 | GitHub Actions | 5 | Verify the release and retain full commit pins. |
-| Dockerfiles in `images/ghidra-reader` and `images/tools-base` | 5 each | Check consumers of the changed base and build them on Linux. |
+| Rocky base of the seven images that start from it | 1 | [Put the new digest in the other places too](#update-the-rocky-base). |
 
 The npm and CI Python schedules apply a [seven-day cooldown](https://docs.github.com/en/code-security/reference/supply-chain-security/dependabot-options-reference#cooldown)
 to routine version updates. Security updates remain eligible immediately.
 Review publication times for indirect changes and hand-generated locks too.
 The schedule is separate from the merge gate.
 
-The frontend uses lockfile-only updates. Dependabot assigns minor and patch
-updates to the first matching group. Vite and Vitest, Playwright, React and
-ESLint have dedicated groups. The final `frontend-other` group collects the
-rest. A wildcard in the manifest can still admit a major release. Review
-those separately. The CI Python group also combines minor and patch updates.
-The npm limit of 5 leaves room for one open PR per group.
+The frontend uses lockfile-only updates. Minor and patch updates come in two
+groups: Playwright, which also needs a [new browser image](../images/frontend-browser/README.md#change-the-version),
+and everything else. A wildcard in the manifest can still admit a major
+release, which comes as its own PR. The CI Python group also combines minor
+and patch updates.
 
-Dependabot ignores one platform move, which needs its own planned change: Rocky
-Linux 9 or later for the Rocky 8 images in `images/ghidra-reader`, `images/tools-base`,
-`images/frontend-node-toolchain` and `images/frontend-browser`.
+Dependabot ignores one platform move, which needs its own planned change:
+Rocky Linux 9 or later for the images on Rocky Linux 8.
 
 GitHub handles [security update PRs](https://docs.github.com/en/code-security/dependabot/working-with-dependabot/dependabot-options-reference#open-pull-requests-limit)
 separately from the routine limits. Review indirect packages as well as
 top-level pins. Upgrading a parent can be necessary when it constrains a
 transitive version. Check Dockerfiles outside the table, downloaded binaries
 and bundled data separately. The schedule does not cover every input.
+
+## Update the Rocky base
+
+Every recipe pins the same digest. It is the digest of the multi-platform index,
+the one that `docker buildx imagetools inspect docker.io/library/rockylinux:8.10`
+prints first. Do not pin the digest of one platform: Dependabot would then offer
+the index as an update every week, although it holds the same image.
+
+`git grep` for the old digest finds every place. Besides the recipes, these are the
+[reader's profile](../catalog/versions/ghidra-reader.json), a guide, an example and a
+test, which Dependabot does not change. The unit tests fail until the recipes and the test agree.
+
+## Update the CI Python packages
+
+The checks run with the versions that the images ship. So a change in
+`.github/ci/requirements.txt` also needs:
+
+1. the same version and hash in `requirements/ghidra/cp311/`, and the new SHA-256 of
+   that lock in `python.lock_sha256` of the [reader's profile](../catalog/versions/ghidra-reader.json);
+2. a [new search lock](#refresh-the-python-wheel-locks), with a `CUTOFF` that includes the release.
+
+The unit tests fail until these agree.
 
 ## Weekly version report
 
