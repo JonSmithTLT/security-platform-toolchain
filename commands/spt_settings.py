@@ -61,6 +61,28 @@ def _name(action: argparse.Action) -> str:
     return next(name for name in action.option_strings if name.startswith("--")).removeprefix("--")
 
 
+def unknown(where: Any, section: str, option: str, known: Iterable[str]) -> str:
+    known = list(known)
+    near = difflib.get_close_matches(option, known, n=1)
+    hint = f"Did you mean {near[0]}?" if near else f"It can have: {', '.join(known)}"
+    return f"{where}: [{section}] has no setting {option!r}. {hint}"
+
+
+def names(example: str) -> dict[str, list[str]]:
+    """The settings that the example file has, by section. All are switched off there."""
+    found: dict[str, list[str]] = {}
+    for line in example.splitlines():
+        if part := re.fullmatch(r"\[([a-z-]+)\]", line):
+            options = found.setdefault(part[1], [])
+        elif option := re.match(r"# ([a-z][a-z0-9-]*) = ", line):
+            options.append(option[1])
+    return found
+
+
+def shown(value: Any) -> str:
+    return f'"{value}"' if isinstance(value, str) else _text(value) if not isinstance(value, bool) else str(value).lower()
+
+
 def _text(value: Any) -> str:
     if isinstance(value, bool):
         return "on" if value else "off"
@@ -101,9 +123,7 @@ class Section:
         found = {}
         for option, value in values.items():
             if option not in self.actions:
-                near = difflib.get_close_matches(option, self.actions, n=1)
-                hint = f"Did you mean {near[0]}?" if near else f"It can have: {', '.join(self.actions)}"
-                raise SettingsError(f"{where}: [{self.name}] has no setting {option!r}. {hint}")
+                raise SettingsError(unknown(where, self.name, option, self.actions))
             found[option] = self.read(option, value, f"{where}: [{self.name}]")
         for option, value in found.items():
             self.actions[option].default = value
@@ -189,7 +209,7 @@ def parse(
             return args
         section.apply(values, str(path))
     except SettingsError as exc:
-        parser.error(str(exc))
+        parser.exit(2, f"The settings are not right, so nothing was started. {exc}\n")
     given = parser.parse_args(argv)
     used, over = [], []
     for option, value in values.items():
