@@ -20,6 +20,7 @@ on:
       - commands/source_http.py
       - commands/source_index.py
       - commands/source_mcp.py
+      - commands/source_read.py
       - commands/source_search.py
       - commands/source_trace.py
       - common/**

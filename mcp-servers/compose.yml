@@ -35,7 +35,7 @@ services:
   source:
     <<: *server
     command: [commands.source_http, --root, "${SPT_PROJECTS_TARGET:?Run setup.py}"]
-    mem_limit: ${SPT_SOURCE_MEMORY_MB:-8192}m   # Two searches at once with at most 1 GiB each for Git, and two traced projects of up to 2.5 GiB.
+    mem_limit: ${SPT_SOURCE_MEMORY_MB:-8192}m   # One hundredth of it is how much C code can be traced: 82 MiB. Two searches take 1 GiB each at most.
     ports: ["127.0.0.1:${SPT_SOURCE_PORT:-8801}:8000"]
     volumes:
       - type: bind
