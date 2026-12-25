@@ -305,11 +305,19 @@ class Worker:
     exit_code: int | None = None
     killed: bool = False  # it did not end when it was asked to
     by_itself: bool = False  # it ended before anybody asked
-    restarts: list[str] = field(default_factory=list)  # each time it ended by itself and was started again: how it ended
+    restarts: list[str] = field(default_factory=list)  # each time it ended by itself and was to start again: how it ended
+    retry_at: float | None = None  # when to start it again
+    short_runs: int = 0  # in a row
+    failure: str = ""  # why it could not start
+    earlier_runs: int = 0  # of libFuzzer, which counts from 0 again after a new start
     cpu_seconds: float = 0.0
     cpu_read: float = 0.0  # when
     cpu_percent: float | None = None
     facts: dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def mark(self) -> str:
+        return f"{self.cwd}:{self.name}"
 
     @property
     def signal(self) -> str:
@@ -320,25 +328,74 @@ class Worker:
         return self.proc is not None and self.exit_code is None
 
 
+MARK = "SPT_FUZZ_PROCESS"  # in the environment of a process, and so of all that it starts
+
+
+def kill_left_over(marks: Iterable[str]) -> None:
+    """End the programs that these processes started and left running. A target of AFL++ has a session of its own, so the
+    process group does not have it, and when AFL++ is killed a target that handles many inputs waits for ever."""
+    wanted = {f"{MARK}={mark}".encode() for mark in marks}
+    for _ in range(5):
+        found = []
+        for item in PROC.iterdir():
+            if item.name.isdigit() and int(item.name) != os.getpid():
+                with contextlib.suppress(OSError):
+                    if wanted.intersection((item / "environ").read_bytes().split(b"\0")):
+                        found.append(int(item.name))
+        for pid in found:
+            with contextlib.suppress(OSError):
+                os.kill(pid, signal.SIGKILL)
+        if not found:
+            return
+        time.sleep(0.02)
+        for pid in found:
+            with contextlib.suppress(OSError):
+                os.waitpid(pid, os.WNOHANG)  # as the first process of a container, the job inherits them
+
+
 def _start(worker: Worker) -> None:
     worker.log.parent.mkdir(parents=True, exist_ok=True)
     if not worker.restarts:
         worker.log.unlink(missing_ok=True)
     with worker.log.open("ab") as log:
-        worker.proc = subprocess.Popen(worker.command, cwd=worker.cwd, env=worker.env, stdin=subprocess.DEVNULL,
+        if worker.restarts:
+            log.write(b"\n#0 SPT starts this process again\n")
+        worker.proc = subprocess.Popen(worker.command, cwd=worker.cwd, env={**worker.env, MARK: worker.mark}, stdin=subprocess.DEVNULL,
                                        stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
-    worker.began = time.monotonic()
+    worker.began, worker.retry_at, worker.by_itself, worker.failure = time.monotonic(), None, False, ""
     worker.exit_code, worker.cpu_seconds, worker.cpu_read = None, 0.0, 0.0
 
 
 def _ended(worker: Worker) -> bool:
-    """Note the end of a process. What it left running goes too."""
+    """Note the end of a process, and end its process group."""
     if worker.running and worker.proc is not None and worker.proc.poll() is not None:
         worker.exit_code, worker.seconds = worker.proc.returncode, round(worker.seconds + time.monotonic() - worker.began, 3)
         with contextlib.suppress(OSError):
             os.killpg(worker.proc.pid, signal.SIGKILL)
         return True
     return False
+
+
+def _try_to_start(worker: Worker) -> None:
+    """The system can refuse a new process for a while, for example without memory. The others go on, so try later."""
+    try:
+        _start(worker)
+    except OSError as exc:
+        worker.failure, worker.by_itself = str(exc), True
+        _start_later(worker)
+
+
+def _start_later(worker: Worker) -> None:
+    """At once after a long run. After short ones wait longer each time, up to ten minutes, but never give up."""
+    ran = time.monotonic() - worker.began if worker.began and not worker.failure else 0.0
+    worker.short_runs = 0 if ran >= LONG_RUN else worker.short_runs + 1
+    wait = 0.0 if ran >= LONG_RUN else min(LONGEST_WAIT, 2.0 ** min(worker.short_runs, 20))
+    worker.retry_at = time.monotonic() + wait
+
+
+LONG_RUN = 600.0
+LONGEST_WAIT = 600.0
+HOPELESS = 6  # short runs in a row, after which a campaign ends if no process runs
 
 
 def _stop(workers: Sequence[Worker], grace_seconds: float, stop_signal: int) -> None:
@@ -357,6 +414,7 @@ def _stop(workers: Sequence[Worker], grace_seconds: float, stop_signal: int) -> 
                 with contextlib.suppress(OSError):
                     os.killpg(worker.proc.pid, signal.SIGKILL)
         time.sleep(0.02)
+    kill_left_over(worker.mark for worker in workers if worker.proc is not None)
 
 
 def run(
@@ -371,10 +429,10 @@ def run(
     main_ready: Callable[[], bool] = lambda: True,
     end_all: Callable[[Worker], bool] = lambda worker: False,
     start_again: Callable[[Worker], bool] = lambda worker: False,
-    trim_logs: bool = False,
 ) -> tuple[bool, bool]:
     """Run the processes until the time is over, somebody asks them to end, or none is left. If one ends by itself, the
-    others go on, unless end_all says otherwise, and it is started again if start_again says so.
+    others go on, unless end_all says otherwise, and it is started again if start_again says so. Of very long logs only
+    the end is kept.
 
     The first starts alone, and the others when main_ready() is true. The time is measured on the monotonic clock.
     Returns (timed_out, cancelled).
@@ -383,24 +441,35 @@ def run(
         return False, True
     started = time.monotonic()
     next_beat = started + heartbeat_interval
-    timed_out = cancelled = False
+    timed_out = cancelled = found = False
     waiting = list(workers)
+    log_bytes = max(2 * qa_tools.KEPT_LOG_BYTES, qa_tools.MAX_TARGET_LOG_BYTES // len(workers))
+    next_trim = started
     try:
         while True:
             now = time.monotonic()
             first = workers[0]
             if waiting and (waiting[0] is first or main_ready() or not first.running or now - first.began > 10):
-                _start(waiting.pop(0))
+                worker = waiting.pop(0)
+                if worker is first:
+                    _start(worker)
+                else:
+                    _try_to_start(worker)
             for worker in workers:
                 if _ended(worker):
                     worker.by_itself = True
-                    if (cancel_event is None or not cancel_event.is_set()) and start_again(worker):
+                    kill_left_over([worker.mark])
+                    if end_all(worker):
+                        found = True
+                    elif start_again(worker):
                         worker.restarts.append(worker.signal or f"exit code {worker.exit_code}")
-                        worker.by_itself = False
-                        _start(worker)
-            if not waiting and not any(worker.running for worker in workers):
+                        _start_later(worker)
+                if worker.retry_at is not None and now >= worker.retry_at:
+                    _try_to_start(worker)
+            hope = any(worker.retry_at is not None and worker.short_runs < HOPELESS for worker in workers)
+            if not waiting and not hope and not any(worker.running for worker in workers):
                 break
-            if any(worker.by_itself and end_all(worker) for worker in workers):
+            if found:
                 _stop(workers, grace_seconds, stop_signal)
                 break
             if cancel_event is not None and cancel_event.is_set():
@@ -417,9 +486,10 @@ def run(
                 except Exception:  # noqa: BLE001 - progress must never stop the campaign
                     heartbeat = None
                 next_beat = time.monotonic() + heartbeat_interval
-            if trim_logs:
+            if now >= next_trim:
+                next_trim = now + 1
                 for worker in workers:
-                    qa_tools.trim_log(worker.log)
+                    qa_tools.trim_log(worker.log, log_bytes)
             time.sleep(0.02 if waiting else 0.2)
     finally:
         _stop(workers, grace_seconds, stop_signal)
@@ -597,14 +667,10 @@ def copy_inputs(out: Path, destination: Path) -> int:
     return sum(1 for _ in destination.iterdir())
 
 
-RESTARTS = 20
-RESTART_AFTER = 10.0  # seconds. A process that ends sooner would do so again
-
-
 def go_on_afl(worker: Worker, folder: Path, *, fuzzing_started: bool) -> bool:
-    """Prepare an AFL++ process that ended by itself to go on with its own inputs. False if that is of no use."""
+    """Prepare an AFL++ process that ended by itself to go on with its own inputs. False if it never got to fuzz."""
     clear_main_mark(folder)
-    if not fuzzing_started or len(worker.restarts) >= RESTARTS or time.monotonic() - worker.began < RESTART_AFTER:
+    if not fuzzing_started:
         return False
     worker.command[worker.command.index("-i") + 1] = "-"
     worker.env["AFL_AUTORESUME"] = "1"
@@ -616,6 +682,25 @@ def clear_main_mark(folder: Path) -> None:
     from that one, and none would take its place."""
     with contextlib.suppress(OSError):
         (folder / "is_main_node").unlink()
+
+
+REPORTED = "reported"  # in the name of a folder with findings that an earlier job reported
+
+
+def set_reported_aside(out: Path, *, current: bool) -> None:
+    """Rename the folders with crashes and hangs whose findings were reported, so that no later job reports them again.
+
+    AFL++ itself renames the folder in use each time that a process goes on, whether or not a job reported it. Without
+    current, the folder in use stays: the job that filled it was killed."""
+    for folder in folders(out):
+        for sub in ("crashes", "hangs"):
+            for item in [*([folder / sub] if current else []), *folder.glob(f"{sub}.*")]:
+                if item.name.startswith(f"{sub}.{REPORTED}-") or item.is_symlink() or not item.is_dir():
+                    continue
+                stem, number = f"{sub}.{REPORTED}-{time.strftime('%Y%m%d-%H%M%S')}", 1
+                while (folder / f"{stem}-{number}").exists():
+                    number += 1
+                item.rename(folder / f"{stem}-{number}")
 
 
 def count_kinds(found: Iterable[tuple[Any, str]]) -> dict[str, int]:
@@ -653,14 +738,16 @@ class Distinct:
         try:
             done = subprocess.run(
                 ["afl-showmap", "-q", "-m", "none", "-t", str(SHOWMAP_MS[kind]), "-o", str(result), "--", *self.command(str(copy))],
-                cwd=self.work_dir, env=self.env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                cwd=self.work_dir, env={**self.env, MARK: str(self.work_dir)}, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                 timeout=SHOWMAP_MS[kind] / 1000 + 10, check=False, start_new_session=True,
             )
             # afl-showmap ends with 1 after a timeout and 2 after a crash. It also ends with 1 when it fails, without a map.
             if done.returncode != {"crash": 2, "hang": 1}[kind]:
                 return None
             return {int(line.partition(":")[0]) for line in result.read_text(encoding="ascii").splitlines()} or None
-        except (OSError, ValueError, subprocess.SubprocessError):
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            if isinstance(exc, subprocess.TimeoutExpired):
+                kill_left_over([str(self.work_dir)])
             return None
 
     def is_new(self, item: Path, kind: str, *, compare: bool = True) -> bool:

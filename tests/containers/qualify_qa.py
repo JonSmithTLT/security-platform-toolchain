@@ -1050,7 +1050,7 @@ def require_cores(out: Path, campaign: dict, builds: list[str], name: str) -> No
             and all(worker["exec_count"] > 100 for worker in workers), f"{name}: the processes are {workers}")
     require(campaign["exec_count"] == sum(worker["exec_count"] for worker in workers), f"{name}: the runs are not the sum: {campaign}")
     raw = out / "results/fuzzing/raw/afl-out"
-    saved = {kind: [path.read_bytes() for path in raw.glob(f"*/{folder}/id:*")] for kind, folder in (("crash", "crashes"), ("hang", "hangs"))}
+    saved = {kind: [path.read_bytes() for path in raw.glob(f"*/*{folder}/id:*")] for kind, folder in (("crash", "crashes"), ("hang", "hangs"))}
     require(campaign["crash_count"] + campaign["hang_count"] + campaign["duplicate_count"] == sum(map(len, saved.values())),
             f"{name}: {campaign['crash_count']} crashes, {campaign['hang_count']} hangs and {campaign['duplicate_count']} left out "
             f"are not the {sum(map(len, saved.values()))} saved inputs")

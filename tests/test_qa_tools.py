@@ -897,7 +897,7 @@ def test_collect_crashes_names_saved_target_and_crash_for_both_engines(tmp_path)
         evidence = tmp_path / engine / "ev" / "crashes"
         crashes, hangs, commands = qa_tools._collect_crashes(
             engine, f"target/{engine}_target", raw, evidence, tmp_path / engine / "crashes.json", True,
-            saved=[(raw / crash_rel, "crash"), (raw / hang_rel, "hang")] if engine == "afl" else (),
+            saved=[(raw / crash_rel, "crash"), (raw / hang_rel, "hang")],
         )
         assert (crashes, hangs) == (1, 1)
         for command in commands:

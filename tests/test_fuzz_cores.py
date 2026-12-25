@@ -157,17 +157,50 @@ def test_one_process_ends_and_the_others_go_on(tmp_path):
 def test_a_process_that_ended_is_started_again_if_that_helps(tmp_path):
     mark = tmp_path / "mark"
     workers = workers_of(tmp_path, f"echo run; [ -e {mark} ] || {{ touch {mark}; exit 3; }}; {FOREVER}", "exit 4")
-    fuzz_cores.run(workers, timeout=1.5, start_again=lambda w: w is workers[0], **RUN)
+    fuzz_cores.run(workers, timeout=3.5, start_again=lambda w: w is workers[0], **RUN)
     assert [(w.exit_code, w.by_itself, w.restarts) for w in workers] == [(0, False, ["exit code 3"]), (4, True, [])]
-    assert workers[0].log.read_text() == "run\nrun\n"
+    assert workers[0].log.read_text() == "run\n\n#0 SPT starts this process again\nrun\n"
 
     worker = fuzz_cores.Worker("core-02", "", ["afl-fuzz", "-i", "seeds", "-o", "out"], {}, tmp_path, tmp_path / "log")
-    worker.began = time.monotonic() - 5
-    assert not fuzz_cores.go_on_afl(worker, tmp_path, fuzzing_started=True)  # it would end as soon again
-    worker.began -= 10
-    assert not fuzz_cores.go_on_afl(worker, tmp_path, fuzzing_started=False)
     assert fuzz_cores.go_on_afl(worker, tmp_path, fuzzing_started=True)
+    assert not fuzz_cores.go_on_afl(worker, tmp_path, fuzzing_started=False)
     assert worker.command == ["afl-fuzz", "-i", "-", "-o", "out"] and worker.env == {"AFL_AUTORESUME": "1"}
+
+
+def test_new_starts_wait_longer_each_time_but_never_stop(tmp_path):
+    (worker,) = workers_of(tmp_path, "")
+    waits = []
+    for ran in (5, 5, 5, *[5] * 20, 700, 5):
+        worker.began = time.monotonic() - ran
+        fuzz_cores._start_later(worker)
+        waits.append(round(worker.retry_at - time.monotonic()))
+    assert waits[:3] == [2, 4, 8] and waits[22:] == [600, 0, 2]
+
+
+def test_a_process_that_cannot_start_now_starts_later(tmp_path, monkeypatch):
+    start, refused = fuzz_cores._start, []
+
+    def without_memory(worker):
+        if worker.name == "core-02" and not refused:
+            refused.append(worker)
+            raise OSError(12, "Cannot allocate memory")
+        start(worker)
+
+    monkeypatch.setattr(fuzz_cores, "_start", without_memory)
+    workers = workers_of(tmp_path, FOREVER, f"echo here; {FOREVER}")
+    assert fuzz_cores.run(workers, timeout=3.5, **RUN) == (True, False)
+    assert refused and [(w.exit_code, w.failure) for w in workers] == [(0, ""), (0, "")] and workers[1].log.read_text() == "here\n"
+
+
+def test_nothing_that_a_process_started_stays(tmp_path):
+    # Like a target of AFL++: in a session of its own, so the process group of the engine does not have it.
+    child = f"setsid bash -c 'echo $$ > {tmp_path}/$0; exec sleep 300' "
+    workers = workers_of(tmp_path, child + "a & sleep 0.5; exit 1", child + "b & " + FOREVER)
+    fuzz_cores.run(workers, timeout=1.5, **RUN)
+    for name in "ab":
+        pid = int((tmp_path / name).read_text())
+        stat = Path(f"/proc/{pid}/stat")
+        assert not stat.exists() or stat.read_text().rpartition(")")[2].split()[0] == "Z"
 
 
 def test_all_end_with_the_one_that_found_a_bug_or_with_the_job(tmp_path):
@@ -299,10 +332,12 @@ def test_several_processes_give_one_result(campaign):
     # Two of the three "common" are copies, and core-03 found nothing new. core-02's did not crash again, so it is kept.
     assert crashes == ["bug-core-02", "bug-default", "common"]
     assert (found["crash_count"], found["duplicate_count"], found["limitations"]) == (3, 3, [])
+    # Who reads the raw folder gets the same crashes.
+    assert sorted(path.read_text() for path in (out / "raw/afl-out").glob("*/crashes/id*")) == crashes
+    assert len(list((out / "raw/afl-out").glob("*/left-out-crashes/id*"))) == 3
     # The seed once, one input of each, and no copies.
     kept = sorted(path.read_text() for path in (out / "evidence/seeds").iterdir())
-    assert kept == ["other", "own-core-02", "own-core-03", "own-default", "seed"] or kept == [
-        "own-core-02", "own-core-03", "own-default", "seed"]
+    assert kept == ["own-core-02", "own-core-03", "own-default", "seed"]
     assert found["seed_count_out"] == len(kept)
     assert [(w["name"], w["exec_count"], w["ended_early"]) for w in found["workers"]] == [
         ("default", 1000, False), ("core-02", 1000, False), ("core-03", 1000, False)]
@@ -331,8 +366,10 @@ def test_the_campaign_goes_on_without_a_process_that_died(campaign, monkeypatch)
     monkeypatch.setenv("DIES", "default")
     found, crashes, out = campaign("job", "3")
     assert found["exec_count"] == 3000 and "bug-default" in crashes and not found["ended_early"]
+    # It was started again each time, after a longer wait, but always died.
     assert [w["ended_early"] for w in found["workers"]] == [True, False, False]
-    (limit,) = found["limitations"]
+    assert [w["restart_count"] > 0 for w in found["workers"]] == [True, False, False]
+    limit = found["limitations"][0]
     assert limit.startswith("The process default ended by itself after ") and "(exit code 5), and the others went on" in limit
     assert limit in (out / "report/fuzz-summary.md").read_text()
     # With its mark, no other process would take the place of the main one.
@@ -342,15 +379,33 @@ def test_the_campaign_goes_on_without_a_process_that_died(campaign, monkeypatch)
 def test_a_campaign_goes_on_with_another_number_of_cores(campaign, tmp_path):
     state = tmp_path / "state"
     state.mkdir()
-    for name, cores, total, seeds in (("a", "1", 1000, 3), ("b", "3", 3000, 5), ("c", "2", 3000, 5)):
+    for name, cores, total, seeds in (("a", "1", 1000, 2), ("b", "3", 3000, 4), ("c", "2", 3000, 4), ("d", "1", 3000, 4)):
         found, crashes, out = campaign(name, cores, seconds=3, state_dir=state, resume=True)
         saved = json.loads((state / "campaign-state.json").read_text())
         assert (found["cores"], saved["total_exec_count"], found["resumed"]) == (int(cores), total, name != "a")
-        assert len({path.read_text() for path in (out / "evidence/seeds").iterdir()}) >= seeds - 1
+        assert len({path.read_text() for path in (out / "evidence/seeds").iterdir()}) == seeds
         args = (state / "afl-state/args-default").read_text().split("\n")
         assert (args[1] == "-") == (name != "a")
+        # On one core after several it is still a main process, so it takes what the others left.
+        assert ("-M" in args) == (name != "a")
     # The one that was new in the second job started from what the first one knew.
     assert Path((state / "afl-state/args-core-03").read_text().split("\n")[1]).name == "resumed-corpus"
+
+
+def test_a_killed_job_leaves_its_crashes_to_the_next(campaign, tmp_path):
+    state = tmp_path / "state"
+    state.mkdir()
+    campaign("a", "2", seconds=3, state_dir=state, resume=True)
+    folder = state / "afl-state/core-02"
+    assert not list((state / "afl-state").glob("*/crashes/id*"))  # reported, so set aside
+    # A second job: AFL++ was started again in it and renamed its folder. Then the whole job was killed.
+    write(folder, {"crashes.2026-12-25-01:02:03/id:000009,sig:11,x": "bug-before-restart", "crashes/id:000010,sig:11,x": "bug-after"})
+    saved = json.loads((state / "campaign-state.json").read_text())
+    (state / "campaign-state.json").write_text(json.dumps({**saved, "last_stop_reason": "running"}))
+    _, crashes, _ = campaign("c", "1", seconds=3, state_dir=state, resume=True)
+    assert {"bug-before-restart", "bug-after"} <= set(crashes)
+    _, crashes, _ = campaign("d", "2", seconds=3, state_dir=state, resume=True)
+    assert not {"bug-before-restart", "bug-after"} & set(crashes)
 
 
 def test_other_builds_get_the_other_cores(campaign, tmp_path):
@@ -408,3 +463,52 @@ def test_an_input_that_was_not_compared_is_kept_and_said(tmp_path, monkeypatch):
     distinct = fuzz_cores.Distinct(lambda name: [name], {}, tmp_path / "work")
     kept, left_out = distinct.split(items)
     assert ([item.read_text() for item, _ in kept], left_out, distinct.not_compared) == (["a", "b"], 1, 2)
+
+
+FAKE_LIBFUZZER_CRASHES = """#!/bin/bash
+for a in "$@"; do case "$a" in -artifact_prefix=*) prefix="${a#*=}";; esac; done
+name=${PWD##*/}
+end() { printf 'stat::number_of_executed_units: 500\\n'; exit "$1"; }
+trap 'end 0' USR1
+printf '#100\\tpulse  cov: 7 ft: 5 corp: 2/9b exec/s: 100 rss: 30Mb\\n'
+crash() {
+    printf "$2" > "${prefix}crash-$1"
+    printf '==1==ERROR: AddressSanitizer: SEGV on unknown address 0x0\\n    #0 0x1 in %s /src/%s.c:5:1\\nSUMMARY: AddressSanitizer: SEGV\\n' "$3" "$3"
+    end 77
+}
+trap 'crash 0000 INPUT-B bug_b' USR1
+case "$name" in
+    default) sleep 1; crash ffff INPUT-A bug_a;;
+    core-03) sleep 1; crash 1111 INPUT-A2 bug_a;;
+esac
+while :; do sleep 0.05; done
+"""
+
+
+def test_each_libfuzzer_crash_goes_with_its_own_report(campaign, tmp_path):
+    target = tmp_path / "bin/lf"
+    target.write_text(FAKE_LIBFUZZER_CRASHES)
+    target.chmod(0o755)
+    findings = []
+    # core-02 crashes in another bug while it is asked to end, and core-03 in the same as the first.
+    found, crashes, out = campaign("job", "3", engine="libfuzzer", target=target, seconds=30, findings=findings)
+    assert crashes in (["INPUT-A", "INPUT-B"], ["INPUT-A2", "INPUT-B"]) and (found["crash_count"], found["duplicate_count"]) == (2, 1)
+    said = {item["logical_locations"][0]["name"]: item["message"] for item in findings}
+    assert len(findings) == 2 and set(said) == {"bug_a", "bug_b"}
+    listed = json.loads((out / "normalized/crashes.json").read_text())["crashes"]
+    for bug, inputs in (("bug_a", ("INPUT-A", "INPUT-A2")), ("bug_b", ("INPUT-B",))):
+        (item,) = [item for item in listed if f"evidence/crashes/{Path(item['path']).name}" in said[bug]]
+        assert Path(item["path"]).read_text() in inputs and item["crash_key"]["value"]
+        log = said[bug].partition(" of raw/")[2].split(".log")[0] + ".log"
+        assert f"in {bug} " in (out / "raw" / log).read_text()
+
+
+def test_a_libfuzzer_process_that_dies_without_a_bug_ends_nothing(campaign, tmp_path):
+    target = tmp_path / "bin/lf"
+    target.write_text(FAKE_LIBFUZZER.replace("sleep 1.2;", f'if [ ! -e {tmp_path}/died ]; then touch {tmp_path}/died; printf "#40\\tpulse  x\\n"; '
+                                             "sleep 0.5; kill -9 $$; fi; while :; do sleep 0.05; done;"))
+    target.chmod(0o755)
+    found, crashes, _ = campaign("job", "2", engine="libfuzzer", target=target, seconds=5)
+    assert (crashes, found["stop_reason"], found["ended_early"]) == ([], "completed", False)
+    assert [w["restart_count"] for w in found["workers"]] == [0, 1]
+    assert found["limitations"] == ["The process core-02 ended by itself 1 time (SIGKILL) and was started again. raw/libfuzzer-core-02.log is its log."]
