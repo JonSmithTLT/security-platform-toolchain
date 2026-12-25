@@ -65,8 +65,8 @@ mkdir -p $try/source $try/result
 echo "token = 'ghp_$(echo spt | sha256sum | head -c 36)'" > $try/source/settings.py
 docker run --rm --network none --user "$(id -u):$(id -g)" \
     -v "$try/source:/workspace:ro" -v "$try/result:/artifacts" \
-    registry.internal/security-platform/spt-scanners:latest run-secrets
-echo "exit code: $?"
+    registry.internal/security-platform/spt-scanners:latest run-secrets ||
+    echo "exit code: $?"
 ```
 
 A good run finds the token, so it ends like this:

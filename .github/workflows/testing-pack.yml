@@ -17,6 +17,7 @@ on:
       - scripts/file_job_pack.py
       - scripts/file_jobs.py
       - scripts/first_run.py
+      - scripts/terminal_ui.py
       - scripts/spt
       - scripts/testing-pack-receive.sh
       - scripts/testing_pack.py

@@ -287,6 +287,8 @@ public class SptVerboseExport extends HeadlessScript {
             this.manager = manager;
         }
 
+        /** A step may not switch off the time limit. The monitor of Ghidra's launcher ignores this too. */
+        @Override public void setCancelEnabled(boolean enable) { }
         @Override public void setMessage(String text) { message = text; }
         @Override public String getMessage() { return message; }
         @Override public void setProgress(long value) { progress.set(value); }
