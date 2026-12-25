@@ -501,10 +501,10 @@ def answer_traces(root):
             unread[project] = arguments, since
             while len(unread) > source_trace.MAX_INDEXES:
                 unread.popitem(last=False)
-                write({"left": list(unread)})
         elif code not in QUESTION:
             unread.pop(project, None)
         write(reply)
+        write({"left": list(unread)})       # A wrong question, or one too many, leaves nothing behind.
 
 
 def details(root, tracer):

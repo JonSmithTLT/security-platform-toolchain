@@ -504,6 +504,21 @@ time.sleep(9)
         tracer.close()
 
 
+def test_wrong_questions_leave_nothing_behind(projects):
+    state = source_http.server_state.State("spt-source", "1")
+    tracer = source_http.Tracer(projects[0], state)
+    try:
+        for number in range(20):
+            wrong = dict(TRACE, path=f"none{number}", limit=0)
+            assert tracer(wrong)["error"]["code"] == "INVALID_REQUEST"
+        end = time.monotonic() + 5
+        while tracer._works and time.monotonic() < end:
+            time.sleep(0.01)
+        assert not tracer._works and not state.others and not tracer._reading
+    finally:
+        tracer.close()
+
+
 def test_a_long_trace_says_where_it_is_also_when_nobody_waits(projects, monkeypatch):
     state = source_http.server_state.State("spt-source", "1")
     tracer = source_http.Tracer(projects[0], state)
