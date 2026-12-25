@@ -267,8 +267,9 @@ def _import(index, root, projects, documents, number, type_, source, progress):
 
 def settle(index):
     """Forget the jobs when somebody deleted the index or put back an older copy. They would say that all is done."""
-    with search_index.opened(index, write=True) as db, _opened(index) as jobs_:
+    with search_index.opened(index, write=True) as db:
         identity, generation = db.execute("SELECT identity, generation FROM state").fetchone()
+    with _opened(index) as jobs_:
         before = jobs_.execute("SELECT identity, generation FROM belongs").fetchone()
         if before == (identity, generation):
             return

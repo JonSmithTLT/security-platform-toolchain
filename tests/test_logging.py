@@ -72,6 +72,21 @@ def test_a_signal_ends_the_tool_and_the_script_says_so(tmp_path, number):
     assert "Stopped before the end" in error
 
 
+def test_a_program_that_misses_the_first_signal_gets_another(tmp_path):
+    script = tmp_path / "scan.sh"
+    script.write_text(f"""set -euo pipefail
+source '{LOGGING}'
+spt_stoppable "$@"
+bash -c 'trap "trap - TERM" TERM; echo ready; for i in {{1..300}}; do sleep 0.1 || true; done'
+""", encoding="utf-8")
+    run = subprocess.Popen(["bash", str(script)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    assert run.stdout.readline() == "ready\n"
+    started = time.monotonic()
+    run.send_signal(signal.SIGINT)
+    error = run.communicate(timeout=20)[1]
+    assert run.returncode == 143 and "Stopped before the end" in error and time.monotonic() - started < 5
+
+
 def test_without_a_signal_the_script_ends_as_before(tmp_path):
     run = _stoppable(tmp_path, 0, "trap - EXIT; exit 10")
     assert run.communicate(timeout=20) == ("started with two words \n", "") and run.returncode == 10

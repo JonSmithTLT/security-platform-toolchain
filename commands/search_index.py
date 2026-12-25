@@ -84,7 +84,7 @@ MESSAGES = {
                          "--home. Programs whose export is gone do not come back.",
     "JOBS_UNAVAILABLE": "The list of imports is damaged or cannot be read. If it is damaged, delete the files jobs.sqlite* in the folder of the index, "
                         "which is ~/.config/spt-mcp/index for the always-running server unless the setup got another --home. The server then "
-                        "makes a new list. Leave the index itself in place.",
+                        "makes a new list. Leave the index itself in place. Programs that you took out with remove come back if their export is still there.",
     "INDEX_FULL": "There is no space left for the index. Make room on its disk. The always-running server then goes on by itself.",
     "INDEX_UPGRADING": "The index is being brought up to date for this version of the server. Try again in a few minutes. If it says so for more than ten "
                        "minutes, the update failed: see the log of spt-search, or delete the index, and it is built again. Without the "
@@ -242,7 +242,7 @@ def broken(path, error, code="INDEX_UNAVAILABLE"):
     full = "is full" in str(error)
     with contextlib.suppress(OSError):
         full = full or shutil.disk_usage(Path(path).parent).free < MIN_FREE
-    return Problem("INDEX_FULL" if full else "INDEX_BUSY" if "locked" in str(error) else code)
+    return Problem("INDEX_BUSY" if "locked" in str(error) else "INDEX_FULL" if full else code)
 
 
 @contextlib.contextmanager
