@@ -1797,6 +1797,8 @@ class Parser:
         if step > 1:
             return bool(self.name(step)) and self.word(step + 1) in (";", "=", ",", "[")
         # A function pointer that returns a type from outside the project: intptr_t (*read)(int);
+        if name in self.source.defined:
+            return False
         step = 2
         while self.word(1) == "(" and self.word(step) == "*":
             step += 1

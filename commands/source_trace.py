@@ -261,13 +261,22 @@ def _project(repo, commit, path, database, deadline):
 
 
 def _make_room(new):
-    """Drop the projects that were not used for the longest time, until this one fits in memory with the others."""
+    """Drop the projects that were not used for the longest time, until this one fits in memory with the others.
+
+    One that is still being read is not dropped while calls come for it. This one has to wait then.
+    """
     with _guard:
+        def fits():
+            return sum(one.size for one in _projects.values() if one is not new) + new.size <= MAX_BYTES
+
         for key, other in list(_projects.items()):
-            if sum(one.size for one in _projects.values()) + new.size * (new not in _projects.values()) <= MAX_BYTES:
+            if fits():
                 break
-            if other is not new and other.names is not None:
-                del _projects[key]
+            if other is not new and (other.names is not None or other.broken or time.monotonic() - other.used >= WAITING):
+                _projects.pop(key).close()
+        if not fits():
+            new.size = 0        # it takes no room yet
+            check(False, "TRACE_NOT_READY")
 
 
 def _forget(key, known):
@@ -360,10 +369,13 @@ class Names:
 
     def apart(self, name, found):
         """The same field of other objects, for a name that is only the end of what was found."""
-        end = "." + bare(tidy(name)).lower()
-        if name.startswith(TYPES) or not all(bare(path).lower().endswith(end) for path in found):
+        end = "." + bare(tidy(name))
+        if name.startswith(TYPES):
             return []
-        return [path for path in self.index.rows if path not in found and bare(path).lower().endswith(end)]
+        for spell in (str, str.lower):      # capitals matter if they fit
+            if all(spell(bare(path)).endswith(spell(end)) for path in found):
+                return [path for path in self.index.rows if path not in found and spell(bare(path)).endswith(spell(end))]
+        return []
 
     def _settle(self, found):
         """Leave out a type's field that is only another name for the field of a known object."""
@@ -890,12 +902,7 @@ class Answer:
                 gaps.append(gap)
         for name in names:
             word = re.compile(rf"\b{re.escape(name)}\b")
-            other = [place(path, number) for path, text in self.index.other.items() if name in text
-                     for number, line in enumerate(text.split("\n"), 1) if word.search(line)]
-            if other:
-                gap = {"why": f"these files are not plain C, so they are not traced, and they mention {name}"}
-                cut(gap, "at", other)
-                gaps.append(gap)
+            gaps += self.foreign(name)
             for path, facts in self.index.facts.items():
                 if facts.missed_branches and word.search(self.index.texts[path]):
                     gaps.append({"why": "some combinations of #if branches in this file were not read", "at": [path]})
@@ -903,12 +910,24 @@ class Answer:
             if not module["searched"]:
                 gaps.append({"why": "this submodule could not be read" if module["reason"] == "unavailable"
                              else "this submodule is over the size limit", "at": [module["path"]]})
-        gaps += self.unread(names)
-        if self.project.path is not None:
-            gaps.append({"why": "only this directory was read, so uses outside it are missing", "at": [self.project.path]})
+        gaps += self.unread(names) + self.scope()
         if self.index.truncated:
             gaps.append({"why": "the project has more fields than one trace can list"})
         return gaps
+
+    def foreign(self, name):
+        """The lines of C++ and other files that mention a name."""
+        word = re.compile(rf"\b{re.escape(name)}\b")
+        other = [place(path, number) for path, text in self.index.other.items() if name in text
+                 for number, line in enumerate(text.split("\n"), 1) if word.search(line)]
+        gap = {"why": f"these files are not plain C, so they are not traced, and they mention {name}"}
+        cut(gap, "at", other)
+        return [gap] if other else []
+
+    def scope(self):
+        if self.project.path is None:
+            return []
+        return [{"why": "only this directory was read, so uses outside it are missing", "at": [self.project.path]}]
 
     def unread(self, names):
         found = [path for path in self.index.unread if any(name in self.index.texts[path] for name in names)]
@@ -987,7 +1006,7 @@ class Answer:
             gap = {"why": "these lines use the function in a way that was not followed, so callers may be missing"}
             cut(gap, "at", dict.fromkeys(place(*where) for where in places))
             out["gaps"].append(gap)
-        out["gaps"] += self.unread([wanted])
+        out["gaps"] += self.unread([wanted]) + self.scope()
         rows = {}
         for row in self.index.by_function.get(key, ()):
             rows.setdefault(row.mark, []).append(row)
@@ -1002,7 +1021,7 @@ class Answer:
         out = {"function": name, "note": "No C function with this name has a body in the code that was read. These are the lines that use it."}
         cut(out, "callers", [found[key] for key in sorted(found, key=lambda key: (key[0], key[2]))], MAX_NAMES)
         self.around(out, "callers")
-        out["gaps"] = self.unread([name])
+        out["gaps"] = self.unread([name]) + self.foreign(name) + self.scope()
         places = self.index.uses_of(name)
         if places:
             gap = {"why": "these lines use the function in a way that was not followed, so callers may be missing"}

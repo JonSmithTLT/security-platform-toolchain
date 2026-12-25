@@ -1020,6 +1020,17 @@ def test_too_much_code_names_the_directories_that_fit(tmp_path, monkeypatch):
     assert [item.path for item in source_trace._projects.values()] == ["big/two"]
     result(where, name="d", path="small")
     assert [item.path for item in source_trace._projects.values()] == ["big/two", "small"]
+    # One that is still being read stays, and the next one waits for it.
+    source_trace._projects.clear()
+    with monkeypatch.context() as patch:
+        patch.setattr(source_trace, "SECONDS", 0)
+        assert trace(where, name="b", path="big/two")["error"]["code"] == "TRACE_NOT_READY"
+        time.sleep(0.01)
+        assert trace(where, name="a", path="big/one")["error"]["code"] == "TRACE_NOT_READY"
+    assert {item.path: item.index is not None for item in source_trace._projects.values()} == {"big/two": True, "big/one": False}
+    monkeypatch.setattr(source_trace, "WAITING", 0)
+    result(where, name="a", path="big/one")
+    assert [item.path for item in source_trace._projects.values()] == ["big/one"]
 
 
 def test_a_function_from_outside_the_project_has_callers(tmp_path):
@@ -1035,6 +1046,17 @@ def test_a_function_from_outside_the_project_has_callers(tmp_path):
     assert trace(where, function="lib_write")["status"] == "unknown"
 
 
+def test_callers_of_an_outside_function_that_were_not_read_are_named(tmp_path):
+    call = "int one{0}(void) {{ return lib_go({0}); }}\n"
+    where = project(tmp_path / "app", {"a.c": call.format(1), "sub/c.c": call.format(2), "b.cc": call.format(3)})
+    found = result(where, function="lib_go")
+    assert [row["at"] for row in found["callers"]] == ["a.c:1", "sub/c.c:1"]
+    assert [gap["at"] for gap in found["gaps"]] == [["b.cc:1"]]
+    for name in ("lib_go", "one2"):
+        found = result(where, function=name, path="sub")
+        assert {"why": "only this directory was read, so uses outside it are missing", "at": ["sub"]} in found["gaps"]
+
+
 def test_lines_about_the_same_field_of_another_object_are_named(tmp_path):
     # PostgreSQL: a table of compiled expressions, and one that is compiled on the stack first.
     where = project(tmp_path / "app", {"a.c": (
@@ -1047,6 +1069,13 @@ def test_lines_about_the_same_field_of_another_object_are_named(tmp_path):
     assert gap["at"] == ["a.c:5"] and gap["why"].endswith("ask for struct slot.re.magic"), gap
     assert "a.c:5" in places(result(where, name="struct slot.re.magic"))
     assert not [gap for gap in result(where, name="table.re.magic")["gaps"] if "other objects" in gap["why"]]
+    # Capitals make another field, and a file in the name makes it the variable alone.
+    where = project(tmp_path / "two", {"a.c": (
+        "struct load { int Z; } g_load;\nstruct parse { int z; int count; };\nstatic int count;\n"
+        "void f(struct parse *p) {\n    g_load.Z = 1;\n    p->z = 2;\n    p->count = 3;\n    count = 4;\n}\n")})
+    assert places(result(where, name="Z")) == ["a.c:5"] and not result(where, name="Z")["gaps"]
+    assert "struct parse.count" in result(where, name="count")["gaps"][0]["at"]
+    assert not result(where, name="count@a.c")["gaps"]
 
 
 def test_a_pointer_to_a_function_that_returns_a_type_from_outside_is_followed(tmp_path):
@@ -1059,6 +1088,10 @@ def test_a_pointer_to_a_function_that_returns_a_type_from_outside_is_followed(tm
     found = result(where, function="net_read")
     assert [(row["at"], row.get("through_pointer")) for row in found["callers"]] == [("a.c:3", True), ("a.c:9", True)]
     assert not found["gaps"]
+    # The same form, but a call: this file has the function.
+    where = project(tmp_path / "call", {"a.c": (
+        "int g;\ntypedef void (*step)(int);\nstep pick(int n) { return 0; }\nvoid f(int *p) {\n    pick(*p)(g++);\n}\n")})
+    assert places(result(where, name="g")) == ["a.c:5"]
 
 
 def test_the_shortest_call_of_several_makes_the_path(tmp_path):
