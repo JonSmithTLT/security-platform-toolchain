@@ -81,14 +81,14 @@ a path, a token or a password. Refused requests, such as those without the right
 share one line a minute, so that they cannot push the others out. So do
 messages of libraries, one line for each kind, such as about a request that nothing could read. Requests that are no call, such as one that lists the tools, have no line.
 
-These options of `setup.py` change the log. Give them each time that you run it,
-like the others:
+These options of `setup.py` change the log. The value is kept for later setups:
 
 | Option | What it does |
 |---|---|
+| `--log-level info` | The default: a line for each call |
 | `--log-level debug` | Also each step of a call and Ghidra's own messages. **These can name programs, folders and accounts.** The password is taken out |
 | `--log-level warn` | Only what needs attention |
-| `--log-format json` | One JSON object in each line, for a program that reads the logs |
+| `--log-format json` | One JSON object in each line, for a program that reads the logs. `text` is the default |
 
 Docker keeps up to 30 MB of log for each server and drops the oldest lines. It also
 drops them when the container is made again, which a new setup can do.
@@ -107,7 +107,7 @@ Every server has this address, on its own port. The answer has the schema `spt.s
 | `state`, `problem` | As above. `problem` is null, or a `code` and a `message` |
 | `version`, `image`, `started`, `uptime_seconds` | What runs, and since when. The same `version` means the same programs |
 | `running`, `waiting`, `work` | The calls now. `work` has the tool, the client, the step, `done` and `total` where they are known, and the seconds |
-| `calls` | Good and failed calls since the start, how often each error code came, and the last one. `refused_requests` counts requests that were no call, and `library_messages` what libraries reported, such as a request that nothing could read |
+| `calls` | Good and failed calls since the start, how often each error code came, and the last one. `refused_requests` counts requests that were no call, but not the first question of a client that knows a newer version of MCP, and `library_messages` what libraries reported, such as a request that nothing could read |
 | `resources` | Memory with its limit, open files and threads |
 | `details` | What only this server knows, see below. With `seconds_old`, the server was too busy to say it again, and this is what it said before |
 

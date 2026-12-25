@@ -49,7 +49,7 @@ takes a minute and 4.3 GB:
 ```bash
 data=~/spt-pack/vulnerability-data
 ls $data/grype-db/grype-db-manifest.json && mkdir -p ~/grype-db &&
-docker run --rm --network none --user "$(id -u):$(id -g)" \
+docker run -t --rm --network none --user "$(id -u):$(id -g)" \
     -v $data/grype-db:/in:ro -v ~/grype-db:/grype-db \
     registry.internal/security-platform/spt-scanners:latest import-grype-db /in
 ```
@@ -63,7 +63,7 @@ and needs no data.
 try=~/spt-try/scanners
 mkdir -p $try/source $try/result
 echo "token = 'ghp_$(echo spt | sha256sum | head -c 36)'" > $try/source/settings.py
-docker run --rm --network none --user "$(id -u):$(id -g)" \
+docker run -t --rm --network none --user "$(id -u):$(id -g)" \
     -v "$try/source:/workspace:ro" -v "$try/result:/artifacts" \
     registry.internal/security-platform/spt-scanners:latest run-secrets ||
     echo "exit code: $?"
@@ -72,21 +72,22 @@ docker run --rm --network none --user "$(id -u):$(id -g)" \
 A good run finds the token, so it ends like this:
 
 ```text
-Secrets found: 1. Values are redacted. Locations:
-settings.py:1 github-pat
+1 POSSIBLE SECRET IN YOUR FILES
+In your files
+GitHub token  settings.py:1
 ...
-Secret scanning finished: status failure, exit code 10
 exit code: 10
 ```
 
 ## Use it on your own work
 
-Mount your project at `/workspace`, and make a new result folder for each check:
+Mount your project at `/workspace`, and make a new result folder for each check.
+`-t` shows the steps and a summary. Leave it out in CI to get plain log lines:
 
 ```bash
 cd MY_PROJECT
 mkdir -p ~/scan-results/secrets
-docker run --rm --network none --user "$(id -u):$(id -g)" \
+docker run -t --rm --network none --user "$(id -u):$(id -g)" \
     -v "$PWD:/workspace:ro" -v ~/scan-results/secrets:/artifacts \
     registry.internal/security-platform/spt-scanners:latest run-secrets
 ```
@@ -110,7 +111,7 @@ its folder with `-v "$PWD:/target:ro"`, and add
 |---|---|
 | 0 | It scanned and found nothing. For `run-sbom`: the list is written |
 | 10 | It scanned and found something. The job report calls this `failure` |
-| 20 | It did not scan. The last lines and `reason` in `job-report.json` say why |
+| 20 | It did not scan, or was stopped. The last lines and `reason` in `job-report.json` say why |
 | Any other | It did not scan |
 
 In CI, treat 20 as an error and never as clean. The result folder has:

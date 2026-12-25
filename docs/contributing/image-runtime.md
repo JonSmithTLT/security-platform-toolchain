@@ -58,6 +58,24 @@ For a tool that is silent while it works, a shell wrapper uses `log_watch_start`
 from the [log helpers](../../common/logging.sh). It takes a function that prints
 the step, for example from the tool's own log.
 
+### The screen for a person
+
+In a terminal, a command can show more than lines: the steps as they go, the outcome in
+a band, and what to do next. Everything else gets the plain lines, unchanged.
+
+- The look is in [`terminal_ui.py`](../../common/terminal_ui.py). Red is only for a
+  finding or a failure, yellow for what needs a look, green for a good end.
+- The first thing after the steps is the outcome. Then come the few things to act on,
+  worst first, and the folder with the rest. Show no more than fits on one screen.
+- Say only what the result files say. If the screen can't draw a result, it shows the
+  command's own words.
+- Text from a scanned file goes through `terminal_ui.cut`, which takes control codes out.
+
+The scans show how a shell wrapper does it: `spt_screen "$@"` before `spt_stoppable`, then
+`log_step` and `log_step_note` for each step. The
+[screen](../../images/scanners/scan_screen.py) runs the wrapper again without a terminal,
+and draws those steps and the result files.
+
 ## Verify the boundary
 
 Run `python -m pytest -q tests/test_entrypoint.py` in the

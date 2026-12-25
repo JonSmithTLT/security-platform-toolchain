@@ -124,6 +124,7 @@ and the reason.
 | `Claude Code: not found here` | It isn't on this machine, or runs on Windows | Follow what the setup prints below it |
 | `401`, or the client can't connect | The client has an old token | Run the setup again, and start a new session |
 | A repository, document or program is missing | It isn't committed, isn't finished or can't be read | Ask the agent for `collection_status`. It gives the reason |
+| `The index is missing, damaged` | For example, a disk error | [Make it again](../tasks/program-search.md#use-it-without-a-server) |
 | The servers are gone after you closed WSL | Windows stopped WSL | [Keep WSL running](../tasks/mcp-servers.md#clients-on-windows) |
 
 ## Limits

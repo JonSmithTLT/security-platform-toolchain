@@ -15,12 +15,27 @@ from collections import Counter, OrderedDict
 from contextlib import closing
 from pathlib import Path
 
-from commands import server_state, source_git, source_index, source_search
+from commands import server_state, source_git, source_index, source_read, source_search
 from commands.source_git import SourceError, check
 from commands.source_index import ELSEWHERE, spell_chain
 
 
-MAX_BYTES = 16 * 1024 * 1024
+ROOM = 100          # bytes of memory for each byte of C code: 50 to 80 to keep it, the rest to read it
+
+
+def _most():
+    """How much C code the projects in memory can have together: what the memory of this container or computer is enough for."""
+    limits = [os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")]
+    limit = source_read.allowed("memory.max", "memory/memory.limit_in_bytes")
+    if limit.isdigit():
+        limits.append(int(limit))
+    return min(limits) // ROOM
+
+
+MAX_BYTES = _most()
+LISTED = source_git.Limits(1_000_000, 512 * 1024 * 1024, 1 << 40, source_git.MAX_BLOB)
+MAX_NAMED = 8       # directories that an answer names when there is too much C
+LOAD_SECONDS = 60
 MAX_BUILD = 32 * 1024 * 1024
 MAX_RESPONSE = 256 * 1024
 MAX_NAME = 256
@@ -32,6 +47,7 @@ WAITING = 30        # seconds without a call before a half-read project makes ro
 # Reading a large project takes longer than one call may. Each call goes on where the last one stopped.
 SECONDS = 12
 RECHECK = 60
+WAITS = "Waiting until another project is read"
 RECURSION = 6_000
 TYPES = ("struct ", "union ")
 ROUTES = 3
@@ -52,12 +68,31 @@ MESSAGES = {
     "COMMIT_UNAVAILABLE": source_search.MESSAGES["COMMIT_UNAVAILABLE"],
     "PATH_NOT_FOUND": source_search.MESSAGES["PATH_NOT_FOUND"],
     "SOURCE_READ_FAILED": source_search.MESSAGES["SOURCE_READ_FAILED"],
-    "TRACE_LIMIT": "The project has more C code than one trace can read. Set path to the directory that matters.",
+    "TRACE_LIMIT": "The project has more C code than one trace can read, or than fits in memory. Set path to the directory that matters.",
     "TRACE_NOT_READY": "The project is still being read for the first time. Send the same call again to go on.",
 }
 
 
 # ---------------------------------------------------------------- reading a project once
+
+
+class TooLarge(SourceError):
+    """There is more C code than fits in memory. Its text says which directories do fit."""
+
+    def __init__(self, size, listed, scope):
+        super().__init__("TRACE_LIMIT")
+        sizes = Counter()
+        for _, name, _, count in listed:
+            parts = name.split("/")
+            sizes.update({"/".join(parts[:depth]): count for depth in range(1, len(parts))})
+        # The largest directories that fit, but none inside another one of them.
+        fit = {name: count for name, count in sizes.items() if count <= MAX_BYTES and name != scope and (
+            sizes.get(name.rpartition("/")[0], size) > MAX_BYTES)}
+        found = sorted(fit, key=lambda name: (-fit[name], name))[:MAX_NAMED]
+        self.detail = (f"There are {size / 2 ** 20:,.0f} MiB of C code here, and one trace reads at most {MAX_BYTES >> 20} MiB. "
+                       "Set path to the directory that matters" + (", such as " if found else ".")
+                       + ", ".join(f"{name} ({max(1, round(fit[name] / 2 ** 20))} MiB)" for name in found) + "." * bool(found)
+                       + " Uses outside of it are then not seen.")
 
 
 class Project:
@@ -69,28 +104,34 @@ class Project:
         self.index = self.names = None
         self.coverage, self.modules, self.notes = {}, {}, []
         self.expires, self.problem = None, None
-        self.broken = False
+        self.size = 0           # bytes of C
+        self.broken = self.dropped = False
         self.used = time.monotonic()
+        self.kept = 0           # until then it keeps its place, because nobody has had an answer from it yet
 
     def load(self):
         """Read the files. This part cannot be continued, so it has its own limit, whatever is left of the call."""
-        deadline = time.monotonic() + source_git.SECONDS
+        deadline = time.monotonic() + LOAD_SECONDS
         skipped = dict(symlink=0, gitlink=0, path_encoding=0)
         coverage = dict(entries=0, bytes=0, skipped=skipped)
-        texts, binary, large, size = {}, [], [], 0
+        texts, binary, large = {}, [], []
         scope = self.path.encode() if self.path is not None else None
 
         def wanted(name):
             return name.endswith(SUFFIXES)
 
-        with closing(source_git.blobs(self.repo, self.commit, scope, coverage, deadline, wanted, large)) as files:
+        server_state.step("Listing the files in Git")
+        listed = source_git.listing(self.repo, self.commit, scope, coverage, deadline, wanted, large, LISTED)
+        self.size = sum(size for _, _, _, size in listed)
+        if self.size > MAX_BYTES:
+            raise TooLarge(self.size, listed, self.path)
+        _make_room(self)
+        with closing(source_git.read(listed, deadline)) as files:
             for number, (source, name, blob, raw) in enumerate(files, 1):
-                server_state.step("Reading the files from Git", number)
+                server_state.step("Reading the files from Git", number, len(listed))
                 if b"\0" in raw:
                     binary.append(name)
                     continue
-                size += len(raw)
-                check(size <= MAX_BYTES, "TRACE_LIMIT")
                 # Old comments are often in another encoding. That must not hide the code around them.
                 texts[name] = raw.decode("utf-8", "replace")
                 if source.path:
@@ -119,10 +160,30 @@ class Project:
             self.notes.append({"why": f"{links} symbolic links or unreadable names were not followed"})
         self.index = source_index.Index(texts, build, wait=False)
 
+    def stale(self, deadline):
+        """Whether a submodule that was missing is there now. Looking takes much less than reading the project again."""
+        if self.expires is None or time.monotonic() < self.expires:
+            return False
+        now = dict(entries=0, bytes=0, skipped=dict(symlink=0, gitlink=0, path_encoding=0))
+        source_git.listing(self.repo, self.commit, self.path and self.path.encode(), now, deadline, lambda name: False, [], LISTED)
+        if now.get("submodules", []) != self.coverage["submodules"]:
+            return True
+        self.expires = time.monotonic() + RECHECK
+        return False
+
     def when(self, path, line):
         """The #if condition of one line."""
         source = self.index.sources.get(path)
         return source.when_line(line) if source else ()
+
+    def close(self):
+        """End the processes that still read it. If a call goes on with them now, it ends them after that."""
+        self.dropped = True
+        if self.index is not None and self.lock.acquire(blocking=False):
+            try:
+                self.index.stop()
+            finally:
+                self.lock.release()
 
     def _build(self, texts):
         """Read the compile database if there is one. A bad one costs detail, never the answer."""
@@ -144,6 +205,7 @@ class Project:
         try:
             # Someone else's call may have failed while this one waited. A half-read index answers nothing.
             check(not self.broken)
+            check(self.names is not None or not self.dropped, "TRACE_NOT_READY")
             if self.index is None:
                 self.load()
             if self.names is None:
@@ -153,6 +215,8 @@ class Project:
                 try:
                     for _ in self.index.work:
                         check(time.monotonic() < deadline, "TRACE_NOT_READY")
+                except source_read.Ended as exc:
+                    check(False, "TRACE_LIMIT" if exc.killed else "SOURCE_READ_FAILED")
                 finally:
                     if collecting:
                         gc.enable()
@@ -161,7 +225,10 @@ class Project:
             self.broken = str(exc) != "TRACE_NOT_READY"
             raise
         finally:
+            self.used = time.monotonic()        # one step can take longer than WAITING
             self.lock.release()
+            if self.dropped:
+                self.close()
 
 
 _projects, _guard = OrderedDict(), threading.Lock()
@@ -172,17 +239,22 @@ def _project(repo, commit, path, database, deadline):
     key = root, commit, path, database and hashlib.sha256(database).hexdigest()
     with _guard:
         known = _projects.get(key)
-        if known is None or known.expires is not None and known.expires < time.monotonic() and known.names:
+    stale = known is not None and known.names is not None and known.stale(deadline)
+    with _guard:
+        known = None if stale and _projects.get(key) is known else _projects.get(key)
+        if known is None:
             # Dropping a project that someone is still reading in would start it again and again.
             busy = [other for other in _projects.values()
                     if other.names is None and not other.broken and time.monotonic() - other.used < WAITING]
-            check(known is not None or len(busy) < MAX_INDEXES, "TRACE_NOT_READY")
+            if not stale and len(busy) >= MAX_INDEXES:
+                server_state.step(WAITS)
+                check(False, "TRACE_NOT_READY")
             known = _projects[key] = Project(repo, commit, path, database)
-        known.used = time.monotonic()
+        known.used, known.kept = time.monotonic(), 0
         _projects.move_to_end(key)
         while len(_projects) > MAX_INDEXES:
             ready = next((one for one, other in _projects.items() if other.names is not None and other is not known), None)
-            del _projects[ready if ready is not None else next(iter(_projects))]
+            _projects.pop(ready if ready is not None else next(iter(_projects))).close()
     try:
         known.ready(deadline)
     except SourceError as exc:
@@ -196,10 +268,39 @@ def _project(repo, commit, path, database, deadline):
     return known
 
 
+def keep_last(seconds):
+    """Keep the project that was used last for a while. It was read while nobody waited, and somebody will ask again."""
+    with _guard:
+        if _projects:
+            _projects[next(reversed(_projects))].kept = time.monotonic() + seconds
+
+
+def _make_room(new):
+    """Drop the projects that were not used for the longest time, until this one fits in memory with the others.
+
+    One that is still being read is not dropped while calls come for it. This one has to wait then.
+    """
+    with _guard:
+        def fits():
+            return sum(one.size for one in _projects.values() if one is not new) + new.size <= MAX_BYTES
+
+        for key, other in list(_projects.items()):
+            if fits():
+                break
+            now = time.monotonic()
+            if other is not new and now >= other.kept and (other.names is not None or other.broken or now - other.used >= WAITING):
+                _projects.pop(key).close()
+        if not fits():
+            new.size = 0        # it takes no room yet
+            server_state.step(WAITS)
+            check(False, "TRACE_NOT_READY")
+
+
 def _forget(key, known):
     with _guard:
         if _projects.get(key) is known:
             del _projects[key]
+    known.close()
 
 
 def _database(repo, chosen):
@@ -273,6 +374,25 @@ class Names:
                 return self._settle(found)
         found = self._of_type("struct " + name) if "." in name else []
         return found or self._from_dump(lower)
+
+    def fields(self, name, found):
+        """The struct fields that have the same name as the variables that were found for it."""
+        if "@" in name:
+            return []           # whoever names the file means the variable
+        name = bare(tidy(name))
+        if "." in name or any("." in bare(path) for path in found) or found[0].startswith(TYPES):
+            return []
+        return self._settle([full for path, paths in self.paths.items() if path.endswith("." + name) for full in paths])
+
+    def apart(self, name, found):
+        """The same field of other objects, for a name that is only the end of what was found."""
+        end = "." + bare(tidy(name))
+        if name.startswith(TYPES):
+            return []
+        for spell in (str, str.lower):      # capitals matter if they fit
+            if all(spell(bare(path)).endswith(spell(end)) for path in found):
+                return [path for path in self.index.rows if path not in found and spell(bare(path)).endswith(spell(end))]
+        return []
 
     def _settle(self, found):
         """Leave out a type's field that is only another name for the field of a known object."""
@@ -551,7 +671,9 @@ class Answer:
                                                          and not path.startswith(("struct @", "union @")) for path in found)
         if len(found) > 1 and not typed and not (len(families) == 1 and not any("@" in path for path in found)):
             options = []
-            for path in found:
+            listed = {(row.path, row.line) for group in self.uses(found)[0] for row in group}
+            apart = dict.fromkeys(self.apart(name, found, listed, lambda row: True).values())
+            for path in dict.fromkeys([*found, *self.names.fields(name, found), *apart]):
                 _, counts = self.uses(self.names.find(path) if path.startswith(TYPES) else [path])
                 options.append({"name": path, "changes": counts["changes"], "reads": counts["reads"]})
             options.sort(key=lambda option: (-option["changes"], -option["reads"], option["name"]))
@@ -592,6 +714,18 @@ class Answer:
         cut(out, "initializers", (place(*at) for at in dict.fromkeys(first)))
         chosen = [group for group in rows if kinds == "all" or self.changing(group[0]) is (kinds == "changes")]
         out["gaps"] = self.gaps(found if chosen else [*found, *self.inside(found)])
+        same = self.names.fields(name, found)
+        if same:
+            gap = {"why": "this is only the variable. These fields have the same name, and each needs a question of its own"}
+            cut(gap, "at", same)
+            out["gaps"].insert(0, gap)
+        others = self.apart(name, found, {(row.path, row.line) for group in rows for row in group},
+                            lambda row: kinds == "all" or self.changing(row) is (kinds == "changes"))
+        if others:
+            gap = {"why": "these lines are about the same field of other objects, such as one on the stack. To get them, ask for "
+                          + " or ".join(list(dict.fromkeys(others.values()))[:3])}
+            cut(gap, "at", others)
+            out["gaps"].append(gap)
         taken = {place(row.path, row.line): None for path in found for row in self.index.rows.get(path, ())
                  if self.escapes(row)}
         taken.update((place(row.path, row.line), None) for path in found for alias, _ in self.index.aliases(path)
@@ -624,6 +758,15 @@ class Answer:
             cut(gap, "at", given)
             out["gaps"].append(gap)
         return None, out, [(group, tuple(found)) for group in chosen]
+
+    def apart(self, name, found, listed, wanted):
+        """Lines about the same field of other objects that are not listed: place -> name of that field."""
+        others = {}
+        for path in self.names.apart(name, found):
+            for row in self.index.rows[path]:
+                if (row.path, row.line) not in listed and wanted(row):
+                    others.setdefault(place(row.path, row.line), path)
+        return others
 
     def shared(self, path):
         """Uses of plain bytes by helpers that work on many objects, one around this field among them."""
@@ -784,12 +927,7 @@ class Answer:
                 gaps.append(gap)
         for name in names:
             word = re.compile(rf"\b{re.escape(name)}\b")
-            other = [place(path, number) for path, text in self.index.other.items() if name in text
-                     for number, line in enumerate(text.split("\n"), 1) if word.search(line)]
-            if other:
-                gap = {"why": f"these files are not plain C, so they are not traced, and they mention {name}"}
-                cut(gap, "at", other)
-                gaps.append(gap)
+            gaps += self.foreign(name)
             for path, facts in self.index.facts.items():
                 if facts.missed_branches and word.search(self.index.texts[path]):
                     gaps.append({"why": "some combinations of #if branches in this file were not read", "at": [path]})
@@ -797,12 +935,24 @@ class Answer:
             if not module["searched"]:
                 gaps.append({"why": "this submodule could not be read" if module["reason"] == "unavailable"
                              else "this submodule is over the size limit", "at": [module["path"]]})
-        gaps += self.unread(names)
-        if self.project.path is not None:
-            gaps.append({"why": "only this directory was read, so uses outside it are missing", "at": [self.project.path]})
+        gaps += self.unread(names) + self.scope()
         if self.index.truncated:
             gaps.append({"why": "the project has more fields than one trace can list"})
         return gaps
+
+    def foreign(self, name):
+        """The lines of C++ and other files that mention a name."""
+        word = re.compile(rf"\b{re.escape(name)}\b")
+        other = [place(path, number) for path, text in self.index.other.items() if name in text
+                 for number, line in enumerate(text.split("\n"), 1) if word.search(line)]
+        gap = {"why": f"these files are not plain C, so they are not traced, and they mention {name}"}
+        cut(gap, "at", other)
+        return [gap] if other else []
+
+    def scope(self):
+        if self.project.path is None:
+            return []
+        return [{"why": "only this directory was read, so uses outside it are missing", "at": [self.project.path]}]
 
     def unread(self, names):
         found = [path for path in self.index.unread if any(name in self.index.texts[path] for name in names)]
@@ -843,6 +993,8 @@ class Answer:
         wanted, _, file = name.partition("@")
         wanted = wanted.strip().removesuffix("()")
         found = {(f.name, f.path): f for f in self.index.functions.get(wanted, ()) if not file or f.path == file}
+        if not found and not file and wanted in self.index.outside:
+            return self.library(wanted)
         if not found:
             out = {"note": "No C function with this name has a body in the code that was read."}
             cut(out, "similar", difflib.get_close_matches(wanted, self.index.functions, n=5))
@@ -879,23 +1031,39 @@ class Answer:
             gap = {"why": "these lines use the function in a way that was not followed, so callers may be missing"}
             cut(gap, "at", dict.fromkeys(place(*where) for where in places))
             out["gaps"].append(gap)
-        out["gaps"] += self.unread([wanted])
+        out["gaps"] += self.unread([wanted]) + self.scope()
         rows = {}
         for row in self.index.by_function.get(key, ()):
             rows.setdefault(row.mark, []).append(row)
         order = sorted(rows.values(), key=lambda group: (group[0].line, group[0].access.offset))
         return None, out, [(sorted(group, key=lambda row: not row.sure), ()) for group in order]
 
+    def library(self, name):
+        """A function from outside the project: who calls it."""
+        found = {}
+        for caller, call in self.index.outside.get(name, ()):
+            found.setdefault((caller.path, caller.name, call.line), (self.called(caller, call), caller, call))
+        out = {"function": name, "note": "No C function with this name has a body in the code that was read. These are the lines that use it."}
+        cut(out, "callers", [found[key] for key in sorted(found, key=lambda key: (key[0], key[2]))], MAX_NAMES)
+        self.around(out, "callers")
+        out["gaps"] = self.unread([name]) + self.foreign(name) + self.scope()
+        places = self.index.uses_of(name)
+        if places:
+            gap = {"why": "these lines use the function in a way that was not followed, so callers may be missing"}
+            cut(gap, "at", (place(*where) for where in places))
+            out["gaps"].append(gap)
+        return "ok", out, []
+
+    def called(self, caller, call, pointer=False):
+        entry = {"at": place(caller.path, call.line), "arguments": [clip(text) for text in call.texts]}
+        if caller.name:
+            entry["function"] = caller.name
+        if pointer:
+            entry["through_pointer"] = True
+        return entry
+
     def callers(self, key):
-        found = []
-        for caller, call, pointer in self.index.edges(key):
-            entry = {"at": place(caller.path, call.line), "arguments": [clip(text) for text in call.texts]}
-            if caller.name:
-                entry["function"] = caller.name
-            if pointer:
-                entry["through_pointer"] = True
-            found.append((entry, caller, call))
-        return found
+        return [(self.called(caller, call, pointer), caller, call) for caller, call, pointer in self.index.edges(key)]
 
     def around(self, out, key):
         """Add the conditions to the calls that are left in a list, as they take the most time."""
@@ -1107,8 +1275,8 @@ def _trace(project, request, offset, limit, path):
     return status, result
 
 
-def _error(code):
-    return {"status": "error", "result": None, "error": {"code": code, "message": MESSAGES[code]}}
+def _error(code, message=None):
+    return {"status": "error", "result": None, "error": {"code": code, "message": message or MESSAGES[code]}}
 
 
 def trace_source(repo, commit, *, repository, name=None, function=None, at=None, kinds=None, path=None,
@@ -1132,6 +1300,8 @@ def trace_source(repo, commit, *, repository, name=None, function=None, at=None,
         check(len(source_search._json(response)) <= MAX_RESPONSE, "TRACE_LIMIT")
         return copy.deepcopy(response)
     except SourceError as exc:
+        if isinstance(exc, TooLarge):
+            return _error("TRACE_LIMIT", exc.detail)
         code = {"SEARCH_LIMIT": "TRACE_LIMIT", "SEARCH_TIMEOUT": "TRACE_LIMIT"}.get(str(exc), str(exc))
         return _error(code if code in MESSAGES else "SOURCE_READ_FAILED")
     except Exception:

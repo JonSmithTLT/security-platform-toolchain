@@ -1312,7 +1312,7 @@ def test_a_connection_uses_one_heap_size_and_its_own_folder(monkeypatch, tmp_pat
         monkeypatch.setattr(owner, name, nothing)
     monkeypatch.setattr(transport.shutil, "disk_usage", lambda path: SimpleNamespace(free=5 if path == tmp_path else 0))
 
-    monkeypatch.setattr(transport.cores, "usable", lambda: (10, 10))
+    monkeypatch.setattr(transport.cores, "usable_cpus", lambda: (10, 10))
     memory = [64_000]
     monkeypatch.setattr(transport.local_batch, "memory_mb", lambda: memory[0])
 

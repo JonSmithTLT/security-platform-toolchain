@@ -242,7 +242,7 @@ def stage_libfuzzer(chain: Chain, image: str, work: Path, summary: dict) -> dict
         fz, fuzz_report = chain.run(
             f"fuzz-libfuzzer-{label}", image, ["-v", f"{ws}:/workspace:ro,Z"],
             ["fuzz", "--engine", "libfuzzer", "--build-source", "campaign_libfuzzer.c",
-             "--corpus", f"keys/{label}", "--timeout", "20"],
+             "--corpus", f"keys/{label}", "--timeout", "20", "--stop-at-crash"],
             tool="fuzzing", timeout=240,
         )
         camp, crashes = check_campaign(fz, "libfuzzer")
@@ -505,6 +505,20 @@ for kind in fuzz file plain; do
     "$compiler" "${flags[@]}" "${main[@]}" main.c "$version/$kind/libplanted.so.1" -o "$version/$kind/harness"
     LD_LIBRARY_PATH=$version/$kind spt-fuzz-package --target "$version/$kind/harness" --output "$version/package-$kind"
 done
+# The same harness for a campaign on several cores: without a sanitizer, and also with CMPLOG.
+compiler=/opt/spt/afl/$version/bin/afl-gcc-fast
+others=()
+for kind in fast cmplog; do
+    if [[ $kind == cmplog ]]; then export AFL_LLVM_CMPLOG=1; fi
+    flags=(-g -O1 -fno-delete-null-pointer-checks)
+    mkdir -p "$version/$kind"
+    "$compiler" "${flags[@]}" -fPIC -shared -Wl,-soname,libplanted.so.1 campaign_libfuzzer.c \
+        -o "$version/$kind/libplanted.so.1"
+    "$compiler" "${flags[@]}" -fsanitize=fuzzer main.c "$version/$kind/libplanted.so.1" -o "$version/$kind/harness"
+    LD_LIBRARY_PATH=$version/$kind spt-fuzz-package --target "$version/$kind/harness" --output "$version/other-$kind"
+done
+LD_LIBRARY_PATH=$version/fuzz spt-fuzz-package --target "$version/fuzz/harness" --output "$version/package-cores" \
+    --plain "$version/other-fast" --cmplog "$version/other-cmplog"
 """
 PACKAGE_MAIN = """#include <stdint.h>
 #include <stdio.h>
@@ -538,7 +552,7 @@ def stage_package(chain: Chain, native: str, image: str, work: Path, per_key: di
         # Hand over the package alone: the build tree, with its libraries, stays behind.
         stage = work / "stage" / f"package-{version}"
         stage.mkdir(mode=0o755)
-        for kind in ("fuzz", "file", "plain"):
+        for kind in ("fuzz", "file", "plain", "cores"):
             (project / version / f"package-{kind}").rename(stage / kind)
         (stage / "seeds").mkdir(mode=0o755)
         (stage / "seeds/s1").write_bytes(b"AAAA\n")
@@ -561,6 +575,17 @@ def stage_package(chain: Chain, native: str, image: str, work: Path, per_key: di
         require(camp["package"]["manifest_sha256"] == sha256(stage / "fuzz/fuzz-package.json")
                 and camp["target_libraries"]["libplanted.so.1"] == sha256(stage / "fuzz/lib/libplanted.so.1"),
                 f"{version}: the campaign records another package: {camp['package']}")
+        # On three cores the fast builds help the one with the sanitizer. Bugs that only a sanitizer sees come from that
+        # one, also when another core made the input. Each bug is there once, although each process saved its own.
+        cores_fz, _ = chain.run(f"fuzz-package-{version}-cores", image, [*mounts],
+                                ["fuzz", "--engine", "afl", "--package", "cores", "--corpus", "seeds", "--cores", "3",
+                                 "--timeout", str(PACKAGE_SECONDS)], tool="fuzzing", timeout=PACKAGE_SECONDS + 120)
+        cores_camp = read_json(cores_fz / "results/fuzzing/normalized/fuzz-campaign.json")
+        cores_found = qa._finding_keys(cores_fz)["crash"]
+        qa.require_cores(cores_fz, cores_camp, ["target", "cmplog", "plain"], f"the {version} package on three cores")
+        require(set(cores_found) <= set(ASAN_KEYS) and set(cores_found) & qa.SANITIZER_ONLY_KEYS
+                and len(set(cores_found)) >= qa.PLANTED_GCC_MIN_CRASH_KEYS and cores_camp["duplicate_count"] > 0,
+                f"AFL++ on the {version} package with three cores found {cores_found}; " + qa._campaign_facts(cores_fz, cores_camp))
         # afl-fuzz must start an ordinary program too: it takes some texts in a target for a driver like the one above.
         plain_fz, _ = chain.run(f"fuzz-package-{version}-file", image, mounts,
                                 ["fuzz", "--engine", "afl", "--package", "file", "--corpus", "seeds", "--timeout", "8"],

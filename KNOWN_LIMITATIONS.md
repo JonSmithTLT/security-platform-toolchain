@@ -14,10 +14,15 @@ built yet is in [Future Work](FUTURE_WORK.md).
 
 - No tool gives a call graph of a whole project, or the impact of a change.
 - For exact text, use [source-search](docs/tasks/source-search.md).
+  One call searches for 15 seconds at most. That is enough for all of PostgreSQL or FFmpeg, but
+  not always for a project like the Linux kernel. The answer then says `NOT COMPLETE` and
+  [where to go on](docs/tasks/source-search.md#how-large-a-project-can-be).
 - For C code, [source tracing](docs/tasks/source-trace.md) lists the callers
   of a function, the calls that lead to a line and the uses of a field. It
   names the lines that it could not follow. It reads the text of one commit, so
-  it does not prove that a call ran.
+  it does not prove that a call ran. The first question about a project like FFmpeg takes
+  about 5 minutes, and the Linux kernel only works one directory at a time:
+  [how large a project can be](docs/tasks/source-trace.md#how-large-a-project-can-be).
 - There is no tracing for other languages, C++ included. Search names with the `search_source` agent tool, follow a
   function with `git log -L`, and compare two commits with the `diff` command
   of the [`source-diff`](docs/tasks/file-diff.md) file job.

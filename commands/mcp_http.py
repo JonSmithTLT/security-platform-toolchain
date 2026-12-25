@@ -220,6 +220,7 @@ def application(server, token, healthy, hosts, routes=None, background=None, cli
     """
     from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
     from mcp.server.transport_security import TransportSecuritySettings
+    from mcp.shared.version import SUPPORTED_PROTOCOL_VERSIONS
 
     # Stateless: each request stands alone, so a client carries on after a restart
     # and never has a session here that could be lost.
@@ -242,11 +243,18 @@ def application(server, token, healthy, hosts, routes=None, background=None, cli
         state.refused(status, text)
         await reply(send, status, {"error": text}, *headers)
 
-    def noted(send):
+    def noted(scope, send):
         """Count what the SDK refuses, such as a wrong Host header."""
+        # A newer client first asks in a version that the SDK does not know, and then in an older one. That is normal.
+        probe = any(name == b"mcp-protocol-version" and value.decode("latin-1") not in SUPPORTED_PROTOCOL_VERSIONS
+                    for name, value in scope["headers"])
+
         async def sent(message):
             if message["type"] == "http.response.start" and message["status"] >= 400:
-                state.refused(message["status"], "by the MCP library")
+                if probe and message["status"] == 400:
+                    server_state.log("debug", "A client asked in a version of MCP that is not known here.", "version")
+                else:
+                    state.refused(message["status"], "by the MCP library")
             await send(message)
         return sent
 
@@ -306,7 +314,7 @@ def application(server, token, healthy, hosts, routes=None, background=None, cli
                 return
             stream = _wants_progress(scope, body)
             STREAM.set(stream)
-            await _until_gone((streaming if stream else manager).handle_request, body, scope, receive, noted(send))
+            await _until_gone((streaming if stream else manager).handle_request, body, scope, receive, noted(scope, send))
 
     return app
 

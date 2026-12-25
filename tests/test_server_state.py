@@ -218,11 +218,18 @@ def test_progress_and_health_over_http(monkeypatch):
                       for headers in ({}, {"Authorization": "Bearer wrong"})]
             long = await client.post("/mcp", headers={**good, "Accept": "application/json"}, content=b"x" * (mcp_http.MAX_BODY + 1))
             open_ = await client.get("/healthz")
+            # A newer client first tries its own version, and then goes back to one that is known here.
+            counted = [state.refusals]
+            for headers, body in (({"MCP-Protocol-Version": "2999-01-01"}, b'{"jsonrpc": "2.0", "id": 1, "method": "tools/list"}'), ({}, b"{")):
+                reply = await client.post("/mcp", content=body, headers={
+                    **good, "Content-Type": "application/json", "Accept": "application/json, text/event-stream", **headers})
+                assert reply.status_code == 400 and ("Unsupported protocol version" in reply.text) == bool(headers)
+                counted.append(state.refusals - counted[0])
         web.should_exit = True
         await serving
-        return plain, told, health, closed, long, open_
+        return plain, told, health, closed, long, open_, counted[1:]
 
-    plain, told, health, closed, long, open_ = asyncio.run(asyncio.wait_for(main(), 20))
+    plain, told, health, closed, long, open_, counted = asyncio.run(asyncio.wait_for(main(), 20))
     assert plain.json()["result"]["content"][0]["text"] == "done"
     messages = [json.loads(line[6:]) for line in told.text.splitlines() if line.startswith("data: {")]
     assert messages[0]["method"] == "notifications/progress" and messages[0]["params"]["progressToken"] == "p"
@@ -230,6 +237,7 @@ def test_progress_and_health_over_http(monkeypatch):
     assert messages[-1]["id"] == 7 and messages[-1]["result"]["content"][0]["text"] == "done"
     assert health.json()["calls"]["ok"] == 2 and health.json()["server"] == "spt-test"
     assert closed == [401, 401] and long.status_code == 413
+    assert counted == [0, 1]
     # Without the token nobody learns more than this.
     assert open_.json() == {"status": "ok"}
 

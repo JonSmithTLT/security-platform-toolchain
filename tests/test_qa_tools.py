@@ -896,7 +896,8 @@ def test_collect_crashes_names_saved_target_and_crash_for_both_engines(tmp_path)
             (raw / rel).write_bytes(rel.encode())
         evidence = tmp_path / engine / "ev" / "crashes"
         crashes, hangs, commands = qa_tools._collect_crashes(
-            engine, f"target/{engine}_target", raw, evidence, tmp_path / engine / "crashes.json", True
+            engine, f"target/{engine}_target", raw, evidence, tmp_path / engine / "crashes.json", True,
+            saved=[(raw / crash_rel, "crash"), (raw / hang_rel, "hang")],
         )
         assert (crashes, hangs) == (1, 1)
         for command in commands:
@@ -1452,21 +1453,20 @@ def test_afl_that_exits_by_itself_without_a_run_limit_is_an_engine_error(tmp_pat
 
 
 @pytest.mark.parametrize(
-    ("engine", "seconds", "kwargs", "early"),
+    ("seconds", "kwargs", "early"),
     [
-        ("afl", 3.0, {}, True),
-        ("afl", 58.0, {}, False),  # within the grace
-        ("afl", 3.0, {"cancelled": True}, False),
-        ("afl", 3.0, {"max_runs": 1000}, False),
-        ("libfuzzer", 3.0, {"findings": 1}, False),  # libFuzzer stops at its first finding
-        ("libfuzzer", 3.0, {}, True),
-        ("afl", 0.5, {}, False),  # a 5 s budget: the 5 s grace covers it
+        (3.0, {}, True),
+        (58.0, {}, False),  # within the grace
+        (3.0, {"cancelled": True}, False),
+        (3.0, {"max_runs": 1000}, False),
+        (3.0, {"stopped_at_crash": True}, False),
+        (0.5, {}, False),  # a 5 s budget: the 5 s grace covers it
     ],
 )
-def test_engine_ended_early(engine, seconds, kwargs, early):
+def test_engine_ended_early(seconds, kwargs, early):
     planned = 5 if seconds == 0.5 else 60
-    args = {"cancelled": False, "max_runs": None, "findings": 0, **kwargs}
-    assert qa_tools.engine_ended_early(engine, seconds, planned, **args) is early
+    args = {"cancelled": False, "max_runs": None, "stopped_at_crash": False, **kwargs}
+    assert qa_tools.engine_ended_early(seconds, planned, **args) is early
 
 
 def test_failing_progress_callback_is_recorded_in_heartbeat_error(tmp_path, monkeypatch):

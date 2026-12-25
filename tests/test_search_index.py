@@ -10,6 +10,7 @@ import sqlite3
 import sys
 import threading
 import time
+import types
 from pathlib import Path
 
 import pytest
@@ -592,6 +593,58 @@ def test_a_number_in_a_name_is_no_word(tmp_path):
     assert "7" not in search_index._camel("iVar7 readSensor2Value").split()
 
 
+def test_a_full_disk_is_said_and_tried_again_until_there_is_room(tmp_path, monkeypatch):
+    root, index = tmp_path / "exports", tmp_path / "index.sqlite"
+    export(root / "one", [function(f"motor_{number}", f"{0x100000 + number * 64:08x}", "  x = 1;" * 500) for number in range(300)])
+    monkeypatch.setattr(search_jobs, "RETRY_SECONDS", -1)
+    with search_index.opened(index, write=True) as db:
+        pages = db.execute("PRAGMA page_count").fetchone()[0]
+    connect = search_index.sqlite3.connect
+
+    def small(*arguments, **options):
+        db = connect(*arguments, **options)
+        db.execute(f"PRAGMA max_page_count = {pages + 5}")
+        return db
+
+    monkeypatch.setattr(search_index.sqlite3, "connect", small)
+    for _ in range(search_jobs.ATTEMPTS + 1):
+        search_jobs.scan(index, root)
+        search_jobs.work(index, root)
+        assert [(job["state"], job["error"]["code"]) for job in search_jobs.jobs(index)] == [("failed", "INDEX_FULL")]
+    monkeypatch.setattr(search_index.sqlite3, "connect", connect)
+    search_jobs.scan(index, root)
+    search_jobs.work(index, root)
+    assert search_jobs.jobs(index)[0]["state"] == "done" and names(index, "motor_7")[0] == "motor_7"
+
+
+def test_with_no_room_at_all_an_unreadable_index_is_not_called_damaged(tmp_path, monkeypatch):
+    index = tmp_path / "index.sqlite"
+    index.write_bytes(b"no database" * 1000)
+    (tmp_path / "jobs.sqlite").write_bytes(b"no database" * 1000)
+    for free, codes in ((1 << 30, ("INDEX_UNAVAILABLE", "JOBS_UNAVAILABLE")), (16 << 10, ("INDEX_FULL", "INDEX_FULL"))):
+        monkeypatch.setattr(shutil, "disk_usage", lambda _, free=free: types.SimpleNamespace(free=free))
+        for ask, code in zip((lambda: search_index.search(index, "motor"), lambda: search_jobs.jobs(index)), codes):
+            with pytest.raises(search_index.Problem, match=code):
+                ask()
+
+
+def test_a_damaged_list_of_imports_is_made_again_and_the_index_stays(tmp_path):
+    root, index = tmp_path / "exports", tmp_path / "index.sqlite"
+    export(root / "station")
+    search_jobs.settle(index)
+    search_jobs.scan(index, root)
+    search_jobs.work(index, root)
+    shutil.rmtree(root / "station")   # The index has the only copy now.
+    (tmp_path / "jobs.sqlite").write_bytes(b"no database" * 1000)
+    with pytest.raises(search_index.Problem, match="JOBS_UNAVAILABLE"):
+        search_jobs.pending(index)
+    # What the message says to do.
+    for path in tmp_path.glob("jobs.sqlite*"):
+        path.unlink()
+    search_jobs.settle(index)
+    assert search_jobs.pending(index) == 0 and names(index, "station_report") == ["station_report"]
+
+
 def test_an_export_made_again_or_closed_takes_its_failure_away(tmp_path):
     root, index = tmp_path / "exports", tmp_path / "index.sqlite"
     for name in ("again", "closed"):
@@ -716,18 +769,138 @@ def test_a_later_revision_with_fewer_kinds_waits_until_you_ask_for_it(tmp_path):
     assert search_index.add(index, only(export(tmp_path / "r5", STATION[1:], revision=5), "string", "function"))["removed"] == 1
 
 
-def test_a_fuller_export_that_an_earlier_version_skipped_comes_back(tmp_path):
+def analysis(folder, **program):
+    """Change what an export says about Ghidra's analysis."""
+    path = folder / "manifest.json"
+    data = json.loads(path.read_text())
+    data["program"].update(program)
+    path.write_text(json.dumps(data))
+    return folder
+
+
+CUT, NONE = {"analyzed": False, "analysis_timed_out": True}, {"analyzed": False}
+
+
+@pytest.mark.parametrize("less", [CUT, NONE])
+@pytest.mark.parametrize("order", [("full", "less"), ("less", "full"), ("both",)])
+@pytest.mark.parametrize("created", ["2025-01-01T00:00:00Z", "2027-01-01T00:00:00Z"])
+@pytest.mark.parametrize("revision", [None, 3])
+def test_an_analysis_that_was_cut_short_does_not_take_functions_away(tmp_path, less, order, created, revision):
     root, index = tmp_path / "exports", tmp_path / "index.sqlite"
-    search_index.add(index, only(export(root / "strings", revision=3, created="2027-01-01T00:00:00Z"), "string"))
+    search_jobs.settle(index)
+    for step in order:
+        if step != "less":
+            analysis(export(root / "full", revision=revision), analyzed=True)
+        if step != "full":
+            analysis(export(root / "less", STATION[1:], revision=revision, created=created), **less)
+        search_jobs.scan(index, root)
+        search_jobs.work(index, root)
+    assert names(index, "0x1f40") == ["readSensorValue"]
+    assert search_index.collections(index)[0]["analysis_timed_out"] is False
+    jobs = {job["source"]: job for job in search_jobs.jobs(index)}
+    assert jobs["full"]["state"] == "done"
+    if order[0] == "less":
+        assert jobs["less"]["state"] == "done"
+    else:
+        code = "EXPORT_OLDER" if created < "2026" else "EXPORT_LESS_ANALYZED"
+        assert (jobs["less"]["state"], jobs["less"]["error"]["code"]) == ("skipped", code)
+
+
+def test_an_export_that_was_cut_short_is_used_where_it_is_the_best(tmp_path):
+    index = tmp_path / "index.sqlite"
+    first = analysis(export(tmp_path / "none", STATION[3:], revision=3, created="2027-01-01T00:00:00Z"), **NONE)
+    search_index.add(index, first)
+    search_index.add(index, analysis(export(tmp_path / "cut", STATION[1:], revision=3), **CUT))
+    assert names(index, "station_report") == ["station_report"] and not names(index, "0x1f40")
+    # A later run that was cut short too, and a later revision, are what the user has now.
+    again = analysis(export(tmp_path / "again", STATION[2:], revision=3, created="2028-01-01T00:00:00Z"), **CUT)
+    assert search_index.add(index, again)["removed"] == 1
+    search_index.add(index, export(tmp_path / "full", revision=3))
+    assert search_index.add(index, analysis(export(tmp_path / "r4", STATION[1:], revision=4), **CUT))["removed"] == 1
+    # More kinds count for more than a whole analysis.
+    other = tmp_path / "other.sqlite"
+    search_index.add(other, only(export(tmp_path / "strings"), "string"))
+    search_index.add(other, analysis(export(tmp_path / "all"), **CUT))
+    assert names(other, "0x1f40") == ["readSensorValue"]
+
+
+def test_a_cut_export_can_still_be_chosen_by_name(tmp_path):
+    root, index = tmp_path / "exports", tmp_path / "index.sqlite"
+    export(root / "full", revision=3)
+    analysis(export(root / "cut", STATION[1:], revision=3, created="2027-01-01T00:00:00Z"), **CUT)
+    search_jobs.scan(index, root)
+    search_jobs.work(index, root)
+    assert [job["source"] for job in search_jobs.jobs(index)][0] == "cut"   # Someone has to know.
+    search_index.remove(index, "lab/Weather/v1/station")
+    assert search_jobs.submit(index, root, "cut")["state"] == "queued"
+    search_jobs.work(index, root)
+    search_jobs.scan(index, root)
+    assert not search_jobs.work(index, root) and not names(index, "0x1f40")
+
+
+@pytest.mark.parametrize("seen_first", [False, True])
+@pytest.mark.parametrize("less", ["cut", "strings"])
+def test_a_fuller_export_that_was_skipped_before_does_not_undo_the_choice(tmp_path, less, seen_first):
+    root, index = tmp_path / "exports", tmp_path / "index.sqlite"
+    export(root / "january", revision=3, created="2026-01-01T00:00:00Z")
+    export(root / "february", revision=3, created="2026-02-01T00:00:00Z")
+
+    def turn():
+        search_jobs.scan(index, root)
+        return search_jobs.work(index, root)
+
+    def make():
+        chosen = export(root / less, STATION[1:], revision=3, created="2027-01-01T00:00:00Z")
+        analysis(chosen, **CUT) if less == "cut" else only(chosen, "string")
+
+    if not seen_first:
+        make()
+    turn()
+    search_index.remove(index, "lab/Weather/v1/station")
+    if seen_first:   # The server can find the export before the user asks for it.
+        make()
+        turn()
+    search_jobs.submit(index, root, less)
+    turn()
+    assert not turn() and not names(index, "0x1f40")
+    assert {job["source"]: job["state"] for job in search_jobs.jobs(index)} == {
+        "january": "skipped", "february": "done", less: "done"}
+    # Asked for by name, or made after the choice, a full one counts again.
+    search_jobs.submit(index, root, "january")
+    assert turn() and names(index, "0x1f40") == ["readSensorValue"]
+
+
+@pytest.mark.parametrize("less", ["cut", "strings"])
+@pytest.mark.parametrize("state, error", [("skipped", "EXPORT_OLDER"), ("done", None)])
+def test_a_fuller_export_that_an_earlier_version_skipped_or_replaced_comes_back(tmp_path, less, state, error):
+    root, index = tmp_path / "exports", tmp_path / "index.sqlite"
+    held = export(root / less, STATION[1:], revision=3, created="2027-01-01T00:00:00Z")
+    search_index.add(index, analysis(held, **CUT) if less == "cut" else only(held, "string"))
     export(root / "full", revision=3)
     search_jobs.submit(index, root, "full")
     with sqlite3.connect(tmp_path / "jobs.sqlite") as db:
-        db.execute("UPDATE job SET state = 'skipped', error = 'EXPORT_OLDER'")
+        db.execute("UPDATE job SET state = ?, error = ?", (state, error))
+        db.execute("PRAGMA user_version = 2")
     search_jobs.scan(index, root)
     search_jobs.work(index, root)
     assert names(index, "0x1f40") == ["readSensorValue"]
     search_jobs.scan(index, root)
     assert not search_jobs.work(index, root)
+
+
+def test_an_update_leaves_the_jobs_of_repositories(tmp_path):
+    """Without its job, a repository that the user took out would come back."""
+    index = tmp_path / "index.sqlite"
+    search_jobs.jobs(index)
+    with sqlite3.connect(tmp_path / "jobs.sqlite") as db:
+        for type_ in ("program", "repository", "documents"):
+            db.execute(f"INSERT INTO job VALUES ({', '.join('?' * len(search_jobs.COLUMNS))})",
+                       (type_, type_, type_, type_, None, "", "done", 0, 0, None, None, "", 0))
+        db.execute("PRAGMA user_version = 2")
+    assert {job["type"] for job in search_jobs.jobs(index)} == {"repository", "documents"}
+    with sqlite3.connect(tmp_path / "jobs.sqlite") as db:
+        db.execute("PRAGMA user_version = 1")
+    assert not search_jobs.jobs(index)
 
 
 def test_an_export_without_anything_to_search_is_no_program(index, tmp_path):

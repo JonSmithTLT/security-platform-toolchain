@@ -12,8 +12,23 @@
 # End the campaign after this time (default 0: it runs until you stop it)
 # timeout = "0s"
 
+# CPU cores to fuzz on, with one process on each: a number, all, or half of the machine (default:
+# half). If the container has a CPU limit, half is all that it may use. Never more than fit in
+# memory
+# all, half or a number
+# cores = "half"
+
 # Optional maximum executions cap
 # max-runs = 1000000   # an example: it has no fixed default
+
+# How long the target may take for one input, such as 0.2 (default 0: the engine's own limit, with
+# AFL++ up to a second, as the seeds need, and with libFuzzer 20 minutes). libFuzzer rounds up to
+# whole seconds
+# Parts of a second work too, such as 1.5
+# input-timeout = "0s"
+
+# End the campaign with the first crash. With libFuzzer also with the first hang
+# stop-at-crash = false
 
 # A target with AddressSanitizer that asks for more memory than this at once ends there, and that
 # is reported (default: 1024). 0 is no limit
@@ -135,8 +150,13 @@
 # heartbeat-interval = "5s"
 
 
-# --- Code analysis in native-rocky8: --with-analysis and analyze-source ---
-[analysis]
+# --- Builds and code analysis: native-rocky8 with a preset, and analyze-source ---
+[native]
+
+# How many files to build and check at once (default: for the build the jobs of its preset.
+# Otherwise all cores that this container may use, if its memory allows)
+# all, half or a number
+# cores = "all"   # an example: it has no fixed default
 
 # Stop cppcheck, and clang-tidy, after this time each and keep what it found (default 0: no limit)
 # analysis-timeout = "0s"
@@ -160,8 +180,9 @@
 # JVM max heap in MiB, 512-131072 (default half of the container's memory, 2048-31744)
 # heap-mb = 8192   # an example: it has no fixed default
 
-# CPU cores to use: a number, half or all. The default is half: half of the machine's cores, or
-# all that the container may use if it has a limit of its own
+# CPU cores to use. The default is half: half of the machine's cores, or all that the container
+# may use if it has a limit of its own
+# all, half or a number
 # cores = "half"
 
 # Maximum binary size in MiB (1-1024, default 128)

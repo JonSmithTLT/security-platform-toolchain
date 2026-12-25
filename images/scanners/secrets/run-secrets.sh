@@ -6,6 +6,8 @@
 set -euo pipefail
 # shellcheck source=/usr/local/lib/spt/logging.sh
 source /usr/local/lib/spt/logging.sh
+spt_screen "$@"
+spt_stoppable "$@"
 
 : "${TARGET_REPO:=/workspace}"
 : "${ARTIFACTS_DIR:=/artifacts}"
@@ -124,13 +126,16 @@ finish() {
 on_exit() {
     local rc=$?
     trap - EXIT
+    trap "" HUP INT TERM
     set +e
     [[ -n "${WORK}" ]] && rm -rf -- "${WORK}"
     if (( rc != EXIT_CLEAN && rc != EXIT_FINDINGS && rc != EXIT_NOT_SCANNED )); then
         rc=${EXIT_NOT_SCANNED}
-        if (( ! REPORTED )); then
-            REASONS+=("the wrapper stopped unexpectedly")
-            log_error "The wrapper stopped unexpectedly"
+        # A signal can come while the report of a finished scan is being written.
+        if (( ! REPORTED )) || [[ "${SPT_ENDED}" == "was stopped" ]]; then
+            REASONS+=("the wrapper ${SPT_ENDED}")
+            log_error "Did not scan: the wrapper ${SPT_ENDED}"
+            rm -f -- "${REPORT}"
             write_job_report error "${rc}" >/dev/null 2>&1
         fi
     fi
@@ -138,15 +143,17 @@ on_exit() {
 }
 trap on_exit EXIT
 
-if ! mkdir -p "${RAW_DIR}" "${ARTIFACTS_DIR}/logs"; then
+if ! mkdir -p "${RAW_DIR}" "${ARTIFACTS_DIR}/logs" \
+    || ! can_write "${ARTIFACTS_DIR}" "${ARTIFACTS_DIR}/logs" "${RESULTS_DIR}" "${RAW_DIR}"; then
     log_error "Cannot write to ARTIFACTS_DIR=${ARTIFACTS_DIR}"
     REPORTED=1
     exit "${EXIT_NOT_SCANNED}"
 fi
 LOG_READY=1
+log_about "Gitleaks, offline. It never shows or saves a secret's value"
 # Never leave results from an earlier run in place. Older images also wrote
 # trufflehog.jsonl, and the result normalizer would still convert it.
-rm -f -- "${REPORT}" "${RAW_DIR}/trufflehog.jsonl"
+rm -f -- "${REPORT}" "${RAW_DIR}/trufflehog.jsonl" "${ARTIFACTS_DIR}/job-report.json"
 # Keep the work files out of ARTIFACTS_DIR: the per-mode reports are not yet cleaned.
 if ! WORK=$(mktemp -d 2>/dev/null); then
     WORK=""
@@ -263,6 +270,19 @@ scan_copies() {
     DIR_BYTES=$(( DIR_BYTES + MODE_BYTES ))
 }
 
+# Only for the screen, so that a person knows how much a long search has to read.
+COMMITS=""
+count_commits() {
+    [[ -z "${SPT_STEPS:-}" ]] || COMMITS=$(cd "${TARGET}" && "${GIT_ENV[@]}" git rev-list --all --no-merges --count 2> /dev/null) || COMMITS=""
+}
+
+plan_steps() {
+    local steps=("Search the files")
+    (( ${#COPIED[@]} == 0 )) || steps+=("Search files named like archives")
+    [[ ! -e "${TARGET}/.git" ]] || steps+=("Search the git history")
+    log_plan "${steps[@]}"
+}
+
 # Run one gitleaks mode from inside the target, so reported paths are relative.
 # Sets MODE_COUNT on success; records a reason and returns 1 otherwise.
 run_gitleaks() {
@@ -274,8 +294,15 @@ run_gitleaks() {
     MODE_BYTES=""
     rm -f -- "${out}" "${WORK}/${mode}.log"
     say info "Running gitleaks ${mode}"
+    case "${mode}" in
+        dir) log_step "Search the files" ;;
+        plain) log_step "Search files named like archives" ;;
+    esac
     gitleaks_step() {
-        if [[ "${mode}" == git ]]; then
+        # The screen has the name of the step beside this. Gitleaks doesn't say how far it is.
+        if [[ -n "${SPT_STEPS:-}" ]]; then
+            printf '%s' "${COMMITS:+${COMMITS} commits to search}"
+        elif [[ "${mode}" == git ]]; then
             printf 'searching every commit of the git history'
         else
             printf 'searching the files'
@@ -334,6 +361,7 @@ run_gitleaks() {
         MODE_COUNT=""
         return 1
     fi
+    log_step_note "${COMMITS:+${COMMITS} commits, }$(numfmt --to=si --format=%.1f "${MODE_BYTES}" 2> /dev/null | sed -E 's/\.0$//; s/[A-Z]?$/ &B/')"
     say info "  gitleaks ${mode} findings: ${MODE_COUNT}, bytes scanned: ${MODE_BYTES}"
 }
 
@@ -364,17 +392,10 @@ if (( ${#REASONS[@]} == 0 )) && [[ -n "${STATE[gitleaks]:-}" ]]; then
         if ! check_archive_names || ! stopping_members > "${WORK}/stopping.txt"; then
             not_scanned "cannot check the files that are named like archives (needs room in ${WORK} for a copy of them)"
             STATE[gitleaks]=error
-        elif report_archives; run_gitleaks dir "${WORK}/dir.json"; then
+        elif report_archives; plan_steps; run_gitleaks dir "${WORK}/dir.json"; then
             DIR_STATE=ran
             DIR_COUNT=${MODE_COUNT}
             DIR_BYTES=${MODE_BYTES}
-            if (( ${#COPIED[@]} )); then
-                say info "Reading ${#COPIED[@]} files that are named like archives"
-                if ! scan_copies; then
-                    not_scanned "the scan of the files that are named like archives failed"
-                    STATE[gitleaks]=error
-                fi
-            fi
             # gitleaks skips files and folders it cannot read and still exits 0.
             # Count them ourselves, and from its warnings in case it skips others.
             find "${TARGET}" -path "${TARGET}/.git" -prune -o \
@@ -388,11 +409,19 @@ if (( ${#REASONS[@]} == 0 )) && [[ -n "${STATE[gitleaks]:-}" ]]; then
                 STATE[gitleaks]=error
                 head -n 50 "${WORK}/unreadable.txt" | while IFS= read -r path; do say warn "  not read: ${path#"${TARGET}"/}"; done
             fi
+            if (( ${#COPIED[@]} )); then
+                say info "Reading ${#COPIED[@]} files that are named like archives"
+                if ! scan_copies; then
+                    not_scanned "the scan of the files that are named like archives failed"
+                    STATE[gitleaks]=error
+                fi
+            fi
         else
             STATE[gitleaks]=error
         fi
 
         if [[ -e "${TARGET}/.git" ]]; then
+            log_step "Search the git history"
             # Command-scope settings override the checkout's own config, so it cannot
             # run a signature program. --log-opts below also turns off text filters.
             # The ceiling stops git from using a repository above the target.
@@ -419,8 +448,9 @@ if (( ${#REASONS[@]} == 0 )) && [[ -n "${STATE[gitleaks]:-}" ]]; then
                 STATE[gitleaks]=error
             elif [[ -z "${HEADS}" ]]; then
                 say info "The checkout has no commits, so there is no history to scan"
+                log_step_note "no commits"
                 GIT_STATE=skipped
-            elif run_gitleaks git "${WORK}/git.json" \
+            elif count_commits; run_gitleaks git "${WORK}/git.json" \
                     --log-opts="--full-history --all --diff-filter=tuxdb --no-textconv --no-ext-diff --no-show-signature"; then
                 GIT_STATE=ran
                 GIT_COUNT=${MODE_COUNT}
@@ -431,6 +461,8 @@ if (( ${#REASONS[@]} == 0 )) && [[ -n "${STATE[gitleaks]:-}" ]]; then
         else
             say info "No .git in the target, so git history is not scanned"
         fi
+
+        log_step_end
 
         # Symbolic links, empty files and empty folders give gitleaks nothing to read.
         if [[ "${DIR_STATE}" == ran ]] && (( DIR_BYTES == 0 )) && [[ "${GIT_STATE}" != ran || "${GIT_BYTES}" == 0 ]]; then
@@ -447,9 +479,12 @@ if (( ${#REASONS[@]} == 0 )) && [[ -n "${STATE[gitleaks]:-}" ]]; then
             jq -s 'add | map(.Message = "" | .Author = "" | .Email = "")' "${parts[@]}" > "${REPORT}"
             FINDINGS=$(jq 'length' "${REPORT}")
             if (( FINDINGS > 0 )); then
-                say warn "Secrets found: ${FINDINGS}. Values are redacted. Locations:"
-                jq -r '.[0:200][] | "  \(.File):\(.StartLine) \(.RuleID)" + (if (.Commit // "") != "" then " commit \(.Commit[0:12])" else "" end)' \
-                    "${REPORT}" | while IFS= read -r line; do say warn "${line}"; done
+                (
+                    SPT_STEPS=  # The screen has its own list.
+                    say warn "Secrets found: ${FINDINGS}. Values are redacted. Locations:"
+                    jq -r '.[0:200][] | "  \(.File):\(.StartLine) \(.RuleID)" + (if (.Commit // "") != "" then " commit \(.Commit[0:12])" else "" end)' \
+                        "${REPORT}" | while IFS= read -r line; do say warn "${line}"; done
+                )
             fi
         fi
     fi

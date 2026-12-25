@@ -778,12 +778,12 @@ def first_run(arguments):
 
 
 def main():
-    settings = Path(__file__).resolve().with_name("project_settings.py")
-    if sys.argv[1:2] == ["settings"] and settings.is_file():
-        os.execv(sys.executable, [sys.executable, "-I", "-B", str(settings), *sys.argv[2:]])
     servers = Path(__file__).resolve().parents[1] / "mcp-servers/status.py"
     if sys.argv[1:2] == ["servers"] and servers.is_file():
         os.execv(sys.executable, [sys.executable, "-I", "-B", str(servers), *sys.argv[2:]])
+    settings = Path(__file__).resolve().with_name("project_settings.py")
+    if sys.argv[1:2] == ["settings"] and settings.is_file():
+        os.execv(sys.executable, [sys.executable, "-I", "-B", str(settings), *sys.argv[2:]])
     setup = first_run(sys.argv[1:])
     if setup:
         os.execv(setup[0], setup)

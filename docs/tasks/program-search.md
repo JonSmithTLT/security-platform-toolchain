@@ -32,6 +32,8 @@ it, and only the export has the memory, the fields of the globals and the
 | A later revision of the same program on a Ghidra Server | Replaces the program. Only records that differ are written again. |
 | An earlier revision | Skips it. |
 | The same or a later revision with fewer kinds, such as only strings | Skips it with `EXPORT_NARROWER`, which `collection_status` shows, and keeps what it has. To use it anyway, take the program out with `remove`, then import this export by name with `/v1/import`. |
+| The same revision, but Ghidra's analysis was cut short or left out | Skips it with `EXPORT_LESS_ANALYZED` in the same way, if the index holds an export with more of the analysis. An export that is also older gets `EXPORT_OLDER`. |
+| The same revision with the whole analysis, after one that was cut short | Replaces the program, also if that export is the older one. |
 | The same revision with more kinds | Replaces the program, also if that export is the older one. |
 | Only memory | Skips it with `EXPORT_NOTHING`. |
 | A local binary that was built again | Adds another program. Its name ends with the first 12 digits of the binary's SHA-256. |
@@ -165,9 +167,10 @@ from commands import search_index
 reply = search_index.search("index.sqlite", "sensor value", kind="function")
 ```
 
-`remove` takes a program out. An update of the server from an index that had only
-programs brings such a program back once, if its export is still there. A repository comes back with its next commit. In the server's index it stays out until you
-export it again, or import it by name with `/v1/import`. An import of the same
+`remove` takes a program out. In the server's index it stays out until you
+export it again, or import it by name with `/v1/import`. An update of the server
+that changes how it chooses between exports brings such a program back once, if
+its export is still there. A repository comes back with its next commit. An import of the same
 program that failed a moment ago is still tried again. If `remove` answers
 `INDEX_BUSY`, wait for the running import.
 
@@ -199,8 +202,9 @@ docker compose exec search python3 -m commands.program_search \
   that a macro makes is found by its text only, and of two versions under `#if`
   both are there.
 - C++ classes and templates are cut roughly: a method in a class is part of the class.
-- A file over 4 MiB is left out and counted. A repository can have up to 200,000
-  files and 512 MiB of text.
+- A file over 4 MiB is left out and counted. A repository can have up to a million files.
+  On 4 cores, all of PostgreSQL was indexed in 1 minute with an index of 0.1 GB, and the
+  Linux kernel in 28 minutes with 4.8 GB. While it is indexed, it needs that space twice.
 - To search old commits, or with a regular expression, use
   [source search](mcp-servers.md).
 - A string, number or call that more than 30 records share gives no link.

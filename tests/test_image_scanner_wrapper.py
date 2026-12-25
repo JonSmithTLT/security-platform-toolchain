@@ -493,5 +493,5 @@ def test_an_unexpected_stop_is_did_not_scan(scan, installed, tmp_path):
                      PATH=scan.path, IMAGE_SCAN_TARGET=str(scan.target), FAKE_LOG=str(tmp_path / "calls.log"),
                      FAKE_REPORT=report(2), FAKE_DB_STATUS=scan.status())
     assert proc.returncode == 20, proc.stderr
-    assert "Did not scan: the wrapper stopped unexpectedly with exit code 1" in proc.stderr
+    assert f"Cannot write to ARTIFACTS_DIR={blocked / 'out'}" in proc.stderr
     assert not (tmp_path / "calls.log").exists(), "Grype must not run"

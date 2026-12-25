@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -80,7 +81,7 @@ def test_a_campaign_reports_errors_that_did_not_stop_it(tmp_path, job):
     # More output follows than the 64 KiB at the end of the log, and two errors are of one place in the program.
     errors = LOGS["clang-ubsan/o"] + LOGS["clang-ubsan/s"]
     target = _fuzzer(tmp_path, "U", errors + b"#8 pulse corp: 1/1b\n" * 8192)
-    code, out, result = job("fuzz-1", "fuzz", "--engine", "libfuzzer", "--target", target, "--timeout", "5", "--allow-default-seed")
+    code, out, result = job("fuzz-1", "fuzz", "--cores", "1", "--engine", "libfuzzer", "--target", target, "--timeout", "5", "--allow-default-seed")
     campaign = _check("fuzz-campaign.schema.json", _normalized(out, "fuzz-campaign.json"))
     assert (code, campaign["stop_reason"], campaign["crash_count"], campaign["runtime_error_count"]) == (0, "completed", 0, 2)
     assert [error["kind"] for error in campaign["runtime_errors"]] == ["integer-overflow", "bad-shift"]
@@ -95,7 +96,7 @@ def test_a_campaign_reports_errors_that_did_not_stop_it(tmp_path, job):
 def test_a_campaign_lists_so_many_errors_and_counts_them_all(tmp_path, job):
     line = b"/src/app/a.c:%d:2: runtime error: signed integer overflow: 1 + 2 cannot be represented in type 'int'\n"
     target = _fuzzer(tmp_path, "U", b"".join(line % number for number in range(1, 301)))
-    _code, out, result = job("fuzz-1", "fuzz", "--engine", "libfuzzer", "--target", target, "--timeout", "5", "--allow-default-seed")
+    _code, out, result = job("fuzz-1", "fuzz", "--cores", "1", "--engine", "libfuzzer", "--target", target, "--timeout", "5", "--allow-default-seed")
     campaign = _check("fuzz-campaign.schema.json", _normalized(out, "fuzz-campaign.json"))
     assert (campaign["runtime_error_count"], len(campaign["runtime_errors"])) == (300, 50)
     assert sum(finding["occurrences"] for finding in result["findings"]) == 300
@@ -104,7 +105,7 @@ def test_a_campaign_lists_so_many_errors_and_counts_them_all(tmp_path, job):
 def test_a_campaign_reports_its_crash_and_the_errors_before_it(tmp_path, job):
     log = LOGS["clang-ubsan/o"] + LOGS["fuzz/HOF"]
     target = _fuzzer(tmp_path, "H", log, extra='printf HOF > "${prefix}crash-abc"; exit 77')
-    code, out, result = job("fuzz-1", "fuzz", "--engine", "libfuzzer", "--target", target, "--timeout", "5", "--allow-default-seed")
+    code, out, result = job("fuzz-1", "fuzz", "--cores", "1", "--engine", "libfuzzer", "--target", target, "--timeout", "5", "--allow-default-seed")
     campaign = _check("fuzz-campaign.schema.json", _normalized(out, "fuzz-campaign.json"))
     assert (code, campaign["stop_reason"], campaign["crash_count"], campaign["runtime_error_count"]) == (0, "crash_found", 1, 1)
     crash, error = result["findings"]
@@ -124,7 +125,7 @@ def test_a_campaign_reports_its_crash_and_the_errors_before_it(tmp_path, job):
 def test_a_campaign_tells_the_crash_from_the_other_errors(tmp_path, job, log, extra, errors, rules):
     target = _fuzzer(tmp_path, "C", LOGS[log], extra=extra)
     _code, out, result = job(
-        "fuzz-1", "fuzz", "--engine", "libfuzzer", "--target", target, "--timeout", "5", "--allow-default-seed")
+        "fuzz-1", "fuzz", "--cores", "1", "--engine", "libfuzzer", "--target", target, "--timeout", "5", "--allow-default-seed")
     assert _normalized(out, "fuzz-campaign.json")["runtime_error_count"] == errors
     assert [finding["rule_id"] for finding in result["findings"]] == rules
     (entry,) = _normalized(out, "crashes.json")["crashes"]
@@ -133,7 +134,7 @@ def test_a_campaign_tells_the_crash_from_the_other_errors(tmp_path, job, log, ex
 
 def _fuzz(job, target: str) -> tuple[dict, dict, dict]:
     """fuzz-campaign.json, tool-result.json and job-report.json of a campaign."""
-    code, out, result = job("fuzz-1", "fuzz", "--engine", "libfuzzer", "--target", target, "--timeout", "5", "--allow-default-seed")
+    code, out, result = job("fuzz-1", "fuzz", "--cores", "1", "--engine", "libfuzzer", "--target", target, "--timeout", "5", "--allow-default-seed")
     assert code == 0
     campaign = _check("fuzz-campaign.schema.json", _normalized(out, "fuzz-campaign.json"))
     assert len(list(out.glob("results/fuzzing/normalized/fuzzing.sarif"))) == 1
@@ -175,7 +176,7 @@ def test_a_stopped_campaign_searches_its_log_for_a_short_time_only(tmp_path, mon
     _fuzz(job, _fuzzer(tmp_path, "S", b""))
     target = _fuzzer(tmp_path, "T", b"", extra=f"kill -TERM {os.getpid()}; sleep 5")
     _code, out, _result = job(
-        "fuzz-2", "fuzz", "--engine", "libfuzzer", "--target", target, "--timeout", "20", "--allow-default-seed")
+        "fuzz-2", "fuzz", "--cores", "1", "--engine", "libfuzzer", "--target", target, "--timeout", "20", "--allow-default-seed")
     assert _normalized(out, "fuzz-campaign.json")["cancelled"] and stopped == [False, True]
 
 
@@ -231,7 +232,7 @@ def test_an_afl_campaign_has_a_finding_for_each_saved_input_and_no_count_of_erro
 def test_a_job_that_cannot_write_its_findings_does_not_start_the_engine(tmp_path, monkeypatch, job):
     target = _fuzzer(tmp_path, "X", b"", extra=f'touch "{tmp_path}/started"')
     monkeypatch.setattr(qa_native, "SARIF_WRITER", tmp_path / "absent.py")
-    code, out, _result = job("fuzz-1", "fuzz", "--engine", "libfuzzer", "--target", target, "--timeout", "5", "--allow-default-seed")
+    code, out, _result = job("fuzz-1", "fuzz", "--cores", "1", "--engine", "libfuzzer", "--target", target, "--timeout", "5", "--allow-default-seed")
     assert code == 1 and not (tmp_path / "started").exists() and not list(out.rglob("*.sarif"))
     assert json.loads((out / "job-report.json").read_text(encoding="utf-8"))["error_code"] == "SARIF_WRITER_MISSING"
 
@@ -351,6 +352,33 @@ def test_a_replay_compares_only_what_ended_in_a_crash(tmp_path, job):
     assert found["quiet"][:2] == ("still_repro", "not_comparable")
     assert [finding["rule_id"] for finding in result["findings"]] == ["crash-out-of-bounds", "crash-unknown", "replay-timeout"]
     assert "The run on quiet counts as a crash" in result["findings"][1]["message"]
+
+
+def test_the_summary_says_where_an_input_hangs(tmp_path, job, monkeypatch, capsys):
+    """AddressSanitizer answers SIGABRT with the stack. A program that does not answer is killed."""
+    monkeypatch.setattr(qa_tools, "has_asan", lambda binary: True)
+    monkeypatch.setattr(qa_tools, "MALLOC_LIMIT_LIBRARY", tmp_path / "none")
+    monkeypatch.setattr(qa_tools, "HANG_REPORT_SECONDS", 1)
+    _cases(tmp_path)
+    for name in ("a1", "a2", "b", "crashed", "deaf"):
+        (tmp_path / "cases" / name).write_bytes(name.encode())
+    _exe(tmp_path / "app", """#!/bin/bash
+says() {
+    echo "==1==ERROR: AddressSanitizer: ${3:-ABRT} on unknown address 0x1 (pc 0x2 bp 0x3 sp 0x4 T0)" >&2
+    echo "    #0 0x2 in $1 /src/p.c:$2:1" >&2; echo "    #1 0x5 in run /src/p.c:9:1" >&2; [ -n "$3" ] || exit 134
+}
+case "$1" in *a1) trap 'says loop_a 5' ABRT;; *a2) trap 'says loop_a 6' ABRT;; *b) trap 'says wait_b 7' ABRT;; *crashed) trap '' ABRT; says bug 8 SEGV;; *) trap '' ABRT;; esac
+while :; do sleep 0.1; done
+""")
+    _code, out, result = job("hangs", "replay", "--target", "app", "--cases", "cases", "--timeout", "1")
+    assert [(f["rule_id"], f["severity"], f.get("location", {}).get("line_start")) for f in result["findings"]] == [
+        ("replay-timeout", "medium", line) for line in (5, 6, 7, None, None)]
+    assert "It was in loop_a < run at p.c:5 then." in result["findings"][0]["message"] and not any("It was in" in f["message"] for f in result["findings"][3:])
+    replay = _check("replay-result.schema.json", _normalized(out, "replay-result.json"))
+    assert (replay["timeout_count"], replay["reproduced_count"]) == (5, 0)
+    said = capsys.readouterr().err
+    assert re.search(r"^\| 2 +\| p.c:5 +\| loop_a < run +\| raw/case-0001.stderr.log +\|$", said, re.MULTILINE)
+    assert re.search(r"^\| 1 +\| p.c:7 +\| wait_b < run ", said, re.MULTILINE)
 
 
 def test_an_input_that_did_not_run_to_its_end_is_a_finding(tmp_path, job):
@@ -522,7 +550,7 @@ def test_each_job_leaves_a_baseline_for_the_next(tmp_path, monkeypatch, job, kin
     log = LOGS["gcc-replay/HOF"]
     if kind == "crashes.json":
         target = _fuzzer(tmp_path, "H", log, extra=f'cat "{tmp_path}/H.txt" > "${{prefix}}crash-abc"; exit 77')
-        job("first", "fuzz", "--engine", "libfuzzer", "--target", target, "--timeout", "5", "--allow-default-seed")
+        job("first", "fuzz", "--cores", "1", "--engine", "libfuzzer", "--target", target, "--timeout", "5", "--allow-default-seed")
     elif kind == "replay-result.json":
         job("first", "replay", "--target", "app", "--cases", "cases")
     else:

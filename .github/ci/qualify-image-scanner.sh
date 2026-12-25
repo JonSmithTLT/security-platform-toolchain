@@ -50,10 +50,10 @@ echo "PASS image: Grype $pin"
 bash data-bundles/fetch/fetch-grype-db.sh "$work/sources"
 db="$work/db"
 mkdir "$db"
-docker run --rm --pull=never --network=none --user "$(id -u):$(id -g)" --read-only --tmpfs /tmp \
-    --cap-drop=ALL --security-opt=no-new-privileges \
-    -v "$work/sources/grype-db:/in:ro" -v "$db:/grype-db" "$image" import-grype-db /in \
-    || fail "import-grype-db failed"
+# In a terminal, which runs the same import and shows its steps.
+see import 0 'VULNERABILITY DATA' 'Import it' 'Try it with Grype' \
+    "VULNERABILITY DATA IS READY from $(jq -r '.built[:10]' "$work/sources/grype-db/grype-db-manifest.json")" "Mount $db at /grype-db" -- \
+    -v "$work/sources/grype-db:/in:ro" -v "$db:/grype-db" "$image" import-grype-db /in
 echo "PASS database: fetched and imported"
 
 # ── Fixtures ───────────────────────────────────────────────────────────────
@@ -133,6 +133,12 @@ jq -e 'any(.matches[]; .artifact.name == "requests" and .artifact.version == "2.
     "$work/out/findings/results/image-scanner/raw/grype.json" > /dev/null \
     || fail "findings: the raw report has no fixable match for requests 2.31.0"
 echo "PASS findings: requests 2.31.0 is in the matches, with a fix"
+
+count=$(jq .finding_count "$work/out/findings/job-report.json")
+mkdir "$work/out/screen"
+see screen 10 'IMAGE SCANNER' 'Read and compare the packages 1 package' "$count KNOWN VULNERABILIT" 'Fix now' \
+    'Update requests 2.31.0 to 2.' -- \
+    -v "$findings:/workspace:ro" -v "$db:/grype-db:ro" -v "$work/out/screen:/artifacts" "$image" run-image-scanner
 
 # An image that docker save wrote, as it is checked on a machine without a network. Its one package is in a layer.
 saved="$work/saved"
