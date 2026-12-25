@@ -1,6 +1,8 @@
 """What common/logging.sh says while a silent tool works."""
 
+import os
 import re
+import signal
 import subprocess
 import sys
 import time
@@ -38,3 +40,48 @@ def test_a_quick_tool_gets_no_lines():
     run = subprocess.run(_script("log_watch_start step; log_watch_stop; log_watch_stop; echo done"),
                          capture_output=True, text=True, timeout=20)
     assert (run.returncode, run.stdout, run.stderr) == (0, "done\n", "")
+
+
+# A tool that ignores Ctrl+C, in a pipe, as in the scanners.
+STOPPABLE = """#!/usr/bin/env bash
+set -euo pipefail
+source '{logging}'
+spt_stoppable "$@"
+on_exit() {{ local rc=$?; trap - EXIT; echo "exit $rc, the script $SPT_ENDED"; exit 20; }}
+trap on_exit EXIT
+(trap '' INT; echo "started with $*"; exec sleep {seconds}) | cat
+{end}
+"""
+
+
+def _stoppable(tmp_path, seconds, end="exit 10"):
+    script = tmp_path / "scan.sh"
+    script.write_text(STOPPABLE.format(logging=LOGGING, seconds=seconds, end=end), encoding="utf-8")
+    return subprocess.Popen(["bash", str(script), "two words", ""], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+
+
+@pytest.mark.parametrize("number", [signal.SIGINT, signal.SIGTERM])
+def test_a_signal_ends_the_tool_and_the_script_says_so(tmp_path, number):
+    run = _stoppable(tmp_path, 60)
+    assert run.stdout.readline() == "started with two words \n"
+    started = time.monotonic()
+    run.send_signal(number)
+    out, error = run.communicate(timeout=20)
+    assert run.returncode == 20 and time.monotonic() - started < 5
+    assert out == "exit 143, the script was stopped\n"
+    assert "Stopped before the end" in error
+
+
+def test_without_a_signal_the_script_ends_as_before(tmp_path):
+    run = _stoppable(tmp_path, 0, "trap - EXIT; exit 10")
+    assert run.communicate(timeout=20) == ("started with two words \n", "") and run.returncode == 10
+
+
+def test_a_terminal_gets_colors_and_no_escape_codes_as_text():
+    master, slave = os.openpty()
+    subprocess.run(_script("log_error 'it broke'"), stdin=slave, stdout=slave, stderr=slave, timeout=20, check=True,
+                   env={"PATH": os.defpath})
+    text = os.read(master, 4096)
+    os.close(slave)
+    os.close(master)
+    assert b"\x1b[0;31m" in text and b"\\033" not in text and b"it broke" in text

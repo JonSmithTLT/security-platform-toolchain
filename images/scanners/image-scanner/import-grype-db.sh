@@ -13,6 +13,7 @@
 
 set -euo pipefail
 source /usr/local/lib/spt/logging.sh
+spt_stoppable "$@"
 
 BUNDLE="${1:-/in}"
 MANIFEST="${BUNDLE}/grype-db-manifest.json"

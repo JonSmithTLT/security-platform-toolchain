@@ -6,6 +6,7 @@
 set -euo pipefail
 # shellcheck source=/usr/local/lib/spt/logging.sh
 source /usr/local/lib/spt/logging.sh
+spt_stoppable "$@"
 
 : "${TARGET_REPO:=/workspace}"
 : "${ARTIFACTS_DIR:=/artifacts}"
@@ -129,8 +130,8 @@ on_exit() {
     if (( rc != EXIT_CLEAN && rc != EXIT_FINDINGS && rc != EXIT_NOT_SCANNED )); then
         rc=${EXIT_NOT_SCANNED}
         if (( ! REPORTED )); then
-            REASONS+=("the wrapper stopped unexpectedly")
-            log_error "The wrapper stopped unexpectedly"
+            REASONS+=("the wrapper ${SPT_ENDED}")
+            log_error "Did not scan: the wrapper ${SPT_ENDED}"
             write_job_report error "${rc}" >/dev/null 2>&1
         fi
     fi
