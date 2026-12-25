@@ -184,6 +184,44 @@ def test_every_file_is_analyzed_and_one_that_fails_does_not_hide_the_others(tmp_
     assert (summary["clang_tidy"], summary["completeness"], len(caught.value.findings)) == ("exit_1", "partial", 230)
 
 
+def test_files_of_one_name_in_two_folders_keep_their_own_diagnostics(tmp_path):
+    """clang-tidy names a file as the compile database does, here from the folder where it is compiled."""
+    project = tmp_path / "src"
+    for folder in ("a", "b"):
+        (project / folder).mkdir(parents=True)
+        (project / folder / "main.c").write_text("int a;\n")
+    (project / "compile_commands.json").write_text(json.dumps([
+        {"directory": str(project / folder), "file": "main.c", "command": "cc -c main.c"} for folder in ("a", "b")]))
+    folders = native_tools._compile_folders(project)
+    seen = set()
+    text = "main.c:2:3: warning: own [x]\n    2 | code\n../h.h:1:1: warning: shared [x]\n    1 | header\n"
+    kept = [native_tools._new_clang_tidy_lines(text, seen, *folders[str((project / folder / "main.c").resolve())])
+            for folder in ("a", "b")]
+    assert kept == [text, text[:text.index("../h.h")]] and len(seen) == 3
+
+
+def test_a_cppcheck_that_dies_keeps_its_findings_and_clang_tidy_still_runs(tmp_path, monkeypatch):
+    _analysis_tools(tmp_path / "bin", monkeypatch, slow_at=(3, 0))
+    tool = tmp_path / "bin/cppcheck"
+    tool.write_text(tool.read_text().replace("time.sleep(60)", "os.kill(os.getpid(), 9)").replace("import sys", "import os, sys"))
+    with pytest.raises(native_tools.AnalysisFailedError, match="cppcheck failed with exit code -9") as caught:
+        native_tools.run_source_analysis(_project(tmp_path / "src", 5), None, tmp_path / "raw", io.StringIO())
+    summary = caught.value.summary
+    assert (summary["cppcheck"], summary["cppcheck_files"], summary["sources_truncated"]) == ("exit_-9", 2, True)
+    assert (len(caught.value.findings), summary["clang_tidy_files"]) == (3, 5)
+
+
+def test_without_a_readable_compile_database_every_file_is_checked_if_that_is_allowed(tmp_path, monkeypatch):
+    _analysis_tools(tmp_path / "bin", monkeypatch, slow_at=(0, 0))
+    tool = tmp_path / "bin/clang-tidy"
+    tool.write_text(tool.read_text().replace('print("2 warn', 'print("Error while trying to load a compilation database:")\nprint("2 warn'))
+    project = _project(tmp_path / "src", 5)
+    (project / "compile_commands.json").write_text("<<<<<<< HEAD\n[]\n")
+    summary, _ = native_tools.run_source_analysis(project, None, tmp_path / "raw", io.StringIO(), require_compile_commands=False)
+    assert (summary["clang_tidy"], summary["clang_tidy_files"], summary["clang_tidy_diagnostics"]) == ("bad_compile_commands", 5, 6)
+    assert summary["completeness"] == "partial"
+
+
 @pytest.mark.parametrize("written, ids", [
     (None, []), ("", []), ('<?xml version="1.0"', []),
     ('<?xml version="1.0"?>\n<results version="2">\n<errors>\n', []),
@@ -224,7 +262,7 @@ def test_a_folder_that_cannot_be_read_is_never_left_out_unseen(tmp_path, monkeyp
         with pytest.raises(PermissionError):
             native_tools._collect_source_files(tmp_path)
         (tmp_path / "locked").rename(tmp_path / "build")  # Not analyzed, so it does not matter.
-        assert native_tools._collect_source_files(tmp_path)[1] == 0
+        assert native_tools._collect_source_files(tmp_path) == []
         (tmp_path / "build").rename(tmp_path / "locked")
         (tmp_path / "x.c").write_text("int x;\n", encoding="utf-8")
         (tmp_path / "x.gcda").write_bytes(GCC8_GCDA)

@@ -56,7 +56,7 @@ For a real project, compile the target on the build side and pass it with `--pac
 
 ### What a job prints
 
-This holds for `qa-native`, `qa-protocol` and `qa_protocol_target.py`. A job says on stderr what it starts and how long that takes. While it fuzzes or replays, it prints a line every 5 seconds in the first minute, then every 30 seconds, and after an hour every 5 minutes. For a campaign these lines are [a table](#the-table-of-a-running-campaign). Ctrl+C or `SIGTERM` ends it early and keeps the results, and the summary then says so. A replay of `qa-native` first finishes the input that runs.
+This holds for `qa-native`, `qa-protocol` and `qa_protocol_target.py`. A job says on stderr what it starts and how long that takes. While it fuzzes or replays, it prints a line every 5 seconds in the first minute, then every 30 seconds, and after an hour every 5 minutes. For a campaign these lines are [a table](#the-table-of-a-running-campaign). Ctrl+C or `SIGTERM` ends it early and keeps the results, and the summary then says so. A replay of `qa-native` gives no result for the input that runs then.
 
 At the end the job prints its summary, which is also in `reports/` below its results folder. The summary names the different bugs with their place and where the files are. If a campaign found something, it ends with the command that replays it.
 

@@ -838,7 +838,7 @@ def test_state_identity_is_recorded_before_the_engine_runs(tmp_path):
 
 
 def test_build_source_keeps_the_binary_that_ran(tmp_path, monkeypatch):
-    def fake_build(spec, source_path, work_dir, env, log_stream):
+    def fake_build(spec, source_path, work_dir, env, log_stream, cancel_event):
         binary = work_dir / "build" / f"{spec.name}_target"
         binary.parent.mkdir(parents=True, exist_ok=True)
         crash = 'echo boom > "${prefix}crash-abc"'
@@ -909,7 +909,7 @@ def test_collect_crashes_names_saved_target_and_crash_for_both_engines(tmp_path)
 
 
 def test_afl_build_source_keeps_the_binary_and_names_it_in_replay_commands(tmp_path, monkeypatch):
-    def fake_build(spec, source_path, work_dir, env, log_stream):
+    def fake_build(spec, source_path, work_dir, env, log_stream, cancel_event):
         binary = work_dir / "build" / f"{spec.name}_target"
         binary.parent.mkdir(parents=True, exist_ok=True)
         return _exe(binary, "#!/bin/sh\nexit 0\n")
@@ -1875,7 +1875,7 @@ def test_a_stop_during_the_seed_check_is_a_clean_end(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("stopped", [True, False])
 def test_the_seed_check_keeps_the_binary_it_built(tmp_path, monkeypatch, stopped):
-    def build(spec, source_path, work_dir, env, log_stream):
+    def build(spec, source_path, work_dir, env, log_stream, cancel_event):
         binary = work_dir / "libfuzzer_target"
         _exe(binary, "#!/bin/bash\nkill -SEGV $$\n")
         return binary
@@ -1942,6 +1942,42 @@ def test_minimise_names_its_option_when_the_time_is_up(tmp_path, monkeypatch):
                                  raw_dir=tmp_path / "raw", normalized_dir=tmp_path / "norm",
                                  report_dir=tmp_path / "rep", log_stream=log_stream)
     assert caught.value.code == "AFL_CMIN_FAILED" and "in 1 seconds" in str(caught.value) and "--timeout SECONDS" in str(caught.value)
+
+
+def test_a_stopped_replay_ends_the_input_that_runs_and_keeps_the_others(tmp_path):
+    target, cases = tmp_path / "target", tmp_path / "cases"
+    _exe(target, '#!/bin/bash\n[[ $1 == *slow ]] && exec sleep 60\nexit 0\n')
+    cases.mkdir()
+    for name in ("a-fast", "b-slow", "c-fast"):
+        (cases / name).write_bytes(b"x")
+    cancel = threading.Event()
+    timer = threading.Timer(2.0, cancel.set)
+    timer.start()
+    began = time.monotonic()
+    with (tmp_path / "log").open("w", encoding="utf-8") as log_stream:
+        result, _ = qa_tools.replay_cases(
+            target, cases, timeout_seconds=qa_tools.TIMEOUT_LIMIT_SECONDS, raw_dir=tmp_path / "raw",
+            evidence_dir=tmp_path / "ev", normalized_dir=tmp_path / "norm", report_dir=tmp_path / "rep",
+            log_stream=log_stream, cancel_event=cancel)
+    timer.join()
+    assert time.monotonic() - began < 20
+    assert result["cancelled"] is True and [item["input"] for item in result["results"]] == ["a-fast"]
+
+
+def test_a_stopped_compile_ends(tmp_path, monkeypatch):
+    clang = tmp_path / "bin/clang"
+    clang.parent.mkdir()
+    _exe(clang, "#!/bin/bash\nexec sleep 60\n")
+    source = tmp_path / "x.c"
+    source.write_text("int a;\n")
+    cancel = threading.Event()
+    cancel.set()
+    env = {**os.environ, "PATH": f"{clang.parent}:{os.environ['PATH']}"}
+    monkeypatch.setenv("PATH", env["PATH"])
+    began = time.monotonic()
+    with (tmp_path / "log").open("w", encoding="utf-8") as log_stream, pytest.raises(qa_tools.QAToolError) as caught:
+        qa_tools._build_fuzz_target(qa_tools.get_engine_spec("libfuzzer"), source, tmp_path, env, log_stream, cancel)
+    assert caught.value.code == "CANCELLED" and time.monotonic() - began < 20
 
 
 @pytest.mark.parametrize("engine", ["afl", "libfuzzer"])

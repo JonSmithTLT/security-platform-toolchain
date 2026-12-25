@@ -408,6 +408,10 @@ def _wait_for_end(proc: subprocess.Popen[bytes], timeout: float, waiting: Callab
     return proc.wait(timeout=CORE_DUMP_SECONDS)
 
 
+class RunStopped(Exception):
+    """Raised by the waiting callback of run_bounded when the job was asked to end. It ends the program that runs."""
+
+
 def run_bounded(
     cmd: list[str],
     *,
@@ -1405,6 +1409,7 @@ def _build_fuzz_target(
     work_dir: Path,
     env: dict[str, str],
     log_stream: Any,
+    cancel_event: threading.Event | None = None,
 ) -> Path:
     if source_path.is_symlink() or not source_path.is_file():
         raise QAToolError("SOURCE_MISSING", f"Fuzz source file not found or symlink: {source_path}")
@@ -1432,13 +1437,22 @@ def _build_fuzz_target(
         raise UnsupportedEngineError("ENGINE_UNSUPPORTED", f"Cannot build for engine: {spec.name}")
 
     print(f"--- compile ({spec.name}) ---", file=log_stream, flush=True)
-    rc, timed_out, _ = run_bounded(
-        cmd,
-        cwd=build_dir,
-        env=env,
-        timeout=TIMEOUT_LIMIT_SECONDS,
-        stdout_path=build_log,
-    )
+
+    def stop_when_asked() -> None:
+        if cancel_event is not None and cancel_event.is_set():
+            raise RunStopped
+
+    try:
+        rc, timed_out, _ = run_bounded(
+            cmd,
+            cwd=build_dir,
+            env=env,
+            timeout=TIMEOUT_LIMIT_SECONDS,
+            stdout_path=build_log,
+            waiting=stop_when_asked,
+        )
+    except RunStopped:
+        raise QAToolError("CANCELLED", f"The job was asked to end while it compiled {source_path.name}") from None
     echo_bounded(build_log, log_stream)
     if timed_out or rc != 0 or not binary.is_file():
         raise QAToolError(
@@ -1665,7 +1679,7 @@ def run_fuzz_native(
         if build_source is not None:
             if progress is not None:
                 progress.start(f"Compiling {build_source.name} with {spec.compiler}.")
-            binary = _build_fuzz_target(spec, build_source, work_dir, env, log_stream)
+            binary = _build_fuzz_target(spec, build_source, work_dir, env, log_stream, cancel_event)
             target_label = build_source.name
             built_target = evidence_dir / "target" / binary.name
             # Both paths resolve from results/fuzzing/evidence.
@@ -2852,6 +2866,7 @@ def _replayed_crash(
     target_args: Sequence[str] = (),
     library_dir: Path | None = None,
     max_allocation_mb: int = DEFAULT_MAX_ALLOCATION_MB,
+    cancel_event: threading.Event | None = None,
 ) -> tuple[dict[str, Any], bool, list[str]]:
     """(the reports in the output of a crashed case, whether they explain the signal, gdb's stack if gdb ran)."""
     import crash_report
@@ -2868,7 +2883,7 @@ def _replayed_crash(
         # UBSan can have ended the program at its own report. The log does not say so, but the stack under gdb does.
         debugger = _debugger_backtrace(
             target, case, err_log.with_suffix(".gdb.log"), timeout=timeout, target_args=target_args,
-            library_dir=library_dir, max_allocation_mb=max_allocation_mb,
+            library_dir=library_dir, max_allocation_mb=max_allocation_mb, cancel_event=cancel_event,
         )
         frames = debugger["frames"]
         if crash_report.sanitizer_ended(frames):
@@ -2911,7 +2926,7 @@ def replay_cases(
 
     baseline_path is a crashes.json, crash-triage.json or replay-result.json of an earlier job: a crash is then
     compared with the earlier one of the same input. findings, if given, gets the findings of the crashes.
-    A set cancel_event ends the job after the input that runs then. progress, if given, tells a person what happens, and
+    A set cancel_event ends the job, and the run on the input then, which gives no result. progress, if given, tells a person what happens, and
     heartbeat a program.
     """
     import crash_report  # the qa-protocol image has this file but not that one
@@ -2975,6 +2990,11 @@ def replay_cases(
             heartbeat.emit(state="running", elapsed_seconds=round(elapsed, 2), inputs_done=len(results),
                            inputs_total=len(cases), reproduced_count=crashed)
 
+    def _while_it_runs() -> None:
+        _say_progress()
+        if cancel_event is not None and cancel_event.is_set():
+            raise RunStopped
+
     with tempfile.TemporaryDirectory(prefix="spt-replay-") as tmp:
         work_dir = Path(tmp)
         env = clean_env(
@@ -3008,8 +3028,10 @@ def replay_cases(
                     timeout=timeout_seconds,
                     stdout_path=out_log,
                     stderr_path=err_log,
-                    waiting=_say_progress,
+                    waiting=_while_it_runs,
                 )
+            except RunStopped:
+                break
             except OSError as exc:
                 entry = {
                     "input": rel_name,
@@ -3065,7 +3087,7 @@ def replay_cases(
                 shutil.copyfile(case, evidence_dir / f"{idx:04d}-{safe_filename(case.name)}")
                 crash, explained, frames = _replayed_crash(
                     target_path, case, sig, program, out_log, err_log, timeout=timeout_seconds, target_args=target_args,
-                    library_dir=library_dir, max_allocation_mb=max_allocation_mb,
+                    library_dir=library_dir, max_allocation_mb=max_allocation_mb, cancel_event=cancel_event,
                 )
                 if crash["limitation"]:
                     print(f"WARNING: {rel_name}: {crash['limitation']}", file=log_stream, flush=True)

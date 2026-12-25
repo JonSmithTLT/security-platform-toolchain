@@ -43,7 +43,7 @@ python3.11 tests/containers/qualify_native_build.py --engine "$engine" --skip-pr
 ```
 
 The last command checks [build mode](native-build.md). From `qualify_native.py`,
-expect thirty-nine cases to pass with a read-only source directory (mode 0555).
+expect forty cases to pass with a read-only source directory (mode 0555).
 The first two cases compile both C and C++ and execute
 the arithmetic and instrumentation checks. The second case also checks
 that both GCC sanitizer libraries are loaded into the running program.
@@ -358,6 +358,8 @@ presets, run [its checks](#check-the-image).
   limit the job exits 1 with `completeness="partial"`, and its message names the
   option. What the tools found until then stays in the outputs. `cppcheck_files`
   and `clang_tidy_files` in `analysis` count the files that they finished.
+- Ctrl+C or `docker stop` ends a job of any kind early. It exits 130 or 143, and
+  its message says so. A stopped analysis keeps what it found, as at the limit.
 - `clang-tidy` runs once for each file. A problem in a header that several files
   include is reported once.
 - `analyze-source` reads the project in place, so that each file gets its own
