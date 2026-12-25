@@ -276,9 +276,9 @@ def test_the_edges_of_all_processes_are_counted_once(tmp_path):
 
 def test_a_campaign_whose_processes_all_ended_has_no_speed(tmp_path):
     workers = workers_of(tmp_path, "", "")
+    numbers = fuzz_cores.AflNumbers(tmp_path / "out", workers)
     for worker in workers:
         write(tmp_path, {f"out/{worker.name}/fuzzer_stats": "execs_done : 500\nexecs_ps_last_min : 50.00\n"})
-    numbers = fuzz_cores.AflNumbers(tmp_path / "out", workers)
     speeds = []
     for running in ((True, True), (False, True), (False, False)):
         for worker, runs in zip(workers, running):
