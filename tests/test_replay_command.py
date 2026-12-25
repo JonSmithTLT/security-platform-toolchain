@@ -44,14 +44,14 @@ def test_the_command_has_the_folders_of_the_host():
         "docker", "run", "--rm", "-t", "--network", "none", "--user", "$(id -u):$(id -g)", "-e", "JOB_ID=n1-replay",
         "-v", "/home/me/tiff:/workspace:ro", "-v", "/home/me/tiff/fuzz/n1:/fuzzed:ro",
         "-v", "/home/me/tiff/fuzz/n1-replay:/artifacts", replay_command.IMAGE, "replay", "--package", "/workspace/pkg",
-        "--target-arg=-D", "--cases", "/fuzzed/results/fuzzing/evidence/crashes"]
+        "--target-arg=-D", "--settings=none", "--cases", "/fuzzed/results/fuzzing/evidence/crashes"]
     assert lines[-1] == "```" and "FOLDER_AT" not in "\n".join(lines)
 
 
 def test_a_target_that_the_job_compiled_comes_from_its_output():
-    _made, run = _command(_lines(target=Path("/artifacts/results/fuzzing/evidence/target/app"), target_args=[], max_allocation_mb=64))
+    _made, run = _command(_lines(target=Path("/artifacts/results/fuzzing/evidence/target/app"), target_args=[], max_allocation_mb=64, timeout="2m"))
     assert run[run.index("replay") + 1:] == [
-        "--target", "/fuzzed/results/fuzzing/evidence/target/app", "--max-allocation-mb=64",
+        "--target", "/fuzzed/results/fuzzing/evidence/target/app", "--max-allocation-mb=64", "--timeout=2m",
         "--cases", "/fuzzed/results/fuzzing/evidence/crashes"]
     assert not any(word.endswith(":/workspace:ro") for word in run)
 
@@ -109,7 +109,12 @@ def test_the_values_of_variables_are_not_printed(line, shown, hidden):
 
 def _args(tmp_path, **options):
     return argparse.Namespace(**{**qa_protocol_target.TARGET_DEFAULTS, "fuzzer_image": "spt/fuzzer:1", "artifacts_dir": tmp_path / "my run",
-                                 "state_dir": None, **options})
+                                 "state_dir": None, "settings_path": None, **options})
+
+
+def test_a_protocol_replay_names_the_settings_of_the_run(tmp_path):
+    text = qa_protocol_target.replay_text(_args(tmp_path, settings_path=tmp_path / "spt.toml"), "m1", ["broker:2"])
+    assert f"--settings {tmp_path / 'spt.toml'}" in text
 
 
 def test_a_protocol_replay_has_the_options_of_the_run(tmp_path):

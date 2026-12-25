@@ -38,6 +38,7 @@ def options(home, **changes):
     return SimpleNamespace(**dict(dict(projects=str(home.parent / "code"), image="site/image:1", source_port=8801,
                                        ghidra=None, ghidra_image=None, ghidra_port=8802,
                                        search_port=8803, exports=str(home.parent / "code"), documents=str(home.parent / "code"),
+                                       source_memory_mb=None, search_memory_mb=None, ghidra_heap_mb=None,
                                        new_token=False), **changes))
 
 
@@ -68,6 +69,24 @@ def test_the_token_is_private_and_kept_until_a_new_one_is_asked_for(home):
     assert set(re.findall(r"\$\{(\w+)", compose)) | {"COMPOSE_PROFILES"} == names
 
 
+def test_the_memory_of_the_servers_can_be_set_and_is_kept(home):
+    def limits():
+        return dict(re.findall(r"^SPT_(\w+_MB)='(\d+)'$", (home / ".env").read_text(), re.MULTILINE))
+
+    setup.configure(home, options(home))
+    usual = {"SOURCE_MEMORY_MB": "8192", "SEARCH_MEMORY_MB": "3072", "GHIDRA_HEAP_MB": "3072", "GHIDRA_MEMORY_MB": "7168"}
+    assert limits() == usual
+    assert set(re.findall(r"\{SPT_(\w+_MB):-(\d+)\}", (home / "compose.yml").read_text())) == set(usual.items())
+    setup.configure(home, options(home, ghidra_heap_mb=12288, search_memory_mb=6000))
+    changed = usual | {"GHIDRA_HEAP_MB": "12288", "GHIDRA_MEMORY_MB": "16384", "SEARCH_MEMORY_MB": "6000"}
+    assert limits() == changed
+    setup.configure(home, options(home))  # such as when spt init runs again
+    assert limits() == changed
+    with pytest.raises(setup.Failure, match="--ghidra-heap-mb must be from 512 to 32768, not 40000"):
+        setup.configure(home, options(home, ghidra_heap_mb=40000))
+    assert limits() == changed
+
+
 def test_the_check_of_the_ghidra_server_sets_what_the_compose_file_needs():
     # Compose reads the whole file, also to start one server.
     script = (ROOT / ".github/ci/qualify-reader-server.sh").read_text()
@@ -78,17 +97,9 @@ def test_the_check_of_the_ghidra_server_sets_what_the_compose_file_needs():
 def test_the_ghidra_server_is_set_up_only_when_asked_for(home, tmp_path, monkeypatch, capsys):
     setup.configure(home, options(home))
     assert "COMPOSE_PROFILES=''\n" in (home / ".env").read_text()
-    folder = tmp_path / "ghidra"
-    folder.mkdir()
-    (folder / "server.json").write_text("{}")
-    with pytest.raises(setup.Failure, match="has no password"):
-        setup.configure(home, options(home, ghidra=str(folder), ghidra_image="site/reader:1"))
-    (folder / "password").write_text("x")
-    with pytest.raises(setup.Failure, match="--ghidra-image"):
-        setup.configure(home, options(home, ghidra=str(folder)))
-    setup.configure(home, options(home, ghidra=str(folder), ghidra_image="site/reader:1", ghidra_port=8812))
+    setup.configure(home, options(home, ghidra="spt-ghidra-1234", ghidra_image="site/reader:1", ghidra_port=8812))
     text = (home / ".env").read_text()
-    assert (f"SPT_GHIDRA_IMAGE='site/reader:1'\nSPT_GHIDRA_PORT='8812'\nSPT_GHIDRA_SETTINGS='{folder}'\n"
+    assert (f"SPT_GHIDRA_IMAGE='site/reader:1'\nSPT_GHIDRA_PORT='8812'\nSPT_GHIDRA_LOGIN='spt-ghidra-1234'\n"
             "COMPOSE_PROFILES='ghidra'\n") in text
     seen = []
     monkeypatch.setattr(setup.subprocess, "run",
@@ -100,11 +111,140 @@ def test_the_ghidra_server_is_set_up_only_when_asked_for(home, tmp_path, monkeyp
     setup.start(home, {})
     assert [next(word for word in ("ps", "rm", "up") if word in command) for command in seen[1:]] == ["ps", "rm", "up"]
     assert "Its entries in Codex and Claude Code are still there." in capsys.readouterr().out
-    # The reader takes no links.
-    (folder / "password").rename(folder / "real")
-    (folder / "password").symlink_to("real")
-    with pytest.raises(setup.Failure, match="password in .* must be a file"):
-        setup.configure(home, options(home, ghidra=str(folder), ghidra_image="site/reader:1"))
+
+
+def test_the_ghidra_login_is_stored_once_and_asked_for_only_in_a_terminal(home, tmp_path, monkeypatch, capsys):
+    login, calls = setup.ghidra_login, []
+    monkeypatch.setattr(login, "storage", lambda: "spt-ghidra-1234")
+    monkeypatch.setattr(login, "before", lambda *_: "stored" in calls)
+    monkeypatch.setattr(login, "protect", lambda: None)
+    monkeypatch.setattr(login, "take_over", lambda folder, *rest: calls.append((folder, *rest)))
+    monkeypatch.setattr(login, "ask_until_it_works", lambda *_: "stored" in calls)
+    monkeypatch.setattr(setup.subprocess, "run", lambda command, **_: subprocess.CompletedProcess(command, 0, ""))
+    monkeypatch.setattr(setup.sys, "stdin", SimpleNamespace(isatty=lambda: False))
+    with pytest.raises(setup.Failure, match="--ghidra-image"):
+        setup.ghidra_storage(options(home, ghidra=True))
+    chosen = options(home, ghidra=True, ghidra_image="site/reader:1")
+    with pytest.raises(setup.Failure, match="ghidra_login.py --image site/reader:1"):
+        setup.ghidra_storage(chosen)
+    monkeypatch.setattr(setup.sys, "stdin", SimpleNamespace(isatty=lambda: True))
+    # Leaving it out does not stop the other servers.
+    assert setup.ghidra_storage(chosen) is None and "left out" in capsys.readouterr().out
+    folder = options(home, ghidra=str(tmp_path), ghidra_image="site/reader:1")
+    assert setup.ghidra_storage(folder) == "spt-ghidra-1234"
+    assert calls == [(tmp_path, "site/reader:1", "spt-ghidra-1234", 1234)]
+    calls.append("stored")
+    assert setup.ghidra_storage(chosen) == "spt-ghidra-1234"
+
+
+@pytest.fixture
+def token(tmp_path, monkeypatch):
+    """A token that other users can get to, and a Docker that gives containers the usual user numbers."""
+    path = tmp_path / "token"
+    path.write_text("example")
+    path.chmod(0o644)
+    status = setup.Path.stat
+    # The folders above, up to the temporary folder of the machine, are private in some places.
+    monkeypatch.setattr(setup.Path, "stat", lambda self, **options: status(self, **options) if self.is_relative_to(tmp_path)
+                        else SimpleNamespace(st_mode=0o755))
+    tmp_path.chmod(0o755)
+    docker_says(monkeypatch, "[name=seccomp,profile=builtin name=cgroupns]")
+    return path
+
+
+def docker_says(monkeypatch, options, code=0):
+    monkeypatch.setattr(setup.subprocess, "run", lambda command, **_: subprocess.CompletedProcess(command, code, options))
+
+
+def mode(path):
+    return stat.S_IMODE(path.lstat().st_mode)
+
+
+@pytest.mark.parametrize("folder, file, told", [
+    (0o755, 0o644, True), (0o750, 0o640, True), (0o700, 0o644, False), (0o710, 0o604, True), (0o755, 0o600, False)])
+def test_a_token_that_was_opened_is_closed(token, folder, file, told):
+    token.parent.chmod(folder)
+    token.chmod(file)
+    assert setup.close(token) == told
+    # The folder can be one that a team shares, so it stays as it was.
+    assert mode(token) == 0o600 and mode(token.parent) == folder and token.read_text() == "example"
+
+
+@pytest.mark.parametrize("options, code", [("[name=userns]", 0), ("", 1)])
+def test_a_token_that_a_container_may_need_open_is_left_alone(token, monkeypatch, options, code):
+    docker_says(monkeypatch, options, code)
+    assert not setup.close(token) and mode(token) == 0o644
+
+
+def test_a_token_of_somebody_else_or_behind_a_link_is_left_alone(token, tmp_path, monkeypatch):
+    (tmp_path / "link").symlink_to(token)
+    assert not setup.close(tmp_path / "link") and not setup.close(tmp_path / "missing")
+    monkeypatch.setattr(setup.os, "getuid", lambda: token.lstat().st_uid + 1)
+    assert not setup.close(token) and mode(token) == 0o644
+
+
+def test_a_folder_that_refuses_or_ignores_permissions_does_not_stop_the_setup(token, monkeypatch):
+    def refuse(self, mode):
+        raise PermissionError
+    for chmod in (refuse, lambda self, mode: None):
+        monkeypatch.setattr(setup.Path, "chmod", chmod)
+        assert not setup.close(token)
+
+
+@pytest.mark.parametrize("name", ["token", "headers.json"])
+def test_a_setup_closes_the_token_says_so_and_keeps_it(token, home, monkeypatch, capsys, name):
+    run = ["--projects", str(home.parent / "code"), "--home", str(home), "--no-clients"]
+    monkeypatch.setattr(setup.shutil, "which", lambda name: name)
+    assert setup.main(run) == 0 and "--new-token" not in capsys.readouterr().out
+    before = (home / "token").read_text()
+    home.chmod(0o755)
+    (home / name).chmod(0o644)
+    # Said also when the setup then fails, because the next one finds the file closed.
+    write = setup.write
+    monkeypatch.setattr(setup, "write", lambda *_: 1 / 0)
+    with pytest.raises(ZeroDivisionError):
+        setup.main(run)
+    assert "--new-token" in capsys.readouterr().out and mode(home / name) == 0o600
+    monkeypatch.setattr(setup, "write", write)
+    # A client on Windows has a copy, so the setup never changes the token by itself.
+    assert setup.main(run) == 0 and (home / "token").read_text() == before
+    assert setup.main([*run, "--new-token"]) == 0 and "may have been" not in capsys.readouterr().out
+    assert (home / "token").read_text() != before
+
+
+def test_a_readable_password_is_not_forgotten_when_a_setup_stops(home, tmp_path):
+    assert setup.old_login(home) is None
+    setup.old_login(home, tmp_path / "old", 1234)
+    assert setup.old_login(home) == (tmp_path / "old", 1234)
+    assert stat.S_IMODE((home / "old-login.json").stat().st_mode) == 0o600
+    # From the settings of a version that used the folder itself.
+    (home / "old-login.json").unlink()
+    (home / ".env").write_text("SPT_GHIDRA_SETTINGS='/ghidra'\n")
+    assert setup.old_login(home) == (Path("/ghidra"), False)
+    (home / "old-login.json").unlink()
+    (home / ".env").write_text(f"SPT_GHIDRA_SETTINGS='{home}'\n")
+    assert setup.old_login(home) is None
+
+
+@pytest.mark.parametrize("change, reminded", [
+    (None, False),                                            # Checked, told once, and kept by choice.
+    ("another server still reads it", True),
+    ("the password was changed after the check", True)])
+def test_the_setup_reminds_of_a_readable_password_until_it_is_dealt_with(home, tmp_path, monkeypatch, capsys, change, reminded):
+    folder = tmp_path / "old"
+    folder.mkdir()
+    (folder / "password").write_text("example")
+    monkeypatch.setattr(setup.shutil, "which", lambda name: name)
+    monkeypatch.setattr(setup, "ghidra_storage", lambda args: "spt-ghidra-1234")
+    monkeypatch.setattr(setup, "start", lambda *_: None)
+    monkeypatch.setattr(setup.ghidra_login, "served_from", lambda _: change == "another server still reads it")
+    monkeypatch.setattr(setup.sys, "stdin", SimpleNamespace(isatty=lambda: False))
+    setup.old_login(home, folder, 1 if change and "changed" in change else setup.ghidra_login.changed(folder))
+    run = ["--projects", str(home.parent / "code"), "--home", str(home), "--no-clients", "--ghidra", "--ghidra-image", "a:1"]
+    assert setup.main(run) == 0
+    assert str(folder) in capsys.readouterr().out and (folder / "password").is_file()
+    assert setup.main(run) == 0
+    assert (str(folder) in capsys.readouterr().out) == reminded
 
 
 def test_two_people_on_one_machine_get_their_own_servers(home, tmp_path):

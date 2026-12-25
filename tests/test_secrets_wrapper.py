@@ -450,3 +450,17 @@ def test_no_temporary_folder_is_not_a_clean_result(scan, tmp_path):
     assert proc.returncode == 20 and calls == []
     smoke.expect(job, status="error")
     assert "cannot create a temporary folder" in job["reason"]
+
+
+def test_a_stop_while_the_report_is_written_leaves_no_clean_report(scan, tmp_path):
+    # The stand-in writes the real report and then stops the wrapper, once.
+    emit, first = tmp_path / "fake-bin/emit-job-report", tmp_path / "first"
+    emit.write_text(f"""#!/bin/bash
+"{tmp_path}/runtime/emit-job-report" "$@" || exit 1
+[[ -e "{first}" ]] || {{ touch "{first}"; kill -TERM $PPID; }}
+""", encoding="utf-8")
+    emit.chmod(0o700)
+    proc, job, _ = scan()
+    assert first.exists() and proc.returncode == 20
+    smoke.expect(job, status="error", reason="the wrapper was stopped")
+    assert not list((scan.out / "results").rglob("gitleaks.json"))

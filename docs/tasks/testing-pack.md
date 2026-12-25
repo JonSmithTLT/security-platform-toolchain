@@ -127,9 +127,9 @@ For the agent servers, one command is enough once the images are loaded:
 python3.12 ~/spt/mcp-servers/setup.py --projects ~/code
 ```
 
-To let agents also research programs on your Ghidra Server, add `--ghidra` with
-your settings folder, as `docs/tasks/mcp-servers.md` explains, and
+To let agents also research programs on your Ghidra Server, add `--ghidra` and
 `--ghidra-image registry.internal/security-platform/spt-ghidra-reader:latest`.
+The setup then asks for the login, as `docs/tasks/mcp-servers.md` explains.
 
 The command connects the agents that are installed on the same system. If SPT is in WSL
 and Claude Code or Codex is on Windows, connect them on the Windows side, as

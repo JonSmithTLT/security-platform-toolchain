@@ -1474,3 +1474,77 @@ qa_tools.write_json_atomic(beats, {({**beat, "state": "completed"})!r})
     dashboard, _, after = rest.partition("\x1b[?1049l")
     assert "RUNNING" in dashboard and f"{APP}, port 9000" in dashboard and qa_tools.dashboard is None
     assert "# The summary" in after and "A line ?[2J of" in after and "0:05 of" not in shown
+
+
+@pytest.fixture
+def started(monkeypatch):
+    """What main() would start, without an engine."""
+    calls = []
+    monkeypatch.setattr(qpt, "run", lambda args, words, line: calls.append((args, words)) or 0)
+    return calls
+
+
+def test_the_settings_of_the_project_reach_the_target_and_the_fuzzer(tmp_path, started, capsys):
+    (tmp_path / "spt.toml").write_text(
+        '[protocol]\ntimeout = "3d"\nrecord = "off"\n[protocol-target]\ntarget-ready-seconds = "5m"\ntarget-memory-mb = 2048\n')
+    common = ["run", "--fuzzer-image", "x", "--artifacts-dir", str(tmp_path / "out")]
+    workspace = ["--workspace", str(tmp_path)]
+    assert qpt.main([*common, *workspace, "--target-memory-mb", "7", "--port", "9", "--record", "on", "--", "docker", "run", "y"]) == 0
+    args, words = started.pop()
+    assert (args.target_ready_seconds, args.target_memory_mb) == (300, 7)
+    assert words == ["--settings=none", "--timeout=3d", "--record=off", "--port", "9", "--record", "on"]
+    parsed = qpt.qa_protocol.parser_and_settings()[0].parse_args(["run", *words])
+    assert (parsed.timeout, parsed.record) == (259200, "on")
+    said = capsys.readouterr().err
+    assert "target-ready-seconds 5m. The command line replaces target-memory-mb." in said
+    assert "timeout 3d. The command line replaces record." in said
+    # Without --workspace there is no project, and an image from before the settings gets no new option.
+    assert qpt.main([*common, "--port", "9", "--", "docker", "run", "y"]) == 0
+    args, words = started.pop()
+    assert args.target_ready_seconds == 60 and words == ["--port", "9"]
+    # The fuzzer sees the folder too, and must not take the file from there.
+    assert qpt.main([*common, *workspace, "--settings", "none", "--port", "9", "--", "docker", "run", "y"]) == 0
+    args, words = started.pop()
+    assert args.target_ready_seconds == 60 and words == ["--settings=none", "--port", "9"]
+
+
+def test_a_file_in_another_workspace_of_the_host_does_not_count(tmp_path, monkeypatch):
+    (tmp_path / "spt.toml").write_text('[protocol]\ntimeout = "1h"\n')
+    monkeypatch.setenv("WORKSPACE", str(tmp_path))
+    monkeypatch.setenv("JOB_ID", "j1")
+
+    class Seen(Exception):
+        pass
+
+    def runner(args, fuzzer, words):
+        raise Seen(fuzzer.timeout, words)
+
+    monkeypatch.setattr(qpt, "Runner", runner)
+    with pytest.raises(Seen) as seen:
+        qpt.main(["run", "--fuzzer-image", "x", "--artifacts-dir", str(tmp_path / "out"), "--port", "9", "--", "docker", "run", "y"])
+    assert seen.value.args == (0, ["--port", "9"])
+
+
+def test_a_replay_takes_the_settings_that_it_is_given(tmp_path, started, capsys):
+    path = tmp_path / "spt.toml"
+    path.write_text('[protocol]\ntimeout = "3d"\n[protocol-replay]\nattempts = 9\ntimeout = "2h"\n')
+    common = ["replay", "--from-job", str(tmp_path), "--fuzzer-image", "x", "--artifacts-dir", str(tmp_path / "out")]
+    assert qpt.main([*common, "--settings", str(path), "--attempts", "4", "--", "docker", "run", "y"]) == 0
+    args, words = started.pop()
+    assert words == ["--attempts=9", "--timeout=2h", "--attempts", "4"]
+    seen = ["--port", "9", "--protocol", "p", "--from-job", "x", "--target-container", "y"]
+    parsed = qpt.qa_protocol.parser_and_settings()[0].parse_args(["replay", *seen, *words])
+    assert (parsed.attempts, parsed.timeout) == (4, 7200)
+    assert "attempts 9" not in (said := capsys.readouterr().err) and "timeout 2h. The command line replaces attempts." in said
+    for extra in ([], ["--settings", "none"]):
+        assert qpt.main([*common, *extra, "--", "docker", "run", "y"]) == 0 and started.pop()[1] == []
+    with pytest.raises(SystemExit) as stopped:
+        qpt.main([*common, "--settings", str(tmp_path / "gone.toml"), "--", "docker", "run", "y"])
+    assert stopped.value.code == 2 and started == [] and "there is no settings file" in capsys.readouterr().err
+
+
+def test_a_mistake_in_the_settings_starts_no_target(tmp_path, started, capsys):
+    (tmp_path / "spt.toml").write_text('[protocol]\ntimeuot = "3d"\n')
+    with pytest.raises(SystemExit) as stopped:
+        qpt.main(["run", "--fuzzer-image", "x", "--artifacts-dir", str(tmp_path / "out"), "--workspace", str(tmp_path), "--", "docker"])
+    assert stopped.value.code == 2 and started == [] and "Did you mean timeout?" in capsys.readouterr().err

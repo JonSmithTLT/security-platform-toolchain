@@ -55,9 +55,12 @@ def host_folder(mount: Mount, mounts: Sequence[Mount]) -> str:
 
 def lines(
     *, job_id: str, artifacts: Path, target: Path, package: Path | None, target_args: Sequence[str],
-    max_allocation_mb: int | None, mounts: Sequence[Mount] | None = None,
+    max_allocation_mb: int | None, timeout: str | int | None = None, mounts: Sequence[Mount] | None = None,
 ) -> list[str]:
-    """The part of a summary that says how to replay the crashes. max_allocation_mb is None for the default limit."""
+    """The part of a summary that says how to replay the crashes. max_allocation_mb is None for the default limit.
+
+    timeout is the one for each input in spt.toml, which the replay itself can't see.
+    """
     if mounts is None:
         try:
             mounts = read_mounts(MOUNTINFO.read_text(encoding="utf-8", errors="surrogateescape"))
@@ -67,7 +70,8 @@ def lines(
     if output is None or output.place != str(artifacts):
         return []  # not the container that the guide starts, so there is no such command
     program = package or target
-    folders, options = [], []
+    folders = []
+    options = [f"--target-arg={arg}" for arg in target_args]
     if program.is_relative_to(artifacts):  # the job compiled it
         program = Path(FUZZED) / program.relative_to(artifacts)
     else:
@@ -79,9 +83,12 @@ def lines(
     # Without its own quotes a placeholder would be a name with a dash for the shell, which is fine too.
     volumes = [f"-v {shlex.quote(f'{folder or placeholder}:{place}')}" for folder, placeholder, place in folders]
     replayed = folders[-1][0] or folders[-1][1]
-    options = [f"--target-arg={arg}" for arg in target_args]
     if max_allocation_mb is not None:
         options.append(f"--max-allocation-mb={max_allocation_mb}")
+    if program == (package or target):  # it sees the project, whose spt.toml can have other limits than this campaign
+        options.append("--settings=none")
+    if timeout is not None:
+        options.append(f"--timeout={timeout}")
     command = [
         f"mkdir -p {shlex.quote(replayed)}",
         'docker run --rm -t --network none --user "$(id -u):$(id -g)" \\',

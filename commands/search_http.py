@@ -155,7 +155,7 @@ class Service:
                     arguments = None
                 reply = await self.call(name, arguments)
                 code = (reply["error"] or {}).get("code")
-                status = {None: 200, "SEARCH_BUSY": 503, "INDEX_UNAVAILABLE": 503, "INDEX_UPGRADING": 503, "INDEX_BUSY": 503, "SEARCH_FAILED": 500, "SEARCH_TIMEOUT": 504,
+                status = {None: 200, "SEARCH_BUSY": 503, "INDEX_UNAVAILABLE": 503, "INDEX_FULL": 503, "JOBS_UNAVAILABLE": 503, "INDEX_UPGRADING": 503, "INDEX_BUSY": 503, "SEARCH_FAILED": 500, "SEARCH_TIMEOUT": 504,
                           "COLLECTION_UNKNOWN": 404, "EVIDENCE_UNKNOWN": 404, "EXPORT_UNKNOWN": 404, "JOB_UNKNOWN": 404}
                 return status.get(code, 400), reply
             return answer

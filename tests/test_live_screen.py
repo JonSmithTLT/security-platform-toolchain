@@ -310,6 +310,7 @@ qa_tools.say("The summary")
     assert "live True" in before and "every 1.0" in before and "Fuzzing app-fuzz" in before
     assert same and after.replace("\r", "").endswith("says something\nThe summary\n")
     assert shown.count("\x1b[?25l") == shown.count("\x1b[?25h") == 1
+    assert before.endswith("\x1b[22;2t\x1b]2;SPT · Fuzzer\x07") and "\x1b[23;2t" in after  # the name of the window, and its old one
     final = last_screen(shown)
     assert "NEW CRASH" in final and "1 new crash " in final and re.search(r"Runs +3,000 ", final) and "The target ?[31m says" in final
     # The files are written as often as without it: at the start, not each second, and at the end.
@@ -400,7 +401,7 @@ os.write(2, b"END")
 os._exit(0)
 '''
     shown, _ = in_terminal(script, str(tmp_path), after="ready")
-    assert "STARTING" in shown and shown.partition("SHELL")[2] == "\x1b[?25h\x1b[?1049lEND"
+    assert "STARTING" in shown and shown.partition("SHELL")[2] == "\x1b[?25h\x1b[?1049l\x1b[23;2tEND"
 
 
 def test_the_shell_gets_the_terminal_from_a_job_that_was_sent_to_the_background_early(tmp_path):

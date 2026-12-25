@@ -229,6 +229,7 @@ class Dashboard:
 
     def __init__(self, title: str, engine: str, planned: float | None, protocol: bool, every: float = 0.0) -> None:
         self.title, self.engine, self.planned, self.protocol = plain(title), plain(engine), planned or None, protocol
+        self.name = "Protocol Fuzzer" if protocol else "Fuzzer"  # also of the window or tab
         # The names of the two counts that matter most in a heartbeat.
         self.work, self.find = ("test_case_count", "failure_count") if protocol else ("exec_count", "crash_count")
         # A fuzzer that sends its numbers less often is not silent for that.
@@ -487,7 +488,7 @@ class Dashboard:
         clock = [fitted(self.clock(wide), wide)]
         rest -= len(band) + 1
         dot = terminal_ui.sign("dot", sys.stderr)
-        name = f" SPT fuzzing {dot} {self.title}"
+        name = f" SPT {dot} {self.name} {dot} {self.title}"
         head = [fitted([(terminal_ui.cut(name, wide - len(self.engine) - 2, sys.stderr).ljust(wide - len(self.engine) - 1), "bold"),
                         (self.engine, "dim")], wide)] if rest >= 6 else []
         rest -= len(head)
@@ -545,6 +546,7 @@ class LiveProgress(qa_tools.Progress):
         self.whole_at = 0.0  # when all of it was last drawn
         self.kept: list[str] = []  # the lines that the terminal gets at the end
         self.keyboard: list[Any] | None = None  # how it was
+        self.window: Any = None  # the name of the terminal's window, while the dashboard is there
         self.table = False  # whether it gave up, and the table goes on
         self.drawn_at = 0.0
 
@@ -592,6 +594,7 @@ class LiveProgress(qa_tools.Progress):
             self.board.tell(text)
 
     def _begin(self) -> None:
+        assert self.board is not None
         with contextlib.suppress(OSError, ValueError, termios.error):
             # What is typed would show up in the dashboard. Ctrl+C still works, but Ctrl+Z would leave the shell in here.
             terminal = sys.stderr.fileno()
@@ -601,6 +604,9 @@ class LiveProgress(qa_tools.Progress):
             termios.tcsetattr(terminal, termios.TCSADRAIN, quiet)
             self.keyboard = before
         qa_tools.dashboard = self
+        self.window = terminal_ui.window(self.board.name, sys.stderr)
+        with contextlib.suppress(OSError, ValueError):
+            self.window.__enter__()
         atexit.register(self.close)
         self._write("\x1b[?1049h\x1b[?25l")  # the other screen of the terminal, without a cursor
         self.thread = threading.Thread(target=self._run, daemon=True)
@@ -665,6 +671,8 @@ class LiveProgress(qa_tools.Progress):
             return
         qa_tools.dashboard = None
         self._write("\x1b[?25h\x1b[?1049l")
+        with contextlib.suppress(OSError, ValueError):
+            self.window.__exit__(None, None, None)
         if self.keyboard is not None and in_front():  # from the background, this would stop the job
             with contextlib.suppress(OSError, ValueError, termios.error):
                 termios.tcflush(sys.stderr.fileno(), termios.TCIFLUSH)

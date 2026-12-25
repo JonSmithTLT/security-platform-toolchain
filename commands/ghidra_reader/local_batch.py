@@ -17,6 +17,8 @@ from pathlib import Path
 
 from jsonschema import Draft7Validator, FormatChecker
 
+from commands import spt_settings
+
 from . import batch, local_mcp, profile, runtime
 
 
@@ -39,8 +41,9 @@ def _add_common_args(parser) -> None:
     parser.add_argument("file", type=Path, help="local binary file to analyze")
     parser.add_argument("--output", type=Path, required=True, help="output directory for reports and logs")
     parser.add_argument("--max-file-mib", type=int, default=128, help="maximum binary size in MiB (1-1024)")
-    parser.add_argument("--timeout-seconds", type=int, default=MAX_SECONDS,
-                        help=f"per-file analysis timeout (10-{MAX_SECONDS}, default {MAX_SECONDS}, 14 days)")
+    parser.add_argument("--timeout", "--timeout-seconds", dest="timeout_seconds", metavar="TIME",
+                        type=spt_settings.seconds, default=MAX_SECONDS,
+                        help="time limit for the analysis, such as 90m or 12h, 10s to 14d (default 14d)")
     parser.add_argument("--max-cpu", type=int, default=2, help="Ghidra max CPU count (1-16)")
     parser.add_argument("--no-analysis", action="store_true", help="skip automatic analysis")
     parser.add_argument("--project-dir", type=Path, default=None, help="existing local directory for persistent project")
@@ -352,7 +355,7 @@ def _run_headless(
     if not (1 <= max_file_mib <= 1024):
         raise batch.BatchError("--max-file-mib must be between 1 and 1024")
     if not (10 <= timeout_seconds <= MAX_SECONDS):
-        raise batch.BatchError(f"--timeout-seconds must be between 10 and {MAX_SECONDS}")
+        raise batch.BatchError("--timeout must be between 10s and 14d")
     if not (1 <= max_cpu <= 16):
         raise batch.BatchError("--max-cpu must be between 1 and 16")
     if not PROJECT_NAME_RE.fullmatch(project_name):

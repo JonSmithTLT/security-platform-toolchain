@@ -509,7 +509,7 @@ What changes for `ghidra-exporter`:
 - Name one file. The old image also took a folder and used the first
   executable file in it.
 - The time limit is 14 days, not 120 seconds. Set a shorter one with
-  `--timeout-seconds`. It now also covers your script: the import, the analysis
+  `--timeout`. It now also covers your script: the import, the analysis
   and the script together get an hour more, and then the job stops with an
   error. To end a script that hangs, stop the container.
 - A file over 128 MiB is refused unless you give `--max-file-mib`, up to 1024.
@@ -762,6 +762,17 @@ finish running exports with the old image first.
   `make python-runtime-offline` and `scripts/build_python_runtime.py` are
   gone. See [the offline build](docs/tasks/offline-search-image.md), which
   is written for Docker only.
+
+## The login of a Ghidra Server
+
+SPT now asks for the login and keeps it in Docker's own storage. A folder with
+`server.json`, `password` and `ca.crt` still works for single commands.
+
+| Earlier | Now |
+|---|---|
+| `mcp-servers/setup.py --ghidra FOLDER` used the folder each time | Takes the login over once and offers to delete the plain password. Later, give `--ghidra` without a folder |
+| A password file that other users can read worked | The reader stops with `PASSWORD_EXPOSED`. Run `chmod 700` on the folder, or [let SPT keep the login](docs/tasks/ghidra-server.md#where-the-login-is-kept) |
+| The always-running server used your user and group | It uses your user and the group `60999` |
 
 ## Ghidra reader results
 

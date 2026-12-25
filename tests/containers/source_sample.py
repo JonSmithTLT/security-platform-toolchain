@@ -37,6 +37,30 @@ def git(repo, *args):
     ).stdout.strip()
 
 
+LARGE_FILES, LARGE_CODE = 21_000, 40
+
+
+def large(repo):
+    """Add a commit on a branch of its own that no small reader can hold: over 20,000 files and 40 MiB of C. Return its ID.
+
+    The checkout and its branch stay as they are. The word tally is on line 2 of every hundredth note, and in each C file.
+    """
+    comment = "/*" + "\n   Nothing to see here, only text." * 29_000 + "\n*/\n"
+    out = ["commit refs/heads/large\ncommitter Example <example@example.invalid> 1735689600 +0000\ndata 5\nlarge\n"]
+
+    def add(path, text):
+        out.append(f"M 100644 inline {path}\ndata {len(text)}\n{text}\n")
+
+    for number in range(LARGE_FILES):
+        add(f"notes/{number // 1000:02}/{number:05}.txt", f"note {number}\n" + "tally\n" * (number % 100 == 0))
+    add("code/tally.h", "struct tally { int seen; };\nextern struct tally tally;\n")
+    for number in range(LARGE_CODE):
+        add(f"code/part{number:02}.c", f'#include "tally.h"\n{comment}void part{number}(int on)\n{{\n    if (on > {number})\n'
+                                       "        tally.seen++;\n}\n")
+    subprocess.run(["git", "fast-import", "--quiet"], cwd=repo, input="".join(out), text=True, check=True, timeout=60)
+    return git(repo, "rev-parse", "refs/heads/large")
+
+
 def history(root):
     """Create root/original with two commits on main and root/meter.bundle. Return both commit IDs."""
     original = root / "original"
