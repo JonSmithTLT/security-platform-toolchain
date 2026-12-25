@@ -19,14 +19,21 @@ not meanings.
    folder of its own in there.
 
 That is all. The server looks for finished exports every 15 seconds and indexes
-them one after another. You can delete the export afterwards, because the index
-keeps a copy of every record. An export that is still running, or still being copied, is
+them one after another. An export that is still running, or still being copied, is
 not indexed until it is complete.
+
+Export all kinds of record, which is the default. The index holds functions, data
+types, strings and globals. Keep the export if you can: a new index is made from
+it, and only the export has the memory, the fields of the globals and the
+`derived` files. The search itself does not read it again.
 
 | You export | What the index does |
 |---|---|
 | A later revision of the same program on a Ghidra Server | Replaces the program. Only records that differ are written again. |
 | An earlier revision | Skips it. |
+| The same or a later revision with fewer kinds, such as only strings | Skips it with `EXPORT_NARROWER`, which `collection_status` shows, and keeps what it has. To use it anyway, take the program out with `remove`, then import this export by name with `/v1/import`. |
+| The same revision with more kinds | Replaces the program, also if that export is the older one. |
+| Only memory | Skips it with `EXPORT_NOTHING`. |
 | A local binary that was built again | Adds another program. Its name ends with the first 12 digits of the binary's SHA-256. |
 | A damaged export | Changes nothing and reports the job as failed. It tries again twice, five minutes apart. An export with a part that is missing or too short stays under `unfinished`. |
 
@@ -94,19 +101,26 @@ Every link has `because`, which gives the reasons, and one of three levels in `c
 | `possible` | Something else fits as well, or something speaks against it. Check it before you use it. |
 
 A function without a name also gets the documents that name its likely source.
-Such a link has `through`, and is only as sure as its weakest step.
+Such a link has `through`, and is only as sure as its weakest step. The place of a
+document is the line that names the function, not the heading above it.
+
+If the index has two versions of a project, the one that has more of the program's
+texts comes first. The same function in the other one is one level less sure, and `because` names the better one.
+If two versions have the function in the same form, both stay as sure as they are.
+A repository that has hardly any of the program's texts, and none that the closest one lacks, gives no link
+that rests only on a number or on calls to a library. This needs a program with 20 texts or more, and one
+repository that it comes from. Without that, check such a link yourself.
 
 Links are worked out when you ask, so they always fit what the index holds now.
 They do not prove that a program was built from the commit in the index. If
 the two differ in age, names still match while lines and strings can differ.
 
-How well this works, measured on Redis (450,000 lines) without debug symbols:
-its program has 1,350 functions without a name. 275 of them got a likely source,
-and 263 of those were right. Another 249 have the right function among up to
-three possible ones. The other functions in that program kept their names, which
-helps. In a program without any names only functions with unusual strings or
-numbers get a likely source, about one in eleven on Redis, and 90 of 93 in a
-sample were right.
+How well this works, measured on Redis 7.2.4 without debug symbols: built so that
+it keeps the names of its public functions, 506 functions have no name. 115 of them
+got a likely source, and 98 of those were right. Another 100 have the right function among
+up to three possible ones. In a program without any names, only functions with unusual
+strings or numbers, or next to such a function, get a likely source: 196 of 1,571 on Redis,
+and 178 of those were right. So read a likely source before you rely on it.
 A wrong one is often a function that the compiler built into this one, or one next to it.
 
 ## Use it from a dashboard
@@ -177,7 +191,8 @@ docker compose exec search python3 -m commands.program_search \
   in time are found by name only, and `collection_status` counts them.
 - A function without symbols is called `FUN_...`. Search for its strings,
   constants and calls.
-- Exports can lie up to four folders deep. Links to folders are not followed.
+- Exports can lie up to four folders deep. A deeper one is not found and not
+  reported, but `/v1/import` takes it by name. Links to folders are not followed.
 - An export with a single record of more than 256 MiB is refused.
 - One revision of each server program is kept.
 - One program at a time is indexed. Searches go on meanwhile.

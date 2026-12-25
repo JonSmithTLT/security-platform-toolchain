@@ -403,7 +403,13 @@ def _records_of(out: Path, finding: dict, name: str) -> list[dict]:
     require(evidence["file"] and hashlib.sha256(copy.read_bytes()).hexdigest() == evidence["file_sha256"],
             f"{name}: the evidence file does not match its SHA-256: {evidence}")
     first, last = evidence["records"]
-    case = [item for item in _read_spr(copy) if first <= item["seq"] <= last]
+    records: dict[int, dict] = {}
+    for item in _read_spr(copy):
+        # A target can die between two cases. The end then refers to the case before the failing one and to all that
+        # followed, so the failing case is in the file twice, with the same records.
+        if first <= item["seq"] <= last:
+            require(records.setdefault(item["seq"], item) == item, f"{name}: two records {item['seq']}: {evidence}")
+    case = [records[seq] for seq in sorted(records)]
     require([item["seq"] for item in case] == list(range(first, last + 1)), f"{name}: records are missing: {evidence}")
     index = json.loads((base / "raw/segments/index.json").read_bytes())
     for entry in index["files"]:
@@ -568,6 +574,33 @@ def _run_case(
     require(report["exit_code"] == expect_exit, f"{name} report exit_code mismatch")
     verify_artifacts(out, job_id)
     return out, report, proc
+
+
+def _last_heartbeat(out: Path) -> dict:
+    return json.loads((out / "heartbeat.json").read_bytes())
+
+
+def _run_printed_replay(engine: str, image: str, out: Path, said: str) -> dict:
+    """Run the replay command at the end of a job as a person would, with only the names replaced that it says to replace."""
+    command = said.partition("\n## Replay the crashes\n")[2].partition("\nmkdir -p ")[2]
+    require(bool(command), f"no replay command in: {said[-800:]}")
+    command, _, note = ("mkdir -p " + command.strip()).partition("\n\n")
+    known = "FOLDER_AT_" not in command
+    require(known != ("FOLDER_AT_ARTIFACTS" in note), f"the note does not fit the command: {command}\n{note}")
+    # Not a name to replace for a user: the check has an image of its own, another engine and no terminal.
+    standard = "registry.internal/security-platform/spt-qa-native:latest"
+    require(command.count(standard) == 1 and command.count("docker run --rm -t ") == 1, f"another command than expected: {command}")
+    command = command.replace("FOLDER_AT_ARTIFACTS", str(out)).replace(standard, image).replace("docker run --rm -t ", f"{engine} run --rm ")
+    if engine == "podman":
+        command = command.replace('--user "$(id -u):$(id -g)"', "--userns=keep-id:uid=1001,gid=1001")
+    proc = subprocess.run(["bash", "-c", command], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=120)
+    # 1: the input still crashes.
+    require(proc.returncode == 1, f"the printed replay exited {proc.returncode}: {command}\n{proc.stderr[-800:]}")
+    replayed = out.with_name(out.name + "-replay")
+    require(_last_heartbeat(replayed)["finished"] is True, "the replay left no last heartbeat")
+    counts = json.loads((replayed / "job-report.json").read_bytes())["replay"]
+    require("| libfuzzer_target.c:17 |" in proc.stderr and "- Crashed again: 1\n" in proc.stderr, f"another replay result: {proc.stderr[-800:]}")
+    return {"host_folders_known": known, "replay": counts}
 
 
 def qualify_native(engine: str, image: str, work: Path, summary: dict) -> None:
@@ -857,7 +890,7 @@ def qualify_native(engine: str, image: str, work: Path, summary: dict) -> None:
     )
     r1_camp = json.loads((r1_out / "results/fuzzing/normalized/fuzz-campaign.json").read_bytes())
     require(r1_camp["resumed"] is False, "expected first state-dir run to have resumed=False")
-    r2_out, _r2_rep, _ = _run_case(
+    r2_out, _r2_rep, r2_proc = _run_case(
         "fuzz-afl-resume-run2",
         engine,
         image,
@@ -865,7 +898,7 @@ def qualify_native(engine: str, image: str, work: Path, summary: dict) -> None:
         state_mounts,
         [
             "fuzz", "--engine", "afl", "--target", "bin/afl_target",
-            "--corpus", "seeds", "--timeout", "4",
+            "--corpus", "seeds", "--timeout", "8",
             "--state-dir", "/state", "--resume",
             "--heartbeat-file", "/state/heartbeat.jsonl", "--heartbeat-interval", "1",
         ],
@@ -887,6 +920,16 @@ def qualify_native(engine: str, image: str, work: Path, summary: dict) -> None:
     require(state_meta["run_count"] == 2, f"expected run_count=2, got {state_meta['run_count']}")
     hb_lines = [json.loads(line) for line in hb_path.read_text(encoding="utf-8").splitlines() if line.strip()]
     require(len(hb_lines) >= 2, f"expected >=2 heartbeat lines, got {len(hb_lines)}")
+    # The table of a run, and heartbeat.json for a program that watches it, have AFL++'s own numbers.
+    last = _last_heartbeat(r2_out)
+    stats = dict(re.findall(r"^(\w+) +: (.*)$", (r2_out / "results/fuzzing/raw/afl-out/default/fuzzer_stats").read_text(), re.MULTILINE))
+    require(last["finished"] is True and last["exec_count"] == int(stats["execs_done"]) and last["planned_seconds"] == 8
+            and last["edges_found"] == r2_camp["engine_details"]["edges_found"] == int(stats["edges_found"]) > 0
+            and last["corpus_count"] == int(stats["corpus_count"]) > 0, f"heartbeat.json {last} against {stats}")
+    require(all(line["finished"] is (line is hb_lines[-1] or line["state"] not in ("starting", "checking_seeds", "running"))
+                for line in hb_lines), f"finished in {hb_lines}")
+    header = re.search(rb"^  Time +Runs +Runs/s +Crashes +Hangs +Edges +Inputs +New input$", r2_proc.stderr, re.MULTILINE)
+    require(header is not None, f"no table in {r2_proc.stderr!r}")
     summary["fuzz_afl_resume"] = {
         "run_count": state_meta["run_count"],
         "run2_resumed": r2_camp["resumed"],
@@ -895,6 +938,15 @@ def qualify_native(engine: str, image: str, work: Path, summary: dict) -> None:
         "seed_count_in": [r1_camp["seed_count_in"], r2_camp["seed_count_in"]],
         "seed_count_out": [r1_camp["seed_count_out"], r2_camp["seed_count_out"]],
     }
+
+    # 14a. A run with a crash ends with the command that replays it, and that command works as printed.
+    found_out, _found_rep, found_proc = _run_case(
+        "fuzz-then-replay", engine, image, out_root, [],
+        ["fuzz", "--engine", "libfuzzer", "--allow-default-seed", "--timeout", "60",
+         "--build-source", "/opt/spt/examples/qa/native/libfuzzer_target.c"],
+        expect_exit=0,
+    )
+    summary["printed_replay"] = _run_printed_replay(engine, image, found_out, found_proc.stderr.decode("utf-8", "replace"))
 
     # 14b. Reusing a state directory without --resume is refused instead of mixing campaigns
     _reuse_out, reuse_rep, _ = _run_case(
@@ -1522,7 +1574,7 @@ def qualify_protocol(engine: str, image: str, work: Path, summary: dict) -> None
     p1_camp = json.loads((p1_out / "results/protocol-fuzzing/normalized/protocol-campaign.json").read_bytes())
     require(p1_camp["resumed"] is False and p1_camp["index_start"] == 1, "expected fresh protocol run1")
     require(p1_camp["test_case_count"] == 2, f"expected 2 cases in run1, got {p1_camp['test_case_count']}")
-    p2_out, _p2_rep, _ = _run_case(
+    p2_out, _p2_rep, p2_proc = _run_case(
         "protocol-resume-run2",
         engine,
         image,
@@ -1542,6 +1594,9 @@ def qualify_protocol(engine: str, image: str, work: Path, summary: dict) -> None
     require(pstate_meta["run_count"] == 2, f"expected protocol run_count=2, got {pstate_meta['run_count']}")
     phb_lines = [json.loads(line) for line in proto_hb.read_text(encoding="utf-8").splitlines() if line.strip()]
     require(len(phb_lines) >= 2, f"expected >=2 protocol heartbeat lines, got {len(phb_lines)}")
+    last = _last_heartbeat(p2_out)
+    require(last["finished"] is True and last["test_case_count"] == 2 and last["state"] == phb_lines[-1]["state"], f"heartbeat.json {last}")
+    require(f"The fuzzer is boofuzz {p2_camp['boofuzz_version']}, ".encode() in p2_proc.stderr, "the job does not say what the fuzzer is")
     summary["protocol_resume"] = {
         "run_count": pstate_meta["run_count"],
         "run2_index_start": p2_camp["index_start"],
@@ -2068,6 +2123,10 @@ def define_campaign(session, ctx):
         require(proc.returncode == expect_exit, f"{out.name} exited {proc.returncode}, expected {expect_exit}: {said[-600:]}" + _job_evidence(out))
         report = json.loads((out / "job-report.json").read_bytes())
         verify_artifacts(out, report["job_id"])
+        require(_last_heartbeat(out)["finished"] is True, f"{out.name}: heartbeat.json does not end")
+        # A run with findings, and only that, ends with the command that replays them.
+        found = proc.args[2] == "run" and report["status"] == "success" and report["campaign"]["finding_count"] > 0
+        require((f"--from-job {out} " in said) == found, f"{out.name}: replay command, with findings {found}: {said[-800:]}")
         require(not out.with_name(out.name + ".target").exists(), f"{out.name}: the private directory is left")
         record = out / "results/protocol-fuzzing/normalized/protocol-campaign.json"
         if record.is_file():
@@ -2266,8 +2325,9 @@ def _state_checks(jobs: _TargetJobs) -> None:
 
 def _memory_checks(jobs: _TargetJobs) -> None:
     """One message that makes the target take a lot of memory, and growth that is no finding."""
-    reserve = jobs.campaign("reserve", [["PING"] * 20 + ["RESERVE"] + ["PING"] * 20, ["PONG"] * 5])
-    fill = jobs.campaign("fill", [["PING"] * 20 + ["FILL"] + ["PING"] * 20 + ["FILL", "PING"]])
+    # Without a pause, a busy machine runs ten cases between two readings of the memory, and SPT then names all ten.
+    reserve = jobs.campaign("reserve", [["PING"] * 20 + ["RESERVE"] + ["PING"] * 20, ["PONG"] * 5], pause=0.02)
+    fill = jobs.campaign("fill", [["PING"] * 20 + ["FILL"] + ["PING"] * 20 + ["FILL", "PING"]], pause=0.02)
     running = {
         "reserve": jobs.start("protocol-target-memory-reserve", reserve),
         "fill": jobs.start("protocol-target-memory-fill", fill),
@@ -2285,14 +2345,17 @@ def _memory_checks(jobs: _TargetJobs) -> None:
         report, target, findings = ended[name]
         found = [(item, item["attribution"]) for item in findings]
         # Cases that ran within the same few milliseconds can be named too.
+        # For a new thread glibc maps 128 MiB for a moment and keeps half of it. When the surplus goes away between the same
+        # two readings, the memory asked for looks 64 MiB smaller, because only the highest total is known.
+        least = reserved - 66
         require(sum(item["occurrences"] for item in findings) == len(cases)
                 and all((item["rule_id"], item["severity"], item["cwe"], end["basis"], end["untouched"])
                         == ("target-huge-allocation", "high", ["CWE-789"], "by_memory", "kept")
                         and end["first_case"] <= cases[0] <= end["last_case"] <= end["first_case"] + 5
-                        and used - 100 <= end["used_mb"] < used + 50 and reserved <= end["reserved_mb"] < reserved + 200 for item, end in found)
+                        and used - 100 <= end["used_mb"] < used + 50 and least <= end["reserved_mb"] < reserved + 200 for item, end in found)
                 and target["resets"] == {"memory_jump": len(cases)} and target["ends"] == {} and report["campaign"]["exhausted"]
                 and report["campaign"]["target_memory"]["jumps"] == len(cases) and target["memory"]["starts_unread"] == 0
-                and target["memory"]["most_reserved_mb"] >= reserved, f"memory {name}: {findings}, {target}, {report['campaign'].get('target_memory')}")
+                and target["memory"]["most_reserved_mb"] >= least, f"memory {name}: {findings}, {target}, {report['campaign'].get('target_memory')}")
     # SPT sends the campaign's own messages in between. boofuzz must go on with the right one.
     segments = running["reserve"][1] / "results/protocol-fuzzing/raw/segments"
     bodies = {item["case"]: item["body"] for path in sorted(segments.glob("seg-*/part-*.spr")) for item in _read_spr(path)

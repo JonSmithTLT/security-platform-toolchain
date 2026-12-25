@@ -122,7 +122,8 @@ class Service:
     def _status(self):
         result = program_search.status(self._index, self._exports, self._projects)
         # Finished work is what collections already says.
-        result["jobs"] = [job for job in result["jobs"] if job["state"] in ("queued", "running", "failed")]
+        result["jobs"] = [job for job in result["jobs"] if job["state"] in ("queued", "running", "failed")
+                          or job["error"] and job["error"]["code"] in search_jobs.REFUSED]
         return dict(result, indexing=self._indexing())
 
     async def call(self, name, arguments, agent=False):

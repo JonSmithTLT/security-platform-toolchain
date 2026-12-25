@@ -180,6 +180,18 @@ echo "$output"
 echo "bug reported on attempt $try"
 """
 
+# clang-tidy needs seconds for each of these files, because of the header, and finds one null pointer in each.
+SLOW_ANALYSIS_FILES = 40
+SLOW_ANALYSIS = {
+    **{f"f{number:02d}.cpp": "#include <regex>\n"
+       f"bool g{number}(const std::string &s) {{ return std::regex_match(s, std::regex(\"a\")); }}\n"
+       f"int f{number}() {{ int *p = nullptr; return *p; }}\n"
+       for number in range(SLOW_ANALYSIS_FILES)},
+    "compile_commands.json": json.dumps([
+        {"directory": "/workspace", "file": f"f{number:02d}.cpp", "command": f"c++ -std=c++17 -c f{number:02d}.cpp"}
+        for number in range(SLOW_ANALYSIS_FILES)]),
+}
+
 # ThreadSanitizer and MemorySanitizer need a fixed memory layout. A host with more address
 # randomization than they tolerate (vm.mmap_rnd_bits above 28) stops them at random, before main.
 LAYOUT_ATTEMPTS = 300
@@ -372,6 +384,9 @@ def qualify(engine, image, source, output):
         # Only the headers matter: magic, then the version stamp that Clang 22 writes.
         ("coverage-foreign-compiler", {"sum.gcno": "oncg*11B", "sum.gcda": "adcg*11B"}, ["collect-coverage"],
          "error", "no matching gcov"),
+        ("analysis-time-limit", SLOW_ANALYSIS,
+         ["analyze-source", "--checks=-*,clang-analyzer-*", "--analysis-timeout", "30"],
+         "error", "--analysis-timeout SECONDS"),
     ):
         job = f"native-{name}-{uuid.uuid4().hex[:12]}"
         out = output / name
@@ -401,6 +416,17 @@ def qualify(engine, image, source, output):
         elif name == "coverage-mixed-compilers":
             require({key.split(".")[0] for key in report["object_compilers"]} == {"GNU 8", "GNU 16"},
                     "mixed compiler evidence")
+        elif name == "analysis-time-limit":
+            analysis = report["analysis"]
+            result = json.loads((out / "results/native-ci/tool-result.json").read_bytes())
+            null = [item["location"]["file"] for item in result["findings"] if item["rule_id"] == "nullPointer"]
+            require(null == [f"f{number:02d}.cpp" for number in range(SLOW_ANALYSIS_FILES)],
+                    "cppcheck finds the null pointer in each file, and its findings stay")
+            text = (out / "results/native-ci/raw/clang-tidy.txt").read_text(encoding="utf-8")
+            require(analysis["clang_tidy"] == "timeout" and report["completeness"] == "partial"
+                    and 0 < analysis["clang_tidy_files"] < SLOW_ANALYSIS_FILES
+                    and text.count("warning: Dereference of null pointer") == analysis["clang_tidy_files"],
+                    f"clang-tidy keeps the null pointer of each file that it finished: {analysis}")
 
     # ── P6 negative: missing .gcda must error, never pass as 0% ──
     nocov_job = f"native-nocov-{uuid.uuid4().hex[:12]}"
@@ -540,7 +566,7 @@ def qualify(engine, image, source, output):
 
     verify_planted_bugs(command, image, output)
 
-    print("All thirty-nine Native qualification cases passed.")
+    print("All forty Native qualification cases passed.")
 
 
 def main():

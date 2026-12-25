@@ -37,7 +37,7 @@ import qa_protocol_watch as watch
 import qa_tools
 
 RESULT_NAME = "protocol-replay.json"
-ATTEMPTS_RANGE, SETTLE_RANGE, TIMEOUT_LIMIT = (1, 50), (0.0, 600.0), 72 * 3600
+ATTEMPTS_RANGE, SETTLE_RANGE = (1, 50), (0.0, 600.0)
 MAX_JSON_BYTES = 256 << 20
 CONNECT_SECONDS = 2.0
 # An answer that came in the campaign may take this long now, or SLOWER times as long as then if that is more.
@@ -1081,10 +1081,11 @@ def confirmed(finding: dict[str, Any], said: dict[str, Any], job_id: str) -> dic
 
 
 def validate(args: Any) -> None:
-    for name, low, high in (("attempts", *ATTEMPTS_RANGE), ("settle_seconds", *SETTLE_RANGE), ("timeout", 1, TIMEOUT_LIMIT), ("port", 1, 65535),
+    for name, low, high in (("attempts", *ATTEMPTS_RANGE), ("settle_seconds", *SETTLE_RANGE), ("port", 1, 65535),
                             ("heartbeat_interval", 0.5, 3600)):
         if not low <= getattr(args, name) <= high:
             raise qa_tools.QAToolError("BAD_REPLAY_OPTION", f"--{name.replace('_', '-')} must be between {low} and {high}")
+    qa_tools.check_timeout(args.timeout)
     if args.heartbeat_file is not None and args.heartbeat_file.is_symlink():
         raise qa_tools.QAToolError("SYMLINK_REJECTED", f"Refusing symlink heartbeat file: {args.heartbeat_file}")
 
@@ -1119,6 +1120,7 @@ def run(args: Any, beats: Any, sarif_writer: Callable[[], dict[str, Any]]) -> in
     for directory in (raw, normalized, base / "reports"):
         directory.mkdir(parents=True)
     common = {"schema_version": qa_tools.SCHEMA_VERSION, "tool": "protocol-fuzzing", "stage": "protocol-replay"}
+    beats.writer.latest = artifacts / qa_tools.HEARTBEAT_NAME
     report: dict[str, Any] = {**common, "job_id": args.job_id, "timestamp": qa_tools.utc_now(), "status": "error", "exit_code": 1}
     tool_result: dict[str, Any] = {**common, "target": args.protocol, "findings": [], "status": "error",
                                    "summary": {name: 0 for name in ("total", "critical", "high", "medium", "low", "info")}}
@@ -1133,7 +1135,7 @@ def run(args: Any, beats: Any, sarif_writer: Callable[[], dict[str, Any]]) -> in
     before = {number: signal.signal(number, _on_signal) for number in (signal.SIGTERM, signal.SIGINT)}
     transport = transport_of.Transport(args.transport, args.tls_server_name)
     client = watch.TargetClient(args.target_container, transport)
-    deadline, next_beat = beats.started + args.timeout, 0.0
+    deadline, next_beat = beats.started + qa_tools.seconds_allowed(args.timeout), 0.0
     results: list[dict[str, Any]] = []
 
     def _counts() -> dict[str, int]:
@@ -1159,7 +1161,8 @@ def run(args: Any, beats: Any, sarif_writer: Callable[[], dict[str, Any]]) -> in
             if not todo:
                 raise qa_tools.QAToolError("REPLAY_NO_FINDINGS", f"Job {findings_of.plain_text(source.job_id, 200)} has no finding to replay")
             beats.start(f"Replaying {len(todo)} {'finding' if len(todo) == 1 else 'findings'} of job {findings_of.plain_text(source.job_id, 200)}, "
-                        f"up to {args.attempts} times each, for at most {qa_tools.clock_text(args.timeout)}", args.timeout)
+                        f"up to {args.attempts} times each{f', for at most {qa_tools.clock_text(args.timeout)}' if args.timeout else ''}. "
+                        "Ctrl+C ends it early and keeps the results.", args.timeout)
             replay = Replay(client, source, args, args.target_container / handshake.RUNNER_DIR, raw, _stopping, transport)
             for finding in todo:
                 results.append(replay.finding(finding))

@@ -14,11 +14,14 @@ server="ghidra-server-$$"
 # The server runs with its default options, so it takes the account's name from the client's own user name.
 # Ghidra Server gives every new account this password for one day. The reader must work with it.
 initial=changeme
+# Where SPT keeps a login itself.
+login="spt-ghidra-check-$$"
 
 finish() {
     # Every container of this script is on this network, also one that a stop left running.
     docker ps --all --quiet --filter "network=$network" | xargs -r docker rm --force --volumes > /dev/null 2>&1 || true
     docker network rm "$network" "spt-reader-server-$$_default" > /dev/null 2>&1 || true
+    docker volume rm "$login" > /dev/null 2>&1 || true
     rm -rf -- "$work"
 }
 trap finish EXIT
@@ -107,6 +110,15 @@ check() {
     fi
 }
 
+echo "Storing a login that a person types and one from a folder"
+python3 -B "$root/tests/containers/check_ghidra_login.py" leftovers --image "$image" --name "$login" \
+    --network "$network" --ca "$work/settings/ca.crt"
+python3 -B "$root/tests/containers/check_ghidra_login.py" ask --image "$image" --name "$login" \
+    --network "$network" --host "$server" --ca "$work/settings/ca.crt" --password "$initial"
+stored_reader=(docker run --rm -i "${limits[@]}" --user "$(id -u):60999" -v "$login:/run/spt:ro" -v "$work/out:/out:rw,z" "$image")
+"${stored_reader[@]}" repositories > "$work/stored.json" || true
+check "$work/stored.json" '[.records[].repository] == ["Weather"]'
+
 echo "Reading and exporting as an account that may only read"
 "${reader[@]}" repositories > "$work/repositories.json" || true
 check "$work/repositories.json" '[.records[].repository] == ["Weather"]'
@@ -114,12 +126,16 @@ check "$work/repositories.json" '[.records[].repository] == ["Weather"]'
 check "$work/browse.json" '[.records[] | [.name, .revision]] == [["libsensor.so", 1], ["station", 2]]'
 saved=(--repository Weather --path /products/v1/station)
 for revision in 1 2; do
-    "${reader[@]}" export-verbose "${saved[@]}" --revision "$revision" --output "/out/r$revision" \
-        > "$work/r$revision.json" 2> /dev/null &
+    "${stored_reader[@]}" export-verbose "${saved[@]}" --revision "$revision" --output "/out/r$revision" \
+        --heartbeat-seconds 1 > "$work/r$revision.json" 2> "$work/r$revision.err" &
 done
 wait
 for revision in 1 2; do
     check "$work/r$revision.json" '.status == "ok" and .result.state == "complete" and .result.errors == 0'
+    # The progress says that this is a copy, which has no time limit, and goes on through all three parts.
+    grep '^{' "$work/r$revision.err" | jq -s '[.[] | select(.step != null) | .step + {phase}]' > "$work/steps.json"
+    check "$work/steps.json" 'any(.[]; .phase == "copy" and .name == "connect" and .part_limit_seconds == null)
+        and (map(.part) | unique) == [1, 2, 3]'
 done
 
 echo "Stopping an export and finishing it while the server is down"
@@ -157,7 +173,7 @@ SPT_EXPORTS='$shared'
 SPT_DOCUMENTS='$shared'
 SPT_GHIDRA_IMAGE='$image'
 SPT_GHIDRA_PORT='$port'
-SPT_GHIDRA_SETTINGS='$work/settings'
+SPT_GHIDRA_LOGIN='$login'
 COMPOSE_PROFILES='ghidra'
 ENV
 # The network of the Ghidra Server publishes no ports.
@@ -169,6 +185,8 @@ networks:
 YAML
 compose=(docker compose --project-directory "$shared" -f "$shared/compose.yml" -f "$shared/compose.override.yml")
 "${compose[@]}" up --detach --wait ghidra > "$work/compose.log" 2>&1 || { cat "$work/compose.log" >&2; exit 1; }
+python3 -B "$root/tests/containers/check_ghidra_login.py" private --name "$login" --password "$initial" \
+    --container "$("${compose[@]}" ps --quiet ghidra)"
 if ! python3 -I "$root/tests/containers/check_shared_reader.py" --url "http://127.0.0.1:$port/mcp" --repository Weather \
     --binaries "$work/programs" \
     --container "$("${compose[@]}" ps --quiet ghidra)" --token-file "$shared/token" \
@@ -222,7 +240,24 @@ mv "$work/settings/ca.crt" "$work/ca.crt"
 refused CERTIFICATE_NOT_TRUSTED "${reader[@]}" repositories
 refused CERTIFICATE_NOT_TRUSTED "${reader[@]}" export-verbose "${saved[@]}" --revision 2 --output /out/none3
 mv "$work/ca.crt" "$work/settings/ca.crt"
+chmod 755 "$work/settings"
+chmod 644 "$work/settings/password"
+refused PASSWORD_EXPOSED "${reader[@]}" repositories
+refused PASSWORD_EXPOSED "${reader[@]}" export-verbose "${saved[@]}" --revision 2 --output /out/none6
+chmod 700 "$work/settings"
 printf 'wrong' > "$work/settings/password"
+if python3 -B "$root/mcp-servers/ghidra_login.py" --image "$image" --name "$login" --network "$network" \
+    --from "$work/settings" > "$work/wrong.log" 2>&1 || ! grep -q LOGIN_REFUSED "$work/wrong.log"; then
+    cat "$work/wrong.log" >&2
+    exit 1
+fi
+printf '%s' "$initial" > "$work/settings/password"
+python3 -B "$root/tests/containers/check_ghidra_login.py" folder --image "$image" --name "$login" \
+    --network "$network" --ca "$work/settings/ca.crt"
+printf 'wrong' > "$work/settings/password"
+# A wrong login replaced nothing, and the one from the folder works.
+"${stored_reader[@]}" repositories > "$work/stored.json" || true
+check "$work/stored.json" '.status == "ok"'
 refused LOGIN_REFUSED "${reader[@]}" repositories
 refused LOGIN_REFUSED "${reader[@]}" export-verbose "${saved[@]}" --revision 2 --output /out/none4
 

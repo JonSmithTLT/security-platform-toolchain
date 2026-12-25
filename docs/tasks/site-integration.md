@@ -59,6 +59,23 @@ jq -c '[.status, .result.state, .result.counts.function, .result.timeouts]' $try
 ["ok","complete",{"total":29,"complete":29,"timed_out":0,"error":0},0]
 ```
 
+**A program that is on a Ghidra Server** needs no file. [Store the login
+once](ghidra-server.md#configure-a-source) with `python3.12 mcp-servers/ghidra_login.py`.
+The job then takes the login from Docker's storage, and your site never sees the
+password:
+
+```bash
+docker run --rm --name site-export --network NETWORK --user "$(id -u):60999" \
+    -v "spt-ghidra-$(id -u):/run/spt:ro" -v OUTPUT_FOLDER:/artifacts \
+    registry.internal/security-platform/spt-ghidra-reader:latest \
+    export-verbose --repository REPOSITORY --path PATH --revision REVISION \
+    --output /artifacts/NAME
+```
+
+Keep the group `60999`: only that group may read the login. The results still belong to
+your user. `NETWORK` is a Docker network that reaches the server, such as `bridge`.
+A resume needs the same mount.
+
 **Start it without `-t`.** Then stdout has only the result, as one line of JSON.
 With `-t` a job prints for people. The scanners print no JSON. Read their
 `job-report.json`.
@@ -88,7 +105,7 @@ wait
 | Still running | `finished` is `false` | `phase` is not `finished`, `stopped` or `failed` |
 | What to show | `elapsed_seconds` of `planned_seconds`, and the counts | `step.text`, and `step.percent` if it isn't null |
 | Last sign of life | `timestamp` | `updated` |
-| All fields | [Fuzzing reference](qa-rocky8.md) | [Heartbeat](ghidra-verbose-export.md#heartbeat) |
+| All fields | [Fuzzing reference](qa-rocky8.md#progress-for-a-program) | [Heartbeat](ghidra-verbose-export.md#heartbeat) |
 
 Protocol fuzzing has the same file as fuzzing. A scan has none. The file can be missing for the first seconds. If
 it says that the job runs but is minutes old, ask Docker whether the container is
@@ -315,12 +332,15 @@ instead: calls to Ghidra run one after the other.
 
 - Call SPT from your server, never from the page in the browser. The token opens all
   servers of the setup, and they refuse requests from other web pages.
+- Run your site as the user who ran the setup. Only that user can read `headers.json`. Don't open the
+  file to others.
 - Read `headers.json` when you need it, and do not copy the token into your settings or logs.
   After a `401`, read it once more, because it may have been replaced.
 - Everyone who can use your site sees what SPT sees: every commit of every repository
   in the projects folder. SPT does not know your users, so check their rights yourself.
 - Access to Docker is as good as root on that machine. Let a small service of your own start jobs from a fixed
-  list, pass the arguments as a list and not through a shell, and never take an
+  list. [Everyone who may use Docker](ghidra-server.md#where-the-login-is-kept) can also read the stored
+  Ghidra password. Pass the arguments as a list and not through a shell, and never take an
   image, a mount or an option from a request.
 
 **Where your site runs**

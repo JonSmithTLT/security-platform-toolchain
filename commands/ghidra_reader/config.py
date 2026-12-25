@@ -4,11 +4,20 @@ import ipaddress
 import json
 import os
 import re
+import resource
 import stat
+import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from .profile import unique
+
+
+# The group that may read a login in Docker's own storage. No person or service should be in it. mcp-servers/ghidra_login.py
+# and compose.yml start the reader with this group: it can then read the login, and Linux lets no other process of the same
+# user look into it, because their group differs.
+LOGIN_GROUP = 60999
+FILES = ("server.json", "password", "ca.crt")
 
 
 class ReaderError(Exception):
@@ -63,6 +72,59 @@ def _text(path):
     return path.read_text(encoding="utf-8")
 
 
+def no_core_dumps():
+    """Keep the password out of core dumps, also in every child process. Another process of the same user can cause a
+    crash, and the dump can end up where that user reads it. The limit 1 also stops a dump that the kernel hands to a
+    program, which 0 does not."""
+    limit = 1 if resource.getrlimit(resource.RLIMIT_CORE)[1] else 0
+    resource.setrlimit(resource.RLIMIT_CORE, (limit, limit))
+
+
+def _private(directory):
+    """Refuse a password that other users can read, and settings that they can change to have it sent elsewhere."""
+    def shared(path):
+        info = path.lstat()
+        return info.st_mode & (0o007 if info.st_gid == LOGIN_GROUP else 0o077)
+
+    folder = shared(directory)
+    if not folder:
+        return
+    for name in FILES:
+        if os.path.lexists(directory / name):
+            require(not shared(directory / name) & (0o066 if name == "password" else 0o022), "PASSWORD_EXPOSED")
+    require(not folder & 0o022, "PASSWORD_EXPOSED")
+
+
+def store(text, directory=Path("/run/spt")):
+    """Check a login that arrives as JSON and keep it for LOGIN_GROUP. Runs as root of a container, without capabilities."""
+    try:
+        data = json.loads(text, object_pairs_hook=unique)
+        require(type(data) is dict and set(data) == set(FILES), "CONFIG_INVALID")
+        require(all(isinstance(value, str) or name == "ca.crt" and value is None for name, value in data.items()),
+                "CONFIG_INVALID")
+        with tempfile.TemporaryDirectory(prefix="login-") as place:
+            _write(data, Path(place))
+            load(Path(place))
+        os.chown(directory, -1, os.getegid())
+        directory.chmod(0o750)
+        _write(data, directory)
+    except (OSError, ValueError, TypeError, RecursionError):
+        raise ReaderError("CONFIG_INVALID") from None
+
+
+def _write(data, directory):
+    for name, value in data.items():
+        if value is None:
+            (directory / name).unlink(missing_ok=True)
+            continue
+        new = directory / (name + ".new")
+        new.unlink(missing_ok=True)
+        with open(os.open(new, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o440), "w", encoding="utf-8") as stream:
+            os.fchmod(stream.fileno(), 0o440)
+            stream.write(value)
+        os.replace(new, directory / name)
+
+
 def _host(name):
     if not isinstance(name, str) or not 1 <= len(name) <= 253:
         return False
@@ -74,6 +136,7 @@ def _host(name):
 
 def load(directory=Path("/run/spt")):
     try:
+        _private(directory)
         data = json.loads(_text(directory / "server.json"), object_pairs_hook=unique)
         require(type(data) is dict and set(data) == {"id", "host", "port", "username"}, "CONFIG_INVALID")
         require(re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}", data["id"]), "CONFIG_INVALID")

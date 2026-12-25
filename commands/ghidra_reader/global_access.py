@@ -417,8 +417,11 @@ class Join:
                 return found, address - found.start
         return None
 
-    def rows(self, tick=lambda: None) -> list[dict]:
-        """Return every row, in a fixed order. It calls tick again and again, to show that it goes on."""
+    def rows(self, tick=lambda *_: None) -> list[dict]:
+        """Return every row, in a fixed order. It calls tick again and again, to show that it goes on.
+
+        Where it goes through the functions, tick gets the number of those done and of all.
+        """
         for start, chunks in self._rows.items():
             for chunk in chunks:
                 if start in self.globals:
@@ -706,8 +709,8 @@ class _Rows:
                 self.types[struct["type"]].append((join.globals[start], struct))
 
     def all(self) -> list[dict]:
-        for entry, function in self.join.functions.items():
-            self.tick()
+        for at, (entry, function) in enumerate(self.join.functions.items()):
+            self.tick(at, len(self.join.functions))
             for item in (function["memory"] or {}).get("accesses", ()):
                 if function["name"] in LIBRARY and item["base"]["kind"] != "global":
                     # The rows of its callers say what it does with what they pass.

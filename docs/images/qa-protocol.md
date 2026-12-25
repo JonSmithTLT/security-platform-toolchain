@@ -2,6 +2,8 @@
 
 **Bottom line:** sends thousands of wrong messages to a network program and tells
 you which ones break it. It keeps the exact bytes, so you can send them again.
+The fuzzer is [boofuzz](https://github.com/jtpereyra/boofuzz), an open source
+project. [What SPT adds](../tasks/qa-rocky8.md#what-is-boofuzz-and-what-is-spt).
 
 | | |
 |---|---|
@@ -43,7 +45,8 @@ describes its messages are in the image. It takes about 10 seconds.
 
 ```bash
 try=~/spt-try/qa-protocol
-rm -rf $try
+# Keep an earlier result under another name.
+if [ -e $try/result ]; then mv $try/result $try/result.$(date +%s); fi
 mkdir -p $try/result
 docker run --rm --network none --user "$(id -u):$(id -g)" \
     -e JOB_ID=first-run -v "$try/result:/artifacts" \
@@ -83,17 +86,19 @@ JOB_ID=my-first-job python3.12 commands/qa_protocol_target.py run \
     --fuzzer-image registry.internal/security-platform/spt-qa-protocol:latest \
     --artifacts-dir ~/fuzz/job-1 --state-dir ~/fuzz/state \
     --workspace ~/fuzz/scripts --campaign MY_CAMPAIGN.py \
-    --port 9000 --max-cases 0 --timeout 600 \
+    --port 9000 \
     -- docker run MY_IMAGE
 ```
 
 Make `~/fuzz` first, with your script in `~/fuzz/scripts`. `--port` is the port
-that your program listens on, and `--timeout` is in seconds. For UDP or TLS, add
-`--transport udp` or `--transport tls`. A program that crashes gets a new
-container, and the job goes on. To continue later, use a new `JOB_ID` and
+that your program listens on. The job runs until you press Ctrl+C or no case is
+left. `--timeout SECONDS` sets an end. For UDP or TLS, add
+`--transport udp` or `--transport tls`. After a crash, your program gets
+a new container. To continue later, use a new `JOB_ID` and
 `--artifacts-dir`, the same `--state-dir`, and `--resume`.
 
-**3. Send the findings again.** This says which are `reproduced`:
+**3. Send the findings again.** This says which are `reproduced`. A job with
+findings ends with this command, filled in:
 
 ```bash
 JOB_ID=my-replay python3.12 commands/qa_protocol_target.py replay \
@@ -103,6 +108,10 @@ JOB_ID=my-replay python3.12 commands/qa_protocol_target.py replay \
 ```
 
 ## Read the result
+
+While it runs, a table shows the count, the speed and the message field that it
+changes now. `heartbeat.json` in the output folder has
+[the same for a program](../tasks/qa-rocky8.md#progress-for-a-program).
 
 **The exit code doesn't tell you whether it found something.** 0 means that the
 job ran to its end, with or without findings. 1 means that it did not: read

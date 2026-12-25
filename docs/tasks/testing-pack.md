@@ -11,14 +11,26 @@ pack as free space, and access to Docker for your own user.
 ## Start here
 
 Work in the pack's folder. In WSL, copy it to your Linux home folder first,
-because files under `/mnt/c` are slow. Then run one command, as yourself:
+because files under `/mnt/c` are slow. First compare what this prints with the
+SHA-256 that you got separately from the pack. If it differs, run nothing from the pack:
+
+```bash
+sha256sum SHA256SUMS
+```
+
+The list covers the script too, so check that before you start it:
+
+```bash
+grep '  spt-pack.sh$' SHA256SUMS | sha256sum -c
+```
+
+Then run one command, as yourself:
 
 ```bash
 bash spt-pack.sh init
 ```
 
-It checks the files. Compare the first line that this prints with the SHA-256
-that you got separately from the pack. Then it checks this machine, asks what
+It checks all other files. Then it checks this machine, asks what
 you want to do, and shows the whole plan before it changes anything. It loads
 only the images for your choice, tries each one with a small example, and ends
 in your workspace, which shows how to start on your own work. If something is
@@ -26,12 +38,32 @@ missing on the machine, it says how to fix it, and you run it again.
 
 The repository with all guides is then in `~/spt`. To come back or to add a
 job, run `~/spt/scripts/spt init`. Keep the pack for that, because later jobs
-load their images from it.
+load their images from it. If the archive of an image was left behind, the setup
+names that file and changes nothing.
 
-`q` stops at any question. Without questions, name the jobs:
+Pick jobs with the arrow keys and Space, or with their numbers, then press
+Enter. `q` stops at any question. `NO_COLOR=1` in front of the command turns the
+colors off, and output to a file is plain text. Without questions, name the jobs:
 `bash spt-pack.sh init --for build fuzz`. They are `build`, `fuzz`, `protocol`,
 `ghidra`, `search`, `scan`, `web` or `all`. For `search`, add `--projects` with the
 folder that contains your Git checkouts.
+
+## Move to a newer pack
+
+The setup does not upgrade in place. Move the old copies away first, with your
+own changes in them, and then run `init` in the new pack:
+
+```bash
+mv ~/spt ~/spt-old
+mv ~/spt-pack ~/spt-pack-old
+```
+
+If you scan images, also move `~/grype-db` away. Otherwise `init` keeps the
+vulnerability database of the old pack.
+
+If the new pack was made on the same day and from the same commit as the old
+one, nothing has to move, but run `bash spt-pack.sh load` first. Its images have
+the same versions, so `init` would keep the ones that are loaded.
 
 ## Load it
 
@@ -95,9 +127,9 @@ For the agent servers, one command is enough once the images are loaded:
 python3.12 ~/spt/mcp-servers/setup.py --projects ~/code
 ```
 
-To let agents also research programs on your Ghidra Server, add `--ghidra` with
-your settings folder, as `docs/tasks/mcp-servers.md` explains, and
+To let agents also research programs on your Ghidra Server, add `--ghidra` and
 `--ghidra-image registry.internal/security-platform/spt-ghidra-reader:latest`.
+The setup then asks for the login, as `docs/tasks/mcp-servers.md` explains.
 
 The command connects the agents that are installed on the same system. If SPT is in WSL
 and Claude Code or Codex is on Windows, connect them on the Windows side, as

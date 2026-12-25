@@ -47,7 +47,8 @@ every few seconds, and needs `jq` for the question.
 
 ```bash
 try=~/spt-try/ghidra-reader
-rm -rf $try
+# Keep an earlier export under another name.
+if [ -e $try/export ]; then mv $try/export $try/export.$(date +%s); fi
 mkdir -p $try/export
 docker run --rm --network none --entrypoint cat \
     registry.internal/security-platform/spt-ghidra-reader:latest /usr/bin/rev > $try/rev
@@ -85,7 +86,9 @@ docker run -t --rm --network none --user "$(id -u):$(id -g)" \
 ```
 
 - **A large program** can take hours. If it stops, run the same command with
-  `--resume` and it goes on. Give Ghidra more memory with `--heap-mb 8192`.
+  `--resume` and it goes on. Ghidra gets half of the memory
+  that the container can use. [Give it more](../tasks/ghidra-verbose-export.md#memory) with
+  `--heap-mb`.
 - **A program on your Ghidra Server** keeps the names and types that people gave
   it. [Set up the connection](../tasks/ghidra-server.md#configure-a-source), then
   [export it from there](../tasks/ghidra-verbose-export.md#export-a-saved-program-from-a-ghidra-server).
@@ -117,7 +120,7 @@ other with `"status": "error"` and a `code` and `message`.
 | `--output already exists` | There is an export with this name | Use a new name. If that export stopped early, add `--resume` to go on with it |
 | `SERVER_WRITE_FORBIDDEN` | A `GHIDRA_SERVER_` setting is passed to a command for local programs | Leave it out |
 | `the export failed` | Often, it can't write to the result folder | Make the folder yourself, and add `--user "$(id -u):$(id -g)"` |
-| `LOGIN_REFUSED` | The Ghidra Server doesn't accept the account | Check the [settings folder](../tasks/ghidra-server.md#interpret-failures-and-coverage) |
+| `LOGIN_REFUSED` | The Ghidra Server doesn't accept the account | Run `python3.12 mcp-servers/ghidra_login.py` again. [More reasons](../tasks/ghidra-server.md#interpret-failures-and-coverage) |
 
 ## Limits
 

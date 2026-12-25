@@ -1,7 +1,8 @@
 # qa-native
 
 **Bottom line:** runs your C or C++ code with millions of odd inputs until it
-breaks. It tells you which bugs it found and in which line, and keeps the inputs.
+breaks, with AFL++ or libFuzzer. It tells you which bugs it found and in which
+line, and keeps the inputs.
 
 | | |
 |---|---|
@@ -42,7 +43,8 @@ the image. It takes a few seconds.
 
 ```bash
 try=~/spt-try/qa-native
-rm -rf $try
+# Keep an earlier result under another name.
+if [ -e $try/result ]; then mv $try/result $try/result.$(date +%s); fi
 mkdir -p $try/result
 docker run --rm --network none --user "$(id -u):$(id -g)" \
     -e JOB_ID=first-run -v "$try/result:/artifacts" \
@@ -79,7 +81,8 @@ docker run --rm --network none --user "$(id -u):$(id -g)" \
         spt-fuzz-package --target app-fuzz --output fuzz-package'
 ```
 
-**2. Fuzz it.** `--timeout` is in seconds. Start with a minute, then give it hours.
+**2. Fuzz it.** It runs until you press Ctrl+C, and keeps everything.
+Finding bugs takes hours or days. `--timeout SECONDS` sets an end.
 
 ```bash
 mkdir -p fuzz/job-1 fuzz/state
@@ -88,15 +91,18 @@ docker run --rm --network none --user "$(id -u):$(id -g)" -e JOB_ID=job-1 \
     -v "$PWD/fuzz/state:/state" \
     registry.internal/security-platform/spt-qa-native:latest \
     fuzz --engine afl --package fuzz-package --corpus seeds \
-    --state-dir /state --timeout 60 > fuzz/job-1.json
+    --state-dir /state > fuzz/job-1.json
 ```
 
+While it runs, a table shows AFL++'s own numbers.
+[What each column means](../tasks/qa-rocky8.md#the-table-of-a-running-campaign).
 To go on later, use a new `JOB_ID` and output folder, leave out `--corpus` and
 add `--resume`. If your program takes options, see
 [`--target-arg`](../tasks/qa-rocky8.md#engines-and-expansion).
 
-**3. Replay the crashes.** This says how many different bugs there are, and where.
-After a fix, pack the new build and replay the same crashes on it.
+**3. Replay the crashes.** If there are some, the job ends with the command for
+that, with your folders filled in. It says how many different bugs there are, and
+where. After a fix, pack the new build and replay the same crashes on it:
 
 ```bash
 mkdir -p fuzz/replay-1
@@ -109,7 +115,9 @@ docker run --rm --network none --user "$(id -u):$(id -g)" -e JOB_ID=replay-1 \
 
 ## Read the result
 
-The job prints its summary at the end. These are in the output folder, below
+The job prints its summary at the end. For a program that watches the job,
+`heartbeat.json` in the output folder has [its progress](../tasks/qa-rocky8.md#progress-for-a-program).
+These are below
 `results/fuzzing/`, or `results/replay-runner/` for a replay:
 
 | Where | What it has |

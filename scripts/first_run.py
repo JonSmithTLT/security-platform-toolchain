@@ -6,6 +6,8 @@ Run it again to come back to the workspace or to add a job. Enter q at any quest
 """
 
 import argparse
+import contextlib
+from datetime import datetime
 import functools
 import getpass
 import importlib.util
@@ -19,17 +21,18 @@ import shutil
 import subprocess
 import sys
 import tempfile
-import time
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 import check_docs  # noqa: E402
+import terminal_ui  # noqa: E402
 import testing_pack  # noqa: E402
 
 REGISTRY = testing_pack.REGISTRY
 SAVED = Path.home() / ".config/spt/setup.json"
 UNPACKED = Path.home() / "spt-pack"
 GRYPE = Path.home() / "grype-db"
+DATA_GB = 5
 SERVERS = Path.home() / ".config/spt-mcp"
 # Name: (what you want to do, its images in the order of their examples, the programs that it needs here).
 # The example of a job, and what to do next, come from the page of each image.
@@ -60,11 +63,32 @@ def say(text=""):
     print(text, flush=True)
 
 
-def heading(text):
-    say(f"\n{text}")
+def heading(text, step=0):
+    """Announce a part. `step` is one of the five of the whole visit: machine, jobs, review, set up, workspace."""
+    if terminal_ui.styled():
+        terminal_ui.heading(re.sub(r"^\d+ +", "", text), step, 5)
+    else:
+        say(f"\n{text}")
+
+
+def status(kind, text):
+    """One checked thing: ok, note, missing, MISSING, BLOCKED or PROBLEM. A command to copy goes on a line of its own."""
+    if terminal_ui.styled():
+        terminal_ui.note({"ok": "good", "note": "dim", "missing": "warn"}.get(kind, "bad"), text)
+    else:
+        first, *rest = text.splitlines()
+        # What stops you stands out a little more.
+        say(f"  {kind}   {first}" if kind in ("BLOCKED", "PROBLEM") else f"  {kind:<8} {first}")
+        for line in rest:
+            say(f"           {line.removeprefix('    ')}")
 
 
 def ask(question):
+    if terminal_ui.styled():
+        # The pointer shows where you type: before the last line of the question.
+        above, line, last = question.rpartition("\n")
+        above = "".join(f"  {part}".rstrip() + "\n" for part in above.splitlines()) if above.strip() else line
+        question = f"{above}  {terminal_ui.paint(terminal_ui.sign('point'), 'accent', 'bold')} {last.lstrip()}"
     try:
         answer = input(question).strip()
     except EOFError:
@@ -111,16 +135,17 @@ def docker_problem():
     done = subprocess.run(["docker", "info", "--format", "{{.ServerVersion}}"], capture_output=True, text=True)
     if done.returncode == 0:
         return None
+    # The indented lines are to copy, so status() keeps them whole.
     if "permission denied" in done.stderr.lower():
         again = f"wsl.exe --terminate {wsl()} in PowerShell, and open it again" if wsl() else "sign out and in again"
-        return (f"Your user may not use Docker. To allow it: {as_root(f'usermod -aG docker {getpass.getuser()}')}\n"
-                f"           Then {again}. This gives your user root rights on this machine.")
+        return (f"Your user may not use Docker. To allow it:\n    {as_root(f'usermod -aG docker {getpass.getuser()}')}\n"
+                f"Then {again}. This gives your user root rights on this machine.")
     if Path("/run/systemd/system").is_dir():
-        return f"Docker is not running. Start it: {as_root('systemctl enable --now docker')}"
+        return f"Docker is not running. Start it:\n    {as_root('systemctl enable --now docker')}"
     if wsl():
-        return ("Docker is not running, and this WSL distribution has no systemd to start it. Put this in /etc/wsl.conf\n"
-                "           as root, then run wsl.exe --shutdown in PowerShell and open WSL again:\n"
-                "             [boot]\n             command = /usr/bin/dockerd > /var/log/dockerd.log 2>&1")
+        return ("Docker is not running, and this WSL distribution has no systemd to start it. Put this in /etc/wsl.conf "
+                "as root, then run wsl.exe --shutdown in PowerShell and open WSL again:\n"
+                "    [boot]\n    command = /usr/bin/dockerd > /var/log/dockerd.log 2>&1")
     return "Docker does not answer. Start it, then run this again."
 
 
@@ -140,23 +165,23 @@ def install(programs, pack):
 
 
 def check_machine(pack):
-    heading("THIS MACHINE")
+    heading("THIS MACHINE", 1)
     if sys.platform != "linux" or platform.machine() != "x86_64":
         raise Problem("SPT needs Linux on x86-64. On Windows, run it in WSL.")
     if os.getuid() == 0:
         raise Problem("Run this as your own user and not as root, so that the results belong to you.")
     problem = docker_problem()
     if problem:
-        say(f"  MISSING  {problem}")
+        status("MISSING", problem)
         raise Problem("SPT runs in Docker. Fix the line above, then run this again.")
-    say(f"  ok       Linux x86-64{f' in WSL ({wsl()})' if wsl() else ''}")
-    say(f"  ok       Docker {output('docker', 'info', '--format', '{{.ServerVersion}}')}")
+    status("ok", f"Linux x86-64{f' in WSL ({wsl()})' if wsl() else ''}")
+    status("ok", f"Docker {output('docker', 'info', '--format', '{{.ServerVersion}}')}")
     missing = [name for name in dict.fromkeys(sum((needs for _, _, needs in JOBS.values()), [])) if not has(name)]
     for name in missing:
         jobs = ", ".join(job for job, (_, _, needs) in JOBS.items() if name in needs)
-        say(f"  missing  {name}, only needed for: {jobs}. To add it: {install([name], pack)}")
+        status("missing", f"{name}, only needed for: {jobs}. To add it:\n    {install([name], pack)}")
     if str(ROOT).startswith("/mnt/"):
-        say("  note     This folder is on a Windows drive, which is slow. Your Linux home folder is much faster.")
+        status("note", "This folder is on a Windows drive, which is slow. Your Linux home folder is much faster.")
     return missing
 
 
@@ -179,6 +204,62 @@ def ready(name, packed):
     """Whether the image is here, and is the one of the pack when the pack has it."""
     here = image_id(tag(name))
     return here is not None and (name not in packed or here == image_id(packed[name]))
+
+
+def inputs(name):
+    """The files of this repository that an image is made from, as its recipes name them."""
+    folder, found = ROOT / "images" / name, [f"images/{name}"]
+    for recipe in sorted(folder.glob("Dockerfile*")):
+        text = recipe.read_text(encoding="utf-8").replace("\\\n", " ")
+        for line in re.findall(r"^COPY (.*)$", text, re.MULTILINE):
+            words = line.split()
+            if not any(word.startswith("--from") for word in words):
+                found += [word for word in words[:-1] if not word.startswith("--")]
+        if "${BASE_IMAGE}" in text:
+            found += inputs("tools-base")
+    if name == "ghidra-reader":
+        # Its build first puts together a copy of the files that this program lists.
+        listed = (ROOT / "commands/ghidra_reader/build.py").read_text(encoding="utf-8")
+        found += ["catalog/versions/ghidra-reader.json", "requirements/ghidra"]
+        found += re.findall(r'^    "([\w./-]+)",$', listed, re.MULTILINE)
+    return found
+
+
+def older(names, packed):
+    """The images that were made before the last change here of the files that they are made from."""
+    if output("git", "rev-parse", "--is-shallow-repository") == "true":
+        # Its first commit seems to change every file.
+        return []
+    found = []
+    for name in names:
+        # The first parent: a change counts from its merge, and not from the day it was written. The note about the recipe
+        # is not in the image.
+        changed = output("git", "log", "-1", "--first-parent", "--format=%ct", "--", *inputs(name),
+                         f":(exclude)images/{name}/README.md")
+        # A build that finds all its steps in Docker's cache keeps the old day, but it names the image again. Loading an
+        # image names it too, so that day says nothing about the images of a pack.
+        days = ["{{.Created}}"] if name in packed else ["{{.Created}}", "{{json .Metadata.LastTagTime}}"]
+        made = []
+        for day in days:
+            with contextlib.suppress(ValueError):
+                text = output("docker", "image", "inspect", "--format", day, tag(name)) or ""
+                made.append(datetime.fromisoformat(text.strip('"')).timestamp())
+        if changed and made and max(made) < int(changed):
+            found.append(name)
+    return found
+
+
+def renewal(names, pack, packed, lost):
+    """How to replace images. Only what can be made again here may be removed."""
+    if lost:
+        return (f"Do not remove what is here: the testing pack is not at {lost} now. Name a newer pack with --pack. To build "
+                f"without a pack, remove {SAVED} and run the setup again.")
+    if pack and all(name in packed for name in names):
+        return f"A newer pack than {pack} brings newer ones."
+    if pack:
+        return f"Use a newer pack. Do not remove what is here, because {pack} cannot replace all of it."
+    return ("To build again, which needs internet, first remove what is here with this, then run the setup again:\n"
+            f"    docker image rm -f {' '.join(map(tag, names))}")
 
 
 def find_pack(given, saved):
@@ -212,11 +293,26 @@ def free_space(folder):
         return None
 
 
+def same_disk(one, other):
+    try:
+        return os.stat(one).st_dev == os.stat(other).st_dev
+    except OSError:
+        return False
+
+
 # The questions
 
 def choose(states):
-    heading("1  What do you want to do?")
+    heading("1  What do you want to do?", 2)
     names = list(JOBS)
+    if terminal_ui.can_pick(len(names)):
+        say()
+        items = [(title, "ready" if states[name] else f"{sum(map(gigabytes, images)):.0f} GB", f"Uses {', '.join(images)}")
+                 for name, (title, images, _) in JOBS.items()]
+        picked = terminal_ui.pick(items, "open your workspace" if any(states.values()) else "continue")
+        if picked is None:
+            raise Stopped
+        return [names[place] for place in picked]
     for number, name in enumerate(names, 1):
         say(f"  {number}. {JOBS[name][0]}{'   [ready]' if states[name] else ''}")
     enter = "Enter alone opens your workspace" if any(states.values()) else "For example 1 2"
@@ -289,15 +385,19 @@ def choose_servers(args, chosen):
         value = args.projects or old.get("SPT_PROJECTS")
         result["projects"] = given(value, setup.projects_folder) if value else None
     else:
-        heading("2  Your code")
+        heading("2  Your code", 2)
         say("  Agents can read every commit of every Git checkout in the folder that you name.")
         result["projects"] = choose_folder("Which folder contains your checkouts?",
                                            args.projects or old.get("SPT_PROJECTS") or checkouts(), setup.projects_folder)
     if old.get("COMPOSE_PROFILES") == "ghidra":
-        result["ghidra"] = Path(old["SPT_GHIDRA_SETTINGS"])
+        # Before SPT kept the login itself, it was in a folder. The setup of the servers takes it over from there.
+        folder, login = Path(old.get("SPT_GHIDRA_SETTINGS", "")), setup.ghidra_login
+        plain = "SPT_GHIDRA_LOGIN" not in old and (folder / "password").is_file() and not login.stored(login.storage())
+        result["ghidra"] = folder if plain else True
     elif not args.jobs and result["projects"] and "ghidra" in chosen:
-        result["ghidra"] = choose_folder("Do you have a Ghidra Server? Name the folder with its server.json and password.",
-                                         None, setup.ghidra_folder)
+        say("  With a login, agents can also read the programs on your Ghidra Server. SPT asks for it when the images are "
+            "ready,\n  hides the password while you type, and keeps it out of your files.")
+        result["ghidra"] = ask("Do you have a Ghidra Server? [y/N]: ").lower() in ("y", "yes")
     if wsl() and result["projects"]:
         result["windows"] = bool(args.jobs) or ask("Do you use Claude Code or Codex on Windows? [Y/n]: ").lower() != "n"
     return result
@@ -320,7 +420,7 @@ def ghidra_image():
     return old if old != "none" and image_id(old) else tag("ghidra-reader")
 
 
-def review(chosen, missing, pack, packed, servers):
+def review(chosen, missing, pack, packed, servers, lost, unattended):
     """Show everything that will happen. Return the images to get and whether the vulnerability data comes along."""
     images = list(dict.fromkeys(name for job in chosen for name in JOBS[job][1]))
     wanted = [name for name in images if not ready(name, packed)]
@@ -329,53 +429,78 @@ def review(chosen, missing, pack, packed, servers):
         wanted.append("ghidra-reader")
     # import-grype-db writes the manifest last.
     data = "scan" in chosen and not (GRYPE / "grype-db-manifest.json").is_file() and has_data(pack)
-    heading("SETUP REVIEW")
-    for label, job in zip(["Jobs", *[""] * len(chosen)], chosen):
-        say(f"  {label:<10}{JOBS[job][0]}")
-    build = [name for name in wanted if name not in packed]
+    heading("SETUP REVIEW", 3)
+    rows = [("" if number else "Jobs", JOBS[job][0]) for number, job in enumerate(chosen)]
+    # With a pack nothing is built: the machine can be offline, and nobody asked for it.
+    absent = [name for name in wanted if pack and name not in packed]
+    build = [name for name in wanted if name not in packed and name not in absent]
     load = [name for name in wanted if name in packed]
     if load:
-        say(f"  Load      {', '.join(load)}   (from {pack})")
+        rows.append(("Load", f"{', '.join(load)}   (from {pack})"))
     if build:
-        say(f"  Build     {', '.join(build)}   (needs internet, often 5 to 15 minutes for each)")
+        rows.append(("Build", f"{', '.join(build)}   (needs internet, often 5 to 15 minutes for each)"))
+    if absent:
+        rows.append(("Missing", f"{', '.join(absent)}   (not in {pack})"))
     if not wanted:
-        say(f"  Images    {', '.join(images)}: already here")
-    size = sum(map(gigabytes, wanted))
+        rows.append(("Images", f"{', '.join(images)}: already here"))
+    size = sum(map(gigabytes, load + build))
     root = Path(output("docker", "info", "--format", "{{.DockerRootDir}}") or "/")
     # Docker keeps the packed layers for a while, or for good, next to the unpacked ones.
     need, free = 1.5 * size, free_space(root)
     if size:
-        say(f"  Space     about {need:.0f} GB for images{'' if free is None else f', {free:.0f} GB are free'}")
+        rows.append(("Space", f"about {need:.0f} GB for images{'' if free is None else f', {free:.0f} GB are free'}"))
     if data:
-        say(f"  Data      vulnerability data, 5 GB in {UNPACKED} and {GRYPE}")
-        say("            Its advisories can quote exploit code, which some antivirus programs report")
+        rows.append(("Data", f"vulnerability data, {DATA_GB} GB in {UNPACKED} and {GRYPE}"))
+        rows.append(("", "Its advisories can quote exploit code, which some antivirus programs report"))
     if "search" in chosen:
         if servers["projects"]:
-            say(f"  Servers   spt-source and spt-search{', spt-ghidra' if servers['ghidra'] else ''}, always running, "
-                "for this machine only")
-            say(f"  Agents    may read {servers['projects']}")
-            say("  Clients   Claude Code and Codex get the servers, skills and agents of SPT, where they are installed here")
+            rows.append(("Servers", f"spt-source and spt-search{', spt-ghidra' if servers['ghidra'] else ''}, always running, "
+                         "for this machine only"))
+            rows.append(("Agents", f"may read {servers['projects']}"))
+            rows.append(("Clients", "Claude Code and Codex get the servers, skills and agents of SPT, where they are "
+                         "installed here"))
             if servers["windows"]:
-                say("  Windows   the steps for Claude Code and Codex there are shown at the end")
+                rows.append(("Windows", "the steps for Claude Code and Codex there are shown at the end"))
         else:
-            say("  Servers   none yet, because you named no folder with checkouts")
-    say(f"  Examples  one for each image, in {Path.home() / 'spt-try'}")
-    blocks = []
+            rows.append(("Servers", "none yet, because you named no folder with checkouts"))
+    rows.append(("Examples", f"one for each image, in {Path.home() / 'spt-try'}"))
+    if terminal_ui.styled():
+        terminal_ui.box(rows)
+        say()
+    else:
+        for label, value in rows:
+            say(f"  {label:<10}{value}")
+    old = older([name for name in images if name not in wanted], packed)
+    if old:
+        status("note", f"Older than their files in this repository: {', '.join(old)}. {renewal(old, pack, packed, lost)}")
+    blocks = [f"images/{name}.tar.gz, or its .part files, is not in the pack. Copy it there, or build this image as "
+              f"{ROOT / check_docs.PAGES / name}.md says." for name in absent]
+    # Without questions nobody sees the review in time, so then a pack that is gone stops a build.
+    if lost and build and unattended:
+        blocks.append(f"{', '.join(build)} would be built from the internet, because the testing pack is not at {lost} now. "
+                      f"Name its folder with --pack. To build without a pack, remove {SAVED}.")
     needs = [name for name in dict.fromkeys(sum((JOBS[job][2] for job in chosen), [])) if name in missing]
     if any(testing_pack.IMAGES[name][0].startswith("make ") for name in build) and not has("make"):
         needs.append("make")
     if "ghidra-reader" in build and not has("python3.11"):
         needs.append("python3.11")
     if needs:
-        blocks.append(f"{', '.join(needs)} missing. To add: {install(needs, pack)}")
-    if free is not None and free < need:
-        blocks.append(f"There is not enough free space in {root}.")
-    if data and (free_space(Path.home()) or 5) < 5:
-        blocks.append(f"There is not enough free space in {Path.home()} for the vulnerability data.")
+        blocks.append(f"{', '.join(needs)} missing. To add:\n    {install(needs, pack)}")
+    home = Path.home()
+    if data and free is not None and same_disk(root, home):
+        if free < need + DATA_GB:
+            blocks.append(f"There is not enough free space: {root} and {home} are on one disk with {free:.0f} GB free, "
+                          f"and images and vulnerability data need about {need + DATA_GB:.0f} GB.")
+    else:
+        if free is not None and free < need:
+            blocks.append(f"There is not enough free space in {root}.")
+        left = free_space(home) if data else None
+        if left is not None and left < DATA_GB:
+            blocks.append(f"There is not enough free space in {home} for the vulnerability data.")
     for block in blocks:
-        say(f"  BLOCKED   {block}")
+        status("BLOCKED", block)
     if blocks:
-        raise Problem("Nothing was changed. Fix what is blocked, or choose other jobs.")
+        raise Problem("Nothing was set up. Fix what is blocked, or choose other jobs.")
     return load, build, data
 
 
@@ -384,7 +509,7 @@ def review(chosen, missing, pack, packed, servers):
 def run(*command, **options):
     done = subprocess.run([str(part) for part in command], cwd=ROOT, **options)
     if done.returncode:
-        problem = Problem(f"This command failed with exit code {done.returncode}: {' '.join(map(str, command))}")
+        problem = Problem(f"This command failed with exit code {done.returncode}:\n    {' '.join(map(str, command))}")
         problem.code = done.returncode
         raise problem
 
@@ -420,7 +545,7 @@ def start_servers(servers):
         if old.get(name):
             command += [option, old[name]]
     if servers["ghidra"]:
-        command += ["--ghidra", servers["ghidra"], "--ghidra-image", ghidra_image()]
+        command += ["--ghidra", *([] if servers["ghidra"] is True else [servers["ghidra"]]), "--ghidra-image", ghidra_image()]
     # It prints its steps for Windows only in WSL. Here they come at the end, where they are not scrolled away.
     run(*command, env={name: value for name, value in os.environ.items() if name != "WSL_DISTRO_NAME"})
 
@@ -433,6 +558,28 @@ def windows_steps():
     return server_setup().windows_steps(SERVERS, {name: f"http://127.0.0.1:{port}/mcp" for name, port in urls.items()})
 
 
+def follow(progress, *command, show=False):
+    """Run a command that shows its last line next to a spinner, or all it prints. Return the exit code and the output."""
+    lines = []
+    with (contextlib.nullcontext() if show else progress,
+          subprocess.Popen([str(part) for part in command], cwd=ROOT, text=True, errors="replace",
+                           stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as process):
+        for line in process.stdout:
+            lines.append(line)
+            progress.text = line
+            if show:
+                print(line, end="", flush=True)
+    return process.returncode, "".join(lines)
+
+
+def load_image(name, pack):
+    progress = terminal_ui.Progress(name)
+    code, text = follow(progress, "bash", pack / "spt-pack.sh", "load", name)
+    progress.result(code == 0)
+    if code:
+        raise Problem(f"{name} was not loaded.\n{text.strip()}")
+
+
 def example(name, show=False):
     """Run the first run of an image's page. Return whether it printed what the page says."""
     command, expected = check_docs.first_run(page(name))
@@ -440,56 +587,50 @@ def example(name, show=False):
     folder.mkdir(exist_ok=True)
     log = folder / f"{name}.log"
     if show:
-        say("\n" + "".join(f"  {line}\n" for line in command.splitlines()))
-    else:
-        print(f"  {name:<24} running ...", end="", flush=True)
-    started = time.monotonic()
-    lines = []
-    with subprocess.Popen(["bash", "-c", command], cwd=ROOT, text=True, errors="replace", stdin=subprocess.DEVNULL,
-                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as process:
-        for line in process.stdout:
-            lines.append(line)
-            if show:
-                print(line, end="", flush=True)
-    text = "".join(lines)
+        say("\n" + "".join(f"  {terminal_ui.paint(line, 'accent')}\n" for line in command.splitlines()))
+    progress = terminal_ui.Progress(name)
+    # A command that fails ends it. Otherwise the last one could succeed with what an earlier run left.
+    code, text = follow(progress, "bash", "-e", "-o", "pipefail", "-c", command, show=show)
     log.write_text(text, encoding="utf-8")
     absent = check_docs.not_printed(expected, check_docs.ANSI.sub("", text))
-    good = process.returncode == 0 and not absent
-    result = "ok" if good else "FAILED"
+    good = code == 0 and not absent
     if show:
-        say(f"\n  {result}, in {time.monotonic() - started:.0f} s. The output is in {log}")
+        result = terminal_ui.paint("ok", "good") if good else terminal_ui.paint("FAILED", "bad")
+        say(f"\n  {result}, in {progress.seconds()}. The output is in {log}")
     else:
-        say(f" {result}, {time.monotonic() - started:.0f} s{'' if good else f'. See {log}'}")
+        progress.result(good, "" if good else f"See {log}")
     return good
 
 
-def set_up(chosen, pack, load, build, data, servers):
+def set_up(chosen, pack, packed, lost, load, build, data, servers):
     """Do what the review said. A failure of one part does not stop the others. Return the problems."""
     problems, images = [], list(dict.fromkeys(name for job in chosen for name in JOBS[job][1]))
     if load:
         run("bash", pack / "spt-pack.sh", "check", "--once")
-        heading(f"LOADING {len(load)} of {len(images)} images, up to a minute each")
-        run("bash", pack / "spt-pack.sh", "load", *load)
+        heading(f"LOADING {len(load)} of {len(images)} images, up to a minute each", 4)
+        for name in load:
+            load_image(name, pack)
     for name in build:
-        heading(f"BUILDING {name}")
+        heading(f"BUILDING {name}", 4)
         try:
             build_image(name)
         except (Problem, testing_pack.Problem) as exc:
             problems.append(f"{name} was not built. {exc}")
     if data:
-        heading("ADDING the vulnerability data, a few minutes")
+        heading("ADDING the vulnerability data, a few minutes", 4)
         try:
             add_data(pack)
         except Problem as exc:
             problems.append(f"The vulnerability data was not added. {exc}")
-    heading("TRYING the example of each image")
+    heading("TRYING the example of each image", 4)
     for name in images:
         if image_id(tag(name)) and not example(name):
-            old = "" if name in load + build else (f" The image was here before. If it is older than this repository, "
-                                                   f"remove it and run this again: docker image rm {tag(name)}")
-            problems.append(f"The example of {name} failed.{old}")
+            problems.append(f"The example of {name} failed. If you changed files in {Path.home() / 'spt-try' / name}, move "
+                            "that folder away and run this again.")
+            if name not in load + build and older([name], packed):
+                problems[-1] += f" The image is older than its files in this repository. {renewal([name], pack, packed, lost)}"
     if "search" in chosen and servers["projects"] and image_id(tag("search")):
-        heading("STARTING the servers for agents")
+        heading("STARTING the servers for agents", 4)
         try:
             start_servers(servers)
             servers["started"] = True
@@ -544,15 +685,20 @@ def plain(markdown):
     return re.sub(r"\[([^\]]+)\]\(([^)]+)\)", place, "\n".join(lines)).replace("**", "")
 
 
+def indented(text):
+    return "\n".join(f"  {line}".rstrip() for line in text.splitlines())
+
+
 def open_job(job):
     for name in JOBS[job][1]:
         heading(name.upper())
-        say(f"  {plain(summary(name))}")
+        text = plain(summary(name))
+        say(indented(terminal_ui.markdown(text[0].upper() + text[1:])))
         say(f"  Guide: {ROOT / check_docs.PAGES / name}.md")
     # The last image is the one that the job is about.
     name = JOBS[job][1][-1]
     heading("ON YOUR OWN WORK")
-    say("\n".join(f"  {line}".rstrip() for line in plain(section(name, "Use it on your own work")).splitlines()))
+    say(indented(terminal_ui.markdown(plain(section(name, "Use it on your own work")))))
     if ask("\nEnter e to run the example now, or Enter to go back: ").lower() == "e":
         for name in JOBS[job][1]:
             example(name, show=True)
@@ -560,10 +706,10 @@ def open_job(job):
 
 def workspace(states, interactive):
     names = [name for name in JOBS if states[name]]
-    heading("YOUR WORKSPACE")
+    heading("YOUR WORKSPACE", 5)
     for number, name in enumerate(names, 1):
-        say(f"  {number}. {JOBS[name][0]}")
-        say(f"     Guide: {ROOT / check_docs.PAGES / JOBS[name][1][-1]}.md")
+        say(f"  {terminal_ui.paint(f'{number}.', 'accent')} {terminal_ui.paint(JOBS[name][0], 'bold')}")
+        say(terminal_ui.paint(f"     Guide: {ROOT / check_docs.PAGES / JOBS[name][1][-1]}.md", "dim"))
     if server_settings():
         say(f"  Servers for agents: {SERVERS}   Guide: {ROOT}/docs/tasks/mcp-servers.md")
     say(f"  Come back or add a job: {ROOT}/scripts/spt init")
@@ -605,7 +751,11 @@ def main(argv=None):
     if not args.jobs and not terminal():
         parser.error("there is no terminal to ask in, so name the jobs with --for")
     try:
-        say("WELCOME TO SPT\nIt checks this machine, asks what you want to do and sets up only that. Enter q to stop.")
+        about = "It checks this machine, asks what you want to do and sets up only that. Enter q to stop."
+        if terminal_ui.styled():
+            terminal_ui.banner("SPT", "Security Platform Toolchain", about)
+        else:
+            say(f"WELCOME TO SPT\n{about}")
         pack = find_pack(args.pack, recall())
         missing = check_machine(pack)
         packed = pack_images(pack)
@@ -616,25 +766,29 @@ def main(argv=None):
         if chosen:
             if "search" in chosen:
                 servers = choose_servers(args, chosen)
-            load, build, data = review(chosen, missing, pack, packed, servers)
-            if not args.jobs:
-                ask("Press Enter to start, or q to stop: ")
+            # Also when the review stops it: the next visit must not build what this pack can have by then.
             remember(pack)
-            problems = set_up(chosen, pack, load, build, data, servers)
+            lost = None if pack else recall().get("pack")
+            load, build, data = review(chosen, missing, pack, packed, servers, lost, bool(args.jobs))
+            if not args.jobs:
+                terminal_ui.forget_typed()
+                ask("Press Enter to start, or q to stop: ")
+            problems = set_up(chosen, pack, packed, lost, load, build, data, servers)
             states |= {job: all(image_id(tag(name)) for name in JOBS[job][1]) for job in chosen}
         if servers["windows"] and servers.get("started"):
             heading("ON WINDOWS")
             say(windows_steps().strip())
             say("For SPT's skills there, copy the folders skills and agents as the same page says.")
         for problem in problems:
-            say(f"\nPROBLEM   {problem}")
+            say()
+            status("PROBLEM", problem)
         workspace(states, not args.jobs)
         return int(bool(problems))
     except (Stopped, KeyboardInterrupt):
         say("\nStopped. Run it again at any time: what is done stays done.")
         return 130
     except (Problem, testing_pack.Problem) as exc:
-        print(f"\nSetup stopped: {exc}", file=sys.stderr)
+        print(f"\n{terminal_ui.paint('Setup stopped:', 'bad', stream=sys.stderr)} {exc}", file=sys.stderr)
         return 1
 
 
