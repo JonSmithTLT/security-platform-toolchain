@@ -28,7 +28,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from collections import deque
+from collections import Counter, deque
 from concurrent.futures import ProcessPoolExecutor
 from concurrent.futures.process import BrokenProcessPool
 from contextlib import contextmanager, suppress
@@ -684,14 +684,14 @@ class Watch:
     def judge(self) -> dict:
         """Count the functions so far whose C can't be trusted. A look takes a few seconds at most, and the next one goes on."""
         ends = time.monotonic() + self.JUDGE_SECONDS
-        with suppress(OSError, ValueError, KeyError, TypeError):
+        with suppress(Exception):  # Only a number for people. It must not end an export of days.
             for path in sorted((self.counts / "records").glob("function-*.jsonl")):
                 with path.open("rb") as stream:
                     stream.seek(self.judged.get(path, 0))
                     while time.monotonic() < ends and (line := stream.readline()).endswith(b"\n"):
                         self.judged[path] = self.judged.get(path, 0) + len(line)
                         if found := untrusted(json.loads(line)):
-                            self.doubts["unusable" if found["grade"] == trust.UNUSABLE else "partial"] += 1
+                            self.doubts[found["grade"]] = self.doubts.get(found["grade"], 0) + 1
         return dict(self.doubts)
 
     def _step(self, phase: str, progress, given: dict | None) -> dict | None:
@@ -816,8 +816,10 @@ def summary(result: dict) -> str:
         if len(names) > 5:
             lines.append(f"  And {len(names) - 5:,} more.")
     if result["partial_c"]:
-        lines.append(f"Functions whose C leaves something out: {result['partial_c']:,}.")
-    if result["unusable_c"] or result["partial_c"]:
+        lines.append(f"Functions whose C leaves something out or can be wrong in places: {result['partial_c']:,}.")
+    if result["unchecked_c"]:
+        lines.append(f"Functions whose C could not be checked: {result['unchecked_c']:,}. The check itself failed for them.")
+    if result["unusable_c"] or result["partial_c"] or result["unchecked_c"]:
         lines.append("untrusted_c in manifest.json lists all of them with the reasons.")
     if result["analysis_timed_out"]:
         if manifest["analysis"].get("cut_by") == "memory":
@@ -836,7 +838,7 @@ def summary(result: dict) -> str:
         lines += ["", "To export only what is missing again, with more time or memory, and put it into this export:", "",
                   *("  " + escape(line) for line in command), "", note,
                   "For this the analyzed program stays in project/. Delete that folder if you don't want it.", ""]
-    elif not gaps.listed(manifest) and (output / "project").exists():
+    elif result["unusable_c"] and (output / "project").exists():
         lines.append("The analyzed program stays in project/, so that you can look at these functions in Ghidra: "
                      "open project/spt-verbose.gpr. Another try gives the same C. Delete that folder if you don't need it.")
     elif (output / "project").exists():
@@ -895,7 +897,10 @@ def untrusted(record: dict) -> dict | None:
         return {"grade": "unknown", "reasons": [type(failed).__name__], "lost": None}
     if found is None or found.ok:
         return None
-    return {"grade": found.grade, "reasons": list(found.reasons), "lost": found.lost}
+    # Text without a single word is no more use than C with an empty body.
+    grade = trust.UNUSABLE if found.grade == trust.NONE else found.grade
+    limit = record["decompiled"].get("limit_seconds")
+    return {"grade": grade, "reasons": list(found.reasons), "lost": found.lost, **({"limit_seconds": limit} if limit else {})}
 
 
 def failed_check(validator, record) -> dict | None:
@@ -934,7 +939,8 @@ def _check_lines(kind: str, lines: list[bytes]) -> tuple[list[dict], str | None]
             kept = {key: record[key] for key in ("kind", "id", "name", "status", "stage", "limit_seconds", "error", *_JOINED[kind])
                     if key in record}
             if undecompiled:
-                kept["undecompiled"] = record["decompiled"]["error"]
+                kept["undecompiled"] = {key: record["decompiled"][key] for key in ("error", "tried", "limit_seconds")
+                                        if key in record["decompiled"]}
             elif found := untrusted(record):
                 kept["untrusted"] = found
             kept["callers"] = bool(record.get("callers"))
@@ -1068,7 +1074,7 @@ def finalize(output: Path, *, expected: dict, options: dict, program: dict, beat
                                    "stage": record["stage"], "type": record["error"]["type"]})
                 elif "undecompiled" in record:
                     # The rest of the record is good, so it stays complete, but list it.
-                    undecompiled.append({"id": record["id"], "name": record["name"], "error": record["undecompiled"]})
+                    undecompiled.append({"id": record["id"], "name": record["name"], **record["undecompiled"]})
                 elif "untrusted" in record:
                     doubtful.append({"id": record["id"], "name": record["name"], **record["untrusted"]})
             require(wrong is None, "INVALID_EXPORT", wrong if wrong != "schema" else
@@ -1159,7 +1165,8 @@ def finalize(output: Path, *, expected: dict, options: dict, program: dict, beat
 
     encoded = json.dumps(manifest, sort_keys=True, indent=2, ensure_ascii=True).encode("ascii") + b"\n"
     _replace(output / "manifest.json", encoded)
-    unusable = sum(item["grade"] == trust.UNUSABLE for item in doubtful)
+    grades = Counter(item["grade"] for item in doubtful)
+    unusable = grades[trust.UNUSABLE]
     # The saved analysis is only needed to resume, to fill gaps, and to look at what Ghidra did not understand. It can have
     # taken days.
     if not (timeouts or errors or undecompiled or unusable):
@@ -1174,7 +1181,8 @@ def finalize(output: Path, *, expected: dict, options: dict, program: dict, beat
         "errors": len(errors),
         "decompile_errors": len(undecompiled),
         "unusable_c": unusable,
-        "partial_c": len(doubtful) - unusable,
+        "partial_c": grades[trust.PARTIAL],
+        "unchecked_c": grades["unknown"],
         "derived_errors": len(derived_errors),
         "analysis_timed_out": data["analysis"]["timed_out"],
         # What to give the reader to export only the missing items again, or null.

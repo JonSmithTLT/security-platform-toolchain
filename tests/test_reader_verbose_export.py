@@ -146,6 +146,9 @@ class FakeScript:
         self.items = items
         self.undecompiled = set()
         self.blank = set()
+        # Functions that ran out of time during another try, and what every one that has no usable C says about these tries.
+        self.hurried = set()
+        self.tried = {}
         self.slow = set()
         self.crash_after = None
         self.torn = False
@@ -281,6 +284,10 @@ class FakeScript:
                     row["disassembly"] = [{**row["disassembly"][0], "address": f"{0x401000 + n:08x}"} for n in range(40)]
                 if kind == "function" and index in self.undecompiled:
                     row["decompiled"] = {"c": None, "signature": None, "error": "Low-level Error: bad data"}
+                if kind == "function" and index in self.undecompiled | self.blank:
+                    row["decompiled"] |= self.tried
+                if kind == "function" and index in self.hurried:
+                    row["decompiled"]["limit_seconds"] = int(cfg["function_ms"]) / 1000
                 if kind == "function" and index in self.slow:
                     row = {**{key: row[key] for key in ("format", "kind", "id", "name")}, "status": "timed_out",
                            "stage": "decompile", "limit_seconds": int(cfg["function_ms"]) / 1000}
@@ -1744,8 +1751,8 @@ def with_gaps(env, slow=(1, 4), undecompiled=(2,)):
     return result
 
 
-def refill(env, **more):
-    return ve.run(args(env, file=None, fill_gaps=True, function_seconds=600.0, **more))
+def refill(env, function_seconds=600.0, **more):
+    return ve.run(args(env, file=None, fill_gaps=True, function_seconds=function_seconds, **more))
 
 
 def test_an_export_with_gaps_keeps_its_analysis_and_says_how_to_fill_them(env):
@@ -2234,4 +2241,70 @@ def test_a_failure_of_the_judgement_does_not_end_the_export(env, monkeypatch):
 
     monkeypatch.setattr(ve.trust, "check", fails)
     result = ve.run(args(env))
-    assert result["partial_c"] and records(env.tmp / "export")[0]["untrusted_c"][0]["reasons"] == ["RecursionError"]
+    assert result["unchecked_c"] and "could not be checked" in ve.summary(result) and records(env.tmp / "export")[0]["untrusted_c"][0]["reasons"] == ["RecursionError"]
+
+
+TRIED = {"tried": ["no_types"], "way": None}
+
+
+@pytest.mark.parametrize("what", ["undecompiled", "blank"])
+def test_a_try_that_ran_out_of_time_is_a_gap(env, what):
+    """The record keeps all it has. More time can bring the C, so the export offers it."""
+    setattr(env.script, what, {3})
+    env.script.hurried, env.script.tried = {3}, TRIED
+    result = ve.run(args(env))
+    assert result["timeouts"] == 0 and result["fill_gaps"][-2:] == ["--function-timeout", "10m"]
+    root = env.tmp / "export"
+    manifest = records(root)[0]
+    item, = manifest["decompile_errors"] + manifest["untrusted_c"]
+    assert (item["id"], item["limit_seconds"]) == ("function:00000003", 120)
+    # Again too little: the next command has five times that, and the run says why.
+    result = refill(env)
+    assert result["fill_gaps"][-2:] == ["--function-timeout", "50m"]
+    assert records(root)[0]["runs"][-1]["gaps"] == {"items": 1, "filled": 0, "timed_out": 1, "out_of_memory": 0, "limit_seconds": 600}
+    # Every way was tried now, and none helped. A person has to look, so the analysis stays, but there is no command.
+    env.script.hurried = set()
+    result = refill(env, function_seconds=3000.0)
+    assert result["fill_gaps"] is None and (root / "project").is_dir()
+    assert result["decompile_errors"] + result["unusable_c"] == 1
+    setattr(env.script, what, set())
+
+
+def test_the_time_that_was_missing_brings_the_c(env):
+    env.script.blank, env.script.hurried, env.script.tried = {3}, {3}, TRIED
+    ve.run(args(env))
+    env.script.blank, env.script.hurried, env.script.tried = set(), set(), {}
+    result = refill(env)
+    assert result["unusable_c"] == 0 and result["fill_gaps"] is None and not (env.tmp / "export/project").exists()
+    assert records(env.tmp / "export")[0]["runs"][-1]["gaps"]["filled"] == 1
+
+
+def test_no_command_for_a_function_where_every_way_was_tried(env):
+    env.script.undecompiled, env.script.tried = {2}, TRIED
+    result = ve.run(args(env))
+    assert result["decompile_errors"] == 1 and result["fill_gaps"] is None
+    assert "Another try would not help" in ve.summary(result) and (env.tmp / "export/project").is_dir()
+
+
+@pytest.mark.parametrize("c", ["", " \n\n"])
+def test_c_without_a_word_does_not_break_the_export(env, monkeypatch, c):
+    plain = record
+
+    def empty(kind, index):
+        row = plain(kind, index)
+        if kind == "function" and index == 3:
+            row["decompiled"]["c"] = c
+        return row
+
+    monkeypatch.setitem(globals(), "record", empty)
+    result = ve.run(args(env))
+    assert result["unusable_c"] == 1 and records(env.tmp / "export")[0]["untrusted_c"][0]["reasons"] == ["no_c"]
+
+
+def test_a_manifest_from_before_the_check_can_be_filled(env):
+    with_gaps(env, slow=(1,), undecompiled=())
+    path = env.tmp / "export/manifest.json"
+    manifest = json.loads(path.read_bytes())
+    del manifest["untrusted_c"]
+    path.write_bytes(ve.canonical(manifest) + b"\n")
+    assert refill(env)["fill_gaps"] is None

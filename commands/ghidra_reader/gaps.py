@@ -15,6 +15,7 @@ from __future__ import annotations
 import errno
 import hashlib
 import json
+import math
 import os
 import re
 import shlex
@@ -42,14 +43,20 @@ IMAGE = "registry.internal/security-platform/spt-ghidra-reader:latest"
 MORE = 5
 MAX_ITEM_SECONDS = ve.DAY
 MEMORY = "java.lang.OutOfMemoryError"
+WHOLE = 3
 # What every record with a gap has in its line, whatever else it says. The script writes JSON without spaces.
-MARKS = (b'"status":"timed_out"', b'"status":"error"', b'"c":null')
+MARKS = (b'"status":"timed_out"', b'"status":"error"', b'"c":null', b'"limit_seconds":')
 
 
 def listed(manifest: dict) -> list[tuple[str, str]]:
-    """The kind and id of each item that has no record, or a function without its C."""
+    """The kind and id of each item that has no record, a function without its C, or one for which better C needs more time."""
     return ([(item["kind"], item["id"]) for item in (*manifest["timeouts"], *manifest["errors"])]
-            + [("function", item["id"]) for item in manifest["decompile_errors"]])
+            + [("function", item["id"]) for item in (*manifest["decompile_errors"], *_hurried(manifest))])
+
+
+def _hurried(manifest: dict) -> list[dict]:
+    """Functions whose C can't be used, where the time ran out before every other way was tried."""
+    return [item for item in manifest.get("untrusted_c", ()) if item["grade"] == "unusable" and "limit_seconds" in item]
 
 
 def arguments(output: Path, manifest: dict) -> list[str] | None:
@@ -59,6 +66,7 @@ def arguments(output: Path, manifest: dict) -> list[str] | None:
     # A function that has everything but its C keeps that record when it fails again, so timeouts and errors don't list it.
     last, options = manifest["runs"][-1].get("gaps") or {}, manifest["options"]
     late = [item.get("limit_seconds") or options["function_seconds"] for item in manifest["timeouts"]]
+    late += [item["limit_seconds"] for item in (*manifest["decompile_errors"], *_hurried(manifest)) if "limit_seconds" in item]
     if last.get("timed_out"):
         late.append(last["limit_seconds"])
     seconds = min(MAX_ITEM_SECONDS, max(late) * MORE) if late else options["function_seconds"]
@@ -66,8 +74,9 @@ def arguments(output: Path, manifest: dict) -> list[str] | None:
     if heap and (last.get("out_of_memory") or any(item["type"] == MEMORY for item in manifest["errors"])):
         more_heap = min(ve.MAX_HEAP_MB, 2 * heap)
     # What failed for another reason than time or memory is worth one more try, because that one raises Ghidra's own limits.
+    # An export that tried other ways by itself has done that already.
     untried = (last.get("items", 0) - last.get("filled", 0) < len(listed(manifest))
-               and (manifest["errors"] or manifest["decompile_errors"]))
+               and (manifest["errors"] or any("tried" not in item for item in manifest["decompile_errors"])))
     if not (untried or late and min(late) < MAX_ITEM_SECONDS or more_heap != heap):
         return None
     words = ["export-verbose", "--output", str(output), "--fill-gaps", "--function-timeout",
@@ -199,7 +208,7 @@ def _fill(args, output: Path, watch) -> dict:
     folder.mkdir(mode=0o700, exist_ok=True)
     runs = _runs(folder, data)
     done = {key for key, new in _new_records(runs, set(items)).items()
-            if new.good == 2 or new.failed == "timed_out" and new.limit >= args.function_seconds}
+            if new.good == WHOLE or new.failed == "timed_out" and new.limit >= args.function_seconds}
     todo = [key for key in items if key not in done]
     # A record that took an hour is worth a checkpoint of its own.
     args.checkpoint_every = 1
@@ -287,7 +296,7 @@ def _new_records(runs: list[Path], items: set) -> dict:
                     # One that does not match the schema stays out of the export. The old record says more.
                     rank = _rank(record, limit) if valid else (-1, 0)
                     if key not in new or rank >= new[key][2:4]:
-                        failed = record["status"] if record["status"] != "complete" else ""
+                        failed = record["status"] if record["status"] != "complete" else "timed_out" if _late(record) else ""
                         if failed == "error" and record["error"]["type"] == MEMORY:
                             failed = "memory"
                         new[key] = New(folder / part["path"], at, *rank, failed)
@@ -329,12 +338,21 @@ def _checked(output: Path, manifest: dict) -> dict:
     return data
 
 
+def _late(record: dict) -> float | None:
+    """The limit at which a function with a record ran out of time for another try at its C."""
+    return record["decompiled"].get("limit_seconds") if record["kind"] == "function" and record["status"] == "complete" else None
+
+
 def _rank(record: dict, limit: float = 0) -> tuple[int, float]:
-    """2 for a whole record, 1 for a function without its C, 0 for an item that failed. Of two that failed, the one with the
-    longer limit says more. An error does not have it in the record."""
+    """WHOLE for a whole record, 2 for a function with C that more time could make better, 1 for one without its C, 0 for an
+    item that failed. Of two that ran out of time, the one with the longer limit says more, and one that did not run out of
+    time says the most. An error does not have the limit in the record."""
     if record["status"] != "complete":
         return 0, record.get("limit_seconds") or limit
-    return (1 if record["kind"] == "function" and not record["is_external"] and record["decompiled"]["c"] is None else 2), 0
+    late = _late(record)
+    if record["kind"] == "function" and not record["is_external"] and record["decompiled"]["c"] is None:
+        return 1, late or math.inf
+    return (2, late) if late else (WHOLE, 0)
 
 
 def _make_parts(output: Path, folder: Path, runs: list[Path], data: dict, items: set, run: dict) -> None:
@@ -376,7 +394,7 @@ def _make_parts(output: Path, folder: Path, runs: list[Path], data: dict, items:
     ended = [one.failed for one in new.values()]
     run = {**run, "gaps": {"items": len(new), "filled": filled, "timed_out": ended.count("timed_out"),
                            "out_of_memory": ended.count("memory"),
-                           "limit_seconds": max([run["options"]["function_seconds"], *(one.limit for one in new.values())])}}
+                           "limit_seconds": max([run["options"]["function_seconds"], *(one.limit for one in new.values() if one.limit < math.inf)])}}
     ve._replace(folder / READY, ve.canonical({
         **data, "parts": parts, "runs": [*data["runs"], run], "sequence": data["sequence"] + 1, "updated": ve.now_text()}) + b"\n")
 

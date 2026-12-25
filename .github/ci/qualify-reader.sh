@@ -206,8 +206,9 @@ if ! "${verbose_run[@]}" "$image" export-verbose /sample/blank --output /artifac
 fi
 jq -es 'map(select(.name == "hidden") | .decompiled) | length == 1 and .[0].way == "keep_unreachable"
     and (.[0].c | [scan("use\\(")] | length == 40)' "$work/verbose/blank/records/function-00001.jsonl"
-jq -e '.untrusted_c | map([.name, .grade, .reasons]) == [["broken", "partial", ["bad_instructions"]]]' "$work/verbose/blank/manifest.json"
-jq -e '.result.unusable_c == 0 and .result.partial_c == 1' "$work/blank.json"
+jq -e '.untrusted_c | map([.name, .grade, .reasons]) == [["hidden", "partial", ["kept_code"]],
+    ["broken", "partial", ["bad_instructions"]]]' "$work/verbose/blank/manifest.json"
+jq -e '.result.unusable_c == 0 and .result.partial_c == 2' "$work/blank.json"
 # A disk without room for the finished analysis. The export says so and waits. Then the file that fills the disk goes away.
 small=$(docker volume create --driver local --opt type=tmpfs --opt device=tmpfs --opt o=size=40m,mode=1777)
 waiting=spt-verbose-room-$$

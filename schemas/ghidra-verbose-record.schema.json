@@ -415,6 +415,11 @@
             "way": {
               "description": "The one of `tried` that this C comes from. Null if it did not help and this is the first C, or none.",
               "enum": ["larger_limits", "keep_unreachable", "no_types", null]
+            },
+            "limit_seconds": {
+              "description": "The time limit, if it ran out during another try. The record has the best C until then.",
+              "type": "number",
+              "exclusiveMinimum": 0
             }
           }
         }

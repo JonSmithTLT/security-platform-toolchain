@@ -4,8 +4,7 @@ Ghidra can return C for a function that it did not understand: an empty body, a 
 before a jump that it could not follow. It reports no error then. This module looks at a finished function record, at
 Ghidra's own warnings in the C and at how the C compares with the instructions, and says what is wrong with it.
 
-It reads nothing but the record and imports nothing of SPT, so the export, the check of a finished export and the search
-use the same test, also for exports that exist already.
+It reads nothing but the record and imports nothing of SPT, so it also works on records of older exports.
 """
 
 from __future__ import annotations
@@ -25,6 +24,8 @@ REASONS = {
     "unimplemented_instructions": "Ghidra does not know what some instructions do and stopped there",
     "flow_cut": "Ghidra stopped following the code",
     "removed_code": "Ghidra left out code that it takes for code that never runs",
+    "kept_code": "the C only has all code because the export told Ghidra to keep what it takes for code that never runs, so a "
+                 "condition such as if (true) can be wrong",
     "lost_calls": "calls that the instructions have are missing in the C",
     "lost_jump": "Ghidra does not know where a jump goes, so the code behind it can be missing",
     "overlapping_code": "instructions overlap, so some of them are read wrongly",
@@ -46,6 +47,8 @@ LONG = 40
 _TOKENS = re.compile(r'"(?:\\.|[^"\\\n])*"' r"|'(?:\\.|[^'\\\n])*'" r"|/\*.*?\*/", re.DOTALL)
 _WARNING = re.compile(r"/\*\s*WARNING(?: \(jumptable\))?:\s*(.*?)\s*\*/", re.DOTALL)
 _ADDRESS = re.compile(r"\(?\w+,\s*0x([0-9a-fA-F]+)\)")
+# Ghidra has code of its own in place of some small helpers of the compiler, and says so.
+_REPLACED = re.compile(r"Function: (\S+) replaced with injection")
 _AT = re.compile(r"0x([0-9a-fA-F]+)")
 _NAME = re.compile(r"[A-Za-z_$][\w$]*")
 _TRIVIAL = re.compile(r"\s*(?:return\b[\s()\w-]*|halt(?:_\w+)?\s*\(\s*\)|)\s*")
@@ -78,12 +81,6 @@ class Trust(NamedTuple):
         return self.grade == GOOD
 
 
-def problems(record: dict) -> list[str]:
-    """The reasons why this C can't be trusted in full. Empty if nothing speaks against it."""
-    found = check(record)
-    return [] if found.ok else [reason for reason in found.reasons if reason not in NOTES or len(found.reasons) == 1]
-
-
 def check(record: dict) -> Trust | None:
     """Judge the C of a complete function record. None where there is no code to judge: a function of another library."""
     if record["is_external"] or not record["disassembly"] and record["thunk_target"] is not None:
@@ -95,6 +92,9 @@ def check(record: dict) -> Trust | None:
         return Trust(UNUSABLE, ("no_instructions",), 1.0)
     code, warnings = _split(text, record)
     reasons, removed = set(), set()
+    if record["decompiled"].get("way") == "keep_unreachable":
+        reasons.add("kept_code")
+    replaced = {match[1] for match in map(_REPLACED.match, warnings) if match}
     for warning in warnings:
         for reason, starts in _WARNINGS:
             if warning.startswith(starts) and (reason != "overlapping_code" or "overlaps instruction" in warning):
@@ -110,7 +110,7 @@ def check(record: dict) -> Trust | None:
     texts = {line["address"]: line["text"] for line in lines}
     # A call through a pointer has the name of the pointer in the C, so only the others can be looked for.
     direct = [call for call in record["callees"] if _number(call["target"]) in _numbers(texts.get(call["call_site"], ""))]
-    if any(call["name"] and not _named(call["name"], names, code) for call in direct):
+    if any(call["name"] and call["name"] not in replaced and not _named(call["name"], names, code) for call in direct):
         reasons.add("lost_calls")
     elif len(dropped) < FEW or lost < LITTLE:
         reasons.discard("removed_code")
@@ -126,12 +126,6 @@ def check(record: dict) -> Trust | None:
     else:
         grade = PARTIAL if reasons - NOTES else GOOD
     return Trust(grade, tuple(reason for reason in REASONS if reason in reasons), round(lost, 4))
-
-
-def returns(record: dict) -> bool | None:
-    """Whether the C has a way back to the caller. None without C."""
-    text = record["decompiled"]["c"]
-    return None if text is None else bool(re.search(r"\breturn\b", _split(text, record)[0]))
 
 
 def _split(text: str, record: dict) -> tuple[str, list[str]]:

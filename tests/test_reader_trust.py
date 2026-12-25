@@ -1,0 +1,71 @@
+"""The check of the C in a function record. Each case is what Ghidra 12.2 really writes, made short."""
+
+import pytest
+
+from commands.ghidra_reader import trust
+
+
+def line(number, text="MOV EAX,0x1"):
+    return {"address": f"{0x1000 + number:08x}", "bytes": "90", "text": text}
+
+
+def record(c, *, texts=(), instructions=40, callees=(), listing=(), external=False, thunk=None, uses=(), **decompiled):
+    lines = [line(number) for number in range(instructions)]
+    for number, text in texts:
+        lines[number] = line(number, text)
+    return {"is_external": external, "thunk_target": thunk, "disassembly": lines, "strings": [], "data_references": list(uses),
+            "callees": [{"name": name, "call_site": lines[at]["address"], "target": target} for name, at, target in callees],
+            "comments": {"listing": [{"text": text} for text in listing]},
+            "decompiled": {"c": c, "error": None, "signature": None, **decompiled}}
+
+
+GOOD = "\nint f(int x)\n\n{\n  int a;\n  \n  a = x * 3;\n  return a;\n}\n\n"
+BLANK = "\nvoid f(void)\n\n{\n  return;\n}\n\n"
+REMOVED = "/* WARNING: Removing unreachable block (ram,0x%08x) */"
+CALL = {"texts": [(5, "CALL 0x00002000")], "callees": [("helper", 5, "00002000")]}
+
+
+@pytest.mark.parametrize("given, grade, reasons", [
+    (record(GOOD), "good", ()),
+    (record(None), "none", ("no_c",)),
+    (record(" \n"), "none", ("no_c",)),
+    (record(GOOD, instructions=0), "unusable", ("no_instructions",)),
+    (record(BLANK), "unusable", ("blank",)),
+    # Too short to say anything, and one that only reads.
+    (record(BLANK, instructions=3), "good", ()),
+    (record(BLANK, instructions=20), "good", ()),
+    (record(BLANK, instructions=20, uses=[{"type": "WRITE", "to": "00004000"}]), "unusable", ("blank",)),
+    (record(BLANK, instructions=20, uses=[{"type": "WRITE", "to": "Stack[-0x8]"}]), "good", ()),
+    (record("\nvoid f(void)\n\n{\n                    /* WARNING: Bad instruction - Truncating control flow here */\n"
+            "  halt_baddata();\n}\n\n"), "unusable", ("blank", "bad_instructions")),
+    (record(GOOD.replace("return a;", "/* WARNING: Bad instruction - Truncating control flow here */\n  halt_baddata();")),
+     "partial", ("bad_instructions",)),
+    # 30 of 40 instructions behind the first jump are gone, then 10 of 40, then the 4 that GCC leaves in every program.
+    (record(REMOVED % 0x100a + GOOD, texts=[(9, "JMP 0x00001001")]), "unusable", ("removed_code",)),
+    (record(REMOVED % 0x101e + GOOD, texts=[(29, "JMP 0x00001001"), (9, "JZ 0x0000101e")]), "partial", ("removed_code",)),
+    (record(REMOVED % 0x1024 + GOOD, texts=[(35, "JZ 0x00001001")]), "good", ()),
+    # A comment or a text of the program is no warning of Ghidra.
+    (record("/* WARNING: Bad instruction - Truncating control flow here */" + GOOD,
+            listing=["WARNING: Bad instruction - Truncating control flow here"]), "good", ()),
+    (record(GOOD.replace("x * 3", '"halt_baddata() /* WARNING: Too many instructions */"')), "good", ()),
+    (record(GOOD, **CALL), "partial", ("lost_calls",)),
+    (record(GOOD.replace("x * 3", "helper(x)"), **CALL), "good", ()),
+    # Ghidra puts code of its own in place of this one. Every function of 32-bit position-independent code has it.
+    (record("/* WARNING: Function: __x86.get_pc_thunk.bx replaced with injection: get_pc_thunk_bx */" + GOOD,
+            texts=[(5, "CALL 0x00002000")], callees=[("__x86.get_pc_thunk.bx", 5, "00002000")]), "good", ()),
+    # A call through a pointer has another name in the C.
+    (record(GOOD, texts=[(5, "CALL qword ptr [RAX]")], callees=[("helper", 5, "00002000")]), "good", ()),
+    (record("/* WARNING: Could not recover jumptable at 0x00001005. Too many branches */" + GOOD), "good", ("lost_jump",)),
+    (record(GOOD.replace("a = x", "if (true) {\n    return 7;\n  }\n  a = x"), tried=["keep_unreachable"], way="keep_unreachable"),
+     "partial", ("kept_code",)),
+    (record(GOOD, tried=["keep_unreachable"], way=None), "good", ()),
+])
+def test_the_grade_of_c(given, grade, reasons):
+    found = trust.check(given)
+    assert (found.grade, found.reasons) == (grade, reasons)
+    assert set(found.reasons) <= set(trust.REASONS)
+
+
+def test_a_function_of_another_library_has_no_c_to_judge():
+    assert trust.check(record(None, external=True)) is None
+    assert trust.check(record(None, instructions=0, thunk={"address": "00002000"})) is None

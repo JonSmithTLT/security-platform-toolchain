@@ -208,7 +208,7 @@ most of the function. The export checks the C of every function against its
 instructions. It never counts such a function as done without saying so:
 
 - `untrusted_c` in the manifest lists them. `grade` is `unusable` if the C
-  says little or nothing, and `partial` if something is missing. `reasons`
+  says little or nothing, and `partial` if something is missing or can be wrong. `reasons`
   says why, and `lost` is the share of instructions that the C leaves out,
   where that is known.
 - The progress line counts the functions without usable C while the export
@@ -227,14 +227,18 @@ Before that, the export tries to get C by itself:
 - If Ghidra gives up because the function or its C is too large, it asks once
   more with higher limits (`larger_limits`).
 - If the C leaves out most of the function as code that never runs, it asks
-  once more for all of the code (`keep_unreachable`). The C can then have
-  parts such as `if (true) { return 0; }`.
+  once more for all of the code (`keep_unreachable`). The C then has
+  conditions such as `if (true)` where Ghidra is wrong about a value, so
+  the function stays listed as `partial`, with the reason `kept_code`.
 - If there is no C at all, it asks once more without the types of the
   function and of those it calls (`no_types`). It changes them only in a copy
   that is not saved.
 
 `decompiled.tried` in the record lists what was tried, and `decompiled.way`
-says which one gave this C. Both are absent in all other functions.
+says which one gave this C. Both are absent in all other functions. Such a
+try never costs what is already there. If the time ran out for it,
+`decompiled.limit_seconds` says so, and a function without usable C counts as
+a [gap](#fill-the-gaps-of-an-export): more time can help.
 
 ## Fields of global structs
 
@@ -621,7 +625,8 @@ into the export. It needs neither the program nor the server:
 ```
 
 - It takes what the manifest lists: `timeouts`, `errors`, and the functions
-  without C in `decompile_errors`. Nothing is analyzed again.
+  without C in `decompile_errors`. It also takes functions of `untrusted_c` with a
+  `limit_seconds`, because they ran out of time for another try. Nothing is analyzed again.
 - `--function-timeout` is the new limit for each of them. If an item ran out of time, the
   printed command has five times the longest limit that a listed item had, up to a day. If one ran out of
   memory, it also has twice the `--heap-mb`. `--cores` works as in any export.
