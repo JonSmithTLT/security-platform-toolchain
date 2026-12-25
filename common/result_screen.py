@@ -104,12 +104,13 @@ class Progress:
 
     def __init__(self):
         self.name, self.text, self.started, self.turn, self.drawn = "", "", 0.0, 0, False
+        self.next = 0.0  # when to say again how far it is, where a line can't change in place
         self.wrong, self.failed = False, False  # An error in this step, and an error at all.
         self.plan = []  # The steps to come, by the names that they will have.
 
     def begin(self, name):
         self.end()
-        self.name, self.text, self.started = name, "", time.monotonic()
+        self.name, self.text, self.started, self.next = name, "", time.monotonic(), 2.0
         self.plan = self.plan[self.plan.index(name) + 1:] if name in self.plan else self.plan
 
     def line(self, mark, role, name_role=()):
@@ -130,9 +131,16 @@ class Progress:
         return f"  {paint(shape, role)} {paint(name, *name_role) if name_role else name}{bar}{paint(f'{text}{seconds:>8}', 'dim')}"
 
     def draw(self):
+        if not self.name:
+            return
         # `docker run -t` into a file or a program gives a terminal without a size. No one sees a line change there.
         # In a very narrow one the line would go on in the next, and not all of it would be drawn over.
-        if self.name and ui.size_known(sys.stderr) and width() >= 30:
+        if not ui.size_known(sys.stderr) or width() < 30:
+            passed = time.monotonic() - self.started
+            if passed >= self.next:
+                out(self.line("dim", "dim"))
+                self.next = passed + (5 if passed < 60 else 30)
+        else:
             self.turn, self.drawn = self.turn + 1, True
             coming = [paint(f"  {sign('dot')} {cut(name, width() - 5)}", "dim") for name in self.plan]
             if len(coming) + 2 > ui.size(sys.stderr).lines:

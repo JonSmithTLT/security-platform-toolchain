@@ -26,6 +26,7 @@ from result_screen import (  # noqa: E402
 
 DRAW_SECONDS = 0.1
 LAST_BYTES = 4 * 1024 * 1024  # of a log. An error further up has thousands of lines after it.
+LONGEST = 2000  # characters of a line. No error is longer, and searching a line can take far longer than reading it.
 NAMES = {"preset": "Build and Test", "analyze-source": "Code Analysis", "collect-coverage": "Code Coverage",
          "package-fixture": "Fixture Package"}
 # What did not come out of a step that ended without a result.
@@ -38,12 +39,17 @@ SCRATCH = re.compile(r"/tmp/native-[A-Za-z0-9_]{8}/src\b(/?)")
 # GCC and Clang: file:line:column: error: text
 COMPILER = re.compile(r"^(?P<file>[^\s:][^:\n]*):(?P<line>\d+)(?::\d+)?: (?:fatal )?error: (?P<text>.+)$", re.MULTILINE)
 # GNU ld and lld, for a symbol that no file has
-LINKER = re.compile(r"^(?:(?P<file>[^\s:][^:\n]*):(?:(?P<line>\d+)|\([^)]*\)): |ld\.lld: error: )(?P<text>(?:undefined reference to|undefined symbol:|"
+LINKER = re.compile(r"^(?:(?P<file>[^\s:][^:\n]*):(?:(?P<line>\d+)(?::\([^)\n]*\))?|\([^)\n]*\)): |ld\.lld: error: )(?P<text>(?:undefined reference to|undefined symbol:|"
                     r"multiple definition of|duplicate symbol:) .+)$", re.MULTILINE)
-CMAKE = re.compile(r"^CMake Error(?: at (?P<at>[^\n]+?:\d+)(?: \([^\n]*\))?)?:[ \t]*(?P<first>[^\n]*)\n(?P<text>(?:(?:[ \t]+[^\n]*)?\n)*)", re.MULTILINE)
-# The lines of a failed test that say why, when it has many.
-TELLING = re.compile(r"ERROR: \w+Sanitizer|WARNING: \w+Sanitizer|runtime error:|[Aa]ssert|\bFAILED\b|\b(?:[Ee]xpected|[Aa]ctual)\b|SUMMARY: \w+Sanitizer"
-                     r"|: (?:error|Failure)\b|Segmentation fault|terminate called|what\(\):")
+CMAKE = re.compile(r"^CMake Error(?: at (?P<at>[^\n]+?:\d+)(?: \([^\n]*\))?)?:[ \t]*(?P<first>[^\n]*)\n(?P<text>(?:(?:[ \t][^\n]*)?\n)*)", re.MULTILINE)
+# The lines of a failed test that say why, when it has many: those that a check, a sanitizer or a crash prints, and then
+# words that a line without a problem can have too.
+TELLING = (
+    re.compile(r"(?:ERROR|WARNING|SUMMARY): \w+Sanitizer|runtime error:|[Aa]ssert\w*\b.*\bfailed|\bFAILED\b|: (?:error|Failure)\b"
+               r"|Segmentation fault|terminate called|what\(\):"),
+    re.compile(r"[Aa]ssert|\b(?:[Ee]xpected|[Aa]ctual|[Ff]ailed|[Ee]rror)\b"),
+)
+CUT = "test output was removed since it exceeds the threshold"  # CTest, for a test that prints very much
 TIDY = re.compile(r"^.+?:\d+:\d+: +(?:warning|error): .*\[([\w.,-]+)\]$", re.MULTILINE)
 
 
@@ -60,6 +66,7 @@ class Screen(native_tools.Steps):
         self.progress = Progress()
         self.window = ui.window(NAMES[mode], sys.stderr)
         self.name, self.about = NAMES[mode], about
+        self.told = self.open = False
 
     def plan(self, *names: str) -> None:
         with self.lock:
@@ -95,7 +102,11 @@ class Screen(native_tools.Steps):
             turn += 1
 
     def __enter__(self) -> Screen:
-        self.told = False
+        return self
+
+    def start(self) -> None:
+        """Draw from now on. It is not part of __enter__, so that a stop during it still ends with a report."""
+        self.open = True
         self.window.__enter__()
         on = host_path("/workspace")
         with contextlib.suppress(OSError):
@@ -105,7 +116,6 @@ class Screen(native_tools.Steps):
         out("\x1b[?25l", end="")
         self.thread = threading.Thread(target=self._watch, daemon=True)
         self.thread.start()
-        return self
 
     def close(self, good: bool) -> None:
         """The last step has ended."""
@@ -120,6 +130,8 @@ class Screen(native_tools.Steps):
 
     def __exit__(self, *_: object) -> None:
         self.close(False)
+        if not self.open:
+            return
         out("\x1b[?25h", end="")
         with contextlib.suppress(OSError):
             self.window.__exit__(None, None, None)
@@ -132,13 +144,24 @@ def in_project(text: str) -> str:
     return SCRATCH.sub(lambda match: "" if match[1] else "the project", text)
 
 
+def lines_of(text: str) -> str:
+    """The text with only the start of a very long line."""
+    return "".join(line if len(line) <= LONGEST else line[:LONGEST] + "\n" for line in text.splitlines(keepends=True))
+
+
+def percent(part: int, whole: int) -> str:
+    """With one digit after the point, and 100 only for all of it."""
+    tenths = 1000 * part // whole
+    return f"{tenths // 10}.{tenths % 10}"
+
+
 def step_log(output: Path, step: str) -> str:
     """What the tools of this step printed, with the paths of the project."""
     with (output / "logs/native-ci.log").open("rb") as stream:
         size = stream.seek(0, 2)
         stream.seek(max(0, size - LAST_BYTES))
         text = stream.read().decode("utf-8", "replace")
-    return in_project(text.rpartition(f"--- {step} ---\n")[2])
+    return in_project(lines_of(text).rpartition(f"--- {step} ---\n")[2])
 
 
 def build_errors(text: str) -> list[tuple[str, str]]:
@@ -163,10 +186,13 @@ def failed_tests(output: Path) -> list[tuple[str, list[str]]]:
     for test in ET.parse(output / "results/native-ci/raw/ctest.xml").getroot().iter("testcase"):
         if test.get("status") != "fail" and test.find("failure") is None and test.find("error") is None:
             continue
-        lines = [line.strip() for line in in_project(test.findtext("system-out") or "").splitlines() if line.strip()]
-        telling = list(dict.fromkeys(line for line in lines if TELLING.search(line)))
+        lines = [line.strip() for line in in_project(lines_of(test.findtext("system-out") or "")).splitlines() if line.strip()]
+        telling = next((its for pattern in TELLING if (its := list(dict.fromkeys(filter(pattern.search, lines))))), [])
         reason = (test.find("failure").get("message") or "").strip() if test.find("failure") is not None else ""
-        found.append((test.get("name", ""), (lines if len(lines) <= 6 else telling[:6] or lines[-6:]) or [reason or "It printed nothing."]))
+        shown = (lines if len(lines) <= 6 else telling[:6] or lines[-6:]) or [reason or "It printed nothing."]
+        if any(CUT in line for line in lines):
+            shown = [*(line for line in shown[:5] if CUT not in line), "This is not all that it printed. The log has the end."]
+        found.append((test.get("name", ""), shown))
     return found
 
 
@@ -178,6 +204,13 @@ def listed(rows: list[tuple[str, str]], what: str) -> None:
     for place, text in rows[:ROWS]:
         out(f"  {paint(sign('point'), 'bad')} {paint(f'{cut(place, first - 2):<{first}}', 'bold')}{cut(text, width() - first - 5)}")
     rest(len(rows) - ROWS, what)
+    out()
+
+
+def last_lines(text: str) -> None:
+    """The end of the log of a step, without the message of the job itself."""
+    for line in [line for line in text.splitlines() if line.strip()][-7:-1]:
+        note("dim", cut(line, width() - 5))
     out()
 
 
@@ -214,7 +247,7 @@ def show_analysis(checked: dict, findings: list[dict], output: Path, explained: 
                 for finding in ordered], "findings")
     tidy = output / "results/native-ci/raw/clang-tidy.txt"
     if checked["clang_tidy_diagnostics"] and tidy.is_file():
-        text = tidy.read_text(encoding="utf-8", errors="replace")
+        text = lines_of(tidy.read_text(encoding="utf-8", errors="replace"))
         kinds = collections.Counter(kinds.split(",")[0] for kinds in TIDY.findall(text))
         most = ", ".join(f"{kind} ({count:,})" for kind, count in kinds.most_common(3))
         fact("Also", many(checked["clang_tidy_diagnostics"], "warning") + " of clang-tidy"
@@ -230,7 +263,7 @@ def show_analysis(checked: dict, findings: list[dict], output: Path, explained: 
 def show_coverage(cov: dict, output: Path) -> None:
     share = cov["lines_hit"] / cov["lines_total"]
     title("Coverage", f"{cov['lines_hit']:,} of {cov['lines_total']:,} lines ran, in {many(cov['files'], 'file')}")
-    out(f"  {paint(f'{int(share * 1000) / 10:>5} %', 'bold')}  {share_bar(share, min(50, width() - 14))}")
+    out(f"  {paint(f"{percent(cov['lines_hit'], cov['lines_total']):>5} %", 'bold')}  {share_bar(share, min(50, width() - 14))}")
     out()
     files = json.loads((output / "results/native-ci/raw/coverage.json").read_text(encoding="utf-8"))["files"]
     least = sorted((file for file in files if file["lines_missed"]), key=lambda file: (-file["lines_missed"], file["path"]))
@@ -239,7 +272,7 @@ def show_coverage(cov: dict, output: Path) -> None:
         first = min(max(len(file["path"]) for file in least[:5]), width() // 2) + 2
         for file in least[:5]:
             its = file["lines_hit"] / file["lines_total"]
-            out(f"  {cut(file['path'], first - 2):<{first}}{file['lines_missed']:>7,} of {file['lines_total']:<7,} {share_bar(its, 14)} {int(its * 100):>3} %")
+            out(f"  {cut(file['path'], first - 2):<{first}}{file['lines_missed']:>7,} of {file['lines_total']:<7,} {share_bar(its, 14)} {100 * file['lines_hit'] // file['lines_total']:>3} %")
         rest(len(least) - 5, "files with such lines")
         out()
     for count, one, more in (
@@ -253,7 +286,11 @@ def show_coverage(cov: dict, output: Path) -> None:
 def failure(report: dict, output: Path) -> None:
     """A step whose tool said no."""
     stage, tests = report["stage"], report.get("tests")
-    if stage == "test" and tests and tests["failed"]:
+    if stage == "test" and tests and not tests["failed"]:
+        band("bad", "CTEST FAILED", f"{tests['passed']:,} passed, {tests['skipped']:,} did not run")
+        last_lines(step_log(output, stage))
+        return
+    if stage == "test" and tests:
         band("bad", f"{tests['failed']:,} OF {many(tests['executed'], 'TEST', 'TESTS')} FAILED", "built without errors")
         show_tests(output)
         return
@@ -276,9 +313,7 @@ def failure(report: dict, output: Path) -> None:
         if errors:
             listed(errors, "errors in the log")
     if not errors:
-        for line in [line for line in text.splitlines() if line.strip()][-7:-1]:
-            note("dim", line)
-        out()
+        last_lines(text)
 
 
 def result(report: dict, details: dict, output: Path) -> None:
@@ -290,7 +325,8 @@ def result(report: dict, details: dict, output: Path) -> None:
         failure(report, output)
     elif status == "error":
         stopped = report["exit_code"] in (130, 143)
-        band("warn" if stopped else "bad", "STOPPED" if stopped else MISSING.get(report["stage"], "NO RESULT"), passed or after)
+        band("warn" if stopped else "bad", "STOPPED" if stopped else
+             "WRONG NUMBER OF TESTS" if report["stage"] == "test" and tests and tests["executed"] else MISSING.get(report["stage"], "NO RESULT"), passed or after)
         note("warn" if stopped else "bad", report["message"])
         out()
     elif mode == "preset":
@@ -298,11 +334,12 @@ def result(report: dict, details: dict, output: Path) -> None:
         band("good", "THE TEST PASSED" if tests["passed"] == 1 else f"ALL {tests['passed']:,} TESTS PASSED", beside)
     elif mode == "analyze-source":
         count = len(findings) + checked["clang_tidy_diagnostics"]
-        role = "bad" if any(finding["severity"] == "high" for finding in findings) else "warn" if count else "good"
-        band(role, many(count, "FINDING", "FINDINGS") if count else "NO FINDINGS", f"{many(checked['sources_total'], 'file')} checked")
+        role = "bad" if any(finding["severity"] == "high" for finding in findings) else "warn" if count or checked["completeness"] != "complete" else "good"
+        band(role, "NOTHING TO CHECK" if not checked["sources_total"] else many(count, "FINDING", "FINDINGS") if count else "NO FINDINGS",
+             f"{many(checked['sources_total'], 'file')} checked" + ("" if checked["clang_tidy"] == "ran" else " by cppcheck only"))
     elif mode == "collect-coverage":
         cov = report["coverage"]
-        band("good", f"{int(cov['lines_hit'] / cov['lines_total'] * 1000) / 10} % OF THE LINES RAN", many(cov["files"], "file"))
+        band("good", f"{percent(cov['lines_hit'], cov['lines_total'])} % OF THE LINES RAN", many(cov["files"], "file"))
     else:
         made = report["fixture"]
         band("good", "FIXTURE PACKED", "built and run once" if made["status"] == "smoked" else "built, not run")

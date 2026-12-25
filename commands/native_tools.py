@@ -518,7 +518,7 @@ def run_source_analysis(
                 print("cppcheck was stopped" if stopped else "cppcheck reached --analysis-timeout", file=log, flush=True)
             findings = parse_cppcheck_xml(cppcheck_xml, source_root)
         if steps is not None:
-            steps.came_of(f"{len(findings):,} findings in {cppcheck_files:,} of {len(sources):,} files", good=cpp_exit == 0 or stopped)
+            steps.came_of(f"{len(findings):,} finding{'s'[:len(findings) != 1]} in {cppcheck_files:,} of {len(sources):,} files", good=cpp_exit == 0)
 
         db_dir, compile_commands = _find_compile_commands(source_root, compile_db_dir)
         clang_tidy_status = f"skipped_{compile_commands}_compile_commands"
@@ -607,8 +607,8 @@ def run_source_analysis(
             if clang_tidy_status != "ran":
                 completeness = "partial"
             if steps is not None:
-                steps.came_of(f"{clang_tidy_count:,} warnings in {clang_tidy_files:,} of {len(sources):,} files",
-                              good=clang_tidy_status == "ran" or stopped)
+                steps.came_of(f"{clang_tidy_count:,} warning{'s'[:clang_tidy_count != 1]} in {clang_tidy_files:,} of {len(sources):,} files",
+                              good=clang_tidy_status == "ran")
             _echo_bounded(clang_tidy_txt, log)
 
     summary = {

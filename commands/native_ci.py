@@ -249,8 +249,8 @@ def execute_preset(args, raw, log, report, result, says):
             if stage == "test":
                 counts, result["cases"] = junit(xml)
                 report["tests"] = result["tests"] = counts
-                says.came_of(f"{counts['passed']:,} passed, {counts['failed']:,} failed" if counts["failed"] else
-                             f"{counts['passed']:,} passed", good=not counts["failed"])
+                says.came_of(", ".join(f"{counts[outcome]:,} {outcome}" for outcome in ("passed", "failed", "skipped") if counts[outcome]),
+                             good=not counts["failed"] and not code)
                 if not counts["executed"]:
                     raise ValueError("no tests executed")
                 if counts["failed"]:
@@ -420,6 +420,8 @@ def run(args, output):
         screen = native_screen.Screen(mode, f"Preset {args.preset}" if mode == "preset" else "") if native_screen.wanted() else None
         with (logs / "native-ci.log").open("x", encoding="utf-8") as log, screen or native_tools.Steps() as says:
             try:
+                if screen:
+                    screen.start()
                 if mode == "preset":
                     execute(args, raw, log, report, result, says)
                 elif mode == "analyze-source":

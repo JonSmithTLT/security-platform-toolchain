@@ -25,7 +25,7 @@ import native_screen  # noqa: E402
 
 COPY = "/tmp/native-ab_12xyz/src/"
 RAW = "results/native-ci/raw/"
-ANALYSIS = {"sources_total": 13, "clang_tidy": "ran", "clang_tidy_diagnostics": 0}
+ANALYSIS = {"sources_total": 13, "clang_tidy": "ran", "clang_tidy_diagnostics": 0, "completeness": "complete"}
 COVERAGE = {"lines_hit": 49, "lines_total": 69, "files": 2, "objects_never_run": 0, "sources_not_found": 0, "folders_not_read": 0}
 
 
@@ -107,6 +107,47 @@ def test_a_build_that_fails_in_another_way_shows_its_last_lines(show):
     assert "BUILD FAILED" in shown and "• ninja: error: 'x.c', needed by 'x', missing\n" in shown and "see logs" not in shown
 
 
+def test_reading_a_log_takes_no_time_that_someone_notices(show):
+    started = time.monotonic()
+    show("failure", "build", log="--- build ---\n" + "a:(b\n" * 600_000 + "x" * 900_000 + "\nlast\nbuild failed\n")
+    show("failure", "configure", log="--- configure ---\n" + (" " * 500_000 + "\n") * 3 + "CMake Error: x\n" + " " * 500_000)
+    show("failure", "build", log="--- build ---\n" + "a:1:1:" * 300_000)
+    assert time.monotonic() - started < 10
+
+
+def test_linkers_that_name_a_line_and_a_section(show):
+    shown = show("failure", "build", log=f"--- build ---\n{COPY}vt.cpp:4:(.text+0x51): undefined reference to `vtable for A'\nx\n")
+    assert "1 error in 1 file" in shown and "› vt.cpp:4 undefined reference to `vtable for A'" in shown
+
+
+def test_the_line_that_says_why_comes_before_lines_that_look_like_it(show):
+    text = "\n".join([*(f"expected handshake {number}: ok" for number in range(9)), "x.c:9: FAILED: want 3 got 4"])
+    shown = show("failure", "test", files={"ctest.xml": junit(a=text)}, tests=counts(1, 1))
+    assert " a\n │ x.c:9: FAILED: want 3 got 4\n\n" in shown
+    text = "\n".join(["filler"] * 9 + ["[This part of the test output was removed since it exceeds the threshold of 1024 bytes.]"])
+    shown = show("failure", "test", files={"ctest.xml": junit(a=text)}, tests=counts(1, 1))
+    assert "This is not all that it printed. The log has the end." in shown
+
+
+def test_tests_that_ctest_could_not_start(show):
+    shown = show("failure", "test", log="--- test ---\nUnable to find executable: gone\nErrors while running CTest\ntest failed\n", tests=counts(1, 0, 1))
+    assert "CTEST FAILED 1 passed, 1 did not run" in shown and "Unable to find executable: gone" in shown
+
+
+def test_an_unexpected_number_of_tests(show):
+    assert "WRONG NUMBER OF TESTS 12 tests passed" in show("error", "test", "expected 3 tests, ran 12", tests=counts(12))
+
+
+def test_an_analysis_of_nothing_is_not_clean(show):
+    shown = show("success", "analysis", mode="analyze-source", analysis={"sources_total": 0, "clang_tidy": "skipped_no_sources",
+                                                                          "clang_tidy_diagnostics": 0, "completeness": "partial"})
+    assert "NOTHING TO CHECK 0 files checked" in shown and "NO FINDINGS" not in shown
+
+
+def test_percent_never_rounds_up():
+    assert [native_screen.percent(*of) for of in ((57, 100), (999, 1000), (9999, 10000), (3, 3), (0, 7))] == ["57.0", "99.9", "99.9", "100.0", "0.0"]
+
+
 def test_errors_of_cmake(show):
     shown = show("failure", "configure", log="""--- configure ---
 -- Detecting
@@ -155,7 +196,7 @@ def test_findings_of_the_analysis(show):
     assert "Also 2 warnings of clang-tidy, all of them cert-err33-c (2)." in shown
     assert "clang-tidy could not read 1 file as the compiler does: bad.c." in shown
     shown = show("success", "analysis", mode="analyze-source", analysis=ANALYSIS | {"clang_tidy": "skipped_missing_compile_commands"})
-    assert "NO FINDINGS 13 files checked" in shown and "clang-tidy did not run" in shown
+    assert "NO FINDINGS 13 files checked by cppcheck only" in shown and "clang-tidy did not run" in shown
 
 
 def test_coverage(show):
@@ -180,6 +221,7 @@ assert s.wanted()
 from pathlib import Path
 log = Path(sys.argv[3]); log.write_text("[1/9] old\\n")
 with s.Screen("preset", "Preset debug") as says:
+    says.start()
     says.plan("Build", "Test", "Later")
     says.begin("Step 1 of 2", log, name="Build")
     with log.open("a") as stream: stream.write("[3/16] Building\\n")
