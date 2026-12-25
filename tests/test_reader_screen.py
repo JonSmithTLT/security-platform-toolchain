@@ -163,10 +163,10 @@ def test_a_stop_is_not_a_failure(made):
 
 def test_an_export_with_gaps_is_not_green(made, tmp_path):
     counts = {"function": {"total": 9, "complete": 7, "timed_out": 1, "error": 1}, "string": {"total": 0, "complete": 0, "timed_out": 0, "error": 0}}
-    manifest = {"derived": [], "derived_errors": [{"kind": "global_access"}], "timeouts": [{"name": "slow", "id": "1"}],
-                "errors": [{"name": None, "id": "function:2"}], "analysis": {"cut_by": "time"}, "identity": {"analysis_seconds": 60}, "runs": [{}]}
+    manifest = {"derived": [], "derived_errors": [{"kind": "global_access"}], "timeouts": [{"name": "slow", "id": "1", "kind": "function"}],
+                "errors": [{"name": None, "id": "function:2", "kind": "function"}], "analysis": {"cut_by": "time"}, "identity": {"analysis_seconds": 60}, "decompile_errors": [], "untrusted_c": [], "runs": [{}]}
     (tmp_path / "manifest.json").write_text(json.dumps(manifest))
-    result = {"output": str(tmp_path), "counts": counts, "timeouts": 1, "errors": 1, "decompile_errors": 2, "analysis_timed_out": True, "fill_gaps": None}
+    result = {"output": str(tmp_path), "counts": counts, "timeouts": 1, "errors": 1, "decompile_errors": 2, "analysis_timed_out": True, "fill_gaps": None, "unusable_c": 0, "partial_c": 0, "unchecked_c": 0}
     made("export-verbose").succeeded(result)
     shown = made.read()
     assert "EXPORTED, WITH GAPS 9 records" in shown and "2 without a result" in shown
@@ -186,12 +186,12 @@ FILL = ["export-verbose", "--output", "/artifacts/a folder", "--fill-gaps", "--f
 
 def export(**more):
     return {"counts": {"function": {"total": 9, "complete": 9, "timed_out": 0, "error": 0}}, "timeouts": 0, "errors": 0, "decompile_errors": 0,
-            "analysis_timed_out": False, "fill_gaps": None} | more
+            "analysis_timed_out": False, "fill_gaps": None, "unusable_c": 0, "partial_c": 0, "unchecked_c": 0} | more
 
 
 def test_the_command_that_fills_the_gaps_stays_whole(made, tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("COLUMNS", "44")
-    manifest = {"derived": [], "derived_errors": [], "timeouts": [], "errors": [], "runs": [{}]}
+    manifest = {"derived": [], "derived_errors": [], "timeouts": [], "errors": [], "decompile_errors": [{"id": "1", "name": "f"}], "untrusted_c": [], "runs": [{}]}
     (tmp_path / "manifest.json").write_text(json.dumps(manifest))
     shown = made("export-verbose")
     capsys.readouterr()
@@ -206,7 +206,7 @@ def test_the_command_that_fills_the_gaps_stays_whole(made, tmp_path, monkeypatch
 def test_a_run_that_fills_gaps_has_its_own_steps_and_result(made, tmp_path, monkeypatch):
     again = {"items": 12, "filled": 9, "timed_out": 2, "out_of_memory": 1, "limit_seconds": 60}
     manifest = {"program": {"file_name": "big\x1b[31m.so"}, "identity": {"analysis": "enabled", "kinds": ["function", "string"]}, "derived": [],
-                "derived_errors": [], "timeouts": [{"name": f"f{n}", "id": str(n), "kind": "function"} for n in range(7)], "errors": [], "decompile_errors": [], "runs": [{}, {"gaps": again}]}
+                "derived_errors": [], "timeouts": [{"name": f"f{n}", "id": str(n), "kind": "function"} for n in range(7)], "errors": [], "decompile_errors": [], "untrusted_c": [], "runs": [{}, {"gaps": again}]}
     monkeypatch.setattr(screen.gaps, "_read", lambda path: json.loads(path.read_text()))
     (tmp_path / "manifest.json").write_text(json.dumps(manifest))
     before = manifest | {"timeouts": [{"name": f"f{n}", "id": str(n), "kind": "function"} for n in range(17)], "runs": [{}]}
@@ -229,7 +229,7 @@ def test_a_run_that_fills_gaps_has_its_own_steps_and_result(made, tmp_path, monk
     assert made("export-verbose", file=None, fill_gaps=True).progress.plan[-1] == "Find the uses behind pointers"
     made("export-verbose", file=None, fill_gaps=True).failed({"code": "ALREADY_COMPLETE", "message": "this export has no gaps to fill"})
     text = made.read()
-    assert "NO GAPS TO FILL" in text and "NOT FILLED" not in text
+    assert "NOTHING TO FILL" in text and "NOT FILLED" not in text
     made("export-verbose").failed({"code": "ALREADY_COMPLETE", "message": "this export is already complete"})
     text = made.read()
     assert "ALREADY COMPLETE" in text and "NOT FINISHED" not in text
@@ -239,6 +239,30 @@ def test_a_run_that_fills_gaps_has_its_own_steps_and_result(made, tmp_path, monk
     made("export-verbose", file=None, fill_gaps=True).failed({"code": "INVALID_CHECKPOINT", "message": "no manifest"})
     text = made.read()
     assert "GAPS NOT FILLED" in text and "No manifest." in text
+
+
+def test_c_that_cannot_be_used_is_never_a_plain_success(made, tmp_path):
+    poor = [{"id": str(n), "name": f"f{n}\x1b[31m", "grade": "unusable", "reasons": ["blank", "new_reason"], "lost": 1.0} for n in range(7)]
+    manifest = {"derived": [], "derived_errors": [], "timeouts": [], "errors": [], "decompile_errors": [], "runs": [{}], "untrusted_c": poor}
+
+    def shown(**more):
+        (tmp_path / "manifest.json").write_text(json.dumps(manifest | {"untrusted_c": more.pop("untrusted", poor)}))
+        made("export-verbose").succeeded(export(output=str(tmp_path), **more))
+        text = made.read()
+        assert "could not show" not in text
+        return text
+    (tmp_path / "project").mkdir()
+    text = shown(unusable_c=7)
+    assert "EXPORTED, SOME C IS UNUSABLE 9 records" in text and "7 without usable C" in text and "WITH GAPS" not in text
+    assert "The C of 7 functions is blank" in text and "f4" in text and "f5" not in text and "And 2 more." in text and "\x1b[31m" not in text
+    assert "the C is blank, but the function has code; new_reason." in text and "spt-verbose.gpr" in text and "Another try would not" not in text
+    # More time can help this one, so it is a gap too.
+    text = shown(unusable_c=1, untrusted=[poor[0] | {"limit_seconds": 1}], fill_gaps=FILL)
+    assert "EXPORTED, WITH GAPS" in text and "1 without usable C" in text and "Fill the gaps" in text
+    text = shown(partial_c=3, untrusted=[poor[0] | {"grade": "partial"}])
+    assert "EXPORTED 9 records" in text and "The C of 3 functions leaves something out" in text and "untrusted_c" in text
+    text = shown(unchecked_c=1, untrusted=[poor[0] | {"grade": "unknown"}])
+    assert "The C of 1 function could not be checked" in text
 
 
 def test_only_a_terminal_that_can_draw_gets_it(monkeypatch):

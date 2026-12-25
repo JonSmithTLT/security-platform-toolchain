@@ -15,13 +15,13 @@ from __future__ import annotations
 import errno
 import hashlib
 import json
+import math
 import os
 import re
 import shlex
 import shutil
 import signal
 import stat
-import tempfile
 import time
 from contextlib import suppress
 from pathlib import Path
@@ -42,14 +42,25 @@ IMAGE = "registry.internal/security-platform/spt-ghidra-reader:latest"
 MORE = 5
 MAX_ITEM_SECONDS = ve.DAY
 MEMORY = "java.lang.OutOfMemoryError"
+WHOLE = 3
 # What every record with a gap has in its line, whatever else it says. The script writes JSON without spaces.
-MARKS = (b'"status":"timed_out"', b'"status":"error"', b'"c":null')
+MARKS = (b'"status":"timed_out"', b'"status":"error"', b'"c":null', b'"limit_seconds":',
+         b'"out_of_memory":true')
 
 
 def listed(manifest: dict) -> list[tuple[str, str]]:
-    """The kind and id of each item that has no record, or a function without its C."""
+    """The kind and id of each item that has no record, a function without its C, or one for which better C needs more time."""
     return ([(item["kind"], item["id"]) for item in (*manifest["timeouts"], *manifest["errors"])]
-            + [("function", item["id"]) for item in manifest["decompile_errors"]])
+            + [("function", item["id"]) for item in (*manifest["decompile_errors"], *_hurried(manifest))])
+
+
+def _hurried(manifest: dict) -> list[dict]:
+    """Functions with C that can't be used, or without its uses of memory, where time or memory ran out during another try."""
+    return [item for item in manifest.get("untrusted_c", ()) if _poor(item) and ("limit_seconds" in item or "out_of_memory" in item)]
+
+
+def _poor(item: dict | None) -> bool:
+    return item is not None and (item["grade"] == "unusable" or ve.NO_USES in item["reasons"])
 
 
 def arguments(output: Path, manifest: dict) -> list[str] | None:
@@ -59,15 +70,19 @@ def arguments(output: Path, manifest: dict) -> list[str] | None:
     # A function that has everything but its C keeps that record when it fails again, so timeouts and errors don't list it.
     last, options = manifest["runs"][-1].get("gaps") or {}, manifest["options"]
     late = [item.get("limit_seconds") or options["function_seconds"] for item in manifest["timeouts"]]
+    late += [item["limit_seconds"] for item in (*manifest["decompile_errors"], *_hurried(manifest)) if "limit_seconds" in item]
     if last.get("timed_out"):
         late.append(last["limit_seconds"])
     seconds = min(MAX_ITEM_SECONDS, max(late) * MORE) if late else options["function_seconds"]
     heap = more_heap = options.get("heap_mb")
-    if heap and (last.get("out_of_memory") or any(item["type"] == MEMORY for item in manifest["errors"])):
+    if heap and (last.get("out_of_memory")
+                 or any("out_of_memory" in item for item in (*manifest["decompile_errors"], *_hurried(manifest)))
+                 or any(item["type"] == MEMORY for item in manifest["errors"])):
         more_heap = min(ve.MAX_HEAP_MB, 2 * heap)
     # What failed for another reason than time or memory is worth one more try, because that one raises Ghidra's own limits.
+    # An export that tried other ways by itself has done that already.
     untried = (last.get("items", 0) - last.get("filled", 0) < len(listed(manifest))
-               and (manifest["errors"] or manifest["decompile_errors"]))
+               and (manifest["errors"] or any("tried" not in item for item in manifest["decompile_errors"])))
     if not (untried or late and min(late) < MAX_ITEM_SECONDS or more_heap != heap):
         return None
     words = ["export-verbose", "--output", str(output), "--fill-gaps", "--function-timeout",
@@ -110,7 +125,8 @@ def fill(args) -> dict:
                and args.backend_log is None and not args.resume and not args.no_analysis and args.kinds == "all",
                "INVALID_ARGUMENT", "--fill-gaps reads the saved analysis in --output, so give it no program, and no "
                                    "--kinds, --resume or --no-analysis")
-    local_batch._require_dir(args.scratch_dir, "scratch directory")
+    if args.scratch_dir is not None:
+        local_batch._require_dir(args.scratch_dir, "scratch directory")
     if args.heap_mb is None:
         args.heap_mb = local_batch.default_heap_mb()
     args.plan = cores.plan(args.cores, local_batch.memory_mb(), args.heap_mb)
@@ -145,7 +161,7 @@ def fill(args) -> dict:
                 raise ve.ExportError(exc.code, message.replace("then resume", "then rerun with --fill-gaps")) from None
             if exc.errno in (errno.ENOSPC, errno.EDQUOT):
                 raise ve.ExportError("EXPORT_FAILED", f"the disk is full, at {ve.escape(str(output))} or at the scratch directory "
-                                                      f"{ve.escape(str(args.scratch_dir))}; make room, then run the same command "
+                                                      f"{ve.escape(str(args.scratch_dir or ve.TEMPORARY))}; make room, then run the same command "
                                                       "again") from None
             raise
         finally:
@@ -188,7 +204,7 @@ def _fill(args, output: Path, watch) -> dict:
     manifest = _read(output / "manifest.json")
     data = _checked(output, manifest)
     items = listed(manifest)
-    ve.require(items, "ALREADY_COMPLETE", "this export has no gaps to fill")
+    ve.require(items, "ALREADY_COMPLETE", "this export has no gaps that another try could fill")
     ve.require(ve._project_saved(output), "INVALID_CHECKPOINT",
                "the saved analysis is not in the export directory any more; start a new export")
     if ve.SCREEN is not None:
@@ -198,7 +214,7 @@ def _fill(args, output: Path, watch) -> dict:
     folder.mkdir(mode=0o700, exist_ok=True)
     runs = _runs(folder, data)
     done = {key for key, new in _new_records(runs, set(items)).items()
-            if new.good == 2 or new.failed == "timed_out" and new.limit >= args.function_seconds}
+            if new.good == WHOLE or new.good and not new.failed or new.failed == "timed_out" and new.limit >= args.function_seconds}
     todo = [key for key in items if key not in done]
     # A record that took an hour is worth a checkpoint of its own.
     args.checkpoint_every = 1
@@ -222,9 +238,8 @@ def _fill(args, output: Path, watch) -> dict:
 def _export(args, output: Path, place: Path, manifest: dict, data: dict, todo: list, large: list, run: dict, watch) -> None:
     """Let the script write the records of the items into the folder of this run."""
     (output / "logs").mkdir(mode=0o700, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix="spt-verbose-", dir=args.scratch_dir) as scratch:
-        root = Path(scratch)
-        os.chmod(root, 0o700)
+    with ve.scratch_folder(args, output, manifest["program"]["size"]) as root:
+        ve.remove_old_scratch(output, root)
         env = ve.prepare_launch(args, root)
         code, offset, state = ve.launch_export(
             args, root=root, env=env, output=output, watch=watch, records=place, only=todo, large=large,
@@ -286,8 +301,9 @@ def _new_records(runs: list[Path], items: set) -> dict:
                     # One that does not match the schema stays out of the export. The old record says more.
                     rank = _rank(record, limit) if valid else (-1, 0)
                     if key not in new or rank >= new[key][2:4]:
-                        failed = record["status"] if record["status"] != "complete" else ""
-                        if failed == "error" and record["error"]["type"] == MEMORY:
+                        failed = record["status"] if record["status"] != "complete" else "timed_out" if _late(record) else ""
+                        if (failed == "error" and record["error"]["type"] == MEMORY
+                                or record["status"] == "complete" and record.get("decompiled", {}).get("out_of_memory")):
                             failed = "memory"
                         new[key] = New(folder / part["path"], at, *rank, failed)
                     # A record can have hundreds of megabytes. Don't hold two.
@@ -328,12 +344,25 @@ def _checked(output: Path, manifest: dict) -> dict:
     return data
 
 
+def _late(record: dict) -> float | None:
+    """The limit at which a function with a record ran out of time for another try at its C."""
+    return record["decompiled"].get("limit_seconds") if record["kind"] == "function" and record["status"] == "complete" else None
+
+
 def _rank(record: dict, limit: float = 0) -> tuple[int, float]:
-    """2 for a whole record, 1 for a function without its C, 0 for an item that failed. Of two that failed, the one with the
-    longer limit says more. An error does not have it in the record."""
+    """WHOLE for a whole record, 2 for a function with C that can't be used or that more time could make better, 1 for one
+    without its C, 0 for an item that failed. Of two that ran out of time, the one with the longer limit says more, and one that did not run out of
+    time says the most. An error does not have the limit in the record."""
     if record["status"] != "complete":
         return 0, record.get("limit_seconds") or limit
-    return (1 if record["kind"] == "function" and not record["is_external"] and record["decompiled"]["c"] is None else 2), 0
+    if record["kind"] != "function" or record["is_external"]:
+        return WHOLE, 0
+    late = _late(record)
+    if record["decompiled"]["c"] is None:
+        return 1, late or math.inf
+    if late:
+        return 2, late
+    return (2, math.inf) if _poor(ve.untrusted(record)) else (WHOLE, 0)
 
 
 def _make_parts(output: Path, folder: Path, runs: list[Path], data: dict, items: set, run: dict) -> None:
@@ -355,13 +384,24 @@ def _make_parts(output: Path, folder: Path, runs: list[Path], data: dict, items:
                         if key in new and new[key][2:4] >= _rank(record):
                             changes[number] = new[key]
                             filled += new[key].good > _rank(record)[0]
+                        elif (key in new and (record["status"] == "timed_out" or record["status"] == "complete"
+                              and (new[key].failed == "timed_out" or _late(record)))):
+                            # The old record says more, but not that a longer limit did not help either. Without that, the
+                            # next command would be the same one again.
+                            # A function that ran out of time without any C has it in another place.
+                            limit = new[key].limit if 0 < new[key].limit < math.inf else run["options"]["function_seconds"]
+                            place = record if record["status"] == "timed_out" else record["decompiled"]
+                            place["limit_seconds"] = max(limit, place.get("limit_seconds") or 0)
+                            changes[number] = ve.canonical(record) + b"\n"
         if not changes:
             parts.append(part)
             continue
         checksum, size = hashlib.sha256(), 0
         with (output / part["path"]).open("rb") as stream, (fresh / part["path"]).open("xb") as out:
             for number, line in enumerate(stream):
-                if number in changes:
+                if isinstance(changes.get(number), bytes):
+                    line = changes[number]
+                elif number in changes:
                     with changes[number].path.open("rb") as source:
                         source.seek(changes[number].at)
                         line = source.readline()
@@ -375,7 +415,7 @@ def _make_parts(output: Path, folder: Path, runs: list[Path], data: dict, items:
     ended = [one.failed for one in new.values()]
     run = {**run, "gaps": {"items": len(new), "filled": filled, "timed_out": ended.count("timed_out"),
                            "out_of_memory": ended.count("memory"),
-                           "limit_seconds": max([run["options"]["function_seconds"], *(one.limit for one in new.values())])}}
+                           "limit_seconds": max([run["options"]["function_seconds"], *(one.limit for one in new.values() if one.limit < math.inf)])}}
     ve._replace(folder / READY, ve.canonical({
         **data, "parts": parts, "runs": [*data["runs"], run], "sequence": data["sequence"] + 1, "updated": ve.now_text()}) + b"\n")
 

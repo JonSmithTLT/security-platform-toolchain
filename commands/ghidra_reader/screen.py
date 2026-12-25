@@ -19,7 +19,7 @@ for folder in ("common", "commands"):
 import terminal_ui as ui  # noqa: E402
 from result_screen import SCREEN, Live, band, cut, fact, held, host_path, many, note, out, paint, sign, title, took, width  # noqa: E402
 
-from . import gaps, local_batch, verbose_export  # noqa: E402
+from . import gaps, local_batch, trust, verbose_export  # noqa: E402
 
 NAMES = {"analyze": "Ghidra Analysis", "run-script": "Ghidra Script", "export-verbose": "Ghidra Export"}
 # The lines of a person for the steps of a heartbeat. "close" and "room" belong to the step before them.
@@ -213,9 +213,9 @@ class GhidraScreen(Live):
         self.progress.stopped = stopped
         self.leave()
         if error["code"] == "ALREADY_COMPLETE":
-            band("good", "NO GAPS TO FILL" if self.fills else "ALREADY COMPLETE")
+            band("good", "NOTHING TO FILL" if self.fills else "ALREADY COMPLETE")
             text = verbose_export.shown_text(error["message"])
-            note("dim", "Every item of this export has its record, so there was nothing to do." if self.fills else f"{text[:1].upper()}{text[1:]}.")
+            note("dim", f"{text[:1].upper()}{text[1:]}.")
             out()
             return
         band("warn" if stopped else "bad", ("TIME LIMIT REACHED" if error["code"] == "TIME_LIMIT" else "STOPPED") if stopped else "GAPS NOT FILLED" if self.fills else FAILED[self.task],
@@ -296,14 +296,15 @@ class GhidraScreen(Live):
         lacks = result["timeouts"] + result["errors"] + result["decompile_errors"] + len(manifest["derived_errors"])
         again = manifest["runs"][-1].get("gaps") if self.fills else None
         total = sum(count["total"] for count in counts.values())
-        good = not lacks and not result["analysis_timed_out"]
+        left, unusable = len(gaps.listed(manifest)), result["unusable_c"]
+        whole = not lacks and not left and not result["analysis_timed_out"]
         if again:
             # Not again["filled"]: that also counts a function that has everything but its C now, which is still a gap.
-            before, left = self.gaps or again["items"], len(gaps.listed(manifest))
-            text = "GAPS FILLED" if good else f"{max(0, before - left):,} OF {many(before, 'GAP', 'GAPS')} FILLED"
+            before = self.gaps or again["items"]
+            text = "GAPS FILLED" if whole else f"{max(0, before - left):,} OF {many(before, 'GAP', 'GAPS')} FILLED"
         else:
-            text = "EXPORTED" if good else "EXPORTED, WITH GAPS"
-        band("good" if good else "warn", text, many(total, "record"))
+            text = "EXPORTED, WITH GAPS" if not whole else "EXPORTED, SOME C IS UNUSABLE" if unusable else "EXPORTED"
+        band("good" if whole and not unusable and not result["unchecked_c"] else "warn", text, many(total, "record"))
         rows = [(names[kind], count["total"], count["timed_out"] + count["error"])
                 for kind in reversed(verbose_export.ORDER) if (count := counts.get(kind))]
         rows += [(names[part["kind"]], part["records"], 0) for part in manifest["derived"]]
@@ -312,10 +313,13 @@ class GhidraScreen(Live):
         room = max(min(40, width() - first - 40), 0)
         block = "█" if ui.rich(sys.stderr) else "#"
         for name, count, missing in rows:
+            lack = [f"{missing:,} without a result"] if missing else []
+            if unusable and name == names["function"]:
+                lack.append(f"{unusable:,} without usable C")
             name = name[:1].upper() + name[1:]
             share = block * (max(1, round(count / most * room)) if count and room else 0)
             out(f"  {name:<{first}}{count:>11,}  {paint(f'{share:<{room}}', 'accent')}"
-                + (paint(f"  {missing:,} without a result", "warn") if missing else ""))
+                + (paint("  " + ", ".join(lack), "warn") if lack else ""))
         out()
         for key, text in (("timeouts", "ran out of time"), ("errors", "failed")):
             if items := manifest[key]:
@@ -328,13 +332,30 @@ class GhidraScreen(Live):
             fact("Note", f"Of {many(again['items'], 'item')} that were tried, {again['filled']:,} came out better" + (f". {' and '.join(late)}" if late else "") + ".")
         if result["decompile_errors"]:
             fact("Note", f"{many(result['decompile_errors'], 'function has', 'functions have')} no decompiled C. Their instructions are in the export.")
+        if unusable:
+            # Ghidra calls these a success, so nothing else tells about them.
+            fact("Unusable", f"The C of {many(unusable, 'function')} is blank or leaves out most of the code. The instructions are in the export.")
+            worst = [item for item in manifest["untrusted_c"] if item["grade"] == trust.UNUSABLE]
+            for item in worst[:5]:
+                why = "; ".join(verbose_export.REASONS.get(reason, reason) for reason in item["reasons"])
+                note("warn", f"{verbose_export.shown(item['name'])}: {why}.")
+            if len(worst) > 5:
+                note("dim", f"And {len(worst) - 5:,} more.")
+        if result["partial_c"]:
+            fact("Doubtful", f"The C of {many(result['partial_c'], 'function')} leaves something out or can be wrong in places.")
+        if result["unchecked_c"]:
+            fact("Unknown", f"The C of {many(result['unchecked_c'], 'function')} could not be checked, because the check itself failed.")
+        if manifest["untrusted_c"]:
+            fact("List", "untrusted_c in manifest.json names all of these functions, with the reasons.")
         if result["analysis_timed_out"]:
             memory = manifest["analysis"].get("cut_by") == "memory"
             why = "because Java had almost no memory left" if memory else f"after {verbose_export.span(manifest['identity']['analysis_seconds'])}"
             fact("Note", f"Ghidra's analysis was cut {why}, so functions and types can be missing. "
                          f"For all of it, start a new export with a higher {'--heap-mb' if memory else '--analysis-timeout'}.")
         if not result["fill_gaps"] and (Path(result["output"]) / verbose_export.PROJECT).exists():
-            fact("Note", "Another try would not help: what is missing failed again with raised limits, or has had the most time and memory "
+            fact("Note", "The analyzed program stays in project/, so that you can look at these functions in Ghidra: open project/spt-verbose.gpr. "
+                         "No other try is known to help. Delete that folder if you don't need it." if unusable else
+                         "Another try would not help: what is missing failed again with raised limits, or has had the most time and memory "
                          "there is. The analyzed program is still in project/. Delete that folder if you don't need it.")
         for item in manifest["derived_errors"]:
             fact("Missing", f"{names.get(item['kind'], 'the functions that Ghidra leaves out')}, because that step failed.")
