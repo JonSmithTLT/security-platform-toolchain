@@ -66,11 +66,12 @@ Without `--heap-mb`, Ghidra gets half of the memory that the container can
 use, at least 2048 MiB and at most 31744 MiB.
 See [memory](ghidra-verbose-export.md#memory).
 
-With `docker run -t` you see the step that Ghidra is at, with its percentage
-where Ghidra has one, how long it has taken, and the functions found so far.
+With `docker run -t` you see the steps, how long each has taken, the functions
+found so far, and at the end the outcome with what to do about it. `run-script` also shows
+the last lines that your script printed, or why it failed.
 Without `-t`, stderr has the same as JSON lines, in the form of the
 [heartbeat](ghidra-verbose-export.md#heartbeat) of an export, and stdout has
-only the result. `run-script` shows the step without a percentage.
+only the result.
 
 With a `--timeout`, the scripts and saving get an hour more, and then the job
 stops with an error. A wait for room on a full disk does not count.

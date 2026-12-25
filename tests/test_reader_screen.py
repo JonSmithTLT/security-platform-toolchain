@@ -1,0 +1,484 @@
+"""What a person sees of analyze, run-script and export-verbose in a terminal."""
+
+import json
+import os
+import re
+import signal
+import sys
+import threading
+import time
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from commands.ghidra_reader import screen, verbose_export  # isort: skip
+import result_screen
+import terminal_ui as ui
+
+ERROR = "ERROR REPORT SCRIPT ERROR:  (HeadlessAnalyzer) java.lang.IllegalStateException: on purpose\n\tat Probe.run(Probe.java:3)\n"
+
+
+@pytest.fixture
+def made(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("COLUMNS", "100")
+    monkeypatch.setenv("TERM", "xterm")
+    # Without the thread, only what a test asks for is drawn.
+    monkeypatch.setattr(threading.Thread, "start", lambda _self: None)
+    monkeypatch.setattr(threading.Thread, "join", lambda _self: None)
+    monkeypatch.setattr(result_screen.atexit, "register", lambda _function: None)
+    (tmp_path / "raw").mkdir()
+
+    def make(task="analyze", log="", **options):
+        (tmp_path / "raw/analyzeHeadless.log").write_text(log, encoding="utf-8")
+        args = {"task": task, "file": Path("/sample/app"), "path": None, "revision": None, "heap_mb": 4096, "no_analysis": False,
+                "output": tmp_path, "timeout_seconds": 0, "analysis_seconds": 0, "total_seconds": 0, "post_script": "Probe.java",
+                "project_dir": None, "project_name": "spt", "kinds": "all"} | options
+        found = screen.GhidraScreen(SimpleNamespace(**args))
+        found.start()
+        return found
+
+    make.read = lambda: re.sub(r"[ ]+", " ", re.sub(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b\].*?\x07", "", capsys.readouterr().err))
+    before = [(number, signal.getsignal(number)) for number in (signal.SIGINT, signal.SIGTERM)]
+    yield make
+    for number, handler in before:
+        signal.signal(number, handler)
+
+
+def beat(phase, name, progress=None, **more):
+    step = {"name": name, "detail": None, "done": None, "total": None, "percent": None, "functions_found": None, "step_seconds": 0, "text": ""}
+    return {"phase": phase, "progress": progress, "step": step | more}
+
+
+def program(**more):
+    return {"program": {"name": "app", "processor": "x86", "function_count": 12, "analysis": "enabled", "analysis_cut_by": None} | more,
+            "project_state": "fresh_headless_analysis", "post_script": "Probe.java"}
+
+
+def test_the_steps_of_an_export(made):
+    shown = made("export-verbose")
+    assert shown.progress.plan[:3] == ["Read the file", "Analyze the program", "Save the analysis"]
+    shown.show(beat("analysis", "analyze", detail="Stack\x1b[31m", percent=25, done=5, total=20, functions_found=1234, step_seconds=70))
+    # The count of one part would look like that of the whole analysis.
+    assert shown.progress.text == "1,234 functions"
+    assert shown.progress.below[0].startswith("Stack") and shown.progress.below[0].endswith(", 25 % of this part, for 1:10")
+    assert shown.progress.below[1:] == ["No time limit", "Ctrl+C loses this work"] and "\x1b" not in shown.progress.below[0]
+    shown.show(beat("analysis", "room", detail="3 GiB", text="the disk is too full"))
+    assert (shown.progress.name, shown.progress.text) == ("Analyze the program", "waiting for room on the disk")
+    assert shown.progress.below[0] == "The disk is too full"
+    totals = {"totals": {"function": 5000, "string": 10}}
+    shown.show(beat("export", "records", totals, detail="function", done=1200, total=5000, text="1,200 of 5,000 functions (24%), main takes 0:30 so far"))
+    assert shown.progress.text == "1,200 of 5,000 functions"
+    assert shown.progress.below == ["main takes 0:30 so far", "Ctrl+C is safe now: the same command with --resume goes on from here"]
+    shown.show(beat("checking", "check", done=10, total=5010))
+    text = made.read()
+    assert "Write the records 5,010 records" in text  # and not the count of the last look
+    # Between two looks a small program has gone through several steps.
+    assert [name for name in dict.fromkeys(shown.names.values()) if re.search(rf"[✓+] {name}", text)] == [
+        "Analyze the program", "Save the analysis", "Look for missed functions", "List what it has", "Write the records"]
+
+
+def test_a_run_that_goes_on_shows_only_its_own_steps(made):
+    shown = made("export-verbose", kinds="functions")
+    shown.show(beat("export", "open"))
+    assert shown.progress.plan == ["List what it has", "Write the records", "Check the records"] and "Analyze" not in made.read()
+
+
+def test_a_second_analysis_has_its_own_name(made):
+    shown = made()
+    for name in ("import", "analyze", "script", "analyze", "script"):
+        shown.show(beat("analysis", name))
+    assert re.findall(r"[✓+] (.*?) \d", made.read()) == [
+        "Read the file", "Analyze the program", "Look for missed functions", "Analyze what was added"]
+
+
+def test_time_limits_are_told(made):
+    shown = made(timeout_seconds=7200)
+    shown.show(beat("analysis", "analyze"))
+    assert shown.progress.below == [f"After {verbose_export.span(7200)} (--timeout) it goes on with what it has", "Ctrl+C loses this work"]
+    shown = made("export-verbose", total_seconds=7200)
+    shown.show(beat("export", "open"))
+    assert shown.progress.below[1] == f"It stops by itself after {verbose_export.span(7200)} (--timeout)"
+    # The limit is only for the analysis, and it ends nothing else.
+    for step, options in (("script", {}), ("import", {"no_analysis": True})):
+        shown = made(timeout_seconds=7200, **options)
+        shown.show(beat("analysis", step))
+        assert shown.progress.below == ["Ctrl+C loses this work"]
+
+
+def test_the_result_of_an_analysis(made):
+    made().succeeded(program())
+    shown = made.read()
+    assert "ANALYZED 12 functions" in shown and "for the processor x86" in shown and "GHIDRA ANALYSIS" in shown
+    made(no_analysis=True).succeeded(program(analysis="disabled"))
+    assert "READ, NOT ANALYZED" in made.read()
+    for cut_by, option in (("memory", "--heap-mb"), ("time", "--timeout")):
+        made(timeout_seconds=60).succeeded(program(analysis_cut_by=cut_by))
+        shown = made.read()
+        assert "ANALYSIS CUT SHORT" in shown and option in shown and " ANALYZED" not in shown
+
+
+def test_what_a_script_printed(made):
+    log = "INFO  Other.java> no (GhidraScript)  \n" + "".join(f"INFO  Probe.java> line {n}\x1b[2J (GhidraScript)  \n" for n in range(10))
+    made("run-script", log).succeeded(program())
+    shown = made.read()
+    assert "SCRIPT RAN" in shown and "Run Probe.java" in shown and "the last 8 lines" in shown
+    assert "line 9" in shown and "line 2" in shown and "line 1\n" not in shown and " no" not in shown.partition("printed")[2]
+    # print and println with several lines have no name of the script, and System.out has nothing of Ghidra.
+    log = ("INFO  Early.java> no (GhidraScript)  \nINFO  SCRIPT: /tmp/x/Probe.java (HeadlessAnalyzer)  \nINFO  a part (GhidraScript)  \n"
+           "INFO  Probe.java> first\nsecond) (GhidraScript)  \nINFO  of the loader\nno (AutoAnalysisManager)  \n   from Java   itself\n"
+           "INFO  REPORT: Import succeeded (HeadlessAnalyzer)  \nno\n")
+    made("run-script", log).succeeded(program())
+    printed = made.read().partition("What the script printed")[2]
+    assert re.findall(r"^ [│|] (.*)$", printed, re.MULTILINE) == ["a part", "first", "second)", "from Java itself"]
+    # A line of spaces, as a script for a table can print, takes no time.
+    before = time.monotonic()
+    made("run-script", "INFO  SCRIPT: /tmp/x/Probe.java (HeadlessAnalyzer)\nINFO  Probe.java> " + " " * 3_000_000 + "x (GhidraScript)\n").succeeded(program())
+    assert time.monotonic() - before < 5 and "SCRIPT RAN" in made.read()
+    made("run-script").succeeded(program())
+    assert re.search(r"What the script printed\n . nothing\n", made.read())
+
+
+@pytest.mark.parametrize("log, lines", [
+    (ERROR, ["java.lang.IllegalStateException: on purpose", "at Probe.run(Probe.java:3)"]),
+    ("Probe.java:3: error: missing ;\n" * 2 + ERROR, ["Probe.java:3: error: missing ;"]),
+    ("", [])])
+def test_why_a_script_failed(made, log, lines):
+    shown = made("run-script", log)
+    shown.show(beat("analysis", "import"))
+    shown.failed({"code": "batch_failed", "message": "a Ghidra script failed; see the log"})
+    text = made.read()
+    assert "SCRIPT FAILED" in text and "A Ghidra script failed; see the log." in text and "raw/analyzeHeadless.log" in text
+    assert re.findall(r"^ [│|] (.*)$", text, re.MULTILINE) == lines
+    assert bool(re.search(r"[✗x] Run Probe.java", text)) == bool(lines)
+
+
+def test_a_stop_is_not_a_failure(made):
+    for code, message, band in (("STOPPED", "stopped by a signal", "STOPPED"), ("TIME_LIMIT", "late", "TIME LIMIT REACHED"),
+                                ("batch_failed", "Ghidra analysis interrupted", "STOPPED")):
+        made("export-verbose").failed({"code": code, "message": message})
+        shown = made.read()
+        assert f"\n {band} " in shown and "NOT FINISHED" not in shown
+
+
+def test_an_export_with_gaps_is_not_green(made, tmp_path):
+    counts = {"function": {"total": 9, "complete": 7, "timed_out": 1, "error": 1}, "string": {"total": 0, "complete": 0, "timed_out": 0, "error": 0}}
+    manifest = {"derived": [], "derived_errors": [{"kind": "global_access"}], "timeouts": [{"name": "slow", "id": "1", "kind": "function"}],
+                "errors": [{"name": None, "id": "function:2", "kind": "function"}], "analysis": {"cut_by": "time"}, "identity": {"analysis_seconds": 60}, "decompile_errors": [], "untrusted_c": [], "runs": [{}]}
+    (tmp_path / "manifest.json").write_text(json.dumps(manifest))
+    result = {"output": str(tmp_path), "counts": counts, "timeouts": 1, "errors": 1, "decompile_errors": 2, "analysis_timed_out": True, "fill_gaps": None, "unusable_c": 0, "partial_c": 0, "unchecked_c": 0}
+    made("export-verbose").succeeded(result)
+    shown = made.read()
+    assert "EXPORTED, WITH GAPS 9 records" in shown and "2 without a result" in shown
+    for text in ("ran out of time: slow", "failed: function:2", "2 functions have no decompiled C", "--analysis-timeout", "uses of global fields"):
+        assert text in shown
+    assert "Fill the gaps" not in shown and "Another try" not in shown
+    (tmp_path / "project").mkdir()
+    made("export-verbose").succeeded(result)
+    assert "Another try would not help" in made.read()
+    (tmp_path / "manifest.json").unlink()
+    made("export-verbose").succeeded(result)
+    assert "could not show the result" in made.read()
+
+
+FILL = ["export-verbose", "--output", "/artifacts/a folder", "--fill-gaps", "--function-timeout", "25m", "--heap-mb", "12288"]
+
+
+def export(**more):
+    return {"counts": {"function": {"total": 9, "complete": 9, "timed_out": 0, "error": 0}}, "timeouts": 0, "errors": 0, "decompile_errors": 0,
+            "analysis_timed_out": False, "fill_gaps": None, "unusable_c": 0, "partial_c": 0, "unchecked_c": 0} | more
+
+
+def test_the_command_that_fills_the_gaps_stays_whole(made, tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("COLUMNS", "44")
+    manifest = {"derived": [], "derived_errors": [], "timeouts": [], "errors": [], "decompile_errors": [{"id": "1", "name": "f"}], "untrusted_c": [], "runs": [{}]}
+    (tmp_path / "manifest.json").write_text(json.dumps(manifest))
+    shown = made("export-verbose")
+    capsys.readouterr()
+    shown.succeeded(export(output=str(tmp_path), decompile_errors=1, fill_gaps=FILL))
+    text = made.read()
+    # Without its C a function has a gap too.
+    assert "WITH GAPS" in text and "Fill the gaps" in text
+    assert "\nexport-verbose --output '/artifacts/a folder' --fill-gaps --function-timeout 25m --heap-mb 12288\n" in text
+    assert text.index("Results") < text.index("Fill the gaps") and "project/" in text
+
+
+def test_a_run_that_fills_gaps_has_its_own_steps_and_result(made, tmp_path, monkeypatch):
+    again = {"items": 12, "filled": 9, "timed_out": 2, "out_of_memory": 1, "limit_seconds": 60}
+    manifest = {"program": {"file_name": "big\x1b[31m.so"}, "identity": {"analysis": "enabled", "kinds": ["function", "string"]}, "derived": [],
+                "derived_errors": [], "timeouts": [{"name": f"f{n}", "id": str(n), "kind": "function"} for n in range(7)], "errors": [], "decompile_errors": [], "untrusted_c": [], "runs": [{}, {"gaps": again}]}
+    monkeypatch.setattr(screen.gaps, "_read", lambda path: json.loads(path.read_text()))
+    (tmp_path / "manifest.json").write_text(json.dumps(manifest))
+    before = manifest | {"timeouts": [{"name": f"f{n}", "id": str(n), "kind": "function"} for n in range(17)], "runs": [{}]}
+    (tmp_path / "manifest.json").write_text(json.dumps(before))
+    shown = made("export-verbose", file=None, fill_gaps=True)
+    (tmp_path / "manifest.json").write_text(json.dumps(manifest))
+    assert shown.progress.plan[0] == "Look for missed functions" and not any(name.endswith("globals") for name in shown.progress.plan)
+    shown.show(beat("export", "records", {"totals": {"function": 12}}, detail="function", done=1, total=12))
+    assert shown.progress.below[-1] == "Ctrl+C is safe now: the same command goes on from here"
+    shown.succeeded(export(output=str(tmp_path), timeouts=7, fill_gaps=FILL))
+    text = made.read()
+    assert "only what is missing" in text and "big" in text and "Analyze the program" not in text
+    assert "10 OF 17 GAPS FILLED" in text and "5 items were not tried, because" in text and "Write the records 12" not in text
+    assert "Of 12 items that were tried, 9 came out better. 2 ran out of time and 1 ran out of memory" in " ".join(text.split()) and "f4 and 2 more" in text
+    (tmp_path / "manifest.json").write_text(json.dumps(manifest | {"timeouts": [], "runs": [{"gaps": again | {"filled": 12}}]}))
+    made("export-verbose", file=None, fill_gaps=True).succeeded(export(output=str(tmp_path)))
+    assert "GAPS FILLED 9 records" in made.read()
+    manifest["identity"]["kinds"] = ["memory", "data_type", "string", "global", "function"]
+    (tmp_path / "manifest.json").write_text(json.dumps(manifest))
+    assert made("export-verbose", file=None, fill_gaps=True).progress.plan[-1] == "Find the uses behind pointers"
+    made("export-verbose", file=None, fill_gaps=True).failed({"code": "ALREADY_COMPLETE", "message": "this export has no gaps to fill"})
+    text = made.read()
+    assert "NOTHING TO FILL" in text and "NOT FILLED" not in text
+    made("export-verbose").failed({"code": "ALREADY_COMPLETE", "message": "this export is already complete"})
+    text = made.read()
+    assert "ALREADY COMPLETE" in text and "NOT FINISHED" not in text
+    assert made("export-verbose", kinds="functions, globals").progress.plan[-1] == "Find the uses behind pointers"
+    # What refuses the run says why, and not this screen.
+    (tmp_path / "manifest.json").unlink()
+    made("export-verbose", file=None, fill_gaps=True).failed({"code": "INVALID_CHECKPOINT", "message": "no manifest"})
+    text = made.read()
+    assert "GAPS NOT FILLED" in text and "No manifest." in text
+
+
+def test_c_that_cannot_be_used_is_never_a_plain_success(made, tmp_path):
+    poor = [{"id": str(n), "name": f"f{n}\x1b[31m", "grade": "unusable", "reasons": ["blank", "new_reason"], "lost": 1.0} for n in range(7)]
+    manifest = {"derived": [], "derived_errors": [], "timeouts": [], "errors": [], "decompile_errors": [], "runs": [{}], "untrusted_c": poor}
+
+    def shown(**more):
+        (tmp_path / "manifest.json").write_text(json.dumps(manifest | {"untrusted_c": more.pop("untrusted", poor)}))
+        made("export-verbose").succeeded(export(output=str(tmp_path), **more))
+        text = made.read()
+        assert "could not show" not in text
+        return text
+    (tmp_path / "project").mkdir()
+    text = shown(unusable_c=7)
+    assert "EXPORTED, SOME C IS UNUSABLE 9 records" in text and "7 without usable C" in text and "WITH GAPS" not in text
+    assert "The C of 7 functions is blank" in text and "f4" in text and "f5" not in text and "And 2 more." in text and "\x1b[31m" not in text
+    assert "the C is blank, but the function has code; new_reason." in text and "spt-verbose.gpr" in text and "Another try would not" not in text
+    # More time can help this one, so it is a gap too.
+    text = shown(unusable_c=1, untrusted=[poor[0] | {"limit_seconds": 1}], fill_gaps=FILL)
+    assert "EXPORTED, WITH GAPS" in text and "1 without usable C" in text and "Fill the gaps" in text
+    text = shown(partial_c=3, untrusted=[poor[0] | {"grade": "partial"}])
+    assert "EXPORTED 9 records" in text and "The C of 3 functions leaves something out" in text and "untrusted_c" in text
+    text = shown(unchecked_c=1, untrusted=[poor[0] | {"grade": "unknown"}])
+    assert "The C of 1 function could not be checked" in text
+
+
+def test_a_gap_that_another_try_left_as_poor_is_not_filled(made, tmp_path, monkeypatch):
+    monkeypatch.setattr(screen.gaps, "_read", lambda path: json.loads(path.read_text()))
+    poor = {"id": "1", "name": "f", "grade": "unusable", "reasons": ["blank"], "lost": 1.0}
+    manifest = {"program": {"file_name": "app"}, "identity": {"analysis": "enabled", "kinds": ["function"]}, "derived": [], "derived_errors": [],
+                "timeouts": [], "errors": [], "decompile_errors": [], "runs": [{"gaps": {"items": 2, "filled": 1, "timed_out": 0, "out_of_memory": 0}}]}
+    late = {"timeouts": [{"id": "2", "name": "g", "kind": "function"}]}
+
+    def filled(before, after, **more):
+        (tmp_path / "manifest.json").write_text(json.dumps(manifest | {"untrusted_c": []} | before))
+        shown = made("export-verbose", file=None, fill_gaps=True)
+        (tmp_path / "manifest.json").write_text(json.dumps(manifest | {"untrusted_c": after}))
+        shown.succeeded(export(output=str(tmp_path), **more))
+        return made.read()
+    # It had all the time it needed now, so it is no longer a gap, but its C is as poor as before.
+    for grade, reason, more in (("unusable", "blank", {"unusable_c": 1}), ("partial", "no_memory_uses", {"partial_c": 1})):
+        item = poor | {"grade": grade, "reasons": [reason]}
+        assert "1 OF 2 GAPS FILLED" in filled(late | {"untrusted_c": [item | {"limit_seconds": 60}]}, [item], **more)
+        assert "0 OF 1 GAP FILLED" in filled({"untrusted_c": [item | {"limit_seconds": 60}]}, [item], **more)
+    # Nobody knows whether this one is better. The next one has C now, which it did not have.
+    assert "0 OF 1 GAP FILLED" in filled(late, [poor | {"id": "2", "grade": "unknown"}], unchecked_c=1)
+    assert " GAPS FILLED" in filled(late, [poor | {"id": "2", "grade": "partial", "reasons": ["no_memory_uses"]}], partial_c=1)
+    text = filled(late, [])
+    assert " GAPS FILLED 9 records" in text and " OF " not in text
+
+
+@pytest.mark.parametrize("kept,says", [({"untrusted_c": []}, None), ({"untrusted_c": [{"grade": "partial", "reasons": []}]}, None),
+                                       ({"untrusted_c": [{"grade": "unusable"}]}, "The C of 1 function is blank"),
+                                       ({"untrusted_c": [{"grade": "unknown", "reasons": []}]}, "It is not known"), ({}, "It is not known"),
+                                       ({"untrusted_c": [], "decompile_errors": [{"id": "1"}]}, "1 item is still a gap"),
+                                       ({"untrusted_c": [], "analysis": {"timed_out": True}}, "analysis was cut"),
+                                       ({"untrusted_c": [], "derived_errors": [{"kind": "global_access"}]}, "Missing: uses of global fields"),
+                                       ({"untrusted_c": [], "derived_errors": [{"kind": "found_by_reader"}]}, "Missing: the functions that Ghidra leaves out"),
+                                       # An older one, without this list. The rest is still said.
+                                       ({"untrusted_c": [], "errors": [{"kind": "string", "id": "1"}], "derived_errors": None}, "1 item is still a gap")])
+def test_a_complete_export_still_says_which_c_is_poor(made, tmp_path, monkeypatch, kept, says):
+    bands = []
+    monkeypatch.setattr(screen, "band", lambda role, *_: bands.append(role))
+    (tmp_path / "manifest.json").write_text(json.dumps({"timeouts": [], "errors": [], "decompile_errors": [], "derived_errors": [], "analysis": {"timed_out": False}} | kept))
+    made("export-verbose").failed({"code": "ALREADY_COMPLETE", "message": "this export is already complete"})
+    text = made.read()
+    assert bands == ["warn" if says else "good"]
+    every = ("The C of 1 function is blank", "It is not known", "is still a gap", "analysis was cut", "Missing: uses of global fields", "Missing: the functions that Ghidra leaves out")
+    assert [words for words in every if words in text] == [words for words in every if says and words in says]
+
+
+def test_a_file_with_the_name_interrupted_is_not_a_stop(made):
+    made().failed({"code": "batch_failed", "message": "the project already has a program interrupted.bin"})
+    assert "ANALYSIS FAILED" in made.read()
+    made().failed({"code": "batch_failed", "message": "Ghidra analysis interrupted"})
+    assert "STOPPED" in made.read()
+
+
+def test_only_a_terminal_that_can_draw_gets_it(monkeypatch):
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
+    monkeypatch.setattr(sys.stderr, "isatty", lambda: True)
+    monkeypatch.setenv("TERM", "dumb")
+    assert not screen.wanted()
+    monkeypatch.setenv("TERM", "xterm")
+    assert screen.wanted()
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: False)
+    assert not screen.wanted()
+
+
+def test_only_what_ghidra_saves_is_a_step(made, tmp_path):
+    shown = made()
+    # Ghidra's script says "save" also when nothing is saved.
+    for step in ("analyze", "save", "script"):
+        shown.show(beat("analysis", step))
+    shown.close(True)
+    assert "Save the analysis" not in made.read()
+    assert "Save the analysis" in made(project_dir=tmp_path).progress.plan
+
+
+def test_a_step_that_failed_is_not_green(made, tmp_path):
+    shown = made("export-verbose")
+    for phase, name in (("export", "open"), ("export", "list"), ("checking", "global_access")):
+        shown.show(beat(phase, name))
+    shown.missed("global_access")
+    shown.missed("pointer_access")
+    shown.close(True)
+    text = made.read()
+    for name in ("Look for missed functions", "Find the uses of globals", "Find the uses behind pointers"):
+        assert re.search(rf"[✗x] {name} failed", text)
+    assert re.search(r"[✓+] List what it has", text)
+    (tmp_path / "logs").mkdir()
+    (tmp_path / verbose_export.FOUND).write_text("3")
+    shown = made("export-verbose")
+    shown.show(beat("export", "open"))
+    shown.show(beat("export", "list"))
+    assert re.search(r"[✓+] Look for missed functions", made.read())
+
+
+def test_a_stopped_step_is_yellow(made):
+    shown = made()
+    shown.show(beat("analysis", "analyze"))
+    shown.failed({"code": "STOPPED", "message": "stopped by a signal"})
+    text = made.read()
+    assert "! Analyze the program" in text and not re.search("[✗x] ", text)
+
+
+def test_a_stop_between_two_launches_gives_the_terminal_back(made):
+    shown = made()
+    with pytest.raises(KeyboardInterrupt):
+        os.kill(os.getpid(), signal.SIGTERM)
+        time.sleep(1)
+    shown.failed({"code": "STOPPED", "message": "stopped by a signal"})
+    assert "STOPPED" in made.read()
+
+
+def test_wide_characters_fit(made, monkeypatch):
+    for text, room, wanted in (("分析程序", 8, "分析程序"), ("分析程序", 7, "分析程…"), ("分析程序", 6, "分析…"), ("e\u0301a", 2, "e\u0301a"), ("abc", 2, "a…")):
+        monkeypatch.setattr(ui, "rich", lambda _stream=None: True)
+        assert ui.cut(text, room) == wanted and ui.cells(wanted) <= room
+    assert result_screen.fit("分析", 6, 1) == "分析  "
+
+
+@pytest.mark.parametrize("number", [signal.SIGINT, signal.SIGTERM])
+def test_a_stop_while_the_screen_starts_or_after_the_run(made, monkeypatch, number):
+    """At the start the command knows its screen already, and after the run the result is shown whole."""
+    heading, band = ui.heading, screen.band
+
+    def stopped(real):
+        def draw(*args, **more):
+            # To this thread. With os.kill, a thread that another test left behind can take it, and then nothing holds it back.
+            signal.raise_signal(number)
+            real(*args, **more)
+        return draw
+    args = made().args
+    made.read()
+    monkeypatch.setattr(verbose_export, "SCREEN", None)
+    monkeypatch.setattr(sys.stderr, "isatty", lambda: True)
+    monkeypatch.setattr(screen, "wanted", lambda: True)
+    monkeypatch.setattr(ui, "heading", stopped(heading))
+    with pytest.raises(KeyboardInterrupt):
+        verbose_export.screen(args)
+    verbose_export.SCREEN.failed({"code": "STOPPED", "message": "stopped by a signal"})
+    assert "GHIDRA ANALYSIS" in made.read()
+    monkeypatch.setattr(ui, "heading", heading)
+    monkeypatch.setattr(screen, "band", stopped(band))
+    made().succeeded(program())
+    shown = made.read()
+    assert "ANALYZED 12 functions" in shown and "Results" in shown
+
+
+def test_a_number_is_whole_or_not_there(made, monkeypatch):
+    monkeypatch.setenv("COLUMNS", "40")
+    monkeypatch.setattr(result_screen, "width", lambda: 39)
+    for text, wanted in (("4,015 records", " 4,015 "), ("1,234,567 records", None), ("waiting for room", "wai")):
+        progress = result_screen.Progress()
+        progress.begin("Write")
+        progress.text = text
+        line = progress.line("spin", "accent")
+        assert wanted in line if wanted else not re.search(r"1,2", line)
+    tests = "1,204 passed, 3 failed, 12 skipped"
+    for room, wanted in ((34, tests), (29, "1,204 passed, 3 failed, 12 s…"), (16, "1,204 passed, 3…"), (5, "1,204"), (4, "")):
+        assert result_screen.whole_numbers(tests, room) == wanted
+    assert result_screen.whole_numbers("99 of 1,204 files", 10) == "99 of…"
+    assert result_screen.whole_numbers("coverage 71.05 % done", 14) == "coverage…"
+    assert [result_screen.whole_numbers("71.0 % of it", room) for room in range(5)] == ["", "", "", "", "71.0"]
+
+
+def test_details_hang_below_their_step_and_a_count_has_its_share(made, monkeypatch):
+    shown = made("export-verbose")
+    shown.add("It uses 4 of 8 CPU cores (--cores).")
+    totals = {"totals": {"function": 1213}}
+    shown.show(beat("export", "records", totals, detail="function", done=455, total=1213, text="455 of 1,213 functions, 3 timed out in this run"))
+    monkeypatch.setattr(ui, "size_known", lambda _stream=None: True)
+    monkeypatch.setattr(ui, "rich", lambda _stream=None: True)
+    made.read()
+    shown.progress.draw()
+    step, first, last, following, *_ = made.read().strip("\r\n").splitlines()
+    assert " 37 % 455 of 1,213 functions" in step
+    assert first == " ├─ 3 timed out in this run" and last.startswith(" └─ Ctrl+C is safe now") and following == " · Check the records"
+    for text, share in (("1,212 of 1,213 files", " 99 %"), ("1,213 of 1,213 files", " 100 %"), ("9 of about 9 files", " 99 %"), ("12 of about 9 files", " 99 %")):
+        shown.progress.text = text
+        assert share in re.sub(" +", " ", shown.progress.line("spin", "accent"))
+
+
+def test_a_narrow_terminal_has_the_count_and_its_share(monkeypatch):
+    monkeypatch.setenv("TERM", "xterm")
+    for columns, text, wanted, bar in ((99, "455 of 1,213 functions", " 37 % 455 of 1,213 functions ", True), (79, "455 of 1,213 functions", " 37 % 455 of 1,213 functions ", False),
+                                       (79, "10,700 of 10,790 records", " 99 % 10,700 of 10,790 reco… ", False),
+                                       (92, "1,234,567 of 12,345,678 records", " 9 % 1,234,567 of 12,345,678 records ", False),
+                                       (49, "455 of 1,213 functions", " 455 of… ", False)):
+        monkeypatch.setattr(result_screen, "width", lambda columns=columns: columns)
+        monkeypatch.setattr(ui, "rich", lambda _stream=None: True)
+        progress = result_screen.Progress()
+        progress.begin("Write")
+        progress.text = text
+        line = re.sub(r"\x1b\[[0-9;]*m", "", progress.line("spin", "accent"))
+        assert ui.cells(line) <= columns and wanted in re.sub(" +", " ", line) and ("─" in line) is bar
+
+
+def test_a_share_never_takes_the_place_of_its_count(monkeypatch):
+    monkeypatch.setenv("TERM", "xterm")
+    monkeypatch.setattr(ui, "rich", lambda _stream=None: True)
+    for text in ("455 of 1,213 functions", "1,234,567 of 2,345,678 records", "9 of about 9 files", "5 of 7"):
+        for age in (0, 36000):
+            for columns in range(32, 121):
+                monkeypatch.setattr(result_screen, "width", lambda columns=columns: columns)
+                progress = result_screen.Progress()
+                progress.begin("Write the records")
+                progress.text, progress.started = text, progress.started - age
+                line = re.sub(r"\x1b\[[0-9;]*m", "", progress.line("spin", "accent"))
+                assert ui.cells(line) < columns
+                assert "%" not in line or result_screen.AMOUNT.search(text)[0] in line, (columns, line)
+                assert not age or "  10:00:00" in line
+
+
+def test_without_colors_the_bar_ends_where_the_work_is(monkeypatch):
+    monkeypatch.setattr(ui, "rich", lambda _stream=None: False)
+    monkeypatch.setattr(result_screen, "width", lambda: 100)
+    progress = result_screen.Progress()
+    progress.begin("Write the records")
+    progress.text = "50 of 100 files"
+    line = progress.line("spin", "accent")
+    assert line.count(ui.sign("line")) == 7 and " 50 %" in line

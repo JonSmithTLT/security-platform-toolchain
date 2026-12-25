@@ -131,7 +131,7 @@ def fill(args) -> dict:
         args.heap_mb = local_batch.default_heap_mb()
     args.plan = cores.plan(args.cores, local_batch.memory_mb(), args.heap_mb)
     if ve.SCREEN is not None:
-        ve.say(args.plan.says())
+        ve.SCREEN.add(args.plan.says())
     output = args.output
     ve.require(not output.is_symlink(), "INVALID_DESTINATION", "--output must not be a symlink")
     ve.require(output.is_dir(), "INVALID_CHECKPOINT", "--fill-gaps needs an existing export directory")
@@ -208,10 +208,9 @@ def _fill(args, output: Path, watch) -> dict:
     ve.require(ve._project_saved(output), "INVALID_CHECKPOINT",
                "the saved analysis is not in the export directory any more; start a new export")
     if ve.SCREEN is not None:
-        ve.SCREEN.starts["export"] = (
-            f"Exporting {len(items):,} item{'' if len(items) == 1 else 's'} again, each for up to "
-            f"{ve.span(int(args.function_seconds)) if args.function_seconds >= 1 else 'a second'} (--function-timeout). "
-            "The export stays as it is until they are done. You can stop with Ctrl+C and go on later with the same command.")
+        ve.SCREEN.fill(f"{len(items):,} item{'' if len(items) == 1 else 's'} again, each for up to "
+                       f"{ve.span(int(args.function_seconds)) if args.function_seconds >= 1 else 'a second'} (--function-timeout). "
+                       "The export stays as it is until they are done.")
     folder.mkdir(mode=0o700, exist_ok=True)
     runs = _runs(folder, data)
     done = {key for key, new in _new_records(runs, set(items)).items()

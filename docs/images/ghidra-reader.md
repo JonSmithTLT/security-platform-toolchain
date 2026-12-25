@@ -99,7 +99,7 @@ docker run -t --rm --network none --user "$(id -u):$(id -g)" \
 
 ## Read the result
 
-With `-t`, the end is a table of what was exported. Without it, the last line
+With `-t`, the end shows what was exported and what is missing. Without it, the last line
 is the outcome as JSON. Exit code 0 comes with `"status": "ok"`, and any
 other with `"status": "error"` and a `code` and `message`.
 
