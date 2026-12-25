@@ -56,6 +56,20 @@ def number(address: str) -> int | None:
         return None
 
 
+def _unsigned(item) -> None:
+    """Make the signed addresses of globals in a function's memory the ones that the globals have."""
+    if isinstance(item, list):
+        for one in item:
+            _unsigned(one)
+    elif isinstance(item, dict):
+        if item.get("kind") == "global" or (item.get("base") or {}).get("kind") == "global" or "values" in item:
+            for key in ("offset", "anchor"):
+                if item.get(key, 0) < 0:
+                    item[key] += 1 << 64
+        for one in item.values():
+            _unsigned(one)
+
+
 @dataclass(eq=False)
 class _Array:
     """An array of structs or of rows in a global. Its start counts in the first element of each array around it."""
@@ -292,6 +306,8 @@ class Join:
         self.tables: dict[int, tuple[int, int]] = {}
         self.blocks = [(number(block["start"]), number(block["end"]), block["execute"]) for block in blocks or ()
                        if block["loaded"]]
+        # The export gives the place of a global as a signed number of 64 bits. A kernel is in the upper half.
+        self.high = any(end is not None and end >> 63 == 1 for _, end, _ in self.blocks)
         self.globals: dict[int, Global] = {}
         self.functions: dict[str, dict] = {}
         self.references: list[tuple] = []
@@ -309,6 +325,8 @@ class Join:
         kind = record["kind"]
         if kind == "function":
             complete = record["status"] == "complete"
+            if self.high and complete and record.get("memory"):
+                _unsigned(record["memory"])
             self.functions[record["id"].partition(":")[2]] = {
                 "name": record["name"],
                 "memory": record.get("memory") if complete else None,

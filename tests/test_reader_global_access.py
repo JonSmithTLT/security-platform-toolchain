@@ -528,3 +528,26 @@ def test_a_read_that_the_decompiled_code_leaves_out():
     rows = join([number("00004000", "table", 64), fields_of,
                  function("00001000", "start", accesses=[access(0x4000, kind="write")])])
     assert {(row["access_kind"], row["method"]) for row in rows} == {("write", "direct"), ("read", "reference")}
+
+
+def test_a_kernel_in_the_upper_half_has_its_globals():
+    start = 0xffffffff81003060
+    signed = start - (1 << 64)
+    place = {"offset": signed, "anchor": signed, "steps": [], "loop": False}
+    records = [
+        {"format": "spt.ghidra-verbose/1-draft", "kind": "global", "id": f"global:{start:x}", "name": "counter",
+         "status": "complete", "address": f"{start:x}", "label": "counter", "length": 8, "typed": True, "length_from": "data", "inside": None,
+         "fields_left_out": None, "long_arrays": [], "structs": [], "data_type": {"name": "long", "path": "/long", "size": 8},
+         "block": {"name": ".bss", "initialized": False, "write": True, "execute": False}, "leaf_count": 1},
+        {"format": "spt.ghidra-verbose/1-draft", "kind": "global_fields", "id": f"global_fields:{start:x}+0-8", "name": "counter",
+         "status": "complete", "global": f"global:{start:x}", "address": f"{start:x}", "references": [],
+         "rows": [{"key": f"{start:x}+0x0/8", "offset": 0, "length": 8, "bit_offset": None, "bit_size": None,
+                   "views": [{"path": "", "type": "/long", "type_class": "s64"}]}]},
+        {"kind": "function", "id": "function:ffffffff81001050", "name": "bump", "status": "complete", "callers": [],
+         "thunk_final_target": None, "memory": {"status": "complete", "unknown_bases": 0, "addresses": [], "accesses": [
+             {"instruction": "ffffffff81001057", "base": {"kind": "global"}, "width": 8, "kind": "write", "certain": True,
+              "others": False, **place}]}},
+    ]
+    blocks = [{"start": "ffffffff81003000", "end": "ffffffff81003fff", "execute": False, "loaded": True}]
+    row, = join(records, blocks=blocks)
+    assert (row["global_name"], row["address"], row["access_kind"], row["possible"]) == ("counter", f"{start:x}", "write", False)

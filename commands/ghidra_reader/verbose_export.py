@@ -854,7 +854,7 @@ def failed_check(validator, record) -> dict | None:
     problem = best_match(validator.iter_errors(record))
     place = "/".join(str(step) for step in problem.absolute_path)
     made = {**{key: record[key] for key in ("format", "kind", "id", "name")}, "status": "error", "stage": "check",
-            "error": {"type": "InvalidRecord", "message": f"{place}: {problem.message}"[:500]}}
+            "error": {"type": "InvalidRecord", "message": f"{place or 'record'}: {problem.message}"[:500]}}
     return made if validator.is_valid(made) else None
 
 
@@ -913,14 +913,31 @@ def _checked(pool, width: int, kind: str, chunks):
         yield waiting.popleft().result()
 
 
+def _invalid_log(output: Path):
+    """logs/invalid-records.jsonl of this export, and not what a link there names."""
+    folder, message = output / "logs", "logs/invalid-records.jsonl is not an ordinary file"
+    folder.mkdir(mode=0o700, exist_ok=True)
+    require(not folder.is_symlink(), "INVALID_CHECKPOINT", message)
+    try:
+        log = open(os.open(folder / "invalid-records.jsonl", os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW
+                           | os.O_NONBLOCK, 0o600), "ab")
+    except OSError as failed:
+        raise ExportError("INVALID_CHECKPOINT", message) if failed.errno in (errno.ELOOP, errno.ENXIO) else failed from None
+    info = os.fstat(log.fileno())
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+        log.close()
+        raise ExportError("INVALID_CHECKPOINT", message)
+    return log
+
+
 def _replace_records(output: Path, part: dict, records: dict[int, dict], parts: list[dict]) -> dict:
     """Write a new part with these records in the place of others, by number. The others go to logs/invalid-records.jsonl."""
     numbers = [int(other["path"][-11:-6]) for other in parts if other["kind"] == part["kind"]]
     path = f"records/{part['kind']}-{max(numbers) + 1:05d}.jsonl"
     checksum, size = hashlib.sha256(), 0
-    (output / "logs").mkdir(mode=0o700, exist_ok=True)
-    with (output / part["path"]).open("rb") as stream, (output / path).open("wb") as made, \
-            (output / "logs" / "invalid-records.jsonl").open("ab") as log:
+    # Left by a run that was stopped here. Never write into a file that is there: it can have a second name elsewhere.
+    (output / path).unlink(missing_ok=True)
+    with (output / part["path"]).open("rb") as stream, (output / path).open("xb") as made, _invalid_log(output) as log:
         for number, line in enumerate(stream, 1):
             if number in records:
                 log.write(line)
@@ -928,8 +945,9 @@ def _replace_records(output: Path, part: dict, records: dict[int, dict], parts: 
             checksum.update(line)
             size += len(line)
             made.write(line)
-        made.flush()
-        os.fsync(made.fileno())
+        for file in (log, made):
+            file.flush()
+            os.fsync(file.fileno())
     return {**part, "path": path, "bytes": size, "sha256": checksum.hexdigest()}
 
 
