@@ -215,11 +215,12 @@ class GhidraScreen(Live):
         self.leave()
         if error["code"] == "ALREADY_COMPLETE":
             # Not _manifest(): an export of another Ghidra version is complete too.
-            listed, missing, short, steps = None, 0, False, 0
+            listed, missing, short, steps = None, 0, False, ()
             with contextlib.suppress(OSError, ValueError, KeyError, TypeError, AttributeError):
                 kept = json.loads((Path(self.args.output) / "manifest.json").read_bytes())
-                short, steps = kept["analysis"]["timed_out"], len(kept["derived_errors"])
                 missing, listed = len(gaps.listed(kept)), kept.get("untrusted_c")
+                short = kept["analysis"]["timed_out"]
+                steps = [verbose_export.NAMES.get(item["kind"], "the functions that Ghidra leaves out") for item in kept["derived_errors"]]
             poor = sum(item["grade"] == trust.UNUSABLE for item in listed or ())
             known = listed is not None and not any(item["grade"] == "unknown" for item in listed)
             sure = known and not (poor or missing or short or steps)
@@ -230,8 +231,8 @@ class GhidraScreen(Live):
                 note("warn", f"{many(missing, 'item is', 'items are')} still a gap: without a result, or with a poor one.")
             if short:
                 note("warn", "Ghidra's analysis was cut, so functions and types can be missing.")
-            if steps:
-                note("warn", f"{many(steps, 'file', 'files')} of derived records could not be made. derived_errors in manifest.json names them.")
+            for step in steps:
+                note("warn", f"Missing: {step}, because that step failed.")
             if poor:
                 note("warn", f"The C of {many(poor, 'function')} is blank or leaves out most of the code. untrusted_c in manifest.json names them.")
             if not known:
