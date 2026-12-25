@@ -17,6 +17,7 @@ from jsonschema import Draft7Validator
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "commands"))
 
+import cores  # noqa: E402
 import fuzz_cores  # noqa: E402
 import qa_native  # noqa: E402
 import qa_tools  # noqa: E402
@@ -34,8 +35,8 @@ def write(root: Path, files: dict[str, str]) -> None:
 @pytest.fixture
 def machine(tmp_path, monkeypatch):
     """A machine with 8 CPUs, 16 GB of memory, 10 of them free, and no limit for this container."""
-    monkeypatch.setattr(fuzz_cores, "CGROUP", tmp_path / "cgroup")
-    monkeypatch.setattr(fuzz_cores, "PROC", tmp_path / "proc")
+    monkeypatch.setattr(cores, "CGROUP", tmp_path / "cgroup")
+    monkeypatch.setattr(cores, "PROC", tmp_path / "proc")
     monkeypatch.setattr(os, "cpu_count", lambda: 8)
     monkeypatch.setattr(os, "sched_getaffinity", lambda _pid: set(range(8)), raising=False)
     write(tmp_path, {"proc/meminfo": f"MemTotal: {16 << 20} kB\nMemFree: 1 kB\nMemAvailable: {10 << 20} kB\n",
@@ -397,17 +398,17 @@ def test_the_campaign_goes_on_without_a_process_that_died(campaign, monkeypatch)
 def test_a_campaign_goes_on_with_another_number_of_cores(campaign, tmp_path):
     state = tmp_path / "state"
     state.mkdir()
-    for name, cores, total, seeds in (("a", "1", 1000, 2), ("b", "3", 3000, 4), ("c", "2", 3000, 4), ("d", "1", 3000, 4)):
-        found, crashes, out = campaign(name, cores, seconds=3, state_dir=state, resume=True)
+    for name, asked, total, seeds in (("a", "1", 1000, 2), ("b", "3", 3000, 4), ("c", "2", 3000, 4), ("d", "1", 3000, 4)):
+        found, crashes, out = campaign(name, asked, seconds=3, state_dir=state, resume=True)
         saved = json.loads((state / "campaign-state.json").read_text())
-        assert (found["cores"], saved["total_exec_count"], found["resumed"]) == (int(cores), total, name != "a")
+        assert (found["cores"], saved["total_exec_count"], found["resumed"]) == (int(asked), total, name != "a")
         assert len({path.read_text() for path in (out / "evidence/seeds").iterdir()}) == seeds
         args = (state / "afl-state/args-default").read_text().split("\n")
         assert (args[1] == "-") == (name != "a")
         # On one core after several it is still a main process, so it takes what the others left.
         assert ("-M" in args) == (name != "a")
         # Numbers of a process that took no part are not in the result.
-        assert len(list((out / "raw/afl-out").glob("*/fuzzer_stats"))) == int(cores)
+        assert len(list((out / "raw/afl-out").glob("*/fuzzer_stats"))) == int(asked)
     # The one that was new in the second job started from what the first one knew.
     assert Path((state / "afl-state/args-core-03").read_text().split("\n")[1]).name == "resumed-corpus"
 

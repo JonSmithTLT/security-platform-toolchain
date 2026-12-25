@@ -9,6 +9,7 @@ on:
     paths:
       - .github/workflows/qa-qualification.yml
       - .dockerignore
+      - commands/cores.py
       - commands/crash_report.py
       - commands/fuzz_cores.py
       - commands/fuzz_package.py
