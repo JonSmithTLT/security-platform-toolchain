@@ -3423,7 +3423,7 @@ public class SptVerboseExport extends HeadlessScript {
                 if (p.base.equals("loop") && p.of == v) {
                     moves.addAll(p.steps);
                     if (p.offset != 0) {
-                        moves.add(Math.abs(p.offset));
+                        moves.add(step(p.offset));
                     }
                     links.addAll(p.links(-p.nextAt));
                 }
@@ -3664,7 +3664,7 @@ public class SptVerboseExport extends HeadlessScript {
                 // A condition: 0 or 1. The compiler uses it to choose between two fields.
                 choices.add(factor);
             } else if (factor != 0) {
-                long[] turn = Math.abs(factor) == 1 ? turn(v) : new long[] {Math.abs(factor), 0};
+                long[] turn = Math.abs(factor) == 1 ? turn(v) : new long[] {step(factor), 0};
                 exact &= Math.abs(factor) == 1;
                 steps.add(turn[0]);
                 begin += factor * turn[1];
@@ -3681,6 +3681,11 @@ public class SptVerboseExport extends HeadlessScript {
                 v = v.getDef().getInput(0);
             }
             return v;
+        }
+
+        /** The bytes of a step in either direction. Java has no positive number for the lowest one, so it gets the highest. */
+        static long step(long by) {
+            return by == Long.MIN_VALUE ? Long.MAX_VALUE : Math.abs(by);
         }
 
         /** Return by how much a loop changes a number of bytes in each turn, or 1, and what the number is at first. */
@@ -3705,7 +3710,7 @@ public class SptVerboseExport extends HeadlessScript {
                         || !next.getInput(1).isConstant() || by != 0) {
                     return unknown;
                 }
-                by = Math.abs(next.getInput(1).getOffset() << unused >> unused);
+                by = step(next.getInput(1).getOffset() << unused >> unused);
             }
             return by == 0 || start == null ? unknown : new long[] {by, start};
         }
@@ -3722,7 +3727,7 @@ public class SptVerboseExport extends HeadlessScript {
             long first = begin << unused >> unused;
             boolean known = exact && steps.size() == 1;
             if (choices.size() > 2) {
-                choices.forEach(choice -> steps.add(Math.abs(choice)));
+                choices.forEach(choice -> steps.add(step(choice)));
                 choices.clear();
             }
             // Where a loop starts is a part of the address, and not of what the index adds to it.

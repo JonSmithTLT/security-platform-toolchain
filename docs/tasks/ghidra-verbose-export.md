@@ -683,7 +683,9 @@ candidate, the options of the last run, the analysis, counts per kind
 and status, timed-out and failed items, decompiler failures, every part
 and every `derived` file with its size, record count and SHA-256, and each run with its own
 options. Before writing it, the reader checks every record against the
-record schema and the counts against the checkpoint. Then it deletes
+record schema and the counts against the checkpoint. A record that does not match the
+schema is replaced by an error with the stage `check` and the type `InvalidRecord`, and
+`logs/invalid-records.jsonl` keeps the original. Then it deletes
 `project/`, unless the export has [gaps](#fill-the-gaps-of-an-export). If the rows on the uses of globals cannot be made, the export
 is still complete, and `derived_errors` says so. The following checks the parts again offline.
 
@@ -722,7 +724,7 @@ refuses a checkpoint from another version.
 | `TIME_LIMIT` | The message says which [limit](#time-limits) it was, and whether to resume or to start again. |
 | `STOPPED` | The run got a stop signal. Resume. |
 | `EXPORT_FAILED` | Ghidra ended without finishing. If it ran out of memory, the message says so. Otherwise check `logs/analyzeHeadless.log`. Then resume. |
-| `INVALID_EXPORT` | A part or record failed the final check. This is a reader fault: a resume repeats the same check. Keep the directory and report it. |
+| `INVALID_EXPORT` | A part failed the final check, or a line that is no record of any item. This is a reader fault: a resume repeats the same check. Keep the directory and report it. |
 | `EXPORT_BUSY` | Another run is using the directory. |
 
 ## Limits
