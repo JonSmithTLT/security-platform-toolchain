@@ -19,16 +19,17 @@ A fault that shows up in real use comes before everything here.
 **First**
 
 1. **One response format.** Each server and each kind of job answers in its own
-   way, so a program that uses SPT needs several parsers. `search_source`
-   answers only in text, and the secret scan writes no `tool-result.json`. With
-   it belongs a list of the commands, `/v1` routes and formats that stay stable.
+   way, so a program that uses SPT needs several parsers. The agent tool
+   `search_source` answers only in text, and the secret scan writes no
+   `tool-result.json`. SPT also needs a list of the commands, `/v1` routes and
+   formats that stay stable.
 2. **One way to start, watch and stop any job.** SPT has no service for that. A
    site that uses it has to run Docker itself.
 3. **One protocol campaign over several copies of the server.** Several jobs can
    run side by side today, but they repeat the same cases. SPT has to split them.
-4. **QEMU,** to fuzz programs without their source, to test kernel-level code, and
-   to restore a system that is hard to start from a snapshot. These are three
-   separate pieces of work, and none has been tried.
+4. **QEMU,** to fuzz a program that reads files without its source, to test
+   kernel-level code, and to start a system once and restore it from a snapshot
+   for each test. These are three separate pieces of work, and none has been tried.
 
 **Next**
 
@@ -38,18 +39,18 @@ A fault that shows up in real use comes before everything here.
 6. **A skill that finds a project's own build and test commands,** for projects
    that build through scripts or containers, where calling `cmake` directly fails.
 7. **Fuzzing coverage:** show which code a campaign reached and where it is stuck.
-   `qa-native` gives only a count of edges, and `qa-protocol` measures nothing.
+   `qa-native` gives only a count of edges, and `qa-protocol` measures no coverage.
 8. **Ghidra:** open two programs with the same file name at once, export C++
    virtual tables, and analyze raw firmware, for which `analyze` can't be told
    the processor or the load address.
 9. **C and C++ libraries copied into a project:** the dependency scan does not see
-   them. It reads only `conan.lock`.
+   them. For C and C++ it reads only `conan.lock`.
 
 **Later**
 
 10. **Search by meaning,** and search in PDF files and Confluence.
 11. **Windows without WSL.**
-12. **Upkeep:** sign the testing pack, make the GitHub checks faster, and let
+12. **Upkeep:** sign the testing pack (see [below](#commands-that-need-a-fix)), make the GitHub checks faster, and let
     `replay` and `fixtures --mode minimise` use several cores.
 
 ## Commands that need a fix
