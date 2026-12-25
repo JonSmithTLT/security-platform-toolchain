@@ -2,26 +2,35 @@
 
 import argparse
 import hashlib
-import io
 import json
 import os
 import re
+import threading
 import time
 import unicodedata
-from contextlib import closing
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
+from heapq import merge
+from itertools import groupby, repeat
+from operator import itemgetter
 from pathlib import Path
 
 from commands import source_git
 from commands.source_git import SourceError, check
 
 
-MAX_MATCHES = 1_000
+# Far above any real project. Only the time of one call limits how much text is searched.
+LIMITS = source_git.Limits(entries=1_000_000, tree=512 << 20, bytes=1 << 50, blob=32 << 20)
+# Files are read and searched in parts, so that memory does not grow with the project.
+PART, PART_FILES = 8 << 20, 1_000
+WORKERS = min(4, len(os.sched_getaffinity(0)))
+MAX_SHOWN = 8     # names of files that are too large
 MAX_LINE = 1_024
 MAX_RESPONSE = 256 * 1_024
 # For plain output, which cuts long lines and counts what it does not show.
 PLAIN_LINES, PLAIN_LINE, PLAIN_CHARS = 200, 300, 24_000
-PLAIN_BYTES = 16 * 1_024 * 1_024
-SKIPPED = {"binary": "binary", "symlink": "symbolic link(s)", "non_utf8": "not UTF-8", "path_encoding": "with a name that is not UTF-8"}
+SKIPPED = {"binary": "binary", "symlink": "symbolic link(s)", "non_utf8": "not UTF-8", "path_encoding": "with a name that is not UTF-8",
+           "too_large": f"over {LIMITS.blob >> 20} MiB"}
 MAX_QUERIES = 8
 MODES = ("literal", "regex")
 WORD = rb"[0-9A-Za-z_]"
@@ -34,8 +43,8 @@ MESSAGES = {
     "SUBMODULE_UNAVAILABLE": "Run git submodule update --init for the submodule that holds this path.",
     "COMMIT_UNAVAILABLE": "Provide a full commit ID available in the selected checkout.",
     "PATH_NOT_FOUND": "Check the exact path and case at the selected commit.",
-    "SEARCH_LIMIT": "Narrow the path or query and check the documented size limits.",
-    "SEARCH_TIMEOUT": "The local search timed out. Select a narrower path.",
+    "SEARCH_LIMIT": "The project has more files, or the answer more text, than one call can take. Select a narrower path.",
+    "SEARCH_TIMEOUT": "The time ran out before there was anything to show. Use a longer query or select a narrower path.",
     "SOURCE_READ_FAILED": "Check system Git, local objects, permissions and private scratch space.",
     "INVALID_PATTERN": "Fix the POSIX extended regular expression, or search with mode literal.",
     "PATTERN_TOO_COMPLEX": "Use fewer or smaller {m,n} repeats and no backreferences, narrow the path, "
@@ -54,7 +63,12 @@ def _error(code):
     return {"status": "error", "result": None, "error": {"code": code, "message": MESSAGES[code]}}
 
 
-def _request(repo, repository, commit, query, path, limit, mode="literal", ignore_case=False, word=False, most=20):
+def _path(path):
+    check(type(path) is str and len(path.encode()) <= source_git.MAX_PATH and "\0" not in path
+          and all(part not in ("", ".", "..") for part in path.split("/")), "INVALID_REQUEST")
+
+
+def _request(repo, repository, commit, query, path, limit, mode="literal", ignore_case=False, word=False, most=20, start=None):
     check(isinstance(repo, (str, Path)) and bool(repo)
           and type(repository) is str and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", repository)
           and type(commit) is str and re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", commit)
@@ -66,9 +80,9 @@ def _request(repo, repository, commit, query, path, limit, mode="literal", ignor
             check(type(text) is str and 0 < len(text.encode()) <= 256
                   and not any(c in text for c in "\0\r\n"), "INVALID_REQUEST")
         check(type(query) is str or len(set(query)) == len(query), "INVALID_REQUEST")
-        if path is not None:
-            check(type(path) is str and len(path.encode()) <= source_git.MAX_PATH and "\0" not in path
-                  and all(part not in ("", ".", "..") for part in path.split("/")), "INVALID_REQUEST")
+        for text in (path, start):
+            if text is not None:
+                _path(text)
     except UnicodeError:
         raise SourceError("INVALID_REQUEST") from None
     request = {"source": {"repository": repository, "commit": commit}, "mode": mode, "query": query, "path": path}
@@ -76,18 +90,34 @@ def _request(repo, repository, commit, query, path, limit, mode="literal", ignor
     for name, value in (("ignore_case", ignore_case), ("word", word)):
         if value:
             request[name] = True
+    if start is not None:
+        request["start"] = start
     return request
 
 
 def _literal(query, ignore_case, word):
     """Return a test for one line. Case folding and word edges cover ASCII only, as in Git's C locale."""
     data = query.encode()
-    if not (ignore_case or word):
-        return lambda line: data in line
-    pattern = re.escape(data)
-    if word:
-        pattern = rb"(?<!%s)%s(?!%s)" % (WORD, pattern, WORD)
+    if not word:
+        return (lambda line: data.lower() in line.lower()) if ignore_case else lambda line: data in line
+    pattern = rb"(?<!%s)%s(?!%s)" % (WORD, re.escape(data), WORD)
     return re.compile(pattern, re.IGNORECASE if ignore_case else 0).search
+
+
+def _lines_with(raw, texts):
+    """Yield (line number, line) for each line that holds one of the texts, without a look at the other lines."""
+    places = {text: raw.find(text) for text in texts}
+    number, counted = 1, 0
+    while (hits := [place for place in places.values() if place >= 0]):
+        first = min(hits)
+        start, end = raw.rfind(b"\n", 0, first) + 1, raw.find(b"\n", first)
+        end = len(raw) if end < 0 else end
+        number += raw.count(b"\n", counted, start)
+        counted = start
+        yield number, start, end
+        for text, place in places.items():
+            if 0 <= place < end:
+                places[text] = raw.find(text, end)
 
 
 def _cursor(request, limit, offset):
@@ -99,17 +129,16 @@ def _cursor(request, limit, offset):
 def _start(request, limit, cursor):
     if cursor is None:
         return 0
-    check(type(cursor) is str and re.fullmatch(r"[1-9][0-9]{0,3}\.[0-9a-f]{64}", cursor),
+    check(type(cursor) is str and re.fullmatch(r"[1-9][0-9]{0,8}\.[0-9a-f]{64}", cursor),
           "INVALID_CURSOR")
     offset = int(cursor.split(".")[0])
-    check(offset < MAX_MATCHES and offset % limit == 0 and cursor == _cursor(request, limit, offset),
+    check(offset % limit == 0 and cursor == _cursor(request, limit, offset),
           "INVALID_CURSOR")
     return offset
 
 
-def _texts(files, coverage):
+def _texts(files, skipped):
     """Yield the files a search reads: UTF-8 text with no NUL. Count the others as skipped."""
-    skipped = coverage["skipped"]
     for source, name, blob, raw in files:
         if b"\0" in raw:
             skipped["binary"] += 1
@@ -119,124 +148,177 @@ def _texts(files, coverage):
         except UnicodeDecodeError:
             skipped["non_utf8"] += 1
             continue
-        coverage["searched"] += 1
         yield source, name, blob, raw
 
 
-def _regex(texts, queries, deadline, ignore_case, word, maximum=None):
-    """Map each (source, blob ID) to {line: (Git's text, indexes of the queries that matched)}."""
-    groups = {}
-    for source, _, blob, _ in texts:
-        groups.setdefault(source, {})[blob] = None
-    found = {}
+# One pattern can take up to source_git.MAX_MEMORY in each Git process, whatever the number of callers.
+_running = threading.BoundedSemaphore(WORKERS)
+
+
+def _by_text(texts, queries, deadline, ignore_case, word):
+    """Yield (source, name, blob, line number, line, indexes of the queries in it) in order."""
+    tests = [_literal(query, ignore_case, word) for query in queries]
+    needles = [query.encode().lower() if ignore_case else query.encode() for query in queries]
+    seen = 0
+    for source, name, blob, raw in texts:
+        for number, start, end in _lines_with(raw.lower() if ignore_case else raw, needles):
+            seen += 1
+            if seen % 4096 == 0:
+                source_git.remaining(deadline)
+            line = raw[start:end]
+            matched = [index for index, test in enumerate(tests) if test(line)]
+            if matched:
+                yield source, name, blob, number, line.removesuffix(b"\r") if end < len(raw) else line, matched
+
+
+def _by_pattern(texts, queries, deadline, ignore_case, word):
+    """The same for patterns. Git reads only the blobs in `texts` and only decides which lines match."""
+    groups, found, seen = {}, {}, 0
+    for source, _, blob, raw in texts:
+        groups.setdefault(source, {})[blob] = raw
     for source, blobs in groups.items():
-        # Each Git line is a blob ID, a line number, the text and three separators,
-        # under 96 bytes besides the text. More than MAX_MATCHES lines, or a line
-        # over MAX_LINE bytes plus a CR, always ends in SEARCH_LIMIT. Git may also
-        # report one empty line after each file's final newline. So more output
-        # than this can only end in SEARCH_LIMIT.
-        most = maximum or MAX_MATCHES * (MAX_LINE + 1 + 96) + len(blobs) * 96
-        hits = source_git.grep(source.store, source.commit, list(blobs), queries, deadline, maximum=most,
-                               ignore_case=ignore_case, word=word)
-        for index, lines in enumerate(hits):
-            for (blob, number), text in lines.items():
-                entry = found.setdefault((source, blob), {}).setdefault(number, (text, []))
-                check(entry[0] == text)
-                entry[1].append(index)
-    return found
+        with _running:
+            found[source] = source_git.grep(source.store, source.commit, blobs, queries, deadline,
+                                            ignore_case=ignore_case, word=word)
+    for source, name, blob, raw in texts:
+        # One blob may sit at several paths, so each path uses the same lines.
+        hits = [zip(lines.get(blob, ()), repeat(index)) for index, lines in enumerate(found[source])]
+        line, start = 1, 0
+        for number, group in groupby(merge(*hits), key=itemgetter(0)):
+            seen += 1
+            if seen % 4096 == 0:
+                source_git.remaining(deadline)
+            start, line = source_git.next_line(raw, start, number - line), number
+            end = raw.find(b"\n", start)
+            text = raw[start:end].removesuffix(b"\r") if end >= 0 else raw[start:]
+            yield source, name, blob, number, text, [index for _, index in group]
 
 
-def _scan(repo, request, offset, limit, plain=False):
+def _search(part, request, most, deadline):
+    """Search one part. Return how many files were searched and skipped, the first lines that match and how many do."""
+    skipped = dict(binary=0, non_utf8=0)
+    query = request["query"]
+    find = _by_pattern if request["mode"] == "regex" else _by_text
+    texts = list(_texts(source_git.read(part, deadline), skipped))
+    rows, total = [], 0
+    for total, hit in enumerate(find(texts, query if type(query) is list else [query], deadline,
+                                     request.get("ignore_case", False), request.get("word", False)), 1):
+        if total <= most:
+            rows.append(hit)
+    return len(texts), skipped, rows, total
+
+
+def _parts(listed):
+    """Cut the list of files into parts that are small enough to hold in memory."""
+    start = size = 0
+    for index, (_, _, _, count) in enumerate(listed):
+        if index > start and (size + count > PART or index - start >= PART_FILES):
+            yield start, listed[start:index]
+            start, size = index, 0
+        size += count
+    if start < len(listed):
+        yield start, listed[start:]
+
+
+def _in_order(work, parts):
+    """Do the work for several parts at once. Yield (first file, result) in order, and end at the first that has no time."""
+    with ThreadPoolExecutor(WORKERS) as pool:
+        waiting, parts, more = deque(), iter(parts), True
+        try:
+            while more or waiting:
+                while more and len(waiting) < 2 * WORKERS:
+                    start, part = next(parts, (None, None))
+                    more = part is not None
+                    if more:
+                        waiting.append((start, pool.submit(work, part)))
+                if waiting:
+                    start, future = waiting.popleft()
+                    try:
+                        yield start, future.result()
+                    except SourceError as exc:
+                        if str(exc) != "SEARCH_TIMEOUT":
+                            raise
+                        yield start, None
+                        return
+        finally:
+            pool.shutdown(wait=False, cancel_futures=True)
+
+
+def _scan(repo, request, offset, limit):
     deadline = time.monotonic() + source_git.SECONDS
-    source = request["source"]
+    source, path = request["source"], request["path"]
     several = type(request["query"]) is list
     queries = request["query"] if several else [request["query"]]
-    ignore_case, word = request.get("ignore_case", False), request.get("word", False)
-    scope = request["path"].encode() if request["path"] is not None else None
     if request["mode"] == "regex":
         # A bad pattern is reported before any file is read.
-        source_git.compile_patterns(repo, source["commit"], queries, deadline, ignore_case=ignore_case, word=word)
-    else:
-        tests = [_literal(query, ignore_case, word) for query in queries]
+        source_git.compile_patterns(repo, source["commit"], queries, deadline, ignore_case=request.get("ignore_case", False),
+                                    word=request.get("word", False))
     skipped = dict(symlink=0, gitlink=0, path_encoding=0, binary=0, non_utf8=0)
     coverage = dict(entries=0, searched=0, bytes=0, skipped=skipped, graph="not_used")
-    records = []
-    total = 0
-    with closing(source_git.blobs(repo, source["commit"], scope, coverage, deadline)) as files:
-        texts = _texts(files, coverage)
-        if request["mode"] == "regex":
-            # Read and verify the files first, so every tree and size limit applies
-            # before Git searches. Git then reads only the blobs this scan searches
-            # and only decides which lines match. Blobs, text and limits come from here.
-            texts = list(texts)
-            found = _regex(texts, queries, deadline, ignore_case, word, PLAIN_BYTES if plain else None)
-        for origin, name, blob, raw in texts:
-            if request["mode"] == "regex":
-                # One blob may sit at several paths. Each path gets its own copy.
-                wanted = dict(found.get((origin, blob), {}))
-                # A pattern that matches empty text also matches after a final
-                # newline in Git. That position is not a line of the file.
-                if not raw or raw.endswith(b"\n"):
-                    after = wanted.pop(raw.count(b"\n") + 1, None)
-                    check(after is None or after[0] == b"")
-                if not wanted:
-                    continue
-            elif not any(test(raw) for test in tests):
-                continue
-            used = 0
-            for number, line in enumerate(io.BytesIO(raw), 1):
-                if number % 4096 == 0:
-                    source_git.remaining(deadline)
-                body = line[:-1] if line.endswith(b"\n") else line
-                if request["mode"] == "regex":
-                    if number not in wanted:
-                        continue
-                    text, matched = wanted[number]
-                    # Git read the same verified object. Any other text is a fault.
-                    check(text == body)
-                    used += 1
-                else:
-                    matched = [index for index, test in enumerate(tests) if test(body)]
-                    if not matched:
-                        continue
-                if line.endswith(b"\n"):
-                    line = body.removesuffix(b"\r")
-                # Check every hit so an unreadable later page cannot look like a
-                # complete first page. Never publish a clipped line as evidence.
-                check(plain or total < MAX_MATCHES and len(line) <= MAX_LINE, "SEARCH_LIMIT")
-                if offset <= total < offset + limit:
-                    record = {**source, "path": name, "blob": blob, "line": number, "text": line.decode()}
-                    if origin.path:
-                        record["submodule"] = {"path": origin.path, "commit": origin.commit}
-                    if several:
-                        record["matched"] = [queries[index] for index in sorted(matched)]
-                    records.append(record)
-                total += 1
-            check(request["mode"] == "literal" or used == len(wanted))
-    source_git.remaining(deadline)
+    large, records, total = [], [], 0
+    listed = source_git.listing(repo, source["commit"], path.encode() if path is not None else None, coverage, deadline,
+                                None, large, LIMITS)
+    if large:
+        skipped["too_large"] = len(large)
+        coverage["too_large"] = large[:MAX_SHOWN]
+    if "start" in request:
+        first = next((index for index, item in enumerate(listed) if item[1] == request["start"]), None)
+        check(first is not None, "PATH_NOT_FOUND")
+        skipped["before_start"] = first
+        coverage["bytes"] -= sum(item[3] for item in listed[:first])
+        listed = listed[first:]
+    for start, result in _in_order(lambda part: _search(part, request, offset + limit, deadline), _parts(listed)):
+        if result is None:
+            # Everything before this part was searched. Say what was not, instead of giving nothing.
+            check(start > 0, "SEARCH_TIMEOUT")
+            left = listed[start:]
+            skipped["not_reached"] = len(left)
+            coverage["bytes"] -= sum(count for _, _, _, count in left)
+            coverage["not_reached"] = {"files": len(left), "start": left[0][1]}
+            break
+        searched, more, rows, count = result
+        coverage["searched"] += searched
+        for key, number in more.items():
+            skipped[key] += number
+        for origin, name, blob, number, line, matched in rows[max(0, offset - total):max(0, offset + limit - total)]:
+            record = {**source, "path": name, "blob": blob, "line": number, "text": line.decode()}
+            if origin.path:
+                record["submodule"] = {"path": origin.path, "commit": origin.commit}
+            if several:
+                record["matched"] = [queries[index] for index in matched]
+            records.append(record)
+        total += count
     check(coverage["entries"] == coverage["searched"] + sum(skipped.values()))
     coverage["complete"] = not any(skipped.values())
-    if plain:
-        return records, total, coverage
-    check(offset == 0 or offset < total, "INVALID_CURSOR")
-    end = offset + len(records)
-    page = dict(offset=offset, limit=limit, returned=len(records), total=total,
-                next_offset=end if end < total else None,
-                next_cursor=_cursor(request, limit, end) if end < total else None)
-    return {**request, "coverage": coverage, "records": records, "page": page}
+    return records, total, coverage
 
 
 def search_source(repo, commit, query, *, repository, path=None, limit=5, cursor=None,
-                  mode="literal", ignore_case=False, word=False):
+                  mode="literal", ignore_case=False, word=False, start=None):
     """Return one JSON-compatible answer. The caller binds the ID to an authorized root.
 
     A query is one string, or a list of up to MAX_QUERIES strings. With a list, each record names the
-    queries that matched its line in `matched`.
+    queries that matched its line in `matched`. `start` is a file to go on from, in the order of the answers.
     """
     try:
-        request = _request(repo, repository, commit, query, path, limit, mode, ignore_case, word)
-        result = _scan(repo, request, _start(request, limit, cursor), limit)
-        response = {"status": "ok" if result["records"] else "empty", "result": result, "error": None}
+        request = _request(repo, repository, commit, query, path, limit, mode, ignore_case, word, start=start)
+        offset = _start(request, limit, cursor)
+        records, total, coverage = _scan(repo, request, offset, limit)
+        # A page that was there before can be out of reach when this call had less time.
+        check(offset == 0 or offset < total, "SEARCH_TIMEOUT" if "not_reached" in coverage else "INVALID_CURSOR")
+        for record in records:
+            data = record["text"].encode()
+            if len(data) > MAX_LINE:
+                # Never publish a clipped line as if it were the whole one.
+                record.update(text=data[:MAX_LINE].decode("utf-8", "ignore"), cut=True, bytes=len(data))
+        end = offset + len(records)
+        page = dict(offset=offset, limit=limit, returned=len(records), total=total,
+                    next_offset=end if end < total else None,
+                    next_cursor=_cursor(request, limit, end) if end < total else None)
+        result = {**request, "coverage": coverage, "records": records, "page": page}
+        # Nothing found in only a part of the files is no miss.
+        status = "ok" if records else "unknown" if "not_reached" in coverage else "empty"
+        response = {"status": status, "result": result, "error": None}
         check(len(_json(response)) <= MAX_RESPONSE, "SEARCH_LIMIT")
         return response
     except SourceError as exc:
@@ -256,12 +338,12 @@ def _numbers(numbers):
 
 
 def plain_search(repo, commit, query, *, repository, path=None, limit=50, offset=0, mode="literal",
-                 ignore_case=False, word=False):
+                 ignore_case=False, word=False, start=None):
     """Search like rg: return (True, `path:line:text` rows and one last line) or (False, the error)."""
     try:
-        request = _request(repo, repository, commit, query, path, limit, mode, ignore_case, word, PLAIN_LINES)
+        request = _request(repo, repository, commit, query, path, limit, mode, ignore_case, word, PLAIN_LINES, start)
         check(type(offset) is int and offset >= 0, "INVALID_REQUEST")
-        records, total, coverage = _scan(repo, request, offset, limit, plain=True)
+        records, total, coverage = _scan(repo, request, offset, limit)
     except SourceError as exc:
         code = str(exc)
         return False, f"{code}: {PLAIN_MESSAGES[code]}"
@@ -278,6 +360,12 @@ def plain_search(repo, commit, query, *, repository, path=None, limit=50, offset
             break
         rows.append(row)
     end, notes = offset + len(rows), []
+    left = coverage.get("not_reached")
+    if left:
+        notes.append(f"NOT COMPLETE: the time ran out. {left['files']:,} of {coverage['entries']:,} files were not searched. To go "
+                     f"on, send the same search with start {_visible(left['start'])} and no offset. In the files searched so far:")
+    elif start is not None:
+        notes.append(f"Only from {_visible(start)} on.")
     if end < total:
         notes.append(f"Lines {offset + 1:,} to {end:,} of {total:,}. Narrow it with path or a longer query, or go on with "
                      f"offset {end}.")
@@ -288,7 +376,7 @@ def plain_search(repo, commit, query, *, repository, path=None, limit=50, offset
         texts = query if type(query) is list else [query]
         if not total and mode == "literal" and any(re.search(r"[|\\^$*+?]|\[.*\]", text) for text in texts):
             notes.append("The query was read as plain text. Use mode regex for a pattern.")
-    skipped = _numbers((name, coverage["skipped"][key]) for key, name in SKIPPED.items())
+    skipped = _numbers((name, coverage["skipped"].get(key)) for key, name in SKIPPED.items())
     missing = [module["path"] for module in coverage.get("submodules", ()) if not module["searched"]]
     if skipped:
         notes.append(f"Files not searched: {skipped}.")
@@ -332,6 +420,7 @@ def main():
     parser.add_argument("--ignore-case", action=Flag, help="ASCII letters match either case")
     parser.add_argument("--word", action=Flag, help="match whole words of ASCII letters, digits and _")
     parser.add_argument("--path", action=Once, help="exact relative file or directory")
+    parser.add_argument("--start", action=Once, help="file to go on from, as not_reached says")
     parser.add_argument("--limit", type=int, action=Once, help="1 to 20 matching lines, default 5")
     parser.add_argument("--cursor", action=Once, help="next_cursor from the previous page")
     try:
