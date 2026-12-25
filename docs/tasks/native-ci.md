@@ -84,6 +84,10 @@ or skipped tests and `ASan=1 UBSan=1` in the JUnit output. Repeat with
 `ASan=0 UBSan=0`. Use `failing` with a fresh output for the negative
 control. It must fail the arithmetic check and preserve the test report.
 
+While it works, the job says on stderr which step it is at and how far that is.
+It ends there with a summary. Stdout has only the job report, as one line of JSON.
+With `docker run -t` there is no JSON on the screen, only the text.
+
 ## Use your own presets
 
 Mount a clean, trusted project with `CMakeLists.txt`, `CMakePresets.json`
@@ -340,6 +344,11 @@ presets, run [its checks](#check-the-image).
   versions only a part of it with `-ffile-prefix-map`. Then the
   `.gcda` file's folder is tried first and then each one above it. If two of
   them hold a file of that name, the nearest that is long enough counts.
+- The percentage covers only files whose code ran in some program. A file that
+  was compiled for coverage and never ran is not in it, so 100% can leave files
+  out. The message and the report count these in `objects_never_run`, and
+  `coverage.json` and the log name them. The LCOV and Cobertura files do not
+  have them. A file that was not compiled for coverage is not counted at all.
 - Sources that are not where the compiler found them are left out. The report
   counts them in `sources_not_found`, and `coverage.json` names them. So for
   `collect-coverage`, build with the project at `/workspace`, as a whole. It

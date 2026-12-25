@@ -10,8 +10,10 @@ import re
 import shutil
 import stat
 import subprocess
+import sys
 import tarfile
 import tempfile
+import threading
 import time
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -65,6 +67,81 @@ class CoverageMissingError(ValueError):
 
 class AnalysisIncompleteError(ValueError):
     """Raised when required build inputs (compile_commands.json) are missing."""
+
+
+# How far a tool says it is, from the last of these in its output: Ninja, CTest, cppcheck and clang-tidy.
+PROGRESS_RE = re.compile(
+    rb"^(?:\[([0-9]{1,6})/([0-9]{1,6})\] | *([0-9]{1,6})/([0-9]{1,6}) Test |([0-9]{1,6})/([0-9]{1,6}) files checked )", re.MULTILINE)
+
+
+class Steps:
+    """Says on stderr which step of a job runs, and now and then how far it is.
+
+    It is for the person who waits. The output of the tools themselves goes to the log."""
+
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self.ended = threading.Event()
+        self.thread: threading.Thread | None = None
+        self.output: Path | None = None
+        self.offset = 0
+        self.started = 0.0
+        self.next = 0.0
+        self.count = ""
+
+    def say(self, text: str) -> None:
+        try:
+            print(text.encode("ascii", "backslashreplace").decode(), file=sys.stderr, flush=True)
+        except (OSError, ValueError):  # nobody reads it
+            pass
+
+    def begin(self, text: str, output: Path | None = None) -> None:
+        """Start the next step. output is the file that its tool writes to."""
+        with self.lock:
+            self.output, self.offset, self.count = output, 0, ""
+            if output is not None and output.is_file():
+                self.offset = output.stat().st_size
+            self.started, self.next = time.monotonic(), 5.0
+        self.say(text)
+
+    def at(self, done: int, total: int, what: str) -> None:
+        """How far a step is that has no tool to say so."""
+        self.count = f"{done:,} of {total:,} {what}"
+
+    def _count(self) -> str:
+        if self.output is None or not self.output.is_file():
+            return self.count
+        with self.output.open("rb") as stream:
+            stream.seek(max(self.offset, self.output.stat().st_size - 65536))
+            found = PROGRESS_RE.findall(stream.read())
+        if found:  # a tool can write more than this between two of its counts, so keep the last one
+            done, total = [int(number) for number in found[-1] if number]
+            self.count = f"{done:,} of {total:,}"
+        return self.count
+
+    def _watch(self) -> None:
+        while not self.ended.wait(1):
+            with self.lock:
+                passed = time.monotonic() - self.started
+                try:
+                    count = self._count()
+                except OSError:
+                    count = self.count
+                if passed < self.next:
+                    continue
+                self.next = passed + (5 if passed < 60 else 30) - 0.5
+            self.say(f"  {int(passed) // 60}:{int(passed) % 60:02d}  {count or 'at work'}")
+
+    def __enter__(self) -> Steps:
+        self.started, self.next = time.monotonic(), 5.0
+        self.thread = threading.Thread(target=self._watch, daemon=True)
+        self.thread.start()
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        self.ended.set()
+        if self.thread is not None:
+            self.thread.join()
 
 
 def _clean_env(scratch_dir: Path) -> dict[str, str]:
@@ -276,6 +353,7 @@ def run_source_analysis(
     checks: str = DEFAULT_CLANG_TIDY_CHECKS,
     exclude_dirs: tuple[Path, ...] = (),
     gcc_install_dir: Path | None = None,
+    steps: Steps | None = None,
 ) -> tuple[dict, list[dict]]:
     if not checks or not CHECKS_RE.fullmatch(checks):
         raise ValueError("invalid --checks expression")
@@ -290,6 +368,8 @@ def run_source_analysis(
     with tempfile.TemporaryDirectory(prefix="spt-analysis-") as scratch:
         env = _clean_env(Path(scratch))
         print(f"--- cppcheck ({len(sources)}/{sources_total} files) ---", file=log, flush=True)
+        if steps is not None:
+            steps.begin(f"Checking {len(sources):,} source files with cppcheck.", Path(log.name))
         if not sources:
             cppcheck_xml.write_text('<?xml version="1.0" encoding="UTF-8"?>\n<results version="2"><errors/></results>\n', encoding="utf-8")
             cpp_exit = 0
@@ -345,6 +425,8 @@ def run_source_analysis(
             completeness = "partial"
         else:
             print(f"--- clang-tidy ({len(sources)} files) ---", file=log, flush=True)
+            if steps is not None:
+                steps.begin(f"Checking {len(sources):,} source files with clang-tidy.", clang_tidy_txt)
             with clang_tidy_txt.open("w", encoding="utf-8") as tidy_out:
                 tidy_proc = subprocess.run(
                     [
@@ -571,19 +653,21 @@ def _write_cobertura(path: Path, aggregated: dict[str, dict[int, int]]) -> None:
     ET.ElementTree(root).write(path, encoding="utf-8", xml_declaration=True)
 
 
-def collect_gcov_coverage(search_root: Path, source_root: Path, raw_dir: Path, log) -> dict:
+def collect_gcov_coverage(
+    search_root: Path, source_root: Path, raw_dir: Path, log, steps: Steps | None = None
+) -> dict:
     raw_dir.mkdir(parents=True, exist_ok=True)
     not_read: dict[str, str] = {}
 
     def cannot_read(error, folder=None):
         not_read[str(folder or error.filename)] = error.strerror
 
-    gcda_files = []
+    gcda_files, notes = [], []
     for path in _walk_files(search_root, cannot_read):
-        if path.suffix == ".gcda":
+        if path.suffix in (".gcda", ".gcno"):
             try:
                 if stat.S_ISREG(path.lstat().st_mode):
-                    gcda_files.append(path)
+                    (gcda_files if path.suffix == ".gcda" else notes).append(path)
             except OSError as error:  # Its folder can be listed but not entered.
                 cannot_read(error, path.parent)
     for folder, reason in not_read.items():
@@ -593,7 +677,19 @@ def collect_gcov_coverage(search_root: Path, source_root: Path, raw_dir: Path, l
         raise CoverageMissingError(
             f"no .gcda coverage measurements found; enable --coverage instrumentation{reason}")
 
+    # The compiler writes a note for each file that it instruments, and only a program that ran writes counts.
+    # An empty note, as of a precompiled header, and the notes of CMake's own compiler test say nothing.
+    measured = {path.with_suffix("") for path in gcda_files}
+    not_run = sorted(path.relative_to(search_root).as_posix().encode("utf-8", "replace").decode() for path in notes
+                     if path.with_suffix("") not in measured
+                     and not any(part.startswith("CompilerId") for part in path.parts)
+                     and os.access(path, os.R_OK) and _coverage_stamp(path))
+    if not_run:
+        print(f"compiled for coverage but never run, so not in the numbers: {', '.join(not_run)}", file=log, flush=True)
+
     print(f"--- gcov ({len(gcda_files)} .gcda files) ---", file=log, flush=True)
+    if steps is not None:
+        steps.begin(f"Reading the coverage of {len(gcda_files):,} object files with gcov.")
     aggregated: dict[str, dict[int, int]] = {}
     not_found: set[str] = set()
     records: list[tuple[Path, str | None, str, dict[int, int]]] = []
@@ -611,6 +707,8 @@ def collect_gcov_coverage(search_root: Path, source_root: Path, raw_dir: Path, l
         env = _clean_env(tmp_root)
         for idx, (gcda, (gcov, _)) in enumerate(zip(gcda_files, selected)):
             # Isolate each gcov invocation so shared headers never overwrite prior .gcov outputs.
+            if steps is not None:
+                steps.at(idx, len(gcda_files), "object files")
             run_dir = tmp_root / f"gcda-{idx}"
             run_dir.mkdir()
             proc = subprocess.run(
@@ -688,6 +786,7 @@ def collect_gcov_coverage(search_root: Path, source_root: Path, raw_dir: Path, l
             "line_rate": round(total_hit / grand_total, 4),
         },
         "sources_not_found": sorted(not_found),
+        "objects_never_run": not_run,
         "files": file_records,
     }
     (raw_dir / "coverage.json").write_text(json.dumps(coverage_doc, indent=2) + "\n", encoding="utf-8")
@@ -704,6 +803,7 @@ def collect_gcov_coverage(search_root: Path, source_root: Path, raw_dir: Path, l
         "files": len(file_records),
         "sources_not_found": len(not_found),
         "folders_not_read": len(not_read),
+        "objects_never_run": len(not_run),
     }
 
 

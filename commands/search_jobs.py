@@ -29,6 +29,8 @@ PAUSE = 15
 # A failure can have a cause that goes away, such as a full disk. An export that takes the process down must not
 # keep the others waiting.
 ATTEMPTS = 3
+# Skipped for what the export lacks, and not because the index has something later. Someone has to know.
+REFUSED = ("EXPORT_NARROWER", "EXPORT_NOTHING")
 RETRY_SECONDS = 300
 VERSION = 2
 TABLE = """CREATE TABLE IF NOT EXISTS job (
@@ -141,7 +143,7 @@ def submit(index, root, export, *, again=True):
             attempts = 0 if again else old[1]
         else:
             # Asked for by name, an export comes back after its program was removed.
-            wanted = not old or again and (old[0] == "done" and not _indexed(index, "manifest", digest)
+            wanted = not old or old[0] == "skipped" and _fuller(index, details) or again and (old[0] == "done" and not _indexed(index, "manifest", digest)
                                            or old[0] == "skipped" and not _indexed(index, "name", details["collection"]))
         if wanted:
             db.execute(f"REPLACE INTO job VALUES ({', '.join('?' * len(COLUMNS))})",
@@ -171,6 +173,16 @@ def _indexed(index, column, value):
         return False
 
 
+def _fuller(index, details):
+    """Whether an export has more kinds than the index has of the same revision. It can have been skipped before that counted."""
+    try:
+        with search_index.opened(index) as db:
+            row = db.execute("SELECT revision, details FROM program WHERE name = ?", (details["collection"],)).fetchone()
+    except Problem:
+        return False
+    return row is not None and row[0] == details["revision"] and set(json.loads(row[1])["records"]) < set(details["records"])
+
+
 def job(index, number):
     with _opened(index) as db:
         row = db.execute("SELECT * FROM job WHERE id = ?", (number,)).fetchone()
@@ -179,10 +191,11 @@ def job(index, number):
 
 
 def jobs(index):
-    """The latest jobs, those that still need work first."""
+    """The latest jobs, those that still need work or were refused first."""
     with _opened(index) as db:
         return [_shown(row) for row in db.execute(
-            "SELECT * FROM job ORDER BY state IN ('done', 'skipped'), updated DESC, id LIMIT ?", (MAX_JOBS,))]
+            "SELECT * FROM job ORDER BY state IN ('done', 'skipped') AND ifnull(error, '') NOT IN (?, ?), updated DESC, id LIMIT ?",
+            (*REFUSED, MAX_JOBS))]
 
 
 def pending(index):
@@ -197,9 +210,9 @@ def scan(index, root):
     for folder in exports(root)[0]:
         with contextlib.suppress(Exception):
             submit(index, root, os.path.relpath(folder, root), again=False)
-    # A failure of an export that is gone, or that was made again, is of no use to anyone.
+    # A failure or a refusal of an export that is gone, or that was made again, is of no use to anyone.
     with _opened(index) as db:
-        for number, export in db.execute("SELECT id, source FROM job WHERE state = 'failed' AND type = 'program'").fetchall():
+        for number, export in db.execute("SELECT id, source FROM job WHERE (state = 'failed' OR error IN (?, ?)) AND type = 'program'", REFUSED).fetchall():
             now = None
             with contextlib.suppress(Exception):
                 now = _describe(root / export)[1]
@@ -266,8 +279,22 @@ def settle(index):
             jobs_.execute("INSERT INTO belongs VALUES (?, ?)", (identity, generation))
 
 
+def _widest(db, root, first):
+    """Of the waiting exports of the same program, the one with the most kinds of record, or else the first."""
+    rows = db.execute("SELECT id, source, attempts, type FROM job WHERE state IN ('queued', 'running') AND type = 'program' "
+                      "AND collection = (SELECT collection FROM job WHERE id = ?) ORDER BY revision DESC, exported DESC, id", first[:1]).fetchall()
+
+    def kinds(row):
+        with contextlib.suppress(Exception):   # The import says what is wrong with it.
+            return len(_describe(Path(root) / row[1])[2]["records"])
+        return 0
+
+    return max(rows, key=kinds) if len(rows) > 1 else first
+
+
 def work(index, root, projects=None, documents=None):
-    """Run the queued jobs until none is left, repositories and documents first. Of two revisions the later one goes first, and the other is skipped."""
+    """Run the queued jobs until none is left, repositories and documents first. Of the exports of one
+    program the one with the most kinds of record goes first, then the latest revision. The others are skipped."""
     ran = []
     looked = time.monotonic()
     while True:
@@ -276,6 +303,8 @@ def work(index, root, projects=None, documents=None):
                              "ORDER BY type = 'program', revision DESC, exported DESC, id LIMIT 1").fetchone()
             if not row:
                 return ran
+            if row[3] == "program":
+                row = _widest(db, root, row)
 
             def note(**values):
                 db.execute(f"UPDATE job SET {', '.join(f'{name} = ?' for name in values)}, updated = ? WHERE id = ?",
@@ -303,7 +332,7 @@ def work(index, root, projects=None, documents=None):
                     # The next look finds what is there now.
                     db.execute("DELETE FROM job WHERE id = ?", row[:1])
                     continue
-                note(state="skipped" if exc.code == "EXPORT_OLDER" else "failed", error=exc.code, attempts=row[2] + 1)
+                note(state="skipped" if exc.code in ("EXPORT_OLDER", *REFUSED) else "failed", error=exc.code, attempts=row[2] + 1)
             except Exception:
                 traceback.print_exc()
                 note(state="failed", error="IMPORT_FAILED", attempts=row[2] + 1)

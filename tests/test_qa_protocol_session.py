@@ -641,7 +641,10 @@ def test_a_job_says_what_it_does_and_ends_with_its_summary(tmp_path, monkeypatch
     _run(tmp_path, monkeypatch, [])
     said = capsys.readouterr()
     summary = (tmp_path / "art-0/results/protocol-fuzzing/reports/protocol-summary.md").read_text(encoding="utf-8")
-    assert said.err.startswith("Fuzzing 127.0.0.1:") and " Ctrl+C ends it early and keeps the results.\n" in said.err
+    # It says first what the fuzzer is.
+    assert said.err.startswith("The fuzzer is boofuzz ") and "\nFuzzing 127.0.0.1:" in said.err
+    assert "starts it again" not in said.err and "- Engine: boofuzz " in summary
+    assert " Ctrl+C ends it early and keeps the results.\n" in said.err
     assert said.err.endswith("\n" + summary + "\n") and "| Protocol check failed: no reply | kv      | kv.key        |" in summary
     assert "Stopped early" not in summary and "raw/target" not in summary
     # A program that reads stdout gets the report, as always.

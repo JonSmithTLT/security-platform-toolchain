@@ -26,6 +26,7 @@ import json
 import os
 import re
 import secrets
+import shlex
 import shutil
 import signal
 import subprocess
@@ -60,6 +61,11 @@ LOG_BYTES, LOG_LINES, MAX_LOGS = 256 << 10, 5000, 200
 STUCK_MARGIN_SECONDS = 15 * 60
 CANCEL_MARGIN_SECONDS = 45
 POLL_SECONDS = 0.02
+# The options about the target that a replay has too, with their defaults.
+TARGET_DEFAULTS: dict[str, Any] = {
+    "target_ready_seconds": 60, "target_stop_seconds": 10, "target_memory_mb": qa_protocol_memory.DEFAULT_MB, "target_log_file": None,
+    "target_log_text": [], "target_signal_off": [], "allow_untested_engine": False,
+}
 # Where the engine and containerd listen, next to the address that the CLI uses.
 ENGINE_SOCKETS = ("/var/run/docker.sock", "/run/containerd/containerd.sock", "/run/docker/containerd/containerd.sock",
                   "/run/podman/podman.sock")
@@ -404,6 +410,7 @@ class Runner:
 
     def prepare(self, line_words: list[str]) -> None:
         """Everything that can be refused before the first container starts."""
+        self.line_words = line_words
         if self.fuzzer.target_container is not None:
             raise qa_tools.QAToolError("TARGET_OPTION_CONFLICT", "--target-container is for SPT's own use")
         self.fuzzer.target_container = Path("/target")
@@ -849,7 +856,20 @@ class Runner:
             say(text.removesuffix("\n"), sys.stdout)
         for note in notes:
             say(f"qa-protocol: {note}")
+        if error is None and not left and self.fuzzer.command == "run":
+            self._say_replay()
         return 1 if left or error is not None else code
+
+    def _say_replay(self) -> None:
+        """End with the command that replays the findings of this job, if it has some."""
+        try:
+            found = handshake._load(self.artifacts / "job-report.json", qa_protocol_replay.MAX_JSON_BYTES)["campaign"]["finding_count"]
+        except (OSError, ValueError, KeyError, TypeError):
+            return
+        if found:
+            say("## Replay the findings\n\nThis sends them again to a new target, and says which ones come back. "
+                f"Run it in {shlex.quote(str(Path.cwd()))}:\n\n"
+                + replay_text(self.args, self.fuzzer.job_id, self.line_words))
 
     def report(self, error: qa_tools.QAToolError) -> None:
         """The report of a job whose fuzzer did not write one."""
@@ -862,7 +882,7 @@ class Runner:
             beats = None  # as below: the link can lead anywhere. The file itself is checked where it is opened.
         qa_tools.HeartbeatWriter(beats, {
             "job_id": self.fuzzer.job_id, "tool": "protocol-fuzzing", "protocol": self.fuzzer.protocol,
-        }).emit(state="error", error_code=error.code, message=message[:300], target_deaths=deaths)
+        }, latest=self.artifacts / qa_tools.HEARTBEAT_NAME).emit(state="error", error_code=error.code, message=message[:300], target_deaths=deaths)
         results = self.artifacts / "results/protocol-fuzzing"
         for place in (results.parent, results, results / "raw", results / "raw/target", self.artifacts / "manifest.json"):
             if place.is_symlink():  # the campaign's script or the target can have made it, and it can lead anywhere
@@ -882,6 +902,47 @@ class Runner:
             **({"target_container": {**self.facts, "stop": "not_confirmed" if "target" in self.ids else "confirmed"}} if self.facts else {})})
         with contextlib.redirect_stderr(io.StringIO()):  # it prints, and nobody may read that
             qa_tools.emit_manifest(self.artifacts, self.fuzzer.job_id)
+
+
+def without_values(line_words: list[str]) -> tuple[list[str], bool]:
+    """The target's line without the values of its environment variables, which can be passwords, and whether it had one."""
+    shown, hidden, is_next = [], False, False
+    for word in line_words:
+        # Where the setting starts in this word: -e A=1, --env=A=1, and as Docker takes them too, -eA=1, -e=A=1 and -iteA=1.
+        start = 0 if is_next else len("--env=") if word.startswith("--env=") else None
+        is_next = not is_next and word == "--env"
+        if start is None and re.match(r"-[^-]", word):
+            for place, letter in enumerate(word[1:], 2):
+                name = target_line.SHORT.get(letter, "")
+                if name == "env" and place == len(word):
+                    is_next = True
+                elif name == "env":
+                    start = place + word[place:].startswith("=")
+                if name in target_line.WITH_VALUE or not name:
+                    break
+        if start is not None:
+            name, equals, _ = word[start:].partition("=")
+            if equals:
+                word, hidden = f"{word[:start]}{name}=VALUE", True
+        shown.append(word)
+    return shown, hidden
+
+
+def replay_text(args: argparse.Namespace, job_id: str, line_words: list[str]) -> str:
+    """The command that replays the findings of a run, with its own options and target."""
+    job = args.artifacts_dir.resolve()
+    options = [("--fuzzer-image", args.fuzzer_image), ("--from-job", str(job)),
+               *([("--from-state-dir", str(args.state_dir.resolve()))] if args.state_dir is not None else []),
+               ("--artifacts-dir", f"{job}-replay")]
+    for name, default in TARGET_DEFAULTS.items():
+        value = getattr(args, name)
+        if value != default:
+            option = f"--{name.replace('_', '-')}"
+            options += [(f"{option}={one}",) for one in (value if isinstance(value, list) else [value])] if value is not True else [(option,)]
+    line, hidden = without_values(line_words)
+    words = [f"JOB_ID={shlex.quote(f'{job_id}-replay')} {shlex.join([sys.executable, str(Path(__file__).resolve()), 'replay'])}",
+             *map(shlex.join, options), f"-- {shlex.join(line)}"]
+    return " \\\n    ".join(words) + ("\n\nReplace each VALUE: SPT does not print what -e sets, because it can be a password." if hidden else "")
 
 
 def _replay_words(args: argparse.Namespace, words: list[str]) -> list[str]:
@@ -961,9 +1022,9 @@ def main(argv: list[str] | None = None) -> int:
         command.add_argument("--artifacts-dir", type=Path, required=True,
                              help="An empty directory of this host for the job's results. It is made if it does not exist")
         command.add_argument("--heartbeat-file", type=Path, help="A file of this host for progress lines")
-        command.add_argument("--target-ready-seconds", type=int, default=60, metavar="N", help="How long a start may take until the port answers")
-        command.add_argument("--target-stop-seconds", type=int, default=10, metavar="N", help="What the target gets to stop in order")
-        command.add_argument("--target-memory-mb", type=int, default=qa_protocol_memory.DEFAULT_MB, metavar="N",
+        command.add_argument("--target-ready-seconds", type=int, default=TARGET_DEFAULTS["target_ready_seconds"], metavar="N", help="How long a start may take until the port answers")
+        command.add_argument("--target-stop-seconds", type=int, default=TARGET_DEFAULTS["target_stop_seconds"], metavar="N", help="What the target gets to stop in order")
+        command.add_argument("--target-memory-mb", type=int, default=TARGET_DEFAULTS["target_memory_mb"], metavar="N",
                              help="Report a message after which the target asked for this many MiB more, or used a quarter of it more "
                                   "(default %(default)s, 0: do not look at its memory)")
         command.add_argument("--target-log-file", metavar="PATH", help="Also read this log file inside the target's container")

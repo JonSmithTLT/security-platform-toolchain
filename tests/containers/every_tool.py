@@ -287,7 +287,7 @@ async def search(client, http):
         assert all(link["because"] for link in record["links"]), record
         return {(link["kind"], link["where"], link["certainty"]) for link in record["links"]}, record
 
-    document, both = ("document", "notes.md:1", "likely"), "strong"
+    document, both = ("document", "notes.md:3", "likely"), "strong"
     found, report_record = await links("station_report", "function")
     assert found == {("source_function", "src/gauge.c:19", both), document}, report_record
     assert report_record["address"] == "00101100" and report_record["strings"] == ["sensor lost"], report_record

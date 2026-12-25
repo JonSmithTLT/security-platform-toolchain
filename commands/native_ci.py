@@ -167,7 +167,7 @@ def _check_rocky8(report, raw):
     shutil.copyfile(RPM_LIST, raw / "native-rpms.txt")
 
 
-def execute_preset(args, raw, log, report, result):
+def execute_preset(args, raw, log, report, result, says):
     _check_rocky8(report, raw)
     meta = report["metadata"]
     if not (WORKSPACE / "CMakePresets.json").is_file():
@@ -175,6 +175,7 @@ def execute_preset(args, raw, log, report, result):
     xml = raw / "ctest.xml"
     with tempfile.TemporaryDirectory(prefix="native-") as scratch:
         source = Path(scratch) / "src"
+        says.begin("Copying the project to a scratch folder.")
         stage_project(source)
         build_dir = None
         compilers = {}
@@ -186,9 +187,13 @@ def execute_preset(args, raw, log, report, result):
             ("test", ["ctest", "--preset", meta["test_preset"], "--no-tests=error",
                       "--output-on-failure", "--output-junit", str(xml)]),
         ]
+        ran = []
         for stage, command in steps:
             report["stage"] = stage
             print(f"--- {stage} ---", file=log, flush=True)
+            says.begin(f"Step {len(ran) + 1} of {len(steps)}: {stage} with preset {command[command.index('--preset') + 1]}.",
+                       Path(log.name))
+            ran.append(stage)
             child = subprocess.run(
                 command, cwd=source, stdout=log, stderr=subprocess.STDOUT,
                 env={**os.environ, "HOME": scratch}, stdin=subprocess.DEVNULL,
@@ -225,7 +230,7 @@ def execute_preset(args, raw, log, report, result):
         if args.with_coverage:
             report["stage"] = "coverage"
             native_tools.require_one_compiler(build_dir or source)
-            cov = native_tools.collect_gcov_coverage(build_dir or source, source, raw, log)
+            cov = native_tools.collect_gcov_coverage(build_dir or source, source, raw, log, says)
             report["coverage"] = result["coverage"] = cov
         if args.with_analysis:
             report["stage"] = "analysis"
@@ -237,6 +242,7 @@ def execute_preset(args, raw, log, report, result):
                 require_compile_commands=True,
                 exclude_dirs=(build_dir,) if build_dir is not None else (),
                 gcc_install_dir=native_tools.toolset_install_dir(compilers),
+                steps=says,
             )
             report["analysis"] = result["analysis"] = summary
             report["completeness"] = result["completeness"] = summary["completeness"]
@@ -244,7 +250,7 @@ def execute_preset(args, raw, log, report, result):
     report.update(status="success", message="build and tests passed" + coverage_gaps(report.get("coverage", {})))
 
 
-def execute_analyze_source(args, raw, log, report, result):
+def execute_analyze_source(args, raw, log, report, result, says):
     _check_rocky8(report, raw)
     report["stage"] = "analysis"
     # Read the project in place. compile_commands.json names its files by path, and for any other path
@@ -256,6 +262,7 @@ def execute_analyze_source(args, raw, log, report, result):
         log,
         require_compile_commands=not args.allow_missing_compile_commands,
         checks=args.checks,
+        steps=says,
     )
     report["analysis"] = result["analysis"] = summary
     report["completeness"] = result["completeness"] = summary["completeness"]
@@ -266,10 +273,10 @@ def execute_analyze_source(args, raw, log, report, result):
 def coverage_gaps(cov):
     """Return the end of the message about what the coverage lacks."""
     return "".join(f"; {name.replace('_', ' ')}: {cov[name]}"
-                   for name in ("sources_not_found", "folders_not_read") if cov.get(name))
+                   for name in ("sources_not_found", "folders_not_read", "objects_never_run") if cov.get(name))
 
 
-def execute_collect_coverage(args, raw, log, report, result):
+def execute_collect_coverage(args, raw, log, report, result, says):
     _check_rocky8(report, raw)
     report["stage"] = "coverage"
     target = WORKSPACE if args.coverage_root is None else (WORKSPACE / args.coverage_root).resolve()
@@ -279,14 +286,15 @@ def execute_collect_coverage(args, raw, log, report, result):
         raise ValueError("--coverage-root must stay inside /workspace") from None
     if not target.is_dir():
         raise ValueError("--coverage-root must be an existing directory")
-    cov = native_tools.collect_gcov_coverage(target, WORKSPACE, raw, log)
+    cov = native_tools.collect_gcov_coverage(target, WORKSPACE, raw, log, says)
     report["coverage"] = result["coverage"] = cov
     report.update(status="success", exit_code=0, message="coverage collected" + coverage_gaps(cov))
 
 
-def execute_package_fixture(args, raw, normalized, log, report, result):
+def execute_package_fixture(args, raw, normalized, log, report, result, says):
     _check_rocky8(report, raw)
     report["stage"] = "fixture"
+    says.begin(f"Building the fixture {args.name} from the template {args.template}.")
     fixture = native_tools.package_fixture(
         args.template,
         args.name,
@@ -301,9 +309,28 @@ def execute_package_fixture(args, raw, normalized, log, report, result):
     report.update(status="success", exit_code=0, message="fixture packaged")
 
 
-def execute(args, raw, log, report, result):
+def execute(args, raw, log, report, result, says):
     """Backward-compatible entry point for preset execution."""
-    return execute_preset(args, raw, log, report, result)
+    return execute_preset(args, raw, log, report, result, says)
+
+
+def summary_text(report):
+    """Say in words how the job ended. Everything in it is also in job-report.json."""
+    took = f"{report['duration_seconds'] // 60}:{report['duration_seconds'] % 60:02d}"
+    lines = ["", f"{report['status'].capitalize()} after {took}: {report['message']}"]
+    tests = report.get("tests")
+    if tests:
+        lines.append(f"  Tests: {tests['passed']:,} passed, {tests['failed']:,} failed, {tests['skipped']:,} skipped")
+    cov = report.get("coverage")
+    if cov:
+        lines.append(f"  Coverage: {cov['lines_hit']:,} of {cov['lines_total']:,} lines ran")
+    checked = report.get("analysis")
+    if checked:
+        lines.append(f"  cppcheck: {checked['cppcheck_findings']:,} findings, clang-tidy: {checked['clang_tidy_diagnostics']:,}"
+                     if checked["clang_tidy_exit_code"] is not None else
+                     f"  cppcheck: {checked['cppcheck_findings']:,} findings, clang-tidy did not run")
+    lines.append("  Results: job-report.json and results/native-ci, output of the tools: logs/native-ci.log")
+    return "\n".join(lines)
 
 
 def write_json(path, data):
@@ -341,16 +368,16 @@ def run(args, output):
         "metadata": metadata,
     }
     result = {"schema_version": "1.0.0", "tool": "native-ci", "findings": []}
-    with (logs / "native-ci.log").open("x", encoding="utf-8") as log:
+    with (logs / "native-ci.log").open("x", encoding="utf-8") as log, native_tools.Steps() as says:
         try:
             if mode == "preset":
-                execute(args, raw, log, report, result)
+                execute(args, raw, log, report, result, says)
             elif mode == "analyze-source":
-                execute_analyze_source(args, raw, log, report, result)
+                execute_analyze_source(args, raw, log, report, result, says)
             elif mode == "collect-coverage":
-                execute_collect_coverage(args, raw, log, report, result)
+                execute_collect_coverage(args, raw, log, report, result, says)
             elif mode == "package-fixture":
-                execute_package_fixture(args, raw, normalized, log, report, result)
+                execute_package_fixture(args, raw, normalized, log, report, result, says)
             else:
                 raise ValueError(f"unknown mode: {mode}")
         except native_tools.AnalysisIncompleteError as error:
@@ -370,7 +397,11 @@ def run(args, output):
          "--artifacts-dir", str(output), "--job-id", args.job_id],
         check=True, stdout=sys.stderr,
     )
-    print(json.dumps(report))
+    if sys.stdout.isatty():
+        says.say(summary_text(report))
+    else:
+        print(json.dumps(report), flush=True)
+        says.say(summary_text(report))
     return report["exit_code"]
 
 
