@@ -1064,7 +1064,7 @@ def findings(report: dict, absent: int) -> list[dict]:
         add("gaps", "functions_swallowed", count, f"{many(count, 'function')} that Ghidra has only as a part of another one, so "
             f"{'it has' if count == 1 else 'they have'} no record of {'its' if count == 1 else 'their'} own.")
         count = grades["partial"]["functions"]
-        add("doubts", "functions_partial", count, f"{many(count, 'function')} with C that leaves something out.")
+        add("doubts", "functions_partial", count, f"{many(count, 'function')} with C that leaves something out or can be wrong in a place.")
         functions = report.pop("_listing")
         count = sum("listing_cut" in entry["reasons"] for entry in functions)
         add("doubts", "listings_cut", count, f"{many(count, 'function')} whose C seems whole, but whose instructions, calls and strings stop early.")

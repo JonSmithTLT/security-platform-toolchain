@@ -4,8 +4,7 @@ Ghidra can return C for a function that it did not understand: an empty body, a 
 before a jump that it could not follow. It reports no error then. This module looks at a finished function record, at
 Ghidra's own warnings in the C and at how the C compares with the instructions, and says what is wrong with it.
 
-It reads nothing but the record and imports nothing of SPT, so the export, the check of a finished export and the search
-use the same test, also for exports that exist already.
+It reads nothing but the record and imports nothing of SPT, so it also works on records of older exports.
 """
 
 from __future__ import annotations
@@ -25,6 +24,8 @@ REASONS = {
     "unimplemented_instructions": "Ghidra does not know what some instructions do and stopped there",
     "flow_cut": "Ghidra stopped following the code",
     "removed_code": "Ghidra left out code that it takes for code that never runs",
+    "kept_code": "the C only has all code because the export told Ghidra to keep what it takes for code that never runs, so a "
+                 "condition such as if (true) can be wrong",
     "lost_calls": "calls that the instructions have are missing in the C",
     "lost_switch": "Ghidra could not follow a switch, so the code of its cases is missing",
     "lost_jump": "Ghidra does not know where a jump goes, so the code behind it can be missing",
@@ -52,11 +53,21 @@ LONG = 40
 _TOKENS = re.compile(r'"(?:\\.|[^"\\\n])*"' r"|'(?:\\.|[^'\\\n])*'" r"|/\*.*?\*/", re.DOTALL)
 _WARNING = re.compile(r"/\*\s*WARNING(?: \(jumptable\))?:(.*)\*/", re.DOTALL)
 _ADDRESS = re.compile(r"\(?\w+,\s*0x([0-9a-fA-F]+)\)")
+# What never goes on with the next instruction, on x86 and ARM. Every jump of x86 starts with a J.
+_ENDS = frozenset({"RET", "RETF", "RETN", "JMP", "HLT", "UD2", "B", "BR", "BX"})
+# Ghidra has code of its own in place of some small helpers of the compiler, and says so.
+_REPLACED = re.compile(r"Function: (\S+) replaced with injection")
+# These have branches of their own inside. If the program can't reach a part of one, Ghidra also reports a removed block.
+_INNER = re.compile(r"V?PS[LR]LDQ|V?PCLMUL\w*|CMOV\w+|CPUID")
+# These do nothing, so Ghidra gives the address behind them for a block that starts with one.
+_IDLE = re.compile(r"_?NOP\w*|ENDBR\w*|PAUSE|PREFETCH\w*|[LMS]FENCE|F?WAIT")
+# The jumps of x86, ARM, MIPS and PowerPC. A call goes on behind it, so it ends no block. A word that is not here ends none
+# either, which can only make too much count as left out: beql is a jump on MIPS and a call on PowerPC.
+_JUMPS = re.compile(r"J(?!AL|IALC|SR|ARL)\w*|LOOP\w*|B|BC|CBN?Z|TBN?Z|BDN?Z|BSO|BNS"
+                    r"|B\.?(?:EQ|NE|CS|CC|HS|LO|MI|PL|VS|VC|HI|LS|GE|LT|GT|LE)(?:U|C|UC|ZL?|ZC)?(?:\.[NW])?[+-]?|B\.(?:AL|N|W)")
 _AT = re.compile(r"0x([0-9a-fA-F]+)")
 _NAME = re.compile(r"[A-Za-z_$][\w$]*")
 _TRIVIAL = re.compile(r"do|while\s*\(\s*true\s*\)|return\b[\s()\w-]*|halt(?:_\w+)?\s*\(\s*\)|")
-# Ghidra puts what these helpers of the compiler do in the place of the call.
-_REPLACED = re.compile(r"Function: (\S+) replaced with injection")
 _WARNINGS = (
     ("removed_code", ("Removing unreachable block",)),
     ("bad_instructions", ("Bad instruction - Truncating", "Control flow encountered bad instruction")),
@@ -90,12 +101,6 @@ class Trust(NamedTuple):
         return self.grade == GOOD
 
 
-def problems(record: dict) -> list[str]:
-    """The reasons why this C can't be trusted in full. Empty if nothing speaks against it."""
-    found = check(record)
-    return [] if found.ok else [reason for reason in found.reasons if reason not in NOTES or len(found.reasons) == 1]
-
-
 def check(record: dict) -> Trust | None:
     """Judge the C of a complete function record. None where there is no code to judge: a function of another library."""
     if record["is_external"] or not record["disassembly"] and record["thunk_target"] is not None:
@@ -107,6 +112,9 @@ def check(record: dict) -> Trust | None:
         return Trust(UNUSABLE, ("no_instructions",), 1.0)
     code, warnings = _split(text, record["comments"]["listing"])
     reasons, removed = set(), set()
+    if record["decompiled"].get("way") == "keep_unreachable":
+        reasons.add("kept_code")
+    replaced = {match[1] for match in map(_REPLACED.match, warnings) if match}
     for warning in warnings:
         for reason, starts in _WARNINGS:
             if warning.startswith(starts) and (reason != "overlapping_code" or "overlaps instruction" in warning):
@@ -117,12 +125,12 @@ def check(record: dict) -> Trust | None:
     reasons.update(reason for halt, reason in _HALTS.items() if halt in names)
 
     lines = record["disassembly"]
-    dropped = _blocks(lines, removed) if removed else set()
+    dropped = _blocks(lines, removed, record.get("entry")) if removed else set()
     lost = len(dropped) / len(lines) if lines else 0.0
     texts = {line["address"]: line["text"] for line in lines}
     # A call through a pointer has the name of the pointer in the C, so only the others can be looked for.
-    replaced = {found[1] for warning in warnings if (found := _REPLACED.match(warning))}
-    direct = [call for call in record["callees"] if call["name"] not in replaced and _number(call["target"]) in _numbers(texts.get(call["call_site"], ""))]
+    direct = [call for call in record["callees"]
+              if call["name"] not in replaced and _number(call["target"]) in _numbers(texts.get(call["call_site"], ""))]
     if any(call["name"] and not _named(call["name"], names, code) for call in direct):
         reasons.add("lost_calls")
     elif removed and len(lines) <= SMALL and any(_JUMP.match(texts[line["address"]]) for line in lines
@@ -132,7 +140,9 @@ def check(record: dict) -> Trust | None:
     elif removed and len(dropped) <= MUCH and (lost < LITTLE or len(dropped) < FEW and lost < SOME):
         # Also where the code is not in the listing, so that nobody can say how much it is.
         reasons.discard("removed_code")
-        reasons.add("removed_little")
+        # _blocks looked at all of these places, and found only parts of what one instruction does. The C has everything.
+        if dropped or not removed <= {_number(line["address"]) for line in lines}:
+            reasons.add("removed_little")
     if "lost_jump" in reasons and any(_is_switch(lines, set(_numbers(warning))) for warning in warnings):
         reasons.add("lost_switch")
     if "syscall" in names and any(line["text"] == "SYSCALL" for line in lines):
@@ -211,20 +221,41 @@ def _named(name: str, names: set[str], code: str) -> bool:
     return last in names or (not _NAME.fullmatch(last) and last in code)
 
 
-def _blocks(lines: list[dict], starts: set[int]) -> set[int]:
-    """The instructions of the basic blocks at these addresses. A branch has its target as a number in its text."""
+def _blocks(lines: list[dict], starts: set[int], entry: str | None = None) -> set[int]:
+    """The instructions of the basic blocks at these addresses. A branch has its target as a number in its text.
+
+    Ghidra also removes parts of what a single instruction does, such as a shift by more than the width of its register.
+    Nothing is lost then. Only what is surely such a case is left out here: another start of a block may look the same.
+    """
     places = [_number(line["address"]) for line in lines]
-    known, leaders = set(places), set(starts)
+    words = [line["text"].split(" ", 1)[0].upper() for line in lines]
+    known, leaders = set(places), set(places[:1])
     for number, line in enumerate(lines):
-        for target in _numbers(line["text"]):
+        word = words[number]
+        if (word in _ENDS or word.startswith("J") and _JUMPS.fullmatch(word)) and number + 1 < len(places):
+            leaders.add(places[number + 1])
+        for target in _numbers(line["text"]) if _JUMPS.fullmatch(word) else ():
             if target in known:
                 leaders.add(target)
                 if number + 1 < len(places):
                     leaders.add(places[number + 1])
     found, inside = set(), False
-    for place in places:
+    # The start of the function always runs. It need not have the lowest address.
+    start = _number(entry) if entry else places[0]
+    leaders.add(start)
+    named = -1
+    for number, place in enumerate(places):
         if place in leaders:
-            inside = place in starts
+            named = number
+            while named + 1 < len(places) and _IDLE.fullmatch(words[named]) and places[named + 1] not in leaders:
+                named += 1
+            inside = place != start and any(at in starts for at in places[number:named + 1])
+        elif place in starts and number > named:
+            before = number - 1
+            while before and _IDLE.fullmatch(words[before]):
+                before -= 1
+            # A call that does not return also ends a block, and only Ghidra knows which one does.
+            inside |= not _INNER.fullmatch(words[number]) or words[before].startswith("CALL")
         if inside:
             found.add(place)
     return found
@@ -295,6 +326,8 @@ def told(record: dict, found: dict | None = None, *, notes: bool = False) -> dic
     start = {NONE: "This function has no C", UNUSABLE: "Don't rely on this C"}.get(found["grade"], "This C is not the whole function")
     if found["grade"] == GOOD:
         start = "The C seems whole, but look out"
+    elif reasons == ["kept_code"]:
+        start = "Check the conditions in this C"
     if held := found.get("holds"):
         share += f" The functions at {', '.join(held[:10])}{' and others' if len(held) > 10 else ''} have no record of their own."
     if found.get("behind_calls"):
@@ -303,15 +336,20 @@ def told(record: dict, found: dict | None = None, *, notes: bool = False) -> dic
                   "They probably never run, but nobody can prove it.")
     usable = [name for name in OTHERS if record.get(name)]
     return {"grade": found["grade"], "reasons": list(found["reasons"]), "text": f"{start}: {said}.{share}", "still_usable": usable,
-            "try_again": _again(found, reasons, record["decompiled"].get("tried"))}
+            "try_again": _again(found, reasons, record["decompiled"])}
 
 
-def _again(found: dict, reasons: list[str], tried: list[str] | None) -> str:
+def _again(found: dict, reasons: list[str], decompiled: dict) -> str:
+    tried = decompiled.get("tried")
+    if found["grade"] in (NONE, UNUSABLE) and ("limit_seconds" in decompiled or "out_of_memory" in decompiled):
+        return _AGAIN  # --fill-gaps gives it more time or memory for the other ways.
     if found.get("after_call_of"):
         return (f"In Ghidra, take No Return off the function {found['after_call_of']} if it can return, disassemble from "
                 f"{found['missing_from']} on and create this function again.")
     if tried and found["grade"] in (NONE, UNUSABLE):
         return "The export already tried other ways, and none gave better C. Look at the function in Ghidra."
+    if "removed_code" in reasons and found["grade"] == UNUSABLE:
+        return "This export did not try to keep that code, as a newer SPT does. Export the program again."
     if "no_c" in reasons:
         return _AGAIN  # --fill-gaps takes these, as it takes what ran out of time or failed.
     if "holds_another" in reasons and found["grade"] == GOOD:
@@ -327,8 +365,8 @@ def _again(found: dict, reasons: list[str], tried: list[str] | None) -> str:
     return "Another export gives the same C. Read the instructions, or look at the function in Ghidra."
 
 
-_AGAIN = ("Run export-verbose --output EXPORT --fill-gaps on the export, with a longer --function-timeout if the time ran out. "
-          "It needs the project folder that the export kept.")
+_AGAIN = ("Run export-verbose --output EXPORT --fill-gaps on the export, with a longer --function-timeout if the time ran out, or "
+          "a larger --heap-mb if the memory did. It needs the project folder that the export kept.")
 # What only a look at the whole export shows. export_check.py finds these.
 WHOLE = {
     "cut_short": "the function goes on after the place where Ghidra ended it",

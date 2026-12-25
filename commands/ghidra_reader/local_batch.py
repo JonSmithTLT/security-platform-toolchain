@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import signal
 import stat
 import subprocess
@@ -184,7 +185,7 @@ def _child_env(scratch_root: Path) -> dict[str, str]:
         "HOME": str(scratch_root),
         "TMPDIR": str(scratch_root),
         "GHIDRA_HEADLESS_MAXMEM": f"{default_heap_mb()}M",
-        "JAVA_TOOL_OPTIONS": f"-Duser.home={scratch_root} -Djava.io.tmpdir={scratch_root}",
+        "JAVA_TOOL_OPTIONS": shlex.join([f"-Duser.home={scratch_root}", f"-Djava.io.tmpdir={scratch_root}"]),
     }
 
 

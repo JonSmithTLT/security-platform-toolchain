@@ -23,7 +23,7 @@ from . import export_check, trust  # noqa: E402
 
 BANDS = {"damaged": ("bad", "DAMAGED"), "unfinished": ("warn", "NOT FINISHED"), "gaps": ("bad", "HAS GAPS"),
          "doubts": ("warn", "PARTS CAN'T BE TRUSTED"), "nothing_found": ("good", "NO GAP FOUND")}
-GRADES = {"good": ("good", "C seems whole"), "partial": ("warn", "C leaves something out"),
+GRADES = {"good": ("good", "C seems whole"), "partial": ("warn", "C lacks something or can be wrong in a place"),
           "unusable": ("bad", "C blank or mostly missing"), "none": ("bad", "no C at all"),
           "timed_out": ("bad", "ran out of time"), "error": ("bad", "failed")}
 KINDS = {"memory": "memory", "data_type": "types", "string": "strings", "global": "globals", "global_fields": "fields of globals",
