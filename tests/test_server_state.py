@@ -4,6 +4,7 @@ import asyncio
 import json
 import logging
 import re
+import socket
 import threading
 from types import SimpleNamespace
 
@@ -294,5 +295,43 @@ def test_a_late_word_of_the_server_is_used_the_next_time(monkeypatch):
         state = server_state.State("spt-test", "1", slow)
         first = await state.health()
         await asyncio.sleep(0.1)
-        return first["problem"]["code"], (await state.health())["state"]
-    assert asyncio.run(main()) == ("DETAILS_LATE", "ready")
+        return first["problem"]["code"], (await state.health())
+    code, after = asyncio.run(main())
+    assert code == "DETAILS_LATE" and after["state"] == "ready" and "seconds_old" in after["details"]
+
+
+def test_a_look_that_hangs_or_fails_does_not_stay(monkeypatch):
+    release, results = threading.Event(), [OSError(5, "/home/private"), ["projects"]]
+
+    def look():
+        release.wait(10)
+        result = results.pop(0)
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+    async def main():
+        folder = server_state.Look(look)
+        assert 0 < await folder.ask(0.02) < await folder.ask(0.02) and folder.result is None
+        release.set()
+        assert await folder.ask(5) == 0 and isinstance(folder.result, OSError)
+        # A result that comes after nobody waits any more is there the next time.
+        assert await folder.ask(5) == 0 and folder.result == ["projects"]
+        assert await folder.ask(5, keep=60) == 0 and folder.result == ["projects"]
+    asyncio.run(main())
+
+
+@pytest.mark.parametrize("exc", [OSError("text", "x"), OSError(1 << 70, "x"), socket.gaierror(-2, "host.private"), ValueError("private")])
+def test_any_failure_can_be_named(exc):
+    assert server_state.failure(exc) == type(exc).__name__
+
+
+def test_a_client_that_leaves_in_the_middle_of_its_request_is_no_refusal():
+    async def main(messages):
+        async def receive():
+            return messages.pop(0)
+        return await mcp_http._body(receive)
+    part = {"type": "http.request", "body": b"x", "more_body": True}
+    assert asyncio.run(main([part, {"type": "http.disconnect"}])) is False
+    assert asyncio.run(main([{"type": "http.request"}])) == b""
+    assert asyncio.run(main([dict(part, body=b"x" * (1 << 20)), part])) is None

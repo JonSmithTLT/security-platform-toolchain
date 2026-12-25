@@ -412,6 +412,27 @@ def test_a_long_trace_says_where_it_is_also_when_nobody_waits(projects, monkeypa
         tracer.close()
 
 
+def test_the_health_recovers_after_a_listing_that_failed_or_hung(projects, monkeypatch):
+    real, ask = source_http.list_repositories, source_http.details(projects[0], source_http.Tracer(projects[0]))
+    release = threading.Event()
+
+    async def main():
+        def broken(root):
+            raise OSError(5, "gone")
+        monkeypatch.setattr(source_http, "list_repositories", broken)
+        codes = [(await ask())["problem"]["code"]]
+        monkeypatch.setattr(source_http, "list_repositories", lambda root: release.wait(10) and real(root))
+        monkeypatch.setattr(source_http, "LOOK_WAIT", 0.05)
+        monkeypatch.setattr(source_http, "LIST_SECONDS", 0.01)
+        hung = (await ask())["problem"]
+        release.set()
+        monkeypatch.setattr(source_http, "LOOK_WAIT", 10)
+        monkeypatch.setattr(source_http, "LIST_SECONDS", 15)
+        return codes, hung["message"], (await ask())["state"]
+    codes, hung, state = asyncio.run(main())
+    assert codes == ["PROJECTS_UNAVAILABLE"] and "does not answer" in hung and state == "ready"
+
+
 def test_a_slow_start_of_a_trace_says_to_ask_again(projects, monkeypatch):
     def slow(checkout):
         raise source_http.source_git.SourceError("SEARCH_TIMEOUT")

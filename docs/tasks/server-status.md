@@ -78,8 +78,8 @@ its number, the tool, the client, the result and how long it took.
 The client is what the program calls itself, and a short code that is the
 same for all calls of one session. A line never has what somebody asked, an answer,
 a path, a token or a password. Refused requests, such as those without the right token,
-share one line a minute, so that they cannot push the others out. So do requests that
-nothing could read. Requests that are no call, such as one that lists the tools, have no line.
+share one line a minute, so that they cannot push the others out. So do
+messages of libraries, one line for each kind, such as about a request that nothing could read. Requests that are no call, such as one that lists the tools, have no line.
 
 These options of `setup.py` change the log. Give them each time that you run it,
 like the others:
@@ -107,9 +107,9 @@ Every server has this address, on its own port. The answer has the schema `spt.s
 | `state`, `problem` | As above. `problem` is null, or a `code` and a `message` |
 | `version`, `image`, `started`, `uptime_seconds` | What runs, and since when. The same `version` means the same programs |
 | `running`, `waiting`, `work` | The calls now. `work` has the tool, the client, the step, `done` and `total` where they are known, and the seconds |
-| `calls` | Good and failed calls since the start, how often each error code came, and the last one. Refused requests, and messages of libraries, such as about a request that nothing could read |
+| `calls` | Good and failed calls since the start, how often each error code came, and the last one. `refused_requests` counts requests that were no call, and `library_messages` what libraries reported, such as a request that nothing could read |
 | `resources` | Memory with its limit, open files and threads |
-| `details` | What only this server knows, see below |
+| `details` | What only this server knows, see below. With `seconds_old`, the server was too busy to say it again, and this is what it said before |
 
 | Server | `details` |
 |---|---|

@@ -11,12 +11,15 @@ import collections
 import contextlib
 import contextvars
 import datetime
+import errno
 import hashlib
 import itertools
 import json
 import logging
 import os
 import re
+import socket
+import ssl
 import sys
 import threading
 import time
@@ -106,7 +109,10 @@ def failure(exc):
     """Which kind of failure it was, and where in SPT's code. Its own text can hold paths and what somebody asked."""
     here = Path(__file__).parent
     places = [frame for frame in traceback.extract_tb(exc.__traceback__) if Path(frame.filename).is_relative_to(here)]
-    what = type(exc).__name__ + (f" ({os.strerror(exc.errno)})" if isinstance(exc, OSError) and exc.errno else "")
+    what = type(exc).__name__
+    # Some kinds, such as those of TLS, have numbers of their own.
+    if isinstance(exc, OSError) and exc.errno in errno.errorcode and not isinstance(exc, (ssl.SSLError, socket.gaierror, socket.herror)):
+        what += f" ({os.strerror(exc.errno)})"
     return what + (f" at {Path(places[-1].filename).name}:{places[-1].lineno}" if places else "")
 
 
@@ -264,6 +270,32 @@ def outcome(result):
     if code is None:
         return None
     return code if isinstance(code, str) and CODE.fullmatch(code) else "FAILED"
+
+
+class Look:
+    """A look at folders, in a thread, because a drive that does not answer can hold it up for ever. One at a time."""
+
+    def __init__(self, function):
+        self._function, self._task = function, None
+        # The last result, or the exception, and when that look ended.
+        self.result, self.ended, self._began = None, None, None
+
+    async def ask(self, wait, keep=0):
+        """Wait at most this long for a new look, unless the last one is younger than `keep`. Return how long the
+        look takes already, or 0 when it ended."""
+        if self._task is None and (self.ended is None or time.monotonic() - self.ended >= keep):
+            self._began = time.monotonic()
+            self._task = asyncio.create_task(asyncio.to_thread(self._function))
+            self._task.add_done_callback(self._note)
+        if self._task is not None:
+            await asyncio.wait({self._task}, timeout=wait)
+            await asyncio.sleep(0)
+        return 0 if self._task is None else time.monotonic() - self._began
+
+    def _note(self, task):
+        self._task = None
+        if not task.cancelled():
+            self.result, self.ended = task.exception() or task.result(), time.monotonic()
 
 
 class State:

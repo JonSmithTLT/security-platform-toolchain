@@ -1,7 +1,6 @@
 """Serve read-only text search and C tracing over HTTP for every Git checkout in one folder."""
 
 import argparse
-import asyncio
 import contextlib
 import json
 import os
@@ -360,26 +359,23 @@ def answer_traces(root):
 
 def details(root, tracer):
     """What the health of this server says besides what all servers say."""
-    known, looked, looking, since = None, 0, None, 0
+    look = server_state.Look(lambda: list_repositories(root))
 
     async def ask():
         # This asks Git about each checkout, so it is not done for each question, and nobody waits long for it.
-        nonlocal known, looked, looking, since
-        if looking is None and (known is None or known["status"] != "ok" or time.monotonic() - looked > LOOK_SECONDS):
-            looking, since = asyncio.create_task(asyncio.to_thread(list_repositories, root)), time.monotonic()
-        if looking is not None:
-            await asyncio.wait({looking}, timeout=LOOK_WAIT)
-            if looking is not None and looking.done():
-                known, looked, looking = looking.result(), time.monotonic(), None
-        problem = None
-        if looking is not None and time.monotonic() - since > 2 * LIST_SECONDS:
+        known = look.result if isinstance(look.result, dict) else None
+        waited = await look.ask(LOOK_WAIT, 0 if known is None or known["status"] != "ok" else LOOK_SECONDS)
+        known, problem = look.result, None
+        if waited > 2 * LIST_SECONDS:
             problem = {"code": "PROJECTS_UNAVAILABLE", "message": (
                 "The projects folder does not answer. If it is on another machine or an external drive, check that.")}
-        elif known is not None and known["status"] != "ok":
-            problem = {"code": "PROJECTS_UNAVAILABLE" if known["status"] == "error" else "NO_REPOSITORIES", "message": (
+        elif isinstance(known, Exception) or known is not None and known["status"] != "ok":
+            problem = {"code": "NO_REPOSITORIES" if isinstance(known, dict) and known["status"] == "empty" else "PROJECTS_UNAVAILABLE",
+                       "message": (
                 "The projects folder cannot be read, or has no checkout that can be searched. Check that it is there. "
                 "list_repositories says what is wrong with each checkout. After the folder was away, run docker compose "
                 "restart source in the settings folder.")}
+        known = known if isinstance(known, dict) else None
         return {"state": "failing" if problem else "ready", "problem": problem,
                 "repositories": None if known is None else len(known["repositories"]),
                 "skipped": None if known is None else len(known["skipped"]), "trace_memory_bytes": tracer.memory()}

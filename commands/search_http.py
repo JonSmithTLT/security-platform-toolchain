@@ -28,6 +28,8 @@ STUCK_SECONDS = 4 * search_index.SEARCH_SECONDS
 RESTART_SECONDS = 5
 # An indexing process that neither worked nor looked at the folders for this long is stuck.
 FROZEN_SECONDS, LOOK_SECONDS = 120, 10
+# A folder that does not answer for this long is a problem of its own.
+SILENT_SECONDS = 30
 STATUS, SEARCH, EVIDENCE = "collection_status", "search", "get_evidence"
 OTHER = {
     "SEARCH_BUSY": "The server is busy. Try again.",
@@ -105,7 +107,7 @@ class Service:
 
         self.queue = mcp_http.Queue(WORKERS, WAIT, STUCK_SECONDS)
         self._index, self._exports, self._indexing, self._projects, self._documents = index, exports, indexing, projects, documents
-        self._frozen, self._looking = frozen, None
+        self._frozen, self._look = frozen, server_state.Look(self._away)
         self._calls = {
             STATUS: (self._status, INPUTS[STATUS]),
             SEARCH: (self._search, INPUTS[SEARCH]),
@@ -132,17 +134,16 @@ class Service:
                           or job["error"] and job["error"]["code"] in search_jobs.REFUSED]
         return dict(result, indexing=self._indexing())
 
+    def _away(self):
+        """The folders that cannot be read now."""
+        return [name for name, path in (("projects", self._projects), ("documents", self._documents), ("exports", self._exports))
+                if path is not None and not os.access(path, os.R_OK | os.X_OK)]
+
     async def details(self):
         """What the health of this server says besides what all servers say."""
-        def away():
-            return [name for name, path in (("projects", self._projects), ("documents", self._documents), ("exports", self._exports))
-                    if path is not None and not os.access(path, os.R_OK | os.X_OK)]
-
-        # A drive that does not answer holds this up, maybe for ever. The rest of the health must not wait for it.
-        if self._looking is None or self._looking.done():
-            self._looking = asyncio.create_task(asyncio.to_thread(away))
-        await asyncio.wait({self._looking}, timeout=1)
-        gone = self._looking.result() if self._looking.done() else []
+        # The rest of the health must not wait for a drive that does not answer.
+        silent = await self._look.ask(1) > SILENT_SECONDS
+        gone = self._look.result if isinstance(self._look.result, list) else []
 
         def ask():
             problem, more = None, {}
@@ -166,6 +167,10 @@ class Service:
                 problem = {"code": "FOLDER_MISSING", "message": (
                     f"Missing, empty or not readable: the folder for {' and for '.join(lost)}. The index keeps what it had from "
                     "there, which can be old. Bring the folder back, then run docker compose restart search in the settings folder.")}
+            if problem is None and silent:
+                problem = {"code": "FOLDER_SILENT", "message": (
+                    "One of the folders for projects, documents and exports does not answer. If it is on another machine or an "
+                    "external drive, check that. New files are not found until it answers.")}
             if problem is None and self._indexing() and self._frozen():
                 problem = {"code": "INDEXER_STUCK", "message": (
                     f"The process that fills the index did nothing for over {FROZEN_SECONDS} seconds, so new files are not found. "

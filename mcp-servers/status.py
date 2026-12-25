@@ -18,6 +18,7 @@ from setup import SERVERS  # noqa: E402
 
 
 WAIT = 10
+STARTING = "NO_ANSWER", "The server took no question. It can still be starting: ask again in some seconds."
 GOOD = ("ready", "starting")
 NEEDED = {"state", "problem", "resources", "calls", "work", "details", "running", "waiting", "uptime_seconds"}
 ROLES = {"ready": "good", "starting": "warn"}
@@ -62,13 +63,15 @@ def ask(port, token):
         code, message = "NO_ANSWER", f"No answer within {WAIT} seconds. If it hangs, Docker starts it again within a minute."
     except ConnectionResetError:
         # Docker holds the port of a server that does not listen yet. http.client.RemoteDisconnected is one of these too.
-        code, message = "NO_ANSWER", "The server took no question. It can still be starting: ask again in some seconds."
+        code, message = STARTING
     except http.client.IncompleteRead:
         code, message = "NO_ANSWER", "The answer was cut off. The server can be stopping: ask again in some seconds."
     except http.client.HTTPException:
         code, message = "NOT_SPT", f"Something else than an SPT server answers on port {port}."
-    except (OSError, ValueError):
+    except (OSError, ValueError) as exc:
         code, message = "NOT_RUNNING", "Nothing answers. In the settings folder, docker compose ps says why, and docker compose up -d starts it."
+        if isinstance(getattr(exc, "reason", None), (ConnectionResetError, BrokenPipeError)):
+            code, message = STARTING
     return {"state": "down", "problem": {"code": code, "message": message}}
 
 
