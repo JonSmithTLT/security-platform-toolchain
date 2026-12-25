@@ -45,7 +45,8 @@ describes its messages are in the image. It takes about 10 seconds.
 
 ```bash
 try=~/spt-try/qa-protocol
-rm -rf $try
+# Keep an earlier result under another name.
+if [ -e $try/result ]; then mv $try/result $try/result.$(date +%s); fi
 mkdir -p $try/result
 docker run --rm --network none --user "$(id -u):$(id -g)" \
     -e JOB_ID=first-run -v "$try/result:/artifacts" \
@@ -89,12 +90,12 @@ JOB_ID=my-first-job python3.12 commands/qa_protocol_target.py run \
     -- docker run MY_IMAGE
 ```
 
-Make `~/fuzz` first, with your script in `~/fuzz/scripts`. `--port` is the port
-that your program listens on. The job runs until you press Ctrl+C or no case is
-left. `--timeout 12h` sets an end, and
-[a settings file](../tasks/settings.md) keeps such choices. For UDP or TLS, add
-`--transport udp` or `--transport tls`. A program that crashes gets a new
-container, and the job goes on. To continue later, use a new `JOB_ID` and
+Make `~/fuzz` first, with your script in `~/fuzz/scripts`. `--port` is where
+your program listens. The job runs until you press Ctrl+C or no case is
+left. `--timeout 12h` sets an end, also in
+[a settings file](../tasks/settings.md). For UDP or TLS, add
+`--transport udp` or `--transport tls`. After a crash, your program gets
+a new container. To continue later, use a new `JOB_ID` and
 `--artifacts-dir`, the same `--state-dir`, and `--resume`.
 
 **3. Send the findings again.** This says which are `reproduced`. A job with

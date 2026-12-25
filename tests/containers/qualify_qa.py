@@ -2345,14 +2345,17 @@ def _memory_checks(jobs: _TargetJobs) -> None:
         report, target, findings = ended[name]
         found = [(item, item["attribution"]) for item in findings]
         # Cases that ran within the same few milliseconds can be named too.
+        # For a new thread glibc maps 128 MiB for a moment and keeps half of it. When the surplus goes away between the same
+        # two readings, the memory asked for looks 64 MiB smaller, because only the highest total is known.
+        least = reserved - 66
         require(sum(item["occurrences"] for item in findings) == len(cases)
                 and all((item["rule_id"], item["severity"], item["cwe"], end["basis"], end["untouched"])
                         == ("target-huge-allocation", "high", ["CWE-789"], "by_memory", "kept")
                         and end["first_case"] <= cases[0] <= end["last_case"] <= end["first_case"] + 5
-                        and used - 100 <= end["used_mb"] < used + 50 and reserved <= end["reserved_mb"] < reserved + 200 for item, end in found)
+                        and used - 100 <= end["used_mb"] < used + 50 and least <= end["reserved_mb"] < reserved + 200 for item, end in found)
                 and target["resets"] == {"memory_jump": len(cases)} and target["ends"] == {} and report["campaign"]["exhausted"]
                 and report["campaign"]["target_memory"]["jumps"] == len(cases) and target["memory"]["starts_unread"] == 0
-                and target["memory"]["most_reserved_mb"] >= reserved, f"memory {name}: {findings}, {target}, {report['campaign'].get('target_memory')}")
+                and target["memory"]["most_reserved_mb"] >= least, f"memory {name}: {findings}, {target}, {report['campaign'].get('target_memory')}")
     # SPT sends the campaign's own messages in between. boofuzz must go on with the right one.
     segments = running["reserve"][1] / "results/protocol-fuzzing/raw/segments"
     bodies = {item["case"]: item["body"] for path in sorted(segments.glob("seg-*/part-*.spr")) for item in _read_spr(path)

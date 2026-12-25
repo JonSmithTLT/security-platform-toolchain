@@ -1,0 +1,148 @@
+"""How the guided setup looks and reads keys, in a pseudo-terminal."""
+
+import os
+import re
+import select
+import struct
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+if sys.platform != "linux":
+    pytest.skip("the setup runs on Linux", allow_module_level=True)
+import fcntl
+import pty
+import termios
+
+SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
+START = f"import sys; sys.path.insert(0, {str(SCRIPTS)!r}); import terminal_ui as ui\n"
+PICK = START + ("items = [(f'Job {n}', '1 GB', f'Uses image {n}') for n in range(1, 8)]\n"
+                "print('can', ui.can_pick(7), flush=True)\n"
+                "print('answer', ui.pick(items, sys.argv[1]), flush=True)\n")
+
+
+def in_terminal(script, *arguments, typed=b"", after="q stop", columns=80, rows=30, **environment):
+    """What a script shows in a terminal of this size, and whether the terminal is as it was afterwards."""
+    ours, theirs = pty.openpty()
+    fcntl.ioctl(theirs, termios.TIOCSWINSZ, struct.pack("HHHH", rows, columns, 0, 0))
+    before = termios.tcgetattr(theirs)
+    kept = {name: value for name, value in os.environ.items() if name not in ("NO_COLOR", "COLORTERM", "COLUMNS", "LINES")}
+    process = subprocess.Popen([sys.executable, "-B", "-c", script, *arguments], stdin=theirs, stdout=theirs, stderr=theirs,
+                               start_new_session=True, preexec_fn=lambda: fcntl.ioctl(0, termios.TIOCSCTTY, 0),
+                               env=kept | {"TERM": "xterm-256color", "PYTHONIOENCODING": "utf-8"} | environment)
+    shown = b""
+    try:
+        while select.select([ours], [], [], 0.2)[0] or process.poll() is None:
+            if select.select([ours], [], [], 20)[0]:
+                shown += os.read(ours, 65536)
+            elif process.poll() is None:
+                pytest.fail(f"The script waits after: {shown[-300:]!r}")
+            if typed and after.encode() in shown:
+                os.write(ours, typed)
+                typed = b""
+        same = termios.tcgetattr(theirs) == before
+    finally:
+        process.kill()
+        process.wait()
+        os.close(ours)
+        os.close(theirs)
+    return shown.decode(), same
+
+
+@pytest.mark.parametrize("typed, enter, answer", [
+    (b"\r", "open your workspace", "[]"),
+    (b"\r2\r", "continue", "[1]"),  # Enter with nothing picked says so and waits.
+    (b" \r", "continue", "[0]"),
+    (b"\x1b[B\x1b[B \x1b[A \r", "continue", "[1, 2]"),
+    (b"\x1bOA \r", "continue", "[6]"),  # Up from the first is the last. Some terminals send O.
+    (b"1 2\r", "continue", "[0, 1]"),  # As in the list of numbers that a simple terminal asks for.
+    (b"1,7\r", "continue", "[0, 6]"),
+    (b"1, 4\r", "continue", "[0, 3]"),
+    (b"1  4\r", "continue", "[0, 3]"),
+    (b" 1 ,\t4 ; 6, \r", "continue", "[3, 5]"),  # The first Space picked job 1, and its number unpicked it.
+    (b"1 4 1\r", "continue", "[0, 3]"),
+    (b"14\r", "continue", "[0, 3]"),
+    (b"1, 44\r", "continue", "[0]"),
+    (b"1, 5\x7f4\r", "continue", "[0, 3]"),
+    (b"1, \x1b[B \r", "continue", "[0, 1]"),
+    (b"33\r5\r", "continue", "[4]"),
+    (b"1 and 4\r\r", "continue", "[0, 1, 2, 3, 4, 5, 6]"),
+    (b"a\r", "continue", "[0, 1, 2, 3, 4, 5, 6]"),
+    (b"\x1b[3~4\r", "continue", "[3]"),  # Unknown special keys do nothing.
+    (b"1q", "continue", "None"),
+])
+def test_keys_pick_jobs_and_the_terminal_is_given_back(typed, enter, answer):
+    shown, same = in_terminal(PICK, enter, typed=typed)
+    assert "can True" in shown and f"answer {answer}" in shown
+    assert same and shown.count("\x1b[?25l") == shown.count("\x1b[?25h") == 1
+
+
+@pytest.mark.parametrize("typed, unknown, answer", [
+    (b"1-4\r\r", "-", "[0, 3]"), (b"1, 9\r\r", "9", "[0]"), (b"1 x 4\r\r", "x", "[0, 3]"), (b"0\r2\r", "0", "[1]")])
+def test_what_is_not_understood_is_said_before_going_on(typed, unknown, answer):
+    shown, _ = in_terminal(PICK, "continue", typed=typed)
+    assert f"Not understood: {unknown} " in shown and f"answer {answer}" in shown
+
+
+def test_ctrl_c_in_the_list_stops_and_gives_the_terminal_back():
+    shown, same = in_terminal(PICK, "continue", typed=b"\x03")
+    assert "KeyboardInterrupt" in shown and "answer" not in shown
+    assert same and shown.rindex("\x1b[?25h") > shown.rindex("\x1b[?25l")
+
+
+@pytest.mark.parametrize("settings", [{"rows": 12}, {"columns": 30}, {"TERM": "dumb"}])
+def test_a_terminal_that_cannot_show_the_list_asks_for_numbers(settings):
+    shown, _ = in_terminal(START + "print('can', ui.can_pick(7))", **settings)
+    assert "can False" in shown
+
+
+ALL = START + """
+ui.banner("SPT", "Security Platform Toolchain", "It checks this machine and asks what you want to do.")
+ui.heading("SETUP REVIEW", 3, 5)
+ui.box([("Jobs", "Build and test"), ("", "Fuzz"), ("Load", "an-image " * 30), ("Agents", "/a/long/folder" * 20)])
+with ui.Progress("an-image") as progress:
+    progress.text = "\\x1b[31mline\\x1b[2J of the work" * 20
+    __import__("time").sleep(0.3)
+progress.result(True)
+print(ui.markdown("### Head\\n" + "word " * 60 + "`name`\\n    code"))
+"""
+
+
+@pytest.mark.parametrize("columns", [40, 60, 80, 200])
+@pytest.mark.parametrize("term", ["xterm-256color", "xterm", "linux"])
+def test_nothing_is_wider_than_the_terminal(columns, term):
+    shown, _ = in_terminal(ALL, columns=columns, rows=40, TERM=term)
+    # The work's own control codes never reach the terminal.
+    assert "\x1b[2J" not in shown
+    plain = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", shown).replace("\r", "\n")
+    assert max(map(len, plain.splitlines())) < columns
+    assert ("38;5" in shown) is (term == "xterm-256color")
+    assert shown.isascii() is (term == "linux")
+
+
+def test_no_color_keeps_the_layout_without_colors():
+    shown, _ = in_terminal(ALL, NO_COLOR="1")
+    assert "╭" in shown and "`name`" in shown and not re.search(r"\x1b\[[0-9;]*m", shown)
+
+
+def test_what_was_typed_before_a_question_is_forgotten():
+    script = START + ("import time; print('type now', flush=True); time.sleep(1); ui.forget_typed()\n"
+                      "import select; print('left', len(select.select([sys.stdin], [], [], 0)[0]))")
+    assert "left 0" in in_terminal(script, typed=b"early\n\n", after="type now")[0]
+    assert "left 1" in in_terminal(script.replace("ui.forget_typed()", ""), typed=b"early\n\n", after="type now")[0]
+
+
+def test_output_to_a_file_has_no_control_codes():
+    done = subprocess.run([sys.executable, "-B", "-c", START + "with ui.Progress('an-image') as p: pass\np.result(False, 'See log')\n"
+                           "print(ui.paint('text', 'bad'), ui.markdown('`name`'))"], capture_output=True, text=True, check=True,
+                          env=os.environ | {"TERM": "xterm-256color"})
+    assert done.stdout == f"  {'an-image':<24} running ... FAILED, 0 s. See log\ntext `name`\n"
+
+
+def test_a_command_to_copy_stays_whole_below_its_sentence():
+    command = "sudo dnf install " + "a-package " * 12 + "last"
+    shown, _ = in_terminal(START + f"ui.note('warn', 'word ' * 30 + 'To add it:\\n    {command}\\n' + 'after ' * 30)", NO_COLOR="1")
+    lines = shown.replace("\r", "").splitlines()
+    assert f"    {command}" in lines and shown.count("after") == 30 and max(len(line) for line in lines if command not in line) < 80

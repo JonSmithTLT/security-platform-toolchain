@@ -43,7 +43,8 @@ the image. It takes a few seconds.
 
 ```bash
 try=~/spt-try/qa-native
-rm -rf $try
+# Keep an earlier result under another name.
+if [ -e $try/result ]; then mv $try/result $try/result.$(date +%s); fi
 mkdir -p $try/result
 docker run --rm --network none --user "$(id -u):$(id -g)" \
     -e JOB_ID=first-run -v "$try/result:/artifacts" \
@@ -81,8 +82,8 @@ docker run --rm --network none --user "$(id -u):$(id -g)" \
 ```
 
 **2. Fuzz it.** It runs until you press Ctrl+C, and keeps everything.
-Finding bugs takes hours or days. `--timeout 3d` sets an end, and
-[a settings file](../tasks/settings.md) keeps such choices for your project.
+Finding bugs takes hours or days. `--timeout 3d` sets an end.
+[A settings file](../tasks/settings.md) keeps such choices.
 
 ```bash
 mkdir -p fuzz/job-1 fuzz/state
