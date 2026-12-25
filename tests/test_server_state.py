@@ -321,7 +321,7 @@ def test_a_look_that_hangs_or_fails_does_not_stay(monkeypatch):
     asyncio.run(main())
 
 
-@pytest.mark.parametrize("exc", [OSError("text", "x"), OSError(1 << 70, "x"), socket.gaierror(-2, "host.private"), ValueError("private")])
+@pytest.mark.parametrize("exc", [OSError("text", "x"), OSError(1 << 70, "x"), OSError([1], "x"), socket.gaierror(-2, "host.private"), ValueError("private")])
 def test_any_failure_can_be_named(exc):
     assert server_state.failure(exc) == type(exc).__name__
 

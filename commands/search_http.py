@@ -143,7 +143,8 @@ class Service:
         """What the health of this server says besides what all servers say."""
         # The rest of the health must not wait for a drive that does not answer.
         silent = await self._look.ask(1) > SILENT_SECONDS
-        gone = self._look.result if isinstance(self._look.result, list) else []
+        # What the look before found says nothing any more when this one takes so long.
+        gone = self._look.result if isinstance(self._look.result, list) and not silent else []
 
         def ask():
             problem, more = None, {}

@@ -362,6 +362,26 @@ def test_a_drive_that_does_not_answer_hides_nothing_else(tmp_path, monkeypatch):
     assert asyncio.run(main()) == ["INDEXER_STUCK"] * 2
 
 
+def test_a_drive_that_stays_silent_is_told_instead_of_what_was_found_before(tmp_path, monkeypatch):
+    index, release = tmp_path / "index.sqlite", threading.Event()
+    with search_index.opened(index, write=True):
+        pass
+    service = search_http.Service(index, tmp_path, projects=tmp_path / "none")
+
+    async def main():
+        codes = [(await service.details())["problem"]["code"]]
+        monkeypatch.setattr(search_http.os, "access", lambda *_: release.wait(10))
+        monkeypatch.setattr(search_http, "SILENT_SECONDS", 0.5)
+        try:
+            codes.append((await service.details())["problem"]["code"])
+        finally:
+            release.set()
+        monkeypatch.setattr(search_http, "SILENT_SECONDS", 30)
+        await service.details()
+        return codes, (await service.details())["state"]
+    assert asyncio.run(main()) == (["FOLDER_MISSING", "FOLDER_SILENT"], "ready")
+
+
 def test_an_indexing_process_that_does_nothing_is_told(tmp_path, monkeypatch):
     index = tmp_path / "index.sqlite"
     monkeypatch.setattr(search_http, "LOOK_SECONDS", 0.05)
