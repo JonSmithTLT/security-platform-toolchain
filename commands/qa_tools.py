@@ -2263,7 +2263,7 @@ def run_fuzz_native(
                 ))
                 inputs_shared.prepare(workers[-1])
 
-            def _lf_numbers(max_bytes: int = 32768) -> tuple[int, dict[str, int | float]]:
+            def _lf_numbers(max_bytes: int = 32768, *, last: bool = False) -> tuple[int, dict[str, int | float]]:
                 """The runs of all processes, and what else they say. Each worker gets its own facts."""
                 for worker in workers:
                     tail = read_tail_text(worker.log, max_bytes=max_bytes).rpartition(fuzz_cores.AGAIN)[2]
@@ -2279,7 +2279,8 @@ def run_fuzz_native(
                 for key in ("edges_found", "corpus_count"):
                     if values := [facts[key] for facts in known if key in facts]:
                         found[key] = max(values)
-                if speed := sum(facts.get("execs_per_second", 0) for facts in known):
+                active = workers if last else [worker for worker in workers if worker.exit_code is None]
+                if (speed := sum(worker.facts.get("execs_per_second", 0) for worker in active)) or not active:
                     found["execs_per_second"] = speed
                 return sum(facts.get("exec_count", 0) for facts in known), found
 
@@ -2385,7 +2386,7 @@ def run_fuzz_native(
             engine_seconds = round(time.monotonic() - engine_started, 3)
             if progress is not None:
                 progress.saving()
-            exec_count, details = _lf_numbers(MAX_STDOUT_BYTES)
+            exec_count, details = _lf_numbers(MAX_STDOUT_BYTES, last=True)
             for worker in workers:  # one can crash while it is asked to end
                 if worker.log.exists() and (_lf_saved(worker) or (worker.exit_code and _lf_found(worker))):
                     crashes_found.take(worker, _lf_saved(worker))

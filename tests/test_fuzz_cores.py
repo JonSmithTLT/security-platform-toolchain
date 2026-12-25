@@ -622,6 +622,23 @@ while :; do sleep 0.05; done
     assert max(beats) == 580
 
 
+@pytest.mark.parametrize(("dies", "left"), [("*/core-02", 100), ("*", 0)])
+def test_a_libfuzzer_process_that_waits_has_no_speed(campaign, tmp_path, dies, left):
+    target = tmp_path / "bin/lf"
+    target.write_text(f"""#!/bin/bash
+trap 'exit 0' USR1
+printf '#40\\tpulse  cov: 5 ft: 6 corp: 3/9b lim: 4 exec/s: 100 rss: 30Mb\\n'
+case "$PWD" in {dies}) sleep 1.5; kill -9 $$;; esac
+while :; do sleep 0.05; done
+""")
+    target.chmod(0o755)
+    _, _, out = campaign("job", "2", engine="libfuzzer", target=target, seconds=3)
+    speeds = {tuple(worker["state"] for worker in beat["workers"]): beat["execs_per_second"] for beat in map(json.loads, (
+        out / "heartbeats.jsonl").read_text().splitlines()) if beat["state"] == "running" and "execs_per_second" in beat}
+    assert speeds["running", "running"] == 200
+    assert speeds["running" if left else "ended", "ended"] == left
+
+
 def test_a_crash_that_only_another_process_saved_names_its_input(campaign, tmp_path):
     target = tmp_path / "bin/lf"
     # Two processes find bug_a, and the first can't save its input.

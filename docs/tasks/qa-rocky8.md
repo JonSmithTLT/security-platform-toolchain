@@ -143,7 +143,7 @@ The colored band at the top says how the campaign is:
 | Red, `NEW CRASH` or `NEW PROBLEM` | The last new one is less than 10 minutes old. A problem of a protocol is new if its check or its message field is, also compared with the earlier jobs of a campaign that goes on. Only a problem of several fields changed at once is new in each job |
 | Red, `TARGET DOWN` | The server accepts no connection, or its container has not run for more than 10 seconds since its last start |
 | Yellow, `STALLED` | AFL++ found no new input for more than half of the run, once the run is over 10 minutes |
-| Yellow, `STUCK` or `NO NEWS` | No new run or test case for 30 seconds, or no word from the fuzzer for a minute. With a long `--heartbeat-interval`, three intervals. libFuzzer has no `STUCK`: it ends by itself at an input that takes 20 minutes |
+| Yellow, `STUCK` or `NO NEWS` | No new run or test case for 30 seconds, or no word from the fuzzer for a minute. With a long `--heartbeat-interval`, three intervals. libFuzzer has no `STUCK`: an input that takes longer than `--input-timeout`, or 20 minutes without it, is a hang, and the process starts again |
 | Yellow, `PROCESS ENDED` | One of several fuzzing processes ended, and the others go on. [It can be started again](#several-cpu-cores) |
 | Red, `NO PROCESS RUNS` | All of them ended |
 | `STARTING`, `STOPPING`, `TIME IS UP`, `ENDED` | It tries the first inputs, or it has ended and saves the results |

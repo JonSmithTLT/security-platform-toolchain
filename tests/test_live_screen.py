@@ -113,6 +113,8 @@ def test_the_band_says_what_matters_most(clock):
     none = board({**AFL, "workers": [{**worker, "state": "ended"} for worker in WORKERS], "cpu_percent": 47})
     assert band(none) == ("bad", "NO PROCESS RUNS")
     assert re.search(r"CPU +0\.0 of 16 cores", text(none)) and re.search(r"Runs per second +0 ", text(none))
+    none.update({**AFL, "crash_count": AFL.get("crash_count", 0) + 1})
+    assert band(none) == ("bad", "NO PROCESS RUNS")  # it matters more than the new crash
     never = {name: value for name, value in AFL.items() if name != "seconds_since_new_input"}
     assert band(board({**never, "elapsed_seconds": 7200.0})) == ("warn", "STALLED")  # AFL++ found nothing in this job
     assert band(board({**never, "elapsed_seconds": 500.0})) == ("good", "RUNNING")

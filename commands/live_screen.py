@@ -370,11 +370,11 @@ class Dashboard:
             return "accent", "STARTING", f"It goes to case {self.count('resumes_at')}, where the campaign goes on. Now at {self.count('passed_over')}"
         if not self.counted():
             return "accent", "STARTING", "" if self.protocol else "It tries the seeds"
-        if self.new_at is not None and now - self.new_at < NEW_SECONDS:
-            return "bad", "NEW PROBLEM" if self.protocol else "NEW CRASH", f"{clock(now - self.new_at)} ago, {self.finds()}"
         ended = [worker["name"] for worker in self.fields.get("workers", ()) if worker.get("state") == "ended"]
         if ended and len(ended) == len(self.fields["workers"]):
             return "bad", "NO PROCESS RUNS", "SPT starts them again after a wait, or ends the campaign"
+        if self.new_at is not None and now - self.new_at < NEW_SECONDS:
+            return "bad", "NEW PROBLEM" if self.protocol else "NEW CRASH", f"{clock(now - self.new_at)} ago, {self.finds()}"
         if ended:
             return "warn", "PROCESS ENDED", f"{len(ended)} of {len(self.fields['workers'])}: {', '.join(ended)}. The others go on"
         if not self.rarely and now - self.worked_at > max(STILL_SECONDS, self.slack):
