@@ -145,21 +145,29 @@ example by opening a window of it.
 
 ## Add your Ghidra Server
 
-You need the image of the [Ghidra reader](../images/ghidra-reader.md#get-it) and a folder
-with `server.json`, `password` and `ca.crt`, as the
-[server guide](ghidra-server.md) describes. Your own user must be able to
-read them. Use an account that may only read. Then run the setup with two
-more options:
+You need the image of the [Ghidra reader](../images/ghidra-reader.md#get-it) and an
+account on the server that may only read. Then run the setup with two more options:
 
 ```bash
 python3.12 mcp-servers/setup.py --projects ~/code \
-  --ghidra ~/.config/spt-ghidra --ghidra-image registry.internal/security-platform/spt-ghidra-reader:latest
+  --ghidra --ghidra-image registry.internal/security-platform/spt-ghidra-reader:latest
 ```
+
+The first time, it asks for the server, the account and the password, which is
+not shown while you type. It signs in to check them, and keeps the login in
+Docker's own storage and not in your home folder. [Who can still read
+it](ghidra-server.md#where-the-login-is-kept) is in the server guide.
+
+If you have a folder with `server.json` and `password` from an older version,
+give it once: `--ghidra FOLDER`. The setup takes the login over and offers to
+delete the readable password. To change the password later, run
+`python3.12 mcp-servers/ghidra_login.py`. It also starts
+the server again, if that uses the stored login already.
 
 Give both options again each time that you run the setup. Without them it
 takes the server away, but its entries in Codex and Claude Code stay until
-you remove them. In `server.json` give the name of the server and not
-`localhost`, because that means the container itself.
+you remove them. Give the name of the server and not `localhost`, because that
+means the container itself.
 
 `spt-ghidra` takes up to 7 GB of memory, 3 GB of it for Java.
 
@@ -191,8 +199,8 @@ If the server cannot sign in, every call gets the reason, such as
 `LOGIN_REFUSED`, and `docker compose logs ghidra` has it too. The
 [server guide](ghidra-server.md#interpret-failures-and-coverage) says what
 to do. The server tries again by itself, after a refused login only every 5
-minutes so that the account is not locked. After you corrected the password,
-run `docker compose restart ghidra` to go on at once.
+minutes so that the account is not locked. To give it a new
+password, run `python3.12 mcp-servers/ghidra_login.py`.
 
 ## What agents see
 
@@ -258,8 +266,17 @@ mistake.
 Each server listens on `127.0.0.1` only, so other machines cannot connect.
 Other users of the same machine can reach the address but not use it without
 the token. The token gives access to all servers in this setup. Treat it as a
-password, and give each person their own setup. The second person on one
-machine needs other ports, such as
+password, and give each person their own setup. A program that runs as you can
+read the token, because your clients do too.
+
+The setup makes the token file private. If you run it again and the file was
+opened to other users in the meantime, it closes the file and tells you. It
+leaves a file of another user, a link, a Windows drive that ignores permissions
+and Docker with `userns-remap` as they are. To replace the token, run the setup
+with all its options and `--new-token`.
+[Clients on Windows](#clients-on-windows) then need the new one too.
+
+The second person on one machine needs other ports, such as
 `--source-port 8811 --search-port 8813 --ghidra-port 8812`.
 
 ## Not checked yet
