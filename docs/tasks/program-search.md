@@ -167,9 +167,10 @@ from commands import search_index
 reply = search_index.search("index.sqlite", "sensor value", kind="function")
 ```
 
-`remove` takes a program out. An update of the server from an index that had only
-programs brings such a program back once, if its export is still there. A repository comes back with its next commit. In the server's index it stays out until you
-export it again, or import it by name with `/v1/import`. An import of the same
+`remove` takes a program out. In the server's index it stays out until you
+export it again, or import it by name with `/v1/import`. An update of the server
+that changes how it chooses between exports brings such a program back once, if
+its export is still there. A repository comes back with its next commit. An import of the same
 program that failed a moment ago is still tried again. If `remove` answers
 `INDEX_BUSY`, wait for the running import.
 
