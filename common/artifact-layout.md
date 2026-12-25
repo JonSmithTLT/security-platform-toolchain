@@ -10,6 +10,7 @@ $ARTIFACTS_DIR/                         # e.g. /artifacts  (Docker volume)
 ├── job-report.json                     # Top-level job report (job-report.schema.json)
 │
 ├── manifest.json                       # Artifact manifest (artifact-manifest.schema.json)
+├── heartbeat.json                      # The last state of a job that can take long (fuzzing, protocol fuzzing, Ghidra export)
 │
 ├── results/
 │   └── <tool-name>/

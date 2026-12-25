@@ -595,7 +595,9 @@ class _CaseTracker:
         qa_tools.write_json_atomic(
             self._progress_path,
             {"test_case_count": self.cases, "failure_count": self.failures, "case_index": self.current_index,
-             "last_case_index": max(0, self._done_index), **(self.store.progress() if self.store is not None else {}),
+             "last_case_index": max(0, self._done_index),
+             "changing": [field[: self.NAME_CHARS] for field in qa_protocol_findings.parse_case_name(self.current_name)[1][:20]],
+             **(self.store.progress() if self.store is not None else {}),
              **({"cases_skipped": self.watch.cases_skipped} if self.watch is not None else {})},
         )
 
@@ -1466,13 +1468,23 @@ def _validate_run_args(args: argparse.Namespace) -> None:
         qa_tools.prepare_state_dir(args.state_dir, resume=args.resume)
 
 
+def engine_text(version: str, *, boundary_first: bool, own_container: bool) -> str:
+    """What the fuzzer is, for the person who starts it: whose work it is, and what SPT adds."""
+    lines = [f"The fuzzer is boofuzz {version}, an open source protocol fuzzer. It makes wrong messages from the ones in your script.",
+             f"SPT runs it, {'tries extreme values first ' if boundary_first else ''}and sorts what fails into findings."]
+    if own_container:
+        lines.append("SPT also notices crashes and hangs of your program, starts it again after one, and can replay what it found.")
+    return "\n".join(lines)
+
+
 class _JobHeartbeat:
     """The job's heartbeat lines, of which exactly one final line ends every exit path."""
 
     def __init__(self, args: argparse.Namespace) -> None:
         self.writer = qa_tools.HeartbeatWriter(
             args.heartbeat_file,
-            {"job_id": args.job_id, "tool": "protocol-fuzzing", "protocol": args.protocol},
+            {"job_id": args.job_id, "tool": "protocol-fuzzing", "protocol": args.protocol, "planned_seconds": args.timeout,
+             **({"planned_cases": args.max_cases} if getattr(args, "max_cases", 0) else {})},
             progress=qa_tools.Progress(),
         )
         self.started = time.monotonic()
@@ -1648,6 +1660,7 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
 
     logs_dir = artifacts_dir / "logs"
     logs_dir.mkdir(parents=True)
+    hb.writer.latest = artifacts_dir / qa_tools.HEARTBEAT_NAME
     results_dir = artifacts_dir / "results/protocol-fuzzing"
     raw_dir = results_dir / "raw"
     boofuzz_out = raw_dir / "boofuzz-results"
@@ -1772,6 +1785,8 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
 
             port = args.port if args.port else _pick_free_port(args.host, transport)
             if not already_exhausted:
+                qa_tools.say(engine_text(
+                    _pkg_version("boofuzz"), boundary_first=args.boundary_first == "on", own_container=container is not None))
                 hb.start(f"Fuzzing {args.host}:{port} ({transport.name}) with {campaign_script.name} for "
                          + qa_tools.clock_text(args.timeout)
                          + (f" or {args.max_cases:,} test cases" if args.max_cases else ""), args.timeout)
@@ -1841,9 +1856,12 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
             boofuzz_log = raw_dir / "boofuzz.log"
             db_path = boofuzz_out / DB_NAME
             progress_path = boofuzz_out / PROGRESS_NAME
-            def _proto_hb(_elapsed: float) -> None:
+            before = (0.0, 0)  # the time and the cases of the line before
+
+            def _proto_hb(elapsed: float) -> None:
+                nonlocal before
                 c_count, f_count = 0, 0
-                extra: dict[str, int] = {}
+                extra: dict[str, Any] = {}
                 if progress_path.is_file() and not progress_path.is_symlink():
                     try:
                         progress = json.loads(progress_path.read_text(encoding="utf-8"))
@@ -1851,6 +1869,8 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
                         f_count = int(progress.get("failure_count", 0))
                         extra = {name: int(progress[name]) for name in (
                             "last_case_index", "segment", "record_bytes", "records_dropped", "cases_skipped") if name in progress}
+                        if isinstance(progress.get("changing"), list):
+                            extra["changing"] = [str(field) for field in progress["changing"]]
                     except (ValueError, OSError):
                         pass
                 elif db_path.is_file() and not db_path.is_symlink():
@@ -1858,6 +1878,9 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
                         c_count, f_count, _ = _inspect_boofuzz_db(db_path)
                     except sqlite3.Error:
                         pass
+                if elapsed > before[0] and c_count >= before[1]:
+                    extra["cases_per_second"] = round((c_count - before[1]) / (elapsed - before[0]), 1)
+                before = (elapsed, c_count)
                 extra.update(container.progress() if container is not None else {})
                 hb.emit("running", cases=c_count, failures=f_count, **extra)
 
@@ -2099,12 +2122,15 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
                     "",
                     f"- Protocol: {args.protocol}",
                     f"- Target: {args.host}:{port} ({transport.name})",
+                    f"- Engine: boofuzz {campaign_record['boofuzz_version']}, run by SPT",
                     f"- Campaign script: {campaign_script.name} (sha256 {script_sha256})",
                     f"- Stop reason: {stop_reason}" + (" (time budget reached)" if budget_reached else ""),
                     *([f"- **Stopped early:** by Ctrl+C or a stop signal, after {duration} of {args.timeout} s"] if cancelled else []),
                     f"- Duration: {duration}s of {args.timeout}s",
                     *([f"- Resumed: at case {index_start}, up to case {last_case_index}"] if resumed else []),
-                    f"- Test cases: {test_case_count:,}" + (", and no case is left" if exhausted else ""),
+                    f"- Test cases: {test_case_count:,}"
+                    + (f" ({qa_tools.rate_text(test_case_count / campaign_record['fuzzing_seconds'])} per second)"
+                       if test_case_count and campaign_record["fuzzing_seconds"] >= 1 else "") + (", and no case is left" if exhausted else ""),
                     f"- Failing cases: {failure_count:,}",
                     f"- Findings: {len(findings)}",
                     *(f"- Of these, from job {item['job_id']}, which did not report them ({item['reason']}): "

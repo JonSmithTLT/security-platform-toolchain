@@ -1,7 +1,8 @@
 # qa-native
 
 **Bottom line:** runs your C or C++ code with millions of odd inputs until it
-breaks. It tells you which bugs it found and in which line, and keeps the inputs.
+breaks, with AFL++ or libFuzzer. It tells you which bugs it found and in which
+line, and keeps the inputs.
 
 | | |
 |---|---|
@@ -91,12 +92,15 @@ docker run --rm --network none --user "$(id -u):$(id -g)" -e JOB_ID=job-1 \
     --state-dir /state --timeout 60 > fuzz/job-1.json
 ```
 
+While it runs, a table shows AFL++'s own numbers.
+[What each column means](../tasks/qa-rocky8.md#the-table-of-a-running-campaign).
 To go on later, use a new `JOB_ID` and output folder, leave out `--corpus` and
 add `--resume`. If your program takes options, see
 [`--target-arg`](../tasks/qa-rocky8.md#engines-and-expansion).
 
-**3. Replay the crashes.** This says how many different bugs there are, and where.
-After a fix, pack the new build and replay the same crashes on it.
+**3. Replay the crashes.** If there are some, the job ends with the command for
+that, with your folders filled in. It says how many different bugs there are, and
+where. After a fix, pack the new build and replay the same crashes on it:
 
 ```bash
 mkdir -p fuzz/replay-1
@@ -109,7 +113,9 @@ docker run --rm --network none --user "$(id -u):$(id -g)" -e JOB_ID=replay-1 \
 
 ## Read the result
 
-The job prints its summary at the end. These are in the output folder, below
+The job prints its summary at the end. For a program that watches the job,
+`heartbeat.json` in the output folder has [its progress](../tasks/qa-rocky8.md#progress-for-a-program).
+These are below
 `results/fuzzing/`, or `results/replay-runner/` for a replay:
 
 | Where | What it has |

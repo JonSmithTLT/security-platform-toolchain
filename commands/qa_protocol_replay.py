@@ -1119,6 +1119,7 @@ def run(args: Any, beats: Any, sarif_writer: Callable[[], dict[str, Any]]) -> in
     for directory in (raw, normalized, base / "reports"):
         directory.mkdir(parents=True)
     common = {"schema_version": qa_tools.SCHEMA_VERSION, "tool": "protocol-fuzzing", "stage": "protocol-replay"}
+    beats.writer.latest = artifacts / qa_tools.HEARTBEAT_NAME
     report: dict[str, Any] = {**common, "job_id": args.job_id, "timestamp": qa_tools.utc_now(), "status": "error", "exit_code": 1}
     tool_result: dict[str, Any] = {**common, "target": args.protocol, "findings": [], "status": "error",
                                    "summary": {name: 0 for name in ("total", "critical", "high", "medium", "low", "info")}}
