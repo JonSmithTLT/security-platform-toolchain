@@ -16,7 +16,7 @@
   },
   "python": {
     "version": "3.11",
-    "image": "docker.io/library/rockylinux:8.10@sha256:d4eb7e54a7d6ca9b6409975c94fea6f03b351f9da7806808601f548b2a881d5b",
-    "lock_sha256": "2017551c175629f6f67f2319bfc701dc8a946d9249fc4b3264c12737cfc3bab1"
+    "image": "docker.io/library/rockylinux:8.10@sha256:bb506c7fb739275cb4af329f8ff21c558af43b4398bf1bb3d93ae417dac92732",
+    "lock_sha256": "ea98fa038c6aab52cb4ee32155a856727056a3d1c0ad1e4b7048327554920e54"
   }
 }
