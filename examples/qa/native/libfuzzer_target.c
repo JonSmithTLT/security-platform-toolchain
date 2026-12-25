@@ -14,7 +14,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
     }
     memset(buf, 'x', 4);
     if (size >= 3 && data[0] == 'B' && data[1] == 'U' && data[2] == 'G') {
-        volatile char oob = buf[16];
+        volatile char oob = buf[4];  /* Farther away can be unmapped: another report. */
         (void)oob;
     }
     free(buf);
