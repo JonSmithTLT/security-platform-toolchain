@@ -493,7 +493,7 @@ def run(args, output):
         with (logs / "native-ci.log").open("x", encoding="utf-8") as log, screen or native_tools.Steps() as says:
             try:
                 if screen:
-                    screen.start()
+                    screen.start(native_screen.host_path("/workspace"))
                 if mode == "preset":
                     execute(args, raw, log, report, result, says)
                 elif mode == "analyze-source":
@@ -519,6 +519,7 @@ def run(args, output):
                 report["exit_code"] = report["exit_code"] or 1
             print(report["message"], file=log)
             if screen:
+                screen.progress.stopped = bool(stop.received)
                 screen.close(good=report["status"] == "success")
         report["duration_seconds"] = int(time.monotonic() - started)
         result.update(status=report["status"], stage=report["stage"])

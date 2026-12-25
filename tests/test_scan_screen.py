@@ -209,7 +209,7 @@ def test_ctrl_c_reaches_the_scan(screen):
     lines, shown, code = screen("run-secrets", SLOW="1", stop_after="of 200 files")
     assert code == 20
     assert (screen.out / "stopped").exists()
-    has(lines, "✗ Compare them", "STOPPED there is no result")
+    has(lines, "! Compare them", "STOPPED there is no result")
     assert "step 2 of 2" not in shown
     assert "· Write it" in shown, "the steps to come are named"
     assert not any("Write it" in line for line in lines), "and go away"

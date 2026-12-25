@@ -70,9 +70,11 @@ def server_context(tmp_path_factory):
 
 @pytest.fixture
 def udp():
-    """A bound UDP socket that nobody reads unless the test does."""
-    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
-        sock.bind(("127.0.0.1", 0))
+    """A bound UDP socket that nobody reads unless the test does. No server of another test has its number for TCP."""
+    with socket.socket() as held, socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+        # Bound and not listening: a connection to it is refused.
+        held.bind(("127.0.0.1", 0))
+        sock.bind(held.getsockname())
         sock.settimeout(2)
         yield sock
 
