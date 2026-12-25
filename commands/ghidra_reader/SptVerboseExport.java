@@ -11,6 +11,7 @@ import ghidra.app.util.headless.HeadlessScript;
 import ghidra.app.util.opinion.ElfLoader;
 import ghidra.framework.Application;
 import ghidra.framework.cmd.Command;
+import ghidra.framework.data.DomainObjectAdapterDB;
 import ghidra.program.model.address.Address;
 import ghidra.program.model.address.AddressIterator;
 import ghidra.program.model.address.AddressRange;
@@ -78,6 +79,7 @@ import java.lang.management.MemoryPoolMXBean;
 import java.lang.management.MemoryType;
 import java.lang.management.MemoryUsage;
 import java.lang.reflect.Field;
+import java.lang.reflect.Method;
 import java.math.BigInteger;
 import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
@@ -100,6 +102,7 @@ import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Properties;
 import java.util.Set;
@@ -232,6 +235,7 @@ public class SptVerboseExport extends HeadlessScript {
                     Files.writeString(status, "analyzed " + cut + "\n", StandardCharsets.UTF_8);
                 }
             }
+            waitForRoom();
             step("save", new TreeMap<>());
             return;
         }
@@ -248,7 +252,11 @@ public class SptVerboseExport extends HeadlessScript {
                     GhidraProgramUtilities.markProgramAnalyzed(currentProgram);
                 }
             }
-            step(config.getProperty("next", "save"), new TreeMap<>());
+            String next = config.getProperty("next", "save");
+            if (next.equals("save")) {
+                waitForRoom();
+            }
+            step(next, new TreeMap<>());
             Files.writeString(status, "analyzed " + cut + "\n", StandardCharsets.UTF_8);
             return;
         }
@@ -465,6 +473,54 @@ public class SptVerboseExport extends HeadlessScript {
             replace(Path.of(config.getProperty("step")), json(values) + "\n");
         } catch (Throwable ignored) {
             // A missed progress update must never stop the export.
+        }
+    }
+
+    /**
+     * Ghidra saves the program after this script, and only its log says when the disk is too full for that. The analysis can
+     * have taken days, so wait until there is room.
+     */
+    void waitForRoom() throws Exception {
+        long needed;
+        try {
+            Object database = ((DomainObjectAdapterDB) currentProgram).getDBHandle();
+            Object buffers = hidden(database, "bufferMgr");
+            Object index = hidden(buffers, "indexProvider");
+            Method count = index.getClass().getDeclaredMethod("getIndexCount");
+            count.setAccessible(true);
+            // Every buffer goes to the file, with a few bytes of its own. One more MiB for the small files.
+            needed = ((Number) count.invoke(index)).longValue()
+                * (((DomainObjectAdapterDB) currentProgram).getDBHandle().getBufferSize() + 64L) + (1 << 20);
+        } catch (ReflectiveOperationException | RuntimeException error) {
+            println("The size of the program is not known: " + error);
+            return;
+        }
+        Path project = Path.of(config.getProperty("project"));
+        while (true) {
+            long free = Files.getFileStore(project).getUsableSpace();
+            if (free >= needed) {
+                return;
+            }
+            Map<String, Object> values = new TreeMap<>();
+            values.put("task", String.format(Locale.ROOT, "%,d MiB, and %,d MiB is free", (needed >> 20) + 1, free >> 20));
+            step("room", values);
+            Thread.sleep(2000);
+        }
+    }
+
+    static Object hidden(Object owner, String name) throws ReflectiveOperationException {
+        Class<?> type = owner.getClass();
+        while (true) {
+            try {
+                Field field = type.getDeclaredField(name);
+                field.setAccessible(true);
+                return field.get(owner);
+            } catch (NoSuchFieldException error) {
+                type = type.getSuperclass();
+                if (type == null) {
+                    throw error;
+                }
+            }
         }
     }
 

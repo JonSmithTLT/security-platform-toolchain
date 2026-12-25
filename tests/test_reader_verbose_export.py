@@ -1435,3 +1435,57 @@ def test_the_settings_for_a_saved_program_are_next_to_the_export(tmp_path):
         parser, ["export-verbose", "--repository", "r", "--path", "/x", "--revision", "1", "--output", str(tmp_path / "out")],
         {"export-verbose": section}, folder=ve.settings_folder, command="task")
     assert saved.function_seconds == 600
+
+
+@pytest.mark.parametrize("says,free", [(b"java.io.IOException: No space left on device\n", 50 << 20), (b"", 1000)])
+def test_a_full_disk_is_named_and_does_not_throw_the_analysis_away(env, monkeypatch, says, free):
+    log = env.tmp / "export/logs/analyzeHeadless.log"
+    usage = SimpleNamespace(free=1 << 40)
+
+    def launch(command, **options):
+        def dies(_):
+            log.write_bytes(says)
+            usage.free = free
+        return FakeChild(command, dies if "-process" in command else env.script)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(ve.subprocess, "Popen", launch)
+        patch.setattr(ve.shutil, "disk_usage", lambda folder: usage)
+        with pytest.raises(ve.ExportError, match="disk is full at .*export") as exc:
+            ve.run(args(env))
+    assert exc.value.code == "EXPORT_FAILED"
+    assert ve.run(args(env, resume=True))["state"] == "complete" and env.script.analyses == 1
+
+
+def test_an_analysis_that_was_not_saved_fails_at_once(env, monkeypatch):
+    log = env.tmp / "export/logs/analyzeHeadless.log"
+
+    def launch(command, **options):
+        def unsaved(line):
+            env.script(line)
+            log.write_bytes(b"INFO  REPORT: Save failed for: /a (HeadlessAnalyzer)\n")
+        return FakeChild(command, unsaved)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(ve.subprocess, "Popen", launch)
+        with pytest.raises(ve.ExportError, match="could not save its analysis"):
+            ve.run(args(env))
+    assert ve.run(args(env, resume=True))["state"] == "complete" and env.script.analyses == 2
+
+
+def test_an_export_without_room_for_the_file_does_not_start(env, monkeypatch):
+    monkeypatch.setattr(ve.shutil, "disk_usage", lambda folder: SimpleNamespace(free=1000))
+    with pytest.raises(ve.ExportError, match="too little free disk space"):
+        ve.run(args(env))
+    assert not (env.tmp / "export").exists()
+
+
+def test_a_wait_for_room_is_shown_at_once(tmp_path, monkeypatch, capfd):
+    monkeypatch.setattr(ve, "SCREEN", ve.Screen(args(SimpleNamespace(binary=Path("a"), tmp=Path("/x")))))
+    watch = ve.Watch(tmp_path, run_started="now", started=time.monotonic())
+    watch.beat("analysis")
+    live = tmp_path / "live.json"
+    watch.launch(live)
+    live.write_text(json.dumps({"step": "room", "task": "6 MiB, and 3 MiB is free"}))
+    assert watch.beat("analysis")["step"]["name"] == "room"
+    assert "needs 6 MiB, and 3 MiB is free" in capfd.readouterr().err

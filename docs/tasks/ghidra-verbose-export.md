@@ -57,7 +57,10 @@ only for a complete export, with or without `-t`.
 Analysis and decompilation of a
 large program need memory and disk space. The analyzed program is kept in
 the export directory until the export is complete, so give `--output`
-room for it. The staged binary goes to `/tmp`; pass `--scratch-dir` on a
+room for it. When the disk is too full to save the finished analysis, the
+export says how much room it needs and waits. Make room, and it goes on by
+itself. When the disk becomes full later, the export stops and says so. Make
+room, then rerun with `--resume`. The analysis is kept. The staged binary goes to `/tmp`; pass `--scratch-dir` on a
 disk mount for a large binary.
 
 | Option | Default | Meaning |
@@ -468,11 +471,14 @@ to show what happens:
 - `text` is the line that a person sees on a terminal. It can hold names
   from the program, with control characters escaped. A web page must still
   escape it.
-- `name` is `import`, `analyze` or `save` in `analysis`; `connect`, `copy`
+- `name` is `import`, `analyze`, `room` or `save` in `analysis`; `connect`, `copy`
   or `save` in `copy`; `open`, `list`, `records` or `close` in `export`; and
   `check`, `global_access` or `pointer_access` in `checking`. New ones can
   come.
-- `detail` is Ghidra's name of the analysis step, or the kind of record.
+- `room` means that the disk is too full to save the analysis. The run waits
+  until there is room, so a site should show `text` to someone.
+- `detail` is Ghidra's name of the analysis step, the kind of record, or the
+  room that is needed and free.
 - `done`, `total` and `percent` are of this step and not of the export. They
   are null where nobody knows them, and can begin again. For `analyze`,
   Ghidra counts something else in each step, such as functions or bytes, so

@@ -452,7 +452,7 @@ def _run_headless(
             if not no_analysis:
                 analysis = ["-postScript", progress, str(verbose_export.analysis_config(
                     root, mode="analysis", limit_ms=timeout_seconds * 1000, next="script", **beat))]
-                after = ["-postScript", progress, str(verbose_export.analysis_config(root, mode="changes", **beat))]
+                after = ["-postScript", progress, str(verbose_export.analysis_config(root, mode="changes", project=active_project_dir, **beat))]
         command.extend(["-max-cpu", str(max_cpu)])
         if not persistent_project:
             command.append("-deleteProject")
@@ -488,13 +488,22 @@ def _run_headless(
                 late=verbose_export.ExportError("TIME_LIMIT", "Ghidra analysis timed out"))
         except verbose_export.ExportError as exc:
             raise batch.BatchError("Ghidra analysis interrupted" if exc.code == "STOPPED" else exc.message) from None
+        folders = (active_project_dir, raw_dir, root)
         if status != 0:
             raise batch.BatchError(verbose_export.why_failed(
-                "Ghidra analysis failed; see raw/analyzeHeadless.log", status, log_path, 0, heap_mb, again="run it again with"))
+                "Ghidra analysis failed; see raw/analyzeHeadless.log", status, log_path, 0, heap_mb, again="run it again with",
+                folders=folders))
+        if verbose_export.save_failed(log_path, 0):
+            raise batch.BatchError(verbose_export.why_failed(
+                "Ghidra could not save the program, most often because the disk is too full: "
+                f"{verbose_export.free_room(active_project_dir)}. Make room, then run it again", status, log_path, 0, heap_mb,
+                again="run it again with", folders=folders))
         # Ghidra also exits 0 when a script throws, does not compile or cannot be loaded. Only its log says so.
         with log_path.open("rb") as lines:
             if any(line.startswith(SCRIPT_ERROR) for line in lines):
-                raise batch.BatchError("a Ghidra script failed; see raw/analyzeHeadless.log")
+                raise batch.BatchError(verbose_export.why_failed(
+                    "a Ghidra script failed; see raw/analyzeHeadless.log", status, log_path, 0, heap_mb,
+                    again="run it again with", folders=folders))
 
         program, timed_out = batch._metadata(report_file, file.name, expected_sha256)
         program["analysis"] = "disabled" if no_analysis else "enabled"
