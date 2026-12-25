@@ -831,8 +831,11 @@ def trim_log(path: Path, max_bytes: int = MAX_TARGET_LOG_BYTES) -> None:
 
 
 def log_was_trimmed(path: Path) -> bool:
-    with path.open("rb") as log:
-        return log.read(len(LOG_TRIMMED)) == LOG_TRIMMED
+    try:
+        with path.open("rb") as log:
+            return log.read(len(LOG_TRIMMED)) == LOG_TRIMMED
+    except OSError:
+        return False  # a job that is stopped before its engine starts has no log
 
 
 def run_managed(
@@ -849,7 +852,7 @@ def run_managed(
     signal_leader_only: bool = False,
     stop_signal: int = signal.SIGTERM,
     pass_fds: tuple[int, ...] = (),
-    trim_output: bool = False,
+    trim_logs: Sequence[Path] = (),
 ) -> tuple[int, bool, str, bool]:
     """Run a child command with graceful SIGTERM cancellation, timeout, and heartbeats.
 
@@ -857,7 +860,7 @@ def run_managed(
     resync) does not shorten or lengthen it. At the timeout the child gets stop_grace_seconds to exit
     after SIGTERM; a cancellation always gets 5 seconds, so a supervisor's stop grace is enough to
     write the job's reports. See _terminate_process_group for signal_leader_only.
-    With trim_output, only the end of a very long output is kept (see trim_log).
+    While it runs, only the end of a very long log in trim_logs is kept (see trim_log).
     The child inherits pass_fds, such as a lock that it must go on holding if this process dies.
     Returns (exit_code, timed_out, signal_name, cancelled). A timed-out run returns exit code 124,
     with signal "SIGKILL" if the child outlived its grace and had to be killed.
@@ -910,8 +913,8 @@ def run_managed(
                         # reporting progress and let the supervised run continue.
                         heartbeat_cb = None
                     next_hb = now + max(heartbeat_interval, 0.5)
-                if trim_output:
-                    trim_log(stdout_path)
+                for log in trim_logs:
+                    trim_log(log)
                 time.sleep(0.2)
         finally:
             if proc.poll() is None:
@@ -1724,14 +1727,50 @@ def run_fuzz_native(
             "updated_at": utc_now(),
         }
 
+    # Not known before the target is there.
+    target_sha, target_build_id, target_libraries = "", "", None
+    built_target: Path | None = None
+    limit_env: dict[str, str] = {}
+    default_seed_used = False
+    seed_count = 0
+
+    def stopped_before_start(when: str, earlier: dict[str, Any] | None = None) -> tuple[dict[str, Any], str]:
+        # Nothing is in the state directory yet, so the same command can start again.
+        duration = round(time.monotonic() - started, 3)
+        emit_hb("cancelled", duration)
+        write_json(normalized_dir / "crashes.json", {"schema_version": SCHEMA_VERSION, "crashes": []})
+        stopped = {
+            "schema_version": SCHEMA_VERSION, "job_id": job_id, "started_at": started_at,
+            "engine": spec.name, "engine_status": spec.status, "target": target_label,
+            "target_sha256": target_sha, "target_build_id": target_build_id,
+            "target_libraries": target_libraries, "target_args": list(target_args), "from_campaign": earlier,
+            "duration_seconds": duration, "exec_count": 0, "crash_count": 0, "hang_count": 0,
+            "runtime_error_count": None, "runtime_error_count_is_minimum": False, "runtime_errors": [],
+            "limitations": [f"The job was stopped {when}, so the engine did not start."],
+            "resumed": False, "cancelled": True, "heartbeat_error": heartbeat.error, "stop_reason": "cancelled",
+            "planned_seconds": timeout_seconds, "engine_seconds": 0.0, "ended_early": False,
+            "max_allocation_mb": max_allocation_mb if limit_env else None,
+            "replay_commands": [], "exit_code": None, "engine_signal": "",
+            **build_facts, "default_seed_used": default_seed_used,
+            "seed_count_in": seed_count + (earlier["used_count"] if earlier is not None else 0), "seed_count_out": 0,
+            "corpus_in": corpus_dir.as_posix() if corpus_dir is not None else "default-seed",
+            "corpus_out": seeds_ev.as_posix(),
+            "built_target": built_target.as_posix() if built_target is not None else None,
+            "engine_details": {},
+        }
+        write_json(normalized_dir / "fuzz-campaign.json", stopped)
+        (report_dir / "fuzz-summary.md").write_text(
+            f"# Fuzz Summary\n\n- Engine: {spec.name}\n- Target: {target_label}\n- Stop reason: cancelled\n"
+            f"- **Stopped early:** by Ctrl+C or a stop signal\n- {stopped['limitations'][0]}\n", encoding="utf-8",
+        )
+        return stopped, "success"
+
     with tempfile.TemporaryDirectory(prefix=f"spt-fuzz-{spec.name}-") as tmp:
         work_dir = Path(tmp)
         env = clean_env(work_dir)
         work_corpus = work_dir / "corpus"
         work_corpus.mkdir(parents=True, exist_ok=True)
 
-        default_seed_used = False
-        seed_count = 0
         if corpus_dir is not None:
             for src in collect_regular_files(corpus_dir, reject_symlinks=True):
                 dest = work_corpus / f"{seed_count:04d}-{safe_filename(src.name)}"
@@ -1747,11 +1786,16 @@ def run_fuzz_native(
             default_seed_used = True
             seed_count = 1
 
-        built_target: Path | None = None
         if build_source is not None:
             if progress is not None:
                 progress.start(f"Compiling {build_source.name} with {spec.compiler}.")
-            binary = _build_fuzz_target(spec, build_source, work_dir, env, log_stream, cancel_event)
+            try:
+                binary = _build_fuzz_target(spec, build_source, work_dir, env, log_stream, cancel_event)
+            except QAToolError as exc:
+                if exc.code != "CANCELLED":
+                    raise
+                target_label = build_source.name
+                return stopped_before_start(f"while it compiled {build_source.name}")
             target_label = build_source.name
             built_target = evidence_dir / "target" / binary.name
             # Both paths resolve from results/fuzzing/evidence.
@@ -1847,36 +1891,7 @@ def run_fuzz_native(
             if findings is not None:
                 findings.extend(_rejected_seed_findings(earlier))
             if cancel_event is not None and cancel_event.is_set():
-                # Nothing is in the state directory yet, so the same command can start again.
-                duration = round(time.monotonic() - started, 3)
-                emit_hb("cancelled", duration)
-                write_json(normalized_dir / "crashes.json", {"schema_version": SCHEMA_VERSION, "crashes": []})
-                stopped = {
-                    "schema_version": SCHEMA_VERSION, "job_id": job_id, "started_at": started_at,
-                    "engine": spec.name, "engine_status": spec.status, "target": target_label,
-                    "target_sha256": target_sha, "target_build_id": target_build_id,
-                    "target_libraries": target_libraries, "target_args": list(target_args), "from_campaign": earlier,
-                    "duration_seconds": duration, "exec_count": 0, "crash_count": 0, "hang_count": 0,
-                    "runtime_error_count": None, "runtime_error_count_is_minimum": False, "runtime_errors": [],
-                    "limitations": ["The job was stopped while it checked the inputs of the earlier campaign, so the "
-                                    "engine did not start."],
-                    "resumed": False, "cancelled": True, "heartbeat_error": heartbeat.error, "stop_reason": "cancelled",
-                    "planned_seconds": timeout_seconds, "engine_seconds": 0.0, "ended_early": False,
-                    "max_allocation_mb": max_allocation_mb if limit_env else None,
-                    "replay_commands": [], "exit_code": None, "engine_signal": "",
-                    **build_facts, "default_seed_used": default_seed_used,
-                    "seed_count_in": seed_count + earlier["used_count"], "seed_count_out": 0,
-                    "corpus_in": corpus_dir.as_posix() if corpus_dir is not None else "default-seed",
-                    "corpus_out": seeds_ev.as_posix(),
-                    "built_target": built_target.as_posix() if built_target is not None else None,
-                    "engine_details": {},
-                }
-                write_json(normalized_dir / "fuzz-campaign.json", stopped)
-                (report_dir / "fuzz-summary.md").write_text(
-                    f"# Fuzz Summary\n\n- Engine: {spec.name}\n- Target: {target_label}\n- Stop reason: cancelled\n"
-                    f"- **Stopped early:** by Ctrl+C or a stop signal\n- {stopped['limitations'][0]}\n", encoding="utf-8",
-                )
-                return stopped, "success"
+                return stopped_before_start("while it checked the inputs of the earlier campaign", earlier)
             seed_count += earlier["used_count"]
             started_from = {key: earlier[key] for key in ("engine", "target_sha256", "last_job_id")}
             if seed_count == 0:
@@ -2000,7 +2015,7 @@ def run_fuzz_native(
                 stop_grace_seconds=LIBFUZZER_STOP_GRACE_SECONDS,
                 signal_leader_only=True,
                 stop_signal=signal.SIGUSR1 if hasattr(signal, "SIGUSR1") else signal.SIGTERM,
-                trim_output=True,  # all that the target prints goes there
+                trim_logs=(engine_log,),  # all that the target prints goes there
             )
             engine_seconds = round(time.monotonic() - engine_started, 3)
             echo_bounded(engine_log, log_stream)

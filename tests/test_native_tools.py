@@ -246,10 +246,18 @@ def test_a_failure_of_clang_tidy_counts_also_without_a_readable_compile_database
                                          require_compile_commands=False)
 
 
-def test_a_stopped_step_leaves_nothing_running(tmp_path):
-    # Like ninja: the program that writes on is not the one that was started.
+@pytest.mark.parametrize("tool", ["own group", "ignores the signal", "ninja"])
+def test_a_stopped_step_leaves_nothing_running(tmp_path, tool):
+    # What writes on is not the program that was started. Ninja starts it in a process group of its own.
     seen = tmp_path / "seen"
-    command = ["bash", "-c", f"(while :; do echo x >> {seen}; sleep 0.05; done) & wait"]
+    loop = f"while :; do echo x >> {seen}; sleep 0.05; done"
+    command = {"own group": ["bash", "-mc", f"({loop}) & wait"],
+               "ignores the signal": ["bash", "-c", f"trap '' TERM; ({loop}) & sleep 0.1; exit 0 & wait"],
+               "ninja": ["ninja", "-C", str(tmp_path)]}[tool]
+    if tool == "ninja" and shutil.which("ninja") is None:
+        pytest.skip("no ninja")
+    (tmp_path / "loop.sh").write_text(loop)
+    (tmp_path / "build.ninja").write_text("rule r\n  command = bash loop.sh\nbuild x: r\n")
 
     def stop(*_):
         raise native_tools.Stopped

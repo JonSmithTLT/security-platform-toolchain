@@ -524,9 +524,6 @@ def _run_job(args: argparse.Namespace) -> int:
                 report.update(status="error", exit_code=1, error_code=exc.code, message=str(exc))
                 if exc.code == "CANCELLED":
                     report["cancelled"] = True
-                    if args.command == "fuzz":  # stopped before the campaign began, as was asked
-                        report.update(status="success", exit_code=0)
-                        del report["error_code"]
                 if findings:
                     # For example every input of an earlier campaign crashes the new build. A fault in this must not
                     # cost the job its report.

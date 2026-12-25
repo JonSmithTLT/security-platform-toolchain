@@ -1899,7 +1899,6 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
 
             def _proto_hb(elapsed: float) -> None:
                 nonlocal before, warned
-                qa_tools.trim_log(target_log)
                 c_count, f_count = 0, 0
                 extra: dict[str, Any] = {}
                 if progress_path.is_file() and not progress_path.is_symlink():
@@ -1984,6 +1983,7 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
                     heartbeat_cb=heartbeat.guard(_proto_hb) if heartbeat.active else None,
                     heartbeat_interval=args.heartbeat_interval,
                     stop_grace_seconds=SESSION_STOP_GRACE_SECONDS,
+                    trim_logs=(target_log,),
                     pass_fds=(state.lock_fd,) if state.lock_fd is not None else (),
                 )
                 qa_tools.echo_bounded(boofuzz_log, log_stream)

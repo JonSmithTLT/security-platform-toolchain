@@ -1980,6 +1980,31 @@ def test_a_stopped_compile_ends(tmp_path, monkeypatch):
     assert caught.value.code == "CANCELLED" and time.monotonic() - began < 20
 
 
+def test_a_campaign_stopped_while_its_target_compiles_has_its_record(tmp_path, monkeypatch):
+    clang = tmp_path / "bin/clang"
+    clang.parent.mkdir()
+    _exe(clang, "#!/bin/bash\nexec sleep 60\n")
+    monkeypatch.setenv("PATH", f"{clang.parent}:{os.environ['PATH']}")
+    source = tmp_path / "x.c"
+    source.write_text("int a;\n")
+    stop = threading.Event()
+    stop.set()
+    camp, status = _fuzz_libfuzzer(tmp_path, "compile", None, build_source=source, cancel_event=stop)
+    assert (status, camp["cancelled"], camp["stop_reason"], camp["target"]) == ("success", True, "cancelled", "x.c")
+    assert camp["limitations"] == ["The job was stopped while it compiled x.c, so the engine did not start."]
+    schema = json.loads((Path(__file__).parents[1] / "schemas/fuzz-campaign.schema.json").read_text())
+    Draft7Validator(schema).validate(camp)
+
+
+def test_a_campaign_stopped_before_its_engine_starts_is_cancelled(tmp_path):
+    target = tmp_path / "target"
+    _exe(target, "#!/bin/bash\nexit 0\n")
+    stop = threading.Event()
+    stop.set()
+    camp, status = _fuzz_libfuzzer(tmp_path, "early", target, cancel_event=stop)
+    assert (status, camp["cancelled"], camp["stop_reason"]) == ("success", True, "cancelled")
+
+
 def test_a_stopped_compile_ends_the_programs_that_it_started(tmp_path):
     seen = tmp_path / "seen"
     code = f"(while :; do echo x >> {seen}; sleep 0.05; done) & wait"

@@ -69,24 +69,40 @@ class Stopped(BaseException):
     """Raised in the middle of the work when a signal, such as Ctrl+C or docker stop, asks the job to end."""
 
 
+STOP_GRACE_SECONDS = 5
+
+
+def _running_in_session(session: int) -> list[int]:
+    """The processes of a session that still run."""
+    found = []
+    for stat in Path("/proc").glob("[0-9]*/stat"):
+        with contextlib.suppress(OSError):  # it ended just now
+            # The name before the last ")" can hold anything. Then come the state, the parent, the group and the session.
+            state, _parent, _group, its_session = stat.read_text(errors="replace").rpartition(")")[2].split()[:4]
+            if int(its_session) == session and state not in "ZX":
+                found.append(int(stat.parent.name))
+    return found
+
+
 def run_step(command: list[str], **options) -> int:
     """Run a step of a build and return its exit code. If this job is stopped, all that the step started ends too.
 
-    A build tool leaves its compilers running when it is killed, and they would go on writing to the log."""
+    A killed build tool leaves its compilers running, and they would go on writing to the log. Ninja gives each one a
+    process group of its own, so they are looked up by their session."""
     with subprocess.Popen(command, start_new_session=True, **options) as child:
         try:
             return child.wait()
         except BaseException:
             with contextlib.suppress(ProcessLookupError):
-                os.killpg(child.pid, signal.SIGKILL)
-            child.wait()
-            until = time.monotonic() + 5
-            with contextlib.suppress(ProcessLookupError):  # raised when nothing of the group is left
-                while time.monotonic() < until:
-                    with contextlib.suppress(ChildProcessError):  # as process 1, this job inherits them
-                        os.waitpid(-child.pid, os.WNOHANG)
-                    os.killpg(child.pid, 0)
-                    time.sleep(0.02)
+                os.killpg(child.pid, signal.SIGTERM)
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                child.wait(STOP_GRACE_SECONDS)
+            until = time.monotonic() + STOP_GRACE_SECONDS
+            while (left := _running_in_session(child.pid)) and time.monotonic() < until:
+                for pid in left:
+                    with contextlib.suppress(ProcessLookupError):
+                        os.kill(pid, signal.SIGKILL)
+                time.sleep(0.02)
             raise
 
 
