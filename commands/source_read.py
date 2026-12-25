@@ -12,6 +12,7 @@ import select
 import signal
 import subprocess
 import sys
+import time
 from collections import deque
 from pathlib import Path
 
@@ -223,11 +224,17 @@ def main():
         share(index.lex, list(texts), sizes, target, keep)
         index.gather(sources)
         share(index.read, [path for path in texts if path.endswith(source_index.C_FILES)], sizes, target, None)
-    except BrokenPipeError:
+    except (EOFError, BrokenPipeError):
+        # A worker is gone, or whoever wanted the results.
+        for _ in range(20):
+            try:
+                gone, status = os.waitpid(-1, os.WNOHANG)
+            except ChildProcessError:
+                break       # there are no workers at this moment
+            if gone:
+                return KILLED if os.WIFSIGNALED(status) else 1
+            time.sleep(0.05)
         return 1
-    except EOFError:
-        _, status = os.wait()       # the worker that is gone
-        return KILLED if os.WIFSIGNALED(status) else 1
     return 0
 
 
