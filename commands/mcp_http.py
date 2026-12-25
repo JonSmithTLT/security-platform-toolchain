@@ -250,8 +250,11 @@ def application(server, token, healthy, hosts, routes=None, background=None, cli
                     for name, value in scope["headers"])
 
         async def sent(message):
-            if message["type"] == "http.response.start" and message["status"] >= 400 and not (probe and message["status"] == 400):
-                state.refused(message["status"], "by the MCP library")
+            if message["type"] == "http.response.start" and message["status"] >= 400:
+                if probe and message["status"] == 400:
+                    server_state.log("debug", "A client asked in a version of MCP that is not known here.", "version")
+                else:
+                    state.refused(message["status"], "by the MCP library")
             await send(message)
         return sent
 

@@ -220,10 +220,10 @@ def test_progress_and_health_over_http(monkeypatch):
             open_ = await client.get("/healthz")
             # A newer client first tries its own version, and then goes back to one that is known here.
             counted = [state.refusals]
-            for headers, body in (({"MCP-Protocol-Version": "2999-01-01"}, b"{}"), ({}, b"{")):
+            for headers, body in (({"MCP-Protocol-Version": "2999-01-01"}, b'{"jsonrpc": "2.0", "id": 1, "method": "tools/list"}'), ({}, b"{")):
                 reply = await client.post("/mcp", content=body, headers={
                     **good, "Content-Type": "application/json", "Accept": "application/json, text/event-stream", **headers})
-                assert reply.status_code == 400
+                assert reply.status_code == 400 and ("Unsupported protocol version" in reply.text) == bool(headers)
                 counted.append(state.refusals - counted[0])
         web.should_exit = True
         await serving

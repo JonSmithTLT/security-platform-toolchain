@@ -107,7 +107,7 @@ Every server has this address, on its own port. The answer has the schema `spt.s
 | `state`, `problem` | As above. `problem` is null, or a `code` and a `message` |
 | `version`, `image`, `started`, `uptime_seconds` | What runs, and since when. The same `version` means the same programs |
 | `running`, `waiting`, `work` | The calls now. `work` has the tool, the client, the step, `done` and `total` where they are known, and the seconds |
-| `calls` | Good and failed calls since the start, how often each error code came, and the last one. `refused_requests` counts requests that were no call, and `library_messages` what libraries reported, such as a request that nothing could read |
+| `calls` | Good and failed calls since the start, how often each error code came, and the last one. `refused_requests` counts requests that were no call, but not the first question of a client that knows a newer version of MCP, and `library_messages` what libraries reported, such as a request that nothing could read |
 | `resources` | Memory with its limit, open files and threads |
 | `details` | What only this server knows, see below. With `seconds_old`, the server was too busy to say it again, and this is what it said before |
 
