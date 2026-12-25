@@ -1069,6 +1069,13 @@ def test_lines_about_the_same_field_of_another_object_are_named(tmp_path):
     assert gap["at"] == ["a.c:5"] and gap["why"].endswith("ask for struct slot.re.magic"), gap
     assert "a.c:5" in places(result(where, name="struct slot.re.magic"))
     assert not [gap for gap in result(where, name="table.re.magic")["gaps"] if "other objects" in gap["why"]]
+    # Two fields fit, and an object on the stack is a third one.
+    where = project(tmp_path / "three", {"a.c": (
+        "struct count { int sent; };\nstatic struct count g_count;\nstruct other { int sent; };\nvoid a(struct other *o) {\n"
+        "    struct count here;\n    here.sent = 1;\n    g_count.sent = 2;\n    o->sent = 3;\n}\n")})
+    found = trace(where, name="sent")
+    assert found["status"] == "ambiguous"
+    assert [row["name"] for row in found["result"]["candidates"]] == ["struct count.sent", "g_count.sent", "struct other.sent"]
     where = project(tmp_path / "guess", {"a.c": (
         "struct re { int magic; };\nstatic struct re g_re;\nvoid use(struct re *re) {\n    re->magic = 7;\n    g_re.magic = 1;\n}\n")})
     found = result(where, name="magic")

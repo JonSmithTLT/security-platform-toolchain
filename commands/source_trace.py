@@ -654,7 +654,9 @@ class Answer:
                                                          and not path.startswith(("struct @", "union @")) for path in found)
         if len(found) > 1 and not typed and not (len(families) == 1 and not any("@" in path for path in found)):
             options = []
-            for path in [*found, *self.names.fields(name, found)]:
+            listed = {(row.path, row.line) for group in self.uses(found)[0] for row in group}
+            apart = dict.fromkeys(self.apart(name, found, listed, lambda row: True).values())
+            for path in dict.fromkeys([*found, *self.names.fields(name, found), *apart]):
                 _, counts = self.uses(self.names.find(path) if path.startswith(TYPES) else [path])
                 options.append({"name": path, "changes": counts["changes"], "reads": counts["reads"]})
             options.sort(key=lambda option: (-option["changes"], -option["reads"], option["name"]))
@@ -700,11 +702,8 @@ class Answer:
             gap = {"why": "this is only the variable. These fields have the same name, and each needs a question of its own"}
             cut(gap, "at", same)
             out["gaps"].insert(0, gap)
-        listed, others = {(row.path, row.line) for group in rows for row in group}, {}
-        for path in self.names.apart(name, found):
-            for row in self.index.rows[path]:
-                if (row.path, row.line) not in listed and (kinds == "all" or self.changing(row) is (kinds == "changes")):
-                    others.setdefault(place(row.path, row.line), path)
+        others = self.apart(name, found, {(row.path, row.line) for group in rows for row in group},
+                            lambda row: kinds == "all" or self.changing(row) is (kinds == "changes"))
         if others:
             gap = {"why": "these lines are about the same field of other objects, such as one on the stack. To get them, ask for "
                           + " or ".join(list(dict.fromkeys(others.values()))[:3])}
@@ -742,6 +741,15 @@ class Answer:
             cut(gap, "at", given)
             out["gaps"].append(gap)
         return None, out, [(group, tuple(found)) for group in chosen]
+
+    def apart(self, name, found, listed, wanted):
+        """Lines about the same field of other objects that are not listed: place -> name of that field."""
+        others = {}
+        for path in self.names.apart(name, found):
+            for row in self.index.rows[path]:
+                if (row.path, row.line) not in listed and wanted(row):
+                    others.setdefault(place(row.path, row.line), path)
+        return others
 
     def shared(self, path):
         """Uses of plain bytes by helpers that work on many objects, one around this field among them."""
