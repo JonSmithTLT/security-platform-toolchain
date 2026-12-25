@@ -2359,13 +2359,38 @@ def test_a_scratch_folder_that_was_given_is_used(env, monkeypatch):
         assert root.parent == env.tmp / "scratch"
 
 
-def test_the_next_run_deletes_what_a_kill_left_beside_the_export(env):
-    mine, other = env.tmp / ".export-scratch-abc", env.tmp / ".export2-scratch-abc"
-    for folder in (mine, other):
+@pytest.mark.parametrize("name", ["export", "my app; 'x'", "x" * 240])
+def test_the_next_run_deletes_what_a_kill_left_beside_the_export(env, monkeypatch, name):
+    (env.tmp / "real/sub").mkdir(parents=True)
+    (env.tmp / "link").symlink_to("real")
+    monkeypatch.chdir(env.tmp / "real/sub")
+    monkeypatch.setattr(ve, "free_space", lambda folder: 1 << 20 if folder == ve.TEMPORARY else 1 << 35)
+    root = env.tmp / "real/sub"
+    mine, own, other = root / (ve._beside(Path(name)) + "abcdefg_"), root / f".{name[:99]}-scratch-old", root / (
+        ve._beside(Path(name + "2")) + "abcdefgh")
+    for folder in (mine, own, other):
         folder.mkdir()
         (folder / "x").write_bytes(b"x")
-    ve.run(args(env, scratch_dir=None))
-    assert not mine.exists() and other.exists()
+    env.script.undecompiled = {2}
+    # A relative path, and one through a link: the folder that is in use must stay.
+    assert ve.run(args(env, scratch_dir=None, output=Path(name)))["state"] == "complete"
+    assert not mine.exists() and own.exists() and other.exists()
+    mine.mkdir()
+    env.script.undecompiled = set()
+    assert refill(env, scratch_dir=None, output=env.tmp / "link/sub" / name)["decompile_errors"] == 0
+    assert not mine.exists() and own.exists() and other.exists()
+    assert len(list(root.glob(".spt-scratch-*"))) == 1
+    java = shlex.split(env.environments[0]["JAVA_TOOL_OPTIONS"])
+    assert java[0].startswith(f"-Duser.home={root}/.spt-scratch-") and java[1].startswith("-Djava.io.tmpdir=")
+
+
+def test_no_folder_that_ghidra_cannot_take_is_used(env, monkeypatch):
+    monkeypatch.setattr(ve, "TEMPORARY", env.tmp / "scratch")
+    monkeypatch.setattr(ve, "free_space", lambda folder: 1 if folder == env.tmp / "scratch" else 1 << 35)
+    (env.tmp / "a b").mkdir()
+    given = args(env, scratch_dir=None, output=env.tmp / "a b" / "export")
+    with ve.scratch_folder(given, given.output, 1 << 30) as root:
+        assert root.parent == env.tmp / "scratch"
 
 
 def test_a_full_tmp_names_the_option(tmp_path, monkeypatch):
@@ -2373,4 +2398,4 @@ def test_a_full_tmp_names_the_option(tmp_path, monkeypatch):
     monkeypatch.setattr(ve.shutil, "disk_usage", lambda folder: SimpleNamespace(free=904 << 20, total=1 << 30))
     (tmp_path / "log").write_bytes(b"No space left on device\n")
     text = ve.why_failed("another fault", 1, tmp_path / "log", 0, 2048, folders=(tmp_path / "spt-verbose-1",))
-    assert "--scratch-dir" in text and "without Ghidra's temporary files" in text and "make room" not in text
+    assert "--scratch-dir" in text and "now that Ghidra's temporary files are gone" in text and "make room" not in text

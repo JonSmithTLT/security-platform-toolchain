@@ -218,6 +218,12 @@ jq -e '.result.timeouts == 1' "$work/late.json"
 "${verbose_run[@]}" "$image" export-verbose --output /artifacts/late --fill-gaps > "$work/late-filled.json" 2> /dev/null \
     || verbose_failed late-filled late
 diff -r "$work/verbose/blank/records" "$work/verbose/late/records"
+# The same with a /tmp that is too small, so that Ghidra's temporary files go beside the export. None may stay there.
+small_tmp=("${verbose_run[@]/size=[0-9]*[mg]/size=64m}")
+"${small_tmp[@]}" "$image" export-verbose /sample/blank --output "/artifacts/small tmp" > "$work/small.json" 2> /dev/null \
+    || verbose_failed small "small tmp"
+diff -r "$work/verbose/blank/records" "$work/verbose/small tmp/records"
+[[ -z $(find "$work/verbose" -maxdepth 1 -name '.spt-scratch-*') ]]
 # A disk without room for the finished analysis. The export says so and waits. Then the file that fills the disk goes away.
 small=$(docker volume create --driver local --opt type=tmpfs --opt device=tmpfs --opt o=size=40m,mode=1777)
 waiting=spt-verbose-room-$$

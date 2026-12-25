@@ -1373,6 +1373,7 @@ def run(args) -> dict:
 
 
 TEMPORARY = Path("/tmp")
+SCRATCH = "spt-verbose-"
 # Ghidra's temporary files took 8 times the program before its analysis had ended (node, 125 MB).
 TEMPORARY_TIMES, TEMPORARY_LEAST = 32, 256 << 20
 
@@ -1380,14 +1381,16 @@ TEMPORARY_TIMES, TEMPORARY_LEAST = 32, 256 << 20
 @contextmanager
 def scratch_folder(args, output: Path, size: int | None):
     """A folder for Ghidra's temporary files. A container's /tmp is often small, and it is full after hours of analysis."""
-    base, prefix = args.scratch_dir, "spt-verbose-"
+    base, prefix = args.scratch_dir, SCRATCH
     if base is None:
-        base, beside = TEMPORARY, output.parent
+        base, beside = TEMPORARY, output.parent.resolve()
         here, there = free_space(base), free_space(beside)
         # The size of a server's program is not known yet.
         needed = max(TEMPORARY_LEAST, TEMPORARY_TIMES * size) if size else 2 << 30
-        if here is not None and here < needed and (there is None or there > here) and os.access(beside, os.W_OK | os.X_OK):
-            base, prefix = beside, f".{output.name}-scratch-"
+        # The disk of --output gets the analysis too, so it must have clearly more. Ghidra takes no folder with odd characters.
+        if (here is not None and here < needed and (there is None or there > 2 * here)
+                and os.access(beside, os.W_OK | os.X_OK) and re.fullmatch(r"[\w./+@%,=-]+", str(beside))):
+            base, prefix = beside, _beside(output)
             if SCREEN is not None:
                 say(f"Ghidra's temporary files go to {escape(str(beside))}, because /tmp has only {here >> 20:,} MiB free. They are "
                     "deleted at the end.")
@@ -1397,10 +1400,15 @@ def scratch_folder(args, output: Path, size: int | None):
         yield Path(scratch)
 
 
+def _beside(output: Path) -> str:
+    """The start of the names of this export's temporary folders. The name of --output itself can have any character."""
+    return f".spt-scratch-{hashlib.sha256(os.fsencode(output.name)).hexdigest()[:16]}-"
+
+
 def remove_old_scratch(output: Path, root: Path) -> None:
     """Delete what a killed run of this export left beside it. Only for the holder of the lock."""
-    for path in output.parent.glob(f".{glob.escape(output.name)}-scratch-*"):
-        if path != root and not path.is_symlink():
+    for path in output.parent.resolve().glob(f"{_beside(output)}*"):
+        if path.name != root.name and re.fullmatch(r"[a-z0-9_]{8}", path.name[-8:]) and not path.is_symlink():
             shutil.rmtree(path, ignore_errors=True)
 
 
@@ -1447,8 +1455,13 @@ def full_disk(log: Path, offset: int, folders, *, logged: bool = True) -> str | 
     if not room:
         return "one of its folders"
     least = min(room, key=room.get)
-    # Ghidra has ended and has given room back, so what is free now can look like enough.
-    return f"{escape(str(least))} ({room[least] >> 20:,} MiB free now, without Ghidra's temporary files)"
+    # Ghidra has ended and has deleted most of its temporary files, so what is free now can look like enough.
+    now = ", now that Ghidra's temporary files are gone" if _temporary(least) else ""
+    return f"{escape(str(least))} ({room[least] >> 20:,} MiB free{now})"
+
+
+def _temporary(folder: Path) -> bool:
+    return folder.name.startswith((SCRATCH, ".spt-scratch-", "spt-local-batch-"))
 
 
 def why_failed(message: str, code: int, log: Path, offset: int, heap_mb: int, *, folders=(),
@@ -1457,7 +1470,7 @@ def why_failed(message: str, code: int, log: Path, offset: int, heap_mb: int, *,
     resume = again.startswith("rerun")
 
     def make_room(full: str) -> str:
-        if full.startswith(f"{TEMPORARY}/"):
+        if any(_temporary(folder) and folder.is_relative_to(TEMPORARY) and full.startswith(escape(str(folder))) for folder in folders):
             return (f"the disk is full at {full}; give --scratch-dir a folder on a larger disk, or the container a larger /tmp, "
                     f"then {'rerun with --resume' if resume else 'run it again'}")
         return f"the disk is full at {full}; make room, then {'rerun with --resume' if resume else 'run it again'}"

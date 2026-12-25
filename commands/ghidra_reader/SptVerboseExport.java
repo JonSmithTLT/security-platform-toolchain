@@ -884,7 +884,8 @@ public class SptVerboseExport extends HeadlessScript {
                     closeDecompiler();
                     return null;
                 } else if (stage.soFar != null) {
-                    return stage.soFar;
+                    println("the record of " + item.id + " stays without its last step: " + cause);
+                    return keptAfter(cause, stage.soFar);
                 } else {
                     record.put("status", "error");
                     record.put("stage", stage.name);
@@ -1369,13 +1370,8 @@ public class SptVerboseExport extends HeadlessScript {
             // From here on there is a result. Whatever another try does, the record keeps at least that.
             List<Object> tried = new ArrayList<>();
             Second best = new Second(null, result.getDecompiledFunction(), result.getHighFunction());
-            boolean removed = best.c != null && best.high != null && mostlyRemoved(f, best.c.getC(), monitor);
-            if (best.c == null || removed) {
-                // Opening the second copy of a large program can take longer than the limit, and nothing can end it early.
-                Map<String, Object> soFar = new TreeMap<>(r);
-                finish(soFar, best, tried, result.getErrorMessage(), true, false, monitor);
-                soFar.put("status", "complete");
-                stage.soFar = soFar;
+            if (best.c == null) {
+                keep(stage, r, best, tried, result.getErrorMessage(), monitor);
             }
             if (best.c == null && !stage.lane.forLarge && tooLarge(result.getErrorMessage())) {
                 // Not from the start: a result of a gigabyte also needs Java's memory, and hardly any function has one.
@@ -1396,14 +1392,41 @@ public class SptVerboseExport extends HeadlessScript {
             }
             if (best.c == null) {
                 best = better(best, "no_types", stage, monitor, tried, () -> withoutTypes(f, stage, monitor));
-            } else if (removed) {
+            } else if (best.high != null && mostlyRemoved(f, best.c.getC(), monitor)) {
+                keep(stage, r, best, tried, null, monitor);
                 best = better(best, "keep_unreachable", stage, monitor, tried, () -> withUnreachable(f, stage, monitor));
+            }
+            if (stage.soFar != null && best.c != null) {
+                // Its uses of memory can still take time, or fail.
+                keep(stage, r, new Second(best.way, best.c, null), tried, null, monitor);
             }
             stage.name = "memory";
             finish(r, best, tried, result.getErrorMessage(), stage.late, stage.outOfMemory, monitor);
             return;
         }
         r.put("decompiled", decompiled);
+    }
+
+    /** Keep the record as it is now, for when the time of the item ends during what follows. */
+    void keep(Stage stage, Map<String, Object> r, Second best, List<Object> tried, String message, TaskMonitor monitor)
+            throws CancelledException {
+        Map<String, Object> soFar = new TreeMap<>(r);
+        finish(soFar, best, tried, message, true, false, monitor);
+        soFar.put("status", "complete");
+        stage.soFar = soFar;
+    }
+
+    /** That record, if the item ended with a fault and not for lack of time. */
+    @SuppressWarnings("unchecked")
+    static Map<String, Object> keptAfter(Throwable fault, Map<String, Object> soFar) {
+        Map<String, Object> decompiled = new TreeMap<>((Map<String, Object>) soFar.get("decompiled"));
+        decompiled.remove("limit_seconds");
+        if (fault instanceof OutOfMemoryError) {
+            decompiled.put("out_of_memory", true);
+        }
+        Map<String, Object> kept = new TreeMap<>(soFar);
+        kept.put("decompiled", decompiled);
+        return kept;
     }
 
     /** Put the C and what comes from it into the record. */

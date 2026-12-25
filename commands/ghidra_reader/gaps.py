@@ -212,7 +212,7 @@ def _fill(args, output: Path, watch) -> dict:
     folder.mkdir(mode=0o700, exist_ok=True)
     runs = _runs(folder, data)
     done = {key for key, new in _new_records(runs, set(items)).items()
-            if new.good == WHOLE or new.failed == "timed_out" and new.limit >= args.function_seconds}
+            if new.good == WHOLE or new.good and not new.failed or new.failed == "timed_out" and new.limit >= args.function_seconds}
     todo = [key for key in items if key not in done]
     # A record that took an hour is worth a checkpoint of its own.
     args.checkpoint_every = 1
