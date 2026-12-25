@@ -33,7 +33,10 @@ REASONS = {
     "stack_unclear": "Ghidra lost track of the stack, so variables can be wrong",
     "system_call": "the C shows a system call without its arguments and its result",
     "removed_little": "Ghidra left out a little code that it takes for code that never runs",
+    "no_memory_uses": "its reads and writes of memory could not be found",
 }
+# The C can have everything, but the record lacks what it reads and writes.
+NO_USES = "no_memory_uses"
 # Reasons that alone don't make the C worse: a tail call through a pointer looks the same as a lost jump.
 NOTES = frozenset({"lost_jump", "stack_unclear", "overlapping_code", "system_call", "removed_little"})
 
@@ -140,11 +143,15 @@ def check(record: dict) -> Trust | None:
     elif removed and len(dropped) <= MUCH and (lost < LITTLE or len(dropped) < FEW and lost < SOME):
         # Also where the code is not in the listing, so that nobody can say how much it is.
         reasons.discard("removed_code")
-        # _blocks looked at all of these places, and found only parts of what one instruction does. The C has everything.
-        if dropped or not removed <= {_number(line["address"]) for line in lines}:
+        # Where _blocks found only a part of what one instruction does, such as a shift, the C has everything. But a
+        # conditional move that Ghidra left out is a value that the C does not have.
+        inner = {_number(line["address"]) for line in lines if not line["text"].upper().startswith("CMOV")}
+        if dropped or not removed <= inner:
             reasons.add("removed_little")
     if "lost_jump" in reasons and any(_is_switch(lines, set(_numbers(warning))) for warning in warnings):
         reasons.add("lost_switch")
+    if record.get("memory", {}).get("status") in ("error", "no_syntax_tree"):
+        reasons.add(NO_USES)
     if "syscall" in names and any(line["text"] == "SYSCALL" for line in lines):
         reasons.add("system_call")
     if len(lines) >= BLANK_INSTRUCTIONS and not _says_something(code) and (
@@ -326,8 +333,8 @@ def told(record: dict, found: dict | None = None, *, notes: bool = False) -> dic
     start = {NONE: "This function has no C", UNUSABLE: "Don't rely on this C"}.get(found["grade"], "This C is not the whole function")
     if found["grade"] == GOOD:
         start = "The C seems whole, but look out"
-    elif reasons == ["kept_code"]:
-        start = "Check the conditions in this C"
+    elif found["grade"] == PARTIAL and set(reasons) - NOTES <= {"kept_code", NO_USES}:
+        start = "Check the conditions in this C" if "kept_code" in reasons else "The C is here, but not all that belongs to it"
     if held := found.get("holds"):
         share += f" The functions at {', '.join(held[:10])}{' and others' if len(held) > 10 else ''} have no record of their own."
     if found.get("behind_calls"):
@@ -336,22 +343,18 @@ def told(record: dict, found: dict | None = None, *, notes: bool = False) -> dic
                   "They probably never run, but nobody can prove it.")
     usable = [name for name in OTHERS if record.get(name)]
     return {"grade": found["grade"], "reasons": list(found["reasons"]), "text": f"{start}: {said}.{share}", "still_usable": usable,
-            "try_again": _again(found, reasons, record["decompiled"])}
+            "try_again": _again(found, reasons, record)}
 
 
-def _again(found: dict, reasons: list[str], decompiled: dict) -> str:
-    tried = decompiled.get("tried")
-    if found["grade"] in (NONE, UNUSABLE) and ("limit_seconds" in decompiled or "out_of_memory" in decompiled):
-        return _AGAIN  # --fill-gaps gives it more time or memory for the other ways.
+def _again(found: dict, reasons: list[str], record: dict) -> str:
+    # --fill-gaps goes by the record alone, so what only a check of the whole export finds does not count here.
+    own, decompiled = check(record), record["decompiled"]
+    poor = own is not None and (own.grade in (NONE, UNUSABLE) or NO_USES in own.reasons)
+    if poor and ("limit_seconds" in decompiled or "out_of_memory" in decompiled) or "no_c" in reasons and "tried" not in decompiled:
+        return _AGAIN
     if found.get("after_call_of"):
         return (f"In Ghidra, take No Return off the function {found['after_call_of']} if it can return, disassemble from "
                 f"{found['missing_from']} on and create this function again.")
-    if tried and found["grade"] in (NONE, UNUSABLE):
-        return "The export already tried other ways, and none gave better C. Look at the function in Ghidra."
-    if "removed_code" in reasons and found["grade"] == UNUSABLE:
-        return "This export did not try to keep that code, as a newer SPT does. Export the program again."
-    if "no_c" in reasons:
-        return _AGAIN  # --fill-gaps takes these, as it takes what ran out of time or failed.
     if "holds_another" in reasons and found["grade"] == GOOD:
         return "Create the other functions at their addresses in Ghidra, if you need a record of their own."
     if "goes_on_elsewhere" in reasons and found["grade"] == GOOD:
@@ -360,6 +363,10 @@ def _again(found: dict, reasons: list[str], decompiled: dict) -> str:
         return f"If it matters, disassemble what follows such calls in Ghidra, the first at {found['behind_from']}."
     if found.get("missing_from"):
         return f"In Ghidra, disassemble from {found['missing_from']} on and create this function again."
+    if poor and "tried" in decompiled:
+        return "The export already tried other ways, and none gave better C. Look at the function in Ghidra."
+    if own is not None and "removed_code" in own.reasons and own.lost >= MOST and own.lost * len(record["disassembly"]) >= FEW:
+        return "This export did not try to keep the code that Ghidra left out, as a newer SPT does. Export the program again."
     if found["grade"] == GOOD:
         return "Compare it with the instructions where it matters."
     return "Another export gives the same C. Read the instructions, or look at the function in Ghidra."

@@ -612,6 +612,42 @@ def test_c_with_kept_code_is_not_called_incomplete():
     kept["decompiled"] |= {"tried": ["keep_unreachable"], "way": "keep_unreachable"}
     told = trust.told(kept)
     assert told["grade"] == "partial" and told["text"].startswith("Check the conditions in this C")
+    kept["decompiled"]["c"] = "/* WARNING: Unable to track spacebase fully for stack */\n" + WORK
+    assert trust.told(kept)["text"].startswith("Check the conditions in this C")
+
+
+def test_a_condition_that_the_c_lost_is_said():
+    """libcrypto's b2i_PVK_bio_ex: the C passes 0 where the code passes 6, 0x74 or 0."""
+    work = record(removed(20, 1) + WORK)
+    work["disassembly"][19]["text"] = "MOV EAX,0x74"
+    work["disassembly"][20]["text"] = "CMOVZ ESI,EAX"
+    assert trust.check(work)[:2] == ("good", ("removed_little",))
+    work["disassembly"][20]["text"] = "PSLLDQ XMM0,0x4"
+    assert trust.check(work)[:2] == ("good", ())
+
+
+def test_a_function_without_its_uses_of_memory_is_named_everywhere(tmp_path):
+    from commands.ghidra_reader import gaps, verbose_export
+    work = record(memory={"status": "error", "accesses": [], "addresses": []})
+    work["decompiled"] |= {"limit_seconds": 60}
+    found = verbose_export.untrusted(work)
+    assert (found["grade"], found["reasons"]) == ("partial", ["no_memory_uses"]) and gaps._poor(found)
+    told = trust.told(work)
+    assert "--fill-gaps" in told["try_again"] and "reads and writes" in told["text"] and "not the whole function" not in told["text"]
+    report = export_check.check(write(tmp_path / "e", [work, HELPER], WHOLE))
+    assert report["code"]["reasons"] == {"no_memory_uses": 1} and one(report, "functions_partial") == 1
+
+
+def test_the_advice_for_a_cut_function_is_about_the_cut():
+    cut = record()
+    cut["decompiled"] |= {"tried": ["no_types"], "way": "no_types", "limit_seconds": 60}
+    found = {"grade": "unusable", "reasons": ["cut_short"], "missing_from": "00102000", "missing_bytes": 500}
+    assert "disassemble from 00102000" in trust.told(cut, found)["try_again"]
+    assert "No Return off the function die" in trust.told(cut, {**found, "after_call_of": "die"})["try_again"]
+    # The current SPT does not try to keep so little either.
+    small = record(removed(6, 1) + c("  g_state = 1;\n"), calls=(), count=13)
+    small["disassembly"][5]["text"] = "JZ 0x00101001"
+    assert trust.check(small).grade == "unusable" and "Another export gives the same C" in trust.told(small)["try_again"]
 
 
 def test_an_older_export_that_left_code_out_can_be_made_again():

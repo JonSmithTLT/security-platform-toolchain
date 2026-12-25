@@ -459,8 +459,6 @@ class Check:
         for line in record["disassembly"]:
             if self.language.startswith("x86:") and (jump := JUMP_TO.match(line["text"])) and not body.holds(to := int(jump[1], 16)):
                 self.jumps_out[to].append(at)
-        if record["memory"]["status"] not in ("complete", "external"):
-            entry["memory"] = record["memory"]["status"]
         self.functions[at] = entry
         for use in record["data_references"]:
             if (to := number(use["to"])) is not None:

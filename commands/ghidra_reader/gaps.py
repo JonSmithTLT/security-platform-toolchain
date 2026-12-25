@@ -29,7 +29,7 @@ from typing import NamedTuple
 
 from commands import replay_command, spt_settings
 
-from . import cores, local_batch, local_mcp, runtime
+from . import cores, local_batch, local_mcp, runtime, trust
 from . import verbose_export as ve
 
 
@@ -60,7 +60,7 @@ def _hurried(manifest: dict) -> list[dict]:
 
 
 def _poor(item: dict | None) -> bool:
-    return item is not None and (item["grade"] == "unusable" or ve.NO_USES in item["reasons"])
+    return item is not None and (item["grade"] == "unusable" or trust.NO_USES in item["reasons"])
 
 
 def arguments(output: Path, manifest: dict) -> list[str] | None:
