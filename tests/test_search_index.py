@@ -3,6 +3,7 @@
 import hashlib
 import json
 import os
+import shutil
 import sqlite3
 import sys
 import time
@@ -176,7 +177,7 @@ def test_a_long_object_is_read_in_parts(tmp_path):
     ("a\0b", {}, "INVALID_QUERY"), (None, {}, "INVALID_QUERY"),
     ("a", {"limit": 0}, "INVALID_ARGUMENTS"), ("a", {"limit": 51}, "INVALID_ARGUMENTS"), ("a", {"limit": True}, "INVALID_ARGUMENTS"),
     ("a", {"kind": "x"}, "INVALID_ARGUMENTS"), ("a", {"field": "name} : x"}, "INVALID_ARGUMENTS"),
-    ("a", {"cursor": "x"}, "INVALID_CURSOR"), ("a", {"cursor": "2-all-99999"}, "INVALID_CURSOR"), ("\ud800", {}, "INVALID_QUERY"),
+    ("a", {"cursor": "x"}, "INVALID_CURSOR"), ("a", {"cursor": "2-all-99999-0123456789ab"}, "INVALID_CURSOR"), ("\ud800", {}, "INVALID_QUERY"),
 ])
 def test_wrong_questions_get_a_code(index, query, options, code):
     with pytest.raises(search_index.Problem, match=code):
@@ -549,6 +550,87 @@ def test_an_older_revision_comes_back_by_name_after_a_removal(tmp_path):
     assert search_jobs.submit(index, root, "r4")["state"] == "queued"
     search_jobs.work(index, root)
     assert search_index.collections(index)[0]["revision"] == 4
+
+
+def only(folder, *kinds):
+    """Leave only these kinds in an export, as `--kinds` does."""
+    path = folder / "manifest.json"
+    data = json.loads(path.read_text())
+    data.update(kinds=list(kinds), counts={kind: data["counts"][kind] for kind in kinds},
+                parts=[part for part in data["parts"] if part["kind"] in kinds])
+    path.write_text(json.dumps(data))
+    return folder
+
+
+@pytest.mark.parametrize("order", [("full", "strings"), ("strings", "full"), ("both",)])
+@pytest.mark.parametrize("created", ["2025-01-01T00:00:00Z", "2026-01-01T00:00:00Z", "2027-01-01T00:00:00Z"])
+@pytest.mark.parametrize("revision", [None, 3])
+def test_an_export_with_fewer_kinds_does_not_take_the_others_away(tmp_path, order, created, revision):
+    root, index = tmp_path / "exports", tmp_path / "index.sqlite"
+    search_jobs.settle(index)
+    for step in order:
+        if step != "strings":
+            export(root / "full", revision=revision)
+        if step != "full":
+            only(export(root / "strings", revision=revision, created=created), "string")
+        search_jobs.scan(index, root)
+        search_jobs.work(index, root)
+    assert names(index, "0x1f40") == ["readSensorValue"]
+    assert search_index.collections(index)[0]["missing"]["kinds"] == []
+    states = {job["source"]: job["state"] for job in search_jobs.jobs(index)}
+    assert states["full"] == "done" and states["strings"] == ("done" if order[0] == "strings" else "skipped")
+
+
+def test_a_later_revision_with_fewer_kinds_waits_until_you_ask_for_it(tmp_path):
+    root, index, name = tmp_path / "exports", tmp_path / "index.sqlite", "lab/Weather/v1/station"
+    export(root / "r3", revision=3)
+    only(export(root / "r4", revision=4), "string", "function")
+    search_jobs.scan(index, root)
+    search_jobs.work(index, root)
+    job = search_jobs.submit(index, root, "r4")
+    assert (job["state"], job["error"]["code"]) == ("skipped", "EXPORT_NARROWER")
+    assert search_index.collections(index)[0]["revision"] == 3
+    search_index.remove(index, name)
+    assert search_jobs.submit(index, root, "r4")["state"] == "queued"
+    search_jobs.work(index, root)
+    assert search_index.collections(index)[0]["revision"] == 4
+    # An older revision does not replace a later one, whatever it has. The next one with as many kinds does.
+    with pytest.raises(search_index.Problem, match="EXPORT_OLDER"):
+        search_index.add(index, root / "r3")
+    shutil.rmtree(root / "r4")
+    search_index.remove(index, name)
+    search_index.add(index, root / "r3")
+    only(export(root / "r4", revision=4, created="2027-01-01T00:00:00Z"), "string")
+    search_jobs.scan(index, root)
+    search_jobs.work(index, root)
+    refused = [job for job in search_jobs.jobs(index) if (job["error"] or {}).get("code") in search_jobs.REFUSED]
+    assert [job["source"] for job in refused] == ["r4"]
+    # It is named until the export is gone.
+    shutil.rmtree(root / "r4")
+    search_jobs.scan(index, root)
+    assert not [job for job in search_jobs.jobs(index) if job["error"] and job["error"]["code"] in search_jobs.REFUSED]
+    search_index.remove(index, name)
+    search_index.add(index, only(export(tmp_path / "r4", revision=4), "string", "function"))
+    assert search_index.add(index, only(export(tmp_path / "r5", STATION[1:], revision=5), "string", "function"))["removed"] == 1
+
+
+def test_an_export_without_anything_to_search_is_no_program(index, tmp_path):
+    before = snapshot(index)
+    for sha in ("a" * 64, "c" * 64):
+        with pytest.raises(search_index.Problem, match="EXPORT_NOTHING"):
+            search_index.add(index, only(export(tmp_path / sha[0], sha=sha, created="2027-01-01T00:00:00Z")))
+    assert snapshot(index) == before
+
+
+def test_a_cursor_belongs_to_one_question_and_one_index(index, tmp_path):
+    cursor = search_index.search(index, "sensor", limit=1)["next_cursor"]
+    assert len(search_index.search(index, "sensor", limit=2, cursor=cursor)["hits"]) == 2
+    other = tmp_path / "other.sqlite"
+    search_index.add(other, export(tmp_path / "again"))
+    for path, query, options in ((index, "station", {}), (index, "sensor", {"kind": "string"}), (index, "sensor", {"field": "code"}),
+                                 (index, "sensor", {"collection": "station@" + "a" * 12}), (other, "sensor", {})):
+        with pytest.raises(search_index.Problem, match="INVALID_CURSOR"):
+            search_index.search(path, query, limit=1, cursor=cursor, **options)
 
 
 def test_what_arrives_during_a_long_import_is_listed(tmp_path, monkeypatch):

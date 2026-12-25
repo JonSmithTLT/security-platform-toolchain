@@ -145,7 +145,7 @@ def update(base, record, files):
             if current != digest(data):
                 notes.append(f"{base / name} is not SPT's, or you changed it, so it was left alone. "
                              "To get SPT's, move it away and run this again.")
-    if after == before:
+    if after == before and not write and not remove:
         return notes, errors
     # Say what comes before doing it. After a stop in the middle, the next setup still knows its own files.
     save(base / record, after)
