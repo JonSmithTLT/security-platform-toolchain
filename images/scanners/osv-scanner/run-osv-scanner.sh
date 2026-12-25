@@ -7,6 +7,7 @@
 set -euo pipefail
 # shellcheck source=/usr/local/lib/spt/logging.sh
 source /usr/local/lib/spt/logging.sh
+spt_screen "$@"
 spt_stoppable "$@"
 
 : "${TARGET_REPO:=/workspace}"
@@ -161,6 +162,7 @@ if ! mkdir -p "${RAW_DIR}" "${ARTIFACTS_DIR}/logs"; then
 fi
 : > "${LOG_FILE}"
 LOG_READY=1
+log_about "OSV-Scanner, offline"
 # Never leave results from an earlier run in place.
 rm -f -- "${RAW_OUT}" "${TOOL_RESULT}"
 if ! WORK=$(mktemp -d 2>/dev/null); then
@@ -260,6 +262,7 @@ list_ecosystems() {
         | sed 's#.*/##' | sort
 }
 
+log_step "Check the vulnerability data"
 if [[ ! -e "${DB_DIR}" ]]; then
     not_scanned "no OSV database at ${DB_DIR}: mount one read-only (see data-bundles/README.md)"
 elif [[ ! -d "${DB_DIR}" ]]; then
@@ -290,6 +293,7 @@ else
             DB_FETCHED_AT=$(jq -r '.fetched_at // empty | strings' "${DB_DIR}/metadata.json" 2>/dev/null | head -n 1 || true)
             DB_FETCHED_AT=$(clean_text "${DB_FETCHED_AT}" 40)
         fi
+        log_step_note "${DB_ECOSYSTEM_COUNT} ecosystems${DB_FETCHED_AT:+, from ${DB_FETCHED_AT:0:10}}"
         say info "OSV database: ${DB_DIR}, layout ${DB_LAYOUT}, ${DB_ECOSYSTEM_COUNT} ecosystems, fetched ${DB_FETCHED_AT:-at an unknown date}"
     fi
 fi
@@ -313,6 +317,7 @@ if (( ${#REASONS[@]} == 0 )); then
         printf 'reading the lockfiles and comparing their packages with the database, %s files read' \
             "$(grep -c '^Scanned .* file and found ' "${WORK}/osv.log")"
     }
+    log_step "Read and compare the lockfiles"
     set +e
     log_watch_start osv_step
     # A failed cd gives 126, which is not one of OSV Scanner's codes.
@@ -360,6 +365,7 @@ if (( ${#REASONS[@]} == 0 )); then
             # The report lists affected packages only; the log says how many were read.
             PACKAGES=$(sed -nE 's/^Scanned .* file and found ([0-9]+) packages?$/\1/p' "${WORK}/osv.log" \
                 | awk '{ total += $1; seen = 1 } END { if (seen) print total }')
+            log_step_note "$(grep -c '^Scanned .* file and found ' "${WORK}/osv.log") files, ${PACKAGES:-0} packages"
             say info "Packages checked: ${PACKAGES:-unknown}, affected: ${AFFECTED}, vulnerabilities: ${VULNS}"
             if (( ${#REASONS[@]} == 0 )); then
                 if [[ -z "${PACKAGES}" ]]; then

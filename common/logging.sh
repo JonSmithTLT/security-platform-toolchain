@@ -78,6 +78,10 @@ log_watch_start() {
         # Its parent, and not kill -0: whoever reads this output to the end may not have collected the script yet.
         while sleep 1 && grep -q "^PPid:[[:space:]]*${script}\$" "/proc/${me}/status"; do
             passed=$(( SECONDS - started ))
+            if [[ -n "${SPT_STEPS:-}" ]]; then
+                log_step_note "$("${step}" 2> /dev/null)"
+                continue
+            fi
             (( passed >= next )) || continue
             next=$(( passed + (passed < 60 ? 10 : 30) ))
             log_info "  $(( passed / 60 )):$(printf '%02d' $(( passed % 60 )))  $("${step}" 2> /dev/null)"
@@ -92,6 +96,28 @@ log_watch_stop() {
     wait "${_SPT_WATCH}" 2> /dev/null || true
     _SPT_WATCH=""
 }
+
+# ── The screen for a person ───────────────────────────────────────────────
+# With spt_screen "$@" before spt_stoppable, a script that a person starts in a terminal gets the screen of the program
+# scan_screen.py beside this file, when the image has one. That program runs the script again without a terminal, and
+# gives it a pipe, SPT_STEPS, for these: log_about TEXT says what works on it, log_step NAME starts a step, and
+# log_step_note TEXT says how far it is, or what came of it. Without the screen they do nothing.
+# LOG_LEVEL=debug gives the plain lines in a terminal too.
+_SPT_SCREEN="${BASH_SOURCE[0]%/*}/scan_screen.py"
+spt_screen() {
+    [[ -t 1 && -t 2 && -z "${SPT_STEPS:-}" && "${TERM:-dumb}" != dumb && "${LOG_LEVEL:-info}" != debug ]] || return 0
+    [[ -r "${_SPT_SCREEN}" ]] || return 0
+    exec python3 -I "${_SPT_SCREEN}" bash "$0" "$@"
+}
+
+_spt_tell() {
+    [[ -n "${SPT_STEPS:-}" ]] || return 0
+    local text="${2//[$'\n\t']/ }"
+    printf '%s\t%s\n' "$1" "${text}" 2> /dev/null >&"${SPT_STEPS}" || true
+}
+log_about()     { _spt_tell about "$*"; }
+log_step()      { _spt_tell step "$*"; }
+log_step_note() { _spt_tell note "$*"; }
 
 # ── Ctrl+C and docker stop ────────────────────────────────────────────────
 # Bash waits for the tool that it runs before it acts on a signal, and tools treat Ctrl+C differently. So a scan went on

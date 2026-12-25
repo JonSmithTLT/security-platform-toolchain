@@ -204,6 +204,11 @@ jq -e '
     || fail "findings: the raw report does not list the two planted secrets, redacted"
 echo "PASS findings: the raw report lists the token in the folder and the key in the history"
 
+mkdir "$work/out/screen"
+see screen 10 'SECRET SCAN' 'Search the git history 2 commits' '1 POSSIBLE SECRET IN YOUR FILES 1 more in older commits' \
+    'GitHub token notes/token.txt:1' 'Private key config/deploy.key in 1 commit' "Results $work/out/screen" -- \
+    -v "$findings:/workspace:ro" -v "$work/out/screen:/artifacts" "$image" run-secrets
+
 run misnamed 10 "$misnamed" "$ran"' and .finding_count == 9'
 diff <(printf '%s\n' "${names[@]}" 'real.tar.gz!token.txt' | sort) \
     <(jq -r '.[].File' "$work/out/misnamed/results/secrets/raw/gitleaks.json" | sort) \

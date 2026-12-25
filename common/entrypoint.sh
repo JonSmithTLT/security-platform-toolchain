@@ -35,17 +35,20 @@ fi
 # ── Artifact directory setup ───────────────────────────────────────────────
 mkdir -p "${ARTIFACTS_DIR}"
 
-log_info "=== security-platform-toolchain entrypoint ==="
-log_info "JOB_ID        : ${JOB_ID}"
-log_info "ARTIFACTS_DIR : ${ARTIFACTS_DIR}"
-log_info "LOG_LEVEL     : ${LOG_LEVEL}"
+# For the log of a job. A person in a terminal gave these values, and wants to see the tool.
+if [[ ! -t 1 || ! -t 2 || "${LOG_LEVEL}" == debug ]]; then
+    log_info "=== security-platform-toolchain entrypoint ==="
+    log_info "JOB_ID        : ${JOB_ID}"
+    log_info "ARTIFACTS_DIR : ${ARTIFACTS_DIR}"
+    log_info "LOG_LEVEL     : ${LOG_LEVEL}"
+    (( $# == 0 )) || log_info "Starting command"
+fi
 
 # ── Exec the tool ─────────────────────────────────────────────────────────
 if [[ $# -eq 0 ]]; then
     log_warn "No command supplied; starting interactive shell."
     exec /bin/bash
 else
-    log_info "Starting command"
     # No trap here: Bash would end with the exit code of the trap, 0, when there is no such command.
     exec "$@"
 fi

@@ -10,6 +10,7 @@
 
 set -euo pipefail
 source /usr/local/lib/spt/logging.sh
+spt_screen "$@"
 spt_stoppable "$@"
 
 : "${IMAGE_SCAN_TARGET:=/workspace}"
@@ -94,6 +95,8 @@ WARN_DAYS=$(( 10#${IMAGE_SCAN_DB_WARN_DAYS} ))
 MAX_DAYS=$(( 10#${IMAGE_SCAN_DB_MAX_AGE_DAYS} ))
 
 log_info "Running Grype"
+log_about "Grype, offline"
+log_step "Check the vulnerability data"
 log_info "  Target : ${IMAGE_SCAN_TARGET}"
 log_info "  Offline: GRYPE_DB_AUTO_UPDATE=${GRYPE_DB_AUTO_UPDATE}, GRYPE_CHECK_FOR_APP_UPDATE=${GRYPE_CHECK_FOR_APP_UPDATE}"
 
@@ -195,6 +198,7 @@ DB_FIELDS=(
 [[ -z "${DB_ARCHIVE_SHA256}" ]] || DB_FIELDS+=(--extra-string "grype_db_archive_sha256=${DB_ARCHIVE_SHA256}")
 
 log_info "  Database: built ${DB_BUILT}, ${AGE_DAYS} days ago, schema ${DB_SCHEMA:-unknown}"
+log_step_note "from ${DB_BUILT:0:10}, ${AGE_DAYS} days old"
 if [[ "$(jq -r '.valid' "${DB_STATUS_OUT}")" != true ]]; then
     not_scanned "the vulnerability database is not valid${DB_ERROR:+: ${DB_ERROR}}"
 fi
@@ -230,6 +234,7 @@ grype_step() {
     fi
 }
 
+log_step "Read and compare the packages"
 set +e
 log_watch_start grype_step
 grype "${IMAGE_SCAN_TARGET}" \
@@ -240,6 +245,8 @@ grype "${IMAGE_SCAN_TARGET}" \
 GRYPE_RC=${PIPESTATUS[0]}
 log_watch_stop
 set -e
+PACKAGES=$(sed -nE 's/.* gathered packages packages=([0-9]+).*/\1/p' "${LOG_FILE}" | tail -n 1)
+log_step_note "${PACKAGES:+${PACKAGES} packages}"
 
 # Grype creates its report file before it fails, so check the file as well.
 if (( GRYPE_RC != 0 && GRYPE_RC != GRYPE_ABOVE_THRESHOLD )); then

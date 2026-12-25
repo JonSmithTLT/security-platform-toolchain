@@ -6,6 +6,7 @@
 set -euo pipefail
 # shellcheck source=/usr/local/lib/spt/logging.sh
 source /usr/local/lib/spt/logging.sh
+spt_screen "$@"
 spt_stoppable "$@"
 
 : "${TARGET_REPO:=/workspace}"
@@ -145,6 +146,7 @@ if ! mkdir -p "${RAW_DIR}" "${ARTIFACTS_DIR}/logs"; then
     exit "${EXIT_NOT_SCANNED}"
 fi
 LOG_READY=1
+log_about "Gitleaks, offline. It never shows or saves a secret's value"
 # Never leave results from an earlier run in place. Older images also wrote
 # trufflehog.jsonl, and the result normalizer would still convert it.
 rm -f -- "${REPORT}" "${RAW_DIR}/trufflehog.jsonl"
@@ -264,6 +266,12 @@ scan_copies() {
     DIR_BYTES=$(( DIR_BYTES + MODE_BYTES ))
 }
 
+# Only for the screen, so that a person knows how much a long search has to read.
+COMMITS=""
+count_commits() {
+    [[ -z "${SPT_STEPS:-}" ]] || COMMITS=$(cd "${TARGET}" && "${GIT_ENV[@]}" git rev-list --all --no-merges --count 2> /dev/null) || COMMITS=""
+}
+
 # Run one gitleaks mode from inside the target, so reported paths are relative.
 # Sets MODE_COUNT on success; records a reason and returns 1 otherwise.
 run_gitleaks() {
@@ -275,9 +283,14 @@ run_gitleaks() {
     MODE_BYTES=""
     rm -f -- "${out}" "${WORK}/${mode}.log"
     say info "Running gitleaks ${mode}"
+    case "${mode}" in
+        dir) log_step "Search the files" ;;
+        plain) log_step "Search files named like archives" ;;
+        git) log_step "Search the git history" ;;
+    esac
     gitleaks_step() {
         if [[ "${mode}" == git ]]; then
-            printf 'searching every commit of the git history'
+            printf 'searching every commit of the git history%s' "${COMMITS:+, ${COMMITS} commits}"
         else
             printf 'searching the files'
         fi
@@ -335,6 +348,7 @@ run_gitleaks() {
         MODE_COUNT=""
         return 1
     fi
+    log_step_note "${COMMITS:+${COMMITS} commits, }$(numfmt --to=si --format=%.1f "${MODE_BYTES}" 2> /dev/null | sed -E 's/\.0$//; s/[A-Z]?$/ &B/')"
     say info "  gitleaks ${mode} findings: ${MODE_COUNT}, bytes scanned: ${MODE_BYTES}"
 }
 
@@ -421,7 +435,7 @@ if (( ${#REASONS[@]} == 0 )) && [[ -n "${STATE[gitleaks]:-}" ]]; then
             elif [[ -z "${HEADS}" ]]; then
                 say info "The checkout has no commits, so there is no history to scan"
                 GIT_STATE=skipped
-            elif run_gitleaks git "${WORK}/git.json" \
+            elif count_commits; run_gitleaks git "${WORK}/git.json" \
                     --log-opts="--full-history --all --diff-filter=tuxdb --no-textconv --no-ext-diff --no-show-signature"; then
                 GIT_STATE=ran
                 GIT_COUNT=${MODE_COUNT}

@@ -151,6 +151,11 @@ run findings 10 "$findings" "$db" "$found and $fetcher"
 run findings-scalibr 10 "$findings" "$scalibr" "$found"' and .db_layout == "osv-scalibr"
     and (has("db_fetched_at") | not)'
 
+mkdir "$work/out/screen"
+see screen 10 'LOCKFILE SCAN' 'Read and compare the lockfiles 1 file' '1 KNOWN VULNERABILITY a fix exists for all' 'High 1 1' \
+    'Update requests 2.31.0 to 2.32.0' -- \
+    -v "$findings:/workspace:ro" -v "$db:/osv-db:ro" -v "$work/out/screen:/artifacts" "$image" run-osv-scanner
+
 run npm-not-covered 20 "$npm" "$db" '.reason | test("no usable data for: npm")'
 run no-package-source 20 "$conan" "$db" '.osv_scanner_exit_code == 128
     and (.reason | test("found no package sources"))'

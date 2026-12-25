@@ -6,6 +6,7 @@
 set -euo pipefail
 # shellcheck source=/usr/local/lib/spt/logging.sh
 source /usr/local/lib/spt/logging.sh
+spt_screen "$@"
 spt_stoppable "$@"
 
 : "${TARGET_REPO:=/workspace}"
@@ -71,6 +72,8 @@ mkdir -p "${SBOM_DIR}" "${RAW_DIR}" "${ARTIFACTS_DIR}/logs"
 rm -f -- "${SBOM_DIR}"/sbom.* "${RAW_DIR}"/sbom.* "${RESULT}" "${LOG_FILE}" "${ARTIFACTS_DIR}/job-report.json"
 
 log_info "Generating SBOM"
+log_about "Syft, offline"
+log_step "List the packages"
 log_info "  Target : ${TARGET_REPO}"
 log_info "  Format : ${SBOM_FORMAT}"
 log_info "  Output : ${SBOM_FILE}"
@@ -107,6 +110,7 @@ log_watch_start syft_step
 syft "${TARGET_REPO}" --output "${SBOM_FORMAT}=${SBOM_FILE}" -v 2>&1 | tee "${LOG_FILE}" | sed -u '/^\[[0-9]*\] *INFO /d'
 SYFT_RC=${PIPESTATUS[0]}
 log_watch_stop
+log_step_note ""
 set -e
 if (( SYFT_RC != 0 )); then
     not_scanned "syft failed with exit code ${SYFT_RC} (see logs/sbom.log)"
