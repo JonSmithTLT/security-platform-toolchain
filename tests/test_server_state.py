@@ -2,6 +2,8 @@
 
 import asyncio
 import json
+import logging
+import re
 import threading
 from types import SimpleNamespace
 
@@ -68,7 +70,7 @@ def test_a_waiting_call_says_what_it_waits_for():
 
     first, second = server_state.Work("open_program"), server_state.Work("calls")
     first.at("Signing in")
-    second.behind(first)
+    second.behind(lambda: first)
     assert second.line() == "Waiting for open_program. It is at: Signing in"
     second.running()
     assert second.line() == "Starting"
@@ -229,3 +231,68 @@ def test_progress_and_health_over_http(monkeypatch):
     assert closed == [401, 401] and long.status_code == 413
     # Without the token nobody learns more than this.
     assert open_.json() == {"status": "ok"}
+
+
+def test_what_a_library_logs_loses_its_text_and_cannot_flood_the_log(monkeypatch, capsys):
+    monkeypatch.setenv("LOG_FORMAT", "json")
+    root = logging.getLogger()
+    before = root.handlers[:], root.level
+    try:
+        server_state.Libraries().install()
+        for _ in range(1000):
+            logging.warning("Failed to validate request: input_value='TOP SECRET /home/x'")
+        try:
+            open("/nonexistent/private")
+        except OSError as exc:
+            logging.getLogger("other").error(exc)
+    finally:
+        root.handlers[:], root.level = before
+    first, second = map(json.loads, lines(capsys))
+    assert (first["event"], first["level"], first["count"], first["source"]) == ("library", "warn", 1, "root")
+    assert (second["level"], second["message"].rpartition("The latest: ")[2]) == ("error", "other, FileNotFoundError 2")
+    assert "SECRET" not in str(first) and "private" not in str(second)
+
+
+def test_a_failure_says_where_but_not_what_was_asked():
+    try:
+        mcp_http.read_token("/nonexistent/private")
+    except OSError as exc:
+        assert re.fullmatch(r"FileNotFoundError 2 at mcp_http\.py:\d+", server_state.failure(exc))
+
+
+def test_a_client_that_leaves_before_its_turn_is_gone_at_once(capsys):
+    state, release, ran = server_state.State("spt-test", "1"), threading.Event(), []
+
+    async def main():
+        queue = mcp_http.Queue(1, 5, 60)
+
+        async def call(number, gone):
+            mcp_http.GONE.set(gone)
+            return await mcp_http.answer(state, None, "search_source", lambda: queue.run(lambda: ran.append(number) or release.wait(10)))
+        gone = [asyncio.Event() for _ in range(3)]
+        calls = [asyncio.create_task(call(number, event)) for number, event in enumerate(gone)]
+        await asyncio.sleep(0.05)
+        gone[0].set(), gone[1].set()   # The first one runs already, so it goes on.
+        await asyncio.sleep(0.05)
+        health = await state.health()
+        assert (health["running"], health["waiting"], health["calls"]["codes"]) == (1, 1, {"CLIENT_LEFT": 1})
+        release.set()
+        first, second, third = await asyncio.gather(*calls, return_exceptions=True)
+        assert first and third and isinstance(second, server_state.Left) and ran == [0, 2]
+    asyncio.run(main())
+
+
+def test_a_late_word_of_the_server_is_used_the_next_time(monkeypatch):
+    monkeypatch.setattr(server_state, "DETAIL_SECONDS", 0.05)
+    monkeypatch.setattr(server_state, "KEEP_SECONDS", 0)
+
+    async def slow():
+        await asyncio.sleep(0.1)
+        return {"state": "ready", "problem": None}
+
+    async def main():
+        state = server_state.State("spt-test", "1", slow)
+        first = await state.health()
+        await asyncio.sleep(0.1)
+        return first["problem"]["code"], (await state.health())["state"]
+    assert asyncio.run(main()) == ("DETAILS_LATE", "ready")

@@ -12,6 +12,7 @@ import json
 import os
 import shlex
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -176,12 +177,18 @@ def main():
             assert [entry["HostIp"] for entry in ports["8000/tcp"]] == ["127.0.0.1"], ports
             print("PASS address: published on 127.0.0.1 only")
             asyncio.run(check(name, f"http://127.0.0.1:{port}/mcp", token, ask, everything, args.restart_docker))
+            # Without a token, and not even HTTP: one line, so that nobody can push the others out.
+            for _ in range(100):
+                with socket.create_connection(("127.0.0.1", port), timeout=5) as raw:
+                    raw.sendall(b"garbage\r\n\r\n")
+                    raw.recv(100)
             log = subprocess.run(["docker", "logs", name], check=True, capture_output=True, text=True)
             log = log.stdout + log.stderr
             # Each call has its line, and nothing that was asked, found or secret is in it.
             assert log.count(" call ") >= CLIENTS * CALLS and ": ok in " in log, log[-2000:]
             leaked = [word for word in (token, "s3cret-argument", "meter_report", "readSensorValue", "station_report") if word in log]
             assert not leaked, f"the log holds {leaked}"
+            assert 1 <= log.count("of a library since") < 10, log[-2000:]
             print("PASS log: a line for each call, without arguments, answers or the token")
         shown = run(sys.executable, "-I", str(ROOT / "scripts/spt"), "servers", "--home", str(home))
         assert shown.count("ready") == 2 and token not in shown, shown

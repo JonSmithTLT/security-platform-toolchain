@@ -157,6 +157,10 @@ async def check_health(ask, name, url, token, details):
     async with httpx.AsyncClient(trust_env=False) as web:
         reply = await web.get(url, headers={"Authorization": f"Bearer {token}"})
         assert (await web.get(url)).status_code == 401
+        # A call that is no valid MCP. The library would put all of it into the log.
+        await web.post(url.replace("/v1/health", "/mcp"), headers={
+            "Authorization": f"Bearer {token}", "Accept": "application/json, text/event-stream"}, json={
+                "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": wrong, "arguments": "s3cret-argument"}})
     health = reply.json()
     assert (health["server"], health["state"], health["problem"]) == (name, "ready", None), health
     assert health["calls"]["failed"] == before["failed"] + 1 and health["calls"]["ok"] == before["ok"], (before, health)

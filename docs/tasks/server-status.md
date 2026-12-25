@@ -58,7 +58,7 @@ at their own time limit. So a server answers before that:
 | Server | After | The answer |
 |---|---|---|
 | `spt-ghidra` | 100 seconds | `STILL_WORKING` with the step. The work goes on, and the same call sent again gets the result. It is kept for 5 minutes |
-| `spt-source` | About 13 seconds, only for a trace. Up to 25 while another trace runs | `TRACE_NOT_READY` with the step. The same call sent again goes on from there |
+| `spt-source` | About 13 seconds, only for a trace. Up to a minute while other traces run | `TRACE_NOT_READY` with the step. The same call sent again goes on from there |
 
 ## Read the log
 
@@ -77,8 +77,9 @@ its number, the tool, the client, the result and how long it took.
 
 The client is what the program calls itself, and a short code that is the
 same for all calls of one session. A line never has what somebody asked, an answer,
-a path, a token or a password. Requests without the right token share one line a
-minute, so that they cannot push the others out.
+a path, a token or a password. Refused requests, such as those without the right token,
+share one line a minute, so that they cannot push the others out. So do requests that
+nothing could read. Requests that are no call, such as one that lists the tools, have no line.
 
 These options of `setup.py` change the log. Give them each time that you run it,
 like the others:
@@ -114,7 +115,7 @@ Every server has this address, on its own port. The answer has the schema `spt.s
 |---|---|
 | `spt-source` | How many repositories can be searched, how many cannot, and the memory of the trace process |
 | `spt-search` | Collections, waiting and failed imports, what it indexes now, when it added something last, the size of the index and the free disk space. `checked_seconds_ago` grows during a long import |
-| `spt-ghidra` | Whether it is signed in, how long ago the Ghidra Server last answered, when it tries again, the number of clients, and each open program with its path and revision |
+| `spt-ghidra` | Whether it is signed in, how long ago the Ghidra Server last answered, when it tries again, the number of clients, and each open program with its path and revision. An agent that calls `server_status` sees only its own programs, and how many others are open |
 
 Look at `state` and not only at the HTTP status, which is 200 also for a server that
 is `failing`. Ask every few seconds at most.

@@ -11,7 +11,6 @@ import hashlib
 import hmac
 import itertools
 import json
-import logging
 import re
 import secrets
 import shutil
@@ -22,6 +21,7 @@ from collections import OrderedDict, deque
 from contextlib import asynccontextmanager
 from pathlib import Path
 from posixpath import basename
+from urllib.parse import quote, quote_plus
 
 from commands import mcp_http, server_state
 
@@ -58,7 +58,7 @@ RETRY_SECONDS = (2, 10, 60, 300)
 LOST = {"UPSTREAM_FAILED", "INCONSISTENT_RESULT", "SESSION_ENDED"}
 HEAP_MB = 3072
 PORT = 8000
-SHARED = (" This server keeps running and is shared, but only you see and close your programs. After STARTING or BUSY, "
+SHARED = (" This server keeps running and is shared, but only you use and close your programs. After STARTING or BUSY, "
           "wait some seconds and make the same call again. After STILL_WORKING, make the same call again at once: it goes on "
           "and answers when it is done. server_status says what the server is doing. After REVISION_MISMATCH or PATH_NOT_FOUND, somebody saved a newer "
           "revision or moved the program, or the path is wrong: close it, and open what browse shows. After UNKNOWN_PROGRAM or CURSOR_STALE, open the program "
@@ -84,7 +84,9 @@ class Messages:
     LONGEST = 65536
 
     def __init__(self, password):
-        self._hidden = re.compile(rf"{re.escape(password)}|[0-9a-f]{{64}}")
+        # Also as it stands in JSON and in an address.
+        forms = {password, json.dumps(password)[1:-1], json.dumps(password, ensure_ascii=False)[1:-1], quote(password, safe=""), quote_plus(password)}
+        self._hidden = re.compile("|".join([*map(re.escape, sorted(forms, key=len, reverse=True)), "[0-9a-f]{64}"]))
 
     async def pump(self, source, stream):
         # To the end, whatever happens: a pipe that nobody reads would block Ghidra.
@@ -167,7 +169,7 @@ class Shared:
 
     def __init__(self, connect, state=None):
         self.state = state or server_state.State("spt-ghidra", "test")
-        self.state.details = self.details
+        self.state.details, self.state.for_agent = self.details, self.for_agent
         # The work of starting Ghidra, or None, and the call that has the turn.
         self.starting = self.current = None
         self.sessions, self.retry, self.answered = 0, None, None
@@ -213,6 +215,16 @@ class Shared:
             "programs": [{"repository": program["repository"], "program_path": program["program_path"],
                           "revision": program["revision"], "clients": sum(handle in user for user in users)}
                          for handle, program in (reader.opened if reader else {}).items()]}
+
+    def for_agent(self, health):
+        """The same for one client: its own programs, and how many others are open."""
+        details = health["details"]
+        if "programs" not in details:   # The server could not say how it is.
+            return health
+        own = {(one["repository"], one["program_path"], one["revision"])
+               for one in (self.clients[CLIENT.get()].programs.values() if CLIENT.get() in self.clients else ())}
+        mine = [one for one in details["programs"] if (one["repository"], one["program_path"], one["revision"]) in own]
+        return dict(health, details=dict(details, programs=mine, programs_of_others=len(details["programs"]) - len(mine)))
 
     # Ghidra
 
@@ -386,11 +398,11 @@ class Shared:
             while True:
                 # Nobody waits for Ghidra with the turn in hand, so that each call hears why it is not there.
                 if self.reader is None:
-                    work.behind(self.starting)
+                    work.behind(lambda: self.starting)
                 if code := await self._ready():
                     result = self._failed(tool, code)
                     return self._explain(result, self.starting) if code == "STARTING" and self.starting else result
-                work.behind(self.current)
+                work.behind(lambda: self.current)
                 try:
                     async with asyncio.timeout(end - time.monotonic()):
                         await self.turns.acquire(CLIENT.get())
@@ -484,7 +496,7 @@ class Shared:
             return self._failed(tool, str(exc), **about)
         except Exception as exc:
             # A mistake in this module. The client still gets an answer that it can read.
-            server_state.log("error", f"{tool} failed: {type(exc).__name__}", "failure", tool=tool)
+            server_state.log("error", f"{tool} failed: {server_state.failure(exc)}", "failure", tool=tool)
             return self._failed(tool, "INCONSISTENT_RESULT", reason="validation_failed")
 
     async def _open(self, reader, client, selection):
@@ -509,7 +521,7 @@ class Shared:
     async def _close(self, reader, client, handle):
         del client.programs[handle]
         # An answer that was kept for this client can name the handle.
-        for key in [key for key, going in self.going.items() if key[0] == CLIENT.get() and going.ended is not None]:
+        for key in [key for key, going in self.going.items() if key[0] == CLIENT.get() and going.task.done()]:
             del self.going[key]
         return response("close_program", [{"program_id": handle}])
 
@@ -613,8 +625,6 @@ def execute(home, args, argv):
         finally:
             shutil.rmtree(place, ignore_errors=True)
 
-    # As in service.execute(). The server still says why it cannot listen on its port.
-    logging.getLogger().addHandler(logging.NullHandler())
     state = server_state.State("spt-ghidra", f"{runtime.VERSION} {runtime.build_id()[:12]}")
     shared = Shared(connect, state)
     server = service.server(shared, service.INSTRUCTIONS + service.RESEARCH + SHARED, state)

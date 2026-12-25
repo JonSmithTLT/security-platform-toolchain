@@ -156,6 +156,8 @@ def server(reader, text, state=None):
         if state and name == server_state.TOOL:
             return await server_state.told(types, state)
         if name not in reader.tools:
+            if state:
+                state.refused("a call of", "a tool that this server does not have")
             return types.CallToolResult(isError=True, content=[types.TextContent(type="text", text="UNKNOWN_TOOL")])
         if state:
             return await mcp_http.answer(state, server, name, lambda: answer(name, arguments))

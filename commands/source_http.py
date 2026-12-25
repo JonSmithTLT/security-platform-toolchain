@@ -353,7 +353,7 @@ def answer_traces(root):
         try:
             reply = search(root, json.loads(questions.get()), source_mcp.TRACE)
         except Exception as exc:
-            server_state.log("error", f"A trace failed: {type(exc).__name__}", "failure", tool=source_mcp.TRACE)
+            server_state.log("error", f"A trace failed: {server_state.failure(exc)}", "failure", tool=source_mcp.TRACE)
             reply = _error("SOURCE_READ_FAILED", source_trace)
         write(reply)
 
@@ -422,6 +422,7 @@ def build(root, queue, tracing, trace, state=None):
         if name == server_state.TOOL:
             return await server_state.told(types, state)
         if name not in tools:
+            state.refused("a call of", "a tool that this server does not have")
             raise ValueError("Unknown tool.")
         return await mcp_http.answer(state, server, name, lambda: answer(name, arguments))
 
@@ -434,7 +435,7 @@ def build(root, queue, tracing, trace, state=None):
             reply = problem("SEARCH_BUSY")
         except Exception as exc:
             # Keep exception text and local paths out of the answer.
-            server_state.log("error", f"{name} failed: {type(exc).__name__}", "failure", tool=name)
+            server_state.log("error", f"{name} failed: {server_state.failure(exc)}", "failure", tool=name)
             reply = problem("SOURCE_READ_FAILED")
         if name == source_mcp.TOOL:
             return source_mcp.printed(types, reply)

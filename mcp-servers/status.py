@@ -2,6 +2,7 @@
 """Show what SPT's always-running servers are doing now, and whether they are well."""
 
 import argparse
+import http.client
 import json
 import re
 import sys
@@ -18,6 +19,7 @@ from setup import SERVERS  # noqa: E402
 
 WAIT = 10
 GOOD = ("ready", "starting")
+NEEDED = {"state", "problem", "resources", "calls", "work", "details", "running", "waiting", "uptime_seconds"}
 ROLES = {"ready": "good", "starting": "warn"}
 
 
@@ -48,7 +50,7 @@ def ask(port, token):
     try:
         with opener.open(request, timeout=WAIT) as reply:
             health = json.load(reply)
-        if type(health) is dict and health.get("schema") == "spt.server-health/1":
+        if type(health) is dict and health.get("schema") == "spt.server-health/1" and NEEDED <= health.keys():
             return health
         code, message = "NOT_SPT", f"Something else than an SPT server answers on port {port}."
     except urllib.error.HTTPError as exc:
@@ -58,6 +60,8 @@ def ask(port, token):
         }.get(exc.code, ("NO_ANSWER", f"The server answered with HTTP status {exc.code}."))
     except TimeoutError:
         code, message = "NO_ANSWER", f"No answer within {WAIT} seconds. If it hangs, Docker starts it again within a minute."
+    except http.client.HTTPException:
+        code, message = "NOT_SPT", f"Something else than an SPT server answers on port {port}."
     except (OSError, ValueError):
         code, message = "NOT_RUNNING", "Nothing answers. In the settings folder, docker compose ps says why, and docker compose up -d starts it."
     return {"state": "down", "problem": {"code": code, "message": message}}
@@ -115,7 +119,7 @@ def facts(name, health):
 
 def lines(found):
     for name, health in found.items():
-        state, problem = health["state"], health["problem"]
+        state, problem = clean(health["state"]), health["problem"]
         role = ROLES.get(state, "bad")
         head = f"{ui.paint(ui.sign(role), role)} {ui.paint(f'{name:<11}', 'bold')} {ui.paint(f'{state:<9}', role)}"
         if state != "down":

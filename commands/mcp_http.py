@@ -148,6 +148,22 @@ def _wants_progress(scope, data):
         return False
 
 
+async def _unless_gone(function):
+    """Run `await function()`, but not if the client leaves before the call has its turn. What runs already goes on."""
+    gone, request = GONE.get(), server_state.REQUEST.get()
+    if gone is None:
+        return await function()
+    call, leaving = asyncio.create_task(function()), asyncio.create_task(gone.wait())
+    try:
+        await asyncio.wait({call, leaving}, return_when=asyncio.FIRST_COMPLETED)
+        if not call.done() and request.work.runs is None:
+            raise server_state.Left
+        return await call
+    finally:
+        leaving.cancel()
+        call.cancel()   # Does nothing after it has ended.
+
+
 async def answer(state, server, tool, function):
     """Run `await function()`, which answers one call of an MCP tool, and tell the client the steps if it asked for them."""
     tell = None
@@ -157,7 +173,7 @@ async def answer(state, server, tool, function):
         async def tell(seconds, line):
             await context.session.send_progress_notification(
                 context.meta.progressToken, seconds, message=line, related_request_id=str(context.request_id))
-    return await state.answer(tool, function, tell)
+    return await state.answer(tool, lambda: _unless_gone(function), tell)
 
 
 def _named(scope, send, client):
@@ -223,6 +239,18 @@ def application(server, token, healthy, hosts, routes=None, background=None, cli
             (b"content-type", b"application/json"), (b"content-length", str(len(data)).encode()), *headers]})
         await send({"type": "http.response.body", "body": data})
 
+    async def refuse(send, status, text, *headers):
+        state.refused(status, text)
+        await reply(send, status, {"error": text}, *headers)
+
+    def noted(send):
+        """Count what the SDK refuses, such as a wrong Host header."""
+        async def sent(message):
+            if message["type"] == "http.response.start" and message["status"] >= 400:
+                state.refused(message["status"], "by the MCP library")
+            await send(message)
+        return sent
+
     async def lifespan(receive, send):
         await receive()
         async with manager.run(), streaming.run():
@@ -258,26 +286,26 @@ def application(server, token, healthy, hosts, routes=None, background=None, cli
             # A browser page on this machine cannot send this type without asking first, which is refused.
             kinds = [value.split(b";")[0].strip().lower() for name, value in scope["headers"] if name == b"content-type"]
             if method != "POST":
-                await reply(send, 405, {"error": "Use POST."}, (b"allow", b"POST"))
+                await refuse(send, 405, "Use POST.", (b"allow", b"POST"))
             elif kinds != [b"application/json"]:
-                await reply(send, 415, {"error": "Send JSON, with Content-Type: application/json."})
+                await refuse(send, 415, "Send JSON, with Content-Type: application/json.")
             elif (body := await _body(receive)) is None:
-                await reply(send, 413, {"error": "The request is too long."})
+                await refuse(send, 413, "The request is too long.")
             else:
                 await reply(send, *await state.answer(path, lambda: routes[path](body)))
         elif path != PATH:
-            await reply(send, 404, {"error": f"The MCP endpoint is {PATH}."})
+            await refuse(send, 404, f"The MCP endpoint is {PATH}.")
         elif method != "POST":
-            # No server-sent stream and no session to end. Clients then use POST only.
+            # No server-sent stream and no session to end. Clients ask for both all the time, and then use POST only.
             await reply(send, 405, {"error": "Use POST."}, (b"allow", b"POST"))
         else:
             send = _named(scope, send, client)
             if (body := await _body(receive)) is None:
-                await reply(send, 413, {"error": "The request is too long."})
+                await refuse(send, 413, "The request is too long.")
                 return
             stream = _wants_progress(scope, body)
             STREAM.set(stream)
-            await _until_gone((streaming if stream else manager).handle_request, body, scope, receive, send)
+            await _until_gone((streaming if stream else manager).handle_request, body, scope, receive, noted(send))
 
     return app
 
@@ -330,7 +358,8 @@ def run(server, *, token_file, healthy, routes=None, host="0.0.0.0", port=8000, 
 
     state = state or server_state.State(server.name)
     app = application(server, read_token(token_file), healthy, hosts, routes, background, client, state)
-    config = uvicorn.Config(app, host=host, port=port, log_level="warning", access_log=False, ws="none",
+    server_state.Libraries().install()
+    config = uvicorn.Config(app, host=host, port=port, log_config=None, log_level="warning", access_log=False, ws="none",
                             lifespan="on", server_header=False, timeout_graceful_shutdown=5)
     server_state.log("info", f"{state.server} starts, version {state.version}.", "start", server=state.server,
                      version=state.version)

@@ -565,6 +565,19 @@ def test_an_answer_is_not_kept_for_long_or_for_a_short_call(monkeypatch):
     running(work)
 
 
+def test_an_agent_sees_only_its_own_programs_in_the_status():
+    async def work(room):
+        await room.open("a", "/v1/a")
+        await room.open("b", "/v1/b")
+        everything = await room.shared.state.health()
+        assert len(everything["details"]["programs"]) == 2
+        for name, own, others in (("a", ["/v1/a"], 1), ("c", [], 2)):
+            shared.CLIENT.set(name)
+            seen = room.shared.for_agent(everything)["details"]
+            assert ([one["program_path"] for one in seen["programs"]], seen["programs_of_others"]) == (own, others)
+    running(work)
+
+
 def test_messages_of_ghidra_hide_secrets_and_cannot_forge_a_line(monkeypatch, capsys):
     monkeypatch.setenv("LOG_LEVEL", "debug")
 
@@ -578,6 +591,9 @@ def test_messages_of_ghidra_hide_secrets_and_cannot_forge_a_line(monkeypatch, ca
     assert [line.partition("Ghidra says: ")[2][:60] for line in lines] == [
         "login of viewer with [hidden] and [hidden]", "first\\u{d}2026-01-01 forged \\u{1b}[31m", "x" * 60, "last"]
     assert max(map(len, lines)) < 700
+    hidden = shared.Messages('pa"ss\\w/é')._hidden
+    for text in ('pa"ss\\w/é', json.dumps('pa"ss\\w/é'), json.dumps('pa"ss\\w/é', ensure_ascii=False), "x=pa%22ss%5Cw%2F%C3%A9&"):
+        assert "ss" not in hidden.sub("[hidden]", text), text
 
 
 def test_a_server_that_goes_away_while_nobody_asks_is_noticed(monkeypatch):

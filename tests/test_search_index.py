@@ -335,10 +335,15 @@ def test_a_missing_folder_is_told_and_its_old_records_stay(tmp_path):
     documents.rename(tmp_path / "gone")
     assert search_jobs.look(index, projects, documents) == ["projects", "documents"]
     assert [row["collection"] for row in search_index.collections(index)] == before
-    index.with_name("looked").write_text('["projects", "documents"]')
+    index.with_name("missing").write_text('["projects", "documents"]')
     problem = asyncio.run(search_http.Service(index, tmp_path, projects=projects).details())["problem"]
     assert problem["code"] == "FOLDER_MISSING" and "for projects and for documents" in problem["message"]
     assert program_search.status(index, tmp_path)["collections"]
+    # What goes away while the indexing process is busy shows at once.
+    index.with_name("missing").unlink()
+    projects.rmdir()
+    problem = asyncio.run(search_http.Service(index, tmp_path, projects=projects, documents=tmp_path).details())["problem"]
+    assert "the folder for projects. " in problem["message"]
 
 
 def test_an_indexing_process_that_does_nothing_is_told(tmp_path, monkeypatch):

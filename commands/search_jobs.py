@@ -14,10 +14,9 @@ import os
 import sqlite3
 import sys
 import time
-import traceback
 from pathlib import Path
 
-from commands import search_files, search_index
+from commands import search_files, search_index, server_state
 from commands.search_index import Problem, require
 
 
@@ -91,10 +90,12 @@ def _shown(row):
 
 def too_deep(root):
     """The exports that are never indexed, because they lie more than MAX_DEPTH folders below root."""
-    found, seen = [], 0
+    found, seen, all_ = [], 0, 0
     for folder, names, files in os.walk(root):
         depth = len(Path(folder).relative_to(root).parts)
-        seen += depth > MAX_DEPTH
+        seen, all_ = seen + (depth > MAX_DEPTH), all_ + 1
+        if all_ > MAX_FOLDERS + DEEP_FOLDERS:
+            break
         if "manifest.json" in files and "records" in names or "checkpoint.json" in files:
             if depth > MAX_DEPTH:
                 found.append(folder)
@@ -249,7 +250,7 @@ def looked(index):
 def missing(index):
     """Which folders the indexing process could not use when it last looked: projects, documents or exports."""
     try:
-        found = json.loads(Path(index).with_name("looked").read_text(encoding="ascii") or "[]")
+        found = json.loads(Path(index).with_name("missing").read_text(encoding="ascii") or "[]")
     except (OSError, ValueError):
         return []
     return [name for name in ("projects", "documents", "exports") if name in found]
@@ -387,8 +388,8 @@ def work(index, root, projects=None, documents=None):
                     db.execute("DELETE FROM job WHERE id = ?", row[:1])
                     continue
                 note(state="skipped" if exc.code in ("EXPORT_OLDER", *REFUSED) else "failed", error=exc.code, attempts=row[2] + 1)
-            except Exception:
-                traceback.print_exc()
+            except Exception as exc:
+                server_state.log("error", f"An import failed: {server_state.failure(exc)}", "failure")
                 note(state="failed", error="IMPORT_FAILED", attempts=row[2] + 1)
         ran.append(row[0])
 
@@ -397,6 +398,9 @@ def watch(index, root, pause=PAUSE, projects=None, documents=None, parent=None):
     """Index what appears in the folders, for as long as the process that started this one lives."""
     # The parent can be gone before this line, so it gives its number.
     parent = parent or os.getppid()
+    # These were true for the process before.
+    for name in ("looked", "missing"):
+        Path(index).with_name(name).unlink(missing_ok=True)
     # A job that a stop cut off waits again. Only the one that really runs may then be blamed for a crash.
     with _opened(index) as db:
         db.execute("UPDATE job SET state = 'queued' WHERE state = 'running'")
@@ -408,12 +412,13 @@ def watch(index, root, pause=PAUSE, projects=None, documents=None, parent=None):
                 lost += look(index, projects, documents)
             if not os.access(root, os.R_OK | os.X_OK):
                 lost.append("exports")
+            Path(index).with_name("missing").write_text(json.dumps(lost), encoding="ascii")
             scan(index, root)
             work(index, root, projects, documents)
             settle(index)
-            Path(index).with_name("looked").write_text(json.dumps(lost), encoding="ascii")
-        except Exception:
-            traceback.print_exc()
+            Path(index).with_name("looked").touch(0o600)
+        except Exception as exc:
+            server_state.log("error", f"A look at the folders failed: {server_state.failure(exc)}", "failure")
             with contextlib.suppress(Problem, OSError):
                 crashed(index)
         time.sleep(pause)

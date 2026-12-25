@@ -2,6 +2,8 @@
 
 import http.server
 import json
+import socket
+import re
 import subprocess
 import sys
 import threading
@@ -94,3 +96,18 @@ def test_a_wrong_token_and_a_missing_setup_say_what_to_do(servers, tmp_path):
     assert done.returncode == 1 and done.stdout.count("WRONG_TOKEN") == 2
     done = servers({}, "--home", str(tmp_path / "none"))
     assert done.returncode == 2 and "setup.py sets them up" in done.stderr
+
+
+def test_a_port_that_something_else_has_is_told(servers, tmp_path):
+    servers({"SOURCE": health("spt-source"), "SEARCH": {"schema": "spt.server-health/1", "state": "ready"}})
+    with socket.create_server(("127.0.0.1", 0)) as other:
+        def speak():
+            with other.accept()[0] as client:
+                client.recv(1000)
+                client.sendall(b"SSH-2.0-other\r\n")
+        threading.Thread(target=speak, daemon=True).start()
+        text = (tmp_path / ".env").read_text()
+        (tmp_path / ".env").write_text(re.sub("SPT_SOURCE_PORT='.*'", f"SPT_SOURCE_PORT='{other.getsockname()[1]}'", text))
+        done = subprocess.run([sys.executable, "-I", "-B", str(ROOT / "scripts/spt"), "servers", "--home", str(tmp_path)],
+                              capture_output=True, text=True, timeout=60)
+    assert done.returncode == 1 and done.stdout.count("NOT_SPT") == 2 and not done.stderr, done

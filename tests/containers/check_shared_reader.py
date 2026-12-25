@@ -226,7 +226,9 @@ def every_tool(connect, repository, paths, revisions, binaries):
     if "server_status" in offered:   # Only of a server that keeps running.
         health = client("server_status")
         called.add("server_status")
-        same(sorted((row["program_path"], row["revision"]) for row in health["details"]["programs"]), sorted(zip(paths, revisions)))
+        # Its own program with the path. Of the programs of other clients only the number.
+        same([(row["program_path"], row["revision"]) for row in health["details"]["programs"]], [(paths[1], revisions[1])])
+        same(health["details"]["programs_of_others"], 1)
         assert health["state"] == "ready" and health["details"]["ghidra_server"]["signed_in"], health
     assert offered == called, f"no check here for {offered ^ called}"
     return sorted(called)

@@ -8,6 +8,7 @@ the same functions, and start an import, with a JSON POST.
 
 import argparse
 import asyncio
+import contextlib
 import json
 import os
 import shutil
@@ -99,11 +100,11 @@ def error(code, **details):
 class Service:
     """The functions behind the tools and the HTTP paths, with one queue for all of them."""
 
-    def __init__(self, index, exports, indexing=lambda: True, projects=None, frozen=lambda: False):
+    def __init__(self, index, exports, indexing=lambda: True, projects=None, documents=None, frozen=lambda: False):
         from jsonschema import Draft7Validator
 
         self.queue = mcp_http.Queue(WORKERS, WAIT, STUCK_SECONDS)
-        self._index, self._exports, self._indexing, self._projects = index, exports, indexing, projects
+        self._index, self._exports, self._indexing, self._projects, self._documents = index, exports, indexing, projects, documents
         self._frozen = frozen
         self._calls = {
             STATUS: (self._status, INPUTS[STATUS]),
@@ -143,9 +144,15 @@ class Service:
             looked = search_jobs.looked(self._index)
             more["checked_seconds_ago"] = None if looked is None else max(0, int(time.time() - looked))
             folder = Path(self._index).parent
-            more["index_bytes"] = sum(path.stat().st_size for path in folder.glob("*.sqlite*") if path.is_file())
+            more["index_bytes"] = 0
+            for path in folder.glob("*.sqlite*"):
+                with contextlib.suppress(OSError):   # SQLite makes and removes small files all the time.
+                    more["index_bytes"] += path.stat().st_size
             more["free_bytes"] = shutil.disk_usage(folder).free
+            # What the indexing process found, and what goes away while it is busy with a long import.
             lost = search_jobs.missing(self._index)
+            lost += [name for name, path in (("projects", self._projects), ("documents", self._documents), ("exports", self._exports))
+                     if path is not None and name not in lost and not os.access(path, os.R_OK | os.X_OK)]
             if problem is None and lost:
                 problem = {"code": "FOLDER_MISSING", "message": (
                     f"Missing, empty or not readable: the folder for {' and for '.join(lost)}. The index keeps what it had from "
@@ -178,7 +185,7 @@ class Service:
             return error("SEARCH_BUSY")
         except Exception as exc:
             # Keep exception text and local paths out of the answer.
-            server_state.log("error", f"{name} failed: {type(exc).__name__}: {exc}", "failure", tool=name)
+            server_state.log("error", f"{name} failed: {server_state.failure(exc)}", "failure", tool=name)
             return error("SEARCH_FAILED")
 
     def routes(self):
@@ -222,6 +229,7 @@ def build(service, state=None):
         if name == server_state.TOOL:
             return await server_state.told(types, state)
         if name not in INPUTS:
+            state.refused("a call of", "a tool that this server does not have")
             raise ValueError("Unknown tool.")
         return await mcp_http.answer(state, server, name, lambda: answer(name, arguments))
 
@@ -256,7 +264,8 @@ class Indexer:
                 server_state.log("error", "The indexing process ended. Starting it again.", "indexer")
                 search_jobs.crashed(self._index)
             except (OSError, Problem) as exc:   # Such as too little memory for a moment.
-                server_state.log("error", f"The indexing process has a problem: {exc}", "indexer")
+                server_state.log("error", "The indexing process has a problem: "
+                                 + (exc.code if isinstance(exc, Problem) else server_state.failure(exc)), "indexer")
             time.sleep(RESTART_SECONDS)
 
     def _look_after(self):
@@ -306,7 +315,7 @@ def main(argv=None):
             with search_index.opened(args.index, write=True):
                 pass
         indexer = Indexer(args.index, exports, args.projects, args.documents)
-        service = Service(args.index, exports, indexer.running, args.projects, indexer.frozen)
+        service = Service(args.index, exports, indexer.running, args.projects, args.documents, indexer.frozen)
         state = server_state.State("spt-search", details=service.details)
         mcp_http.run(build(service, state), state=state, routes=service.routes(), token_file=args.token_file, port=args.port,
                      healthy=service.queue.healthy)

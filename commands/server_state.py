@@ -14,11 +14,13 @@ import datetime
 import hashlib
 import itertools
 import json
+import logging
 import os
 import re
 import sys
 import threading
 import time
+import traceback
 from pathlib import Path
 
 
@@ -33,6 +35,8 @@ DETAIL_SECONDS = 5
 KEEP_SECONDS = 1
 # Refused requests come from anyone on this machine. One line in this time cannot push the other lines out of the log.
 REFUSED_SECONDS = 60
+# A health answer that came too late still says more than none, for this long.
+LATE_SECONDS = 60
 # A site asks these every few seconds while it waits for an import. Good answers would push the other lines out of the log.
 POLLED = ("/v1/job", "/v1/status")
 MAX_LINE = 2000
@@ -98,6 +102,44 @@ def log(level, text, event="message", **fields):
         sys.stderr.flush()
 
 
+def failure(exc):
+    """Which kind of failure it was, and where in SPT's code. Its own text can hold paths and what somebody asked."""
+    here = Path(__file__).parent
+    places = [frame for frame in traceback.extract_tb(exc.__traceback__) if Path(frame.filename).is_relative_to(here)]
+    what = type(exc).__name__ + (f" {exc.errno}" if isinstance(exc, OSError) and exc.errno else "")
+    return what + (f" at {Path(places[-1].filename).name}:{places[-1].lineno}" if places else "")
+
+
+class Libraries(logging.Handler):
+    """What the libraries of a server log, without their text: it can repeat a request. Anybody on this machine can cause
+    these messages, so each level has one line in a while."""
+
+    def __init__(self):
+        super().__init__(logging.WARNING)
+        self._counts, self._since = collections.Counter(), {}
+
+    def emit(self, record):
+        level = "error" if record.levelno >= logging.ERROR else "warn"
+        self._counts[level] += 1
+        moment = time.monotonic()
+        if level in self._since and moment - self._since[level] < REFUSED_SECONDS:
+            return
+        self._since[level], count = moment, self._counts.pop(level)
+        exc = record.exc_info[1] if record.exc_info else record.msg if isinstance(record.msg, BaseException) else None
+        kind = f", {failure(exc)}" if exc else ""
+        log(level, f"{count} message{'s' * (count != 1)} of a library since the last line like this, such as about a request "
+                   f"that it could not read. The latest: {record.name}{kind}", "library", count=count, source=record.name)
+
+    def install(self):
+        """Take the place of every other way in which a library can write to the log."""
+        root = logging.getLogger()
+        root.handlers[:], root.level = [self], logging.WARNING
+
+
+class Left(Exception):
+    """The client went away before its call began."""
+
+
 def client_label(agent, session=None):
     """A name for a client in the log: what it calls itself, and a part of a hash of its session.
 
@@ -133,8 +175,13 @@ class Work:
         self.moved, self._behind = self.began, None
 
     def behind(self, other):
-        """Say that this work waits until the other one has ended or gives way."""
+        """Say that this work waits for another one. `other` is a function, because that one can change meanwhile."""
         self._behind = other
+
+    def ahead(self):
+        """The work that this one waits for now, or None."""
+        other = self._behind and self._behind()
+        return None if other is self else other
 
     def at(self, text, done=None, total=None):
         before = self._now
@@ -150,8 +197,8 @@ class Work:
 
     def line(self):
         """The step in words, with how far it is and how long it takes already."""
-        other = self._behind
-        if other is not None and other is not self:
+        other = self.ahead()
+        if other is not None:
             return f"Waiting for {other.tool}. It is at: {other.line()}"
         text, done, total, since = self._now
         if done is not None and total:
@@ -163,8 +210,8 @@ class Work:
 
     def shown(self):
         text, done, total, since = self._now
-        moment, other = time.monotonic(), self._behind
-        if other is not None and other is not self:
+        moment, other = time.monotonic(), self.ahead()
+        if other is not None:
             text, done, total, since = f"Waiting for {other.tool}", None, None, self.began
         return {"tool": self.tool, "client": self.client, "state": "waiting" if self.runs is None else "running",
                 "seconds": round(moment - self.began, 1), "step": text, "step_seconds": round(moment - since, 1),
@@ -193,7 +240,7 @@ def tool(types):
 
 async def told(types, state):
     """Answer that tool. It takes no turn and is not counted as a call."""
-    health = await state.health()
+    health = state.for_agent(await state.health())
     text = json.dumps(health, allow_nan=False, separators=(",", ":"))
     return types.CallToolResult(structuredContent=health, content=[types.TextContent(type="text", text=text)])
 
@@ -226,6 +273,8 @@ class State:
     def __init__(self, server, version=None, details=None):
         self.server, self.version, self.details = server, version or source_version(), details
         self.healthy = lambda: True
+        # Changes the health to what one agent may see. The person who has the token file sees all of it.
+        self.for_agent = lambda health: health
         self.began, self.started = time.monotonic(), now()
         self.requests = {}
         # Work without a client that waits for it, such as the start of Ghidra.
@@ -264,7 +313,7 @@ class State:
             result = await function()
             code = outcome(result)
             return result
-        except asyncio.CancelledError:
+        except (asyncio.CancelledError, Left):
             code = "CLIENT_LEFT"
             raise
         finally:
@@ -278,7 +327,7 @@ class State:
         while True:
             await asyncio.sleep(TELL_SECONDS)
             moment, line = time.monotonic(), request.work.line()
-            now_, other = request.work._now, request.work._behind
+            now_, other = request.work._now, request.work.ahead()
             key = now_[:2], other and other._now[:2]
             if key != said or moment - when >= REPEAT_SECONDS:
                 said, when = key, moment
@@ -307,10 +356,9 @@ class State:
             seconds=round(seconds, 3), waited_seconds=round(waited, 3))
 
     def refused(self, status, reason):
-        """Note a request that got no further than the address. Without a token anyone here can send them."""
+        """Note a request that was no call. Without a token anyone here can send them, so they share their lines."""
         self.refusals += 1
         self._refused += 1
-        log("debug", f"refused a request: {status} {reason}", "refused", status=status)
         moment = time.monotonic()
         if self._refused_since is None or moment - self._refused_since >= REFUSED_SECONDS:
             self._refused_since, count, self._refused = moment, self._refused, 0
@@ -332,17 +380,24 @@ class State:
             return self._told[1]
         if self._asking is None or self._asking.done():
             self._asking = asyncio.create_task(self.details())
+            self._asking.add_done_callback(self._keep)
         try:
             result = await asyncio.wait_for(asyncio.shield(self._asking), DETAIL_SECONDS)
         except TimeoutError:
+            if self._told and time.monotonic() - self._told[0] < LATE_SECONDS:
+                return self._told[1]
             return {"state": "failing", "problem": {"code": "DETAILS_LATE", "message": (
                 f"The server could not say how it is within {DETAIL_SECONDS} seconds. It can be very busy.")}}
         except Exception as exc:
             log("warn", f"the server could not say how it is: {type(exc).__name__}", "health")
             return {"state": "failing", "problem": {"code": "DETAILS_FAILED", "message": (
                 "The server could not say how it is. Its log has the kind of failure.")}}
-        self._told = time.monotonic(), result
         return result
+
+    def _keep(self, task):
+        """Keep what the server said about itself, also when it came too late for the one who asked."""
+        if not task.cancelled() and not task.exception():
+            self._told = time.monotonic(), task.result()
 
     async def health(self):
         """Everything about this server that a person or a site needs to see how it is."""
