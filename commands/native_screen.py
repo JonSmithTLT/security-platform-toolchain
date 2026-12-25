@@ -53,7 +53,7 @@ TIDY = re.compile(r"^.+?:\d+:\d+: +(?:warning|error): .*\[([\w.,-]+)\]$", re.MUL
 
 def wanted() -> bool:
     """Whether a person looks at this job."""
-    return sys.stdout.isatty() and ui.styled(sys.stderr)
+    return sys.stderr is not None and sys.stdout.isatty() and ui.styled(sys.stderr)
 
 
 class Screen(Live, native_tools.Steps):

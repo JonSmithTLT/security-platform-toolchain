@@ -283,3 +283,20 @@ def test_a_number_is_whole_or_not_there(made, monkeypatch):
     assert result_screen.whole_numbers("99 of 1,204 files", 10) == "99 of…"
     assert result_screen.whole_numbers("coverage 71.05 % done", 14) == "coverage…"
     assert [result_screen.whole_numbers("71.0 % of it", room) for room in range(5)] == ["", "", "", "", "71.0"]
+
+
+def test_details_hang_below_their_step_and_a_count_has_its_share(made, monkeypatch):
+    shown = made("export-verbose")
+    shown.add("It uses 4 of 8 CPU cores (--cores).")
+    totals = {"totals": {"function": 1213}}
+    shown.show(beat("export", "records", totals, detail="function", done=455, total=1213, text="455 of 1,213 functions, 3 timed out in this run"))
+    monkeypatch.setattr(ui, "size_known", lambda _stream=None: True)
+    monkeypatch.setattr(ui, "rich", lambda _stream=None: True)
+    made.read()
+    shown.progress.draw()
+    step, first, last, following, *_ = made.read().strip("\r\n").splitlines()
+    assert " 37 % 455 of 1,213 functions" in step
+    assert first == " ├─ 3 timed out in this run" and last.startswith(" └─ Ctrl+C is safe now") and following == " · Check the records"
+    for text, share in (("1,212 of 1,213 files", " 99 %"), ("1,213 of 1,213 files", " 100 %"), ("9 of about 9 files", " 99 %"), ("12 of about 9 files", " 99 %")):
+        shown.progress.text = text
+        assert share in re.sub(" +", " ", shown.progress.line("spin", "accent"))

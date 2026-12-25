@@ -19,7 +19,7 @@ from pathlib import Path
 import replay_command as mounts
 import terminal_ui as ui
 
-AMOUNT = re.compile(r"([\d,]+) of (?:about )?([\d,]+)\b")
+AMOUNT = re.compile(r"([\d,]+) of (about )?([\d,]+)\b")
 ROWS = 8  # of one list. The files have all of it.
 
 
@@ -266,11 +266,13 @@ class Progress:
         found, text = AMOUNT.search(self.text) if mark == "spin" else None, self.text
         bar = ""
         if found and room >= 40:
-            done, total = (int(number.replace(",", "")) for number in found.groups())
+            done, total = (int(number.replace(",", "")) for number in found.group(1, 3))
             if total:
-                share, line = min(done / total, 1), sign("line")
-                bar = paint(line * round(share * 14), "accent") + paint(line * (14 - round(share * 14)), "dim") + " "
-        room -= 15 if bar else 0
+                # Rounded down, so that 100 is all of it. What is only about the total never says that.
+                percent, line = min(100 * done // total, 99 if found[2] else 100), sign("line")
+                full = 14 * percent // 100
+                bar = paint(line * full, "accent") + paint(line * (14 - full), "dim") + paint(f" {percent:>3} %", "bold") + "  "
+        room -= 22 if bar else 0
         text = whole_numbers(text, max(room, 1))
         shape = sign("spin")[self.turn % len(sign("spin"))] if mark == "spin" else sign(mark)
         name, text = fit(self.name, first, 2), fit(text, max(room, 1))
@@ -291,7 +293,9 @@ class Progress:
             age = time.monotonic() - self.started
             self.due = time.monotonic() + (0 if age < 60 else 1 if age < 3600 else 5)
             self.turn, self.drawn = self.turn + 1, True
-            coming = [paint(f"    {cut(text, width() - 5)}", "dim") for text in self.below]
+            # What belongs to the step hangs below it. It is neither in the column nor in the color of the steps to come.
+            coming = [f"    {paint(sign('last' if text is self.below[-1] else 'branch') + sign('line'), 'accent')} {cut(text, width() - 8)}"
+                      for text in self.below]
             coming += [paint(f"  {sign('dot')} {cut(name, width() - 5)}", "dim") for name in self.plan]
             if len(coming) + 2 > ui.size(sys.stderr).lines:
                 coming = []

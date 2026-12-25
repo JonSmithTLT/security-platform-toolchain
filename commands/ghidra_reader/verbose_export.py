@@ -539,6 +539,11 @@ class Screen:
     # The longest time between two looks at the progress.
     SECONDS = 5
 
+    @staticmethod
+    def add(text: str) -> None:
+        """What else to know about the run, before its first step."""
+        say(text)
+
     def __init__(self, args):
         what = shown(args.path or (args.file.name if args.file else "the program"))
         self.starts = {
@@ -1114,7 +1119,7 @@ def run(args) -> dict:
         args.heap_mb = local_batch.default_heap_mb()
     args.plan = cores.plan(args.cores, local_batch.memory_mb(), args.heap_mb)
     if SCREEN is not None:
-        say(args.plan.says())
+        SCREEN.add(args.plan.says())
     selection = server_selection(args)
     settings = server_settings() if selection else None
     output = args.output

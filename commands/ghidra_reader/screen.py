@@ -8,6 +8,7 @@ import json
 import re
 import signal
 import sys
+import textwrap
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -69,6 +70,12 @@ class GhidraScreen(Live):
             self.names["open"] = "Open the program"
         self.step, self.functions, self.whole = "", None, ""
         self.progress.plan = list(dict.fromkeys(self.names[step] for step in steps))
+
+    @staticmethod
+    def add(text: str) -> None:
+        """What else to know about the run, before its first step."""
+        for line in textwrap.wrap(text, width() - 3):
+            out(f"  {paint(cut(line, width() - 3), 'dim')}")
 
     def show(self, beat: dict) -> None:
         phase, step = beat["phase"], beat["step"]
