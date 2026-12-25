@@ -328,8 +328,10 @@ def report(found):
 
 
 def take_over(folder, image, volume, user, network="bridge"):
-    """Store the login of a folder. Return whether it was checked: then the readable password can go. Return None when the
-    server cannot be reached and SPT has a login already: that one can be newer, so it stays."""
+    """Store the login of a folder. Return the time of the password file when it was checked: that file can go. Return False
+    when it was stored without a check, and None when the server cannot be reached and SPT has a login already: that one
+    can be newer, so it stays."""
+    time = changed(folder)
     login = from_folder(folder)
     try:
         found = check_and_keep(image, volume, login, user, network, lambda exc: not stored(volume))
@@ -340,7 +342,15 @@ def take_over(folder, image, volume, user, network="bridge"):
         return None
     report(found)
     restart(volume)
-    return found is not None
+    return False if found is None else time
+
+
+def changed(folder):
+    """The time of the last change of the readable password, or None."""
+    try:
+        return (folder / "password").stat().st_mtime_ns
+    except OSError:
+        return None
 
 
 def served_from(folder):
@@ -357,11 +367,15 @@ def offer_to_delete(folder, checked):
         print(f"spt-ghidra still reads {folder}, so keep it for now. To move the server to the stored login, run "
               f"mcp-servers/setup.py with --ghidra {shlex.quote(str(folder))}.")
         return
+    if not path.is_file():
+        return
     exposed = path.stat().st_mode & 0o077 and folder.stat().st_mode & 0o077
     print(f"{path} still has the password as plain text. SPT does not need this file any more.")
     if exposed:
         print("Its permissions let other users of this machine in, so change the password on the server too.")
-    if checked and sys.stdin.isatty() and input(f"Delete {path} now? [Y/n]: ").strip().lower() != "n":
+    # Only the file that was checked, and not one that was changed since.
+    if (checked and checked == changed(folder) and sys.stdin.isatty()
+            and input(f"Delete {path} now? [Y/n]: ").strip().lower() != "n" and checked == changed(folder)):
         try:
             path.unlink()
             print("Deleted. Backups can still have it.")

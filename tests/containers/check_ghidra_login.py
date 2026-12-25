@@ -88,6 +88,27 @@ def leftovers(args):
     print("A setup that was closed or killed left no password behind")
 
 
+def folder(args):
+    """Take a login over from a folder of an older setup and say yes to deleting its readable password."""
+    place = args.ca.parent
+    pid, terminal = pty.fork()
+    if pid == 0:
+        os.execvp(sys.executable, [sys.executable, "-B", str(ROOT / "mcp-servers/ghidra_login.py"), "--image", args.image,
+                                   "--name", args.name, "--network", args.network, "--from", str(place)])
+    shown = b""
+    try:
+        while data := os.read(terminal, 4096):
+            shown += data
+            if shown.endswith(b"now? [Y/n]: "):
+                os.write(terminal, b"\n")
+    except OSError:
+        pass
+    _, code = os.waitpid(pid, 0)
+    require(code == 0 and b"Signed in." in shown and b"Deleted." in shown, shown.decode(errors="replace"))
+    require(sorted(path.name for path in place.iterdir()) == ["ca.crt", "server.json"], "the wrong files are gone")
+    print("A login was taken over from a folder, and only its readable password was deleted")
+
+
 def docker(*arguments):
     return subprocess.run(["docker", *arguments], capture_output=True, text=True, check=True).stdout
 
@@ -129,10 +150,10 @@ def private(args):
 
 
 parser = argparse.ArgumentParser(description=__doc__)
-parser.add_argument("what", choices=("ask", "leftovers", "private"))
+parser.add_argument("what", choices=("ask", "folder", "leftovers", "private"))
 for option in ("--image", "--name", "--network", "--host", "--password", "--container"):
     parser.add_argument(option)
 parser.add_argument("--ca", type=Path)
 arguments = parser.parse_args()
 signal.alarm(900)
-{"ask": ask, "leftovers": leftovers, "private": private}[arguments.what](arguments)
+{"ask": ask, "folder": folder, "leftovers": leftovers, "private": private}[arguments.what](arguments)

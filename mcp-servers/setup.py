@@ -94,14 +94,10 @@ def old_login(home, folder=None, checked=False):
     note = home / "old-login.json"
     if folder:
         home.mkdir(mode=0o700, parents=True, exist_ok=True)
-        # The time tells whether the file is still the one that was checked.
-        time = (Path(folder) / "password").stat().st_mtime_ns if checked else None
-        write(note, json.dumps({"folder": str(folder), "checked": time}) + "\n")
+        write(note, json.dumps({"folder": str(folder), "checked": checked}) + "\n")
     try:
         found = json.loads(note.read_text(encoding="utf-8"))
-        place, time = Path(found["folder"]), found["checked"]
-        file = place / "password"
-        return place, time is not None and file.is_file() and file.stat().st_mtime_ns == time
+        return Path(found["folder"]), found["checked"]
     except (OSError, ValueError, KeyError, TypeError):
         pass
     try:

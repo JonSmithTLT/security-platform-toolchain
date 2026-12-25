@@ -247,7 +247,10 @@ if python3 -B "$root/mcp-servers/ghidra_login.py" --image "$image" --name "$logi
     cat "$work/wrong.log" >&2
     exit 1
 fi
-# The login that works is still the stored one.
+printf '%s' "$initial" > "$work/settings/password"
+python3 -B "$root/tests/containers/check_ghidra_login.py" folder --image "$image" --name "$login" \
+    --network "$network" --ca "$work/settings/ca.crt"
+# A wrong login replaced nothing, and the one from the folder works.
 "${stored_reader[@]}" repositories > "$work/stored.json" || true
 check "$work/stored.json" '.status == "ok"'
 refused LOGIN_REFUSED "${reader[@]}" repositories

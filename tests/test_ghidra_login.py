@@ -3,6 +3,7 @@
 import hashlib
 import importlib.util
 import json
+import os
 import socket
 import ssl
 import subprocess
@@ -139,6 +140,13 @@ def test_the_plain_password_goes_away_only_after_a_check_and_a_yes(folder, answe
         context.setattr(login, "served_from", lambda place: place == folder)
         login.offer_to_delete(folder, checked)
         assert (folder / "password").exists() and "still reads" in capsys.readouterr().out
+    # So does a person who changed it after the check. Nothing is asked then.
+    if checked:
+        os.utime(folder / "password", (1, 1))
+        login.offer_to_delete(folder, checked)
+        assert (folder / "password").exists()
+        os.utime(folder / "password", ns=(checked, checked))
+        capsys.readouterr()
     login.offer_to_delete(folder, checked)
     assert (folder / "password").exists() != deleted and (folder / "server.json").exists() and not answers
     assert "change the password on the server too" in capsys.readouterr().out

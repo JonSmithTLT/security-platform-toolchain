@@ -2,7 +2,6 @@
 
 import importlib.util
 import json
-import os
 import re
 import stat
 import subprocess
@@ -121,13 +120,8 @@ def test_the_ghidra_login_is_stored_once_and_asked_for_only_in_a_terminal(home, 
 
 def test_a_readable_password_is_not_forgotten_when_a_setup_stops(home, tmp_path):
     assert setup.old_login(home) is None
-    (tmp_path / "old").mkdir()
-    (tmp_path / "old/password").write_text("x")
-    setup.old_login(home, tmp_path / "old", True)
-    assert setup.old_login(home) == (tmp_path / "old", True)
-    # A password that was changed after the check is not offered for deletion.
-    os.utime(tmp_path / "old/password", (1, 1))
-    assert setup.old_login(home) == (tmp_path / "old", False)
+    setup.old_login(home, tmp_path / "old", 1234)
+    assert setup.old_login(home) == (tmp_path / "old", 1234)
     assert stat.S_IMODE((home / "old-login.json").stat().st_mode) == 0o600
     # From the settings of a version that used the folder itself.
     (home / "old-login.json").unlink()
