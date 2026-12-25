@@ -82,5 +82,5 @@ for one in $(docker ps -aq --filter name=spt-mcp); do
     docker inspect "$one" --format '{{.Name}} restarts {{.RestartCount}}, killed for memory {{.State.OOMKilled}}, {{.State.Health.Status}}' | tee -a "$OUT/diary.txt"
     docker logs "$one" > "$OUT/$(docker inspect "$one" --format '{{slice .Name 1}}').log" 2>&1
 done
-for name in first second replay; do [ -d $name ] && tar -C "$W" -czf "$OUT/$name.tar.gz" --exclude='*/queue/*' --exclude='*/corpus/*' $name; done
+for name in first second replay; do if [ -d $name ]; then tar -C "$W" -czf "$OUT/$name.tar.gz" --exclude='*/queue/*' --exclude='*/corpus/*' $name; fi; done
 say "done"

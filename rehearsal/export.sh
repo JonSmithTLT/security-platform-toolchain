@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
-# The full export of the largest binary, stopped on the way and resumed, then indexed and asked for.
-# export.sh MINUTES   how long the export may take before it is stopped and what is there is kept
+# The full export of the largest binary, or with big of one with over 100 MB, stopped on the way and resumed, then indexed and asked for.
+# export.sh MINUTES STOP_AFTER_SECONDS [big]   how long the export may take before it is stopped and what is there is kept
 . rehearsal/common.sh
 source_code n4.4
 timed plain-build plain_build
 mkdir -p "$W/sample"; cp "$W/plain/ffmpeg" "$W/sample/ffmpeg"  # make strips it, as in a release.
+nm "$W/plain/ffmpeg_g" | grep -i ' t ' | gzip > "$OUT/symbols.txt.gz"
+if [ "${3:-}" = big ]; then cp "$(readlink -f "$(command -v node)")" "$W/sample/ffmpeg"; nm "$W/sample/ffmpeg" | grep -i ' t ' | gzip > "$OUT/symbols.txt.gz"; fi
 ls -l "$W/sample" | tee -a "$OUT/diary.txt"
 end=$((SECONDS + $1 * 60))
 export_it() {  # NAME [OPTIONS]
@@ -30,6 +32,10 @@ if [ $SECONDS -lt $end ]; then
 fi
 du -sm "$W/exports/ffmpeg" | tee -a "$OUT/diary.txt"; ls -l "$W/exports/ffmpeg" | tee -a "$OUT/diary.txt"
 cp "$W"/exports/ffmpeg/*.json "$OUT/" 2>/dev/null || true
+cat "$W"/exports/ffmpeg/records/* 2>/dev/null | head -c 3000 > "$OUT/records-sample.txt" || true
+for part in "$W"/exports/ffmpeg/records/*; do
+    if [[ $part == *.gz ]]; then zcat "$part"; else cat "$part"; fi
+done | jq -rc 'select(.kind == "function") | [.address, .name, .status, (.size // .body_size)] | @tsv' 2>> "$OUT/functions.err" | gzip > "$OUT/functions.tsv.gz" || true
 say "servers"
 timed servers-setup python3.12 mcp-servers/setup.py --projects "$W/projects" --exports "$W/exports" --no-clients --search-memory-mb 4096 < /dev/null || true
 rm -f "$W/stop-ask"; python3.12 rehearsal/ask.py ~/.config/spt-mcp "$W/stop-ask" "$OUT/answers.jsonl" "$W/projects/FFmpeg" 2> "$OUT/ask.err" &

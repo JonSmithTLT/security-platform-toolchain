@@ -10,7 +10,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [fuzz, checks, export]
+        part: [fuzz, checks, export, big]
     runs-on: ubuntu-24.04
     timeout-minutes: 358
     permissions:
@@ -34,7 +34,7 @@ jobs:
           case $PART in
             fuzz) images='native-rocky8 qa-native search ghidra-reader' ;;
             checks) images='native-rocky8 search' ;;
-            export) images='native-rocky8 search ghidra-reader' ;;
+            export | big) images='native-rocky8 search ghidra-reader' ;;
           esac
           for image in $images; do make "$image"; done > ~/evidence/images.log 2>&1 || { tail -50 ~/evidence/images.log; exit 1; }
       - name: Run
@@ -42,7 +42,8 @@ jobs:
           PART: ${{ matrix.part }}
         run: |
           read -r _ arguments < <(grep "^$PART " rehearsal/start)
-          bash "rehearsal/$PART.sh" $arguments
+          script=$PART; [ "$PART" != big ] || script=export
+          bash "rehearsal/$script.sh" $arguments
       - name: Keep the evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
