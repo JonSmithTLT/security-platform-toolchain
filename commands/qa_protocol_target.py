@@ -21,7 +21,6 @@ from __future__ import annotations
 import argparse
 import contextlib
 import hashlib
-import io
 import json
 import os
 import re
@@ -803,7 +802,7 @@ class Runner:
             self.cancelled = True
             if qa_tools.dashboard is not None:
                 qa_tools.dashboard.stopping()
-            if "fuzzer" in self.waits:
+            if "fuzzer" in self.waits and "fuzzer" in self.ids:
                 self._pass_stop()
 
     def _pass_stop(self) -> None:
@@ -949,8 +948,7 @@ class Runner:
             **common, "job_id": self.fuzzer.job_id, "timestamp": qa_tools.utc_now(), "exit_code": 1, "error_code": error.code,
             "message": message,
             **({"target_container": {**self.facts, "stop": "not_confirmed" if "target" in self.ids else "confirmed"}} if self.facts else {})})
-        with contextlib.redirect_stderr(io.StringIO()):  # it prints, and nobody may read that
-            qa_tools.emit_manifest(self.artifacts, self.fuzzer.job_id)
+        qa_tools.emit_manifest(self.artifacts, self.fuzzer.job_id, quiet=True)
 
 
 def without_values(line_words: list[str]) -> tuple[list[str], bool]:
@@ -1050,7 +1048,6 @@ def run(args: argparse.Namespace, fuzzer_words: list[str], line_words: list[str]
         if signal.getsignal(number) is not signal.SIG_IGN:  # as nohup and a shell's & set it
             signal.signal(number, runner.cancel)
     runner.take_directory()
-    qa_tools.take_screen()
     error = None
     try:
         runner.prepare(line_words)
@@ -1148,6 +1145,7 @@ def main(argv: list[str] | None = None) -> int:
             parser.exit(2, f"The settings are not right, so nothing was started. {exc}\n")
         rest = [*more, *rest]
         notes += [note] if note else []
+    qa_tools.take_screen()
     for note in notes:
         say(note)
     os.umask(0o077)
@@ -1172,6 +1170,8 @@ def main(argv: list[str] | None = None) -> int:
         code = f"{exc.code}: " if isinstance(exc, qa_tools.QAToolError) else ""
         say(f"qa-protocol: {code}{exc}")
         return 1
+    finally:
+        qa_tools.give_screen()
 
 
 if __name__ == "__main__":

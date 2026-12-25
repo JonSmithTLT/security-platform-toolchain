@@ -1125,7 +1125,6 @@ def run(args: Any, beats: Any, sarif_writer: Callable[[], dict[str, Any]]) -> in
     tool_result: dict[str, Any] = {**common, "target": args.protocol, "findings": [], "status": "error",
                                    "summary": {name: 0 for name in ("total", "critical", "high", "medium", "low", "info")}}
     cancel = threading.Event()
-    qa_tools.take_screen()
 
     def _on_signal(_signum: int, _frame: Any) -> None:
         first = not cancel.is_set()

@@ -595,6 +595,8 @@ screen: Any = None
 def take_screen() -> None:
     """From here on, a terminal that nobody reads can't hold up the job: say() leaves the writing to a thread."""
     global screen
+    if screen is not None:
+        return
     common = str(Path(__file__).resolve().parents[1] / "common")
     if common not in sys.path:
         sys.path.append(common)
@@ -602,6 +604,14 @@ def take_screen() -> None:
 
     result_screen.SCREEN.start()
     screen = result_screen.SCREEN
+    show = sys.excepthook
+
+    def after(*error: Any) -> None:
+        if dashboard is not None:
+            dashboard.close()  # or the error would go away with it
+        show(*error)
+
+    sys.excepthook = after
 
 
 def give_screen() -> None:
@@ -615,11 +625,13 @@ def give_screen() -> None:
 def say(text: str, stream: Any = None) -> None:
     """Print to stderr, or to this stream. Whoever started the job may have stopped reading: that changes nothing."""
     board = dashboard
-    if board is not None and stream in (None, sys.stderr):
-        board.tell(text)
-        return
+    if stream is None or stream is sys.stderr:
+        if board is not None:
+            board.tell(text)
+            return
+        stream = screen or sys.stderr
     try:
-        print(text, file=stream or screen or sys.stderr, flush=True)
+        print(text + "\n", end="", file=stream, flush=True)  # in one piece: others write there too
     except (OSError, ValueError):
         pass
 
@@ -1037,7 +1049,7 @@ def run_managed(
     return rc, False, sig, cancelled
 
 
-def emit_manifest(artifacts_dir: Path, job_id: str) -> None:
+def emit_manifest(artifacts_dir: Path, job_id: str, *, quiet: bool = False) -> None:
     proc = subprocess.run(
         [
             sys.executable,
@@ -1053,10 +1065,9 @@ def emit_manifest(artifacts_dir: Path, job_id: str) -> None:
         stderr=subprocess.PIPE,
         text=True,
     )
-    if proc.stdout:
-        sys.stderr.write(proc.stdout)
-    if proc.stderr:
-        sys.stderr.write(proc.stderr)
+    said = (proc.stdout + proc.stderr).rstrip("\n")
+    if said and not quiet:
+        say(said)
 
 
 def has_crash_marker(text: str) -> bool:

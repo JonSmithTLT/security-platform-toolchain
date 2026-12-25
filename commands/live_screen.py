@@ -648,6 +648,8 @@ class LiveProgress(qa_tools.Progress):
     def _draw(self) -> None:
         assert self.board is not None
         if qa_tools.screen is not None and qa_tools.screen.busy():  # it is slow, or nobody reads it now
+            if time.monotonic() - self.drawn_at > PAUSE_SECONDS:
+                self.size = (0, 0)  # the job had a pause, so all of it is drawn as soon as it can be
             self.drawn_at = time.monotonic()
             return
         found = terminal_ui.size(sys.stderr)

@@ -659,9 +659,10 @@ for _ in range(5):  # the kernel moves it on a moment later, and then there is r
 os.set_blocking(theirs, True)
 job = subprocess.Popen(sys.argv[2:], stdin=theirs, stdout=theirs, stderr=theirs, start_new_session=True,
                        preexec_fn=lambda: fcntl.ioctl(0, termios.TIOCSCTTY, 0), env={**os.environ, "TERM": "xterm-256color"})
-stop_at, waits = time.monotonic() + float(sys.argv[1]), False
+stop_at, stopped, waits = time.monotonic() + float(sys.argv[1]), False, False
 while job.poll() is None and time.monotonic() < stop_at + 40 and not waits:
-    if stop_at <= time.monotonic() < stop_at + 0.1:
+    if not stopped and time.monotonic() >= stop_at:
+        stopped = True
         job.send_signal(signal.SIGTERM)
     time.sleep(0.1)
     waits = os.path.exists("/artifacts/manifest.json")
@@ -679,7 +680,7 @@ def _nobody_reads(name: str, engine: str, image: str, out_root: Path, args: list
     out, _rep, _ = _run_case(name, engine, image, out_root, ["--entrypoint", entry[0]], [
         "-I", "-c", NOBODY_READS, "8", *entry, *args], expect_exit=0)
     beat = _last_heartbeat(out)
-    require(beat["finished"] is True, f"{name}: {beat}")
+    require(beat["finished"] is True and beat["state"] != "error" and beat.get("exec_count", beat.get("test_case_count", 0)) > 0, f"{name}: {beat}")
     return beat
 
 
