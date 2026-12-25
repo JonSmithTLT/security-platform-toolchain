@@ -31,6 +31,9 @@ on:
       - examples/ghidra-reader/temperature.c
       - tests/fixtures/global-struct/**
       - images/ghidra-reader/**
+      - scripts/replace_ghidra.py
+      - scripts/spt
+      - scripts/terminal_ui.py
       - mcp-servers/compose.yml
       - mcp-servers/ghidra_login.py
       - mcp-servers/setup.py
@@ -59,6 +62,7 @@ on:
       - tests/test_reader_local_mcp.py
       - tests/test_reader_local_project.py
       - tests/test_reader_profile.py
+      - tests/test_reader_replace.py
       - tests/test_reader_verbose_export.py
 
 permissions: {}
@@ -105,6 +109,14 @@ jobs:
         env:
           DOCKER_CONTEXT: spt-reader-receiver
         run: bash .github/ci/qualify-reader-globals.sh "$(cat "$RUNNER_TEMP/spt-reader/loaded-id")"
+      - name: Replace the Ghidra of the image from a package on disk
+        env:
+          DOCKER_CONTEXT: spt-reader-receiver
+        run: |
+          python3.12 -I -B scripts/spt replace-ghidra --json "$RUNNER_TEMP"/spt-reader/assets/ghidra_*_PUBLIC_*.zip |
+              tee "$RUNNER_TEMP/replaced.json"
+          jq -e '.status == "ok" and .official_release == .ghidra and .warnings == [] and (.parts | length) == 4' \
+              "$RUNNER_TEMP/replaced.json"
       - name: Read and export from a real Ghidra Server
         env:
           DOCKER_CONTEXT: spt-reader-receiver
