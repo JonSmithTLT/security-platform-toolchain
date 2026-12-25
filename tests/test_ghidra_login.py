@@ -164,3 +164,22 @@ def test_an_old_folder_never_replaces_a_stored_login_without_a_check(folder, mon
     monkeypatch.setattr(login, "docker", lambda *command, **_: subprocess.CompletedProcess(command, 0, "", ""))
     assert login.take_over(folder, "image", "volume", 1) is (None if before else False)
     assert ("keeps the login that it has" in capsys.readouterr().out) == before
+
+
+def test_after_a_wrong_password_only_the_password_is_typed_again(answers, monkeypatch, tmp_path):
+    ca = tmp_path / "ca.pem"
+    ca.write_text("certificate")
+    tried = []
+
+    def check(image, volume, data, *_):
+        tried.append(data)
+        if len(tried) == 1:
+            raise login.Refused("LOGIN_REFUSED")
+        return []
+
+    monkeypatch.setattr(login, "check_and_keep", check)
+    monkeypatch.setattr(login, "before", lambda *_: None)
+    monkeypatch.setattr(login, "docker", lambda *command, **_: subprocess.CompletedProcess(command, 0, "", ""))
+    answers += ["ghidra.example.invalid", "13200", "lab", "viewer", str(ca), "", "", "", "", "", ""]
+    assert login.ask_until_it_works("image", "volume", 1)
+    assert not answers and tried[0] == tried[1] and tried[1]["ca.crt"] == "certificate"

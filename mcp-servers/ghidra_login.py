@@ -292,14 +292,19 @@ def ask_until_it_works(image, volume, user, network="bridge"):
     """Ask, sign in and store. Return whether there is a login now."""
     old = before(image, volume)
     while True:
+        answers = None
         try:
             login = ask(old)
             if login is None:
                 return False
+            # After a mistake, Enter keeps what was right. A certificate that failed is asked for again.
+            answers = login | {"password": None}
             found = check_and_keep(image, volume, login, user, network, lambda exc: input(
                 f"{exc}\nStore the login without a check? [y/N]: ").strip().lower() == "y")
         except Failure as exc:
             print(f"\n{exc}")
+            if answers and getattr(exc, "code", None) != "CERTIFICATE_NOT_TRUSTED":
+                old = answers
             # Never by itself: a server can lock an account after some wrong passwords.
             if input("Try again? [Y/n]: ").strip().lower() == "n":
                 return False

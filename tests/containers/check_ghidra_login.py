@@ -37,11 +37,12 @@ def ask(args):
         os.write(terminal, text.encode() + b"\n")
 
     for number, password in enumerate(("not-the-password", args.password)):
-        answer("Name or IPv4 address", args.host)
-        answer("Port", "13100")
-        answer("Name for it in results", "weather-lab")
-        answer("Username", "viewer")
-        answer("Certificate [", str(args.ca))
+        # The second time, Enter keeps every answer but the password.
+        answer("Name or IPv4 address", "" if number else args.host)
+        answer("Port", "" if number else "13100")
+        answer("Name for it in results", "" if number else "weather-lab")
+        answer("Username", "" if number else "viewer")
+        answer("Certificate [", "" if number else str(args.ca))
         answer("Password", password)
         if not number:
             for name in ("environ", "mem"):
