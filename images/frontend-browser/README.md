@@ -59,6 +59,13 @@ list does not. Chromium and Node use Rocky's library.
 One optional Firefox library, `libonnxruntime.so`, needs a newer glibc and does
 not load. Firefox starts without it. Its local AI features do not work.
 
+## Checking it for known vulnerabilities
+
+Syft and Grype find Firefox and the RPMs, but not this Chromium. They look for
+text next to the version number that Chromium 161 no longer has. So their lists,
+and the ones in a testing pack, say nothing about Chromium. Compare its version, which the
+build prints, with the [Chrome release notes](https://chromereleases.googleblog.com/).
+
 ## Change the version
 
 1. Change Playwright in the npm lock.
