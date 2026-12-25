@@ -22,7 +22,7 @@ if str(ROOT / "common") not in sys.path:
 import native_tools  # noqa: E402
 import terminal_ui as ui  # noqa: E402
 from result_screen import (  # noqa: E402
-    ROWS, Progress, band, cut, fact, host_path, many, note, out, paint, rest, sign, title, took, width,
+    ROWS, SCREEN, Progress, band, cut, fact, host_path, many, note, out, paint, rest, sign, title, took, width,
 )
 
 DRAW_SECONDS = 0.1
@@ -65,7 +65,7 @@ class Screen(native_tools.Steps):
     def __init__(self, mode: str, about: str) -> None:
         super().__init__()
         self.progress = Progress()
-        self.window = ui.window(NAMES[mode], sys.stderr)
+        self.window = ui.window(NAMES[mode], SCREEN)
         self.name, self.about = NAMES[mode], about
         self.told = self.open = False
 
@@ -116,11 +116,12 @@ class Screen(native_tools.Steps):
 
     def _open(self) -> None:
         self.open = True
+        SCREEN.start()
         with contextlib.suppress(OSError):
             self.window.__enter__()
         on = host_path("/workspace")
         with contextlib.suppress(OSError):
-            ui.heading(self.name.upper() + (f"  {on}" if on else ""), stream=sys.stderr)
+            ui.heading(self.name.upper() + (f"  {on}" if on else ""), stream=SCREEN)
         if self.about:
             out("  " + paint(cut(self.about, width() - 3), "dim"))
         out("\x1b[?25l", end="")
@@ -385,7 +386,8 @@ def result(report: dict, details: dict, output: Path) -> None:
 
 
 def show(report: dict, details: dict, output: Path, plain: str) -> None:
-    """The result. plain is the summary for when it can't be drawn."""
+    """The result, when the files of the job are written. plain is the summary for when it can't be drawn."""
+    SCREEN.finish()
     try:
         result(report, details, output)
     except (OSError, ValueError, KeyError, IndexError, TypeError, AttributeError, ZeroDivisionError, ET.ParseError) as error:

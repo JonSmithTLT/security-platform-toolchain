@@ -4,10 +4,14 @@ A command draws its own result with these, on stderr. terminal_ui.py has the col
 importable too: it finds what a folder is called on the host.
 """
 
+import atexit
 import contextlib
+import os
 import re
+import select
 import sys
 import textwrap
+import threading
 import time
 from pathlib import Path
 
@@ -18,15 +22,98 @@ AMOUNT = re.compile(r"([\d,]+) of (?:about )?([\d,]+)\b")
 ROWS = 8  # of one list. The files have all of it.
 
 
+class Terminal:
+    """stderr, for a command at work: between start() and finish() a write never waits, because a thread does the writing.
+
+    A terminal that nobody reads, as on a computer that sleeps, takes no more text after a while. A write to it then waits
+    until someone does, and the command would wait with it. Lines that stay are kept until they can be written. Of a line
+    that changes in place, only the newest is.
+    """
+
+    def __init__(self):
+        self.change = threading.Condition()
+        self.lines, self.newest, self.thread, self.ending = [], "", None, False
+
+    def __getattr__(self, name):
+        # isatty, fileno and encoding, for terminal_ui
+        return getattr(sys.stderr, name)
+
+    def start(self):
+        try:
+            place = sys.stderr.fileno()
+        except (OSError, ValueError):
+            return
+        sys.stderr.flush()
+        self.ending = False
+        self.thread = threading.Thread(target=self._write, args=(place, sys.stderr.encoding or "utf-8"), daemon=True)
+        self.thread.start()
+        # A command that ends in an unexpected way shows what is left too.
+        atexit.register(self.finish)
+
+    def finish(self):
+        """Wait until all of it is written, and write without the thread from here on. The files of the job come before this."""
+        if self.thread is not None:
+            with self.change:
+                self.ending = True
+                self.change.notify()
+            self.thread.join()
+            self.thread = None
+
+    def write(self, text):
+        if self.thread is None:
+            return sys.stderr.write(text)
+        with self.change:
+            # What stays starts with going back over the line that changes, so an older one of those is not needed.
+            self.newest = ""
+            self.lines.append(text)
+            self.change.notify()
+        return len(text)
+
+    def flush(self):
+        if self.thread is None:
+            sys.stderr.flush()
+
+    def draw(self, text):
+        """The line that changes in place."""
+        if self.thread is None:
+            print(text, end="", file=sys.stderr, flush=True)
+            return
+        with self.change:
+            self.newest = text
+            self.change.notify()
+
+    def _write(self, place, encoding):
+        gone = False
+        while True:
+            with self.change:
+                while not (self.lines or self.newest or self.ending):
+                    self.change.wait()
+                text = "".join(self.lines) + self.newest
+                self.lines, self.newest = [], ""
+                if not text:
+                    return
+            data = text.encode(encoding, "replace")
+            while data and not gone:
+                try:
+                    data = data[os.write(place, data):]
+                except BlockingIOError:
+                    select.select([], [place], [])
+                except OSError:
+                    gone = True  # Its window is closed. The command still ends as it should.
+
+
+SCREEN = Terminal()
+
+
 def out(text="", end="\n"):
     # Without a terminal to write to, as after its window is closed, the scan still ends as it should.
     with contextlib.suppress(OSError):
-        print(text, end=end, file=sys.stderr, flush=True)
+        print(text, end=end, file=SCREEN, flush=True)
 
 
 def note(role, text):
     with contextlib.suppress(OSError):
-        ui.note(role, ui.cut(text, 2000), stream=sys.stderr)
+        ui.note(role, ui.cut(text, 2000), stream=SCREEN)
 
 
 def paint(text, *roles):
@@ -107,10 +194,11 @@ class Progress:
         self.next = 0.0  # when to say again how far it is, where a line can't change in place
         self.wrong, self.failed = False, False  # An error in this step, and an error at all.
         self.plan = []  # The steps to come, by the names that they will have.
+        self.since, self.due = time.monotonic(), 0.0
 
     def begin(self, name):
         self.end()
-        self.name, self.text, self.started, self.next = name, "", time.monotonic(), 2.0
+        self.name, self.text, self.started, self.next, self.due = name, "", time.monotonic(), 2.0, 0.0
         self.plan = self.plan[self.plan.index(name) + 1:] if name in self.plan else self.plan
 
     def line(self, mark, role, name_role=()):
@@ -140,13 +228,17 @@ class Progress:
             if passed >= self.next:
                 out(self.line("dim", "dim"))
                 self.next = passed + (5 if passed < 60 else 30)
-        else:
+        elif time.monotonic() >= self.due:
+            # Docker keeps all that a terminal gets in the log of the container. Ten times a second is 300 MB a day.
+            age = time.monotonic() - self.since
+            self.due = time.monotonic() + (0 if age < 60 else 1 if age < 3600 else 5)
             self.turn, self.drawn = self.turn + 1, True
             coming = [paint(f"  {sign('dot')} {cut(name, width() - 5)}", "dim") for name in self.plan]
             if len(coming) + 2 > ui.size(sys.stderr).lines:
                 coming = []
             # The cursor goes back up to the line of this step, so that the next one is drawn over all of it.
-            out("\r\x1b[J" + "\n".join([self.line("spin", "accent", ("bold",)), *coming]) + (f"\x1b[{len(coming)}A" if coming else ""), end="")
+            with contextlib.suppress(OSError):
+                SCREEN.draw("\r\x1b[J" + "\n".join([self.line("spin", "accent", ("bold",)), *coming]) + (f"\x1b[{len(coming)}A" if coming else ""))
 
     def end(self, good=True):
         """good says whether the command went on or ended well. An error in this step or an earlier one says more."""

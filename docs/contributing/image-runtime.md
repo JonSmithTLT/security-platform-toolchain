@@ -70,6 +70,8 @@ a band, and what to do next. Everything else gets the plain lines, unchanged.
   worst first, and the folder with the rest. Show no more than fits on one screen.
 - Say only what the result files say. If the screen can't draw a result, it shows the
   command's own words.
+- A command never waits for its terminal. While it works, it writes through `SCREEN` in
+  `result_screen.py`, and it writes its files before the result on the screen.
 - Text from a scanned file goes through `terminal_ui.cut`, which takes control codes out.
 
 The scans show how a shell wrapper does it: `spt_screen "$@"` before `spt_stoppable`, then

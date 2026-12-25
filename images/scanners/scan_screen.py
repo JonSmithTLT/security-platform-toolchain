@@ -28,7 +28,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import terminal_ui as ui
-from result_screen import ROWS, Progress, band, cut, fact, host_path, many, note, out, paint, rest, sign, title, width
+from result_screen import ROWS, SCREEN, Progress, band, cut, fact, host_path, many, note, out, paint, rest, sign, title, width
 
 FINDINGS = 10
 # A line of SPT's own log.
@@ -499,7 +499,8 @@ def failed(name, text, said, stopped):
 
 def main(command):
     name = Path(command[1] if command[0] == "bash" else command[0]).name
-    with ui.window(SCANS[name][0], sys.stderr):
+    SCREEN.start()
+    with ui.window(SCANS[name][0], SCREEN):
         return show(name, command)
 
 
@@ -507,7 +508,7 @@ def show(name, command):
     heading, variable, _, result = SCANS[name]
     on = subject(variable)
     with contextlib.suppress(OSError):
-        ui.heading(heading.upper() + (f"  {on}" if on else ""), stream=sys.stderr)
+        ui.heading(heading.upper() + (f"  {on}" if on else ""), stream=SCREEN)
     steps = Steps()
     out("\x1b[?25l", end="")
     try:
@@ -517,6 +518,7 @@ def show(name, command):
     # A signal after the end of a scan that has a result did not stop it.
     good = code in (0, FINDINGS)
     steps.end(good)
+    SCREEN.finish()
     folder = Path(os.environ.get("ARTIFACTS_DIR", "/artifacts"))
     where = folder
     try:

@@ -1,5 +1,6 @@
 """What a person sees of a job in native-rocky8: the result from its files, and the steps in a terminal."""
 
+import contextlib
 import json
 import os
 import re
@@ -22,6 +23,7 @@ import termios
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "commands"))
 import native_screen  # noqa: E402
+import result_screen  # noqa: E402
 
 COPY = "/tmp/native-ab_12xyz/src/"
 RAW = "results/native-ci/raw/"
@@ -279,3 +281,70 @@ def test_steps_in_a_terminal(tmp_path, how):
     assert "3 of 16" in plain and "of 9" not in plain and "· Test\r\n · Later" in plain
     assert "✓ Build 16 of 16" in plain
     assert "✗ Test 1 failed" in plain if how == "end" else "✗ Test" in plain
+
+
+def full_terminal():
+    """A terminal that nobody reads, so full that it takes no more."""
+    ours, theirs = pty.openpty()
+    fcntl.ioctl(theirs, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 100, 0, 0))
+    os.set_blocking(theirs, False)
+    for _ in range(5):  # The kernel moves it on a moment later, and then there is room again.
+        with contextlib.suppress(BlockingIOError):
+            while True:
+                os.write(theirs, b".")
+        time.sleep(0.05)
+    os.set_blocking(theirs, True)
+    return ours, theirs
+
+
+def read_all(ours):
+    data = b""
+    with contextlib.suppress(OSError):  # The terminal has closed.
+        while select.select([ours], [], [], 10)[0]:
+            data += os.read(ours, 65536)
+    return data.decode()
+
+
+def test_a_terminal_that_nobody_reads_does_not_hold_up_the_job(tmp_path):
+    ours, theirs = full_terminal()
+    done = tmp_path / "done"
+    steps = STEPS + "Path(sys.argv[5]).write_text('the report')\ns.SCREEN.finish()\ns.out('THE RESULT')\n"
+    process = subprocess.Popen([sys.executable, "-c", steps, str(ROOT / "commands"), str(ROOT / "common"), str(tmp_path / "log"), "end", str(done)],
+                               stdout=theirs, stderr=theirs, env=os.environ | {"TERM": "xterm-256color", "PYTHONIOENCODING": "utf-8"})
+    os.close(theirs)
+    try:
+        end = time.monotonic() + 15
+        while not done.is_file() and time.monotonic() < end:
+            time.sleep(0.05)
+        assert done.is_file() and process.poll() is None
+        shown = read_all(ours)
+        assert process.wait(10) == 0
+    finally:
+        process.kill()
+        process.wait()
+        os.close(ours)
+    # Someone reads it again: the steps and the result are there, and the pictures in between are not.
+    assert shown.index("BUILD AND TEST") < shown.index("16 of 16") < shown.index("1 failed") < shown.index("THE RESULT")
+    assert shown.count("Preset debug") == 1 and "3 of 16" not in shown
+
+
+def test_a_long_step_is_drawn_less_often(monkeypatch):
+    clock, pictures = [1000.0], []
+    monkeypatch.setattr(result_screen.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(result_screen.ui, "size_known", lambda stream=None: True)
+    monkeypatch.setattr(result_screen.SCREEN, "draw", pictures.append, raising=False)
+    monkeypatch.setattr(result_screen, "out", lambda *_, **__: None)
+    progress = result_screen.Progress()
+    progress.begin("Build")
+    counts = []
+    for until in (60, 3600, 7200):
+        before = len(pictures)
+        while clock[0] < 1000 + until:
+            progress.draw()
+            clock[0] += 0.1
+        counts.append(len(pictures) - before)
+    assert 590 <= counts[0] <= 610 and 3000 <= counts[1] <= 3600 and 650 <= counts[2] <= 730
+    before = len(pictures)
+    progress.begin("Test")
+    progress.draw()
+    assert len(pictures) == before + 1
