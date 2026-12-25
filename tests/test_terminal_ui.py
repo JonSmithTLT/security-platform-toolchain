@@ -16,8 +16,8 @@ import fcntl
 import pty
 import termios
 
-SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
-START = f"import sys; sys.path.insert(0, {str(SCRIPTS)!r}); import terminal_ui as ui\n"
+COMMON = Path(__file__).resolve().parents[1] / "common"
+START = f"import sys; sys.path.insert(0, {str(COMMON)!r}); import terminal_ui as ui\n"
 PICK = START + ("items = [(f'Job {n}', '1 GB', f'Uses image {n}') for n in range(1, 8)]\n"
                 "print('can', ui.can_pick(7), flush=True)\n"
                 "print('answer', ui.pick(items, sys.argv[1]), flush=True)\n")

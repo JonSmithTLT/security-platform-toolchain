@@ -174,6 +174,8 @@ SPT_DOCUMENTS='$shared'
 SPT_GHIDRA_IMAGE='$image'
 SPT_GHIDRA_PORT='$port'
 SPT_GHIDRA_LOGIN='$login'
+SPT_GHIDRA_HEAP_MB='3584'
+SPT_GHIDRA_MEMORY_MB='7680'
 COMPOSE_PROFILES='ghidra'
 ENV
 # The network of the Ghidra Server publishes no ports.
@@ -194,6 +196,10 @@ if ! python3 -I "$root/tests/containers/check_shared_reader.py" --url "http://12
     "${compose[@]}" logs ghidra >&2
     exit 1
 fi
+# The memory that the setup gives it, which is not the default, reaches Java and the container.
+kept=$("${compose[@]}" ps --quiet ghidra)
+[[ $(docker inspect --format '{{.HostConfig.Memory}}' "$kept") == $((7680 << 20)) ]]
+grep -q -- '-Xmx3584m' < <(docker top "$kept" -eo pid,args)
 "${compose[@]}" down > "$work/compose.log" 2>&1
 
 echo "Comparing the same answers for an agent that starts its own reader"

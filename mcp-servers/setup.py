@@ -9,6 +9,7 @@ import os
 import re
 import secrets
 import shutil
+import stat
 import subprocess
 import sys
 import tomllib
@@ -30,6 +31,11 @@ SYSTEM = ("artifacts", "bin", "dev", "documents", "etc", "exports", "index", "li
 # The first line in each Codex table that this script writes, so that it never changes a table of yours.
 MARK = "# SPT's setup.py wrote this table and updates url and http_headers."
 TIMEOUT = 120
+# How much memory each server may use, in MiB: the setting, the default, and the smallest and largest value.
+MEMORY = {"source_memory_mb": ("SPT_SOURCE_MEMORY_MB", 8192, 2048, 1048576),
+          "search_memory_mb": ("SPT_SEARCH_MEMORY_MB", 3072, 1024, 1048576),
+          "ghidra_heap_mb": ("SPT_GHIDRA_HEAP_MB", 3072, 512, 32768)}
+GHIDRA_EXTRA_MB = 4096  # What the Ghidra container gets on top of Java's part.
 # The exit code when the servers run, but a client or its skills are not set up. scripts/first_run.py reads it.
 CLIENTS_FAILED = 3
 
@@ -138,10 +144,50 @@ def owner():
     return (0, 0) if "name=rootless" in options.stdout else (os.getuid(), os.getgid())
 
 
+def memory(home, args):
+    """The memory settings: from the options, else those of an earlier setup, else the defaults."""
+    try:
+        old = dict(re.findall(r"^(\w+)='(\d+)'$", (home / ".env").read_text(encoding="utf-8"), re.MULTILINE))
+    except FileNotFoundError:
+        old = {}
+    settings = {}
+    for option, (name, default, least, most) in MEMORY.items():
+        given = getattr(args, option)
+        settings[name] = int(old.get(name, default)) if given is None else given
+        if not least <= settings[name] <= most:
+            raise Failure(f"--{option.replace('_', '-')} must be from {least} to {most}, not {settings[name]}.")
+    return settings | {"SPT_GHIDRA_MEMORY_MB": settings["SPT_GHIDRA_HEAP_MB"] + GHIDRA_EXTRA_MB}
+
+
+def close(path):
+    """Take a file with the token away from other users, and return whether they may have read it.
+
+    The setup makes it private, so this is for one that was opened later. It never stops a setup, and leaves alone what a
+    server may need: a file or link of somebody else, and any file when Docker gives containers other user numbers."""
+    try:
+        if os.name != "posix":
+            return False
+        found = path.lstat()
+        if not stat.S_ISREG(found.st_mode) or found.st_uid != os.getuid() or not found.st_mode & 0o077:
+            return False
+        options = subprocess.run(["docker", "info", "--format", "{{.SecurityOptions}}"], capture_output=True, text=True)
+        if options.returncode or "name=userns" in options.stdout:
+            return False
+        # Others also need to get through every folder above it.
+        folders = [folder.stat().st_mode for folder in path.resolve().parents]
+        could = found.st_mode & 0o044 and all(mode & 0o011 for mode in folders)
+        path.chmod(0o600)
+        # A Windows drive in WSL can ignore this. Then there is nothing to report as closed.
+        return bool(could and not path.lstat().st_mode & 0o077)
+    except OSError:
+        return False
+
+
 def configure(home, args):
     """Write the token and the settings. Everything that can be wrong is checked before anything is written."""
     folder = projects_folder(args.projects)
     ghidra = args.ghidra
+    limits = memory(home, args)
     uid, gid = owner()
     exports, documents = own_folder(args.exports, "exports"), own_folder(args.documents, "documents")
     compose = (HERE / "compose.yml").read_text(encoding="utf-8")
@@ -149,6 +195,11 @@ def configure(home, args):
     # Docker would make a missing folder as root.
     (home / "index").mkdir(mode=0o700, exist_ok=True)
     path = home / "token"
+    if any([close(file) for file in (path, home / "headers.json")]) and not args.new_token:
+        print("Other users of this machine may have been able to read SPT's token until now. The setup closed the file, so a "
+              "program of another user cannot read it any more. The token itself still works. If somebody could have a copy, "
+              "run mcp-servers/setup.py with all the options of this setup and --new-token. Clients on Windows then need the "
+              "new token too.")
     if args.new_token or not path.exists():
         write(path, secrets.token_urlsafe(32) + "\n")
     token = path.read_text(encoding="utf-8").strip()
@@ -162,7 +213,7 @@ def configure(home, args):
         "SPT_MCP_IMAGE": args.image, "SPT_SOURCE_PORT": args.source_port,
         "SPT_EXPORTS": exports, "SPT_DOCUMENTS": documents, "SPT_SEARCH_PORT": args.search_port,
         "SPT_GHIDRA_IMAGE": args.ghidra_image or "none", "SPT_GHIDRA_PORT": args.ghidra_port,
-        "SPT_GHIDRA_LOGIN": ghidra or "none", "COMPOSE_PROFILES": "ghidra" if ghidra else ""}
+        "SPT_GHIDRA_LOGIN": ghidra or "none", "COMPOSE_PROFILES": "ghidra" if ghidra else "", **limits}
     # Single quotes: Compose takes the value as it is, without looking for variables.
     write(home / ".env", "".join(f"{name}='{value}'\n" for name, value in settings.items()))
     write(home / "compose.yml", compose)
@@ -186,7 +237,8 @@ def start(home, images, ghidra=False):
                 raise Failure(f"There is no image {image} on this machine. Build it, load it from a bundle, or name the one that "
                               f"you have with {option}.")
         raise Failure("The servers did not start. Docker's message is above. If a port is in use, for example by "
-                      "another person's servers, choose others with --source-port, --search-port or --ghidra-port. If "
+                      "another person's servers, choose others: python3.12 mcp-servers/setup.py --projects FOLDER with "
+                      "--source-port, --search-port or --ghidra-port. The guided setup keeps them after that. If "
                       "a server ended at once, the image can be older than this checkout: build it again.")
 
 
@@ -387,6 +439,14 @@ def main(argv=None):
                         "server.json, password and ca.crt from there")
     parser.add_argument("--ghidra-image", metavar="TAG", help="image of the Ghidra reader, for --ghidra")
     parser.add_argument("--ghidra-port", type=int, default=SERVERS["spt-ghidra"][1], help="default: %(default)s")
+    for option, help_text in (
+            ("source_memory_mb", "most memory of spt-source in MiB. Raise it if a trace of a very large project says TRACE_LIMIT"),
+            ("search_memory_mb", "most memory of spt-search in MiB. Raise it if it ends while it indexes a very large export"),
+            ("ghidra_heap_mb", f"memory of Java in spt-ghidra in MiB. The container gets {GHIDRA_EXTRA_MB} more. Raise it for "
+                               "large programs")):
+        _, default, least, most = MEMORY[option]
+        parser.add_argument(f"--{option.replace('_', '-')}", type=int, metavar="MB",
+                            help=f"{help_text}. {least} to {most}, default: the value of the last setup, at first {default}")
     parser.add_argument("--home", type=Path, default=Path.home() / ".config" / "spt-mcp",
                         help="folder for the token and settings, default: %(default)s")
     parser.add_argument("--new-token", action="store_true", help="replace the token")
@@ -399,6 +459,7 @@ def main(argv=None):
         if not shutil.which("docker"):
             raise Failure("Docker is not installed, or not on your PATH.")
         projects_folder(args.projects)
+        memory(home, args)   # A wrong value is refused before anyone types a password.
         folder, args.checked = args.ghidra, None
         args.ghidra = ghidra_storage(args) if args.ghidra else None
         if args.ghidra and args.checked is not None:
@@ -418,7 +479,8 @@ def main(argv=None):
             # Only now, when no server reads the folder any more.
             if (plain[0] / "password").is_file():
                 ghidra_login.offer_to_delete(*plain)
-            if plain[1] == ghidra_login.changed(plain[0]) or not (plain[0] / "password").is_file():
+            if (plain[1] == ghidra_login.changed(plain[0]) and not ghidra_login.served_from(plain[0])
+                    or not (plain[0] / "password").is_file()):
                 (home / "old-login.json").unlink(missing_ok=True)
         if args.no_clients:
             print(f"Clients were not changed. They send the header in {home / 'headers.json'}.")

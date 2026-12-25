@@ -16,7 +16,7 @@ import pytest
 from jsonschema import Draft7Validator
 
 from commands import source_http, source_search
-from containers import source_sample as sample
+from containers import every_tool, source_sample as sample
 from containers.every_tool import lines
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -26,6 +26,7 @@ ROOT = Path(__file__).resolve().parents[1]
 def projects(tmp_path_factory):
     root = tmp_path_factory.mktemp("projects")
     commits = sample.history(root)
+    commits.append(sample.large(root / "original"))
     (root / "original").rename(root / "meter")
     shutil.copytree(root / "meter", root / "my project")
     sample.git(root / "meter", "worktree", "add", "-q", "--detach", str(root / "old"), commits[0])
@@ -38,7 +39,7 @@ def projects(tmp_path_factory):
 
 
 def test_list_names_every_checkout_or_says_why_not(projects):
-    root, (first, second) = projects
+    root, (first, second, _) = projects
     reply = source_http.list_repositories(root)
     Draft7Validator.check_schema(source_http.LIST_OUTPUT)
     Draft7Validator(source_http.LIST_OUTPUT).validate(reply)
@@ -52,7 +53,7 @@ def test_list_names_every_checkout_or_says_why_not(projects):
 
 
 def test_slow_and_dangling_checkouts_are_named_and_do_not_hold_up_the_rest(projects, tmp_path, monkeypatch):
-    root, (_, commit) = projects
+    root, (_, commit, _) = projects
     shutil.copytree(root / "meter", tmp_path / "zz")
     (tmp_path / "away").symlink_to("/nowhere/else")
     # A link that cannot be followed at all, like one into a folder of another user.
@@ -112,7 +113,7 @@ def test_a_missing_projects_folder_is_an_error_and_not_an_empty_list(tmp_path):
 
 
 def test_search_uses_the_commit_checked_out_now(projects, tmp_path):
-    root, (first, second) = projects
+    root, (first, second, _) = projects
     shutil.copytree(root / "meter", tmp_path / "meter")
     query = {"repository": "meter", "query": "return scale_reading(x);"}
     nothing = True, f"[meter at {second}. No line matches.]"
@@ -178,7 +179,7 @@ def test_a_trace_needs_a_repository(projects):
 
 
 def test_trace_uses_the_commit_checked_out_now(projects, tmp_path):
-    root, (first, second) = projects
+    root, (first, second, _) = projects
     shutil.copytree(root / "meter", tmp_path / "meter")
     query = {"repository": "meter", "function": "meter_report@src/meter.c"}
     Draft7Validator.check_schema(source_http.TRACE_INPUT)
@@ -242,7 +243,7 @@ def test_several_clients_over_http(projects, tmp_path):
     from mcp import ClientSession
     from mcp.client.streamable_http import streamablehttp_client
 
-    root, (_, commit) = projects
+    root, (_, commit, _) = projects
     token = tmp_path / "token"
     token.write_text("t" * 43)
     with socket.socket() as probe:
@@ -253,7 +254,10 @@ def test_several_clients_over_http(projects, tmp_path):
                                stderr=subprocess.PIPE, text=True)
     query = {"repository": "meter", "query": "meter_report"}
 
-    async def client():
+    async def found(session, arguments):
+        return lines(await session.call_tool("search_source", arguments))
+
+    async def client(whole=False):
         async with streamablehttp_client(f"http://127.0.0.1:{port}/mcp", headers={
                 "Authorization": f"Bearer {'t' * 43}"}) as (rx, tx, _), ClientSession(rx, tx) as session:
             await session.initialize()
@@ -263,12 +267,14 @@ def test_several_clients_over_http(projects, tmp_path):
             assert [row["repository"] for row in listed.structuredContent["repositories"]] == ["meter", "old"]
             traced = await session.call_tool("trace_source", {"repository": "meter", "function": "meter_report@src/meter.c"})
             assert traced.structuredContent["status"] == "ok" and not traced.isError
+            if whole:
+                await every_tool.large(lambda **arguments: found(session, arguments), projects[1][2])
             bad = await session.call_tool("search_source", {"repository": "nope", "query": "x"})
             assert bad.isError and bad.content[0].text.startswith("REPOSITORY_UNAVAILABLE: ")
             return await asyncio.gather(*[session.call_tool("search_source", query) for _ in range(4)])
 
     async def main():
-        return await asyncio.wait_for(asyncio.gather(*[client() for _ in range(3)]), 40)
+        return await asyncio.wait_for(asyncio.gather(client(True), client(), client()), 40)
 
     try:
         end = time.monotonic() + 20
@@ -321,7 +327,7 @@ def test_an_answer_that_is_cut_off_does_not_block_the_next_trace(tracer, monkeyp
 
 
 def test_a_late_answer_is_never_about_an_older_commit(projects, tmp_path, monkeypatch):
-    root, (first, second) = projects
+    root, (first, second, _) = projects
     shutil.copytree(root / "meter", tmp_path / "meter")
     sample.git(tmp_path / "meter", "checkout", "-q", first)
     tracer = source_http.Tracer(tmp_path)
@@ -360,6 +366,160 @@ def test_a_trace_that_takes_long_goes_on_and_the_next_call_gets_it(tracer, monke
     assert tracer(TRACE)["error"]["code"] == "TRACE_LIMIT"
     monkeypatch.setattr(source_http, "TRACE_WAIT", 20)
     assert tracer(TRACE)["status"] == "ok" and child.wait(5) == -signal.SIGKILL
+
+
+SLOW = """
+import os, signal, sys, time
+from commands import source_http
+source_http.SLICE = 0.2
+source_http.source_trace.SECONDS = 1.5
+parts, starts = {}, {}
+
+def error(code):
+    return source_http._error(code, source_http.source_trace)
+
+def search(root, arguments, tool):
+    name = arguments["repository"]
+    if arguments.get("name") == "wrong":
+        return error("INVALID_REQUEST")
+    if name == "small":
+        return {"status": "ok", "result": {"parts": parts, "starts": starts}, "error": None}
+    if name == "waits" and "large" in parts and parts["large"] < 8:
+        return error("TRACE_NOT_READY")
+    time.sleep(source_http.source_trace.SECONDS)
+    parts[name] = parts.get(name, 0) + 1
+    if parts[name] == 1:
+        starts[name] = starts.get(name, 0) + 1
+    if parts[name] < 8:
+        return error("TRACE_NOT_READY")
+    if name == "killed":
+        os.kill(os.getpid(), signal.SIGKILL)
+    if name == "failed":
+        del parts[name]
+        return error("TRACE_LIMIT")
+    return {"status": "ok", "result": {"parts": parts[name]}, "error": None}
+
+source_http.search = search
+source_http.answer_traces(None)
+"""
+
+
+@pytest.fixture
+def slow(tmp_path):
+    """A tracer whose process needs eight parts for every project but one."""
+    made = source_http.Tracer(tmp_path)
+    made._command = [sys.executable, "-c", SLOW]
+
+    def ask(name, /, **more):
+        reply = made({"repository": name, **more})
+        return reply["status"] if reply["error"] is None else reply["error"]["code"]
+
+    made.ask = ask
+    yield made
+    made.close()
+
+
+def parts(tracer):
+    return tracer({"repository": "small"})["result"]["parts"]
+
+
+def test_a_large_project_goes_on_between_questions_and_holds_up_no_other(slow):
+    assert slow.ask("large") == "TRACE_NOT_READY"
+    began = time.monotonic()
+    seen = [parts(slow)["large"]]
+    assert time.monotonic() - began < 1.4       # it waited for a short part, not for one as long as a question gets
+    while seen[-1] < 8 and len(seen) < 200:
+        time.sleep(0.1)
+        seen.append(parts(slow)["large"])
+    # Every question about the small one is answered after one short part of the large one, not when that is finished.
+    assert seen[-1] == 8 and max(after - before for before, after in zip(seen, seen[1:])) <= 4 and len(seen) > 2, seen
+    assert slow.ask("large") == "ok"
+
+
+def test_a_wrong_question_does_not_stop_the_work(slow):
+    assert slow.ask("large") == "TRACE_NOT_READY" and slow.ask("large", name="wrong") == "INVALID_REQUEST"
+    for _ in range(100):
+        if parts(slow)["large"] == 8:
+            break
+        time.sleep(0.1)
+    assert parts(slow)["large"] == 8
+
+
+def test_a_project_that_waits_for_room_lets_the_other_one_finish(slow):
+    assert slow.ask("large") == "TRACE_NOT_READY" and slow.ask("waits") == "TRACE_NOT_READY"
+    for _ in range(300):
+        if parts(slow).get("waits") == 8:
+            break
+        time.sleep(0.1)
+    assert parts(slow) == {"large": 8, "waits": 8}
+
+
+@pytest.mark.parametrize("between", ["", "before", "after"])
+@pytest.mark.parametrize("name", ["failed", "killed"])
+def test_a_trace_that_fails_when_nobody_waits_is_not_started_again_without_a_word(slow, name, between):
+    assert slow.ask(name) == "TRACE_NOT_READY"
+    child = slow._child
+    if between == "before":
+        assert slow.ask("small") == "ok"
+    if name == "killed":
+        child.wait(20)
+    else:
+        time.sleep(4)
+    if between == "after":
+        assert slow.ask("small") == "ok"
+    assert slow.ask(name) == "TRACE_LIMIT"
+    assert slow.ask(name) == "TRACE_NOT_READY"      # told once, and then tried again
+
+
+def test_a_wrong_question_before_the_end_of_the_process_hides_nothing(slow):
+    assert slow.ask("killed") == "TRACE_NOT_READY"
+    child = slow._child
+    assert slow.ask("killed", name="wrong") == "INVALID_REQUEST"
+    child.wait(20)
+    assert slow.ask("killed") == "TRACE_LIMIT"
+
+
+def test_a_step_that_never_ends_is_told_to_its_own_project(slow, monkeypatch):
+    monkeypatch.setattr(source_http, "TRACE_WAIT", 0.3)
+    monkeypatch.setattr(source_http, "TRACE_SECONDS", 0.1)
+    assert slow.ask("large") == "TRACE_NOT_READY"
+    monkeypatch.setattr(source_http, "TRACE_WAIT", 0.31)
+    os.kill(slow._child.pid, signal.SIGSTOP)
+    slow.ask("small")               # stops the process, and starts another one
+    monkeypatch.setattr(source_http, "TRACE_WAIT", 20)
+    assert slow.ask("large") == "TRACE_LIMIT" and slow.ask("small") == "ok"
+
+
+@pytest.mark.parametrize("between", [False, True])
+def test_a_late_error_reaches_the_project_it_is_about(slow, monkeypatch, between):
+    slow._command = [sys.executable, "-c", SLOW.replace("< 8", "< 0")]
+    monkeypatch.setattr(source_http, "TRACE_WAIT", 0.5)
+    assert slow.ask("failed") == "TRACE_NOT_READY"
+    monkeypatch.setattr(source_http, "TRACE_WAIT", 20)
+    if between:
+        assert slow.ask("small") == "ok"
+    began = time.monotonic()
+    assert slow.ask("failed") == "TRACE_LIMIT"
+    # That was the first answer, and the work did not start again for it.
+    assert time.monotonic() - began < (1 if between else 2)
+    assert slow({"repository": "small"})["result"]["starts"] == {"failed": 1}
+
+
+def test_an_old_failure_and_one_about_a_question_are_not_kept(monkeypatch):
+    kept, limit = source_http.Failures(), source_http._error("TRACE_LIMIT", source_http.source_trace)
+    kept.add("a", limit)
+    assert kept.take("b") is None and kept.take("a") is limit and kept.take("a") is None
+    kept.add("a", source_http._error("COMMIT_UNAVAILABLE", source_http.source_trace))
+    assert kept.take("a") is None
+    monkeypatch.setattr(source_http.Failures, "KEPT", 0)
+    kept.add("a", limit)
+    assert kept.take("a") is None
+
+
+def test_too_much_code_to_trace_names_directories_here_too(projects, monkeypatch):
+    monkeypatch.setattr(source_http.source_trace, "MAX_BYTES", 100)
+    error = source_http.search(projects[0], TRACE, source_http.source_mcp.TRACE)["error"]
+    assert error["code"] == "TRACE_LIMIT" and "Set path to the directory that matters" in error["message"], error
 
 
 def test_a_slow_start_of_a_trace_says_to_ask_again(projects, monkeypatch):

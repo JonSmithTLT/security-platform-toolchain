@@ -10,7 +10,7 @@ its longer guides are in `docs/tasks/`.
 |---|---|
 | [`images/`](../../images/) | One folder for each image, named after it, with its recipe. [The pages](../images/README.md) say what each one does |
 | [`commands/`](../../commands/README.md) | The programs in the images: native checks, fuzzing, the Ghidra reader, the search servers. `file_jobs/` needs no image |
-| [`common/`](../../common/) | What several images copy: the entrypoint, log helpers, the report and manifest writers |
+| [`common/`](../../common/) | What several images copy: the entrypoint, log helpers, the report and manifest writers, and the look of a terminal |
 | [`schemas/`](../../schemas/) | JSON Schemas of the results |
 | [`mcp-servers/`](../../mcp-servers/README.md) | Setup and Compose file of the [always-running servers](../tasks/mcp-servers.md) for agents |
 | [`agents/`](../../agents/), [`skills/`](../../skills/) | Agents and skills for Claude Code and Codex |

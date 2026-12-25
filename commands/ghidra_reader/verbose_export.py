@@ -12,6 +12,7 @@ preparation, the heartbeat, the time limits and the final manifest.
 
 from __future__ import annotations
 
+import errno
 import fcntl
 import hashlib
 import json
@@ -31,6 +32,8 @@ from functools import partial
 from pathlib import Path
 
 from jsonschema import Draft7Validator
+
+from commands import spt_settings
 
 from . import config as server_config
 from . import global_access, local_batch, local_mcp, local_project, pointer_access, profile, routes, runtime
@@ -57,16 +60,20 @@ PROJECT = "project"
 PROJECT_NAME = "spt-verbose"
 # Checkpoint states before the script has written its first checkpoint. They never list parts.
 BEFORE_EXPORT = ("analysis", "analyzed")
-# A large program can take days. The defaults only end a run that nobody looks after any more.
+# A large program can take days, so by default (0) nothing ends an export.
 DAY = 24 * 3600
-DEFAULT_TOTAL_SECONDS = DEFAULT_ANALYSIS_SECONDS = 14 * DAY
+DEFAULT_TOTAL_SECONDS = DEFAULT_ANALYSIS_SECONDS = 0
 MAX_TOTAL_SECONDS = MAX_ANALYSIS_SECONDS = 365 * DAY
 DEFAULT_FUNCTION_SECONDS = 120.0
-# Import and saving are not covered by --analysis-seconds; this bounds them.
+# The largest time that a Java long holds.
+NEVER_MS = 2 ** 63 - 1
+# What the script says about the analysis of this launch, in the scratch folder.
+ANALYSIS_STATUS, ANALYSIS_STEP = "analysis-status.txt", "analysis-step.json"
+# Import and saving are not covered by --analysis-timeout; this bounds them.
 ANALYSIS_GRACE_SECONDS = 3600
 # A copy from a server can take as long as it needs, but Ghidra gives no error when the server stops answering.
 COPY_STALL_SECONDS = 3600
-MIN_HEAP_MB, MAX_HEAP_MB = 512, 131072
+MIN_HEAP_MB, MAX_HEAP_MB = local_batch.MIN_HEAP_MB, local_batch.MAX_HEAP_MB
 # What SptServerCopy.java can refuse, and what to tell the caller.
 REFUSED = {
     "CERTIFICATE_NOT_TRUSTED": "the server's certificate is not trusted, or it is not for this host name; "
@@ -108,7 +115,8 @@ def require(condition, code, message):
         raise ExportError(code, message)
 
 
-def arguments(commands) -> None:
+def arguments(commands) -> spt_settings.Section:
+    """Add the command. Return its settings, which spt.toml can have too."""
     export = commands.add_parser(
         "export-verbose",
         help="experimental: verbose, resumable JSON Lines export of one local binary or saved server program",
@@ -123,23 +131,25 @@ def arguments(commands) -> None:
                         help="continue an interrupted export in --output from its last checkpoint")
     export.add_argument("--kinds", default="all",
                         help="comma list of functions, data-types, strings, globals, memory, or all (default)")
-    export.add_argument("--function-seconds", type=float, default=DEFAULT_FUNCTION_SECONDS,
-                        help="time limit for one item, 1-86400 (default 120)")
-    export.add_argument("--total-seconds", type=int, default=DEFAULT_TOTAL_SECONDS,
-                        help=f"time limit for the export step of this run, 60-{MAX_TOTAL_SECONDS} "
-                             f"(default {DEFAULT_TOTAL_SECONDS}, {span(DEFAULT_TOTAL_SECONDS)}); --resume goes on after it")
+    export.add_argument("--function-timeout", "--function-seconds", dest="function_seconds", metavar="TIME",
+                        type=spt_settings.exact_seconds, default=DEFAULT_FUNCTION_SECONDS,
+                        help="time limit for one item, such as 90s or 1h, 1s to 1d (default 2m)")
+    export.add_argument("--timeout", "--total-seconds", dest="total_seconds", metavar="TIME",
+                        type=spt_settings.seconds, default=DEFAULT_TOTAL_SECONDS,
+                        help="time limit for the export step of this run, such as 12h or 30d, 1m to 365d, "
+                             "or 0 for no limit (default 0); --resume goes on after it")
     export.add_argument("--checkpoint-every", type=int, default=100,
                         help="write a checkpoint after this many items, 1-1000000 (default 100)")
-    export.add_argument("--heartbeat-seconds", type=int, default=30,
-                        help="heartbeat interval, 1-3600 (default 30)")
+    export.add_argument("--heartbeat-interval", "--heartbeat-seconds", dest="heartbeat_seconds", metavar="TIME",
+                        type=spt_settings.seconds, default=30, help="heartbeat interval, 1s to 1h (default 30s)")
     export.add_argument("--part-mib", type=int, default=64,
                         help="start a new part file after this many MiB, 1-4096 (default 64)")
-    export.add_argument("--analysis-seconds", type=int, default=DEFAULT_ANALYSIS_SECONDS,
-                        help=f"time limit for Ghidra's analysis, 10-{MAX_ANALYSIS_SECONDS} "
-                             f"(default {DEFAULT_ANALYSIS_SECONDS}, {span(DEFAULT_ANALYSIS_SECONDS)}); at the limit "
-                             "the export goes on with what Ghidra has found")
-    export.add_argument("--max-file-mib", type=int, default=128, help="maximum binary size in MiB (1-1024)")
-    export.add_argument("--max-cpu", type=int, default=2, help="Ghidra max CPU count (1-16)")
+    export.add_argument("--analysis-timeout", "--analysis-seconds", dest="analysis_seconds", metavar="TIME",
+                        type=spt_settings.seconds, default=DEFAULT_ANALYSIS_SECONDS,
+                        help="time limit for Ghidra's analysis, such as 12h or 30d, 10s to 365d, or 0 for no "
+                             "limit (default 0); at the limit the export goes on with what Ghidra has found")
+    export.add_argument("--max-file-mib", type=int, default=128, help="maximum binary size in MiB (1-1024, default 128)")
+    export.add_argument("--max-cpu", type=int, default=2, help="Ghidra max CPU count (1-16, default 2)")
     export.add_argument("--heap-mb", type=int,
                         help=f"JVM max heap in MiB, {MIN_HEAP_MB}-{MAX_HEAP_MB} "
                              "(default half of the container's memory, "
@@ -150,6 +160,15 @@ def arguments(commands) -> None:
     export.add_argument("--scratch-dir", type=Path, default=Path("/tmp"), help="local scratch directory")
     export.add_argument("--stall-function", default=None,
                         help="testing only: hold this function until its time limit to check the timeout path")
+    spt_settings.add_option(export)
+    return spt_settings.Section("ghidra-export", export, (
+        "analysis-timeout", "timeout", "function-timeout", "heap-mb", "max-cpu", "max-file-mib", "checkpoint-every",
+        "heartbeat-interval", "part-mib"), {"heap-mb": "8192"})
+
+
+def settings_folder(args) -> Path:
+    """Where spt.toml is: next to the program, or for a saved program next to the export."""
+    return (args.file if args.file is not None else args.output).parent
 
 
 def parse_kinds(text: str) -> tuple[str, ...]:
@@ -165,15 +184,17 @@ def parse_kinds(text: str) -> tuple[str, ...]:
 
 def check_options(args) -> tuple[str, ...]:
     ranges = [
-        ("--function-seconds", args.function_seconds, 1, 86400),
-        ("--total-seconds", args.total_seconds, 60, MAX_TOTAL_SECONDS),
+        ("--function-timeout", args.function_seconds, 1, 86400),
         ("--checkpoint-every", args.checkpoint_every, 1, 1_000_000),
-        ("--heartbeat-seconds", args.heartbeat_seconds, 1, 3600),
+        ("--heartbeat-interval", args.heartbeat_seconds, 1, 3600),
         ("--part-mib", args.part_mib, 1, 4096),
-        ("--analysis-seconds", args.analysis_seconds, 10, MAX_ANALYSIS_SECONDS),
         ("--max-file-mib", args.max_file_mib, 1, 1024),
         ("--max-cpu", args.max_cpu, 1, 16),
     ]
+    for name, value, low, high in (("--timeout", args.total_seconds, 60, MAX_TOTAL_SECONDS),
+                                   ("--analysis-timeout", args.analysis_seconds, 10, MAX_ANALYSIS_SECONDS)):
+        require(value == 0 or low <= value <= high, "INVALID_ARGUMENT",
+                f"{name} must be 0 for no limit, or between {low} and {high}")
     if args.heap_mb is not None:
         ranges.append(("--heap-mb", args.heap_mb, MIN_HEAP_MB, MAX_HEAP_MB))
     for name, value, low, high in ranges:
@@ -260,7 +281,7 @@ def _validator(path: Path, definition: str | None = None) -> Draft7Validator:
     return Draft7Validator(schema)
 
 
-def _now() -> str:
+def now_text() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
@@ -384,7 +405,7 @@ def write_early_checkpoint(output: Path, *, expected: dict, kinds, state: str, s
         "runs": runs,
         "program": None,
         "analysis": analysis,
-        "updated": _now(),
+        "updated": now_text(),
     }
     _replace(output / "checkpoint.json", canonical(data) + b"\n")
 
@@ -483,6 +504,9 @@ def shown(name: str) -> str:
     return escape(name).replace("\n", " ").replace("\t", " ")
 
 
+NO_LIMIT = "There is no time limit."
+
+
 class Screen:
     """Tells the person who waits what the export does: a line for each phase, then one now and then."""
 
@@ -495,15 +519,17 @@ class Screen:
             "copy": f"Copying revision {args.revision} of {what} from the Ghidra Server.",
             "analysis": f"Ghidra reads {what}." if args.no_analysis else
                         f"Ghidra analyzes {what} with up to {args.heap_mb or local_batch.default_heap_mb()} MiB of "
-                        "memory (--heap-mb). A large program can take hours or days, and a stop or too little memory "
-                        "in this part loses its work. "
-                        f"After {span(args.analysis_seconds)} (--analysis-seconds) the export goes on with "
-                        "what Ghidra has found by then.",
+                        "memory (--heap-mb). A large program can take hours or days, and a stop "
+                        "in this part loses its work. " + (
+                            f"After {span(args.analysis_seconds)} (--analysis-timeout) the export goes on with "
+                            "what Ghidra has found by then." if args.analysis_seconds else NO_LIMIT),
             "export": "Exporting. You can stop with Ctrl+C and go on later with the same command and --resume. "
-                      f"After {span(args.total_seconds)} (--total-seconds) it stops in the same way.",
+                      + (f"After {span(args.total_seconds)} (--timeout) it stops in the same way." if args.total_seconds
+                         else NO_LIMIT),
             "checking": "Checking every record.",
         }
         self.phase, self.began, self.next = None, 0.0, 0.0
+        self.parts, self.waits = 3, False
 
     def show(self, beat: dict) -> None:
         phase, elapsed = beat["phase"], beat["elapsed_seconds"]
@@ -511,12 +537,30 @@ class Screen:
             return
         if phase != self.phase:
             self.phase, self.began, self.next = phase, elapsed, elapsed + self.SECONDS
-            say(f"Part {PARTS[phase]} of 3. {self.starts[phase]}")
-        elif elapsed >= self.next:
+            say((f"Part {PARTS[phase]} of {self.parts}. " if self.parts > 1 else "") + self.starts[phase])
+            self.waits = False
+        elif elapsed >= self.next or (beat["step"]["name"] == "room") != self.waits:
+            self.waits = beat["step"]["name"] == "room"
             # More often at first, when it can look as if nothing happens.
             waited = elapsed - self.began
             self.next = elapsed + (self.SECONDS if waited < 60 else 30 if waited < 3600 else 300)
             say(f"  {clock(elapsed)}  {beat['step']['text']}")
+
+
+class BatchScreen(Screen):
+    """The same for analyze and run-script, which have one part."""
+
+    def __init__(self, args):
+        what = shown(args.file.name)
+        work = "analyzes it" if args.task == "analyze" else f"analyzes it and runs {shown(args.post_script)}"
+        limit = f"After {span(args.timeout_seconds)} (--timeout) Ghidra stops the analysis and keeps what it has." \
+            if args.timeout_seconds else NO_LIMIT
+        self.starts = {"analysis": f"Ghidra reads {what}." if args.no_analysis else
+                       f"Ghidra reads {what} and {work}, with up to {args.heap_mb or local_batch.default_heap_mb()} MiB of memory "
+                       f"(--heap-mb). A large program can take hours or days. {limit} "
+                       f"To stop, press Ctrl+C. That loses the work."}
+        self.phase, self.began, self.next = None, 0.0, 0.0
+        self.parts, self.waits = 1, False
 
 
 # Set while stderr is a terminal. None: a program may read stderr, so the progress goes there as JSON lines.
@@ -526,7 +570,7 @@ PARTS = {"copy": 1, "analysis": 1, "export": 2, "checking": 3}
 # What each step does, for a person. A step with a count or a name of its own gets a longer text, see Watch.
 STEPS = {
     "import": "Ghidra starts and reads the file", "analyze": "Ghidra analyzes the program", "save": "Ghidra saves the program",
-    "connect": "Ghidra starts and connects to the server", "copy": "copying the program",
+    "room": "waiting for room on the disk", "script": "Ghidra runs the scripts", "connect": "Ghidra starts and connects to the server", "copy": "copying the program",
     "open": "Ghidra opens the saved program and looks for functions that its analysis left out",
     "list": "listing what the program has", "records": "writing the records", "close": "closing the program",
     "check": "checking the records", "global_access": "finding the uses of global fields",
@@ -544,10 +588,12 @@ def _count(value) -> int | None:
 class Watch:
     """Knows how far this run is, and tells it: in heartbeat.json for programs, and in lines for a person."""
 
-    def __init__(self, output: Path, *, run_started: str = "", started: float = 0.0, limits: dict | None = None):
-        self.output, self.run_started, self.started = output, run_started, started
+    def __init__(self, output: Path | None, *, run_started: str = "", started: float = 0.0, limits: dict | None = None,
+                 parts: int = 3):
+        # Without an output directory there is no heartbeat.json.
+        self.output, self.run_started, self.started, self.parts = output, run_started, started, parts
         # The time limit of each phase that has one.
-        self.limits = limits or {}
+        self.limits = {phase: seconds or None for phase, seconds in (limits or {}).items()}
         # Where the script of the launch at hand says which step it is at.
         self.live: Path | None = None
         self.phase, self.phase_began, self.step, self.step_began = None, 0.0, None, 0.0
@@ -560,12 +606,12 @@ class Watch:
 
     def beat(self, phase: str, *, progress=None, step: dict | None = None) -> dict:
         """Write one heartbeat. `progress` and `step` replace what the script says."""
-        if progress is None and phase not in ("analysis", "copy"):
+        if progress is None and self.output is not None and phase not in ("analysis", "copy"):
             progress = _read_json(self.output / ".progress.json")
         beat = {
             "format": HEARTBEAT_FORMAT,
             "phase": phase,
-            "updated": _now(),
+            "updated": now_text(),
             "run_started": self.run_started,
             "elapsed_seconds": int(time.monotonic() - self.started),
             "progress": progress,
@@ -576,7 +622,8 @@ class Watch:
             beat["step"] = self._step(phase, progress, step)
         # A full disk, or a reader of stderr that has gone, must not end a run of days either.
         with suppress(OSError):
-            _replace(self.output / "heartbeat.json", canonical(beat) + b"\n")
+            if self.output is not None:
+                _replace(self.output / "heartbeat.json", canonical(beat) + b"\n")
         if SCREEN is not None:
             with suppress(AttributeError, KeyError, TypeError, ValueError):
                 SCREEN.show(beat)
@@ -608,7 +655,7 @@ class Watch:
         functions = _count(seen.get("functions"))
         seconds = int(now - self.step_began)
         return {
-            "part": PARTS[phase], "parts": 3, "name": name, "detail": detail,
+            "part": PARTS[phase], "parts": self.parts, "name": name, "detail": detail,
             "done": done, "total": total, "percent": percent, "functions_found": functions,
             "step_seconds": seconds, "part_seconds": int(now - self.phase_began),
             "part_limit_seconds": self.limits.get(phase),
@@ -641,6 +688,9 @@ class Watch:
                 if progress.get(key):
                     parts.append(f"{progress[key]:,} {word} in this run")
             return ", ".join(parts)
+        if name == "room" and detail:
+            return (f"the disk with the Ghidra project is too full to save the analysis: that needs {shown(detail)}. "
+                    "Make room, and it goes on by itself")
         if name == "analyze" and detail:
             # Ghidra decides on the way which steps follow, so there is no percentage of the whole analysis.
             parts = [f"analysis step {shown(detail)}{share}"]
@@ -688,9 +738,13 @@ def summary(result: dict) -> str:
     if result["decompile_errors"]:
         lines.append(f"Functions without decompiled C: {result['decompile_errors']:,}. Their instructions are in the export.")
     if result["analysis_timed_out"]:
-        limit = manifest["identity"]["analysis_seconds"]
-        lines.append(f"Ghidra's analysis was cut after {span(limit)}, so functions and types can be missing. "
-                     "For all of it, start a new export with a higher --analysis-seconds.")
+        if manifest["analysis"].get("cut_by") == "memory":
+            lines.append("Ghidra's analysis was cut because Java had almost no memory left, so functions and types can be "
+                         "missing. For all of it, start a new export with a higher --heap-mb, on a machine that has it.")
+        else:
+            limit = manifest["identity"]["analysis_seconds"]
+            lines.append(f"Ghidra's analysis was cut after {span(limit)}, so functions and types can be missing. "
+                         "For all of it, start a new export with a higher --analysis-timeout.")
     for failed in manifest["derived_errors"]:
         lines.append(f"Missing: {NAMES.get(failed['kind'], 'the functions that Ghidra leaves out')}, because that step failed.")
     lines.append(f"The export is in {escape(str(output))}. Its manifest.json has these numbers, every item that failed and the checksums.")
@@ -799,7 +853,7 @@ def finalize(output: Path, *, expected: dict, options: dict, program: dict, beat
     manifest = {
         "format": FORMAT,
         "state": "complete",
-        "created": _now(),
+        "created": now_text(),
         "program": {**data["program"], "file_name": program["name"], "size": program["size"],
                     # Of a server program, only what Ghidra noted about its binary when it was imported.
                     "sha256": program["sha256"] or data["program"]["sha256"]},
@@ -900,7 +954,7 @@ def _clear_project_locks(project: Path) -> None:
 
 def _run_ghidra(command, env, cwd, log_path: Path, *, watch: Watch, phase: str, heartbeat_seconds: int,
                 late: ExportError, hard_deadline: float | None = None, stall_seconds: int | None = None) -> int:
-    """Run one launch of Ghidra. It ends at the deadline, or when its count stands still for `stall_seconds`."""
+    """Run one launch of Ghidra. It ends at the deadline, or when its count stands still for `stall_seconds`, if given."""
     with log_path.open("ab") as log:
         with subprocess.Popen(command, cwd=cwd, env=env, start_new_session=True,
                               stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT) as child:
@@ -916,8 +970,12 @@ def _run_ghidra(command, env, cwd, log_path: Path, *, watch: Watch, phase: str, 
                         return child.wait(timeout=heartbeat_seconds)
                     except subprocess.TimeoutExpired:
                         watch.beat(phase)
-                        if (time.monotonic() > hard_deadline if hard_deadline is not None
-                                else time.monotonic() - watch.moved > stall_seconds):
+                        now = time.monotonic()
+                        if hard_deadline is not None and watch.step and watch.step[1] == "room":
+                            # The work is done. It only waits for a person.
+                            hard_deadline = max(hard_deadline, now + ANALYSIS_GRACE_SECONDS + heartbeat_seconds)
+                        if ((hard_deadline is not None and now > hard_deadline)
+                                or (stall_seconds is not None and now - watch.moved > stall_seconds)):
                             with suppress(ProcessLookupError):
                                 os.killpg(child.pid, signal.SIGKILL)
                             child.wait()
@@ -953,7 +1011,7 @@ def run(args) -> dict:
         # Before the export directory exists, so a name that cannot be used leaves nothing. The copy makes the file.
         require(not os.path.lexists(args.backend_log), "TARGET_EXISTS", LOG_EXISTS)
         require(os.access(args.backend_log.parent, os.W_OK | os.X_OK), "OUTPUT_UNWRITABLE", LOG_UNWRITABLE)
-    watch = Watch(output, run_started=_now(), started=time.monotonic(),
+    watch = Watch(output, run_started=now_text(), started=time.monotonic(),
                   limits={"analysis": None if args.no_analysis else args.analysis_seconds, "export": args.total_seconds})
     options = {
         "kinds": list(kinds),
@@ -987,6 +1045,11 @@ def run(args) -> dict:
                             reader_candidate=candidate())
         if not args.resume:
             try:
+                # The analyzed program has at least the bytes of the file. Not enough for that is sure to fail, maybe after days.
+                size, free = program["size"], free_space(output.parent)
+                if size and free is not None and free < size + (2 << 20):
+                    raise ExportError("OUTPUT_UNWRITABLE", f"too little free disk space for --output: Ghidra needs several times "
+                                                           f"the {size / (1 << 20):,.1f} MiB of the file")
                 output.mkdir(mode=0o700)
             except FileExistsError:
                 raise ExportError("TARGET_EXISTS", "--output already exists; use --resume or a new name") from None
@@ -1011,56 +1074,124 @@ def run(args) -> dict:
                 raise
 
 
-def _out_of_memory(log: Path, offset: int) -> bool:
-    """Whether Ghidra ran out of memory in this launch. Only its log says so."""
+def _logged(log: Path, offset: int, text: bytes) -> bool:
+    """Whether Ghidra's log of this launch has this text."""
     with suppress(OSError), log.open("rb") as stream:
         stream.seek(offset)
-        return any(b"java.lang.OutOfMemoryError" in line for line in stream)
+        return any(text in line for line in stream)
     return False
 
 
-def _failed(message: str, code: int, log: Path, offset: int, heap_mb: int) -> ExportError:
+def _out_of_memory(log: Path, offset: int) -> bool:
+    return _logged(log, offset, b"java.lang.OutOfMemoryError")
+
+
+def save_failed(log: Path, offset: int) -> bool:
+    """Ghidra exits 0 when it could not save the program."""
+    return _logged(log, offset, b"REPORT: Save failed for: ") or _logged(log, offset, b"REPORT: Error trying to save changes")
+
+
+def free_space(folder: Path) -> int | None:
+    """The free bytes, or None if the file system does not say its size."""
+    with suppress(OSError):
+        usage = shutil.disk_usage(folder)
+        if usage.total > 0:
+            return usage.free
+    return None
+
+
+def free_room(folder: Path) -> str:
+    free = free_space(folder)
+    return f"see {escape(str(folder))}" if free is None else f"{free >> 20:,} MiB is free at {escape(str(folder))}"
+
+
+def full_disk(log: Path, offset: int, folders, *, logged: bool = True) -> str | None:
+    """Name the folder whose disk is full, if one is: the one with the least room when Ghidra's log has said so.
+    The log can be on that disk, and then its last lines are missing. So look at the free space too."""
+    room = {folder: free for folder in folders if (free := free_space(folder)) is not None}
+    if logged:
+        if not (_logged(log, offset, b"No space left on device") or _logged(log, offset, b"Disk quota exceeded")):
+            return None
+    elif not any(free < 1 << 20 for free in room.values()):
+        return None
+    if not room:
+        return "one of its folders"
+    least = min(room, key=room.get)
+    return f"{escape(str(least))} ({room[least] >> 20:,} MiB free)"
+
+
+def why_failed(message: str, code: int, log: Path, offset: int, heap_mb: int, *, folders=(),
+               again: str = "rerun with --resume and") -> str:
+    """The message, or the reason that is in the exit code, the log or the free space of the folders."""
+    resume = again.startswith("rerun")
+
+    def make_room(full: str) -> str:
+        return f"the disk is full at {full}; make room, then {'rerun with --resume' if resume else 'run it again'}"
+
+    if full := full_disk(log, offset, folders):
+        return make_room(full)
     if _out_of_memory(log, offset):
-        return ExportError("EXPORT_FAILED", f"Ghidra ran out of its {heap_mb} MiB of memory; rerun "
-                                            "with --resume and a higher --heap-mb")
+        return f"Ghidra ran out of its {heap_mb} MiB of memory; {again} a higher --heap-mb"
     if code in (-signal.SIGKILL, 128 + signal.SIGKILL):
-        return ExportError("EXPORT_FAILED", "Ghidra was killed, most often because the container's memory limit is too low "
-                                            f"for its {heap_mb} MiB (--heap-mb) and the decompiler; allow more, then resume")
-    return ExportError("EXPORT_FAILED", message)
+        return ("Ghidra was killed, most often because the container's memory limit is too low for its "
+                f"{heap_mb} MiB (--heap-mb) and the decompiler; allow more, then {'resume' if resume else 'run it again'}")
+    if full := full_disk(log, offset, folders, logged=False):
+        return make_room(full)
+    return message
+
+
+def _failed(message: str, code: int, log: Path, offset: int, heap_mb: int, folders) -> ExportError:
+    return ExportError("EXPORT_FAILED", why_failed(message, code, log, offset, heap_mb, folders=folders))
 
 
 def _size(path: Path) -> int:
     return path.stat().st_size if path.is_file() else 0
 
 
-def _import_and_analyze(args, target: Path, *, env: dict, root: Path, project: Path, output: Path, log: Path,
-                        watch: Watch) -> bool:
-    """Import the local binary into the project of this export. Return whether its analysis was cut short."""
-    status = root / "analysis-status.txt"
-    config = root / "analysis.properties"
-    step = root / "analysis-step.json"
+def analysis_config(root: Path, **values) -> Path:
+    """The settings of SPT's own analysis, which Ghidra's launcher would run without saying how far it is."""
+    config = root / f"analysis-{values['mode']}.properties"
     config.write_bytes(_properties({
-        "mode": "analysis", "status": str(status), "step": str(step), "heartbeat_ms": beat_seconds(args) * 1000,
-        "analyze": "false" if args.no_analysis else "true", "limit_ms": args.analysis_seconds * 1000}))
-    # The script runs the analysis. Ghidra's launcher would not say how far it is.
+        "status": str(root / ANALYSIS_STATUS), "step": str(root / ANALYSIS_STEP), "analyze": "true", "limit_ms": 0, **values}))
+    return config
+
+
+def analysis_cut(root: Path) -> str | None:
+    """How the analysis of this launch ended: "no", or what cut it, "time" or "memory". None if it did not end."""
+    outcome = _outcome(root / ANALYSIS_STATUS)
+    if len(outcome) != 2 or outcome[0] != "analyzed":
+        return None
+    return {"false": "no", "true": "time", "memory": "memory"}.get(outcome[1])
+
+
+def _import_and_analyze(args, target: Path, *, env: dict, root: Path, project: Path, output: Path, log: Path,
+                        watch: Watch) -> str | None:
+    """Import the local binary into the project of this export. Return what cut its analysis short: time, memory or None."""
+    config = analysis_config(root, mode="analysis", heartbeat_ms=beat_seconds(args) * 1000,
+                             analyze="false" if args.no_analysis else "true", limit_ms=args.analysis_seconds * 1000,
+                             project=project)
     command = [local_batch.ANALYZE_HEADLESS, str(project), PROJECT_NAME, "-import", str(target), "-noanalysis",
                "-max-cpu", str(args.max_cpu), "-scriptPath", str(root / "scripts"),
                "-postScript", SCRIPT.name, str(config)]
-    watch.launch(step)
+    watch.launch(root / ANALYSIS_STEP)
     watch.beat("analysis")
     offset = _size(log)
     code = _run_ghidra(command, env, root, log, watch=watch, phase="analysis", heartbeat_seconds=beat_seconds(args),
-                       hard_deadline=time.monotonic() + args.analysis_seconds + ANALYSIS_GRACE_SECONDS,
+                       hard_deadline=(time.monotonic() + args.analysis_seconds + ANALYSIS_GRACE_SECONDS
+                                      if args.analysis_seconds else None),
                        late=ExportError("TIME_LIMIT", "Ghidra did not end its analysis within an hour after "
-                                                      f"--analysis-seconds ({span(args.analysis_seconds)}), and nothing of "
+                                                      f"--analysis-timeout ({span(args.analysis_seconds)}), and nothing of "
                                                       "it is saved; start a new export with a higher limit"))
-    outcome = _outcome(status)
+    cut = analysis_cut(root)
     # Ghidra saves the program after the script writes its status, so also require a clean exit.
-    if not (code == 0 and len(outcome) == 2 and outcome[0] == "analyzed" and outcome[1] in ("true", "false")
-            and _project_saved(output)):
+    if code == 0 and save_failed(log, offset):
+        raise _failed("Ghidra could not save its analysis, most often because the disk is too full: "
+                      f"{free_room(output)}. Make room, then resume to analyze again",
+                      code, log, offset, args.heap_mb, (output, root))
+    if not (code == 0 and cut and _project_saved(output)):
         raise _failed("Ghidra did not finish import and analysis; see logs/analyzeHeadless.log, then resume",
-                      code, log, offset, args.heap_mb)
-    return outcome[1] == "true"
+                      code, log, offset, args.heap_mb, (output, root))
+    return None if cut == "no" else cut
 
 
 def _copy_from_server(args, settings, *, env: dict, root: Path, project: Path, output: Path,
@@ -1149,13 +1280,15 @@ def _run_locked(args, *, root: Path, target: Path | None, settings, output: Path
                 # Half a copy is of no use, and its project names the account.
                 shutil.rmtree(project, ignore_errors=True)
                 raise
-            timed_out = False
+            cut = None
         else:
-            timed_out = _import_and_analyze(args, target, env=env, root=root, project=project, output=output,
+            cut = _import_and_analyze(args, target, env=env, root=root, project=project, output=output,
                                             log=log, watch=watch)
         seconds = int(time.monotonic() - step)
-        analysis = {"timed_out": timed_out, "seconds": seconds, "finished": _now()}
-        runs[-1] = {**runs[-1], "analysis": {"timed_out": analysis["timed_out"], "seconds": seconds}}
+        # `timed_out` means cut short, for whatever reason: that is what older readers of the manifest look at.
+        ended = {"timed_out": cut is not None, "cut_by": cut, "seconds": seconds}
+        analysis = {**ended, "finished": now_text()}
+        runs[-1] = {**runs[-1], "analysis": ended}
         sequence += 1
         write_early_checkpoint(output, expected=expected, kinds=kinds, state="analyzed", sequence=sequence,
                                runs=runs, analysis=analysis)
@@ -1166,7 +1299,7 @@ def _run_locked(args, *, root: Path, target: Path | None, settings, output: Path
     config = root / "export.properties"
     live = root / "export-step.json"
     step = time.monotonic()
-    deadline_ms = int(time.time() * 1000) + args.total_seconds * 1000
+    deadline_ms = int(time.time() * 1000) + args.total_seconds * 1000 if args.total_seconds else NEVER_MS
     resume = data if data["state"] in ("running", "stopped") else None
     config.write_bytes(_properties(script_config(
         output=output.resolve(), status=status, kinds=kinds, args=args, deadline_ms=deadline_ms,
@@ -1184,8 +1317,9 @@ def _run_locked(args, *, root: Path, target: Path | None, settings, output: Path
     watch.beat("export")
     offset = _size(log)
     code = _run_ghidra(command, env, root, log, watch=watch, phase="export", heartbeat_seconds=beat_seconds(args),
-                       hard_deadline=step + args.total_seconds + args.function_seconds + STOP_GRACE_SECONDS,
-                       late=ExportError("TIME_LIMIT", "the run passed --total-seconds and did not stop by itself; what "
+                       hard_deadline=(step + args.total_seconds + args.function_seconds + STOP_GRACE_SECONDS
+                                      if args.total_seconds else None),
+                       late=ExportError("TIME_LIMIT", "the run passed --timeout and did not stop by itself; what "
                                                       "it wrote up to the last checkpoint is kept; rerun with --resume "
                                                       "to continue"))
     outcome = _outcome(status)
@@ -1196,11 +1330,12 @@ def _run_locked(args, *, root: Path, target: Path | None, settings, output: Path
         raise ExportError("CHECKPOINT_MISMATCH",
                           "the analyzed program differs from the checkpoint; start a new export")
     if state == "stopped":
-        raise ExportError("TIME_LIMIT", f"the run reached --total-seconds ({span(args.total_seconds)}); every "
+        raise ExportError("TIME_LIMIT", f"the run reached --timeout ({span(args.total_seconds)}); every "
                                         "record is kept; rerun with --resume to continue")
-    # A killed Ghidra, or one without enough memory, says nothing about the saved program. Its analysis can have
+    # A killed Ghidra, or one without enough memory or disk space, says nothing about the saved program. Its analysis can have
     # taken days, so keep it.
-    interrupted = code < 0 or code > 128 or _out_of_memory(log, offset)
+    interrupted = (code < 0 or code > 128 or _out_of_memory(log, offset) or full_disk(log, offset, (output, root))
+                   or full_disk(log, offset, (output,), logged=False))
     if state is None and not interrupted and load_checkpoint(output)["state"] == "analyzed":
         # The script never started, so the saved program may be missing or unreadable. No record
         # exists yet, so the next resume may safely import and analyze again.
@@ -1208,9 +1343,9 @@ def _run_locked(args, *, root: Path, target: Path | None, settings, output: Path
         write_early_checkpoint(output, expected=expected, kinds=kinds, state="analysis", sequence=sequence + 1,
                                runs=runs, analysis=None)
         raise _failed("Ghidra could not open the saved analysis; see logs/analyzeHeadless.log, then resume to "
-                      "analyze again", code, log, offset, args.heap_mb)
+                      "analyze again", code, log, offset, args.heap_mb, (output, root))
     raise _failed("Ghidra did not finish the export; see logs/analyzeHeadless.log, then resume", code, log, offset,
-                  args.heap_mb)
+                  args.heap_mb, (output, root))
 
 
 class _Stop(BaseException):
@@ -1254,5 +1389,8 @@ def execute(args) -> dict:
         raise
     except local_batch.batch.BatchError as exc:
         raise ExportError("INVALID_INPUT", str(exc)) from None
-    except (OSError, ValueError, subprocess.SubprocessError):
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        if isinstance(exc, OSError) and exc.errno in (errno.ENOSPC, errno.EDQUOT):
+            raise ExportError("EXPORT_FAILED", f"the disk is full, at {escape(str(args.output))} or at the scratch directory "
+                                               f"{escape(str(args.scratch_dir))}; make room, then rerun with --resume") from None
         raise ExportError("EXPORT_FAILED", "the export failed; check the output directory and scratch space") from None

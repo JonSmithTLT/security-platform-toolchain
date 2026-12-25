@@ -46,6 +46,7 @@ import qa_protocol_transport  # noqa: E402
 import qa_protocol_watch  # noqa: E402
 from qa_protocol_transport import TCP, TRANSPORTS, Transport, is_loopback_host  # noqa: E402
 import qa_tools  # noqa: E402
+import spt_settings  # noqa: E402
 
 BUILTIN_PROTOCOL_EXAMPLES = ROOT / "examples/qa/protocol"
 # The SARIF writer that the report conversion job uses too.
@@ -597,6 +598,11 @@ class _CaseTracker:
         self.write_progress()
         self._stop_for_the_store()
 
+    def passed_over(self) -> int:
+        """How many earlier cases boofuzz has made again, while it is on the way to the first case of a resumed job."""
+        made = int(getattr(self.session, "total_mutant_index", 0) or 0)
+        return made if self.current_index is None and made < self.index_start else 0
+
     def write_progress(self, *, force: bool = False) -> None:
         if self._progress_path is None:
             return
@@ -609,6 +615,7 @@ class _CaseTracker:
             {"test_case_count": self.cases, "failure_count": self.failures, "case_index": self.current_index,
              "last_case_index": max(0, self._done_index),
              "target_unreachable": self.watch is None and self.target_unreachable,
+             **({"passed_over": self.passed_over(), "resumes_at": self.index_start} if self.passed_over() else {}),
              "changing": [field[: self.NAME_CHARS] for field in qa_protocol_findings.parse_case_name(self.current_name)[1][:20]],
              **(self.store.progress() if self.store is not None else {}),
              **({"cases_skipped": self.watch.cases_skipped} if self.watch is not None else {})},
@@ -880,6 +887,22 @@ def _normal_messages(session: Any, boofuzz: Any) -> Iterator[tuple[str, Callable
         yield session._message_path_to_str(path), _sender(list(path))
 
 
+def _say_the_way_to_the_first_case(session: Any, tracker: _CaseTracker) -> None:
+    """boofuzz makes every case before the first one of a resumed campaign too, without sending it. After millions of
+    cases that takes minutes, in which it says nothing."""
+    run = getattr(session, "_main_fuzz_loop", None)
+    if tracker.index_start <= 1 or run is None:
+        return
+
+    def _counted(cases: Any) -> Any:
+        for number, case in enumerate(cases):
+            if number % 1000 == 0 and session.total_mutant_index < tracker.index_start:
+                tracker.write_progress()
+            yield case
+
+    session._main_fuzz_loop = lambda cases: run(_counted(cases))
+
+
 def _watch_connection_failures(session: Any, boofuzz: Any, lost: dict[str, bool]) -> None:
     """Record when a lost connection ends boofuzz's main loop.
 
@@ -1119,6 +1142,7 @@ def run_session_child(args: argparse.Namespace) -> int:
                         checks, args.port, connection_options.get("recv_timeout", DEFAULT_CONNECTION_SETTINGS["recv_timeout"]),
                         store if store is not None and store.recording else None, out_dir, transport) if checks else None).install()
             _watch_connection_failures(session, boofuzz, lost)
+            _say_the_way_to_the_first_case(session, tracker)
             if store is not None and not stop["requested"]:
                 store.facts = tracker.state_facts
                 qa_protocol_record.label_traffic(session, store)
@@ -1210,6 +1234,7 @@ def run_session_child(args: argparse.Namespace) -> int:
                 if tracker.watch.hangs is not None:
                     summary["hangs"] = tracker.watch.hangs.export()
             tracker.write_progress(force=True)
+            summary["passed_over"] = tracker.passed_over()
         summary["stopped_early"] = stop["requested"]
         summary["forced_stop"] = stop["forced"]
         # A later resume of an exhausted campaign runs nothing, so judge by the last case boofuzz opened,
@@ -1278,7 +1303,8 @@ def _session_child_command(
 # --------------------------------------------------------------------------------------------------
 
 
-def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+def parser_and_settings() -> tuple[argparse.ArgumentParser, dict[str, spt_settings.Section]]:
+    """The parser, and the settings of run and of replay, which spt.toml can have too."""
     parser = argparse.ArgumentParser(
         prog="qa_protocol.py",
         description="SPT Rocky Linux 8 protocol QA runtime (Boofuzz + Scapy).",
@@ -1301,13 +1327,13 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                      help=f"Campaign script that defines {CAMPAIGN_HOOK}(session, ctx)")
     run.add_argument("--max-cases", type=int, default=0,
                      help=f"End the campaign after this many test cases (default 0: no such limit; at most {MAX_CASES_LIMIT})")
-    run.add_argument("--timeout", type=int, default=qa_tools.NO_LIMIT, metavar="SECONDS",
+    run.add_argument("--timeout", type=spt_settings.seconds, default=qa_tools.NO_LIMIT, metavar="TIME",
                      help="End the campaign after this time (default 0: it runs until you stop it or no case is left)")
     run.add_argument("--db-pass-cases", type=int, default=100,
                      help="Keep only this many passing cases before each failure in the boofuzz DB "
                      "(default 100; 0 keeps all, which can take 20 GB a day)")
     run.add_argument("--log-max-bytes", type=int, default=DEFAULT_LOG_MAX_BYTES,
-                     help="Cap on the campaign's own log (raw/boofuzz.log), in characters")
+                     help="Cap on the campaign's own log (raw/boofuzz.log), in characters (default %(default)s)")
     run.add_argument("--transport", choices=TRANSPORTS, default="tcp",
                      help="How the target is reached. tls: the messages go inside a TLS connection (default tcp)")
     run.add_argument("--tls-server-name", default="", metavar="NAME", help="The server name that TLS asks for (SNI; default: none)")
@@ -1320,11 +1346,13 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     run.add_argument("--boundary-first", choices=["on", "off"], default="on",
                      help="Try every field's extreme values (empty/0/min/max/oversized) first, before the ordinary campaign (default on)")
     run.add_argument("--record-max-bytes", type=int, default=qa_protocol_record.DEFAULT_MAX_BYTES,
-                     help="Limit on the traffic records kept in --state-dir")
+                     help="Limit on the traffic records kept in --state-dir (default %(default)s, 8 GiB)")
     run.add_argument("--record-artifact-max-bytes", type=int, default=qa_protocol_record.DEFAULT_ARTIFACT_MAX_BYTES,
-                     help="Limit on the traffic records in this job's artifacts (raw/segments)")
+                     help="Limit on the traffic records in this job's artifacts, raw/segments (default %(default)s, 256 MiB)")
     run.add_argument("--heartbeat-file", type=Path, default=None, help="Optional JSONL progress heartbeat file")
-    run.add_argument("--heartbeat-interval", type=float, default=5.0, help="Heartbeat write interval in seconds")
+    run.add_argument("--heartbeat-interval", type=spt_settings.exact_seconds, default=5.0, metavar="TIME",
+                     help="How often the progress files are written (default 5s)")
+    spt_settings.add_option(run)
     run.add_argument("--workspace", type=Path, default=None)
     run.add_argument("--artifacts-dir", type=Path, default=None)
     # Set by qa_protocol_target.py, the host command that runs the target's container: where they meet.
@@ -1335,12 +1363,14 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     replay.add_argument("--finding", action="append", default=[], metavar="ID",
                         help="Only the finding with this ID or fingerprint. Can be given more than once (default: all)")
     replay.add_argument("--attempts", type=int, default=3, help="How often a finding is tried, each time with a new target (default 3)")
-    replay.add_argument("--settle-seconds", type=float, default=5.0,
-                        help="How long a target gets after the last message to show a late effect (default 5)")
+    replay.add_argument("--settle-seconds", type=spt_settings.exact_seconds, default=5.0, metavar="TIME",
+                        help="How long a target gets after the last message to show a late effect (default 5s)")
     replay.add_argument("--pace", choices=["fast", "recorded"], default="fast",
-                        help="fast: send each message as soon as the last answer came. recorded: keep the campaign's pauses")
-    replay.add_argument("--timeout", type=int, default=600, help="Time budget in seconds (default 600, 0: no limit). Findings after it are not_run")
-    replay.add_argument("--heartbeat-interval", type=float, default=5.0, help="Heartbeat write interval in seconds")
+                        help="When to send the next message. fast: as soon as the last answer came. recorded: keep the campaign's pauses")
+    replay.add_argument("--timeout", type=spt_settings.seconds, default=qa_tools.NO_LIMIT, metavar="TIME",
+                        help="End the replay after this time (default 0: it tries every finding). Findings after it are not_run")
+    replay.add_argument("--heartbeat-interval", type=spt_settings.exact_seconds, default=5.0, metavar="TIME",
+                        help="How often the progress files are written (default 5s)")
     replay.add_argument("--port", type=int, required=True, help=argparse.SUPPRESS)
     replay.add_argument("--protocol", required=True, help=argparse.SUPPRESS)
     replay.add_argument("--transport", choices=TRANSPORTS, default="tcp", help=argparse.SUPPRESS)
@@ -1381,7 +1411,20 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     records.add_argument("--hex", action="store_true",
                          help="Also print the bytes and texts. They hold whatever was exchanged, credentials included")
 
-    args = parser.parse_args(argv)
+    return parser, {"run": spt_settings.Section("protocol", run, (
+        "timeout", "max-cases", "boundary-first", "record", "record-max-bytes", "record-artifact-max-bytes", "db-pass-cases",
+        "log-max-bytes", "heartbeat-interval")),
+        # Read by qa_protocol_target.py alone, which hands them on as options.
+        "replay": spt_settings.Section("protocol-replay", replay, ("timeout", "attempts", "settle-seconds", "pace", "heartbeat-interval"))}
+
+
+def _workspace(args: argparse.Namespace) -> Path:
+    return args.workspace if args.workspace is not None else Path(os.environ.get("WORKSPACE", "/workspace"))
+
+
+def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser, sections = parser_and_settings()
+    args = spt_settings.parse(parser, argv, {"run": sections["run"]}, folder=_workspace)
     args.job_id = os.environ.get("JOB_ID", "").strip()
     if args.command in ("run", "replay") and not args.job_id:
         parser.error("set JOB_ID to a unique job identifier")
@@ -1891,7 +1934,8 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
                         c_count = int(progress.get("test_case_count", 0))
                         f_count = int(progress.get("failure_count", 0))
                         extra = {name: int(progress[name]) for name in (
-                            "last_case_index", "segment", "record_bytes", "records_dropped", "cases_skipped") if name in progress}
+                            "last_case_index", "segment", "record_bytes", "records_dropped", "cases_skipped", "passed_over",
+                            "resumes_at") if name in progress}
                         gone = progress.get("target_unreachable") is True
                         if gone and not warned:
                             qa_tools.say("The target accepts no connection any more. If it is not back in "
@@ -2035,7 +2079,10 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
             # A resume that finds no case left is the end of the campaign, not an error. Nor is a job in which each case has
             # a value that hangs the target.
             if not cancelled and test_case_count <= 0 and not cases_skipped and not (resumed and exhausted):
-                raise qa_tools.QAToolError("ZERO_TEST_CASES", "Boofuzz executed zero test cases")
+                raise qa_tools.QAToolError(
+                    "ZERO_TEST_CASES", "Boofuzz executed zero test cases" + (
+                        f". It needed all {args.timeout}s to get to case {index_start:,}, where the campaign goes on. Pass a "
+                        "longer --timeout, or none" if timed_out and summary_data.get("passed_over") else ""))
 
             # Reaching the time budget is the planned end of the campaign, as in qa-native.
             budget_reached = bool(timed_out)
@@ -2156,7 +2203,9 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
                     f"- Stop reason: {stop_reason}" + (" (time budget reached)" if budget_reached else ""),
                     *([qa_tools.stopped_text(duration, args.timeout)] if cancelled else []),
                     f"- Duration: {duration}s" + (f" of {args.timeout}s" if args.timeout else ""),
-                    *([f"- Resumed: at case {index_start}, up to case {last_case_index}"] if resumed else []),
+                    *([f"- Resumed: at case {index_start:,}, "
+                       + (f"up to case {last_case_index:,}" if last_case_index >= index_start else
+                          "and no case was left" if exhausted else "but it ended before that case ran")] if resumed else []),
                     f"- Test cases: {test_case_count:,}"
                     + (f" ({qa_tools.rate_text(test_case_count / campaign_record['fuzzing_seconds'])} per second)"
                        if test_case_count and campaign_record["fuzzing_seconds"] >= 1 else "") + (", and no case is left" if exhausted else ""),
@@ -2316,6 +2365,8 @@ def main(argv: list[str] | None = None) -> int:
         except (ValueError, OSError) as exc:
             print(f"qa-protocol: {exc}", file=sys.stderr)
             return 1
+    if args.settings_note:
+        qa_tools.say(args.settings_note)
     try:
         return qa_protocol_replay.run(args, _JobHeartbeat(args), _sarif_writer) if args.command == "replay" else _run_campaign(args)
     except (ValueError, OSError, subprocess.CalledProcessError) as exc:

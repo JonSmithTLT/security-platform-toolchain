@@ -149,6 +149,7 @@ class FakeScript:
         self.fingerprint_salt = ""
         self.analysis_crash = False
         self.analysis_timed_out = False
+        self.cut = None
         self.save_fails = False
         self.program_missing = False
         self.launches = 0
@@ -183,7 +184,7 @@ class FakeScript:
             # Ghidra creates the project files first, runs the script, and saves the program last.
             (project / (ve.PROJECT_NAME + ".gpr")).write_bytes(b"")
             (project / (ve.PROJECT_NAME + ".rep")).mkdir()
-            status.write_text(f"analyzed {'true' if self.analysis_timed_out else 'false'}\n")
+            status.write_text(f"analyzed {self.cut or ('true' if self.analysis_timed_out else 'false')}\n")
             if self.save_fails:
                 self.save_fails = False
                 return 1
@@ -384,10 +385,35 @@ def test_defaults_allow_an_unattended_run_of_many_days():
     parser = argparse.ArgumentParser()
     ve.arguments(parser.add_subparsers(dest="task"))
     parsed = parser.parse_args(["export-verbose", "/sample/x", "--output", "/artifacts/x"])
-    assert parsed.total_seconds == parsed.analysis_seconds == 14 * 24 * 3600
+    assert parsed.total_seconds == parsed.analysis_seconds == 0
     assert parsed.kinds == "all" and parsed.function_seconds == 120 and parsed.checkpoint_every == 100
     assert parsed.resume is False and parsed.stall_function is None
     assert ve.check_options(parsed) == ve.ORDER
+
+
+def test_without_a_limit_nothing_ends_a_long_analysis_or_export(env, monkeypatch, capfd):
+    real, deadlines = ve._run_ghidra, []
+
+    def run(*a, hard_deadline=None, **k):
+        deadlines.append(hard_deadline)
+        return real(*a, hard_deadline=hard_deadline, **k)
+
+    monkeypatch.setattr(ve, "_run_ghidra", run)
+    ve.run(args(env, total_seconds=0, analysis_seconds=0))
+    assert deadlines == [None, None]
+    beats = [json.loads(line)["step"] for line in capfd.readouterr().err.splitlines()]
+    assert all(step["part_limit_seconds"] is None for step in beats if step)
+    manifest, _ = records(env.tmp / "export")
+    assert manifest["analysis"]["cut_by"] is None and manifest["identity"]["analysis_seconds"] == 0
+
+
+def test_an_analysis_cut_for_lack_of_memory_is_kept_and_told(env):
+    env.script.cut = "memory"
+    result = ve.run(args(env))
+    manifest, _ = records(env.tmp / "export")
+    assert manifest["analysis"]["cut_by"] == "memory" == manifest["runs"][0]["analysis"]["cut_by"]
+    assert manifest["analysis"]["timed_out"] and manifest["program"]["analysis_timed_out"] and result["analysis_timed_out"]
+    assert "almost no memory left" in ve.summary(result) and "--heap-mb" in ve.summary(result)
 
 
 @pytest.mark.parametrize("option,value", [
@@ -1120,9 +1146,9 @@ def test_a_person_gets_a_line_for_each_phase_and_a_table(env, monkeypatch, capfd
     assert {e["GHIDRA_HEADLESS_MAXMEM"] for e in env.environments} == {"6000M"}
     assert code == 0 and lines == [
         "Part 1 of 3. Ghidra analyzes sample with up to 6000 MiB of memory (--heap-mb). A large program can take hours or "
-        "days, and a stop or too little memory in this part loses its work. After 14 days (--analysis-seconds) the export goes on with what Ghidra has found by then.",
+        "days, and a stop in this part loses its work. There is no time limit.",
         "Part 2 of 3. Exporting. You can stop with Ctrl+C and go on later with the same command and --resume. "
-        "After 14 days (--total-seconds) it stops in the same way.",
+        "There is no time limit.",
         "Part 3 of 3. Checking every record."]
     manifest = json.loads((env.tmp / "export/manifest.json").read_bytes())
     rows = {line[:line.index("  ")]: line.split()[-3:] for line in out.splitlines()[2:] if "  " in line}
@@ -1372,3 +1398,122 @@ def test_the_table_counts_what_failed_and_only_the_selected_kinds(env, monkeypat
     assert code == 0 and row[1:] == [str(manifest["counts"]["function"]["total"]), "1", "0"]
     assert "Ran out of time: function_1." in out and "Functions without decompiled C: 1." in out and "\nStrings " not in out
 
+
+
+def test_times_are_written_as_days_and_the_older_names_still_work():
+    parser = argparse.ArgumentParser()
+    ve.arguments(parser.add_subparsers(dest="task"))
+    for names in (("--timeout", "--analysis-timeout", "--function-timeout", "--heartbeat-interval"),
+                  ("--total-seconds", "--analysis-seconds", "--function-seconds", "--heartbeat-seconds")):
+        values = [word for pair in zip(names, ("30d", "259200", "1.5", "1m")) for word in pair]
+        parsed = parser.parse_args(["export-verbose", "/sample/x", "--output", "/artifacts/x", *values])
+        assert (parsed.total_seconds, parsed.analysis_seconds) == (30 * 86400, 259200)
+        assert (parsed.function_seconds, parsed.heartbeat_seconds) == (1.5, 60)
+
+
+def test_the_settings_of_a_project_are_next_to_the_program_or_the_export(tmp_path):
+    parser = argparse.ArgumentParser()
+    section = ve.arguments(parser.add_subparsers(dest="task"))
+    (tmp_path / "program").mkdir()
+    (tmp_path / "program/spt.toml").write_text('[ghidra-export]\nanalysis-timeout = "30d"\nheap-mb = 16000\n')
+    (tmp_path / "spt.toml").write_text('[ghidra-export]\nfunction-timeout = "10m"\n')
+
+    def parse(*argv):
+        return ve.spt_settings.parse(parser, ["export-verbose", *argv, "--output", str(tmp_path / "out")],
+                                     {"export-verbose": section}, folder=ve.settings_folder, command="task")
+
+    local = parse(str(tmp_path / "program/x"))
+    assert (local.analysis_seconds, local.heap_mb, local.function_seconds) == (30 * 86400, 16000, 120)
+    ve.check_options(local)
+
+
+def test_the_settings_for_a_saved_program_are_next_to_the_export(tmp_path):
+    parser = argparse.ArgumentParser()
+    section = ve.arguments(parser.add_subparsers(dest="task"))
+    (tmp_path / "spt.toml").write_text('[ghidra-export]\nfunction-timeout = "10m"\n')
+    saved = ve.spt_settings.parse(
+        parser, ["export-verbose", "--repository", "r", "--path", "/x", "--revision", "1", "--output", str(tmp_path / "out")],
+        {"export-verbose": section}, folder=ve.settings_folder, command="task")
+    assert saved.function_seconds == 600
+
+
+@pytest.mark.parametrize("says,free", [(b"java.io.IOException: No space left on device\n", 50 << 20), (b"", 1000)])
+def test_a_full_disk_is_named_and_does_not_throw_the_analysis_away(env, monkeypatch, says, free):
+    log = env.tmp / "export/logs/analyzeHeadless.log"
+    usage = SimpleNamespace(free=1 << 40, total=1 << 41)
+
+    def launch(command, **options):
+        def dies(_):
+            log.write_bytes(says)
+            usage.free = free
+        return FakeChild(command, dies if "-process" in command else env.script)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(ve.subprocess, "Popen", launch)
+        patch.setattr(ve.shutil, "disk_usage", lambda folder: usage)
+        with pytest.raises(ve.ExportError, match="disk is full at .*export") as exc:
+            ve.run(args(env))
+    assert exc.value.code == "EXPORT_FAILED"
+    assert ve.run(args(env, resume=True))["state"] == "complete" and env.script.analyses == 1
+
+
+def test_an_analysis_that_was_not_saved_fails_at_once(env, monkeypatch):
+    log = env.tmp / "export/logs/analyzeHeadless.log"
+
+    def launch(command, **options):
+        def unsaved(line):
+            env.script(line)
+            log.write_bytes(b"INFO  REPORT: Save failed for: /a (HeadlessAnalyzer)\n")
+        return FakeChild(command, unsaved)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(ve.subprocess, "Popen", launch)
+        with pytest.raises(ve.ExportError, match="could not save its analysis"):
+            ve.run(args(env))
+    assert ve.run(args(env, resume=True))["state"] == "complete" and env.script.analyses == 2
+
+
+@pytest.mark.parametrize("log,code,says", [
+    (b"java.lang.OutOfMemoryError\n", 1, "ran out of"), (b"", 137, "was killed"), (b"x\n", 1, "disk is full"),
+    (b"java.lang.OutOfMemoryError\nNo space left on device\n", 1, "disk is full")])
+def test_little_free_space_does_not_hide_a_known_reason(tmp_path, monkeypatch, log, code, says):
+    monkeypatch.setattr(ve.shutil, "disk_usage", lambda folder: SimpleNamespace(free=1000, total=1 << 30))
+    (tmp_path / "log").write_bytes(log)
+    assert says in ve.why_failed("another fault", code, tmp_path / "log", 0, 2048, folders=(tmp_path,))
+    # Such a file system does not say its size.
+    monkeypatch.setattr(ve.shutil, "disk_usage", lambda folder: SimpleNamespace(free=0, total=0))
+    assert ve.full_disk(tmp_path / "log", 0, (tmp_path,), logged=False) is None
+
+
+def test_a_wait_for_room_does_not_run_into_the_time_limit(tmp_path, monkeypatch):
+    watch = ve.Watch(None, run_started="now", started=time.monotonic())
+    live = tmp_path / "live.json"
+    live.write_text(json.dumps({"step": "room", "task": "6 MiB, and 3 MiB is free"}))
+    watch.launch(live)
+    code = ve._run_ghidra(["sleep", "0.5"], None, tmp_path, tmp_path / "log", watch=watch, phase="analysis",
+                          heartbeat_seconds=0.1, hard_deadline=time.monotonic(), late=ve.ExportError("TIME_LIMIT", "late"))
+    assert code == 0
+    # But a Ghidra that hangs after the wait still ends.
+    monkeypatch.setattr(ve, "ANALYSIS_GRACE_SECONDS", 0.3)
+    hangs = f"sleep 0.4; echo '{{\"step\": \"save\"}}' > {live}; exec sleep 30"
+    with pytest.raises(ve.ExportError, match="late"):
+        ve._run_ghidra(["sh", "-c", hangs], None, tmp_path, tmp_path / "log", watch=watch, phase="analysis",
+                       heartbeat_seconds=0.1, hard_deadline=time.monotonic(), late=ve.ExportError("TIME_LIMIT", "late"))
+
+
+def test_an_export_without_room_for_the_file_does_not_start(env, monkeypatch):
+    monkeypatch.setattr(ve.shutil, "disk_usage", lambda folder: SimpleNamespace(free=1000, total=1 << 30))
+    with pytest.raises(ve.ExportError, match="too little free disk space"):
+        ve.run(args(env))
+    assert not (env.tmp / "export").exists()
+
+
+def test_a_wait_for_room_is_shown_at_once(tmp_path, monkeypatch, capfd):
+    monkeypatch.setattr(ve, "SCREEN", ve.Screen(args(SimpleNamespace(binary=Path("a"), tmp=Path("/x")))))
+    watch = ve.Watch(tmp_path, run_started="now", started=time.monotonic())
+    watch.beat("analysis")
+    live = tmp_path / "live.json"
+    watch.launch(live)
+    live.write_text(json.dumps({"step": "room", "task": "6 MiB, and 3 MiB is free"}))
+    assert watch.beat("analysis")["step"]["name"] == "room"
+    assert "needs 6 MiB, and 3 MiB is free" in capfd.readouterr().err

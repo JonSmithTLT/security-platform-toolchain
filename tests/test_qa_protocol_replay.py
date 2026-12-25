@@ -1176,7 +1176,7 @@ def test_a_job_reports_what_came_back(world, tmp_path, monkeypatch, capsys):
     Draft7Validator(json.loads((ROOT / "schemas/protocol-replay.schema.json").read_bytes())).validate(result)
     assert code == 0 and result["same_image"] and result["same_options"] and result["source_job_id"] == "found"
     said = capsys.readouterr()
-    assert said.err.startswith("Replaying 2 findings of job found, up to 3 times each, for at most ")
+    assert said.err.startswith("Replaying 2 findings of job found, up to 3 times each. Ctrl+C ends it early")
     assert said.err.endswith("\n" + (base / "reports/protocol-summary.md").read_text(encoding="utf-8") + "\n")
     assert json.loads(said.out)["status"] == "success"
     rows = [[cell.strip() for cell in line.split("|")[1:3]] for line in said.err.splitlines() if line.startswith("| ")]

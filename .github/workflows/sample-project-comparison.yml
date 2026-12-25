@@ -8,8 +8,10 @@ on:
     paths:
       - .github/workflows/sample-project-comparison.yml
       - .dockerignore
+      - commands/cores.py
       - commands/native_ci.py
       - commands/native_tools.py
+      - commands/spt_settings.py
       - common/emit-artifact-manifest.py
       - examples/sample-multimodule-project/**
       - images/native-rocky8/**

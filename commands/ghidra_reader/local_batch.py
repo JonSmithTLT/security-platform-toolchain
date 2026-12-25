@@ -14,8 +14,11 @@ import tempfile
 import time
 from contextlib import suppress
 from pathlib import Path
+from types import SimpleNamespace
 
 from jsonschema import Draft7Validator, FormatChecker
+
+from commands import spt_settings
 
 from . import batch, local_mcp, profile, runtime
 
@@ -31,6 +34,12 @@ ANALYZE_HEADLESS = "/opt/ghidra/support/analyzeHeadless"
 CHUNK_SIZE = 1024 * 1024
 # 14 days. Ghidra counts in milliseconds and cannot count further than 24 days.
 MAX_SECONDS = 14 * 24 * 3600
+MIN_HEAP_MB, MAX_HEAP_MB = 512, 131072
+# Java memory: half of what this container can use, because a large program needs far more than Ghidra's own 2 GiB.
+# The decompiler runs outside Java and needs some of the rest. Past 31 GiB Java's pointers double in size.
+LOW_HEAP_MB, HIGH_HEAP_MB = 2048, 31 * 1024
+# How often analyze and run-script say what they do. On a terminal it is more often.
+HEARTBEAT = SimpleNamespace(heartbeat_seconds=30)
 # For import, scripts and saving. A large program that was cut at its limit is still saved.
 GRACE_SECONDS = 3600
 
@@ -39,8 +48,12 @@ def _add_common_args(parser) -> None:
     parser.add_argument("file", type=Path, help="local binary file to analyze")
     parser.add_argument("--output", type=Path, required=True, help="output directory for reports and logs")
     parser.add_argument("--max-file-mib", type=int, default=128, help="maximum binary size in MiB (1-1024)")
-    parser.add_argument("--timeout-seconds", type=int, default=MAX_SECONDS,
-                        help=f"per-file analysis timeout (10-{MAX_SECONDS}, default {MAX_SECONDS}, 14 days)")
+    parser.add_argument("--timeout", "--timeout-seconds", dest="timeout_seconds", metavar="TIME",
+                        type=spt_settings.seconds, default=0,
+                        help="time limit for the analysis, such as 90m or 12h, 10s to 14d, or 0 for no limit (default 0)")
+    parser.add_argument("--heap-mb", type=int, default=None,
+                        help=f"JVM max heap in MiB, {MIN_HEAP_MB}-{MAX_HEAP_MB} (default half of the container's memory, "
+                             f"{LOW_HEAP_MB}-{HIGH_HEAP_MB})")
     parser.add_argument("--max-cpu", type=int, default=2, help="Ghidra max CPU count (1-16)")
     parser.add_argument("--no-analysis", action="store_true", help="skip automatic analysis")
     parser.add_argument("--project-dir", type=Path, default=None, help="existing local directory for persistent project")
@@ -105,7 +118,7 @@ def _read_and_hash_script(script_dir: Path, post_script: str) -> tuple[bytes, st
         raise batch.BatchError("script directory path must not contain path separator")
     if not SCRIPT_NAME_RE.fullmatch(post_script) or post_script in (".", ".."):
         raise batch.BatchError("post-script must be a leaf .java or .py filename")
-    if post_script in (batch.SCRIPT.name, FIND_SCRIPT.name):
+    if post_script in (batch.SCRIPT.name, FIND_SCRIPT.name, "SptVerboseExport.java"):
         raise batch.BatchError("post-script name conflicts with internal metadata script")
     candidate = root / post_script
     try:
@@ -138,9 +151,6 @@ def _validate_script_args(script_args: list[str]) -> list[str]:
 SCRIPT_ERROR = b"ERROR REPORT SCRIPT ERROR:"
 
 
-# Java memory: half of what this container can use, because a large program needs far more than Ghidra's own 2 GiB.
-# The decompiler runs outside Java and needs some of the rest. Past 31 GiB Java's pointers double in size.
-LOW_HEAP_MB, HIGH_HEAP_MB = 2048, 31 * 1024
 MEMORY_LIMITS = (Path("/sys/fs/cgroup/memory.max"), Path("/sys/fs/cgroup/memory/memory.limit_in_bytes"))
 MEMINFO = Path("/proc/meminfo")
 
@@ -247,7 +257,9 @@ def _write_outputs(
         f"- Processor: {program['processor']}",
         f"- Functions: {program['function_count']}",
         f"- Analysis: {program['analysis']}",
-        "- Analysis timed out: " + ("yes, partial analysis" if program["analysis_timed_out"] else "no"),
+        "- Analysis timed out: " + (
+            "no" if not program["analysis_timed_out"] else
+            "yes, partial analysis" if program["analysis_cut_by"] == "time" else "no, but cut for lack of memory: partial analysis"),
         f"- Post-script: {post_script or 'none'}",
     ]
     if script_sha256:
@@ -338,6 +350,7 @@ def _run_headless(
     output_dir: Path,
     max_file_mib: int,
     timeout_seconds: int,
+    heap_mb: int | None,
     max_cpu: int,
     no_analysis: bool,
     project_dir: Path | None,
@@ -348,11 +361,16 @@ def _run_headless(
     post_script: str | None = None,
     script_args: list[str] | None = None,
 ) -> dict:
+    # It uses this module, so it can only be imported here. The progress and the watch over Ghidra are the same.
+    from . import verbose_export
+
     local_mcp.ensure_no_server_env()
     if not (1 <= max_file_mib <= 1024):
         raise batch.BatchError("--max-file-mib must be between 1 and 1024")
-    if not (10 <= timeout_seconds <= MAX_SECONDS):
-        raise batch.BatchError(f"--timeout-seconds must be between 10 and {MAX_SECONDS}")
+    if timeout_seconds != 0 and not (10 <= timeout_seconds <= MAX_SECONDS):
+        raise batch.BatchError("--timeout must be 0 for no limit, or between 10s and 14d")
+    if heap_mb is not None and not (MIN_HEAP_MB <= heap_mb <= MAX_HEAP_MB):
+        raise batch.BatchError(f"--heap-mb must be between {MIN_HEAP_MB} and {MAX_HEAP_MB}")
     if not (1 <= max_cpu <= 16):
         raise batch.BatchError("--max-cpu must be between 1 and 16")
     if not PROJECT_NAME_RE.fullmatch(project_name):
@@ -397,7 +415,7 @@ def _run_headless(
         scripts_dir.mkdir()
         if os.pathsep in str(scripts_dir):
             raise batch.BatchError("scratch directory path must not contain path separator")
-        for script in (batch.SCRIPT, FIND_SCRIPT):
+        for script in (batch.SCRIPT, FIND_SCRIPT, verbose_export.SCRIPT):
             (scripts_dir / script.name).write_bytes(script.read_bytes())
         if is_run_script and script_bytes is not None and post_script is not None:
             staged_script = scripts_dir / post_script
@@ -416,67 +434,88 @@ def _run_headless(
             "-import",
             str(target),
         ]
-        if no_analysis:
+        progress = verbose_export.SCRIPT.name
+        beat = {"heartbeat_ms": verbose_export.beat_seconds(HEARTBEAT) * 1000}
+        before: list[str] = []
+        analysis: list[str] = []
+        after: list[str] = []
+        if is_run_script:
+            # The user's script may ask Ghidra how its analysis went, so Ghidra's launcher runs it.
+            before = ["-preScript", progress, str(verbose_export.analysis_config(root, mode="watch", analyze="false" if no_analysis else "true", **beat))]
+            if timeout_seconds:
+                command.extend(["-analysisTimeoutPerFile", str(timeout_seconds)])
+            if no_analysis:
+                command.append("-noanalysis")
+        else:
+            # SPT's script runs the analysis. Ghidra's launcher would not say how far it is.
             command.append("-noanalysis")
-        command.extend([
-            "-analysisTimeoutPerFile",
-            str(timeout_seconds),
-            "-max-cpu",
-            str(max_cpu),
-        ])
+            if not no_analysis:
+                analysis = ["-postScript", progress, str(verbose_export.analysis_config(
+                    root, mode="analysis", limit_ms=timeout_seconds * 1000, next="script", **beat))]
+                after = ["-postScript", progress, str(verbose_export.analysis_config(root, mode="changes", **beat, **({"project": active_project_dir} if persistent_project else {})))]
+        command.extend(["-max-cpu", str(max_cpu)])
         if not persistent_project:
             command.append("-deleteProject")
         command.extend([
             "-scriptPath",
             str(scripts_dir),
+            *before,
+            *analysis,
             *([] if no_analysis else ["-postScript", FIND_SCRIPT.name]),
             "-postScript",
             batch.SCRIPT.name,
             str(report_file),
+            *after,
         ])
         if is_run_script and post_script is not None:
             command.extend(["-postScript", post_script, *safe_script_args])
 
+        # The log of an earlier job in the same output folder.
+        log_path.write_bytes(b"")
         env = _child_env(root)
-        with log_path.open("wb") as log_handle:
-            with subprocess.Popen(
-                command,
-                cwd=root,
-                env=env,
-                start_new_session=True,
-                stdin=subprocess.DEVNULL,
-                stdout=log_handle,
-                stderr=subprocess.STDOUT,
-            ) as child:
-                def _terminate(signum, _frame):
-                    with suppress(ProcessLookupError):
-                        os.killpg(child.pid, signal.SIGKILL)
-                    raise batch.BatchError("Ghidra analysis interrupted")
-
-                prev_term = signal.signal(signal.SIGTERM, _terminate)
-                prev_int = signal.signal(signal.SIGINT, _terminate)
-                try:
-                    status = child.wait(timeout=timeout_seconds + GRACE_SECONDS)
-                except subprocess.TimeoutExpired:
-                    with suppress(ProcessLookupError):
-                        os.killpg(child.pid, signal.SIGKILL)
-                    raise batch.BatchError("Ghidra analysis timed out") from None
-                finally:
-                    signal.signal(signal.SIGTERM, prev_term)
-                    signal.signal(signal.SIGINT, prev_int)
-
+        heap_mb = heap_mb or default_heap_mb()
+        env["GHIDRA_HEADLESS_MAXMEM"] = f"{heap_mb}M"
+        began = time.monotonic()
+        watch = verbose_export.Watch(None, run_started=verbose_export.now_text(), started=began, parts=1,
+                                     limits={"analysis": None if no_analysis else timeout_seconds})
+        watch.launch(root / verbose_export.ANALYSIS_STEP)
+        watch.beat("analysis")
+        try:
+            status = verbose_export._run_ghidra(
+                command, env, root, log_path, watch=watch, phase="analysis",
+                heartbeat_seconds=verbose_export.beat_seconds(HEARTBEAT),
+                hard_deadline=began + timeout_seconds + GRACE_SECONDS if timeout_seconds else None,
+                late=verbose_export.ExportError("TIME_LIMIT", "Ghidra analysis timed out"))
+        except verbose_export.ExportError as exc:
+            raise batch.BatchError("Ghidra analysis interrupted" if exc.code == "STOPPED" else exc.message) from None
+        folders = (active_project_dir, raw_dir, root)
         if status != 0:
-            raise batch.BatchError("Ghidra analysis failed")
+            raise batch.BatchError(verbose_export.why_failed(
+                "Ghidra analysis failed; see raw/analyzeHeadless.log", status, log_path, 0, heap_mb, again="run it again with",
+                folders=folders))
+        # Nobody keeps a project in the scratch directory.
+        if persistent_project and verbose_export.save_failed(log_path, 0):
+            raise batch.BatchError(verbose_export.why_failed(
+                "Ghidra could not save the program, most often because the disk is too full: "
+                f"{verbose_export.free_room(active_project_dir)}. Make room, then run it again", status, log_path, 0, heap_mb,
+                again="run it again with", folders=folders))
         # Ghidra also exits 0 when a script throws, does not compile or cannot be loaded. Only its log says so.
         with log_path.open("rb") as lines:
             if any(line.startswith(SCRIPT_ERROR) for line in lines):
-                raise batch.BatchError("a Ghidra script failed; see raw/analyzeHeadless.log")
+                raise batch.BatchError(verbose_export.why_failed(
+                    "a Ghidra script failed; see raw/analyzeHeadless.log", status, log_path, 0, heap_mb,
+                    again="run it again with", folders=folders))
 
         program, timed_out = batch._metadata(report_file, file.name, expected_sha256)
         program["analysis"] = "disabled" if no_analysis else "enabled"
-        # Ghidra stops analysis at -analysisTimeoutPerFile and still exits 0.
+        # Ghidra stops an analysis at its limit and still exits 0.
         # Say so, because the program then holds only part of the analysis.
-        program["analysis_timed_out"] = timed_out and not no_analysis
+        cut = verbose_export.analysis_cut(root) if analysis else "time" if timed_out else "no"
+        if cut is None:
+            raise batch.BatchError("Ghidra did not finish its analysis; see raw/analyzeHeadless.log")
+        # As in an export, `analysis_timed_out` means cut short, for whatever reason.
+        program["analysis_timed_out"] = cut != "no" and not no_analysis
+        program["analysis_cut_by"] = cut if program["analysis_timed_out"] else None
 
     output_files = _write_outputs(
         output_dir,
@@ -501,13 +540,17 @@ def _run_headless(
 
 
 def execute(args) -> dict:
+    from . import verbose_export
+
     try:
+        verbose_export.SCREEN = verbose_export.BatchScreen(args) if sys.stderr.isatty() else None
         if args.task == "analyze":
             return _run_headless(
                 file=args.file,
                 output_dir=args.output,
                 max_file_mib=args.max_file_mib,
                 timeout_seconds=args.timeout_seconds,
+                heap_mb=args.heap_mb,
                 max_cpu=args.max_cpu,
                 no_analysis=args.no_analysis,
                 project_dir=args.project_dir,
@@ -521,6 +564,7 @@ def execute(args) -> dict:
                 output_dir=args.output,
                 max_file_mib=args.max_file_mib,
                 timeout_seconds=args.timeout_seconds,
+                heap_mb=args.heap_mb,
                 max_cpu=args.max_cpu,
                 no_analysis=args.no_analysis,
                 project_dir=args.project_dir,
