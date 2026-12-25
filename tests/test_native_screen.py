@@ -348,3 +348,49 @@ def test_a_long_step_is_drawn_less_often(monkeypatch):
     progress.begin("Test")
     progress.draw()
     assert len(pictures) == before + 1
+
+
+LINES = """import sys
+sys.path[:0] = sys.argv[1:3]
+import result_screen as r
+r.SCREEN.start()
+"""
+
+
+def lines_of(code, **options):
+    return subprocess.run([sys.executable, "-c", LINES + code, str(ROOT / "commands"), str(ROOT / "common")], capture_output=True, text=True,
+                          timeout=60, check=False, env=os.environ | {"PYTHONIOENCODING": "utf-8"} | options)
+
+
+def test_an_unexpected_error_comes_after_the_lines():
+    run = lines_of("for number in range(20000): r.out(f'line {number}')\nraise TypeError('odd')")
+    lines = run.stderr.splitlines()
+    assert run.returncode == 1 and lines[:20000] == [f"line {number}" for number in range(20000)]
+    assert lines[20000].startswith("Traceback") and lines[-1] == "TypeError: odd"
+
+
+def test_without_room_for_a_thread_the_lines_still_come():
+    code = """
+r.SCREEN.finish()
+def no(self): raise RuntimeError("can't start new thread")
+r.threading.Thread.start = no
+r.SCREEN.start(); r.out("a line \\u00e9"); r.SCREEN.finish()"""
+    run = lines_of(code, PYTHONIOENCODING="ascii:backslashreplace")
+    assert (run.returncode, run.stderr) == (0, "a line \\xe9\n")
+
+
+def test_a_stop_at_any_moment_leaves_the_lines_free():
+    code = """
+import signal, time
+class Stop(Exception): pass
+def stop(*_): raise Stop
+signal.signal(signal.SIGALRM, stop)
+stops, end = 0, time.monotonic() + 3
+while time.monotonic() < end:
+    try:
+        signal.setitimer(signal.ITIMER_REAL, 0.0002)
+        while True: r.SCREEN.write("x")
+    except Stop: stops += 1
+r.out("\\nthe end"); r.SCREEN.finish(); print(stops)"""
+    run = lines_of(code)
+    assert run.returncode == 0 and run.stderr.endswith("\nthe end\n") and int(run.stdout) > 1000

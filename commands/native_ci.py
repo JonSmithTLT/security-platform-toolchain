@@ -649,6 +649,7 @@ def main(argv=None):
     try:
         return run(args, Path(os.environ.get("ARTIFACTS_DIR", "/artifacts")).resolve())
     except (ValueError, OSError, subprocess.CalledProcessError) as error:
+        native_screen.SCREEN.finish()
         if getattr(error, "stderr", None):
             sys.stderr.write(error.stderr.decode(errors="replace"))
         print(f"native-ci: {error}", file=sys.stderr)

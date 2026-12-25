@@ -31,7 +31,10 @@ class Terminal:
     """
 
     def __init__(self):
-        self.change = threading.Condition()
+        # A stop can raise an exception anywhere in the main thread. Python takes and gives back a plain lock in one piece, and
+        # a Condition not, so `with` always has the lock itself.
+        self.lock = threading.Lock()
+        self.change = threading.Condition(self.lock)
         self.lines, self.newest, self.thread, self.ending = [], "", None, False
 
     def __getattr__(self, name):
@@ -45,15 +48,25 @@ class Terminal:
             return
         sys.stderr.flush()
         self.ending = False
-        self.thread = threading.Thread(target=self._write, args=(place, sys.stderr.encoding or "utf-8"), daemon=True)
-        self.thread.start()
-        # A command that ends in an unexpected way shows what is left too.
+        thread = threading.Thread(target=self._write, args=(place, sys.stderr.encoding or "utf-8", sys.stderr.errors or "replace"), daemon=True)
+        try:
+            thread.start()
+        except RuntimeError:  # The container may have no more threads.
+            return
+        self.thread = thread
+        # A command that ends in an unexpected way shows what is left too, and a traceback comes after it.
         atexit.register(self.finish)
+        show = sys.excepthook
+
+        def after(*error):
+            self.finish()
+            show(*error)
+        sys.excepthook = after
 
     def finish(self):
         """Wait until all of it is written, and write without the thread from here on. The files of the job come before this."""
         if self.thread is not None:
-            with self.change:
+            with self.lock:
                 self.ending = True
                 self.change.notify()
             self.thread.join()
@@ -62,7 +75,7 @@ class Terminal:
     def write(self, text):
         if self.thread is None:
             return sys.stderr.write(text)
-        with self.change:
+        with self.lock:
             # What stays starts with going back over the line that changes, so an older one of those is not needed.
             self.newest = ""
             self.lines.append(text)
@@ -78,21 +91,21 @@ class Terminal:
         if self.thread is None:
             print(text, end="", file=sys.stderr, flush=True)
             return
-        with self.change:
+        with self.lock:
             self.newest = text
             self.change.notify()
 
-    def _write(self, place, encoding):
+    def _write(self, place, encoding, errors):
         gone = False
         while True:
-            with self.change:
+            with self.lock:
                 while not (self.lines or self.newest or self.ending):
                     self.change.wait()
                 text = "".join(self.lines) + self.newest
                 self.lines, self.newest = [], ""
                 if not text:
                     return
-            data = text.encode(encoding, "replace")
+            data = text.encode(encoding, errors)
             while data and not gone:
                 try:
                     data = data[os.write(place, data):]
@@ -194,7 +207,7 @@ class Progress:
         self.next = 0.0  # when to say again how far it is, where a line can't change in place
         self.wrong, self.failed = False, False  # An error in this step, and an error at all.
         self.plan = []  # The steps to come, by the names that they will have.
-        self.since, self.due = time.monotonic(), 0.0
+        self.due = 0.0  # when to draw the step again
 
     def begin(self, name):
         self.end()
@@ -230,7 +243,7 @@ class Progress:
                 self.next = passed + (5 if passed < 60 else 30)
         elif time.monotonic() >= self.due:
             # Docker keeps all that a terminal gets in the log of the container. Ten times a second is 300 MB a day.
-            age = time.monotonic() - self.since
+            age = time.monotonic() - self.started
             self.due = time.monotonic() + (0 if age < 60 else 1 if age < 3600 else 5)
             self.turn, self.drawn = self.turn + 1, True
             coming = [paint(f"  {sign('dot')} {cut(name, width() - 5)}", "dim") for name in self.plan]
