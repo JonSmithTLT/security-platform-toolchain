@@ -193,6 +193,46 @@ SLOW_ANALYSIS = {
         for number in range(SLOW_ANALYSIS_FILES)]),
 }
 
+# Only the build knows the folder of the header with the macro MARK. Without it cppcheck gives up on a file before the null pointer, and exits 0.
+# Each build step waits for the other two, so the build ends well only if the three jobs of the preset run at once.
+FLAGS = {
+    "CMakePresets.json": json.dumps({
+        "version": 3, "configurePresets": [{"name": "flags", **MODERN_TREE}],
+        "buildPresets": [{"name": "flags", "configurePreset": "flags", "inherits": "three"},
+                         {"name": "three", "hidden": True, "jobs": 3}],
+        "testPresets": [{"name": "flags", "configurePreset": "flags"}],
+    }),
+    "CMakeLists.txt": """cmake_minimum_required(VERSION 3.21)
+project(flags LANGUAGES C)
+foreach(step 1 2 3)
+  add_custom_command(OUTPUT step${step} COMMAND sh ${CMAKE_SOURCE_DIR}/meet.sh ${step} VERBATIM)
+  list(APPEND steps step${step})
+endforeach()
+add_custom_target(meet ALL DEPENDS ${steps})
+include_directories(SYSTEM "mark s")
+add_executable(known known.c)
+add_executable(own own.c)
+target_compile_definitions(known PRIVATE "TEXT=\\"a b\\;c\\"")
+enable_testing()
+add_test(NAME known COMMAND known)
+""",
+    "meet.sh": """touch here$1
+for try in $(seq 100); do
+    if [ -e here1 ] && [ -e here2 ] && [ -e here3 ]; then touch step$1; exit 0; fi
+    sleep 0.1
+done
+echo "the other steps did not start"
+exit 1
+""",
+    "mark s/mark.h": "#define MARK(a, b)\n",
+    # The compiler itself sets __linux__.
+    "own.c": "int main(int argc, char **argv) {\n    (void)argv;\n#ifdef __linux__\n    if (argc > 9) { int z = 0; return argc / z; }\n"
+             "#endif\n    return 0;\n}\n",
+    **{name: f"#include <mark.h>\nstatic int MARK(2, 3)\n{function}(int a);\nstatic int MARK(2, 3)\n{function}(int a) {{ int *p = 0; if (a > 9) return *p; return 0; }}\n"
+             f"int main(int argc, char **argv) {{ (void)argv; return {function}(argc); }}\n"
+       for name, function in (("known.c", "known"), ("other.c", "other"))},
+}
+
 # ThreadSanitizer and MemorySanitizer need a fixed memory layout. A host with more address
 # randomization than they tolerate (vm.mmap_rnd_bits above 28) stops them at random, before main.
 LAYOUT_ATTEMPTS = 300
@@ -403,17 +443,19 @@ def qualify(engine, image, source, output):
 
     # ── GCC 16 code that the other toolchains in the image cannot parse, and two coverage negatives ──
     for name, files, arguments, status, reason in (
-        ("modern-gcc16", MODERN, ["modern", "--expect-tests", "2", "--with-coverage", "--with-analysis"],
+        ("modern-gcc16", {**MODERN, "spt.toml": "[native]\ncores = 7\n"}, ["modern", "--expect-tests", "2", "--with-coverage", "--with-analysis"],
          "success", "build and tests passed"),
         ("coverage-mixed-compilers", MODERN, ["mixed", "--expect-tests", "2", "--with-coverage"],
          "error", "mixes compiler versions"),
         ("coverage-precompiled-header", PRECOMPILED, ["default", "--expect-tests", "1", "--with-coverage"],
          "success", "build and tests passed"),
+        ("analysis-compile-flags", FLAGS, ["flags", "--expect-tests", "1", "--with-analysis"],
+         "success", "cppcheck gave up in 1 file: other.c"),
         # Only the headers matter: magic, then the version stamp that Clang 22 writes.
         ("coverage-foreign-compiler", {"sum.gcno": "oncg*11B", "sum.gcda": "adcg*11B"}, ["collect-coverage"],
          "error", "no matching gcov"),
         ("analysis-time-limit", SLOW_ANALYSIS,
-         ["analyze-source", "--checks=-*,clang-analyzer-*", "--analysis-timeout", "30"],
+         ["analyze-source", "--checks=-*,clang-analyzer-*", "--analysis-timeout", "30", "--cores", "1"],
          "error", "--analysis-timeout SECONDS"),
     ):
         job = f"native-{name}-{uuid.uuid4().hex[:12]}"
@@ -423,6 +465,7 @@ def qualify(engine, image, source, output):
         with tempfile.TemporaryDirectory(prefix="native-generated-") as generated_tmp:
             generated = Path(generated_tmp).resolve()
             for path, text in files.items():
+                (generated / path).parent.mkdir(exist_ok=True)
                 (generated / path).write_text(text, encoding="utf-8")
             mount = f"{source}:/workspace:ro,Z"
             run = subprocess.run(
@@ -436,6 +479,7 @@ def qualify(engine, image, source, output):
         verify_artifacts(out, job)
         if name == "modern-gcc16":
             verify_compilers(report, "16", objects=3)
+            require(report["build_jobs"] == 7, "the build uses the number of cores in spt.toml")
             require(report["analysis"]["completeness"] == "complete", "clang-tidy needs the GCC 16 headers")
             covered = json.loads((out / "results/native-ci/raw/coverage.json").read_bytes())["files"]
             require({f["path"]: f["missed_lines"] for f in covered}
@@ -444,6 +488,15 @@ def qualify(engine, image, source, output):
         elif name == "coverage-mixed-compilers":
             require({key.split(".")[0] for key in report["object_compilers"]} == {"GNU 8", "GNU 16"},
                     "mixed compiler evidence")
+        elif name == "analysis-compile-flags":
+            result = json.loads((out / "results/native-ci/tool-result.json").read_bytes())
+            found = [(item["rule_id"], item["location"]["file"]) for item in result["findings"] if item["severity"] in ("high", "medium")]
+            require(("nullPointer", "known.c") in found and ("zerodiv", "own.c") in found,
+                    f"cppcheck reads a file with the flags of the build: {found}")
+            stopped = report["analysis"]["cppcheck_not_in_full"]
+            require([item["file"] for item in stopped] == ["other.c"] and report["completeness"] == "partial",
+                    f"the report names the file that cppcheck gave up on: {stopped}")
+            require(report["build_jobs"] == 3, "the build uses the number of jobs of the preset")
         elif name == "analysis-time-limit":
             analysis = report["analysis"]
             result = json.loads((out / "results/native-ci/tool-result.json").read_bytes())
@@ -594,7 +647,7 @@ def qualify(engine, image, source, output):
 
     verify_planted_bugs(command, image, output)
 
-    print("All forty-five Native qualification cases passed.")
+    print("All forty-six Native qualification cases passed.")
 
 
 def main():

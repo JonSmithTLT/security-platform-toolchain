@@ -9,6 +9,7 @@ import collections
 import contextlib
 import json
 import re
+import signal
 import sys
 import threading
 import xml.etree.ElementTree as ET
@@ -45,7 +46,7 @@ CMAKE = re.compile(r"^CMake Error(?: at (?P<at>[^\n]+?:\d+)(?: \([^\n]*\))?)?:[ 
 # The lines of a failed test that say why, when it has many: those that a check, a sanitizer or a crash prints, and then
 # words that a line without a problem can have too.
 TELLING = (
-    re.compile(r"(?:ERROR|WARNING|SUMMARY): \w+Sanitizer|runtime error:|[Aa]ssert\w*\b.*\bfailed|\bFAILED\b|: (?:error|Failure)\b"
+    re.compile(r"(?:ERROR|WARNING|SUMMARY): \w+Sanitizer|runtime error:|[Aa]ssert\w*\b.*\bfailed|(?<!\[  )\bFAILED\b(?! TEST)|: (?:error|Failure)\b"
                r"|Segmentation fault|terminate called|what\(\):"),
     re.compile(r"[Aa]ssert|\b(?:[Ee]xpected|[Aa]ctual|[Ff]ailed|[Ee]rror)\b"),
 )
@@ -106,8 +107,17 @@ class Screen(native_tools.Steps):
 
     def start(self) -> None:
         """Draw from now on. It is not part of __enter__, so that a stop during it still ends with a report."""
+        # A signal waits until all of it is there: half a screen can't be closed.
+        before = signal.pthread_sigmask(signal.SIG_BLOCK, (signal.SIGINT, signal.SIGTERM))
+        try:
+            self._open()
+        finally:
+            signal.pthread_sigmask(signal.SIG_SETMASK, before)
+
+    def _open(self) -> None:
         self.open = True
-        self.window.__enter__()
+        with contextlib.suppress(OSError):
+            self.window.__enter__()
         on = host_path("/workspace")
         with contextlib.suppress(OSError):
             ui.heading(self.name.upper() + (f"  {on}" if on else ""), stream=sys.stderr)
@@ -180,6 +190,18 @@ def cmake_errors(text: str) -> list[tuple[str, list[str]]]:
     return found
 
 
+def telling(lines: list[str]) -> list[str]:
+    """The six lines that say most about why a test failed."""
+    if len(lines) <= 6:
+        return lines
+    for pattern in TELLING:
+        if found := [number for number, line in enumerate(lines) if pattern.search(line)]:
+            # What a check expected and got often stands below it.
+            below = range(found[0], min(found[0] + 5, len(lines))) if pattern is TELLING[0] else ()
+            return list(dict.fromkeys(lines[number] for number in [*below, *found]))[:6]
+    return lines[-6:]
+
+
 def failed_tests(output: Path) -> list[tuple[str, list[str]]]:
     """(name, the lines that say the most) of each failed test."""
     found = []
@@ -187,9 +209,8 @@ def failed_tests(output: Path) -> list[tuple[str, list[str]]]:
         if test.get("status") != "fail" and test.find("failure") is None and test.find("error") is None:
             continue
         lines = [line.strip() for line in in_project(lines_of(test.findtext("system-out") or "")).splitlines() if line.strip()]
-        telling = next((its for pattern in TELLING if (its := list(dict.fromkeys(filter(pattern.search, lines))))), [])
         reason = (test.find("failure").get("message") or "").strip() if test.find("failure") is not None else ""
-        shown = (lines if len(lines) <= 6 else telling[:6] or lines[-6:]) or [reason or "It printed nothing."]
+        shown = telling(lines) or [reason or "It printed nothing."]
         if any(CUT in line for line in lines):
             shown = [*(line for line in shown[:5] if CUT not in line), "This is not all that it printed. The log has the end."]
         found.append((test.get("name", ""), shown))
@@ -256,6 +277,8 @@ def show_analysis(checked: dict, findings: list[dict], output: Path, explained: 
         if unread:
             fact("Note", f"clang-tidy could not read {many(len(unread), 'file')} as the compiler does: {', '.join(unread[:3])}"
                          + (f" and {len(unread) - 3:,} more" if len(unread) > 3 else "") + ".")
+    if gaps := native_tools.not_in_full(checked):
+        fact("Note", gaps + ".")
     if not explained and checked["clang_tidy"].startswith("skipped") and checked["clang_tidy"] not in ("skipped_no_sources", "skipped_stopped"):
         fact("Note", "clang-tidy did not run, because it needs a compile_commands.json that names the files of this project.")
 
@@ -291,7 +314,8 @@ def failure(report: dict, output: Path) -> None:
         last_lines(step_log(output, stage))
         return
     if stage == "test" and tests:
-        band("bad", f"{tests['failed']:,} OF {many(tests['executed'], 'TEST', 'TESTS')} FAILED", "built without errors")
+        band("bad", f"{tests['failed']:,} OF {many(tests['executed'], 'TEST', 'TESTS')} FAILED",
+             f"{tests['skipped']:,} more did not run" if tests["skipped"] else "built without errors")
         show_tests(output)
         return
     text = step_log(output, stage)
@@ -329,6 +353,8 @@ def result(report: dict, details: dict, output: Path) -> None:
              "WRONG NUMBER OF TESTS" if report["stage"] == "test" and tests and tests["executed"] else MISSING.get(report["stage"], "NO RESULT"), passed or after)
         note("warn" if stopped else "bad", report["message"])
         out()
+        if not stopped and report["stage"] == "test" and tests and not tests["executed"]:
+            last_lines(step_log(output, "test"))
     elif mode == "preset":
         beside = f"{tests['skipped']:,} skipped, {after}" if tests["skipped"] else after
         band("good", "THE TEST PASSED" if tests["passed"] == 1 else f"ALL {tests['passed']:,} TESTS PASSED", beside)

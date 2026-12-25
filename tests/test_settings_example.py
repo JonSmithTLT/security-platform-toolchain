@@ -42,7 +42,7 @@ TITLES = {
     "protocol": "Fuzzing a server: qa-protocol run, also under qa_protocol_target.py",
     "protocol-target": "The server under test in its own container: qa_protocol_target.py run",
     "protocol-replay": "Sending the findings of a server again: qa_protocol_target.py replay --settings FILE",
-    "analysis": "Code analysis in native-rocky8: --with-analysis and analyze-source",
+    "native": "Builds and code analysis: native-rocky8 with a preset, and analyze-source",
     "ghidra-export": "Exporting a program with Ghidra: export-verbose",
 }
 
@@ -51,9 +51,9 @@ def sections():
     native = {section.name: section for section in qa_native._parser()[1].values()}
     protocol = {section.name: section for section in qa_protocol.parser_and_settings()[1].values()}
     target = qa_protocol_target.parser_and_settings()[1]
-    analysis = native_ci.add_analysis_timeout(argparse.ArgumentParser())
+    builds = native_ci.add_settings(argparse.ArgumentParser(), "build and check")
     ghidra = verbose_export.arguments(argparse.ArgumentParser().add_subparsers())
-    every = native | protocol | {target.name: target, analysis.name: analysis, ghidra.name: ghidra}
+    every = native | protocol | {target.name: target, builds.name: builds, ghidra.name: ghidra}
     return [every[name] for name in spt_settings.SECTIONS]
 
 
@@ -118,7 +118,7 @@ def test_the_command_names_a_mistake(tmp_path, wrong, message):
 
 def test_the_command_takes_what_the_jobs_take(tmp_path):
     """Each setting with values of every kind. How large a value may be is left to the job."""
-    values = ["1.5", '"1.5"', "30", '"30"', '"2m"', '"soon"', '"on"', '"maybe"', "true", "false", "[1]"]
+    values = ["1.5", '"1.5"', "30", '"30"', '"2m"', '"soon"', '"on"', '"maybe"', "true", "false", "[1]", '"half"']
     wrong = []
     path = tmp_path / "spt.toml"
     for section in sections():

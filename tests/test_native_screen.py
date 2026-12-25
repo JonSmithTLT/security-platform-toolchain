@@ -124,6 +124,10 @@ def test_the_line_that_says_why_comes_before_lines_that_look_like_it(show):
     text = "\n".join([*(f"expected handshake {number}: ok" for number in range(9)), "x.c:9: FAILED: want 3 got 4"])
     shown = show("failure", "test", files={"ctest.xml": junit(a=text)}, tests=counts(1, 1))
     assert " a\n │ x.c:9: FAILED: want 3 got 4\n\n" in shown
+    text = "\n".join([*(f"[ RUN      ] {number}" for number in range(9)), "a.cc:12: Failure", "Expected equality of these values:", "  sum(1, 2)",
+                      "    Which is: 4", "  3", "[  FAILED  ] Sum.Two (0 ms)", "[  PASSED  ] 8 tests.", " 1 FAILED TEST"])
+    shown = show("failure", "test", files={"ctest.xml": junit(a=text)}, tests=counts(1, 1))
+    assert " │ a.cc:12: Failure\n │ Expected equality of these values:\n │ sum(1, 2)\n │ Which is: 4\n │ 3\n\n" in shown
     text = "\n".join(["filler"] * 9 + ["[This part of the test output was removed since it exceeds the threshold of 1024 bytes.]"])
     shown = show("failure", "test", files={"ctest.xml": junit(a=text)}, tests=counts(1, 1))
     assert "This is not all that it printed. The log has the end." in shown
@@ -132,6 +136,12 @@ def test_the_line_that_says_why_comes_before_lines_that_look_like_it(show):
 def test_tests_that_ctest_could_not_start(show):
     shown = show("failure", "test", log="--- test ---\nUnable to find executable: gone\nErrors while running CTest\ntest failed\n", tests=counts(1, 0, 1))
     assert "CTEST FAILED 1 passed, 1 did not run" in shown and "Unable to find executable: gone" in shown
+
+
+    log = "--- test ---\nUnable to find executable: gone\nErrors while running CTest\ntest failed\n"
+    assert "Unable to find executable: gone" in show("error", "test", "no tests executed", log=log, tests=counts(0, 0, 1))
+    shown = show("failure", "test", files={"ctest.xml": junit(a="x")}, tests=counts(0, 1, 1))
+    assert "1 OF 1 TEST FAILED 1 more did not run" in shown
 
 
 def test_an_unexpected_number_of_tests(show):
