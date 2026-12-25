@@ -2399,3 +2399,24 @@ def test_a_full_tmp_names_the_option(tmp_path, monkeypatch):
     (tmp_path / "log").write_bytes(b"No space left on device\n")
     text = ve.why_failed("another fault", 1, tmp_path / "log", 0, 2048, folders=(tmp_path / "spt-verbose-1",))
     assert "--scratch-dir" in text and "now that Ghidra's temporary files are gone" in text and "make room" not in text
+
+
+def test_c_without_its_uses_of_memory_is_a_gap_if_the_time_ran_out(env, monkeypatch):
+    plain, lost = record, True
+
+    def without(kind, index):
+        row = plain(kind, index)
+        if lost and kind == "function" and index == 3:
+            row["memory"] = {"status": "error", "accesses": [], "addresses": []}
+        return row
+
+    monkeypatch.setitem(globals(), "record", without)
+    env.script.hurried = {3}
+    result = ve.run(args(env))
+    item, = records(env.tmp / "export")[0]["untrusted_c"]
+    assert (item["grade"], item["reasons"], item["limit_seconds"]) == ("partial", ["no_memory_uses"], 120)
+    assert result["fill_gaps"][-2:] == ["--function-timeout", "10m"]
+    env.script.hurried, lost = set(), False
+    result = refill(env)
+    assert result["partial_c"] == 0 and result["fill_gaps"] is None
+    assert records(env.tmp / "export")[0]["runs"][-1]["gaps"]["filled"] == 1

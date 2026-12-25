@@ -221,6 +221,9 @@ instructions. It never counts such a function as done without saying so:
 - `project/` stays if one is `unusable`, so that you can open the program in
   Ghidra and look for yourself. The instructions are in the record anyway.
 
+A function whose C is there, but not its reads and writes of memory, is
+`partial` with the reason `no_memory_uses`.
+
 The check finds what Ghidra's own warnings, missing calls and an empty body
 give away. It can't prove that the rest of the C is right.
 

@@ -55,9 +55,12 @@ def listed(manifest: dict) -> list[tuple[str, str]]:
 
 
 def _hurried(manifest: dict) -> list[dict]:
-    """Functions whose C can't be used, where time or memory ran out before every other way was tried."""
-    return [item for item in manifest.get("untrusted_c", ())
-            if item["grade"] == "unusable" and ("limit_seconds" in item or "out_of_memory" in item)]
+    """Functions with C that can't be used, or without its uses of memory, where time or memory ran out during another try."""
+    return [item for item in manifest.get("untrusted_c", ()) if _poor(item) and ("limit_seconds" in item or "out_of_memory" in item)]
+
+
+def _poor(item: dict | None) -> bool:
+    return item is not None and (item["grade"] == "unusable" or ve.NO_USES in item["reasons"])
 
 
 def arguments(output: Path, manifest: dict) -> list[str] | None:
@@ -360,7 +363,7 @@ def _rank(record: dict, limit: float = 0) -> tuple[int, float]:
         return 1, late or math.inf
     if late:
         return 2, late
-    return (2, math.inf) if (ve.untrusted(record) or {}).get("grade") == "unusable" else (WHOLE, 0)
+    return (2, math.inf) if _poor(ve.untrusted(record)) else (WHOLE, 0)
 
 
 def _make_parts(output: Path, folder: Path, runs: list[Path], data: dict, items: set, run: dict) -> None:
