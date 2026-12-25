@@ -27,7 +27,7 @@ A fault that shows up in real use comes before everything here.
    site that uses it has to run Docker itself.
 3. **One protocol campaign over several copies of the server.** Several jobs can
    run side by side today, but they repeat the same cases. SPT has to split them.
-4. **QEMU,** to fuzz a program that reads files without its source, to test
+4. **QEMU,** to fuzz a file-reading program whose source you don't have, to test
    kernel-level code, and to start a system once and restore it from a snapshot
    for each test. These are three separate pieces of work, and none has been tried.
 
@@ -50,8 +50,9 @@ A fault that shows up in real use comes before everything here.
 
 10. **Search by meaning,** and search in PDF files and Confluence.
 11. **Windows without WSL.**
-12. **Upkeep:** sign the testing pack (see [below](#commands-that-need-a-fix)), make the GitHub checks faster, and let
-    `replay` and `fixtures --mode minimise` use several cores.
+12. **Upkeep:** sign the testing pack (see [below](#commands-that-need-a-fix)),
+    make the GitHub checks faster, and let `replay` and `fixtures --mode minimise`
+    use several cores.
 
 ## Commands that need a fix
 
