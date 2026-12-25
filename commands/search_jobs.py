@@ -32,7 +32,9 @@ ATTEMPTS = 3
 # Skipped for what the export lacks, and not because the index has something later. Someone has to know.
 REFUSED = ("EXPORT_NARROWER", "EXPORT_LESS_ANALYZED", "EXPORT_NOTHING")
 RETRY_SECONDS = 300
-VERSION = 2
+# A new number makes the server look at every export again. 3: the analysis counts, and a full export that an earlier
+# version skipped or replaced comes back.
+VERSION = 3
 TABLE = """CREATE TABLE IF NOT EXISTS job (
     id TEXT PRIMARY KEY, type TEXT NOT NULL, source TEXT NOT NULL, collection TEXT, revision INTEGER, exported TEXT NOT NULL, state TEXT NOT NULL,
     done INTEGER NOT NULL, total INTEGER NOT NULL, result TEXT, error TEXT, updated TEXT NOT NULL,
@@ -49,7 +51,7 @@ def _opened(index):
         path.chmod(0o600)
         if db.execute("PRAGMA user_version").fetchone()[0] != VERSION:
             with search_index.transaction(db):
-                # An older list has other columns. The folders say what there is to do.
+                # An older list has other columns or other rules. The folders say what there is to do.
                 db.execute("DROP TABLE IF EXISTS job")
                 db.execute(f"PRAGMA user_version = {VERSION}")
         db.execute(TABLE)
@@ -142,16 +144,12 @@ def submit(index, root, export, *, again=True):
             wanted = again or old[1] < ATTEMPTS and old[2] < _now(-RETRY_SECONDS)
             attempts = 0 if again else old[1]
         else:
-            # Asked for by name, an export comes back after its program was removed.
+            # Asked for by name, an export comes back after its program was removed. A skipped one does not come back by
+            # itself: a fuller one than the index has would undo that the user chose the other.
             wanted = (not old
-                      or old[0] == "skipped" and (again or old[1] < ATTEMPTS) and _fuller(index, details)
                       or again and old[0] == "done" and not _indexed(index, "manifest", digest)
-                      or again and old[0] == "skipped" and not _indexed(index, "name", details["collection"]))
+                      or again and old[0] == "skipped" and (_fuller(index, details) or not _indexed(index, "name", details["collection"])))
         if wanted:
-            if again:
-                # The user chose this one. A fuller one that was skipped before must not come back by itself and undo that.
-                db.execute("UPDATE job SET attempts = ? WHERE state = 'skipped' AND type = 'program' AND collection = ?",
-                           (ATTEMPTS, details["collection"]))
             db.execute(f"REPLACE INTO job VALUES ({', '.join('?' * len(COLUMNS))})",
                        (digest, "program", str(folder.relative_to(root)), details["collection"], details["revision"], details["exported"],
                         "queued", 0, sum(details["records"].values()), None, None, _now(), attempts))
@@ -180,7 +178,7 @@ def _indexed(index, column, value):
 
 
 def _fuller(index, details):
-    """Whether an export has more than the index has of the same revision. It can have been skipped before that counted."""
+    """Whether an export has more than the index has of the same revision."""
     try:
         with search_index.opened(index) as db:
             row = db.execute("SELECT revision, details FROM program WHERE name = ?", (details["collection"],)).fetchone()

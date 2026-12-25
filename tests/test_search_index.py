@@ -683,36 +683,49 @@ def test_a_cut_export_can_still_be_chosen_by_name(tmp_path):
     assert not search_jobs.work(index, root) and not names(index, "0x1f40")
 
 
+@pytest.mark.parametrize("seen_first", [False, True])
 @pytest.mark.parametrize("less", ["cut", "strings"])
-def test_a_fuller_export_that_was_skipped_before_does_not_undo_the_choice(tmp_path, less):
+def test_a_fuller_export_that_was_skipped_before_does_not_undo_the_choice(tmp_path, less, seen_first):
     root, index = tmp_path / "exports", tmp_path / "index.sqlite"
     export(root / "january", revision=3, created="2026-01-01T00:00:00Z")
     export(root / "february", revision=3, created="2026-02-01T00:00:00Z")
-    chosen = export(root / less, STATION[1:], revision=3, created="2027-01-01T00:00:00Z")
-    analysis(chosen, **CUT) if less == "cut" else only(chosen, "string")
 
     def turn():
         search_jobs.scan(index, root)
         return search_jobs.work(index, root)
 
+    def make():
+        chosen = export(root / less, STATION[1:], revision=3, created="2027-01-01T00:00:00Z")
+        analysis(chosen, **CUT) if less == "cut" else only(chosen, "string")
+
+    if not seen_first:
+        make()
     turn()
-    assert {job["source"]: job["state"] for job in search_jobs.jobs(index)} == {
-        "january": "skipped", "february": "done", less: "skipped"}
     search_index.remove(index, "lab/Weather/v1/station")
+    if seen_first:   # The server can find the export before the user asks for it.
+        make()
+        turn()
     search_jobs.submit(index, root, less)
-    assert turn() and not turn() and not names(index, "0x1f40")
+    turn()
+    assert not turn() and not names(index, "0x1f40")
+    assert {job["source"]: job["state"] for job in search_jobs.jobs(index)} == {
+        "january": "skipped", "february": "done", less: "done"}
     # Asked for by name, or made after the choice, a full one counts again.
     search_jobs.submit(index, root, "january")
     assert turn() and names(index, "0x1f40") == ["readSensorValue"]
 
 
-def test_a_fuller_export_that_an_earlier_version_skipped_comes_back(tmp_path):
+@pytest.mark.parametrize("less", ["cut", "strings"])
+@pytest.mark.parametrize("state, error", [("skipped", "EXPORT_OLDER"), ("done", None)])
+def test_a_fuller_export_that_an_earlier_version_skipped_or_replaced_comes_back(tmp_path, less, state, error):
     root, index = tmp_path / "exports", tmp_path / "index.sqlite"
-    search_index.add(index, only(export(root / "strings", revision=3, created="2027-01-01T00:00:00Z"), "string"))
+    held = export(root / less, STATION[1:], revision=3, created="2027-01-01T00:00:00Z")
+    search_index.add(index, analysis(held, **CUT) if less == "cut" else only(held, "string"))
     export(root / "full", revision=3)
     search_jobs.submit(index, root, "full")
     with sqlite3.connect(tmp_path / "jobs.sqlite") as db:
-        db.execute("UPDATE job SET state = 'skipped', error = 'EXPORT_OLDER'")
+        db.execute("UPDATE job SET state = ?, error = ?", (state, error))
+        db.execute("PRAGMA user_version = 2")
     search_jobs.scan(index, root)
     search_jobs.work(index, root)
     assert names(index, "0x1f40") == ["readSensorValue"]
