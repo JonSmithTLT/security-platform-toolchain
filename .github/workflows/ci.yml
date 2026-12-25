@@ -63,14 +63,18 @@ jobs:
         run: bash .github/ci/check.sh text
 
   contracts:
-    name: Repository contracts
+    name: Repository contracts (${{ matrix.part }} of 3)
     runs-on: ubuntu-24.04
     timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3]
     permissions:
       contents: read
     steps:
       - name: Check proposed dependency changes
-        if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
+        if: matrix.part == 1 && (github.event_name == 'pull_request' || github.event_name == 'merge_group')
         env:
           GH_TOKEN: ${{ github.token }}
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
@@ -119,12 +123,14 @@ jobs:
             --require-hashes --only-binary=:all: -r .github/ci/requirements.txt
           "$RUNNER_TEMP/ci/bin/python" -m pip check
       - name: Verify schemas, manifests, reports and fixture results
+        env:
+          PART: ${{ matrix.part }}
         run: |
-          tests=(.github/ci/test_contracts.py)
-          if [[ -d tests ]]; then
-            tests+=(tests)
-          fi
-          "$RUNNER_TEMP/ci/bin/python" -m pytest -q "${tests[@]}"
+          # All test files in turn, so that each part gets about a third of them.
+          mapfile -t files < <(find .github/ci tests -name 'test_*.py' | LC_ALL=C sort | awk -v part="$PART" 'NR % 3 == part % 3')
+          echo "${#files[@]} test files"
+          [[ ${#files[@]} -gt 0 ]]
+          "$RUNNER_TEMP/ci/bin/python" -m pytest -q "${files[@]}"
 
   gate:
     name: SPT CI gate
