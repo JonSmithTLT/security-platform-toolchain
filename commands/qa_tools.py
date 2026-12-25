@@ -389,10 +389,18 @@ def _dumps_core(pid: int) -> bool:
     return re.search(r"^CoreDumping:\s*1$", status, re.MULTILINE) is not None
 
 
-def _wait_for_end(proc: subprocess.Popen[bytes], timeout: float) -> int:
-    """proc.wait(timeout), but a program that has crashed by then gets the time to finish its core dump."""
+def _wait_for_end(proc: subprocess.Popen[bytes], timeout: float, waiting: Callable[[], None] | None = None) -> int:
+    """proc.wait(timeout), but a program that has crashed by then gets the time to finish its core dump.
+
+    waiting, if given, is called about once a second until then."""
+    deadline = time.monotonic() + timeout
+    while waiting is not None and deadline - time.monotonic() > 1:
+        try:
+            return proc.wait(timeout=1)
+        except subprocess.TimeoutExpired:
+            waiting()
     try:
-        return proc.wait(timeout=timeout)
+        return proc.wait(timeout=max(0.0, deadline - time.monotonic()))
     except subprocess.TimeoutExpired:
         if not _dumps_core(proc.pid):
             raise
@@ -407,6 +415,7 @@ def run_bounded(
     timeout: int,
     stdout_path: Path,
     stderr_path: Path | None = None,
+    waiting: Callable[[], None] | None = None,
 ) -> tuple[int, bool, str]:
     """Run a command without a shell, streaming output to disk with a timeout."""
     stdout_path.parent.mkdir(parents=True, exist_ok=True)
@@ -418,7 +427,7 @@ def run_bounded(
         cmd, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=out_fh, stderr=err_fh
     ) as proc:
         try:
-            rc = _wait_for_end(proc, timeout)
+            rc = _wait_for_end(proc, timeout, waiting)
         except subprocess.TimeoutExpired:
             proc.kill()
             return 124, True, ""
@@ -514,59 +523,116 @@ def say(text: str, stream: Any = None) -> None:
         pass
 
 
-class Progress:
-    """Tells the person who waits for a long job that it runs, on stderr: what starts, then a line now and then."""
+# A heartbeat of a job that goes on has one of these states. Any other state is how it ended.
+RUNNING_STATES = ("starting", "checking_seeds", "running")
+HEADER_EVERY = 20  # lines of a progress table, so that the header stays in sight
 
-    COUNTS = {
-        "exec_count": ("run", "runs"), "test_case_count": ("test case", "test cases"), "crash_count": ("crash", "crashes"),
-        "hang_count": ("hang", "hangs"), "failure_count": ("failing case", "failing cases"),
-        "findings_done": ("finding replayed", "findings replayed"), "replay_reproduced": ("came back", "came back"),
-    }
+
+def rate_text(per_second: float) -> str:
+    return f"{per_second:,.0f}" if per_second >= 10 else f"{per_second:.1f}"
+
+
+def changing_text(fields: Sequence[str]) -> str:
+    """The fields that a test case changes, for the last column of a table."""
+    if not fields:
+        return "-"
+    name = shown_text(fields[0])
+    return (name if len(name) <= 40 else f"...{name[-37:]}") + (f" and {len(fields) - 1} more" if len(fields) > 1 else "")
+
+
+class Progress:
+    """Tells the person who waits for a long job that it runs, on stderr: what starts, then a line now and then.
+
+    A campaign prints the lines as a table, with what its engine knows. A replay prints them as words."""
+
+    WORDS = {"findings_done": ("finding replayed", "findings replayed"), "replay_reproduced": ("came back", "came back")}
+    # The columns of a table: the field of the heartbeat, the header, the width, and how the value is shown.
+    COUNT = "{:,}".format
+    FUZZING = (
+        ("exec_count", "Runs", 11, COUNT), ("execs_per_second", "Runs/s", 7, rate_text), ("crash_count", "Crashes", 7, COUNT),
+        ("hang_count", "Hangs", 5, COUNT), ("edges_found", "Edges", 7, COUNT), ("corpus_count", "Inputs", 7, COUNT),
+        ("seconds_since_new_input", "New input", 11, lambda seconds: f"{clock_text(seconds)} ago"),
+    )
+    PROTOCOL = (
+        ("test_case_count", "Cases", 10, COUNT), ("cases_per_second", "Cases/s", 7, rate_text),
+        ("failure_count", "Failing", 7, COUNT), ("target_deaths", "Target died", 11, COUNT),
+        ("changing", "Changing now", 0, changing_text),
+    )
 
     def __init__(self) -> None:
         self.planned: float | None = None
         self.next = 4.5
         self.last = 0.0
+        self.rows = 0
 
     def start(self, text: str, planned: float | None = None) -> None:
         self.planned = planned
         say(text)
 
-    def line(self, elapsed: float, text: str) -> None:
-        """Print this if it is time: every 5 seconds in the first minute, then every 30, after an hour every 5 minutes."""
+    def _time(self, elapsed: float) -> str:
+        return clock_text(elapsed) + (f" of {clock_text(self.planned)}" if self.planned else "")
+
+    def _due(self, elapsed: float) -> bool:
+        """Whether it is time: every 5 seconds in the first minute, then every 30, after an hour every 5 minutes."""
         if elapsed < self.last:
             self.next = 4.5  # the next part of the job has a clock of its own
         self.last = elapsed
         if elapsed < self.next:
-            return
+            return False
         self.next = elapsed + (4.5 if elapsed < 60 else 29.5 if elapsed < 3600 else 299.5)
-        say(f"  {clock_text(elapsed)}{f' of {clock_text(self.planned)}' if self.planned else ''}  {text}")
+        return True
+
+    def line(self, elapsed: float, text: str) -> None:
+        """Print this if it is time."""
+        if self._due(elapsed):
+            say(f"  {self._time(elapsed)}  {text}")
+
+    def _row(self, elapsed: float, columns: Sequence[tuple[str, str, int, Callable[[Any], str]]], fields: dict[str, Any]) -> None:
+        if not self._due(elapsed):
+            return
+        # As wide as the last line will be.
+        wide = len(self._time(self.planned)) if self.planned else 8
+        if self.rows % HEADER_EVERY == 0:
+            say("  ".join(["", "Time".ljust(wide), *(name.rjust(width) for _, name, width, _ in columns)]))
+        self.rows += 1
+        cells = [(shown(fields[field]) if fields.get(field) is not None else "-").rjust(width) for field, _, width, shown in columns]
+        say("  ".join(["", self._time(elapsed).ljust(wide), *cells]).rstrip())
 
     def show(self, fields: dict[str, Any]) -> None:
         """The fields of a heartbeat as such a line."""
         elapsed = float(fields.get("elapsed_seconds") or 0)
         if fields.get("state") == "checking_seeds":
             self.line(elapsed, "checking the inputs of the earlier campaign")
-        elif fields.get("state") == "running" and elapsed:
-            # A replay has no test cases of its own.
-            left_out = ("test_case_count", "failure_count") if "findings_done" in fields else ()
-            counts = [(fields[name], words) for name, words in self.COUNTS.items() if name in fields and name not in left_out]
-            if counts and not left_out and not any(count for count, _ in counts):
-                self.line(elapsed, "starting up")
-            else:
-                self.line(elapsed, ", ".join(f"{count:,} {words[count != 1]}" for count, words in counts))
+        elif fields.get("state") != "running" or not elapsed:
+            return
+        elif "findings_done" in fields:
+            counts = [(fields[name], words) for name, words in self.WORDS.items() if name in fields]
+            self.line(elapsed, ", ".join(f"{count:,} {words[count != 1]}" for count, words in counts))
+        elif not fields.get("exec_count") and not fields.get("test_case_count"):
+            self.line(elapsed, "starting, and trying the seeds" if "exec_count" in fields else "starting")
+        elif "exec_count" in fields:
+            self._row(elapsed, self.FUZZING, fields)
+        else:
+            left_out = () if "target_deaths" in fields else ("target_deaths",)  # known only with a target container
+            self._row(elapsed, [column for column in self.PROTOCOL if column[0] not in left_out], fields)
+
+
+HEARTBEAT_NAME = "heartbeat.json"  # in the output folder of a job. The Ghidra export has one too
 
 
 class HeartbeatWriter:
     """Best-effort JSONL heartbeat: a failed write is logged once and disables
     further heartbeats instead of aborting the supervised campaign.
 
-    progress, if given, shows the same facts to a person, with or without a heartbeat file."""
+    latest, if given, is a file that always holds only the last heartbeat, for a program that watches the job.
+    progress, if given, shows the same facts to a person, with or without these files."""
 
     def __init__(
-        self, path: Path | None, base: dict[str, Any], log_stream: Any = None, progress: Progress | None = None
+        self, path: Path | None, base: dict[str, Any], log_stream: Any = None, progress: Progress | None = None,
+        latest: Path | None = None,
     ) -> None:
         self.path = path
+        self.latest = latest
         self.base = dict(base)
         self.log_stream = log_stream
         self.progress = progress
@@ -574,14 +640,21 @@ class HeartbeatWriter:
 
     @property
     def active(self) -> bool:
-        return self.progress is not None or (self.path is not None and not self.error)
+        return self.progress is not None or self.latest is not None or (self.path is not None and not self.error)
 
     def emit(self, **fields: Any) -> None:
         if self.progress is not None:
             self.progress.show(fields)
+        payload = {"timestamp": utc_now(), **self.base, **fields, "finished": fields.get("state") not in RUNNING_STATES}
+        if self.latest is not None:
+            try:
+                write_json_atomic(self.latest, payload)
+            except (QAToolError, OSError) as exc:
+                self.latest = None
+                if self.log_stream is not None:
+                    print(f"{HEARTBEAT_NAME} stopped after a failure ({exc})", file=self.log_stream, flush=True)
         if self.path is None or self.error:
             return
-        payload = {"timestamp": utc_now(), **self.base, **fields}
         try:
             append_heartbeat(self.path, payload)
         except (QAToolError, OSError) as exc:
@@ -801,6 +874,65 @@ def _parse_afl_stats(stats_path: Path) -> dict[str, int]:
     return stats
 
 
+def _afl_details(stats_path: Path) -> dict[str, int | float]:
+    """What AFL++ says of its work beyond the counts, under the names of a heartbeat. Without what it does not say."""
+    if not stats_path.is_file():
+        return {}
+    said: dict[str, float] = {}
+    for line in stats_path.read_text(encoding="utf-8", errors="replace").splitlines():
+        key, _, value = line.partition(":")
+        if re.fullmatch(r"[0-9]{1,15}(\.[0-9]{1,6})?%?", value.strip()):
+            said[key.strip()] = float(value.strip().rstrip("%"))
+    details: dict[str, int | float] = {}
+    # The speed of the last minute, which AFL++ knows only after one.
+    speed = said.get("execs_ps_last_min") or said.get("execs_per_sec")
+    if speed and said.get("run_time", 1):  # in its first second, AFL++ divides by nearly nothing
+        details["execs_per_second"] = round(speed, 1)
+    for name, key in (("edges_found", "edges_found"), ("corpus_count", "corpus_count"), ("corpus_waiting", "pending_total"),
+                      ("rounds_done", "cycles_done"), ("timeout_count", "total_tmout")):
+        if key in said:
+            details[name] = int(said[key])
+    if "stability" in said:
+        details["stability_percent"] = said["stability"]
+    # Both are times of AFL++'s clock. Before the first find, last_find is the start.
+    if said.get("corpus_found") and said.get("last_find") and "last_update" in said:
+        details["seconds_since_new_input"] = max(0, int(said["last_update"] - said["last_find"]))
+    return details
+
+
+# "#1024	NEW    cov: 12 ft: 13 corp: 5/10b lim: 4 exec/s: 512 rss: 30Mb". libFuzzer leaves out what it has not got yet.
+LIBFUZZER_LINE_RE = re.compile(
+    r"^#[0-9]+\t[A-Za-z]+ +cov: ([0-9]{1,15}) ft: [0-9]+ corp: ([0-9]{1,15})/.*? exec/s: ([0-9]{1,15}) ", re.MULTILINE)
+LIBFUZZER_SPEED_RE = re.compile(r"^stat::average_exec_per_sec: +([0-9]{1,15})$", re.MULTILINE)
+
+
+def _libfuzzer_details(log_text: str) -> dict[str, int | float]:
+    """The same from the end of a libFuzzer log."""
+    details: dict[str, int | float] = {}
+    lines = LIBFUZZER_LINE_RE.findall(log_text)
+    if lines:
+        details.update(edges_found=int(lines[-1][0]), corpus_count=int(lines[-1][1]))
+    speeds = [int(found) for found in LIBFUZZER_SPEED_RE.findall(log_text)] or [int(line[2]) for line in lines[-1:]]
+    if speeds and speeds[-1]:
+        details["execs_per_second"] = speeds[-1]
+    return details
+
+
+def _engine_lines(details: dict[str, int | float], corpus_count: int) -> list[str]:
+    """What these say in a summary: how well the campaign covered the target, and whether more time is worth it."""
+    lines = []
+    if "edges_found" in details:
+        lines.append(f"- Edges reached (branches of the program's code): {details['edges_found']:,}")
+    if "seconds_since_new_input" in details:
+        lines.append(f"- Last new input: {clock_text(details['seconds_since_new_input'])} before the end")
+    if "rounds_done" in details:
+        lines.append(f"- Full rounds through the inputs: {details['rounds_done']:,}, with {details.get('corpus_waiting', 0):,} "
+                     f"of {details.get('corpus_count', corpus_count):,} inputs still waiting for their first")
+    if "stability_percent" in details:
+        lines.append(f"- Stability (the same input takes the same way): {details['stability_percent']:g}%")
+    return lines
+
+
 def _collect_crashes(
     engine: str,
     target_label: str,
@@ -969,7 +1101,8 @@ def print_result(report: dict[str, Any], summary: Path, log: str) -> None:
         stream = sys.stderr
         time.sleep(STREAM_ORDER_SECONDS)
     if summary.is_file():
-        say(shown_text(summary.read_text(encoding="utf-8")), stream)
+        # Without the marks around a command, which would only get in the way of who copies it.
+        say(re.sub(r"^```[a-z]*\n", "", shown_text(summary.read_text(encoding="utf-8")), flags=re.MULTILINE), stream)
     if report["status"] == "error":
         code = f"{report['error_code']}: " if report.get("error_code") else ""
         where = f"\nThe log is {log} in the output folder." if log else ""
@@ -1356,6 +1489,8 @@ def run_fuzz_native(
     package: dict[str, Any] | None = None,
     max_allocation_mb: int = DEFAULT_MAX_ALLOCATION_MB,
     progress: Progress | None = None,
+    latest_file: Path | None = None,
+    replay_lines: Callable[[Path, Sequence[str]], list[str]] | None = None,
 ) -> tuple[dict[str, Any], str]:
     """Run a bounded offline native fuzzing campaign and emit normalized artifacts.
 
@@ -1366,7 +1501,8 @@ def run_fuzz_native(
     library_dir and package belong to a target from a checked fuzz package: where its shared libraries are, and what
     the package's manifest says about the build.
     A target with AddressSanitizer that asks for more than max_allocation_mb at once ends there, which is a crash.
-    progress, if given, tells the person who waits what happens.
+    progress, if given, tells the person who waits what happens. latest_file always holds the last heartbeat.
+    replay_lines, if given, gets the target and its arguments, and says in the summary how to replay the crashes.
     """
     import crash_report  # the qa-protocol image has this file but not that one
 
@@ -1437,8 +1573,12 @@ def run_fuzz_native(
                     "verified; use an empty --state-dir",
                 )
 
-    heartbeat = HeartbeatWriter(heartbeat_file, {"job_id": job_id, "tool": "fuzzing", "engine": spec.name}, log_stream,
-                                progress)
+    heartbeat = HeartbeatWriter(
+        heartbeat_file,
+        {"job_id": job_id, "tool": "fuzzing", "engine": spec.name, "planned_seconds": timeout_seconds,
+         **({"planned_runs": max_runs} if max_runs is not None else {})},
+        log_stream, progress, latest_file,
+    )
 
     def emit_hb(
         state_label: str, elapsed: float, execs: int = 0, crashes: int = 0, hangs: int = 0, **extra: Any
@@ -1502,6 +1642,8 @@ def run_fuzz_native(
 
         built_target: Path | None = None
         if build_source is not None:
+            if progress is not None:
+                progress.start(f"Compiling {build_source.name} with {spec.compiler}.")
             binary = _build_fuzz_target(spec, build_source, work_dir, env, log_stream)
             target_label = build_source.name
             built_target = evidence_dir / "target" / binary.name
@@ -1619,6 +1761,7 @@ def run_fuzz_native(
                     "corpus_in": corpus_dir.as_posix() if corpus_dir is not None else "default-seed",
                     "corpus_out": seeds_ev.as_posix(),
                     "built_target": built_target.as_posix() if built_target is not None else None,
+                    "engine_details": {},
                 }
                 write_json(normalized_dir / "fuzz-campaign.json", stopped)
                 (report_dir / "fuzz-summary.md").write_text(
@@ -1660,6 +1803,7 @@ def run_fuzz_native(
         exec_count = 0
         stop_reason = "completed"
         engine_seconds = 0.0
+        details: dict[str, int | float] = {}  # what the engine says of its work, beyond the counts
         engine_report: dict[str, Any] | None = None  # the reports in the target's output, which AFL++ does not keep
 
         if spec.name == "libfuzzer":
@@ -1729,7 +1873,7 @@ def run_fuzz_native(
                 cur_execs = int(matches[-1]) if matches else 0
                 cur_crashes = len(list(out_dir.glob("crash-*"))) + len(list(out_dir.glob("oom-*")))
                 cur_hangs = len(list(out_dir.glob("timeout-*")))
-                emit_hb("running", elapsed, execs=cur_execs, crashes=cur_crashes, hangs=cur_hangs)
+                emit_hb("running", elapsed, execs=cur_execs, crashes=cur_crashes, hangs=cur_hangs, **_libfuzzer_details(tail))
 
             print(f"--- run libFuzzer ({target_label}, resumed={resumed}) ---", file=log_stream, flush=True)
             engine_started = time.monotonic()
@@ -1755,6 +1899,7 @@ def run_fuzz_native(
             exec_matches = LIBFUZZER_EXECS_RE.findall(log_text) or LIBFUZZER_PROGRESS_RE.findall(log_text)
             if exec_matches:
                 exec_count = int(exec_matches[-1])
+            details = _libfuzzer_details(log_text)
             engine_report = crash_report.read_report(
                 engine_log, binary=program, cancelled=cancel_event.is_set if cancel_event is not None else lambda: False
             )
@@ -1871,6 +2016,7 @@ def run_fuzz_native(
                     execs=cur_stats.get("execs_done", 0),
                     crashes=cur_stats.get("saved_crashes", 0),
                     hangs=cur_stats.get("saved_hangs", 0),
+                    **_afl_details(afl_run_out / "default/fuzzer_stats"),
                 )
 
             # Findings already in the state directory were saved by an earlier job. AFL++ moves
@@ -1941,6 +2087,7 @@ def run_fuzz_native(
                     shutil.copyfile(src_stats, dst_default / "fuzzer_stats")
             stats = _parse_afl_stats(afl_out / "default/fuzzer_stats")
             exec_count = stats.get("execs_done", 0)
+            details = _afl_details(afl_out / "default/fuzzer_stats")
             crash_count, hang_count, replay_commands = _collect_crashes(
                 spec.name, replay_label, raw_dir, crashes_ev, normalized_dir / "crashes.json", build_source is not None,
                 target_args=replay_args,
@@ -2010,7 +2157,7 @@ def run_fuzz_native(
         findings.extend(_fuzz_findings(spec.name, crashes, engine_report))
     emit_hb(
         stop_reason, duration, execs=exec_count, crashes=crash_count, hangs=hang_count,
-        engine_seconds=engine_seconds, ended_early=ended_early,
+        engine_seconds=engine_seconds, ended_early=ended_early, **details,
     )
     if state_file is not None:
         prev_total = int(prev_state.get("total_exec_count", 0))
@@ -2038,6 +2185,7 @@ def run_fuzz_native(
         **build_facts,
         "duration_seconds": duration,
         "exec_count": exec_count,
+        "engine_details": details,
         "crash_count": crash_count,
         "hang_count": hang_count,
         "runtime_error_count": runtime_error_count,
@@ -2064,6 +2212,11 @@ def run_fuzz_native(
     }
     write_json(normalized_dir / "fuzz-campaign.json", campaign)
     bugs = _bug_table(findings or [])
+    # Last, so that the command is what a terminal still shows.
+    replay_text = replay_lines(built_target or binary, replay_args) if replay_lines is not None and crash_count else []
+    if crash_count and not bugs and not replay_text:
+        replay_text = ["", "To see how many different bugs these crashes are, and where, run `replay` with `--cases` on the "
+                       "crashes folder."]
     summary_md = "\n".join(
         [
             "# Fuzz Summary",
@@ -2075,7 +2228,8 @@ def run_fuzz_native(
               if cancelled else []),
             *(["- **Ended early:** the engine stopped by itself well before its time budget; see logs/fuzzing.log"] if ended_early else []),
             f"- Duration: {duration}s (engine {engine_seconds}s of {timeout_seconds}s planned)",
-            f"- Executions: {exec_count:,}",
+            f"- Executions: {exec_count:,}"
+            + (f" ({rate_text(details['execs_per_second'])} per second)" if "execs_per_second" in details else ""),
             f"- Crashes: {crash_count}" + (" saved inputs" if crash_count and not bugs else ""),
             f"- Hangs: {hang_count}",
             *([f"- Runtime errors that did not stop the campaign: {'at least ' * at_least}{runtime_error_count}"]
@@ -2083,12 +2237,11 @@ def run_fuzz_native(
             *([f"- Runtime errors that did not stop the campaign: not known, {limitation}"]
               if limitation and runtime_error_count is None else [f"- {limitation}"] if limitation else []),
             f"- Seeds in/out: {seed_count}/{corpus_out_count}",
+            *_engine_lines(details, corpus_out_count),
             *([f"- Inputs of the earlier campaign: {earlier['used_count']} of {earlier['input_count']} used, "
                f"{earlier['crash_count']} crash this target, {earlier['hang_count']} do not end in time, "
                f"{earlier['not_checked_count']} not checked"] if earlier is not None else []),
             *bugs,
-            *(["", "To see how many different bugs these crashes are, and where, run `replay` with `--cases` on the "
-               "crashes folder."] if crash_count and not bugs else []),
             *files_section("results/fuzzing", [
                 *([("evidence/crashes", "the inputs that crash the target")] if crash_count else []),
                 *([("evidence/hangs", "the inputs that did not finish in time")] if hang_count else []),
@@ -2096,6 +2249,7 @@ def run_fuzz_native(
                 ("tool-result.json", "all findings"),
                 ("reports/fuzz-summary.md", "this summary"),
             ]),
+            *replay_text,
             "",
         ]
     )
@@ -2730,12 +2884,14 @@ def replay_cases(
     findings: list[dict[str, Any]] | None = None,
     cancel_event: threading.Event | None = None,
     progress: Progress | None = None,
+    heartbeat: HeartbeatWriter | None = None,
 ) -> tuple[dict[str, Any], str]:
     """Replay each regular file in cases_dir against target_path with 1:1 records.
 
     baseline_path is a crashes.json, crash-triage.json or replay-result.json of an earlier job: a crash is then
     compared with the earlier one of the same input. findings, if given, gets the findings of the crashes.
-    A set cancel_event ends the job after the input that runs then. progress, if given, tells a person what happens.
+    A set cancel_event ends the job after the input that runs then. progress, if given, tells a person what happens, and
+    heartbeat a program.
     """
     import crash_report  # the qa-protocol image has this file but not that one
 
@@ -2784,8 +2940,19 @@ def replay_cases(
             f"each for at most {timeout_seconds} s. Ctrl+C ends it early and keeps the results."
         )
     started = time.monotonic()
+    last_beat = float("-inf")
     results: list[dict[str, Any]] = []
     raw_results: list[dict[str, Any]] = []
+
+    def _say_progress() -> None:
+        nonlocal last_beat
+        elapsed, crashed = time.monotonic() - started, sum(item["status"] == "still_repro" for item in results)
+        if progress is not None:
+            progress.line(elapsed, f"{len(results)} of {len(cases)} inputs, {crashed} crashed again")
+        if heartbeat is not None and elapsed - last_beat >= 5:
+            last_beat = elapsed
+            heartbeat.emit(state="running", elapsed_seconds=round(elapsed, 2), inputs_done=len(results),
+                           inputs_total=len(cases), reproduced_count=crashed)
 
     with tempfile.TemporaryDirectory(prefix="spt-replay-") as tmp:
         work_dir = Path(tmp)
@@ -2801,9 +2968,7 @@ def replay_cases(
         for idx, case in enumerate(cases, 1):
             if cancel_event is not None and cancel_event.is_set():
                 break
-            if progress is not None and results:
-                crashed = sum(item["status"] == "still_repro" for item in results)
-                progress.line(time.monotonic() - started, f"{len(results)} of {len(cases)} inputs, {crashed} crashed again")
+            _say_progress()
             rel_name = case.relative_to(cases_dir).as_posix()
             input_sha = hash_regular_file(case)
             cmd = target_command(str(target_path), target_args, str(case))
@@ -2822,6 +2987,7 @@ def replay_cases(
                     timeout=timeout_seconds,
                     stdout_path=out_log,
                     stderr_path=err_log,
+                    waiting=_say_progress,
                 )
             except OSError as exc:
                 entry = {
@@ -3037,6 +3203,7 @@ def manage_fixtures(
     normalized_dir: Path,
     report_dir: Path,
     log_stream: Any,
+    progress: Progress | None = None,
 ) -> tuple[dict[str, Any], str]:
     """Manage fixture collections on copies while keeping inputs strictly immutable."""
     if mode not in {"deduplicate", "merge", "minimise"}:
@@ -3064,6 +3231,10 @@ def manage_fixtures(
         raise QAToolError("EMPTY_FIXTURES", "Input fixture directories contain zero regular files")
 
     input_file_count = len(all_sources)
+    if progress is not None:
+        what = {"deduplicate": "Leaving out the copies among", "merge": "Merging", "minimise": "Shrinking with afl-cmin a set of"}[mode]
+        progress.start(f"{what} {input_file_count:,} inputs" + (f", for at most {clock_text(timeout_seconds)}." if mode == "minimise" else "."),
+                       timeout_seconds if mode == "minimise" else None)
     bytes_before = sum(item["size_bytes"] for _, item in all_sources)
 
     used_names: set[str] = set()
@@ -3134,12 +3305,14 @@ def manage_fixtures(
                 },
             )
             shutil.rmtree(output_dir)
+            began = time.monotonic()
             rc, timed_out, _ = run_bounded(
                 [afl_cmin, "-i", str(staged_in), "-o", str(output_dir), "--", *target_command(str(target_path), target_args, "@@")],
                 cwd=work_dir,
                 env=env,
                 timeout=timeout_seconds,
                 stdout_path=cmin_log,
+                waiting=(lambda: progress.line(time.monotonic() - began, "afl-cmin runs the inputs")) if progress is not None else None,
             )
             echo_bounded(cmin_log, log_stream)
             if timed_out or rc != 0:

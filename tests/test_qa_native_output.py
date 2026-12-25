@@ -38,9 +38,13 @@ def test_progress_is_frequent_at_first_and_then_rare(capsys):
     for elapsed in range(0, 7201, 5):
         beats.emit(state="running", elapsed_seconds=float(elapsed), exec_count=elapsed * 1000, crash_count=1, hang_count=0)
     beats.emit(state="completed", elapsed_seconds=9999.0)
-    first, *lines = capsys.readouterr().err.splitlines()
-    assert first == "Fuzzing" and lines[0] == "  0:05 of 2:00:00  5,000 runs, 1 crash, 0 hangs"
-    times = [line.split()[0] for line in lines]
+    first, header, *lines = capsys.readouterr().err.splitlines()
+    assert first == "Fuzzing"
+    assert header == "  Time                       Runs   Runs/s  Crashes  Hangs    Edges   Inputs    New input"
+    assert lines[0] == "  0:05 of 2:00:00           5,000        -        1      0        -        -            -"
+    # The header comes again after 20 lines, so that it stays in sight.
+    assert [number for number, line in enumerate(lines) if line == header][:2] == [20, 41]
+    times = [line.split()[0] for line in lines if line != header]
     assert times[:14] == [*(f"0:{second:02d}" for second in range(5, 60, 5)), "1:00", "1:30", "2:00"]
     assert times[-3:] == ["1:50:00", "1:55:00", "2:00:00"] and len(times) < 150
 
@@ -50,7 +54,8 @@ def test_progress_goes_on_when_the_heartbeat_file_or_the_reader_fails(tmp_path, 
     beats = qa_tools.HeartbeatWriter(tmp_path, {}, progress=progress)  # a directory cannot be written
     beats.emit(state="running", elapsed_seconds=5.0, exec_count=0)
     beats.emit(state="running", elapsed_seconds=10.0, exec_count=7)
-    assert beats.error and capsys.readouterr().err == "  0:05  starting up\n  0:10  7 runs\n"
+    header, row = capsys.readouterr().err.removeprefix("  0:05  starting, and trying the seeds\n").splitlines()
+    assert beats.error and header.split()[:2] == ["Time", "Runs"] and row.split()[:2] == ["0:10", "7"]
     closed = io.StringIO()
     closed.close()
     monkeypatch.setattr(sys, "stderr", closed)
@@ -299,3 +304,121 @@ def test_the_image_has_the_library_where_qa_native_looks_for_it():
     recipe = (ROOT / "images/qa-native/Dockerfile").read_text(encoding="utf-8")
     place = qa_tools.MALLOC_LIMIT_LIBRARY.relative_to(ROOT).as_posix()
     assert f"-o /opt/spt/{place} " in recipe and "images/qa-native/malloc-limit.c" in recipe
+
+
+# ---------------------------------------------------------------------------
+# What the engines say of their work
+# ---------------------------------------------------------------------------
+
+# From a real campaign of 40 seconds on LibTIFF 4.0.3, without the lines that nothing reads.
+AFL_STATS = """start_time        : 1798160958
+last_update       : 1798160998
+run_time          : 39
+cycles_done       : 0
+execs_done        : 9762
+execs_per_sec     : 244.73
+execs_ps_last_min : 0.00
+corpus_count      : 199
+corpus_found      : 191
+pending_total     : 199
+stability         : 100.00%
+bitmap_cvg        : 2.76%
+total_tmout       : 232
+last_find         : 1798160991
+edges_found       : 1811
+total_edges       : 65536
+afl_banner        : /workspace/fuzz-package/bin/tiffinfo: 7
+"""
+
+
+def test_the_numbers_of_afl_are_read_from_its_own_file(tmp_path):
+    stats = tmp_path / "fuzzer_stats"
+    assert qa_tools._afl_details(stats) == {}
+    stats.write_text(AFL_STATS, encoding="utf-8")
+    known = {"execs_per_second": 244.7, "edges_found": 1811, "corpus_count": 199, "corpus_waiting": 199, "rounds_done": 0,
+             "timeout_count": 232, "stability_percent": 100.0, "seconds_since_new_input": 7}
+    assert qa_tools._afl_details(stats) == known
+    # After a minute AFL++ knows the speed of the last one, which says more than the average.
+    stats.write_text(AFL_STATS.replace("last_min : 0.00", "last_min : 310.55"), encoding="utf-8")
+    assert qa_tools._afl_details(stats)["execs_per_second"] == 310.6
+    # In its first second the average is far too high, and before the first find last_find is only the start.
+    early = AFL_STATS.replace("run_time          : 39", "run_time          : 0").replace("found      : 191", "found      : 0")
+    stats.write_text(early, encoding="utf-8")
+    assert not {"execs_per_second", "seconds_since_new_input"} & set(qa_tools._afl_details(stats))
+    stats.write_text("corpus_count      : many\nedges_found\n", encoding="utf-8")
+    assert qa_tools._afl_details(stats) == {}
+
+
+def test_the_numbers_of_libfuzzer_are_read_from_its_log():
+    log = ("INFO: Seed: 1\n#2\tINITED cov: 3 ft: 4 corp: 1/1b exec/s: 0 rss: 30Mb\n"
+           "#1024\tNEW    cov: 12 ft: 13 corp: 5/10b lim: 4 exec/s: 512 rss: 30Mb L: 2/3 MS: 1 ChangeBit-\n")
+    assert qa_tools._libfuzzer_details(log) == {"edges_found": 12, "corpus_count": 5, "execs_per_second": 512}
+    assert qa_tools._libfuzzer_details(log + "stat::average_exec_per_sec:     480\n")["execs_per_second"] == 480
+    assert qa_tools._libfuzzer_details("nothing yet") == {}
+
+
+def test_the_table_shows_what_the_engine_knows(capsys):
+    beats = qa_tools.HeartbeatWriter(None, {}, progress=qa_tools.Progress())
+    beats.emit(state="running", elapsed_seconds=5.0, exec_count=1234567, crash_count=3, hang_count=0, execs_per_second=244.7,
+               edges_found=1811, corpus_count=199, seconds_since_new_input=65)
+    header, row = capsys.readouterr().err.splitlines()
+    assert dict(zip(header.replace("New input", "New").split(), row.split())) == {
+        "Time": "0:05", "Runs": "1,234,567", "Runs/s": "245", "Crashes": "3", "Hangs": "0", "Edges": "1,811",
+        "Inputs": "199", "New": "1:05"}
+    assert len(header) == len(row) and row.endswith("1:05 ago")
+
+
+def test_the_table_of_a_protocol_shows_the_message_field(capsys):
+    beats = qa_tools.HeartbeatWriter(None, {}, progress=qa_tools.Progress())
+    fields = {"state": "running", "test_case_count": 480, "failure_count": 2, "cases_per_second": 4.25}
+    beats.emit(elapsed_seconds=5.0, changing=["publish.message.topic", "publish.message.id"], **fields)
+    header, row = capsys.readouterr().err.splitlines()
+    # Whether a target died is known only with a target container.
+    assert header.split() == ["Time", "Cases", "Cases/s", "Failing", "Changing", "now"]
+    assert row.split() == ["0:05", "480", "4.2", "2", "publish.message.topic", "and", "1", "more"]
+    beats = qa_tools.HeartbeatWriter(None, {}, progress=qa_tools.Progress())
+    beats.emit(elapsed_seconds=5.0, target_deaths=1, changing=["a.\x1b[2Jb"], **fields)
+    header, row = capsys.readouterr().err.splitlines()
+    assert "Target died" in header and row.split()[4] == "1" and "\x1b" not in row
+
+
+# ---------------------------------------------------------------------------
+# heartbeat.json, for a program that watches the job
+# ---------------------------------------------------------------------------
+
+
+def test_the_heartbeat_file_holds_the_last_state_while_the_job_runs(tmp_path, job, monkeypatch):  # noqa: F811
+    target = _fuzzer(tmp_path, "T", LOGS["fuzz/HOF"], extra='sleep 3; printf A > "${prefix}crash-abc"; exit 77')
+    seen, real = [], qa_tools.write_json_atomic
+
+    def write(path, data):
+        real(path, data)
+        if path.name == "heartbeat.json":
+            seen.append(json.loads(path.read_text(encoding="utf-8")))
+
+    monkeypatch.setattr(qa_tools, "write_json_atomic", write)
+    _code, out, _result = job("fuzz-1", "fuzz", "--engine", "libfuzzer", "--target", target, "--timeout", "90", "--allow-default-seed")
+    assert [beat["finished"] for beat in seen] == [False] * (len(seen) - 1) + [True] and len(seen) >= 3
+    assert [seen[0]["state"], seen[-2]["state"], seen[-1]["state"]] == ["starting", "running", "crash_found"]
+    assert seen[-1] == json.loads((out / "heartbeat.json").read_text(encoding="utf-8"))
+    assert (seen[-1]["job_id"], seen[-1]["tool"], seen[-1]["planned_seconds"], seen[-1]["crash_count"]) == ("fuzz-1", "fuzzing", 90, 1)
+
+
+@pytest.mark.parametrize("words, state, code", [
+    (["replay", "--target", "app", "--cases", "cases"], "completed", None),
+    (["replay", "--target", "missing", "--cases", "cases"], "error", "TARGET_MISSING"),
+    (["fuzz", "--engine", "libfuzzer", "--target", "missing", "--allow-default-seed"], "error", "TARGET_MISSING"),
+])
+def test_every_job_ends_its_heartbeat_file(tmp_path, job, words, state, code):  # noqa: F811
+    _cases(tmp_path, "fuzz/HOF")
+    _code, out, _result = job("job-1", *words)
+    last = json.loads((out / "heartbeat.json").read_text(encoding="utf-8"))
+    assert last["finished"] is True and last["state"] == state and last.get("error_code") == code
+
+
+def test_a_slow_input_of_a_replay_does_not_look_hung(tmp_path, capsys, job):  # noqa: F811
+    _exe(tmp_path / "slow", "#!/bin/sh\nsleep 7\n")
+    (tmp_path / "cases").mkdir()
+    (tmp_path / "cases/one").write_bytes(b"x")
+    job("replay-1", "replay", "--target", "slow", "--cases", "cases")
+    assert "\n  0:05  0 of 1 inputs, 0 crashed again\n" in capsys.readouterr().err

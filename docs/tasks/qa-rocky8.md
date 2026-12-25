@@ -56,9 +56,11 @@ For a real project, compile the target on the build side and pass it with `--pac
 
 ### What a job prints
 
-This holds for `qa-native`, `qa-protocol` and `qa_protocol_target.py`. A job says on stderr what it starts and how long that takes. While it fuzzes or replays, it prints a line every 5 seconds in the first minute, then every 30 seconds, and after an hour every 5 minutes. Ctrl+C or `SIGTERM` ends it early and keeps the results, and the summary then says so. A replay of `qa-native` first finishes the input that runs.
+This holds for `qa-native`, `qa-protocol` and `qa_protocol_target.py`. A job says on stderr what it starts and how long that takes. While it fuzzes or replays, it prints a line every 5 seconds in the first minute, then every 30 seconds, and after an hour every 5 minutes. For a campaign these lines are [a table](#the-table-of-a-running-campaign). Ctrl+C or `SIGTERM` ends it early and keeps the results, and the summary then says so. A replay of `qa-native` first finishes the input that runs.
 
-At the end the job prints its summary, which is also in `reports/` below its results folder. The summary names the different bugs with their place and where the files are.
+At the end the job prints its summary, which is also in `reports/` below its results folder. The summary names the different bugs with their place and where the files are. If a campaign found something, it ends with the command that replays it.
+
+That command has the folders, the package or target and its arguments filled in. A container can't always see which folder of the host is mounted in it, for example when the folder is on another disk than Docker's own files. The command then has names such as `FOLDER_AT_WORKSPACE`, and a line under it says what to put there. The name of the image is always SPT's own: if yours has another name, change it. `qa_protocol_target.py` does not print the values that `-e` sets for your program, because they can be passwords.
 
 A program can read `job-report.json` from stdout, as one line. If stdout is no terminal, the job prints that line there, and then the summary on stderr. With `docker run -t`, or when `qa_protocol_target.py` runs in a terminal, there is only the summary. `job-report.json` is written in both cases.
 
@@ -66,6 +68,47 @@ The summary of a campaign does not repeat what an engine can never tell:
 
 - AFL++ keeps nothing that the target prints. So its campaigns cannot say how many different bugs the crashes are, or which errors the target reported and survived. Replay the crashes to see that.
 - libFuzzer stops at its first crash, so its campaign has one at most.
+
+### The table of a running campaign
+
+```text
+  Time             Runs   Runs/s  Crashes  Hangs    Edges   Inputs    New input
+  0:40 of 1:00    9,762      245       40      0    1,811      199     0:00 ago
+```
+
+| Column | What it means |
+| --- | --- |
+| `Runs` | How often the target ran |
+| `Runs/s` | The speed: of the last minute, or the average before the first one is over. Below about 100, look for something slow in the target |
+| `Crashes` | Saved inputs that crash the target. AFL++ keeps one for each new path to a crash, so many of them can be the same bug |
+| `Hangs` | Saved inputs that did not finish in time |
+| `Edges` | How many branches of the program's code the inputs reached so far. As long as it grows, the campaign still learns |
+| `Inputs` | The inputs kept because each reached something new. AFL++ calls them the corpus |
+| `New input` | How long ago the last of these was found. If this is most of the run, more time helps little, and better seeds may help more |
+
+A `-` means that the engine did not say it yet, or, as with libFuzzer and `New input`, that it never does. The summary has the last values, and with AFL++ also the full rounds through the inputs and the stability. A stability well below 100% means that the same input does not always take the same way through the target, for example because of threads or random numbers, and AFL++ then works worse.
+
+AFL++'s own screen is off, because it needs a terminal and redraws it all the time, which makes a log unreadable. These numbers come from the file that AFL++ writes for this purpose, `fuzzer_stats`. The complete file is in `raw/afl-out/default/` of the results. There is no percentage of code covered: AFL++'s own one (`bitmap_cvg`) is of its table of 65,536 entries and not of your program.
+
+For a protocol, the columns are the test cases, the cases per second, the failing cases, how often the target died (with a target in its own container), and the message field that the current case changes.
+
+### Progress for a program
+
+A site or a script that watches a job reads `heartbeat.json` in the output folder. Every `fuzz`, `replay`, `triage-log`, `fixtures` and protocol job writes it. It always holds the last state as one JSON object, and is replaced in one step, so a reader never sees half of it.
+
+| Field | What it says |
+| --- | --- |
+| `finished` | `false` while the job runs. The last one has `true`, and `state` then says how it ended |
+| `timestamp` | When it was written. If the job is not finished and this is over a minute old, the job was probably killed |
+| `state` | `starting`, `checking_seeds` or `running`, and at the end the stop reason, `completed`, `cancelled` or `error` |
+| `elapsed_seconds`, `planned_seconds` | How far the job is. `planned_runs` or `planned_cases` are there if the job has such a limit |
+| `exec_count`, `crash_count`, `hang_count` | The counts of `fuzz` |
+| `execs_per_second`, `edges_found`, `corpus_count`, `seconds_since_new_input` | The other columns of its table |
+| `corpus_waiting`, `rounds_done`, `timeout_count`, `stability_percent` | More from AFL++: the inputs that wait for their first turn, the full rounds, the runs that took too long, and the stability |
+| `test_case_count`, `failure_count`, `cases_per_second`, `changing`, `target_deaths` | The columns of a protocol campaign. `changing` is a list |
+| `inputs_done`, `inputs_total`, `reproduced_count` | How far a `replay` of `qa-native` is |
+
+A field that is not known yet is missing. If there is no file, the job stopped before it could use the output folder, and its last lines say why. To keep every heartbeat and not only the last, add `--heartbeat-file`: see [the lifecycle](#campaign-lifecycle-orchestrator--site-supervision).
 
 ### Huge memory requests
 
@@ -161,6 +204,12 @@ Both images run as non-root `1001:1001` with `--network=none --read-only --cap-d
 - `qa-native` runs AFL++ with `AFL_SKIP_CPUFREQ=1`, `AFL_I_DONT_CARE_ABOUT_MISSING_CRASHES=1`, `AFL_NO_AFFINITY=1`, `AFL_NO_UI=1`, and a private `AFL_TMPDIR` under `/tmp` so `--privileged` is not required.
 
 ## Protocol QA (`qa-protocol`)
+
+### What is boofuzz, and what is SPT
+
+The fuzzer is [boofuzz](https://github.com/jtpereyra/boofuzz), an open source protocol fuzzer and the successor of Sulley. It takes the messages that your script describes, changes one or more fields at a time, sends them and keeps a database. Your script uses boofuzz's own words, so its manual holds here too. The job's first lines, its summary and `boofuzz_version` in the campaign record say which version runs.
+
+SPT adds what is around it: it tries [boundary values](#boundary-values-first-in-every-field) first in every field, starts your program [in its own container](#a-target-in-its-own-container) and again after a crash or hang, notices [damaged data](#state-checks) and [huge memory requests](#messages-that-take-a-lot-of-memory), sorts the failures into findings, and [replays](#replaying-findings) them.
 
 `qa-protocol run` runs a real **Boofuzz** campaign against a local target over TCP, UDP or TLS. SPT builds the boofuzz `Session` itself: the target connection, the results database, the logger, the case window, the time budget and the stop handling. The campaign script only describes the protocol.
 
@@ -501,7 +550,7 @@ Both `qa-native doctor` and `qa-protocol doctor` advertise `"lifecycle": {"grace
 - **Time budget:** `qa-native` ends a campaign at `--timeout` on the monotonic clock. AFL++ gets no `-V`, because AFL++ measures `-V` on the wall clock: when the host clock stepped (here, a WSL clock resync), campaigns ended after 3 to 5 seconds or ran 7 seconds over. The budget covers the whole engine run, including AFL++'s seed calibration. At the budget `qa-native` sends SIGTERM to `afl-fuzz` alone, which stops its target, writes its stats and `fastresume.bin` and exits; `afl-fuzz` gets 15 seconds before it is killed, and whatever is left of its process group is killed once it exits. A run stopped before calibration finished (its log never reached `Entering queue cycle` or `Fuzzing test case #`) never fuzzed, and one that had to be killed may leave stale stats: both are `stop_reason: "timeout"` with job status `error` (the killed one has `engine_signal: "SIGKILL"`), not `completed`. `exit_code` 124 means `qa-native` stopped the engine at its budget. A cancellation (`SIGTERM` to the job) still gives the engine 5 seconds. libFuzzer measures `-max_total_time` on the wall clock too (in the lab a 5-second campaign ended by itself after 2.6 seconds), so `qa-native` sets it to twice the budget plus a minute, as a backstop only, and at the budget (or on cancellation) sends libFuzzer SIGUSR1, to the fuzzer process alone. libFuzzer then finishes the input in hand, prints its final stats and exits; it gets 5 seconds before it is killed. SIGTERM is not used because libFuzzer exits on it at once, even while it is still reporting a crash, before writing the `crash-*` file. A libFuzzer log that shows a crash report with no saved crash file is `stop_reason: "crash_unsaved"`, job status `error`.
 - **Early ends:** `fuzz-campaign.json` records `planned_seconds`, `engine_seconds`, `exit_code`, `engine_signal` and `ended_early`. `ended_early` is true when the engine stopped by itself well before its budget, with no cancellation, no run limit (`--max-runs`) and, for libFuzzer, no finding (libFuzzer stops at its first). Findings from such a run are kept, so `stop_reason` can still be `crash_found`: check `ended_early` to know whether the campaign covered its whole budget. The log and `fuzz-summary.md` say so too, and the final heartbeat carries `engine_seconds` and `ended_early`. An AFL++ run that exits by itself without a run limit and without saving a finding is `engine_error`.
 - **Persistent `--state-dir` / `--resume`:** Mount a writable directory at `--state-dir` to persist `campaign-state.json` (`protocol-state.json` for `qa-protocol`), plus AFL++ `afl-state/` (resumed with `AFL_AUTORESUME=1` and `-i -`) or libFuzzer `libfuzzer-corpus/`. `qa-native` records the engine, the target's SHA-256, its shared libraries and its arguments before the engine starts; `qa-protocol` records what gives its case numbers their meaning: the protocol, mode, campaign script SHA-256, boofuzz and Python version, transport, host and port, and with a target container its image and options. It saves `last_case_index` during the run, so a run that fails or is killed goes on after the last case that ended (see **After a kill or an error**). After a crash-threshold skip that index is approximate, so a resume may repeat a few cases (see **Counts, logs and database size**). `protocol-state.json` also records `exhausted`: a `--resume` of a campaign that ran out of cases starts no target and no session, and ends as `completed` with 0 cases and `exhausted: true` (exit 0), so a chain of jobs can tell the end of the campaign from a failure. Every later run verifies the recorded identity and refuses a mismatch (`RESUME_MISMATCH`). For `qa-protocol` the message names each value that differs. `--port 0` stays the same port for this check, although each job then picks another one. A directory that already holds a campaign needs `--resume` (`STATE_EXISTS`), and engine data without a state file is refused (`STATE_UNVERIFIED`). Use an empty directory for a new campaign. On resume, AFL++ moves earlier `crashes/` and `hangs/` aside to timestamped backups in `afl-state/default/`. Each job reports only its own findings, even when it is stopped before AFL++ starts, with one exception: findings saved by a job that was killed before it could report them (its state still says `running`) are reported by the next job, with `,from-killed-job` added to their names. New `--corpus` seeds are added to a resumed libFuzzer corpus, compared by content: a seed edited under the same name is added, and one already in the corpus is not added again. A resumed AFL++ job reports `exec_count` for the whole campaign, because AFL++ restores its execution count, while `crash_count` covers only that job. `qa-protocol --resume` works for any campaign script, because SPT sets the session's first case. A changed script is refused (`RESUME_MISMATCH`), because its case numbers would name other messages. A `protocol-state.json` from before the traffic records is taken over if it has the protocol, mode and script SHA-256 (`state_upgraded: true`). The cases of its earlier jobs have no records. One without them is refused (`STATE_UNVERIFIED`), and so are records without the state file that lists them. A malformed state is refused (`STATE_CORRUPT`), and so is one from a newer SPT (`STATE_VERSION_UNSUPPORTED`).
-- **Live JSONL heartbeat:** Pass `--heartbeat-file <path> --heartbeat-interval <seconds>` (minimum `0.5s`, default `5.0s`) to append compact JSON status lines (exec/case counts, crashes/failures, elapsed time, `state`) without scraping stdout. A symlink is refused at start. The heartbeat is best effort: a write failure during the run is logged, further heartbeats stop, the campaign continues, and the error is recorded in `heartbeat_error`. `qa-protocol` writes `starting` once the arguments and the state are checked, before it starts the target, then `running`. Its lines have `last_case_index`, `segment`, `record_bytes` (what the campaign keeps) and `records_dropped` too, and with a target container `target_state`, `target_starts` and `target_deaths`. Every exit path ends with one final line: its `state` is the stop reason (`completed`, with `budget_reached`, `exhausted` and `target_unreachable`, or `cancelled`), or `error` with the `error_code` and a `message`. That includes errors in the arguments or the state, which write only that line, a used `ARTIFACTS_DIR` and unexpected errors, whose `error_code` is empty.
+- **Live JSONL heartbeat:** Pass `--heartbeat-file <path> --heartbeat-interval <seconds>` (minimum `0.5s`, default `5.0s`) to append compact JSON status lines without scraping stdout. They have the same [fields](#progress-for-a-program) as `heartbeat.json`, which needs no option and holds only the last one. A symlink is refused at start. The heartbeat is best effort: a write failure during the run is logged, further heartbeats stop, the campaign continues, and the error is recorded in `heartbeat_error`. `qa-protocol` writes `starting` once the arguments and the state are checked, before it starts the target, then `running`. Its lines have `last_case_index`, `segment`, `record_bytes` (what the campaign keeps) and `records_dropped` too, and with a target container `target_state`, `target_starts` and `target_deaths`. Every exit path ends with one final line: its `state` is the stop reason (`completed`, with `budget_reached`, `exhausted` and `target_unreachable`, or `cancelled`), or `error` with the `error_code` and a `message`. That includes errors in the arguments or the state, which write only that line, a used `ARTIFACTS_DIR` and unexpected errors, whose `error_code` is empty.
 
 ## Retired images
 
