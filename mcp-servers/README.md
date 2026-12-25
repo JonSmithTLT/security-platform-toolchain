@@ -11,6 +11,7 @@ yourself: it needs what `setup.py` prepares.
 | `ghidra_login.py` | Asks for the login of a Ghidra Server, checks it and keeps it in Docker's own storage |
 | `status.py` | Shows [what the servers are doing](../docs/tasks/server-status.md) and whether they are well |
 | `compose.yml` | The servers, for Docker Compose |
+| `person.py` | What the setup and the login say in a terminal: signs, colors and which server they wait for |
 | `skills.py` | Copies [`skills/`](../skills/) and [`agents/`](../agents/) to where Claude Code and Codex read them |
 
 The programs themselves are in [`commands/`](../commands/README.md).

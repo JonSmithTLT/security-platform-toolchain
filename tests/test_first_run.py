@@ -344,8 +344,12 @@ def test_an_example_stops_at_a_command_that_fails(machine, monkeypatch, tmp_path
     page.write_text(f"# x\n\n## First run\n\n```bash\n{command}\n```\n\n```text\ngood\n```\n")
     monkeypatch.setattr(first_run, "page", lambda name: page.read_text())
     assert not first_run.example("x")
+    log = first_run.Path.home() / "spt-try/x.log"
+    assert "This example failed. It ended with exit code 1." in log.read_text()
     page.write_text(page.read_text().replace(command, "echo good"))
-    assert first_run.example("x")
+    assert first_run.example("x") and log.read_text() == "good\n"
+    page.write_text(page.read_text().replace("echo good", "echo fine"))
+    assert not first_run.example("x") and log.read_text().endswith("these lines, and they did not come, or not in this order:\n  good\n")
 
 
 @pytest.mark.parametrize("mode", ["set -eo pipefail\n", ""])

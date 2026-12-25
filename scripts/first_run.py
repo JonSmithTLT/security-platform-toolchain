@@ -594,6 +594,11 @@ def example(name, show=False):
     log.write_text(text, encoding="utf-8")
     absent = check_docs.not_printed(expected, check_docs.ANSI.sub("", text))
     good = code == 0 and not absent
+    if not good:
+        # Without this, the log of a run with one other line looks as if all went well.
+        with log.open("a", encoding="utf-8") as stream:
+            stream.write(f"\nThis example failed. It ended with exit code {code}.\n")
+            stream.writelines(["Its page promises these lines, and they did not come, or not in this order:\n", *(f"  {line}\n" for line in absent)] if absent else [])
     if show:
         result = terminal_ui.paint("ok", "good") if good else terminal_ui.paint("FAILED", "bad")
         say(f"\n  {result}, in {progress.seconds()}. The output is in {log}")

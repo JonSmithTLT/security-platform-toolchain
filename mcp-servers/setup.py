@@ -17,7 +17,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import ghidra_login  # noqa: E402
+import person  # noqa: E402
 import skills  # noqa: E402
+from person import say  # noqa: E402
 
 
 HERE = Path(__file__).resolve().parent
@@ -25,6 +27,8 @@ IMAGE = "registry.internal/security-platform/spt-search:latest"
 # Name in the clients: port setting and default port.
 SERVERS = {"spt-source": ("SPT_SOURCE_PORT", 8801), "spt-ghidra": ("SPT_GHIDRA_PORT", 8802),
            "spt-search": ("SPT_SEARCH_PORT", 8803)}
+ABOUT = {"spt-source": "Searches and traces the code in your checkouts", "spt-ghidra": "Reads the programs of your Ghidra Server",
+         "spt-search": "Searches exports, source and documents together"}
 TARGET = "/projects"
 # Folders the image needs. A projects folder under one of them is mounted at TARGET.
 SYSTEM = ("artifacts", "bin", "dev", "documents", "etc", "exports", "index", "lib", "lib64", "opt", "proc", "run", "sbin", "sys", "tmp", "usr", "var")
@@ -85,13 +89,14 @@ def ghidra_storage(args):
         if ghidra_login.before(args.ghidra_image, volume):
             return volume
         if not sys.stdin.isatty():
-            raise Failure("SPT has no login for your Ghidra Server yet, and asks for the password in a terminal. Run this there: "
+            raise Failure("SPT has no login for your Ghidra Server yet, and asks for the password in a terminal. Run this there:"
+                          + ("\n    " if person.drawn(sys.stderr) else " ") +
                           f"python3.12 {HERE / 'ghidra_login.py'} --image {args.ghidra_image}")
     ghidra_login.protect()
     if args.ghidra is not True:
         args.checked = ghidra_login.take_over(Path(args.ghidra).expanduser().resolve(), args.ghidra_image, volume, user)
     elif not ghidra_login.ask_until_it_works(args.ghidra_image, volume, user):
-        print("spt-ghidra is left out, because there is no login. Run this again to add it.")
+        say("spt-ghidra is left out, because there is no login. Run this again to add it.", "warn")
         return None
     return volume
 
@@ -205,10 +210,10 @@ def configure(home, args):
     (home / "index").mkdir(mode=0o700, exist_ok=True)
     path = home / "token"
     if any([close(file) for file in (path, home / "headers.json")]) and not args.new_token:
-        print("Other users of this machine may have been able to read SPT's token until now. The setup closed the file, so a "
-              "program of another user cannot read it any more. The token itself still works. If somebody could have a copy, "
-              "run mcp-servers/setup.py with all the options of this setup and --new-token. Clients on Windows then need the "
-              "new token too.")
+        say("Other users of this machine may have been able to read SPT's token until now. The setup closed the file, so a "
+            "program of another user cannot read it any more. The token itself still works. If somebody could have a copy, "
+            "run mcp-servers/setup.py with all the options of this setup and --new-token. Clients on Windows then need the "
+            "new token too.", "warn")
     if args.new_token or not path.exists():
         write(path, secrets.token_urlsafe(32) + "\n")
     token = path.read_text(encoding="utf-8").strip()
@@ -239,8 +244,8 @@ def start(home, images, ghidra=False):
         old = [*compose, "--profile", "ghidra"]
         if subprocess.run([*old, "ps", "--all", "--quiet", "ghidra"], env=env, capture_output=True, text=True).stdout:
             subprocess.run([*old, "rm", "--stop", "--force", "ghidra"], env=env, capture_output=True)
-            print("spt-ghidra was removed, because this setup is without it. Its entries in Codex and Claude Code are still there.")
-    if subprocess.run(command, env=env).returncode:
+            say("spt-ghidra was removed, because this setup is without it. Its entries in Codex and Claude Code are still there.")
+    if person.run("Starting the servers", command, env=env):
         for option, image in images.items():
             if subprocess.run(["docker", "image", "inspect", image], capture_output=True).returncode:
                 raise Failure(f"There is no image {image} on this machine. Build it, load it from a bundle, or name the one that "
@@ -341,8 +346,8 @@ def claude_entry(program, home, entries, name, url):
         raise Failure(f"it has no entry for {name} now, because it did not accept one: {problem}"
                       + (f" The old entry also had these settings of yours: {added}." if added else ""))
     if attempt != config:
-        print(f"Claude Code did not accept its entry for {name} with these settings of yours, so they are gone: {added}. "
-              f"Its message: {problem or 'none'}")
+        say(f"Claude Code did not accept its entry for {name} with these settings of yours, so they are gone: {added}. "
+            f"Its message: {problem or 'none'}", "warn")
 
 
 def codex_text(text, name, url, header):
@@ -432,6 +437,19 @@ def windows_steps(home, urls):
         'For Codex on Windows, and to keep WSL running, read "Clients on Windows" in docs/tasks/mcp-servers.md.'])
 
 
+def show(urls, status):
+    """Say which servers run, and where."""
+    if person.drawn():
+        say("The servers run. Docker starts them again when needed.", "good")
+        person.ui.box([row for name, url in urls.items() for row in ((name, ABOUT[name]), ("", url))])
+        say(f"See what they are doing:\n    {status}")
+        return
+    print("Running, and started again by Docker when needed:")
+    for name, url in urls.items():
+        print(f"  {name}  {url}")
+    print(f"See what they are doing: {status}", flush=True)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--projects", required=True, help="folder that contains your Git checkouts; agents can read "
@@ -488,11 +506,7 @@ def main(argv=None):
             urls["spt-ghidra"] = f"http://127.0.0.1:{args.ghidra_port}/mcp"
         configure(home, args)
         start(home, {"--image": args.image} | ({"--ghidra-image": args.ghidra_image} if args.ghidra else {}), bool(args.ghidra))
-        print("Running, and started again by Docker when needed:")
-        for name, url in urls.items():
-            print(f"  {name}  {url}")
-        print(f"See what they are doing: python3.12 {HERE / 'status.py'}"
-              + ("" if args.home == parser.get_default("home") else f" --home {home}"))
+        show(urls, f"python3.12 {HERE / 'status.py'}" + ("" if args.home == parser.get_default("home") else f" --home {home}"))
         if plain:
             # Only now, when no server reads the folder any more.
             if (plain[0] / "password").is_file():
@@ -501,10 +515,10 @@ def main(argv=None):
                     or not (plain[0] / "password").is_file()):
                 (home / "old-login.json").unlink(missing_ok=True)
         if args.no_clients:
-            print(f"Clients were not changed. They send the header in {home / 'headers.json'}.")
+            say(f"Clients were not changed. They send the header in {home / 'headers.json'}.")
             return 0
     except (Failure, ghidra_login.Failure, OSError) as exc:
-        print(f"Setup stopped: {exc}", file=sys.stderr)
+        say(f"Setup stopped: {exc}", "bad", sys.stderr)
         return 1
     except (EOFError, KeyboardInterrupt):
         print("\nSetup stopped. Run it again to finish.", file=sys.stderr)
@@ -516,13 +530,13 @@ def main(argv=None):
         try:
             found = register(home, urls)
             if found:
-                print(f"{title}: set up. Start a new session to use the servers.")
+                say(f"{title}: set up. Start a new session to use the servers.", "good")
             else:
                 missing = missing or title == "Claude Code"
-                print(f"{title}: not found here, so not set up. If you install it here later, run this again.")
+                say(f"{title}: not found here, so not set up. If you install it here later, run this again.")
         except (Failure, OSError) as exc:
             failed = True
-            print(f"{title}: NOT set up: {exc}", file=sys.stderr)
+            say(f"{title}: NOT set up: {exc}", "bad", sys.stderr)
         if not found:
             continue
         # Also after a problem with a server: the skills do not depend on it.
@@ -531,10 +545,10 @@ def main(argv=None):
         except Exception as exc:  # whatever it is, the other client still gets its turn
             notes, errors = [], [f"not installed: {exc}"]
         for note in notes:
-            print(f"{title}, skills and agents: {note}")
+            say(f"{title}, skills and agents: {note}")
         for error in errors:
             failed = True
-            print(f"{title}, skills and agents: {error}", file=sys.stderr)
+            say(f"{title}, skills and agents: {error}", "bad", sys.stderr)
     if missing and (steps := windows_steps(home, urls)):
         print(steps)
     return CLIENTS_FAILED if failed else 0
