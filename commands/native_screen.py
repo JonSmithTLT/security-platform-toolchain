@@ -343,7 +343,7 @@ def failure(report: dict, output: Path) -> None:
 def result(report: dict, details: dict, output: Path) -> None:
     status, mode, tests = report["status"], report["metadata"]["mode"], report.get("tests")
     after = f"after {took(report['duration_seconds'])}"
-    passed = f"{many(tests['passed'], 'test')} passed" if tests else ""
+    passed = f"{many(tests['passed'], 'test')} passed" if tests and tests["executed"] else ""
     checked, findings = report.get("analysis"), details.get("findings") or []
     if status == "failure":
         failure(report, output)
