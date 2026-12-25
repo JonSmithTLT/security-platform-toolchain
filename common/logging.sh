@@ -106,6 +106,7 @@ log_watch_stop() {
 #   log_plan NAME...      the steps to come
 #   log_step NAME         a step starts, and the one before has ended
 #   log_step_note TEXT    how far it is, or what came of it
+#   log_step_end          the last step has ended well, and an error from here on is not about it
 #   log_tool_said FILE    what the log of Grype or Syft has besides INFO lines, such as a distribution without support
 # log_warn and log_error reach the screen by themselves, unless SPT_STEPS is empty for that call.
 # LOG_LEVEL=debug gives the plain lines in a terminal too.
@@ -136,6 +137,7 @@ log_about()     { _spt_tell about "$*"; }
 log_plan()      { local IFS=$'\x1f'; _spt_tell plan "$*"; }
 log_step()      { _spt_tell step "$*"; }
 log_step_note() { _spt_tell note "$*"; }
+log_step_end()  { _spt_tell end ""; }
 log_tool_said() {
     [[ -n "${SPT_STEPS:-}" ]] || return 0
     # Syft says for every folder that it has no name.

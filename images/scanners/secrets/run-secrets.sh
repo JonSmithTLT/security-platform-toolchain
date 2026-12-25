@@ -396,13 +396,6 @@ if (( ${#REASONS[@]} == 0 )) && [[ -n "${STATE[gitleaks]:-}" ]]; then
             DIR_STATE=ran
             DIR_COUNT=${MODE_COUNT}
             DIR_BYTES=${MODE_BYTES}
-            if (( ${#COPIED[@]} )); then
-                say info "Reading ${#COPIED[@]} files that are named like archives"
-                if ! scan_copies; then
-                    not_scanned "the scan of the files that are named like archives failed"
-                    STATE[gitleaks]=error
-                fi
-            fi
             # gitleaks skips files and folders it cannot read and still exits 0.
             # Count them ourselves, and from its warnings in case it skips others.
             find "${TARGET}" -path "${TARGET}/.git" -prune -o \
@@ -415,6 +408,13 @@ if (( ${#REASONS[@]} == 0 )) && [[ -n "${STATE[gitleaks]:-}" ]]; then
                 not_scanned "gitleaks could not read ${UNREADABLE} files or folders (run with --user as their owner; see logs/secrets.log)"
                 STATE[gitleaks]=error
                 head -n 50 "${WORK}/unreadable.txt" | while IFS= read -r path; do say warn "  not read: ${path#"${TARGET}"/}"; done
+            fi
+            if (( ${#COPIED[@]} )); then
+                say info "Reading ${#COPIED[@]} files that are named like archives"
+                if ! scan_copies; then
+                    not_scanned "the scan of the files that are named like archives failed"
+                    STATE[gitleaks]=error
+                fi
             fi
         else
             STATE[gitleaks]=error
@@ -461,6 +461,8 @@ if (( ${#REASONS[@]} == 0 )) && [[ -n "${STATE[gitleaks]:-}" ]]; then
         else
             say info "No .git in the target, so git history is not scanned"
         fi
+
+        log_step_end
 
         # Symbolic links, empty files and empty folders give gitleaks nothing to read.
         if [[ "${DIR_STATE}" == ran ]] && (( DIR_BYTES == 0 )) && [[ "${GIT_STATE}" != ran || "${GIT_BYTES}" == 0 ]]; then

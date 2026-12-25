@@ -385,6 +385,8 @@ if (( ${#REASONS[@]} == 0 )); then
     fi
 fi
 
+log_step_end
+
 # ── Tool result ────────────────────────────────────────────────────────────
 # One finding per lockfile, package and vulnerability; the aliases of a
 # vulnerability make one finding. A vulnerability without a CVSS score is "medium", with

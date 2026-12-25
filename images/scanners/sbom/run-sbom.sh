@@ -133,5 +133,6 @@ if [[ "${SBOM_FORMAT}" == cyclonedx-json ]]; then
     COMPONENTS=(--extra "component_count=${COUNT}")
 fi
 cp -- "${SBOM_FILE}" "${RAW_DIR}/${SBOM_FILE##*/}"
+log_step_end
 report success 0 "" "${COMPONENTS[@]}"
 log_info "SBOM written"

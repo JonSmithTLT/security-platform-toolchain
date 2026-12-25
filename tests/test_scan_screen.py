@@ -405,7 +405,9 @@ def test_the_window_has_the_name_of_the_scan(screen):
     assert "\x1b]" not in shown
 
 
-def test_an_error_before_or_between_the_steps_marks_none(screen):
+def test_an_error_before_or_after_the_steps_marks_none(screen):
+    lines, _, _ = screen("run-secrets", EXIT="20", SAYS='log_step_end; log_error "Could not write the job report"')
+    has(lines, "✓ Compare them", "✗ Could not write the job report")
     lines, _, _ = screen("run-secrets", EXIT="20", SAYS='log_error "cannot read a file"; log_step "Write it"')
     has(lines, "✗ Compare them", "✓ Write it")
     steps = """import sys; sys.path[:0] = sys.argv[1:]

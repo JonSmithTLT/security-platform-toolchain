@@ -302,6 +302,7 @@ if ! SEVERITIES=$(jq -e '
     not_scanned "grype wrote an unreadable report: its matches have no readable severity (see logs/image-scanner.log)"
 fi
 
+log_step_end
 log_tool_said "${LOG_FILE}"
 jq -n --arg target "${IMAGE_SCAN_TARGET}" --argjson count "${FINDING_COUNT}" \
     --argjson severities "${SEVERITIES}" --argjson database "${DATABASE}" \

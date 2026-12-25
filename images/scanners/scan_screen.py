@@ -479,11 +479,13 @@ class Steps:
         self.ready = True
         if kind == "about":
             out("  " + paint(cut(text, width() - 3), "dim"))
+        elif kind == "end":
+            self.end()
         elif kind == "plan":
             self.plan = text.split("\x1f")
         elif kind in self.said:
             if kind == "error":
-                # Before the first step, or between two, it is about neither.
+                # Before the first step, or after log_step_end, it is about none.
                 self.wrong, self.failed = bool(self.name), True
             if len(self.said[kind]) < 1000:
                 self.said[kind].setdefault(text)
