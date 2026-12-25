@@ -1305,7 +1305,8 @@ def test_a_connection_uses_one_heap_size_and_its_own_folder(monkeypatch, tmp_pat
         pass
 
     monkeypatch.setitem(sys.modules, "mcp", SimpleNamespace(ClientSession=pair, StdioServerParameters=SimpleNamespace))
-    monkeypatch.setitem(sys.modules, "mcp.client.stdio", SimpleNamespace(stdio_client=pair))
+    stdio = SimpleNamespace(stdio_client=pair, TextReceiveStream=None)
+    monkeypatch.setitem(sys.modules, "mcp.client", SimpleNamespace(stdio=stdio))
     monkeypatch.setattr(transport, "_backend", backend)
     for owner, name in ((transport, "_discover"), (transport.Upstream, "connect"), (transport.Upstream, "disconnect")):
         monkeypatch.setattr(owner, name, nothing)

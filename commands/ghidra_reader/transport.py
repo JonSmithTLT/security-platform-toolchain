@@ -13,7 +13,7 @@ from urllib.parse import quote
 from commands import server_state
 from commands.server_state import step
 
-from . import checkpoint, cores, diagnostics, profile, research_routes, runtime, waiting, wire
+from . import checkpoint, cores, diagnostics, local_batch, profile, research_routes, runtime, waiting, wire
 from .config import ReaderError, require
 
 
@@ -133,8 +133,10 @@ class LoginWatch:
     }
     # Enough of the last output to find a text that two reads split.
     KEEP = 64
-    # What Ghidra says while it converts a program of an older version. Fixed texts, without names of programs.
-    SAYS = re.compile(rb"^INFO +([A-Z][A-Za-z -]{3,60})\.\.\. +\(ConsoleTaskMonitor\)", re.MULTILINE)
+    # What Ghidra says while it converts a program of an older version. Only these, so that no name of a program gets out.
+    SAYS = re.compile(rb"^INFO +(Upgrading [A-Z][A-Za-z ]{2,30}|Processing Old [A-Z][A-Za-z ]{2,30}|Translating Old Bookmarks|"
+                      rb"Fixing Properties|Updating symbols|Translate External Addresses|Updating language|Preparing for Re-Disassembly|Clearing Old Instructions|Performing Re-Disassembly)"
+                      rb"\.\.\. +\(ConsoleTaskMonitor\)", re.MULTILINE)
     COUNTS = re.compile(rb"^INFO +Disassembled +([0-9]{1,9}) K +\(ConsoleTaskMonitor\)", re.MULTILINE)
 
     def __init__(self):
@@ -144,14 +146,18 @@ class LoginWatch:
         self.found = asyncio.Event()
         # The backend whose output this is.
         self.process = None
+        self.line = b""
         # The last step of a conversion that Ghidra named, and how many instructions it has read.
         self.said = None
 
     async def read(self, size):
         chunk = await self.stream.read(size)
-        if named := self.SAYS.findall(chunk):
+        # Whole lines only. The rest waits for its end.
+        text, _, self.line = (self.line + chunk).rpartition(b"\n")
+        self.line = self.line[-500:]
+        if named := self.SAYS.findall(text):
             self.said = named[-1].decode("ascii"), None
-        if self.said and (counted := self.COUNTS.findall(chunk)):
+        if self.said and (counted := self.COUNTS.findall(text)):
             self.said = self.said[0].removesuffix(", instructions") + ", instructions", int(counted[-1]) * 1000
         if self.reason is None:
             text = self.rest + chunk
@@ -183,6 +189,25 @@ async def _drain(tasks):
         await asyncio.wait_for(asyncio.gather(*tasks, return_exceptions=True), timeout=5)
     for task in tasks:
         task.cancel()
+
+
+class Lines:
+    """What the bridge writes, in pieces that end with a line. For the SDK's client, in place of anyio's TextReceiveStream."""
+
+    def __init__(self, stream, encoding="utf-8", errors="strict"):
+        self.stream, self.encoding, self.errors = stream, encoding, errors
+
+    async def __aiter__(self):
+        pieces = []
+        async for piece in self.stream:
+            whole, end, rest = piece.rpartition(b"\n")
+            if end:
+                yield b"".join((*pieces, whole, end)).decode(self.encoding, self.errors)
+                pieces = []
+            if rest:
+                pieces.append(rest)
+        if pieces:
+            yield b"".join(pieces).decode(self.encoding, self.errors)
 
 
 class Upstream:
@@ -402,12 +427,16 @@ async def _bridge_errors(log):
 async def connected(settings, home, *, research=False, log=None, heap_mb=HEAP_MB, asked_cores="half"):
     # The full SDK is installed only inside the candidate image.
     from mcp import ClientSession, StdioServerParameters
-    from mcp.client.stdio import stdio_client
+    from mcp.client import stdio
+
+    # For each piece of a reply, its own reader copies all that came before: 43 seconds for a list of 57 MB.
+    require(hasattr(stdio, "TextReceiveStream"), "BRIDGE_INCOMPATIBLE")
+    stdio.TextReceiveStream = Lines
 
     token = secrets.token_hex(32)
     login = LoginWatch()
     step("Starting Ghidra")
-    async with _backend(settings, home, token, log, heap_mb, login, cores.usable_for(asked_cores)) as port:
+    async with _backend(settings, home, token, log, heap_mb, login, cores.plan(asked_cores, local_batch.memory_mb(), heap_mb).cores) as port:
         env = dict(_environment(home), GHIDRA_MCP_URL=f"http://{LOOPBACK}:{port}",
                    GHIDRA_MCP_PIN_URL="1", GHIDRA_MCP_REQUIRE_PROGRAM_SELECTORS="1",
                    GHIDRA_MCP_AUTH_TOKEN=token)
@@ -417,7 +446,7 @@ async def connected(settings, home, *, research=False, log=None, heap_mb=HEAP_MB
         )
         step("Starting the bridge to Ghidra and checking its tools")
         async with _bridge_errors(log) as errors:
-            async with stdio_client(params, errlog=errors) as (reader, writer):
+            async with stdio.stdio_client(params, errlog=errors) as (reader, writer):
                 async with ClientSession(reader, writer) as client:
                     upstream = Upstream(client, settings, research=research,
                                         home=home, heap_mb=heap_mb, login=login)

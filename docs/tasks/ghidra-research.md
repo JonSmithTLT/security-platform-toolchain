@@ -74,9 +74,7 @@ How to read each answer:
   `unknown` says what was skipped, and why.
 - `unfinished` means that work is left, mostly because the time of the
   call ran out. Make the call in `more.next` before you conclude anything,
-  above all if there are no rows. If `unknown` has `bridge_gave_up` or
-  `backend_busy`, Ghidra is still at work on something. Wait a minute
-  first. If the bridge gives up a second time, the session ends.
+  above all if there are no rows.
 - `detail` is `brief`, `standard` or `full`. It changes how much you see,
   not the facts or the ids. `searched.left_out` counts what is left out.
   For `at_address`, `full` is the same as `standard`.

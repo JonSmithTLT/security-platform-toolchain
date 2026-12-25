@@ -913,11 +913,12 @@ public class SptVerboseExport extends HeadlessScript {
                 while (working.get() > 0) {
                     await();
                 }
+                int megabytes = decompilerMb(items.get(index));
                 Lane lane = free.take();
                 try {
                     return line(lane.capture(items.get(index), true));
                 } finally {
-                    giveBack(lane, decompilerMb(items.get(index)));
+                    giveBack(lane, megabytes);
                 }
             }
             return line;

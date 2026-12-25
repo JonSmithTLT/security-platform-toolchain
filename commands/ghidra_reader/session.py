@@ -85,8 +85,8 @@ async def _rows(client, program, offset, limit):
     for item, detail in zip(inventory, details, strict=True):
         require(detail["name"] == item["name"])
         if "revision" in detail:
-            converted = program["program_path"] in getattr(client, "converted", ())
-            require(detail["revision"]["unsaved_changes"] is False or converted, "UNSAFE_WORKING_COPY")
+            # The change token says if anything changed after Ghidra converted the program.
+            require(detail["revision"]["unsaved_changes"] is False or program.get("converted"), "UNSAFE_WORKING_COPY")
         rows.append({
             "name": item["name"], "address": item["address"],
             "is_thunk": item["is_thunk"], "is_external": item["is_external"],

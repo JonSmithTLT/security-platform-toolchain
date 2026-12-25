@@ -470,6 +470,12 @@ class Bench(Lab):
             row["has_multiple_address_spaces"] = row["path"] in self.segmented
         return listed
 
+    def get_functions(self, program, functions, fields):
+        reply = super().get_functions(program, functions, fields)
+        for row in reply["functions"].values():
+            row["revision"] = {"unsaved_changes": program in self.older}
+        return reply
+
     def answer_get_change_token(self, program):
         return {**super().answer_get_change_token(program), "program": self.name(program),
                 "unsaved_changes": program in self.older}

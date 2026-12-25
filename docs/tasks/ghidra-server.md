@@ -361,7 +361,7 @@ short diagnostic on stderr and exits before exposing tools.
 | `PATH_NOT_FOUND`, `NOT_A_PROGRAM` | The repository has no such program. Use a path from `browse`. If it worked before, somebody moved or deleted the program. |
 | `REVISION_MISMATCH`, `PROGRAM_MISMATCH`, `UNSAFE_WORKING_COPY` | Recheck the saved revision and checkout state with the owner. Never silently substitute the latest revision. |
 | `BUSY` | Only for research tools. Another call was still running after 5 seconds. Nothing was read. Ask again. |
-| `BRIDGE_GAVE_UP` | Only for research tools. The bridge stopped waiting for Ghidra twice, so the session has ended. Restart the client. |
+| `TIMEOUT` during a call | Ghidra, its decompiler and the network did nothing for 180 seconds, so the session has ended. Restart the client. As long as they work, a call has no time limit. |
 | `UNSUPPORTED_ADDRESS_SPACE` | The program uses more than one address space, which this reader does not read. The reader closed it without saving. Other handles stay open. |
 | `INCONSISTENT_RESULT` | The requested listing could not be verified. Preserve the previous complete result. Check `error.reason`. |
 | `UPSTREAM_FAILED` | Upstream reported a failure. Discard the read and check `error.reason`. If `error.session` is `open`, the other handles still work. If `/tmp` was full, make room, then close the program and open it again. |

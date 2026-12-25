@@ -345,10 +345,10 @@ start, and each answer says what was left out.
 
 | Limit | What the caller sees |
 |---|---|
-| No upstream read starts later than 20 seconds after the call arrived, or 10 seconds for `find_type_users` | `time_budget` in `unknown`, and `more.next` goes on with the work. A page with a cursor says the same while a search is still open |
+| No upstream read starts later than 20 seconds after the call arrived, or 10 seconds for `find_type_users`. On the always-running server it is 40 seconds more | `time_budget` in `unknown`, and `more.next` goes on with the work. A page with a cursor says the same while a search is still open |
 | Calls run one at a time. A research call waits 5 seconds for its turn | The error `BUSY`. Nothing was read and the session stays open. Ask again |
-| The bridge stops waiting for a read, but the work may still run in Ghidra | `bridge_gave_up`. The same read then answers `backend_busy` until 60 seconds after it started. Other reads go on. If a search is still open, `more.next` goes on with it later |
-| The bridge gives up a second time | The error `BRIDGE_GAVE_UP`. The session has ended |
+| Ghidra, its decompiler, the bridge and the network do nothing for 180 seconds. While one of them works, a read has no time limit | The error `TIMEOUT`. The session has ended |
+| On the always-running server, no client has asked for a running call for 10 minutes and another client waits | Ghidra starts again, and the clients open their programs again |
 | One page holds at most 24 KiB of rows, with all that the tool adds to them, but always one row | `more` |
 | A byte search copies each memory block whole. One block is larger than an eighth of the Java memory | `block_too_large`. A larger `--heap-mb` helps |
 

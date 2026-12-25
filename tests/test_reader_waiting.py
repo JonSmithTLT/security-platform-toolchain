@@ -120,7 +120,8 @@ def test_ghidras_own_steps_reach_the_client_that_waits(monkeypatch, tmp_path):
         class Bridge:
             async def call_tool(self, name, arguments):
                 for line in (b"INFO  Upgrading Symbol Table... (ConsoleTaskMonitor)  \n",
-                             b"INFO  Performing Re-Disassembly... (ConsoleTaskMonitor)  \nINFO  secret/name (Other)  \n",
+                             b"INFO  Performing Re-Dis",
+                             b"assembly... (ConsoleTaskMonitor)  \nINFO  Opening secret... (ConsoleTaskMonitor)  \n",
                              b"INFO  Disassembled  128 K (ConsoleTaskMonitor)  \n"):
                     stream.feed_data(line)
                     await asyncio.sleep(0.05)
@@ -137,3 +138,15 @@ def test_ghidras_own_steps_reach_the_client_that_waits(monkeypatch, tmp_path):
         (why + "Upgrading Symbol Table", None), (why + "Performing Re-Disassembly", None),
         (why + "Performing Re-Disassembly, instructions", 128000)]
     assert logged == [("info", "converting")]
+
+
+def test_a_long_reply_is_joined_once_and_not_for_each_piece():
+    class Pipe:
+        async def __aiter__(self):
+            for piece in (b'{"a": 1}\n{"b"', b": ", "\u00e9".encode()[:1], "\u00e9".encode()[1:] + b"}\n", b"rest"):
+                yield piece
+
+    async def run():
+        return [text async for text in transport.Lines(Pipe(), encoding="utf-8", errors="strict")]
+
+    assert asyncio.run(run()) == ['{"a": 1}\n', '{"b": \u00e9}\n', "rest"]

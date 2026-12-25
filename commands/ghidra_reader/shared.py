@@ -41,8 +41,11 @@ PAGES = 200
 # How long a call waits for those before it, and how long for Ghidra to start.
 WAIT_SECONDS = 45
 START_SECONDS = 25
-# A call that has made no step for longer than this never ends. Each step has a time limit of its own.
+# A call that has made no step for longer than this never ends. Ghidra at work counts as a step.
 STUCK_SECONDS = 600
+# Work of Ghidra that no client has asked for in this time ends as soon as another client needs the turn. So Ghidra can
+# work for hours on what somebody waits for, but a search that never ends does not block the others for good.
+ABANDONED_SECONDS = 600
 # A call that takes longer than this gets an answer that says what it is doing. It goes on, and the same call sent
 # again waits for it. The setup lets Codex wait for 120 seconds. A client that gave up can do the same.
 ANSWER_SECONDS = 100
@@ -118,9 +121,18 @@ class Going:
         self.waiters = {}
         # A client was told to ask for this answer again.
         self.promised = False
+        # When a client last waited for it.
+        self.asked = time.monotonic()
+        # The server ended it, because nobody asked for it any more.
+        self.given_up = False
         # A client that is still there got the answer.
         self.collected = False
         self.task = self.ended = None
+
+    def abandoned(self):
+        """True if no client waits for it, and none has for a while."""
+        return (not any(gone is None or not gone.is_set() for gone in self.waiters.values())
+                and time.monotonic() - self.asked > ABANDONED_SECONDS)
 
     def wanted(self):
         return self.promised or any(gone is None or not gone.is_set() for gone in self.waiters.values())
@@ -174,6 +186,8 @@ class Shared:
         self.state.details, self.state.for_agent = self.details, self.for_agent
         # The work of starting Ghidra, or None, and the call that has the turn.
         self.starting = self.current = None
+        # The call of a client that has the turn, or None.
+        self.runs = None
         self.sessions, self.retry, self.answered = 0, None, None
         self.going = {}
         self.connect = connect
@@ -358,6 +372,7 @@ class Shared:
             raise
         finally:
             del going.waiters[me]
+            going.asked = time.monotonic()
             self._settle(key, going)
 
     def _finished(self, key, going):
@@ -410,13 +425,14 @@ class Shared:
                     async with asyncio.timeout(end - time.monotonic()):
                         await self.turns.acquire(CLIENT.get())
                 except TimeoutError:
+                    self._end_abandoned()
                     result = self._failed(tool, "BUSY")
                     return self._explain(result, self.current) if self.current else result
                 if self.reader is not None:
                     break
                 self.turns.release()
             going.begun.set()
-            self.current = work
+            self.current, self.runs = work, going
             work.running()
             try:
                 if not going.wanted():
@@ -424,10 +440,20 @@ class Shared:
                     return self._failed(tool, "BUSY")
                 result, lost = await self._run(self.reader, tool, arguments)
             finally:
-                self.current = None
+                self.current = self.runs = None
                 self.turns.release()
-            if last or not lost or result["error"] is None or result["error"]["code"] not in LOST:
+            if last or going.given_up or not lost or result["error"] is None or result["error"]["code"] not in LOST:
                 return result
+
+    def _end_abandoned(self):
+        """End the work that nobody has asked for in a while. Ghidra cannot stop one search, so it starts again."""
+        going = self.runs
+        if going is not None and going.abandoned() and self.reader is not None and not going.given_up:
+            going.given_up = True
+            server_state.log("warn", f"No client has asked for {going.work.tool} for a while, and another one waits. "
+                             "Ghidra starts again.", "abandoned", tool=going.work.tool)
+            self.reader.stopped = True
+            self.reader.upstream.kill()
 
     async def _run(self, reader, tool, arguments):
         """Return the answer, and whether the session was lost."""
