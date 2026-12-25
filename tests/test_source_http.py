@@ -372,7 +372,7 @@ SLOW = """
 import os, signal, sys, time
 from commands import source_http
 source_http.SLICE = 0.2
-source_http.source_trace.SECONDS = 0.6
+source_http.source_trace.SECONDS = 1.5
 parts, starts = {}, {}
 
 def error(code):
@@ -425,7 +425,9 @@ def parts(tracer):
 
 def test_a_large_project_goes_on_between_questions_and_holds_up_no_other(slow):
     assert slow.ask("large") == "TRACE_NOT_READY"
+    began = time.monotonic()
     seen = [parts(slow)["large"]]
+    assert time.monotonic() - began < 1.2       # it waited for a short part, not for one as long as a question gets
     while seen[-1] < 8 and len(seen) < 200:
         time.sleep(0.1)
         seen.append(parts(slow)["large"])
@@ -471,7 +473,7 @@ def test_a_trace_that_fails_when_nobody_waits_is_not_started_again_without_a_wor
 
 @pytest.mark.parametrize("between", [False, True])
 def test_a_late_error_reaches_the_project_it_is_about(slow, monkeypatch, between):
-    slow._command = [sys.executable, "-c", SLOW.replace("< 8", "< 0").replace("SECONDS = 0.6", "SECONDS = 1.5")]
+    slow._command = [sys.executable, "-c", SLOW.replace("< 8", "< 0")]
     monkeypatch.setattr(source_http, "TRACE_WAIT", 0.5)
     assert slow.ask("failed") == "TRACE_NOT_READY"
     monkeypatch.setattr(source_http, "TRACE_WAIT", 20)

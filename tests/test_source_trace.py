@@ -1069,6 +1069,10 @@ def test_lines_about_the_same_field_of_another_object_are_named(tmp_path):
     assert gap["at"] == ["a.c:5"] and gap["why"].endswith("ask for struct slot.re.magic"), gap
     assert "a.c:5" in places(result(where, name="struct slot.re.magic"))
     assert not [gap for gap in result(where, name="table.re.magic")["gaps"] if "other objects" in gap["why"]]
+    where = project(tmp_path / "guess", {"a.c": (
+        "struct re { int magic; };\nstatic struct re g_re;\nvoid use(struct re *re) {\n    re->magic = 7;\n    g_re.magic = 1;\n}\n")})
+    found = result(where, name="magic")
+    assert sorted(places(found)) == ["a.c:4", "a.c:5"] and not [gap for gap in found["gaps"] if "other objects" in gap["why"]]
     # Capitals make another field, and a file in the name makes it the variable alone.
     where = project(tmp_path / "two", {"a.c": (
         "struct load { int Z; } g_load;\nstruct parse { int z; int count; };\nstatic int count;\n"
@@ -1165,6 +1169,27 @@ def test_a_helper_that_is_killed_costs_one_answer(port, helpers, monkeypatch):
     helpers[0].process.kill()
     assert trace(port, name="dropped")["error"]["code"] == "TRACE_LIMIT"
     assert trace(port, name="dropped")["status"] == "ok" and len(helpers) == 2
+
+
+def test_a_project_that_is_dropped_while_it_is_read_ends_its_helper_after_that(port, helpers, monkeypatch):
+    with monkeypatch.context() as patch:
+        patch.setattr(source_trace, "SECONDS", 0)
+        trace(port, name="dropped")
+    known, = source_trace._projects.values()
+    with known.lock:
+        known.close()
+        assert helpers[0].process.poll() is None
+    known.dropped = False       # as if the call that has it now had looked at this before
+    real = source_trace.check
+
+    def check(fine, *code):
+        known.dropped = True
+        real(fine, *code)
+
+    monkeypatch.setattr(source_trace, "check", check)
+    with pytest.raises(source_trace.SourceError):
+        known.ready(time.monotonic())
+    assert helpers[0].process.returncode is not None
 
 
 def test_a_killed_worker_is_told_from_one_that_fails(port, helpers, monkeypatch):
