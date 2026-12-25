@@ -136,7 +136,13 @@ rc=0
     -v "$work/fails:/artifacts:rw,Z" "$image" run-script /sample/temperature --output /artifacts \
     --script-dir /scripts --post-script Fails.java > "$work/fails.json" || rc=$?
 [[ $rc == 1 ]]
-jq -e '.error.code == "batch_failed" and (.error.message | contains("script failed"))' "$work/fails.json"
+jq -e '.error.code == "batch_failed" and (.error.message | contains("script failed") and contains("kept-project"))' "$work/fails.json"
+# The guide's command: the other script on the kept program, without a new analysis.
+"${runner[@]}" --user "$operator" -e HOME=/tmp -e JAVA_TOOL_OPTIONS=-Duser.home=/tmp -v "$work/scripts:/scripts:ro,Z" \
+    -v "$work/fails:/artifacts:rw,Z" --entrypoint /opt/ghidra/support/analyzeHeadless "$image" \
+    /artifacts/kept-project spt-local -process temperature -noanalysis -readOnly \
+    -scriptPath /scripts -postScript BenignProbe.java > "$work/again.log" 2>&1 || { tail -n 40 "$work/again.log" >&2; exit 1; }
+grep -q 'spt-benign-probe:temperature' "$work/again.log"
 
 echo "Checking what a person sees in a terminal"
 . "$root/.github/ci/see.sh"
