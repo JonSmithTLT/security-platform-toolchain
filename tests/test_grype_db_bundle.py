@@ -304,6 +304,25 @@ def test_an_import_clears_what_a_stopped_one_left_unless_another_runs(fetch, ups
     assert not left.exists()
 
 
+def test_an_import_that_fails_says_why_and_leaves_nothing(fetch, upstream, offline, tmp_path):
+    upstream()
+    assert fetch().returncode == 0
+    grype = tmp_path / "fake-bin/grype"
+    grype.rename(tmp_path / "grype")
+    grype.write_text(f"""#!/bin/bash
+[[ "$1 $2" == "db import" ]] || exec "{tmp_path}/grype" "$@"
+mkdir "$GRYPE_DB_CACHE_DIR/tmp-v6-import7"
+echo "invalid header" >&2
+exit 1
+""", encoding="utf-8")
+    grype.chmod(0o700)
+    # Twice: the lock of an import ends with it.
+    for _ in range(2):
+        proc, _ = offline("import-grype-db", fetch.bundle)
+        assert proc.returncode == 1 and "invalid header" in proc.stderr and "grype db import failed" in proc.stderr
+        assert not list(offline.db.glob("tmp-*"))
+
+
 def test_import_then_scan_reports_the_archive_checksum(fetch, upstream, offline, tmp_path):
     listing, _ = upstream()
     assert fetch().returncode == 0

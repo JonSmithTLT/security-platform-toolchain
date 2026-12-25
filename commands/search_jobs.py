@@ -56,7 +56,7 @@ def _opened(index):
         db.execute("CREATE TABLE IF NOT EXISTS belongs (identity TEXT NOT NULL, generation INTEGER NOT NULL)")
         yield db
     except sqlite3.Error as exc:
-        raise search_index.broken(path, exc) from exc
+        raise search_index.broken(path, exc, "JOBS_UNAVAILABLE") from exc
     finally:
         if db is not None:
             db.close()
