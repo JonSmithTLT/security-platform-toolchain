@@ -538,7 +538,7 @@ class Runner:
         wrong = check_mounts(json.loads(docker("container", "inspect", container))[0], self.sockets)
         if wrong:
             raise qa_tools.QAToolError("FUZZER_REFUSED", "The fuzzer was not started: " + "; ".join(wrong))
-        self.kill_at = time.monotonic() + self.fuzzer.timeout + self.args.target_ready_seconds + STUCK_MARGIN_SECONDS
+        self.kill_at = time.monotonic() + qa_tools.seconds_allowed(self.fuzzer.timeout) + self.args.target_ready_seconds + STUCK_MARGIN_SECONDS
         self.why_killed = "The fuzzer did not end long after its time budget, so it was killed"
         self._run("fuzzer", container)
         self._follow()

@@ -7,9 +7,11 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tarfile
+import time
 from pathlib import Path
 from xml.etree import ElementTree
 
@@ -103,6 +105,176 @@ def test_only_a_compile_database_of_this_project_is_used(tmp_path):
     assert find("<<<<<<< HEAD") == (".", "present")
 
 
+def _analysis_tools(folder, monkeypatch, *, slow_at, reports=""):
+    """Put a cppcheck and a clang-tidy on the PATH that find one problem in each file, and hang at file slow_at."""
+    folder.mkdir()
+    (folder / "cppcheck").write_text(f"""#!{sys.executable}
+import sys, time
+out = next(a for a in sys.argv if a.startswith("--output-file=")).partition("=")[2]
+names = open(next(a for a in sys.argv if a.startswith("--file-list=")).partition("=")[2]).read().split()
+with open(out, "w") as xml:
+    xml.write('<?xml version="1.0" encoding="UTF-8"?>\\n<results version="2">\\n<errors>\\n')
+    for number, name in enumerate(names, 1):
+        xml.write(f'<error id="zerodiv" severity="error" msg="m"><location file="{{name}}" line="2" column="1"/></error>\\n')
+        if {slow_at[0]} == number:
+            xml.write('<error id="cut" severity="err')
+            xml.flush()
+            time.sleep(60)
+        print(f"{{number}}/{{len(names)}} files checked {{number * 100 // len(names)}}% done", flush=True)
+    xml.write("</errors>\\n</results>\\n")
+""")
+    (folder / "clang-tidy").write_text(f"""#!{sys.executable}
+import os, sys, time
+name = os.path.basename(sys.argv[-1])
+if name == "f{slow_at[1]}.c":
+    time.sleep(60)
+print("2 warnings generated.")
+print(f"{{sys.argv[-1]}}:3:1: warning: own [bugprone-own]")
+print("/src/h.h:9:1: warning: shared [bugprone-shared]\\n    9 | code of the header")
+print("/src/h.h:8:1: note: from here")
+print("Suppressed 1 warnings (1 with check filters).")
+sys.exit({{"f2.c": 1}}.get(name, 0) if {reports == "broken"} else 0)
+""")
+    for tool in folder.iterdir():
+        tool.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{folder}:{os.environ['PATH']}")
+
+
+def _project(folder, count):
+    folder.mkdir()
+    for number in range(1, count + 1):
+        (folder / f"f{number}.c").write_text("int a;\n")
+    (folder / "compile_commands.json").write_text(
+        json.dumps([{"directory": str(folder), "file": "f1.c", "command": "cc -c f1.c"}]))
+    return folder
+
+
+@pytest.mark.parametrize("slow_at, cppcheck, clang_tidy", [
+    ((0, 4), ("ran", 0, 5, 5), ("timeout", None, 3, 4)),
+    ((3, 0), ("timeout", None, 2, 3), ("ran", 0, 5, 6)),
+    ((3, 1), ("timeout", None, 2, 3), ("timeout", None, 0, 0)),
+])
+def test_the_time_limit_keeps_what_the_tools_found(tmp_path, monkeypatch, slow_at, cppcheck, clang_tidy):
+    _analysis_tools(tmp_path / "bin", monkeypatch, slow_at=slow_at)
+    project = _project(tmp_path / "src", 5)
+    log = io.StringIO()
+    with pytest.raises(native_tools.AnalysisFailedError, match="--analysis-timeout SECONDS") as caught:
+        native_tools.run_source_analysis(project, None, tmp_path / "raw", log, timeout=3)
+    summary, findings = caught.value.summary, caught.value.findings
+    names = ("", "_exit_code", "_files")
+    assert tuple(summary[f"cppcheck{name}"] for name in (*names, "_findings")) == cppcheck
+    assert tuple(summary[f"clang_tidy{name}"] for name in (*names, "_diagnostics")) == clang_tidy
+    assert (summary["completeness"], summary["sources_truncated"], summary["sources_total"]) == ("partial", True, 5)
+    assert [item["location"]["file"] for item in findings] == [f"f{number}.c" for number in range(1, cppcheck[3] + 1)]
+    assert ("cppcheck after 2 of 5 files" in str(caught.value)) == (cppcheck[0] == "timeout")
+    assert (f"clang-tidy after {clang_tidy[2]} of 5 files" in str(caught.value)) == (clang_tidy[0] == "timeout")
+    assert json.loads((tmp_path / "raw/analysis-summary.json").read_text()) == summary
+    # A problem in a header is there once, with its note, and not again for each file that includes it.
+    text = (tmp_path / "raw/clang-tidy.txt").read_text()
+    once = 1 if clang_tidy[2] else 0
+    assert [text.count(part) for part in ("shared [", "code of the header", "note: from here")] == [once] * 3
+    assert (text.count("own ["), text.count("Suppressed")) == (clang_tidy[2], clang_tidy[2])
+
+
+def test_every_file_is_analyzed_and_one_that_fails_does_not_hide_the_others(tmp_path, monkeypatch):
+    _analysis_tools(tmp_path / "bin", monkeypatch, slow_at=(0, 0), reports="broken")
+    project = _project(tmp_path / "src", 230)
+    with pytest.raises(native_tools.AnalysisFailedError, match="clang-tidy failed with exit code 1") as caught:
+        native_tools.run_source_analysis(project, None, tmp_path / "raw", io.StringIO())
+    summary = caught.value.summary
+    assert (summary["sources_scanned"], summary["clang_tidy_files"], summary["clang_tidy_diagnostics"]) == (230, 230, 231)
+    assert (summary["clang_tidy"], summary["completeness"], len(caught.value.findings)) == ("exit_1", "partial", 230)
+
+
+def test_files_of_one_name_in_two_folders_keep_their_own_diagnostics(tmp_path):
+    """clang-tidy names a file as the compile database does, here from the folder where it is compiled."""
+    project = tmp_path / "src"
+    for folder in ("a", "b"):
+        (project / folder).mkdir(parents=True)
+        (project / folder / "main.c").write_text("int a;\n")
+    (project / "compile_commands.json").write_text(json.dumps([
+        {"directory": str(project / folder), "file": "main.c", "command": "cc -c main.c"} for folder in ("a", "b")]))
+    folders = native_tools._compile_folders(project)
+    seen = set()
+    text = "main.c:2:3: warning: own [x]\n    2 | code\n../h.h:1:1: warning: shared [x]\n    1 | header\n"
+    kept = [native_tools._new_clang_tidy_lines(text, seen, *folders[str((project / folder / "main.c").resolve())])
+            for folder in ("a", "b")]
+    assert kept == [text, text[:text.index("../h.h")]] and len(seen) == 3
+
+
+def test_a_cppcheck_that_dies_keeps_its_findings_and_clang_tidy_still_runs(tmp_path, monkeypatch):
+    _analysis_tools(tmp_path / "bin", monkeypatch, slow_at=(3, 0))
+    tool = tmp_path / "bin/cppcheck"
+    tool.write_text(tool.read_text().replace("time.sleep(60)", "os.kill(os.getpid(), 9)").replace("import sys", "import os, sys"))
+    with pytest.raises(native_tools.AnalysisFailedError, match="cppcheck failed with exit code -9") as caught:
+        native_tools.run_source_analysis(_project(tmp_path / "src", 5), None, tmp_path / "raw", io.StringIO())
+    summary = caught.value.summary
+    assert (summary["cppcheck"], summary["cppcheck_files"], summary["sources_truncated"]) == ("exit_-9", 2, True)
+    assert (len(caught.value.findings), summary["clang_tidy_files"]) == (3, 5)
+
+
+def test_without_a_readable_compile_database_every_file_is_checked_if_that_is_allowed(tmp_path, monkeypatch):
+    _analysis_tools(tmp_path / "bin", monkeypatch, slow_at=(0, 0))
+    tool = tmp_path / "bin/clang-tidy"
+    tool.write_text(tool.read_text().replace('print("2 warn', 'print("Error while trying to load a compilation database:")\nprint("2 warn'))
+    project = _project(tmp_path / "src", 5)
+    (project / "compile_commands.json").write_text("<<<<<<< HEAD\n[]\n")
+    summary, _ = native_tools.run_source_analysis(project, None, tmp_path / "raw", io.StringIO(), require_compile_commands=False)
+    assert (summary["clang_tidy"], summary["clang_tidy_files"], summary["clang_tidy_diagnostics"]) == ("bad_compile_commands", 5, 6)
+    assert summary["completeness"] == "partial"
+
+
+@pytest.mark.parametrize("written, ids", [
+    (None, []), ("", []), ('<?xml version="1.0"', []),
+    ('<?xml version="1.0"?>\n<results version="2">\n<errors>\n', []),
+    ('<?xml version="1.0"?>\n<results version="2">\n<errors>\n<error id="a"></error>\n<error id="b"><loc', ["cppcheck-a-1"]),
+])
+def test_a_report_that_cppcheck_did_not_finish_can_be_read(tmp_path, written, ids):
+    report = tmp_path / "cppcheck.xml"
+    if written is not None:
+        report.write_text(written)
+    native_tools._close_cppcheck_xml(report)
+    assert [item["id"] for item in native_tools.parse_cppcheck_xml(report)] == ids
+
+
+def test_a_failure_of_clang_tidy_counts_also_without_a_readable_compile_database(tmp_path, monkeypatch):
+    _analysis_tools(tmp_path / "bin", monkeypatch, slow_at=(0, 0))
+    (tmp_path / "bin/clang-tidy").write_text(
+        f"#!{sys.executable}\nprint('Error while trying to load a compilation database:')\nraise SystemExit(1)\n")
+    with pytest.raises(native_tools.AnalysisFailedError, match="clang-tidy failed with exit code 1"):
+        native_tools.run_source_analysis(_project(tmp_path / "src", 2), None, tmp_path / "raw", io.StringIO(),
+                                         require_compile_commands=False)
+
+
+@pytest.mark.parametrize("tool", ["own group", "ignores the signal", "ninja"])
+def test_a_stopped_step_leaves_nothing_running(tmp_path, tool):
+    # What writes on is not the program that was started. Ninja starts it in a process group of its own.
+    seen = tmp_path / "seen"
+    loop = f"while :; do echo x >> {seen}; sleep 0.05; done"
+    command = {"own group": ["bash", "-mc", f"({loop}) & wait"],
+               "ignores the signal": ["bash", "-c", f"trap '' TERM; ({loop}) & sleep 0.1; exit 0 & wait"],
+               "ninja": ["ninja", "-C", str(tmp_path)]}[tool]
+    if tool == "ninja" and shutil.which("ninja") is None:
+        pytest.skip("no ninja")
+    (tmp_path / "loop.sh").write_text(loop)
+    (tmp_path / "build.ninja").write_text("rule r\n  command = bash loop.sh\nbuild x: r\n")
+
+    def stop(*_):
+        raise native_tools.Stopped
+
+    before = signal.signal(signal.SIGALRM, stop)
+    signal.setitimer(signal.ITIMER_REAL, 1)
+    try:
+        with pytest.raises(native_tools.Stopped):
+            native_tools.run_step(command)
+    finally:
+        signal.signal(signal.SIGALRM, before)
+    size = seen.stat().st_size
+    time.sleep(0.3)
+    assert size > 0 and seen.stat().st_size == size
+    assert native_tools.run_step(["bash", "-c", "exit 7"]) == 7
+
+
 def test_a_compile_database_that_clang_tidy_cannot_read_fails(tmp_path, monkeypatch):
     (tmp_path / "a.c").write_text("int a;\n")
     (tmp_path / "compile_commands.json").write_text("<<<<<<< HEAD\n[]\n")
@@ -130,7 +302,7 @@ def test_a_folder_that_cannot_be_read_is_never_left_out_unseen(tmp_path, monkeyp
         with pytest.raises(PermissionError):
             native_tools._collect_source_files(tmp_path)
         (tmp_path / "locked").rename(tmp_path / "build")  # Not analyzed, so it does not matter.
-        assert native_tools._collect_source_files(tmp_path)[1] == 0
+        assert native_tools._collect_source_files(tmp_path) == []
         (tmp_path / "build").rename(tmp_path / "locked")
         (tmp_path / "x.c").write_text("int x;\n", encoding="utf-8")
         (tmp_path / "x.gcda").write_bytes(GCC8_GCDA)
@@ -314,9 +486,8 @@ def test_run_source_analysis_runs_clang_tidy_and_skips_build_dir(tmp_path, monke
 
     def fake_run(cmd, **kwargs):
         if cmd[0] == "cppcheck":
-            assert "--file-list=-" in cmd
-            assert b"app.c" in kwargs["input"]
-            assert b"generated.c" not in kwargs["input"]
+            listed = Path(next(a for a in cmd if a.startswith("--file-list=")).split("=", 1)[1]).read_text()
+            assert listed == f"{(src_root / 'app.c').resolve()}\n"
             out_arg = next(a for a in cmd if a.startswith("--output-file="))
             Path(out_arg.split("=", 1)[1]).write_text(
                 '<?xml version="1.0"?><results version="2"><errors/></results>',

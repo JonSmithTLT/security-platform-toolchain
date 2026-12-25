@@ -87,10 +87,10 @@
       }
     },
     "limitations": { "type": "array", "items": { "type": "string" }, "description": "What was not read of the engine's log, and what could not be checked about the target." },
-    "planned_seconds": { "type": "integer", "minimum": 1, "description": "The time budget the campaign was given." },
+    "planned_seconds": { "type": "integer", "minimum": 0, "description": "The time budget the campaign was given. 0: none, it runs until it is stopped." },
     "engine_seconds": { "type": "number", "minimum": 0, "description": "How long the engine itself ran." },
     "max_allocation_mb": { "type": ["integer", "null"], "description": "The most memory that the target could ask for at once. null without a limit. AFL++ and Honggfuzz have none for a target without AddressSanitizer." },
-    "ended_early": { "type": "boolean", "description": "The engine stopped by itself well before planned_seconds, without a cancellation, a run limit or libFuzzer's stop at its first finding." },
+    "ended_early": { "type": "boolean", "description": "The engine stopped by itself well before planned_seconds, or at all without one, without a cancellation, a run limit or libFuzzer's stop at its first finding." },
     "engine_details": { "type": "object", "additionalProperties": { "type": "number" }, "description": "What the engine said of its work beyond the counts, such as edges_found and execs_per_second. What it did not say is missing. docs/tasks/qa-rocky8.md has the names." },
     "exit_code": { "type": ["integer", "null"], "description": "Null when the engine did not start." },
     "engine_signal": { "type": "string" },

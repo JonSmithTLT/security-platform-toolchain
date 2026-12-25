@@ -115,7 +115,7 @@ def test_job_preserves_actual_outcome(project, monkeypatch, capfd, control,
                 }.get(control, PASS))
         return subprocess.CompletedProcess(command, code)
 
-    monkeypatch.setattr(runner.subprocess, "run", tool)
+    monkeypatch.setattr(native_tools, "run_step", lambda command, **kwargs: tool(command, **kwargs).returncode)
     args = runner.parse_args([
         "project default", "--build-preset", "build-only", "--test-preset", "check",
         "--expect-tests", "2" if control == "mismatch" else "1", "--revision", "sample-42",
@@ -346,3 +346,82 @@ def test_a_person_gets_the_result_in_words_and_a_program_the_report(project, mon
     said = capfd.readouterr()
     assert json.loads(said.out)["exit_code"] == 8 and len(said.out.splitlines()) == 1
     assert "\nFailure after 0:00: CTest reported failed tests\n  Tests: 1,203 passed, 2 failed, 0 skipped\n" in said.err
+
+
+@pytest.mark.parametrize("start", [["analyze-source"], ["debug", "--with-analysis"]])
+def test_analysis_timeout_option(monkeypatch, capsys, start):
+    monkeypatch.setenv("JOB_ID", "limits")
+    assert runner.parse_args(start).analysis_timeout == 0
+    assert runner.parse_args([*start, "--analysis-timeout", "7200"]).analysis_timeout == 7200
+    with pytest.raises(SystemExit):
+        runner.parse_args([*start, "--analysis-timeout", "-1"])
+    assert "--analysis-timeout must be 0 (no limit) or more" in capsys.readouterr().err
+
+
+def test_a_failed_analysis_keeps_its_findings_in_the_reports(project, monkeypatch):
+    summary = {"completeness": "partial", "cppcheck_findings": 1, "clang_tidy_files": 2, "clang_tidy_diagnostics": 3}
+    findings = [{"id": "cppcheck-a-1", "title": "a", "severity": "high"}]
+
+    def late(*_args, **kwargs):
+        assert kwargs["timeout"] == 90
+        raise native_tools.AnalysisFailedError("too late", summary, findings)
+
+    monkeypatch.setattr(native_tools, "run_source_analysis", late)
+    assert runner.run(runner.parse_args(["analyze-source", "--analysis-timeout", "90"]), project) == 1
+    report = json.loads((project / "job-report.json").read_text())
+    result = json.loads((project / "results/native-ci/tool-result.json").read_text())
+    assert (report["status"], report["message"], report["completeness"]) == ("error", "too late", "partial")
+    assert report["analysis"] == result["analysis"] == summary
+    assert result["findings"] == findings
+    assert "cppcheck: 1 findings, clang-tidy: 3" in runner.summary_text(report)
+    for status, text in (("timeout", "clang-tidy finished no file"), ("skipped_missing_compile_commands", "clang-tidy did not run")):
+        summary.update(clang_tidy_files=0, clang_tidy=status)
+        assert text in runner.summary_text({**report, "analysis": summary})
+
+
+@pytest.mark.parametrize("number, code", [(signal.SIGINT, 130), (signal.SIGTERM, 143)])
+def test_a_stopped_analysis_writes_its_reports_with_what_it_found(project, tmp_path, monkeypatch, number, code):
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    (tools / "cppcheck").write_text(f"""#!{sys.executable}
+import sys
+out = next(a for a in sys.argv if a.startswith("--output-file=")).partition("=")[2]
+open(out, "w").write('<results version="2"><errors><error id="a" severity="error" msg="m"/></errors></results>')
+""")
+    # The second file hangs, and the job is asked to end then.
+    (tools / "clang-tidy").write_text(f"""#!{sys.executable}
+import os, sys, time
+if sys.argv[-1].endswith("two.c"):
+    os.kill(os.getppid(), {int(number)})
+    time.sleep(60)
+print(sys.argv[-1] + ":1:1: warning: w [x]")
+""")
+    for tool in tools.iterdir():
+        tool.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tools}:{os.environ['PATH']}")
+    for name in ("one.c", "two.c"):
+        (runner.WORKSPACE / name).write_text("int a;\n")
+    (runner.WORKSPACE / "compile_commands.json").write_text(
+        json.dumps([{"directory": str(runner.WORKSPACE), "file": "one.c", "command": "cc -c one.c"}]))
+    before = signal.getsignal(number)
+    began = time.monotonic()
+    assert runner.run(runner.parse_args(["analyze-source"]), project) == code
+    assert time.monotonic() - began < 30 and signal.getsignal(number) is before
+    report = json.loads((project / "job-report.json").read_text())
+    result = json.loads((project / "results/native-ci/tool-result.json").read_text())
+    assert (report["status"], report["exit_code"], report["completeness"]) == ("error", code, "partial")
+    assert "asked to end, which stopped clang-tidy after 1 of 2 files" in report["message"]
+    assert (report["analysis"]["clang_tidy"], report["analysis"]["clang_tidy_diagnostics"]) == ("stopped", 1)
+    assert [item["rule_id"] for item in result["findings"]] == ["a"] and (project / "manifest.json").is_file()
+
+
+def test_a_stopped_build_says_in_which_step(project, monkeypatch):
+    def stopped(_args, _raw, _log, report, *_):
+        report["stage"] = "build"
+        os.kill(os.getpid(), signal.SIGTERM)
+        time.sleep(30)
+
+    monkeypatch.setattr(runner, "execute", stopped)
+    assert runner.run(runner.parse_args(["debug"]), project) == 143
+    report = json.loads((project / "job-report.json").read_text())
+    assert (report["status"], report["message"]) == ("error", "the job was asked to end in the step build")
