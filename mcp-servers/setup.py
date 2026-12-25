@@ -94,10 +94,14 @@ def old_login(home, folder=None, checked=False):
     note = home / "old-login.json"
     if folder:
         home.mkdir(mode=0o700, parents=True, exist_ok=True)
-        write(note, json.dumps({"folder": str(folder), "checked": checked}) + "\n")
+        # The time tells whether the file is still the one that was checked.
+        time = (Path(folder) / "password").stat().st_mtime_ns if checked else None
+        write(note, json.dumps({"folder": str(folder), "checked": time}) + "\n")
     try:
         found = json.loads(note.read_text(encoding="utf-8"))
-        return Path(found["folder"]), found["checked"]
+        place, time = Path(found["folder"]), found["checked"]
+        file = place / "password"
+        return place, time is not None and file.is_file() and file.stat().st_mtime_ns == time
     except (OSError, ValueError, KeyError, TypeError):
         pass
     try:
@@ -403,7 +407,10 @@ def main(argv=None):
         args.ghidra = ghidra_storage(args) if args.ghidra else None
         if args.ghidra and args.checked is not None:
             old_login(home, Path(folder).expanduser().resolve(), args.checked)
-        plain = old_login(home) if args.ghidra else None
+        # Before the settings are written again, which forgets the folder of an older version.
+        plain = old_login(home)
+        if not args.ghidra or folder is not True and args.checked is None:
+            plain = None   # Its password is not the one that SPT uses.
         if args.ghidra:
             urls["spt-ghidra"] = f"http://127.0.0.1:{args.ghidra_port}/mcp"
         configure(home, args)

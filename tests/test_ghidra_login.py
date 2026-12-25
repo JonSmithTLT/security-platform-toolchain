@@ -166,7 +166,8 @@ def test_an_old_folder_never_replaces_a_stored_login_without_a_check(folder, mon
     assert ("keeps the login that it has" in capsys.readouterr().out) == before
 
 
-def test_after_a_wrong_password_only_the_password_is_typed_again(answers, monkeypatch, tmp_path):
+@pytest.mark.parametrize("code, certificate", [("LOGIN_REFUSED", ""), ("CERTIFICATE_NOT_TRUSTED", "public")])
+def test_after_a_mistake_only_the_wrong_answer_is_typed_again(answers, monkeypatch, tmp_path, code, certificate):
     ca = tmp_path / "ca.pem"
     ca.write_text("certificate")
     tried = []
@@ -174,12 +175,18 @@ def test_after_a_wrong_password_only_the_password_is_typed_again(answers, monkey
     def check(image, volume, data, *_):
         tried.append(data)
         if len(tried) == 1:
-            raise login.Refused("LOGIN_REFUSED")
+            raise login.Refused(code)
         return []
 
     monkeypatch.setattr(login, "check_and_keep", check)
     monkeypatch.setattr(login, "before", lambda *_: None)
     monkeypatch.setattr(login, "docker", lambda *command, **_: subprocess.CompletedProcess(command, 0, "", ""))
-    answers += ["ghidra.example.invalid", "13200", "lab", "viewer", str(ca), "", "", "", "", "", ""]
+    answers += ["ghidra.example.invalid", "13200", "lab", "viewer", str(ca), "", "", "", "", "", certificate]
     assert login.ask_until_it_works("image", "volume", 1)
-    assert not answers and tried[0] == tried[1] and tried[1]["ca.crt"] == "certificate"
+    assert not answers and tried[0]["server.json"] == tried[1]["server.json"]
+    assert tried[1]["ca.crt"] == (None if certificate else "certificate")
+    # The certificate that failed is not offered again.
+    if certificate:
+        monkeypatch.setattr(login, "certificate", lambda *_: "fresh")
+        answers += ["", "", "", "", ""]
+        assert login.ask({"server.json": tried[0]["server.json"]})["ca.crt"] == "fresh"

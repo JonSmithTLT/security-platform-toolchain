@@ -249,8 +249,8 @@ def ask(before=None):
     # Before the password: whoever has the wrong certificate must not get it.
     print("The certificate of the server: a file from your administrator, or 'server' to take it from the server and compare "
           "it,\nor 'public' if a public authority issued it.")
-    choice = question("Certificate", "keep" if same else "server")
-    if choice == "keep" and same:
+    choice = question("Certificate", "keep" if same and "ca.crt" in before else "server")
+    if choice == "keep" and same and "ca.crt" in before:
         ca = before["ca.crt"]
     elif choice == "public":
         ca = None
@@ -303,8 +303,10 @@ def ask_until_it_works(image, volume, user, network="bridge"):
                 f"{exc}\nStore the login without a check? [y/N]: ").strip().lower() == "y")
         except Failure as exc:
             print(f"\n{exc}")
-            if answers and getattr(exc, "code", None) != "CERTIFICATE_NOT_TRUSTED":
+            if answers:
                 old = answers
+                if getattr(exc, "code", None) == "CERTIFICATE_NOT_TRUSTED":
+                    del old["ca.crt"]
             # Never by itself: a server can lock an account after some wrong passwords.
             if input("Try again? [Y/n]: ").strip().lower() == "n":
                 return False
