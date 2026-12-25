@@ -308,9 +308,11 @@ class Worker:
     exit_code: int | None = None
     killed: bool = False  # it did not end when it was asked to
     by_itself: bool = False  # it ended before anybody asked
-    restarts: list[str] = field(default_factory=list)  # each time it ended by itself and was to start again: how it ended
+    ends: list[str] = field(default_factory=list)  # how it ended, each time that it is to start again
+    starts: int = 0
     retry_at: float | None = None  # when to start it again
-    short_runs: int = 0  # in a row
+    short_runs: int = 0  # in a row, for the wait
+    quick_ends: int = 0  # in a row, for giving up
     failure: str = ""  # why it could not start
     earlier_runs: int = 0  # of libFuzzer, which counts from 0 again after a new start
     cpu_seconds: float = 0.0
@@ -358,13 +360,12 @@ def kill_left_over(marks: Iterable[str]) -> None:
 
 def _start(worker: Worker) -> None:
     worker.log.parent.mkdir(parents=True, exist_ok=True)
-    if not worker.restarts:
+    if not worker.ends:
         worker.log.unlink(missing_ok=True)
     with worker.log.open("ab") as log:
-        if worker.restarts:
-            log.write(b"\n#0 SPT starts this process again\n")
         worker.proc = subprocess.Popen(worker.command, cwd=worker.cwd, env={**worker.env, MARK: worker.mark}, stdin=subprocess.DEVNULL,
                                        stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+    worker.starts += 1
     worker.began, worker.retry_at, worker.by_itself, worker.failure = time.monotonic(), None, False, ""
     worker.exit_code, worker.cpu_seconds, worker.cpu_read = None, 0.0, 0.0
 
@@ -393,12 +394,15 @@ def _start_later(worker: Worker) -> None:
     ran = time.monotonic() - worker.began if worker.began and not worker.failure else 0.0
     worker.short_runs = 0 if ran >= LONG_RUN else worker.short_runs + 1
     wait = 0.0 if ran >= LONG_RUN else min(LONGEST_WAIT, 2.0 ** min(worker.short_runs, 20))
+    worker.quick_ends = 0 if ran >= QUICK_END else worker.quick_ends + 1
     worker.retry_at = time.monotonic() + wait
 
 
 LONG_RUN = 600.0
 LONGEST_WAIT = 600.0
-HOPELESS = 6  # short runs in a row, after which a campaign ends if no process runs
+QUICK_END = 60.0
+HOPELESS = 6  # quick ends in a row, after which a campaign ends if no process runs
+AGAIN = "#0 SPT: this process ended by itself, and starts again"  # in its log. libFuzzer's lines start with the runs
 
 
 def _stop(workers: Sequence[Worker], grace_seconds: float, stop_signal: int) -> None:
@@ -458,18 +462,22 @@ def run(
                     _start(worker)
                 else:
                     _try_to_start(worker)
+            ended = [worker for worker in workers if _ended(worker)]
+            if ended:
+                kill_left_over([worker.mark for worker in ended])
+            for worker in ended:
+                worker.by_itself = True
+                if end_all(worker):
+                    found = True
+                elif start_again(worker):
+                    worker.ends.append(worker.signal or f"exit code {worker.exit_code}")
+                    with contextlib.suppress(OSError), worker.log.open("ab") as log:
+                        log.write(f"\n{AGAIN}\n".encode())
+                    _start_later(worker)
             for worker in workers:
-                if _ended(worker):
-                    worker.by_itself = True
-                    kill_left_over([worker.mark])
-                    if end_all(worker):
-                        found = True
-                    elif start_again(worker):
-                        worker.restarts.append(worker.signal or f"exit code {worker.exit_code}")
-                        _start_later(worker)
                 if worker.retry_at is not None and now >= worker.retry_at:
                     _try_to_start(worker)
-            hope = any(worker.retry_at is not None and worker.short_runs < HOPELESS for worker in workers)
+            hope = any(worker.retry_at is not None and worker.quick_ends < HOPELESS for worker in workers)
             if not waiting and not hope and not any(worker.running for worker in workers):
                 break
             if found:
@@ -572,6 +580,7 @@ class AflNumbers:
         """findings counts the crashes and hangs of this job. AFL++'s own counts go on from those of the earlier ones."""
         self.out, self.workers, self.findings = out, workers, findings
         self.before = {worker.name: qa_tools._file_identity(self.stats_file(worker.name)) for worker in workers}
+        self.before |= {folder.name: qa_tools._file_identity(self.stats_file(folder.name)) for folder in folders(out)}
         self.corpus = 0
         self.grew: float | None = None
         self.next_count = 0.0
@@ -813,7 +822,7 @@ def worker_records(workers: Sequence[Worker], *, early: Callable[[Worker], bool]
     """The processes for fuzz-campaign.json."""
     return [{
         "name": worker.name, "job": worker.job, "build": worker.build or "target", "exit_code": worker.exit_code, "signal": worker.signal,
-        "seconds": worker.seconds, "ended_early": early(worker), "restart_count": len(worker.restarts),
+        "seconds": worker.seconds, "ended_early": early(worker), "restart_count": max(0, worker.starts - 1),
         "exec_count": worker.facts.get("exec_count", 0), "crash_count": worker.facts.get("crash_count", 0),
         "hang_count": worker.facts.get("hang_count", 0), "log": f"raw/{worker.log.name}",
     } for worker in workers]

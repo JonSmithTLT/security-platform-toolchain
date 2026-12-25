@@ -1093,34 +1093,34 @@ def _collect_crashes(
 
 
 def _fuzz_findings(
-    engine: str, crashes: list[dict[str, Any]], report: dict[str, Any] | None, others: Sequence[dict[str, Any]] = (),
+    engine: str, crashes: list[dict[str, Any]], report: dict[str, Any] | None, position: int | None = 0,
+    others: Sequence[tuple[dict[str, Any], int | None]] = (),
 ) -> list[dict[str, Any]]:
     """The findings of a campaign: the reports of libFuzzer's log, and each saved input that no report is about.
 
-    others are the logs of more processes that crashed. crashes has their inputs in the same order."""
+    position is the place in crashes of the input that the report is about, or None if it was not saved. others are the
+    logs of more processes that crashed, each with its position."""
     import crash_report
 
     findings: list[dict[str, Any]] = []
     name = ENGINE_NAMES.get(engine, engine)
-    unexplained = [(item, "evidence/" + "/".join(Path(item["path"]).parts[-2:])) for item in crashes]
+    unexplained = {number: (item, "evidence/" + "/".join(Path(item["path"]).parts[-2:])) for number, item in enumerate(crashes)}
     if report is not None:
-        saved_input = ""
-        if any(event["fatal"] for event in report["events"]) and unexplained:
-            saved_input = unexplained.pop(0)[1]
+        fatal = any(event["fatal"] for event in report["events"])
         findings = crash_report.log_findings(
-            report, f"{engine}.log", log=f"raw/{report['log']}", saved_input=saved_input
+            report, f"{engine}.log", log=f"raw/{report['log']}",
+            saved_input=unexplained.pop(position, (None, ""))[1] if fatal else "",
         )
-        for other in others:
-            fatal = [event for event in other["events"] if event["fatal"]]
-            if fatal and unexplained:
+        for other, place in others:
+            if events := [event for event in other["events"] if event["fatal"]]:
                 findings += crash_report.log_findings(
-                    {**other, "events": fatal, "events_omitted": 0}, other["log"], log=f"raw/{other['log']}",
-                    saved_input=unexplained.pop(0)[1])
+                    {**other, "events": events, "events_omitted": 0}, other["log"], log=f"raw/{other['log']}",
+                    saved_input=unexplained.pop(place, (None, ""))[1])
         if not report["readable"]:
             finding = crash_report.crash_without_report(f"{engine}.log", "unknown", report["limitation"])
             findings.append({**finding, "rule_id": "engine-log-not-read", "severity": "medium",
                              "title": f"The log of {name} could not be read"})
-    for item, saved_input in unexplained:
+    for item, saved_input in unexplained.values():
         hang = item["kind"] == "hang"
         finding = crash_report.crash_without_report(
             item["sha256"], "timeout" if hang else "unknown",
@@ -1536,6 +1536,10 @@ def _afl_queue(folder: Path) -> list[Path]:
     return [item for item in sorted((folder / "queue").glob("id:*")) if item.is_file() and not item.is_symlink()]
 
 
+def _times(count: int) -> str:
+    return f"{count} time{'s' * (count != 1)}"
+
+
 def _group_exit(speaker: Any, timed_out: bool, cancelled: bool) -> tuple[int, str]:
     """The exit code and the signal of a campaign: those of the process that speaks for it. 124 at the time budget."""
     if timed_out:
@@ -1551,7 +1555,12 @@ def _add_worker_reports(
     """Add the errors that only the other processes of a campaign reported and survived. Each names its log."""
     import crash_report
 
-    known = {(event["kind"], event["source_location"], event["crash_type"]) for event in report["events"]}
+    def mark_of(event: dict[str, Any]) -> tuple[str, ...]:
+        # The text of the same error can have other numbers in each process.
+        value = event["crash_key"]["value"]
+        return (value,) if value else (event["kind"], event["source_location"], event["crash_type"])
+
+    known = {mark_of(event): event for event in reversed(report["events"])}
     for log in logs:
         other = crash_report.read_report(
             log, binary=program, cancelled=cancel_event.is_set if cancel_event is not None else lambda: False)
@@ -1559,12 +1568,15 @@ def _add_worker_reports(
         if other["limitation"]:
             report["limitation"] = "; ".join(filter(None, (report["limitation"], f"{log.name}: {other['limitation']}")))
         for event in other["events"]:
-            mark = event["kind"], event["source_location"], event["crash_type"]
-            if event["fatal"] or event["same_place_as"] is not None or mark in known:
+            mark = mark_of(event)
+            if event["fatal"] or event["same_place_as"] is not None:
                 continue
-            known.add(mark)
-            report["events"].append({**event, "index": len(report["events"]) + 1000, "log": other["log"],
-                                     "frame_start": event["frame_start"] + len(report["frames"])})
+            if mark in known:
+                known[mark]["occurrences"] += event["occurrences"]
+                continue
+            known[mark] = {**event, "index": len(report["events"]) + 1000, "log": other["log"],
+                                     "frame_start": event["frame_start"] + len(report["frames"])}
+            report["events"].append(known[mark])
             report["events_distinct"] += 1
         report["frames"].extend(other["frames"])
 
@@ -1954,6 +1966,12 @@ def run_fuzz_native(
                 default_seed_used = True
                 seed_count = 1
         if state_file is not None:
+            if spec.name == "afl" and prev_state and "reported_findings_set_aside" not in prev_state:
+                # An older SPT left them where they were. Its rule: only a killed job did not report the folder in use.
+                # This comes first, because the state below says that it is done and forgets how the last job ended.
+                if (state_dir / "afl-state").is_symlink():
+                    raise QAToolError("SYMLINK_REJECTED", f"Refusing symlink afl state dir: {state_dir / 'afl-state'}")
+                fuzz_cores.set_reported_aside(state_dir / "afl-state", current=prev_state.get("last_stop_reason") != "running")
             # Record the campaign identity before the engine writes into the state
             # directory, so a run killed mid-flight can still be verified on resume.
             write_json_atomic(
@@ -1974,7 +1992,8 @@ def run_fuzz_native(
         engine_seconds = 0.0
         details: dict[str, int | float] = {}  # what the engine says of its work, beyond the counts
         distinct: fuzz_cores.Distinct | None = None
-        crash_reports: list[dict[str, Any]] = []  # those of the other processes that crashed
+        crash_reports: list[tuple[dict[str, Any], int | None]] = []  # those of the other processes that crashed
+        speaker_position: int | None = None  # which saved input the engine's report is about
         engine_report: dict[str, Any] | None = None  # the reports in the target's output, which AFL++ does not keep
         duplicate_count = 0  # saved inputs of one process that only say what another one's do
         limits_env = {**library_env(library_dir), **limit_env}
@@ -2091,7 +2110,7 @@ def run_fuzz_native(
             def _lf_numbers(max_bytes: int = 32768) -> tuple[int, dict[str, int | float]]:
                 """The runs of all processes, and what else they say. Each worker gets its own facts."""
                 for worker in workers:
-                    tail = read_tail_text(worker.log, max_bytes=max_bytes)
+                    tail = read_tail_text(worker.log, max_bytes=max_bytes).rpartition(fuzz_cores.AGAIN)[2]
                     matches = LIBFUZZER_EXECS_RE.findall(tail) or LIBFUZZER_PROGRESS_RE.findall(tail)
                     worker.facts = {**worker.facts, **({"exec_count": worker.earlier_runs + int(matches[-1])} if matches else {}), **_libfuzzer_details(tail)}
                 known = [worker.facts for worker in workers]
@@ -2178,10 +2197,12 @@ def run_fuzz_native(
                 if same or {hash_regular_file(item) for item, _ in _lf_saved(worker)} & {hash_regular_file(item) for item, *_ in saved}:
                     duplicate_count += len(_lf_saved(worker))
                     continue
+                position = len(saved) if _lf_saved(worker) else None
                 saved += [(item, kind, key) for item, kind in _lf_saved(worker)]
-                if worker is not speaker:
-                    crash_reports.append(own)
-            saved.sort(key=lambda item: item[2] is None)  # first those that a report is about, in the order of the reports
+                if worker is speaker:
+                    speaker_position = position
+                else:
+                    crash_reports.append((own, position))
             if many:
                 _add_worker_reports(engine_report, [worker.log for worker in workers if worker is not speaker], program, cancel_event)
             crash_count, hang_count, replay_commands = _collect_crashes(
@@ -2242,9 +2263,6 @@ def run_fuzz_native(
                 afl_run_out.mkdir(parents=True, exist_ok=True)
                 for folder in fuzz_cores.folders(afl_run_out):
                     fuzz_cores.clear_main_mark(folder)
-                if prev_state and "reported_findings_set_aside" not in prev_state:
-                    # An older SPT left them where they were. Its rule: only a killed job did not report the folder in use.
-                    fuzz_cores.set_reported_aside(afl_run_out, current=prev_state.get("last_stop_reason") != "running")
                 if resume and _afl_queue(afl_run_out / fuzz_cores.MAIN):
                     resumed = True
                     seed_count = fuzz_cores.AflNumbers(afl_run_out, []).count_corpus(now=True)
@@ -2462,8 +2480,8 @@ def run_fuzz_native(
         ", and the others went on") + f". raw/{worker.log.name} is its log." for worker in lost
     ]
     core_limits += [
-        f"The process {worker.name} ended by itself {len(worker.restarts)} time{'s' * (len(worker.restarts) > 1)} "
-        f"({', '.join(sorted(set(worker.restarts)))}) and was started again. raw/{worker.log.name} is its log." for worker in workers if worker.restarts
+        f"The process {worker.name} ended by itself {_times(len(worker.ends))} ({', '.join(sorted(set(worker.ends)))}) and was started "
+        f"again {_times(worker.starts - 1)}. raw/{worker.log.name} is its log." for worker in workers if worker.starts > 1
     ]
     killed_after = fuzz_cores.killed_for_memory()
     if killed_after and killed_after > (killed_before or 0):
@@ -2503,7 +2521,7 @@ def run_fuzz_native(
         )
     if findings is not None:
         crashes = json.loads((normalized_dir / "crashes.json").read_text(encoding="utf-8"))["crashes"]
-        findings.extend(_fuzz_findings(spec.name, crashes, engine_report, crash_reports))
+        findings.extend(_fuzz_findings(spec.name, crashes, engine_report, speaker_position, crash_reports))
     emit_hb(
         stop_reason, duration, execs=exec_count, crashes=crash_count, hangs=hang_count,
         engine_seconds=engine_seconds, ended_early=ended_early, **details,
@@ -2590,8 +2608,9 @@ def run_fuzz_native(
             + (f" ({rate_text(details['execs_per_second'])} per second)" if "execs_per_second" in details else ""),
             f"- Crashes: {crash_count}" + (" saved inputs" if crash_count and not bugs else ""),
             f"- Hangs: {hang_count}",
-            *([f"- Left out: {duplicate_count} saved inputs that reach only what one of these reaches. Each process saves its "
-               "own, and raw/afl-out has them all"] if duplicate_count else []),
+            *([f"- Left out: {duplicate_count} saved inputs that " + (
+                "reach only what one of these reaches. They are in raw/afl-out, in left-out-crashes and left-out-hangs"
+                if spec.name == "afl" else "crash like one of these. They are in raw/libfuzzer-out")] if duplicate_count else []),
             *([f"- Runtime errors that did not stop the campaign: {'at least ' * at_least}{runtime_error_count}"]
               if runtime_error_count else []),
             *([f"- Runtime errors that did not stop the campaign: not known, {limitation}"]

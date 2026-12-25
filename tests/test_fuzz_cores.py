@@ -166,8 +166,8 @@ def test_a_process_that_ended_is_started_again_if_that_helps(tmp_path):
     mark = tmp_path / "mark"
     workers = workers_of(tmp_path, f"echo run; [ -e {mark} ] || {{ touch {mark}; exit 3; }}; {FOREVER}", "exit 4")
     fuzz_cores.run(workers, timeout=3.5, start_again=lambda w: w is workers[0], **RUN)
-    assert [(w.exit_code, w.by_itself, w.restarts) for w in workers] == [(0, False, ["exit code 3"]), (4, True, [])]
-    assert workers[0].log.read_text() == "run\n\n#0 SPT starts this process again\nrun\n"
+    assert [(w.exit_code, w.by_itself, w.ends, w.starts) for w in workers] == [(0, False, ["exit code 3"], 2), (4, True, [], 1)]
+    assert workers[0].log.read_text() == f"run\n\n{fuzz_cores.AGAIN}\nrun\n"
 
     worker = fuzz_cores.Worker("core-02", "", ["afl-fuzz", "-i", "seeds", "-o", "out"], {}, tmp_path, tmp_path / "log")
     assert fuzz_cores.go_on_afl(worker, tmp_path, fuzzing_started=True)
@@ -378,6 +378,7 @@ def test_the_campaign_goes_on_without_a_process_that_died(campaign, monkeypatch)
     assert [w["ended_early"] for w in found["workers"]] == [True, False, False]
     assert [w["restart_count"] > 0 for w in found["workers"]] == [True, False, False]
     limit = found["limitations"][0]
+    assert "and was started again" in found["limitations"][1]
     assert limit.startswith("The process default ended by itself after ") and "(exit code 5), and the others went on" in limit
     assert limit in (out / "report/fuzz-summary.md").read_text()
     # With its mark, no other process would take the place of the main one.
@@ -518,5 +519,33 @@ def test_a_libfuzzer_process_that_dies_without_a_bug_ends_nothing(campaign, tmp_
     target.chmod(0o755)
     found, crashes, _ = campaign("job", "2", engine="libfuzzer", target=target, seconds=5)
     assert (crashes, found["stop_reason"], found["ended_early"]) == ([], "completed", False)
+    assert [w["exec_count"] for w in found["workers"]] == [500, 540] and found["exec_count"] == 1040  # 40 before it died
     assert [w["restart_count"] for w in found["workers"]] == [0, 1]
-    assert found["limitations"] == ["The process core-02 ended by itself 1 time (SIGKILL) and was started again. raw/libfuzzer-core-02.log is its log."]
+    assert found["limitations"] == ["The process core-02 ended by itself 1 time (SIGKILL) and was started again 1 time. raw/libfuzzer-core-02.log is its log."]
+
+
+def test_a_report_without_a_saved_input_takes_no_other_one(campaign, tmp_path):
+    target = tmp_path / "bin/lf"
+    target.write_text(FAKE_LIBFUZZER_CRASHES.replace("sleep 1; crash ffff", "prefix=/none/; sleep 1; crash ffff").replace("core-03)", "none)"))
+    target.chmod(0o755)
+    findings = []
+    found, crashes, _ = campaign("job", "2", engine="libfuzzer", target=target, seconds=30, findings=findings)
+    said = {item["logical_locations"][0]["name"]: item["message"] for item in findings}
+    assert crashes == ["INPUT-B"] and "The input is" not in said["bug_a"] and "crash-0000" in said["bug_b"]
+
+
+def test_a_job_of_an_older_version_that_is_interrupted_brings_nothing_back(campaign, tmp_path, monkeypatch):
+    state = tmp_path / "state"
+    state.mkdir()
+    campaign("a", "1", seconds=2, state_dir=state, resume=True)
+    folder = state / "afl-state/default"
+    write(folder, {"crashes/id:000007,sig:06,x": "reported-last", "crashes.2026-12-01-01:02:03/id:000007,sig:06,x": "reported-before"})
+    file = state / "campaign-state.json"
+    file.write_text(json.dumps({name: value for name, value in json.loads(file.read_text()).items() if name != "reported_findings_set_aside"}))
+    with monkeypatch.context() as patch:
+        patch.setattr(fuzz_cores, "plan", lambda *_: 1 / 0)
+        with pytest.raises(ZeroDivisionError):
+            campaign("b", "1", state_dir=state, resume=True)
+    assert json.loads(file.read_text())["last_stop_reason"] == "running"
+    _, crashes, out = campaign("c", "1", seconds=2, state_dir=state, resume=True)
+    assert crashes == ["bug-default", "common"]

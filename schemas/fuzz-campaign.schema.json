@@ -67,7 +67,7 @@
     "cores": { "type": "integer", "minimum": 0, "description": "How many engine processes the campaign had, one for each CPU core. 0 if the engine did not start." },
     "cores_asked": { "type": "string", "description": "What --cores asked for: half, all or a number." },
     "cores_usable": { "type": "integer", "minimum": 1, "description": "The CPU cores that the job could use, with the limits of its container." },
-    "duplicate_count": { "type": "integer", "minimum": 0, "description": "Crashes and hangs of one process that reach only code which one of another process reaches. They are not in crash_count and hang_count." },
+    "duplicate_count": { "type": "integer", "minimum": 0, "description": "Saved crashes and hangs that only repeat another one. AFL++: they reach only code that the other one reaches. libFuzzer: they have the same crash key. They are not in crash_count and hang_count." },
     "workers": {
       "type": "array",
       "description": "The engine processes. The first is the main one.",

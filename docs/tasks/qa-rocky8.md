@@ -80,7 +80,7 @@ libFuzzer processes share one folder of inputs. The first crash ends them all, a
 
 One case needs care: each input is compared in the build with the sanitizer. If that build stops at a known bug before it gets to another one that only the plain build reached, the input counts as a copy. After you fix a bug, run the left out inputs on the new build with `replay` too.
 
-**When a process ends by itself** without a finding, for example because memory ran out, the others go on. If it had begun to fuzz, it is started again with its inputs. After short runs the wait before that grows, up to ten minutes. The summary names it, and `workers` has its exit code and its log.
+**When a process ends by itself** without a finding, for example because memory ran out, the others go on. If it had begun to fuzz, it is started again with its inputs. After short runs the wait before that grows, up to ten minutes. The campaign ends only when no process runs and each of them ended six times in a row within a minute. The summary names it, and `workers` has its exit code and its log.
 
 **Go on with another number.** `--resume` works with any `--cores`, also for a campaign that began on one core. All inputs found so far are used.
 
