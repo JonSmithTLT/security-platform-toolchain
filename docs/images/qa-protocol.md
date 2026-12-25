@@ -93,8 +93,8 @@ JOB_ID=my-first-job python3.12 commands/qa_protocol_target.py run \
 Make `~/fuzz` first, with your script in `~/fuzz/scripts`. `--port` is the port
 that your program listens on. The job runs until you press Ctrl+C or no case is
 left. `--timeout SECONDS` sets an end. For UDP or TLS, add
-`--transport udp` or `--transport tls`. A program that crashes gets a new
-container, and the job goes on. To continue later, use a new `JOB_ID` and
+`--transport udp` or `--transport tls`. After a crash, your program gets
+a new container. To continue later, use a new `JOB_ID` and
 `--artifacts-dir`, the same `--state-dir`, and `--resume`.
 
 **3. Send the findings again.** This says which are `reproduced`. A job with
