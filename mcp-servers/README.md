@@ -8,6 +8,7 @@ yourself: it needs what `setup.py` prepares.
 | File | What it does |
 |---|---|
 | `setup.py` | Makes the token, starts the servers and tells Claude Code and Codex about them |
+| `ghidra_login.py` | Asks for the login of a Ghidra Server, checks it and keeps it in Docker's own storage |
 | `compose.yml` | The servers, for Docker Compose |
 | `skills.py` | Copies [`skills/`](../skills/) and [`agents/`](../agents/) to where Claude Code and Codex read them |
 
