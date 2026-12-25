@@ -94,9 +94,11 @@ class Counted:
     """The pipe to Docker, which tells how much of the package has gone through."""
 
     def __init__(self, stream, total, tell):
-        self.stream, self.total, self.tell, self.sent = stream, total, tell, 0
+        self.stream, self.total, self.tell, self.sent, self.stopped = stream, total, tell, 0, False
 
     def write(self, data):
+        if self.stopped:
+            return len(data)
         self.stream.write(data)
         self.sent += len(data)
         self.tell(f"Giving Docker the package, {min(100 * self.sent // max(self.total, 1), 100)}%")
@@ -111,12 +113,18 @@ def size(package):
 
 def send(package, stream, tell):
     """Write what the build needs as one tar, so that the package is not copied on this disk first."""
-    with tarfile.open(fileobj=Counted(stream, size(package), tell), mode="w|") as context:
+    pipe = Counted(stream, size(package), tell)
+    with tarfile.open(fileobj=pipe, mode="w|") as context:
         recipe = tarfile.TarInfo("Dockerfile")
         content = RECIPE.read_bytes()
         recipe.size = len(content)
-        context.addfile(recipe, io.BytesIO(content))
-        context.add(package.resolve(), "package")
+        try:
+            context.addfile(recipe, io.BytesIO(content))
+            context.add(package.resolve(), "package")
+        except BaseException:
+            # Leaving `with` writes the rest, which would wait forever for a Docker that no longer reads.
+            pipe.stopped = True
+            raise
 
 
 def build(image, name, package, without_plugins, work):
@@ -150,9 +158,10 @@ def build(image, name, package, without_plugins, work):
                 os.killpg(child.pid, signum)
             with contextlib.suppress(subprocess.TimeoutExpired):
                 child.wait(10)
-                break
         raise
     finally:
+        with contextlib.suppress(BrokenPipeError):
+            child.stdin.close()
         reading.join(10)
     if child.returncode:
         text = "".join(lines)

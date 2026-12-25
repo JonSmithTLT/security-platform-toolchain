@@ -249,6 +249,7 @@ if words[:2] == ["image", "rm"]: end(0 if images.pop(words[-1], None) else 1)
 if words[0] == "tag": images[words[2]] = images[words[1]]; end(0)
 if words[0] == "rm": end(0)
 if words[0] == "build":
+    if "stalled" in plan: (home / "trying").touch(); time.sleep(20)
     sys.stdin.buffer.read(); without = "WITHOUT_PLUGINS=yes" in words
     reason = plan.get("stop_without" if without else "stop")
     print("#5 RUN", flush=True); (home / "trying").touch(); time.sleep(plan.get("slow_build", 0))
@@ -348,11 +349,15 @@ def test_a_stop_says_why_and_makes_nothing(lab, plan, reason):
 
 
 @pytest.mark.parametrize("signum", [signal.SIGINT, signal.SIGTERM])
-def test_a_stop_during_the_build_ends_docker_first(lab, signum):
-    with lab.start(slow_build=4) as child:
+@pytest.mark.parametrize("plan", [{"slow_build": 4}, {"stalled": True}])
+def test_a_stop_during_the_build_ends_docker_first(lab, signum, plan):
+    # More than a pipe holds, so that sending it waits for Docker.
+    lab.package.write_bytes(b"x" * 3_000_000)
+    with lab.start(**plan) as child:
         end = time.monotonic() + 30
         while not (lab.home / "trying").exists() and time.monotonic() < end:
             time.sleep(0.05)
+        time.sleep(0.3)
         started = time.monotonic()
         child.send_signal(signum)
         out, said = child.communicate(timeout=20)
