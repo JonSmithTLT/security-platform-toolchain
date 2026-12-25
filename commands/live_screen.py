@@ -38,7 +38,7 @@ PAUSE_SECONDS = 2  # without drawing
 WHOLE_SECONDS = 600  # the window is drawn new this often, for a person who attached to it later
 SAMPLES = 240  # of a graph. When it is full, each two become one, so that it always covers the whole run
 MAX_EVENTS, MAX_FIELDS, MAX_WORKERS = 200, 100, 1024
-WORKER_COLUMNS = 34  # for one process in its panel
+WORKER_COLUMNS = 37  # for one process in its panel
 WIDE = 72  # columns for two panels side by side
 
 Span = tuple[str, str]  # a text and its roles in terminal_ui.COLORS, with spaces between them
