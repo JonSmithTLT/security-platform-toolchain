@@ -200,6 +200,57 @@ def test_a_failed_script_is_not_a_success(tmp_path, fake_headless, line, fails):
     assert not (args.output / "tool-result.json").exists()
 
 
+def _failing(tmp_path, fake_headless, **options):
+    (tmp_path / "scripts").mkdir(exist_ok=True)
+    (tmp_path / "scripts/Probe.java").write_text("// benign\n", encoding="utf-8")
+    fake_headless.log = options.pop("log", b"") + b"ERROR REPORT SCRIPT ERROR: Probe.java : boom\n"
+
+    def wait(timeout=None):
+        project = Path(fake_headless.calls[-1][0][1])
+        (project / "spt-local.rep").mkdir(exist_ok=True)
+        (project / "spt-local.rep/analysis").write_text(f"run {len(fake_headless.calls)}")
+        (project / "spt-local.lock").write_text("")
+        return 0
+
+    fake_headless.child.wait.side_effect = wait
+    args = _make_args(tmp_path, task="run-script", script_dir=tmp_path / "scripts", post_script="Probe.java", **options)
+    with pytest.raises(batch.BatchError, match="script failed") as failed:
+        local_batch.execute(args)
+    return str(failed.value), args.output / "kept-project"
+
+
+def test_a_failed_script_does_not_cost_the_analysis(tmp_path, fake_headless):
+    message, kept = _failing(tmp_path, fake_headless)
+    assert "is kept in kept-project" in message and "-deleteProject" not in fake_headless.calls[0][0]
+    assert [str(path.relative_to(kept)) for path in sorted(kept.rglob("*"))] == ["spt-local.rep", "spt-local.rep/analysis"]
+    # The next one replaces it, and nothing half written stays.
+    _failing(tmp_path, fake_headless)
+    assert (kept / "spt-local.rep/analysis").read_text() == "run 2" and not (kept.parent / "kept-project.partial").exists()
+
+
+@pytest.mark.parametrize("options", [{"no_analysis": True}, {"log": b"INFO  REPORT: Save failed for: /sample\n"}])
+def test_only_a_saved_analysis_is_kept(tmp_path, fake_headless, options):
+    message, kept = _failing(tmp_path, fake_headless, **options)
+    assert "kept" not in message and not kept.exists()
+
+
+def test_a_copy_that_fails_does_not_hide_the_reason(tmp_path, fake_headless, monkeypatch):
+    def full(*_args, **_options):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(local_batch.shutil, "copytree", full)
+    message, kept = _failing(tmp_path, fake_headless)
+    assert "script failed" in message and "kept" not in message and not kept.exists()
+
+
+def test_a_program_that_the_project_already_has_is_named(tmp_path, fake_headless):
+    project = tmp_path / "proj"
+    project.mkdir()
+    fake_headless.log, fake_headless.record = b"INFO  Found conflicting program file in project: /sample (HeadlessAnalyzer)\n", None
+    with pytest.raises(batch.BatchError, match="already has a program sample, and Ghidra did not touch it"):
+        local_batch.execute(_make_args(tmp_path, project_dir=project))
+
+
 @pytest.mark.parametrize("bad_script", [
     "../escape.java", "sub/Probe.java", "bad.sh", "missing.java", ".java", "SptDescribe.java",
 ])

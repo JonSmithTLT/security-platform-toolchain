@@ -116,10 +116,42 @@ Pass each argument of the script with `--script-arg`.
 - **A script that fails ends the command with exit status 1** and
   `batch_failed`: one that throws, does not compile or cannot be loaded.
   The reason is in `raw/analyzeHeadless.log`.
+  The analyzed program stays in `kept-project` of the output folder, so you
+  don't have to [analyze it again](#run-a-script-on-a-saved-program).
 - **Use Java.** A `.py` script always fails that way, because the image
   does not have PyGhidra.
 - Only the named file is copied. For helper classes or several scripts,
   [run Ghidra directly](../../MIGRATING-1.0.md#run-your-own-ghidra-script).
+
+### Run a script on a saved program
+
+`run-script` analyzes the program each time. To try a corrected script on the
+program that a failed run kept, start Ghidra directly:
+
+```bash
+docker run --rm --pull=never --network=none --read-only \
+  --user "$(id -u):$(id -g)" --cap-drop=ALL \
+  --security-opt=no-new-privileges --tmpfs /tmp:rw,exec,nosuid,nodev,size=1g \
+  -e HOME=/tmp -e JAVA_TOOL_OPTIONS=-Duser.home=/tmp \
+  -v "$PWD/scripts:/scripts:ro,Z" \
+  -v "$PWD/out:/artifacts:rw,Z" \
+  --entrypoint /opt/ghidra/support/analyzeHeadless \
+  "$image" /artifacts/kept-project spt-local -process program \
+  -noanalysis -readOnly -scriptPath /scripts -postScript MyScript.java
+```
+
+`spt-local` is the `--project-name` of the failed run, and `program` is the
+file name of the program. Arguments of the script go after its name. Run it as
+the same user. The output is on the terminal, and Ghidra writes no SPT
+results. It also exits 0 when the script fails, so look for `SCRIPT ERROR`.
+
+- **`-readOnly`** saves no change that the script makes. A change that the
+  failed script made before it stopped is already in the kept project.
+- **The next failed run replaces `kept-project`.** Copy it first if you still
+  need it.
+- **With `--project-dir`** the program is in that folder instead, also after a
+  failure. A second `analyze` or `run-script` of the same program into the same
+  project is refused, but the command above works with that folder.
 
 ## Local-only `headless` and `bridge`
 
