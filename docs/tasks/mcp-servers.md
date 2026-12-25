@@ -179,6 +179,8 @@ means the container itself.
 - **Calls run one after the other**, and clients take turns. A call that
   waits longer than 45 seconds gets `BUSY`. If an agent stops a call that
   waits, it is dropped. One that already runs ends as usual.
+- **`STILL_WORKING`** comes after 100 seconds, with what the call does now. The
+  work goes on. The agent makes the same call again and gets the result.
 - **Ghidra has six programs open at a time.** The one that nobody used for
   the longest time makes room and comes back when it is needed. Two
   programs with the same file name, such as two versions, also take turns.
@@ -210,7 +212,7 @@ is kept for later setups.
 
 | Option | Default | Raise it when |
 |---|---|---|
-| `--source-memory-mb` | 8192 | `spt-source` ends while it traces a very large project |
+| `--source-memory-mb` | 8192 | `trace_source` answers `TRACE_LIMIT`. It reads up to one hundredth of this in C code |
 | `--search-memory-mb` | 3072 | `spt-search` ends while it indexes a very large export |
 | `--ghidra-heap-mb` | 3072 | `spt-ghidra` runs out of memory with large programs. This is Java's part, at most 32768. The container gets 4096 more |
 
@@ -234,7 +236,8 @@ In `spt-source`:
   large project takes several calls, because the server reads the project then.
   The [tracing guide](source-trace.md) explains the answers.
 
-The three tools of `spt-search` have [their own guide](program-search.md).
+The three tools of `spt-search` have [their own guide](program-search.md). Every
+server also has `server_status`, which says [what it does now](server-status.md).
 
 Several agents can search at once. Two source searches, one trace and four
 program searches run together, and the others wait their turn. A call that waits
@@ -248,12 +251,16 @@ gives up on it. Then reconnect with `/mcp`, or start a new session.
 
 ## Look after it
 
+`python3.12 mcp-servers/status.py` shows all servers: whether they are well, what
+each one does now and what failed last. [What the servers are doing](server-status.md)
+explains it, with the log and the address for scripts and sites.
+
 Run these in the settings folder: `cd ~/.config/spt-mcp`.
 
 | To | Run |
 |---|---|
-| See whether the servers are healthy | `docker compose ps` |
-| Read the messages of a server | `docker compose logs source` or `search` |
+| See whether Docker keeps them running | `docker compose ps` |
+| Read the log of a server, one line for each call | `docker compose logs source`, `search` or `ghidra` |
 | Stop the servers until you start them again | `docker compose stop` |
 | Start them again | `docker compose up -d` |
 | Remove the containers | `docker compose down` |

@@ -49,7 +49,7 @@ mkdir -p $try/result
 docker run --rm --network none --user "$(id -u):$(id -g)" \
     -e JOB_ID=first-run -v "$try/result:/artifacts" \
     registry.internal/security-platform/spt-qa-native:latest \
-    fuzz --engine libfuzzer --allow-default-seed --timeout 60 \
+    fuzz --engine libfuzzer --allow-default-seed --timeout 10 \
     --build-source /opt/spt/examples/qa/native/libfuzzer_target.c > $try/job.json
 ```
 
@@ -88,17 +88,17 @@ are much faster. [A settings file](../tasks/settings.md) keeps such choices.
 
 ```bash
 mkdir -p fuzz/job-1 fuzz/state
-docker run --rm --network none --user "$(id -u):$(id -g)" -e JOB_ID=job-1 \
+docker run --rm -it --network none --user "$(id -u):$(id -g)" -e JOB_ID=job-1 \
     -v "$PWD:/workspace:ro" -v "$PWD/fuzz/job-1:/artifacts" \
     -v "$PWD/fuzz/state:/state" \
     registry.internal/security-platform/spt-qa-native:latest \
     fuzz --engine afl --package fuzz-package --corpus seeds \
-    --state-dir /state > fuzz/job-1.json
+    --state-dir /state
 ```
 
-[The table](../tasks/qa-rocky8.md#the-table-of-a-running-campaign) shows AFL++'s
-own numbers. To go on later, use a new `JOB_ID` and output folder, leave out
-`--corpus` and add `--resume`. If your program takes options, see
+It shows [a dashboard](../tasks/qa-rocky8.md#the-dashboard). Scripts omit `-it`.
+To go on later, use a new `JOB_ID` and output folder, leave out `--corpus` and
+add `--resume`. If your program takes options, see
 [`--target-arg`](../tasks/qa-rocky8.md#engines-and-expansion).
 
 **3. Replay the crashes.** The job ends with the command for that. It says how

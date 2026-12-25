@@ -111,6 +111,8 @@ def main():
         if args.task not in ("version", "doctor", "describe", "analyze", "run-script", "export-verbose"):
             return service.report_failure(args.task, service.error_code(exc))
         error = {"code": "runtime_failed", "message": "Check the selected image and writable scratch space."}
+        if drawn() and isinstance(exc, KeyboardInterrupt):
+            error = {"code": "STOPPED", "message": "stopped by a signal"}
         report(args, error)
         return 1
     if args.task == "mcp":

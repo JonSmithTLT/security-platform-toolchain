@@ -27,7 +27,7 @@ specifies the two Linux wheel platforms below.
 ```bash
 set -euo pipefail
 git archive HEAD -- commands/source_mcp.py commands/source_c.py commands/source_index.py \
-    commands/source_trace.py docs/tasks/source-agent.md docs/tasks/source-trace.md |
+    commands/source_read.py commands/source_trace.py docs/tasks/source-agent.md docs/tasks/source-trace.md |
     tar -x -C "$delivery"
 lock=$(python3.11 -B -S - <<'PY'
 from commands.ghidra_reader import profile

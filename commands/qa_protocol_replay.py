@@ -1139,7 +1139,7 @@ def run(args: Any, beats: Any, sarif_writer: Callable[[], dict[str, Any]]) -> in
     results: list[dict[str, Any]] = []
 
     def _counts() -> dict[str, int]:
-        return {f"replay_{name}": sum(item["verdict"] == name for item in results) for name in VERDICTS if name != "not_run"}
+        return {f"replay_{name}": sum(item["verdict"] == name for item in results) for name in VERDICTS}
 
     def _stopping() -> bool:
         nonlocal next_beat

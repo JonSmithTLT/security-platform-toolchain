@@ -4,8 +4,11 @@ A command draws its own result with these, on stderr. terminal_ui.py has the col
 importable too: it finds what a folder is called on the host.
 """
 
+import atexit
 import contextlib
+import os
 import re
+import select
 import signal
 import sys
 import textwrap
@@ -20,15 +23,126 @@ AMOUNT = re.compile(r"([\d,]+) of (?:about )?([\d,]+)\b")
 ROWS = 8  # of one list. The files have all of it.
 
 
+class Terminal:
+    """stderr, for a command at work: between start() and finish() a write never waits, because a thread does the writing.
+
+    A terminal that nobody reads, as on a computer that sleeps, takes no more text after a while. A write to it then waits
+    until someone does, and the command would wait with it. Lines that stay are kept until they can be written. Of a line
+    that changes in place, only the newest is.
+    """
+
+    def __init__(self):
+        # A stop can raise an exception anywhere in the main thread. Python takes and gives back a plain lock in one piece, and
+        # a Condition or an Event not, so `with` always has a lock itself.
+        self.lock = threading.Lock()
+        self.change = threading.Condition(self.lock)
+        self.lines, self.newest, self.thread, self.ending = [], "", None, False
+
+    def __getattr__(self, name):
+        # isatty, fileno and encoding, for terminal_ui
+        return getattr(sys.stderr, name)
+
+    def start(self):
+        try:
+            place = sys.stderr.fileno()
+        except (OSError, ValueError):
+            return
+        sys.stderr.flush()
+        self.ending = False
+        # The thread gives it back at its end.
+        self.writing = threading.Lock()
+        self.writing.acquire()
+        thread = threading.Thread(target=self._write, args=(self.writing, place, sys.stderr.encoding or "utf-8", sys.stderr.errors or "replace"), daemon=True)
+        try:
+            thread.start()
+        except RuntimeError:  # The container may have no more threads.
+            return
+        self.thread = thread
+        # A command that ends in an unexpected way shows what is left too, and a traceback comes after it.
+        atexit.register(self.finish)
+        show = sys.excepthook
+
+        def after(*error):
+            self.finish()
+            show(*error)
+        sys.excepthook = after
+
+    def finish(self):
+        """Wait until all of it is written, and write without the thread from here on. The files of the job come before this."""
+        if self.thread is not None:
+            with self.lock:
+                self.ending = True
+                self.change.notify()
+            # Not join(): after a stop during it, Python 3.12 takes the thread for ended.
+            with self.writing:
+                self.thread = None
+            # What came after a stop during an earlier finish(), when the thread had already ended.
+            left, self.lines = "".join(self.lines), []
+            if left:
+                with contextlib.suppress(OSError):
+                    print(left, end="", file=sys.stderr, flush=True)
+
+    def write(self, text):
+        if self.thread is None:
+            return sys.stderr.write(text)
+        with self.lock:
+            # What stays starts with going back over the line that changes, so an older one of those is not needed.
+            self.newest = ""
+            self.lines.append(text)
+            self.change.notify()
+        return len(text)
+
+    def flush(self):
+        if self.thread is None:
+            sys.stderr.flush()
+
+    def draw(self, text):
+        """The line that changes in place."""
+        if self.thread is None:
+            print(text, end="", file=sys.stderr, flush=True)
+            return
+        with self.lock:
+            self.newest = text
+            self.change.notify()
+
+    def _write(self, writing, place, encoding, errors):
+        try:
+            self._write_all(place, encoding, errors)
+        finally:
+            writing.release()
+
+    def _write_all(self, place, encoding, errors):
+        gone = False
+        while True:
+            with self.lock:
+                while not (self.lines or self.newest or self.ending):
+                    self.change.wait(1)  # A stop during notify() can lose it, so look again now and then.
+                text = "".join(self.lines) + self.newest
+                self.lines, self.newest = [], ""
+                if not text:
+                    return
+            data = text.encode(encoding, errors)
+            while data and not gone:
+                try:
+                    data = data[os.write(place, data):]
+                except BlockingIOError:
+                    select.select([], [place], [])
+                except OSError:
+                    gone = True  # Its window is closed. The command still ends as it should.
+
+
+SCREEN = Terminal()
+
+
 def out(text="", end="\n"):
     # Without a terminal to write to, as after its window is closed, the scan still ends as it should.
     with contextlib.suppress(OSError):
-        print(text, end=end, file=sys.stderr, flush=True)
+        print(text, end=end, file=SCREEN, flush=True)
 
 
 def note(role, text):
     with contextlib.suppress(OSError):
-        ui.note(role, ui.cut(text, 2000), stream=sys.stderr)
+        ui.note(role, ui.cut(text, 2000), stream=SCREEN)
 
 
 def paint(text, *roles):
@@ -37,6 +151,12 @@ def paint(text, *roles):
 
 def cut(text, room):
     return ui.cut(str(text), room, sys.stderr)
+
+
+def fit(text, room, gap=0):
+    """The text in a column of this many cells, with at least so many of them empty at its end."""
+    text = cut(text, room - gap)
+    return text + " " * (room - ui.cells(text))
 
 
 def sign(name):
@@ -62,7 +182,7 @@ def took(seconds):
 # The pieces of a screen
 
 def title(text, about=""):
-    out(f"  {paint(cut(text, width() - 4), 'bold')}" + (f"  {paint(cut(about, width() - len(text) - 6), 'dim')}" if about else ""))
+    out(f"  {paint(cut(text, width() - 4), 'bold')}" + (f"  {paint(cut(about, width() - ui.cells(text) - 6), 'dim')}" if about else ""))
 
 
 def band(role, text, beside=""):
@@ -71,7 +191,7 @@ def band(role, text, beside=""):
     text = cut(f" {text} ", room)
     beside = f"{beside} " if beside and len(text) + len(beside) + 2 <= room else ""
     out()
-    out("  " + paint(text + " " * (room - len(text) - len(beside)) + beside, role, "bold", "reverse"))
+    out("  " + paint(text + " " * (room - ui.cells(text) - ui.cells(beside)) + beside, role, "bold", "reverse"))
     out()
 
 
@@ -108,12 +228,15 @@ class Progress:
         self.name, self.text, self.started, self.turn, self.drawn = "", "", 0.0, 0, False
         self.next = 0.0  # when to say again how far it is, where a line can't change in place
         self.wrong, self.failed = False, False  # An error in this step, and an error at all.
+        self.stopped = False  # Someone ended it, so the step at work did not fail.
         self.plan = []  # The steps to come, by the names that they will have.
+        self.due = 0.0  # when to draw the step again
         self.below = []  # What else to know while the step works. It goes away with the step.
 
     def begin(self, name):
         self.end()
-        self.name, self.text, self.below, self.started, self.next = name, "", [], time.monotonic(), 2.0
+        self.name, self.text, self.below = name, "", []
+        self.started, self.next, self.due = time.monotonic(), 2.0, 0.0
         self.plan = self.plan[self.plan.index(name) + 1:] if name in self.plan else self.plan
 
     def line(self, mark, role, name_role=()):
@@ -130,7 +253,7 @@ class Progress:
                 bar = paint(line * round(share * 14), "accent") + paint(line * (14 - round(share * 14)), "dim") + " "
         room -= 15 if bar else 0
         shape = sign("spin")[self.turn % len(sign("spin"))] if mark == "spin" else sign(mark)
-        name, text = f"{cut(self.name, first - 2):<{first}}", f"{cut(text, max(room, 1)):<{max(room, 1)}}"
+        name, text = fit(self.name, first, 2), fit(text, max(room, 1))
         return f"  {paint(shape, role)} {paint(name, *name_role) if name_role else name}{bar}{paint(f'{text}{seconds:>8}', 'dim')}"
 
     def draw(self):
@@ -143,19 +266,24 @@ class Progress:
             if passed >= self.next:
                 out(self.line("dim", "dim"))
                 self.next = passed + (5 if passed < 60 else 30)
-        else:
+        elif time.monotonic() >= self.due:
+            # Docker keeps all that a terminal gets in the log of the container. Ten times a second is 300 MB a day.
+            age = time.monotonic() - self.started
+            self.due = time.monotonic() + (0 if age < 60 else 1 if age < 3600 else 5)
             self.turn, self.drawn = self.turn + 1, True
             coming = [paint(f"    {cut(text, width() - 5)}", "dim") for text in self.below]
             coming += [paint(f"  {sign('dot')} {cut(name, width() - 5)}", "dim") for name in self.plan]
             if len(coming) + 2 > ui.size(sys.stderr).lines:
                 coming = []
             # The cursor goes back up to the line of this step, so that the next one is drawn over all of it.
-            out("\r\x1b[J" + "\n".join([self.line("spin", "accent", ("bold",)), *coming]) + (f"\x1b[{len(coming)}A" if coming else ""), end="")
+            with contextlib.suppress(OSError):
+                SCREEN.draw("\r\x1b[J" + "\n".join([self.line("spin", "accent", ("bold",)), *coming]) + (f"\x1b[{len(coming)}A" if coming else ""))
 
     def end(self, good=True):
         """good says whether the command went on or ended well. An error in this step or an earlier one says more."""
         if self.name:
             mark = "bad" if self.wrong or not good and not self.failed else "good"
+            mark = "warn" if self.stopped and not self.wrong else mark
             out(("\r\x1b[J" if self.drawn else "") + self.line(mark, mark))
             self.name, self.drawn, self.wrong = "", False, False
 
@@ -167,7 +295,7 @@ class Live:
 
     def __init__(self, name, about=""):
         self.name, self.about = name, about
-        self.progress, self.window = Progress(), ui.window(name, sys.stderr)
+        self.progress, self.window = Progress(), ui.window(name, SCREEN)
         self.lock, self.ended, self.thread, self.open = threading.Lock(), threading.Event(), None, False
 
     def look(self):
@@ -178,15 +306,18 @@ class Live:
         before = signal.pthread_sigmask(signal.SIG_BLOCK, (signal.SIGINT, signal.SIGTERM))
         try:
             self.open = True
+            SCREEN.start()
             with contextlib.suppress(OSError):
                 self.window.__enter__()
             with contextlib.suppress(OSError):
-                ui.heading(self.name.upper() + (f"  {place}" if place else ""), stream=sys.stderr)
+                ui.heading(self.name.upper() + (f"  {place}" if place else ""), stream=SCREEN)
             if self.about:
                 out("  " + paint(cut(self.about, width() - 3), "dim"))
             out("\x1b[?25l", end="")
-            self.thread = threading.Thread(target=self._draw, daemon=True)
-            self.thread.start()
+            thread = threading.Thread(target=self._draw, daemon=True)
+            with contextlib.suppress(RuntimeError):  # Without room for a thread, the steps come when they end.
+                thread.start()
+                self.thread = thread
         finally:
             signal.pthread_sigmask(signal.SIG_SETMASK, before)
 

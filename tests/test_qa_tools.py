@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import resource
@@ -1453,21 +1454,20 @@ def test_afl_that_exits_by_itself_without_a_run_limit_is_an_engine_error(tmp_pat
 
 
 @pytest.mark.parametrize(
-    ("engine", "seconds", "kwargs", "early"),
+    ("seconds", "kwargs", "early"),
     [
-        ("afl", 3.0, {}, True),
-        ("afl", 58.0, {}, False),  # within the grace
-        ("afl", 3.0, {"cancelled": True}, False),
-        ("afl", 3.0, {"max_runs": 1000}, False),
-        ("libfuzzer", 3.0, {"findings": 1}, False),  # libFuzzer stops at its first finding
-        ("libfuzzer", 3.0, {}, True),
-        ("afl", 0.5, {}, False),  # a 5 s budget: the 5 s grace covers it
+        (3.0, {}, True),
+        (58.0, {}, False),  # within the grace
+        (3.0, {"cancelled": True}, False),
+        (3.0, {"max_runs": 1000}, False),
+        (3.0, {"stopped_at_crash": True}, False),
+        (0.5, {}, False),  # a 5 s budget: the 5 s grace covers it
     ],
 )
-def test_engine_ended_early(engine, seconds, kwargs, early):
+def test_engine_ended_early(seconds, kwargs, early):
     planned = 5 if seconds == 0.5 else 60
-    args = {"cancelled": False, "max_runs": None, "findings": 0, **kwargs}
-    assert qa_tools.engine_ended_early(engine, seconds, planned, **args) is early
+    args = {"cancelled": False, "max_runs": None, "stopped_at_crash": False, **kwargs}
+    assert qa_tools.engine_ended_early(seconds, planned, **args) is early
 
 
 def test_failing_progress_callback_is_recorded_in_heartbeat_error(tmp_path, monkeypatch):
@@ -2139,3 +2139,25 @@ def test_the_command_turns_core_dumps_off_for_its_target(tmp_path, hard, expecte
     assert done.returncode == 0, done.stdout + done.stderr
     printed = (tmp_path / "out/results/replay-runner/raw/case-0001.stdout.log").read_text(encoding="utf-8")
     assert printed.startswith(expected + " ") and "disable_coredump=0" in printed
+
+
+def test_the_last_heartbeat_is_written_after_a_failure(tmp_path, monkeypatch):
+    log, latest, real, full = io.StringIO(), tmp_path / "heartbeat.json", qa_tools.write_json_atomic, []
+
+    def write(path, payload):
+        if full:
+            raise OSError(28, "No space left on device")
+        real(path, payload)
+
+    monkeypatch.setattr(qa_tools, "write_json_atomic", write)
+    beats = qa_tools.HeartbeatWriter(None, {}, log, latest=latest)
+    beats.emit(state="running", exec_count=1)
+    full.append(True)
+    beats.emit(state="running", exec_count=2)
+    beats.emit(state="running", exec_count=3)
+    assert json.loads(latest.read_text())["exec_count"] == 1
+    full.clear()
+    beats.emit(state="completed", exec_count=4)
+    beat = json.loads(latest.read_text())
+    assert beat["exec_count"] == 4 and beat["finished"] is True
+    assert log.getvalue().count("could not be written") == 1 and log.getvalue().count("written again") == 1

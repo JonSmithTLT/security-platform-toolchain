@@ -519,6 +519,7 @@ def run(args, output):
                 report["exit_code"] = report["exit_code"] or 1
             print(report["message"], file=log)
             if screen:
+                screen.progress.stopped = bool(stop.received)
                 screen.close(good=report["status"] == "success")
         report["duration_seconds"] = int(time.monotonic() - started)
         result.update(status=report["status"], stage=report["stage"])
@@ -649,6 +650,7 @@ def main(argv=None):
     try:
         return run(args, Path(os.environ.get("ARTIFACTS_DIR", "/artifacts")).resolve())
     except (ValueError, OSError, subprocess.CalledProcessError) as error:
+        native_screen.SCREEN.finish()
         if getattr(error, "stderr", None):
             sys.stderr.write(error.stderr.decode(errors="replace"))
         print(f"native-ci: {error}", file=sys.stderr)

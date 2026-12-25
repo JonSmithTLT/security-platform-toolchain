@@ -1,6 +1,7 @@
 """Trace C fields without a build: the fixture's answer key, small projects with one trap each, and the call itself."""
 
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -10,7 +11,7 @@ from pathlib import Path
 import pytest
 from jsonschema import Draft7Validator
 
-from commands import source_index, source_mcp, source_trace
+from commands import source_c, source_index, source_mcp, source_read, source_trace
 from containers import source_sample as sample
 from tests.test_source_graph_fixture import KEY, builder, compile_db, evaluate
 
@@ -458,6 +459,19 @@ def test_a_pointer_that_could_be_several_objects_is_not_sure(tmp_path):
         "void f(int i) { struct s *p = pick(i); p->hits++; g_a.hits = 0; }\n")})
     sure, maybe = result(where, name="g_a.hits")["sites"]
     assert "sure" not in sure and maybe["sure"] is False and "2 globals" in maybe["why"]
+
+
+def test_a_variable_never_hides_a_field_of_the_same_name(tmp_path):
+    where = project(tmp_path / "app", {
+        "a.c": "struct s { int hits; } g_s;\nint hits;\nvoid f(struct s *p) { hits++; p->hits++; g_s.hits = 0; }\n",
+        "b.c": "static int many;\nvoid b(void) { many++; }\n",
+        "c.c": "static int many;\nstruct t { int many; };\nvoid c(struct t *p) { p->many++; many = 0; }\n"})
+    answer = result(where, name="hits")
+    assert places(answer) == ["a.c:3"] and answer["counts"]["changes"] == 1
+    assert answer["gaps"][0]["at"] == ["g_s.hits"] and "same name" in answer["gaps"][0]["why"]
+    assert not any("same name" in gap["why"] for gap in result(where, name="g_s.hits")["gaps"])
+    names = [option["name"] for option in trace(where, name="many")["result"]["candidates"]]
+    assert sorted(names) == ["many@b.c", "many@c.c", "struct t.many"]
 
 
 def test_uses_on_the_heap_are_found_by_type(tmp_path):
@@ -989,6 +1003,306 @@ def test_bad_requests_and_limits_have_stable_codes(port, tmp_path, monkeypatch):
     monkeypatch.setattr(source_trace, "MAX_BYTES", 100)
     assert trace(port, name="g_port", path="src/stats.h")["error"]["code"] == "TRACE_LIMIT"
     assert not source_trace._projects
+
+
+def test_too_much_code_names_the_directories_that_fit(tmp_path, monkeypatch):
+    size = 1 << 20
+    where = project(tmp_path / "app", {
+        "big/one/a.c": "int a;" + " " * 2 * size, "big/two/deep/b.c": "int b;" + " " * 3 * size,
+        "big/c.c": "int c;" + " " * size, "small/d.c": "int d;" + " " * size, "e.c": "int e;", "notes.txt": "x" * 4 * size})
+    monkeypatch.setattr(source_trace, "MAX_BYTES", 4 * size + 100)
+    message = trace(where, name="a")["error"]["message"]
+    assert "7 MiB of C code here, and one trace reads at most 4 MiB" in message
+    assert "such as big/two (3 MiB), big/one (2 MiB), small (1 MiB). " in message
+    assert result(where, name="a", path="big/one")["fields"][0]["name"] == "a"
+    # Two projects that do not fit together: the older one goes.
+    result(where, name="b", path="big/two")
+    assert [item.path for item in source_trace._projects.values()] == ["big/two"]
+    result(where, name="d", path="small")
+    assert [item.path for item in source_trace._projects.values()] == ["big/two", "small"]
+    # One that is still being read stays, and the next one waits for it.
+    source_trace._projects.clear()
+    with monkeypatch.context() as patch:
+        patch.setattr(source_trace, "SECONDS", 0)
+        assert trace(where, name="b", path="big/two")["error"]["code"] == "TRACE_NOT_READY"
+        time.sleep(0.01)
+        assert trace(where, name="a", path="big/one")["error"]["code"] == "TRACE_NOT_READY"
+    assert {item.path: item.index is not None for item in source_trace._projects.values()} == {"big/two": True, "big/one": False}
+    # Also when one step of it takes longer than such a project may be idle.
+    two, one = source_trace._projects.values()
+    two.used -= 2 * source_trace.WAITING
+    with monkeypatch.context() as patch:
+        patch.setattr(source_trace, "SECONDS", 0)
+        ready = source_trace.Project.ready
+
+        def slow_step(self, deadline):
+            self.used -= 2 * source_trace.WAITING
+            return ready(self, deadline)
+
+        patch.setattr(source_trace.Project, "ready", slow_step)
+        trace(where, name="b", path="big/two")
+        patch.setattr(source_trace.Project, "ready", ready)
+        assert trace(where, name="a", path="big/one")["error"]["code"] == "TRACE_NOT_READY"
+        assert two in source_trace._projects.values()
+    # One that was read while nobody waited stays until somebody asks, or for some time.
+    result(where, name="b", path="big/two")
+    source_trace.keep_last(60)
+    assert trace(where, name="a", path="big/one")["error"]["code"] == "TRACE_NOT_READY"
+    result(where, name="b", path="big/two")
+    result(where, name="a", path="big/one")
+    assert [item.path for item in source_trace._projects.values()] == ["big/one"]
+
+
+def test_a_function_from_outside_the_project_has_callers(tmp_path):
+    where = project(tmp_path / "app", {"a.c": (
+        "#include <lib.h>\nint lib_read(void *p, int n);\nstatic int (*g_reader)(void *, int) = lib_read;\n"
+        "int get(void *p) {\n    if (p)\n        return lib_read(p, 4);\n    return 0;\n}\n")})
+    found = trace(where, function="lib_read")
+    assert found["status"] == "ok"
+    caller, = found["result"]["callers"]
+    assert (caller["at"], caller["function"], caller["arguments"]) == ("a.c:6", "get", ["p", "4"])
+    assert caller["when"][0]["text"] == "p"
+    assert found["result"]["gaps"][0]["at"] == ["a.c:3"]
+    assert trace(where, function="lib_write")["status"] == "unknown"
+
+
+def test_callers_of_an_outside_function_that_were_not_read_are_named(tmp_path):
+    call = "int one{0}(void) {{ return lib_go({0}); }}\n"
+    where = project(tmp_path / "app", {"a.c": call.format(1), "sub/c.c": call.format(2), "b.cc": call.format(3)})
+    found = result(where, function="lib_go")
+    assert [row["at"] for row in found["callers"]] == ["a.c:1", "sub/c.c:1"]
+    assert [gap["at"] for gap in found["gaps"]] == [["b.cc:1"]]
+    for name in ("lib_go", "one2"):
+        found = result(where, function=name, path="sub")
+        assert {"why": "only this directory was read, so uses outside it are missing", "at": ["sub"]} in found["gaps"]
+
+
+def test_lines_about_the_same_field_of_another_object_are_named(tmp_path):
+    # PostgreSQL: a table of compiled expressions, and one that is compiled on the stack first.
+    where = project(tmp_path / "app", {"a.c": (
+        "struct re { int magic; };\nstruct slot { struct re re; };\nstatic struct slot table[4];\n"
+        "static void compile(struct re *re) {\n    re->magic = 7;\n}\n"
+        "void add(int at) {\n    struct slot made;\n    compile(&made.re);\n    table[at] = made;\n}\n")})
+    found = result(where, name="magic")
+    assert places(found) == ["a.c:10"]
+    gap, = [gap for gap in found["gaps"] if "other objects" in gap["why"]]
+    assert gap["at"] == ["a.c:5"] and gap["why"].endswith("ask for struct slot.re.magic"), gap
+    assert "a.c:5" in places(result(where, name="struct slot.re.magic"))
+    assert not [gap for gap in result(where, name="table.re.magic")["gaps"] if "other objects" in gap["why"]]
+    # Two fields fit, and an object on the stack is a third one.
+    where = project(tmp_path / "three", {"a.c": (
+        "struct count { int sent; };\nstatic struct count g_count;\nstruct other { int sent; };\nvoid a(struct other *o) {\n"
+        "    struct count here;\n    here.sent = 1;\n    g_count.sent = 2;\n    o->sent = 3;\n}\n")})
+    found = trace(where, name="sent")
+    assert found["status"] == "ambiguous"
+    assert [row["name"] for row in found["result"]["candidates"]] == ["struct count.sent", "g_count.sent", "struct other.sent"]
+    where = project(tmp_path / "guess", {"a.c": (
+        "struct re { int magic; };\nstatic struct re g_re;\nvoid use(struct re *re) {\n    re->magic = 7;\n    g_re.magic = 1;\n}\n")})
+    found = result(where, name="magic")
+    assert sorted(places(found)) == ["a.c:4", "a.c:5"] and not [gap for gap in found["gaps"] if "other objects" in gap["why"]]
+    # Capitals make another field, and a file in the name makes it the variable alone.
+    where = project(tmp_path / "two", {"a.c": (
+        "struct load { int Z; } g_load;\nstruct parse { int z; int count; };\nstatic int count;\n"
+        "void f(struct parse *p) {\n    g_load.Z = 1;\n    p->z = 2;\n    p->count = 3;\n    count = 4;\n}\n")})
+    assert places(result(where, name="Z")) == ["a.c:5"] and not result(where, name="Z")["gaps"]
+    assert "struct parse.count" in result(where, name="count")["gaps"][0]["at"]
+    assert not result(where, name="count@a.c")["gaps"]
+
+
+def test_a_pointer_to_a_function_that_returns_a_type_from_outside_is_followed(tmp_path):
+    # Mosquitto: a header of its tests makes ssize_t a type that no file here declares.
+    where = project(tmp_path / "app", {"a.c": (
+        "intptr_t net_read(int n) { return n; }\nintptr_t web_read(int n) { return n; }\n"
+        "static intptr_t one(intptr_t (*via)(int)) { return via(1); }\n"
+        "int get(int web) {\n    intptr_t (*via)(int);\n    intptr_t (*all[2])(int);\n"
+        "    if (web) { via = web_read; } else { via = net_read; }\n    all[0] = via;\n    return one(via) + all[0](2);\n}\n")})
+    found = result(where, function="net_read")
+    assert [(row["at"], row.get("through_pointer")) for row in found["callers"]] == [("a.c:3", True), ("a.c:9", True)]
+    assert not found["gaps"]
+    # The same form, but a call: this file has the function.
+    where = project(tmp_path / "call", {"a.c": (
+        "int g;\ntypedef void (*step)(int);\nstep pick(int n) { return 0; }\nvoid f(int *p) {\n    pick(*p)(g++);\n}\n")})
+    assert places(result(where, name="g")) == ["a.c:5"]
+
+
+def test_the_shortest_call_of_several_makes_the_path(tmp_path):
+    where = project(tmp_path / "app", {"a.c": (
+        "int g;\nstatic void set(void) { g = 1; }\nstatic void via(void) { set(); }\nstatic void step(void) {\n"
+        "#ifdef ODD\n    set();\n#endif\n    set();\n}\nint main(void) { step(); via(); return 0; }\n")})
+    index = source_index.Index({"a.c": (where[0] / "a.c").read_text()}, None)
+    assert {upper[0]: hop[1] for upper, _, hop in index._above(("set", "a.c"))} == {"via": "a.c:3", "step": "a.c:8"}
+    assert [step for (name, _), step, _ in index._above(("set", "a.c")) if name == "step"] == [3, 1]
+
+
+# ---------------------------------------------------------------- several processes
+
+
+@pytest.fixture
+def helpers(monkeypatch):
+    """Read every project in several processes, however small it is. Return those that were started."""
+    started, real = [], source_read.Reader
+
+    def start(*args):
+        started.append(real(*args))
+        return started[-1]
+
+    monkeypatch.setattr(source_read, "Reader", start)
+    monkeypatch.setattr(source_read, "LEAST", 0)
+    monkeypatch.setattr(source_read, "cores", lambda: 3)
+    return started
+
+
+def everything(index):
+    """All that an index knows, for a comparison."""
+    rows = [(field, row.path, row.line, row.kind, row.sure, row.why, row.method, row.expr, row.built, row.function.name,
+             row.access.guards, row.access.when, row.access.value) for field, found in index.rows.items() for row in found]
+    seen = {name: [index.unexplained(name, member) for member in (True, False)]
+            for name in {field.rpartition(".")[2] for field in index.rows}}
+    return rows, seen, index.fields, index.keys, index.unread, index.live, index.loose, index.spoken, index.expanded
+
+
+@pytest.mark.parametrize("build", [False, True])
+def test_several_processes_read_the_same_as_one(fixture, helpers, tmp_path, monkeypatch, build):
+    root, _ = fixture
+    texts = {}
+    for path in sorted(root.rglob("*")):
+        if path.is_file() and path.suffix in (".c", ".h", ".def", ".inc"):
+            texts[str(path.relative_to(root))] = path.read_text()
+    texts["bad.c"] = "int before; void f(void) { before = " + "(" * 400 + "1" + ")" * 400 + "; }"
+    texts["over.c"] = "#if A\n" * 6_000 + "int over;\n" + "#endif\n" * 6_000
+    # No reading but that of the build has the first condition and the last value together.
+    texts["pick.c"] = ("int g_pick;\nvoid pick(int a, int b)\n{\n#ifdef A\n    if (a)\n#else\n    if (b)\n#endif\n"
+                       "#ifdef B\n        g_pick = 1;\n#else\n        g_pick = 2;\n#endif\n}\n")
+    texts["é.c"] = "/* é */ int g_é; #define X 1\nvoid h(void) { g_é = X; }"
+    database = None
+    if build:
+        shutil.copytree(root, tmp_path / "copy")
+        compile_db.main([str(tmp_path / "copy"), "--config", "trace"])
+        entries = json.loads((tmp_path / "copy/compile_commands.json").read_text())
+        folder = entries[0]["directory"]
+        entries.append({"directory": folder, "file": str(tmp_path / "copy/pick.c"), "command": "cc -DA -c pick.c"})
+        database = source_index.Build(json.dumps(entries), list(texts))
+    many = source_index.Index(texts, database)
+    assert [row.line for row in many.rows["g_pick"]] == ([12, 10] if build else [10, 12]) and many.unread == ["over.c"]
+    assert len(helpers) == 1 and helpers[0].process.returncode is not None
+    monkeypatch.setattr(source_read, "cores", lambda: 1)
+    assert everything(many) == everything(source_index.Index(texts, database)) and len(helpers) == 1
+
+
+def test_a_helper_that_is_killed_costs_one_answer(port, helpers, monkeypatch):
+    with monkeypatch.context() as patch:
+        patch.setattr(source_trace, "SECONDS", 0)
+        assert trace(port, name="dropped")["error"]["code"] == "TRACE_NOT_READY"
+    helpers[0].process.kill()
+    assert trace(port, name="dropped")["error"]["code"] == "TRACE_LIMIT"
+    assert trace(port, name="dropped")["status"] == "ok" and len(helpers) == 2
+
+
+def test_a_project_that_is_dropped_while_it_is_read_ends_its_helper_after_that(port, helpers, monkeypatch):
+    with monkeypatch.context() as patch:
+        patch.setattr(source_trace, "SECONDS", 0)
+        trace(port, name="dropped")
+    known, = source_trace._projects.values()
+    with known.lock:
+        known.close()
+        assert helpers[0].process.poll() is None
+    known.dropped = False       # as if the call that has it now had looked at this before
+    real = source_trace.check
+
+    def check(fine, *code):
+        known.dropped = True
+        real(fine, *code)
+
+    monkeypatch.setattr(source_trace, "check", check)
+    with pytest.raises(source_trace.SourceError):
+        known.ready(time.monotonic())
+    assert helpers[0].process.returncode is not None
+
+
+def test_a_killed_worker_is_told_from_one_that_fails(port, helpers, monkeypatch):
+    texts = {f"{number}.c": f"int g{number};" for number in range(400)}
+    for end, killed in (("os.kill(os.getpid(), 9)", True), ("os._exit(1)", False)):
+        body = (f"import os\nfrom commands import source_index, source_read\n"
+                f"source_index.Index.lex = lambda self, path: {end}\nraise SystemExit(source_read.main())")
+        with monkeypatch.context() as patch:
+            real = subprocess.Popen
+            patch.setattr(source_read.subprocess, "Popen", lambda command, **more: real([sys.executable, "-c", body], **more))
+            with pytest.raises(source_read.Ended) as ended:
+                source_index.Index(texts, None)
+        assert ended.value.killed is killed
+
+
+def test_a_helper_that_cannot_start_costs_time_but_no_answer(port, helpers, monkeypatch):
+    def refuse(*_, **__):
+        raise OSError("no process left")
+
+    monkeypatch.setattr(source_read, "Reader", refuse)
+    assert trace(port, name="dropped")["status"] == "ok"
+
+
+def test_the_limits_follow_the_container(monkeypatch):
+    files = {"memory.max": "1073741824\n", "cpu.max": "150000 100000\n"}
+    monkeypatch.setattr(source_read, "allowed", lambda *names: next((files[name].strip() for name in names if name in files), ""))
+    assert source_trace._most() == 1073741824 // source_trace.ROOM
+    monkeypatch.setattr(source_read.os, "sched_getaffinity", lambda _: range(6))
+    assert source_read.cores() == 2
+    files.update({"memory.max": "max", "cpu.max": "max 100000"})
+    assert source_trace._most() > 1 << 20 and source_read.cores() == 6
+
+
+def test_a_project_that_makes_room_leaves_no_process_behind(port, helpers, tmp_path, monkeypatch):
+    monkeypatch.setattr(source_trace, "SECONDS", 0)
+    monkeypatch.setattr(source_trace, "WAITING", 0)
+    trace(port, name="dropped")
+    first = helpers[0].process.pid
+    for name in ("one", "two"):
+        trace(project(tmp_path / name, {"a.c": "int g;\n"}), name="g")
+    assert len(helpers) == 3 and helpers[0].process.returncode is not None
+    with pytest.raises(ProcessLookupError):
+        for _ in range(100):        # its workers are gone too
+            os.killpg(first, 0)
+            time.sleep(0.05)
+    for helper in helpers:
+        helper.close()
+
+
+def test_a_missing_submodule_is_looked_for_again_without_reading_everything(fixture, tmp_path, monkeypatch):
+    root, commit = fixture
+    alone = tmp_path / "alone"
+    subprocess.run(["git", "clone", "-q", str(root), str(alone)], check=True, timeout=60)
+    monkeypatch.setattr(source_trace, "RECHECK", 0)
+    result((alone, commit), name="g_link.stats.errors")
+    first, = source_trace._projects.values()
+    time.sleep(0.01)
+    result((alone, commit), name="g_link.stats.errors")
+    assert list(source_trace._projects.values()) == [first]
+
+
+def test_sharing_keeps_values_and_types_apart():
+    facts = source_c.Facts("a.c")
+    facts.named = {("a", 1000)}         # one, because the order of more is not the same each time
+    leave = source_c.Exit("goto", 5000, (1, 2), None, -1, ())
+    facts.functions = [("x", (1, True)), ("x", (True, 1)), "".join(("lo", "ng")), ("long", (1, True)), leave, ("goto", 5000)]
+    facts.enums = {"e": [("x", (1, True))]}
+    before = repr(facts.__dict__)
+    source_c.share(facts)
+    assert repr(facts.__dict__) == before and type(facts.functions[4]) is source_c.Exit
+    assert facts.functions[0] is facts.enums["e"][0] and facts.functions[2] is facts.functions[3][0]
+
+
+def test_tokens_are_the_same_whichever_way_they_are_read():
+    text = "int a, ab;\n#if A\nint a = 1; /* a */\n#define a 2\nchar *s = \"a\";\n#endif\nint aa = a;"
+    source = source_c.Source("a.c", text)
+    for kind, tokens, _, _ in source.items:
+        if kind == "text":
+            every = list(tokens)
+            assert len(tokens) == len(every) and [tokens[n] for n in range(len(every))] == every
+            assert tokens[-1] == every[-1] and tokens[1:3] == every[1:3] and tokens[2:1] == [] and tokens[-2:] == every[-2:]
+            assert all(text[start:end] == word for word, _, start, end, _ in every)
+            with pytest.raises(IndexError):
+                tokens[len(every)]
+    found = [(tokens[place], bool(when)) for tokens, place, when in source.find("a")]
+    assert [(token[1], when) for token, when in found] == [(1, False), (3, True), (7, False)]
 
 
 def test_a_long_first_read_goes_on_over_several_calls(port, monkeypatch):

@@ -861,6 +861,8 @@ def finalize(output: Path, *, expected: dict, options: dict, program: dict, beat
             except Exception as failed:  # noqa: BLE001
                 # The records are good and took much longer to make. Say that this file is missing.
                 derived_errors.append({"kind": kind, "type": type(failed).__name__})
+                if hasattr(SCREEN, "missed"):
+                    SCREEN.missed(kind)
             else:
                 derived.append(_write_rows(output, module, kind, made))
     if options.get("analysis") != "disabled" and not _functions_added(output):

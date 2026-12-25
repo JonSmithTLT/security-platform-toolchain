@@ -20,7 +20,7 @@ if str(ROOT / "common") not in sys.path:
 import native_tools  # noqa: E402
 import terminal_ui as ui  # noqa: E402
 from result_screen import (  # noqa: E402
-    ROWS, Live, band, cut, fact, host_path, many, note, out, paint, rest, sign, title, took, width,
+    ROWS, SCREEN, Live, band, cut, fact, fit, host_path, many, note, out, paint, rest, sign, title, took, width,
 )
 
 LAST_BYTES = 4 * 1024 * 1024  # of a log. An error further up has thousands of lines after it.
@@ -176,7 +176,7 @@ def listed(rows: list[tuple[str, str]], what: str) -> None:
     """Places in the code, with what is wrong there."""
     first = min(max((len(place) for place, _ in rows[:ROWS]), default=0), width() // 2) + 2
     for place, text in rows[:ROWS]:
-        out(f"  {paint(sign('point'), 'bad')} {paint(f'{cut(place, first - 2):<{first}}', 'bold')}{cut(text, width() - first - 5)}")
+        out(f"  {paint(sign('point'), 'bad')} {paint(fit(place, first, 2), 'bold')}{cut(text, width() - first - 5)}")
     rest(len(rows) - ROWS, what)
     out()
 
@@ -250,7 +250,7 @@ def show_coverage(cov: dict, output: Path) -> None:
         first = min(max(len(file["path"]) for file in least[:5]), width() // 2) + 2
         for file in least[:5]:
             its = file["lines_hit"] / file["lines_total"]
-            out(f"  {cut(file['path'], first - 2):<{first}}{file['lines_missed']:>7,} of {file['lines_total']:<7,} {share_bar(its, 14)} {100 * file['lines_hit'] // file['lines_total']:>3} %")
+            out(f"  {fit(file['path'], first, 2)}{file['lines_missed']:>7,} of {file['lines_total']:<7,} {share_bar(its, 14)} {100 * file['lines_hit'] // file['lines_total']:>3} %")
         rest(len(least) - 5, "files with such lines")
         out()
     for count, one, more in (
@@ -338,7 +338,8 @@ def result(report: dict, details: dict, output: Path) -> None:
 
 
 def show(report: dict, details: dict, output: Path, plain: str) -> None:
-    """The result. plain is the summary for when it can't be drawn."""
+    """The result, when the files of the job are written. plain is the summary for when it can't be drawn."""
+    SCREEN.finish()
     try:
         result(report, details, output)
     except (OSError, ValueError, KeyError, IndexError, TypeError, AttributeError, ZeroDivisionError, ET.ParseError) as error:

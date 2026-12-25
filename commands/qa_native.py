@@ -27,6 +27,7 @@ if str(ROOT / "commands") not in sys.path:
     sys.path.insert(0, str(ROOT / "commands"))
 
 import crash_report  # noqa: E402
+import engine_options  # noqa: E402
 import fuzz_package  # noqa: E402
 import qa_tools  # noqa: E402
 import replay_command  # noqa: E402
@@ -93,6 +94,23 @@ def _parser() -> tuple[argparse.ArgumentParser, dict[str, spt_settings.Section]]
         "--cores", type=spt_settings.cores, default="half", metavar="N",
         help="CPU cores to fuzz on, with one process on each: a number, all, or half of the machine (default: "
              "%(default)s). If the container has a CPU limit, half is all that it may use. Never more than fit in memory",
+    )
+    fuzz.add_argument(
+        "--dictionary", dest="dictionaries", type=Path, action="append", default=[], metavar="FILE",
+        help="Words of the input format, in the dictionary format that AFL++ and libFuzzer share. Can be given several times",
+    )
+    fuzz.add_argument(
+        "--input-timeout", type=spt_settings.exact_seconds, default=0.0, metavar="TIME",
+        help="How long the target may take for one input, such as 0.2 (default 0: the engine's own limit, with AFL++ up to "
+             "a second, as the seeds need, and with libFuzzer 20 minutes). libFuzzer rounds up to whole seconds",
+    )
+    fuzz.add_argument("--stop-at-crash", action="store_true", help="End the campaign with the first crash. With libFuzzer also with the first hang")
+    fuzz.add_argument(
+        "--engine-arg", dest="engine_args", action="append", default=[], metavar="ARG",
+        help="One more argument for afl-fuzz or libFuzzer, such as --engine-arg=-max_len=512. Repeat it for each",
+    )
+    fuzz.add_argument(
+        "--engine-env", action="append", default=[], metavar="AFL_NAME=VALUE", help="One more AFL_ variable for AFL++. Repeat it for each",
     )
     fuzz.add_argument("--max-runs", type=int, default=None, help="Optional maximum executions cap")
     fuzz.add_argument("--state-dir", type=Path, default=None, help="Writable directory for persistent campaign state")
@@ -163,7 +181,7 @@ def _parser() -> tuple[argparse.ArgumentParser, dict[str, spt_settings.Section]]
     for command in (fuzz, triage, replay, fix):
         spt_settings.add_option(command)
     return parser, {
-        "fuzz": spt_settings.Section("fuzz", fuzz, ("timeout", "cores", "max-runs", "max-allocation-mb", "heartbeat-interval"),
+        "fuzz": spt_settings.Section("fuzz", fuzz, ("timeout", "cores", "max-runs", "input-timeout", "stop-at-crash", "max-allocation-mb", "heartbeat-interval"),
                                      {"max-runs": "1000000"}),
         "replay": spt_settings.Section("replay", replay, ("timeout", "max-allocation-mb")),
         "triage-log": spt_settings.Section("triage-log", triage, ("repro-timeout", "max-allocation-mb")),
@@ -328,6 +346,7 @@ def _run_job(args: argparse.Namespace) -> int:
     latest_file = artifacts_dir / qa_tools.HEARTBEAT_NAME
     heartbeat = qa_tools.HeartbeatWriter(None, {"job_id": args.job_id, "tool": tool_name}, latest=latest_file)
     heartbeat.emit(state="starting", elapsed_seconds=0.0)
+    progress = qa_tools.campaign_progress() if args.command == "fuzz" else qa_tools.Progress()
     cancel_event = threading.Event()
     prev_sigterm = signal.getsignal(signal.SIGTERM)
     prev_sigint = signal.getsignal(signal.SIGINT)
@@ -394,10 +413,14 @@ def _run_job(args: argparse.Namespace) -> int:
                         library_dir=library_dir,
                         package=report.get("package"),
                         max_allocation_mb=args.max_allocation_mb,
-                        progress=qa_tools.Progress(),
+                        progress=progress,
                         latest_file=latest_file,
                         replay_lines=_replay_lines,
                         cores=args.cores,
+                        stop_at_crash=args.stop_at_crash,
+                        options=engine_options.EngineOptions(
+                            [_resolve_input_path(item, workspace) for item in args.dictionaries],
+                            args.input_timeout, args.engine_args, args.engine_env),
                         variants=package.variants if package is not None else {},
                     )
                     report["metadata"]["engine"] = campaign["engine"]
@@ -464,7 +487,7 @@ def _run_job(args: argparse.Namespace) -> int:
                         findings=findings,
                         max_allocation_mb=args.max_allocation_mb,
                         cancel_event=cancel_event,
-                        progress=qa_tools.Progress(),
+                        progress=progress,
                         heartbeat=heartbeat,
                     )
                     report["replay"] = {
@@ -506,7 +529,7 @@ def _run_job(args: argparse.Namespace) -> int:
                             normalized_dir=normalized_dir,
                             report_dir=report_dir,
                             log_stream=log_stream,
-                            progress=qa_tools.Progress(),
+                            progress=progress,
                             cancel_event=cancel_event,
                         )
                     report["fixtures"] = {
@@ -569,6 +592,7 @@ def _run_job(args: argparse.Namespace) -> int:
         qa_tools.write_json(artifacts_dir / "job-report.json", report)
         qa_tools.emit_manifest(artifacts_dir, args.job_id)
     finally:
+        progress.close()
         signal.signal(signal.SIGTERM, prev_sigterm)
         signal.signal(signal.SIGINT, prev_sigint)
 

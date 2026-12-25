@@ -1,5 +1,6 @@
 """What a person sees of a scan in a terminal: a stand-in command writes the files of a scan, and the screen draws them."""
 
+import contextlib
 import json
 import os
 import re
@@ -208,7 +209,7 @@ def test_ctrl_c_reaches_the_scan(screen):
     lines, shown, code = screen("run-secrets", SLOW="1", stop_after="of 200 files")
     assert code == 20
     assert (screen.out / "stopped").exists()
-    has(lines, "✗ Compare them", "STOPPED there is no result")
+    has(lines, "! Compare them", "STOPPED there is no result")
     assert "step 2 of 2" not in shown
     assert "· Write it" in shown, "the steps to come are named"
     assert not any("Write it" in line for line in lines), "and go away"
@@ -441,3 +442,39 @@ def test_a_version_that_a_record_lists_as_vulnerable_is_not_named(screen):
 def test_a_very_narrow_window_gets_no_moving_line(screen):
     _, shown, _ = screen("run-secrets", secrets(), columns=20, SAYS="sleep 0.4")
     assert "\x1b[J" not in shown
+
+
+def test_a_terminal_that_nobody_reads_does_not_hold_up_the_scan(tmp_path):
+    for file in ("common/terminal_ui.py", "common/result_screen.py", "commands/replay_command.py", "images/scanners/scan_screen.py"):
+        shutil.copy(ROOT / file, tmp_path)
+    command, done = tmp_path / "run-secrets", tmp_path / "done"
+    command.write_text('for n in {1..30}; do printf "step\\tStep %s\\n" "$n" >&"$SPT_STEPS"; sleep 0.05; done\n'
+                       'head -c 300000 /dev/zero | tr "\\0" x\necho report > "$ARTIFACTS_DIR/done"\nexit 20\n', encoding="utf-8")
+    ours, theirs = pty.openpty()
+    fcntl.ioctl(theirs, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 100, 0, 0))
+    os.set_blocking(theirs, False)
+    for _ in range(5):  # The kernel moves it on a moment later, and then there is room again.
+        with contextlib.suppress(BlockingIOError):
+            while True:
+                os.write(theirs, b".")
+        time.sleep(0.05)
+    os.set_blocking(theirs, True)
+    process = subprocess.Popen([sys.executable, "-I", str(tmp_path / "scan_screen.py"), "bash", str(command)], stdin=subprocess.DEVNULL,
+                               stdout=theirs, stderr=theirs, env=os.environ | {"ARTIFACTS_DIR": str(tmp_path), "TERM": "xterm", "PYTHONIOENCODING": "utf-8"})
+    os.close(theirs)
+    try:
+        end = time.monotonic() + 15
+        while not done.is_file() and time.monotonic() < end:
+            time.sleep(0.05)
+        assert done.is_file() and process.poll() is None
+        shown = b""
+        with contextlib.suppress(OSError):  # The terminal has closed.
+            while select.select([ours], [], [], 10)[0]:
+                shown += os.read(ours, 65536)
+        assert process.wait(10) == 20
+    finally:
+        process.kill()
+        process.wait()
+        os.close(ours)
+    text = shown.decode()
+    assert text.index("Step 1 ") < text.index("Step 29 ") < text.index("DID NOT SCAN")

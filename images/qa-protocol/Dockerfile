@@ -10,8 +10,8 @@ FROM scratch AS site-repos
 
 # Application files, with modes normalized once (minimal Rocky 8.10 omits findutils).
 FROM docker.io/library/rockylinux:8.10@sha256:bb506c7fb739275cb4af329f8ff21c558af43b4398bf1bb3d93ae417dac92732 AS app
-COPY common/emit-artifact-manifest.py /opt/spt/common/
-COPY commands/qa_protocol.py commands/qa_protocol_findings.py commands/qa_protocol_record.py commands/qa_tools.py commands/spt_settings.py /opt/spt/commands/
+COPY common/emit-artifact-manifest.py common/terminal_ui.py /opt/spt/common/
+COPY commands/live_screen.py commands/qa_protocol.py commands/qa_protocol_findings.py commands/qa_protocol_record.py commands/qa_tools.py commands/spt_settings.py /opt/spt/commands/
 COPY commands/qa_protocol_handshake.py commands/qa_protocol_hangs.py commands/qa_protocol_memory.py commands/qa_protocol_replay.py commands/qa_protocol_state.py /opt/spt/commands/
 COPY commands/qa_protocol_transport.py commands/qa_protocol_watch.py /opt/spt/commands/
 COPY commands/qa_protocol_fields.py commands/qa_protocol_boundary.py /opt/spt/commands/

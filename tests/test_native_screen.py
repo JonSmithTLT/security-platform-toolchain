@@ -1,5 +1,6 @@
 """What a person sees of a job in native-rocky8: the result from its files, and the steps in a terminal."""
 
+import contextlib
 import json
 import os
 import re
@@ -22,6 +23,7 @@ import termios
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "commands"))
 import native_screen  # noqa: E402
+import result_screen  # noqa: E402
 
 COPY = "/tmp/native-ab_12xyz/src/"
 RAW = "results/native-ci/raw/"
@@ -279,3 +281,175 @@ def test_steps_in_a_terminal(tmp_path, how):
     assert "3 of 16" in plain and "of 9" not in plain and "· Test\r\n · Later" in plain
     assert "✓ Build 16 of 16" in plain
     assert "✗ Test 1 failed" in plain if how == "end" else "✗ Test" in plain
+
+
+def full_terminal():
+    """A terminal that nobody reads, so full that it takes no more."""
+    ours, theirs = pty.openpty()
+    fcntl.ioctl(theirs, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 100, 0, 0))
+    os.set_blocking(theirs, False)
+    for _ in range(5):  # The kernel moves it on a moment later, and then there is room again.
+        with contextlib.suppress(BlockingIOError):
+            while True:
+                os.write(theirs, b".")
+        time.sleep(0.05)
+    os.set_blocking(theirs, True)
+    return ours, theirs
+
+
+def read_all(ours):
+    data = b""
+    with contextlib.suppress(OSError):  # The terminal has closed.
+        while select.select([ours], [], [], 10)[0]:
+            data += os.read(ours, 65536)
+    return data.decode()
+
+
+def test_a_terminal_that_nobody_reads_does_not_hold_up_the_job(tmp_path):
+    ours, theirs = full_terminal()
+    done = tmp_path / "done"
+    steps = STEPS + "Path(sys.argv[5]).write_text('the report')\ns.SCREEN.finish()\ns.out('THE RESULT')\n"
+    process = subprocess.Popen([sys.executable, "-c", steps, str(ROOT / "commands"), str(ROOT / "common"), str(tmp_path / "log"), "end", str(done)],
+                               stdout=theirs, stderr=theirs, env=os.environ | {"TERM": "xterm-256color", "PYTHONIOENCODING": "utf-8"})
+    os.close(theirs)
+    try:
+        end = time.monotonic() + 15
+        while not done.is_file() and time.monotonic() < end:
+            time.sleep(0.05)
+        assert done.is_file() and process.poll() is None
+        shown = read_all(ours)
+        assert process.wait(10) == 0
+    finally:
+        process.kill()
+        process.wait()
+        os.close(ours)
+    # Someone reads it again: the steps and the result are there, and the pictures in between are not.
+    assert shown.index("BUILD AND TEST") < shown.index("16 of 16") < shown.index("1 failed") < shown.index("THE RESULT")
+    assert shown.count("Preset debug") == 1 and "3 of 16" not in shown
+
+
+def test_a_long_step_is_drawn_less_often(monkeypatch):
+    clock, pictures = [1000.0], []
+    monkeypatch.setattr(result_screen.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(result_screen.ui, "size_known", lambda stream=None: True)
+    monkeypatch.setattr(result_screen.SCREEN, "draw", pictures.append, raising=False)
+    monkeypatch.setattr(result_screen, "out", lambda *_, **__: None)
+    progress = result_screen.Progress()
+    progress.begin("Build")
+    counts = []
+    for until in (60, 3600, 7200):
+        before = len(pictures)
+        while clock[0] < 1000 + until:
+            progress.draw()
+            clock[0] += 0.1
+        counts.append(len(pictures) - before)
+    assert 590 <= counts[0] <= 610 and 3000 <= counts[1] <= 3600 and 650 <= counts[2] <= 730
+    before = len(pictures)
+    progress.begin("Test")
+    progress.draw()
+    assert len(pictures) == before + 1
+    # A new step is lively again, however long the ones before it took.
+    for _ in range(100):
+        clock[0] += 0.1
+        progress.draw()
+    assert len(pictures) == before + 101
+
+
+LINES = """import sys
+sys.path[:0] = sys.argv[1:3]
+import result_screen as r
+r.SCREEN.start()
+"""
+
+
+def lines_of(code, **options):
+    return subprocess.run([sys.executable, "-c", LINES + code, str(ROOT / "commands"), str(ROOT / "common")], capture_output=True, text=True,
+                          timeout=60, check=False, env=os.environ | {"PYTHONIOENCODING": "utf-8"} | options)
+
+
+def test_an_unexpected_error_comes_after_the_lines():
+    run = lines_of("r.out('x' * 5_000_000)\nraise TypeError('odd')")
+    lines = run.stderr.splitlines()
+    assert run.returncode == 1 and lines[0] == "x" * 5_000_000
+    assert lines[1].startswith("Traceback") and lines[-1] == "TypeError: odd"
+
+
+def test_an_error_of_the_job_itself_comes_after_the_lines():
+    code = """
+import native_ci
+def run(*_):
+    r.out("x" * 5_000_000)
+    raise ValueError("odd")
+native_ci.run = run
+sys.exit(native_ci.main(["debug"]))"""
+    run = lines_of(code, JOB_ID="1")
+    assert run.returncode == 1 and run.stderr == "x" * 5_000_000 + "\nnative-ci: odd\n"
+
+
+def test_a_sign_that_the_terminal_does_not_know():
+    assert lines_of('r.out("a line \\u00e9"); r.SCREEN.finish()', PYTHONIOENCODING="ascii:backslashreplace").stderr == "a line \\xe9\n"
+
+
+def test_without_room_for_a_thread_the_lines_still_come():
+    code = """
+r.SCREEN.finish()
+def no(self): raise RuntimeError("can't start new thread")
+r.threading.Thread.start = no
+r.SCREEN.start(); r.out("a line"); r.SCREEN.finish()
+import native_screen
+with native_screen.Screen("preset", "Preset debug") as says:
+    says.start(); says.begin("Step 1 of 1", name="Build"); says.came_of("9 of 9")
+    says.close(True)
+native_screen.SCREEN.finish()"""
+    run = lines_of(code, TERM="xterm")
+    assert run.returncode == 0 and run.stderr.startswith("a line\n") and re.search(r"Build +(\x1b\S+)?9 of 9", run.stderr), run.stderr
+
+
+@pytest.mark.parametrize("during", ["r.SCREEN.write('x')", "r.SCREEN.write('x'); r.SCREEN.finish(); signal.setitimer(signal.ITIMER_REAL, 0); break"])
+def test_a_stop_at_any_moment_leaves_the_lines_free(during):
+    code = """
+import random, signal, time
+class Stop(Exception): pass
+def stop(*_): raise Stop
+signal.signal(signal.SIGALRM, stop)
+stops, end = 0, time.monotonic() + 3
+import faulthandler; faulthandler.dump_traceback_later(20, exit=True)
+while time.monotonic() < end:
+    try:
+        signal.setitimer(signal.ITIMER_REAL, random.uniform(0.00002, 0.0004))
+        while True: DURING
+    except Stop: stops += 1
+    # The next call after a stop finds nothing broken by it.
+    if stops % 20 == 0 or r.SCREEN.thread is None: r.SCREEN.finish(); r.SCREEN.start()
+r.out("\\nthe end"); r.SCREEN.finish(); print(stops)""".replace("DURING", during)
+    run = lines_of(code)
+    assert run.returncode == 0 and run.stderr.endswith("\nthe end\n") and int(run.stdout) > 100
+
+
+def test_a_stop_in_the_middle_of_waking_the_thread():
+    """Python's notify() wakes it and then takes it off a list. A stop between the two loses the next one."""
+    code = """
+import faulthandler, threading, time
+faulthandler.dump_traceback_later(20, exit=True)
+class Stop(Exception): pass
+class Waiters(type(r.SCREEN.change._waiters)):
+    def remove(self, waiter): raise Stop
+time.sleep(0.2)
+r.SCREEN.change._waiters = Waiters(r.SCREEN.change._waiters)
+try: r.SCREEN.write("a line\\n")
+except Stop: print("stopped")
+time.sleep(0.2)
+r.SCREEN.change._waiters = type(r.SCREEN.change._waiters).__mro__[1](r.SCREEN.change._waiters)
+r.SCREEN.finish()"""
+    run = lines_of(code)
+    assert (run.returncode, run.stdout, run.stderr) == (0, "stopped\n", "a line\n")
+
+
+def test_a_line_after_a_stop_during_the_last_wait():
+    """The thread has ended then, so the next finish() writes the line."""
+    code = """
+import time
+with r.SCREEN.lock: r.SCREEN.ending = True; r.SCREEN.change.notify()
+time.sleep(0.3)
+r.out("late"); r.SCREEN.finish(); r.out("after")"""
+    assert lines_of(code).stderr == "late\nafter\n"

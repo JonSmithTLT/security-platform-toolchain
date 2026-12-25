@@ -16,6 +16,7 @@ import textwrap
 import threading
 import time
 import tty
+import unicodedata
 
 CODES = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
 # Role: (code with 256 colors, code with 16 colors). They are readable on a dark and on a light background.
@@ -79,10 +80,22 @@ def paint(text, *roles, stream=None):
     return f"\x1b[{';'.join(COLORS[role][0 if many else 1] for role in roles)}m{text}\x1b[0m"
 
 
+def cells(text):
+    """How much room this text takes. A Chinese character has two cells, and an accent of its own none."""
+    if text.isascii():
+        return len(text)
+    return sum(0 if unicodedata.combining(letter) else 2 if unicodedata.east_asian_width(letter) in "WF" else 1 for letter in text)
+
+
 def cut(text, room, stream=None):
     """One line of text, without control codes, that fits."""
     text = "".join(character for character in CODES.sub("", text) if character.isprintable())
-    return text if len(text) <= room else text[:max(room - 1, 0)] + sign("more", stream)
+    if cells(text) <= room:
+        return text
+    text = text[:max(room - 1, 0)]
+    while cells(text) > max(room - 1, 0):
+        text = text[:-1]
+    return text + sign("more", stream)
 
 
 @contextlib.contextmanager
@@ -127,7 +140,7 @@ def heading(text, step=0, steps=0, stream=None):
     """A line across the terminal, with how far you are."""
     done = f" {sign('on', stream) * step}{sign('off', stream) * (steps - step)}" if step else ""
     text = cut(text, width(stream) - len(done) - 6, stream)
-    line = sign("line", stream) * (width(stream) - len(text) - len(done) - 4)
+    line = sign("line", stream) * (width(stream) - cells(text) - len(done) - 4)
     print("\n" + paint(sign("line", stream) * 2, "accent", stream=stream), paint(text, "bold", stream=stream),
           paint(line, "dim", stream=stream) + paint(done, "accent", stream=stream), flush=True, file=stream)
 

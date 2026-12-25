@@ -1,15 +1,20 @@
 """What a person sees of analyze, run-script and export-verbose in a terminal."""
 
 import json
+import os
 import re
+import signal
 import sys
 import threading
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-from commands.ghidra_reader import screen, verbose_export
+from commands.ghidra_reader import screen, verbose_export  # isort: skip
+import result_screen
+import terminal_ui as ui
 
 ERROR = "ERROR REPORT SCRIPT ERROR:  (HeadlessAnalyzer) java.lang.IllegalStateException: on purpose\n\tat Probe.run(Probe.java:3)\n"
 
@@ -77,7 +82,7 @@ def test_a_run_that_goes_on_shows_only_its_own_steps(made):
 
 def test_a_second_analysis_has_its_own_name(made):
     shown = made()
-    for name in ("import", "analyze", "script", "analyze", "save"):
+    for name in ("import", "analyze", "script", "analyze", "script"):
         shown.show(beat("analysis", name))
     assert re.findall(r"[✓+] (.*?) \d", made.read()) == [
         "Read the file", "Analyze the program", "Look for missed functions", "Analyze what was added"]
@@ -89,7 +94,12 @@ def test_time_limits_are_told(made):
     assert shown.progress.below == [f"After {verbose_export.span(7200)} (--timeout) it goes on with what it has. Ctrl+C loses this work"]
     shown = made("export-verbose", total_seconds=7200)
     shown.show(beat("export", "open"))
-    assert shown.progress.below[0].endswith(f"It also stops after {verbose_export.span(7200)} (--timeout)")
+    assert shown.progress.below[1] == f"It stops by itself after {verbose_export.span(7200)} (--timeout)"
+    # The limit is only for the analysis, and it ends nothing else.
+    for step, options in (("script", {}), ("import", {"no_analysis": True})):
+        shown = made(timeout_seconds=7200, **options)
+        shown.show(beat("analysis", step))
+        assert shown.progress.below == ["Ctrl+C loses this work"]
 
 
 def test_the_result_of_an_analysis(made):
@@ -110,6 +120,17 @@ def test_what_a_script_printed(made):
     shown = made.read()
     assert "SCRIPT RAN" in shown and "Run Probe.java" in shown and "the last 8 lines" in shown
     assert "line 9" in shown and "line 2" in shown and "line 1\n" not in shown and " no" not in shown.partition("printed")[2]
+    # print and println with several lines have no name of the script, and System.out has nothing of Ghidra.
+    log = ("INFO  Early.java> no (GhidraScript)  \nINFO  SCRIPT: /tmp/x/Probe.java (HeadlessAnalyzer)  \nINFO  a part (GhidraScript)  \n"
+           "INFO  Probe.java> first\nsecond) (GhidraScript)  \nINFO  of the loader\nno (AutoAnalysisManager)  \n   from Java   itself\n"
+           "INFO  REPORT: Import succeeded (HeadlessAnalyzer)  \nno\n")
+    made("run-script", log).succeeded(program())
+    printed = made.read().partition("What the script printed")[2]
+    assert re.findall(r"^ [│|] (.*)$", printed, re.MULTILINE) == ["a part", "first", "second)", "from Java itself"]
+    # A line of spaces, as a script for a table can print, takes no time.
+    before = time.monotonic()
+    made("run-script", "INFO  SCRIPT: /tmp/x/Probe.java (HeadlessAnalyzer)\nINFO  Probe.java> " + " " * 3_000_000 + "x (GhidraScript)\n").succeeded(program())
+    assert time.monotonic() - before < 5 and "SCRIPT RAN" in made.read()
     made("run-script").succeeded(program())
     assert re.search(r"What the script printed\n . nothing\n", made.read())
 
@@ -161,3 +182,52 @@ def test_only_a_terminal_that_can_draw_gets_it(monkeypatch):
     assert screen.wanted()
     monkeypatch.setattr(sys.stdout, "isatty", lambda: False)
     assert not screen.wanted()
+
+
+def test_only_what_ghidra_saves_is_a_step(made, tmp_path):
+    assert "Save the analysis" not in made().progress.plan
+    assert "Save the analysis" in made(project_dir=tmp_path).progress.plan
+
+
+def test_a_step_that_failed_is_not_green(made, tmp_path):
+    shown = made("export-verbose")
+    for phase, name in (("export", "open"), ("export", "list"), ("checking", "global_access")):
+        shown.show(beat(phase, name))
+    shown.missed("global_access")
+    shown.missed("pointer_access")
+    shown.close(True)
+    text = made.read()
+    for name in ("Look for missed functions", "Find the uses of globals", "Find the uses behind pointers"):
+        assert re.search(rf"[✗x] {name} failed", text)
+    assert re.search(r"[✓+] List what it has", text)
+    (tmp_path / "logs").mkdir()
+    (tmp_path / verbose_export.FOUND).write_text("3")
+    shown = made("export-verbose")
+    shown.show(beat("export", "open"))
+    shown.show(beat("export", "list"))
+    assert re.search(r"[✓+] Look for missed functions", made.read())
+
+
+def test_a_stopped_step_is_yellow(made):
+    shown = made()
+    shown.show(beat("analysis", "analyze"))
+    shown.failed({"code": "STOPPED", "message": "stopped by a signal"})
+    text = made.read()
+    assert "! Analyze the program" in text and not re.search("[✗x] ", text)
+
+
+def test_a_stop_between_two_launches_gives_the_terminal_back(made):
+    before = signal.getsignal(signal.SIGTERM)
+    shown = made()
+    with pytest.raises(KeyboardInterrupt):
+        os.kill(os.getpid(), signal.SIGTERM)
+        time.sleep(1)
+    shown.failed({"code": "STOPPED", "message": "stopped by a signal"})
+    assert signal.getsignal(signal.SIGTERM) is before
+
+
+def test_wide_characters_fit(made, monkeypatch):
+    for text, room, wanted in (("分析程序", 8, "分析程序"), ("分析程序", 7, "分析程…"), ("分析程序", 6, "分析…"), ("e\u0301a", 2, "e\u0301a"), ("abc", 2, "a…")):
+        monkeypatch.setattr(ui, "rich", lambda _stream=None: True)
+        assert ui.cut(text, room) == wanted and ui.cells(wanted) <= room
+    assert result_screen.fit("分析", 6, 1) == "分析  "

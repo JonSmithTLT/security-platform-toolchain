@@ -78,7 +78,8 @@ the arguments that callers pass, or what a called function returns. Repeat
 with one of those lines to go another step back.
 
 **`function`: one function.** Its callers with their arguments, its calls,
-what it returns, and the fields it uses. If several files have a function of
+what it returns, and the fields it uses. For a function from outside the
+project, such as `SSL_read`, the answer has only its callers. If several files have a function of
 that name, use `name@path` from the `candidates`. Function pointers are
 followed through tables, structures, parameters and return values. A path has
 `complete: false`, and `gaps` names the lines, if something else could call the
@@ -98,6 +99,10 @@ function: a library that got its address, assembler, C++, or a lookup by name.
 another use, with the lines or files:
 
 - Lines that mention the field, but its owner or what they do is not known.
+- Fields with the name of the variable that you asked for. The answer is only about the variable,
+  so ask for each field too.
+- Lines about the same field of another object, such as one on the stack, if you gave only the
+  end of the name.
 - Lines that store the address of the field, for example in a table.
 - Lines that give a pointer to the field, or to its structure, to code outside
   the project.
@@ -114,16 +119,40 @@ Check those lines with `search_source`.
 A list that was cut has its full size in the same key plus `_total`. For more
 sites, repeat the same request with `page.next_cursor`.
 
-The first question about a commit reads the whole project, about one second
-for each 10,000 lines. The server then keeps the last two projects in memory,
-and the next questions take a few seconds at most. Reading lwIP (170,000
-lines) took 0.5 GB of memory, and Redis with its libraries (450,000 lines)
-took 1.7 GB. A large project can need several calls:
-on `TRACE_NOT_READY`, send the same call again and it goes on from there. The
-command line does this by itself, but reads the project again on every run.
-`BUILD_CHANGED` means that `compile_commands.json` is another one than on the page before, so start
-again without the cursor. Set `path` to one directory only if the answer is `TRACE_LIMIT`, because uses
-outside that directory are then missing.
+## How large a project can be
+
+The first question about a commit reads all its C code, on up to eight cores. The server then
+keeps it in memory for the next questions. Measured through the server on 4 cores:
+
+| Project | Lines of C | First question | Memory kept | Later questions |
+|---|---|---|---|---|
+| Git | 448,000 | 43 s | 0.8 GB | 0.1 to 2 s |
+| Redis | 447,000 | 1 minute | 0.9 GB | 0.1 to 1.5 s |
+| Linux, only `net/` | 1,330,000 | 1 to 1.5 minutes | 2.6 GB | 0.1 to 1 s |
+| OpenSSL | 1,005,000 | 2 minutes | 2.1 GB | 1.6 s, up to 14 s |
+| PostgreSQL | 1,808,000 | 5 minutes | 2.9 GB | 0.2 to 4 s |
+| FFmpeg | 1,917,000 | 5.5 minutes | 5 GB | 0.4 to 3.5 s |
+| All of Linux | | `TRACE_LIMIT`, with the directories that fit | | |
+
+Reading the files uses all cores, but following the pointers after that uses only one. That second
+part takes most of the time for PostgreSQL. With one core, Git and OpenSSL took nearly twice as
+long.
+
+- `TRACE_NOT_READY` means that the project is still being read. Send the same call again. The
+  server goes on reading in between, and answers questions about other projects meanwhile, mostly
+  within 3 seconds. The command line waits by itself, but it reads the project again on every run.
+- `TRACE_LIMIT` means that one commit has too much C code, as the Linux kernel does, or that the
+  memory ran out. One hundredth of the server's memory can be C code, so 82 MiB with the usual 8 GiB.
+  [Give it more memory](mcp-servers.md#give-a-server-more-memory), or
+  send the call with one of the directories that the message names as `path`. Uses outside that
+  directory are then missing, and `gaps` says so. Without this error, do not set `path`.
+- The server keeps up to two projects, if they fit in that limit together. Another one takes the
+  place of the one that was used least recently, and that one is read again when it is asked for.
+  If agents ask about two projects that do not fit together at the same time, one waits until
+  the other is read, and they can push each other out again. Ask about one after the other, or
+  give the server more memory.
+- `BUILD_CHANGED` means that `compile_commands.json` is another one than on the page before, so
+  start again without the cursor.
 
 ## Add a build if you have one
 

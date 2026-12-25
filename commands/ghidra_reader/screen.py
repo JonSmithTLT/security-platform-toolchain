@@ -6,6 +6,7 @@ Without a terminal nothing here runs. verbose_export.Watch says how far the run 
 import contextlib
 import json
 import re
+import signal
 import sys
 from pathlib import Path
 
@@ -15,7 +16,7 @@ for folder in ("common", "commands"):
         sys.path.append(str(ROOT / folder))
 
 import terminal_ui as ui  # noqa: E402
-from result_screen import Live, band, cut, fact, host_path, many, note, out, paint, sign, title, took, width  # noqa: E402
+from result_screen import SCREEN, Live, band, cut, fact, host_path, many, note, out, paint, sign, title, took, width  # noqa: E402
 
 from . import local_batch, verbose_export  # noqa: E402
 
@@ -27,8 +28,7 @@ STEPS = {"connect": "Connect to the server", "copy": "Copy the program", "import
          "global_access": "Find the uses of globals", "pointer_access": "Find the uses behind pointers"}
 EXPORT = ("open", "list", "records", "check", "global_access", "pointer_access")
 LOGS = {"analyze": "raw", "run-script": "raw", "export-verbose": "logs"}
-# What a script printed, in the log of Ghidra: INFO  Name.java> text (GhidraScript)
-PRINTED = re.compile(r"^INFO +(\S+)> (.*?) *(?:\(GhidraScript\) *)?$")
+LEVELS = ("INFO  ", "WARN  ", "ERROR ", "DEBUG ")  # A message in the log of Ghidra starts with one and ends with (ItsClass).
 LAST_BYTES = 4 * 1024 * 1024
 FAILED = {"analyze": "ANALYSIS FAILED", "run-script": "SCRIPT FAILED", "export-verbose": "EXPORT NOT FINISHED"}
 
@@ -50,6 +50,8 @@ class GhidraScreen(Live):
         about = f"{self.what}, revision {args.revision}, from the Ghidra Server" if server else self.what
         super().__init__(NAMES[self.task], f"{about}  {sign('dot')}  up to {args.heap_mb or local_batch.default_heap_mb():,} MiB of memory")
         steps = ["connect", "copy"] if server else ["import", *(() if args.no_analysis else ("analyze", "script", "save"))]
+        if self.task == "analyze" and not args.project_dir:
+            steps = [step for step in steps if step != "save"]  # Nothing is saved.
         if self.task == "export-verbose":
             # The export looks for these functions itself.
             steps = [step for step in steps if step != "script"] + list(EXPORT)
@@ -64,6 +66,7 @@ class GhidraScreen(Live):
         if args.no_analysis:
             self.names["open"] = "Open the program"
         self.step, self.functions, self.whole = "", None, ""
+        self.before: object = None  # what SIGTERM did
         self.progress.plan = list(dict.fromkeys(self.names[step] for step in steps))
 
     def show(self, beat: dict) -> None:
@@ -83,12 +86,15 @@ class GhidraScreen(Live):
                 self.whole = many(sum(beat["progress"]["totals"].values()), "record")
             elif step["total"] and name in ("copy", "check"):
                 self.whole = f"{step['total']:,} {'blocks' if name == 'copy' else 'records'}"
-            self.progress.below = [text for text in (self._detail(step, beat["progress"]), self._stop(phase)) if text]
+            self.progress.below = [text for text in (self._detail(step, beat["progress"]), *self._stop(phase, name)) if text]
 
     def _begin(self, name: str) -> None:
         plan = self.progress.plan
         # What came between was over before the next look. A run that goes on with --resume starts further down.
         between = plan[:plan.index(name)] if self.step and name in plan else []
+        if self.task == "export-verbose" and self.step == STEPS["open"] and not self.args.no_analysis \
+                and not verbose_export._functions_added(self.args.output):
+            self.whole, self.progress.wrong = "failed", True
         for self.step in [*between, name]:
             # The last count that was seen is older than the end of the step.
             self.progress.text, self.whole = self.whole, ""
@@ -118,18 +124,43 @@ class GhidraScreen(Live):
             return text[:1].upper() + text[1:] if name == "room" else text.partition(", ")[2] if isinstance(progress, dict) else ""
         return ""
 
-    def _stop(self, phase: str) -> str:
+    def _stop(self, phase: str, step: str) -> list[str]:
         """What Ctrl+C does now, and when the run ends by itself."""
         args, export = self.args, self.task == "export-verbose"
         if phase in ("export", "checking"):
             limit = args.total_seconds if phase == "export" else 0
-            text = "Ctrl+C is safe now: the same command with --resume goes on from here"
-            return text + (f". It also stops after {verbose_export.span(limit)} (--timeout)" if limit else "")
+            return ["Ctrl+C is safe now: the same command with --resume goes on from here",
+                    f"It stops by itself after {verbose_export.span(limit)} (--timeout)" if limit else ""]
         limit = args.analysis_seconds if export else args.timeout_seconds
         if phase == "copy":
-            return "Ctrl+C stops the copy. With --resume it starts again"
+            return ["Ctrl+C stops the copy. With --resume it starts again"]
+        if args.no_analysis or step not in ("import", "analyze"):
+            return ["Ctrl+C loses this work"]
         end = f"After {verbose_export.span(limit)} ({'--analysis-timeout' if export else '--timeout'}) it goes on with what it has" if limit else "No time limit"
-        return f"{end}. Ctrl+C loses this work"
+        return [f"{end}. Ctrl+C loses this work"]
+
+    def missed(self, step: str) -> None:
+        """This step failed, and the run goes on without what it makes."""
+        with self.lock:
+            if self.names[step] != self.step:
+                self._begin(self.names[step])
+            self.progress.text, self.progress.wrong, self.whole = "failed", True, "failed"
+
+    def start(self, place: str = "") -> None:
+        super().start(place)
+        # Ghidra's launches have a handler of their own. Between them a stop must give the terminal back too.
+        self.before = signal.signal(signal.SIGTERM, self._interrupt)
+
+    @staticmethod
+    def _interrupt(*_: object) -> None:
+        raise KeyboardInterrupt
+
+    def leave(self) -> None:
+        super().leave()
+        SCREEN.finish()
+        if self.before is not None:
+            signal.signal(signal.SIGTERM, self.before)
+            self.before = None
 
     # The end
 
@@ -151,8 +182,9 @@ class GhidraScreen(Live):
             with self.lock:
                 if why and self.step != self.names["script"]:
                     self._begin(self.names["script"])
-        self.leave()
         stopped = error["code"] in ("STOPPED", "TIME_LIMIT") or "interrupted" in error["message"]
+        self.progress.stopped = stopped
+        self.leave()
         band("warn" if stopped else "bad", ("TIME LIMIT REACHED" if error["code"] == "TIME_LIMIT" else "STOPPED") if stopped else FAILED[self.task],
              error["code"] if error["code"] not in ("STOPPED", "TIME_LIMIT", "batch_failed") else "")
         text = verbose_export.shown_text(error["message"])
@@ -244,20 +276,41 @@ def bar() -> str:
 
 
 def last_lines(log: Path) -> list[str]:
-    """The end of Ghidra's log, with the start of each line."""
+    """The end of Ghidra's log."""
     with log.open("rb") as stream:
         stream.seek(max(0, stream.seek(0, 2) - LAST_BYTES))
-        return [line[:2000] for line in stream.read().decode("utf-8", "replace").splitlines()]
+        return stream.read().decode("utf-8", "replace").splitlines()
 
 
 def printed(log: Path, script: str) -> list[str]:
-    """The last lines that the script printed."""
-    return [match[2] for line in last_lines(log) if (match := PRINTED.match(line)) and match[1] == script][-8:]
+    """The last lines that the script printed: with println, print or printf, and what it wrote to System.out itself."""
+    lines = last_lines(log)
+    # Ghidra names the script before it runs. In a log of many megabytes that is further up, and all of the rest counts.
+    first = next((number for number, line in enumerate(lines) if line.startswith("INFO  SCRIPT: ")
+                  and line.rstrip().endswith(f"/{script} (HeadlessAnalyzer)")), -1)
+    said, message = [], []
+    for line in lines[first + 1:]:
+        if not message and not line.startswith(LEVELS):
+            said.append(line)
+            continue
+        message.append(line)
+        text, _, source = line.rstrip().rpartition(" (")
+        if not source.endswith(")") or not source[:-1].isidentifier():
+            continue  # It goes on in the next line.
+        if source == "HeadlessAnalyzer)":
+            message = []
+            break
+        if source == "GhidraScript)":
+            message[-1] = text
+            message[0] = message[0][6:].removeprefix(f"{script}> ")
+            said += message
+        message = []
+    return [line[:2000].rstrip() for line in said + message if line.strip()][-8:]
 
 
 def script_error(log: Path, script: str) -> list[str]:
     """The errors of the Java compiler, or what the script threw and the line in it."""
-    lines, start = last_lines(log), local_batch.SCRIPT_ERROR.decode()
+    lines, start = [line[:2000] for line in last_lines(log)], local_batch.SCRIPT_ERROR.decode()
     compiler = re.compile(re.escape(script) + r":\d+: error: ")
     if errors := list(dict.fromkeys(line for line in lines if compiler.match(line))):
         return errors[:8]

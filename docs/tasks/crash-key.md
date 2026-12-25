@@ -140,7 +140,10 @@ Functions in an anonymous namespace are named without it, because GCC 8 does not
 - An input that AFL++ saved, or a crash that printed no report, is a finding too. It has no fingerprint. A hang that
   AFL++ saved is `medium`, because a busy machine can be the reason.
 - A replayed input that did not finish in time is a `medium` finding, `replay-timeout`. One that could not be run is
-  `replay-not-run`. Neither says anything about the bug.
+  `replay-not-run`. Neither says anything about the bug. If the program has AddressSanitizer and debug
+  information, the first one has the functions and the line where it was at the time limit, and the summary counts
+  them. That is one moment of the run, so an endless loop can show several lines, and it is one thread, mostly the
+  main one. The program gets `SIGABRT` for this. One that does not answer is ended without a place.
 - If the log of a libFuzzer campaign cannot be read, the finding `engine-log-not-read` says so. All other results of the
   job stay.
 - One job lists at most 200 findings, the crashes first. One more finding then counts the rest.
@@ -152,7 +155,7 @@ Functions in an anonymous namespace are named without it, because GCC 8 does not
 UBSan prints an error and lets the program go on, unless it is built with `-fno-sanitize-recover`. A libFuzzer campaign
 can then end without a crash while its log is full of errors. `fuzz-campaign.json` says so:
 
-- `runtime_error_count` is how many different errors the whole log has. For UBSan that is the number of places in the
+- `runtime_error_count` is how many different errors the logs of the campaign have. For UBSan that is the number of places in the
   program with an error of one kind, not how often they were reached.
 - `runtime_errors` lists the first 50 with their line, kind, source line, `occurrences` and crash key. Each error is also
   a `medium` finding.
@@ -230,7 +233,7 @@ qa-native triage-log --log results/fuzzing/raw/libfuzzer.log --campaign . \
 ```
 
 `crashes.json` has a `file_time` for each crash: when the file was written, not when the bug was found. `crash_key` is
-the key of the crash that ended a libFuzzer campaign. It is `null` for the inputs that AFL++ saved.
+the key of each crash that a libFuzzer campaign saved. It is `null` for the inputs that AFL++ saved.
 
 ## The old hashes
 

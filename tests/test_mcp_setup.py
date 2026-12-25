@@ -39,7 +39,7 @@ def options(home, **changes):
                                        ghidra=None, ghidra_image=None, ghidra_port=8802,
                                        search_port=8803, exports=str(home.parent / "code"), documents=str(home.parent / "code"),
                                        source_memory_mb=None, search_memory_mb=None, ghidra_heap_mb=None,
-                                       new_token=False), **changes))
+                                       new_token=False, log_level=None, log_format=None), **changes))
 
 
 def test_the_token_is_private_and_kept_until_a_new_one_is_asked_for(home):
@@ -85,6 +85,21 @@ def test_the_memory_of_the_servers_can_be_set_and_is_kept(home):
     with pytest.raises(setup.Failure, match="--ghidra-heap-mb must be from 512 to 32768, not 40000"):
         setup.configure(home, options(home, ghidra_heap_mb=40000))
     assert limits() == changed
+
+
+def test_the_settings_of_the_logs_are_kept(home):
+    def logs():
+        return re.findall(r"^SPT_LOG_\w+='(\w+)'$", (home / ".env").read_text(), re.MULTILINE)
+
+    setup.configure(home, options(home))
+    assert logs() == ["info", "text"]
+    setup.configure(home, options(home, log_format="json", log_level="debug"))
+    setup.configure(home, options(home, log_level="warn"))
+    assert logs() == ["warn", "json"]
+    text = (home / ".env").read_text()
+    (home / ".env").write_text(text.replace("'warn'", "'loud'").replace("SPT_SOURCE_MEMORY_MB='8192'", "SPT_SOURCE_MEMORY_MB='8g'"))
+    setup.configure(home, options(home))
+    assert logs() == ["info", "json"] and "SPT_SOURCE_MEMORY_MB='8192'\n" in (home / ".env").read_text()
 
 
 def test_the_check_of_the_ghidra_server_sets_what_the_compose_file_needs():
