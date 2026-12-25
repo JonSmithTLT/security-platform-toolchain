@@ -6,6 +6,7 @@ that reaches something new. Only the qa-native image has this file.
 
 from __future__ import annotations
 
+import argparse
 import contextlib
 import mmap
 import os
@@ -21,13 +22,13 @@ from pathlib import Path
 from typing import Any
 
 import qa_tools
+import spt_settings
 
 CGROUP = Path("/sys/fs/cgroup")
 PROC = Path("/proc")
 MIB = 1 << 20
 
 MAIN = "default"  # AFL++'s own name for a process that got none, so a campaign on one core can go on with more
-MAX_CORES = 256
 # What a process needs beside the target: AFL++ keeps up to 50 MB of inputs in memory, and its tables.
 ENGINE_BYTES = 100 * MIB
 # AddressSanitizer keeps freed memory back, up to this much, in a target that runs many inputs in one process.
@@ -193,8 +194,10 @@ class Plan:
 
 
 def check_cores(cores: str) -> None:
-    if cores not in ("half", "all") and not (re.fullmatch(r"[0-9]{1,3}", cores) and 1 <= int(cores) <= MAX_CORES):
-        raise qa_tools.QAToolError("BAD_CORES", f"--cores must be half, all or a number from 1 to {MAX_CORES}, not {cores!r}")
+    try:
+        spt_settings.cores(cores)
+    except argparse.ArgumentTypeError as exc:
+        raise qa_tools.QAToolError("BAD_CORES", f"--cores: {exc}, not {cores!r}") from exc
 
 
 def plan(asked: str, each_bytes: int, others_bytes: int | None = None) -> Plan:

@@ -111,7 +111,7 @@ def test_less_than_one_cpu_and_too_little_memory_still_leave_one_process(machine
     assert fuzz_cores.usable_cpus() == (1, 8) and fuzz_cores.plan("half", 0).cores == 1
 
 
-@pytest.mark.parametrize("cores", ["0", "-1", "257", "2.5", "", "ALL", "1000"])
+@pytest.mark.parametrize("cores", ["0", "-1", "1025", "2.5", "", "ALL", "10000"])
 def test_what_is_no_number_of_cores(cores):
     with pytest.raises(qa_tools.QAToolError) as error:
         fuzz_cores.check_cores(cores)

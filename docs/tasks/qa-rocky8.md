@@ -62,7 +62,7 @@ For a real project, compile the target on the build side and pass it with `--pac
 | --- | --- |
 | `half` (default) | Half of the machine's logical CPUs, so that the machine stays usable. If Docker limits the container's CPUs (`--cpus`, `--cpuset-cpus`), all that the limit leaves |
 | `all` | All of them |
-| A number | That many, up to 256 |
+| A number | That many, up to 1024 |
 
 A campaign never gets more processes than there are cores, or than fit in the free memory of the machine or the container, and always at least one. The job says at its start how many it takes and why, and so do `limitations` and the summary if it is fewer than asked for:
 

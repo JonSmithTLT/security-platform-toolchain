@@ -1121,7 +1121,7 @@ def qualify_cores(engine: str, image: str, out_root: Path, mounts: list[str], wo
                                  "--build-source", "/opt/spt/examples/qa/native/libfuzzer_target.c"], expect_exit=0)
     lf = json.loads((lf_out / "results/fuzzing/normalized/fuzz-campaign.json").read_bytes())
     finding = json.loads((lf_out / "results/fuzzing/tool-result.json").read_bytes())["findings"]
-    require(lf["cores"] == 2 and lf["crash_count"] >= 1 and not lf["limitations"] and lf["engine_seconds"] < 60
+    require(lf["cores"] == 2 and lf["cores_asked"] == "2" and lf["crash_count"] >= 1 and not lf["limitations"] and lf["engine_seconds"] < 60
             and [item["location"]["line_start"] for item in finding if "location" in item] == [17],
             f"cores: libFuzzer {lf['workers']} {lf['limitations']} {finding}")
     summary["cores"] = {
