@@ -20,6 +20,7 @@ on:
       - commands/fuzz_package.py
       - commands/live_screen.py
       - commands/native_ci.py
+      - commands/native_screen.py
       - commands/native_tools.py
       - commands/spt_settings.py
       - commands/qa_native.py
@@ -42,6 +43,8 @@ on:
       - common/emit-artifact-manifest.py
       - common/terminal_ui.py
       - common/emit-job-report.py
+      - common/result_screen.py
+      - common/terminal_ui.py
       - examples/qa/native/**
       - examples/qa/protocol/**
       - images/native-rocky8/**
