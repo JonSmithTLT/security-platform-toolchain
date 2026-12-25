@@ -95,7 +95,7 @@ def _trace_output():
                  arguments={"type": "array", "items": text},
                  **_lists(fields=text, when=condition, may_exit=leaving, from_goto=jump, also_changes=text, reads=origin,
                           **{"if": text}))
-    hop = _some(("function", "file"), function=text, file=text, calls_at=text, through_pointer=yes)
+    hop = _some(("function", "file"), function=text, file=text, calls_at=text, through_pointer=yes, **_lists(**{"if": text}))
     route = _some(("function", "file", "complete", "chains"), function=text, file=text, complete={"type": "boolean"},
                   only_from_tests=yes, chains={"type": "array", "items": {"type": "array", "items": hop}})
     field = _some(("name",), name=text, type=text, declared=text, note=text,

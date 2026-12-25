@@ -91,7 +91,7 @@ def score(index, config="all"):
         for chain in index.routes((name, site["file"]))[0]:
             hops = [{"function": hop[0]} if at is None else
                     {"function": hop[0], "edge": "indirect" if pointer else "direct", "line": int(at.split(":")[1])}
-                    for hop, at, pointer in chain]
+                    for hop, at, pointer, _ in chain]
             paths.append({"site": site, "chain": hops})
     return rows, labels, paths
 
@@ -506,6 +506,47 @@ def test_product_callers_come_before_tests(tmp_path):
     hit, only = result(where, name="g")["paths"]
     assert [[hop["function"] for hop in chain] for chain in hit["chains"]] == [["task", "hit"]] and not hit["complete"]
     assert only["only_from_tests"] and only["chains"][0][0]["function"] == "t1"
+
+
+PROGRAMS = {
+    # Two programs share lib/, where read_one() calls the handle() of the program that it is linked into.
+    "lib/read.c": "#include \"all.h\"\nint read_one(void) { return handle(); }\n",
+    "lib/handle.c": "#include \"all.h\"\nint handle(void) { return 1; }\n",
+    "lib/loop.c": "#include \"all.h\"\nint loop(void) { return read_one(); }\n",
+    "lib/all.h": "int handle(void);\nint read_one(void);\nint loop(void);\nint wait_all(void);\nint login(void);\n",
+    "client/client.c": "#include \"../lib/all.h\"\nint main(void) { return loop(); }\n",
+    "src/server.c": ("#include \"../lib/all.h\"\nint on_web(void), on_web_too(void), on_web_again(void);\nint clients;\nint main(void)\n{\n"
+                     "#ifdef WITH_WEB\n  web_register(on_web, on_web_too, on_web_again);\n#endif\n  return wait_all();\n}\n"),
+    "src/wait.c": ("#include \"../lib/all.h\"\nstatic int each(void) { return read_one(); }\n"
+                   "static int some(void) { return each(); }\n"
+                   "#ifdef WITH_POLL\nint wait_all(void) { return some(); }\n#endif\n"),
+    "src/handle.c": "#include \"../lib/all.h\"\nint handle(void) { if (clients) return login(); return login() + again(); }\n",
+    "src/login.c": "extern int clients;\nint login(void) { clients++; return 0; }\nint again(void) { return login(); }\n",
+    "src/web.c": ("#include \"../lib/all.h\"\n#ifdef WITH_WEB\nint on_web(void) { return handle(); }\n"
+                  "int on_web_too(void) { return handle(); }\nint on_web_again(void) { return handle(); }\n#endif\n"),
+    "tests/t.c": "int login(void);\nint main(void) { return login(); }\n"}
+
+
+def test_a_path_starts_at_the_main_of_the_right_program(tmp_path):
+    where = project(tmp_path / "app", PROGRAMS)
+
+    def chains(name):
+        path, = result(where, function=name)["paths"]
+        assert not path["complete"]
+        return [[(hop["function"], hop["file"], hop.get("if")) for hop in chain] for chain in path["chains"]]
+
+    # The callbacks in web.c are nearer, but only some builds have them.
+    first = [("main", "src/server.c", None), ("wait_all", "src/wait.c", ["defined(WITH_POLL)"]), ("some", "src/wait.c", None),
+             ("each", "src/wait.c", None), ("read_one", "lib/read.c", None), ("handle", "src/handle.c", None)]
+    found = chains("login")
+    assert found[0] == [*first, ("login", "src/login.c", None)]
+    assert found[1] == [*first, ("again", "src/login.c", None), ("login", "src/login.c", None)]
+    assert [(name, needs) for name, _, needs in found[2]][:1] == [("on_web", ["defined(WITH_WEB)"])]
+    # The client has a handle() of its own, so it never gets to the one of the server, and the other way round.
+    assert not any(hop[1].startswith(("client/", "tests/")) for name in ("login", "handle@src/handle.c") for chain in chains(name) for hop in chain)
+    assert chains("handle@lib/handle.c") == [[("main", "client/client.c", None), ("loop", "lib/loop.c", None),
+                                              ("read_one", "lib/read.c", None), ("handle", "lib/handle.c", None)]]
+    assert {chain[0][1] for chain in chains("read_one")} == {"client/client.c", "src/server.c"}
 
 
 @pytest.mark.parametrize("text", [

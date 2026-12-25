@@ -38,8 +38,6 @@ ROUTES = 3
 KINDS = ("changes", "reads", "all")
 SUFFIXES = tuple(suffix.encode() for suffix in
                  (*source_index.C_FILES, *source_index.TEXTUAL, *source_index.OTHER_C))
-# Folders of tests. How a test reaches a function says little about the product, so product code goes first.
-TESTS = re.compile(r"(?:^|/)(?:tests?|unit[-_]?tests?|fuzz(?:ing)?)/")
 DATABASES = ("compile_commands.json", "build/compile_commands.json")
 MESSAGES = {
     "INVALID_REQUEST": "Give exactly one of name, function or at. Check the repository ID, full commit ID, kinds, "
@@ -781,20 +779,21 @@ class Answer:
         """How execution gets to each function, from the nearest entry points."""
         out = []
         for name, path in functions:
-            chains, complete = self.index.routes((name, path), ROUTES, skip=TESTS.search)
+            chains, complete = self.index.routes((name, path), ROUTES, skip=source_index.TESTS.search)
             entry = {"function": name, "file": path, "complete": complete, "chains": []}
             if not chains:
                 chains, _ = self.index.routes((name, path), ROUTES)
                 entry["only_from_tests"] = True
             for chain in chains:
                 hops = []
-                for number, ((hop, file), _, _) in enumerate(chain):
+                for number, ((hop, file), _, _, _) in enumerate(chain):
                     step = {"function": hop, "file": file}
                     if number + 1 < len(chain):
-                        _, at, pointer = chain[number + 1]
+                        _, at, pointer, when = chain[number + 1]
                         step["calls_at"] = at
                         if pointer:
                             step["through_pointer"] = True
+                        cut(step, "if", dict.fromkeys(clip(text) for _, _, text in when), 8)
                     hops.append(step)
                 entry["chains"].append(hops)
             out.append(entry)
