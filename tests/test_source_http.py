@@ -414,9 +414,9 @@ say(step=["Matching functions and calls", None, None], of=first)
 sys.stdin.readline()
 time.sleep(0.6)
 not_ready()
-say(rest=True)
+say(left=[])
 sys.stdin.readline()
-say(rest=True)
+say(left=[])
 say(step=["Following the code", None, None], of=first)
 time.sleep(0.6)
 sys.stdin.readline()
@@ -457,6 +457,51 @@ sys.stdin.readline()
     finally:
         tracer.close()
     assert not state.others
+
+
+def test_a_question_that_waits_for_another_project_says_so(projects, monkeypatch):
+    other = dict(TRACE, repository="old")
+    script = f"""
+import json, sys, time
+def say(**message):
+    print(json.dumps(message), flush=True)
+first, other = {source_http._project(TRACE)}, {source_http._project(other)}
+say(step=["Reading the C code", 1, 4], of=first)
+time.sleep(1)
+say(status="error", result=None, error={{"code": "TRACE_NOT_READY", "message": "x"}})
+sys.stdin.readline(), sys.stdin.readline()
+say(status="error", result=None, error={{"code": "TRACE_NOT_READY", "message": "x"}})
+say(left=[other])
+time.sleep(0.3)
+say(step=["Reading the C code", 2, 4], of=other)
+sys.stdin.readline()
+time.sleep(9)
+"""
+    state = source_http.server_state.State("spt-source", "1")
+    tracer = source_http.Tracer(projects[0], state)
+    tracer._command = [sys.executable, "-c", script]
+    try:
+        monkeypatch.setattr(source_http, "TRACE_WAIT", 0.5)
+        assert tracer(TRACE)["error"]["message"].endswith("It is at: Reading the C code: 1 of 4 (25%).")
+        old = tracer._works[source_http._project(TRACE)]
+        request = source_http.server_state.Request(1, source_http.server_state.Work("trace_source"))
+        token = source_http.server_state.REQUEST.set(request)
+        monkeypatch.setattr(source_http, "TRACE_WAIT", 0.2)
+        assert tracer(other)["error"]["message"].endswith(f"It is at: {source_http.source_trace.WAITS}.")
+        assert request.work.line().startswith("Waiting for trace_source. It is at: Reading the C code: 1 of 4")
+        source_http.server_state.REQUEST.reset(token)
+        monkeypatch.setattr(source_http, "TRACE_WAIT", 5)
+        assert tracer(other)["error"]["code"] == "TRACE_NOT_READY"
+        # The first project was finished. A new question about it starts anew, with a new time.
+        end = time.monotonic() + 5
+        while source_http._project(TRACE) in tracer._works and time.monotonic() < end:
+            time.sleep(0.01)
+        assert list(tracer._works) == [source_http._project(other)] and state.others == set(tracer._works.values())
+        monkeypatch.setattr(source_http, "TRACE_WAIT", 0.1)
+        tracer(TRACE)
+        assert tracer._works[source_http._project(TRACE)] is not old
+    finally:
+        tracer.close()
 
 
 def test_a_long_trace_says_where_it_is_also_when_nobody_waits(projects, monkeypatch):

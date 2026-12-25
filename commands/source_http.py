@@ -280,15 +280,20 @@ class Tracer:
                             self._begin(project)
                             self._work.at(*reply["step"])
                         continue
-                    if "rest" in reply:
-                        if not self._asked or self._reply:      # else there is a question that it has not seen yet
+                    if "left" in reply:
+                        left = {tuple(project) for project in reply["left"]}
+                        if self._asked and self._reply is None:
+                            left.add(self._asked)       # It may not have seen this question yet.
+                        self._works = {project: work for project, work in self._works.items() if project in left}
+                        if self._work not in self._works.values():
                             self._end()
-                            self._works.clear()
                         continue
-                    if (reply.get("error") or {}).get("code") == "TRACE_NOT_READY":
+                    code = (reply.get("error") or {}).get("code")
+                    if code == "TRACE_NOT_READY":
                         reply = self._not_ready()   # The process goes on with this project now.
                     else:
-                        self._works.pop(self._asked, None)
+                        if code not in QUESTION:
+                            self._works.pop(self._asked, None)
                         self._end()
                     self._reply = reply
                     self._changed.notify_all()
@@ -367,7 +372,10 @@ class Tracer:
         with self._changed:
             if self._asked:
                 if self._work is not None and (request := server_state.REQUEST.get()) is not None:
-                    request.work = self._work
+                    if self._asked == project:
+                        request.work = self._work
+                    else:
+                        request.work.behind(lambda: self._work)
                 # An earlier question took longer than its caller waited. Its answer can be about a commit that is not
                 # checked out any more, so ask again. The project is in memory now.
                 asked, late = self._asked, self._wait(end)
@@ -375,7 +383,11 @@ class Tracer:
                     self._failed.add(asked, late)
                 if late is None:
                     if time.monotonic() - self._since < TRACE_SECONDS:
-                        return self._not_ready()
+                        if asked == project:
+                            return self._not_ready()
+                        reply = _error("TRACE_NOT_READY", source_trace)
+                        reply["error"]["message"] += f" It is at: {source_trace.WAITS}."
+                        return reply
                     self._child.kill()
                     self._child = self._asked = None
                     self._failed.add(asked, _error("TRACE_LIMIT", source_trace))
@@ -430,7 +442,7 @@ def answer_traces(root):
 
     A project that is not read yet goes on between the questions, a little at a time, so that questions about others
     do not wait for it. If it fails then, the next question about it gets that answer. Other lines out say what step
-    the work is at, and that there is none left.
+    the work is at, and which projects are left.
     """
     questions = queues.SimpleQueue()
     unread, failed = OrderedDict(), Failures()      # project -> (question, when it was asked first)
@@ -478,8 +490,8 @@ def answer_traces(root):
                 # It waits for another one to be finished.
                 unread.move_to_end(project, last=False)
                 pause = 1
-            if not unread:
-                write({"rest": True})
+            if project not in unread:
+                write({"left": list(unread)})
             continue
         pause, project = 0, _project(arguments)
         reply = failed.take(project) or answer(arguments, whole)
@@ -489,6 +501,7 @@ def answer_traces(root):
             unread[project] = arguments, since
             while len(unread) > source_trace.MAX_INDEXES:
                 unread.popitem(last=False)
+                write({"left": list(unread)})
         elif code not in QUESTION:
             unread.pop(project, None)
         write(reply)
