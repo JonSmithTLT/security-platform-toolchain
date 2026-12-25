@@ -552,6 +552,9 @@ def check_inputs(work, args, commit):
                for path in sorted((data / name).rglob("*")) if path.is_file()] for name in args.data}}
     noted = work / "inputs.json"
     if not noted.is_file() or not list((work / "done").glob("*.json")):
+        # Nothing of a step that failed may stay, because this run may leave that step out.
+        if (work / "pack").exists():
+            shutil.rmtree(work / "pack")
         write_whole(noted, json.dumps(inputs))
         return
     before = json.loads(noted.read_text(encoding="utf-8"))

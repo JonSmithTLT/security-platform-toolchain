@@ -386,6 +386,16 @@ def test_data_that_was_forgotten_can_be_fetched_and_the_run_repeated(maker, tmp_
     assert maker("--data", "grype-db", given=given) == 1 and "(data)" in capsys.readouterr().err and maker.calls == []
 
 
+def test_a_run_without_the_data_has_nothing_of_an_archive_that_failed(maker):
+    assert maker() == 0
+    files = whole(maker.out / "spt-one")
+    shutil.rmtree(maker.out)
+    broken = maker.out / ".spt-pack-one/pack/data/vulnerability-data.tar.gz.part-000"
+    broken.parent.mkdir(parents=True)
+    broken.write_text("half")
+    assert maker() == 0 and whole(maker.out / "spt-one") == files
+
+
 def test_parts_of_different_packs_do_not_come_together(maker, capsys):
     maker.broken.add("reports")
     assert maker() == 1
