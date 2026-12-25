@@ -145,7 +145,7 @@
         "sequences_not_copied": { "type": "integer", "minimum": 0, "description": "Failing cases whose artifacts lack a part of what the campaign still has of what led to them. index.json says how far back they go." }
       }
     },
-    "planned_seconds": { "type": "integer", "minimum": 1 },
+    "planned_seconds": { "type": "integer", "minimum": 0, "description": "0: no time budget, the campaign runs until it is stopped or no case is left." },
     "max_cases": { "type": "integer", "minimum": 0 },
     "index_start": { "type": "integer", "minimum": 1 },
     "last_case_index": { "type": "integer", "minimum": 0 },

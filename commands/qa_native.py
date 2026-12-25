@@ -85,7 +85,8 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="State directory of an earlier campaign, of another build. Its inputs that this target survives become seeds",
     )
     fuzz.add_argument("--allow-default-seed", action="store_true", help="Write a default seed when corpus is empty")
-    fuzz.add_argument("--timeout", type=int, default=15, help="Campaign duration cap in seconds")
+    fuzz.add_argument("--timeout", type=int, default=qa_tools.NO_LIMIT, metavar="SECONDS",
+                      help="End the campaign after this time (default 0: it runs until you stop it)")
     fuzz.add_argument("--max-runs", type=int, default=None, help="Optional maximum executions cap")
     fuzz.add_argument("--state-dir", type=Path, default=None, help="Writable directory for persistent campaign state")
     fuzz.add_argument("--resume", action="store_true", help="Resume from existing --state-dir checkpoint")
@@ -120,7 +121,7 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--target-arg", dest="target_args", action="append", default=[], metavar="ARG", help=TARGET_ARG_HELP,
     )
     replay.add_argument("--cases", type=Path, required=True, help="Directory of regression input files")
-    replay.add_argument("--timeout", type=int, default=15, help="Per-case timeout in seconds")
+    replay.add_argument("--timeout", type=int, default=15, help="How many seconds each input may take (default 15)")
     replay.add_argument("--valgrind", action="store_true", help="Run each case under Valgrind")
     replay.add_argument(
         "--baseline", type=Path, default=None,
@@ -138,7 +139,8 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     fix.add_argument(
         "--target-arg", dest="target_args", action="append", default=[], metavar="ARG", help=TARGET_ARG_HELP,
     )
-    fix.add_argument("--timeout", type=int, default=120)
+    fix.add_argument("--timeout", type=int, default=qa_tools.NO_LIMIT, metavar="SECONDS",
+                     help="End minimise after this time (default 0: it runs to its end)")
     fix.add_argument("--workspace", type=Path, default=None)
     fix.add_argument("--artifacts-dir", type=Path, default=None)
 
@@ -478,6 +480,7 @@ def _run_job(args: argparse.Namespace) -> int:
                             report_dir=report_dir,
                             log_stream=log_stream,
                             progress=qa_tools.Progress(),
+                            cancel_event=cancel_event,
                         )
                     report["fixtures"] = {
                         k: summary[k]
@@ -500,6 +503,8 @@ def _run_job(args: argparse.Namespace) -> int:
                 report.update(status="error", exit_code=2, error_code=exc.code, message=str(exc))
             except qa_tools.QAToolError as exc:
                 report.update(status="error", exit_code=1, error_code=exc.code, message=str(exc))
+                if exc.code == "CANCELLED":
+                    report["cancelled"] = True
                 if findings:
                     # For example every input of an earlier campaign crashes the new build. A fault in this must not
                     # cost the job its report.

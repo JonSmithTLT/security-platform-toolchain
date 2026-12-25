@@ -403,7 +403,13 @@ def _records_of(out: Path, finding: dict, name: str) -> list[dict]:
     require(evidence["file"] and hashlib.sha256(copy.read_bytes()).hexdigest() == evidence["file_sha256"],
             f"{name}: the evidence file does not match its SHA-256: {evidence}")
     first, last = evidence["records"]
-    case = [item for item in _read_spr(copy) if first <= item["seq"] <= last]
+    records: dict[int, dict] = {}
+    for item in _read_spr(copy):
+        # A target can die between two cases. The end then refers to the case before the failing one and to all that
+        # followed, so the failing case is in the file twice, with the same records.
+        if first <= item["seq"] <= last:
+            require(records.setdefault(item["seq"], item) == item, f"{name}: two records {item['seq']}: {evidence}")
+    case = [records[seq] for seq in sorted(records)]
     require([item["seq"] for item in case] == list(range(first, last + 1)), f"{name}: records are missing: {evidence}")
     index = json.loads((base / "raw/segments/index.json").read_bytes())
     for entry in index["files"]:
@@ -2319,8 +2325,9 @@ def _state_checks(jobs: _TargetJobs) -> None:
 
 def _memory_checks(jobs: _TargetJobs) -> None:
     """One message that makes the target take a lot of memory, and growth that is no finding."""
-    reserve = jobs.campaign("reserve", [["PING"] * 20 + ["RESERVE"] + ["PING"] * 20, ["PONG"] * 5])
-    fill = jobs.campaign("fill", [["PING"] * 20 + ["FILL"] + ["PING"] * 20 + ["FILL", "PING"]])
+    # Without a pause, a busy machine runs ten cases between two readings of the memory, and SPT then names all ten.
+    reserve = jobs.campaign("reserve", [["PING"] * 20 + ["RESERVE"] + ["PING"] * 20, ["PONG"] * 5], pause=0.02)
+    fill = jobs.campaign("fill", [["PING"] * 20 + ["FILL"] + ["PING"] * 20 + ["FILL", "PING"]], pause=0.02)
     running = {
         "reserve": jobs.start("protocol-target-memory-reserve", reserve),
         "fill": jobs.start("protocol-target-memory-fill", fill),

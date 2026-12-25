@@ -68,9 +68,8 @@ RECORD_PLAN_NAME = "record-plan.json"
 # the way a campaign's messages are built: a resume with other numbers must be refused.
 CASE_NUMBERING = 1
 
-# Limits. A job may run for a weekend; --max-cases 0 means no case limit, only the time budget.
+# Limits. --max-cases 0 means no case limit, and --timeout 0 no end.
 MAX_CASES_LIMIT = 1_000_000_000
-TIMEOUT_LIMIT_SECONDS = 72 * 3600
 DEFAULT_LOG_MAX_BYTES = 16 * 1024 * 1024
 LOG_MAX_BYTES_RANGE = (64 * 1024, 1024 * 1024 * 1024)
 MAX_FAILING_IDS = 1000
@@ -82,6 +81,8 @@ SESSION_STOP_GRACE_SECONDS = 10.0
 # It stays below the 5-second grace qa_tools.run_managed gives a cancelled child.
 STOP_FORCE_SECONDS = 3.0
 PROGRESS_INTERVAL_SECONDS = 1.0
+# A target that SPT can't start again gets this long to come back. A campaign without an end would wait forever.
+TARGET_WAIT_SECONDS = 600
 # A stop this close to the end of the time budget is that of the budget: the session starts a little after it.
 BUDGET_END_SECONDS = 2.0
 # boofuzz's own words, logged as info, each time it cannot connect to the target and retries.
@@ -256,10 +257,18 @@ def _db_counts(db_path: Path, index_start: int, protocol: str, campaign: Path, k
     cases, failures, failing_ids = _inspect_boofuzz_db(db_path)
     groups = qa_protocol_findings.FailureGroups(protocol, qa_protocol_findings.check_literals(campaign), known)
     failing_cases = _failures_from_db(db_path, groups) if failures else []
+    last_case_index = index_start + cases - 1
+    # With --db-pass-cases the DB lacks most passing cases. The session's progress file counts all, about once a second.
+    try:
+        progress = json.loads(db_path.with_name(PROGRESS_NAME).read_text(encoding="utf-8"))
+        cases, last_case_index = (max(cases, int(progress["test_case_count"])),
+                                  max(last_case_index, int(progress["last_case_index"])))
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
     return {
         "test_case_count": cases,
         "failure_count": failures,
-        "last_case_index": index_start + cases - 1,
+        "last_case_index": last_case_index,
         "failing_case_ids": failing_ids[:MAX_FAILING_IDS],
         "failing_cases": failing_cases,
         "failure_groups": qa_protocol_findings.checked_groups(groups.export(), failures),
@@ -503,6 +512,9 @@ class _CaseTracker:
         self.last_sent: tuple[int, str] | None = None
         self.current_connect_retries = 0
         self.connect_retries = 0
+        self.refused_since = 0.0
+        # Whether the session ended because the target did not come back.
+        self.gave_up = False
         self.case_open = False
         self.in_sleep_step = False
         # Set when a forced stop interrupted the case in flight; that case then does not count.
@@ -596,6 +608,7 @@ class _CaseTracker:
             self._progress_path,
             {"test_case_count": self.cases, "failure_count": self.failures, "case_index": self.current_index,
              "last_case_index": max(0, self._done_index),
+             "target_unreachable": self.watch is None and self.target_unreachable,
              "changing": [field[: self.NAME_CHARS] for field in qa_protocol_findings.parse_case_name(self.current_name)[1][:20]],
              **(self.store.progress() if self.store is not None else {}),
              **({"cases_skipped": self.watch.cases_skipped} if self.watch is not None else {})},
@@ -630,6 +643,13 @@ class _CaseTracker:
             self.connect_retries += 1
             self.current_connect_retries += 1
             self._stop_for_the_store()
+            now = time.monotonic()
+            if self.current_connect_retries == 1:
+                self.refused_since = now
+            elif self.watch is None and now - self.refused_since >= TARGET_WAIT_SECONDS and self.session is not None:
+                self.gave_up = True
+                _request_session_stop(self.session, self.index_start)
+            self.write_progress()
 
     def log_pass(self, description: Any = "") -> None:
         return
@@ -1111,7 +1131,7 @@ def run_session_child(args: argparse.Namespace) -> int:
                 if tracker.watch is not None:
                     tracker.watch.normal = lambda: _normal_messages(session, boofuzz)
                     try:
-                        tracker.watch.begin(_normal_messages(session, boofuzz), qa_protocol_state.NORMAL_SHARE * args.timeout)
+                        tracker.watch.begin(_normal_messages(session, boofuzz), qa_protocol_state.NORMAL_SHARE * qa_tools.seconds_allowed(args.timeout))
                     except qa_tools.QAToolError as exc:
                         raise CampaignError(exc.code, str(exc)) from exc
                 print(f"--- fuzzing from case {index_start} to {index_end or 'the end'} ---", flush=True)
@@ -1153,7 +1173,7 @@ def run_session_child(args: argparse.Namespace) -> int:
             tracker.watch.finish(True)
         # A watch knows more.
         if tracker is not None and (tracker.target_unreachable or lost["connection"]
-                                    or (tracker.watch is None and _target_gone(connection, stopped_after, args.timeout))):
+                                    or (tracker.watch is None and _target_gone(connection, stopped_after, qa_tools.seconds_allowed(args.timeout)))):
             tracker.lose_target()
         if store is not None:
             store.finish()
@@ -1174,6 +1194,7 @@ def run_session_child(args: argparse.Namespace) -> int:
                 last_case_index=last_index,
                 connect_retries=tracker.connect_retries,
                 target_unreachable=tracker.target_lost is not None,
+                gave_up_on_target=tracker.gave_up,
             )
             last_case = tracker.target_lost["last_case"] if tracker.target_lost is not None else None
             if last_case is not None:
@@ -1202,6 +1223,7 @@ def run_session_child(args: argparse.Namespace) -> int:
             summary["status"] == "ok"
             and not stop["requested"]
             and not lost["connection"]
+            and not (tracker is not None and tracker.gave_up)
             and not (store is not None and store.stop)
             and (index_end is None or reached < index_end)
         )
@@ -1277,13 +1299,13 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     run.add_argument("--target-script", type=Path, default=None, help="Optional Python target script to spawn")
     run.add_argument("--campaign", type=Path, default=None,
                      help=f"Campaign script that defines {CAMPAIGN_HOOK}(session, ctx)")
-    run.add_argument("--max-cases", type=int, default=8,
-                     help=f"Maximum test cases to run (0: no case limit, run to the time budget; at most {MAX_CASES_LIMIT})")
-    run.add_argument("--timeout", type=int, default=45,
-                     help=f"Time budget of the campaign in seconds (at most {TIMEOUT_LIMIT_SECONDS}); "
-                     "reaching it ends the campaign normally")
-    run.add_argument("--db-pass-cases", type=int, default=0,
-                     help="Keep only this many passing cases before each failure in the boofuzz DB (0 keeps all)")
+    run.add_argument("--max-cases", type=int, default=0,
+                     help=f"End the campaign after this many test cases (default 0: no such limit; at most {MAX_CASES_LIMIT})")
+    run.add_argument("--timeout", type=int, default=qa_tools.NO_LIMIT, metavar="SECONDS",
+                     help="End the campaign after this time (default 0: it runs until you stop it or no case is left)")
+    run.add_argument("--db-pass-cases", type=int, default=100,
+                     help="Keep only this many passing cases before each failure in the boofuzz DB "
+                     "(default 100; 0 keeps all, which can take 20 GB a day)")
     run.add_argument("--log-max-bytes", type=int, default=DEFAULT_LOG_MAX_BYTES,
                      help="Cap on the campaign's own log (raw/boofuzz.log), in characters")
     run.add_argument("--transport", choices=TRANSPORTS, default="tcp",
@@ -1317,7 +1339,7 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                         help="How long a target gets after the last message to show a late effect (default 5)")
     replay.add_argument("--pace", choices=["fast", "recorded"], default="fast",
                         help="fast: send each message as soon as the last answer came. recorded: keep the campaign's pauses")
-    replay.add_argument("--timeout", type=int, default=600, help="Time budget in seconds (default 600). Findings after it are not_run")
+    replay.add_argument("--timeout", type=int, default=600, help="Time budget in seconds (default 600, 0: no limit). Findings after it are not_run")
     replay.add_argument("--heartbeat-interval", type=float, default=5.0, help="Heartbeat write interval in seconds")
     replay.add_argument("--port", type=int, required=True, help=argparse.SUPPRESS)
     replay.add_argument("--protocol", required=True, help=argparse.SUPPRESS)
@@ -1341,7 +1363,7 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     child.add_argument("--mode", default="fault")
     child.add_argument("--out", type=Path, required=True)
     child.add_argument("--index-start", type=int, default=1)
-    child.add_argument("--max-cases", type=int, default=8)
+    child.add_argument("--max-cases", type=int, default=0)
     child.add_argument("--db-pass-cases", type=int, default=0)
     child.add_argument("--log-max-bytes", type=int, default=DEFAULT_LOG_MAX_BYTES)
     child.add_argument("--allow-non-loopback", action="store_true")
@@ -1349,7 +1371,7 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     child.add_argument("--record-plan", type=Path, default=None)
     child.add_argument("--parent-pid", type=int, default=0)
     child.add_argument("--target-container", type=Path, default=None)
-    child.add_argument("--timeout", type=int, default=45, help="The time budget of the campaign. The session does not end itself")
+    child.add_argument("--timeout", type=int, default=qa_tools.NO_LIMIT, help="The time budget of the campaign. The session does not end itself")
     child.add_argument("--boundary-first", choices=["on", "off"], default="on")
 
     records = subparsers.add_parser("records", help="List the traffic records of one .spr file as JSON lines",
@@ -1381,7 +1403,7 @@ def _doctor_info() -> dict[str, Any]:
         "pip_count": len(PIP_LIST.read_text(encoding="utf-8", errors="replace").splitlines()) if PIP_LIST.is_file() else 0,
         "builtin_examples": BUILTIN_PROTOCOL_EXAMPLES.is_dir(),
         "campaign_hook": CAMPAIGN_HOOK,
-        "limits": {"max_cases": MAX_CASES_LIMIT, "timeout_seconds": TIMEOUT_LIMIT_SECONDS},
+        "limits": {"max_cases": MAX_CASES_LIMIT, "timeout_seconds": qa_tools.NO_LIMIT},
         "lifecycle": {
             "graceful_sigterm": True,
             "state_resume": True,
@@ -1445,8 +1467,7 @@ def _validate_run_args(args: argparse.Namespace) -> None:
                                        f"at the port that --port names, and it cannot capture packets. Leave out: {', '.join(refused)}")
     if args.max_cases < 0 or args.max_cases > MAX_CASES_LIMIT:
         raise qa_tools.QAToolError("BAD_MAX_CASES", f"--max-cases must be between 0 (no limit) and {MAX_CASES_LIMIT}")
-    if args.timeout < 1 or args.timeout > TIMEOUT_LIMIT_SECONDS:
-        raise qa_tools.QAToolError("BAD_TIMEOUT", f"--timeout must be between 1 and {TIMEOUT_LIMIT_SECONDS}")
+    qa_tools.check_timeout(args.timeout)
     if args.db_pass_cases < 0:
         raise qa_tools.QAToolError("BAD_DB_PASS_CASES", "--db-pass-cases must be 0 or more")
     low, high = LOG_MAX_BYTES_RANGE
@@ -1504,7 +1525,7 @@ class _JobHeartbeat:
     def start(self, text: str, planned: float) -> None:
         """Tell the person who waits what starts now."""
         if self.writer.progress is not None:
-            self.writer.progress.start(f"{text}. Ctrl+C ends it early and keeps the results.", planned)
+            self.writer.progress.start(text, planned)
 
     def final(self, state: str, cases: int = 0, failures: int = 0, **extra: Any) -> None:
         if self.final_sent:
@@ -1787,9 +1808,10 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
             if not already_exhausted:
                 qa_tools.say(engine_text(
                     _pkg_version("boofuzz"), boundary_first=args.boundary_first == "on", own_container=container is not None))
-                hb.start(f"Fuzzing {args.host}:{port} ({transport.name}) with {campaign_script.name} for "
-                         + qa_tools.clock_text(args.timeout)
-                         + (f" or {args.max_cases:,} test cases" if args.max_cases else ""), args.timeout)
+                hb.start(f"Fuzzing {args.host}:{port} ({transport.name}) with {campaign_script.name} "
+                         + qa_tools.campaign_length_text(
+                             args.timeout, f"{args.max_cases:,} test cases" if args.max_cases else "no case is left" if not args.timeout else "",
+                             state_dir=args.state_dir is not None), args.timeout)
             if not already_exhausted:
                 state.check_room(external=target_script is None and container is None)
                 if state.active:
@@ -1805,7 +1827,7 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
             if target_script is not None and not already_exhausted:
                 target_env = qa_tools.clean_env(raw_dir)
                 was_open = _port_answers(args.host, port, transport)
-                with target_log.open("wb") as target_fh:
+                with target_log.open("ab") as target_fh:
                     target_proc = subprocess.Popen(
                         [sys.executable, "-I", "-B", str(target_script), "--host", args.host, "--port", str(port)],
                         stdin=subprocess.DEVNULL,
@@ -1857,9 +1879,10 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
             db_path = boofuzz_out / DB_NAME
             progress_path = boofuzz_out / PROGRESS_NAME
             before = (0.0, 0)  # the time and the cases of the line before
+            warned = False
 
             def _proto_hb(elapsed: float) -> None:
-                nonlocal before
+                nonlocal before, warned
                 c_count, f_count = 0, 0
                 extra: dict[str, Any] = {}
                 if progress_path.is_file() and not progress_path.is_symlink():
@@ -1869,6 +1892,11 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
                         f_count = int(progress.get("failure_count", 0))
                         extra = {name: int(progress[name]) for name in (
                             "last_case_index", "segment", "record_bytes", "records_dropped", "cases_skipped") if name in progress}
+                        gone = progress.get("target_unreachable") is True
+                        if gone and not warned:
+                            qa_tools.say("The target accepts no connection any more. If it is not back in "
+                                         f"{TARGET_WAIT_SECONDS // 60} minutes, the job ends and keeps its results.", sys.stderr)
+                        warned = gone
                         if isinstance(progress.get("changing"), list):
                             extra["changing"] = [str(field) for field in progress["changing"]]
                     except (ValueError, OSError):
@@ -1925,7 +1953,7 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
                 hb.emit("running")
                 print(
                     f"--- run boofuzz ({args.protocol} {transport.name} {args.host}:{port}, resumed={resumed}, "
-                    f"index_start={index_start}, max_cases={args.max_cases or 'none'}, budget={args.timeout}s) ---",
+                    f"index_start={index_start}, max_cases={args.max_cases or 'none'}, budget={f'{args.timeout}s' if args.timeout else 'none'}) ---",
                     file=log_stream,
                     flush=True,
                 )
@@ -1933,12 +1961,13 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
                     campaign_cmd,
                     cwd=boofuzz_out,
                     env=qa_tools.clean_env(raw_dir),
-                    timeout=args.timeout,
+                    timeout=qa_tools.seconds_allowed(args.timeout),
                     stdout_path=boofuzz_log,
                     cancel_event=cancel_event,
                     heartbeat_cb=heartbeat.guard(_proto_hb) if heartbeat.active else None,
                     heartbeat_interval=args.heartbeat_interval,
                     stop_grace_seconds=SESSION_STOP_GRACE_SECONDS,
+                    trim_logs=(target_log,),
                     pass_fds=(state.lock_fd,) if state.lock_fd is not None else (),
                 )
                 qa_tools.echo_bounded(boofuzz_log, log_stream)
@@ -2125,8 +2154,8 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
                     f"- Engine: boofuzz {campaign_record['boofuzz_version']}, run by SPT",
                     f"- Campaign script: {campaign_script.name} (sha256 {script_sha256})",
                     f"- Stop reason: {stop_reason}" + (" (time budget reached)" if budget_reached else ""),
-                    *([f"- **Stopped early:** by Ctrl+C or a stop signal, after {duration} of {args.timeout} s"] if cancelled else []),
-                    f"- Duration: {duration}s of {args.timeout}s",
+                    *([qa_tools.stopped_text(duration, args.timeout)] if cancelled else []),
+                    f"- Duration: {duration}s" + (f" of {args.timeout}s" if args.timeout else ""),
                     *([f"- Resumed: at case {index_start}, up to case {last_case_index}"] if resumed else []),
                     f"- Test cases: {test_case_count:,}"
                     + (f" ({qa_tools.rate_text(test_case_count / campaign_record['fuzzing_seconds'])} per second)"
@@ -2170,6 +2199,9 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
                 notes.append(f"{cases_skipped} cases skipped, because a value in them kept hanging the target (see given_up)")
             if target_unreachable:
                 notes.append("target unreachable at the end: it stopped accepting connections")
+            if summary_data.get("gave_up_on_target"):
+                notes.append(f"the job ended because the target did not come back in {TARGET_WAIT_SECONDS // 60} minutes: "
+                             "start it again and go on with --resume")
             if container is not None:
                 notes.append(f"target container: {container.sentence()}")
             notes += qa_protocol_state.notes(state_checks) + qa_protocol_memory.notes(target_memory)
