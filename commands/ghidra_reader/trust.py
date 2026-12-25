@@ -193,9 +193,16 @@ def _is_switch(lines: list[dict], places: set[int]) -> bool:
 
 
 def has_table_jump(record: dict) -> bool:
-    """Whether a jump can come from a table, of a switch or of functions. Nobody can tell which, so it stays a doubt."""
-    lines = record["disassembly"]
-    return any(_JUMP.match(line["text"]) and any(_INDEXED.search(near["text"]) for near in lines[max(0, number - 7):number + 1])
+    """Whether a jump that Ghidra could not follow can come from a table, of a switch or of functions.
+
+    Nobody can tell which, so it stays a doubt, as does a warning that names no place. "Treating indirect jump as call" only
+    follows another one.
+    """
+    lines, starts = record["disassembly"], next(starts for reason, starts in _WARNINGS if reason == "lost_jump")
+    places = [_numbers(warning) for warning in _split(record["decompiled"]["c"], record["comments"]["listing"])[1]
+              if warning.startswith(starts) and not warning.startswith("Treating indirect jump")]
+    named = {place for found in places for place in found}
+    return not all(places) or any(_number(line["address"]) in named and _JUMP.match(line["text"]) and any(_INDEXED.search(near["text"]) for near in lines[max(0, number - 7):number + 1])
                for number, line in enumerate(lines))
 
 
@@ -292,7 +299,7 @@ def told(record: dict, found: dict | None = None, *, notes: bool = False) -> dic
         share += f" The functions at {', '.join(held[:10])}{' and others' if len(held) > 10 else ''} have no record of their own."
     if found.get("behind_calls"):
         share += (f" Ghidra did not read {found['behind_calls']:,} bytes after calls that seem never to return"
-                  + (f", from {found['behind_from']} on" if found.get("behind_from") else "") + ". "
+                  + (f", the first at {found['behind_from']}" if found.get("behind_from") else "") + ". "
                   "They probably never run, but nobody can prove it.")
     usable = [name for name in OTHERS if record.get(name)]
     return {"grade": found["grade"], "reasons": list(found["reasons"]), "text": f"{start}: {said}.{share}", "still_usable": usable,
@@ -312,7 +319,7 @@ def _again(found: dict, reasons: list[str], tried: list[str] | None) -> str:
     if "goes_on_elsewhere" in reasons and found["grade"] == GOOD:
         return f"In Ghidra, disassemble and create a function at {found['goes_to']}."
     if reasons == ["after_no_return"]:
-        return f"If it matters, disassemble from {found['behind_from']} on in Ghidra."
+        return f"If it matters, disassemble what follows such calls in Ghidra, the first at {found['behind_from']}."
     if found.get("missing_from"):
         return f"In Ghidra, disassemble from {found['missing_from']} on and create this function again."
     if found["grade"] == GOOD:
@@ -328,7 +335,7 @@ WHOLE = {
     "cut_after_call": "Ghidra takes a call for one that never returns, and left out all that follows it",
     "listing_cut": "the C seems to have the whole function, but the instructions, calls and strings of its record stop earlier",
     "part_cut": "a part of the function that the compiler moved away ends too early",
-    "goes_on_elsewhere": "it jumps to code that is in no function, so its record lacks what happens there",
+    "goes_on_elsewhere": "it jumps to code that is in no function, so its record lacks the instructions, calls and strings there",
     "after_no_return": "some code after calls was not read",
     "slightly_short": "the function goes on for a few bytes after the place where Ghidra ended it",
     "holds_another": "Ghidra made other functions a part of this one",

@@ -367,10 +367,10 @@ def test_a_damaged_table_of_functions_is_said(tmp_path):
 
 
 def test_large_filling_needs_no_memory():
-    script = ("import resource; from commands.ghidra_reader.export_check import FILLING; "
-              "assert FILLING.fullmatch(b'\\x90' * 12_000_000); print(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)")
-    done = subprocess.run([sys.executable, "-c", script], cwd=ROOT, capture_output=True, text=True, timeout=60, check=True)
-    assert int(done.stdout) < 400 * 1024   # It took 2.8 GB.
+    # Python's own share of the memory is small. ru_maxrss would also count the process that started this one.
+    script = ("import resource; resource.setrlimit(resource.RLIMIT_AS, (600 << 20, 600 << 20)); from commands.ghidra_reader.export_check import FILLING; "
+              "assert FILLING.fullmatch(b'\\x90' * 12_000_000)")
+    subprocess.run([sys.executable, "-c", script], cwd=ROOT, timeout=60, check=True)   # It took 2.8 GB.
 
 
 def test_a_large_place_that_no_function_has_can_be_read(tmp_path):
@@ -843,6 +843,10 @@ def test_a_switch_that_ghidra_could_not_follow_is_told_from_a_call_at_the_end(tm
     table_ = jumps(False)
     table_["disassembly"][50]["text"] = "NOTRACK JMP qword ptr [RAX*0x8 + 0x402010]"
     assert export_check.check(write(tmp_path / "t", [table_, HELPER], WHOLE))["code"]["reasons"] == {"lost_jump": 1}
+    # Ghidra followed a switch, and only the jump at the end is unknown to it.
+    both = jumps(False)
+    both["disassembly"][20]["text"] = "JMP qword ptr [RAX*0x8 + 0x402010]"
+    assert export_check.check(write(tmp_path / "u", [both, HELPER], WHOLE))["verdict"] == "nothing_found"
     report = export_check.check(write(tmp_path / "b", [jumps(True), HELPER], WHOLE))
     assert "lost_switch" in report["code"]["reasons"] and report["verdict"] == "doubts"
     # The table gives the function more code, which another record has. So the jump can lead there.
@@ -876,7 +880,7 @@ def test_the_evidence_names_code_that_was_not_read_after_a_call(tmp_path):
     hit = next(hit for hit in search_index.search(tmp_path / "i", "work")["hits"] if hit["name"] == "work")
     told = search_index.evidence(tmp_path / "i", hit["evidence"])["trust"]
     assert "trust" not in hit and told["grade"] == "good" and "did not read 40 bytes" in told["text"]
-    assert "from 0010103c on" in told["text"] and "0010103c" in told["try_again"]
+    assert "the first at 0010103c" in told["text"] and "0010103c" in told["try_again"]
 
 
 def test_code_that_an_exception_can_enter_is_not_excused(tmp_path, monkeypatch):

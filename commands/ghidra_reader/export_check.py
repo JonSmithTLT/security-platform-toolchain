@@ -457,7 +457,7 @@ class Check:
         if "lost_jump" in judged.reasons:
             entry["own"], entry["table_jump"] = body, trust.has_table_jump(record)
         for line in record["disassembly"]:
-            if (jump := JUMP_TO.match(line["text"])) and not body.holds(to := int(jump[1], 16)):
+            if self.language.startswith("x86:") and (jump := JUMP_TO.match(line["text"])) and not body.holds(to := int(jump[1], 16)):
                 self.jumps_out[to].append(at)
         if record["memory"]["status"] not in ("complete", "external"):
             entry["memory"] = record["memory"]["status"]
@@ -598,7 +598,7 @@ class Check:
         for item in self.absent:
             for start in self.jumps_out.get(int(item["address"], 16), ()):
                 entry = self.functions[start]
-                if "goes_on_elsewhere" not in entry["reasons"]:
+                if "goes_on_elsewhere" not in entry.get("reasons", ("goes_on_elsewhere",)):
                     entry["reasons"].append("goes_on_elsewhere")
                     entry["goes_to"] = item["address"]
         behind = Listed()
