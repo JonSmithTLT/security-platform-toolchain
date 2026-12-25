@@ -274,6 +274,11 @@ def identity(*, program: dict, kinds, function_seconds: float, analysis: bool, a
     }
 
 
+def other_reader(kept: dict, made: dict) -> dict:
+    """What the entry of a run says about its reader, if it is not the one that began the export."""
+    return {} if made == kept["reader"] else {"reader": made}
+
+
 def identity_sha256(value: dict) -> str:
     return hashlib.sha256(canonical(value)).hexdigest()
 
@@ -356,10 +361,25 @@ def _project_saved(output: Path) -> bool:
 
 
 def prepare_resume(output: Path, expected: dict) -> dict:
-    """Refuse a different program or profile, then cut every part back to the checkpoint."""
+    """Refuse a different program or analysis, then cut every part back to the checkpoint.
+
+    The analysis can have taken days, so nothing that it does not depend on makes it useless. A run may have another time limit
+    for each item, or another build of the reader. The identity stays the one of the first run, and `runs` has the others.
+    """
     data = load_checkpoint(output)
-    require(data["identity"] == expected and data["identity_sha256"] == identity_sha256(expected),
-            "CHECKPOINT_MISMATCH", "checkpoint is for a different program, build or export options")
+    kept = data["identity"]
+    require(data["identity_sha256"] == identity_sha256(kept), "INVALID_CHECKPOINT", "the checkpoint is damaged")
+    if data["state"] == "analysis":
+        # Nothing is kept from the first run, so every choice of this one counts.
+        require(kept["program"] == expected["program"], "CHECKPOINT_MISMATCH", "the checkpoint is for another program")
+        data = {**data, "identity": expected}
+    else:
+        cut = data["analysis"] is not None and data["analysis"]["timed_out"]
+        others = [text for key, text in (("program", "program"), ("ghidra", "Ghidra version"), ("kinds", "--kinds"),
+                                         ("analysis", "--no-analysis"), ("analysis_seconds", "--analysis-timeout"))
+                  if kept[key] != expected[key] and (key != "analysis_seconds" or cut)]
+        require(not others, "CHECKPOINT_MISMATCH", f"the export was started with another {', '.join(others)}. Resume it with the "
+                                                   "same, or start a new export, which repeats the analysis")
     # Analysis may run again only while no record exists. After that every run reads the saved one.
     require(data["state"] in ("analysis", "complete") or _project_saved(output), "INVALID_CHECKPOINT",
             "the saved analysis is missing; start a new export")
@@ -755,7 +775,8 @@ def summary(result: dict) -> str:
             more = len(manifest[key]) - len(names)
             lines.append(f"{text}: {', '.join(names)}" + (f" and {more:,} more." if more else "."))
     if again := manifest["runs"][-1].get("gaps"):
-        late = f", and {again['timed_out']:,} ran out of time" if again["timed_out"] else ""
+        late = f". Out of time: {again['timed_out']:,}" if again["timed_out"] else ""
+        late += f". Out of memory: {again['out_of_memory']:,}" if again["out_of_memory"] else ""
         lines.append(f"Exported again: {again['items']:,}. Better now: {again['filled']:,}{late}.")
     if result["decompile_errors"]:
         lines.append(f"Functions without decompiled C: {result['decompile_errors']:,}. Their instructions are in the export.")
@@ -777,8 +798,8 @@ def summary(result: dict) -> str:
                   *("  " + escape(line) for line in command), "", note,
                   "For this the analyzed program stays in project/. Delete that folder if you don't want it.", ""]
     elif (output / "project").exists():
-        lines.append("What is missing failed again with raised limits, so another try would end the same way. The analyzed "
-                     "program is still in project/. Delete that folder if you don't need it.")
+        lines.append("Another try would not help: what is missing failed again with raised limits, or has had the most time and "
+                     "memory there is. The analyzed program is still in project/. Delete that folder if you don't need it.")
     lines.append(f"The export is in {escape(str(output))}. Its manifest.json has these numbers, every item that failed and the checksums.")
     return "\n".join(lines)
 
@@ -872,7 +893,7 @@ def _checked(pool, width: int, kind: str, chunks):
 
 
 def finalize(output: Path, *, expected: dict, options: dict, program: dict, beat=None,
-             beat_seconds: float = 30) -> dict:
+             beat_seconds: float = 30, cores: int | None = None) -> dict:
     """Check every part against the checkpoint and the record schema, then write the manifest."""
     data = load_checkpoint(output)
     require(data["identity"] == expected, "CHECKPOINT_MISMATCH", "checkpoint is for a different export")
@@ -928,7 +949,7 @@ def finalize(output: Path, *, expected: dict, options: dict, program: dict, beat
         require(checksum.hexdigest() == part["sha256"] and number == part["records"],
                 "INVALID_EXPORT", "a part differs from the checkpoint")
 
-    width = options.get("cores") or 1
+    width = cores or options.get("cores") or 1
     helpers = _helpers(width, sum(part["bytes"] for part in data["parts"]))
     try:
         for part in data["parts"]:
@@ -1421,13 +1442,14 @@ def _run_locked(args, *, root: Path, target: Path | None, settings, output: Path
                 options: dict, program: dict, watch: Watch, fresh: bool, context: dict) -> dict:
     data = load_checkpoint(output) if fresh else prepare_resume(output, expected)
     context["started"] = True
+    made, expected = expected["reader"], data["identity"]
     if data["state"] == "complete":
         # Stopped after the last checkpoint but before the manifest: only finish.
         return _finish(output, args, expected=expected, options=options, program=program, watch=watch)
     runs = data["runs"]
     if not fresh:
         runs = runs + [{"started": watch.run_started, "options": options, "resumed_from": dict(data["next"]),
-                        "analysis": None}]
+                        "analysis": None, **other_reader(expected, made)}]
     sequence = data["sequence"]
     analysis = data["analysis"]
     with suppress(FileNotFoundError):
@@ -1482,18 +1504,10 @@ def _run_locked(args, *, root: Path, target: Path | None, settings, output: Path
     if state == "stopped":
         raise ExportError("TIME_LIMIT", f"the run reached --timeout ({span(args.total_seconds)}); every "
                                         "record is kept; rerun with --resume to continue")
-    # A killed Ghidra, or one without enough memory or disk space, says nothing about the saved program. Its analysis can have
-    # taken days, so keep it.
-    interrupted = (code < 0 or code > 128 or _out_of_memory(log, offset) or full_disk(log, offset, (output, root))
-                   or full_disk(log, offset, (output,), logged=False))
-    if state is None and not interrupted and load_checkpoint(output)["state"] == "analyzed":
-        # The script never started, so the saved program may be missing or unreadable. No record
-        # exists yet, so the next resume may safely import and analyze again.
-        runs = [{**entry, "analysis": None} for entry in runs]
-        write_early_checkpoint(output, expected=expected, kinds=kinds, state="analysis", sequence=sequence + 1,
-                               runs=runs, analysis=None)
-        raise _failed("Ghidra could not open the saved analysis; see logs/analyzeHeadless.log, then resume to "
-                      "analyze again", code, log, offset, args.heap_mb, (output, root))
+    if state is None and load_checkpoint(output)["state"] == "analyzed":
+        # The analysis can have taken days, and Ghidra has many reasons not to start. So only a person gives it up.
+        raise _failed("Ghidra could not open the saved analysis, which is kept; see logs/analyzeHeadless.log, then resume. If "
+                      "that ends the same way, start a new export", code, log, offset, args.heap_mb, (output, root))
     raise _failed("Ghidra did not finish the export; see logs/analyzeHeadless.log, then resume", code, log, offset,
                   args.heap_mb, (output, root))
 
@@ -1520,7 +1534,7 @@ def _finish(output: Path, args, *, expected: dict, options: dict, program: dict,
     try:
         beat({"checked": 0, "records": None})
         result = finalize(output, expected=expected, options=options, program=program, beat=beat,
-                          beat_seconds=beat_seconds(args))
+                          beat_seconds=beat_seconds(args), cores=args.plan.cores)
         watch.beat("finished")
         return result
     except _Stop:

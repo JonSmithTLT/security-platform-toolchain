@@ -224,7 +224,7 @@ if ! "${verbose_run[@]}" "$image" export-verbose --output /artifacts/slow --fill
     verbose_failed verbose-filled slow
 fi
 jq -e '.result.timeouts == 0 and .result.fill_gaps == null' "$work/verbose-filled.json"
-jq -e '.runs[-1].gaps == {items: 1, filled: 1, timed_out: 0}' "$work/verbose/slow/manifest.json"
+jq -e '.runs[-1].gaps == {items: 1, filled: 1, timed_out: 0, out_of_memory: 0, limit_seconds: 120}' "$work/verbose/slow/manifest.json"
 [[ ! -e $work/verbose/slow/project && ! -e $work/verbose/slow/gaps ]]
 diff -r "$work/verbose/functions/records" "$work/verbose/slow/records"
 

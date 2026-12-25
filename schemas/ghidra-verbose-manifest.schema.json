@@ -176,14 +176,15 @@
         "analysis": {"description": "saved: a server program, exported as it was saved.",
                      "enum": ["enabled", "disabled", "saved"]},
         "analysis_seconds": {"description": "0: no limit.", "type": ["integer", "null"], "minimum": 0},
-        "reader": {
-          "type": "object",
-          "required": ["version", "candidate", "build_sha256"],
-          "properties": {"version": {"type": "string"}, "candidate": {"type": "string", "minLength": 1},
-                         "build_sha256": {"$ref": "#/definitions/sha256"}}
-        },
+        "reader": {"$ref": "#/definitions/reader"},
         "ghidra": {"type": "string"}
       }
+    },
+    "reader": {
+      "type": "object",
+      "required": ["version", "candidate", "build_sha256"],
+      "properties": {"version": {"type": "string"}, "candidate": {"type": "string", "minLength": 1},
+                     "build_sha256": {"$ref": "#/definitions/sha256"}}
     },
     "part": {
       "type": "object",
@@ -205,14 +206,20 @@
         "properties": {
           "started": {"type": "string"},
           "options": {"type": ["object", "null"]},
+          "reader": {
+            "description": "Only on a run with another build of the reader than the one that began the export.",
+            "allOf": [{"$ref": "#/definitions/reader"}]
+          },
           "gaps": {
-            "description": "Only on a run with --fill-gaps: how many items it exported again, how many of them are better now, and how many ran out of time again.",
+            "description": "Only on a run with --fill-gaps: how many items it exported again, how many of them are better now, how many ran out of time or of memory again, and the longest limit that one of them had.",
             "type": "object",
-            "required": ["items", "filled", "timed_out"],
+            "required": ["items", "filled", "timed_out", "out_of_memory", "limit_seconds"],
             "properties": {
               "items": {"type": "integer", "minimum": 0},
               "filled": {"type": "integer", "minimum": 0},
-              "timed_out": {"type": "integer", "minimum": 0}
+              "timed_out": {"type": "integer", "minimum": 0},
+              "out_of_memory": {"type": "integer", "minimum": 0},
+              "limit_seconds": {"type": "number", "exclusiveMinimum": 0}
             }
           },
           "analysis": {

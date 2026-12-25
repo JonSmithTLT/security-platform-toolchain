@@ -538,11 +538,17 @@ export from the beginning.
   "$image" export-verbose /sample/temperature --output /artifacts/temperature --resume
 ```
 
+A resume can have another `--function-timeout`. The new limit holds for what is
+still to come. A function that ran out of time before stays listed, and you
+[fill that gap](#fill-the-gaps-of-an-export) at the end. The image can be a newer
+one, as long as it has the same Ghidra. The manifest's `runs` then name the `reader` of
+the later run.
+
 Before it changes anything, the reader checks that the checkpoint has
-the same format version, program SHA-256 and size, kinds, item time
-limit, analysis mode and time limit, reader version and build, and
+the same format version, program SHA-256 and size, kinds, analysis mode and
 Ghidra version. For a server program it checks the source instead of the
-SHA-256 and size. Any difference gives `CHECKPOINT_MISMATCH`, so a resume
+SHA-256 and size. If the analysis was cut, its time limit must be the same too.
+Any difference gives `CHECKPOINT_MISMATCH`, so a resume
 never mixes two programs or two format versions. It then checks the
 digest of every part up to its checkpointed size. A changed part gives
 `INVALID_CHECKPOINT`.
@@ -556,16 +562,14 @@ The first run imports and analyzes the binary and saves the result in
 `project/`. Every later run opens that saved program read-only and does
 not analyze again, so all records of one export come from one analysis,
 even a cut one. A stop during import and analysis leaves no records;
-the resume deletes the partial project and analyzes again. The same
-happens if Ghidra cannot open the saved program before the first item.
-If Ghidra is killed or runs out of memory there, the analysis stays.
+the resume deletes the partial project and analyzes again. Once the analysis is
+saved, no resume repeats it. If Ghidra can never open it, start a new export.
 Once records exist, a resume without the saved project gives
 `INVALID_CHECKPOINT`.
 As a further check, the script compares the list of items, with each
 function's signature and body ranges, against the checkpoint. A
 difference stops the resume with `CHECKPOINT_MISMATCH` before any record
-is written. The time budget starts again with each run, but the
-per-item limit is part of the identity and cannot change.
+is written. The time budget starts again with each run.
 
 ## Fill the gaps of an export
 
@@ -589,28 +593,28 @@ into the export. It needs neither the program nor the server:
   size of the result from 50 MiB to 1 GiB. Such a function can take very long.
 - All other records stay as they are, byte for byte. The files in `derived/`
   and the manifest are made again. The manifest's last entry in `runs` has
-  `gaps`, with how many `items` it tried, how many it `filled` and how many
-  `timed_out` again.
+  `gaps`: how many `items` it tried, how many it `filled`, how many
+  `timed_out` or were `out_of_memory` again, and their longest `limit_seconds`.
 - What fails again stays listed, and the end has the next command. A
   function that had everything but its C keeps that record, and so does one that
-  ran out of time under a longer limit. If all of them failed again although time and
-  memory were enough, there is no next command, because it would end the same way.
+  ran out of time under a longer limit. There is no next command if it could not help:
+  all of them failed again although time and memory were enough, or had the most there is.
 - **A stop is safe at any time.** The old export stays whole until the new records are
   on the disk. The same command goes on: it keeps the items that were done, up
   to the first one that was not. If the stop came while the records were put in place,
   the manifest can be missing until you run the command again. That run only finishes the
   change and exports nothing, so its `--function-timeout` has no effect.
-- `--timeout` limits the whole run. What is done by then goes into the export, and the
-  rest stays listed.
+- `--timeout` limits the export step, as in any export. What is done by then, up to the
+  first item that is not, goes into the export. The rest stays listed.
 - On the disk it needs room for a second copy of each part that has a missing
-  item, 64 MiB each or a little more.
+  item.
 - Run it as often as you like. Without gaps it says `ALREADY_COMPLETE` and
   changes nothing.
 
 `project/` goes away when no gap is left. If you don't want to fill the gaps,
 delete it yourself. A program finds the arguments of the command in
-`result.fill_gaps`, which is null if there is nothing to fill or another try is of no use. The image must be the one that made the
-export. After it, [index the export](program-search.md) again if you search it.
+`result.fill_gaps`, which is null if there is nothing to fill or another try is of no use.
+The image can be a newer one with the same Ghidra. After it, [index the export](program-search.md) again if you search it.
 
 ## Check a finished export
 
@@ -654,7 +658,7 @@ refuses a checkpoint from another version.
 | `REPOSITORY_NOT_FOUND`, `PATH_NOT_FOUND`, `NOT_A_PROGRAM`, `REVISION_NOT_FOUND` | The server has no such program for this account. `browse` shows the exact names. |
 | `TARGET_EXISTS` | `--output` exists: use `--resume` or a new name. Or `--backend-log` exists: use a new name. |
 | `ALREADY_COMPLETE` | The export has a manifest, so there is nothing to resume. Or it has no gaps to fill. |
-| `CHECKPOINT_MISMATCH` | Another program, build, format version or option. Start a new export. |
+| `CHECKPOINT_MISMATCH` | Another program, Ghidra, format version or option. The message names it. Resume with the same one, or start a new export. |
 | `INVALID_CHECKPOINT` | Missing or changed checkpoint, part or saved analysis. Start a new export. |
 | `TIME_LIMIT` | The message says which [limit](#time-limits) it was, and whether to resume or to start again. |
 | `STOPPED` | The run got a stop signal. Resume. |
