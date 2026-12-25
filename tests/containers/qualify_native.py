@@ -415,7 +415,7 @@ def qualify(engine, image, source, output):
 
     # ── GCC 16 code that the other toolchains in the image cannot parse, and two coverage negatives ──
     for name, files, arguments, status, reason in (
-        ("modern-gcc16", MODERN, ["modern", "--expect-tests", "2", "--with-coverage", "--with-analysis"],
+        ("modern-gcc16", {**MODERN, "spt.toml": "[native]\ncores = 7\n"}, ["modern", "--expect-tests", "2", "--with-coverage", "--with-analysis"],
          "success", "build and tests passed"),
         ("coverage-mixed-compilers", MODERN, ["mixed", "--expect-tests", "2", "--with-coverage"],
          "error", "mixes compiler versions"),
@@ -451,6 +451,7 @@ def qualify(engine, image, source, output):
         verify_artifacts(out, job)
         if name == "modern-gcc16":
             verify_compilers(report, "16", objects=3)
+            require(report["build_jobs"] == 7, "the build uses the number of cores in spt.toml")
             require(report["analysis"]["completeness"] == "complete", "clang-tidy needs the GCC 16 headers")
             covered = json.loads((out / "results/native-ci/raw/coverage.json").read_bytes())["files"]
             require({f["path"]: f["missed_lines"] for f in covered}

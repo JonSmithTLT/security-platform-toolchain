@@ -65,7 +65,7 @@ export has a limit of 14 days, which you can raise to 365.
 | `[protocol-target]` | `qa_protocol_target.py run` | The folder of `--workspace` |
 | `[fixtures]` | `fixtures --mode minimise` of qa-native | The folder at `/workspace` |
 | `[protocol-replay]` | `qa_protocol_target.py replay` | Only the file of `--settings`. The replay command that a campaign prints names it |
-| `[analysis]` | `--with-analysis` and `analyze-source` of [native-rocky8](../images/native-rocky8.md) | The folder at `/workspace` |
+| `[native]` | A preset and `analyze-source` of [native-rocky8](../images/native-rocky8.md) | The folder at `/workspace` |
 | `[ghidra-export]` | `export-verbose` of the [Ghidra reader](../images/ghidra-reader.md) | Next to the program. For a program on a Ghidra Server, next to the export |
 
 `qa_protocol_target.py` runs on your machine and needs Python 3.11 or later to

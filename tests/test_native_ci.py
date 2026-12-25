@@ -170,11 +170,14 @@ def test_the_project_sets_its_own_number_of_build_jobs(tmp_path):
     assert found == {"own": 12, "child": 12, "plain": None, "outside": 7, "serial": 1, "mine": 12, "gone": None}
 
 
-@pytest.mark.parametrize("options, preset, expected, jobs", [
-    ([], {}, ["--parallel", "5"], 5), ([], {"jobs": 12}, ["--parallel", "12"], 12), (["--cores", "3"], {"jobs": 12}, ["--parallel", "3"], 3),
+@pytest.mark.parametrize("options, settings, preset, expected, jobs", [
+    ([], "", {}, ["--parallel", "5"], 5), ([], "", {"jobs": 12}, ["--parallel", "12"], 12),
+    (["--cores", "3"], "", {"jobs": 12}, ["--parallel", "3"], 3), ([], "cores = 2", {"jobs": 12}, ["--parallel", "2"], 2),
+    (["--cores", "3"], "cores = 2", {"jobs": 12}, ["--parallel", "3"], 3), ([], 'cores = "all"', {"jobs": 12}, ["--parallel", "5"], 5),
 ])
-def test_the_build_uses_the_cores_unless_the_preset_says_otherwise(project, monkeypatch, options, preset, expected, jobs):
+def test_the_build_uses_the_cores_unless_the_preset_says_otherwise(project, monkeypatch, options, settings, preset, expected, jobs):
     (runner.WORKSPACE / "CMakePresets.json").write_text(json.dumps({"buildPresets": [{"name": "debug", **preset}]}))
+    (runner.WORKSPACE / "spt.toml").write_text(f"[native]\n{settings}\n")
     monkeypatch.setattr(native_tools, "usable_jobs", lambda wanted: 5 if wanted == "all" else int(wanted))
     seen = []
 

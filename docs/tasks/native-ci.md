@@ -101,7 +101,8 @@ tree, for example `${sourceDir}/build/${presetName}`.
 The build runs as many jobs at once as the `jobs` of your build preset says. If
 the preset has none, it uses each core that the container may use, but no more
 than one for each free GiB of memory. `--cores all`, `--cores half` or
-`--cores NUMBER` comes before both. `build_jobs` in the report has the number.
+`--cores NUMBER` comes before both, as does `cores` in your project's
+[`spt.toml`](settings.md). `build_jobs` in the report has the number.
 Tests run one at a time, unless the test preset sets `jobs` under `execution`:
 tests that share a file or a port fail when they run together.
 

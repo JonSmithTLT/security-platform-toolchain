@@ -28,35 +28,27 @@ SUBCOMMANDS = frozenset({"analyze-source", "collect-coverage", "package-fixture"
 # Build mode ends with this code when it stops before the command (EX_CONFIG in sysexits.h). Build tools,
 # shells and container engines use other codes.
 BUILD_STOPPED = 78
-MAX_CORES = 1024
 
 
-def add_analysis_timeout(parser):
+def _read(parser, tokens, mode, settings):
+    """The arguments, with the settings that the project has for builds and analysis."""
+    parser.set_defaults(mode=mode)
+    return spt_settings.parse(parser, tokens, {mode: settings} if settings else {}, folder=lambda _args: WORKSPACE, command="mode")
+
+
+def add_settings(parser, what):
+    """The options that a project can keep in the [native] part of its spt.toml."""
+    parser.add_argument(
+        "--cores", type=spt_settings.cores, metavar="all|half|NUMBER",
+        help=f"how many files to {what} at once (default all: the cores that this container may use, if its memory allows)"
+             + (". It comes before the jobs of the build preset" if "build" in what else ""),
+    )
     parser.add_argument(
         "--analysis-timeout", type=spt_settings.seconds, default=0, metavar="TIME",
         help="stop cppcheck, and clang-tidy, after this time each and keep what it found (default 0: no limit)",
     )
     spt_settings.add_option(parser)
-    return spt_settings.Section("analysis", parser, ("analysis-timeout",))
-
-
-def _read(parser, tokens, mode, settings):
-    """The arguments, with the settings that the project has for its analysis."""
-    parser.set_defaults(mode=mode)
-    return spt_settings.parse(parser, tokens, {mode: settings} if settings else {}, folder=lambda _args: WORKSPACE, command="mode")
-
-
-def cores_option(text):
-    if text not in ("all", "half") and not (text.isascii() and text.isdigit() and 1 <= int(text) <= MAX_CORES):
-        raise argparse.ArgumentTypeError(f"expected all, half or a number from 1 to {MAX_CORES}")
-    return text
-
-
-def add_cores(parser, what):
-    parser.add_argument(
-        "--cores", type=cores_option, metavar="all|half|NUMBER",
-        help=f"how many files to {what} at once (default all: the cores that this container may use, if its memory allows)",
-    )
+    return spt_settings.Section("native", parser, ("cores", "analysis-timeout"), {"cores": '"all"'})
 
 
 class PresetsUnreadable(Exception):
@@ -143,8 +135,7 @@ def parse_args(argv):
                 default=native_tools.DEFAULT_CLANG_TIDY_CHECKS,
                 help="clang-tidy checks expression",
             )
-            settings = add_analysis_timeout(parser)
-            add_cores(parser, "check")
+            settings = add_settings(parser, "check")
         elif sub == "collect-coverage":
             parser.add_argument(
                 "--coverage-root",
@@ -172,8 +163,7 @@ def parse_args(argv):
         parser.add_argument("--revision", help="source revision declared by the caller")
         parser.add_argument("--with-coverage", action="store_true", help="collect gcov/lcov coverage after CTest")
         parser.add_argument("--with-analysis", action="store_true", help="run cppcheck and clang-tidy after build")
-        settings = add_analysis_timeout(parser)
-        add_cores(parser, "build and check")
+        settings = add_settings(parser, "build and check")
         # Every usage error also shows build mode: a command without "build --" in front looks like a preset.
         parser.usage = (parser.format_usage().removeprefix("usage: ").rstrip()
                         + "\n       native_ci.py build -- COMMAND ...  (run a command in your mounted project)")
