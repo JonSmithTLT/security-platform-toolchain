@@ -1,0 +1,118 @@
+# Use your own Ghidra in the image
+
+**Bottom line:** one command takes the Ghidra zip that you have and puts it into
+the SPT image that you have. It downloads nothing. It makes a new image next to
+the old one, tries it on a small program, and tells you what works.
+
+## Do it
+
+You need Docker, Python 3.12, the loaded `ghidra-reader` image, and about 6 GB of
+free space. In the repository folder:
+
+```bash
+python3.12 scripts/spt replace-ghidra PATH_TO_GHIDRA.zip
+```
+
+It takes about a minute, or two if it has to try again without plugins. A good run
+ends like this:
+
+```text
+-- Ghidra 12.1.4 is in a new image --------------------------------------------
+...
+  + Read what a program is
+  + Analyze a program
+  + Export everything, with C code
+  + Answer an agent's questions
+  ! The MCP extension 7.1.0 in this image was made for Ghidra 12.2, not 12.1.4.
+```
+
+Nothing uses the new image yet. The end of the output has the two `docker tag`
+commands that switch to it, and the one that goes back. An image with a replaced
+Ghidra takes about 1.5 GB more space, because the old Ghidra stays in a layer below.
+
+## What you can give it
+
+- A zip or tar of Ghidra, or its unpacked folder. The name doesn't matter, and
+  neither does a folder around it. A zip that holds the Ghidra zip works too.
+- An official release, or one that your team packed again with plugins.
+- One made on Windows. The official zip has the Linux programs too.
+
+**The checksum** is not compared with anything, because a package that
+somebody changed has none to compare with. SPT prints it, keeps it in the
+image, and says whether it is an official release that it knows.
+
+**Plugins** in the package's `Ghidra/Extensions` stay in. If a part of the new
+image does not work, SPT tries once more without them, and keeps that image if
+it is better. To leave them out from the start, add `--without-plugins`. Plugins that you
+installed in Ghidra's window are in your home folder, so they are not in the package.
+
+The try-out shows that SPT works with the plugins in place. It does not try what a
+plugin itself does. Analysis, scripts and exports load plugins. The server for agents
+does not load their code, so for agents a plugin's work is there only if it is already
+saved in the project.
+
+## What stays the same
+
+Only Ghidra changes. Java, the MCP extension and its bridge are those of the
+SPT image. The extension is made for one Ghidra release, so with another one you
+always see the warning above. It is a warning only: Ghidra itself does not refuse the
+extension here, and the try-out shows whether the two fit.
+
+| Ghidra | With the extension of this image (7.1.0) |
+|---|---|
+| 12.1.2, 12.1.3, 12.1.4, 12.2 | Everything in the try-out works |
+| 12.0, 12.0.4 | Everything in the try-out works. The agents' tool `field_accesses` does not find functions that reach a struct through a typed pointer, and then answers `unknown`. An export has those uses |
+| 12.1 | No C code. Its decompiler needs a newer Linux than Rocky 8. Take 12.1.2 or later |
+| 11.4.3 | Agents get answers from existing projects and servers. `analyze`, `describe`, `run-script` and `export-verbose` don't work, because it can't run scripts with Java 25 |
+| Newer than 12.2 | Not tested. If it needs a newer Java than the image has, the command stops and says so |
+
+On a larger test, 12.0 and 12.1.4 found the same 7,078 struct fields and 50 uses as
+12.2. The one difference: they also show an `unsigned char` array as text, next to its
+bytes. 12.1.4 was also tested against a Ghidra Server of its own version: all 21 tools
+for agents gave the right answers. 12.0.4 was tested against a 12.0.4 server in the same
+way: it connects, exports and recovers from crashes, and only the `field_accesses`
+question above stayed `unknown`.
+
+## Before you use it with a Ghidra Server
+
+The try-out does not touch your server. Take the Ghidra version that the server
+has, and check the new image with a read that changes nothing. With the
+[login that SPT keeps](ghidra-server.md#where-the-login-is-kept):
+
+```bash
+docker run --rm --user "$(id -u):60999" -v "spt-ghidra-$(id -u):/run/spt:ro" \
+    registry.internal/security-platform/spt-ghidra-reader:ghidra-VERSION repositories
+```
+
+A Ghidra before 12.2 does not check who the server is unless you give SPT the
+server's certificate, `ca.crt`. With 12.2 that check is always on. If the certificate
+is for another host name, an older Ghidra says `CONNECTION_FAILED` and not
+`CERTIFICATE_NOT_TRUSTED`.
+
+After you switched, run the `mcp-servers/setup.py` command that you used before
+once more. The always-running server then starts with the new image. An export
+that stopped halfway has to finish with the image that started it.
+
+## Read the result
+
+| Exit code | Meaning |
+|---|---|
+| 0 | The image is there and every part works |
+| 3 | The image is there, and at least one part doesn't work. The output says which and why |
+| 1 | There is no new image. The one you have did not change |
+| 2 | The command has a word that SPT does not know |
+| 130 | You stopped it. Nothing is left behind |
+
+`--json` prints the result for a program. `docker run --rm IMAGE doctor` shows
+later which Ghidra an image has, under `replaced`, with the same warnings.
+
+## When it goes wrong
+
+| You see | Do this |
+|---|---|
+| `there is no Ghidra in the package` | The package must have the folder `Ghidra` with `application.properties` in it. A source archive from GitHub does not work |
+| `not a whole zip or tar archive` | Copy the file again |
+| `is from before this command` | Load the `ghidra-reader` image that belongs to this SPT version |
+| `the zip has a password` or `a compression that Python cannot read` | Unpack it yourself, and give the command the folder |
+| `needs Java` | That Ghidra needs a newer SPT image, with a newer Java |
+| `No space left on device` | Free some space. `docker builder prune` removes what earlier builds left |

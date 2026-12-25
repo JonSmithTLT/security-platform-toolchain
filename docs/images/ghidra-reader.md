@@ -125,7 +125,7 @@ other with `"status": "error"` and a `code` and `message`.
 ## Limits
 
 - Decompiled C is Ghidra's reading of a program and can be wrong.
-- It reads a Ghidra Server and never writes to it. The server must be Ghidra 12.2.
+- It reads a Ghidra Server and never writes to it. The image has Ghidra 12.2. For a server of another version, [put that Ghidra into the image](../tasks/ghidra-replace.md).
 - Python scripts don't run, only Java.
 - The format of the export is experimental and can still change.
 
@@ -133,5 +133,6 @@ other with `"status": "error"` and a `code` and `message`.
 
 - [Everything about the export](../tasks/ghidra-verbose-export.md) and [which functions use a field](../tasks/ghidra-globals.md)
 - [Research with an agent](../tasks/ghidra-research.md)
+- [Use your own Ghidra](../tasks/ghidra-replace.md) in the image, from a zip, without internet
 - [Local projects and scripts](../tasks/ghidra-local.md)
 - [The recipe](../../images/ghidra-reader/README.md), and how to [check a delivered image](../tasks/ghidra-reader.md)

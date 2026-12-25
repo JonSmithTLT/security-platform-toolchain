@@ -29,7 +29,7 @@ def _make_args(tmp_path, **overrides):
         "max_file_mib": 128,
         "timeout_seconds": 300,
         "heap_mb": None,
-        "max_cpu": 2,
+        "cores": "2",
         "no_analysis": False,
         "project_dir": None,
         "project_name": "spt-local",
@@ -273,8 +273,6 @@ def test_analyze_rejects_bad_metadata_and_limits(tmp_path, fake_headless):
         local_batch.execute(_make_args(tmp_path, max_file_mib=0))
     with pytest.raises(batch.BatchError, match="--timeout"):
         local_batch.execute(_make_args(tmp_path, timeout_seconds=5))
-    with pytest.raises(batch.BatchError, match="max-cpu"):
-        local_batch.execute(_make_args(tmp_path, max_cpu=99))
 
 
 def test_an_analysis_cut_for_lack_of_memory_is_kept_and_told(tmp_path, fake_headless):
@@ -329,6 +327,7 @@ def test_analyze_says_what_it_does_while_it_works(tmp_path, fake_headless, monke
     lines = err.splitlines()
     assert out == "" and not (args.output / "heartbeat.json").exists()
     if terminal:
+        assert lines.pop(0).startswith("It uses ")
         assert lines[0] == ("Ghidra reads sample and analyzes it, with up to 3000 MiB of memory (--heap-mb). A large program can "
                             "take hours or days. There is no time limit. To stop, press Ctrl+C. That loses the work.")
         assert lines[1] == "  0:00  analysis step Stack (30%), 7 functions found so far"
@@ -364,3 +363,18 @@ def test_a_project_that_was_not_saved_matters_only_if_someone_keeps_it(tmp_path,
     with pytest.raises(batch.BatchError, match="could not save the program"):
         local_batch.execute(_make_args(other, project_dir=project))
     assert fake_headless.configs["changes"]["project"] == str(project.resolve())
+
+
+def test_a_failed_job_leaves_no_result_of_an_earlier_one(tmp_path, fake_headless):
+    args = _make_args(tmp_path)
+    result = local_batch.execute(args)
+    results = {name for name in result["output_files"].values() if not name.startswith("raw/")}
+    assert results == set(local_batch.RESULTS)
+    # A wrong path costs nothing.
+    with pytest.raises(batch.BatchError):
+        local_batch.execute(SimpleNamespace(**{**vars(args), "file": tmp_path / "gone"}))
+    assert [name for name in results if not (args.output / name).exists()] == []
+    fake_headless.returncode = 1
+    with pytest.raises(batch.BatchError):
+        local_batch.execute(args)
+    assert [name for name in results if (args.output / name).exists()] == []

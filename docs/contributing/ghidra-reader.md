@@ -6,6 +6,10 @@ input check is the first step in qualifying it.
 
 ## Try a different version
 
+If you only want another Ghidra in the image you have, use
+[`spt replace-ghidra`](../tasks/ghidra-replace.md). This page is about changing the
+version that SPT itself ships.
+
 Work from the source root on Linux x86-64 with CPython 3.11 and pip. Choose
 a fresh directory outside the checkout. In the same Bash session run
 

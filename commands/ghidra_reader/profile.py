@@ -23,6 +23,10 @@ MAIN_CLASS = "com.xebyte.headless.GhidraMCPHeadlessServer"
 GROUPS = ("Framework", "Features", "Processors")
 DIGEST = r"[0-9a-f]{64}"
 RELEASE = r"[0-9]+(?:\.[0-9]+){1,2}"
+# In an image whose Ghidra was replaced. commands/ghidra_reader/replace.py writes the file.
+REPLACED = "ghidra-replaced.json"
+# A team can give its own build of Ghidra a longer name, such as "12.2-our team (3)".
+REPLACED_RELEASE = RELEASE + r"(?:-[A-Za-z0-9.]{1,40})?"
 
 
 class Incompatible(ValueError):
@@ -57,7 +61,8 @@ def load(path):
     config = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=unique)
     require(isinstance(config, dict) and set(config) == {"format", "ghidra", "temurin", "mcp", "python"}
             and config["format"] == "spt.ghidra-reader/1", "unknown profile")
-    fields(config["ghidra"], {"version": RELEASE, "date": r"[0-9]{8}", "sha256": DIGEST})
+    release = REPLACED_RELEASE if (ROOT / REPLACED).is_file() else RELEASE
+    fields(config["ghidra"], {"version": release, "date": r"[0-9]{8}", "sha256": DIGEST})
     datetime.strptime(config["ghidra"]["date"], "%Y%m%d")
     fields(config["temurin"], {"version": r"[1-9][0-9](?:\.[0-9]+){0,3}\+[0-9]+", "sha256": DIGEST})
     fields(config["mcp"], {"version": RELEASE, "extension_sha256": DIGEST, "jar_sha256": DIGEST})
@@ -127,9 +132,18 @@ def properties(raw):
                   if "=" in line and not line.startswith("#") for key, value in [line.split("=", 1)])
 
 
-def java_compatibility(config, app, release, extension):
+def clean_version(text):
+    """The version of a replaced Ghidra in the characters that a file name and an image tag may have."""
+    found = re.match(RELEASE, text)
+    require(found, f"{text[:40]!r} is not a Ghidra version")
+    rest = re.sub(r"[^A-Za-z0-9.]+", ".", text[found.end():]).strip(".")[:40].strip(".")
+    return found[0] + (f"-{rest}" if rest else "")
+
+
+def java_compatibility(config, app, release, extension, *, replaced=False):
     ghidra, jdk = config["ghidra"], config["temurin"]
-    require(app["application.version"] == ghidra["version"]
+    version = app["application.version"]
+    require((clean_version(version) if replaced else version) == ghidra["version"]
             and app["application.build.date.short"] == ghidra["date"], "Ghidra version or build date mismatch")
     require(release["IMPLEMENTOR_VERSION"] == "Temurin-" + jdk["version"]
             and release["OS_ARCH"] == "x86_64" and release["OS_NAME"] == "Linux", "JDK release mismatch")
@@ -137,8 +151,8 @@ def java_compatibility(config, app, release, extension):
     require(release["JAVA_VERSION"] == jdk["version"].partition("+")[0], "JDK version mismatch")
     minimum = max(int(app["application.java.min"]), int(app["application.java.compiler"]))
     maximum = app.get("application.java.max")
-    require(major >= minimum and (not maximum or major <= int(maximum)), "JDK outside Ghidra requirements")
-    require(extension["name"] == "GhidraMCP" and extension["version"] == ghidra["version"],
+    require(major >= minimum and (replaced or not maximum or major <= int(maximum)), "JDK outside Ghidra requirements")
+    require(extension["name"] == "GhidraMCP" and (replaced or extension["version"] == ghidra["version"]),
             "extension targets a different Ghidra release")
     return major
 
