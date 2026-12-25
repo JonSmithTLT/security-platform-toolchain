@@ -7,6 +7,7 @@
 set -euo pipefail
 # shellcheck source=/usr/local/lib/spt/logging.sh
 source /usr/local/lib/spt/logging.sh
+spt_screen "$@"
 spt_stoppable "$@"
 
 : "${TARGET_REPO:=/workspace}"
@@ -53,6 +54,8 @@ EXCLUDES=""
 OSV_RC=""
 OSV_VERSION=""
 PACKAGES=""
+NOT_COMPARED=0
+GO_MODS=()
 AFFECTED=""
 VULNS=""
 
@@ -102,7 +105,7 @@ write_job_report() {
     [[ -n "${DB_FETCHED_AT}" ]] && args+=(--extra-string "db_fetched_at=${DB_FETCHED_AT}")
     [[ -n "${LOCK_COUNT}" ]] && args+=(--extra "extra_lockfile_count=${LOCK_COUNT}")
     [[ -n "${EXCLUDES}" ]] && args+=(--extra-string "excluded=${EXCLUDES}")
-    [[ -n "${PACKAGES}" ]] && args+=(--extra "package_count=${PACKAGES}")
+    [[ -n "${PACKAGES}" ]] && args+=(--extra "package_count=${PACKAGES}" --extra "not_compared_count=${NOT_COMPARED}")
     [[ -n "${AFFECTED}" ]] && args+=(--extra "affected_package_count=${AFFECTED}")
     [[ -n "${VULNS}" ]] && args+=(--extra "vulnerability_count=${VULNS}")
     [[ -f "${TOOL_RESULT}" ]] && args+=(--results-file "${TOOL_RESULT}")
@@ -156,13 +159,15 @@ trap on_exit EXIT
 # Work from / so that an unreadable working folder cannot upset find or the scanner.
 cd /
 
-if ! mkdir -p "${RAW_DIR}" "${ARTIFACTS_DIR}/logs"; then
+if ! mkdir -p "${RAW_DIR}" "${ARTIFACTS_DIR}/logs" \
+    || ! can_write "${ARTIFACTS_DIR}" "${ARTIFACTS_DIR}/logs" "${RESULTS_DIR}" "${RAW_DIR}"; then
     log_error "Cannot write to ARTIFACTS_DIR=${ARTIFACTS_DIR}"
     REPORTED=1
     exit "${EXIT_NOT_SCANNED}"
 fi
 : > "${LOG_FILE}"
 LOG_READY=1
+log_about "OSV-Scanner, offline"
 # Never leave results from an earlier run in place.
 rm -f -- "${RAW_OUT}" "${TOOL_RESULT}" "${ARTIFACTS_DIR}/job-report.json"
 if ! WORK=$(mktemp -d 2>/dev/null); then
@@ -238,6 +243,7 @@ if [[ -n "${TARGET}" && -n "${OSV_LOCKFILES//[[:space:],]/}" ]]; then
         else
             LOCK_ARGS+=(--lockfile "${PARSER:+${PARSER}:}${REAL}")
             LOCK_COUNT=$(( LOCK_COUNT + 1 ))
+            [[ "${PARSER}" != go.mod ]] || GO_MODS+=("${REAL}")
         fi
     done
 fi
@@ -262,6 +268,8 @@ list_ecosystems() {
         | sed 's#.*/##' | sort
 }
 
+    log_plan "Check the vulnerability data" "Read and compare the lockfiles"
+    log_step "Check the vulnerability data"
 if [[ ! -e "${DB_DIR}" ]]; then
     not_scanned "no OSV database at ${DB_DIR}: mount one read-only (see data-bundles/README.md)"
 elif [[ ! -d "${DB_DIR}" ]]; then
@@ -292,9 +300,27 @@ else
             DB_FETCHED_AT=$(jq -r '.fetched_at // empty | strings' "${DB_DIR}/metadata.json" 2>/dev/null | head -n 1 || true)
             DB_FETCHED_AT=$(clean_text "${DB_FETCHED_AT}" 40)
         fi
+        log_step_note "${DB_ECOSYSTEM_COUNT} ecosystems${DB_FETCHED_AT:+, from ${DB_FETCHED_AT:0:10}}"
         say info "OSV database: ${DB_DIR}, layout ${DB_LAYOUT}, ${DB_ECOSYSTEM_COUNT} ecosystems, fetched ${DB_FETCHED_AT:-at an unknown date}"
     fi
 fi
+
+# OSV Scanner counts the Go version that a go.mod names as a package. It leaves it
+# out of the comparison, and says nothing about that.
+go_versions() {
+    local file name named count=0
+    while IFS= read -r file; do
+        named=0
+        for name in "${GO_MODS[@]}"; do
+            [[ "${file}" != "${name}" ]] || named=1
+        done
+        if [[ "${file}" == */go.mod || "${named}" == 1 ]] \
+            && grep -qE '^[[:space:]]*(go|toolchain)[[:space:]]' -- "${file}" 2>/dev/null; then
+            count=$(( count + 1 ))
+        fi
+    done < <(sed -nE 's/^Scanned (.*) file and found [0-9]+ packages?$/\1/p' "${WORK}/osv.log")
+    printf '%s' "${count}"
+}
 
 # ── Scan ───────────────────────────────────────────────────────────────────
 if (( ${#REASONS[@]} == 0 )); then
@@ -312,9 +338,11 @@ if (( ${#REASONS[@]} == 0 )); then
     # Run from the target: OSV Scanner reads OSV_EXCLUDE folder names from its
     # working folder.
     osv_step() {
-        printf 'reading the lockfiles and comparing their packages with the database, %s files read' \
+        [[ -n "${SPT_STEPS:-}" ]] || printf 'reading the lockfiles and comparing their packages with the database, '
+        printf '%s files read' \
             "$(grep -c '^Scanned .* file and found ' "${WORK}/osv.log")"
     }
+    log_step "Read and compare the lockfiles"
     set +e
     log_watch_start osv_step
     # A failed cd gives 126, which is not one of OSV Scanner's codes.
@@ -344,7 +372,13 @@ if (( ${#REASONS[@]} == 0 )); then
         if [[ -n "${MISSING}" ]]; then
             not_scanned "the OSV database has no usable data for: $(clean_text "${MISSING}" 200); those packages were not checked"
         fi
-        OTHER=$(grep -E '^Error running ' "${WORK}/osv.log" | grep -v 'could not load db for' | head -n 1 || true)
+        # It skips a folder that it cannot open, such as one whose name is not UTF-8, and exits 0 or 1.
+        SKIPPED=$(sed -nE 's/^fserr \([^)]*\): //p' "${WORK}/osv.log" | head -n 1 || true)
+        if [[ -n "${SKIPPED}" ]]; then
+            not_scanned "osv-scanner skipped a folder that it could not open: $(clean_text "${SKIPPED}" 200)"
+        fi
+        OTHER=$(grep -E '^Error running ' "${WORK}/osv.log" \
+            | grep -v '^Error running vulnmatch/osvlocal enricher: could not load db for ' | head -n 1 || true)
         if [[ -n "${OTHER}" ]]; then
             not_scanned "osv-scanner reported an error: $(clean_text "${OTHER}" 200)"
         fi
@@ -359,13 +393,27 @@ if (( ${#REASONS[@]} == 0 )); then
             not_scanned "osv-scanner wrote an unreadable report"
         else
             read -r AFFECTED VULNS <<< "${COUNTS}"
-            # The report lists affected packages only; the log says how many were read.
+            # The report lists affected packages only; the log says how many were read,
+            # and how many of those were left out of the comparison.
             PACKAGES=$(sed -nE 's/^Scanned .* file and found ([0-9]+) packages?$/\1/p' "${WORK}/osv.log" \
                 | awk '{ total += $1; seen = 1 } END { if (seen) print total }')
-            say info "Packages checked: ${PACKAGES:-unknown}, affected: ${AFFECTED}, vulnerabilities: ${VULNS}"
+            READ=${PACKAGES:-0}
+            if (( READ > 0 )); then
+                NOT_COMPARED=$(( $(sed -nE 's/^Filtered ([0-9]+) .*package\/s from the scan\.$/\1/p' "${WORK}/osv.log" \
+                    | awk '{ total += $1 } END { print total + 0 }') + $(go_versions) ))
+                # It names each database that it compares with, so without one it compared nothing.
+                if (( NOT_COMPARED > READ )) || ! grep -q '^Loaded .* local db from ' "${WORK}/osv.log"; then
+                    NOT_COMPARED=${READ}
+                fi
+                PACKAGES=$(( READ - NOT_COMPARED ))
+            fi
+            log_step_note "$(grep -c '^Scanned .* file and found ' "${WORK}/osv.log") files, ${PACKAGES:-0} packages"
+            say info "Packages checked: ${PACKAGES:-unknown}, not compared: ${NOT_COMPARED}, affected: ${AFFECTED}, vulnerabilities: ${VULNS}"
             if (( ${#REASONS[@]} == 0 )); then
                 if [[ -z "${PACKAGES}" ]]; then
                     not_scanned "osv-scanner did not report how many packages it read"
+                elif (( READ > 0 && PACKAGES == 0 )); then
+                    not_scanned "none of the packages that osv-scanner found in ${TARGET_REPO} can be compared with the database (${READ} found): they have no version, no package manager that it knows, are local, or are the Go version in a go.mod"
                 elif (( PACKAGES == 0 )); then
                     not_scanned "osv-scanner found no packages to check in ${TARGET_REPO}"
                 elif (( (OSV_RC == OSV_FOUND) != (VULNS > 0) )); then
@@ -375,6 +423,8 @@ if (( ${#REASONS[@]} == 0 )); then
         fi
     fi
 fi
+
+log_step_end
 
 # ── Tool result ────────────────────────────────────────────────────────────
 # One finding per lockfile, package and vulnerability; the aliases of a
@@ -430,10 +480,13 @@ if (( ${#REASONS[@]} == 0 )); then
     elif ! mv -f -- "${WORK}/tool-result.json" "${TOOL_RESULT}"; then
         not_scanned "could not write ${TOOL_RESULT}"
     elif (( VULNS > 0 )); then
-        say warn "Vulnerabilities found: ${VULNS} in ${AFFECTED} packages:"
-        jq -r '.findings[0:200][] | "  \(.raw.package.name) \(.raw.package.version) \(.rule_id) \(.severity)"
-                + (if .location then " (\(.location.file))" else "" end)' \
-            "${TOOL_RESULT}" | while IFS= read -r line; do say warn "${line}"; done
+        (
+            SPT_STEPS=  # The screen has its own list.
+            say warn "Vulnerabilities found: ${VULNS} in ${AFFECTED} packages:"
+            jq -r '.findings[0:200][] | "  \(.raw.package.name) \(.raw.package.version) \(.rule_id) \(.severity)"
+                    + (if .location then " (\(.location.file))" else "" end)' \
+                "${TOOL_RESULT}" | while IFS= read -r line; do say warn "${line}"; done
+        )
     fi
 fi
 

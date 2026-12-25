@@ -8,7 +8,6 @@ ones for you. Checks that run in the real images are in
 |---|---|
 | **Set SPT up** | |
 | `first_run.py` | The guided setup behind `spt init`. It asks what you want to do, then loads or builds only that |
-| `terminal_ui.py` | How that setup looks in a terminal: colors, the list to pick from, progress. Not run by itself |
 | `replace_ghidra.py` | Puts your own Ghidra into the reader image, without internet: `spt replace-ghidra PACKAGE`. [Guide](../docs/tasks/ghidra-replace.md) |
 | `project_settings.py` | Writes or checks the `spt.toml` of your project: `spt settings FOLDER`. [Guide](../docs/tasks/settings.md) |
 | **Move SPT to another machine** | |

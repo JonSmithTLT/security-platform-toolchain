@@ -13,6 +13,7 @@
 
 set -euo pipefail
 source /usr/local/lib/spt/logging.sh
+spt_screen "$@"
 spt_stoppable "$@"
 
 BUNDLE="${1:-/in}"
@@ -20,6 +21,7 @@ MANIFEST="${BUNDLE}/grype-db-manifest.json"
 
 fail() {
     printf 'import-grype-db: %s\n' "$*" >&2
+    _spt_tell error "$*"
     exit 1
 }
 
@@ -48,9 +50,13 @@ SUPPORTED=$(grype version 2> /dev/null | sed -n 's/^Supported DB Schema:[[:space
     || fail "the database has schema ${SCHEMA}, but this Grype reads schema ${SUPPORTED}. Fetch the database for this image's Grype version"
 
 printf 'Checking %s\n' "${ARCHIVE}"
+log_plan "Check the file" "Import it" "Try it with Grype"
+log_step "Check the file"
+log_step_note "${ARCHIVE}"
 printf '%s  %s\n' "${SHA256}" "${BUNDLE}/${ARCHIVE}" | sha256sum --check --status - \
     || fail "${ARCHIVE} does not match archive_sha256 in the manifest"
 
+log_step "Import it"
 printf 'Importing into %s (about a minute, and about 4.3 GB)\n' "${GRYPE_DB_CACHE_DIR}"
 import_step() {
     printf '%s of about 4,300 MB written' "$(du -sm -- "${GRYPE_DB_CACHE_DIR}" | cut -f 1)"
@@ -73,9 +79,11 @@ elif [[ -n "$(find "${GRYPE_DB_CACHE_DIR}" -mindepth 1 -maxdepth 1 -name 'tmp-*-
 fi
 log_watch_start import_step
 # Without the terminal: Grype would take Ctrl+C for itself and end with exit code 0.
-{ grype db import "${BUNDLE}/${ARCHIVE}" 2>&1 >&3 | cat >&2; } 3>&1 || fail "grype db import failed"
+{ grype db import "${BUNDLE}/${ARCHIVE}" 2>&1 >&3 | while IFS= read -r line; do printf '%s\n' "${line}" >&2; _spt_tell tool "${line}"; done; } 3>&1 || fail "grype db import failed"
 log_watch_stop
+log_step_note "$(du -sm -- "${GRYPE_DB_CACHE_DIR}" 2> /dev/null | cut -f 1) MB written"
 cp -- "${MANIFEST}" "${GRYPE_DB_CACHE_DIR}/grype-db-manifest.json"
+log_step "Try it with Grype"
 
 STATUS=$(GRYPE_DB_VALIDATE_AGE=false grype db status -o json 2> /dev/null) || true
 REPORTED=$(jq -r '.built // ""' <<< "${STATUS}" 2> /dev/null || true)

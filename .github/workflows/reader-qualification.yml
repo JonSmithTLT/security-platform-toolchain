@@ -34,7 +34,7 @@ on:
       - images/ghidra-reader/**
       - scripts/replace_ghidra.py
       - scripts/spt
-      - scripts/terminal_ui.py
+      - common/terminal_ui.py
       - mcp-servers/compose.yml
       - mcp-servers/ghidra_login.py
       - mcp-servers/setup.py

@@ -10,6 +10,7 @@
 
 set -euo pipefail
 source /usr/local/lib/spt/logging.sh
+spt_screen "$@"
 spt_stoppable "$@"
 
 : "${IMAGE_SCAN_TARGET:=/workspace}"
@@ -78,7 +79,12 @@ on_exit() {
 }
 trap on_exit EXIT
 
-mkdir -p "${RAW_DIR}" "${ARTIFACTS_DIR}/logs"
+if ! mkdir -p "${RAW_DIR}" "${ARTIFACTS_DIR}/logs" \
+    || ! can_write "${ARTIFACTS_DIR}" "${ARTIFACTS_DIR}/logs" "${RESULTS_DIR}" "${RAW_DIR}"; then
+    trap - EXIT
+    log_error "Cannot write to ARTIFACTS_DIR=${ARTIFACTS_DIR}"
+    exit "${EXIT_NOT_SCANNED}"
+fi
 # Never leave results from an earlier run in place.
 rm -f -- "${RAW_OUT}" "${DB_STATUS_OUT}" "${RESULT}" "${LOG_FILE}" "${ARTIFACTS_DIR}/job-report.json"
 : > "${LOG_FILE}"
@@ -95,6 +101,8 @@ WARN_DAYS=$(( 10#${IMAGE_SCAN_DB_WARN_DAYS} ))
 MAX_DAYS=$(( 10#${IMAGE_SCAN_DB_MAX_AGE_DAYS} ))
 
 log_info "Running Grype"
+log_about "Grype, offline"
+log_plan "Check the vulnerability data" "Read and compare the packages"
 log_info "  Target : ${IMAGE_SCAN_TARGET}"
 log_info "  Offline: GRYPE_DB_AUTO_UPDATE=${GRYPE_DB_AUTO_UPDATE}, GRYPE_CHECK_FOR_APP_UPDATE=${GRYPE_CHECK_FOR_APP_UPDATE}"
 
@@ -117,6 +125,7 @@ if [[ -d "${FOLDER}" ]]; then
 fi
 
 # ── The database: identity and age ──────────────────────────────────────────
+log_step "Check the vulnerability data"
 # Grype prints the status, with the build date, even when it rejects the
 # database. Turn its own age check off here, so that SPT's limits decide.
 set +e
@@ -196,6 +205,7 @@ DB_FIELDS=(
 [[ -z "${DB_ARCHIVE_SHA256}" ]] || DB_FIELDS+=(--extra-string "grype_db_archive_sha256=${DB_ARCHIVE_SHA256}")
 
 log_info "  Database: built ${DB_BUILT}, ${AGE_DAYS} days ago, schema ${DB_SCHEMA:-unknown}"
+log_step_note "from ${DB_BUILT:0:10}, ${AGE_DAYS} days old"
 if [[ "$(jq -r '.valid' "${DB_STATUS_OUT}")" != true ]]; then
     not_scanned "the vulnerability database is not valid${DB_ERROR:+: ${DB_ERROR}}"
 fi
@@ -231,6 +241,7 @@ grype_step() {
     fi
 }
 
+log_step "Read and compare the packages"
 set +e
 log_watch_start grype_step
 grype "${IMAGE_SCAN_TARGET}" \
@@ -241,6 +252,8 @@ grype "${IMAGE_SCAN_TARGET}" \
 GRYPE_RC=${PIPESTATUS[0]}
 log_watch_stop
 set -e
+PACKAGES=$(sed -nE 's/.* gathered packages packages=([0-9]+).*/\1/p' "${LOG_FILE}" | tail -n 1)
+log_step_note "${PACKAGES:+${PACKAGES} packages}"
 
 # Grype creates its report file before it fails, so check the file as well.
 if (( GRYPE_RC != 0 && GRYPE_RC != GRYPE_ABOVE_THRESHOLD )); then
@@ -289,6 +302,8 @@ if ! SEVERITIES=$(jq -e '
     not_scanned "grype wrote an unreadable report: its matches have no readable severity (see logs/image-scanner.log)"
 fi
 
+log_step_end
+log_tool_said "${LOG_FILE}"
 jq -n --arg target "${IMAGE_SCAN_TARGET}" --argjson count "${FINDING_COUNT}" \
     --argjson severities "${SEVERITIES}" --argjson database "${DATABASE}" \
     '$severities.by_severity as $s
