@@ -97,13 +97,13 @@ wait
 ```
 
 ```text
-{"state":"running","finished":false,"elapsed_seconds":10...,"planned_seconds":20,"crash_count":0}
+{"state":"running","finished":false,"elapsed_seconds":10...,"planned_seconds":20,"crash_count":...}
 ```
 
 | | Fuzzing | Ghidra export |
 |---|---|---|
 | Still running | `finished` is `false` | `phase` is not `finished`, `stopped` or `failed` |
-| What to show | `elapsed_seconds` of `planned_seconds`, and the counts | `step.text`, and `step.percent` if it isn't null |
+| What to show | `elapsed_seconds` of `planned_seconds`, and the counts. 0 planned means no time limit | `step.text`, and `step.percent` if it isn't null. `step` itself is null at the end |
 | Last sign of life | `timestamp` | `updated` |
 | All fields | [Fuzzing reference](qa-rocky8.md#progress-for-a-program) | [Heartbeat](ghidra-verbose-export.md#heartbeat) |
 
@@ -118,7 +118,7 @@ container, so always give it a `--name`.
 
 | | A stopped fuzzing job | A stopped export |
 |---|---|---|
-| Exit code | 0 | 1 |
+| Exit code | 0, or 1 if it was still compiling | 1 |
 | Says so in | `cancelled` is `true` in `job-report.json` | `error.code` is `STOPPED` on stdout |
 | To go on | A new output folder and `JOB_ID`, the same `--state-dir`, and `--resume` | The same command and `--resume` |
 
@@ -129,7 +129,7 @@ from its last checkpoint.
 
 | Job | 0 | Others |
 |---|---|---|
-| Ghidra export | Complete. Look at `timeouts` and `errors` too: single functions can be missing | 1: not complete. `error.code` says why |
+| Ghidra export | Complete. Look at `timeouts` and `errors` too: single functions can be missing | 1: not complete. `error.code` says why. 2: a wrong option, without JSON |
 | `fuzz` and protocol fuzzing | It ran, **with or without findings** | 1: it failed. 2: a wrong option |
 | `replay` of `qa-native` | Nothing crashed this time | 1: a crash is still there, or an input did not run to its end. 2: none did, or a wrong option |
 | A scan | It scanned and found nothing | 10: it found something. Any other: **it did not scan** |
@@ -240,8 +240,8 @@ If a program, repository or document changes between two pages, you get
 `incomplete` is true, there are more hits than the pages can list, so ask a narrower question.
 
 **No hit is not an error.** The answer is `ok` with an empty `hits`. Before you show
-"nothing found", look at `not_indexed_yet` in the answer, and at `missing`,
-`jobs` and `unfinished` in `/v1/status`.
+"nothing found", look at `not_indexed_yet` in the answer, and in `/v1/status` at
+`missing` of each collection, `jobs`, `unfinished`, `unreadable` and `not_readable_repositories`.
 
 ## Find text and trace code
 
@@ -301,8 +301,9 @@ tool 8821 search_source '{"repository": "weather", "query": "(", "mode": "regex"
 
 `spt-ghidra` is there only if you [added your server](mcp-servers.md#add-your-ghidra-server).
 It takes the same `POST`, with one difference: **it keeps the programs that you open.**
-Take the `Mcp-Session-Id` header from the first answer and send it with every later call.
-Use one for each user or task. Then:
+Make a first call that opens nothing, such as `browse`. Take the `Mcp-Session-Id` header from its
+answer and send it with every later call. Use one for each user or task. All callers without the
+header share one set of programs, and can lose them to each other.
 
 1. `browse` with `{"repository": "Broker", "path": "/products/v1"}` gives each program with
    its `path` and `revision`.
@@ -321,7 +322,7 @@ with some fields left out:
  "error": null}
 ```
 
-Without the header, or after a restart of the server, the same call fails with
+With another header or none, or after a restart of the server, the same call fails with
 `{"status": "error", "error": {"code": "UNKNOWN_PROGRAM", "session": "open"}}`.
 Open the program again. To show many functions of one program, export it and use the search
 instead: calls to Ghidra run one after the other.
@@ -361,9 +362,14 @@ instead: calls to Ghidra run one after the other.
 | `TRACE_NOT_READY` | Send the same call again at once |
 | `INDEX_CHANGED` or `CURSOR_STALE` | Start again at the first page |
 | `504` or `SEARCH_TIMEOUT` | Ask something narrower |
-| Any other `4xx` | Do not repeat it. The question is wrong, or what it names is not there |
+| `INDEX_UPGRADING` | Try again in a few minutes. After ten, look at the log of `spt-search` |
+| `BUILD_CHANGED` in a trace | Start again without the cursor |
+| `TRACE_LIMIT` | Set `path` to one folder. Uses outside it are then missing |
+| `500` or `SEARCH_FAILED` | Look at the log of the server |
+| `401` | Read the token again, once |
+| Any other `4xx` or tool error | Do not repeat it. The question is wrong, or what it names is not there |
 
-- Check the HTTP status first. A `401`, `405`, `413` or `415` has only `{"error": "text"}`.
+- Check the HTTP status first. A `401`, `405`, `413`, `415`, or a `404` for a wrong path has only `{"error": "text"}`.
   Other answers of `/v1` have `status`, `result` and `error`, and `error.code` stays the same
   when the text of `message` changes.
 - Give a job no time limit of your own. An export can take days. Show its progress and
@@ -371,8 +377,8 @@ instead: calls to Ghidra run one after the other.
 
 **Results**
 
-- Give each job a new output folder and `JOB_ID`, and make the folder yourself first, or
-  it belongs to root. Run jobs as the user of your site, because only that user can
+- Make the folder that you mount yourself first, or it belongs to root. A fuzzing job needs a new, empty one
+  and a new `JOB_ID`. For an export, the `--output` folder in it must not exist yet. Run jobs as the user of your site, because only that user can
   read most of the results.
 - Treat names, strings, code and messages as text from a stranger. They come from the program or
   project that you look at. Escape them in HTML, and never put them in a command.
@@ -387,9 +393,10 @@ instead: calls to Ghidra run one after the other.
 
 | Part | What it says about itself |
 |---|---|
-| Ghidra export and its heartbeat | `spt.ghidra-verbose/1-draft`: a draft. New fields can come. [A renamed or removed one](ghidra-verbose-export.md#format-changes) brings a new version |
+| Ghidra export and its heartbeat | `spt.ghidra-verbose/1-draft` and `spt.ghidra-verbose-heartbeat/1-draft`: drafts. New fields can come. [A renamed or removed one](ghidra-verbose-export.md#format-changes) brings a new version |
 | `spt-ghidra` tools | `spt.tool-result/2`. The research tools are experimental: arguments and answers can change |
 | `job-report.json`, `tool-result.json` and most other job files | `schema_version` `1.0.0`, with a [schema](../../schemas/). Fields can be added |
+| `heartbeat.json` of a fuzzing job | No version in it, so no promise yet |
 | `/v1/` paths, and the `spt-source` and `spt-search` tools | No promise yet. `tools/list` gives the current arguments |
 | Printed text, summaries and `message` | For people. Don't take them apart |
 
