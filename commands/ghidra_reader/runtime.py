@@ -16,8 +16,7 @@ JDK = Path("/opt/jdk")
 GHIDRA = Path("/opt/ghidra")
 EXTENSION = Path("/opt/reader-extension.jar")
 VERSION = "1.0.0"
-# Only in an image whose Ghidra was replaced. commands/ghidra_reader/replace.py writes it.
-REPLACED = profile.ROOT / "ghidra-replaced.json"
+REPLACED = profile.ROOT / profile.REPLACED
 
 
 def build_id():
@@ -58,7 +57,7 @@ def doctor():
     return {
         "profile_sha256": profile.profile_id(config),
         "build_sha256": build_id(),
-        "ghidra": app["application.version"], "temurin": release["IMPLEMENTOR_VERSION"],
+        "ghidra": config["ghidra"]["version"], "temurin": release["IMPLEMENTOR_VERSION"],
         "java_major": major, "python": platform.python_version(),
         "mcp": importlib.metadata.version("ghidra-mcp-bridge"), "wheel_count": len(packages),
         "uid": os.getuid(), "gid": os.getgid(),

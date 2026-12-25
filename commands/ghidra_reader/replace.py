@@ -59,7 +59,13 @@ def unpack(source, target):
         shutil.copytree(source, target / "ghidra", symlinks=True)
         return
     told = 0
-    if is_zipfile(source):
+    # First, because a tar with a zip near its end also looks like a zip.
+    if tarfile.is_tarfile(source):
+        with tarfile.open(source) as archive:
+            archive.extractall(target, filter="data")
+        return
+    profile.require(is_zipfile(source), "the file is not a whole zip or tar archive. Was all of it copied?")
+    try:
         with ZipFile(source) as archive:
             entries = archive.infolist()
             total, done = sum(entry.file_size for entry in entries), 0
@@ -71,10 +77,11 @@ def unpack(source, target):
                     path.chmod(0o755)
                 done += entry.file_size
                 told = percent(done, total, told)
-        return
-    profile.require(tarfile.is_tarfile(source), "the file is not a whole zip or tar archive. Was all of it copied?")
-    with tarfile.open(source) as archive:
-        archive.extractall(target, filter="data")
+    except NotImplementedError:
+        raise profile.Incompatible("the zip uses a compression that Python cannot read. Unpack it, and give the folder, "
+                                   "or zip it again as a normal zip") from None
+    except RuntimeError:
+        raise profile.Incompatible("the zip has a password. Unpack it, and give the folder") from None
 
 
 def inner_package(folder):
@@ -97,7 +104,7 @@ def find_home(folder):
 
 def programs(home):
     """Make programs executable. A package made on Windows does not say which files are."""
-    for path in home.rglob("*"):
+    for path in (home, *home.rglob("*")):
         if path.is_symlink():
             continue
         if path.is_dir():
@@ -126,15 +133,18 @@ def decompiler_problem(home):
     if not path.is_file():
         return "it is not in the package"
     # It ends by itself, because there is nothing to read.
-    done = subprocess.run([str(path)], stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace",
-                          timeout=30)
+    try:
+        done = subprocess.run([str(path)], stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace",
+                              timeout=30)
+    except (OSError, subprocess.TimeoutExpired):
+        return "this Linux cannot start it"
     wanted = sorted(set(re.findall(r"version `(GLIBC_[0-9.]+)' not found", done.stderr)))
     if wanted:
         return f"it needs a newer Linux than Rocky 8 ({', '.join(wanted)})"
     return "this Linux cannot start it" if done.returncode in (126, 127) else None
 
 
-def warnings(app, extension, java, config, home):
+def warnings(app, extension, java, config, home, added):
     """What can go wrong with this Ghidra. Nothing here stops the replacement."""
     found = []
     if extension["version"] != app["application.version"]:
@@ -143,12 +153,20 @@ def warnings(app, extension, java, config, home):
     most = app.get("application.java.max")
     if most and java > int(most):
         found.append(f"Ghidra {app['application.version']} is meant for Java {most} or older. This image has Java {java}.")
-    if tuple(map(int, re.findall(r"\d+", app["application.version"])[:2])) < (12, 2):
+    release = tuple(map(int, re.findall(r"\d+", app["application.version"])[:2]))
+    if release < (12, 1):
+        found.append("With a Ghidra before 12.1, the agents' tool field_accesses does not find the functions that reach a "
+                     "struct through a typed pointer. It then says that the answer is unknown. An export has them.")
+    if release < (12, 2):
         found.append("A Ghidra before 12.2 does not check who the Ghidra Server is, unless the login has the server's "
                      "certificate (ca.crt).")
     problem = decompiler_problem(home)
     if problem:
         found.append(f"The decompiler of this Ghidra does not start here: {problem}. There will be no C code.")
+    for plugin in added:
+        if plugin["made_for"] != app["application.version"]:
+            found.append(f"The plugin {plugin['name']} was made for {plugin['made_for'] or 'an unknown version'}, "
+                         f"not {app['application.version']}.")
     return found
 
 
@@ -166,17 +184,17 @@ def install(source, without_plugins=False, opt=Path("/opt")):
         (opt / "ghidra-inner").rename(fresh)
     home = find_home(fresh)
     app = profile.properties((home / MARK).read_bytes())
-    version = app["application.version"]
+    version = profile.clean_version(app["application.version"])
     say(f"Found Ghidra {version}")
     java = int(profile.properties((opt / "jdk/release").read_bytes())["JAVA_VERSION"].split(".")[0])
     least = max(int(app["application.java.min"]), int(app["application.java.compiler"]))
     profile.require(java >= least, f"Ghidra {version} needs Java {least}, and this image has Java {java}, so it cannot start")
 
-    added = plugins(home)
+    added, left_out = plugins(home), []
     if without_plugins:
         for plugin in added:
             shutil.rmtree(home / plugin["folder"])
-        added = []
+        added, left_out = [], added
     say("Setting which files are programs")
     programs(home)
     extension = profile.properties((opt / "extension.properties").read_bytes())
@@ -187,7 +205,7 @@ def install(source, without_plugins=False, opt=Path("/opt")):
     config["ghidra"] = {"version": version, "date": app["application.build.date.short"],
                         "sha256": checksum or tree_digest(home)}
     record = {"was": before, "sha256": checksum, "official_release": OFFICIAL.get(checksum), "plugins": added,
-              "warnings": warnings(app, extension, java, config, home)}
+              "left_out": left_out, "warnings": warnings(app, extension, java, config, home, added)}
 
     shutil.rmtree(opt / "ghidra")
     home.rename(opt / "ghidra")

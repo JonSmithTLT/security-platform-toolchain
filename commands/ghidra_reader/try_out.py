@@ -14,6 +14,8 @@ import sys
 import tempfile
 from pathlib import Path
 
+from . import runtime
+
 
 SAMPLE = Path("/usr/lib64/libz.so.1")
 PROGRAM = "/libz"
@@ -42,6 +44,16 @@ def why(log):
         return ". This Ghidra cannot run scripts with the newer Java in the image"
     found = re.search(r"^.*(?:\berror: |Exception: |\bERROR ).*$", text, re.MULTILINE)
     return f". Ghidra says: {' '.join(found[0].split())[:240]}" if found else ""
+
+
+def complaints(log, plugins):
+    """The errors in Ghidra's own log that name a plugin. The parts can work all the same."""
+    if not log.is_file():
+        return []
+    lines = [" ".join(line.split())[:240] for line in log.read_text(encoding="utf-8", errors="replace").splitlines()
+             if re.search(r"\bERROR\b|\bWARN\b|Exception|Error:", line)]
+    return list(dict.fromkeys(line for line in lines if any(re.search(rf"\b{re.escape(name)}\b", line)
+                                                            for name in plugins)))[:3]
 
 
 def reader(*command, log=None):
@@ -117,14 +129,14 @@ TOOLS = (
 )
 
 
-async def ask(work):
-    """Ask what an agent asks, and return the problem of each tool, or None."""
+async def ask(work, found):
+    """Ask what an agent asks, and write down the problem of each tool, or None."""
     from mcp import ClientSession, StdioServerParameters
     from mcp.client.stdio import stdio_client
 
     server = StdioServerParameters(command=READER[0], env=dict(os.environ),
                                    args=[*READER[1:], "mcp", "--local-project", str(work / "project")])
-    handle, found = "none", {}
+    handle = "none"
     async with asyncio.timeout(SECONDS), stdio_client(server) as (source, target):
         async with ClientSession(source, target) as client:
             await client.initialize()
@@ -142,16 +154,17 @@ async def ask(work):
                     found[tool] = str(exc)
                 except (KeyError, IndexError, TypeError):
                     found[tool] = "it gave another answer than expected"
-    return found
 
 
 def agents(work):
     expect((work / "project/sample.gpr").is_file(), "not tried, because the analysis failed")
     found = {}
     try:
-        found = asyncio.run(ask(work))
+        asyncio.run(ask(work, found))
     except Exception:
         expect(found, "the server for agents did not start")
+        # Keep what the tools before it did.
+        found |= {tool: "no answer" for tool, _, _ in TOOLS if tool not in found}
     wrong = [f"{tool} ({problem})" for tool, problem in found.items() if problem]
     expect(not wrong, f"{len(wrong)} of {len(TOOLS)} tools: {', '.join(wrong)}")
 
@@ -166,7 +179,8 @@ PARTS = (
 
 def main():
     os.umask(0o077)
-    found = []
+    found, said = [], []
+    plugins = [plugin["name"] for plugin in json.loads(runtime.REPLACED.read_bytes())["plugins"]]
     with tempfile.TemporaryDirectory(prefix="try-") as folder:
         work = Path(folder)
         (work / "libz").write_bytes(SAMPLE.read_bytes())
@@ -184,8 +198,10 @@ def main():
             except (OSError, KeyError, TypeError, ValueError):
                 problem = "it gave another answer than expected"
             found.append({"part": name, "text": text, "works": problem is None, "problem": problem})
+        for log in ("analysis/raw/analyzeHeadless.log", "export/logs/analyzeHeadless.log"):
+            said += [line for line in complaints(work / log, plugins) if line not in said]
     works = all(part["works"] for part in found)
-    print(json.dumps({"status": "ok" if works else "partial", "parts": found}))
+    print(json.dumps({"status": "ok" if works else "partial", "parts": found, "plugin_errors": said[:5]}))
     return 0 if works else 1
 
 

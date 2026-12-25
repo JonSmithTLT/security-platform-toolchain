@@ -7,10 +7,12 @@ docs/tasks/ghidra-replace.md is the guide.
 """
 
 import argparse
+import contextlib
 import io
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import tarfile
@@ -24,6 +26,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import terminal_ui as ui  # noqa: E402
 
 READER = "registry.internal/security-platform/spt-ghidra-reader"
+USED = f"{READER}:latest"      # what all SPT commands start
 RECIPE = ROOT / "images/ghidra-reader/Dockerfile.replace"
 PYTHON = "/opt/reader/bin/python"
 SAID = re.compile(r"SPT: (.*)")
@@ -40,6 +43,15 @@ def user():
 
 def docker(*command, **options):
     return subprocess.run(["docker", *command], capture_output=True, text=True, **options)
+
+
+def stop(*_):
+    raise KeyboardInterrupt
+
+
+def containers(image):
+    """The names of the two containers that a temporary image gets: one asks what it is, and one tries it."""
+    return [f"spt-replace-{word}-{image.rpartition(':')[2]}" for word in ("ask", "try")]
 
 
 def last(text):
@@ -64,9 +76,12 @@ def check(image, package):
         if "such image" in known.stderr.lower() or "not found" in known.stderr.lower():
             raise Problem(f"There is no image {image} on this machine. Load it first, or name the one you have with --image.")
         raise Problem(f"Docker does not answer:\n{last(known.stderr)}")
-    if docker("run", "--rm", "--pull=never", "--network=none", "--entrypoint", "test", image, "-f",
-              "/opt/spt/commands/ghidra_reader/replace.py").returncode:
+    done = docker("run", "--rm", "--pull=never", "--network=none", "--entrypoint", "test", image, "-f",
+                  "/opt/spt/commands/ghidra_reader/try_out.py")
+    if done.returncode == 1 and not done.stderr.strip():
         raise Problem(f"{image} is from before this command. Load the image of this SPT version.")
+    if done.returncode:
+        raise Problem(f"Docker cannot run {image}:\n{last(done.stderr)}")
 
 
 class Counted:
@@ -98,9 +113,7 @@ def send(package, stream, tell):
         context.add(package.resolve(), "package")
 
 
-def build(image, package, without_plugins, work):
-    """Build the new image and return its temporary name."""
-    name = f"localhost/spt-ghidra-replaced:{uuid.uuid4().hex[:12]}"
+def build(image, name, package, without_plugins, work):
     command = ["docker", "build", "--progress=plain", "--network=none", "--pull=false", "--build-arg", f"READER={image}",
                *(["--build-arg", "WITHOUT_PLUGINS=yes"] if without_plugins else []), "--tag", name, "-"]
     lines = []
@@ -123,37 +136,48 @@ def build(image, package, without_plugins, work):
             child.kill()
             raise
         finally:
+            with contextlib.suppress(BrokenPipeError):
+                child.stdin.close()
             reading.join()
     if child.returncode:
         text = "".join(lines)
         stopped = re.search(r"SPT: STOPPED: (.*)", text)
         raise Problem(stopped[1] if stopped else f"Docker could not build the image:\n{last(text)}")
-    return name
 
 
 def try_out(name, work):
-    """Run each part of the new image, and return what worked."""
-    command = ["docker", "run", "--rm", "--pull=never", "--network=none", "--read-only", "--cap-drop=ALL",
+    """Run each part of the new image, and return what it says about them."""
+    said = []
+    command = ["docker", "run", "--rm", "--name", containers(name)[1], "--pull=never", "--network=none", "--read-only", "--cap-drop=ALL",
                "--security-opt=no-new-privileges", *user(), "--tmpfs", "/tmp:rw,exec,nosuid,nodev,size=2g",
                "--entrypoint", PYTHON, name,
                "-B", "-m", "commands.ghidra_reader.try_out"]
     with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as child:
-        for line in child.stderr:
-            work.text = line.strip()
-        answer = child.stdout.read()
+        try:
+            for line in child.stderr:
+                said.append(line)
+                work.text = line.strip()
+            answer = child.stdout.read()
+        except BaseException:
+            child.kill()
+            raise
     try:
-        return json.loads(answer)["parts"]
+        return json.loads(answer)
     except ValueError:
-        raise Problem("The new image could not be tried. Is there enough memory? It needs about 2 GB.") from None
+        raise Problem("The new image could not be tried. Is there enough memory? It needs about 2 GB.\n"
+                      + last("".join(said))) from None
 
 
 def doctor(name):
-    done = docker("run", "--rm", "--pull=never", "--network=none", "--read-only", "--tmpfs", "/tmp:rw,exec,size=512m",
-                  *user(), name, "doctor")
+    done = docker("run", "--rm", "--name", containers(name)[0], "--pull=never", "--network=none", "--read-only",
+                  "--tmpfs", "/tmp:rw,exec,size=512m", *user(), name, "doctor")
     try:
-        return json.loads(done.stdout)["result"] or {}
+        reply = json.loads(done.stdout)
     except ValueError:
-        return {}
+        raise Problem(f"The new image does not start:\n{last(done.stderr)}") from None
+    if reply["status"] != "ok":
+        raise Problem(f"The new image does not start: {(reply['error'] or {}).get('message', 'it gives no reason')}")
+    return reply["result"]
 
 
 def works(parts):
@@ -161,21 +185,21 @@ def works(parts):
 
 
 def make(image, package, without_plugins, temporary):
-    """Build an image and try it. Return its name, what it says about itself, and what each part did."""
+    """Build an image and try it. Return its name, what it says about itself, and what the try-out said."""
+    name = f"localhost/spt-ghidra-replaced:{uuid.uuid4().hex[:12]}"
+    temporary.append(name)
     with ui.Progress("Build without plugins" if without_plugins else "Build the image") as work:
-        name = build(image, package, without_plugins, work)
-        temporary.append(name)
+        build(image, name, package, without_plugins, work)
     work.result(True)
     result = doctor(name)
-    if "replaced" not in result:
-        raise Problem("The new image does not start.")
     with ui.Progress("Try each part") as work:
-        parts = try_out(name, work)
-    work.result(works(parts), "" if works(parts) else "a part does not work")
-    return name, result, parts
+        tried = try_out(name, work)
+    good = works(tried["parts"])
+    work.result(good, "" if good else "a part does not work")
+    return name, result, tried
 
 
-def show(result, parts, left_out):
+def show(result, tried, why_without):
     replaced = result["replaced"]
     ui.heading(f"Ghidra {result['ghidra']} is in a new image")
     official = replaced["official_release"]
@@ -185,31 +209,42 @@ def show(result, parts, left_out):
             ("Plugins", ", ".join(f"{plugin['name']} (for Ghidra {plugin['made_for'] or 'unknown'})"
                                   for plugin in replaced["plugins"]) or "none")])
     print()
-    for part in parts:
+    for part in tried["parts"]:
         ui.note("good" if part["works"] else "bad", part["text"] + ("" if part["works"] else f": {part['problem']}"))
     for warning in replaced["warnings"]:
         ui.note("warn", warning)
-    if left_out:
-        ui.note("warn", f"Without the plugins {', '.join(left_out)}, because not every part worked with them.")
-    ui.note("dim", "Not tried: your Ghidra Server.")
+    for line in tried["plugin_errors"]:
+        ui.note("warn", f"Ghidra says about a plugin: {line}")
+    if replaced["left_out"]:
+        ui.note("warn", f"Without the plugins {', '.join(plugin['name'] for plugin in replaced['left_out'])}, {why_without}.")
+    ui.note("dim", "Not tried: your Ghidra Server" + (", and what the plugins themselves do." if replaced["plugins"] else "."))
     if replaced["sha256"]:
         ui.note("dim", f"SHA-256 of the package:\n    {replaced['sha256']}")
 
 
-def advise(image, name, before):
+def number(image):
+    """The first part of an image's ID, or None when there is no such image."""
+    done = docker("image", "inspect", "--format", "{{.Id}}", image)
+    return done.stdout.strip().rpartition(":")[2][:12] if done.returncode == 0 else None
+
+
+def advise(name):
+    # Named after its content, so that a second replacement cannot take the name of the first image away.
+    now = number(USED)
+    before = f"{READER}:before-{now}"
     print()
-    ui.note("dim", f"Nothing uses the new image yet. To make it the one that all SPT commands use:\n"
-                   f"    docker tag {image} {before}\n    docker tag {name} {image}\n"
-                   f"To go back:\n    docker tag {before} {image}\n"
-                   "Then the always-running servers take it when you run your mcp-servers/setup.py command again.")
+    ui.note("dim", "Nothing uses the new image yet. To make it the one that all SPT commands use:\n"
+                   + (f"    docker tag {USED} {before}\n" if now else "") + f"    docker tag {name} {USED}\n"
+                   + (f"To go back:\n    docker tag {before} {USED}\n" if now else "")
+                   + "Then the always-running servers take it when you run your mcp-servers/setup.py command again.")
 
 
 def main():
     parser = argparse.ArgumentParser(prog="spt replace-ghidra", description=__doc__.split("\n\n")[0],
                                      epilog="Exit code 0: everything works. 3: the image is there, but a part of it does not "
-                                            "work. 1: there is no new image.")
+                                            "work. 1: there is no new image. 130: you stopped it.")
     parser.add_argument("package", type=Path, help="zip or tar of Ghidra, or its unpacked folder")
-    parser.add_argument("--image", default=f"{READER}:latest", help="SPT image to start from (default: %(default)s)")
+    parser.add_argument("--image", default=USED, help="SPT image to start from (default: %(default)s)")
     parser.add_argument("--without-plugins", action="store_true", help="leave out plugins that were added to the package")
     parser.add_argument("--json", action="store_true", help="print the result as JSON, and the progress on stderr")
     args = parser.parse_args()
@@ -217,28 +252,38 @@ def main():
     if args.json:
         sys.stdout = sys.stderr
     temporary = []
+    for signum in (signal.SIGHUP, signal.SIGTERM):
+        signal.signal(signum, stop)
     try:
         package = args.package.expanduser()
         check(args.image, package)
         ui.heading(f"Putting {package.name} into the SPT image")
-        built, result, parts = make(args.image, package, args.without_plugins, temporary)
-        left_out = []
-        if not works(parts) and result["replaced"]["plugins"]:
+        built, result, tried = make(args.image, package, args.without_plugins, temporary)
+        why_without = "as you asked"
+        if not works(tried["parts"]) and result["replaced"]["plugins"]:
             ui.note("warn", "The package has plugins, and one of them can be the reason. Trying it without them.")
-            again = make(args.image, package, True, temporary)
-            if sum(part["works"] for part in again[2]) > sum(part["works"] for part in parts):
-                left_out = [plugin["name"] for plugin in result["replaced"]["plugins"]]
-                built, result, parts = again
+            try:
+                again = make(args.image, package, True, temporary)
+            except (Problem, OSError) as exc:
+                # The image with plugins is there, and a part of it works.
+                ui.note("warn", f"That did not work, so this is the image with the plugins. {exc}")
+            else:
+                if sum(part["works"] for part in again[2]["parts"]) > sum(part["works"] for part in tried["parts"]):
+                    why_without = "because not every part worked with them"
+                    built, result, tried = again
+        good = works(tried["parts"])
         name = f"{READER}:ghidra-{result['ghidra']}"
+        earlier = number(name)
         if docker("tag", built, name).returncode:
             raise Problem(f"Docker could not name the image {name}")
-        show(result, parts, left_out)
-        advise(args.image, name, f"{READER}:before-ghidra-{result['ghidra']}")
+        show(result, tried, why_without)
+        if earlier and earlier != number(name):
+            ui.note("dim", f"An earlier image had this name. It is still there as {earlier}.")
+        advise(name)
         if args.json:
-            print(json.dumps({"status": "ok" if works(parts) else "partial", "image": name, "ghidra": result["ghidra"],
-                              **result["replaced"], "left_out": left_out, "parts": parts}), file=out)
-        return 0 if works(parts) else 3
-    except Problem as exc:
+            print(json.dumps({**result["replaced"], **tried, "image": name, "ghidra": result["ghidra"]}), file=out)
+        return 0 if good else 3
+    except (Problem, OSError) as exc:
         print()
         ui.note("bad", f"{exc}\nNo new image was made. The one you have is as it was.")
         if args.json:
@@ -246,9 +291,16 @@ def main():
         return 1
     except KeyboardInterrupt:
         print("\nStopped. The image you have is as it was.")
+        if args.json:
+            print(json.dumps({"status": "error", "error": "stopped"}), file=out)
         return 130
     finally:
+        # A second Ctrl-C must not leave an image of 4 GB behind.
+        for signum in (signal.SIGHUP, signal.SIGTERM, signal.SIGINT):
+            signal.signal(signum, signal.SIG_IGN)
         for name in temporary:
+            # After a stop, Docker's client has ended and the container can still go on.
+            docker("rm", "--force", *containers(name))
             docker("image", "rm", name)
 
 

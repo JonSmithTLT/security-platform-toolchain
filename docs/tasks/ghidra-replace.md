@@ -27,7 +27,8 @@ ends like this:
 ```
 
 Nothing uses the new image yet. The end of the output has the two `docker tag`
-commands that switch to it, and the one that goes back.
+commands that switch to it, and the one that goes back. An image with a replaced
+Ghidra takes about 1.5 GB more space, because the old Ghidra stays in a layer below.
 
 ## What you can give it
 
@@ -45,6 +46,11 @@ image does not work, SPT tries once more without them, and keeps that image if
 it is better. To leave them out from the start, add `--without-plugins`. Plugins that you
 installed in Ghidra's window are in your home folder, so they are not in the package.
 
+The try-out shows that SPT works with the plugins in place. It does not try what a
+plugin itself does. Analysis, scripts and exports load plugins. The server for agents
+does not load their code, so for agents a plugin's work is there only if it is already
+saved in the project.
+
 ## What stays the same
 
 Only Ghidra changes. Java, the MCP extension and its bridge are those of the
@@ -54,7 +60,8 @@ extension here, and the try-out shows whether the two fit.
 
 | Ghidra | With the extension of this image (7.1.0) |
 |---|---|
-| 12.0, 12.0.4, 12.1.2, 12.1.3, 12.1.4, 12.2 | Everything in the try-out works |
+| 12.1.2, 12.1.3, 12.1.4, 12.2 | Everything in the try-out works |
+| 12.0, 12.0.4 | Everything in the try-out works. The agents' tool `field_accesses` does not find functions that reach a struct through a typed pointer, and then answers `unknown`. An export has those uses |
 | 12.1 | No C code. Its decompiler needs a newer Linux than Rocky 8. Take 12.1.2 or later |
 | 11.4.3 | Agents get answers from existing projects and servers. `analyze`, `describe`, `run-script` and `export-verbose` don't work, because it can't run scripts with Java 25 |
 | Newer than 12.2 | Not tested. If it needs a newer Java than the image has, the command stops and says so |
@@ -62,7 +69,8 @@ extension here, and the try-out shows whether the two fit.
 On a larger test, 12.0 and 12.1.4 found the same 7,078 struct fields and 50 uses as
 12.2. The one difference: they also show an `unsigned char` array as text, next to its
 bytes. 12.1.4 was also tested against a Ghidra Server of its own version: all 21 tools
-for agents gave the right answers.
+for agents gave the right answers. So was 12.0.4: it connects to a 12.0.4 server, and
+only the `field_accesses` question above stayed `unknown`.
 
 ## Before you use it with a Ghidra Server
 
@@ -91,6 +99,8 @@ that stopped halfway has to finish with the image that started it.
 | 0 | The image is there and every part works |
 | 3 | The image is there, and at least one part doesn't work. The output says which and why |
 | 1 | There is no new image. The one you have did not change |
+| 2 | The command has a word that SPT does not know |
+| 130 | You stopped it. Nothing is left behind |
 
 `--json` prints the result for a program. `docker run --rm IMAGE doctor` shows
 later which Ghidra an image has, under `replaced`, with the same warnings.
@@ -102,5 +112,6 @@ later which Ghidra an image has, under `replaced`, with the same warnings.
 | `there is no Ghidra in the package` | The package must have the folder `Ghidra` with `application.properties` in it. A source archive from GitHub does not work |
 | `not a whole zip or tar archive` | Copy the file again |
 | `is from before this command` | Load the `ghidra-reader` image that belongs to this SPT version |
+| `the zip has a password` or `a compression that Python cannot read` | Unpack it yourself, and give the command the folder |
 | `needs Java` | That Ghidra needs a newer SPT image, with a newer Java |
 | `No space left on device` | Free some space. `docker builder prune` removes what earlier builds left |

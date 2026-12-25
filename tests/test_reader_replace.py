@@ -1,12 +1,19 @@
 """Check what a user's own Ghidra package may look like, and what an image says after the replacement."""
 
+import io
 import json
+import os
+import signal
+import subprocess
+import sys
 import tarfile
+import time
 import zipfile
+from pathlib import Path
 
 import pytest
 
-from commands.ghidra_reader import profile, replace, runtime
+from commands.ghidra_reader import profile, replace, runtime, try_out
 
 
 def application(version="12.1.4", least="21", most=""):
@@ -39,10 +46,11 @@ def image(tmp_path, monkeypatch):
     (opt / "jdk/release").write_text('JAVA_VERSION="25.0.5.1"\n')
     (opt / "extension.properties").write_text("name=GhidraMCP\nversion=12.2\n")
     root.mkdir()
-    (root / "profile.json").write_bytes(profile.DEFAULT.read_bytes())
+    (root / "reader").mkdir()
+    (root / "reader/profile.json").write_bytes(profile.DEFAULT.read_bytes())
     (root / "reader-build.sha256").write_text("a" * 64 + "\n")
     monkeypatch.setattr(profile, "ROOT", root)
-    monkeypatch.setattr(profile, "DEFAULT", root / "profile.json")
+    monkeypatch.setattr(profile, "DEFAULT", root / "reader/profile.json")
     monkeypatch.setattr(runtime, "REPLACED", root / "ghidra-replaced.json")
     return opt
 
@@ -85,6 +93,7 @@ def test_a_mismatch_is_a_warning(image, tmp_path):
     content = files(most="21") | {replace.DECOMPILER: "#!/bin/sh\necho \"version \\`GLIBC_2.34' not found\" >&2\nexit 1\n"}
     replace.install(package(tmp_path / "mine.zip", content), opt=image)
     extension, java, server, decompiler = record()["warnings"]
+    assert replace.decompiler_problem(tmp_path) == "it is not in the package"
     assert "made for Ghidra 12.2, not 12.1.4" in extension and "Java 21 or older" in java
     assert "ca.crt" in server and "GLIBC_2.34" in decompiler
 
@@ -101,6 +110,8 @@ def test_plugins_stay_unless_left_out(image, tmp_path, without):
     replace.install(package(tmp_path / "mine.zip", content), without, opt=image)
     assert (image / "ghidra/Ghidra/Extensions/Team").exists() is not without
     assert [plugin["made_for"] for plugin in record()["plugins"]] == ([] if without else ["11.0"])
+    assert [plugin["name"] for plugin in record()["left_out"]] == (["Team"] if without else [])
+    assert any("Team was made for 11.0, not 12.1.4" in line for line in record()["warnings"]) is not without
 
 
 @pytest.mark.parametrize(("content", "reason"), [
@@ -135,3 +146,222 @@ def test_only_a_replaced_image_takes_another_extension():
     with pytest.raises(profile.Incompatible, match="extension targets"):
         profile.java_compatibility(config, app, release, other)
     assert profile.java_compatibility(config, app, release, other, replaced=True) == int(java.split(".")[0])
+
+
+def test_an_old_release_warns_about_the_field_search(image, tmp_path):
+    replace.install(package(tmp_path / "mine.zip", files(version="12.0.4")), opt=image)
+    assert any("field_accesses" in line for line in record()["warnings"])
+
+
+def test_a_decompiler_that_this_machine_cannot_run_is_a_warning(image, tmp_path):
+    replace.install(package(tmp_path / "mine.zip", files() | {replace.DECOMPILER: "\x7fELF"}), opt=image)
+    assert any("decompiler" in line and "cannot start it" in line for line in record()["warnings"])
+
+
+def test_a_closed_folder_opens_for_every_user(image, tmp_path):
+    folder = tmp_path / "unpacked"
+    for name, text in files().items():
+        (folder / name).parent.mkdir(parents=True, exist_ok=True)
+        (folder / name).write_text(text)
+    folder.chmod(0o700)
+    replace.install(folder, opt=image)
+    assert (image / "ghidra").stat().st_mode & 0o777 == 0o755
+
+
+def test_a_tar_that_ends_with_a_zip_is_a_tar(image, tmp_path):
+    inner = package(tmp_path / "ghidra_12.1.4_PUBLIC.zip", files())
+    with tarfile.open(tmp_path / "mine.tar", "w") as archive:
+        archive.add(inner, inner.name)
+    assert zipfile.is_zipfile(tmp_path / "mine.tar")
+    replace.install(tmp_path / "mine.tar", opt=image)
+    assert record()["sha256"] == profile.digest(tmp_path / "mine.tar")
+
+
+@pytest.mark.parametrize(("field", "value", "reason"), [(6, 1, "has a password"), (8, 9, "a compression that Python cannot read")])
+def test_a_zip_that_python_cannot_read_says_what_to_do(image, tmp_path, field, value, reason):
+    path = package(tmp_path / "mine.zip", files())
+    raw = bytearray(path.read_bytes())
+    # The same two bytes of the first entry, in front of its data and in the list at the end.
+    end = raw.index(b"PK\1\2")
+    raw[field:field + 2] = raw[end + field + 2:end + field + 4] = value.to_bytes(2, "little")
+    path.write_bytes(raw)
+    with pytest.raises(profile.Incompatible, match=reason):
+        replace.install(path, opt=image)
+    assert (image / "ghidra/old").exists()
+
+
+@pytest.mark.parametrize(("version", "clean"), [
+    ("12.1.4", "12.1.4"), ("12.1.4-our team (3)", "12.1.4-our.team.3"), ("12.1.4+team_7", "12.1.4-team.7"), ("12.2_DEV", "12.2-DEV"),
+    ("12.1.4-" + "x" * 80, "12.1.4-" + "x" * 40)])
+def test_a_version_with_a_name_of_the_team(image, tmp_path, version, clean):
+    replace.install(package(tmp_path / "mine.zip", files(version=version)), opt=image)
+    assert profile.load(profile.DEFAULT)["ghidra"]["version"] == clean
+    app = profile.properties((image / "ghidra/Ghidra/application.properties").read_bytes())
+    assert profile.clean_version(app["application.version"]) == clean
+    # Only a replaced image may have such a name.
+    if clean != version:
+        runtime.REPLACED.unlink()
+        with pytest.raises(profile.Incompatible):
+            profile.load(profile.DEFAULT)
+
+
+def test_main_says_why_it_stopped(image, tmp_path, monkeypatch, capsys):
+    path = package(tmp_path / "mine.zip", files() | {"Ghidra/application.properties": "application.version=12.1\n"})
+    install = replace.install
+    monkeypatch.setattr(sys, "argv", ["replace", str(path)])
+    monkeypatch.setattr(replace, "install", lambda source, without: install(source, without, opt=image))
+    assert replace.main() == 1
+    assert "SPT: STOPPED: the package's Ghidra/application.properties has no application.java.min" in capsys.readouterr().out
+
+
+def test_the_log_shows_errors_of_plugins_only(tmp_path):
+    log = tmp_path / "log"
+    log.write_text("INFO TeamTools is here\nERROR something else\nERROR Failed to load TeamTools (Loader)\n" * 2)
+    assert try_out.complaints(log, ["TeamTools"]) == ["ERROR Failed to load TeamTools (Loader)"]
+    assert try_out.complaints(log, []) == try_out.complaints(tmp_path / "none", ["TeamTools"]) == []
+
+
+def test_a_server_that_hangs_keeps_the_answers_before(tmp_path, monkeypatch):
+    async def ask(_, found):
+        found["browse"] = None
+        raise TimeoutError
+
+    (tmp_path / "project").mkdir()
+    (tmp_path / "project/sample.gpr").touch()
+    monkeypatch.setattr(try_out, "ask", ask)
+    with pytest.raises(try_out.Wrong, match=r"11 of 12 tools: open_program \(no answer\)") as caught:
+        try_out.agents(tmp_path)
+    assert "browse" not in str(caught.value)
+
+
+# The host command, with a program in place of Docker that keeps its images in a file.
+DOCKER = """#!%s
+import json, os, sys, time
+from pathlib import Path
+home = Path(os.environ["LAB"]); plan = json.loads((home / "plan").read_text()); state = home / "images"
+images = json.loads(state.read_text()); words = sys.argv[1:]
+with (home / "calls").open("a") as log: log.write(json.dumps(words) + "\\n")
+def end(code, text="", error=""):
+    state.write_text(json.dumps(images)); print(text, end=""); print(error, end="", file=sys.stderr); sys.exit(code)
+if words[:2] == ["image", "inspect"]:
+    known = images.get(words[-1]); end(0 if known else 1, "sha256:" + str(known), "" if known else "No such image")
+if words[:2] == ["image", "rm"]: end(0 if images.pop(words[-1], None) else 1)
+if words[0] == "tag": images[words[2]] = images[words[1]]; end(0)
+if words[0] == "rm": end(0)
+if words[0] == "build":
+    sys.stdin.buffer.read(); without = "WITHOUT_PLUGINS=yes" in words
+    reason = plan.get("stop_without" if without else "stop")
+    if reason: end(1, "#7 SPT: STOPPED: " + reason + "\\n")
+    images[words[words.index("--tag") + 1]] = ("b" if without else "a") * 64; end(0)
+if "test" in words: end(plan.get("test", 0), error=plan.get("test_error", ""))
+image = next(images[word] for word in words if word in images); plugins = [{"name": "Team", "made_for": "11.0"}]
+if words[-1] == "doctor":
+    if "doctor" in plan: end(1, json.dumps({"status": "error", "error": {"message": plan["doctor"]}}))
+    kept = plugins if plan.get("plugins") and image[0] == "a" else []
+    end(0, json.dumps({"status": "ok", "result": {"ghidra": "12.1.4", "replaced": {"was": "12.2", "sha256": "c" * 64,
+        "official_release": None, "plugins": kept, "left_out": [] if kept else plugins, "warnings": []}}}))
+print("1 of 1: Try", file=sys.stderr, flush=True); (home / "trying").touch(); time.sleep(plan.get("sleep", 0))
+good = image[0] not in plan.get("broken", "")
+end(0, json.dumps({"status": "ok" if good else "partial", "plugin_errors": [],
+                   "parts": [{"part": "import", "text": "Try", "works": good, "problem": None if good else "it broke"}]}))
+"""
+READER = "registry.internal/security-platform/spt-ghidra-reader"
+
+
+class Lab:
+    def __init__(self, folder):
+        self.home = folder
+        (folder / "bin").mkdir()
+        (folder / "bin/docker").write_text(DOCKER % sys.executable)
+        (folder / "bin/docker").chmod(0o755)
+        (folder / "images").write_text(json.dumps({f"{READER}:latest": "0" * 64}))
+        self.package = folder / "mine.zip"
+        self.package.write_bytes(b"x")
+
+    def start(self, *options, **plan):
+        (self.home / "plan").write_text(json.dumps(plan))
+        path = f"{self.home / 'bin'}{os.pathsep}{os.environ['PATH']}"
+        return subprocess.Popen(
+            [sys.executable, "-B", str(Path(__file__).parents[1] / "scripts/replace_ghidra.py"), "--json", *options,
+             str(self.package)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            env=os.environ | {"LAB": str(self.home), "PATH": path})
+
+    def run(self, *options, **plan):
+        with self.start(*options, **plan) as child:
+            out, self.said = child.communicate(timeout=60)
+        self.images = json.loads((self.home / "images").read_text())
+        assert not any("replaced" in name for name in self.images), "a temporary image is left"
+        return child.returncode, json.loads(out)
+
+
+@pytest.fixture
+def lab(tmp_path):
+    return Lab(tmp_path)
+
+
+def test_the_command_makes_an_image_and_keeps_the_old_one(lab):
+    code, answer = lab.run()
+    assert code == 0 and answer["status"] == "ok" and answer["image"] == f"{READER}:ghidra-12.1.4"
+    assert lab.images == {f"{READER}:latest": "0" * 64, f"{READER}:ghidra-12.1.4": "a" * 64}
+    assert f"docker tag {READER}:latest {READER}:before-{'0' * 12}" in lab.said
+
+
+def test_a_second_run_never_reuses_the_name_that_keeps_the_first_image(lab):
+    lab.run()
+    images = lab.images | {f"{READER}:before-{'0' * 12}": "0" * 64, f"{READER}:latest": "a" * 64}
+    (lab.home / "images").write_text(json.dumps(images))
+    code, _ = lab.run("--without-plugins")
+    assert code == 0 and f"{READER}:latest {READER}:before-{'a' * 12}" in lab.said
+    assert f"It is still there as {'a' * 12}" in lab.said
+
+
+@pytest.mark.parametrize(("plan", "code", "left_out", "image"), [
+    ({"broken": "a"}, 0, True, "b"),            # it works without the plugins
+    ({"broken": "ab"}, 3, False, "a"),          # no better without them
+    ({"broken": "a", "stop_without": "no space"}, 3, False, "a"),
+])
+def test_the_try_without_plugins(lab, plan, code, left_out, image):
+    found, answer = lab.run(plugins=True, **plan)
+    assert found == code and bool(answer["left_out"]) is left_out
+    assert lab.images[f"{READER}:ghidra-12.1.4"] == image * 64
+    assert ("no space" in lab.said) is ("stop_without" in plan)
+
+
+@pytest.mark.parametrize(("plan", "reason"), [
+    ({"stop": "there is no Ghidra in the package"}, "there is no Ghidra in the package"),
+    ({"doctor": "Ghidra is unreadable"}, "does not start: Ghidra is unreadable"),
+    ({"test": 1}, "is from before this command"),
+    ({"test": 125, "test_error": "no space left"}, "Docker cannot run"),
+])
+def test_a_stop_says_why_and_makes_nothing(lab, plan, reason):
+    code, answer = lab.run(**plan)
+    assert code == 1 and answer["status"] == "error" and reason in answer["error"]
+    assert lab.images == {f"{READER}:latest": "0" * 64}
+
+
+@pytest.mark.parametrize("signum", [signal.SIGINT, signal.SIGTERM, signal.SIGHUP])
+def test_a_stop_in_the_middle_leaves_nothing(lab, signum):
+    with lab.start(sleep=30) as child:
+        end = time.monotonic() + 30
+        while not (lab.home / "trying").exists() and time.monotonic() < end:
+            time.sleep(0.05)
+        child.send_signal(signum)
+        out, _ = child.communicate(timeout=20)
+    assert child.returncode == 130 and json.loads(out) == {"status": "error", "error": "stopped"}
+    assert json.loads((lab.home / "images").read_text()) == {f"{READER}:latest": "0" * 64}
+    calls = [json.loads(line) for line in (lab.home / "calls").read_text().splitlines()]
+    names = [call[call.index("--name") + 1] for call in calls if "--name" in call]
+    assert len(names) == 2 and ["rm", "--force", *names] in calls
+
+
+def test_the_package_reaches_docker_whole(tmp_path):
+    from scripts import replace_ghidra
+    folder = tmp_path / "ghidra"
+    (folder / "a").mkdir(parents=True)
+    (folder / "a/b").write_text("content")
+    told, stream = [], io.BytesIO()
+    replace_ghidra.send(folder, stream, told.append)
+    with tarfile.open(fileobj=io.BytesIO(stream.getvalue())) as context:
+        assert context.extractfile("package/a/b").read() == b"content"
+        assert context.extractfile("Dockerfile").read() == replace_ghidra.RECIPE.read_bytes()
+    assert told[-1].endswith("100%")

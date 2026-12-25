@@ -38,6 +38,7 @@ on:
       - mcp-servers/compose.yml
       - mcp-servers/ghidra_login.py
       - mcp-servers/setup.py
+      - tests/containers/change_ghidra_package.py
       - tests/containers/check_ghidra_login.py
       - tests/containers/check_shared_reader.py
       - tests/containers/check_stdio_reader.py
@@ -118,6 +119,15 @@ jobs:
               tee "$RUNNER_TEMP/replaced.json"
           jq -e '.status == "ok" and .official_release == .ghidra and .warnings == [] and (.parts | length) == 4' \
               "$RUNNER_TEMP/replaced.json"
+          # The same package with another version name and a plugin that somebody added.
+          mkdir "$RUNNER_TEMP/changed"
+          python3.12 -I -B tests/containers/change_ghidra_package.py \
+              "$RUNNER_TEMP"/spt-reader/assets/ghidra_*_PUBLIC_*.zip "$RUNNER_TEMP/changed/ours.zip"
+          python3.12 -I -B scripts/spt replace-ghidra --json "$RUNNER_TEMP/changed/ours.zip" |
+              tee "$RUNNER_TEMP/changed.json"
+          jq -e '.status == "ok" and .official_release == null and (.ghidra | endswith("-our.team.3")) and
+              (.warnings | length) >= 2 and ([.plugins[], .left_out[]] | map(.name) == ["TeamTools"])' \
+              "$RUNNER_TEMP/changed.json"
       - name: Read and export from a real Ghidra Server
         env:
           DOCKER_CONTEXT: spt-reader-receiver
