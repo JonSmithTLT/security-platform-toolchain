@@ -54,7 +54,9 @@ _REPLACED = re.compile(r"Function: (\S+) replaced with injection")
 # These have branches of their own inside. If the program can't reach a part of one, Ghidra also reports a removed block.
 _INNER = re.compile(r"V?PS[LR]LDQ|V?PCLMUL\w*|CMOV\w+|CPUID")
 # These do nothing, so Ghidra gives the address behind them for a block that starts with one.
-_IDLE = re.compile(r"_?NOP\w*|ENDBR\w*")
+_IDLE = re.compile(r"_?NOP\w*|ENDBR\w*|PAUSE|PREFETCH\w*|[LMS]FENCE|F?WAIT")
+# A jump on x86, ARM, MIPS and PowerPC. A call goes on behind it, so it ends no block.
+_JUMPS = re.compile(r"(?!(?:BLX?|BLR\w*|JALR?|BAL)\b)(?:J|LOOP|B|CB|TB)[\w.]*")
 _AT = re.compile(r"0x([0-9a-fA-F]+)")
 _NAME = re.compile(r"[A-Za-z_$][\w$]*")
 _TRIVIAL = re.compile(r"\s*(?:return\b[\s()\w-]*|halt(?:_\w+)?\s*\(\s*\)|)\s*")
@@ -111,7 +113,7 @@ def check(record: dict) -> Trust | None:
     reasons.update(reason for halt, reason in _HALTS.items() if halt in names)
 
     lines = record["disassembly"]
-    dropped = _blocks(lines, removed) if removed else set()
+    dropped = _blocks(lines, removed, record.get("entry")) if removed else set()
     lost = len(dropped) / len(lines) if lines else 0.0
     texts = {line["address"]: line["text"] for line in lines}
     # A call through a pointer has the name of the pointer in the C, so only the others can be looked for.
@@ -169,7 +171,7 @@ def _named(name: str, names: set[str], code: str) -> bool:
     return last in names or (not _NAME.fullmatch(last) and last in code)
 
 
-def _blocks(lines: list[dict], starts: set[int]) -> set[int]:
+def _blocks(lines: list[dict], starts: set[int], entry: str | None = None) -> set[int]:
     """The instructions of the basic blocks at these addresses. A branch has its target as a number in its text.
 
     Ghidra also removes parts of what a single instruction does, such as a shift by more than the width of its register.
@@ -177,28 +179,33 @@ def _blocks(lines: list[dict], starts: set[int]) -> set[int]:
     """
     places = [_number(line["address"]) for line in lines]
     words = [line["text"].split(" ", 1)[0].upper() for line in lines]
-    known, leaders = set(places), set()
+    known, leaders = set(places), set(places[:1])
     for number, line in enumerate(lines):
         word = words[number]
         if (word in _ENDS or word.startswith("J")) and number + 1 < len(places):
             leaders.add(places[number + 1])
-        for target in _numbers(line["text"]):
+        for target in _numbers(line["text"]) if _JUMPS.fullmatch(word) else ():
             if target in known:
                 leaders.add(target)
                 if number + 1 < len(places):
                     leaders.add(places[number + 1])
     found, inside = set(), False
-    # The function starts at the first one that does something, so that one is never left out.
-    first = next((number for number, word in enumerate(words) if not _IDLE.fullmatch(word)), 0)
+    # The start of the function always runs. It need not have the lowest address.
+    start = _number(entry) if entry else places[0]
+    leaders.add(start)
+    named = -1
     for number, place in enumerate(places):
-        if place in leaders and number > first:
-            end = number
-            while end + 1 < len(places) and _IDLE.fullmatch(words[end]) and places[end + 1] not in leaders:
-                end += 1
-            inside = any(at in starts for at in places[number:end + 1])
-        elif place in starts and number > first:
+        if place in leaders:
+            named = number
+            while named + 1 < len(places) and _IDLE.fullmatch(words[named]) and places[named + 1] not in leaders:
+                named += 1
+            inside = place != start and any(at in starts for at in places[number:named + 1])
+        elif place in starts and number > named:
+            before = number - 1
+            while before and _IDLE.fullmatch(words[before]):
+                before -= 1
             # A call that does not return also ends a block, and only Ghidra knows which one does.
-            inside |= not _INNER.fullmatch(words[number]) or words[number - 1].startswith("CALL")
+            inside |= not _INNER.fullmatch(words[number]) or words[before].startswith("CALL")
         if inside:
             found.add(place)
     return found

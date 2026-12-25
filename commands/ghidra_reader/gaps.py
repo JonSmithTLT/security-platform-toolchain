@@ -389,7 +389,7 @@ def _make_parts(output: Path, folder: Path, runs: list[Path], data: dict, items:
                               and (new[key].failed == "timed_out" or new[key].failed and _late(record))):
                             # The old record says more, but not that a longer limit did not help either. Without that, the
                             # next command would be the same one again.
-                            limit = new[key].limit if new[key].limit < math.inf else run["options"]["function_seconds"]
+                            limit = new[key].limit if 0 < new[key].limit < math.inf else run["options"]["function_seconds"]
                             record["decompiled"]["limit_seconds"] = max(limit, _late(record) or 0)
                             changes[number] = ve.canonical(record) + b"\n"
         if not changes:

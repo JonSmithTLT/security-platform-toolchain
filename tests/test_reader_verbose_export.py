@@ -2438,14 +2438,16 @@ def test_c_without_a_syntax_tree_is_listed_but_no_gap(env, monkeypatch):
     assert result["partial_c"] == 1 and result["fill_gaps"] is None
 
 
-@pytest.mark.parametrize("kind_of_error", ["java.lang.IllegalStateException", gaps.MEMORY])
+@pytest.mark.parametrize("kind_of_error", ["java.lang.IllegalStateException", gaps.MEMORY, "invalid"])
 def test_the_next_command_differs_when_another_try_failed(env, monkeypatch, kind_of_error):
     """Otherwise a person could run the same command for ever."""
     plain, failing = record, False
 
     def fails(kind, index):
         row = plain(kind, index)
-        if failing and kind == "function" and index == 3:
+        if failing and kind == "function" and index == 3 and kind_of_error == "invalid":
+            row["callers"] = "none"
+        elif failing and kind == "function" and index == 3:
             row = {**{key: row[key] for key in ("format", "kind", "id", "name")}, "status": "error", "stage": "decompile",
                    "error": {"type": kind_of_error, "message": None}}
         return row

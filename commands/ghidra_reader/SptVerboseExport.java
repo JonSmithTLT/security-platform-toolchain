@@ -1376,6 +1376,7 @@ public class SptVerboseExport extends HeadlessScript {
                 // Not from the start: a result of a gigabyte also needs Java's memory, and hardly any function has one.
                 best = better(best, "larger_limits", stage, monitor, tried,
                         () -> second("larger_limits", stage.lane.decompiler(true), f, stage, monitor));
+                keep(stage, r, best, tried, result.getErrorMessage(), LOST);
             }
             if (best.c == null && best.high == null) {
                 // The syntax tree makes the reply larger. Without it, a very large function may still have its C.
@@ -1388,6 +1389,7 @@ public class SptVerboseExport extends HeadlessScript {
                         plain.toggleSyntaxTree(true);
                     }
                 });
+                keep(stage, r, best, tried, result.getErrorMessage(), LOST);
             }
             if (best.c == null) {
                 best = better(best, "no_types", stage, monitor, tried, () -> withoutTypes(f, stage, monitor));
@@ -1565,7 +1567,12 @@ public class SptVerboseExport extends HeadlessScript {
         Instruction instruction = currentProgram.getListing().getInstructionAt(at);
         if (instruction != null) {
             for (PcodeOp op : instruction.getPcode()) {
-                if ((op.getOpcode() == PcodeOp.CBRANCH || op.getOpcode() == PcodeOp.BRANCH) && op.getInput(0).isConstant()) {
+                if (op.getOpcode() != PcodeOp.CBRANCH && op.getOpcode() != PcodeOp.BRANCH) {
+                    continue;
+                }
+                // To another step of the same instruction, to its start as REP does, or over the rest of it as CMOV does.
+                Address to = op.getInput(0).getAddress();
+                if (op.getInput(0).isConstant() || to.equals(at) || to.equals(at.add(instruction.getLength()))) {
                     return true;
                 }
             }

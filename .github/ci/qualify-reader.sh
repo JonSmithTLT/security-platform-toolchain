@@ -204,6 +204,7 @@ diff -r "$work/verbose/cores-1/derived" "$work/verbose/cores-4/derived"
     echo '"1: endbr64\n nop\n"'
     for n in $(seq 12); do echo "\"movl \$$n,$((n * 4))(%rdi)\\n\""; done
     echo '"ret\n.size marked,.-marked\n.type shifted,@function\nshifted: movdqu (%rdi),%xmm0\n pslldq $4,%xmm0\n movdqu %xmm0,(%rdi)\n"'
+    echo '"xor %eax,%eax\n test %eax,%eax\n cmovne %edi,%eax\n"'
     for n in $(seq 4 15); do echo "\"movl \$$n,$((n * 4))(%rdi)\\n\""; done
     echo '"ret\n.size shifted,.-shifted\n"); void marked(int *); void shifted(int *);'
     echo 'int main(int c, char **v) { int a[16] = {c}; marked(a); shifted(a); return hidden(c) + broken(c) + a[c & 15]; }'
