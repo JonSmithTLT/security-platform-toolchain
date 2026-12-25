@@ -110,8 +110,8 @@ def test_long_lines_and_long_answers_are_cut_and_say_so(tmp_path):
     first, *rows, note = text.split("\n")
     assert fine and first.endswith("x [cut, 5,004 characters]") and len(first) < 350 and len(text) < 25_000
     assert f"Lines 1 to {len(rows) + 1} of 1,501." in note and f"offset {len(rows) + 1}." in note and "1 binary" in note
-    # More lines than the JSON reader accepts.
-    assert source_search.search_source(*where, "hit", repository="wide")["error"]["code"] == "SEARCH_LIMIT"
+    reply = source_search.search_source(*where, "hit", repository="wide")["result"]
+    assert reply["page"]["total"] == 1501 and reply["records"][0]["cut"] is True and reply["records"][0]["bytes"] == 5004
     assert " of 1,501." in source_search.plain_search(*where, "^hit", repository="wide", mode="regex")[1]
 
 
@@ -155,7 +155,8 @@ def test_trace_through_the_handler(session):
 
 def test_pinned_fields_and_bad_arguments_cannot_read_git(session, monkeypatch):
     server, target, second, _ = session
-    monkeypatch.setattr(source_git, "blobs", lambda *args: pytest.fail("unexpected read"))
+    for name in ("blobs", "listing"):
+        monkeypatch.setattr(source_git, name, lambda *args: pytest.fail("unexpected read"))
     monkeypatch.setattr(source_git, "grep", lambda *args, **kw: pytest.fail("unexpected read"))
     tool, _ = asyncio.run(server.tools())
     inputs = Draft7Validator(tool.inputSchema)

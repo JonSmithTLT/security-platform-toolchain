@@ -325,7 +325,7 @@ presets, run [its checks](#check-the-image).
 
 | Task | Command | Outputs under `results/native-ci/` |
 |---|---|---|
-| Source checks | `<preset> --with-analysis [--analysis-timeout SECONDS]` or `analyze-source [--analysis-timeout SECONDS] [--allow-missing-compile-commands]` | `raw/cppcheck.xml`, `raw/clang-tidy.txt`, `raw/analysis-summary.json`, normalized `cppcheck` findings in `tool-result.json` (`clang-tidy` diagnostics are counted in `analysis-summary.json`) |
+| Source checks | `<preset> --with-analysis [--analysis-timeout TIME]` or `analyze-source [--analysis-timeout TIME] [--allow-missing-compile-commands]` | `raw/cppcheck.xml`, `raw/clang-tidy.txt`, `raw/analysis-summary.json`, normalized `cppcheck` findings in `tool-result.json` (`clang-tidy` diagnostics are counted in `analysis-summary.json`) |
 | Coverage | `<preset> --with-coverage` or `collect-coverage [--coverage-root SUBDIR]` | `raw/coverage.json`, `raw/coverage.info` (LCOV), `raw/coverage.xml` (Cobertura) |
 | Unit-test fixtures | `package-fixture --template NAME [--name BIN] [--from-workspace] [--smoke]` | `normalized/harness-manifest.json`, `raw/harness-package.tar.gz` |
 
@@ -358,7 +358,7 @@ presets, run [its checks](#check-the-image).
   toolset's C++ headers. GCC 8.5 builds and `analyze-source` keep Clang's
   configured default, the GCC 15 headers.
 - Both read every C and C++ source file of the project. There is no
-  time limit. `--analysis-timeout SECONDS` sets one, for `cppcheck` and for
+  time limit. `--analysis-timeout 2h` sets one, for `cppcheck` and for
   `clang-tidy` each. At the limit the job exits 1 with `completeness="partial"`, and its message names the
   option. What the tools found until then stays in the outputs. `cppcheck_files`
   and `clang_tidy_files` in `analysis` count the files that they finished.
