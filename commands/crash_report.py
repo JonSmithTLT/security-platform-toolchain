@@ -871,7 +871,8 @@ class _Reader:
                     if not self._skip:
                         self._numbered(self.frames[-1], frame[1])
                 continue
-            line = line[:MAX_LINE]
+            if len(line) > MAX_LINE:  # a target that ends no line has a report at the end of one
+                line = line[-MAX_LINE:] if "ERROR: " in line[-MAX_LINE:] and "ERROR: " not in line[:MAX_LINE] else line[:MAX_LINE]
             if self._skip:
                 self._skip = not line.startswith(("=====", "... ["))
                 if self._skip:

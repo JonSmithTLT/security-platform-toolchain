@@ -7,9 +7,13 @@ that reaches something new. Only the qa-native image has this file.
 from __future__ import annotations
 
 import argparse
+import array
 import contextlib
+import hashlib
+import math
 import mmap
 import os
+import random
 import shutil
 import signal
 import subprocess
@@ -222,6 +226,10 @@ class Worker:
     retry_at: float | None = None  # when to start it again
     short_runs: int = 0  # in a row, for the wait
     quick_ends: int = 0  # in a row, for giving up
+    goes_on: bool = False  # it ended as it should, for example with a crash of the target, and starts again at once
+    planned_starts: int = 0  # how often it did that
+    whole_command: list[str] = field(default_factory=list)  # libFuzzer: the command without what Corpus changes
+    unready: int = 0  # libFuzzer: starts in a row that ended before it had run the inputs it began with
     failure: str = ""  # why it could not start
     earlier_runs: int = 0  # of libFuzzer, which counts from 0 again after a new start
     cpu_seconds: float = 0.0
@@ -236,6 +244,11 @@ class Worker:
     @property
     def signal(self) -> str:
         return "" if self.exit_code is None else qa_tools.signal_name_from_exit(self.exit_code)
+
+    @property
+    def restarts(self) -> int:
+        """How often it was started again after it ended when it should not."""
+        return max(0, self.starts - 1 - self.planned_starts)
 
     @property
     def running(self) -> bool:
@@ -269,12 +282,14 @@ def kill_left_over(marks: Iterable[str]) -> None:
 
 def _start(worker: Worker) -> None:
     worker.log.parent.mkdir(parents=True, exist_ok=True)
-    if not worker.ends:
+    if not worker.starts:
         worker.log.unlink(missing_ok=True)
     with worker.log.open("ab") as log:
         worker.proc = subprocess.Popen(worker.command, cwd=worker.cwd, env={**worker.env, MARK: worker.mark}, stdin=subprocess.DEVNULL,
                                        stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
     worker.starts += 1
+    worker.planned_starts += worker.goes_on
+    worker.goes_on = False
     worker.began, worker.retry_at, worker.by_itself, worker.failure = time.monotonic(), None, False, ""
     worker.exit_code, worker.cpu_seconds, worker.cpu_read = None, 0.0, 0.0
 
@@ -311,7 +326,7 @@ LONG_RUN = 600.0
 LONGEST_WAIT = 600.0
 QUICK_END = 60.0
 HOPELESS = 6  # quick ends in a row, after which a campaign ends if no process runs
-AGAIN = "SPT: this process ended by itself, and starts again"  # in its log
+AGAIN = "SPT: this process ended, and starts again"  # in its log
 
 
 def _stop(workers: Sequence[Worker], grace_seconds: float, stop_signal: int) -> None:
@@ -345,9 +360,11 @@ def run(
     main_ready: Callable[[], bool] = lambda: True,
     end_all: Callable[[Worker], bool] = lambda worker: False,
     start_again: Callable[[Worker], bool] = lambda worker: False,
+    enough: Callable[[], bool] = lambda: False,
 ) -> tuple[bool, bool]:
     """Run the processes until the time is over, somebody asks them to end, or none is left. If one ends by itself, the
-    others go on, unless end_all says otherwise, and it is started again if start_again says so. Of very long logs only
+    others go on, unless end_all says otherwise, and it is started again if start_again says so. With goes_on, which
+    end_all can set, it starts again at once. All end when enough() is true, which is asked once a second. Of very long logs only
     the end is kept.
 
     The first starts alone, and the others when main_ready() is true. The time is measured on the monotonic clock.
@@ -378,6 +395,9 @@ def run(
                 worker.by_itself = True
                 if end_all(worker):
                     found = True
+                elif worker.goes_on:
+                    worker.short_runs = worker.quick_ends = 0
+                    worker.retry_at = now
                 elif start_again(worker):
                     worker.ends.append(worker.signal or f"exit code {worker.exit_code}")
                     with contextlib.suppress(OSError), worker.log.open("ab") as log:
@@ -408,12 +428,219 @@ def run(
                 next_beat = time.monotonic() + heartbeat_interval
             if now >= next_trim:
                 next_trim = now + 1
+                found = found or enough()
                 for worker in workers:
                     qa_tools.trim_log(worker.log, log_bytes)
             time.sleep(0.02 if waiting else 0.2)
     finally:
         _stop(workers, grace_seconds, stop_signal)
     return timed_out, cancelled
+
+
+class Crashes:
+    """The crashes that libFuzzer's processes find. A process ends with each, so its log up to there is about that one.
+
+    Two are the same if their reports have the same crash key. Of those the first input stays in folder, and a few more in
+    left-out. A hang has no key, so only the first few are kept.
+    """
+
+    KEPT = 10
+
+    def __init__(self, folder: Path, logs: Path, read: Callable[[Path], dict[str, Any]],
+                 add_errors: Callable[[dict[str, Any], dict[str, Any], bool], bool]) -> None:
+        self.folder, self.logs, self.read, self.add_errors = folder, logs, read, add_errors
+        self.found: list[dict[str, Any]] = []  # report, key, value, kind, input and log of each
+        self.last: dict[str, dict[str, Any]] = {}  # the last one of each process
+        self.repeats: dict[tuple[str, str], int] = {}
+        self.duplicate_count = 0
+        self.unkeyed = 0  # left out only because there were so many
+
+    def take(self, worker: Worker, saved: Sequence[tuple[Path, str]]) -> None:
+        """Note the crash that ended this process, with its log, and leave its folder and its log ready for the next one."""
+        log = self.logs / f"libfuzzer-crash-{len(self.found) + 1}.log"
+        worker.log.rename(log)
+        report = self.read(log)
+        if self.found and report["log"] != log.name:  # of a very long log, a copy of the parts that were read. It is enough
+            log.with_name(report["log"]).replace(log)
+            report["log"] = log.name
+        key = report["crash_key"] if any(event["fatal"] for event in report["events"]) else None
+        value = key["value"] if key is not None else None
+        item, kind = saved[0] if saved else (None, "crash")
+        same = [other for other in self.found if other["kind"] == kind and (
+            (value is not None and other["value"] == value)
+            # The same bytes, unless both reports say what it was and differ.
+            or (item is not None and item.name == other["name"] and None in (value, other["value"])))]
+        if value is None and not same:
+            same = [other for other in self.found if other["value"] is None and other["kind"] == kind]
+            if len(same) < self.KEPT:
+                same = []
+            else:
+                self.unkeyed += 1
+        worker.facts[f"{kind}_count"] = worker.facts.get(f"{kind}_count", 0) + 1
+        if not same:
+            if self.found:
+                self.add_errors(self.found[0]["report"], report, True)
+            same = [{"report": report, "key": key, "value": value, "kind": kind, "input": None, "name": "", "log": log}]
+            self.found += same
+        else:  # its log stays only if it has the first report of another error
+            log = log.rename(log.with_name(f"libfuzzer-{worker.name}-{worker.starts}.log"))
+            report["log"] = log.name
+            if not self.add_errors(self.found[0]["report"], report, False):
+                log.unlink()
+        self.last[worker.name] = same[0]
+        if item is None:
+            return
+        if same[0]["input"] is None:  # the first of this crash, or the first whose input could be saved
+            same[0].update(input=self.folder / item.name, name=item.name)
+            item.rename(same[0]["input"])
+            return
+        self.duplicate_count += 1
+        bucket = kind, value or ""
+        self.repeats[bucket] = self.repeats.get(bucket, 0) + 1
+        if self.repeats[bucket] <= self.KEPT:
+            aside = self.folder / "left-out"
+            aside.mkdir(exist_ok=True)
+            item.rename(aside / item.name)
+        else:
+            item.unlink()
+
+    def count(self, kind: str) -> int:
+        return sum(1 for found in self.found if found["kind"] == kind and found["input"] is not None)
+
+
+class Corpus:
+    """The inputs that libFuzzer's processes share.
+
+    A process starts with a run of all of them. If a bug is easy to reach, it ends soon after that, again and again, and
+    with thousands of inputs little time is left to fuzz. So after a crash it goes on with a few of them that are drawn
+    at random, in a folder of its own, as libFuzzer's -fork mode does. When it ends, its new inputs join the others if
+    they reach something that no process reached before: libFuzzer writes the features of each input to a file.
+
+    It takes all inputs again after ten times as long as they take to run. So a tenth of the time goes there, and the
+    number of edges, which only such a start knows, is right.
+    """
+
+    MANY = 500  # fewer than this are run in a moment
+    ROUND_SECONDS = 60  # as often as AFL++'s processes share theirs. A killed job loses the inputs of a round
+    SHARE = 10
+
+    def __init__(self, folder: Path, aside: Path) -> None:
+        self.folder, self.aside = folder, aside
+        self.crashing: set[str] = set()  # the hashes of inputs that were set aside
+        self.known: set[int] = set()
+        self.few_until: dict[str, float] = {}  # of each process, on the monotonic clock
+        self.read: dict[str, set[str]] = {}  # the inputs of each process whose features are in known
+
+    def prepare(self, worker: Worker) -> None:
+        for name in ("features", "round"):
+            (worker.cwd / name).mkdir()
+        (worker.cwd / "all").symlink_to(self.folder.absolute())  # a list of inputs can't hold a path with a comma
+        worker.command.insert(2, f"-features_dir={worker.cwd / 'features'}")
+        worker.whole_command = list(worker.command)
+
+    def part(self, worker: Worker) -> bool:
+        return worker.command[1] != str(self.folder)
+
+    def next_round(self, worker: Worker) -> bool:
+        """Say with which inputs this process starts again, after collect(). False if it can't go on.
+
+        If it ends again and again before it has run them all, it gets half as many each time, and at last none: a target
+        that keeps some memory for each input runs out of it after many, and no single one is to blame.
+        """
+        now = time.monotonic()
+        if not self.part(worker):
+            took, speed = now - worker.began, worker.facts.get("execs_per_second", 0)
+            if speed and not worker.unready:  # it fuzzed too, perhaps for hours
+                took = min(took, sum(1 for _ in self.folder.iterdir()) / speed)
+            self.few_until[worker.name] = now + self.SHARE * took
+        left = int(self.few_until.get(worker.name, now) - now)
+        names = [item.name for item in self.folder.iterdir()]
+        count = max(100, math.isqrt(len(names))) if left > 0 and len(names) >= self.MANY else len(names)
+        count = min(count, len(names) >> worker.unready)
+        own, rest = _own_arguments(worker.command)
+        runs = [arg for arg in own if arg.startswith("-runs=")]
+        own, _ = _own_arguments(worker.whole_command)
+        own = [*own[:2], *runs, *(arg for arg in own[2:] if not arg.startswith("-runs="))]
+        if worker.unready and len(names) >> (worker.unready - 1) == 0:  # it had none the last time
+            return False
+        if count < len(names):
+            # Whole paths, because a target can change its working directory before libFuzzer reads the list.
+            few = [f"{worker.cwd.absolute()}/all/{name}" for name in random.sample(names, count) if "," not in name]
+            listed = worker.cwd.absolute() / "round-inputs"
+            listed.write_text(",".join(few), encoding="utf-8")
+            own = [own[0], str(worker.cwd / "round"), *([f"-seed_inputs=@{listed}"] if few else []), "-reload=0",
+                   f"-max_total_time={min(max(left, 10), self.ROUND_SECONDS)}",
+                   *(arg for arg in own[2:] if not arg.startswith("-max_total_time="))]
+        worker.command = [*own, *rest]
+        return True
+
+    def collect(self, worker: Worker, workers: Sequence[Worker]) -> None:
+        """Take the new inputs of a round that ended."""
+        for other in workers:
+            if not self.part(other):  # its inputs are in the shared folder already
+                self._learn(other)
+        if self.part(worker):
+            for item in sorted((worker.cwd / "round").iterdir(), key=lambda item: item.stat().st_size):
+                features = self._features(worker.cwd / "features" / item.name)
+                if features - self.known and not (self.folder / item.name).exists():
+                    self.known |= features
+                    shutil.copyfile(item, self.folder / item.name)
+                item.unlink()
+        for item in (worker.cwd / "features").iterdir():
+            item.unlink()
+        self.read.pop(worker.name, None)
+
+    def _learn(self, worker: Worker) -> None:
+        seen = self.read.setdefault(worker.name, set())
+        for name in os.listdir(worker.cwd / "features"):
+            if name not in seen:
+                self.known |= self._features(worker.cwd / "features" / name)
+                seen.add(name)
+
+    @staticmethod
+    def _features(file: Path) -> set[int]:
+        try:
+            data = file.read_bytes()
+        except OSError:  # it was replaced by a smaller one
+            return set()
+        return set(array.array("I", data[:len(data) // 4 * 4]))
+
+    def set_aside(self, saved: Path, *, longest: int, alone: Callable[[Path], bool]) -> bool:
+        """Take the inputs with these bytes out of the folder, because they would end each new process before it fuzzes.
+
+        longest is how much of an input libFuzzer reads. alone says whether this one crashes without those before it. False
+        if it does not, or if it is none of the folder, now or before."""
+        data = saved.read_bytes()
+        name = hashlib.sha256(data).hexdigest()
+        if name in self.crashing:
+            return True
+        same = []
+        for item in list(self.folder.iterdir()) if data else []:
+            with contextlib.suppress(OSError):  # another process can replace an input by a smaller one
+                size = item.stat().st_size
+                if size == len(data) or (size > len(data) >= longest):
+                    with item.open("rb") as file:
+                        if file.read(len(data)) == data:
+                            same.append(item)
+        if not same or not alone(saved):
+            return False
+        self.aside.mkdir(exist_ok=True)
+        for item in same:
+            with contextlib.suppress(OSError):
+                item.replace(self.aside / item.name)
+        self.crashing.add(name)
+        return True
+
+
+def set_runs(worker: Worker, runs: int) -> None:
+    own, rest = _own_arguments(worker.command)
+    worker.command = [*(f"-runs={runs}" if arg.startswith("-runs=") else arg for arg in own), *rest]
+
+
+def _own_arguments(command: list[str]) -> tuple[list[str], list[str]]:
+    """What libFuzzer reads, and what it leaves to the target."""
+    at = command.index("-ignore_remaining_args=1") if "-ignore_remaining_args=1" in command else len(command)
+    return command[:at], command[at:]
 
 
 class Meter:
@@ -490,6 +717,11 @@ class AflNumbers:
         self.out, self.workers, self.findings = out, workers, findings
         self.before = {worker.name: qa_tools._file_identity(self.stats_file(worker.name)) for worker in workers}
         self.before |= {folder.name: qa_tools._file_identity(self.stats_file(folder.name)) for folder in folders(out)}
+        # AFL++ goes on from the counts of the earlier jobs.
+        self.earlier = {worker.name: qa_tools._parse_afl_stats(self.stats_file(worker.name)) for worker in workers
+                        if self.before[worker.name] is not None and not self.stats_file(worker.name).is_symlink()}
+        self.starts: dict[str, tuple[int, int]] = {}  # when each process started last, and from what count of runs
+        self.last_runs = {name: stats.get("execs_done", 0) for name, stats in self.earlier.items()}
         self.corpus = 0
         self.grew: float | None = None
         self.next_count = 0.0
@@ -501,6 +733,30 @@ class AflNumbers:
         """Whether this job wrote the numbers. An earlier one leaves its own behind."""
         found = qa_tools._file_identity(self.stats_file(name))
         return found is not None and found != self.before.get(name) and not self.stats_file(name).is_symlink()
+
+    def _of_this_job(self, name: str, key: str, value: int) -> int:
+        """A count of AFL++ without what the earlier jobs counted. A process that began anew counts from 0."""
+        earlier = self.earlier.get(name, {}).get(key, 0)
+        return value - earlier if value >= earlier else value
+
+    def job_runs(self) -> int:
+        """The runs of this job alone."""
+        return sum(self._of_this_job(worker.name, "execs_done", worker.facts.get("exec_count", 0))
+                   for worker in self.workers)
+
+    def _speed_after_resume(self, name: str, stats: dict[str, int]) -> float | None:
+        """AFL++ knows the speed of the last minute only after one. Until then it gives the mean of all jobs, or nearly 0
+        while it tries its many kept inputs again. 0 is not known yet, None that AFL++'s own number is good."""
+        if not {"start_time", "last_update", "execs_done"} <= stats.keys():
+            return None
+        if self.starts.get(name, (None, 0))[0] != stats["start_time"]:  # new in this job, or started again
+            self.starts[name] = (stats["start_time"], self.last_runs.get(name, 0))
+        self.last_runs[name] = stats["execs_done"]
+        began, runs = self.starts[name]
+        seconds = stats["last_update"] - began
+        if not runs or stats["execs_done"] < runs or not 0 <= seconds <= 60:  # below: it counts from 0
+            return None
+        return (stats["execs_done"] - runs) / seconds if seconds else 0
 
     def count_corpus(self, *, now: bool = False) -> int:
         began = time.monotonic()
@@ -522,9 +778,13 @@ class AflNumbers:
                 continue
             stats = qa_tools._parse_afl_stats(self.stats_file(worker.name))
             own[worker.name] = details = qa_tools._afl_details(self.stats_file(worker.name))
+            if (measured := self._speed_after_resume(worker.name, stats)) is not None:
+                details["execs_per_second"] = round(measured, 1)
+            if not details.get("execs_per_second", 1):
+                del details["execs_per_second"]  # not known yet
             worker.facts = {
-                "exec_count": stats.get("execs_done", 0), "crash_count": stats.get("saved_crashes", 0),
-                "hang_count": stats.get("saved_hangs", 0),
+                "exec_count": stats.get("execs_done", 0), "crash_count": self._of_this_job(worker.name, "saved_crashes", stats.get("saved_crashes", 0)),
+                "hang_count": self._of_this_job(worker.name, "saved_hangs", stats.get("saved_hangs", 0)),
                 **{name: details[name] for name in ("execs_per_second", "corpus_count", "seconds_since_new_input") if name in details},
             }
             for name in counts:
@@ -638,8 +898,9 @@ class Distinct:
     the same bytes are there already.
     """
 
-    def __init__(self, command: Callable[[str], list[str]], env: dict[str, str], work_dir: Path) -> None:
+    def __init__(self, command: Callable[[str], list[str]], env: dict[str, str], work_dir: Path, input_ms: int = 0) -> None:
         self.command, self.env, self.work_dir = command, env, work_dir
+        self.limit_ms = {kind: max(limit, input_ms) for kind, limit in SHOWMAP_MS.items()}
         self.edges: dict[str, set[int]] = {"crash": set(), "hang": set()}
         self.verdicts: dict[tuple[str, str], bool] = {}  # by the hash of an input and its kind
         self.not_compared = 0
@@ -658,9 +919,9 @@ class Distinct:
         result.unlink(missing_ok=True)
         try:
             done = subprocess.run(
-                ["afl-showmap", "-q", "-m", "none", "-t", str(SHOWMAP_MS[kind]), "-o", str(result), "--", *self.command(str(copy))],
+                ["afl-showmap", "-q", "-m", "none", "-t", str(self.limit_ms[kind]), "-o", str(result), "--", *self.command(str(copy))],
                 cwd=self.work_dir, env={**self.env, MARK: str(self.work_dir)}, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                timeout=SHOWMAP_MS[kind] / 1000 + 10, check=False, start_new_session=True,
+                timeout=self.limit_ms[kind] / 1000 + 10, check=False, start_new_session=True,
             )
             # afl-showmap ends with 1 after a timeout and 2 after a crash. It also ends with 1 when it fails, without a map.
             if done.returncode != {"crash": 2, "hang": 1}[kind]:
@@ -731,7 +992,7 @@ def worker_records(workers: Sequence[Worker], *, early: Callable[[Worker], bool]
     """The processes for fuzz-campaign.json."""
     return [{
         "name": worker.name, "job": worker.job, "build": worker.build or "target", "exit_code": worker.exit_code, "signal": worker.signal,
-        "seconds": worker.seconds, "ended_early": early(worker), "restart_count": max(0, worker.starts - 1),
+        "seconds": worker.seconds, "ended_early": early(worker), "restart_count": worker.restarts,
         "exec_count": worker.facts.get("exec_count", 0), "crash_count": worker.facts.get("crash_count", 0),
         "hang_count": worker.facts.get("hang_count", 0), "log": f"raw/{worker.log.name}",
     } for worker in workers]

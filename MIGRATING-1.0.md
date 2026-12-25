@@ -359,9 +359,11 @@ are not.
 
 To fuzz for longer than an hour, mount a second folder that you can write to
 and give its path as `--state-dir`. Then run the job again with `--resume`, the
-same state folder and a new empty `ARTIFACTS_DIR`. To use AFL++ options that `fuzz` does
-not have, such as a dictionary, or to set variables for your program, start
-AFL++ directly. It then writes no SPT reports:
+same state folder and a new empty `ARTIFACTS_DIR`. For a dictionary there is
+`--dictionary`, and for other options of the engine `--engine-arg`. A
+libFuzzer campaign no longer ends with its first crash: give it a `--timeout`,
+or `--stop-at-crash` to end it there. To set
+variables for your program, start AFL++ directly. It then writes no SPT reports:
 
 ```bash
 docker run --rm --network=none --user "$(id -u):$(id -g)" -e HOME=/tmp -e AFL_NO_UI=1 -e AFL_SKIP_CPUFREQ=1 \

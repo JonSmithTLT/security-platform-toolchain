@@ -1232,6 +1232,16 @@ def test_the_old_hashes_of_a_very_long_log_come_from_its_first_part(tmp_path, mo
     assert report["stack_hash"] == crash_report.parse_log(first)["stack_hash"]
 
 
+def test_a_report_after_much_text_without_a_line_end_keeps_its_key(tmp_path):
+    log = tmp_path / "run.log"
+    keys = set()
+    for before in ("", "x" * 1000, "x" * 200_000):
+        log.write_text(before + "==1==ERROR: AddressSanitizer: SEGV on unknown address 0x0 (pc 0x1 bp 0x2 sp 0x3 T0)\n"
+                       "    #0 0x1 in parse /src/p.c:5:1\nSUMMARY: AddressSanitizer: SEGV /src/p.c:5:1 in parse\n")
+        keys.add(crash_report.read_report(log)["crash_key"]["value"])
+    assert len(keys) == 1 and None not in keys
+
+
 def test_the_name_of_a_longer_line_does_not_hide_an_error(tmp_path, monkeypatch):
     _small_parts(monkeypatch)
     log = tmp_path / "run.log"
