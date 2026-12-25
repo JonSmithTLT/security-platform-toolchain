@@ -1,10 +1,14 @@
+import contextlib
 import gzip
 import hashlib
 import json
 import os
+import pty
+import re
 import shutil
 import subprocess
 import sys
+import termios
 import zipfile
 from pathlib import Path
 
@@ -53,6 +57,56 @@ def test_an_intact_pack_passes_and_unpacks_to_the_same_bytes(pack, tmp_path):
     assert receive(pack, "unpack", target).returncode == 0
     assert (target / "tools/file").read_bytes() == (tmp_path / "tools/file").read_bytes()
     assert sorted(path.name for path in target.iterdir()) == ["tools", "vulnerability-data"]
+
+
+def shown(pack, *arguments):
+    """What a terminal gets, and the lines that stay on it."""
+    home = pack.parent / "home"
+    home.mkdir(exist_ok=True)
+    main, side = pty.openpty()
+    termios.tcsetwinsize(side, (40, 100))
+    process = subprocess.Popen(["bash", str(pack / "spt-pack.sh"), *arguments], stdin=side, stdout=side, stderr=side, start_new_session=True,
+                               env={name: value for name, value in os.environ.items() if name != "NO_COLOR"} | {"HOME": str(home), "TERM": "xterm"})
+    os.close(side)
+    said = b""
+    with contextlib.suppress(OSError):  # Linux says so when the other side is closed
+        while part := os.read(main, 65536):
+            said += part
+    os.close(main)
+    text = said.decode().replace("\r\n", "\n")
+    return process.wait(timeout=30), text, [re.sub(r"\x1b\[\d*m", "", line.split("\x1b[K")[-1]) for line in text.rstrip("\n").split("\n")]
+
+
+def test_a_person_sees_how_far_a_check_is_and_only_the_files_with_a_problem(pack):
+    code, text, lines = shown(pack, "check")
+    assert code == 0 and "Checking, 0% done: " in text and re.search(r"Checking, [1-9]\d?% done: other/tools", text)
+    assert re.fullmatch(r"ok  Every file that is here is intact: \d+ files", lines[-1]) and len(lines) == 3
+    first = sorted(pack.glob("other/tools.tar.gz.part-*"))[0]
+    first.write_bytes(b"x" + first.read_bytes()[1:])
+    code, text, lines = shown(pack, "check")
+    assert code == 1 and f"DAMAGED  other/{first.name}" in lines and "\x1b[31mDAMAGED" in text and lines[-1] == "ERROR: Copy the files above again."
+
+
+def test_a_load_that_fails_says_why_on_a_line_of_its_own(pack):
+    (pack / "images.tsv").write_text("one\ttag\tlayers\n")
+    folder = pack.parent / "bin"
+    folder.mkdir()
+    (folder / "docker").write_text("#!/bin/sh\n[ $1 = info ] || { echo no space left >&2; exit 1; }\n")
+    (folder / "docker").chmod(0o755)
+    before = os.environ["PATH"]
+    os.environ["PATH"] = f"{folder}:{before}"
+    try:
+        code, _, lines = shown(pack, "load", "two")
+        (pack / "images").mkdir()
+        (pack / "images/one.tar.gz").write_bytes(b"x")
+        failed = shown(pack, "load")
+        (folder / "docker").write_text("#!/bin/sh\n[ \"$2\" != load ] || { cat > /dev/null; echo a warning >&2; }\n")
+        warned = receive(pack, "load").stderr
+    finally:
+        os.environ["PATH"] = before
+    assert code == 1 and lines[-1] == "ERROR: There is no image two. CONTENTS.md lists them."
+    assert failed[0] == 1 and failed[2] == ["ERROR: Docker did not load images/one. no space left"]
+    assert warned.startswith("a warning\n")
 
 
 def test_an_archive_can_stay_behind(pack, tmp_path):

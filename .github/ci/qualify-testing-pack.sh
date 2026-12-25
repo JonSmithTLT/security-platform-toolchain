@@ -118,7 +118,12 @@ as_user 'mkdir -p ~/code && git clone --quiet ~/spt ~/code/sample
 
 step "The guided setup adds the other jobs on a later visit"
 as_newcomer 'mkdir ~/code && git clone --quiet ~/spt ~/code/sample
-    ~/spt/scripts/spt init --for all --projects ~/code
+    ~/spt/scripts/spt init --for all --projects ~/code || {
+        grep -l "^This example failed" ~/spt-try/*.log | xargs -r tail -n 60
+        # What a fuzzing example says comes from each of its crash reports.
+        find ~/spt-try -name "libfuzzer*.log" -exec tail -n 400 {} +
+        exit 1
+    }
     docker compose --project-directory ~/.config/spt-mcp ps
     docker compose --project-directory ~/.config/spt-mcp down
     rm -rf ~/grype-db ~/spt-pack ~/spt-try'

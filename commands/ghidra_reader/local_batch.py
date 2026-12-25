@@ -6,6 +6,8 @@ import hashlib
 import json
 import os
 import re
+import shlex
+import shutil
 import signal
 import stat
 import subprocess
@@ -151,6 +153,8 @@ def _validate_script_args(script_args: list[str]) -> list[str]:
 RESULTS = ("job-report.json", "tool-result.json", "artifact-manifest.json", "normalized/ghidra-export.json",
            "reports/ghidra-export-summary.md")
 SCRIPT_ERROR = b"ERROR REPORT SCRIPT ERROR:"
+CONFLICT = b"Found conflicting program file in project: "
+KEPT_PROJECT = "kept-project"  # in the output folder: the analysis of a job whose script failed
 
 
 MEMORY_LIMITS = (Path("/sys/fs/cgroup/memory.max"), Path("/sys/fs/cgroup/memory/memory.limit_in_bytes"))
@@ -184,7 +188,7 @@ def _child_env(scratch_root: Path) -> dict[str, str]:
         "HOME": str(scratch_root),
         "TMPDIR": str(scratch_root),
         "GHIDRA_HEADLESS_MAXMEM": f"{default_heap_mb()}M",
-        "JAVA_TOOL_OPTIONS": f"-Duser.home={scratch_root} -Djava.io.tmpdir={scratch_root}",
+        "JAVA_TOOL_OPTIONS": shlex.join([f"-Duser.home={scratch_root}", f"-Djava.io.tmpdir={scratch_root}"]),
     }
 
 
@@ -335,6 +339,8 @@ def _write_outputs(
             str(manifest_path),
             "--job-id",
             job_id,
+            # Of an earlier job that failed, and perhaps many GB.
+            *(word for name in (KEPT_PROJECT, f"{KEPT_PROJECT}.partial") for word in ("--leave-out", name)),
         ],
         check=True,
         capture_output=True,
@@ -349,6 +355,24 @@ def _write_outputs(
         "job_report": "job-report.json",
         "artifact_manifest": "artifact-manifest.json",
     }
+
+
+def _keep_project(project: Path, output_dir: Path) -> bool:
+    """Copy the project to the output folder. An analysis can take days, and a mistake in a script seconds."""
+    kept, partial = output_dir / KEPT_PROJECT, output_dir / f"{KEPT_PROJECT}.partial"
+    try:
+        for old in (partial, kept):
+            _check_not_symlink(old, "kept project")
+        if partial.exists():
+            shutil.rmtree(partial)
+        shutil.copytree(project, partial, ignore=shutil.ignore_patterns("*.lock", "*.lock~"))
+        if kept.exists():
+            shutil.rmtree(kept)
+        partial.rename(kept)
+        return True
+    except (OSError, shutil.Error, batch.BatchError):
+        shutil.rmtree(partial, ignore_errors=True)
+        return False
 
 
 def _run_headless(
@@ -469,7 +493,9 @@ def _run_headless(
                     root, mode="analysis", limit_ms=timeout_seconds * 1000, next="script", **beat))]
                 after = ["-postScript", progress, str(verbose_export.analysis_config(root, mode="changes", **beat, **({"project": active_project_dir} if persistent_project else {})))]
         command.extend(["-max-cpu", str(max_cpu)])
-        if not persistent_project:
+        # The scratch directory goes away anyway. Ghidra would delete the analysis too when the script fails.
+        keep_analysis = is_run_script and not persistent_project and not no_analysis
+        if not persistent_project and not keep_analysis:
             command.append("-deleteProject")
         command.extend([
             "-scriptPath",
@@ -517,9 +543,22 @@ def _run_headless(
         # Ghidra also exits 0 when a script throws, does not compile or cannot be loaded. Only its log says so.
         with log_path.open("rb") as lines:
             if any(line.startswith(SCRIPT_ERROR) for line in lines):
-                raise batch.BatchError(verbose_export.why_failed(
+                # Look for the reason first, because the copy can fill the disk.
+                message = verbose_export.why_failed(
                     "a Ghidra script failed; see raw/analyzeHeadless.log", status, log_path, 0, heap_mb,
-                    again="run it again with", folders=folders))
+                    again="run it again with", folders=folders)
+                if keep_analysis and not verbose_export.save_failed(log_path, 0):
+                    if _keep_project(active_project_dir, output_dir):
+                        cut = verbose_export._logged(log_path, 0, b"Analysis timed out at ")
+                        message += (f". The {'partly analyzed program, cut by --timeout,' if cut else 'analyzed program'} is kept in "
+                                    f"{KEPT_PROJECT}, and the guide says how to run a script on it")
+                    else:
+                        message += f". Its analysis could not be kept in {KEPT_PROJECT}"
+                raise batch.BatchError(message)
+        if persistent_project and verbose_export._logged(log_path, 0, CONFLICT):
+            raise batch.BatchError(
+                f"the project {project_name} in --project-dir already has a program {file.name}, and Ghidra did not touch it; "
+                "use another --project-name, or run a script on the saved program as the guide says")
 
         program, timed_out = batch._metadata(report_file, file.name, expected_sha256)
         program["analysis"] = "disabled" if no_analysis else "enabled"
