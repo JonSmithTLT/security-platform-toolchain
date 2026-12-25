@@ -68,7 +68,6 @@ class GhidraScreen(Live):
         if args.no_analysis:
             self.names["open"] = "Open the program"
         self.step, self.functions, self.whole = "", None, ""
-        self.before: object = None  # what SIGTERM did
         self.progress.plan = list(dict.fromkeys(self.names[step] for step in steps))
 
     def show(self, beat: dict) -> None:
@@ -118,7 +117,7 @@ class GhidraScreen(Live):
         """What the step is at, for the line below it."""
         name, detail = step["name"], step["detail"]
         if name == "script" and self.task == "run-script" and not self.args.no_analysis:
-            return "First SPT looks for functions that the analysis missed"
+            return "SPT looks for missed functions first, then your script runs"
         if name == "analyze" and detail:
             # Ghidra decides on the way which of these follow, so nobody knows how far the whole analysis is.
             share = "" if step["percent"] is None else f", {step['percent']} % of this part"
@@ -153,7 +152,7 @@ class GhidraScreen(Live):
     def start(self, place: str = "") -> None:
         # Ghidra's launches have a handler of their own. Between them a stop must give the terminal back too.
         with held():
-            self.before = signal.signal(signal.SIGTERM, self._interrupt)
+            signal.signal(signal.SIGTERM, self._interrupt)
             super().start(place)
 
     @staticmethod
@@ -177,10 +176,7 @@ class GhidraScreen(Live):
 
     def failed(self, error: dict) -> None:
         """The run ended without a result."""
-        with self._ended():
-            self._failed(error)
-
-    def _failed(self, error: dict) -> None:
+        self._ended()
         why = []
         if self.task == "run-script" and self.step:
             with contextlib.suppress(OSError):
@@ -204,23 +200,15 @@ class GhidraScreen(Live):
         if self.step:
             self._places(log=not stopped)
 
-    @contextlib.contextmanager
-    def _ended(self):
+    @staticmethod
+    def _ended() -> None:
         """The files are there and the exit code is known, so a stop from here on changes nothing."""
         with held():
-            before = signal.signal(signal.SIGINT, signal.SIG_IGN)
-            signal.signal(signal.SIGTERM, signal.SIG_IGN)
-        try:
-            yield
-        finally:
-            signal.signal(signal.SIGINT, before)
-            signal.signal(signal.SIGTERM, signal.SIG_DFL if self.before is None else self.before)
+            for number in (signal.SIGINT, signal.SIGTERM):
+                signal.signal(number, signal.SIG_IGN)
 
     def succeeded(self, result: dict) -> None:
-        with self._ended():
-            self._succeeded(result)
-
-    def _succeeded(self, result: dict) -> None:
+        self._ended()
         with self.lock:
             if self.progress.plan:
                 self._begin(self.progress.plan[-1])

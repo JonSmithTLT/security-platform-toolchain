@@ -159,6 +159,22 @@ def fit(text, room, gap=0):
     return text + " " * (room - ui.cells(text))
 
 
+def whole_numbers(text, room):
+    """The text, shortened if it must be, without a part of a number at its end: that would be a wrong one."""
+    text = cut(text, 4000)
+    if ui.cells(text) <= room:
+        return text
+    kept = cut(text, room)[:-1]
+    if re.fullmatch(r"[\d,]+", kept) and text[len(kept)] == " ":
+        return kept
+    if re.search(r"\d,?$", kept) and re.match(r",?\d", text[len(kept):]):
+        kept = kept.rstrip("0123456789,").rstrip()
+    if kept:
+        return kept + sign("more")
+    number = re.match(r"[\d,]*", text)[0]
+    return number if len(number) <= room else ""
+
+
 def sign(name):
     return ui.sign(name, sys.stderr)
 
@@ -252,9 +268,7 @@ class Progress:
                 share, line = min(done / total, 1), sign("line")
                 bar = paint(line * round(share * 14), "accent") + paint(line * (14 - round(share * 14)), "dim") + " "
         room -= 15 if bar else 0
-        if ui.cells(text) > room and (number := re.match(r"[\d,]+( of (about )?[\d,]+)?", text)):
-            # Part of a number would be a wrong one.
-            text = number[0] if len(number[0]) <= room else ""
+        text = whole_numbers(text, max(room, 1))
         shape = sign("spin")[self.turn % len(sign("spin"))] if mark == "spin" else sign(mark)
         name, text = fit(self.name, first, 2), fit(text, max(room, 1))
         return f"  {paint(shape, role)} {paint(name, *name_role) if name_role else name}{bar}{paint(f'{text}{seconds:>8}', 'dim')}"

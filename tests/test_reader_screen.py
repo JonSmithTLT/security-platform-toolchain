@@ -39,7 +39,10 @@ def made(tmp_path, monkeypatch, capsys):
         return found
 
     make.read = lambda: re.sub(r"[ ]+", " ", re.sub(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b\].*?\x07", "", capsys.readouterr().err))
-    return make
+    before = [(number, signal.getsignal(number)) for number in (signal.SIGINT, signal.SIGTERM)]
+    yield make
+    for number, handler in before:
+        signal.signal(number, handler)
 
 
 def beat(phase, name, progress=None, **more):
@@ -223,13 +226,12 @@ def test_a_stopped_step_is_yellow(made):
 
 
 def test_a_stop_between_two_launches_gives_the_terminal_back(made):
-    before = signal.getsignal(signal.SIGTERM)
     shown = made()
     with pytest.raises(KeyboardInterrupt):
         os.kill(os.getpid(), signal.SIGTERM)
         time.sleep(1)
     shown.failed({"code": "STOPPED", "message": "stopped by a signal"})
-    assert signal.getsignal(signal.SIGTERM) is before
+    assert "STOPPED" in made.read()
 
 
 def test_wide_characters_fit(made, monkeypatch):
@@ -242,7 +244,6 @@ def test_wide_characters_fit(made, monkeypatch):
 @pytest.mark.parametrize("number", [signal.SIGINT, signal.SIGTERM])
 def test_a_stop_while_the_screen_starts_or_after_the_run(made, monkeypatch, number):
     """At the start the command knows its screen already, and after the run the result is shown whole."""
-    before = signal.getsignal(signal.SIGTERM), signal.getsignal(signal.SIGINT)
     heading, band = ui.heading, screen.band
 
     def stopped(real):
@@ -265,8 +266,6 @@ def test_a_stop_while_the_screen_starts_or_after_the_run(made, monkeypatch, numb
     made().succeeded(program())
     shown = made.read()
     assert "ANALYZED 12 functions" in shown and "Results" in shown
-    signal.signal(signal.SIGTERM, before[0])
-    assert signal.getsignal(signal.SIGINT) is before[1]
 
 
 def test_a_number_is_whole_or_not_there(made, monkeypatch):
@@ -278,3 +277,7 @@ def test_a_number_is_whole_or_not_there(made, monkeypatch):
         progress.text = text
         line = progress.line("spin", "accent")
         assert wanted in line if wanted else not re.search(r"1,2", line)
+    tests = "1,204 passed, 3 failed, 12 skipped"
+    for room, wanted in ((34, tests), (29, "1,204 passed, 3 failed, 12 s…"), (16, "1,204 passed, 3…"), (5, "1,204"), (4, "")):
+        assert result_screen.whole_numbers(tests, room) == wanted
+    assert result_screen.whole_numbers("99 of 1,204 files", 10) == "99 of…"
