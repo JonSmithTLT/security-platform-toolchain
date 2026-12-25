@@ -12,6 +12,8 @@ import ghidra.app.util.opinion.ElfLoader;
 import ghidra.framework.Application;
 import ghidra.framework.cmd.Command;
 import ghidra.framework.data.DomainObjectAdapterDB;
+import ghidra.framework.model.DomainFile;
+import ghidra.program.database.function.OverlappingFunctionException;
 import ghidra.program.model.address.Address;
 import ghidra.program.model.address.AddressIterator;
 import ghidra.program.model.address.AddressRange;
@@ -49,6 +51,7 @@ import ghidra.program.model.listing.Program;
 import ghidra.program.model.listing.StackFrame;
 import ghidra.program.model.listing.Variable;
 import ghidra.program.model.block.BasicBlockModel;
+import ghidra.program.model.block.CodeBlock;
 import ghidra.program.model.block.CodeBlockIterator;
 import ghidra.program.model.block.CodeBlockReference;
 import ghidra.program.model.block.CodeBlockReferenceIterator;
@@ -63,10 +66,12 @@ import ghidra.program.model.scalar.Scalar;
 import ghidra.program.model.symbol.ExternalLocation;
 import ghidra.program.model.symbol.Reference;
 import ghidra.program.model.symbol.ReferenceIterator;
+import ghidra.program.model.symbol.SourceType;
 import ghidra.program.model.symbol.Symbol;
 import ghidra.program.model.symbol.SymbolIterator;
 import ghidra.program.util.GhidraProgramUtilities;
 import ghidra.util.exception.CancelledException;
+import ghidra.util.exception.InvalidInputException;
 import ghidra.util.task.TaskMonitor;
 import ghidra.util.task.TaskMonitorAdapter;
 
@@ -111,6 +116,7 @@ import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentSkipListMap;
 import java.util.concurrent.CountDownLatch;
@@ -127,7 +133,10 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Consumer;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 public class SptVerboseExport extends HeadlessScript {
     static final String FORMAT = "spt.ghidra-verbose/1-draft";
@@ -195,10 +204,21 @@ public class SptVerboseExport extends HeadlessScript {
 
     static final class Stage {
         final Lane lane;
+        // Not read from the lane later: by then it can have another item.
+        final long started;
         volatile String name = "start";
+        // Whether nothing else runs beside this item, so that more of Java's memory is not to be had.
+        final boolean alone;
+        // Whether a try that the record can do without ended for lack of time or memory.
+        boolean late;
+        boolean outOfMemory;
+        // What the item gives if its time ends during such a try.
+        volatile Map<String, Object> soFar;
 
-        Stage(Lane lane) {
+        Stage(Lane lane, long started, boolean alone) {
             this.lane = lane;
+            this.started = started;
+            this.alone = alone;
         }
     }
 
@@ -223,6 +243,11 @@ public class SptVerboseExport extends HeadlessScript {
     volatile long runTimedOut;
     volatile long runErrors;
     volatile long runWritten;
+    // Ghidra 12.2 has this option, and 12.0 does not.
+    static final Method MAX_BAD_DATA = maxBadData();
+    // A second copy of the program, in which types can go away. Nobody saves it.
+    Program copy;
+    final ReentrantLock copyLock = new ReentrantLock();
     // The functions for which Ghidra's own size limits were too low in an earlier run.
     final Set<String> large = new HashSet<>();
 
@@ -675,6 +700,13 @@ public class SptVerboseExport extends HeadlessScript {
                 lane.close();
             }
             closePart();
+            // A lane that was given up can still be at work in the copy. Then it goes away with Java.
+            if (copyLock.tryLock(GRACE_MS, TimeUnit.MILLISECONDS)) {
+                if (copy != null) {
+                    copy.release(this);
+                }
+                copyLock.unlock();
+            }
         }
         return state;
     }
@@ -812,9 +844,9 @@ public class SptVerboseExport extends HeadlessScript {
         /** The record, or null if Java ran out of memory and other lanes were at work. */
         Map<String, Object> capture(Item item, boolean alone) throws InterruptedException {
             TaskMonitor monitor = new TaskMonitorAdapter(true);
-            Stage stage = new Stage(this);
-            CountDownLatch finished = new CountDownLatch(1);
             started = System.currentTimeMillis();
+            Stage stage = new Stage(this, started, alone);
+            CountDownLatch finished = new CountDownLatch(1);
             this.item = item;
             Future<Map<String, Object>> future = worker.submit(() -> {
                 try {
@@ -839,6 +871,9 @@ public class SptVerboseExport extends HeadlessScript {
                     worker = newWorker();
                 }
                 closeDecompiler();
+                if (stage.soFar != null) {
+                    return stage.soFar;
+                }
                 timedOut(record, stage);
             } catch (ExecutionException failure) {
                 Throwable cause = failure.getCause();
@@ -848,6 +883,9 @@ public class SptVerboseExport extends HeadlessScript {
                 } else if (cause instanceof OutOfMemoryError && !alone) {
                     closeDecompiler();
                     return null;
+                } else if (stage.soFar != null) {
+                    println("the record of " + item.id + " stays without its last step: " + cause);
+                    return keptAfter(cause, stage.soFar, stage.late);
                 } else {
                     record.put("status", "error");
                     record.put("stage", stage.name);
@@ -1322,41 +1360,367 @@ public class SptVerboseExport extends HeadlessScript {
         } else {
             check(monitor);
             DecompInterface decompiler = stage.lane.decompiler(large.contains("function:" + f.getEntryPoint()));
-            long left = functionMs - (System.currentTimeMillis() - stage.lane.started);
+            long left = functionMs - (System.currentTimeMillis() - stage.started);
             int seconds = (int) Math.max(1, Math.min(Integer.MAX_VALUE, (left + 999) / 1000));
             DecompileResults result = decompiler.decompileFunction(f, seconds, monitor);
             check(monitor);
             if (result.isTimedOut()) {
                 throw new TimedOut();
             }
-            DecompiledFunction c = result.getDecompiledFunction();
-            HighFunction high = result.getHighFunction();
-            if (c == null && high == null) {
+            // From here on there is a result. Whatever another try does, the record keeps at least that.
+            List<Object> tried = new ArrayList<>();
+            Map<String, Object> uses = null;
+            Second best = new Second(null, result.getDecompiledFunction(), result.getHighFunction());
+            keep(stage, r, best, tried, result.getErrorMessage(), LOST);
+            if (best.c == null && !stage.lane.forLarge && tooLarge(result.getErrorMessage())) {
+                // Not from the start: a result of a gigabyte also needs Java's memory, and hardly any function has one.
+                best = better(best, "larger_limits", stage, monitor, tried,
+                        () -> second("larger_limits", stage.lane.decompiler(true), f, stage, monitor));
+                keep(stage, r, best, tried, result.getErrorMessage(), LOST);
+            }
+            if (best.c == null && best.high == null) {
                 // The syntax tree makes the reply larger. Without it, a very large function may still have its C.
-                left = functionMs - (System.currentTimeMillis() - stage.lane.started);
-                decompiler.toggleSyntaxTree(false);
-                try {
-                    result = decompiler.decompileFunction(f, (int) Math.max(1, (left + 999) / 1000), monitor);
-                } finally {
-                    decompiler.toggleSyntaxTree(true);
+                best = better(best, null, stage, monitor, tried, () -> {
+                    DecompInterface plain = stage.lane.decompiler(stage.lane.forLarge);
+                    plain.toggleSyntaxTree(false);
+                    try {
+                        return second(tried.isEmpty() ? null : "larger_limits", plain, f, stage, monitor);
+                    } finally {
+                        plain.toggleSyntaxTree(true);
+                    }
+                });
+                keep(stage, r, best, tried, result.getErrorMessage(), LOST);
+            }
+            if (best.c == null) {
+                best = better(best, "no_types", stage, monitor, tried, () -> withoutTypes(f, stage, monitor));
+            } else if (best.high != null) {
+                keep(stage, r, best, tried, null, LOST);
+                if (mostlyRemoved(f, best.c.getC(), monitor)) {
+                    Second whole = best;
+                    uses = memory(best.high, monitor);
+                    keep(stage, r, best, tried, null, uses);
+                    best = better(best, "keep_unreachable", stage, monitor, tried, () -> withUnreachable(f, stage, monitor));
+                    uses = best == whole ? uses : null;
                 }
-                check(monitor);
-                if (result.isTimedOut()) {
-                    throw new TimedOut();
-                }
-                c = result.getDecompiledFunction();
             }
             stage.name = "memory";
-            r.put("memory", high == null
-                    ? Map.of("status", "no_syntax_tree", "accesses", List.of(), "addresses", List.of())
-                    : memory(high, monitor));
-            decompiled.put("c", c == null ? null : c.getC());
-            decompiled.put("signature", c == null ? null : c.getSignature());
-            String message = result.getErrorMessage();
-            decompiled.put("error", c != null ? null
-                    : message == null || message.isBlank() ? "no result" : message.strip());
+            if (uses == null) {
+                keep(stage, r, best, tried, result.getErrorMessage(), LOST);
+                uses = best.high == null
+                        ? Map.of("status", "no_syntax_tree", "accesses", List.of(), "addresses", List.of())
+                        : memory(best.high, monitor);
+            }
+            finish(r, best, tried, result.getErrorMessage(), stage.late, stage.outOfMemory, uses);
+            return;
         }
         r.put("decompiled", decompiled);
+    }
+
+    /** Keep the record as it is now, for when the time of the item ends during what follows. */
+    void keep(Stage stage, Map<String, Object> r, Second best, List<Object> tried, String message, Map<String, Object> uses) {
+        Map<String, Object> soFar = new TreeMap<>(r);
+        finish(soFar, best, tried, message, true, stage.outOfMemory, uses);
+        soFar.put("status", "complete");
+        stage.soFar = soFar;
+    }
+
+    /** That record, if the item ended with a fault and not for lack of time. */
+    @SuppressWarnings("unchecked")
+    static Map<String, Object> keptAfter(Throwable fault, Map<String, Object> soFar, boolean late) {
+        Map<String, Object> decompiled = new TreeMap<>((Map<String, Object>) soFar.get("decompiled"));
+        if (!late) {
+            decompiled.remove("limit_seconds");
+        }
+        if (fault instanceof OutOfMemoryError) {
+            decompiled.put("out_of_memory", true);
+        }
+        Map<String, Object> kept = new TreeMap<>(soFar);
+        kept.put("decompiled", decompiled);
+        return kept;
+    }
+
+    // The uses of memory, if time or Java's memory ended before they were found.
+    static final Map<String, Object> LOST = Map.of("status", "error", "accesses", List.of(), "addresses", List.of());
+
+    /** Put the C and what comes from it into the record. */
+    void finish(Map<String, Object> r, Second best, List<Object> tried, String message, boolean late, boolean outOfMemory,
+            Map<String, Object> uses) {
+        Map<String, Object> decompiled = new TreeMap<>();
+        if (!tried.isEmpty()) {
+            decompiled.put("tried", new ArrayList<>(tried));
+            decompiled.put("way", best.way);
+        }
+        if (late) {
+            decompiled.put("limit_seconds", functionMs / 1000.0);
+        }
+        if (outOfMemory) {
+            decompiled.put("out_of_memory", true);
+        }
+        r.put("memory", uses);
+        decompiled.put("c", best.c == null ? null : best.c.getC());
+        decompiled.put("signature", best.c == null ? null : best.c.getSignature());
+        decompiled.put("error", best.c != null ? null
+                : message == null || message.isBlank() ? "no result" : message.strip());
+        r.put("decompiled", decompiled);
+    }
+
+    /** What another way to decompile a function gave. */
+    record Second(String way, DecompiledFunction c, HighFunction high) { }
+
+    /** The seconds for another try. It must not take the time that the rest of the record needs. 0 if there are none. */
+    int secondsLeft(Stage stage) {
+        long left = functionMs - (System.currentTimeMillis() - stage.started);
+        return (int) Math.max(0, Math.min(Integer.MAX_VALUE, left / 2000));
+    }
+
+    /**
+     * The result of another try, or the one so far if that try gives no C, says no more, fails or runs out of time.
+     * Nothing that goes wrong here may cost the record.
+     */
+    Second better(Second first, String way, Stage stage, TaskMonitor monitor, List<Object> tried, Callable<Second> next)
+            throws CancelledException, InterruptedException {
+        if (secondsLeft(stage) < 1) {
+            stage.late = true;
+            return first;
+        }
+        if (way != null) {
+            tried.add(way);
+        }
+        try {
+            Second other = next.call();
+            check(monitor);
+            boolean more = other != null && other.c != null
+                    && (first.c == null || other.high != null && said(other.high) > said(first.high));
+            return more ? other : first;
+        } catch (CancelledException | InterruptedException stopped) {
+            throw stopped;
+        } catch (Exception | OutOfMemoryError fault) {
+            check(monitor);
+            stage.lane.closeDecompiler();
+            if (fault instanceof OutOfMemoryError full) {
+                if (!stage.alone) {
+                    // The item gets another turn, with nothing beside it.
+                    throw full;
+                }
+                stage.outOfMemory = true;
+            }
+            println("another try to decompile gave nothing: " + fault);
+            return first;
+        }
+    }
+
+    /** One more result, in the time that is left for it. */
+    Second second(String way, DecompInterface decompiler, Function f, Stage stage, TaskMonitor monitor) {
+        DecompileResults result = decompiler.decompileFunction(f, Math.max(1, secondsLeft(stage)), monitor);
+        stage.late |= result.isTimedOut();
+        return new Second(way, result.getDecompiledFunction(), result.getHighFunction());
+    }
+
+    /** A decompiler for one try. The lane's own one goes first: its process keeps the memory of the last function. */
+    DecompInterface another(Stage stage, Program program, boolean keepUnreachable) {
+        boolean forLarge = stage.lane.forLarge;
+        stage.lane.closeDecompiler();
+        return openDecompiler(program, forLarge, keepUnreachable);
+    }
+
+    // GCC puts a short check into every program (register_tm_clones) that rightly never runs.
+    static final int FEW = 8;
+    static final Pattern REMOVED = Pattern.compile("WARNING: Removing unreachable block \\((\\w+),0x([0-9a-f]+)\\)");
+
+    /** Whether the C leaves out at least half of the instructions as code that never runs. trust.py asks nearly the same. */
+    boolean mostlyRemoved(Function f, String c, TaskMonitor monitor) throws CancelledException {
+        Matcher removed = REMOVED.matcher(c);
+        AddressSet gone = new AddressSet();
+        BasicBlockModel blocks = null;
+        while (removed.find()) {
+            Address at = currentProgram.getAddressFactory().getAddress(removed.group(1) + ":" + removed.group(2));
+            if (at == null || gone.contains(at)) {
+                continue;
+            }
+            blocks = blocks == null ? new BasicBlockModel(currentProgram) : blocks;
+            CodeBlock block = blocks.getFirstCodeBlockContaining(at, monitor);
+            if (block != null && !insideInstruction(f, at, block)) {
+                gone.add(block);
+            }
+        }
+        if (gone.isEmpty()) {
+            return false;
+        }
+        long lost = instructions(gone.intersect(f.getBody()));
+        return lost >= FEW && lost * 2 >= instructions(f.getBody());
+    }
+
+    /**
+     * Whether Ghidra removed only a part of what the instruction at this address does, such as a shift by more than the
+     * width of its register. Nothing is lost then. At the start of a block nobody can tell, except where the function starts.
+     */
+    boolean insideInstruction(Function f, Address at, CodeBlock block) {
+        // A block that starts with instructions that do nothing gets the address behind them.
+        Address start = block.getFirstStartAddress();
+        Instruction first = currentProgram.getListing().getInstructionAt(start);
+        while (first != null && first.getPcode().length == 0 && first.getNext() != null && block.contains(first.getNext().getAddress())) {
+            first = first.getNext();
+        }
+        if (first != null && at.compareTo(first.getAddress()) <= 0) {
+            return start.equals(f.getEntryPoint());
+        }
+        Instruction instruction = currentProgram.getListing().getInstructionAt(at);
+        if (instruction != null) {
+            for (PcodeOp op : instruction.getPcode()) {
+                if (op.getOpcode() != PcodeOp.CBRANCH && op.getOpcode() != PcodeOp.BRANCH) {
+                    continue;
+                }
+                // To another step of the same instruction, to its start as REP does, or over the rest of it as CMOV does.
+                Address to = op.getInput(0).getAddress();
+                if (op.getInput(0).isConstant() || to.equals(at) || to.equals(instruction.getMaxAddress().next())) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    long instructions(AddressSetView where) {
+        long all = 0;
+        for (Instruction ignored : currentProgram.getListing().getInstructions(where, true)) {
+            all++;
+        }
+        return all;
+    }
+
+    /**
+     * Ghidra leaves out code that it takes for code that never runs. If it is wrong about a jump near the start, that is
+     * nearly all of the function.
+     */
+    Second withUnreachable(Function f, Stage stage, TaskMonitor monitor) {
+        DecompInterface decompiler = another(stage, currentProgram, true);
+        try {
+            return second("keep_unreachable", decompiler, f, stage, monitor);
+        } finally {
+            decompiler.dispose();
+        }
+    }
+
+    /** Whether Ghidra gave up at one of the limits that a decompiler for large functions raises. */
+    static boolean tooLarge(String message) {
+        return message != null && (message.contains("Response buffer size exceeded")
+                || message.contains("maximum allowable instructions"));
+    }
+
+    /** How many instructions have a part in the C. */
+    static int said(HighFunction high) {
+        Set<Address> places = new HashSet<>();
+        for (Iterator<PcodeOpAST> ops = high.getPcodeOps(); ops.hasNext();) {
+            places.add(ops.next().getSeqnum().getTarget());
+        }
+        return places.size();
+    }
+
+    /**
+     * Types that Ghidra gave a function, or the functions it calls, can contradict each other. Then it gives no C at all.
+     * This takes them away in a second copy of the program, because other lanes read the first one.
+     */
+    Second withoutTypes(Function f, Stage stage, TaskMonitor monitor) throws Exception {
+        if (!copyLock.tryLock(secondsLeft(stage), TimeUnit.SECONDS)) {
+            stage.late = true;
+            return null;
+        }
+        try {
+            if (copy == null) {
+                // Not with the monitor of the item: at its limit, the next one would have to start all over.
+                copy = openCopy(TaskMonitor.DUMMY);
+            }
+            if (secondsLeft(stage) < 1) {
+                stage.late = true;
+                return null;
+            }
+            Function same = copy.getFunctionManager().getFunctionAt(inCopy(f.getEntryPoint()));
+            if (same == null) {
+                return null;
+            }
+            int change = copy.startTransaction("types");
+            DecompInterface decompiler = null;
+            try {
+                for (Function called : same.getCalledFunctions(monitor)) {
+                    if (!called.isExternal()) {
+                        dropTypes(called);
+                    }
+                }
+                dropTypes(same);
+                for (Variable local : same.getLocalVariables()) {
+                    same.removeVariable(local);
+                }
+                decompiler = another(stage, copy, false);
+                return second("no_types", decompiler, same, stage, monitor);
+            } finally {
+                if (decompiler != null) {
+                    decompiler.dispose();
+                }
+                copy.endTransaction(change, false);
+            }
+        } finally {
+            copyLock.unlock();
+        }
+    }
+
+    Address inCopy(Address address) {
+        return copy.getAddressFactory().getAddress(address.toString(true));
+    }
+
+    /** The saved program once more, with the functions that SptFindFunctions.java added to the first one. */
+    Program openCopy(TaskMonitor monitor) throws Exception {
+        Program opened = (Program) currentProgram.getDomainFile().getReadOnlyDomainObject(this, DomainFile.DEFAULT_VERSION, monitor);
+        int change = opened.startTransaction("functions");
+        try {
+            for (Function f : currentProgram.getFunctionManager().getFunctions(true)) {
+                Address entry = opened.getAddressFactory().getAddress(f.getEntryPoint().toString(true));
+                if (f.isThunk() || opened.getFunctionManager().getFunctionAt(entry) != null) {
+                    continue;
+                }
+                AddressSet body = new AddressSet();
+                for (AddressRange range : f.getBody().getAddressRanges()) {
+                    body.add(opened.getAddressFactory().getAddress(range.getMinAddress().toString(true)),
+                            opened.getAddressFactory().getAddress(range.getMaxAddress().toString(true)));
+                }
+                try {
+                    opened.getFunctionManager().createFunction(null, entry, body, SourceType.DEFAULT);
+                } catch (InvalidInputException | OverlappingFunctionException | RuntimeException fault) {
+                    println("no function in the copy at " + entry + ": " + fault);
+                }
+            }
+            opened.endTransaction(change, true);
+            return opened;
+        } catch (Throwable fault) {
+            opened.endTransaction(change, false);
+            opened.release(this);
+            throw fault;
+        }
+    }
+
+    static void dropTypes(Function f) {
+        for (Parameter parameter : f.getParameters()) {
+            try {
+                parameter.setDataType(Undefined.getUndefinedDataType(parameter.getLength()), SourceType.USER_DEFINED);
+            } catch (InvalidInputException | RuntimeException kept) {
+                // Ghidra makes some parameters itself, such as `this`. They keep their type.
+            }
+        }
+        int length = f.getReturn().getLength();
+        if (length > 0 && length <= 8) {
+            try {
+                f.setReturnType(Undefined.getUndefinedDataType(length), SourceType.USER_DEFINED);
+            } catch (InvalidInputException | RuntimeException kept) {
+                // The result keeps its type.
+            }
+        }
+    }
+
+    static Method maxBadData() {
+        try {
+            return DecompileOptions.class.getMethod("setMaxBadData", int.class);
+        } catch (NoSuchMethodException older) {
+            return null;
+        }
     }
 
     Map<String, Object> variable(Variable v) {
@@ -3983,9 +4347,25 @@ public class SptVerboseExport extends HeadlessScript {
     }
 
     DecompInterface openDecompiler(boolean forLarge) {
+        return openDecompiler(currentProgram, forLarge, false);
+    }
+
+    DecompInterface openDecompiler(Program program, boolean forLarge, boolean keepUnreachable) {
         DecompInterface decompiler = new DecompInterface();
         DecompileOptions options = new DecompileOptions();
-        options.grabFromProgram(currentProgram);
+        options.grabFromProgram(program);
+        if (MAX_BAD_DATA != null) {
+            // Ghidra gives up on a function that runs into more than 100 bytes it can't read as instructions. A big
+            // function with one wrong turn has them, and the rest of its C is good.
+            try {
+                MAX_BAD_DATA.invoke(options, 100_000);
+            } catch (ReflectiveOperationException fault) {
+                println("Ghidra's limit for bad instructions stays: " + fault);
+            }
+        }
+        if (keepUnreachable) {
+            options.setEliminateUnreachable(false);
+        }
         if (forLarge) {
             // Ghidra gives up on a function with more instructions than 100,000, or more than 50 MiB of result.
             options.setMaxInstructions(Math.max(options.getMaxInstructions(), 10_000_000));
@@ -3995,7 +4375,7 @@ public class SptVerboseExport extends HeadlessScript {
         decompiler.toggleCCode(true);
         decompiler.toggleSyntaxTree(true);
         decompiler.setSimplificationStyle("decompile");
-        decompiler.openProgram(currentProgram);
+        decompiler.openProgram(program);
         return decompiler;
     }
 

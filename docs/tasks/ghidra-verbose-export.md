@@ -67,8 +67,13 @@ the export directory until the export is complete, so give `--output`
 room for it. When the disk is too full to save the finished analysis, the
 export says how much room it needs and waits. Make room, and it goes on by
 itself. When the disk becomes full later, the export stops and says so. Make
-room, then rerun with `--resume`. The analysis is kept. The staged binary
-goes to `/tmp`; pass `--scratch-dir` on a disk mount for a large binary.
+room, then rerun with `--resume`. The analysis is kept.
+
+Ghidra also writes temporary files, which can take gigabytes for a large
+program. They go to `/tmp`. If less than 32 times the size of the program is
+free there, and the disk of `--output` has more room, they go to a folder
+`spt-scratch-…` beside `--output` instead. It is deleted at the end, or by the next
+run of the same export after a kill. `--scratch-dir` names another folder.
 
 | Option | Default | Meaning |
 |---|---|---|
@@ -207,6 +212,50 @@ happen after a call that does not return, and it can be `main`.
 If the search fails, `derived_errors` in the manifest has `found_by_reader`.
 With `--no-analysis` nothing is added. A saved program of a Ghidra Server
 gets them too, but only in the export: the server is only read.
+
+## Functions without usable C
+
+Ghidra can report success and still give C that is blank, or that leaves out
+most of the function. The export checks the C of every function against its
+instructions. It never counts such a function as done without saying so:
+
+- `untrusted_c` in the manifest lists them. `grade` is `unusable` if the C
+  says little or nothing, and `partial` if something is missing or can be wrong. `reasons`
+  says why, and `lost` is the share of instructions that the C leaves out,
+  where that is known.
+- The progress line counts the functions without usable C while the export
+  runs, and the summary names the first five.
+- `project/` stays if one is `unusable` or a [gap](#fill-the-gaps-of-an-export),
+  so that you can open the program in Ghidra and look for yourself. The
+  instructions are in the record anyway.
+
+A function whose C is there, but not its reads and writes of memory, is
+`partial` with the reason `no_memory_uses`.
+
+The check finds what Ghidra's own warnings, missing calls and an empty body
+give away. It can't prove that the rest of the C is right. In doubt it lists
+a function whose C is fine.
+
+Before that, the export tries to get C by itself:
+
+- It raises Ghidra's limit for unreadable bytes, which otherwise costs the
+  C of a big function because of one wrong turn. Ghidra 12.0 has
+  no setting for it.
+- If Ghidra gives up because the function or its C is too large, it asks once
+  more with higher limits (`larger_limits`).
+- If the C leaves out most of the function as code that never runs, it asks
+  once more for all of the code (`keep_unreachable`). The C then has
+  conditions such as `if (true)` where Ghidra is wrong about a value, so
+  the function stays listed as `partial`, with the reason `kept_code`.
+- If there is no C at all, it asks once more without the types of the
+  function and of those it calls (`no_types`). It changes them only in a copy
+  that is not saved.
+
+`decompiled.tried` in the record lists what was tried, and `decompiled.way`
+says which one gave this C. Both are absent in all other functions. Such a
+try never costs what is already there. If the time ran out for it,
+`decompiled.limit_seconds` says so, and a function without usable C counts as
+a [gap](#fill-the-gaps-of-an-export): more time can help.
 
 ## Fields of global structs
 
@@ -594,13 +643,16 @@ into the export. It needs neither the program nor the server:
 ```
 
 - It takes what the manifest lists: `timeouts`, `errors`, and the functions
-  without C in `decompile_errors`. Nothing is analyzed again.
+  without C in `decompile_errors`. It also takes functions of `untrusted_c` that ran out
+  of time or memory for another try (`limit_seconds`, `out_of_memory`), if they are
+  `unusable` or have the reason `no_memory_uses`. Nothing is analyzed again.
 - `--function-timeout` is the new limit for each of them. If an item ran out of time, the
   printed command has five times the longest limit that a listed item had, up to a day. If one ran out of
   memory, it also has twice the `--heap-mb`. `--cores` works as in any export.
-- Ghidra gives up on a function with more than 100,000 instructions. For the functions
-  in `decompile_errors` this limit is raised to 10,000,000, and the one on the
-  size of the result from 50 MiB to 1 GiB. Such a function can take very long.
+- Ghidra gives up on a function with more than 100,000 instructions. When a function
+  meets that limit, the export raises it to 10,000,000, and the one on the
+  size of the result from 50 MiB to 1 GiB. For the functions in `decompile_errors`,
+  `--fill-gaps` does this from the start. Such a function can take very long.
 - All other records stay as they are, byte for byte. The files in `derived/`
   and the manifest are made again. The manifest's last entry in `runs` has
   `gaps`: how many `items` it tried, how many it `filled`, how many
