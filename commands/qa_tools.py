@@ -34,6 +34,10 @@ MAX_STDOUT_BYTES = 64 * 1024
 DEFAULT_TIMEOUT_SECONDS = 30
 # --timeout 0, the default of a campaign, sets no end.
 NO_LIMIT = 0
+# A campaign of days must not fill the disk with what the target prints.
+MAX_TARGET_LOG_BYTES = 512 * 1024 * 1024
+KEPT_LOG_BYTES = 16 * 1024 * 1024
+LOG_TRIMMED = b"[SPT: the start of this log was left out, because the log grew too large]"
 SCHEMA_VERSION = "1.0.0"
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -422,23 +426,32 @@ def run_bounded(
     stdout_path: Path,
     stderr_path: Path | None = None,
     waiting: Callable[[], None] | None = None,
+    own_group: bool = False,
 ) -> tuple[int, bool, str]:
-    """Run a command without a shell, streaming output to disk with a timeout."""
+    """Run a command without a shell, streaming output to disk with a timeout.
+
+    With own_group, what the command started ends with it when it is stopped or runs out of time."""
     stdout_path.parent.mkdir(parents=True, exist_ok=True)
     if stderr_path is not None:
         stderr_path.parent.mkdir(parents=True, exist_ok=True)
     with stdout_path.open("wb") as out_fh, (
         stderr_path.open("wb") if stderr_path is not None else contextlib.nullcontext(subprocess.STDOUT)
     ) as err_fh, subprocess.Popen(
-        cmd, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=out_fh, stderr=err_fh
+        cmd, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=out_fh, stderr=err_fh, start_new_session=own_group
     ) as proc:
+        def end() -> None:
+            if own_group:
+                _terminate_process_group(proc, grace_seconds=1.0, leader_first=True)
+            else:
+                proc.kill()
+
         try:
             rc = _wait_for_end(proc, timeout, waiting)
         except subprocess.TimeoutExpired:
-            proc.kill()
+            end()
             return 124, True, ""
         except BaseException:
-            proc.kill()
+            end()
             raise
     sig = signal_name_from_exit(rc)
     return rc, False, sig
@@ -526,7 +539,7 @@ def campaign_length_text(timeout: float, other_limit: str, *, state_dir: bool) -
     """How long a campaign runs, how to change that, and whether it can go on later, for its start line."""
     if timeout == NO_LIMIT:
         lines = [f"until you stop it{f' or {other_limit}' if other_limit else ''}. "
-                 "Ctrl+C or docker stop ends it and keeps the results. --timeout 12h, or timeout in spt.toml, sets an end."]
+                 "Ctrl+C or docker stop -t 60 ends it and keeps the results. --timeout 12h, or timeout in spt.toml, sets an end."]
     else:
         lines = [f"for {clock_text(timeout)}{f' or {other_limit}' if other_limit else ''}. "
                  "Ctrl+C ends it early and keeps the results."]
@@ -799,6 +812,29 @@ def _terminate_process_group(
     return False
 
 
+def trim_log(path: Path, max_bytes: int = MAX_TARGET_LOG_BYTES) -> None:
+    """Keep only the end of a log that a program still writes, once it is larger than max_bytes.
+
+    The program must have it open for appending. What it writes in this moment can be lost."""
+    try:
+        if path.stat().st_size <= max_bytes:
+            return
+        with path.open("r+b") as log:
+            size = log.seek(0, os.SEEK_END)
+            log.seek(size - KEPT_LOG_BYTES)
+            end = log.read()
+            log.truncate(0)
+            log.seek(0)
+            log.write(LOG_TRIMMED + b"\n" + end)
+    except OSError:
+        pass  # the campaign goes on
+
+
+def log_was_trimmed(path: Path) -> bool:
+    with path.open("rb") as log:
+        return log.read(len(LOG_TRIMMED)) == LOG_TRIMMED
+
+
 def run_managed(
     cmd: list[str],
     *,
@@ -813,6 +849,7 @@ def run_managed(
     signal_leader_only: bool = False,
     stop_signal: int = signal.SIGTERM,
     pass_fds: tuple[int, ...] = (),
+    trim_output: bool = False,
 ) -> tuple[int, bool, str, bool]:
     """Run a child command with graceful SIGTERM cancellation, timeout, and heartbeats.
 
@@ -820,6 +857,7 @@ def run_managed(
     resync) does not shorten or lengthen it. At the timeout the child gets stop_grace_seconds to exit
     after SIGTERM; a cancellation always gets 5 seconds, so a supervisor's stop grace is enough to
     write the job's reports. See _terminate_process_group for signal_leader_only.
+    With trim_output, only the end of a very long output is kept (see trim_log).
     The child inherits pass_fds, such as a lock that it must go on holding if this process dies.
     Returns (exit_code, timed_out, signal_name, cancelled). A timed-out run returns exit code 124,
     with signal "SIGKILL" if the child outlived its grace and had to be killed.
@@ -835,7 +873,8 @@ def run_managed(
     if cancel_event is not None and cancel_event.is_set():
         return 0, False, "", True
 
-    with stdout_path.open("wb") as out_fh:
+    stdout_path.unlink(missing_ok=True)
+    with stdout_path.open("ab") as out_fh:
         popen_kwargs: dict[str, Any] = {
             "cwd": cwd,
             "env": env,
@@ -871,6 +910,8 @@ def run_managed(
                         # reporting progress and let the supervised run continue.
                         heartbeat_cb = None
                     next_hb = now + max(heartbeat_interval, 0.5)
+                if trim_output:
+                    trim_log(stdout_path)
                 time.sleep(0.2)
         finally:
             if proc.poll() is None:
@@ -1482,6 +1523,7 @@ def _build_fuzz_target(
             timeout=math.inf,
             stdout_path=build_log,
             waiting=stop_when_asked,
+            own_group=True,
         )
     except RunStopped:
         raise QAToolError("CANCELLED", f"The job was asked to end while it compiled {source_path.name}") from None
@@ -1958,6 +2000,7 @@ def run_fuzz_native(
                 stop_grace_seconds=LIBFUZZER_STOP_GRACE_SECONDS,
                 signal_leader_only=True,
                 stop_signal=signal.SIGUSR1 if hasattr(signal, "SIGUSR1") else signal.SIGTERM,
+                trim_output=True,  # all that the target prints goes there
             )
             engine_seconds = round(time.monotonic() - engine_started, 3)
             echo_bounded(engine_log, log_stream)
@@ -2210,6 +2253,11 @@ def run_fuzz_native(
         runtime_error_count, runtime_errors = _runtime_errors(engine_report)
         limitation = engine_report["limitation"]
         at_least = engine_report["readable"] and not engine_report["searched"]
+        if log_was_trimmed(engine_log):
+            at_least = engine_report["readable"]
+            limitation = "; ".join(text for text in (
+                limitation, f"the target printed more than {MAX_TARGET_LOG_BYTES >> 20} MiB, and only the end was kept, "
+                "so errors that it reported before are not counted") if text)
         if at_least or not engine_report["readable"]:
             print(f"WARNING: {limitation}", file=log_stream, flush=True)
     if runtime_error_count:
@@ -3396,6 +3444,7 @@ def manage_fixtures(
                     timeout=seconds_allowed(timeout_seconds),
                     stdout_path=cmin_log,
                     waiting=_while_it_runs,
+                    own_group=True,
                 )
             except RunStopped:
                 raise QAToolError("CANCELLED", "The job was asked to end while afl-cmin ran") from None

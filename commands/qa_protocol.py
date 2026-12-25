@@ -82,6 +82,8 @@ SESSION_STOP_GRACE_SECONDS = 10.0
 # It stays below the 5-second grace qa_tools.run_managed gives a cancelled child.
 STOP_FORCE_SECONDS = 3.0
 PROGRESS_INTERVAL_SECONDS = 1.0
+# A target that SPT can't start again gets this long to come back. A campaign without an end would wait forever.
+TARGET_WAIT_SECONDS = 600
 # A stop this close to the end of the time budget is that of the budget: the session starts a little after it.
 BUDGET_END_SECONDS = 2.0
 # boofuzz's own words, logged as info, each time it cannot connect to the target and retries.
@@ -256,10 +258,18 @@ def _db_counts(db_path: Path, index_start: int, protocol: str, campaign: Path, k
     cases, failures, failing_ids = _inspect_boofuzz_db(db_path)
     groups = qa_protocol_findings.FailureGroups(protocol, qa_protocol_findings.check_literals(campaign), known)
     failing_cases = _failures_from_db(db_path, groups) if failures else []
+    last_case_index = index_start + cases - 1
+    # With --db-pass-cases the DB lacks most passing cases. The session's progress file counts all, about once a second.
+    try:
+        progress = json.loads(db_path.with_name(PROGRESS_NAME).read_text(encoding="utf-8"))
+        cases, last_case_index = (max(cases, int(progress["test_case_count"])),
+                                  max(last_case_index, int(progress["last_case_index"])))
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
     return {
         "test_case_count": cases,
         "failure_count": failures,
-        "last_case_index": index_start + cases - 1,
+        "last_case_index": last_case_index,
         "failing_case_ids": failing_ids[:MAX_FAILING_IDS],
         "failing_cases": failing_cases,
         "failure_groups": qa_protocol_findings.checked_groups(groups.export(), failures),
@@ -503,6 +513,9 @@ class _CaseTracker:
         self.last_sent: tuple[int, str] | None = None
         self.current_connect_retries = 0
         self.connect_retries = 0
+        self.refused_since = 0.0
+        # Whether the session ended because the target did not come back.
+        self.gave_up = False
         self.case_open = False
         self.in_sleep_step = False
         # Set when a forced stop interrupted the case in flight; that case then does not count.
@@ -596,6 +609,7 @@ class _CaseTracker:
             self._progress_path,
             {"test_case_count": self.cases, "failure_count": self.failures, "case_index": self.current_index,
              "last_case_index": max(0, self._done_index),
+             "target_unreachable": self.watch is None and self.target_unreachable,
              "changing": [field[: self.NAME_CHARS] for field in qa_protocol_findings.parse_case_name(self.current_name)[1][:20]],
              **(self.store.progress() if self.store is not None else {}),
              **({"cases_skipped": self.watch.cases_skipped} if self.watch is not None else {})},
@@ -630,6 +644,13 @@ class _CaseTracker:
             self.connect_retries += 1
             self.current_connect_retries += 1
             self._stop_for_the_store()
+            now = time.monotonic()
+            if self.current_connect_retries == 1:
+                self.refused_since = now
+            elif self.watch is None and now - self.refused_since >= TARGET_WAIT_SECONDS and self.session is not None:
+                self.gave_up = True
+                _request_session_stop(self.session, self.index_start)
+            self.write_progress()
 
     def log_pass(self, description: Any = "") -> None:
         return
@@ -1174,6 +1195,7 @@ def run_session_child(args: argparse.Namespace) -> int:
                 last_case_index=last_index,
                 connect_retries=tracker.connect_retries,
                 target_unreachable=tracker.target_lost is not None,
+                gave_up_on_target=tracker.gave_up,
             )
             last_case = tracker.target_lost["last_case"] if tracker.target_lost is not None else None
             if last_case is not None:
@@ -1202,6 +1224,7 @@ def run_session_child(args: argparse.Namespace) -> int:
             summary["status"] == "ok"
             and not stop["requested"]
             and not lost["connection"]
+            and not (tracker is not None and tracker.gave_up)
             and not (store is not None and store.stop)
             and (index_end is None or reached < index_end)
         )
@@ -1820,7 +1843,7 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
             if target_script is not None and not already_exhausted:
                 target_env = qa_tools.clean_env(raw_dir)
                 was_open = _port_answers(args.host, port, transport)
-                with target_log.open("wb") as target_fh:
+                with target_log.open("ab") as target_fh:
                     target_proc = subprocess.Popen(
                         [sys.executable, "-I", "-B", str(target_script), "--host", args.host, "--port", str(port)],
                         stdin=subprocess.DEVNULL,
@@ -1872,9 +1895,11 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
             db_path = boofuzz_out / DB_NAME
             progress_path = boofuzz_out / PROGRESS_NAME
             before = (0.0, 0)  # the time and the cases of the line before
+            warned = False
 
             def _proto_hb(elapsed: float) -> None:
-                nonlocal before
+                nonlocal before, warned
+                qa_tools.trim_log(target_log)
                 c_count, f_count = 0, 0
                 extra: dict[str, Any] = {}
                 if progress_path.is_file() and not progress_path.is_symlink():
@@ -1884,6 +1909,11 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
                         f_count = int(progress.get("failure_count", 0))
                         extra = {name: int(progress[name]) for name in (
                             "last_case_index", "segment", "record_bytes", "records_dropped", "cases_skipped") if name in progress}
+                        gone = progress.get("target_unreachable") is True
+                        if gone and not warned:
+                            qa_tools.say("The target accepts no connection any more. If it is not back in "
+                                         f"{TARGET_WAIT_SECONDS // 60} minutes, the job ends and keeps its results.", sys.stderr)
+                        warned = gone
                         if isinstance(progress.get("changing"), list):
                             extra["changing"] = [str(field) for field in progress["changing"]]
                     except (ValueError, OSError):
@@ -2185,6 +2215,9 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
                 notes.append(f"{cases_skipped} cases skipped, because a value in them kept hanging the target (see given_up)")
             if target_unreachable:
                 notes.append("target unreachable at the end: it stopped accepting connections")
+            if summary_data.get("gave_up_on_target"):
+                notes.append(f"the job ended because the target did not come back in {TARGET_WAIT_SECONDS // 60} minutes: "
+                             "start it again and go on with --resume")
             if container is not None:
                 notes.append(f"target container: {container.sentence()}")
             notes += qa_protocol_state.notes(state_checks) + qa_protocol_memory.notes(target_memory)

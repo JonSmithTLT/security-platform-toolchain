@@ -7,9 +7,11 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tarfile
+import time
 from pathlib import Path
 from xml.etree import ElementTree
 
@@ -233,6 +235,36 @@ def test_a_report_that_cppcheck_did_not_finish_can_be_read(tmp_path, written, id
         report.write_text(written)
     native_tools._close_cppcheck_xml(report)
     assert [item["id"] for item in native_tools.parse_cppcheck_xml(report)] == ids
+
+
+def test_a_failure_of_clang_tidy_counts_also_without_a_readable_compile_database(tmp_path, monkeypatch):
+    _analysis_tools(tmp_path / "bin", monkeypatch, slow_at=(0, 0))
+    (tmp_path / "bin/clang-tidy").write_text(
+        f"#!{sys.executable}\nprint('Error while trying to load a compilation database:')\nraise SystemExit(1)\n")
+    with pytest.raises(native_tools.AnalysisFailedError, match="clang-tidy failed with exit code 1"):
+        native_tools.run_source_analysis(_project(tmp_path / "src", 2), None, tmp_path / "raw", io.StringIO(),
+                                         require_compile_commands=False)
+
+
+def test_a_stopped_step_leaves_nothing_running(tmp_path):
+    # Like ninja: the program that writes on is not the one that was started.
+    seen = tmp_path / "seen"
+    command = ["bash", "-c", f"(while :; do echo x >> {seen}; sleep 0.05; done) & wait"]
+
+    def stop(*_):
+        raise native_tools.Stopped
+
+    before = signal.signal(signal.SIGALRM, stop)
+    signal.setitimer(signal.ITIMER_REAL, 1)
+    try:
+        with pytest.raises(native_tools.Stopped):
+            native_tools.run_step(command)
+    finally:
+        signal.signal(signal.SIGALRM, before)
+    size = seen.stat().st_size
+    time.sleep(0.3)
+    assert size > 0 and seen.stat().st_size == size
+    assert native_tools.run_step(["bash", "-c", "exit 7"]) == 7
 
 
 def test_a_compile_database_that_clang_tidy_cannot_read_fails(tmp_path, monkeypatch):

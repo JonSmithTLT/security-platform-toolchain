@@ -1980,6 +1980,37 @@ def test_a_stopped_compile_ends(tmp_path, monkeypatch):
     assert caught.value.code == "CANCELLED" and time.monotonic() - began < 20
 
 
+def test_a_stopped_compile_ends_the_programs_that_it_started(tmp_path):
+    seen = tmp_path / "seen"
+    code = f"(while :; do echo x >> {seen}; sleep 0.05; done) & wait"
+
+    def stop():
+        if seen.exists():
+            raise qa_tools.RunStopped
+
+    with pytest.raises(qa_tools.RunStopped):
+        qa_tools.run_bounded(["bash", "-c", code], cwd=tmp_path, env=os.environ.copy(), timeout=60,
+                             stdout_path=tmp_path / "log", waiting=stop, own_group=True)
+    size = seen.stat().st_size
+    time.sleep(0.3)
+    assert seen.stat().st_size == size
+
+
+def test_a_log_that_grows_too_large_keeps_its_end(tmp_path, monkeypatch):
+    monkeypatch.setattr(qa_tools, "KEPT_LOG_BYTES", 10)
+    log = tmp_path / "log"
+    with log.open("ab", buffering=0) as writer:
+        writer.write(b"a" * 90 + b"0123456789")
+        qa_tools.trim_log(log, 100)
+        assert log.stat().st_size == 100 and not qa_tools.log_was_trimmed(log)
+        writer.write(b"b")
+        qa_tools.trim_log(log, 100)
+        writer.write(b"later")
+    assert log.read_bytes() == qa_tools.LOG_TRIMMED + b"\n123456789blater"
+    assert qa_tools.log_was_trimmed(log)
+    qa_tools.trim_log(tmp_path / "none", 1)
+
+
 def test_a_stopped_minimise_ends(tmp_path, monkeypatch):
     target, cmin = tmp_path / "target", tmp_path / "afl-cmin"
     _exe(target, "#!/bin/bash\nexit 0\n")
