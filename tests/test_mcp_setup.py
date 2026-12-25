@@ -101,6 +101,10 @@ def test_the_cores_of_ghidra_can_be_set_and_are_kept(home):
         with pytest.raises(setup.Failure, match="--ghidra-cores must be"):
             setup.configure(home, options(home, ghidra_cores=wrong))
     assert cores() == "all"
+    text = (home / ".env").read_text()
+    (home / ".env").write_text(text.replace("SPT_GHIDRA_CORES='all'", "SPT_GHIDRA_CORES='junk'"))
+    setup.configure(home, options(home))
+    assert cores() == "half"
 
 
 def test_the_settings_of_the_logs_are_kept(home):

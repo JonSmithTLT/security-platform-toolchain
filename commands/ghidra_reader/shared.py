@@ -46,6 +46,8 @@ STUCK_SECONDS = 600
 # Work of Ghidra that no client has asked for in this time ends as soon as another call needs the turn. So Ghidra can
 # work for hours on what somebody waits for, but a search that never ends does not block the others for good.
 ABANDONED_SECONDS = 600
+ABANDONED = ("Nobody asked for this call for 10 minutes while another call waited, so the work was ended. "
+             "Open the program again, make the call again, and repeat it until its answer comes.")
 # A call that takes longer than this gets an answer that says what it is doing. It goes on, and the same call sent
 # again waits for it. The setup lets Codex wait for 120 seconds. A client that gave up can do the same.
 ANSWER_SECONDS = 100
@@ -342,7 +344,8 @@ class Shared:
     # Calls
 
     async def dispatch(self, tool, arguments):
-        """Answer one call. If its client goes away it leaves the queue, but what already runs ends as usual."""
+        """Answer one call. If its client goes away it leaves the queue. What already runs goes on,
+        until nobody has asked for it in a while and another call waits."""
         if tool not in self.tools:
             raise ReaderError("UNKNOWN_TOOL")
         self._forget()
@@ -442,7 +445,9 @@ class Shared:
                     return self._failed(tool, "BUSY")
                 result, lost = await self._run(self.reader, tool, arguments)
                 if going.given_up and result["error"] is not None:
-                    return self._failed(tool, "TIMEOUT")
+                    result = self._failed(tool, "TIMEOUT")
+                    result["error"]["message"] = ABANDONED
+                    return result
             finally:
                 self.current = self.runs = None
                 self.turns.release()

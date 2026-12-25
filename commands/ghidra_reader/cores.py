@@ -43,21 +43,16 @@ class Plan:
         return f"It uses {self.cores} of {self.machine} CPU cores (--cores){self.why}.{less}"
 
 
-def usable_for(asked: str) -> int:
-    """How many cores half, all or a number stands for here, as far as the CPUs allow."""
-    may, machine = usable_cpus()
-    if asked == "half":
-        return may if may < machine else max(1, machine // 2)
-    return may if asked == "all" else min(may, int(asked))
-
-
 def plan(asked: str, memory_mb: int, heap_mb: int) -> Plan:
     """memory_mb is what the container can use, 0 if not known."""
     may, machine = usable_cpus()
-    chosen = usable_for(asked)
+    if asked == "half":
+        chosen = may if may < machine else max(1, machine // 2)
+    else:
+        chosen = may if asked == "all" else int(asked)
     why, beside = "", max(DECOMPILER_MB, memory_mb - heap_mb) if memory_mb else 0
-    if asked not in ("half", "all") and int(asked) > may:
-        why = ", all that it may use"
+    if chosen > may:
+        chosen, why = may, ", all that it may use"
     if beside and chosen > beside // DECOMPILER_MB:
         chosen, why = beside // DECOMPILER_MB, ", as many as fit in memory beside Java"
     # Whoever gives a number knows the program.
