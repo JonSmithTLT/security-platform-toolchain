@@ -197,9 +197,13 @@ for _ in $(seq 60); do
     state=$(ask job "{\"job\": \"$job\"}" | jq -r .result.state)
     case $state in queued|running) sleep 1 ;; *) break ;; esac
 done
-echo $state
-ask search '{"query": "raise_backup", "kind": "function", "limit": 1}' |
-    jq '.result.hits[0] | {collection, name, address, evidence, links: [.links[] | {where, certainty}]}'
+echo "$state"
+if [ "$state" = done ]; then
+    ask search '{"query": "raise_backup", "kind": "function", "limit": 1}' |
+        jq '.result.hits[0] | {collection, name, address, evidence, links: [.links[] | {where, certainty}]}'
+else
+    ask job "{\"job\": \"$job\"}" | jq -c '[.result.state, .result.error, .error]'
+fi
 ```
 
 ```text
@@ -214,7 +218,17 @@ done
       "certainty": "likely"
 ```
 
-`state` can also be `skipped` or `failed`, with the reason in `error`.
+**Only `done` means that this export can be searched.** In every other case a search still answers, but from
+what the index held before, so do not show its hits as the new ones:
+
+| `state` | What to do |
+|---|---|
+| `queued`, `running` | Go on waiting. `done` of `total` says how far it is. A large export can take longer than the minute that this example waits |
+| `skipped` | The index kept what it has. Show `error.code` and `error.message` of the job, such as `EXPORT_OLDER` or `EXPORT_NARROWER` |
+| `failed` | Show the same two. The server tries again twice, five minutes apart. If it still fails, export the program again |
+
+If `/v1/import` itself fails, there is no job. Its `error.code` says why, such as `EXPORT_INCOMPLETE`.
+
 `/v1/evidence` opens a hit with its `evidence` value. A field that is too long is
 named in `omitted`: ask for it with `field`, and go on with `offset` from
 `next_offset` until that is null. [All paths and options](program-search.md#use-it-from-a-dashboard).
@@ -405,8 +419,8 @@ before you switch.
 
 ## Limits
 
-- No server starts jobs, and none sends you a message when one ends. Your site starts the
-  container and reads `heartbeat.json`.
+- No server starts an export, a fuzzing job or a scan for you, and none sends you a message when one ends. Your
+  site starts the container and reads `heartbeat.json`. Only the imports into the search index start by themselves.
 - There is one token for all, without users or rights.
 - `run-secrets` writes no `tool-result.json`. Its count is in `job-report.json`, and its full
   report in `results/secrets/raw/`.
