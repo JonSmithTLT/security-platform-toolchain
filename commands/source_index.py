@@ -3,6 +3,7 @@
 import ast
 import bisect
 import copy
+import functools
 import heapq
 import itertools
 import json
@@ -11,7 +12,7 @@ import re
 import shlex
 from collections import Counter
 
-from commands import source_c
+from commands import server_state, source_c, source_read
 from commands.source_c import CLEARS, COPIES, PARSERS, READERS, WRITERS
 
 
@@ -142,41 +143,25 @@ class Index:
         self.other = {path: text for path, text in texts.items() if path.endswith(OTHER_C)}
         # File with main -> files of that program, and those that it has in every build. Made when first asked for.
         self.linked, self.firm, self.needs_of, self.known = {}, {}, None, None
+        self.above = {}         # function -> what _above() found
+        self.reader = None      # the processes that read files, while there are any
         self.work = self._work()
         if wait:
             for _ in self.work:
                 pass
 
     def _work(self):
-        self.sources, self.unread = {}, []
-        for path, text in self.texts.items():
-            if path.endswith(C_FILES + TEXTUAL):
-                try:
-                    self.sources[path] = source_c.Source(path, text)
-                except Exception:       # whatever is wrong with one file, the others still count
-                    self.sources[path] = source_c.Source(path, "")
-                    self.unread.append(path)
-                yield
-        self.includes = source_c.Includes(set(self.sources))
-        self.missing, self.system = {}, set()
-        self.headers = set()    # names of headers from outside the project
-        self.tags = {}          # name of a struct type -> the struct
-        self._closures()
-        self._macros()
-        typedefs = {name for source in self.sources.values() for name in source.typedefs}
-        self.facts = {}
-        for path, source in self.sources.items():
-            if path.endswith(C_FILES):
-                try:
-                    self.facts[path] = source_c.read(source, self._macro_lookup(path), self._resolver, typedefs,
-                                                     self.build.truths(self, path) if self.build else None)
-                except Exception:
-                    # One absurd file must not take the answer about all others away.
-                    self.facts[path] = source_c.Facts(path)
-                    self.unread.append(path)
-                if self.facts[path].over and path not in self.unread:
-                    self.unread.append(path)
-                yield
+        self.sources, self.facts, self.unread = {}, {}, []
+        mine = [path for path in self.texts if path.endswith(C_FILES + TEXTUAL)]
+        self.reader = source_read.start(self, mine)
+        try:
+            sources = yield from self._every(self.lex, mine, "Splitting the files into words")
+            server_state.step("Matching includes and macros")
+            self.gather(sources)
+            self.facts = yield from self._every(self.read, [path for path in mine if path.endswith(C_FILES)], "Reading the C code")
+        finally:
+            self.stop()
+        server_state.step("Matching functions and calls")
         self._names()
         self._instances()
         yield
@@ -187,7 +172,55 @@ class Index:
         yield from self._rows()
         yield from self._mentions()
 
+    def _every(self, function, paths, step):
+        """Do one step for every file. The result is in the order of the files, whichever is ready first."""
+        done, bad, count = dict.fromkeys(paths), set(), 0
+        server_state.step(step, 0, len(paths))
+        for path, value, failed in self.reader.results(self, function, len(paths)) if self.reader else map(function, paths):
+            if path is not None:
+                done[path], count = value, count + 1
+                server_state.step(step, count, len(paths))
+                if failed:
+                    bad.add(path)
+            yield
+        self.unread += [path for path in paths if path in bad and path not in self.unread]
+        return done
+
+    def stop(self):
+        """End the processes that read files."""
+        if self.reader:
+            self.reader.close()
+            self.reader = None
+
     # -- files and macros
+
+    def lex(self, path):
+        """Return the path, its tokens, and whether they could not be read."""
+        try:
+            return path, source_c.Source(path, self.texts[path]), False
+        except Exception:       # whatever is wrong with one file, the others still count
+            return path, source_c.Source(path, ""), True
+
+    def gather(self, sources):
+        """Prepare what reading one file needs to know of the others."""
+        self.sources = sources
+        self.includes = source_c.Includes(set(self.sources))
+        self.missing, self.system = {}, set()
+        self.headers = set()    # names of headers from outside the project
+        self.tags = {}          # name of a struct type -> the struct
+        self._closures()
+        self._macros()
+        self.known_types = {name for source in self.sources.values() for name in source.typedefs}
+
+    def read(self, path):
+        """Return the path, what the file says, and whether some of it could not be read."""
+        try:
+            facts = source_c.read(self.sources[path], self._macro_lookup(path), self._resolver, self.known_types,
+                                  self.build.truths(self, path) if self.build else None)
+            return path, facts, facts.over
+        except Exception:
+            # One absurd file must not take the answer about all others away.
+            return path, source_c.Facts(path), True
 
     def _folders(self, path):
         return self.build.folders(path) if self.build else ()
@@ -225,12 +258,14 @@ class Index:
 
     def _macros(self):
         self.macros, self.defined, self.declared = {}, set(), set()
+        numbers = itertools.count()
         self.whens = {path: {macro.when for macro in source.macros if macro.when}
                       for path, source in self.sources.items()}
         for source in self.sources.values():
             self.defined |= source.defined
             self.declared |= source.declared
             for macro in source.macros:
+                macro.number = next(numbers)
                 self.macros.setdefault(macro.name, []).append(macro)
 
     def _macro_lookup(self, path):
@@ -339,6 +374,9 @@ class Index:
             found.sort(key=lambda v: not v.values)
             self.private[key] = item = Global(found[0])
             item.given = [(v.path, v.line) for v in found if v.given]
+        self.statics = {}
+        for name, path in self.private:
+            self.statics.setdefault(name, set()).add(path)
         names = {}
         for item in dict.fromkeys([*self.shared.values(), *self.others, *self.private.values()]):
             names.setdefault(item.name, []).append(item)
@@ -397,10 +435,12 @@ class Index:
         return next((item for item in found if where(item).endswith(".h")), found[0])
 
     def variable(self, name, path):
-        found = self.private.get((name, path))
+        """The global a file means by this name."""
+        homes = self.statics.get(name, ())       # files with a static one
+        found = self.private[name, path] if path in homes else None
         if found is None:
-            for other in self.closure.get(path, ()):
-                if (name, other) in self.private:
+            for other in self.closure.get(path, ()) if homes else ():
+                if other in homes:
                     return self.private[name, other]
             found = self.shared.get(name)
             if name in self.split:
@@ -988,6 +1028,7 @@ class Index:
 
     def _callers(self):
         self.callers, self.stores = {}, {}
+        self.outside = {}       # name of a function without a body here -> [(function, call)]
         self.pointed_at = {}    # function -> {(path, line) that uses its address: the slots it goes to}
         self.taken = set()      # globals whose own address is used
         indirect = []
@@ -999,6 +1040,8 @@ class Index:
                         self.callers.setdefault(target, []).append((function, call))
                     if not local and self.variable(call.name, function.path):
                         indirect.append((function, call, (("global", call.name), ())))
+                    elif not local:
+                        self.outside.setdefault(call.name, []).append((function, call))
                 elif call.chain:
                     indirect.append((function, call, call.chain))
             for access in function.accesses:
@@ -1089,6 +1132,9 @@ class Index:
                         queue.append(slot)
             return seen
 
+        def order(edge):
+            return edge[0].path, edge[1].line, edge[0].line, edge[1].name or "", str(edge[1].chain)
+
         leaks = self._leaks(fields) if self.pointed_at else {}
         self.indirect, self.open_uses = {}, {}
         ends = {}               # slots a function starts from -> (calls, whether nothing else can call it)
@@ -1098,17 +1144,26 @@ class Index:
                 key = frozenset(slots)
                 if key not in ends:
                     seen = reach(key)
-                    ends[key] = ([edge for slot in seen for edge in calls.get(slot, ())], None not in seen,
+                    ends[key] = (sorted((edge for slot in seen for edge in calls.get(slot, ())), key=order), None not in seen,
                                  [leaks[slot] for slot in seen if slot in leaks])
                 edges, whole, given = ends[key]
                 self.indirect.setdefault(target, []).extend(edges)
                 answered.update(id(call) for _, call in edges)
                 if not edges or not whole:
                     self.open_uses.setdefault(target, []).append(place)
-                self.open_uses.setdefault(target, []).extend(given) if given else None
+                self.open_uses.setdefault(target, []).extend(sorted(given)) if given else None
         self.indirect = {target: list({id(call): (function, call) for function, call in edges}.values())
                          for target, edges in self.indirect.items() if edges}
         self.open_calls = {(function.path, call.line) for function, call, _ in indirect if id(call) not in answered}
+
+    def uses_of(self, name):
+        """Where the address of a function from outside the project is used, as sorted [(path, line)]."""
+        if name in self.functions or name in self.macros or name in self.enums:
+            return []
+        found = {(function.path, access.line) for function in self.everything() for access in function.accesses
+                 if access.chain == (("global", name), ()) and self.variable(name, function.path) is None}
+        found.update((item.path, line) for item in self.globals.values() for _, given, line in item.init if given == name)
+        return sorted(found)
 
     def _leaks(self, fields):
         """Fields with a function pointer in objects that code outside the project gets: slot -> (path, line)."""
@@ -1226,6 +1281,7 @@ class Index:
         Of several programs, those with all `homes` count, such as the file that defines the variable in question.
         With `strict`, there is no chain if the only ones go through a file of another program.
         """
+        skip = functools.cache(skip)        # asked about the same few files many thousand times
         chains, queue, complete = [], [((key, None, None, ()),)], True
         used, visited, cut = 0, {}, False
         while queue and len(chains) < limit and not cut:
@@ -1342,6 +1398,24 @@ class Index:
                         found.append(chain)
         return found
 
+    def _above(self, key):
+        """What calls a function, as [(caller, length of that step, the step)], without calls that are no shorter.
+
+        Kept, because each question about paths goes over the same calls many times.
+        """
+        if key not in self.above:
+            shortest, self.above[key] = {}, []
+            for caller, call, pointer in self.edges(key):
+                upper = caller.name, caller.path
+                if not caller.name or upper == key:
+                    continue
+                built = self.build.state(self, caller.path, call.when) if self.build else None
+                step = 1 + (pointer is True) + (100 if built is False else 2 * bool(call.when) if built is None else 0)
+                if step < shortest.get(upper, step + 1):
+                    shortest[upper] = step
+                    self.above[key].append((upper, step, (key, f"{caller.path}:{call.line}", pointer, call.when)))
+        return self.above[key]
+
     def _nearest(self, key, files, skip, main=None, through=None, budget=4_000, known=None):
         """The shortest chain from `main`, or from each function that nothing calls, as [(length, chain)].
 
@@ -1363,21 +1437,17 @@ class Index:
                 ends += [(length, top)] * (not main)
                 continue
             called = left_out = False
-            for caller, call, pointer in self.edges(top):
-                upper = caller.name, caller.path
-                if not caller.name or upper == top:
-                    continue
+            for upper, step, hop in self._above(top):
                 called = True
-                if skip(caller.path) or files is not None and caller.path not in files and (
-                        known is None or caller.path in known):
+                if skip(upper[1]) or files is not None and upper[1] not in files and (
+                        known is None or upper[1] in known):
                     left_out = True
                     continue
                 if upper in done or top == key and through and upper != through:
                     continue
-                built = self.build.state(self, caller.path, call.when) if self.build else None
-                far = length + 1 + (pointer is True) + (100 if built is False else 2 * bool(call.when) if built is None else 0)
+                far = length + step
                 if far < best.get(upper, far + 1):
-                    best[upper], below[upper] = far, (top, f"{caller.path}:{call.line}", pointer, call.when)
+                    best[upper], below[upper] = far, hop
                     heapq.heappush(heap, (far, next(order), upper))
             if not called and not left_out and not main:
                 ends.append((length, top))
@@ -1547,7 +1617,8 @@ class Index:
         # (name, whether it is a field) -> {(path, line): {reading of the function: every use explained}}
         self.seen = {}
         self.missed = {}        # field name -> {(path, first line): last line} of uses of an unknown object
-        for function in self.everything():
+        for number, function in enumerate(self.everything(), 1):
+            server_state.step("Matching struct fields, function by function", number)
             self.counted = Counter()
             for access in function.accesses:
                 self._row(function, access)
@@ -1878,6 +1949,7 @@ class Index:
 
     def _mentions(self):
         """Prepare what `unexplained` needs, and find mentions of functions that are not understood."""
+        server_state.step("Looking for uses that are not explained")
         self.order = sorted(self.rows)
         self.keepers, self.reached = {}, {}
         self.nested = None      # filled when it is first needed
@@ -1980,7 +2052,7 @@ class Index:
                 continue
             if not any(word == name and fits(words[at - 1] if at else "") for at, word in enumerate(words)):
                 continue
-            if id(macro) not in self.expanded and macro.name in self.live and not (
+            if macro.number not in self.expanded and macro.name in self.live and not (
                     macro.when and source_c.reach(macro.when, {}) is None):
                 found[macro.path, macro.line] = None
         if self.unexpanded and name in self.bodies:
@@ -2011,30 +2083,26 @@ class Index:
         known = {place for place, uses in seen.items() if any(uses.values())}
         found = {}
         for path, source in self.sources.items():
-            if name not in source.text:
-                continue
-            for kind, tokens, when, _ in source.items:
-                if kind != "text" or self._dead(path, when):
+            for tokens, index, when in source.find(name):
+                if self._dead(path, when):
                     continue
-                for index, token in enumerate(tokens):
-                    if token[0] != name:
-                        continue
-                    before = tokens[index - 1][0] if index else ""
-                    after = tokens[index + 1][0] if index + 1 < len(tokens) else ""
-                    start = index
-                    while start > 1 and tokens[start - 1][0] == ".":
-                        start -= 2      # a nested designator, such as .a.b = 1
-                    if member and before == "." and tokens[max(0, start)][0] in ("{", ",", "]"):
-                        if (path, token[1]) not in known:
-                            first[path, token[1]] = None
-                        continue
-                    if (before in (".", "->")) is not member or before in ("goto", "struct", "union", "enum"):
-                        continue
-                    if not member and after == ":" and before in (";", "{", "}", ","):
-                        continue
-                    lost = (path, token[1]) in seen and (path, token[1]) not in known
-                    if (lost or not self._understood(name, path, token[1], known)) and not measured(tokens, index):
-                        found[path, token[1]] = None
+                line = tokens[index][1]
+                before = tokens[index - 1][0] if index else ""
+                after = tokens[index + 1][0] if index + 1 < len(tokens) else ""
+                start = index
+                while start > 1 and tokens[start - 1][0] == ".":
+                    start -= 2      # a nested designator, such as .a.b = 1
+                if member and before == "." and tokens[max(0, start)][0] in ("{", ",", "]"):
+                    if (path, line) not in known:
+                        first[path, line] = None
+                    continue
+                if (before in (".", "->")) is not member or before in ("goto", "struct", "union", "enum"):
+                    continue
+                if not member and after == ":" and before in (";", "{", "}", ","):
+                    continue
+                lost = (path, line) in seen and (path, line) not in known
+                if (lost or not self._understood(name, path, line, known)) and not measured(tokens, index):
+                    found[path, line] = None
         for (path, line), last in self.missed.get(name, {}).items() if member else ():
             # A macro can make up the use, so that the line does not spell it.
             if (path, line) not in known and not any((path, at) in found for at in range(line, last + 1)):

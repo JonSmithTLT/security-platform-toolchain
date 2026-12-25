@@ -12,18 +12,18 @@ import functools
 import json
 import os
 import sqlite3
-import sys
 import time
-import traceback
 from pathlib import Path
 
-from commands import search_files, search_index
+from commands import search_files, search_index, server_state
 from commands.search_index import Problem, require
 
 
 STATES = ("queued", "running", "done", "skipped", "failed")
 MAX_DEPTH = 4
 MAX_FOLDERS = 10_000
+# How many folders below MAX_DEPTH it looks into, only to name the exports that lie too deep.
+DEEP_FOLDERS = 2_000
 MAX_JOBS = 200
 PAUSE = 15
 # A failure can have a cause that goes away, such as a full disk. An export that takes the process down must not
@@ -91,6 +91,24 @@ def _shown(row):
     code = job["error"]
     job["error"] = {"code": code, "message": search_index.MESSAGES.get(code, "The import failed. See the log of the server.")} if code else None
     return job
+
+
+def too_deep(root):
+    """The exports that are never indexed, because they lie more than MAX_DEPTH folders below root."""
+    found, seen, all_ = [], 0, 0
+    for folder, names, files in os.walk(root):
+        depth = len(Path(folder).relative_to(root).parts)
+        seen, all_ = seen + (depth > MAX_DEPTH), all_ + 1
+        if all_ > MAX_FOLDERS + DEEP_FOLDERS:
+            break
+        if "manifest.json" in files and "records" in names or "checkpoint.json" in files:
+            if depth > MAX_DEPTH:
+                found.append(folder)
+            names.clear()
+        elif "manifest.json" in files and depth <= MAX_DEPTH or seen > DEEP_FOLDERS or len(found) >= 100:
+            names.clear()
+        names.sort()
+    return [os.path.relpath(folder, root).encode("utf-8", "replace").decode() for folder in found]
 
 
 def exports(root):
@@ -228,6 +246,33 @@ def scan(index, root):
                 db.execute("DELETE FROM job WHERE id = ?", (number,))
 
 
+def looked(index):
+    """When the indexing process last looked at the folders and had nothing left to do, in seconds since 1970, or None."""
+    try:
+        return Path(index).with_name("looked").stat().st_mtime
+    except OSError:
+        return None
+
+
+def missing(index):
+    """Which folders the indexing process could not use when it last looked: projects, documents or exports."""
+    try:
+        found = json.loads(Path(index).with_name("missing").read_text(encoding="ascii") or "[]")
+    except (OSError, ValueError):
+        return []
+    return [name for name in ("projects", "documents", "exports") if name in found]
+
+
+def overview(index):
+    """How many jobs are in each state, the one that runs, and when something was last added to the index."""
+    with _opened(index) as db:
+        counts = dict(db.execute("SELECT state, count(*) FROM job GROUP BY state").fetchall())
+        running = db.execute("SELECT type, done, total FROM job WHERE state = 'running'").fetchone()
+        added = db.execute("SELECT max(updated) FROM job WHERE state = 'done'").fetchone()[0]
+    return {"queued": counts.get("queued", 0), "failed": counts.get("failed", 0), "last_added": added,
+            "indexing": dict(zip(("type", "done", "total"), running)) if running else None}
+
+
 def crashed(index):
     """Count that the process ended in the middle of an import. A normal stop of the server does not count."""
     with _opened(index) as db:
@@ -237,10 +282,11 @@ def crashed(index):
 def look(index, projects=None, documents=None):
     """Queue what is new in the repositories and the documents, and take out what is gone.
 
-    A checkout that cannot be read for now stays in the index.
+    A checkout that cannot be read for now stays in the index. Return the folders that are missing: what the index
+    has from them stays too, and gets old.
     """
     if projects is None and documents is None:
-        return
+        return []
     sources, skipped = search_files.found(projects, documents)
     for source in sources:
         _offer(index, source)
@@ -249,13 +295,21 @@ def look(index, projects=None, documents=None):
     # An empty projects folder is more likely a drive that is missing.
     known = {"repository": projects is not None and skipped is not None and kept["repository"],
              "documents": documents is not None and Path(documents).is_dir()}
-    for row in search_index.collections(index):
+    collections = search_index.collections(index)
+    lost = []
+    if projects is not None and (skipped is None or not kept["repository"] and any(
+            row["type"] == "repository" for row in collections)):
+        lost.append("projects")
+    if documents is not None and not known["documents"]:
+        lost.append("documents")
+    for row in collections:
         if known.get(row["type"]) and row["collection"] not in kept[row["type"]]:
             search_index.remove(index, row["collection"])
     with _opened(index) as db:
         for number, type_, name in db.execute("SELECT id, type, source FROM job WHERE type != 'program'").fetchall():
             if known[type_] and name not in kept[type_]:
                 db.execute("DELETE FROM job WHERE id = ?", (number,))
+    return lost
 
 
 def _import(index, root, projects, documents, number, type_, source, progress):
@@ -266,7 +320,7 @@ def _import(index, root, projects, documents, number, type_, source, progress):
         # The folder can hold another export by now. That one has a job of its own.
         require(search_index.read_manifest(folder)[1] == number, "EXPORT_INVALID")
         return search_index.add(index, folder, progress)
-    for found in search_files.found(projects, documents)[0]:
+    for found in search_files.found(projects, documents, source)[0]:
         if (found.type, found.name) == (type_, source) and found.digest == number:
             listed, details = found.list()
             return search_index.add_files(index, details, number, listed, found.read, progress)
@@ -347,8 +401,8 @@ def work(index, root, projects=None, documents=None):
                 note(state="skipped" if exc.code in ("EXPORT_OLDER", *REFUSED) else "failed", error=exc.code,
                      # A full disk is not the fault of the export, however long it lasts.
                      attempts=row[2] + (exc.code != "INDEX_FULL"))
-            except Exception:
-                traceback.print_exc()
+            except Exception as exc:
+                server_state.log("error", f"An import failed: {server_state.failure(exc)}", "failure")
                 note(state="failed", error="IMPORT_FAILED", attempts=row[2] + 1)
         ran.append(row[0])
 
@@ -357,19 +411,27 @@ def watch(index, root, pause=PAUSE, projects=None, documents=None, parent=None):
     """Index what appears in the folders, for as long as the process that started this one lives."""
     # The parent can be gone before this line, so it gives its number.
     parent = parent or os.getppid()
+    # These were true for the process before.
+    for name in ("looked", "missing"):
+        Path(index).with_name(name).unlink(missing_ok=True)
     # A job that a stop cut off waits again. Only the one that really runs may then be blamed for a crash.
     with _opened(index) as db:
         db.execute("UPDATE job SET state = 'queued' WHERE state = 'running'")
     while os.getppid() == parent:
         try:
             settle(index)
+            lost = []
             with contextlib.suppress(Problem):   # The exports go on when the documents cannot be read.
-                look(index, projects, documents)
+                lost += look(index, projects, documents)
+            if not os.access(root, os.R_OK | os.X_OK):
+                lost.append("exports")
+            Path(index).with_name("missing").write_text(json.dumps(lost), encoding="ascii")
             scan(index, root)
             work(index, root, projects, documents)
             settle(index)
-        except Exception:
-            traceback.print_exc()
+            Path(index).with_name("looked").touch(0o600)
+        except Exception as exc:
+            server_state.log("error", f"A look at the folders failed: {server_state.failure(exc)}", "failure")
             with contextlib.suppress(Problem, OSError):
                 crashed(index)
         time.sleep(pause)

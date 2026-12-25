@@ -14,10 +14,11 @@ on:
       - .github/ci/qualify-reader-globals.sh
       - .github/ci/qualify-reader-server.sh
       - catalog/versions/ghidra-reader.json
+      - commands/cores.py
       - commands/ghidra_reader/**
       - commands/listing_client.py
       - commands/mcp_http.py
-      - commands/cores.py
+      - commands/server_state.py
       - commands/spt_settings.py
       - common/emit-artifact-manifest.py
       - common/emit-job-report.py

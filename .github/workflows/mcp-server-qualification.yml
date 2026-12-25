@@ -15,11 +15,13 @@ on:
       - commands/mcp_http.py
       - commands/program_search.py
       - commands/search_*.py
+      - commands/server_state.py
       - commands/source_c.py
       - commands/source_git.py
       - commands/source_http.py
       - commands/source_index.py
       - commands/source_mcp.py
+      - commands/source_read.py
       - commands/source_search.py
       - commands/source_trace.py
       - common/**
@@ -36,6 +38,7 @@ on:
       - tests/containers/every_tool.py
       - tests/containers/export_sample.py
       - scripts/fetch_wheelhouse.py
+      - scripts/spt
       - tests/containers/qualify_mcp_servers.py
       - tests/containers/source_sample.py
 

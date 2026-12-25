@@ -48,6 +48,7 @@ SOURCES = (
     "commands/ghidra_reader/session.py",
     "commands/ghidra_reader/shared.py",
     "commands/mcp_http.py",
+    "commands/server_state.py",
     "commands/spt_settings.py",
     "commands/cores.py",
     "commands/ghidra_reader/definitions.py",

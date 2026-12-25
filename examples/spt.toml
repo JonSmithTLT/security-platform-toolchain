@@ -21,6 +21,15 @@
 # Optional maximum executions cap
 # max-runs = 1000000   # an example: it has no fixed default
 
+# How long the target may take for one input, such as 0.2 (default 0: the engine's own limit, with
+# AFL++ up to a second, as the seeds need, and with libFuzzer 20 minutes). libFuzzer rounds up to
+# whole seconds
+# Parts of a second work too, such as 1.5
+# input-timeout = "0s"
+
+# End the campaign with the first crash. With libFuzzer also with the first hang
+# stop-at-crash = false
+
 # A target with AddressSanitizer that asks for more memory than this at once ends there, and that
 # is reported (default: 1024). 0 is no limit
 # max-allocation-mb = 1024

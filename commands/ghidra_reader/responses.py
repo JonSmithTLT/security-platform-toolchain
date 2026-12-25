@@ -29,6 +29,8 @@ REASONS = (
 _ERROR = {"type": "object", "required": ["code"], "additionalProperties": False, "properties": {
     "code": {"type": "string", "pattern": r"^[A-Z][A-Z0-9_]*(?![\s\S])"},
     "reason": {"enum": list(REASONS)},
+    # What it means and what to do, in fixed words. The MCP servers add it.
+    "message": {"type": "string", "minLength": 1},
     # Whether later calls in this session still work.
     "session": {"enum": ["open", "ended"]},
 }}
@@ -52,6 +54,41 @@ _DATA_PAGE = _object(offset=_NUMBER, limit={**_POSITIVE, "maximum": 20}, returne
 FIELD_PAGE = 256
 _TYPE_PATH = {**_TEXT, "maxLength": 4096}
 _CURSOR = r"^[0-9]{1,10}\.[0-9a-f]{16}(?![\s\S])"
+
+
+MESSAGES = {
+    "STARTING": "Ghidra is not ready yet. Make the same call again in some seconds.",
+    "BUSY": "Another call is still running, and nothing was read. Make the same call again in some seconds.",
+    "STILL_WORKING": "This call is not finished, and it goes on. Make the same call again to get its answer.",
+    "INVALID_ARGUMENT": "An argument is wrong. Compare the call with the schema of the tool.",
+    "UNKNOWN_PROGRAM": "No open program has this program_id. Open the program again with open_program.",
+    "REPOSITORY_NOT_FOUND": "The account sees no repository with this name. Call repositories for the names.",
+    "PATH_NOT_FOUND": "There is no such folder or program. Take the path from browse. If it worked before, somebody moved or deleted it.",
+    "NOT_A_PROGRAM": "This path is a folder, a link or another kind of file, not a program. Take a program from browse.",
+    "REVISION_MISMATCH": "This is not the latest saved revision. Call browse for the current one, and open that.",
+    "REVISION_NOT_FOUND": "The program has no such revision. Call browse for the current one.",
+    "PROGRAM_NEEDS_UPGRADE": "An older Ghidra saved this program, and it is never changed here. Somebody has to open it in Ghidra 12.2 and save it.",
+    "PROGRAM_RENAMED": "The file has another name than the program in it. Somebody has to rename the file in Ghidra to the Program Name that About Program shows.",
+    "PROGRAM_MISMATCH": "Ghidra showed another program or file than the one asked for. Call browse again and compare the path and revision.",
+    "UNSAFE_WORKING_COPY": "The open program is no longer as it was saved. Do not use the last answer. Open the program again.",
+    "UNSUPPORTED_ADDRESS_SPACE": "The program uses more than one address space, which this server does not read.",
+    "DUPLICATE_NAME": "A program with the same file name is open. Close it first.",
+    "PROGRAM_LIMIT": "Four programs are open already. Close one first.",
+    "OTHER_REPOSITORY": "The open programs are from another repository. Close them first.",
+    "CURSOR_STALE": "The place that this cursor continues is gone. Ask the question again without it.",
+    "CONFIG_INVALID": "The settings of the Ghidra Server cannot be used. Tell the person who set it up to check server.json, the password and ca.crt.",
+    "LOGIN_REFUSED": "The Ghidra Server refused the account or the password. Tell the person who set it up. Asking again does not help.",
+    "CERTIFICATE_NOT_TRUSTED": "The certificate of the Ghidra Server is not trusted. Tell the person who set it up to check ca.crt and the host name.",
+    "SERVER_NOT_FOUND": "The host name of the Ghidra Server cannot be found. Tell the person who set it up.",
+    "CONNECTION_FAILED": "The Ghidra Server cannot be reached. This server tries again by itself. If it stays so, tell the person who set it up.",
+    "TIMEOUT": "Ghidra did not answer in time, so the work was given up. Ask for less, or try once more.",
+    "BRIDGE_GAVE_UP": "Ghidra needed too long for this twice. Ask for less.",
+    "BACKEND_FAILED": "Ghidra did not start. This server tries again by itself. If it stays so, see its log.",
+    "UPSTREAM_FAILED": "Ghidra reported a failure. Try once more. If it fails again, close the program and open it again.",
+    "INCONSISTENT_RESULT": "The answer of Ghidra failed a check, so it is not shown. Try once more, or ask for something else.",
+    "SESSION_ENDED": "The session with Ghidra has ended. Open the programs again. A reader that runs for one client only must be started again.",
+    "SESSION_FAILED": "The session with Ghidra failed. This server starts a new one by itself.",
+}
 
 
 def _optional(required, **properties):
@@ -167,6 +204,14 @@ def output_schema(tool, local=False):
             {"properties": {"status": {"const": "truncated"}, "page": _CUT_PAGE, "error": _NULL}}
         )
     return deepcopy(schema)
+
+
+def explained(result):
+    """Add to the error of a result what it means and what to do, unless it has a message already."""
+    error = result["error"]
+    if error is not None and "message" not in error and error["code"] in MESSAGES:
+        error["message"] = MESSAGES[error["code"]]
+    return result
 
 
 def response(tool, records=None, *, source=None, page=None, error=None, partial=False,

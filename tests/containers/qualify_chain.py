@@ -242,7 +242,7 @@ def stage_libfuzzer(chain: Chain, image: str, work: Path, summary: dict) -> dict
         fz, fuzz_report = chain.run(
             f"fuzz-libfuzzer-{label}", image, ["-v", f"{ws}:/workspace:ro,Z"],
             ["fuzz", "--engine", "libfuzzer", "--build-source", "campaign_libfuzzer.c",
-             "--corpus", f"keys/{label}", "--timeout", "20"],
+             "--corpus", f"keys/{label}", "--timeout", "20", "--stop-at-crash"],
             tool="fuzzing", timeout=240,
         )
         camp, crashes = check_campaign(fz, "libfuzzer")
