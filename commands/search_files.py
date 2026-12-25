@@ -11,7 +11,8 @@ import os
 import re
 import stat
 import time
-from pathlib import Path
+from collections import Counter
+from pathlib import Path, PurePosixPath
 
 from commands import search_text, source_git, source_http
 from commands.search_index import Problem, require
@@ -30,6 +31,12 @@ MAX_SHOWN = 20
 
 def _wanted(path):
     return search_text.kind_of(path) is not None
+
+
+def _types(paths):
+    """How many files there are of each kind that search does not read, the most common first."""
+    count = Counter(PurePosixPath(path).suffix.lower()[:20] or "without an ending" for path in paths)
+    return dict(count.most_common(MAX_SHOWN))
 
 
 def _digest(*values):
@@ -61,16 +68,24 @@ class Repository:
     def list(self):
         """Return {path: blob ID} and what the collection leaves out."""
         coverage = dict(entries=0, bytes=0, skipped=dict(symlink=0, gitlink=0, path_encoding=0))
-        large = []
+        large, other = [], []
+
+        def wanted(raw):
+            path = os.fsdecode(raw)
+            if not _wanted(path):
+                other.append(path.encode("utf-8", "replace").decode())
+                return False
+            return True
+
         try:
             rows = source_git.listing(self.folder, self.commit, None, coverage, time.monotonic() + SECONDS,
-                                      lambda raw: _wanted(os.fsdecode(raw)), large, LIMITS)
+                                      wanted, large, LIMITS)
         except source_git.SourceError as exc:
             raise Problem("SOURCE_TOO_LARGE" if str(exc) == "SEARCH_LIMIT" else "SOURCE_UNREADABLE") from None
         self._rows = {path: row for row in rows for path in (row[1],)}
         skipped = coverage["skipped"]
         details = {"collection": self.name, "type": self.type, "commit": self.commit, "branch": self.branch, "missing": {
-            "other_files": skipped.get("unwanted", 0), "links": skipped["symlink"], "unreadable_names": skipped["path_encoding"],
+            "other_files": skipped.get("unwanted", 0), "other_types": _types(other), "links": skipped["symlink"], "unreadable_names": skipped["path_encoding"],
             "too_large": large[:MAX_SHOWN], "too_large_count": len(large),
             "submodules": [row["path"] for row in coverage.get("submodules", []) if not row["searched"]]}}
         return {path: row[2].decode() for path, row in self._rows.items()}, details
@@ -125,7 +140,7 @@ class Documents:
                 self._files, self._many = {}, True
                 break
         shown = [os.path.relpath(path, folder).encode("utf-8", "replace").decode() for path in self._closed]
-        self._missing = {"other_files": len(self._other), "examples": self._other[:MAX_SHOWN], "too_large": self._large[:MAX_SHOWN],
+        self._missing = {"other_files": len(self._other), "other_types": _types(name for name in self._other if not name.endswith("/")), "examples": self._other[:MAX_SHOWN], "too_large": self._large[:MAX_SHOWN],
                          "too_large_count": len(self._large), "unreadable": shown[:MAX_SHOWN], "unreadable_count": len(shown)}
         self.digest = _digest(self.type, self._files, self._missing, self._many)
 

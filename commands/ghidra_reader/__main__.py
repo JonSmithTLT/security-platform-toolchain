@@ -11,7 +11,7 @@ from pathlib import Path
 
 from commands import spt_settings
 
-from . import batch, config, local_batch, local_mcp, runtime, service, shared, verbose_export
+from . import batch, check_page, config, local_batch, local_mcp, runtime, service, shared, verbose_export
 
 
 def report(args, error, stream=None):
@@ -46,6 +46,7 @@ def main():
     local.add_argument("file", type=Path)
     local_batch.arguments(commands)
     settings = verbose_export.arguments(commands)
+    check_page.arguments(commands)
     local_mcp.arguments(commands)
     service.arguments(commands)
     shared.arguments(commands)
@@ -75,6 +76,8 @@ def main():
                 result = local_batch.execute(args)
             elif args.task == "export-verbose":
                 result = verbose_export.execute(args)
+            elif args.task == "check-export":
+                return check_page.run(args)
             elif args.task in ("headless", "bridge"):
                 return local_mcp.execute(Path(home), args)
             elif args.task == "serve":
@@ -100,7 +103,7 @@ def main():
             error = {"code": "runtime_failed", "message": "Check the selected image and writable scratch space."}
             report(args, error, sys.stderr)
             return 1
-        if args.task not in ("version", "doctor", "describe", "analyze", "run-script", "export-verbose"):
+        if args.task not in ("version", "doctor", "describe", "analyze", "run-script", "export-verbose", "check-export"):
             return service.report_failure(args.task, service.error_code(exc))
         error = {"code": "runtime_failed", "message": "Check the selected image and writable scratch space."}
         report(args, error)

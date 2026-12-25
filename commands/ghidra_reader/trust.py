@@ -37,8 +37,11 @@ NOTES = frozenset({"lost_jump", "stack_unclear", "overlapping_code"})
 BLANK_INSTRUCTIONS = 12
 # From this share of lost instructions on, what is left says little about the function.
 MOST = 0.5
-# Below this share, code that never runs is what it says: a check that the compiler left in.
-LITTLE = 0.01
+# Less than this share, or fewer instructions, is a check that the compiler left in. Every program of GCC has such a
+# function, register_tm_clones: it calls something that is not there.
+LITTLE, FEW = 0.01, 8
+# So many instructions must come to something, whatever they do.
+LONG = 40
 
 _TOKENS = re.compile(r'"(?:\\.|[^"\\\n])*"' r"|'(?:\\.|[^'\\\n])*'" r"|/\*.*?\*/", re.DOTALL)
 _WARNING = re.compile(r"/\*\s*WARNING(?: \(jumptable\))?:\s*(.*?)\s*\*/", re.DOTALL)
@@ -90,7 +93,7 @@ def check(record: dict) -> Trust | None:
         return Trust(NONE, ("no_c",), 1.0)
     if not record["disassembly"]:
         return Trust(UNUSABLE, ("no_instructions",), 1.0)
-    code, warnings = _split(text, record)
+    code, warnings = _split(text, record["comments"]["listing"])
     reasons, removed = set(), set()
     for warning in warnings:
         for reason, starts in _WARNINGS:
@@ -104,19 +107,18 @@ def check(record: dict) -> Trust | None:
     lines = record["disassembly"]
     dropped = _blocks(lines, removed) if removed else set()
     lost = len(dropped) / len(lines) if lines else 0.0
-    gone = [call for call in record["callees"] if call["name"] and not _named(call["name"], names, code)]
-    if gone:
-        # A call through a pointer has the name of the pointer in the C.
-        texts = {line["address"]: line["text"] for line in lines}
-        if any(_number(call["target"]) in _numbers(texts.get(call["call_site"], "")) for call in gone):
-            reasons.add("lost_calls")
-    if lost < LITTLE and "lost_calls" not in reasons:
+    texts = {line["address"]: line["text"] for line in lines}
+    # A call through a pointer has the name of the pointer in the C, so only the others can be looked for.
+    direct = [call for call in record["callees"] if _number(call["target"]) in _numbers(texts.get(call["call_site"], ""))]
+    if any(call["name"] and not _named(call["name"], names, code) for call in direct):
+        reasons.add("lost_calls")
+    elif len(dropped) < FEW or lost < LITTLE:
         reasons.discard("removed_code")
-    blank = len(lines) >= BLANK_INSTRUCTIONS and not _says_something(code)
-    # What only touches its own frame can really have no effect.
-    outside = any(not use["to"].startswith("Stack[") for use in record["data_references"])
-    if blank and (record["callees"] or outside or record["strings"] or lost >= MOST
-                  or reasons & set(_HALTS.values())):
+        lost = 0.0
+    if len(lines) >= BLANK_INSTRUCTIONS and not _says_something(code) and (
+            # What the code does and the C does not say. Code that only reads can really come to nothing.
+            direct or record["strings"] or len(lines) >= LONG or lost >= MOST or reasons & set(_HALTS.values())
+            or any("WRITE" in use["type"] and not use["to"].startswith("Stack[") for use in record["data_references"])):
         reasons.add("blank")
 
     if "blank" in reasons or lost >= MOST:
@@ -126,9 +128,15 @@ def check(record: dict) -> Trust | None:
     return Trust(grade, tuple(reason for reason in REASONS if reason in reasons), round(lost, 4))
 
 
-def _split(text: str, record: dict) -> tuple[str, list[str]]:
-    """The C without comments and texts, and Ghidra's warnings in it. A text of the program can look like a warning."""
-    own = {" ".join(comment["text"].split()) for comment in record["comments"]["listing"]}
+def returns(record: dict) -> bool | None:
+    """Whether the C has a way back to the caller. None without C."""
+    text = record["decompiled"]["c"]
+    return None if text is None else bool(re.search(r"\breturn\b", _split(text, record["comments"]["listing"])[0]))
+
+
+def _split(text: str, comments: list[dict]) -> tuple[str, list[str]]:
+    """The C without comments and texts, and Ghidra's warnings in it. A comment that a person wrote can look like a warning."""
+    own = {" ".join(comment["text"].split()) for comment in comments}
     warnings = []
 
     def token(match):
@@ -190,3 +198,83 @@ def _number(address: str) -> int:
         return int(address.rsplit(":", 1)[-1], 16)
     except ValueError:
         return -1
+
+
+# With fewer bytes than this, a function can have nothing to say in C. GCC's register_tm_clones has 57.
+BLANK_BYTES = 64
+
+
+def in_text(text: str | None, size: int, comments: list[dict]) -> str | None:
+    """What the C alone shows, for whoever reads one function from Ghidra without a record: one sentence, or None."""
+    if not (text or "").strip():
+        return "Ghidra gave no C for this function. That does not mean that it is empty: read its disassembly."
+    code, warnings = _split(text, comments)
+    names = set(_NAME.findall(code))
+    reasons = {reason for halt, reason in _HALTS.items() if halt in names}
+    reasons.update(reason for warning in warnings for reason, starts in _WARNINGS if reason in ("bad_instructions", "flow_cut")
+                   and warning.startswith(starts))
+    if size >= BLANK_BYTES and not _says_something(code):
+        reasons.add("blank")
+    if not reasons:
+        return None
+    return f"Don't rely on this C alone: {'; '.join(REASONS[name] for name in REASONS if name in reasons)}. Read the disassembly too."
+
+
+# Reasons where another try has brought back C on real programs. For the others no way is known that does.
+RETRY = frozenset({"no_c", "blank", "removed_code", "lost_calls"})
+# What a record has besides the C, and what to call it.
+OTHERS = {"disassembly": "instructions", "callees": "calls", "callers": "callers", "strings": "strings", "constants": "constants",
+          "data_references": "data references"}
+
+
+def told(record: dict, found: dict | None = None) -> dict | None:
+    """What to tell whoever asks about this function: why its C can't be trusted, what is still of use, and what to do.
+
+    found is what a check of the whole export said about it, {grade, reasons, ...}. None if nothing speaks against the C.
+    """
+    if record["kind"] != "function":
+        return None
+    if record["status"] != "complete":
+        late = record["status"] == "timed_out"
+        limit = f" after {record['limit_seconds']:g} s" if late and record.get("limit_seconds") else ""
+        return {"grade": record["status"], "reasons": [record["status"]], "still_usable": [],
+                "text": ("Ghidra's time for this function ran out" + limit if late else "The export of this function failed")
+                + ", so nothing of it is here but its name. This does not mean that the function is empty.",
+                "try_again": _AGAIN}
+    if found is None:
+        judged = check(record)
+        if judged is None or judged.ok:
+            return None
+        found = {"grade": judged.grade, "reasons": list(judged.reasons), "lost": judged.lost}
+    reasons = [reason for reason in found["reasons"] if reason not in NOTES] or found["reasons"]
+    said = "; ".join({**REASONS, **WHOLE}.get(reason, reason) for reason in reasons)
+    share = f" About {found['lost']:.0%} of its instructions are not in the C." if 0.01 <= (found.get("lost") or 0) < 1 else ""
+    if found.get("missing_bytes"):
+        share += f" {found['missing_bytes']:,} bytes from {found['missing_from']} on are missing."
+    start = {NONE: "This function has no C", UNUSABLE: "Don't rely on this C"}.get(found["grade"], "This C is not the whole function")
+    if reasons == ["listing_cut"]:
+        start = "The instructions, calls and strings here are not the whole function"
+    usable = [name for name in OTHERS if record.get(name)]
+    return {"grade": found["grade"], "reasons": list(found["reasons"]), "text": f"{start}: {said}.{share}", "still_usable": usable,
+            "try_again": _again(found, reasons, record["decompiled"].get("tried"))}
+
+
+def _again(found: dict, reasons: list[str], tried: list[str] | None) -> str:
+    if found.get("after_call_of"):
+        return (f"In Ghidra, take No Return off the function {found['after_call_of']} if it can return, disassemble from "
+                f"{found['missing_from']} on and create this function again.")
+    if tried and found["grade"] in (NONE, UNUSABLE):
+        return "The export already tried other ways, and none gave better C. Look at the function in Ghidra."
+    if found["grade"] in (NONE, UNUSABLE) and RETRY & set(reasons):
+        return _AGAIN
+    return "No other try is known to help with this. Look at the function in Ghidra."
+
+
+_AGAIN = ("Run export-verbose --output EXPORT --fill-gaps on the export, with a longer --function-timeout if the time ran out. "
+          "It needs the project folder that the export kept.")
+# What only a look at the whole export shows. export_check.py finds these.
+WHOLE = {
+    "cut_short": "the function goes on after the place where Ghidra ended it",
+    "cut_after_call": "Ghidra takes a call for one that never returns, and left out all that follows it",
+    "listing_cut": "the C has the whole function, but the instructions, calls and strings of its record stop earlier",
+}

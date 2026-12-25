@@ -1,0 +1,921 @@
+"""Say what a verbose export really contains: what is filled, what is missing and why, and which C can't be trusted.
+
+It reads a finished or unfinished export and changes nothing. It needs only Python, so it also runs without Ghidra and on
+exports that exist already. The manifest says what the exporter believes. This module counts again from the records, and
+compares them with things that do not come from Ghidra's analysis: the table of functions that a compiler puts into the
+program (.eh_frame), and the symbol table of the program itself if it is given.
+
+The headline never says that everything is there. It says that nothing is missing as far as this check can see, and
+`cannot_know` lists what it cannot see.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+from bisect import bisect_right
+from collections import Counter, defaultdict
+from contextlib import suppress
+from pathlib import Path
+
+from . import eh_frame, elf_symbols, trust
+
+
+FORMAT = "spt.ghidra-verbose-check/1-draft"
+EXPORT = "spt.ghidra-verbose/1-draft"
+KINDS = ("memory", "data_type", "string", "global", "global_fields", "function")
+FAILED = ("timed_out", "error")
+# The grades of trust, and the two states of a function without a record. The order is from good to bad.
+GRADES = (*trust.GRADES, *FAILED)
+# How many names each list in the report has. The counts are always of all.
+NAMED = 50
+MAX_LINE = 1 << 30
+# A function that Ghidra ended this many bytes too early, or this share, is cut. Less is filling between blocks.
+CUT_BYTES, CUT_SHARE = 16, 0.02
+# Code sections where a function table has entries that are no functions of the program.
+STUBS = re.compile(r"\.plt|\.init$|\.fini$")
+# What fills the space between functions: NOPs of x86 with any prefix, INT3, zeros, and the NOP of 64-bit ARM.
+FILLING = re.compile(rb"(?:[\x66\x2e]*(?:\x90|\x0f\x1f(?:[\x00\x03]|[\x40\x43].|\x44..|\x80.{4}|\x84.{5}))|\xcc|\x00|\x1f\x20\x03\xd5)+",
+                     re.DOTALL)
+# Names that Ghidra makes up when it knows none.
+MADE_UP = re.compile(r"(?:FUN|SUB|LAB|DAT|thunk_FUN|caseD)_[0-9a-fA-F]+")
+CONTAINERS = re.compile(r"(?:\s*\*(?:\d+)?|\[\d+\])+$")
+
+EMPTY, FILLED, NOT_APPLICABLE, NOT_KNOWN, FAILED_FIELD, NOT_EXPORTED = STATES = (
+    "empty", "filled", "does_not_apply", "null_without_reason", "failed", "not_exported")
+SPLIT = {"function": ("decompiled", "comments", "memory"), "global": ("comments",), "string": ("comments",)}
+# Fields that only some records of a kind have, and which.
+_COMPOSITE = ("structure", "union")
+ONLY_SOME = {
+    "data_type": {name: (lambda record, classes=classes: record["class"] in classes) for classes, names in {
+        _COMPOSITE: ("members", "packed"), ("enum",): ("values",), ("typedef",): ("base_type",),
+        ("function_definition",): ("prototype", "return_type", "arguments", "calling_convention", "has_varargs"),
+    }.items() for name in names},
+    # An address without a symbol in the program has no label, and most symbols have no length.
+    "string": dict.fromkeys(("namespace", "label", "symbol_source"), lambda record: False),
+    "global": {**dict.fromkeys(("label", "symbol_source", "symbol_length"), lambda record: False),
+               "leaf_count": lambda record: record["typed"],
+               # Tables of the file format have no fields and no checksum.
+               "bytes_sha256": lambda record: record["fields_left_out"] is None},
+    "global_fields": dict.fromkeys(("bytes_hex", "pointers"), lambda record: False),
+    "function": {f"memory.{name}": lambda record: record["memory"]["status"] == "complete"
+                 for name in ("open_arguments", "open_result", "tables", "unknown_bases")},
+}
+# Lists and texts where nothing is an answer of its own. All other nulls need a reason.
+NOTHING = re.compile(r"comments?(\..*)?|description|tags|repeatable|namespace|inside|fields_left_out|thunk_.*|source_archive")
+
+
+class CheckError(RuntimeError):
+    def __init__(self, code: str, message: str):
+        super().__init__(message)
+        self.code, self.message = code, message
+
+
+def number(address) -> int | None:
+    """The number of an address in the memory of the program, or None for one that is elsewhere, such as Stack[0x8]."""
+    match = re.fullmatch(r"(?:ram:|0x)?([0-9a-fA-F]+)", address or "")
+    return int(match[1], 16) if match else None
+
+
+class Ranges:
+    """Stretches of addresses, [start, end), merged when they are asked for."""
+
+    def __init__(self, items=()):
+        self.items, self.starts, self.clean = list(items), [], False
+
+    def add(self, start: int, end: int) -> None:
+        if end > start:
+            self.items.append((start, end))
+            self.clean = False
+
+    def merge(self) -> list:
+        if not self.clean:
+            merged = []
+            for start, end in sorted(self.items):
+                if merged and start <= merged[-1][1]:
+                    merged[-1][1] = max(end, merged[-1][1])
+                else:
+                    merged.append([start, end])
+            self.items, self.starts, self.clean = merged, [start for start, _ in merged], True
+        return self.items
+
+    def holds(self, address: int) -> bool:
+        self.merge()
+        at = bisect_right(self.starts, address) - 1
+        return at >= 0 and address < self.items[at][1]
+
+    def outside(self, start: int, end: int) -> list[tuple[int, int]]:
+        """The parts of [start, end) that are in no stretch."""
+        self.merge()
+        left, at = [], max(0, bisect_right(self.starts, start) - 1)
+        for low, high in self.items[at:]:
+            if low >= end:
+                break
+            if low > start:
+                left.append((start, low))
+            start = max(start, high)
+        if start < end:
+            left.append((start, end))
+        return left
+
+
+class Listed:
+    """A count with the first names, so that the report stays small for any program."""
+
+    def __init__(self, limit: int = NAMED):
+        self.count, self.items, self.limit = 0, [], limit
+
+    def add(self, item) -> None:
+        self.count += 1
+        if len(self.items) < self.limit:
+            self.items.append(item)
+
+    def report(self) -> dict:
+        return {"count": self.count, "first": self.items}
+
+
+def read_state(folder: Path) -> tuple[dict, bool]:
+    """The manifest, or the last checkpoint of an export that is not finished."""
+    for name, finished in (("manifest.json", True), ("checkpoint.json", False)):
+        try:
+            data = json.loads((folder / name).read_bytes())
+        except FileNotFoundError:
+            continue
+        except (OSError, ValueError):
+            raise CheckError("EXPORT_INVALID", f"{name} cannot be read") from None
+        if not isinstance(data, dict) or EXPORT not in (data.get("format"), data.get("export_format")):
+            raise CheckError("EXPORT_INVALID", f"{name} is not of an export that this check knows ({EXPORT})")
+        return data, finished
+    raise CheckError("EXPORT_UNKNOWN", "there is no export in this folder: it has no manifest.json and no checkpoint.json")
+
+
+class Check:
+    """One pass over the records, then the comparisons that need all of them."""
+
+    def __init__(self, folder: Path, program: Path | None = None):
+        self.folder, self.program = folder, program
+        self.state, self.finished = read_state(folder)
+        about = self.state.get("program") or {}
+        self.blocks = about.get("memory_blocks") or []
+        self.uninitialized = Ranges((number(block["start"]), number(block["end"]) + 1) for block in self.blocks
+                                    if not block["initialized"] and number(block["start"]) is not None)
+        self.little = ":LE:" in (about.get("language") or "")
+        self.wide = ":64:" in (about.get("language") or "")
+        self.records = {kind: Counter() for kind in KINDS}
+        self.fields: dict[str, dict[str, Counter]] = {kind: defaultdict(Counter) for kind in KINDS}
+        self.damage, self.reported = Listed(), Counter()
+        self.ids: dict[str, set] = {kind: set() for kind in KINDS}
+        # Of functions: what the last part needs, and not the records, which can be gigabytes.
+        self.functions: dict[int, dict] = {}
+        self.outside_functions: list[dict] = []
+        self.external = 0
+        self.bodies, self.data = Ranges(), Ranges()
+        # The stretches of code of all functions, and the places where the compiler moved a part of a function to.
+        self.spans: list[tuple[int, int, str]] = []
+        self.moved: set[int] = set()
+        self.memory: dict[str, list] = defaultdict(list)
+        self.calls, self.called = set(), set()
+        self.uses: Counter = Counter()
+        self.types: dict[str, dict] = {}
+        self.wanted_types: Counter = Counter()
+        self.chunks: set = set()
+        self.chunk_globals: set = set()
+        self.string_places: set = set()
+        self.string_uses: set = set()
+        # What stands right after each call: the name and the address of the called function.
+        self.after_calls: dict[int, tuple] = {}
+        self.call_targets: set | None = None
+        self.untyped = Listed()
+        self.globals = 0
+
+    # ---- One pass ------------------------------------------------------------------------------
+
+    def read(self) -> None:
+        listed = set()
+        for part in self.state.get("parts", []):
+            listed.add(part["path"])
+            self.part(part)
+        for part in self.state.get("derived", []):
+            listed.add(part["path"])
+            self.digest(part)
+        for folder in ("records", "derived"):
+            for path in sorted((self.folder / folder).glob("*")) if (self.folder / folder).is_dir() else ():
+                if f"{folder}/{path.name}" not in listed and self.finished:
+                    self.damage.add({"what": "file_not_in_manifest", "where": f"{folder}/{path.name}"})
+
+    def lines(self, part: dict):
+        """The lines of a part up to the size that the export says, whatever else is there."""
+        checksum, size, count = hashlib.sha256(), 0, 0
+        try:
+            with (self.folder / part["path"]).open("rb") as stream:
+                while (not size or size < part["bytes"] or self.finished) and (line := stream.readline(MAX_LINE)):
+                    size += len(line)
+                    count += 1
+                    checksum.update(line)
+                    yield count, line
+        except OSError:
+            self.damage.add({"what": "part_unreadable", "where": part["path"]})
+            return
+        if size != part["bytes"] or checksum.hexdigest() != part["sha256"]:
+            self.damage.add({"what": "part_changed", "where": part["path"]})
+        if count != part["records"]:
+            self.damage.add({"what": "part_has_other_count", "where": part["path"], "records": count,
+                             "expected": part["records"]})
+
+    def digest(self, part: dict) -> None:
+        for _ in self.lines(part):
+            pass
+
+    def part(self, part: dict) -> None:
+        for count, line in self.lines(part):
+            where = f"{part['path']}:{count}"
+            try:
+                record = json.loads(line)
+                kind, key, status = record["kind"], record["id"], record["status"]
+                if kind != part["kind"] or status not in ("complete", *FAILED) or record["format"] != EXPORT:
+                    raise ValueError
+            except (ValueError, KeyError, TypeError, RecursionError):
+                self.damage.add({"what": "record_unreadable", "where": where})
+                continue
+            if key in self.ids[kind]:
+                self.damage.add({"what": "record_twice", "where": where, "id": key})
+                continue
+            self.ids[kind].add(key)
+            self.records[kind][status] += 1
+            try:
+                if status == "complete":
+                    self.count_fields(kind, record)
+                    getattr(self, "see_" + kind)(record)
+                else:
+                    self.see_failed(kind, record)
+            except (KeyError, TypeError, ValueError, AttributeError):
+                self.damage.add({"what": "record_incomplete", "where": where, "id": key})
+
+    def count_fields(self, kind: str, record: dict) -> None:
+        counts = self.fields[kind]
+        for name, value in record.items():
+            if name in ("format", "kind", "id", "status"):
+                continue
+            if name in SPLIT.get(kind, ()) and isinstance(value, dict) and value:
+                if name == "comments":
+                    counts[name][FILLED] += 1
+                for inner, content in value.items():
+                    self.count_field(counts[f"{name}.{inner}"], kind, record, f"{name}.{inner}", content)
+            else:
+                self.count_field(counts[name], kind, record, name, value)
+        for name, needed in ONLY_SOME.get(kind, {}).items():
+            first, _, inner = name.partition(".")
+            if (inner not in record[first] if inner else name not in record) and not needed(record):
+                counts[name][NOT_APPLICABLE] += 1
+
+    def count_field(self, count: Counter, kind: str, record: dict, name: str, value) -> None:
+        if value is not None and value != "" and value != [] and value != {}:
+            state = FILLED
+        elif self.has_no_use(kind, record, name):
+            state = NOT_APPLICABLE
+        elif name == "decompiled.c" or name == "decompiled.signature":
+            state = FAILED_FIELD
+        elif value is not None or NOTHING.fullmatch(name):
+            state = EMPTY
+        else:
+            state = NOT_KNOWN
+        count[state] += 1
+
+    def has_no_use(self, kind: str, record: dict, name: str) -> bool:
+        """Whether an empty field is right for this record, because of something else that the record says."""
+        if (needed := ONLY_SOME.get(kind, {}).get(name)) is not None and not needed(record):
+            return True
+        if kind == "function":
+            if name == "external":
+                return True  # Only a function of another library has it.
+            if name == "decompiled.error":
+                return record["decompiled"]["c"] is not None
+            return record["is_external"]
+        if kind in ("global", "string") and name in ("value", "bytes_sha256"):
+            at = number(record["address"])
+            return at is not None and self.uninitialized.holds(at)
+        if kind == "global":
+            # A symbol that the program does not have, or a struct in something that is none.
+            return name in ("structs", "long_arrays")
+        return False
+
+    def see_failed(self, kind: str, record: dict) -> None:
+        if kind == "function":
+            at = number(record["id"].split(":", 1)[1])
+            entry = {"id": record["id"], "name": record["name"], "grade": record["status"], "bytes": 0, "reasons": [],
+                     "stage": record["stage"]}
+            if record["status"] == "timed_out":
+                entry["limit_seconds"] = record["limit_seconds"]
+            else:
+                entry["error"] = record["error"]["type"]
+            if at is None:
+                self.outside_functions.append(entry)
+            else:
+                self.functions[at] = entry
+        elif kind == "global" and (at := number(record["id"].split(":", 1)[1])) is not None:
+            self.globals += 1
+            self.data.add(at, at + 1)
+
+    def see_memory(self, record: dict) -> None:
+        if record["block"].startswith(".eh_frame") or any(
+                block["name"] == record["block"] and block["execute"] for block in self.blocks):
+            self.memory[record["block"]].append((number(record["address"]), bytes.fromhex(record["bytes_hex"])))
+
+    def see_data_type(self, record: dict) -> None:
+        self.types[record["path"]] = {"class": record["class"], "size": record["size"],
+                                      "empty": record["class"] in ("structure", "union") and not record.get("members")}
+        for member in record.get("members", ()):
+            self.want(member["type"])
+        self.want(record.get("base_type"))
+
+    def see_string(self, record: dict) -> None:
+        self.string_places.add(record["address"])
+        if (at := number(record["address"])) is not None:
+            self.data.add(at, at + max(1, record["length"]))
+
+    def see_global(self, record: dict) -> None:
+        self.globals += 1
+        self.want(record["data_type"])
+        self.chunk_globals.update(record.get("chunk_ids", ()))
+        at = number(record["address"])
+        if at is not None:
+            self.data.add(at, at + max(1, record.get("symbol_length") or 0, record["length"]))
+            if record.get("typed") is False and record["references"]:
+                self.untyped.add({"id": record["id"], "name": record["name"], "uses": len(record["references"])})
+
+    def see_global_fields(self, record: dict) -> None:
+        self.chunks.add(record["id"])
+        if record["global"] not in self.ids["global"]:
+            self.reported["fields_without_global"] += 1
+
+    def see_function(self, record: dict) -> None:
+        judged = trust.check(record)
+        at = number(record["entry"])
+        for call in record["callees"]:
+            self.calls.add((call["call_site"], call["target"], call["name"]))
+        for call in record["callers"]:
+            self.called.add((call["call_site"], record["entry"], call["function"]))
+        for variable in (*record["parameters"], *record["locals"]):
+            self.want(variable["type"])
+        self.want(record["return_type"])
+        if judged is None or at is None:
+            self.external += 1
+            if at is not None:
+                self.functions[at] = {"grade": None, "name": record["name"], "id": record["id"], "bytes": 0}
+            return
+        size = 0
+        for span in record["body"]:
+            start, end = number(span["start"]), number(span["end"])
+            if start is not None and end is not None:
+                self.bodies.add(start, end + 1)
+                self.spans.append((start, end, record["name"]))
+                size += end + 1 - start
+        sites = {call["call_site"]: (call["name"], number(call["target"])) for call in record["callees"]}
+        for line in record["disassembly"]:
+            if line["address"] in sites:
+                self.after_calls[number(line["address"]) + len(line["bytes"]) // 2] = sites[line["address"]]
+        body = Ranges((number(span["start"]), number(span["end"]) + 1) for span in record["body"])
+        # The decompiler follows the code by itself. It can have found more than the body that Ghidra keeps.
+        followed = {number(item["instruction"]) for item in (*record["memory"]["accesses"], *record["memory"]["addresses"])}
+        beyond = {place for place in followed if place is not None and not body.holds(place)}
+        entry = {"id": record["id"], "name": record["name"], "grade": judged.grade, "bytes": size,
+                 "reasons": list(judged.reasons), "beyond": sorted(beyond),
+                 "never_returns": record["no_return"], "returns": trust.returns(record),
+                 "made_up": bool(MADE_UP.fullmatch(record["name"]))}
+        if judged.lost:
+            entry["lost"] = judged.lost
+        if record["memory"]["status"] not in ("complete", "external"):
+            entry["memory"] = record["memory"]["status"]
+        self.functions[at] = entry
+        for use in record["data_references"]:
+            if (to := number(use["to"])) is not None:
+                self.uses[to] += 1
+        self.string_uses.update(use["address"] for use in record["strings"])
+
+    def want(self, reference) -> None:
+        if reference:
+            self.wanted_types[CONTAINERS.sub("", reference["path"])] += 1
+
+    # ---- What all records say together ---------------------------------------------------------
+
+    def bytes_at(self, start: int, end: int) -> bytes:
+        for pieces in self.memory.values():
+            for at, data in pieces:
+                if at <= start < at + len(data):
+                    found = data[start - at:end - at]
+                    return found if len(found) == end - start or not found else found + self.bytes_at(start + len(found), end)
+        return b""
+
+    def only_filling(self, start: int, end: int) -> bool:
+        data = self.bytes_at(start, end)
+        return len(data) == end - start and FILLING.fullmatch(data) is not None
+
+    def stub(self, address: int) -> bool:
+        block = self.block(address)
+        return block is None or bool(STUBS.match(block["name"])) or not block["execute"]
+
+    def block(self, address: int) -> dict | None:
+        for block in self.blocks:
+            start, end = number(block["start"]), number(block["end"])
+            if start is not None and start <= address <= end:
+                return block
+        return None
+
+    def extents(self) -> tuple[dict[int, tuple[int, str]], list[str]]:
+        """Where functions start and how long they are, from what the compiler and the linker wrote."""
+        found, sources = {}, []
+        pieces = sorted(self.memory.get(".eh_frame", ()))
+        if pieces:
+            data = b"".join(piece for _, piece in pieces)
+            table, unread = eh_frame.functions(data, pieces[0][0], little=self.little, wide=self.wide)
+            if table:
+                sources.append("eh_frame")
+                found.update({start: (length, "eh_frame") for start, length, _ in table if not self.stub(start)})
+                self.moved = {start for start, _, framed in table if framed}
+            if unread:
+                self.reported["eh_frame_unread"] = unread
+        if self.symbols is not None:
+            sources.append("symbol_table")
+            for symbol in self.symbols.functions:
+                if not self.stub(symbol.address):
+                    found.setdefault(symbol.address, (symbol.size, "symbol_table"))
+        return found, sources
+
+    def compare_code(self) -> dict:
+        extents, sources = self.extents()
+        absent, parts, unclear, swallowed, inside, cut = Listed(), Listed(), Listed(), Listed(), 0, []
+        self.spans.sort()
+        lost_bytes = unfound = 0
+        failed = [start for start, entry in self.functions.items() if entry["grade"] in FAILED]
+        for start in failed:
+            # Nobody knows its body, so take what the table says. Its code is not loose code.
+            self.bodies.add(start, start + max(1, extents.get(start, (1, ""))[0]))
+        failed = bool(failed)
+        for start, (length, source) in sorted(extents.items()):
+            entry = self.functions.get(start)
+            gaps = [gap for gap in self.bodies.outside(start, start + length)
+                    if not self.only_filling(*gap) and not self.never_runs(gap[0])]
+            missing = sum(end - begin for begin, end in gaps)
+            if entry is not None and entry["grade"] in FAILED:
+                entry["bytes"], entry["bytes_from"] = length, source
+                continue
+            if entry is not None and entry["grade"] is None:
+                continue
+            if entry is None and not missing:
+                # The compiler lists a part that it moved away like a function. Then Ghidra is right to have it as part of one.
+                if source == "symbol_table" and not self.part_name(start) or self.begins_here(start, length):
+                    swallowed.add({"address": f"{start:08x}", "bytes": length, "inside": self.owner(start),
+                                   **({"name": self.symbols.name(start)} if self.symbols and self.symbols.name(start) else {})})
+                else:
+                    inside += 1
+            elif entry is None and self.bodies.holds(start) and missing < trust.MOST * length:
+                lost_bytes += missing
+                parts.add({"address": f"{start:08x}", "bytes": length, "missing_bytes": missing, "missing_from": f"{gaps[0][0]:08x}"})
+            elif entry is None and failed and not self.wanted(start):
+                # It can be a part of a function that failed, whose record would say so.
+                unclear.add({"address": f"{start:08x}", "bytes": length})
+            elif entry is None:
+                lost_bytes += missing
+                unfound += missing
+                absent.add({"address": f"{start:08x}", "bytes": length, "missing_bytes": missing, "from": source,
+                            **({"name": self.symbols.name(start)} if self.symbols and self.symbols.name(start) else {})})
+            elif missing > max(CUT_BYTES, CUT_SHARE * length):
+                lost_bytes += missing
+                self.cut(entry, start, length, gaps, missing, source)
+                cut.append(entry["id"])
+        return {"sources": sources, "functions_listed": len(extents), "no_record": absent.report(), "no_record_bytes": unfound,
+                "swallowed": swallowed.report(), "part_of_another": inside, "parts_cut": parts.report(), "unclear": unclear.report(), "cut_short": len(cut), "missing_bytes": lost_bytes}
+
+    def part_name(self, address: int) -> bool:
+        return bool(re.search(r"\.(?:cold|part)\b", (self.symbols and self.symbols.name(address)) or ""))
+
+    def begins_here(self, address: int, length: int) -> bool:
+        """Whether a function begins here, and not a part of one that the compiler moved away."""
+        if self.part_name(address) or address in self.moved:
+            return False
+        return self.wanted(address) or address % 16 == 0 and length >= 16
+
+    def owner(self, address: int) -> str | None:
+        """The function that has this address in its body."""
+        at = bisect_right(self.spans, (address, 1 << 65, "")) - 1
+        return self.spans[at][2] if at >= 0 and self.spans[at][1] >= address else None
+
+    def wanted(self, address: int) -> bool:
+        """Whether something calls this address, so that it is a function and not a part of one."""
+        if self.call_targets is None:
+            self.call_targets = {number(target) for _, target, _ in self.calls}
+        return address in self.call_targets
+
+    def never_runs(self, start: int) -> bool:
+        """Whether this code stands after a call of a function that really never returns. Compilers don't always know that."""
+        called = self.functions.get(self.after_calls.get(start, (None, None))[1])
+        return bool(called and called.get("never_returns") and called.get("returns") is False)
+
+    def cut(self, entry: dict, start: int, length: int, gaps: list, missing: int, source: str) -> None:
+        """This function goes on after the place where Ghidra ended it."""
+        entry["full_bytes"], entry["missing_bytes"], entry["bytes_from"] = length, missing, source
+        entry["missing_from"] = f"{gaps[0][0]:08x}"
+        unseen = sum(end - begin for begin, end in gaps
+                     if (at := bisect_right(entry["beyond"], begin - 1)) == len(entry["beyond"]) or entry["beyond"][at] >= end)
+        name, target = self.after_calls.get(gaps[0][0], (None, None))
+        reason = "cut_short"
+        if unseen <= max(CUT_BYTES, CUT_SHARE * length):
+            # The C has this code. The instructions, calls, texts and constants of the record don't.
+            reason = "listing_cut"
+        elif target in self.functions and self.functions[target].get("never_returns"):
+            reason, entry["after_call_of"] = "cut_after_call", name
+        entry["reasons"].insert(0, reason)
+        if entry["grade"] != trust.NONE:
+            share = max(unseen / length, entry.get("lost", 0))
+            entry["grade"] = trust.UNUSABLE if share >= trust.MOST or entry["grade"] == trust.UNUSABLE else trust.PARTIAL
+
+    def loose_code(self) -> dict:
+        """Bytes of code sections that no function, string or global has."""
+        total, loose, places = 0, 0, []
+        for block in self.blocks:
+            if not (block["execute"] and block["initialized"] and block.get("loaded")) or STUBS.match(block["name"]):
+                continue
+            start, end = number(block["start"]), number(block["end"])
+            if start is None or block["name"] not in self.memory:
+                continue
+            total += end + 1 - start
+            for low, high in self.bodies.outside(start, end + 1):
+                for begin, stop in self.data.outside(low, high):
+                    if not self.only_filling(begin, stop):
+                        loose += stop - begin
+                        places.append((stop - begin, begin))
+        places.sort(reverse=True)
+        return {"code_bytes": total, "in_no_function": loose, "places": len(places),
+                "largest": [{"address": f"{at:08x}", "bytes": size} for size, at in places[:NAMED]]}
+
+    def compare_data(self) -> dict:
+        kinds = self.state["kinds"]
+        unknown, constants = Counter(), 0
+        if "global" in kinds and "function" in kinds:
+            for address, uses in self.uses.items():
+                block = self.block(address)
+                if block is None or block["execute"] or not block.get("loaded") or block["name"] == "EXTERNAL":
+                    continue
+                if self.data.holds(address):
+                    continue
+                if block["write"]:
+                    unknown[address] = uses
+                else:
+                    # Short texts and numbers of the code. No program has a name for them.
+                    constants += 1
+        report = {
+            "globals": self.globals,
+            "used_without_record": {"count": len(unknown), "first": [
+                {"address": f"{at:08x}", "uses": uses} for at, uses in unknown.most_common(NAMED)]},
+            "constants_without_record": constants,
+            "used_without_type": self.untyped.report(),
+        }
+        if self.symbols is not None and "global" in kinds:
+            absent = Listed()
+            for symbol in self.symbols.objects:
+                block = self.block(symbol.address)
+                if block is not None and not self.data.holds(symbol.address):
+                    absent.add({"address": f"{symbol.address:08x}", "name": symbol.name, "bytes": symbol.size})
+            report["symbols_without_record"] = absent.report()
+        return report
+
+    def compare_types(self) -> dict:
+        empty, absent = Counter(), Counter()
+        for path, uses in self.wanted_types.items():
+            if path in self.types:
+                if self.types[path]["empty"]:
+                    empty[path] = uses
+            elif path.count("/") > 1:
+                # Ghidra's own simple types are at the top and have no record.
+                absent[path] = uses
+        named = lambda found: {"count": len(found), "first": [  # noqa: E731
+            {"path": path, "uses": uses} for path, uses in found.most_common(NAMED)]}
+        debug = sorted({block["name"] for block in self.blocks if block["name"].startswith((".debug_info", ".zdebug_info"))})
+        from_debug = sum(path.startswith("/DWARF/") for path in self.types)
+        return {"structs": sum(item["class"] in ("structure", "union") for item in self.types.values()),
+                "used_but_empty": named(empty),
+                "used_without_record": named(absent) if "data_type" in self.state["kinds"] else None,
+                "debug_data_in_program": bool(debug), "from_debug_data": from_debug}
+
+    def compare_references(self) -> dict:
+        kinds = self.state["kinds"]
+        broken = {}
+
+        def count(name, items):
+            listed = Listed()
+            for item in items:
+                listed.add(item)
+            if listed.count:
+                broken[name] = listed.report()
+
+        if "function" in kinds:
+            ids = self.ids["function"]
+            failed = {entry["id"] for entry in self.all_functions() if entry["grade"] in FAILED}
+            count("call_to_no_function", sorted(
+                {f"{site} -> {target}" for site, target, name in self.calls if f"function:{target}" not in ids}))
+            count("caller_without_record", sorted(
+                {function for _, _, function in self.called if function and f"function:{function}" not in ids}))
+            if not failed:
+                forward = {(site, target) for site, target, _ in self.calls if f"function:{target}" in ids}
+                backward = {(site, target) for site, target, function in self.called if function}
+                count("call_seen_from_one_side", sorted(f"{site} -> {target}" for site, target in forward ^ backward))
+        if "string" in kinds and "function" in kinds and not self.records["string"]["timed_out"] + self.records["string"]["error"]:
+            count("string_without_record", sorted(
+                self.string_uses - self.string_places - {key.split(":", 1)[1] for key in self.ids["global"]}))
+        if "global_fields" in kinds and "global" in kinds:
+            broken_fields = self.records["global_fields"]["timed_out"] + self.records["global_fields"]["error"]
+            known = self.chunks if not broken_fields else self.ids["global_fields"]
+            count("global_fields_without_record", sorted(self.chunk_globals - known))
+        if self.reported["fields_without_global"]:
+            broken["global_fields_without_global"] = {"count": self.reported["fields_without_global"], "first": []}
+        return broken
+
+    def compare_counts(self) -> None:
+        """What the manifest says, against what is there."""
+        if self.finished:
+            for kind, said in self.state["counts"].items():
+                found = self.records[kind]
+                for status in ("complete", *FAILED):
+                    if said[status] != found[status]:
+                        self.damage.add({"what": "count_differs", "kind": kind, "status": status,
+                                         "manifest": said[status], "records": found[status]})
+                if said["total"] != sum(found.values()):
+                    self.damage.add({"what": "count_differs", "kind": kind, "status": "total",
+                                     "manifest": said["total"], "records": sum(found.values())})
+        for kind, total in (self.state.get("totals") or {}).items() if not self.finished else ():
+            if sum(self.records[kind].values()) < total:
+                self.reported["not_written"] += total - sum(self.records[kind].values())
+
+    def all_functions(self):
+        return [*(entry for entry in self.functions.values() if entry["grade"] is not None), *self.outside_functions]
+
+    # ---- The report ----------------------------------------------------------------------------
+
+    def report(self) -> dict:
+        self.symbols = None
+        if self.program is not None:
+            self.symbols = elf_symbols.read(self.program, self.state)
+        self.read()
+        self.compare_counts()
+        kinds = self.state["kinds"]
+        has_code = "function" in kinds
+        listed = self.compare_code() if has_code else None
+        functions = self.all_functions()
+        count, size = Counter(), Counter()
+        for entry in functions:
+            count[entry["grade"]] += 1
+            size[entry["grade"]] += entry.get("full_bytes", entry["bytes"])
+        absent = listed["no_record"]["count"] if listed else 0
+        unfound = listed["no_record_bytes"] if listed else 0
+        whole = sum(size.values()) + unfound
+        bad = sorted((entry for entry in functions if entry["grade"] != trust.GOOD), key=lambda entry: (-unknown(entry), entry["id"]))
+        largest = sorted(functions, key=lambda entry: (-entry.get("full_bytes", entry["bytes"]), entry["id"]))[:20]
+        code = {
+            "functions": len(functions), "of_other_libraries": self.external,
+            "by_grade": {grade: {"functions": count[grade], "bytes": size[grade],
+                                 "percent_of_code": percent(size[grade], whole)} for grade in GRADES},
+            "not_found": {"functions": absent, "bytes": unfound, "percent_of_code": percent(unfound, whole)},
+            "reasons": dict(sorted(Counter(reason for entry in bad for reason in entry["reasons"]).items())),
+            "largest_with_problems": [self.shown(entry) for entry in bad[:NAMED]],
+            "largest_functions": [self.shown(entry) for entry in largest],
+            "found_by_table": listed, "loose": self.loose_code(),
+            "without_a_name": sum(bool(entry.get("made_up")) for entry in functions),
+        } if has_code else None
+        report = {
+            "format": FORMAT,
+            "folder": str(self.folder),
+            "program": {key: (self.state.get("program") or {}).get(key) for key in ("file_name", "sha256", "language", "format")},
+            "finished": self.finished,
+            "records": {kind: {status: self.records[kind][status] for status in ("complete", *FAILED)} for kind in kinds},
+            "not_exported_kinds": [kind for kind in KINDS if kind not in kinds],
+            "code": code,
+            "data": self.compare_data(), "types": self.compare_types() if "data_type" in kinds else None,
+            "references": self.compare_references(),
+            "damage": self.damage.report(),
+            "fields": self.field_report(),
+            "analysis": self.analysis(),
+        }
+        report["findings"] = findings(report, absent)
+        report["cannot_know"] = self.cannot_know(listed)
+        worst = min((LEVELS.index(item["level"]) for item in report["findings"]), default=len(LEVELS) - 1)
+        report["verdict"] = LEVELS[worst]
+        report["headline"] = headline(report)
+        report["next"] = self.next_steps(report)
+        return report
+
+    def next_steps(self, report: dict) -> list[dict]:
+        """What to do now: a sentence, and the words to give the reader where a command does it."""
+        if report["verdict"] == "damaged":
+            return [{"code": "export_again", "text": "Export the program again, or get the files again from where they came.",
+                     "arguments": None}]
+        if not self.finished:
+            return [{"code": "resume", "text": "Give the command that started the export again, with --resume.", "arguments": None}]
+        steps, words = [], None
+        with suppress(ImportError, KeyError, TypeError, ValueError, OSError):
+            from . import gaps  # Not at the top: this check also runs where only Python itself is there.
+
+            words = gaps.arguments(self.folder, self.state)
+        if words:
+            steps.append({"code": "fill_gaps", "text": "Export only what is missing again, from the kept analysis.",
+                          "arguments": words})
+        if report["analysis"]["cut_by"] or report["analysis"]["analyzed"] is False:
+            steps.append({"code": "analyze_longer", "text": "Export the program again with a longer --analysis-timeout or a higher "
+                          "--heap-mb, because its analysis was not finished.", "arguments": None})
+        if (self.folder / "project").is_dir() and report["code"] and report["code"]["largest_with_problems"]:
+            steps.append({"code": "open_in_ghidra", "text": "Look at these functions in Ghidra: the analyzed program is in project/.",
+                          "arguments": None})
+        return steps
+
+    def shown(self, entry: dict) -> dict:
+        size = entry.get("full_bytes", entry["bytes"])
+        found = {"id": entry["id"], "name": entry["name"], "grade": entry["grade"], "bytes": size or None,
+                 "reasons": entry["reasons"]}
+        for key in ("missing_bytes", "missing_from", "after_call_of", "lost", "stage", "limit_seconds", "error"):
+            if key in entry:
+                found[key] = entry[key]
+        return found
+
+    def field_report(self) -> dict:
+        """For each field of each kind, how many records have it filled, and of the others why not."""
+        report = {}
+        for kind in self.state["kinds"]:
+            good = self.records[kind]["complete"]
+            failed = self.records[kind]["timed_out"] + self.records[kind]["error"]
+            report[kind] = {}
+            for name, count in sorted(self.fields[kind].items()):
+                states = {state: count[state] for state in STATES}
+                states[FAILED_FIELD] += failed
+                # A record has a comment of a kind only if the program has one there.
+                states[NOT_APPLICABLE if name.startswith("comments.") else NOT_EXPORTED] += good - sum(count.values())
+                report[kind][name] = states
+        return report
+
+    def analysis(self) -> dict:
+        analysis = self.state.get("analysis") or {}
+        program = self.state.get("program") or {}
+        options = self.state.get("options") or (self.state.get("runs") or [{}])[-1].get("options") or {}
+        log = self.folder / "logs" / "analyzeHeadless.log"
+        return {"mode": options.get("analysis"), "cut_by": analysis.get("cut_by") or ("time" if analysis.get("timed_out") else None),
+                "analyzed": program.get("analyzed"),
+                "failed_parts": [item["kind"] for item in self.state.get("derived_errors", ())],
+                "complaints": complaints(log)}
+
+    def cannot_know(self, listed) -> list[str]:
+        """What this check has no way to see. It is part of every report."""
+        unknown = []
+        if listed is not None and not listed["sources"]:
+            unknown.append("Whether Ghidra missed functions: this export has no table of functions to compare with (.eh_frame), "
+                           "and no program was given.")
+        elif listed is not None and "symbol_table" not in listed["sources"]:
+            unknown.append("Whether Ghidra missed functions that the program's own table (.eh_frame) leaves out, such as hand-written "
+                           "assembly.")
+        if self.symbols is None and "global" in self.state["kinds"]:
+            unknown.append("Whether globals are missing that no code uses. If the program still has its symbols, --program compares them too.")
+        if self.symbols is not None and not self.symbols.functions and not self.symbols.objects:
+            unknown.append("The names and sizes that the source had: the program has no symbol table.")
+        if "data_type" in self.state["kinds"] and not any(path.startswith("/DWARF/") for path in self.types):
+            unknown.append("The structs of the source: the program has no debug data that Ghidra read, so types are Ghidra's guesses.")
+        unknown.append("Whether C without a warning is right. Decompiled C is Ghidra's reading of the instructions.")
+        return unknown
+
+
+def unknown(entry: dict) -> float:
+    """How many bytes of this function its C says nothing about, to put the worst first."""
+    size = entry.get("full_bytes", entry["bytes"])
+    if entry["grade"] != trust.PARTIAL:
+        return size
+    return max(entry.get("missing_bytes", 0) if "listing_cut" not in entry["reasons"] else 0, entry.get("lost", 0) * size)
+
+
+def percent(part: int, whole: int) -> float | None:
+    """Rounded down, so that 99.99 never becomes 100 while something is missing."""
+    return None if not whole else 100.0 if part == whole else int(1000 * part / whole) / 10
+
+
+COMPLAINTS = re.compile(r"^\s*ERROR\s+(?!.*DWARF)(.*?)\s*(?:\((\w+)\))?\s*$")
+
+
+def complaints(log: Path) -> list[dict]:
+    """The errors in Ghidra's log, by the part of Ghidra that wrote them."""
+    count = Counter()
+    try:
+        with log.open(encoding="utf-8", errors="replace") as stream:
+            for line in stream:
+                if match := COMPLAINTS.match(line[:2000]):
+                    count[match[2] or "Ghidra"] += 1
+    except OSError:
+        return []
+    return [{"part": part, "errors": errors} for part, errors in count.most_common(10)]
+
+
+# The worst first.
+LEVELS = ("damaged", "unfinished", "gaps", "doubts", "nothing_found")
+
+
+# What each kind of broken reference is, for one and for more of them.
+BROKEN = {
+    "call_to_no_function": ("call to a function without a record", "calls to functions without a record"),
+    "caller_without_record": ("caller without a record", "callers without a record"),
+    "call_seen_from_one_side": ("call that only one of its two functions has", "calls that only one of their two functions has"),
+    "string_without_record": ("string that the code uses, without a record", "strings that the code uses, without a record"),
+    "global_fields_without_record": ("part of a large global without a record", "parts of large globals without a record"),
+    "global_fields_without_global": ("record of fields without its global", "records of fields without their global"),
+}
+
+
+def findings(report: dict, absent: int) -> list[dict]:
+    """What a person must know, the worst first. Each has a level, a code, a count and one sentence."""
+    found = []
+
+    def add(level, code, count, text):
+        if count:
+            found.append({"level": level, "code": code, "count": count, "text": text})
+
+    def many(count, one, more=None):
+        return f"{count:,} {one if count == 1 else more or one + 's'}"
+
+    damage = report["damage"]["count"]
+    add("damaged", "damage", damage, f"{many(damage, 'place')} where the files differ from what the export wrote.")
+    if not report["finished"]:
+        add("unfinished", "unfinished", 1, "The export is not finished. Run it again with --resume.")
+    code = report["code"]
+    if code:
+        grades = code["by_grade"]
+        for grade, text in (("timed_out", "without content, because the time ran out"),
+                            ("error", "without content, because the export of them failed"), ("none", "without any C"),
+                            ("unusable", "with C that is blank or leaves out most of the code")):
+            count = grades[grade]["functions"]
+            add("gaps", "functions_" + grade, count, f"{many(count, 'function')} {text}.")
+        add("gaps", "functions_without_record", absent,
+            f"{many(absent, 'function')} in the program's own table that Ghidra did not find.")
+        count = code["found_by_table"]["swallowed"]["count"]
+        add("doubts", "functions_swallowed", count, f"{many(count, 'function')} that Ghidra has only as a part of another one, so "
+            f"{'it has' if count == 1 else 'they have'} no record of {'its' if count == 1 else 'their'} own.")
+        count = grades["partial"]["functions"]
+        add("doubts", "functions_partial", count, f"{many(count, 'function')} with C that leaves something out.")
+        count = code["found_by_table"]["parts_cut"]["count"]
+        add("doubts", "parts_cut", count, f"{many(count, 'part')} of functions, moved away by the compiler, that end too early.")
+        loose = code["loose"]["in_no_function"]
+        if loose > 0.01 * max(1, code["loose"]["code_bytes"]):
+            add("doubts", "loose_code", loose, f"{loose:,} bytes in the code sections belong to no function.")
+    for kind, count in report["records"].items():
+        lost = count["timed_out"] + count["error"]
+        if kind != "function":
+            add("gaps", f"{kind}_failed", lost, f"{many(lost, 'record')} of the kind {kind} ran out of time or failed.")
+    left = report["not_exported_kinds"]
+    add("gaps", "kinds_left_out", len(left), f"Not exported, because --kinds left it out: {', '.join(left)}.")
+    data = report["data"]
+    count = (data.get("symbols_without_record") or {"count": 0})["count"]
+    add("gaps", "globals_without_record", count, f"{many(count, 'global')} in the program's symbol table without a record.")
+    count = data["used_without_record"]["count"]
+    add("doubts", "addresses_without_record", count, f"{many(count, 'address', 'addresses')} of variables that functions use, without a record.")
+    types = report["types"]
+    if types:
+        if types["debug_data_in_program"] and not types["from_debug_data"]:
+            add("gaps", "debug_data_unused", 1, "The program has debug data, but no type of it is in the export.")
+        count = types["used_but_empty"]["count"]
+        add("doubts", "types_empty", count, f"{many(count, 'struct')} that the code uses, without any member.")
+        count = (types["used_without_record"] or {"count": 0})["count"]
+        add("doubts", "types_without_record", count, f"{many(count, 'type')} that the code uses, without a record.")
+    for name, item in report["references"].items():
+        add("doubts", name, item["count"], f"{many(item['count'], *BROKEN[name])}.")
+    analysis = report["analysis"]
+    if analysis["cut_by"]:
+        add("gaps", "analysis_cut", 1, f"Ghidra's analysis was cut short by {analysis['cut_by']}, so anything can be missing.")
+    if analysis["mode"] == "disabled" or analysis["analyzed"] is False:
+        add("gaps", "not_analyzed", 1, "Ghidra did not analyze this program, so most of it is missing.")
+    add("gaps", "parts_failed", len(analysis["failed_parts"]), f"Not made, because of an error: {', '.join(analysis['failed_parts'])}.")
+    return sorted(found, key=lambda item: LEVELS.index(item["level"]))
+
+
+def headline(report: dict) -> str:
+    code = report["code"]
+    usable = ""
+    if code and code["functions"]:
+        good = code["by_grade"]["good"]
+        usable = (f"{good['functions']:,} of {code['functions']:,} functions have C without a known problem"
+                  + (f", which is {good['percent_of_code']:g}% of the code" if good["percent_of_code"] is not None else "") + ".")
+    start = {
+        "damaged": "This export is damaged. Don't rely on it.",
+        "unfinished": "This export is not finished.",
+        "gaps": "This export has gaps.",
+        "doubts": "Every item has a record, but some can't be trusted in full.",
+        "nothing_found": "No gap found in what this check can see.",
+    }[report["verdict"]]
+    return f"{start} {usable}".strip()
+
+
+def check(folder: Path, program: Path | None = None) -> dict:
+    return Check(folder, program).report()
+
+
+def for_search(folder: Path) -> tuple[dict, dict[str, dict]]:
+    """What a search needs: the summary of the check, and each function whose C can't be trusted in full, by its id."""
+    checked = Check(folder)
+    report = checked.report()
+    summary = {key: report[key] for key in ("verdict", "headline")}
+    summary["findings"] = [item["text"] for item in report["findings"]]
+    return summary, {entry["id"]: {key: entry[key] for key in ("grade", "reasons", "lost", "missing_bytes", "missing_from", "after_call_of")
+                                  if key in entry}
+                     for entry in checked.all_functions() if entry["grade"] not in (trust.GOOD, *FAILED)}

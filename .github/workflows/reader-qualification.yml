@@ -23,6 +23,7 @@ on:
       - commands/spt_settings.py
       - common/emit-artifact-manifest.py
       - common/emit-job-report.py
+      - common/result_screen.py
       - common/spt_export.py
       - common/write_export.py
       - docs/contributing/evidence-export.md
@@ -31,6 +32,7 @@ on:
       - docs/tasks/ghidra-*.md
       - docs/tasks/linux-container-access.md
       - tests/containers/local_session.py
+      - tests/containers/misread.c
       - examples/ghidra-reader/settings.c
       - examples/ghidra-reader/temperature.c
       - tests/fixtures/global-struct/**

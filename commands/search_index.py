@@ -23,6 +23,7 @@ from collections import Counter
 from pathlib import Path
 
 from commands import search_links, search_text
+from commands.ghidra_reader import export_check, trust
 
 
 FORMAT = "spt.ghidra-verbose/1-draft"
@@ -124,6 +125,7 @@ CREATE INDEX record_digest ON record (digest);
 CREATE TABLE span (record INTEGER NOT NULL, first TEXT NOT NULL, last TEXT NOT NULL);
 CREATE INDEX span_record ON span (record);
 CREATE INDEX span_first ON span (first, last, record);
+CREATE TABLE doubt (program INTEGER NOT NULL, key TEXT NOT NULL, found TEXT NOT NULL, PRIMARY KEY (program, key)) WITHOUT ROWID;
 CREATE VIRTUAL TABLE words USING fts5(name, signature, comment, string, number, code, content='', tokenize='unicode61');
 """
 
@@ -263,6 +265,10 @@ def opened(path, *, write=False):
             with transaction(db):
                 if _version(db) == 1:
                     _upgrade(db)
+                if _version(db):
+                    # An index from before the check of exports gets it with the next import.
+                    db.execute("CREATE TABLE IF NOT EXISTS doubt (program INTEGER NOT NULL, key TEXT NOT NULL, found TEXT NOT NULL, "
+                               "PRIMARY KEY (program, key)) WITHOUT ROWID")
                 if not _version(db):
                     for statement in TABLES.split(";\n"):
                         db.execute(statement)
@@ -435,6 +441,31 @@ def _add(db, program, record, line, digest, file=None):
                 db.execute("INSERT INTO span VALUES (?, ?, ?)", (number, first, last))
 
 
+def _doubts(db, program, folder, details):
+    """Keep what the check of the whole export says: its summary, and the functions whose C can't be trusted."""
+    db.execute("DELETE FROM doubt WHERE program = ?", (program,))
+    try:
+        details["check"], found = export_check.for_search(Path(folder))
+    except Exception:
+        # The records are right, so the search is of use without it. Each answer still judges its own record.
+        details["check"] = None
+        return
+    db.executemany("INSERT INTO doubt VALUES (?, ?, ?)", ((program, key, json.dumps(row)) for key, row in found.items()))
+
+
+def _told(db, program, record):
+    """What to tell whoever gets this record about its C, or None if nothing speaks against it."""
+    if record["kind"] != "function":
+        return None
+    row = None
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name = 'doubt'").fetchone():
+        row = db.execute("SELECT found FROM doubt WHERE program = ? AND key = ?", (program, record["id"])).fetchone()
+    try:
+        return trust.told(record, json.loads(row[0]) if row else None)
+    except (KeyError, TypeError, ValueError, AttributeError):
+        return None
+
+
 def add(path, folder, progress=lambda done: None):
     """Add or update the program of one finished export. Nothing changes unless every record is right."""
     manifest, digest, details = read_manifest(folder)
@@ -443,6 +474,9 @@ def add(path, folder, progress=lambda done: None):
         old = db.execute("SELECT id, revision, created, manifest, details FROM program WHERE name = ?",
                          (details["collection"],)).fetchone()
         if old and old[3] == digest:
+            if "check" not in json.loads(old[4]):
+                _doubts(db, old[0], folder, details)
+                db.execute("UPDATE program SET details = ? WHERE id = ?", (json.dumps(details), old[0]))
             return {"collection": details["collection"], "revision": details["revision"], "state": "unchanged",
                     "added": 0, "updated": 0, "removed": 0, "kept": sum(details["records"].values())}
         require(details["records"], "EXPORT_NOTHING")
@@ -480,6 +514,7 @@ def add(path, folder, progress=lambda done: None):
             raise Problem("EXPORT_INVALID") from None
         for number, _ in known.values():
             _forget(db, db.execute("SELECT id, body FROM record WHERE id = ?", (number,)).fetchall())
+        _doubts(db, program, folder, details)
         db.execute("UPDATE program SET revision = ?, created = ?, manifest = ?, details = ? WHERE id = ?",
                    (details["revision"], details["exported"], digest, json.dumps(details), program))
         db.execute("UPDATE state SET generation = generation + 1")
@@ -489,6 +524,10 @@ def add(path, folder, progress=lambda done: None):
 
 class _Late(Exception):
     """Reading one file took too long."""
+
+
+class _Blank(Exception):
+    """The file has content, but no text that a person would see, such as a web page that a script fills."""
 
 
 @contextlib.contextmanager
@@ -524,13 +563,35 @@ def _add_file(db, program, name, place, digest, raw, documents):
                 added += 1
             if not added and b"\0" in raw:
                 raise ValueError
-    except (_Late, search_text.TooMuch, ValueError, RecursionError, AssertionError, sqlite3.IntegrityError) as exc:
+            if not added and raw.strip():
+                raise _Blank
+    except (_Late, _Blank, search_text.TooMuch, ValueError, RecursionError, AssertionError, sqlite3.IntegrityError) as exc:
         db.execute("ROLLBACK TO file")
         db.execute("INSERT INTO file (program, path, digest, problem) VALUES (?, ?, ?, ?)", (
-            program, place, digest, {_Late: "too slow to read", search_text.TooMuch: "too many parts"}.get(type(exc), "not readable as text")))
+            program, place, digest, {_Late: "too slow to read", _Blank: "no text in it", search_text.TooMuch: "too many parts"}.get(type(exc), "not readable as text")))
         added = 0
     db.execute("RELEASE file")
     return added
+
+
+def files_check(listed, missing):
+    """Say what a repository or folder really gave, in the form of the check of an export."""
+    count = {key: missing.get(key, 0) for key in ("not_understood_count", "too_large_count", "unreadable_count", "unreadable_names",
+                                                  "other_files", "links")}
+    lost, apart = len(missing.get("submodules", ())), count["other_files"]
+    types = ", ".join(f"{name} {number:,}" for name, number in list(missing.get("other_types", {}).items())[:8])
+    rows = [("gaps", count["not_understood_count"], "that gave no text"), ("gaps", count["too_large_count"], "too large to read"),
+            ("gaps", count["unreadable_count"] + count["unreadable_names"], "that could not be opened"),
+            ("gaps", lost, "in submodules that are not checked out"),
+            ("doubts", apart, "of kinds that search does not read" + (f": {types}" if types else ""))]
+    findings = [f"{number:,} {'submodule that is' if number == 1 else 'submodules that are'} not checked out." if "submodules" in words
+                else f"{number:,} {'file' if number == 1 else 'files'} {words}." for _, number, words in rows if number]
+    verdict = next((level for level, number, _ in rows if number), "nothing_found")
+    whole = listed + count["too_large_count"] + count["unreadable_count"] + count["unreadable_names"] + apart
+    start = {"gaps": "This collection has gaps.", "doubts": "Some files are of kinds that search does not read.",
+             "nothing_found": "No gap found in what this check can see."}[verdict]
+    return {"verdict": verdict, "headline": f"{start} {listed - count['not_understood_count']:,} of {whole:,} files can be searched.",
+            "findings": findings}
 
 
 def add_files(path, details, digest, listed, read, progress=lambda done: None):
@@ -559,6 +620,7 @@ def add_files(path, details, digest, listed, read, progress=lambda done: None):
         left_out = db.execute("SELECT path, problem FROM file WHERE program = ? AND problem IS NOT NULL ORDER BY path", (number,)).fetchall()
         details["missing"] = dict(details["missing"], not_understood=[f"{place}: {problem}" for place, problem in left_out[:20]],
                                   not_understood_count=len(left_out))
+        details["check"] = files_check(len(listed), details["missing"])
         counts = dict(db.execute("SELECT kind, count(*) FROM record WHERE program = ? GROUP BY kind", (number,)))
         db.execute("UPDATE program SET manifest = ?, details = ? WHERE id = ?",
                    (digest, json.dumps(dict(details, records=counts)), number))
@@ -575,6 +637,7 @@ def remove(path, name):
         for number in numbers:
             _forget(db, db.execute("SELECT id, body FROM record WHERE id = ?", (number,)).fetchall())
         db.execute("DELETE FROM file WHERE program = ?", row)
+        db.execute("DELETE FROM doubt WHERE program = ?", row)
         db.execute("DELETE FROM program WHERE id = ?", row)
         db.execute("UPDATE state SET generation = generation + 1")
         return {"collection": name, "state": "removed", "removed": len(numbers)}
@@ -741,10 +804,11 @@ def search(path, query, *, collection=None, kind=None, field=None, limit=10, cur
         # The hits are there. Nothing after this may take them away again.
         _deadline(db, SEARCH_SECONDS)
         for number in rows[:limit]:
-            name, details, key, where_, digest, body = db.execute(
-                "SELECT p.name, p.details, r.key, r.address, r.digest, r.body FROM record r "
+            name, details, key, where_, digest, body, program = db.execute(
+                "SELECT p.name, p.details, r.key, r.address, r.digest, r.body, p.id FROM record r "
                 "JOIN program p ON p.id = r.program WHERE r.id = ?", (number,)).fetchone()
             record = load(zlib.decompress(body))
+            doubt = _told(db, program, record)
             found, details = None, json.loads(details)
             if not late:
                 try:
@@ -760,6 +824,8 @@ def search(path, query, *, collection=None, kind=None, field=None, limit=10, cur
                 "collection": name, **{part: details[part] for part in ("revision", "commit") if part in details}, "kind": record["kind"],
                 "name": record.get("qualified_name") or record["name"] or key,
                 **({"path": record["path"], "line": record["line"]} if "path" in record and "line" in record else {"address": record.get("address")}),
+                # Whoever only reads the hits must not take a function for understood that Ghidra did not understand.
+                **({"trust": {part: doubt[part] for part in ("grade", "text")}} if doubt else {}),
                 "match": named.get(number, "words"), "links": _best(found or []), "links_total": None if found is None else len(found), "excerpts": _excerpts(record, terms, [field] if field else FIELDS),
                 "evidence": f"{name}#{digest.hex()[:16]}"})
         following = offset + limit
@@ -839,7 +905,7 @@ def evidence(path, reference, *, field=None, offset=0, brief=False):
     with opened(path) as db:
         db.execute("BEGIN")
         row = db.execute(
-            "SELECT p.details, r.body, r.digest, r.id FROM record r JOIN program p ON p.id = r.program "
+            "SELECT p.details, r.body, r.digest, r.id, p.id FROM record r JOIN program p ON p.id = r.program "
             "WHERE p.name = ? AND r.digest >= ? AND r.digest <= ?",
             (match[1], first, first + b"\xff" * 24)).fetchone()
         require(row, "EVIDENCE_UNKNOWN")
@@ -848,7 +914,11 @@ def evidence(path, reference, *, field=None, offset=0, brief=False):
             links = search_links.Links(db, load, SEARCH_SECONDS / 2).of(row[3])
         except search_links.Late:
             links = None
-    details, record = json.loads(row[0]), load(zlib.decompress(row[1]))
+        record = load(zlib.decompress(row[1]))
+        doubt = _told(db, row[4], record)
+    details = json.loads(row[0])
+    # It stands before the record, so that nobody reads the C without it.
+    doubt = {"trust": doubt} if doubt else {}
     source = {key: details[key] for key in ("collection", "type", "revision", "commit", "source", "file", "sha256", "exported", "ghidra")
               if key in details}
     source["record_sha256"] = row[2].hex()
@@ -865,7 +935,7 @@ def evidence(path, reference, *, field=None, offset=0, brief=False):
             parts |= {f"{key}.{name}": item for name, item in parts.pop(key).items()}
     if field is not None:
         require(field in parts, "FIELD_UNKNOWN")
-        return {"source": source, "record": {field: (page := _page(parts[field], offset))[0]}, "omitted": {},
+        return {"source": source, **doubt, "record": {field: (page := _page(parts[field], offset))[0]}, "omitted": {},
                 "offset": offset, "next_offset": page[1]}
     require(offset == 0, "INVALID_ARGUMENTS")
     size = room_for = {key: len(json.dumps(value)) for key, value in parts.items()}
@@ -881,7 +951,7 @@ def evidence(path, reference, *, field=None, offset=0, brief=False):
     for key in sorted(parts, key=lambda key: (key == "disassembly", key != "links" or room_for[key] > PAGE_CHARS // 2, key != "decompiled.c" and room_for[key] > 2000, room_for[key])):
         if room_for[key] <= room:
             kept[key], room = parts[key], room - room_for[key]
-    return {"source": source, "record": {key: kept[key] for key in parts if key in kept},
+    return {"source": source, **doubt, "record": {key: kept[key] for key in parts if key in kept},
             "omitted": {key: size[key] for key in size if key not in kept}, "offset": 0, "next_offset": None}
 
 
