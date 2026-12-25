@@ -10,6 +10,7 @@ import argparse
 import copy
 import hashlib
 import json
+import os
 import shlex
 import shutil
 import signal
@@ -1006,6 +1007,51 @@ def test_the_export_is_complete_when_the_uses_cannot_be_joined(env, monkeypatch)
         {"kind": "global_access", "type": "KeyError"}, {"kind": "pointer_access", "type": "ValueError"}]
 
 
+@pytest.mark.parametrize("module,name", [(ve.global_access.Join, "rows"), (ve.pointer_access, "rows"), (ve, "_write_rows"),
+                                         (ve.profile, "load")])
+@pytest.mark.parametrize("signum", [signal.SIGTERM, signal.SIGINT])
+def test_a_stop_in_the_last_part_never_completes_the_export(env, monkeypatch, module, name, signum):
+    ve.run(args(env, name="reference"))
+    kept = signal.getsignal(signum)
+
+    def stopped(*_args, **_options):
+        os.kill(os.getpid(), signum)
+        pytest.fail("the signal did not stop the step")
+
+    # Ghidra's launches read the profile too, so only this part gets the signal.
+    real = ve.finalize
+
+    def finalize(*a, **k):
+        with monkeypatch.context() as patch:
+            patch.setattr(module, name, stopped)
+            return real(*a, **k)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(ve, "finalize", finalize)
+        with pytest.raises(ve.ExportError) as exc:
+            ve.run(args(env))
+    root = env.tmp / "export"
+    assert exc.value.code == "STOPPED" and beat(root)["phase"] == "stopped" and signal.getsignal(signum) == kept
+    assert not (root / "manifest.json").exists() and (root / ve.PROJECT).is_dir()
+    assert ve.run(args(env, resume=True))["derived_errors"] == 0
+    whole = {path: (env.tmp / "reference" / path).read_bytes()
+             for path in ("derived/global_access-00001.jsonl", "derived/pointer_access-00001.jsonl")}
+    assert {path: (root / path).read_bytes() for path in whole} == whole
+    assert records(root)[1] == records(env.tmp / "reference")[1]
+
+
+def test_a_stop_after_the_manifest_leaves_a_complete_export(env, monkeypatch):
+    real = ve.shutil.rmtree
+
+    def removed(path, *a, **k):
+        if (env.tmp / "export/manifest.json").exists():
+            os.kill(os.getpid(), signal.SIGTERM)
+        return real(path, *a, **k)
+
+    monkeypatch.setattr(ve.shutil, "rmtree", removed)
+    assert ve.run(args(env))["state"] == "complete" and not (env.tmp / "export" / ve.PROJECT).exists()
+
+
 def test_a_failed_search_for_functions_is_told(env):
     env.script.finder_ends = False
     result = ve.execute(args(env))
@@ -1248,7 +1294,8 @@ def test_a_killed_launch_does_not_throw_the_analysis_away(env, monkeypatch, code
         patch.setattr(ve.subprocess, "Popen", launch)
         with pytest.raises(ve.ExportError) as exc:
             ve.run(args(env))
-    assert exc.value.code == "EXPORT_FAILED" and ("--heap-mb" in exc.value.message) == bool(output)
+    assert exc.value.code == "EXPORT_FAILED" and "--heap-mb" in exc.value.message
+    assert ("was killed" in exc.value.message) == (code != 0)
     assert ve.run(args(env, resume=True))["state"] == "complete" and env.script.analyses == 1
 
 

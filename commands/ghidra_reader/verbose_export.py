@@ -1005,10 +1005,13 @@ def _out_of_memory(log: Path, offset: int) -> bool:
     return False
 
 
-def _failed(message: str, log: Path, offset: int, heap_mb: int) -> ExportError:
+def _failed(message: str, code: int, log: Path, offset: int, heap_mb: int) -> ExportError:
     if _out_of_memory(log, offset):
         return ExportError("EXPORT_FAILED", f"Ghidra ran out of its {heap_mb} MiB of memory; rerun "
                                             "with --resume and a higher --heap-mb")
+    if code in (-signal.SIGKILL, 128 + signal.SIGKILL):
+        return ExportError("EXPORT_FAILED", "Ghidra was killed, most often because the container's memory limit is too low "
+                                            f"for its {heap_mb} MiB (--heap-mb) and the decompiler; allow more, then resume")
     return ExportError("EXPORT_FAILED", message)
 
 
@@ -1042,7 +1045,7 @@ def _import_and_analyze(args, target: Path, *, env: dict, root: Path, project: P
     if not (code == 0 and len(outcome) == 2 and outcome[0] == "analyzed" and outcome[1] in ("true", "false")
             and _project_saved(output)):
         raise _failed("Ghidra did not finish import and analysis; see logs/analyzeHeadless.log, then resume",
-                      log, offset, args.heap_mb)
+                      code, log, offset, args.heap_mb)
     return outcome[1] == "true"
 
 
@@ -1191,8 +1194,13 @@ def _run_locked(args, *, root: Path, target: Path | None, settings, output: Path
         write_early_checkpoint(output, expected=expected, kinds=kinds, state="analysis", sequence=sequence + 1,
                                runs=runs, analysis=None)
         raise _failed("Ghidra could not open the saved analysis; see logs/analyzeHeadless.log, then resume to "
-                      "analyze again", log, offset, args.heap_mb)
-    raise _failed("Ghidra did not finish the export; see logs/analyzeHeadless.log, then resume", log, offset, args.heap_mb)
+                      "analyze again", code, log, offset, args.heap_mb)
+    raise _failed("Ghidra did not finish the export; see logs/analyzeHeadless.log, then resume", code, log, offset,
+                  args.heap_mb)
+
+
+class _Stop(BaseException):
+    """A stop signal. No step that notes an ordinary failure and goes on may catch it."""
 
 
 def _finish(output: Path, args, *, expected: dict, options: dict, program: dict, watch: Watch) -> dict:
@@ -1200,8 +1208,14 @@ def _finish(output: Path, args, *, expected: dict, options: dict, program: dict,
     def beat(progress, step=None):
         watch.beat("checking", progress=progress, step=step or {"step": "check"})
 
+    stopping = False
+
     def stop(_signum, _frame):
-        raise ExportError("STOPPED", "stopped by a signal; rerun with --resume to continue")
+        nonlocal stopping
+        # With its manifest the export is complete, and what is left takes a moment.
+        if not stopping and not (output / "manifest.json").exists():
+            stopping = True
+            raise _Stop
 
     previous = signal.signal(signal.SIGTERM, stop), signal.signal(signal.SIGINT, stop)
     try:
@@ -1210,6 +1224,8 @@ def _finish(output: Path, args, *, expected: dict, options: dict, program: dict,
                           beat_seconds=beat_seconds(args))
         watch.beat("finished")
         return result
+    except _Stop:
+        raise ExportError("STOPPED", "stopped by a signal; rerun with --resume to continue") from None
     finally:
         signal.signal(signal.SIGTERM, previous[0])
         signal.signal(signal.SIGINT, previous[1])

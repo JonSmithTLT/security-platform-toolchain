@@ -419,8 +419,10 @@ at most 31744 MiB. The first line on a terminal says how much. Java takes
 only what it needs. The decompiler runs outside Java, so leave it some of
 the machine's memory when you set `--heap-mb` yourself.
 
-If Ghidra runs out of memory, the error says so. What is kept depends on
-the part:
+If Ghidra runs out of memory, the error says so. If the container's own
+limit (`docker run --memory`) is too low, the system kills Ghidra, and the
+error says that. Allow about twice as much as `--heap-mb`. What is kept
+depends on the part:
 
 - **During the analysis:** nothing. `--resume` analyzes again, so give it a
   higher `--heap-mb` right away. A 30 MB compiler ran out of 5000 MiB after 33 minutes.
