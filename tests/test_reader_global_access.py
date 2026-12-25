@@ -528,3 +528,80 @@ def test_a_read_that_the_decompiled_code_leaves_out():
     rows = join([number("00004000", "table", 64), fields_of,
                  function("00001000", "start", accesses=[access(0x4000, kind="write")])])
     assert {(row["access_kind"], row["method"]) for row in rows} == {("write", "direct"), ("read", "reference")}
+
+
+def _at(address, name, points_to=0):
+    """A pointer in the program, as two records."""
+    row = {"key": f"{address:016x}+0x0/8", "offset": 0, "length": 8, "bit_offset": None, "bit_size": None,
+           "views": [{"path": "", "type": "/void *", "type_class": "pointer",
+                      **({"value": {"address": f"{points_to:016x}"}} if points_to else {})}]}
+    return [{"kind": "global", "id": f"global:{address:016x}", "name": name, "status": "complete", "address": f"{address:016x}",
+             "label": name, "length": 8, "typed": True, "length_from": "data", "inside": None, "fields_left_out": None,
+             "long_arrays": [], "structs": []},
+            {"kind": "global_fields", "id": f"global_fields:{address:016x}+0-8", "name": name, "status": "complete",
+             "address": f"{address:016x}", "references": [], "rows": [row]}]
+
+
+@pytest.mark.parametrize("start", [0, 0xffffffff80000000])
+def test_a_kernel_in_the_upper_half_has_its_globals(start):
+    first, second = start + 0x3000, start + 0x3100
+    # Java writes the address as a signed number.
+    signed = first - (1 << 64) if start else first
+    place = {"offset": signed, "anchor": signed, "steps": [], "loop": False, "width": 8, "kind": "write", "certain": True,
+             "others": False}
+    walk = {"next": {"at": signed, "links": [[0, 0]]}}
+    functions = [{"kind": "function", "id": f"function:{start + number:016x}", "name": name, "status": "complete", "callers": [],
+                  "thunk_final_target": None, "memory": {"status": "complete", "unknown_bases": 0, "addresses": [], "accesses": [
+                      {"instruction": f"{start + number:016x}", "base": {"kind": "global", **more}, **place}]}}
+                 for number, name, more in ((0x1000, "one", {}), (0x1100, "all", walk))]
+    blocks = [{"start": f"{start + 0x3000:016x}", "end": f"{start + 0x3fff:016x}", "execute": False, "loaded": True}]
+    rows = join(_at(first, "first", second) + _at(second, "second") + functions, blocks=blocks)
+    assert {(row["function_name"], row["global_name"], row["possible"]) for row in rows if row["function"]} == {
+        ("one", "first", False), ("all", "first", True), ("all", "second", True)}
+
+
+KERNEL = 0xffffffff81003000
+
+
+@pytest.mark.parametrize("given, wanted", [
+    ({"offset": KERNEL - (1 << 64), "anchor": KERNEL - (1 << 64)}, {"offset": KERNEL, "anchor": KERNEL}),
+    # An index before a list at the start of memory.
+    ({"offset": -8, "anchor": 16}, {"offset": -8, "anchor": 16}),
+    # An index that starts at 8, to which the address was added.
+    ({"offset": KERNEL + 8 - (1 << 64), "anchor": 8}, {"offset": KERNEL + 8, "anchor": 8}),
+    ({"offset": 0x403000, "anchor": -8}, {"offset": 0x403000, "anchor": -8}),
+    ({"offset": 0, "next": {"at": -8, "links": [[-8, 0]]}}, {"offset": 0, "next": {"at": -8, "links": [[-8, 0]]}}),
+    # An index that starts 4000 structs of 24 bytes before the list.
+    ({"offset": KERNEL - 0x17708 - (1 << 64), "anchor": KERNEL - (1 << 64)}, {"offset": KERNEL - 0x17708, "anchor": KERNEL}),
+    # The start of a list can lie just before the first block.
+    ({"offset": KERNEL - 0x3010 - (1 << 64)}, {"offset": KERNEL - 0x3010}),
+])
+def test_which_numbers_of_a_kernel_are_addresses(given, wanted):
+    blocks = [{"start": f"{KERNEL - 0x3000:016x}", "end": f"{KERNEL + 0xfff:016x}", "execute": False, "loaded": True}]
+    item = {"base": {"kind": "global"}, **given}
+    global_access._unsigned([item], *global_access.Join(blocks=blocks).high)
+    assert item == {"base": {"kind": "global"}, **wanted}
+
+
+def test_a_block_at_the_very_top_leaves_low_addresses_alone():
+    blocks = [{"start": "ffffffffffff0000", "end": "ffffffffffffffff", "execute": False, "loaded": True}]
+    item = {"base": {"kind": "global"}, "offset": 0x1008, "anchor": 0x1000}
+    global_access._unsigned([item], *global_access.Join(blocks=blocks).high)
+    assert (item["offset"], item["anchor"]) == (0x1008, 0x1000)
+
+
+def test_a_program_in_the_lower_half_has_no_signed_addresses():
+    blocks = [{"start": "00400000", "end": "00403fff", "execute": False, "loaded": True}]
+    assert global_access.Join(blocks=blocks).high is None
+
+
+@pytest.mark.parametrize("more", [{"steps": []}, {"steps": [8], "loop": True}])
+def test_an_index_with_the_address_of_a_kernel_list_added_names_the_list(more):
+    place = {"offset": KERNEL + 8 - (1 << 64), "anchor": 8, "loop": False, "width": 8, "kind": "write",
+             "certain": True, "others": False, **more}
+    function = {"kind": "function", "id": f"function:{KERNEL - 0x2000:016x}", "name": "one", "status": "complete", "callers": [],
+                "thunk_final_target": None, "memory": {"status": "complete", "unknown_bases": 0, "addresses": [], "accesses": [
+                    {"instruction": f"{KERNEL - 0x2000:016x}", "base": {"kind": "global"}, **place}]}}
+    blocks = [{"start": f"{KERNEL:016x}", "end": f"{KERNEL + 0xfff:016x}", "execute": False, "loaded": True}]
+    rows = join(_at(KERNEL + 8, "list") + [function], blocks=blocks)
+    assert {(row["function_name"], row["global_name"]) for row in rows if row["function"]} == {("one", "list")}

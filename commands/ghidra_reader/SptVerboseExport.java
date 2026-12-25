@@ -223,6 +223,8 @@ public class SptVerboseExport extends HeadlessScript {
     volatile long runTimedOut;
     volatile long runErrors;
     volatile long runWritten;
+    // The functions for which Ghidra's own size limits were too low in an earlier run.
+    final Set<String> large = new HashSet<>();
 
     @Override
     protected void run() throws Exception {
@@ -581,6 +583,24 @@ public class SptVerboseExport extends HeadlessScript {
             }
         }
         String programFingerprint = hex(fingerprint.digest());
+        int only = Integer.parseInt(config.getProperty("only", "0"));
+        if (only > 0) {
+            if (!programFingerprint.equals(config.getProperty("only.fingerprint"))) {
+                return "mismatch";
+            }
+            // Only what an earlier export could not do. The fingerprint above still covers the whole program.
+            Set<String> wanted = new HashSet<>();
+            for (int i = 0; i < only; i++) {
+                wanted.add(config.getProperty("only." + i));
+            }
+            for (String kind : kinds) {
+                items.get(kind).removeIf(item -> !wanted.contains(kind + "\t" + item.id));
+                totals.put(kind, (long) items.get(kind).size());
+            }
+            for (int i = 0; i < Integer.parseInt(config.getProperty("large", "0")); i++) {
+                large.add(config.getProperty("large." + i));
+            }
+        }
 
         int startKind = 0;
         long startIndex = 0;
@@ -753,14 +773,19 @@ public class SptVerboseExport extends HeadlessScript {
     final class Lane {
         volatile DecompInterface decompiler;
         ExecutorService worker = newWorker();
+        boolean forLarge;
         // Progress, read by the heartbeat thread.
         volatile Item item;
         volatile long started;
 
-        DecompInterface decompiler() {
+        DecompInterface decompiler(boolean large) {
+            if (large != forLarge) {
+                closeDecompiler();
+                forLarge = large;
+            }
             DecompInterface open = decompiler;
             if (open == null) {
-                open = openDecompiler();
+                open = openDecompiler(large);
                 decompiler = open;
             }
             return open;
@@ -1296,7 +1321,7 @@ public class SptVerboseExport extends HeadlessScript {
             r.put("memory", Map.of("status", "external", "accesses", List.of(), "addresses", List.of()));
         } else {
             check(monitor);
-            DecompInterface decompiler = stage.lane.decompiler();
+            DecompInterface decompiler = stage.lane.decompiler(large.contains("function:" + f.getEntryPoint()));
             long left = functionMs - (System.currentTimeMillis() - stage.lane.started);
             int seconds = (int) Math.max(1, Math.min(Integer.MAX_VALUE, (left + 999) / 1000));
             DecompileResults result = decompiler.decompileFunction(f, seconds, monitor);
@@ -3398,7 +3423,7 @@ public class SptVerboseExport extends HeadlessScript {
                 if (p.base.equals("loop") && p.of == v) {
                     moves.addAll(p.steps);
                     if (p.offset != 0) {
-                        moves.add(Math.abs(p.offset));
+                        moves.add(step(p.offset));
                     }
                     links.addAll(p.links(-p.nextAt));
                 }
@@ -3639,7 +3664,7 @@ public class SptVerboseExport extends HeadlessScript {
                 // A condition: 0 or 1. The compiler uses it to choose between two fields.
                 choices.add(factor);
             } else if (factor != 0) {
-                long[] turn = Math.abs(factor) == 1 ? turn(v) : new long[] {Math.abs(factor), 0};
+                long[] turn = Math.abs(factor) == 1 ? turn(v) : new long[] {step(factor), 0};
                 exact &= Math.abs(factor) == 1;
                 steps.add(turn[0]);
                 begin += factor * turn[1];
@@ -3656,6 +3681,11 @@ public class SptVerboseExport extends HeadlessScript {
                 v = v.getDef().getInput(0);
             }
             return v;
+        }
+
+        /** The bytes of a step in either direction. Java has no positive number for the lowest one, so it gets the highest. */
+        static long step(long by) {
+            return by == Long.MIN_VALUE ? Long.MAX_VALUE : Math.abs(by);
         }
 
         /** Return by how much a loop changes a number of bytes in each turn, or 1, and what the number is at first. */
@@ -3680,7 +3710,7 @@ public class SptVerboseExport extends HeadlessScript {
                         || !next.getInput(1).isConstant() || by != 0) {
                     return unknown;
                 }
-                by = Math.abs(next.getInput(1).getOffset() << unused >> unused);
+                by = step(next.getInput(1).getOffset() << unused >> unused);
             }
             return by == 0 || start == null ? unknown : new long[] {by, start};
         }
@@ -3697,7 +3727,7 @@ public class SptVerboseExport extends HeadlessScript {
             long first = begin << unused >> unused;
             boolean known = exact && steps.size() == 1;
             if (choices.size() > 2) {
-                choices.forEach(choice -> steps.add(Math.abs(choice)));
+                choices.forEach(choice -> steps.add(step(choice)));
                 choices.clear();
             }
             // Where a loop starts is a part of the address, and not of what the index adds to it.
@@ -3952,10 +3982,15 @@ public class SptVerboseExport extends HeadlessScript {
         }
     }
 
-    DecompInterface openDecompiler() {
+    DecompInterface openDecompiler(boolean forLarge) {
         DecompInterface decompiler = new DecompInterface();
         DecompileOptions options = new DecompileOptions();
         options.grabFromProgram(currentProgram);
+        if (forLarge) {
+            // Ghidra gives up on a function with more instructions than 100,000, or more than 50 MiB of result.
+            options.setMaxInstructions(Math.max(options.getMaxInstructions(), 10_000_000));
+            options.setMaxPayloadMBytes(Math.max(options.getMaxPayloadMBytes(), 1024));
+        }
         decompiler.setOptions(options);
         decompiler.toggleCCode(true);
         decompiler.toggleSyntaxTree(true);
