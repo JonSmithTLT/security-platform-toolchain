@@ -126,7 +126,7 @@ An invalid pattern returns `INVALID_PATTERN` and no rows. Literal mode
 reads every character as text, so `A.*β` finds only that string.
 
 Each Git process runs on one thread with at most 1 GiB of memory, and up to four
-of them search different files at once. A run
+of them read different files at once. A run
 that uses more than half of it is not trusted, because Git can lose matches
 when memory runs out. Large or nested repeat counts, such as
 `((a{1,100}){1,100}){1,100}` or `a{1,30000}`, need more, so they return
@@ -143,8 +143,8 @@ commit, blob and line from this answer.
 ## Read a page
 
 The Python function and CLI use the same object. The CLI prints a single
-JSON envelope on stdout. Parse it once. A successful `ok` or `empty` answer
-has `error=null`. An error has `result=null` and `error.code` and
+JSON envelope on stdout. Parse it once. An `ok`, `empty` or `unknown` answer
+has `error=null`. `unknown` means that nothing was found in the files that one call had time for. An error has `result=null` and `error.code` and
 `error.message`, with exit 1 from the CLI.
 
 - `result.source` contains `repository` and `commit`. The selection also
@@ -176,10 +176,10 @@ has `error=null`. An error has `result=null` and `error.code` and
   `reason` is `unavailable` (its objects are not here) or `limit` (with it, the
   project has over 1,000,000 files).
   A search that ran out of time also has `not_reached`: how many `files` it did not
-  search, the first one (`from`), and `in`, up to 8 folders or files to select with
-  `--path` for the rest. `in_total` counts them if there are more. The count is in
-  `skipped.not_reached` too. `too_large` names files over 32 MiB, which are not
-  searched. Both keys are there only when they are needed.
+  search, and the first one, `start`. Send the same request with that `start` and
+  without a cursor to search the rest. Then `skipped.before_start` counts the files
+  before it. `too_large` names up to 8 files over 32 MiB, which are not
+  searched. These keys are there only when they are needed.
   `graph=not_used` says nothing about index freshness.
 
 Try two one-row pages from the same receiver shell. This example checks the
@@ -215,7 +215,8 @@ Require `returned == len(records)` and `next_offset == offset + returned`
 until exact coverage, then require both terminal nulls. Set a total request
 budget, stop on a repeated cursor or no progress, and count retries separately.
 Each call rescans the selected commit. Narrow the scope before a long walk. If
-`not_reached` is there, the total can differ from call to call.
+`not_reached` is there, the total can differ from call to call, and a later page can
+end in `SEARCH_TIMEOUT`.
 
 ## Select your own project
 
@@ -287,28 +288,29 @@ verified reader pair and its matching request. Start again without a cursor.
 | `COMMIT_UNAVAILABLE` | Confirm the commit object exists locally. Fetch missing history separately on an authorized sender. |
 | `PATH_NOT_FOUND` | Check case and spelling at that specific commit. |
 | `SEARCH_LIMIT` | Narrow the scope. The selection has more than 1,000,000 files or 512 MiB of file names, a path has more than 1,024 bytes, or the JSON answer is over 256 KiB. |
-| `SEARCH_TIMEOUT` | The 15 seconds of one search ran out before any file was searched. Send it again, or narrow the path. |
+| `SEARCH_TIMEOUT` | The 15 seconds of one search ran out before there was anything to show, or before it came to the page that the cursor asks for. Send it again, or narrow the path. |
 | `SOURCE_READ_FAILED` | Check system Git, permissions, local objects and writable scratch space. A damaged or missing blob invalidates the scan. |
 
 ## How large a project can be
 
-A search reads the files in parts on up to four cores, so its memory does not grow
-with the size of the files. If the 15 seconds run out, you get the lines found so far and
-`not_reached` says what is left. An agent sees `NOT COMPLETE` in the last line.
+A search reads the files in parts of 8 MiB, or one larger file at a time, on up to four
+cores. If the 15 seconds run out, you get the lines found so far and `not_reached` says
+where to go on. An agent sees `NOT COMPLETE` in the last line, with the `start` to send.
 
 Measured on 4 cores, in seconds, with the files in the disk cache:
 
 | Project | Files | Text | One word | A pattern, `[a-z]+_free\(` |
 |---|---|---|---|---|
-| Git | 4,882 | 50 MiB | 0.4 | 0.7 |
-| FFmpeg | 12,714 | 93 MiB | 0.7 | 1.1 |
-| OpenSSL | 6,240 | 135 MiB | 0.8 | 1.5 |
+| Git | 4,882 | 50 MiB | 0.4 | 0.9 |
+| FFmpeg | 12,714 | 93 MiB | 0.7 | 1.3 |
+| OpenSSL | 6,240 | 135 MiB | 0.8 | 1.7 |
 | PostgreSQL | 7,790 | 142 MiB | 0.9 | 2.4 |
-| Linux kernel | 98,370 | 1.6 GiB | 9 | Not complete: 17,178 files left after 15 s |
+| Linux kernel | 98,370 | 1.6 GiB | 9 | Not complete: about 8,000 to 17,000 files left after 15 s |
 
-On the first four, seven searches each gave the same lines as `rg`. The most memory was
-0.35 GB, for the kernel. A project of that size needs `--path` for most patterns, and for
-a word that is on millions of lines.
+On the first four, 12 searches each gave the same lines as `rg`. The server used at most
+0.4 GB, for the kernel. Two searches at once for `^$` in files with 130 million empty lines took
+1 GB and ended with `SEARCH_TIMEOUT`. For the kernel, set a path, or go on with `start`, for most patterns and
+for a word that is on millions of lines.
 
 ## Follow callers and plan tests
 

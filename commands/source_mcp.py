@@ -48,6 +48,7 @@ INPUT = {"type": "object", "additionalProperties": False, "required": ["query"],
          "properties": dict(
              query=QUERY, mode=MODE, ignore_case=FLAG, word=dict(FLAG, description="Whole words only."), path=PATH,
              limit={"type": "integer", "minimum": 1, "maximum": source_search.PLAIN_LINES, "default": 50},
+             start=dict(PATH, description="Go on from this file. Only when an answer says NOT COMPLETE."),
              offset={"type": "integer", "minimum": 0, "default": 0, "description": "Skip this many lines."})}
 
 

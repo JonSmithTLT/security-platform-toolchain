@@ -162,6 +162,9 @@ async def large(find, commit):
             if "offset" not in note:
                 break
         assert found == code + notes, (mode, len(found), found[:5])
+        # Going on from a file gives that file and all after it.
+        rows, note = await find(**where, query="tally", mode=mode, start=notes[-7][0])
+        assert [row[:2] for row in rows] == notes[-7:] and f"Only from {notes[-7][0]} on. 7 lines." in note, note
         rows, note = await find(**where, query="tally", mode=mode, path="notes/20")
         assert [row[:2] for row in rows] == notes[-10:] and note == f"meter at {commit}. 10 lines.", note
 

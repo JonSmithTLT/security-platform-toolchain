@@ -162,8 +162,8 @@ claiming that the test passed.
    counts the files that were not searched, such as binary ones. `No line
    matches.` is a successful miss. A line over 300 characters is cut and says so.
    An answer has 50 lines, or up to 200 with `limit`, and about 24,000 characters.
-   `NOT COMPLETE` means that a very large project took longer than one call may. Search
-   the folders that it names with `path` before you say that something is not there.
+   `NOT COMPLETE` means that a very large project took longer than one call may. Send the
+   same search with the `start` that it gives before you say that something is not there.
 3. An error is one line with a code, such as `INVALID_PATTERN`, and what to do.
    Send one request at a time. `SEARCH_BUSY` means that the last search is still
    finishing.

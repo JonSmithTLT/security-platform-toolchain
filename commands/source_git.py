@@ -6,9 +6,12 @@ import os
 import re
 import resource
 import selectors
+import signal
 import subprocess
+import sys
 import tempfile
 import time
+from array import array
 from contextlib import contextmanager
 from itertools import groupby
 from pathlib import Path
@@ -66,46 +69,65 @@ def remaining(deadline):
 
 
 def _wait(process, deadline):
-    """Reap the child. Return its exit status (negative for a signal) and peak resident bytes."""
-    while True:
-        pid, status, usage = os.wait4(process.pid, os.WNOHANG)
-        if pid:
-            process.returncode = os.waitstatus_to_exitcode(status)
-            return process.returncode, usage.ru_maxrss * 1024
+    """Reap the child. Return its exit status, negative for a signal."""
+    while process.poll() is None:
         remaining(deadline)
         time.sleep(0.002)
+    return process.returncode
 
 
-def _run(directory, env, args, maximum, deadline, *, requests=None, errors=None, limits=None):
-    """Bound output while reading. Return the exit status, the output and the peak resident bytes."""
+# Linux starts a child's peak memory at the peak of the process that runs exec, which can be far above Git's own. So this
+# small process stands between them. It applies the limits, runs Git, and reports Git's exit status and peak in KiB.
+MEASURE = """import os, resource, sys
+report, limits, *command = sys.argv[1:]
+for item in limits.split(","):
+    name, value = item.split("=")
+    resource.setrlimit(getattr(resource, name), (int(value), int(value)))
+os.environ.pop("LC_CTYPE", None)   # Python sets it by itself, and Git would then compare characters instead of bytes.
+_, status, usage = os.wait4(os.posix_spawnp(command[0], command, os.environ), 0)
+os.write(int(report), b"%d %d" % (os.waitstatus_to_exitcode(status), usage.ru_maxrss))
+"""
+
+
+def _run(directory, env, args, maximum, deadline, *, requests=None, errors=None, limits=None, sink=None):
+    """Bound output while reading. Return the exit status, the output and, with `limits`, the peak resident bytes.
+
+    With `sink`, each block of the output goes there instead.
+    """
     remaining(deadline)
     command = ["git", "--no-pager", "--literal-pathspecs", *args]
-    if limits:
-        # A shell applies the limits, then becomes Git with the same process ID.
-        # This avoids preexec_fn, which is unsafe in the threaded MCP server.
-        script = " && ".join(f"ulimit -{flag} {value}" for flag, value in limits)
-        command = ["sh", "-c", script + ' || exit 125; exec "$@"', "sh", *command]
-    with subprocess.Popen(
-        command, cwd=directory, env=env,
-        stdin=requests or subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=errors or subprocess.DEVNULL,
-    ) as process:
-        try:
-            data = io.BytesIO()
-            with selectors.DefaultSelector() as ready:
-                ready.register(process.stdout, selectors.EVENT_READ)
-                while True:
-                    check(ready.select(remaining(deadline)), "SEARCH_TIMEOUT")
-                    block = os.read(process.stdout.fileno(), 65536)
-                    if not block:
-                        break
-                    check(data.tell() + len(block) <= maximum, "SEARCH_LIMIT")
-                    data.write(block)
-            status, peak = _wait(process, deadline)
-            data.seek(0)
-            return status, data, peak
-        finally:
-            if process.poll() is None:
-                process.kill()
+    with tempfile.TemporaryFile(dir=directory) as report:
+        if limits:
+            command = [sys.executable, "-I", "-S", "-B", "-c", MEASURE, str(report.fileno()),
+                       ",".join(f"{name}={value}" for name, value in limits), *command]
+        with subprocess.Popen(
+            command, cwd=directory, env=env, start_new_session=True, pass_fds=[report.fileno()] if limits else [],
+            stdin=requests or subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=errors or subprocess.DEVNULL,
+        ) as process:
+            try:
+                data, size = io.BytesIO(), 0
+                with selectors.DefaultSelector() as ready:
+                    ready.register(process.stdout, selectors.EVENT_READ)
+                    while True:
+                        check(ready.select(remaining(deadline)), "SEARCH_TIMEOUT")
+                        block = os.read(process.stdout.fileno(), 65536)
+                        if not block:
+                            break
+                        size += len(block)
+                        check(size <= maximum, "SEARCH_LIMIT")
+                        (sink or data.write)(block)
+                status, peak = _wait(process, deadline), 0
+                data.seek(0)
+                if limits:
+                    report.seek(0)
+                    words = report.read().split()
+                    check(status == 0 and len(words) == 2)
+                    status, peak = int(words[0]), int(words[1]) * 1024
+                return status, data, peak
+            finally:
+                if process.returncode is None:
+                    # The group, because Git can be a child of the process above.
+                    os.killpg(process.pid, signal.SIGKILL)
 
 
 def _git(directory, env, args, maximum, deadline, *, requests=None, failure="SOURCE_READ_FAILED"):
@@ -116,49 +138,30 @@ def _git(directory, env, args, maximum, deadline, *, requests=None, failure="SOU
 
 
 def _limits():
-    """Shell ulimit flags for Git's data size (KiB), CPU seconds and core files, within the current hard limits."""
+    """Limits for Git's data size in bytes, CPU seconds and core files, within the current hard limits."""
     limits = []
-    for flag, name, value in (("d", "RLIMIT_DATA", MAX_MEMORY // 1024), ("t", "RLIMIT_CPU", SECONDS + 1),
-                              ("c", "RLIMIT_CORE", 0)):
+    for name, value in (("RLIMIT_DATA", MAX_MEMORY), ("RLIMIT_CPU", SECONDS + 1), ("RLIMIT_CORE", 0)):
         hard = resource.getrlimit(getattr(resource, name))[1]
-        if hard != resource.RLIM_INFINITY:
-            value = min(value, hard // 1024 if flag == "d" else hard)
-        limits.append((flag, value))
+        limits.append((name, value if hard == resource.RLIM_INFINITY else min(value, hard)))
     return limits
 
 
-def _own_peak():
-    """Peak resident bytes of this process since its exec, or 0 if unknown.
-
-    ru_maxrss would also include the memory of whatever process started this one.
-    """
-    try:
-        status = Path("/proc/self/status").read_bytes()
-        return int(re.search(rb"^VmHWM:\s*(\d+) kB$", status, re.MULTILINE)[1]) * 1024
-    except (OSError, TypeError):
-        return 0
-
-
-def _regex(directory, env, args, maximum, deadline):
-    """Run one bounded `git grep`. Return its exit status and output.
+def _regex(directory, env, args, maximum, deadline, sink=None):
+    """Run one bounded `git grep`. Return its exit status.
 
     Git counts a failed allocation inside the matcher as no match, so a run can
     lose matches at the cap and still exit 0 or 1. Such a run peaks near the cap.
     So a run that died, reported running out of memory or used over half the cap
-    is never trusted. This process's own memory must stay below the cap.
+    is never trusted.
     """
     with tempfile.TemporaryFile(dir=directory) as errors:
-        status, data, peak = _run(directory, env, args, maximum, deadline, errors=errors, limits=_limits())
+        status, _, peak = _run(directory, env, args, maximum, deadline, errors=errors, limits=_limits(), sink=sink)
         errors.seek(0)
         # Git's message is never returned. Its last line only selects the code.
         last = errors.read(4096).rstrip(b"\n").rsplit(b"\n", 1)[-1]
-    check(status != 125)
-    # Linux also counts the memory of this process, as copied before exec, in
-    # the child's peak. A peak above this process's own peak can only be Git's.
-    near = peak >= MAX_MEMORY // 2 and peak > _own_peak()
-    check(status >= 0 and not near and not last.endswith(EXHAUSTED)
+    check(status >= 0 and peak < MAX_MEMORY // 2 and not last.endswith(EXHAUSTED)
           and not last.startswith(b"fatal: Out of memory"), "PATTERN_TOO_COMPLEX")
-    return status, data
+    return status
 
 
 class Store(NamedTuple):
@@ -392,6 +395,7 @@ def _submodule(source, raw, oid, scope, asked, coverage, deadline, wanted, large
     record = dict(path=path, commit=commit, searched=True)
     trial["submodules"].append(record)
     reason = "unavailable"
+    named = len(large or ())
     inner = _follow(source, raw.decode("utf-8"), commit, deadline)
     if inner is not None:
         try:
@@ -404,6 +408,8 @@ def _submodule(source, raw, oid, scope, asked, coverage, deadline, wanted, large
             if asked or str(exc) != "SEARCH_LIMIT":
                 raise
             reason = "limit"
+            if large is not None:
+                del large[named:]
     check(not asked, "SUBMODULE_UNAVAILABLE")
     coverage["skipped"]["gitlink"] += 1
     coverage.setdefault("submodules", []).append({**record, "searched": False, "reason": reason})
@@ -444,19 +450,54 @@ def _view(repo, commit, deadline):
         yield directory, env
 
 
-def _hits(output, names, found):
-    """Parse `git grep -n -z` output for blobs by fields: blob ID, line number and text."""
-    start = 0
-    while start < len(output):
-        number = output.find(b"\0", start) + 1
-        text = output.find(b"\0", number) + 1
-        end = output.find(b"\n", text)
-        check(start < number - 1 and number < text - 1 and end >= text)
-        name, line = output[start:number - 1].decode("ascii"), output[number:text - 1]
-        check(name in names and line.isdigit() and line[:1] != b"0")
-        found[name, int(line)] = output[text:end]
-        start = end + 1
-    return found
+def next_line(raw, start, count):
+    """The offset `count` lines after the one at `start`."""
+    for _ in range(count):
+        start = raw.find(b"\n", start) + 1
+        check(start)
+    return start
+
+
+class Hits:
+    """Read the output of `git grep -n -z` for blobs as it arrives, and compare it with the files it is about.
+
+    `found` maps each blob ID to its line numbers. Only those are kept, because a pattern can match every line.
+    """
+
+    def __init__(self, blobs):
+        self.blobs, self.found, self.rest = blobs, {}, []
+        self.raw, self.numbers, self.line, self.start = b"", None, 0, 0
+
+    def feed(self, block):
+        if b"\n" not in block:
+            self.rest.append(block)
+            return
+        *lines, last = b"".join([*self.rest, block]).split(b"\n")
+        self.rest = [last]
+        for line in lines:
+            parts = line.split(b"\0", 2)
+            check(len(parts) == 3 and parts[1].isdigit() and parts[1][:1] != b"0")
+            self._one(parts[0].decode("ascii", "replace"), int(parts[1]), parts[2])
+
+    def _one(self, name, number, text):
+        if name not in self.found:
+            check(name in self.blobs)
+            self.raw, self.numbers, self.line, self.start = self.blobs[name], array("L"), 1, 0
+            self.found[name] = self.numbers
+        # Git gives one file after the other, and its lines in order.
+        check(self.numbers is self.found[name] and (number > self.line or not self.numbers))
+        self.start = next_line(self.raw, self.start, number - self.line)
+        self.line = number
+        # Git read the same verified object. Any other text is a fault.
+        end = self.raw.find(b"\n", self.start)
+        check(text == self.raw[self.start:end if end >= 0 else len(self.raw)])
+        # A pattern that matches empty text also matches after a final newline. That is not a line of the file.
+        if self.start < len(self.raw):
+            self.numbers.append(number)
+
+    def close(self):
+        check(not b"".join(self.rest))
+        return self.found
 
 
 def _backreference(pattern):
@@ -477,29 +518,31 @@ def compile_patterns(repo, commit, patterns, deadline, *, ignore_case=False, wor
             # Each pattern follows -e, so a leading dash never becomes an option.
             # Send UTF-8 bytes whatever the caller's locale, as literal mode compares.
             args = [*_options(ignore_case, word), "-e", text.encode(), EMPTY_TREE[len(commit)], "--"]
-            status, _ = _regex(directory, env, args, 0, deadline)
+            status = _regex(directory, env, args, 0, deadline)
             check(status in (0, 1), "INVALID_PATTERN")
             check(not _backreference(text), "PATTERN_TOO_COMPLEX")
 
 
-def grep(repo, commit, blobs, patterns, deadline, *, maximum, ignore_case=False, word=False):
-    """Map (blob ID, line) to line bytes for each pattern, as system Git matches them.
+def grep(repo, commit, blobs, patterns, deadline, *, ignore_case=False, word=False):
+    """For each pattern, map blob IDs to the numbers of the lines that match, as system Git matches them.
 
-    Git reads only the given blob IDs. Each pattern's output is bounded by `maximum` bytes.
+    `blobs` maps the ID of each blob to read to its content, which this compares with every line that Git gives.
     """
     found = []
+    names = list(blobs)
     with _view(repo, commit, deadline) as (directory, env):
         for text in patterns:
-            hits, left = {}, maximum
+            hits = {}
             # Never call Git with no blob: it would search a work tree instead.
-            for start in range(0, len(blobs), CHUNK):
-                names = blobs[start:start + CHUNK]
-                args = [*_options(ignore_case, word), "-e", text.encode(), *names, "--"]
-                status, output = _regex(directory, env, args, left, deadline)
-                check(status in (0, 1))
-                output = output.getvalue()
-                left -= len(output)
-                _hits(output, set(names), hits)
+            for start in range(0, len(names), CHUNK):
+                part = {name: blobs[name] for name in names[start:start + CHUNK]}
+                # Each line of output is a blob ID, a line number, the text and three separators, under 96 bytes besides
+                # the text. Git may also report an empty line after a final newline. No output can be larger than this.
+                maximum = sum(len(raw) + 96 * (raw.count(b"\n") + 2) for raw in part.values())
+                lines = Hits(part)
+                args = [*_options(ignore_case, word), "-e", text.encode(), *part, "--"]
+                check(_regex(directory, env, args, maximum, deadline, lines.feed) in (0, 1))
+                hits.update(lines.close())
             found.append(hits)
     return found
 
