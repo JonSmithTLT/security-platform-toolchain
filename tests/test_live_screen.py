@@ -191,12 +191,7 @@ def test_new_finds_are_told_once_and_those_of_an_earlier_job_are_not_new(clock):
     made = board({**AFL, "crash_count": 2}, {**AFL, "crash_count": 2}, {**AFL, "crash_count": 3, "hang_count": 1}, clock=clock)
     assert [event[1:] for event in made.events] == [
         ("bad", "2 new crashes"), ("bad", "1 new crash (3 in total)"), ("warn", "1 new hang")]
-    # The counts are those of this job. Only its processes go on with their own.
-    workers = [{"name": "default", "state": "running", "crash_count": 7}, {"name": "core-02", "state": "running", "crash_count": 0}]
-    again = board({**AFL, "crash_count": 0, "resumed": True, "workers": workers}, clock=clock)
-    assert again.events == [] and again.status()[1] == "RUNNING" and "crash" not in text(again).partition("Processes")[2]
-    again.update({**AFL, "crash_count": 1, "resumed": True, "workers": [{**workers[0], "crash_count": 8}, workers[1]]})
-    assert again.status()[1] == "NEW CRASH" and re.search(r"default +-  1 crash ", text(again).replace("running", "-"))
+    # The counts are those of this job, also of its processes.
     first = board({**AFL, "crash_count": 2, "resumed": True}, clock=clock)
     assert first.status()[1] == "NEW CRASH" and first.events[0][2] == "2 new crashes"
 

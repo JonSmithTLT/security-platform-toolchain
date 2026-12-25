@@ -49,7 +49,7 @@ mkdir -p $try/result
 docker run --rm --network none --user "$(id -u):$(id -g)" \
     -e JOB_ID=first-run -v "$try/result:/artifacts" \
     registry.internal/security-platform/spt-qa-native:latest \
-    fuzz --engine libfuzzer --allow-default-seed --timeout 60 \
+    fuzz --engine libfuzzer --allow-default-seed --timeout 10 \
     --build-source /opt/spt/examples/qa/native/libfuzzer_target.c > $try/job.json
 ```
 

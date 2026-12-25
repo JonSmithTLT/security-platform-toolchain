@@ -245,7 +245,6 @@ class Dashboard:
         self.speeds, self.growth = History(), History()
         self.events: list[tuple[float, str, str]] = []  # when, a role, and a text
         self.seen: dict[str, float] = {}
-        self.earlier: dict[str, float] = {}  # the crashes that each process had before this job
         self.problems: set[tuple[str, ...]] = set()  # the different ones of a protocol, by their places
         self.found_at: float | None = None  # when the last find came
         self.new_at: float | None = None  # when the last one came that is not known to be an old problem
@@ -264,11 +263,6 @@ class Dashboard:
             self.down_at = None
         elif self.down_at is None or fields.get("target_starts") != self.fields.get("target_starts"):
             self.down_at = now  # each start that failed since is a new target
-        if fields.get("resumed", self.fields.get("resumed")):
-            # An AFL++ process goes on with its own count of the earlier jobs.
-            for worker in fields.get("workers", ()):
-                if "crash_count" in worker:
-                    worker["crash_count"] = max(worker["crash_count"] - self.earlier.setdefault(worker["name"], worker["crash_count"]), 0)
         self.fields, self.at = {**self.fields, **fields}, now
         if not self.counted():
             return

@@ -892,6 +892,18 @@ def qualify_native(engine: str, image: str, work: Path, summary: dict) -> None:
     require(rpl_data["not_reproduced_count"] == 1 and rpl_data["reproduced_count"] == 1 and rpl_data["timeout_count"] == 1, "bad replay counts")
     summary["replay_mixed"] = {k: rpl_data[k] for k in ("status", "case_count", "not_reproduced_count", "reproduced_count", "timeout_count")}
 
+    # A build with AddressSanitizer also says where the input hangs: in sleep(), which main() called.
+    _compile_in_image(engine, image, ws, bin_dir, "clang", ["-g", "-O1", "-fsanitize=address", "/workspace/afl_target.c"], "afl_target_asan")
+    hang_out, _rep, _ = _run_case(
+        "replay-hang-place", engine, image, out_root, mounts,
+        ["replay", "--target", "bin/afl_target_asan", "--cases", "cases", "--timeout", "2"], expect_exit=1)
+    (hang,) = [item for item in json.loads((hang_out / "results/replay-runner/tool-result.json").read_bytes())["findings"]
+               if item["rule_id"] == "replay-timeout"]
+    hang_line = 1 + (ws / "afl_target.c").read_text(encoding="utf-8").splitlines().index("        sleep(5);")
+    require(hang["location"]["line_start"] == hang_line and "main" in [name["name"] for name in hang["logical_locations"]]
+            and "## Where they were at the time limit" in (hang_out / "results/replay-runner/reports/replay-summary.md").read_text(encoding="utf-8"),
+            f"replay: the place of a hang: {hang}")
+
     # 8. replay zero-case rejection
     z_out, _z_rep, _ = _run_case(
         "replay-empty",
@@ -1020,7 +1032,7 @@ def qualify_native(engine: str, image: str, work: Path, summary: dict) -> None:
     # 14a. A run with a crash ends with the command that replays it, and that command works as printed.
     found_out, _found_rep, found_proc = _run_case(
         "fuzz-then-replay", engine, image, out_root, [],
-        ["fuzz", "--engine", "libfuzzer", "--allow-default-seed", "--timeout", "60",
+        ["fuzz", "--engine", "libfuzzer", "--allow-default-seed", "--timeout", "60", "--stop-at-crash",
          "--build-source", "/opt/spt/examples/qa/native/libfuzzer_target.c"],
         expect_exit=0,
     )
@@ -1190,18 +1202,42 @@ def qualify_cores(engine: str, image: str, out_root: Path, mounts: list[str], wo
     require(small["cores"] == 1 and "Memory for 1 fuzzing process:" in " ".join(small["limitations"]) and small["exec_count"] > 100,
             f"cores: --memory=180m gave {small['cores']} cores, {small['limitations']}")
 
-    # 4. The first libFuzzer process that finds a bug ends them all. The number of cores comes from spt.toml.
+    # 4. With --stop-at-crash, the first libFuzzer process that finds a bug ends them all. The number of cores comes from spt.toml.
     project = work / "cores-project"
     project.mkdir(mode=0o755)
     (project / "spt.toml").write_text("[fuzz]\ncores = 2\n", encoding="utf-8")
     lf_out, _rep, _ = _run_case("cores-libfuzzer", engine, image, out_root, ["-v", f"{project}:/workspace:ro,Z"],
-                                ["fuzz", "--engine", "libfuzzer", "--allow-default-seed", "--timeout", "60",
+                                ["fuzz", "--engine", "libfuzzer", "--allow-default-seed", "--timeout", "60", "--stop-at-crash",
                                  "--build-source", "/opt/spt/examples/qa/native/libfuzzer_target.c"], expect_exit=0)
     lf = json.loads((lf_out / "results/fuzzing/normalized/fuzz-campaign.json").read_bytes())
     finding = json.loads((lf_out / "results/fuzzing/tool-result.json").read_bytes())["findings"]
     require(lf["cores"] == 2 and lf["cores_asked"] == "2" and lf["crash_count"] >= 1 and not lf["limitations"] and lf["engine_seconds"] < 60
             and [item["location"]["line_start"] for item in finding if "location" in item] == [17],
             f"cores: libFuzzer {lf['workers']} {lf['limitations']} {finding}")
+
+    # 5. Without it they go on, also when an input of the corpus crashes. Each bug is there once, with its own log.
+    bad_seeds = work / "ws-native/planted/one-bad-seed"
+    bad_seeds.mkdir(mode=0o755)
+    (bad_seeds / "good").write_bytes(b"hello\n")
+    (bad_seeds / "bad").write_bytes(b"NUL\n")
+    (work / "ws-native/planted/words.dict").write_bytes(b"".join(b'"%s"\n' % key for key in PLANTED_BUGS))
+    on_out, _rep, _ = _run_case(
+        "cores-libfuzzer-goes-on", engine, image, out_root, mounts,
+        ["fuzz", "--engine", "libfuzzer", "--build-source", "campaign_libfuzzer.c", "--corpus", "planted/one-bad-seed", "--timeout", "30",
+         "--cores", "2", "--dictionary", "planted/words.dict", "--input-timeout", "5", "--engine-arg=-max_len=64"], expect_exit=0, timeout=240)
+    on = json.loads((on_out / "results/fuzzing/normalized/fuzz-campaign.json").read_bytes())
+    listed = json.loads((on_out / "results/fuzzing/normalized/crashes.json").read_bytes())["crashes"]
+    found = _finding_keys(on_out)["crash"]
+    visible = sorted(key for key, bug in PLANTED_BUGS.items() if bug["libfuzzer"] is not None)
+    # Usually all seven. A slow machine may need longer than this for the last ones.
+    require(b"NUL" in found and len(found) >= 4 and set(found) <= set(visible) and len(set(found)) == len(found)
+            and len({item["crash_key"]["value"] for item in listed}) == len(found),
+            f"cores: libFuzzer went on and found {found}, not most of {visible}, each once")
+    require(on["duplicate_count"] > 0 and not on["ended_early"] and on["engine_seconds"] >= 29
+            and any("Inputs of the corpus that crash the target or take too long: 1" in text for text in on["limitations"]),
+            f"cores: libFuzzer went on: {on['duplicate_count']} {on['engine_seconds']} {on['limitations']}")
+    logs = [on_out / "results/fuzzing/raw" / name for name in ("libfuzzer.log", *(f"libfuzzer-crash-{n}.log" for n in range(2, len(found) + 1)))]
+    require(all(log.read_bytes().count(b"ERROR: ") == 1 for log in logs), "cores: a crash log is not about one crash")
     summary["cores"] = {
         "exec_count": [first["exec_count"], second["exec_count"]], "crash_keys": sorted({k.decode() for k in _finding_keys(out)["crash"]}),
         "duplicate_count": first["duplicate_count"], "total_exec_count": total,
@@ -1273,7 +1309,7 @@ def qualify_planted(engine: str, image: str, ws: Path, bin_dir: Path, out_root: 
         (key_dir / "trigger").write_bytes(key + b"\n")
         lf_out, _rep, _ = _run_case(
             f"planted-libfuzzer-{label}", engine, image, out_root, mounts,
-            ["fuzz", "--engine", "libfuzzer", "--target", "bin/campaign_lf", "--corpus", f"planted/keys/{label}", "--timeout", "20"],
+            ["fuzz", "--engine", "libfuzzer", "--target", "bin/campaign_lf", "--corpus", f"planted/keys/{label}", "--timeout", "20", "--stop-at-crash"],
             expect_exit=0,
         )
         camp = json.loads((lf_out / "results/fuzzing/normalized/fuzz-campaign.json").read_bytes())
@@ -1307,7 +1343,7 @@ def qualify_planted(engine: str, image: str, ws: Path, bin_dir: Path, out_root: 
     disc_out, _rep, _ = _run_case(
         "planted-libfuzzer-discovery", engine, image, out_root, mounts,
         ["fuzz", "--engine", "libfuzzer", "--build-source", "campaign_libfuzzer.c", "--corpus", "planted/seeds",
-         "--timeout", "60", "--cores", "1"],
+         "--timeout", "60", "--cores", "1", "--stop-at-crash"],
         expect_exit=0, timeout=240,
     )
     disc = json.loads((disc_out / "results/fuzzing/normalized/fuzz-campaign.json").read_bytes())
