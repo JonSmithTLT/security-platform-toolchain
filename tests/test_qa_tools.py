@@ -2188,3 +2188,10 @@ Path(sys.argv[2] + "/after").write_text("x")
         os.close(ours)
         process.kill()
         process.wait()
+
+
+def test_a_job_without_stderr_says_nothing_on_stdout(tmp_path):
+    run = subprocess.run(["bash", "-c", 'exec "$@" 2>&-', "-", sys.executable, "-c", "import sys; sys.path.insert(0, sys.argv[1]); import qa_tools; "
+                          "qa_tools.take_screen(); qa_tools.say('a line'); qa_tools.give_screen(); print('works')", str(ROOT / "commands")],
+                         capture_output=True, text=True, timeout=60, check=False)
+    assert (run.returncode, run.stdout) == (0, "works\n")
