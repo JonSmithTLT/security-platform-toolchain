@@ -450,8 +450,8 @@ $CC --coverage -DTWO=2 -c src/util.c -o obj/two.o
 $CC --coverage -c main.c -o obj/main.o
 $CC --coverage obj/*.o -o obj/app
 obj/app
-# Compiled for coverage, and in no program that runs.
-$CC --coverage -c never.c -o obj/never.o
+# Compiled for coverage, and in no program that runs. Many build scripts look for their files and tools like this.
+find . -name 'never.c' -print0 | xargs -0 -I{} "$(which "$CC")" --coverage -c {} -o obj/never.o
 END
 record-compile-commands sh -e run.sh
 """
@@ -572,7 +572,7 @@ def check_offline_rebuild(runner):
     # The packages of the example project image and of the stage that builds AFL++'s compiler, with whatever they need
     # beyond the image.
     added = runner.container(packages, [*root, "--entrypoint", "dnf"], "-y", "-q", "--enablerepo=powertools",
-                             "install", "--downloadonly", f"--downloaddir={packages}", "findutils", "git-core",
+                             "install", "--downloadonly", f"--downloaddir={packages}", "git-core",
                              "gcc-plugin-devel", "gcc-toolset-16-gcc-plugin-devel", "make")
     require_success(added, "downloading the additional packages")
     subprocess.run([runner.engine, "pull", "--quiet", base], check=True, stdout=subprocess.DEVNULL, timeout=600)
