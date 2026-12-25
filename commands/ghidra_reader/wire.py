@@ -4,7 +4,9 @@ import json
 import re
 
 
-_MAX_BYTES = 8 * 1024 * 1024
+# The list of all data of a program with 600,000 items takes 57 MB. It comes at once, because Ghidra makes the whole list
+# again for each part. A list that is larger than this comes in parts.
+_MAX_BYTES = 128 * 1024 * 1024
 
 
 _CUT_STATUS = {"partial", "incomplete", "truncated"}

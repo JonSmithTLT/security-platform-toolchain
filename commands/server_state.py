@@ -68,6 +68,13 @@ def step(text, done=None, total=None, again=False):
         work.at(text, done, total)
 
 
+def alive():
+    """Say that the running call still works, although its step has not changed."""
+    work = CURRENT.get()
+    if work is not None:
+        work.moved = time.monotonic()
+
+
 # The log
 
 def _level():

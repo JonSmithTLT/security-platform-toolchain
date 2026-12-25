@@ -172,7 +172,7 @@ def arguments(commands) -> None:
     headless.add_argument("--write-token-file", type=Path, default=None, help="write generated token (0600) to file")
     headless.add_argument("--allow-scripts", action="store_true", help="enable script execution on local project")
     headless.add_argument("--heap-mb", type=int, default=2048, help="JVM max heap in MiB (512-32768)")
-    headless.add_argument("--max-cpu", type=int, default=2, help="JVM active processor count (1-16)")
+    headless.add_argument("--max-cpu", type=int, default=2, help="processors that Java may use, default %(default)s")
 
     bridge = commands.add_parser(
         "bridge",
@@ -197,8 +197,8 @@ def run_headless(args, home: Path) -> int:
         raise LocalMcpError("INVALID_ARGUMENT", "Port must be between 1024 and 65535.")
     if not (512 <= args.heap_mb <= 32768):
         raise LocalMcpError("INVALID_ARGUMENT", "Heap size must be between 512 and 32768 MiB.")
-    if not (1 <= args.max_cpu <= 16):
-        raise LocalMcpError("INVALID_ARGUMENT", "max-cpu must be between 1 and 16.")
+    if args.max_cpu < 1:
+        raise LocalMcpError("INVALID_ARGUMENT", "max-cpu must be at least 1.")
 
     env_token = _env_token()
     if args.auth_token_file is not None:

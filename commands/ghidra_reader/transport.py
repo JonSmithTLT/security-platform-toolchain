@@ -6,16 +6,18 @@ import secrets
 import shutil
 import socket
 from contextlib import asynccontextmanager, suppress
+from pathlib import Path
 from urllib.parse import quote
 
 from commands.server_state import step
 
-from . import checkpoint, diagnostics, profile, research_routes, runtime, wire
+from . import checkpoint, cores, diagnostics, profile, research_routes, runtime, waiting, wire
 from .config import ReaderError, require
 
 
 LOOPBACK = "127.0.0.1"
-CALL_SECONDS = 60
+# How long a call may go on while nothing works on it, see waiting.py.
+CALL_SECONDS = 180
 READY_SECONDS = 90
 DISCOVERY_SECONDS = 60
 HEAP_MB = 768
@@ -227,14 +229,17 @@ class Upstream:
             report = diagnostics.current.get()
             if report is not None:
                 return await report.call(self.client, name, arguments, CALL_SECONDS)
-            result = await asyncio.wait_for(self.client.call_tool(name, arguments=arguments), timeout=CALL_SECONDS)
+            result = await self._answer(name, arguments)
             return wire.decode_result(result)
+
+    def _answer(self, name, arguments):
+        return waiting.wait(self.client.call_tool(name, arguments=arguments), CALL_SECONDS, STEPS.get(name, "Asking Ghidra"))
 
     async def read(self, name, /, **arguments):
         """Call one research route in one of its pinned shapes. Return its research_routes.Reply."""
         require(name in self.research and research_routes.allowed(name, arguments), "BRIDGE_INCOMPATIBLE")
         step(STEPS.get(name, "Asking Ghidra"), again=True)
-        result = await asyncio.wait_for(self.client.call_tool(name, arguments=arguments), timeout=CALL_SECONDS)
+        result = await self._answer(name, arguments)
         return research_routes.decode(name, arguments, result)
 
     async def connect(self):
@@ -262,12 +267,12 @@ def _environment(home):
     }
 
 
-def _command(s, home, token, port, heap_mb=HEAP_MB):
+def _command(s, home, token, port, heap_mb=HEAP_MB, processors=2):
     extra, options = s.backend(home)
     env = dict(_environment(home), **extra, GHIDRA_MCP_AUTH_TOKEN=token,
                GHIDRA_MCP_ALLOW_SCRIPTS="false", GHIDRA_MCP_BIND_ADDRESS=LOOPBACK)
     command = [
-        str(runtime.JDK / "bin/java"), f"-Xmx{heap_mb}m", "-XX:ActiveProcessorCount=2",
+        str(runtime.JDK / "bin/java"), f"-Xmx{heap_mb}m", f"-XX:ActiveProcessorCount={max(2, processors)}",
         "-Djava.awt.headless=true", "-Djava.net.preferIPv4Stack=true",
         f"-Djava.io.tmpdir={home}", f"-Duser.home={home}", f"-Dghidra.home={runtime.GHIDRA}",
         *options, "-Dapplication.name=GhidraMCP",
@@ -312,11 +317,11 @@ async def _discover(upstream):
 
 
 @asynccontextmanager
-async def _backend(settings, home, token, log=None, heap_mb=HEAP_MB, login=None):
+async def _backend(settings, home, token, log=None, heap_mb=HEAP_MB, login=None, processors=2):
     with socket.socket() as listener:
         listener.bind((LOOPBACK, 0))
         port = listener.getsockname()[1]
-    command, env = _command(settings, home, token, port, heap_mb)
+    command, env = _command(settings, home, token, port, heap_mb, processors)
     login = login or LoginWatch()
     process = await asyncio.create_subprocess_exec(
         *command, env=env, cwd=runtime.GHIDRA, stdin=asyncio.subprocess.DEVNULL,
@@ -365,7 +370,7 @@ async def _bridge_errors(log):
 
 
 @asynccontextmanager
-async def connected(settings, home, *, research=False, log=None, heap_mb=HEAP_MB):
+async def connected(settings, home, *, research=False, log=None, heap_mb=HEAP_MB, asked_cores="half"):
     # The full SDK is installed only inside the candidate image.
     from mcp import ClientSession, StdioServerParameters
     from mcp.client.stdio import stdio_client
@@ -373,12 +378,12 @@ async def connected(settings, home, *, research=False, log=None, heap_mb=HEAP_MB
     token = secrets.token_hex(32)
     login = LoginWatch()
     step("Starting Ghidra")
-    async with _backend(settings, home, token, log, heap_mb, login) as port:
+    async with _backend(settings, home, token, log, heap_mb, login, cores.usable_for(asked_cores)) as port:
         env = dict(_environment(home), GHIDRA_MCP_URL=f"http://{LOOPBACK}:{port}",
                    GHIDRA_MCP_PIN_URL="1", GHIDRA_MCP_REQUIRE_PROGRAM_SELECTORS="1",
                    GHIDRA_MCP_AUTH_TOKEN=token)
         params = StdioServerParameters(
-            command="/opt/reader/bin/bridge-mcp-ghidra", args=["--transport", "stdio", "--no-lazy"],
+            command="/opt/reader/bin/python", args=["-I", "-B", str(Path(__file__).with_name("bridge.py")), "--transport", "stdio", "--no-lazy"],
             env=env, cwd=home,
         )
         step("Starting the bridge to Ghidra and checking its tools")

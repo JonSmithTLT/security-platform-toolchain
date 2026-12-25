@@ -399,7 +399,7 @@ def test_only_the_mcp_server_takes_a_local_project(project, home, monkeypatch):
     with pytest.raises(Stop):
         asyncio.run(service.run(home, arguments("mcp", "--local-project", str(project))))
     (settings, options), = seen
-    assert type(settings) is local_project.Project and options == {"research": True, "heap_mb": 2048}
+    assert type(settings) is local_project.Project and options == {"research": True, "heap_mb": 2048, "asked_cores": "half"}
     for task in ("browse", "read", "export", "repositories"):
         assert "--local-project" not in service_help(task)
 

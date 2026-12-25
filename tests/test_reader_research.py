@@ -174,7 +174,7 @@ def test_only_the_server_turns_the_research_tools_on(monkeypatch, tmp_path):
     for request in (["mcp"], ["repositories"]):
         with pytest.raises(Stop):
             asyncio.run(service.run(tmp_path, parser.parse_args(request)))
-    assert asked == [{"research": True, "heap_mb": 2048}, {}]
+    assert asked == [{"research": True, "heap_mb": 2048, "asked_cores": "half"}, {}]
 
 
 def test_a_research_tool_is_unknown_to_the_other_commands(sample):

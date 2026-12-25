@@ -25,7 +25,7 @@ from urllib.parse import quote, quote_plus
 
 from commands import mcp_http, server_state
 
-from . import config, research, routes, runtime, service, transport
+from . import config, cores, research, routes, runtime, service, transport
 from .config import ReaderError, require
 from .responses import MESSAGES, response
 from .session import Reader
@@ -46,6 +46,8 @@ STUCK_SECONDS = 600
 # A call that takes longer than this gets an answer that says what it is doing. It goes on, and the same call sent
 # again waits for it. The setup lets Codex wait for 120 seconds. A client that gave up can do the same.
 ANSWER_SECONDS = 100
+# So one call can do more than for a client that starts a reader for itself and may wait for 60 seconds only.
+EXTRA_SECONDS = 40
 # How long an answer that nobody got is kept, if it took longer than SHORT_SECONDS to make, and how many of them.
 KEEP_SECONDS = 300
 SHORT_SECONDS = 20
@@ -241,6 +243,7 @@ class Shared:
                     reader = await session.__aenter__()
                 async with _entered(session, reader):
                     reader.limit, reader.handle, reader.outlives_revisions = OPEN, self._handle, True
+                    reader.past.extra = EXTRA_SECONDS
                     started = True
                     self.reader, self.code, failures = reader, "STARTING", 0
                     self.sessions, self.answered = self.sessions + 1, time.monotonic()
@@ -603,6 +606,7 @@ def arguments(commands):
     keep.add_argument("--token-file", type=Path, default="/run/secrets/spt_mcp_token", help="file with the shared token")
     keep.add_argument("--port", type=int, default=PORT)
     keep.add_argument("--heap-mb", type=int, default=HEAP_MB, help="JVM max heap in MiB (512-32768), default %(default)s")
+    cores.add_option(keep)
     keep.add_argument("--here", action="store_true", help="serve in this process, without the process that watches it")
 
 
@@ -619,7 +623,8 @@ def execute(home, args, argv):
         place = Path(tempfile.mkdtemp(prefix="session-", dir=home))
         try:
             log = Messages(settings.password) if server_state.logs("debug") else None
-            async with transport.connected(settings, place, research=True, heap_mb=args.heap_mb, log=log) as client:
+            async with transport.connected(settings, place, research=True, heap_mb=args.heap_mb, log=log,
+                                           asked_cores=args.cores) as client:
                 async with Reader(client, server=settings.id, research=True) as reader:
                     yield reader
         finally:

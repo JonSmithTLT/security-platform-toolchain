@@ -16,7 +16,7 @@ from pathlib import Path
 from commands import mcp_http, server_state
 from common.spt_export import InvalidExport, verify
 
-from . import config, diagnostics, local_project, research, routes, runtime, snapshot, transport
+from . import config, cores, diagnostics, local_project, research, routes, runtime, snapshot, transport
 from .responses import explained, response
 from .session import Reader
 
@@ -64,6 +64,7 @@ def arguments(commands):
     mcp.add_argument("--h", "--he", action="help", help=argparse.SUPPRESS)
     mcp.add_argument("--heap-mb", type=int, action=_Once,
                      help=f"JVM max heap in MiB (512-32768), default {RESEARCH_HEAP_MB}")
+    cores.add_option(mcp)
     backend_log(mcp)
     backend_log(commands.add_parser("repositories", help="list repositories available to the mounted account"))
     browse = commands.add_parser("browse", help="list a repository folder")
@@ -218,6 +219,8 @@ async def run(home, args, spool=None, *, journal=None):
         if args.task == "mcp":
             extra, heap = {"research": True}, RESEARCH_HEAP_MB if heap is None else heap
         link = {} if heap is None else {"heap_mb": heap}
+        if args.task == "mcp":
+            link["asked_cores"] = args.cores
         if getattr(args, "backend_log", None) is not None:
             log = link["log"] = transport.PrivateLog(args.backend_log)
         local = {}
