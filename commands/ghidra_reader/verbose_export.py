@@ -1391,9 +1391,10 @@ def scratch_folder(args, output: Path, size: int | None):
         here, there = free_space(base), free_space(beside)
         # The size of a server's program is not known yet.
         needed = max(TEMPORARY_LEAST, TEMPORARY_TIMES * size) if size else 2 << 30
-        # The disk of --output gets the analysis too, so it must have clearly more. Ghidra takes no folder with odd characters.
+        # The disk of --output gets the analysis too, so it must have clearly more. Ghidra takes no folder with odd characters,
+        # and for a copy from a server none in a folder whose name starts with a dot.
         if (here is not None and here < needed and (there is None or there > 2 * here)
-                and os.access(beside, os.W_OK | os.X_OK) and re.fullmatch(r"[\w./+@%,=-]+", str(beside))):
+                and os.access(beside, os.W_OK | os.X_OK) and re.fullmatch(r"[\w./+@%,=-]+", str(beside)) and "/." not in str(beside)):
             base, prefix = beside, _beside(output)
             if SCREEN is not None:
                 say(f"Ghidra's temporary files go to {escape(str(beside))}, because /tmp has only {here >> 20:,} MiB free. They are "
@@ -1405,8 +1406,9 @@ def scratch_folder(args, output: Path, size: int | None):
 
 
 def _beside(output: Path) -> str:
-    """The start of the names of this export's temporary folders. The name of --output itself can have any character."""
-    return f".spt-scratch-{hashlib.sha256(os.fsencode(output.name)).hexdigest()[:16]}-"
+    """The start of the names of this export's temporary folders. The name of --output itself can have any character.
+    None may start with a dot: Ghidra makes a project in it for a copy from a server, and refuses such a path."""
+    return f"spt-scratch-{hashlib.sha256(os.fsencode(output.name)).hexdigest()[:16]}-"
 
 
 def remove_old_scratch(output: Path, root: Path) -> None:
@@ -1465,7 +1467,7 @@ def full_disk(log: Path, offset: int, folders, *, logged: bool = True) -> str | 
 
 
 def _temporary(folder: Path) -> bool:
-    return folder.name.startswith((SCRATCH, ".spt-scratch-", "spt-local-batch-"))
+    return folder.name.startswith((SCRATCH, "spt-scratch-", "spt-local-batch-"))
 
 
 def why_failed(message: str, code: int, log: Path, offset: int, heap_mb: int, *, folders=(),
