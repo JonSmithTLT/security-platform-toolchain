@@ -2439,7 +2439,8 @@ def test_c_without_a_syntax_tree_is_listed_but_no_gap(env, monkeypatch):
 
 
 @pytest.mark.parametrize("kind_of_error", ["java.lang.IllegalStateException", gaps.MEMORY, "invalid"])
-def test_the_next_command_differs_when_another_try_failed(env, monkeypatch, kind_of_error):
+@pytest.mark.parametrize("before", ["blank", "timed out"])
+def test_the_next_command_differs_when_another_try_failed(env, monkeypatch, kind_of_error, before):
     """Otherwise a person could run the same command for ever."""
     plain, failing = record, False
 
@@ -2452,9 +2453,15 @@ def test_the_next_command_differs_when_another_try_failed(env, monkeypatch, kind
                    "error": {"type": kind_of_error, "message": None}}
         return row
 
-    env.script.blank, env.script.hurried, env.script.tried = {3}, {3}, TRIED
+    if before == "timed out":
+        env.script.slow = {3}
+    else:
+        env.script.blank, env.script.hurried, env.script.tried = {3}, {3}, TRIED
     assert "10m" in ve.run(args(env, heap_mb=ve.MAX_HEAP_MB))["fill_gaps"]
     monkeypatch.setitem(globals(), "record", fails)
-    env.script.blank, env.script.hurried, env.script.tried, failing = set(), set(), {}, True
+    env.script.slow, env.script.blank, env.script.hurried, env.script.tried, failing = set(), set(), set(), {}, True
     result = refill(env, heap_mb=ve.MAX_HEAP_MB)
-    assert "50m" in result["fill_gaps"] and result["unusable_c"] == 1
+    # An error in place of a function that only ran out of time says that more time does not help.
+    again = before == "blank" or kind_of_error == "invalid"
+    assert "50m" in result["fill_gaps"] if again else result["fill_gaps"] is None
+    assert result["unusable_c"] == (before == "blank")

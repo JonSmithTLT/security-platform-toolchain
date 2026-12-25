@@ -1572,7 +1572,7 @@ public class SptVerboseExport extends HeadlessScript {
                 }
                 // To another step of the same instruction, to its start as REP does, or over the rest of it as CMOV does.
                 Address to = op.getInput(0).getAddress();
-                if (op.getInput(0).isConstant() || to.equals(at) || to.equals(at.add(instruction.getLength()))) {
+                if (op.getInput(0).isConstant() || to.equals(at) || to.equals(instruction.getMaxAddress().next())) {
                     return true;
                 }
             }

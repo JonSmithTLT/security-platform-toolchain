@@ -62,6 +62,8 @@ CALL = {"texts": [(5, "CALL 0x00002000")], "callees": [("helper", 5, "00002000")
     (record(REMOVED % 0x1020 + GOOD, entry="00001020", texts=[(31, "RET"), (32, "PSLLDQ XMM7,0x4")]), "good", ()),
     # A call of the function itself in what is left out.
     (record(REMOVED % 0x100a + GOOD, texts=[(9, "JMP 0x00001001"), (11, "CALL 0x00001000")]), "unusable", ("removed_code",)),
+    *[(record(REMOVED % 0x100b + GOOD, texts=[(9, "b 0x00001001"), (10, "_nop"), (13, call), (14, "_nop")]), "unusable",
+       ("removed_code",)) for call in ("jalr t9", "jal 0x00001000", "bgezal zero,0x00001000", "bleq 0x00001000", "bla 0x00001000")],
     # On MIPS the instruction behind a branch still belongs to it.
     (record(REMOVED % 0x100b + GOOD, texts=[(9, "beq v0,zero,0x00001001"), (10, "_nop")]), "unusable", ("removed_code",)),
     (record(REMOVED % 0x100b + GOOD, texts=[(9, "beq v0,zero,0x00001001"), (10, "_li a0,0x1")]), "unusable", ("removed_code",)),
