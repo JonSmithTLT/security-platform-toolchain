@@ -18,6 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "commands"))
 
 import fuzz_cores  # noqa: E402
+import qa_native  # noqa: E402
 import qa_tools  # noqa: E402
 
 GB = 1 << 30
@@ -115,6 +116,14 @@ def test_what_is_no_number_of_cores(cores):
     with pytest.raises(qa_tools.QAToolError) as error:
         fuzz_cores.check_cores(cores)
     assert error.value.code == "BAD_CORES"
+
+
+@pytest.mark.parametrize(("line", "options", "cores"), [
+    ("", [], "half"), ("cores = 6", [], "6"), ('cores = "all"', [], "all"), ("cores = 6", ["--cores", "2"], "2")])
+def test_the_number_of_cores_can_come_from_the_settings_file(tmp_path, monkeypatch, line, options, cores):
+    monkeypatch.setenv("JOB_ID", "job")
+    (tmp_path / "spt.toml").write_text(f"[fuzz]\n{line}\n")
+    assert qa_native._parse_args(["fuzz", "--engine", "afl", "--workspace", str(tmp_path), *options]).cores == cores
 
 
 def test_the_memory_of_a_target_is_measured(tmp_path):

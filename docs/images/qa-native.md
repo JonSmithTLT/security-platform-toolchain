@@ -82,9 +82,9 @@ docker run --rm --network none --user "$(id -u):$(id -g)" \
 ```
 
 **2. Fuzz it.** It runs until you press Ctrl+C, and keeps everything.
-Finding bugs takes hours or days. `--timeout SECONDS` sets an end. It uses half
-of your CPU cores, or all with `--cores all`.
-[Two more builds](../tasks/fuzz-build.md#builds-for-several-cores) make that much faster.
+Finding bugs takes hours or days: `--timeout 3d` sets an end, `--cores all` uses
+all CPU cores, not half. [Two more builds](../tasks/fuzz-build.md#builds-for-several-cores)
+are much faster. [A settings file](../tasks/settings.md) keeps such choices.
 
 ```bash
 mkdir -p fuzz/job-1 fuzz/state

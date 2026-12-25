@@ -90,9 +90,10 @@ JOB_ID=my-first-job python3.12 commands/qa_protocol_target.py run \
     -- docker run MY_IMAGE
 ```
 
-Make `~/fuzz` first, with your script in `~/fuzz/scripts`. `--port` is the port
-that your program listens on. The job runs until you press Ctrl+C or no case is
-left. `--timeout SECONDS` sets an end. For UDP or TLS, add
+Make `~/fuzz` first, with your script in `~/fuzz/scripts`. `--port` is where
+your program listens. The job runs until you press Ctrl+C or no case is
+left. `--timeout 12h` sets an end, also in
+[a settings file](../tasks/settings.md). For UDP or TLS, add
 `--transport udp` or `--transport tls`. After a crash, your program gets
 a new container. To continue later, use a new `JOB_ID` and
 `--artifacts-dir`, the same `--state-dir`, and `--resume`.

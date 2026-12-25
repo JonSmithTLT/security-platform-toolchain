@@ -1112,9 +1112,12 @@ def qualify_cores(engine: str, image: str, out_root: Path, mounts: list[str], wo
     require(small["cores"] == 1 and "Memory for 1 fuzzing process:" in " ".join(small["limitations"]) and small["exec_count"] > 100,
             f"cores: --memory=180m gave {small['cores']} cores, {small['limitations']}")
 
-    # 4. The first libFuzzer process that finds a bug ends them all.
-    lf_out, _rep, _ = _run_case("cores-libfuzzer", engine, image, out_root, [],
-                                ["fuzz", "--engine", "libfuzzer", "--allow-default-seed", "--timeout", "60", "--cores", "2",
+    # 4. The first libFuzzer process that finds a bug ends them all. The number of cores comes from spt.toml.
+    project = work / "cores-project"
+    project.mkdir(mode=0o755)
+    (project / "spt.toml").write_text("[fuzz]\ncores = 2\n", encoding="utf-8")
+    lf_out, _rep, _ = _run_case("cores-libfuzzer", engine, image, out_root, ["-v", f"{project}:/workspace:ro,Z"],
+                                ["fuzz", "--engine", "libfuzzer", "--allow-default-seed", "--timeout", "60",
                                  "--build-source", "/opt/spt/examples/qa/native/libfuzzer_target.c"], expect_exit=0)
     lf = json.loads((lf_out / "results/fuzzing/normalized/fuzz-campaign.json").read_bytes())
     finding = json.loads((lf_out / "results/fuzzing/tool-result.json").read_bytes())["findings"]

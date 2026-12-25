@@ -30,6 +30,7 @@ import crash_report  # noqa: E402
 import fuzz_package  # noqa: E402
 import qa_tools  # noqa: E402
 import replay_command  # noqa: E402
+import spt_settings  # noqa: E402
 
 # The SARIF writer that the report conversion job uses too.
 SARIF_WRITER = ROOT / "commands/file_jobs/workers/result-normalizers.py"
@@ -60,7 +61,8 @@ def _os_release() -> str:
     return values.get("PRETTY_NAME") or values.get("NAME") or platform.platform()
 
 
-def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+def _parser() -> tuple[argparse.ArgumentParser, dict[str, spt_settings.Section]]:
+    """The parser, and the settings of each command that spt.toml can have too."""
     parser = argparse.ArgumentParser(
         prog="qa_native.py",
         description="SPT Rocky Linux 8 QA native runtime (libFuzzer, AFL++, triage, replay, fixtures).",
@@ -85,10 +87,10 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="State directory of an earlier campaign, of another build. Its inputs that this target survives become seeds",
     )
     fuzz.add_argument("--allow-default-seed", action="store_true", help="Write a default seed when corpus is empty")
-    fuzz.add_argument("--timeout", type=int, default=qa_tools.NO_LIMIT, metavar="SECONDS",
+    fuzz.add_argument("--timeout", type=spt_settings.seconds, default=qa_tools.NO_LIMIT, metavar="TIME",
                       help="End the campaign after this time (default 0: it runs until you stop it)")
     fuzz.add_argument(
-        "--cores", default="half", metavar="N",
+        "--cores", type=spt_settings.cores, default="half", metavar="N",
         help="CPU cores to fuzz on, with one process on each: a number, all, or half of the machine (default: "
              "%(default)s). If the container has a CPU limit, half is all that it may use. Never more than fit in memory",
     )
@@ -96,7 +98,8 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     fuzz.add_argument("--state-dir", type=Path, default=None, help="Writable directory for persistent campaign state")
     fuzz.add_argument("--resume", action="store_true", help="Resume from existing --state-dir checkpoint")
     fuzz.add_argument("--heartbeat-file", type=Path, default=None, help="Optional JSONL progress heartbeat file")
-    fuzz.add_argument("--heartbeat-interval", type=float, default=5.0, help="Heartbeat write interval in seconds")
+    fuzz.add_argument("--heartbeat-interval", type=spt_settings.exact_seconds, default=5.0, metavar="TIME",
+                      help="How often the progress files are written (default 5s)")
     fuzz.add_argument("--workspace", type=Path, default=None)
     fuzz.add_argument("--artifacts-dir", type=Path, default=None)
 
@@ -112,7 +115,8 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     triage.add_argument(
         "--campaign", type=Path, default=None, help="Output directory of the fuzz job that found --input, to name it"
     )
-    triage.add_argument("--repro-timeout", type=int, default=15)
+    triage.add_argument("--repro-timeout", type=spt_settings.seconds, default=15, metavar="TIME",
+                        help="How long the input may take when it runs again (default 15s)")
     triage.add_argument("--require-repro", action="store_true", help="Fail unless reproduction succeeds")
     triage.add_argument("--no-gdb", action="store_true", help="Do not run a reproduced crash again under gdb")
     triage.add_argument("--workspace", type=Path, default=None)
@@ -126,7 +130,8 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--target-arg", dest="target_args", action="append", default=[], metavar="ARG", help=TARGET_ARG_HELP,
     )
     replay.add_argument("--cases", type=Path, required=True, help="Directory of regression input files")
-    replay.add_argument("--timeout", type=int, default=15, help="How many seconds each input may take (default 15)")
+    replay.add_argument("--timeout", type=spt_settings.seconds, default=15, metavar="TIME",
+                        help="How long each input may take, such as 90s or 5m (default 15s)")
     replay.add_argument("--valgrind", action="store_true", help="Run each case under Valgrind")
     replay.add_argument(
         "--baseline", type=Path, default=None,
@@ -144,7 +149,7 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     fix.add_argument(
         "--target-arg", dest="target_args", action="append", default=[], metavar="ARG", help=TARGET_ARG_HELP,
     )
-    fix.add_argument("--timeout", type=int, default=qa_tools.NO_LIMIT, metavar="SECONDS",
+    fix.add_argument("--timeout", type=spt_settings.seconds, default=qa_tools.NO_LIMIT, metavar="TIME",
                      help="End minimise after this time (default 0: it runs to its end)")
     fix.add_argument("--workspace", type=Path, default=None)
     fix.add_argument("--artifacts-dir", type=Path, default=None)
@@ -155,8 +160,20 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
             help="A target with AddressSanitizer that asks for more memory than this at once ends there, and that is "
                  "reported (default: %(default)s). 0 is no limit",
         )
+    for command in (fuzz, triage, replay, fix):
+        spt_settings.add_option(command)
+    return parser, {
+        "fuzz": spt_settings.Section("fuzz", fuzz, ("timeout", "cores", "max-runs", "max-allocation-mb", "heartbeat-interval"),
+                                     {"max-runs": "1000000"}),
+        "replay": spt_settings.Section("replay", replay, ("timeout", "max-allocation-mb")),
+        "triage-log": spt_settings.Section("triage-log", triage, ("repro-timeout", "max-allocation-mb")),
+        "fixtures": spt_settings.Section("fixtures", fix, ("timeout",)),
+    }
 
-    args = parser.parse_args(argv)
+
+def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser, sections = _parser()
+    args = spt_settings.parse(parser, argv, sections, folder=_workspace)
     args.job_id = os.environ.get("JOB_ID", "").strip()
     if args.command != "doctor" and not args.job_id:
         parser.error("set JOB_ID to a unique job identifier")
@@ -254,13 +271,15 @@ def _add_findings(tool_result: dict[str, Any], findings: list[dict[str, Any]], w
     tool_result["summary"] = writer["summarize"](tool_result["findings"])
 
 
+def _workspace(args: argparse.Namespace) -> Path:
+    return args.workspace if args.workspace is not None else Path(os.environ.get("WORKSPACE", "/workspace"))
+
+
 def _run_job(args: argparse.Namespace) -> int:
     artifacts_dir = (
         args.artifacts_dir if args.artifacts_dir is not None else Path(os.environ.get("ARTIFACTS_DIR", "/artifacts"))
     ).resolve()
-    workspace = (
-        args.workspace if args.workspace is not None else Path(os.environ.get("WORKSPACE", "/workspace"))
-    ).resolve()
+    workspace = _workspace(args).resolve()
 
     if not artifacts_dir.is_dir() or any(artifacts_dir.iterdir()):
         raise ValueError("mount a fresh empty output directory at ARTIFACTS_DIR")
@@ -347,6 +366,7 @@ def _run_job(args: argparse.Namespace) -> int:
                             package=_resolve_input_path(args.package, workspace),
                             max_allocation_mb=args.max_allocation_mb
                             if args.max_allocation_mb != qa_tools.DEFAULT_MAX_ALLOCATION_MB else None,
+                            timeout=args.settings_values.get("replay", {}).get("timeout"),
                         )
 
                     campaign, status = qa_tools.run_fuzz_native(
@@ -564,6 +584,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "doctor":
         print(json.dumps(_doctor_info(), indent=2))
         return 0
+    if args.settings_note:
+        qa_tools.say(args.settings_note)
     try:
         return _run_job(args)
     except (ValueError, OSError, subprocess.CalledProcessError) as exc:
