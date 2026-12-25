@@ -1,5 +1,6 @@
-"""How the guided setup looks in a terminal: color, headings, a box, a list to pick from and a spinner.
+"""How SPT looks to a person in a terminal: color, headings, a box, a list to pick from and a spinner.
 
+The guided setup prints to stdout. A command in an image keeps stdout for programs, so it gives `stream=sys.stderr`.
 It needs only Python itself. Output to a file, a pipe or a "dumb" terminal stays plain text without control codes.
 NO_COLOR turns the colors off. A terminal without UTF-8, and the Linux console, get ASCII characters.
 """
@@ -18,8 +19,10 @@ import tty
 
 CODES = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
 # Role: (code with 256 colors, code with 16 colors). They are readable on a dark and on a light background.
+# accent: labels and structure. good: finished well. warn: look at this. bad: a finding or a failure, and nothing else.
+# dim: what can be ignored. reverse goes with one of them, for a band that can be seen from a distance.
 COLORS = {"accent": ("38;5;36", "36"), "good": ("32", "32"), "warn": ("33", "33"), "bad": ("31", "31"),
-          "bold": ("1", "1"), "dim": ("2", "2")}
+          "bold": ("1", "1"), "dim": ("2", "2"), "reverse": ("7", "7")}
 LOGO = """\
 ███████╗██████╗ ████████╗
 ██╔════╝██╔══██╗╚══██╔══╝
@@ -40,21 +43,33 @@ def styled(stream=None):
     return (stream or sys.stdout).isatty() and os.environ.get("TERM", "dumb") != "dumb"
 
 
-def rich():
-    return "utf" in (sys.stdout.encoding or "").lower() and os.environ.get("TERM") != "linux"
+def rich(stream=None):
+    return "utf" in ((stream or sys.stdout).encoding or "").lower() and os.environ.get("TERM") != "linux"
 
 
-def sign(name):
-    return (UNICODE if rich() else ASCII)[name]
+def sign(name, stream=None):
+    return (UNICODE if rich(stream) else ASCII)[name]
 
 
-def size():
+def size(stream=None):
+    if stream is not None:
+        with contextlib.suppress(OSError, ValueError):
+            found = os.get_terminal_size(stream.fileno())
+            # Docker sets the size of a new terminal a moment after it starts. Until then it is 0.
+            if found.columns and found.lines:
+                return found
     return shutil.get_terminal_size()
 
 
-def width():
+def size_known(stream=None):
+    with contextlib.suppress(OSError, ValueError):
+        return os.get_terminal_size((stream or sys.stdout).fileno()).columns > 0
+    return False
+
+
+def width(stream=None):
     # The last column stays empty, because some terminals wrap there.
-    return min(size().columns - 1, WIDEST)
+    return min(size(stream).columns - 1, WIDEST)
 
 
 def paint(text, *roles, stream=None):
@@ -64,58 +79,74 @@ def paint(text, *roles, stream=None):
     return f"\x1b[{';'.join(COLORS[role][0 if many else 1] for role in roles)}m{text}\x1b[0m"
 
 
-def cut(text, room):
+def cut(text, room, stream=None):
     """One line of text, without control codes, that fits."""
     text = "".join(character for character in CODES.sub("", text) if character.isprintable())
-    return text if len(text) <= room else text[:max(room - 1, 0)] + sign("more")
+    return text if len(text) <= room else text[:max(room - 1, 0)] + sign("more", stream)
 
 
-def banner(name, title, text):
-    lines = [paint(name, "bold", "accent") + "  " + paint(title, "bold"), *textwrap.wrap(text, max(width() - 2, 20))]
-    if rich() and width() >= 72:
-        beside = ["", paint(title, "bold"), "", *textwrap.wrap(text, width() - 32), "", "", ""]
+@contextlib.contextmanager
+def window(name, stream=None):
+    """Name the window or tab of the terminal, such as "Image Scanner", and give back its own name at the end."""
+    # A terminal without a size has no window: it is `docker run -t` into a file.
+    named = styled(stream) and rich(stream) and size_known(stream)
+    if named:
+        print(f"\x1b[22;2t\x1b]2;SPT {sign('dot', stream)} {cut(name, 60, stream)}\x07", end="", flush=True, file=stream)
+    try:
+        yield
+    finally:
+        if named:
+            with contextlib.suppress(OSError):
+                print("\x1b[23;2t", end="", flush=True, file=stream)
+
+
+def banner(name, title, text, stream=None):
+    lines = [paint(name, "bold", "accent", stream=stream) + "  " + paint(title, "bold", stream=stream),
+             *textwrap.wrap(text, max(width(stream) - 2, 20))]
+    if rich(stream) and width(stream) >= 72:
+        beside = ["", paint(title, "bold", stream=stream), "", *textwrap.wrap(text, width(stream) - 32), "", "", ""]
         lines = []
         for row, shade, words in zip(LOGO, SHADES, beside):
-            color = paint(f"{row:<27}", "accent")
+            color = paint(f"{row:<27}", "accent", stream=stream)
             lines.append(color.replace(COLORS["accent"][0], f"38;5;{shade}") + words)
-    print("\n" + "\n".join(f"  {line}".rstrip() for line in lines), flush=True)
+    print("\n" + "\n".join(f"  {line}".rstrip() for line in lines), flush=True, file=stream)
 
 
-def note(role, text):
+def note(role, text, stream=None):
     """A sign and sentences. Indented lines are commands to copy, so they stay whole."""
     lines = []
     for line in text.splitlines():
         if line.startswith("    "):
-            lines.append(paint(line[4:], "accent"))
+            lines.append(paint(line[4:], "accent", stream=stream))
         else:
-            lines += textwrap.wrap(line, max(width() - 4, 20), break_long_words=False, break_on_hyphens=False)
-    print(f"  {paint(sign(role), role)} " + "\n    ".join(lines), flush=True)
+            lines += textwrap.wrap(line, max(width(stream) - 4, 20), break_long_words=False, break_on_hyphens=False)
+    print(f"  {paint(sign(role, stream), role, stream=stream)} " + "\n    ".join(lines), flush=True, file=stream)
 
 
-def heading(text, step=0, steps=0):
+def heading(text, step=0, steps=0, stream=None):
     """A line across the terminal, with how far you are."""
-    done = f" {sign('on') * step}{sign('off') * (steps - step)}" if step else ""
-    text = cut(text, width() - len(done) - 6)
-    line = sign("line") * (width() - len(text) - len(done) - 4)
-    print(f"\n{paint(sign('line') * 2, 'accent')} {paint(text, 'bold')} {paint(line, 'dim')}{paint(done, 'accent')}",
-          flush=True)
+    done = f" {sign('on', stream) * step}{sign('off', stream) * (steps - step)}" if step else ""
+    text = cut(text, width(stream) - len(done) - 6, stream)
+    line = sign("line", stream) * (width(stream) - len(text) - len(done) - 4)
+    print("\n" + paint(sign("line", stream) * 2, "accent", stream=stream), paint(text, "bold", stream=stream),
+          paint(line, "dim", stream=stream) + paint(done, "accent", stream=stream), flush=True, file=stream)
 
 
-def box(rows):
+def box(rows, stream=None):
     """Labels and their values in a frame. Long values continue on the next line."""
-    corner, label_room = sign("box"), max(len(label) for label, _ in rows) + 2
-    room = width() - 6 - label_room
+    corner, label_room = sign("box", stream), max(len(label) for label, _ in rows) + 2
+    room = width(stream) - 6 - label_room
     if room < 24:
         for label, value in rows:
-            print(f"  {paint(f'{label:<{label_room}}', 'accent')}{value}")
+            print(f"  {paint(f'{label:<{label_room}}', 'accent', stream=stream)}{value}", file=stream)
         return
-    line, side = sign("line") * (width() - 4), paint(corner[4], "dim")
-    print("  " + paint(corner[0] + line + corner[1], "dim"))
+    line, side = sign("line", stream) * (width(stream) - 4), paint(corner[4], "dim", stream=stream)
+    print("  " + paint(corner[0] + line + corner[1], "dim", stream=stream), file=stream)
     for label, value in rows:
         for number, part in enumerate(textwrap.wrap(value, room, break_on_hyphens=False) or [""]):
             name = f"{'' if number else label:<{label_room}}"
-            print(f"  {side} {paint(name, 'accent')}{part:<{room}} {side}")
-    print("  " + paint(corner[2] + line + corner[3], "dim"), flush=True)
+            print(f"  {side} {paint(name, 'accent', stream=stream)}{part:<{room}} {side}", file=stream)
+    print("  " + paint(corner[2] + line + corner[3], "dim", stream=stream), flush=True, file=stream)
 
 
 def markdown(text):

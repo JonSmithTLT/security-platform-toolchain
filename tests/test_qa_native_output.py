@@ -65,7 +65,7 @@ def test_progress_goes_on_when_the_heartbeat_file_or_the_reader_fails(tmp_path, 
 
 def test_a_campaign_says_what_it_does_and_ends_with_its_summary(tmp_path, job, monkeypatch, capsys):  # noqa: F811
     target = _fuzzer(tmp_path, "T", LOGS["fuzz/HOF"], extra='printf A > "${prefix}crash-abc"; exit 77')
-    words = ["fuzz", "--engine", "libfuzzer", "--target", target, "--timeout", "90", "--allow-default-seed"]
+    words = ["fuzz", "--cores", "1", "--engine", "libfuzzer", "--target", target, "--timeout", "90", "--allow-default-seed"]
     code, out, _result = job("fuzz-1", *words)
     said = capsys.readouterr()
     assert code == 0 and said.err.startswith(f"Fuzzing {target} with libFuzzer for 1:30. Ctrl+C ends it early")
@@ -85,14 +85,14 @@ def test_a_campaign_says_what_it_does_and_ends_with_its_summary(tmp_path, job, m
 def test_a_stopped_campaign_says_who_stopped_it(tmp_path, job, capsys):  # noqa: F811
     target = _fuzzer(tmp_path, "T", b"", extra=f'printf A > "${{prefix}}crash-abc"; kill -INT {os.getpid()}; sleep 5')
     code, out, _result = job(
-        "fuzz-1", "fuzz", "--engine", "libfuzzer", "--target", target, "--timeout", "60", "--allow-default-seed")
+        "fuzz-1", "fuzz", "--cores", "1", "--engine", "libfuzzer", "--target", target, "--timeout", "60", "--allow-default-seed")
     said = capsys.readouterr()
     assert code == 0 and _normalized(out, "fuzz-campaign.json")["stop_reason"] == "crash_found"
     assert "- **Stopped early:** by Ctrl+C or a stop signal, after " in said.err and " of 60 s\n" in said.err
 
 
 def test_a_failed_job_says_why_and_where_its_log_is(tmp_path, job, capsys):  # noqa: F811
-    code, _out, _result = job("fuzz-1", "fuzz", "--engine", "libfuzzer", "--target", "missing", "--allow-default-seed")
+    code, _out, _result = job("fuzz-1", "fuzz", "--cores", "1", "--engine", "libfuzzer", "--target", "missing", "--allow-default-seed")
     said = capsys.readouterr().err
     assert code == 1 and "\nThe job failed. TARGET_MISSING: " in said and "logs/fuzzing.log" in said
 
@@ -398,7 +398,7 @@ def test_the_heartbeat_file_holds_the_last_state_while_the_job_runs(tmp_path, jo
             seen.append(json.loads(path.read_text(encoding="utf-8")))
 
     monkeypatch.setattr(qa_tools, "write_json_atomic", write)
-    _code, out, _result = job("fuzz-1", "fuzz", "--engine", "libfuzzer", "--target", target, "--timeout", "90", "--allow-default-seed")
+    _code, out, _result = job("fuzz-1", "fuzz", "--cores", "1", "--engine", "libfuzzer", "--target", target, "--timeout", "90", "--allow-default-seed")
     assert [beat["finished"] for beat in seen] == [False] * (len(seen) - 1) + [True] and len(seen) >= 3
     assert [seen[0]["state"], seen[-2]["state"], seen[-1]["state"]] == ["starting", "running", "crash_found"]
     assert seen[-1] == json.loads((out / "heartbeat.json").read_text(encoding="utf-8"))
@@ -408,7 +408,7 @@ def test_the_heartbeat_file_holds_the_last_state_while_the_job_runs(tmp_path, jo
 @pytest.mark.parametrize("words, state, code", [
     (["replay", "--target", "app", "--cases", "cases"], "completed", None),
     (["replay", "--target", "missing", "--cases", "cases"], "error", "TARGET_MISSING"),
-    (["fuzz", "--engine", "libfuzzer", "--target", "missing", "--allow-default-seed"], "error", "TARGET_MISSING"),
+    (["fuzz", "--cores", "1", "--engine", "libfuzzer", "--target", "missing", "--allow-default-seed"], "error", "TARGET_MISSING"),
 ])
 def test_every_job_ends_its_heartbeat_file(tmp_path, job, words, state, code):  # noqa: F811
     _cases(tmp_path, "fuzz/HOF")

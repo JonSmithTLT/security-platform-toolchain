@@ -18,6 +18,7 @@ Open `spt.toml` there and remove the `#` in front of a setting to change it:
 ```toml
 [fuzz]
 timeout = "3d"
+cores = "all"
 
 [ghidra-export]
 analysis-timeout = "30d"
@@ -29,6 +30,7 @@ otherwise lists what the file changes:
 
 ```text
   [fuzz] timeout = "3d"
+  [fuzz] cores = "all"
   [ghidra-export] analysis-timeout = "30d"
   [ghidra-export] heap-mb = 16000
 ```
@@ -36,7 +38,7 @@ otherwise lists what the file changes:
 Then start jobs as before. A job says what it took from the file:
 
 ```text
-Settings from /workspace/spt.toml: timeout 3d.
+Settings from /workspace/spt.toml: timeout 3d, cores all.
 ```
 
 ## What wins

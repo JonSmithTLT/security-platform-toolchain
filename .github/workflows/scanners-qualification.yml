@@ -14,6 +14,7 @@ on:
       - .github/ci/qualify-scanners.sh
       - .github/ci/qualify-secrets.sh
       - .github/workflows/scanners-qualification.yml
+      - commands/replay_command.py
       - common/**
       - data-bundles/fetch/fetch-grype-db.sh
       - data-bundles/fetch/fetch-lib.sh
