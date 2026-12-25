@@ -265,6 +265,47 @@ def test_c_that_cannot_be_used_is_never_a_plain_success(made, tmp_path):
     assert "The C of 1 function could not be checked" in text
 
 
+def test_a_gap_that_another_try_left_as_poor_is_not_filled(made, tmp_path, monkeypatch):
+    monkeypatch.setattr(screen.gaps, "_read", lambda path: json.loads(path.read_text()))
+    poor = {"id": "1", "name": "f", "grade": "unusable", "reasons": ["blank"], "lost": 1.0}
+    manifest = {"program": {"file_name": "app"}, "identity": {"analysis": "enabled", "kinds": ["function"]}, "derived": [], "derived_errors": [],
+                "timeouts": [], "errors": [], "decompile_errors": [], "runs": [{"gaps": {"items": 2, "filled": 1, "timed_out": 0, "out_of_memory": 0}}]}
+    late = {"timeouts": [{"id": "2", "name": "g", "kind": "function"}]}
+
+    def filled(before, after, **more):
+        (tmp_path / "manifest.json").write_text(json.dumps(manifest | {"untrusted_c": []} | before))
+        shown = made("export-verbose", file=None, fill_gaps=True)
+        (tmp_path / "manifest.json").write_text(json.dumps(manifest | {"untrusted_c": after}))
+        shown.succeeded(export(output=str(tmp_path), **more))
+        return made.read()
+    # It had all the time it needed now, so it is no longer a gap, but its C is as poor as before.
+    for grade, reason, more in (("unusable", "blank", {"unusable_c": 1}), ("partial", "no_memory_uses", {"partial_c": 1})):
+        item = poor | {"grade": grade, "reasons": [reason]}
+        assert "1 OF 2 GAPS FILLED" in filled(late | {"untrusted_c": [item | {"limit_seconds": 60}]}, [item], **more)
+        assert "0 OF 1 GAP FILLED" in filled({"untrusted_c": [item | {"limit_seconds": 60}]}, [item], **more)
+    text = filled(late, [])
+    assert " GAPS FILLED 9 records" in text and " OF " not in text
+
+
+@pytest.mark.parametrize("listed,says", [([], None), ([{"grade": "partial"}], None), ([{"grade": "unusable"}], "The C of 1 function is blank"),
+                                         ([{"grade": "unknown"}], "Nobody checked"), (None, "Nobody checked")])
+def test_a_complete_export_still_says_which_c_is_poor(made, tmp_path, monkeypatch, listed, says):
+    monkeypatch.setattr(screen.gaps, "_read", lambda path: json.loads(path.read_text()))
+    bands = []
+    monkeypatch.setattr(screen, "band", lambda role, *_: bands.append(role))
+    (tmp_path / "manifest.json").write_text(json.dumps({"runs": []} | ({} if listed is None else {"untrusted_c": listed})))
+    made("export-verbose").failed({"code": "ALREADY_COMPLETE", "message": "this export is already complete"})
+    text = made.read()
+    assert bands == ["warn" if says else "good"] and (says in text if says else "The C of" not in text and "Nobody" not in text)
+
+
+def test_a_file_with_the_name_interrupted_is_not_a_stop(made):
+    made().failed({"code": "batch_failed", "message": "the project already has a program interrupted.bin"})
+    assert "ANALYSIS FAILED" in made.read()
+    made().failed({"code": "batch_failed", "message": "Ghidra analysis interrupted"})
+    assert "STOPPED" in made.read()
+
+
 def test_only_a_terminal_that_can_draw_gets_it(monkeypatch):
     monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
     monkeypatch.setattr(sys.stderr, "isatty", lambda: True)

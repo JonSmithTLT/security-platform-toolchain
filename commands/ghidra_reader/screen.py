@@ -50,7 +50,7 @@ class GhidraScreen(Live):
         self.fills, kept = getattr(args, "fill_gaps", False), {}
         if self.fills:
             kept = _manifest(args.output)
-        self.gaps = len(gaps.listed(kept)) if kept else 0
+        self.gaps = set(gaps.listed(kept)) if kept else set()
         self.analyzed = kept["identity"]["analysis"] != "disabled" if kept else not args.no_analysis
         server = self.task == "export-verbose" and args.path
         self.what = verbose_export.shown(kept["program"]["file_name"] if kept else args.path or "" if server else args.file.name if args.file
@@ -77,7 +77,7 @@ class GhidraScreen(Live):
             del self.names["save"]
         if self.task == "run-script":
             self.names["script"] = f"Run {verbose_export.shown(args.post_script)}"
-            # The script ends before Ghidra saves a project, and without one nothing is saved.
+            # The script ends before Ghidra saves a project.
             steps = [step for step in steps if step not in ("script", "save")] + ["script"]
         if not self.analyzed:
             self.names["open"] = "Open the program"
@@ -209,13 +209,21 @@ class GhidraScreen(Live):
             with self.lock:
                 if why and self.step != self.names["script"]:
                     self._begin(self.names["script"])
-        stopped = error["code"] in ("STOPPED", "TIME_LIMIT") or "interrupted" in error["message"]
+        stopped = error["code"] in ("STOPPED", "TIME_LIMIT") or error["message"] == "Ghidra analysis interrupted"
         self.progress.stopped = stopped
         self.leave()
         if error["code"] == "ALREADY_COMPLETE":
-            band("good", "NOTHING TO FILL" if self.fills else "ALREADY COMPLETE")
+            kept = _manifest(Path(self.args.output))
+            listed = kept.get("untrusted_c") if kept else []
+            poor = sum(item["grade"] == trust.UNUSABLE for item in listed or ())
+            sure = listed is not None and not any(item["grade"] in (trust.UNUSABLE, "unknown") for item in listed)
+            band("good" if sure else "warn", "NOTHING TO FILL" if self.fills else "ALREADY COMPLETE")
             text = verbose_export.shown_text(error["message"])
             note("dim", f"{text[:1].upper()}{text[1:]}.")
+            if poor:
+                note("warn", f"The C of {many(poor, 'function')} is blank or leaves out most of the code. untrusted_c in manifest.json names them.")
+            elif not sure:
+                note("warn", "Nobody checked the C of all its functions, so some of it can be blank or leave out code.")
             out()
             return
         band("warn" if stopped else "bad", ("TIME LIMIT REACHED" if error["code"] == "TIME_LIMIT" else "STOPPED") if stopped else "GAPS NOT FILLED" if self.fills else FAILED[self.task],
@@ -299,9 +307,13 @@ class GhidraScreen(Live):
         left, unusable = len(gaps.listed(manifest)), result["unusable_c"]
         whole = not lacks and not left and not result["analysis_timed_out"]
         if again:
-            # Not again["filled"]: that also counts a function that has everything but its C now, which is still a gap.
-            before = self.gaps or again["items"]
-            text = "GAPS FILLED" if whole else f"{max(0, before - left):,} OF {many(before, 'GAP', 'GAPS')} FILLED"
+            # Not again["filled"]: that also counts a function that has everything but its C now, which is still a gap. And C that
+            # is as poor as before is no longer listed when it had all the time it needed.
+            poor = {("function", item["id"]) for item in manifest["untrusted_c"] if gaps._poor(item)}
+            before = len(self.gaps) or again["items"]
+            filled = len(self.gaps - set(gaps.listed(manifest)) - poor) if self.gaps else min(again["filled"], before)
+            whole = whole and filled == before
+            text = "GAPS FILLED" if whole else f"{filled:,} OF {many(before, 'GAP', 'GAPS')} FILLED"
         else:
             text = "EXPORTED, WITH GAPS" if not whole else "EXPORTED, SOME C IS UNUSABLE" if unusable else "EXPORTED"
         band("good" if whole and not unusable and not result["unchecked_c"] else "warn", text, many(total, "record"))
