@@ -20,7 +20,7 @@ def load(name):
     return [json.loads(line) for line in (FIXTURES / name).read_text(encoding="utf-8").splitlines()]
 
 
-def join(records, tick=lambda: None, pointer_size=8):
+def join(records, tick=lambda *_: None, pointer_size=8):
     joined = global_access.Join(pointer_size=pointer_size)
     for item in records:
         joined.add(copy.deepcopy(item))
@@ -188,8 +188,12 @@ def test_the_globals_come_first():
 
 def test_it_shows_that_it_goes_on():
     ticks = []
-    join(load("behind.jsonl"), lambda: ticks.append(1))
+    join(load("behind.jsonl"), lambda *count: ticks.append(count))
     assert len(ticks) > 20
+    counts = [count for count in ticks if count]
+    total = counts[0][1]
+    # Once through all functions.
+    assert counts == [(at, total) for at in range(total)]
 
 
 def test_a_loop_between_a_first_and_a_last_word_ends_there():

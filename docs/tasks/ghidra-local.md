@@ -57,9 +57,15 @@ docker run --rm --pull=never --network=none --read-only \
 ```
 
 Options: `--max-file-mib` (default `128`, max `1024`), `--timeout-seconds`
-(default `300`, max `7200`), `--max-cpu` (default `2`, max `16`),
+(default and max `1209600`, 14 days), `--max-cpu` (default `2`, max `16`),
 `--no-analysis`, `--project-dir` (omit for disposable `-deleteProject`),
 `--project-name`, `--scratch-dir`, and `--job-id`.
+
+Ghidra gets half of the memory that the container can use, at least 2048 MiB
+and at most 31744 MiB.
+
+A script that hangs keeps its container for that time and an hour more, so
+give `run-script` a lower `--timeout-seconds` when nobody looks after it.
 
 Ghidra stops analysis at `--timeout-seconds` and still exits normally.
 The result then says `"analysis": "enabled"` with
@@ -156,7 +162,8 @@ let Ghidra analyze it, save it and close the project.
   `--project-name`.
 - **Several projects in one folder:** the reader refuses them. Copy
   `NAME.gpr` and `NAME.rep` of one project into a new folder, and use that.
-- **A large program:** `analyze` stops the analysis after 300 seconds. If
+- **A large program:** the analysis can take hours or days, and `analyze`
+  shows nothing until it ends. If you gave it a `--timeout-seconds` and
   its result says `"analysis_timed_out": true`, functions and types can be
   missing. Make the project again in an empty folder, with a larger
   `--timeout-seconds`.
