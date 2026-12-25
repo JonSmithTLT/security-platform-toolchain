@@ -605,6 +605,8 @@ def test_the_advice_names_the_command_only_for_what_it_takes():
     assert taken == {late["id"], none["id"], hurried["id"], poor["id"]}
     assert ["--fill-gaps" in trust.told(row)["try_again"] for row in (late, none, hurried, poor, tried, blank)] == [True] * 4 + [False] * 2
     assert "already tried other ways" in trust.told(tried)["try_again"]
+    # The manifest lists text without a word as unusable C, and not as a function without C.
+    assert "--fill-gaps" not in trust.told(record("  \n"))["try_again"]
 
 
 def test_c_with_kept_code_is_not_called_incomplete():

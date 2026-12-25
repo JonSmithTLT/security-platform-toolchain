@@ -350,7 +350,7 @@ def _again(found: dict, reasons: list[str], record: dict) -> str:
     # --fill-gaps goes by the record alone, so what only a check of the whole export finds does not count here.
     own, decompiled = check(record), record["decompiled"]
     poor = own is not None and (own.grade in (NONE, UNUSABLE) or NO_USES in own.reasons)
-    if poor and ("limit_seconds" in decompiled or "out_of_memory" in decompiled) or "no_c" in reasons and "tried" not in decompiled:
+    if poor and ("limit_seconds" in decompiled or "out_of_memory" in decompiled) or decompiled["c"] is None and "tried" not in decompiled:
         return _AGAIN
     if found.get("after_call_of"):
         return (f"In Ghidra, take No Return off the function {found['after_call_of']} if it can return, disassemble from "
