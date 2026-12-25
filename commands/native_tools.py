@@ -218,8 +218,11 @@ class Steps:
         except (OSError, ValueError):  # nobody reads it
             pass
 
-    def begin(self, text: str, output: Path | None = None) -> None:
-        """Start the next step. output is the file that its tool writes to."""
+    def plan(self, *names: str) -> None:
+        """The steps to come. Only a screen shows them."""
+
+    def begin(self, text: str, output: Path | None = None, name: str = "") -> None:
+        """Start the next step. output is the file that its tool writes to. name is what a screen calls the step."""
         with self.lock:
             self.output, self.offset, self.count = output, 0, ""
             if output is not None and output.is_file():
@@ -230,6 +233,9 @@ class Steps:
     def at(self, done: int, total: int, what: str) -> None:
         """How far a step is that has no tool to say so."""
         self.count = f"{done:,} of {total:,} {what}"
+
+    def came_of(self, text: str, good: bool = True) -> None:
+        """What a step found or made. Only a screen shows it, because the summary says it too."""
 
     def _count(self) -> str:
         if self.output is None or not self.output.is_file():
@@ -718,7 +724,8 @@ def run_source_analysis(
         print(f"--- cppcheck ({len(sources)} files) ---", file=log, flush=True)
         if not sources:
             if steps is not None:
-                steps.begin("There are no source files to check.")
+                steps.begin("There are no source files to check.", name="Check with cppcheck")
+                steps.came_of("no files")
             cppcheck_xml.write_text('<?xml version="1.0" encoding="UTF-8"?>\n<results version="2"><errors/></results>\n', encoding="utf-8")
         # With the flags that the project compiles a file with, cppcheck knows its headers and macros. For a file that
         # the database does not name it has to guess them.
@@ -733,7 +740,9 @@ def run_source_analysis(
             what = ", without compile flags" if given[0].startswith("--file-list") else ""
             report, cppcheck_txt = (Path(scratch) / f"cppcheck-{len(reports)}.{suffix}" for suffix in ("xml", "txt"))
             if steps is not None:
-                steps.begin(f"Checking {len(files):,} source {'file' if len(files) == 1 else 'files'} with cppcheck{what}.", cppcheck_txt)
+                steps.begin(f"Checking {len(files):,} source {'file' if len(files) == 1 else 'files'} with cppcheck{what}.", cppcheck_txt,
+                            name="Check with cppcheck" if not reports else
+                            "Check the rest with cppcheck" if what else "Check more with cppcheck")
             # Without a folder for its notes, cppcheck leaves out what it finds across files when it runs several jobs.
             notes = Path(tempfile.mkdtemp(dir=scratch))
             cpp_exit = None
@@ -766,15 +775,20 @@ def run_source_analysis(
             said += cpp_text
             if cpp_exit == 0:
                 finished |= files
-                cppcheck_files = len(finished)
+                cppcheck_files, done = len(finished), len(files)
             else:   # A file that is compiled twice counts twice in what cppcheck says.
-                cppcheck_files += max(0, _cppcheck_files_done(cpp_text) - (count - len(files)))
+                done = max(0, _cppcheck_files_done(cpp_text) - (count - len(files)))
+                cppcheck_files += done
             cppcheck_status = ("ran" if cpp_exit == 0 else f"exit_{cpp_exit}" if cpp_exit is not None else
                                "stopped" if stopped else "timeout")
             if cpp_exit != 0:
                 _close_cppcheck_xml(report)
             if report.is_file():
                 reports.append(report)
+            if steps is not None:
+                its = parse_cppcheck_xml(report, source_root)
+                steps.came_of(f"{len(its):,} finding{'s'[:len(its) != 1]} in {done:,} of {len(files):,} files",
+                              good=cpp_exit == 0 and not _gave_up(its, cpp_text, source_root))
         if reports:
             _join_cppcheck_xml(cppcheck_xml, reports)
         if cpp_exit is None:
@@ -810,7 +824,7 @@ def run_source_analysis(
         else:
             print(f"--- clang-tidy ({len(sources)} files) ---", file=log, flush=True)
             if steps is not None:
-                steps.begin(f"Checking {len(sources):,} source files with clang-tidy.")
+                steps.begin(f"Checking {len(sources):,} source files with clang-tidy.", name="Check with clang-tidy")
             command = [
                 "clang-tidy",
                 "-p",
@@ -871,6 +885,9 @@ def run_source_analysis(
             clang_tidy_count = len(seen)
             if clang_tidy_status != "ran":
                 completeness = "partial"
+            if steps is not None:
+                steps.came_of(f"{clang_tidy_count:,} warning{'s'[:clang_tidy_count != 1]} in {clang_tidy_files:,} of {len(sources):,} files",
+                              good=clang_tidy_status == "ran")
             _echo_bounded(clang_tidy_txt, log)
 
     summary = {
@@ -1120,7 +1137,7 @@ def collect_gcov_coverage(
 
     print(f"--- gcov ({len(gcda_files)} .gcda files) ---", file=log, flush=True)
     if steps is not None:
-        steps.begin(f"Reading the coverage of {len(gcda_files):,} object files with gcov.")
+        steps.begin(f"Reading the coverage of {len(gcda_files):,} object files with gcov.", name="Read the coverage")
     aggregated: dict[str, dict[int, int]] = {}
     not_found: set[str] = set()
     records: list[tuple[Path, str | None, str, dict[int, int]]] = []
@@ -1219,6 +1236,8 @@ def collect_gcov_coverage(
         "objects_never_run": not_run,
         "files": file_records,
     }
+    if steps is not None:
+        steps.came_of(f"{total_hit:,} of {grand_total:,} lines ran")
     (raw_dir / "coverage.json").write_text(json.dumps(coverage_doc, indent=2) + "\n", encoding="utf-8")
     _write_lcov(raw_dir / "coverage.info", aggregated)
     _write_cobertura(raw_dir / "coverage.xml", aggregated)
