@@ -1537,7 +1537,8 @@ public class SptVerboseExport extends HeadlessScript {
             }
             blocks = blocks == null ? new BasicBlockModel(currentProgram) : blocks;
             CodeBlock block = blocks.getFirstCodeBlockContaining(at, monitor);
-            if (block != null) {
+            // Ghidra also removes parts of what a single instruction does. No block starts there, and nothing is lost.
+            if (block != null && at.equals(block.getFirstStartAddress())) {
                 gone.add(block);
             }
         }

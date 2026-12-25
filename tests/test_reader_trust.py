@@ -44,6 +44,8 @@ CALL = {"texts": [(5, "CALL 0x00002000")], "callees": [("helper", 5, "00002000")
     (record(REMOVED % 0x100a + GOOD, texts=[(9, "JMP 0x00001001")]), "unusable", ("removed_code",)),
     (record(REMOVED % 0x101e + GOOD, texts=[(29, "JMP 0x00001001"), (9, "JZ 0x0000101e")]), "partial", ("removed_code",)),
     (record(REMOVED % 0x1024 + GOOD, texts=[(35, "JZ 0x00001001")]), "good", ()),
+    # What PSLLDQ does in a case that the program can't have. The C has all of it.
+    (record(REMOVED % 0x1005 + REMOVED % 0x1014 + GOOD, texts=[(5, "PSLLDQ XMM7,0x4"), (20, "PSLLDQ XMM7,0x8")]), "good", ()),
     # A removed block ends with its return. The cases of a switch behind it stay.
     (record(REMOVED % 0x1005 + GOOD, texts=[(4, "JZ 0x00001014"), (9, "RET")]), "good", ()),
     # A comment or a text of the program is no warning of Ghidra.
