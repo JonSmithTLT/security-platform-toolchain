@@ -9,12 +9,13 @@ ones for you. Checks that run in the real images are in
 | **Set SPT up** | |
 | `first_run.py` | The guided setup behind `spt init`. It asks what you want to do, then loads or builds only that |
 | `terminal_ui.py` | How that setup looks in a terminal: colors, the list to pick from, progress. Not run by itself |
+| `project_settings.py` | Writes or checks the `spt.toml` of your project: `spt settings FOLDER`. [Guide](../docs/tasks/settings.md) |
 | **Move SPT to another machine** | |
 | `testing_pack.py` | Packs the images, tools and rebuild inputs into one folder: `make testing-pack`. [Guide](../docs/tasks/testing-pack.md) |
 | `testing-pack-receive.sh` | Checks, loads and tries that pack on the other machine. It travels in the pack |
 | `image_config_id.py` | Reads the ID of an image from its saved file, so that both sides can compare it |
 | **File jobs without an image** | |
-| `spt` | `spt init` starts the guided setup. The other commands install and start file job components. [Guide](../docs/tasks/component-setup.md) |
+| `spt` | `spt init` starts the guided setup, and `spt settings` writes a settings file. The other commands install and start file job components. [Guide](../docs/tasks/component-setup.md) |
 | `file_jobs.py` | Runs one file job: convert, compare, validate or list files. [Guide](../docs/tasks/file-jobs.md) |
 | `file_job_pack.py` | Makes the file job components that `spt` installs |
 | `wheel_profile.py` | Makes and checks the folder of Python packages that the reporting jobs need |

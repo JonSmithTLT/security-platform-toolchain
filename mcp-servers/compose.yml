@@ -39,7 +39,7 @@ services:
   source:
     <<: *server
     command: [commands.source_http, --root, "${SPT_PROJECTS_TARGET:?Run setup.py}"]
-    mem_limit: 8g   # Two searches at once with at most 1 GiB each for Git, and two traced projects of up to 2.5 GiB.
+    mem_limit: ${SPT_SOURCE_MEMORY_MB:-8192}m   # Two searches at once with at most 1 GiB each for Git, and two traced projects of up to 2.5 GiB.
     ports: ["127.0.0.1:${SPT_SOURCE_PORT:-8801}:8000"]
     volumes:
       - type: bind
@@ -59,10 +59,10 @@ services:
     # Only this group may read the login. It also stops your other programs from looking into the process, which has
     # the same user as they do: Linux compares the group too.
     user: "${SPT_UID:?Run setup.py}:60999"
-    command: [serve]
+    command: [serve, --heap-mb, "${SPT_GHIDRA_HEAP_MB:-3072}"]
     tmpfs:
       - /tmp:mode=1777,exec,size=2g   # Ghidra unpacks and runs its decompiler here. It counts as memory.
-    mem_limit: 7g   # Java gets 3 GiB of it for itself.
+    mem_limit: ${SPT_GHIDRA_MEMORY_MB:-7168}m   # Java's part and 4 GiB for the decompiler and /tmp.
     pids_limit: 512
     stop_grace_period: 30s   # Ghidra closes its programs and signs out.
     ports: ["127.0.0.1:${SPT_GHIDRA_PORT:-8802}:8000"]
@@ -75,7 +75,7 @@ services:
   search:
     <<: *server
     command: [commands.search_http, --projects, "${SPT_PROJECTS_TARGET:?Run setup.py}", --documents, /documents]
-    mem_limit: 3g   # Mostly SQLite's cache. One exported function can take hundreds of megabytes while it is indexed.
+    mem_limit: ${SPT_SEARCH_MEMORY_MB:-3072}m   # Mostly SQLite's cache. One exported function can take hundreds of megabytes while it is indexed.
     ports: ["127.0.0.1:${SPT_SEARCH_PORT:-8803}:8000"]
     volumes:
       - type: bind

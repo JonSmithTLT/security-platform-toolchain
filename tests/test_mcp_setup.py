@@ -38,7 +38,8 @@ def options(home, **changes):
     return SimpleNamespace(**dict(dict(projects=str(home.parent / "code"), image="site/image:1", source_port=8801,
                                        ghidra=None, ghidra_image=None, ghidra_port=8802,
                                        search_port=8803, exports=str(home.parent / "code"), documents=str(home.parent / "code"),
-                                       new_token=False, log_level="info", log_format="text"), **changes))
+                                       source_memory_mb=None, search_memory_mb=None, ghidra_heap_mb=None,
+                                       new_token=False, log_level=None, log_format=None), **changes))
 
 
 def test_the_token_is_private_and_kept_until_a_new_one_is_asked_for(home):
@@ -66,6 +67,39 @@ def test_the_token_is_private_and_kept_until_a_new_one_is_asked_for(home):
     compose = (home / "compose.yml").read_text()
     assert compose == (ROOT / "mcp-servers/compose.yml").read_text()
     assert set(re.findall(r"\$\{(\w+)", compose)) | {"COMPOSE_PROFILES"} == names
+
+
+def test_the_memory_of_the_servers_can_be_set_and_is_kept(home):
+    def limits():
+        return dict(re.findall(r"^SPT_(\w+_MB)='(\d+)'$", (home / ".env").read_text(), re.MULTILINE))
+
+    setup.configure(home, options(home))
+    usual = {"SOURCE_MEMORY_MB": "8192", "SEARCH_MEMORY_MB": "3072", "GHIDRA_HEAP_MB": "3072", "GHIDRA_MEMORY_MB": "7168"}
+    assert limits() == usual
+    assert set(re.findall(r"\{SPT_(\w+_MB):-(\d+)\}", (home / "compose.yml").read_text())) == set(usual.items())
+    setup.configure(home, options(home, ghidra_heap_mb=12288, search_memory_mb=6000))
+    changed = usual | {"GHIDRA_HEAP_MB": "12288", "GHIDRA_MEMORY_MB": "16384", "SEARCH_MEMORY_MB": "6000"}
+    assert limits() == changed
+    setup.configure(home, options(home))  # such as when spt init runs again
+    assert limits() == changed
+    with pytest.raises(setup.Failure, match="--ghidra-heap-mb must be from 512 to 32768, not 40000"):
+        setup.configure(home, options(home, ghidra_heap_mb=40000))
+    assert limits() == changed
+
+
+def test_the_settings_of_the_logs_are_kept(home):
+    def logs():
+        return re.findall(r"^SPT_LOG_\w+='(\w+)'$", (home / ".env").read_text(), re.MULTILINE)
+
+    setup.configure(home, options(home))
+    assert logs() == ["info", "text"]
+    setup.configure(home, options(home, log_format="json", log_level="debug"))
+    setup.configure(home, options(home, log_level="warn"))
+    assert logs() == ["warn", "json"]
+    text = (home / ".env").read_text()
+    (home / ".env").write_text(text.replace("'warn'", "'loud'").replace("SPT_SOURCE_MEMORY_MB='8192'", "SPT_SOURCE_MEMORY_MB='8g'"))
+    setup.configure(home, options(home))
+    assert logs() == ["info", "json"] and "SPT_SOURCE_MEMORY_MB='8192'\n" in (home / ".env").read_text()
 
 
 def test_the_check_of_the_ghidra_server_sets_what_the_compose_file_needs():

@@ -31,7 +31,13 @@ SYSTEM = ("artifacts", "bin", "dev", "documents", "etc", "exports", "index", "li
 # The first line in each Codex table that this script writes, so that it never changes a table of yours.
 MARK = "# SPT's setup.py wrote this table and updates url and http_headers."
 TIMEOUT = 120
-LOG_LEVELS, LOG_FORMATS = ("debug", "info", "warn", "error"), ("text", "json")
+# How the servers write their logs: the setting and its values, the default first.
+LOGS = {"log_level": ("SPT_LOG_LEVEL", ("info", "debug", "warn", "error")), "log_format": ("SPT_LOG_FORMAT", ("text", "json"))}
+# How much memory each server may use, in MiB: the setting, the default, and the smallest and largest value.
+MEMORY = {"source_memory_mb": ("SPT_SOURCE_MEMORY_MB", 8192, 2048, 1048576),
+          "search_memory_mb": ("SPT_SEARCH_MEMORY_MB", 3072, 1024, 1048576),
+          "ghidra_heap_mb": ("SPT_GHIDRA_HEAP_MB", 3072, 512, 32768)}
+GHIDRA_EXTRA_MB = 4096  # What the Ghidra container gets on top of Java's part.
 # The exit code when the servers run, but a client or its skills are not set up. scripts/first_run.py reads it.
 CLIENTS_FAILED = 3
 
@@ -140,6 +146,23 @@ def owner():
     return (0, 0) if "name=rootless" in options.stdout else (os.getuid(), os.getgid())
 
 
+def kept(home, args):
+    """The settings for logs and memory: from the options, else those of an earlier setup, else the defaults."""
+    try:
+        old = dict(re.findall(r"^(\w+)='(\w+)'$", (home / ".env").read_text(encoding="utf-8"), re.MULTILINE))
+    except FileNotFoundError:
+        old = {}
+    settings = {}
+    for option, (name, values) in LOGS.items():
+        settings[name] = getattr(args, option) or (old.get(name) if old.get(name) in values else values[0])
+    for option, (name, default, least, most) in MEMORY.items():
+        given = getattr(args, option)
+        settings[name] = given if given is not None else int(old[name]) if old.get(name, "").isdecimal() else default
+        if not least <= settings[name] <= most:
+            raise Failure(f"--{option.replace('_', '-')} must be from {least} to {most}, not {settings[name]}.")
+    return settings | {"SPT_GHIDRA_MEMORY_MB": settings["SPT_GHIDRA_HEAP_MB"] + GHIDRA_EXTRA_MB}
+
+
 def close(path):
     """Take a file with the token away from other users, and return whether they may have read it.
 
@@ -168,6 +191,7 @@ def configure(home, args):
     """Write the token and the settings. Everything that can be wrong is checked before anything is written."""
     folder = projects_folder(args.projects)
     ghidra = args.ghidra
+    remembered = kept(home, args)
     uid, gid = owner()
     exports, documents = own_folder(args.exports, "exports"), own_folder(args.documents, "documents")
     compose = (HERE / "compose.yml").read_text(encoding="utf-8")
@@ -193,8 +217,7 @@ def configure(home, args):
         "SPT_MCP_IMAGE": args.image, "SPT_SOURCE_PORT": args.source_port,
         "SPT_EXPORTS": exports, "SPT_DOCUMENTS": documents, "SPT_SEARCH_PORT": args.search_port,
         "SPT_GHIDRA_IMAGE": args.ghidra_image or "none", "SPT_GHIDRA_PORT": args.ghidra_port,
-        "SPT_GHIDRA_LOGIN": ghidra or "none", "COMPOSE_PROFILES": "ghidra" if ghidra else "",
-        "SPT_LOG_LEVEL": args.log_level, "SPT_LOG_FORMAT": args.log_format}
+        "SPT_GHIDRA_LOGIN": ghidra or "none", "COMPOSE_PROFILES": "ghidra" if ghidra else "", **remembered}
     # Single quotes: Compose takes the value as it is, without looking for variables.
     write(home / ".env", "".join(f"{name}='{value}'\n" for name, value in settings.items()))
     write(home / "compose.yml", compose)
@@ -419,13 +442,21 @@ def main(argv=None):
                         "server.json, password and ca.crt from there")
     parser.add_argument("--ghidra-image", metavar="TAG", help="image of the Ghidra reader, for --ghidra")
     parser.add_argument("--ghidra-port", type=int, default=SERVERS["spt-ghidra"][1], help="default: %(default)s")
+    for option, help_text in (
+            ("source_memory_mb", "most memory of spt-source in MiB. Raise it if it ends while it traces a very large project"),
+            ("search_memory_mb", "most memory of spt-search in MiB. Raise it if it ends while it indexes a very large export"),
+            ("ghidra_heap_mb", f"memory of Java in spt-ghidra in MiB. The container gets {GHIDRA_EXTRA_MB} more. Raise it for "
+                               "large programs")):
+        _, default, least, most = MEMORY[option]
+        parser.add_argument(f"--{option.replace('_', '-')}", type=int, metavar="MB",
+                            help=f"{help_text}. {least} to {most}, default: the value of the last setup, at first {default}")
     parser.add_argument("--home", type=Path, default=Path.home() / ".config" / "spt-mcp",
                         help="folder for the token and settings, default: %(default)s")
-    parser.add_argument("--log-level", choices=LOG_LEVELS, default="info", help="how much the servers write in their logs: "
+    parser.add_argument("--log-level", choices=LOGS["log_level"][1], help="how much the servers write in their logs: "
                         "info has a line for each call, debug also each step and Ghidra's own messages, which can name programs "
-                        "and accounts; default: %(default)s")
-    parser.add_argument("--log-format", choices=LOG_FORMATS, default="text", help="json is for programs that read the logs; "
-                        "default: %(default)s")
+                        "and accounts. Default: the value of the last setup, at first info")
+    parser.add_argument("--log-format", choices=LOGS["log_format"][1], help="json is for programs that read the "
+                        "logs. Default: the value of the last setup, at first text")
     parser.add_argument("--new-token", action="store_true", help="replace the token")
     parser.add_argument("--no-clients", action="store_true", help="do not change the Codex and Claude Code settings")
     args = parser.parse_args(argv)
@@ -436,6 +467,7 @@ def main(argv=None):
         if not shutil.which("docker"):
             raise Failure("Docker is not installed, or not on your PATH.")
         projects_folder(args.projects)
+        kept(home, args)   # A wrong value is refused before anyone types a password.
         folder, args.checked = args.ghidra, None
         args.ghidra = ghidra_storage(args) if args.ghidra else None
         if args.ghidra and args.checked is not None:
