@@ -19,6 +19,9 @@ import uuid
 import warnings
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from person import say  # noqa: E402
+
 IMAGE = "registry.internal/security-platform/spt-ghidra-reader:latest"
 # The group that may read the stored login. commands/ghidra_reader/config.py says why it is this one.
 GROUP = 60999
@@ -302,7 +305,8 @@ def ask_until_it_works(image, volume, user, network="bridge"):
             found = check_and_keep(image, volume, login, user, network, lambda exc: input(
                 f"{exc}\nStore the login without a check? [y/N]: ").strip().lower() == "y")
         except Failure as exc:
-            print(f"\n{exc}")
+            print()
+            say(str(exc), "bad")
             if answers:
                 old = answers
                 if getattr(exc, "code", None) == "CERTIFICATE_NOT_TRUSTED":
@@ -318,13 +322,13 @@ def ask_until_it_works(image, volume, user, network="bridge"):
 
 def report(found):
     if found is None:
-        print("The login was stored WITHOUT a check, because the server could not be reached.")
+        say("The login was stored WITHOUT a check, because the server could not be reached.", "warn")
     else:
-        print(f"Signed in. The account sees {len(found)} repositor{'y' if len(found) == 1 else 'ies'}"
-              f"{': ' + ', '.join(found[:5]) if found else ''}{' and more' if len(found) > 5 else ''}.")
-    print("The login is in Docker's own storage. Only a person or program that may use Docker here can read it.")
+        say(f"Signed in. The account sees {len(found)} repositor{'y' if len(found) == 1 else 'ies'}"
+            f"{': ' + ', '.join(found[:5]) if found else ''}{' and more' if len(found) > 5 else ''}.", "good")
+    say("The login is in Docker's own storage. Only a person or program that may use Docker here can read it.")
     if "name=rootless" in docker("info", "--format", "{{.SecurityOptions}}").stdout:
-        print("Docker runs rootless here, so its storage belongs to your account: your other programs can still open it.")
+        say("Docker runs rootless here, so its storage belongs to your account: your other programs can still open it.")
 
 
 def take_over(folder, image, volume, user, network="bridge"):
@@ -338,7 +342,7 @@ def take_over(folder, image, volume, user, network="bridge"):
     except Refused as exc:
         if exc.code not in UNREACHABLE:
             raise
-        print(f"{exc}\nSPT keeps the login that it has. The one in {folder} was not checked and not used.")
+        say(f"{exc}\nSPT keeps the login that it has. The one in {folder} was not checked and not used.", "warn")
         return None
     report(found)
     restart(volume)
@@ -370,15 +374,15 @@ def offer_to_delete(folder, checked):
     if not path.is_file():
         return
     exposed = path.stat().st_mode & 0o077 and folder.stat().st_mode & 0o077
-    print(f"{path} still has the password as plain text. SPT does not need this file any more.")
+    say(f"{path} still has the password as plain text. SPT does not need this file any more.", "warn")
     if exposed:
-        print("Its permissions let other users of this machine in, so change the password on the server too.")
+        say("Its permissions let other users of this machine in, so change the password on the server too.", "warn")
     # Only the file that was checked, and not one that was changed since.
     if (checked and checked == changed(folder) and sys.stdin.isatty()
             and input(f"Delete {path} now? [Y/n]: ").strip().lower() != "n" and checked == changed(folder)):
         try:
             path.unlink()
-            print("Deleted. Backups can still have it.")
+            say("Deleted. Backups can still have it.", "good")
         except OSError as exc:
             print(f"It could not be deleted ({exc.strerror}). Delete it yourself: rm {shlex.quote(str(path))}")
     else:
@@ -390,7 +394,7 @@ def restart(volume):
     found = docker("ps", "--quiet", "--filter", f"volume={volume}", "--filter", "label=com.docker.compose.service=ghidra")
     for container in found.stdout.split():
         docker("restart", container)
-        print("spt-ghidra was started again with the new login.")
+        say("spt-ghidra was started again with the new login.", "good")
 
 
 def owner():
@@ -425,7 +429,7 @@ def main(argv=None):
                 raise Failure(f"SPT did not make the Docker volume {args.name}, so it was not deleted.")
             if stored(args.name) and docker("volume", "rm", args.name).returncode:
                 raise Failure("A container still has the login, perhaps a stopped one. Remove it, then run this again.")
-            print("No login is stored now.")
+            say("No login is stored now.", "good")
             return 0
         if docker("image", "inspect", args.image).returncode:
             raise Failure(f"There is no image {args.image} here. Build it or load it, or name yours with --image.")
@@ -438,10 +442,10 @@ def main(argv=None):
         elif not sys.stdin.isatty():
             raise Failure("Run this in a terminal, because it asks for the password. Without one, use --from.")
         elif not ask_until_it_works(args.image, args.name, owner(), args.network):
-            print("Nothing was changed.")
+            say("Nothing was changed.")
             return 1
     except (Failure, OSError) as exc:
-        print(f"Stopped: {exc}", file=sys.stderr)
+        say(f"Stopped: {exc}", "bad", sys.stderr)
         return 1
     except (EOFError, KeyboardInterrupt):
         print("\nStopped.", file=sys.stderr)

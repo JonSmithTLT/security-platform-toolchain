@@ -39,6 +39,7 @@ on:
       - common/terminal_ui.py
       - mcp-servers/compose.yml
       - mcp-servers/ghidra_login.py
+      - mcp-servers/person.py
       - mcp-servers/setup.py
       - tests/containers/change_ghidra_package.py
       - tests/containers/check_ghidra_login.py
