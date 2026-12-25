@@ -114,16 +114,29 @@ Check those lines with `search_source`.
 A list that was cut has its full size in the same key plus `_total`. For more
 sites, repeat the same request with `page.next_cursor`.
 
-The first question about a commit reads the whole project, about one second
-for each 10,000 lines. The server then keeps the last two projects in memory,
-and the next questions take a few seconds at most. Reading lwIP (170,000
-lines) took 0.5 GB of memory, and Redis with its libraries (450,000 lines)
-took 1.7 GB. A large project can need several calls:
-on `TRACE_NOT_READY`, send the same call again and it goes on from there. The
-command line does this by itself, but reads the project again on every run.
-`BUILD_CHANGED` means that `compile_commands.json` is another one than on the page before, so start
-again without the cursor. Set `path` to one directory only if the answer is `TRACE_LIMIT`, because uses
-outside that directory are then missing.
+## How large a project can be
+
+The first question about a commit reads all its C code, on up to eight cores. The server then
+keeps it in memory for the next questions. Measured through the server on 4 cores:
+
+| Project | Lines of C | First question | Memory kept | Later questions |
+|---|---|---|---|---|
+@@ROWS@@
+
+While it reads, the helper processes use more: up to @@PEAK@@ in all for FFmpeg. With one
+core, the first question takes about 1.5 to 2 times as long.
+
+- `TRACE_NOT_READY` means that the project is still being read. Send the same call again. The
+  server goes on reading in between. The command line waits by itself, but it reads the project
+  again on every run.
+- The server keeps up to two projects, together at most 100 MiB of C code. Another one takes the place of
+  the one that was used least recently, and that one is read again when it is asked for.
+- `TRACE_LIMIT` means that one commit has more than 100 MiB of C code, as the Linux kernel
+  does, or that the memory ran out. The message names directories that fit. Send the call with one of them
+  as `path`. Uses outside that directory are then missing, and `gaps` says so. Without this
+  error, do not set `path`.
+- `BUILD_CHANGED` means that `compile_commands.json` is another one than on the page before, so
+  start again without the cursor.
 
 ## Add a build if you have one
 
