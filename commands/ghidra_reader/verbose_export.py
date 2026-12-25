@@ -566,7 +566,7 @@ class Screen:
             "checking": "Checking every record.",
         }
         self.phase, self.began, self.next = None, 0.0, 0.0
-        self.parts, self.waits = 3, False
+        self.waits = False
 
     def show(self, beat: dict) -> None:
         phase, elapsed = beat["phase"], beat["elapsed_seconds"]
@@ -574,7 +574,8 @@ class Screen:
             return
         if phase != self.phase:
             self.phase, self.began, self.next = phase, elapsed, elapsed + self.SECONDS
-            say((f"Part {PARTS[phase]} of {self.parts}. " if self.parts > 1 else "") + self.starts[phase])
+            part, parts = beat["step"]["part"], beat["step"]["parts"]
+            say((f"Part {part} of {parts}. " if parts > 1 else "") + self.starts[phase])
             self.waits = False
         elif elapsed >= self.next or (beat["step"]["name"] == "room") != self.waits:
             self.waits = beat["step"]["name"] == "room"
@@ -597,7 +598,7 @@ class BatchScreen(Screen):
                        f"(--heap-mb). A large program can take hours or days. {limit} "
                        f"To stop, press Ctrl+C. That loses the work."}
         self.phase, self.began, self.next = None, 0.0, 0.0
-        self.parts, self.waits = 1, False
+        self.waits = False
 
 
 # Set while stderr is a terminal. None: a program may read stderr, so the progress goes there as JSON lines.
@@ -694,7 +695,8 @@ class Watch:
         functions = _count(seen.get("functions"))
         seconds = int(now - self.step_began)
         return {
-            "part": PARTS[phase], "parts": self.parts, "name": name, "detail": detail,
+            # A run with --fill-gaps has no analysis, so its first part is the export.
+            "part": max(1, PARTS[phase] - 3 + self.parts), "parts": self.parts, "name": name, "detail": detail,
             "done": done, "total": total, "percent": percent, "functions_found": functions,
             "step_seconds": seconds, "part_seconds": int(now - self.phase_began),
             "part_limit_seconds": self.limits.get(phase),
@@ -859,7 +861,8 @@ def _check_lines(kind: str, lines: list[bytes]) -> tuple[list[dict], str | None]
             return good, "a record is in the wrong part"
         if kind == "function":
             undecompiled = (record["status"] == "complete" and not record["is_external"] and record["decompiled"]["c"] is None)
-            kept = {key: record[key] for key in ("kind", "id", "name", "status", "stage", "error", *_JOINED[kind]) if key in record}
+            kept = {key: record[key] for key in ("kind", "id", "name", "status", "stage", "limit_seconds", "error", *_JOINED[kind])
+                    if key in record}
             if undecompiled:
                 kept["undecompiled"] = record["decompiled"]["error"]
             kept["callers"] = bool(record.get("callers"))
@@ -937,7 +940,7 @@ def finalize(output: Path, *, expected: dict, options: dict, program: dict, beat
                     join.add(record)
                 if record["status"] == "timed_out":
                     timeouts.append({"kind": record["kind"], "id": record["id"], "name": record["name"],
-                                     "stage": record["stage"]})
+                                     "stage": record["stage"], "limit_seconds": record["limit_seconds"]})
                 elif record["status"] == "error":
                     errors.append({"kind": record["kind"], "id": record["id"], "name": record["name"],
                                    "stage": record["stage"], "type": record["error"]["type"]})
@@ -1445,7 +1448,9 @@ def _run_locked(args, *, root: Path, target: Path | None, settings, output: Path
     made, expected = expected["reader"], data["identity"]
     if data["state"] == "complete":
         # Stopped after the last checkpoint but before the manifest: only finish.
-        return _finish(output, args, expected=expected, options=options, program=program, watch=watch)
+        # The options are those of the run that wrote the records.
+        return _finish(output, args, expected=expected, options=data["runs"][-1].get("options") or options, program=program,
+                       watch=watch)
     runs = data["runs"]
     if not fresh:
         runs = runs + [{"started": watch.run_started, "options": options, "resumed_from": dict(data["next"]),

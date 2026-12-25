@@ -57,18 +57,21 @@ def arguments(output: Path, manifest: dict) -> list[str] | None:
     if not listed(manifest) or not ve._project_saved(output):
         return None
     # A function that has everything but its C keeps that record when it fails again, so timeouts and errors don't list it.
-    last = manifest["runs"][-1].get("gaps") or {}
-    longest = max([run["options"]["function_seconds"] for run in manifest["runs"] if run.get("options")]
-                  + [run["gaps"]["limit_seconds"] for run in manifest["runs"] if run.get("gaps")])
-    seconds, heap = max(1, round(longest)), manifest["options"].get("heap_mb")
-    late = manifest["timeouts"] or last.get("timed_out")
-    memory = last.get("out_of_memory") or any(item["type"] == MEMORY for item in manifest["errors"])
-    more_time = min(MAX_ITEM_SECONDS, seconds * MORE) if late else seconds
-    more_heap = min(ve.MAX_HEAP_MB, 2 * heap) if memory and heap else heap
-    untried = last.get("items", 0) < len(listed(manifest)) and (manifest["errors"] or manifest["decompile_errors"])
-    if not untried and more_time <= seconds and more_heap == heap:
+    last, options = manifest["runs"][-1].get("gaps") or {}, manifest["options"]
+    late = [item.get("limit_seconds") or options["function_seconds"] for item in manifest["timeouts"]]
+    if last.get("timed_out"):
+        late.append(last["limit_seconds"])
+    seconds = min(MAX_ITEM_SECONDS, max(late) * MORE) if late else options["function_seconds"]
+    heap = more_heap = options.get("heap_mb")
+    if heap and (last.get("out_of_memory") or any(item["type"] == MEMORY for item in manifest["errors"])):
+        more_heap = min(ve.MAX_HEAP_MB, 2 * heap)
+    # What failed for another reason than time or memory is worth one more try, because that one raises Ghidra's own limits.
+    untried = (last.get("items", 0) - last.get("filled", 0) < len(listed(manifest))
+               and (manifest["errors"] or manifest["decompile_errors"]))
+    if not (untried or late and min(late) < MAX_ITEM_SECONDS or more_heap != heap):
         return None
-    words = ["export-verbose", "--output", str(output), "--fill-gaps", "--function-timeout", spt_settings.time_text(more_time)]
+    words = ["export-verbose", "--output", str(output), "--fill-gaps", "--function-timeout",
+             spt_settings.time_text(max(1, round(seconds)))]
     # A heap that somebody chose stays. Otherwise the reader takes what the machine has.
     if heap and (more_heap > heap or heap > local_batch.default_heap_mb()):
         words += ["--heap-mb", str(more_heap)]
@@ -116,8 +119,10 @@ def fill(args) -> dict:
     output = args.output
     ve.require(not output.is_symlink(), "INVALID_DESTINATION", "--output must not be a symlink")
     ve.require(output.is_dir(), "INVALID_CHECKPOINT", "--fill-gaps needs an existing export directory")
-    watch = ve.Watch(output, run_started=ve.now_text(), started=time.monotonic(), limits={"export": args.total_seconds})
+    watch = ve.Watch(output, run_started=ve.now_text(), started=time.monotonic(), limits={"export": args.total_seconds},
+                     parts=2)
     def stop(_signum, _frame):
+        _ignore_stops()
         raise ve._Stop
 
     with ve._locked(output):
@@ -146,6 +151,11 @@ def fill(args) -> dict:
             signal.signal(signal.SIGINT, previous[1])
 
 
+def _ignore_stops() -> None:
+    for signum in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(signum, signal.SIG_IGN)
+
+
 def _only_files(output: Path) -> None:
     """Refuse a link or a device anywhere in the export, because this run writes and deletes there. No reader makes one."""
     def unreadable(error):
@@ -157,7 +167,8 @@ def _only_files(output: Path) -> None:
             # Of the files with a second name elsewhere, only the ones that a run writes into can do harm there.
             shared = info.st_nlink > 1 and (name.endswith(".tmp") or Path(folder).name == "logs")
             ve.require(stat.S_ISDIR(info.st_mode) or stat.S_ISREG(info.st_mode) and not shared, "INVALID_CHECKPOINT",
-                       "the export directory has a link or a special file in it")
+                       f"{ve.shown(name)} in the export directory is a link, has a second name elsewhere or is no ordinary file. "
+                       "Copy the export without links (cp -r), and fill that copy")
     for name in (FOLDER, OLD_FOLDER, "records", "logs", "derived"):
         ve.require(not (output / name).exists() or (output / name).is_dir(), "INVALID_CHECKPOINT",
                    f"{name} in the export directory is not a folder")
@@ -401,6 +412,8 @@ def _put_in_place(args, output: Path, watch) -> dict:
     program = {"name": old["program"]["file_name"], "size": old["program"]["size"], "sha256": old["program"]["sha256"],
                "source": old.get("source")}
     result = ve._finish(output, args, expected=old["identity"], options=ready["runs"][-1]["options"], program=program, watch=watch)
+    # The export is complete. What is left takes a moment.
+    _ignore_stops()
     os.replace(folder, output / OLD_FOLDER)
     shutil.rmtree(output / OLD_FOLDER, ignore_errors=True)
     return result

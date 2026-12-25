@@ -1893,6 +1893,38 @@ def test_the_command_ends_at_the_longest_limit_and_keeps_a_chosen_heap(env):
     assert ve.run(args(env, "large", heap_mb=100_000))["fill_gaps"][-2:] == ["--heap-mb", "100000"]
 
 
+@pytest.mark.parametrize("slow, undecompiled, limit", [((), (1, 2, 4), 600.0), ((1, 2, 4), (), 86400.0)])
+def test_the_command_is_there_as_long_as_an_item_had_no_second_try(env, slow, undecompiled, limit):
+    with_gaps(env, slow=slow, undecompiled=undecompiled)
+    env.script.slow, env.script.stop_at = set(slow), ("function", 2)
+    result = ve.run(args(env, file=None, fill_gaps=True, function_seconds=limit))
+    assert len(env.script.asked) == 3 and result["fill_gaps"]
+
+
+def test_only_the_limit_that_an_item_had_counts(env):
+    env.script.crash_after, env.script.slow = 9, {1}
+    with pytest.raises(ve.ExportError):
+        ve.run(args(env, function_seconds=86400.0))
+    assert ve.run(args(env, resume=True))["fill_gaps"][-1] == "10m"
+
+
+def test_a_resume_that_only_checks_keeps_the_options_of_the_run_that_wrote_the_records(env, monkeypatch):
+    with monkeypatch.context() as patch:
+        patch.setattr(ve, "_finish", lambda *_, **__: (_ for _ in ()).throw(ve.ExportError("STOPPED", "")))
+        with pytest.raises(ve.ExportError):
+            ve.run(args(env))
+    ve.run(args(env, resume=True, function_seconds=3600.0))
+    assert records(env.tmp / "export")[0]["options"]["function_seconds"] == 120
+
+
+def test_the_progress_of_a_fill_has_two_parts(env, capfd):
+    with_gaps(env)
+    capfd.readouterr()
+    refill(env)
+    steps = [json.loads(line)["step"] for line in capfd.readouterr().err.splitlines() if line.startswith("{")]
+    assert {(step["part"], step["parts"]) for step in steps if step} == {(1, 2), (2, 2)}
+
+
 def test_the_limit_of_a_stopped_run_counts(env):
     with_gaps(env, undecompiled=())
     env.script.slow, env.script.crash_after = {1, 4}, 2

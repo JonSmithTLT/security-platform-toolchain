@@ -548,6 +548,8 @@ Before it changes anything, the reader checks that the checkpoint has
 the same format version, program SHA-256 and size, kinds, analysis mode and
 Ghidra version. For a server program it checks the source instead of the
 SHA-256 and size. If the analysis was cut, its time limit must be the same too.
+If the first run ended before the
+analysis was saved, only the program must be the same, because nothing else is kept.
 Any difference gives `CHECKPOINT_MISMATCH`, so a resume
 never mixes two programs or two format versions. It then checks the
 digest of every part up to its checkpointed size. A changed part gives
@@ -586,7 +588,7 @@ into the export. It needs neither the program nor the server:
 - It takes what the manifest lists: `timeouts`, `errors`, and the functions
   without C in `decompile_errors`. Nothing is analyzed again.
 - `--function-timeout` is the new limit for each of them. If an item ran out of time, the
-  printed command has five times the longest limit so far, up to a day. If one ran out of
+  printed command has five times the longest limit that a listed item had, up to a day. If one ran out of
   memory, it also has twice the `--heap-mb`. `--cores` works as in any export.
 - Ghidra gives up on a function with more than 100,000 instructions. For the functions
   in `decompile_errors` this limit is raised to 10,000,000, and the one on the
