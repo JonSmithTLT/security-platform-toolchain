@@ -88,6 +88,8 @@ def say(text: str, stream: Any = None) -> None:
         qa_tools.dashboard.tell(text)
         return
     stream = stream or qa_tools.screen or sys.stderr
+    if stream is None:  # started without stderr
+        return
     try:
         print(text + "\n", end="", file=stream, flush=True)  # in one piece: others write there too
     except (OSError, ValueError):

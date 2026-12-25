@@ -78,7 +78,7 @@ class Terminal:
             with self.writing:
                 self.thread = None
             # What came after a stop during an earlier finish(), when the thread had already ended.
-            left, self.lines = "".join(self.lines), []
+            left, self.lines, self.asked = "".join(self.lines) + self.asked, [], ""
             if left:
                 with contextlib.suppress(OSError):
                     print(left, end="", file=sys.stderr, flush=True)
