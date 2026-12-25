@@ -1120,9 +1120,9 @@ def test_a_person_gets_a_line_for_each_phase_and_a_table(env, monkeypatch, capfd
     assert {e["GHIDRA_HEADLESS_MAXMEM"] for e in env.environments} == {"6000M"}
     assert code == 0 and lines == [
         "Part 1 of 3. Ghidra analyzes sample with up to 6000 MiB of memory (--heap-mb). A large program can take hours or "
-        "days, and a stop or too little memory in this part loses its work. After 14 days (--analysis-seconds) the export goes on with what Ghidra has found by then.",
+        "days, and a stop or too little memory in this part loses its work. After 14 days (--analysis-timeout) the export goes on with what Ghidra has found by then.",
         "Part 2 of 3. Exporting. You can stop with Ctrl+C and go on later with the same command and --resume. "
-        "After 14 days (--total-seconds) it stops in the same way.",
+        "After 14 days (--timeout) it stops in the same way.",
         "Part 3 of 3. Checking every record."]
     manifest = json.loads((env.tmp / "export/manifest.json").read_bytes())
     rows = {line[:line.index("  ")]: line.split()[-3:] for line in out.splitlines()[2:] if "  " in line}
@@ -1372,3 +1372,40 @@ def test_the_table_counts_what_failed_and_only_the_selected_kinds(env, monkeypat
     assert code == 0 and row[1:] == [str(manifest["counts"]["function"]["total"]), "1", "0"]
     assert "Ran out of time: function_1." in out and "Functions without decompiled C: 1." in out and "\nStrings " not in out
 
+
+
+def test_times_are_written_as_days_and_the_older_names_still_work():
+    parser = argparse.ArgumentParser()
+    ve.arguments(parser.add_subparsers(dest="task"))
+    for names in (("--timeout", "--analysis-timeout", "--function-timeout", "--heartbeat-interval"),
+                  ("--total-seconds", "--analysis-seconds", "--function-seconds", "--heartbeat-seconds")):
+        values = [word for pair in zip(names, ("30d", "259200", "1.5", "1m")) for word in pair]
+        parsed = parser.parse_args(["export-verbose", "/sample/x", "--output", "/artifacts/x", *values])
+        assert (parsed.total_seconds, parsed.analysis_seconds) == (30 * 86400, 259200)
+        assert (parsed.function_seconds, parsed.heartbeat_seconds) == (1.5, 60)
+
+
+def test_the_settings_of_a_project_are_next_to_the_program_or_the_export(tmp_path):
+    parser = argparse.ArgumentParser()
+    section = ve.arguments(parser.add_subparsers(dest="task"))
+    (tmp_path / "program").mkdir()
+    (tmp_path / "program/spt.toml").write_text('[ghidra-export]\nanalysis-timeout = "30d"\nheap-mb = 16000\n')
+    (tmp_path / "spt.toml").write_text('[ghidra-export]\nfunction-timeout = "10m"\n')
+
+    def parse(*argv):
+        return ve.spt_settings.parse(parser, ["export-verbose", *argv, "--output", str(tmp_path / "out")],
+                                     {"export-verbose": section}, folder=ve.settings_folder, command="task")
+
+    local = parse(str(tmp_path / "program/x"))
+    assert (local.analysis_seconds, local.heap_mb, local.function_seconds) == (30 * 86400, 16000, 120)
+    ve.check_options(local)
+
+
+def test_the_settings_for_a_saved_program_are_next_to_the_export(tmp_path):
+    parser = argparse.ArgumentParser()
+    section = ve.arguments(parser.add_subparsers(dest="task"))
+    (tmp_path / "spt.toml").write_text('[ghidra-export]\nfunction-timeout = "10m"\n')
+    saved = ve.spt_settings.parse(
+        parser, ["export-verbose", "--repository", "r", "--path", "/x", "--revision", "1", "--output", str(tmp_path / "out")],
+        {"export-verbose": section}, folder=ve.settings_folder, command="task")
+    assert saved.function_seconds == 600

@@ -32,6 +32,8 @@ from pathlib import Path
 
 from jsonschema import Draft7Validator
 
+from commands import spt_settings
+
 from . import config as server_config
 from . import global_access, local_batch, local_mcp, local_project, pointer_access, profile, routes, runtime
 from .research import escape
@@ -62,7 +64,7 @@ DAY = 24 * 3600
 DEFAULT_TOTAL_SECONDS = DEFAULT_ANALYSIS_SECONDS = 14 * DAY
 MAX_TOTAL_SECONDS = MAX_ANALYSIS_SECONDS = 365 * DAY
 DEFAULT_FUNCTION_SECONDS = 120.0
-# Import and saving are not covered by --analysis-seconds; this bounds them.
+# Import and saving are not covered by --analysis-timeout; this bounds them.
 ANALYSIS_GRACE_SECONDS = 3600
 # A copy from a server can take as long as it needs, but Ghidra gives no error when the server stops answering.
 COPY_STALL_SECONDS = 3600
@@ -108,7 +110,8 @@ def require(condition, code, message):
         raise ExportError(code, message)
 
 
-def arguments(commands) -> None:
+def arguments(commands) -> spt_settings.Section:
+    """Add the command. Return its settings, which spt.toml can have too."""
     export = commands.add_parser(
         "export-verbose",
         help="experimental: verbose, resumable JSON Lines export of one local binary or saved server program",
@@ -123,23 +126,25 @@ def arguments(commands) -> None:
                         help="continue an interrupted export in --output from its last checkpoint")
     export.add_argument("--kinds", default="all",
                         help="comma list of functions, data-types, strings, globals, memory, or all (default)")
-    export.add_argument("--function-seconds", type=float, default=DEFAULT_FUNCTION_SECONDS,
-                        help="time limit for one item, 1-86400 (default 120)")
-    export.add_argument("--total-seconds", type=int, default=DEFAULT_TOTAL_SECONDS,
-                        help=f"time limit for the export step of this run, 60-{MAX_TOTAL_SECONDS} "
-                             f"(default {DEFAULT_TOTAL_SECONDS}, {span(DEFAULT_TOTAL_SECONDS)}); --resume goes on after it")
+    export.add_argument("--function-timeout", "--function-seconds", dest="function_seconds", metavar="TIME",
+                        type=spt_settings.exact_seconds, default=DEFAULT_FUNCTION_SECONDS,
+                        help="time limit for one item, such as 90s or 1h, 1s to 1d (default 2m)")
+    export.add_argument("--timeout", "--total-seconds", dest="total_seconds", metavar="TIME",
+                        type=spt_settings.seconds, default=DEFAULT_TOTAL_SECONDS,
+                        help="time limit for the export step of this run, such as 12h or 30d, 1m to 365d "
+                             "(default 14d); --resume goes on after it")
     export.add_argument("--checkpoint-every", type=int, default=100,
                         help="write a checkpoint after this many items, 1-1000000 (default 100)")
-    export.add_argument("--heartbeat-seconds", type=int, default=30,
-                        help="heartbeat interval, 1-3600 (default 30)")
+    export.add_argument("--heartbeat-interval", "--heartbeat-seconds", dest="heartbeat_seconds", metavar="TIME",
+                        type=spt_settings.seconds, default=30, help="heartbeat interval, 1s to 1h (default 30s)")
     export.add_argument("--part-mib", type=int, default=64,
                         help="start a new part file after this many MiB, 1-4096 (default 64)")
-    export.add_argument("--analysis-seconds", type=int, default=DEFAULT_ANALYSIS_SECONDS,
-                        help=f"time limit for Ghidra's analysis, 10-{MAX_ANALYSIS_SECONDS} "
-                             f"(default {DEFAULT_ANALYSIS_SECONDS}, {span(DEFAULT_ANALYSIS_SECONDS)}); at the limit "
-                             "the export goes on with what Ghidra has found")
-    export.add_argument("--max-file-mib", type=int, default=128, help="maximum binary size in MiB (1-1024)")
-    export.add_argument("--max-cpu", type=int, default=2, help="Ghidra max CPU count (1-16)")
+    export.add_argument("--analysis-timeout", "--analysis-seconds", dest="analysis_seconds", metavar="TIME",
+                        type=spt_settings.seconds, default=DEFAULT_ANALYSIS_SECONDS,
+                        help="time limit for Ghidra's analysis, such as 12h or 30d, 10s to 365d (default 14d); at the "
+                             "limit the export goes on with what Ghidra has found")
+    export.add_argument("--max-file-mib", type=int, default=128, help="maximum binary size in MiB (1-1024, default 128)")
+    export.add_argument("--max-cpu", type=int, default=2, help="Ghidra max CPU count (1-16, default 2)")
     export.add_argument("--heap-mb", type=int,
                         help=f"JVM max heap in MiB, {MIN_HEAP_MB}-{MAX_HEAP_MB} "
                              "(default half of the container's memory, "
@@ -150,6 +155,15 @@ def arguments(commands) -> None:
     export.add_argument("--scratch-dir", type=Path, default=Path("/tmp"), help="local scratch directory")
     export.add_argument("--stall-function", default=None,
                         help="testing only: hold this function until its time limit to check the timeout path")
+    spt_settings.add_option(export)
+    return spt_settings.Section("ghidra-export", export, (
+        "analysis-timeout", "timeout", "function-timeout", "heap-mb", "max-cpu", "max-file-mib", "checkpoint-every",
+        "heartbeat-interval", "part-mib"), {"heap-mb": "8192"})
+
+
+def settings_folder(args) -> Path:
+    """Where spt.toml is: next to the program, or for a saved program next to the export."""
+    return (args.file if args.file is not None else args.output).parent
 
 
 def parse_kinds(text: str) -> tuple[str, ...]:
@@ -165,12 +179,12 @@ def parse_kinds(text: str) -> tuple[str, ...]:
 
 def check_options(args) -> tuple[str, ...]:
     ranges = [
-        ("--function-seconds", args.function_seconds, 1, 86400),
-        ("--total-seconds", args.total_seconds, 60, MAX_TOTAL_SECONDS),
+        ("--function-timeout", args.function_seconds, 1, 86400),
+        ("--timeout", args.total_seconds, 60, MAX_TOTAL_SECONDS),
         ("--checkpoint-every", args.checkpoint_every, 1, 1_000_000),
-        ("--heartbeat-seconds", args.heartbeat_seconds, 1, 3600),
+        ("--heartbeat-interval", args.heartbeat_seconds, 1, 3600),
         ("--part-mib", args.part_mib, 1, 4096),
-        ("--analysis-seconds", args.analysis_seconds, 10, MAX_ANALYSIS_SECONDS),
+        ("--analysis-timeout", args.analysis_seconds, 10, MAX_ANALYSIS_SECONDS),
         ("--max-file-mib", args.max_file_mib, 1, 1024),
         ("--max-cpu", args.max_cpu, 1, 16),
     ]
@@ -497,10 +511,10 @@ class Screen:
                         f"Ghidra analyzes {what} with up to {args.heap_mb or local_batch.default_heap_mb()} MiB of "
                         "memory (--heap-mb). A large program can take hours or days, and a stop or too little memory "
                         "in this part loses its work. "
-                        f"After {span(args.analysis_seconds)} (--analysis-seconds) the export goes on with "
+                        f"After {span(args.analysis_seconds)} (--analysis-timeout) the export goes on with "
                         "what Ghidra has found by then.",
             "export": "Exporting. You can stop with Ctrl+C and go on later with the same command and --resume. "
-                      f"After {span(args.total_seconds)} (--total-seconds) it stops in the same way.",
+                      f"After {span(args.total_seconds)} (--timeout) it stops in the same way.",
             "checking": "Checking every record.",
         }
         self.phase, self.began, self.next = None, 0.0, 0.0
@@ -690,7 +704,7 @@ def summary(result: dict) -> str:
     if result["analysis_timed_out"]:
         limit = manifest["identity"]["analysis_seconds"]
         lines.append(f"Ghidra's analysis was cut after {span(limit)}, so functions and types can be missing. "
-                     "For all of it, start a new export with a higher --analysis-seconds.")
+                     "For all of it, start a new export with a higher --analysis-timeout.")
     for failed in manifest["derived_errors"]:
         lines.append(f"Missing: {NAMES.get(failed['kind'], 'the functions that Ghidra leaves out')}, because that step failed.")
     lines.append(f"The export is in {escape(str(output))}. Its manifest.json has these numbers, every item that failed and the checksums.")
@@ -1052,7 +1066,7 @@ def _import_and_analyze(args, target: Path, *, env: dict, root: Path, project: P
     code = _run_ghidra(command, env, root, log, watch=watch, phase="analysis", heartbeat_seconds=beat_seconds(args),
                        hard_deadline=time.monotonic() + args.analysis_seconds + ANALYSIS_GRACE_SECONDS,
                        late=ExportError("TIME_LIMIT", "Ghidra did not end its analysis within an hour after "
-                                                      f"--analysis-seconds ({span(args.analysis_seconds)}), and nothing of "
+                                                      f"--analysis-timeout ({span(args.analysis_seconds)}), and nothing of "
                                                       "it is saved; start a new export with a higher limit"))
     outcome = _outcome(status)
     # Ghidra saves the program after the script writes its status, so also require a clean exit.
@@ -1185,7 +1199,7 @@ def _run_locked(args, *, root: Path, target: Path | None, settings, output: Path
     offset = _size(log)
     code = _run_ghidra(command, env, root, log, watch=watch, phase="export", heartbeat_seconds=beat_seconds(args),
                        hard_deadline=step + args.total_seconds + args.function_seconds + STOP_GRACE_SECONDS,
-                       late=ExportError("TIME_LIMIT", "the run passed --total-seconds and did not stop by itself; what "
+                       late=ExportError("TIME_LIMIT", "the run passed --timeout and did not stop by itself; what "
                                                       "it wrote up to the last checkpoint is kept; rerun with --resume "
                                                       "to continue"))
     outcome = _outcome(status)
@@ -1196,7 +1210,7 @@ def _run_locked(args, *, root: Path, target: Path | None, settings, output: Path
         raise ExportError("CHECKPOINT_MISMATCH",
                           "the analyzed program differs from the checkpoint; start a new export")
     if state == "stopped":
-        raise ExportError("TIME_LIMIT", f"the run reached --total-seconds ({span(args.total_seconds)}); every "
+        raise ExportError("TIME_LIMIT", f"the run reached --timeout ({span(args.total_seconds)}); every "
                                         "record is kept; rerun with --resume to continue")
     # A killed Ghidra, or one without enough memory, says nothing about the saved program. Its analysis can have
     # taken days, so keep it.

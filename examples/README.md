@@ -17,4 +17,5 @@ in the last column use them. What only the tests use is in
 | `frontend-browser-smoke/` | A page that can show old data, and the check that notices | [Detect old data](../docs/tasks/frontend-browser-smoke.md) |
 | `component-setup/` | How to read the ID of a saved image: the sample task of the `spt` launcher | [Component setup](../docs/tasks/component-setup.md) |
 | `validate-job-report/` | One valid and one invalid report. The file jobs carry them as their sample | [Reporting component](../docs/tasks/reporting-component.md) |
+| `spt.toml` | Every setting with its default. `scripts/spt settings FOLDER` copies it into your project | [Settings](../docs/tasks/settings.md) |
 | `evidence_export.py` | Writes a small export that other tools can read | [Evidence export](../docs/contributing/evidence-export.md) |
