@@ -498,6 +498,8 @@ class Steps:
             # The numbers of the steps are for lines without this screen.
             text = re.sub(r"^step \d+ of \d+: ", "", text)
             self.text = re.sub(r"(?<![\d.,])1 (commit|day|ecosystem|file|package)s\b", r"1 \1", text)
+            if AMOUNT.search(text):
+                self.text = re.sub(r"\b\d{4,}\b", lambda number: f"{int(number[0]):,}", text)
 
     def line(self, mark, role, name_role=()):
         first = min(36, width() // 2)

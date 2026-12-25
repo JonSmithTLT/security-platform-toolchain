@@ -299,8 +299,11 @@ run_gitleaks() {
         git) log_step "Search the git history" ;;
     esac
     gitleaks_step() {
-        if [[ "${mode}" == git ]]; then
-            printf 'searching every commit of the git history%s' "${COMMITS:+, ${COMMITS} commits}"
+        # The screen has the name of the step beside this. Gitleaks doesn't say how far it is.
+        if [[ -n "${SPT_STEPS:-}" ]]; then
+            printf '%s' "${COMMITS:+${COMMITS} commits to search}"
+        elif [[ "${mode}" == git ]]; then
+            printf 'searching every commit of the git history'
         else
             printf 'searching the files'
         fi

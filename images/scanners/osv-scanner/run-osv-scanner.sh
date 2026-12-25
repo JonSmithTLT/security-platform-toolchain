@@ -317,7 +317,8 @@ if (( ${#REASONS[@]} == 0 )); then
     # Run from the target: OSV Scanner reads OSV_EXCLUDE folder names from its
     # working folder.
     osv_step() {
-        printf 'reading the lockfiles and comparing their packages with the database, %s files read' \
+        [[ -n "${SPT_STEPS:-}" ]] || printf 'reading the lockfiles and comparing their packages with the database, '
+        printf '%s files read' \
             "$(grep -c '^Scanned .* file and found ' "${WORK}/osv.log")"
     }
     log_step "Read and compare the lockfiles"
