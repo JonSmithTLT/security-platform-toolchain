@@ -52,7 +52,7 @@ for scan in run-secrets:gitleaks run-sbom:syft; do
             -v "$work/stop/slow:/usr/local/bin/${scan#*:}:ro" -v "$work/stop/target:/workspace:ro" \
             -v "$work/stop/out:/artifacts" "$SCANNERS_IMAGE" "${scan%:*}" > /dev/null
         for (( try = 0; try < 60; try++ )); do
-            docker logs "$name" 2>&1 | grep -q '^working' && break
+            [[ $(docker logs "$name" 2>&1) != *$'\nworking'* ]] || break
             sleep 0.5
         done
         docker kill -s "$signal" "$name" > /dev/null

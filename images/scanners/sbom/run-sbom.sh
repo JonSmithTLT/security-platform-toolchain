@@ -60,6 +60,7 @@ not_scanned() {
 on_exit() {
     local rc=$?
     trap - EXIT
+    trap "" HUP INT TERM
     if (( rc != 0 && rc != 20 )); then
         not_scanned "the wrapper ${SPT_ENDED} with exit code ${rc}"
     fi

@@ -132,7 +132,7 @@ spt_stoppable() {
         return 0
     fi
     local child code signaled
-    _SPT_CHILD=1 setsid bash "$0" "$@" &
+    _SPT_CHILD=1 setsid bash "$0" "$@" <&0 &
     child=$!
     trap 'signaled=1; kill -TERM -- "-${child}" 2> /dev/null || kill -TERM "${child}" 2> /dev/null || true' HUP INT TERM
     while :; do

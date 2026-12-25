@@ -138,11 +138,13 @@ finish() {
 on_exit() {
     local rc=$?
     trap - EXIT
+    trap "" HUP INT TERM
     set +e
     [[ -n "${WORK}" ]] && rm -rf -- "${WORK}"
     if (( rc != EXIT_CLEAN && rc != EXIT_FINDINGS && rc != EXIT_NOT_SCANNED )); then
         rc=${EXIT_NOT_SCANNED}
-        if (( ! REPORTED )); then
+        # A signal can come while the report of a finished scan is being written.
+        if (( ! REPORTED )) || [[ "${SPT_ENDED}" == "was stopped" ]]; then
             REASONS+=("the wrapper ${SPT_ENDED}")
             log_error "Did not scan: the wrapper ${SPT_ENDED}"
             rm -f -- "${TOOL_RESULT}"
@@ -164,7 +166,7 @@ fi
 LOG_READY=1
 log_about "OSV-Scanner, offline"
 # Never leave results from an earlier run in place.
-rm -f -- "${RAW_OUT}" "${TOOL_RESULT}"
+rm -f -- "${RAW_OUT}" "${TOOL_RESULT}" "${ARTIFACTS_DIR}/job-report.json"
 if ! WORK=$(mktemp -d 2>/dev/null); then
     WORK=""
     not_scanned "cannot create a temporary folder in ${TMPDIR:-/tmp} (with --read-only, mount a tmpfs at /tmp)"

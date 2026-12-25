@@ -9,7 +9,7 @@
 # It checks the archive against the bundle's manifest and the schema against
 # this Grype, imports, copies the manifest next to the database, and checks
 # that Grype reports the build date of the manifest. Exit 0 on success, 1 on
-# any problem.
+# any problem, 143 when it is stopped.
 
 set -euo pipefail
 source /usr/local/lib/spt/logging.sh
@@ -59,17 +59,22 @@ printf 'Importing into %s (about a minute, and about 4.3 GB)\n' "${GRYPE_DB_CACH
 import_step() {
     printf '%s of about 4,300 MB written' "$(du -sm -- "${GRYPE_DB_CACHE_DIR}" | cut -f 1)"
 }
-# Grype unpacks into a folder of its own there. An import that was stopped would leave gigabytes in it.
-unpacked() { find "${GRYPE_DB_CACHE_DIR}" -mindepth 1 -maxdepth 1 -type d -name 'tmp-*-import*' | sort; }
-BEFORE=$(unpacked)
-clean_up() {
-    comm -13 <(printf '%s\n' "${BEFORE}") <(unpacked) | while IFS= read -r folder; do rm -rf -- "${folder}"; done
+# Grype unpacks into a folder of its own there, and one that is stopped leaves gigabytes in it. The lock says that no
+# other import is using such a folder. Where the disk has no locks, nothing is deleted.
+exec {folder}< "${GRYPE_DB_CACHE_DIR}"
+code=0
+flock --nonblock --conflict-exit-code 9 "${folder}" 2> /dev/null || code=$?
+(( code != 9 )) || fail "another import is writing to ${GRYPE_DB_CACHE_DIR}. Wait until it has ended"
+remove_unpacked() {
+    find "${GRYPE_DB_CACHE_DIR}" -mindepth 1 -maxdepth 1 -type d -name 'tmp-*-import*' -exec rm -rf -- {} +
 }
-trap clean_up EXIT
-[[ -z "${BEFORE}" ]] || log_warn "An earlier import was cut off and left files. Delete them when no import runs: ${BEFORE//$'\n'/ }"
+if (( code == 0 )); then
+    trap 'trap "" HUP INT TERM; remove_unpacked' EXIT
+    remove_unpacked
+fi
 log_watch_start import_step
-# With a terminal, Grype would take Ctrl+C for itself and end with exit code 0.
-grype db import "${BUNDLE}/${ARCHIVE}" 2>&1 | cat || fail "grype db import failed"
+# Without the terminal: Grype would take Ctrl+C for itself and end with exit code 0.
+{ grype db import "${BUNDLE}/${ARCHIVE}" 2>&1 >&3 | cat >&2; } 3>&1 || fail "grype db import failed"
 log_watch_stop
 cp -- "${MANIFEST}" "${GRYPE_DB_CACHE_DIR}/grype-db-manifest.json"
 log_step "Try it with Grype"

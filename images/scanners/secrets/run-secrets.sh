@@ -126,13 +126,16 @@ finish() {
 on_exit() {
     local rc=$?
     trap - EXIT
+    trap "" HUP INT TERM
     set +e
     [[ -n "${WORK}" ]] && rm -rf -- "${WORK}"
     if (( rc != EXIT_CLEAN && rc != EXIT_FINDINGS && rc != EXIT_NOT_SCANNED )); then
         rc=${EXIT_NOT_SCANNED}
-        if (( ! REPORTED )); then
+        # A signal can come while the report of a finished scan is being written.
+        if (( ! REPORTED )) || [[ "${SPT_ENDED}" == "was stopped" ]]; then
             REASONS+=("the wrapper ${SPT_ENDED}")
             log_error "Did not scan: the wrapper ${SPT_ENDED}"
+            rm -f -- "${REPORT}"
             write_job_report error "${rc}" >/dev/null 2>&1
         fi
     fi
@@ -149,7 +152,7 @@ LOG_READY=1
 log_about "Gitleaks, offline. It never shows or saves a secret's value"
 # Never leave results from an earlier run in place. Older images also wrote
 # trufflehog.jsonl, and the result normalizer would still convert it.
-rm -f -- "${REPORT}" "${RAW_DIR}/trufflehog.jsonl"
+rm -f -- "${REPORT}" "${RAW_DIR}/trufflehog.jsonl" "${ARTIFACTS_DIR}/job-report.json"
 # Keep the work files out of ARTIFACTS_DIR: the per-mode reports are not yet cleaned.
 if ! WORK=$(mktemp -d 2>/dev/null); then
     WORK=""
