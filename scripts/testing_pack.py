@@ -8,6 +8,7 @@ and load script, and archives that can travel alone. docs/tasks/testing-pack.md 
 import argparse
 from collections import Counter
 from datetime import datetime, timezone
+import fcntl
 import gzip
 import hashlib
 import json
@@ -17,7 +18,6 @@ import re
 import shutil
 import subprocess
 import sys
-import tempfile
 import zipfile
 
 
@@ -26,6 +26,7 @@ REGISTRY = "registry.internal/security-platform"
 GUIDE = "docs/tasks/testing-pack.md"
 RECEIVER = "scripts/testing-pack-receive.sh"
 DATA = "data/vulnerability-data"
+UNFINISHED = ".spt-pack-"  # and the version: the folder of a pack that is being made
 SEVERITIES = ["Critical", "High", "Medium", "Low", "Negligible", "Unknown"]
 # Name: (Make target or recipe, what it is for).
 IMAGES = {
@@ -54,6 +55,9 @@ HOST_RPMS = """
     containerd.io docker-buildx-plugin docker-ce docker-ce-cli docker-compose-plugin git-core jq make
     python3.11 python3.12 python3.12-pip
 """.split()
+# What preparing these archives leaves in the work folder when it fails halfway.
+SCRATCH = {"tools": ("repository.git", "wheels", "reporting", "helper", "packaging.txt"), "rebuild": ("rebuild-in",),
+           "host-setup": ("host-in",)}
 DOCKER_REPO = "https://download.docker.com/linux/rhel"
 FETCH_RPMS = r"""
 set -euo pipefail
@@ -159,20 +163,58 @@ def build_reader(version, work, *options):
     shutil.rmtree(assets)
 
 
-def build_images(version, work, aflpp):
+class Steps:
+    """The parts of a pack that are finished, so that a run after a failure does not make them again.
+
+    Each finished step has a file in the folder `done`, with what the step returned.
+    """
+
+    def __init__(self, folder):
+        self.folder = folder
+        folder.mkdir(exist_ok=True)
+
+    def run(self, name, action, *leftovers, still_there=lambda result: True):
+        """Do a step, or return the result of the earlier run that did it. `leftovers` is what a failed one can leave."""
+        done = self.folder / f"{name}.json"
+        if done.is_file():
+            result = json.loads(done.read_text(encoding="utf-8"))
+            if still_there(result):
+                say(f"Finished before: {name}")
+                return result
+            done.unlink()
+        for path in leftovers:
+            for item in path.parent.glob(path.name):
+                shutil.rmtree(item) if item.is_dir() else item.unlink()
+        result = action()
+        partial = done.with_suffix(".partial")
+        partial.write_text(json.dumps(result), encoding="utf-8")
+        partial.replace(done)
+        return result
+
+
+def image_ids(names, version):
+    return {name: output("docker", "image", "inspect", "--format", "{{.Id}}", tag(name, version)) for name in names}
+
+
+def build_images(version, work, aflpp, steps):
     """Build every image under the pack's own version, so that an old local image cannot get in.
 
     Without the build cache, because a cached step has the packages of the day it first ran.
     """
-    base = argument(IMAGES["native-rocky8"][0], "ROCKY_IMAGE")
-    run("docker", "pull", "--quiet", base)
-    # One run of make, so that the images on tools-base share one build of it.
-    targets = [how.removeprefix("make ") for how, _ in IMAGES.values() if how.startswith("make ")]
-    say(f"Building {', '.join(targets)}")
-    run("make", "--no-print-directory", *targets, f"REGISTRY={REGISTRY}", f"TAG={version}", "NO_CACHE=1")
-    for name, (how, _) in IMAGES.items():
-        if how.startswith("make "):
-            continue
+    def there(ids):
+        try:
+            return image_ids(ids, version) == ids
+        except Problem:  # somebody removed it
+            return False
+
+    def make_images():
+        # One run of make, so that the images on tools-base share one build of it.
+        targets = [how.removeprefix("make ") for how, _ in IMAGES.values() if how.startswith("make ")]
+        say(f"Building {', '.join(targets)}")
+        run("make", "--no-print-directory", *targets, f"REGISTRY={REGISTRY}", f"TAG={version}", "NO_CACHE=1")
+        return image_ids([name for name, (how, _) in IMAGES.items() if how.startswith("make ")], version)
+
+    def one(name, how):
         say(f"Building {name}")
         if how == "base":
             run("docker", "tag", base, tag(name, version))
@@ -181,6 +223,14 @@ def build_images(version, work, aflpp):
         else:
             run("docker", "build", "--no-cache", "--build-context", f"aflpp-source={aflpp}", "-f", how,
                 "-t", tag(name, version), ".")
+        return image_ids([name], version)
+
+    base = argument(IMAGES["native-rocky8"][0], "ROCKY_IMAGE")
+    run("docker", "pull", "--quiet", base)
+    steps.run("build-with-make", make_images, still_there=there)
+    for name, (how, _) in IMAGES.items():
+        if not how.startswith("make "):
+            steps.run(f"build-{name}", lambda name=name, how=how: one(name, how), work / "reader-assets", still_there=there)
 
 
 def save(stream_command, target, split):
@@ -205,9 +255,8 @@ def save_folder(folder, target, split):
          target, split)
 
 
-def save_images(version, pack, split):
-    rows = []
-    for name in IMAGES:
+def save_images(version, pack, split, steps):
+    def one(name):
         say(f"Saving {name}")
         full = tag(name, version)
         latest = tag(name, "latest")
@@ -216,7 +265,11 @@ def save_images(version, pack, split):
         shown = json.loads(output("docker", "image", "inspect", full))[0]
         layers = hashlib.sha256("\n".join(shown["RootFS"]["Layers"]).encode() + b"\n").hexdigest()
         save(["docker", "image", "save", full, latest], pack / f"images/{name}.tar.gz", split)
-        rows.append(f"{name}\t{full}\t{layers}\n")
+        return {"row": f"{name}\t{full}\t{layers}\n", "image": shown["Id"]}
+
+    rows = [steps.run(f"save-{name}", lambda name=name: one(name), pack / f"images/{name}.tar.gz*",
+                      still_there=lambda saved, name=name: saved["image"] == image_ids([name], version)[name])["row"]
+            for name in IMAGES]
     (pack / "images.tsv").write_text("".join(rows), encoding="utf-8")
 
 
@@ -438,41 +491,99 @@ def make(args):
         if not shutil.which(tool):
             raise Problem(f"{tool} is missing.")
     commit = output("git", "rev-parse", "HEAD")
-    version = args.version or f"testing-{datetime.now(timezone.utc):%Y%m%d}-{commit[:7]}"
-    if not re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,99}", version):
-        raise Problem("Use small letters, digits, dots and dashes in --version.")
     parent = args.output.resolve()
     parent.mkdir(parents=True, exist_ok=True)
+    version = args.version or unfinished(parent, commit) or f"testing-{datetime.now(timezone.utc):%Y%m%d}-{commit[:7]}"
+    if not re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,99}", version):
+        raise Problem("Use small letters, digits, dots and dashes in --version.")
     final = parent / f"spt-{version}"
     if final.exists():
         raise Problem(f"{final} exists already. Move it away or give another --version.")
-    with tempfile.TemporaryDirectory(prefix=".spt-pack-", dir=parent) as temporary:
-        work = Path(temporary)
-        pack, aflpp = work / "pack", work / "aflpp-source"
-        pack.mkdir()
-        # Before the slow steps, because a folder is easily forgotten.
-        if args.data:
+    work = parent / f"{UNFINISHED}{version}"
+    work.mkdir(exist_ok=True)
+    with (work / "lock").open("w") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise Problem(f"Another run is making this pack in {work}.") from exc
+        check_inputs(work, args, commit)
+        try:
+            total = fill(args, version, commit, work)
+        except BaseException:
+            print(f"The finished parts stay in {work}, and the images in Docker. The same command goes on from there. "
+                  "To start from zero, delete that folder first.", file=sys.stderr)
+            raise
+        (work / "pack").rename(final)
+        shutil.rmtree(work)
+    print((final / "CONTENTS.md").read_text(encoding="utf-8"))
+    print(f"The pack is in {final}\nSHA-256 of its SHA256SUMS, to send separately: {total}")
+
+
+def unfinished(parent, commit):
+    """The version of a pack of this commit that a run began and did not end, perhaps yesterday."""
+    found = sorted(parent.glob(f"{UNFINISHED}testing-????????-{commit[:7]}"))
+    return found[-1].name.removeprefix(UNFINISHED) if found else None
+
+
+def check_inputs(work, args, commit):
+    """Parts of different commits, options or data must not come together in one pack."""
+    data = args.data_dir.resolve()
+    inputs = {"commit": commit, "split": args.split, "extra_rpm": args.extra_rpm, "data": {
+        name: [[str(path.relative_to(data)), path.stat().st_size, path.stat().st_mtime_ns]
+               for path in sorted((data / name).rglob("*")) if path.is_file()] for name in args.data}}
+    noted = work / "inputs.json"
+    if not noted.is_file():
+        noted.write_text(json.dumps(inputs), encoding="utf-8")
+        return
+    before = json.loads(noted.read_text(encoding="utf-8"))
+    changed = [name for name, value in inputs.items() if before.get(name) != value]
+    if changed:
+        raise Problem(f"{work} has parts of a pack that was begun with other values ({', '.join(changed)}). "
+                      "Delete that folder to start from zero, or give another --version.")
+
+
+def fill(args, version, commit, work):
+    """Do every step that no earlier run finished. Returns the checksum of the pack."""
+    steps = Steps(work / "done")
+    pack, aflpp = work / "pack", work / "aflpp-source"
+    pack.mkdir(exist_ok=True)
+    # Before the slow steps, because a folder is easily forgotten.
+    if args.data:
+        def pack_data():
             say("Packing the vulnerability data")
             data_part(pack, work, args.data_dir.resolve(), args.data, args.split)
-        fetch_aflpp(aflpp)
-        build_images(version, work, aflpp)
-        for name, prepare in (("tools", lambda folder: tools(version, folder, work)),
-                              ("rebuild", lambda folder: rebuild_inputs(version, folder, work, aflpp, args.extra_rpm)),
-                              ("host-setup", lambda folder: fetch_rpms("host", folder, work, HOST_RPMS))):
+            shutil.rmtree(work / "vulnerability-data")
+
+        steps.run("data", pack_data, work / "vulnerability-data", pack / "data")
+    steps.run("aflpp-source", lambda: fetch_aflpp(aflpp), aflpp)
+    build_images(version, work, aflpp, steps)
+    # What is made from the images goes with exactly these. Somebody can remove one between two runs.
+    ids = image_ids(IMAGES, version)
+    for name, prepare in (("tools", lambda folder: tools(version, folder, work)),
+                          ("rebuild", lambda folder: rebuild_inputs(version, folder, work, aflpp, args.extra_rpm)),
+                          ("host-setup", lambda folder: fetch_rpms("host", folder, work, HOST_RPMS))):
+        def pack_folder(name=name, prepare=prepare):
             say(f"Packing {name}")
             prepare(work / name)
             save_folder(work / name, pack / f"other/{name}.tar.gz", args.split)
             shutil.rmtree(work / name)
-        save_images(version, pack, args.split)
-        scanned = reports(version, pack, work, args.data_dir.resolve() / "grype-db" if "grype-db" in args.data else None)
-        shutil.copyfile(ROOT / GUIDE, pack / "START-HERE.md")
-        shutil.copyfile(ROOT / RECEIVER, pack / "spt-pack.sh")
-        (pack / "spt-pack.sh").chmod(0o755)
-        contents(version, commit, pack, args.data, scanned)
-        total = checksums(pack)
-        pack.rename(final)
-    print((final / "CONTENTS.md").read_text(encoding="utf-8"))
-    print(f"The pack is in {final}\nSHA-256 of its SHA256SUMS, to send separately: {total}")
+            return ids
+
+        steps.run(f"pack-{name}", pack_folder, work / name, pack / f"other/{name}.tar.gz*",
+                  *(work / left for left in SCRATCH[name]), still_there=lambda made: made == ids)
+    save_images(version, pack, args.split, steps)
+
+    def scan():
+        database = args.data_dir.resolve() / "grype-db" if "grype-db" in args.data else None
+        return {"images": ids, "scanned": reports(version, pack, work, database)}
+
+    scanned = steps.run("reports", scan, pack / "reports", work / "scan",
+                        still_there=lambda made: made["images"] == ids)["scanned"]
+    shutil.copyfile(ROOT / GUIDE, pack / "START-HERE.md")
+    shutil.copyfile(ROOT / RECEIVER, pack / "spt-pack.sh")
+    (pack / "spt-pack.sh").chmod(0o755)
+    contents(version, commit, pack, args.data, scanned)
+    return checksums(pack)
 
 
 def main():

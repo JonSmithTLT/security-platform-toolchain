@@ -57,6 +57,7 @@ jobs:
           make data-fetch-grype-db
           make data-fetch-osv OSV_ECOSYSTEMS="Rocky Linux,PyPI,npm,OSS-Fuzz"
       - name: Build and pack
+        id: pack
         env:
           PACK_ARGS: --output ${{ runner.temp }}/pack
         run: |
@@ -67,12 +68,14 @@ jobs:
           docker system prune --all --force > /dev/null
           df -h /
       - name: Install it on a clean Rocky 8 machine without a network
+        id: install
         run: bash .github/ci/qualify-testing-pack.sh "$RUNNER_TEMP"/pack/spt-testing-*
+      # Also when the install failed, so that a fault in the check does not cost the pack. The name then says it.
       - name: Keep the pack
-        if: inputs.keep
+        if: ${{ !cancelled() && inputs.keep && steps.pack.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: spt-testing-pack
+          name: ${{ steps.install.outcome == 'success' && 'spt-testing-pack' || 'spt-testing-pack-INSTALL-FAILED' }}
           path: ${{ runner.temp }}/pack
           # The archives are compressed already.
           compression-level: 0
