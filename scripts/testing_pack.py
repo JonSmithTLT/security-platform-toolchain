@@ -293,10 +293,16 @@ def fetch_rpms(kind, folder, work, names, exact=()):
         f"{os.getuid()}:{os.getgid()}", *names)
 
 
+def search_wheels():
+    """The folder that `make search` fetched."""
+    version = digest(ROOT / "requirements/py312-wheels.sha256")[:16]
+    return ROOT / f"data-bundles/sources/python-wheels/search-{version}/core-python"
+
+
 def rebuild_inputs(version, folder, work, aflpp, extra):
     folder.mkdir()
     shutil.copytree(aflpp, folder / "aflpp-source")
-    shutil.copytree(ROOT / "data-bundles/sources/python-wheels/search/core-python", folder / "search-wheels")
+    shutil.copytree(search_wheels(), folder / "search-wheels")
     exact = set()
     for name, listing in (("native-rocky8", "native-rpms.txt"), ("qa-native", "qa-native-rpms.txt")):
         listed = output("docker", "run", "--rm", "--network=none", "--entrypoint", "cat", tag(name, version),
@@ -319,7 +325,7 @@ def tools(version, folder, work):
     run("git", "-C", copy, "bundle", "create", "--quiet", folder / "spt.bundle", branch)
     wheels, profile = work / "wheels", work / "reporting"
     wheels.mkdir()
-    shutil.copytree(ROOT / "data-bundles/sources/python-wheels/search/core-python", wheels / "core-python")
+    shutil.copytree(search_wheels(), wheels / "core-python")
     helper = work / "helper"
     run(sys.executable, "-m", "venv", helper)
     wanted = [line for line in (ROOT / ".github/ci/requirements.txt").read_text(encoding="utf-8").splitlines()

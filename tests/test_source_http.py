@@ -230,8 +230,10 @@ def test_the_image_and_the_checks_use_the_same_packages():
                     if re.match(r"[a-z]", line))
 
     image, checks = pins("requirements/py312/core-python.lock"), pins(".github/ci/requirements.txt")
-    for name in ("mcp", "starlette", "uvicorn", "pydantic", "anyio", "jsonschema"):
-        assert image[name] == checks[name], name
+    shared = image.keys() & checks.keys()
+    assert {"mcp", "starlette", "uvicorn", "pydantic", "anyio", "jsonschema"} <= shared
+    drift = {name: (image[name], checks[name]) for name in sorted(shared) if image[name] != checks[name]}
+    assert not drift, f"Change the search lock and .github/ci/requirements.txt together: {drift}"
 
 
 def test_several_clients_over_http(projects, tmp_path):
