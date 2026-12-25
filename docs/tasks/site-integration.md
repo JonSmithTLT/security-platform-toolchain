@@ -11,6 +11,7 @@ when something is slow, stopped or changed. Before you write a parser, read
 | Search programs, source and documents together | [`/v1/search` and `/v1/evidence`](#search) | JSON, in pages |
 | Find exact text in Git, or trace a C field | [The `spt-source` tools](#find-text-and-trace-code) | Text for a search, JSON for a trace |
 | Ask about programs on a Ghidra Server | [The `spt-ghidra` tools](#ask-about-programs-on-a-ghidra-server) | JSON |
+| Know whether the servers are well | [`/v1/health`](#ask-whether-a-server-is-well) | JSON |
 | Export a program, fuzz or scan | [A job](#run-a-job) | A folder with JSON files, and progress while it runs |
 
 ## Answer formats
@@ -24,7 +25,8 @@ you use:
 | `/v1/...` of `spt-search` | JSON: `status`, `result`, `error` | HTTP 4xx or 5xx, and `error.code` with `error.message`. A refused request has only `{"error": "text"}` | `next_cursor` is not null, `incomplete` is true, or `not_indexed_yet` is not empty |
 | `spt-search` tools, `trace_source` and `list_repositories` | A tool answer with JSON: `status`, and `result` or `repositories` | `isError` is true, and `error.code` with `error.message` | Search: as above. Trace: `page.next_cursor`, `gaps`, or `status` is `unknown` or `ambiguous` |
 | `search_source` | A tool answer with **plain text**: lines of `path:line:text`, then one line in brackets | `isError` is true, and the text `CODE: message` | The last line says `NOT COMPLETE` with a `start` to go on, or `Lines 1 to 2 of 6` with an `offset` |
-| `spt-ghidra` tools | A tool answer with JSON: `status`, `source`, `records`, `page`. Many put what they found in `records[0].rows` | `isError` is true, and `error.code` **without a message** | `page.next_offset`, `more.next` or `unfinished` in a record, or `unknown` is not empty |
+| `/v1/health` of every server | JSON of its own: `state`, `problem`, `calls` and more, without `status` or `result` | `state` is `failing`, with `problem`. The HTTP status is **still 200** | |
+| `spt-ghidra` tools | A tool answer with JSON: `status`, `source`, `records`, `page`. Many put what they found in `records[0].rows` | `isError` is true, and `error.code` with `error.message`. `status`, `records` and `page` are always there | `page.next_offset`, `more.next` or `unfinished` in a record, or `unknown` is not empty |
 | `export-verbose` | One line of JSON on stdout: `status`, `result`, `error`. The records are files with one JSON object on each line | `error.code` with `error.message` on stdout. For a wrong option only text on stderr | `result.timeouts`, `errors` or `decompile_errors` is above 0, or `analysis_timed_out` is true, although `status` is `ok` and the exit code is 0 |
 | `fuzz`, `replay` and protocol fuzzing | One line of JSON on stdout: `status`, `exit_code`, `error_code`, `message`. The findings are in `results/.../tool-result.json` | The same line. If the job was refused before its start, only text on stderr | `cancelled` is true, or `stop_reason` says why it ended |
 | Scanners | `job-report.json` in the output folder. Nothing on stdout is JSON | `status` is `error` in that file, with `reason`. `failure` means findings | An exit code other than 0 and 10 |
@@ -297,8 +299,8 @@ If a program, repository or document changes between two pages, you get
 ## Find text and trace code
 
 The tools for agents speak MCP over HTTP. An MCP library works, and so does one plain
-`POST` for each call: the servers answer in JSON, without a stream, and
-`spt-source` and `spt-search` keep no session.
+`POST` for each call. The answer is JSON and not a stream, unless you ask for
+[progress](#show-the-progress-of-a-long-call). `spt-source` and `spt-search` need no session header.
 
 ```bash
 tool() {
@@ -350,6 +352,27 @@ tool 8821 search_source '{"repository": "weather", "query": "(", "mode": "regex"
 [true,"INVALID_PATTERN"]
 ```
 
+### Show the progress of a long call
+
+A call that sends a `progressToken` gets a stream with the steps, and the answer as its last message.
+All three servers can do this. Each `data:` line is one JSON object:
+
+```bash
+jq -n '{jsonrpc: "2.0", id: 1, method: "tools/call", params: {name: "trace_source",
+        arguments: {repository: "weather", name: "settings.backup.timeout_ms"}, _meta: {progressToken: "a"}}}' |
+    curl -sN --noproxy '*' --max-time 120 -H "$header" -H 'Content-Type: application/json' \
+        -H 'Accept: application/json, text/event-stream' -d @- http://127.0.0.1:8821/mcp |
+    sed -n 's/^data: //p' | jq -r '.params.message // .result.structuredContent.status'
+```
+
+```text
+ok
+```
+
+This project is too small to show a step. In a large one, lines such as
+`Reading the C code: 2 of 30 (6%)` come first. They are for people, so show them and don't
+take them apart.
+
 ## Ask about programs on a Ghidra Server
 
 `spt-ghidra` is there only if you [added your server](mcp-servers.md#add-your-ghidra-server).
@@ -376,9 +399,26 @@ with some fields left out:
 ```
 
 With another header or none, or after a restart of the server, the same call fails with
-`{"status": "error", "error": {"code": "UNKNOWN_PROGRAM", "session": "open"}}`.
+`UNKNOWN_PROGRAM` in `error.code`.
 Open the program again. To show many functions of one program, export it and use the search
 instead: calls to Ghidra run one after the other.
+
+## Ask whether a server is well
+
+Every server answers at `/v1/health` on its own port, also while it is busy:
+
+```bash
+curl -s --noproxy '*' --max-time 10 -H "$header" http://127.0.0.1:8823/v1/health |
+    jq -c '[.schema, .state, .problem, .details.collections]'
+```
+
+```text
+["spt.server-health/1","ready",null,3]
+```
+
+Look at `state` and not at the HTTP status, which is 200 also for a server that is `failing`. No answer
+means that it is down. `work` says what a server does now and how far it is. Ask every few
+seconds at most. [All fields, and the log](server-status.md#ask-from-a-script-or-a-site).
 
 ## Best practices
 
@@ -413,12 +453,13 @@ instead: calls to Ghidra run one after the other.
 | No connection, or it breaks off | The server is starting again. Try for a minute. Searches and traces can be repeated safely |
 | `503`, `SEARCH_BUSY`, `BUSY` or `STARTING` | Send it again after a few seconds, a few times |
 | `TRACE_NOT_READY` | Send the same call again, at once or later. The server goes on reading |
+| `STILL_WORKING` from `spt-ghidra` | Send the same call again. The work goes on, and its answer is kept for 5 minutes |
 | `INDEX_CHANGED` or `CURSOR_STALE` | Start again at the first page |
 | `504` or `SEARCH_TIMEOUT` | Ask something narrower |
 | `INDEX_UPGRADING` | Try again in a few minutes. After ten, look at the log of `spt-search` |
 | `BUILD_CHANGED` in a trace | Start again without the cursor |
 | `TRACE_LIMIT` | There is too much C code for the server's memory. Show the message: it names folders that fit as `path`. Uses outside the folder are then missing |
-| `500` or `SEARCH_FAILED` | Look at the log of the server |
+| `500` or `SEARCH_FAILED` | Look at [the log of the server](server-status.md#read-the-log) |
 | `401` | Read the token again, once |
 | Any other `4xx` or tool error | Do not repeat it. The question is wrong, or what it names is not there |
 
@@ -450,7 +491,8 @@ instead: calls to Ghidra run one after the other.
 | `spt-ghidra` tools | `spt.tool-result/2`. The research tools are experimental: arguments and answers can change |
 | `job-report.json`, `tool-result.json` and most other job files | `schema_version` `1.0.0`, with a [schema](../../schemas/). Fields can be added |
 | `heartbeat.json` of a fuzzing job | No version in it, so no promise yet |
-| `/v1/` paths, and the `spt-source` and `spt-search` tools | No promise yet. `tools/list` gives the current arguments |
+| `/v1/health` | `spt.server-health/1` |
+| Other `/v1/` paths, and the `spt-source` and `spt-search` tools | No promise yet. `tools/list` gives the current arguments |
 | Printed text, summaries and `message` | For people. Don't take them apart |
 
 Keep the version of the image with each result, and try your site against a new image
