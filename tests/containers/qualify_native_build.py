@@ -442,6 +442,7 @@ mkdir src obj
 printf '%s\n' 'int one(void) { return ONE; }' > util.c
 printf '%s\n' 'int two(int a) {' '  if (a > 5)' '    return 1;' '  return TWO;' '}' > src/util.c
 printf '%s\n' 'int one(void); int two(int); int main(void) { return one() + two(1) - 3; }' > main.c
+printf '%s\n' 'int never(void) { return 1; }' > never.c
 cat > run.sh <<'END'
 set -e
 $CC --coverage -DONE=1 -c util.c -o obj/one.o
@@ -449,6 +450,8 @@ $CC --coverage -DTWO=2 -c src/util.c -o obj/two.o
 $CC --coverage -c main.c -o obj/main.o
 $CC --coverage obj/*.o -o obj/app
 obj/app
+# Compiled for coverage, and in no program that runs.
+$CC --coverage -c never.c -o obj/never.o
 END
 record-compile-commands sh -e run.sh
 """
@@ -486,7 +489,8 @@ def check_make_project(runner):
                 require(done.returncode == 0 and report["coverage"] == coverage, "a moved project has other coverage")
             else:
                 require(done.returncode == 1 and reason in report["message"], f"{job} accepted other paths: {report}")
-        require((coverage["files"], coverage["lines_missed"], coverage["sources_not_found"]) == (3, 1, 0),
+        require((coverage["files"], coverage["lines_missed"], coverage["sources_not_found"],
+                 coverage["objects_never_run"]) == (3, 1, 0, 1),
                 f"wrong coverage of the plain build: {coverage}")
 
 

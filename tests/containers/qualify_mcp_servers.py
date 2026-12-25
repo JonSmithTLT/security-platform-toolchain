@@ -175,6 +175,20 @@ def main():
             assert [entry["HostIp"] for entry in ports["8000/tcp"]] == ["127.0.0.1"], ports
             print("PASS address: published on 127.0.0.1 only")
             asyncio.run(check(name, f"http://127.0.0.1:{port}/mcp", token, ask, everything, args.restart_docker))
+        # A later export with only the strings must not take the functions away, and the status names it.
+        smaller = export_sample.export(work / "strings", every_tool.RECORDS, created="2027-01-01T00:00:00Z")
+        manifest = json.loads((smaller / "manifest.json").read_text())
+        manifest.update(kinds=["string"], counts={"string": manifest["counts"]["string"]},
+                        parts=[part for part in manifest["parts"] if part["kind"] == "string"])
+        (smaller / "manifest.json").write_text(json.dumps(manifest))
+        smaller.rename(exports / "strings")
+        end = time.monotonic() + 60
+        while not (jobs := asyncio.run(http("/v1/status", {}))["jobs"]) or jobs[0]["state"] != "skipped":
+            assert time.monotonic() < end, f"the smaller export was not refused: {jobs}"
+            time.sleep(1)
+        hits = asyncio.run(http("/v1/search", {"query": "readSensorValue", "kind": "function"}))["hits"]
+        assert (jobs[0]["error"]["code"], hits[0]["name"]) == ("EXPORT_NARROWER", "readSensorValue"), (jobs, hits)
+        print("PASS smaller export: refused by name, and the functions are still found")
     except BaseException:
         subprocess.run([*compose, "logs", "--tail", "40"], check=False)
         raise

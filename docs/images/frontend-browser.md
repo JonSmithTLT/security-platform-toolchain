@@ -28,7 +28,7 @@ bash spt-pack.sh load frontend-browser frontend-node-toolchain
 Or build it, which takes a few minutes and needs internet:
 
 ```bash
-make frontend-browser
+make frontend-node-toolchain frontend-browser
 ```
 
 `docker image ls | grep frontend-browser` shows it when it is there.

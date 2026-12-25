@@ -70,7 +70,7 @@ TEXT_HIDDEN = {"calls", "members", "numbers", "signature", "strings"}
 MESSAGES = {
     "INVALID_QUERY": "Give up to 16 words, numbers or \"quoted phrases\", at least one with a letter or digit.",
     "INVALID_ARGUMENTS": "Check the arguments against the tool's schema.",
-    "INVALID_CURSOR": "Repeat the search without cursor.",
+    "INVALID_CURSOR": "The cursor is not from this search. Repeat the search without cursor, or with the same arguments as the page before.",
     "INDEX_CHANGED": "A collection was added or updated since that page. Repeat the search without cursor.",
     "COLLECTION_UNKNOWN": "No indexed collection matches. See collection_status for the names.",
     "COLLECTION_AMBIGUOUS": "Several collections match. Give one of the names in choices.",
@@ -90,6 +90,9 @@ MESSAGES = {
     "SOURCE_UNREADABLE": "The repository or folder cannot be read.",
     "SOURCE_TOO_LARGE": "The repository or folder has more files or text than the index takes.",
     "EXPORT_OLDER": "The index already holds a later revision or export of this program.",
+    "EXPORT_NARROWER": "The index keeps what it has, because this export lacks kinds of record that the index holds of this program, "
+                       "such as its functions. Export the program with all kinds, or take the program out with remove and import this export by name.",
+    "EXPORT_NOTHING": "The export has no functions, data types, strings or globals, so there is nothing to search.",
 }
 TABLES = """
 CREATE TABLE state (generation INTEGER NOT NULL, identity TEXT NOT NULL);
@@ -407,13 +410,19 @@ def add(path, folder, progress=lambda done: None):
     manifest, digest, details = read_manifest(folder)
     require(complete(folder, manifest), "EXPORT_INVALID")
     with opened(path, write=True) as db, transaction(db):
-        old = db.execute("SELECT id, revision, created, manifest FROM program WHERE name = ?",
+        old = db.execute("SELECT id, revision, created, manifest, details FROM program WHERE name = ?",
                          (details["collection"],)).fetchone()
         if old and old[3] == digest:
             return {"collection": details["collection"], "revision": details["revision"], "state": "unchanged",
                     "added": 0, "updated": 0, "removed": 0, "kept": sum(details["records"].values())}
+        require(details["records"], "EXPORT_NOTHING")
         if old:
-            require((details["revision"] or 0, details["exported"]) >= (old[1] or 0, old[2]), "EXPORT_OLDER")
+            had, has = set(json.loads(old[4])["records"]), set(details["records"])
+            order = (details["revision"] or 0) - (old[1] or 0)
+            # An export with more kinds of the same revision is better, also when it was made first.
+            require(order > 0 or order == 0 and (details["exported"] >= old[2] or had < has), "EXPORT_OLDER")
+            # Someone exported only the strings, for example. That must not take the functions away.
+            require(had <= has, "EXPORT_NARROWER")
             program = old[0]
         else:
             program = db.execute("INSERT INTO program (name, type, created, manifest, details) VALUES (?, 'program', '', '', '')",
@@ -655,11 +664,14 @@ def search(path, query, *, collection=None, kind=None, field=None, limit=10, cur
     with opened(path) as db:
         _deadline(db, SEARCH_SECONDS)
         db.execute("BEGIN")   # One state for the whole search.
-        generation = db.execute("SELECT generation FROM state").fetchone()[0]
+        generation, identity = db.execute("SELECT generation, identity FROM state").fetchone()
+        # A cursor counts hits, so it means nothing for another question or another index.
+        question = hashlib.sha256(json.dumps([identity, query, collection, kind, field]).encode()).hexdigest()[:12]
         offset, ways = 0, [("all_words", " AND "), ("any_word", " OR ")]
         if cursor is not None:
-            match = re.fullmatch(r"([0-9]{1,12})-(all|any)-([0-9]{1,5})", cursor) if isinstance(cursor, str) else None
+            match = re.fullmatch(r"([0-9]{1,12})-(all|any)-([0-9]{1,5})-([0-9a-f]{12})", cursor) if isinstance(cursor, str) else None
             require(match and int(match[3]) <= MAX_OFFSET, "INVALID_CURSOR")
+            require(match[4] == question, "INVALID_CURSOR")
             require(int(match[1]) == generation, "INDEX_CHANGED")
             # The next page goes on in the way that the first one was found.
             offset, ways = int(match[3]), [way for way in ways if way[0].startswith(match[2])]
@@ -721,7 +733,7 @@ def search(path, query, *, collection=None, kind=None, field=None, limit=10, cur
         following = offset + limit
         more = len(rows) > limit
         return {"matched": matched, "hits": hits, "links_incomplete": late,
-                "next_cursor": f"{generation}-{matched[:3]}-{following}" if more and following <= MAX_OFFSET else None,
+                "next_cursor": f"{generation}-{matched[:3]}-{following}-{question}" if more and following <= MAX_OFFSET else None,
                 "incomplete": cut or more and following > MAX_OFFSET}
 
 
