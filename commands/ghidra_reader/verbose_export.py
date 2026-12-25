@@ -970,7 +970,7 @@ def _run_ghidra(command, env, cwd, log_path: Path, *, watch: Watch, phase: str, 
                         now = time.monotonic()
                         if hard_deadline is not None and watch.step and watch.step[1] == "room":
                             # The work is done. It only waits for a person.
-                            hard_deadline = max(hard_deadline, now + ANALYSIS_GRACE_SECONDS)
+                            hard_deadline = max(hard_deadline, now + ANALYSIS_GRACE_SECONDS + heartbeat_seconds)
                         if ((hard_deadline is not None and now > hard_deadline)
                                 or (stall_seconds is not None and now - watch.moved > stall_seconds)):
                             with suppress(ProcessLookupError):

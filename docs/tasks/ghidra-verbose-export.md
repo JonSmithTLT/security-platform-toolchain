@@ -409,6 +409,7 @@ the export goes on with what it found. The manifest then has
 the limit and start a new export if you need the full analysis. If
 import and analysis together run an hour past `--analysis-timeout`, the
 reader stops them with `TIME_LIMIT`, and nothing of the analysis is kept.
+A wait for room on a full disk does not count.
 
 `--timeout` covers the export step of one run. It starts when the
 export step starts, so a long analysis does not use it up. At the limit

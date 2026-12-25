@@ -185,14 +185,15 @@ docker run -d --name "$waiting" --user "$operator" --network none --read-only --
      /sample/larger --kinds memory --analysis-seconds 15 --heartbeat-seconds 1 --output /artifacts/x' > /dev/null
 room=0
 for _ in $(seq 1 240); do
-    if docker logs "$waiting" 2>&1 | grep -q '"name":"room"'; then room=1; break; fi
+    docker logs "$waiting" > "$work/room.json" 2> "$work/room.err"
+    if grep -q '"name":"room"' "$work/room.err"; then room=1; break; fi
     [[ $(docker inspect -f '{{.State.Running}}' "$waiting") == true ]] || break
     sleep 1
 done
 docker exec "$waiting" rm /artifacts/filler || true
-code=$(docker wait "$waiting")
+code=$(timeout 300 docker wait "$waiting") || code=late
 docker logs "$waiting" > "$work/room.json" 2> "$work/room.err"
-docker rm "$waiting" > /dev/null
+docker rm -f "$waiting" > /dev/null
 docker volume rm "$small" > /dev/null
 if [[ $room != 1 || $code != 0 ]]; then tail -n 5 "$work/room.err" "$work/room.json" >&2; exit 1; fi
 jq -e '.result.state == "complete" and .result.errors == 0' "$work/room.json"

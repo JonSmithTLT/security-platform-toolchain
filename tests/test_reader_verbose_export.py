@@ -1493,6 +1493,12 @@ def test_a_wait_for_room_does_not_run_into_the_time_limit(tmp_path, monkeypatch)
     code = ve._run_ghidra(["sleep", "0.5"], None, tmp_path, tmp_path / "log", watch=watch, phase="analysis",
                           heartbeat_seconds=0.1, hard_deadline=time.monotonic(), late=ve.ExportError("TIME_LIMIT", "late"))
     assert code == 0
+    # But a Ghidra that hangs after the wait still ends.
+    monkeypatch.setattr(ve, "ANALYSIS_GRACE_SECONDS", 0.3)
+    hangs = f"sleep 0.4; echo '{{\"step\": \"save\"}}' > {live}; exec sleep 30"
+    with pytest.raises(ve.ExportError, match="late"):
+        ve._run_ghidra(["sh", "-c", hangs], None, tmp_path, tmp_path / "log", watch=watch, phase="analysis",
+                       heartbeat_seconds=0.1, hard_deadline=time.monotonic(), late=ve.ExportError("TIME_LIMIT", "late"))
 
 
 def test_an_export_without_room_for_the_file_does_not_start(env, monkeypatch):

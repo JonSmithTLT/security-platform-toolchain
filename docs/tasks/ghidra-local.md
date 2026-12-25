@@ -72,7 +72,8 @@ Without `-t`, stderr has the same as JSON lines, in the form of the
 only the result. `run-script` shows the step without a percentage.
 
 With a `--timeout`, the scripts and saving get an hour more, and then the job
-stops with an error. Without one, a script that hangs keeps its container, so
+stops with an error. A wait for room on a full disk does not count.
+Without a limit, a script that hangs keeps its container, so
 give `run-script` a `--timeout` when nobody looks after it.
 
 Ghidra stops analysis at `--timeout` and still exits normally.
