@@ -162,6 +162,7 @@ you remove them. In `server.json` give the name of the server and not
 `localhost`, because that means the container itself.
 
 `spt-ghidra` takes up to 7 GB of memory, 3 GB of it for Java.
+[Give it more](#give-a-server-more-memory) for large programs.
 
 - **Each client has its own programs**, up to four from one repository, and
   sees and closes only those. The agents of one session share them. A
@@ -193,6 +194,17 @@ If the server cannot sign in, every call gets the reason, such as
 to do. The server tries again by itself, after a refused login only every 5
 minutes so that the account is not locked. After you corrected the password,
 run `docker compose restart ghidra` to go on at once.
+
+## Give a server more memory
+
+Run the setup again with the same options as before and one of these. The value
+is kept for later setups.
+
+| Option | Default | Raise it when |
+|---|---|---|
+| `--source-memory-mb` | 8192 | `spt-source` ends while it traces a very large project |
+| `--search-memory-mb` | 3072 | `spt-search` ends while it indexes a very large export |
+| `--ghidra-heap-mb` | 3072 | `spt-ghidra` runs out of memory with large programs. This is Java's part, at most 32768. The container gets 4096 more |
 
 ## What agents see
 
