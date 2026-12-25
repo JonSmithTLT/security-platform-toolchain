@@ -59,15 +59,31 @@ def in_terminal(script, *arguments, typed=b"", after="q stop", columns=80, rows=
     (b"\x1bOA \r", "continue", "[6]"),  # Up from the first is the last. Some terminals send O.
     (b"1 2\r", "continue", "[0, 1]"),  # As in the list of numbers that a simple terminal asks for.
     (b"1,7\r", "continue", "[0, 6]"),
-    (b"33 \r5\r", "continue", "[4]"),
+    (b"1, 4\r", "continue", "[0, 3]"),
+    (b"1  4\r", "continue", "[0, 3]"),
+    (b" 1 ,\t4 ; 6, \r", "continue", "[3, 5]"),  # The first Space picked job 1, and its number unpicked it.
+    (b"1 4 1\r", "continue", "[0, 3]"),
+    (b"14\r", "continue", "[0, 3]"),
+    (b"1, 44\r", "continue", "[0]"),
+    (b"1, 5\x7f4\r", "continue", "[0, 3]"),
+    (b"1, \x1b[B \r", "continue", "[0, 1]"),
+    (b"33\r5\r", "continue", "[4]"),
+    (b"1 and 4\r\r", "continue", "[0, 1, 2, 3, 4, 5, 6]"),
     (b"a\r", "continue", "[0, 1, 2, 3, 4, 5, 6]"),
-    (b"9\x1b[3~4\r", "continue", "[3]"),  # Unknown keys do nothing.
+    (b"\x1b[3~4\r", "continue", "[3]"),  # Unknown special keys do nothing.
     (b"1q", "continue", "None"),
 ])
 def test_keys_pick_jobs_and_the_terminal_is_given_back(typed, enter, answer):
     shown, same = in_terminal(PICK, enter, typed=typed)
     assert "can True" in shown and f"answer {answer}" in shown
     assert same and shown.count("\x1b[?25l") == shown.count("\x1b[?25h") == 1
+
+
+@pytest.mark.parametrize("typed, unknown, answer", [
+    (b"1-4\r\r", "-", "[0, 3]"), (b"1, 9\r\r", "9", "[0]"), (b"1 x 4\r\r", "x", "[0, 3]"), (b"0\r2\r", "0", "[1]")])
+def test_what_is_not_understood_is_said_before_going_on(typed, unknown, answer):
+    shown, _ = in_terminal(PICK, "continue", typed=typed)
+    assert f"Not understood: {unknown} " in shown and f"answer {answer}" in shown
 
 
 def test_ctrl_c_in_the_list_stops_and_gives_the_terminal_back():

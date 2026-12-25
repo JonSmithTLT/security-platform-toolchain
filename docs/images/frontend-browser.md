@@ -42,7 +42,7 @@ browsers with the second. It takes about 30 seconds. Paste it in the repository 
 ```bash
 try=~/spt-try/frontend-browser
 mkdir -p $try
-cp -R examples/browser-tests/. requirements/frontend/package.json \
+cp -Ru --backup=numbered examples/browser-tests/. requirements/frontend/package.json \
     requirements/frontend/package-lock.json $try
 docker run --rm --init --network none --user "$(id -u):$(id -g)" -e HOME=/tmp \
     -v "$try:$try" -w "$try" \

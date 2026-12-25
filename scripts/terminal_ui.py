@@ -175,7 +175,9 @@ def pick(items, enter):
 
     Return the picked places, or None to stop.
     """
-    here, picked, drawn, last, notice = 0, set(), 0, None, ""
+    here, picked, drawn, notice, unknown = 0, set(), 0, "", ""
+    # While numbers are typed, as in "1, 4": "number" right after one, "gap" after what separates it from the next.
+    typing = ""
     note_room = max(len(note) for _, note, _ in items)
 
     def draw():
@@ -203,20 +205,34 @@ def pick(items, enter):
             if pressed in ("", "q"):
                 return None
             if pressed == "enter":
-                if picked or enter != "continue":
+                if unknown:
+                    notice = f"Not understood: {unknown}  Check the list, then press Enter again."
+                elif picked or enter != "continue":
                     return sorted(picked)
-                notice = "Pick at least one job with Space or its number."
+                else:
+                    notice = "Pick at least one job with Space or its number."
+                typing = unknown = ""
             elif pressed in ("up", "down", "k", "j"):
                 here = (here + (1 if pressed in ("down", "j") else -1)) % len(items)
+                typing = ""
             elif pressed == "a":
-                picked = set() if len(picked) == len(items) else set(range(len(items)))
+                picked = set() if len(picked) == len(items) and not typing else set(range(len(items)))
+                typing = typing and "gap"
             elif pressed.isdecimal() and 1 <= int(pressed) <= len(items):
                 here = int(pressed) - 1
+                # A number alone picks or unpicks. One in a row of numbers never unpicks.
+                picked = picked | {here} if typing == "gap" else picked ^ {here}
+                typing = "number"
+            elif typing and pressed in (" ", ",", ";", "\t"):
+                typing = "gap"
+            elif pressed == " ":
                 picked ^= {here}
-            # A space or comma right after a number only separates it from the next one, as in "1 2".
-            elif pressed == " " and not (last and last.isdecimal()):
-                picked ^= {here}
-            last = pressed
+            elif pressed in ("\x7f", "\b"):
+                # Backspace takes back the number that was just typed.
+                picked -= {here} if typing else set()
+            elif len(pressed) == 1 and pressed.isprintable():
+                unknown += pressed
+                typing = typing and "gap"
 
 
 class Progress:

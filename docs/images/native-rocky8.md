@@ -46,7 +46,7 @@ Paste it in the repository folder, which is
 ```bash
 try=~/spt-try/native-rocky8
 mkdir -p $try
-cp -R examples/native-ci/. $try
+cp -Ru --backup=numbered examples/native-ci/. $try
 docker run --rm --init --network none --user "$(id -u):$(id -g)" \
     -v "$try:$try" -w "$try" \
     registry.internal/security-platform/spt-native-rocky8:latest \

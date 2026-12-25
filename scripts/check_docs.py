@@ -93,6 +93,8 @@ def check_image_page(name, parts, text):
         yield f"{page}: {words} words, over the limit of {WORDS['image page']}"
     if not first_run(text):
         yield f"{page}: 'First run' or 'Build on it' needs a bash block and then a text block with the output"
+    elif re.search(r"(^|[;&|(]) *rm ", first_run(text)[0], re.MULTILINE):
+        yield f"{page}: the first run removes files, and the reader may have put some there. Move them aside instead"
 
 
 def check_front_page(root):

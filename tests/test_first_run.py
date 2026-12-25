@@ -248,6 +248,36 @@ def test_a_later_setup_of_the_servers_keeps_the_ports_and_the_ghidra_server(mach
     assert "--ghidra-image mine/reader:1" in command
 
 
+@pytest.mark.parametrize("name", [name for _, images, _ in first_run.JOBS.values() for name in images])
+def test_an_example_that_is_run_again_keeps_the_files_in_its_folder(tmp_path, name):
+    """Also when Docker fails. An earlier result can move, and a sample file that was changed stays as it is."""
+    programs, home = tmp_path / "bin", tmp_path / "home"
+    programs.mkdir()
+    home.mkdir()
+    for program, code in (("docker", 17), ("curl", 1), ("sleep", 0)):
+        (programs / program).write_text(f"#!/bin/sh\nexit {code}\n")
+        (programs / program).chmod(0o755)
+    command, _ = first_run.check_docs.first_run(first_run.page(name))
+
+    def attempt():
+        subprocess.run(["bash", "-c", command], cwd=ROOT, stdin=subprocess.DEVNULL, capture_output=True, timeout=60,
+                       env=os.environ | {"HOME": str(home), "PATH": f"{programs}:{os.environ['PATH']}"})
+
+    attempt()
+    folder = home / "spt-try" / name
+    for place in [folder, *(path for path in folder.rglob("*") if path.is_dir() and ".git" not in path.parts)]:
+        (place / "mine.txt").write_text(str(place))
+    wanted = sorted(path.read_text() for path in folder.rglob("mine.txt"))
+    assert wanted
+    changed = next(folder.rglob("CMakeLists.txt"), None) or next(folder.rglob("package.json"), None)
+    if changed:
+        changed.write_text("mine")
+    attempt()
+    attempt()
+    assert sorted(path.read_text() for path in folder.rglob("mine.txt")) == wanted
+    assert changed is None or changed.read_text() == "mine"
+
+
 def test_every_job_has_images_with_a_page_and_a_recipe():
     for title, images, _ in first_run.JOBS.values():
         assert title

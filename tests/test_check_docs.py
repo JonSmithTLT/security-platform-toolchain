@@ -32,6 +32,7 @@ def test_the_pages_of_this_repository_follow_the_standard():
     ("| **Needs** |", "| **Wants** |", "has no 'Needs'"),
     ("```text\n", "```\n", "needs a bash block"),
     ("| **Size** | 1.7 GB, or 620 MB to transfer |", "| **Size** | |", "has no 'Size'"),
+    ("mkdir -p $try\n", "rm -rf $try\n", "removes files"),
     ("## More\n", "## More\n\n## More\n", "'More' is empty"),
     ("## More\n", "## More\n" + "word " * 1000, "over the limit"),
 ])

@@ -45,12 +45,11 @@ you already have alone. Paste it in the repository folder, which is
 
 ```bash
 try=~/spt-try/search
-rm -rf $try
-mkdir -p $try/projects $try/documents $try/exports
-cp -R examples/native-ci $try/projects/sample
+mkdir -p $try/projects/sample $try/documents $try/exports
+cp -Ru --backup=numbered examples/native-ci/. $try/projects/sample
 git -C $try/projects/sample init -q
 git -C $try/projects/sample add .
-git -C $try/projects/sample -c user.name=me -c user.email=me@localhost commit -qm first
+git -C $try/projects/sample -c user.name=me -c user.email=me@localhost commit -qm first --allow-empty
 echo 'Call `sum_gcc_major()` to see which GCC built the program.' > $try/documents/notes.md
 python3.12 mcp-servers/setup.py --no-clients --home $try/settings \
     --projects $try/projects --documents $try/documents --exports $try/exports \

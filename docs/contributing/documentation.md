@@ -56,7 +56,9 @@ Images differ, so these may change:
   folder, the text above it says so. It leaves the reader in the folder where they
   were: use full paths and no `cd`.
 - A first run writes only below `~/spt-try/`, never into the repository, and
-  works again when you repeat it.
+  works again when you repeat it. It never removes anything there, because the
+  reader may have put files in the folder: move an earlier result aside, and copy
+  a sample with `cp -Ru --backup=numbered`, which keeps a file that was changed.
 - Use the full name, `registry.internal/security-platform/spt-NAME:latest`. The
   delivery and `make` both create it. In CI, tell readers to pin a version.
 - Write a value that the reader must replace in capitals, such as `MY_PROJECT`.
@@ -104,6 +106,7 @@ CI runs this for every pull request. It fails when:
   the parts in another order;
 - the [list of image pages](../images/README.md) misses a page;
 - the front page has no bottom line, or doesn't link to every image page;
+- a first run removes files with `rm`;
 - the front page or an image page is longer than its limit.
 
 With the image loaded, this runs the first run of a page as it stands, twice, and
