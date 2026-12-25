@@ -441,7 +441,7 @@ def _run_headless(
         after: list[str] = []
         if is_run_script:
             # The user's script may ask Ghidra how its analysis went, so Ghidra's launcher runs it.
-            before = ["-preScript", progress, str(verbose_export.analysis_config(root, mode="watch", **beat))]
+            before = ["-preScript", progress, str(verbose_export.analysis_config(root, mode="watch", analyze="false" if no_analysis else "true", **beat))]
             if timeout_seconds:
                 command.extend(["-analysisTimeoutPerFile", str(timeout_seconds)])
             if no_analysis:
@@ -451,7 +451,7 @@ def _run_headless(
             command.append("-noanalysis")
             if not no_analysis:
                 analysis = ["-postScript", progress, str(verbose_export.analysis_config(
-                    root, mode="analysis", limit_ms=timeout_seconds * 1000, **beat))]
+                    root, mode="analysis", limit_ms=timeout_seconds * 1000, next="script", **beat))]
                 after = ["-postScript", progress, str(verbose_export.analysis_config(root, mode="changes", **beat))]
         command.extend(["-max-cpu", str(max_cpu)])
         if not persistent_project:

@@ -116,6 +116,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 
 public class SptVerboseExport extends HeadlessScript {
@@ -225,7 +226,11 @@ public class SptVerboseExport extends HeadlessScript {
             // Ghidra's launcher analyzes what the scripts before this one changed, also after a cut at the time limit.
             // After a cut for lack of memory it would run out of it.
             if (!Files.readString(status).contains("memory")) {
-                analyzeProgram(manager -> { });
+                String cut = analyzeProgram(manager -> { });
+                // Only a cut is news. The first pass may have had one already.
+                if (!cut.equals("false")) {
+                    Files.writeString(status, "analyzed " + cut + "\n", StandardCharsets.UTF_8);
+                }
             }
             step("save", new TreeMap<>());
             return;
@@ -243,7 +248,7 @@ public class SptVerboseExport extends HeadlessScript {
                     GhidraProgramUtilities.markProgramAnalyzed(currentProgram);
                 }
             }
-            step("save", new TreeMap<>());
+            step(config.getProperty("next", "save"), new TreeMap<>());
             Files.writeString(status, "analyzed " + cut + "\n", StandardCharsets.UTF_8);
             return;
         }
@@ -273,15 +278,21 @@ public class SptVerboseExport extends HeadlessScript {
         Heap heap = new Heap();
         AtomicLong functions = new AtomicLong();
         long every = Long.parseLong(config.getProperty("heartbeat_ms"));
+        // What cut the analysis first.
+        AtomicReference<String> cut = new AtomicReference<>("false");
         long limit = Long.parseLong(config.getProperty("limit_ms"));
         if (limit > 0) {
-            clock.schedule(watched::cancel, limit, TimeUnit.MILLISECONDS);
+            clock.schedule(() -> {
+                cut.compareAndSet("false", "true");
+                watched.cancel();
+            }, limit, TimeUnit.MILLISECONDS);
         }
         clock.scheduleAtFixedRate(() -> step("analyze", watched.look(functions.get())), 0, every, TimeUnit.MILLISECONDS);
         counter.scheduleWithFixedDelay(() -> functions.set(currentProgram.getFunctionManager().getFunctionCount()),
                 every, every, TimeUnit.MILLISECONDS);
         memory.scheduleWithFixedDelay(() -> {
-            if (heap.full()) {
+            if (!watched.isCancelled() && heap.full()) {
+                cut.compareAndSet("false", "memory");
                 watched.cancel();
             }
         }, 1, 1, TimeUnit.SECONDS);
@@ -297,16 +308,12 @@ public class SptVerboseExport extends HeadlessScript {
             clock.awaitTermination(30, TimeUnit.SECONDS);
             counter.awaitTermination(30, TimeUnit.SECONDS);
         }
-        // Only if the cut came before the end.
-        if (heap.full && watched.isCancelled()) {
-            println("Analysis cut because Java had almost no memory left");
-            return "memory";
+        switch (cut.get()) {
+            case "memory" -> println("Analysis cut because Java had almost no memory left");
+            case "true" -> println("Analysis cut at its time limit");
+            default -> { }
         }
-        if (watched.isCancelled()) {
-            println("Analysis cut at its time limit");
-            return "true";
-        }
-        return "false";
+        return cut.get();
     }
 
     /** For run-script, where Ghidra's launcher runs the analysis: say its step. Nobody can ask it for a percentage. */
@@ -314,15 +321,13 @@ public class SptVerboseExport extends HeadlessScript {
         AutoAnalysisManager manager = AutoAnalysisManager.getAnalysisManager(currentProgram);
         Watched watched = new Watched(manager);
         Program program = currentProgram;
-        AtomicBoolean began = new AtomicBoolean();
+        AtomicBoolean ended = new AtomicBoolean(!Boolean.parseBoolean(config.getProperty("analyze")));
+        manager.addListener((ignored, cancelled) -> ended.set(true));
         long every = Long.parseLong(config.getProperty("heartbeat_ms"));
         // A daemon, so it ends with Ghidra.
         daemon("spt-analysis-watch").scheduleWithFixedDelay(() -> {
             boolean active = watched.active() != null;
-            if (active) {
-                began.set(true);
-            }
-            if (began.get() && !active) {
+            if (ended.get() && !active) {
                 step("script", new TreeMap<>());
             } else {
                 // This can wait for the program while Ghidra works on it. Then the last step stays.
@@ -336,7 +341,7 @@ public class SptVerboseExport extends HeadlessScript {
         // One step of a large program can fill gigabytes in a minute or two. It needs some of that to notice the cut.
         static final double FULL = 0.9;
         final List<MemoryPoolMXBean> pools = new ArrayList<>();
-        volatile boolean full;
+        long asked;
 
         Heap() {
             for (MemoryPoolMXBean pool : ManagementFactory.getMemoryPoolMXBeans()) {
@@ -346,15 +351,24 @@ public class SptVerboseExport extends HeadlessScript {
             }
         }
 
-        /** Counts only what was still in use after Java's last collection. The rest can be garbage. */
+        /** After most collections some garbage is left. So a high number is only a reason to collect all of it, and look again. */
         boolean full() {
+            if (!high() || (asked != 0 && System.nanoTime() - asked < TimeUnit.SECONDS.toNanos(15))) {
+                return false;
+            }
+            System.gc();
+            asked = System.nanoTime();
+            return high();
+        }
+
+        /** Whether more than that was in use after Java's last collection. */
+        boolean high() {
             long used = 0;
             for (MemoryPoolMXBean pool : pools) {
                 MemoryUsage kept = pool.getCollectionUsage();
                 used += kept == null ? 0 : kept.getUsed();
             }
-            full |= used > FULL * Runtime.getRuntime().maxMemory();
-            return full;
+            return used > FULL * Runtime.getRuntime().maxMemory();
         }
     }
 

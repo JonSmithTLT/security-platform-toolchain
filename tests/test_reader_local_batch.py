@@ -105,7 +105,7 @@ def test_analyze_emits_schema_valid_artifacts(tmp_path, fake_headless):
     assert "-deleteProject" in command
     scripts = [command[index + 1] for index, word in enumerate(command) if word == "-postScript"]
     assert scripts == ["SptVerboseExport.java", "SptFindFunctions.java", batch.SCRIPT.name, "SptVerboseExport.java"]
-    assert list(fake_headless.configs) == ["analysis", "changes"]
+    assert list(fake_headless.configs) == ["analysis", "changes"] and fake_headless.configs["analysis"]["next"] == "script"
     assert fake_headless.configs["analysis"]["limit_ms"] == "300000" and fake_headless.configs["changes"]["limit_ms"] == "0"
     assert command[command.index("-max-cpu") + 1] == "2"
 
@@ -347,6 +347,7 @@ def test_run_script_leaves_the_analysis_to_ghidras_launcher(tmp_path, fake_headl
     command, _ = fake_headless.calls[0]
     assert "-noanalysis" not in command and command[command.index("-analysisTimeoutPerFile") + 1] == "300"
     assert command[command.index("-preScript") + 1] == "SptVerboseExport.java" and list(fake_headless.configs) == ["watch"]
+    assert fake_headless.configs["watch"]["analyze"] == "true"
     local_batch.execute(_make_args(tmp_path, task="run-script", script_dir=tmp_path / "scripts", post_script="Probe.java",
                                    timeout_seconds=0))
     assert "-analysisTimeoutPerFile" not in fake_headless.calls[1][0]

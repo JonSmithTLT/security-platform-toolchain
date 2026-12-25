@@ -374,7 +374,7 @@ a function that is also called inside.
 ## Time limits
 
 An export can run for days, and by default no time limit ends it. You can
-set the first two of these:
+set the first three of these:
 
 | Limit | Default | What is kept |
 |---|---|---|
@@ -420,7 +420,7 @@ at most 31744 MiB. The first line on a terminal says how much. Java takes
 only what it needs. The decompiler runs outside Java, so leave it some of
 the machine's memory when you set `--heap-mb` yourself.
 
-When 90% of that memory is in use, Ghidra ends its analysis and the export
+When more than 90% of that memory is really in use, Ghidra ends its analysis and the export
 goes on with what it found, as at a time limit. The summary says so, and in
 the manifest `analysis.cut_by` is `memory`. One step can fill gigabytes within
 minutes: a 30 MB compiler with 47,000 functions needs more than 13 GB in the
@@ -439,6 +439,7 @@ depends on the part:
 
 If several exports run at once, each takes up to half of the memory. Then
 set `--heap-mb` for each.
+
 ## Heartbeat
 
 Every `--heartbeat-interval` the reader rewrites `heartbeat.json` and

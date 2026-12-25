@@ -79,7 +79,8 @@ Ghidra stops analysis at `--timeout` and still exits normally.
 The result then says `"analysis": "enabled"` with
 `"analysis_timed_out": true`, and the program holds only part of the
 analysis. `analysis_cut_by` says why: `time`, or `memory` if Java had almost
-none left. Raise that limit, or treat facts missing from that run as
+none left (only `analyze` ends early for that; `run-script` fails). Raise that
+limit, or treat facts missing from that run as
 unknown, not absent. The flag also appears in
 `normalized/ghidra-export.json`, the summary and `job-report.json`.
 
