@@ -767,24 +767,72 @@ def test_filter_exports_only_the_selected_kinds(env):
     assert manifest["identity"]["kinds"] == ["string", "function"]
 
 
-def test_finalize_rejects_a_record_outside_the_schema(env):
-    ve.run(args(env))
-    root = env.tmp / "export"
+def spoil(root, kind, change, number=0):
+    """Change a record of a finished export behind its back, and let the checkpoint agree. Only the check is left to do."""
     (root / "manifest.json").unlink()
     checkpoint = json.loads((root / "checkpoint.json").read_bytes())
-    part = checkpoint["parts"][0]
+    part = next(part for part in checkpoint["parts"] if part["kind"] == kind)
     path = root / part["path"]
     lines = path.read_bytes().splitlines(keepends=True)
-    bad = json.loads(lines[0])
-    del bad["status"]
-    lines[0] = ve.canonical(bad) + b"\n"
+    bad = json.loads(lines[number])
+    change(bad)
+    lines[number] = ve.canonical(bad) + b"\n"
     path.write_bytes(b"".join(lines))
     part["bytes"] = path.stat().st_size
     part["sha256"] = hashlib.sha256(path.read_bytes()).hexdigest()
     (root / "checkpoint.json").write_text(json.dumps(checkpoint))
+    return lines[number]
+
+
+def test_finalize_rejects_a_record_that_names_no_item(env):
+    ve.run(args(env))
+    spoil(env.tmp / "export", "memory", lambda record: record.pop("id"))
     with pytest.raises(ve.ExportError) as exc:
         ve.run(args(env, resume=True))
     assert exc.value.code == "INVALID_EXPORT"
+
+
+@pytest.mark.parametrize("cores", ["1", "2"])
+def test_a_record_outside_the_schema_costs_only_itself(env, monkeypatch, cores):
+    monkeypatch.setattr(ve, "CHUNK_BYTES", 16)
+    env.script.slow = {4}
+    ve.run(args(env))
+    root = env.tmp / "export"
+    _, before = records(root)
+    # What Ghidra 12.2 gave for a function of SQLite: Java has no positive number for its lowest one.
+    line = spoil(root, "function", lambda record: record["memory"]["accesses"][0].update(steps=[-2**63]), 2)
+    result = ve.run(args(env, resume=True, cores=cores))
+    manifest, after = records(root)
+    assert result["errors"] == 1 and "Failed: function_2." in ve.summary(result)
+    assert manifest["errors"] == [{"kind": "function", "id": "function:00000002", "name": "function_2", "stage": "check",
+                                   "type": "InvalidRecord"}]
+    lines, old = after["function"].splitlines(), before["function"].splitlines()
+    assert lines[:2] + lines[3:] == old[:2] + old[3:]
+    assert "memory/accesses/0/steps/0" in json.loads(lines[2])["error"]["message"]
+    assert (root / "logs/invalid-records.jsonl").read_bytes() == line
+    assert [path.name for path in (root / "records").glob("function*")] == ["function-00002.jsonl"]
+    assert ve.load_checkpoint(root)["parts"] == manifest["parts"]
+    env.script.slow = set()
+    assert refill(env)["fill_gaps"] is None
+    ve.run(args(env, "clean"))
+    assert records(root)[1] == records(env.tmp / "clean")[1]
+
+
+def test_an_invalid_new_record_does_not_replace_an_old_one(env, monkeypatch):
+    with_gaps(env)
+    real = ve.canonical
+
+    def canonical(value):
+        if isinstance(value, dict) and value.get("id") == "function:00000002" and "body_size" in value:
+            value = {**value, "body_size": -1}
+        return real(value)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(ve, "canonical", canonical)
+        result = refill(env)
+    manifest, _ = records(env.tmp / "export")
+    assert result["decompile_errors"] == 1 and manifest["runs"][-1]["gaps"]["filled"] == 2
+    assert result["errors"] == result["timeouts"] == 0
 
 
 @pytest.mark.parametrize("field", ["totals", "done"])

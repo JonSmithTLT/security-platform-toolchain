@@ -37,6 +37,7 @@ from functools import partial
 from pathlib import Path
 
 from jsonschema import Draft7Validator
+from jsonschema.exceptions import best_match
 
 from commands import spt_settings
 
@@ -845,8 +846,22 @@ def _helpers(width: int, size: int):
         return None
 
 
+def failed_check(validator, record) -> dict | None:
+    """What to write in place of a record that does not match the schema, or None if nobody can tell which item it is."""
+    if not (isinstance(record, dict) and record.get("format") == FORMAT and record.get("kind") in ORDER
+            and all(isinstance(record.get(key), str) for key in ("id", "name"))):
+        return None
+    problem = best_match(validator.iter_errors(record))
+    place = "/".join(str(step) for step in problem.absolute_path)
+    made = {**{key: record[key] for key in ("format", "kind", "id", "name")}, "status": "error", "stage": "check",
+            "error": {"type": "InvalidRecord", "message": f"{place}: {problem.message}"[:500]}}
+    return made if validator.is_valid(made) else None
+
+
 def _check_lines(kind: str, lines: list[bytes]) -> tuple[list[dict], str | None]:
-    """The records of these lines, cut down to what finalize() needs, and what is wrong with the one after them, if any."""
+    """The records of these lines, cut down to what finalize() needs, and what is wrong with the one after them, if any.
+
+    A record that does not match the schema costs only itself: an error takes its place."""
     validator, good = _validator(RECORD_SCHEMA), []
     for line in lines:
         if not line.endswith(b"\n"):
@@ -855,8 +870,11 @@ def _check_lines(kind: str, lines: list[bytes]) -> tuple[list[dict], str | None]
             record = json.loads(line)
         except ValueError:
             return good, "a record is not valid JSON"
+        made = None
         if not validator.is_valid(record):
-            return good, "schema"
+            record = made = failed_check(validator, record)
+            if made is None:
+                return good, "schema"
         if record["kind"] != kind:
             return good, "a record is in the wrong part"
         if kind == "function":
@@ -867,7 +885,7 @@ def _check_lines(kind: str, lines: list[bytes]) -> tuple[list[dict], str | None]
                 kept["undecompiled"] = record["decompiled"]["error"]
             kept["callers"] = bool(record.get("callers"))
             record = kept
-        good.append(record)
+        good.append({**record, "in_its_place": made} if made else record)
     return good, None
 
 
@@ -895,9 +913,39 @@ def _checked(pool, width: int, kind: str, chunks):
         yield waiting.popleft().result()
 
 
+def _replace_records(output: Path, part: dict, records: dict[int, dict], parts: list[dict]) -> dict:
+    """Write a new part with these records in the place of others, by number. The others go to logs/invalid-records.jsonl."""
+    numbers = [int(other["path"][-11:-6]) for other in parts if other["kind"] == part["kind"]]
+    path = f"records/{part['kind']}-{max(numbers) + 1:05d}.jsonl"
+    checksum, size = hashlib.sha256(), 0
+    (output / "logs").mkdir(mode=0o700, exist_ok=True)
+    with (output / part["path"]).open("rb") as stream, (output / path).open("wb") as made, \
+            (output / "logs" / "invalid-records.jsonl").open("ab") as log:
+        for number, line in enumerate(stream, 1):
+            if number in records:
+                log.write(line)
+                line = canonical(records[number]) + b"\n"
+            checksum.update(line)
+            size += len(line)
+            made.write(line)
+        made.flush()
+        os.fsync(made.fileno())
+    return {**part, "path": path, "bytes": size, "sha256": checksum.hexdigest()}
+
+
+def remove_strays(output: Path) -> None:
+    """Delete the parts that the checkpoint of a finished export does not list."""
+    listed = {part["path"] for part in load_checkpoint(output)["parts"]}
+    for path in (output / "records").iterdir():
+        if PART.fullmatch(name := "records/" + path.name) and name not in listed:
+            path.unlink()
+
+
 def finalize(output: Path, *, expected: dict, options: dict, program: dict, beat=None,
-             beat_seconds: float = 30, cores: int | None = None) -> dict:
-    """Check every part against the checkpoint and the record schema, then write the manifest."""
+             beat_seconds: float = 30, cores: int | None = None, tidy: bool = True) -> dict:
+    """Check every part against the checkpoint and the record schema, then write the manifest.
+
+    A part with invalid records gets a new file. Without `tidy` the old one stays until the caller deletes it."""
     data = load_checkpoint(output)
     require(data["identity"] == expected, "CHECKPOINT_MISMATCH", "checkpoint is for a different export")
     require(data["state"] == "complete" and data["next"]["kind"] is None,
@@ -926,7 +974,7 @@ def finalize(output: Path, *, expected: dict, options: dict, program: dict, beat
         path = output / part["path"]
         info = _regular(path, "INVALID_EXPORT", "a part is missing")
         require(info.st_size == part["bytes"], "INVALID_EXPORT", "a part differs from the checkpoint")
-        checksum, number = hashlib.sha256(), 0
+        checksum, number, invalid = hashlib.sha256(), 0, {}
         for records, wrong in _checked(pool, width, part["kind"], _chunks(path, checksum)):
             for record in records:
                 number += 1
@@ -942,6 +990,8 @@ def finalize(output: Path, *, expected: dict, options: dict, program: dict, beat
                     timeouts.append({"kind": record["kind"], "id": record["id"], "name": record["name"],
                                      "stage": record["stage"], "limit_seconds": record["limit_seconds"]})
                 elif record["status"] == "error":
+                    if "in_its_place" in record:
+                        invalid[number] = record["in_its_place"]
                     errors.append({"kind": record["kind"], "id": record["id"], "name": record["name"],
                                    "stage": record["stage"], "type": record["error"]["type"]})
                 elif "undecompiled" in record:
@@ -951,7 +1001,10 @@ def finalize(output: Path, *, expected: dict, options: dict, program: dict, beat
                     f"record {number + 1} of {part['path']} does not match the record schema")
         require(checksum.hexdigest() == part["sha256"] and number == part["records"],
                 "INVALID_EXPORT", "a part differs from the checkpoint")
+        if invalid:
+            replaced[part["path"]] = _replace_records(output, part, invalid, data["parts"] + list(replaced.values()))
 
+    replaced = {}
     width = cores or options.get("cores") or 1
     helpers = _helpers(width, sum(part["bytes"] for part in data["parts"]))
     try:
@@ -967,6 +1020,11 @@ def finalize(output: Path, *, expected: dict, options: dict, program: dict, beat
         written = count["complete"] + count["timed_out"] + count["error"]
         require(written == count["total"] == data["done"][kind], "INVALID_EXPORT",
                 f"the {kind} records do not match the expected count")
+    if replaced:
+        data["parts"] = [replaced.get(part["path"], part) for part in data["parts"]]
+        _replace(output / "checkpoint.json", canonical({**data, "sequence": data["sequence"] + 1, "updated": now_text()}) + b"\n")
+        if tidy:
+            remove_strays(output)
     if beat is not None:
         beat({"checked": checked, "records": total_records}, {"step": "check", "done": checked, "total": total_records})
 
@@ -1521,7 +1579,7 @@ class _Stop(BaseException):
     """A stop signal. No step that notes an ordinary failure and goes on may catch it."""
 
 
-def _finish(output: Path, args, *, expected: dict, options: dict, program: dict, watch: Watch) -> dict:
+def _finish(output: Path, args, *, expected: dict, options: dict, program: dict, watch: Watch, tidy: bool = True) -> dict:
     # Checking a large export takes a while; keep the heartbeat going rather than look stopped.
     def beat(progress, step=None):
         watch.beat("checking", progress=progress, step=step or {"step": "check"})
@@ -1539,7 +1597,7 @@ def _finish(output: Path, args, *, expected: dict, options: dict, program: dict,
     try:
         beat({"checked": 0, "records": None})
         result = finalize(output, expected=expected, options=options, program=program, beat=beat,
-                          beat_seconds=beat_seconds(args), cores=args.plan.cores)
+                          beat_seconds=beat_seconds(args), cores=args.plan.cores, tidy=tidy)
         watch.beat("finished")
         return result
     except _Stop:

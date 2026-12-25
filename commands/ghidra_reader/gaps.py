@@ -179,6 +179,7 @@ def _only_files(output: Path) -> None:
 def _fill(args, output: Path, watch) -> dict:
     folder = output / FOLDER
     if (output / OLD_FOLDER).exists():
+        ve.remove_strays(output)
         shutil.rmtree(output / OLD_FOLDER)
     if (folder / READY).is_file():
         # The last run was stopped while it put the new records in place. Its work is done, so end that first.
@@ -279,10 +280,12 @@ def _new_records(runs: list[Path], items: set) -> dict:
                 for _ in range(part["records"]):
                     at = stream.tell()
                     record = json.loads(stream.readline())
-                    key = record["kind"], record["id"]
-                    ve.require(validator.is_valid(record) and key in items, "INVALID_EXPORT",
-                               "a new record is not valid; the export is as it was")
-                    rank = _rank(record, limit)
+                    valid = validator.is_valid(record)
+                    record = record if valid else ve.failed_check(validator, record)
+                    key = record and (record["kind"], record["id"])
+                    ve.require(key in items, "INVALID_EXPORT", "a new record is not valid; the export is as it was")
+                    # One that does not match the schema stays out of the export. The old record says more.
+                    rank = _rank(record, limit) if valid else (-1, 0)
                     if key not in new or rank >= new[key][2:4]:
                         failed = record["status"] if record["status"] != "complete" else ""
                         if failed == "error" and record["error"]["type"] == MEMORY:
@@ -413,9 +416,11 @@ def _put_in_place(args, output: Path, watch) -> dict:
     ve._replace(output / "checkpoint.json", ve.canonical(ready) + b"\n")
     program = {"name": old["program"]["file_name"], "size": old["program"]["size"], "sha256": old["program"]["sha256"],
                "source": old.get("source")}
-    result = ve._finish(output, args, expected=old["identity"], options=ready["runs"][-1]["options"], program=program, watch=watch)
+    result = ve._finish(output, args, expected=old["identity"], options=ready["runs"][-1]["options"], program=program, watch=watch,
+                        tidy=False)
     # The export is complete. What is left takes a moment.
     _ignore_stops()
     os.replace(folder, output / OLD_FOLDER)
+    ve.remove_strays(output)
     shutil.rmtree(output / OLD_FOLDER, ignore_errors=True)
     return result
