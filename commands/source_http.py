@@ -360,19 +360,22 @@ def answer_traces(root):
 
 def details(root, tracer):
     """What the health of this server says besides what all servers say."""
-    known, looked, looking = None, 0, None
+    known, looked, looking, since = None, 0, None, 0
 
     async def ask():
         # This asks Git about each checkout, so it is not done for each question, and nobody waits long for it.
-        nonlocal known, looked, looking
+        nonlocal known, looked, looking, since
         if looking is None and (known is None or known["status"] != "ok" or time.monotonic() - looked > LOOK_SECONDS):
-            looking = asyncio.create_task(asyncio.to_thread(list_repositories, root))
+            looking, since = asyncio.create_task(asyncio.to_thread(list_repositories, root)), time.monotonic()
         if looking is not None:
             await asyncio.wait({looking}, timeout=LOOK_WAIT)
             if looking is not None and looking.done():
                 known, looked, looking = looking.result(), time.monotonic(), None
         problem = None
-        if known is not None and known["status"] != "ok":
+        if looking is not None and time.monotonic() - since > 2 * LIST_SECONDS:
+            problem = {"code": "PROJECTS_UNAVAILABLE", "message": (
+                "The projects folder does not answer. If it is on another machine or an external drive, check that.")}
+        elif known is not None and known["status"] != "ok":
             problem = {"code": "PROJECTS_UNAVAILABLE" if known["status"] == "error" else "NO_REPOSITORIES", "message": (
                 "The projects folder cannot be read, or has no checkout that can be searched. Check that it is there. "
                 "list_repositories says what is wrong with each checkout. After the folder was away, run docker compose "
@@ -422,7 +425,7 @@ def build(root, queue, tracing, trace, state=None):
         if name == server_state.TOOL:
             return await server_state.told(types, state)
         if name not in tools:
-            state.refused("a call of", "a tool that this server does not have")
+            state.refused(None, "a call of a tool that this server does not have")
             raise ValueError("Unknown tool.")
         return await mcp_http.answer(state, server, name, lambda: answer(name, arguments))
 

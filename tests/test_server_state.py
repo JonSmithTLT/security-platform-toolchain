@@ -249,7 +249,7 @@ def test_what_a_library_logs_loses_its_text_and_cannot_flood_the_log(monkeypatch
         root.handlers[:], root.level = before
     first, second = map(json.loads, lines(capsys))
     assert (first["event"], first["level"], first["count"], first["source"]) == ("library", "warn", 1, "root")
-    assert (second["level"], second["message"].rpartition("The latest: ")[2]) == ("error", "other, FileNotFoundError 2")
+    assert second["level"] == "error" and "like this: other, FileNotFoundError (No such file or directory). " in second["message"]
     assert "SECRET" not in str(first) and "private" not in str(second)
 
 
@@ -257,7 +257,7 @@ def test_a_failure_says_where_but_not_what_was_asked():
     try:
         mcp_http.read_token("/nonexistent/private")
     except OSError as exc:
-        assert re.fullmatch(r"FileNotFoundError 2 at mcp_http\.py:\d+", server_state.failure(exc))
+        assert re.fullmatch(r"FileNotFoundError \(No such file or directory\) at mcp_http\.py:\d+", server_state.failure(exc))
 
 
 def test_a_client_that_leaves_before_its_turn_is_gone_at_once(capsys):

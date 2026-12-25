@@ -106,29 +106,32 @@ def failure(exc):
     """Which kind of failure it was, and where in SPT's code. Its own text can hold paths and what somebody asked."""
     here = Path(__file__).parent
     places = [frame for frame in traceback.extract_tb(exc.__traceback__) if Path(frame.filename).is_relative_to(here)]
-    what = type(exc).__name__ + (f" {exc.errno}" if isinstance(exc, OSError) and exc.errno else "")
+    what = type(exc).__name__ + (f" ({os.strerror(exc.errno)})" if isinstance(exc, OSError) and exc.errno else "")
     return what + (f" at {Path(places[-1].filename).name}:{places[-1].lineno}" if places else "")
 
 
 class Libraries(logging.Handler):
     """What the libraries of a server log, without their text: it can repeat a request. Anybody on this machine can cause
-    these messages, so each level has one line in a while."""
+    these messages, so each kind has one line in a while."""
 
     def __init__(self):
         super().__init__(logging.WARNING)
-        self._counts, self._since = collections.Counter(), {}
+        self._counts, self._since, self.total = collections.Counter(), {}, 0
 
     def emit(self, record):
         level = "error" if record.levelno >= logging.ERROR else "warn"
-        self._counts[level] += 1
-        moment = time.monotonic()
-        if level in self._since and moment - self._since[level] < REFUSED_SECONDS:
-            return
-        self._since[level], count = moment, self._counts.pop(level)
         exc = record.exc_info[1] if record.exc_info else record.msg if isinstance(record.msg, BaseException) else None
         kind = f", {failure(exc)}" if exc else ""
-        log(level, f"{count} message{'s' * (count != 1)} of a library since the last line like this, such as about a request "
-                   f"that it could not read. The latest: {record.name}{kind}", "library", count=count, source=record.name)
+        # The names come from the code of the libraries, so there are few of them.
+        key = level, record.name, type(exc).__name__
+        self._counts[key] += 1
+        self.total += 1
+        moment = time.monotonic()
+        if key in self._since and moment - self._since[key] < REFUSED_SECONDS:
+            return
+        self._since[key], count = moment, self._counts.pop(key)
+        log(level, f"{count} message{'s' * (count != 1)} of a library since the last line like this: {record.name}{kind}. "
+                   "Its text is left out, because it can repeat what somebody asked", "library", count=count, source=record.name)
 
     def install(self):
         """Take the place of every other way in which a library can write to the log."""
@@ -272,7 +275,7 @@ class State:
 
     def __init__(self, server, version=None, details=None):
         self.server, self.version, self.details = server, version or source_version(), details
-        self.healthy = lambda: True
+        self.healthy, self.libraries = lambda: True, Libraries()
         # Changes the health to what one agent may see. The person who has the token file sees all of it.
         self.for_agent = lambda health: health
         self.began, self.started = time.monotonic(), now()
@@ -356,14 +359,14 @@ class State:
             seconds=round(seconds, 3), waited_seconds=round(waited, 3))
 
     def refused(self, status, reason):
-        """Note a request that was no call. Without a token anyone here can send them, so they share their lines."""
+        """Note a request that was no call, with its HTTP status or None. Without a token anyone here can send them, so they share their lines."""
         self.refusals += 1
         self._refused += 1
         moment = time.monotonic()
         if self._refused_since is None or moment - self._refused_since >= REFUSED_SECONDS:
             self._refused_since, count, self._refused = moment, self._refused, 0
-            log("warn", f"{count} refused request{'s' * (count != 1)} since the last line like this. The latest: {status} "
-                        f"{reason}", "refusals", count=count, status=status)
+            latest = reason if status is None else f"{status} {reason}"
+            log("warn", f"{count} refused request{'s' * (count != 1)} since the last line like this. The latest: {latest}", "refusals", count=count, status=status)
 
     # Health
 
@@ -384,8 +387,8 @@ class State:
         try:
             result = await asyncio.wait_for(asyncio.shield(self._asking), DETAIL_SECONDS)
         except TimeoutError:
-            if self._told and time.monotonic() - self._told[0] < LATE_SECONDS:
-                return self._told[1]
+            if self._told and (age := time.monotonic() - self._told[0]) < LATE_SECONDS:
+                return dict(self._told[1], seconds_old=round(age))
             return {"state": "failing", "problem": {"code": "DETAILS_LATE", "message": (
                 f"The server could not say how it is within {DETAIL_SECONDS} seconds. It can be very busy.")}}
         except Exception as exc:
@@ -415,7 +418,8 @@ class State:
             "running": sum(one["state"] == "running" for one in work),
             "waiting": sum(one["state"] == "waiting" for one in work), "work": work,
             "calls": {"ok": self.good, "failed": self.failed, "codes": dict(sorted(self.codes.items())),
-                      "refused_requests": self.refusals, "last": self.last_call, "last_error": self.last_error},
+                      "refused_requests": self.refusals, "library_messages": self.libraries.total,
+                      "last": self.last_call, "last_error": self.last_error},
             "resources": resources(), "details": more}
 
 

@@ -60,6 +60,11 @@ def ask(port, token):
         }.get(exc.code, ("NO_ANSWER", f"The server answered with HTTP status {exc.code}."))
     except TimeoutError:
         code, message = "NO_ANSWER", f"No answer within {WAIT} seconds. If it hangs, Docker starts it again within a minute."
+    except ConnectionResetError:
+        # Docker holds the port of a server that does not listen yet. http.client.RemoteDisconnected is one of these too.
+        code, message = "NO_ANSWER", "The server took no question. It can still be starting: ask again in some seconds."
+    except http.client.IncompleteRead:
+        code, message = "NO_ANSWER", "The answer was cut off. The server can be stopping: ask again in some seconds."
     except http.client.HTTPException:
         code, message = "NOT_SPT", f"Something else than an SPT server answers on port {port}."
     except (OSError, ValueError):

@@ -8,6 +8,7 @@ import shutil
 import signal
 import sqlite3
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -344,6 +345,21 @@ def test_a_missing_folder_is_told_and_its_old_records_stay(tmp_path):
     projects.rmdir()
     problem = asyncio.run(search_http.Service(index, tmp_path, projects=projects, documents=tmp_path).details())["problem"]
     assert "the folder for projects. " in problem["message"]
+
+
+def test_a_drive_that_does_not_answer_hides_nothing_else(tmp_path, monkeypatch):
+    index, release = tmp_path / "index.sqlite", threading.Event()
+    with search_index.opened(index, write=True):
+        pass
+    monkeypatch.setattr(search_http.os, "access", lambda *_: release.wait(10))
+    service = search_http.Service(index, tmp_path, frozen=lambda: True)
+
+    async def main():
+        try:
+            return [(await service.details())["problem"]["code"] for _ in range(2)]
+        finally:
+            release.set()
+    assert asyncio.run(main()) == ["INDEXER_STUCK"] * 2
 
 
 def test_an_indexing_process_that_does_nothing_is_told(tmp_path, monkeypatch):

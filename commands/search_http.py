@@ -105,7 +105,7 @@ class Service:
 
         self.queue = mcp_http.Queue(WORKERS, WAIT, STUCK_SECONDS)
         self._index, self._exports, self._indexing, self._projects, self._documents = index, exports, indexing, projects, documents
-        self._frozen = frozen
+        self._frozen, self._looking = frozen, None
         self._calls = {
             STATUS: (self._status, INPUTS[STATUS]),
             SEARCH: (self._search, INPUTS[SEARCH]),
@@ -134,6 +134,16 @@ class Service:
 
     async def details(self):
         """What the health of this server says besides what all servers say."""
+        def away():
+            return [name for name, path in (("projects", self._projects), ("documents", self._documents), ("exports", self._exports))
+                    if path is not None and not os.access(path, os.R_OK | os.X_OK)]
+
+        # A drive that does not answer holds this up, maybe for ever. The rest of the health must not wait for it.
+        if self._looking is None or self._looking.done():
+            self._looking = asyncio.create_task(asyncio.to_thread(away))
+        await asyncio.wait({self._looking}, timeout=1)
+        gone = self._looking.result() if self._looking.done() else []
+
         def ask():
             problem, more = None, {}
             try:
@@ -151,8 +161,7 @@ class Service:
             more["free_bytes"] = shutil.disk_usage(folder).free
             # What the indexing process found, and what goes away while it is busy with a long import.
             lost = search_jobs.missing(self._index)
-            lost += [name for name, path in (("projects", self._projects), ("documents", self._documents), ("exports", self._exports))
-                     if path is not None and name not in lost and not os.access(path, os.R_OK | os.X_OK)]
+            lost += [name for name in gone if name not in lost]
             if problem is None and lost:
                 problem = {"code": "FOLDER_MISSING", "message": (
                     f"Missing, empty or not readable: the folder for {' and for '.join(lost)}. The index keeps what it had from "
@@ -229,7 +238,7 @@ def build(service, state=None):
         if name == server_state.TOOL:
             return await server_state.told(types, state)
         if name not in INPUTS:
-            state.refused("a call of", "a tool that this server does not have")
+            state.refused(None, "a call of a tool that this server does not have")
             raise ValueError("Unknown tool.")
         return await mcp_http.answer(state, server, name, lambda: answer(name, arguments))
 

@@ -196,12 +196,12 @@ def _named(scope, send, client):
 
 
 async def _body(receive):
-    """Read a small request body, or return None if it is too long or the client has gone."""
+    """Read a small request body, return None if it is too long, and False if the client has gone."""
     data, more = b"", True
     while more:
         message = await receive()
         if message["type"] == "http.disconnect":
-            return None
+            return False
         data, more = data + message.get("body", b""), message.get("more_body", False)
         if len(data) > MAX_BODY:
             return None
@@ -291,7 +291,7 @@ def application(server, token, healthy, hosts, routes=None, background=None, cli
                 await refuse(send, 415, "Send JSON, with Content-Type: application/json.")
             elif (body := await _body(receive)) is None:
                 await refuse(send, 413, "The request is too long.")
-            else:
+            elif body is not False:
                 await reply(send, *await state.answer(path, lambda: routes[path](body)))
         elif path != PATH:
             await refuse(send, 404, f"The MCP endpoint is {PATH}.")
@@ -302,6 +302,8 @@ def application(server, token, healthy, hosts, routes=None, background=None, cli
             send = _named(scope, send, client)
             if (body := await _body(receive)) is None:
                 await refuse(send, 413, "The request is too long.")
+                return
+            if body is False:
                 return
             stream = _wants_progress(scope, body)
             STREAM.set(stream)
@@ -358,7 +360,7 @@ def run(server, *, token_file, healthy, routes=None, host="0.0.0.0", port=8000, 
 
     state = state or server_state.State(server.name)
     app = application(server, read_token(token_file), healthy, hosts, routes, background, client, state)
-    server_state.Libraries().install()
+    state.libraries.install()
     config = uvicorn.Config(app, host=host, port=port, log_config=None, log_level="warning", access_log=False, ws="none",
                             lifespan="on", server_header=False, timeout_graceful_shutdown=5)
     server_state.log("info", f"{state.server} starts, version {state.version}.", "start", server=state.server,
