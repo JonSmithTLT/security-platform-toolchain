@@ -803,6 +803,10 @@ class AflNumbers:
             details["timeout_count"] = timeouts
             if speed:
                 details["execs_per_second"] = round(speed, 1)
+            elif not last:
+                details.pop("execs_per_second", None)  # of a process that has ended
+                if not any(worker.running for worker in self.workers):
+                    details["execs_per_second"] = 0
             # The edges of another build have other numbers, so they can't be put together. The build that got farthest counts.
             maps: dict[str, list[bytes]] = {}
             for worker in self.workers:

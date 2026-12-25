@@ -1,0 +1,11 @@
+# Put another Ghidra into a finished reader image, without a network. scripts/replace_ghidra.py runs this and sends the
+# context: this file and the user's package under the name "package".
+ARG READER=registry.internal/security-platform/spt-ghidra-reader:latest
+FROM ${READER}
+ARG WITHOUT_PLUGINS=
+USER 0:0
+RUN --mount=type=bind,source=package,target=/run/package \
+    /opt/reader/bin/python -B -m commands.ghidra_reader.replace ${WITHOUT_PLUGINS:+--without-plugins} /run/package
+# The profile that this label named is not that of the new image. `doctor` prints the new one.
+LABEL org.security-platform-toolchain.reader.profile-sha256=""
+USER 1001:1001

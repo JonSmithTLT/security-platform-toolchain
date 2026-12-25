@@ -136,6 +136,9 @@ public class SptVerboseExport extends HeadlessScript {
     static final int MEMORY_BYTES = 4096;
     static final String[] ORDER = {"memory", "data_type", "string", "global", "global_fields", "function"};
     static final long GRACE_MS = 5000;
+    // PcodeOp.ZPULL and SPULL. Ghidra before 12.1 has no such names: 71 is EXTRACT there, which does the same, and 74 is unused.
+    static final int ZPULL = 71;
+    static final int SPULL = 74;
     // Owner-only, like the reader's own files; the Ghidra launcher may use a wider umask.
     static final FileAttribute<Set<PosixFilePermission>> PRIVATE_FILE =
             PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------"));
@@ -2885,7 +2888,7 @@ public class SptVerboseExport extends HeadlessScript {
                     boolean large = a < 0 || b < 0 || a > Integer.MAX_VALUE || b > Integer.MAX_VALUE;
                     return (large || (most & ~all) != 0 ? all : below(most)) & (low > 63 ? 0 : -1L << low);
                 }
-                case PcodeOp.ZPULL:
+                case ZPULL:
                     return constants(op, 1) ? field(op, 1) >>> constant(op, 1) & all : all;
                 default:
                     return Set.of(PcodeOp.INT_EQUAL, PcodeOp.INT_NOTEQUAL, PcodeOp.INT_LESS, PcodeOp.INT_SLESS,
@@ -3085,7 +3088,7 @@ public class SptVerboseExport extends HeadlessScript {
                     long both = op.getOpcode() != PcodeOp.INT_XOR ? first & second : 0;
                     return ~(both | first & ~set(op.getInput(1), 0) | second & ~set(op.getInput(0), 0)) & all;
                 }
-                case PcodeOp.ZPULL:
+                case ZPULL:
                     return constants(op, 1) && constant(op, 1) == 0 && op.getInput(0).getSize() == v.getSize()
                             ? (changed(op.getInput(0), place, depth + 1) | ~field(op, 1)) & all : all;
                 case PcodeOp.INT_ZEXT:
@@ -3169,13 +3172,13 @@ public class SptVerboseExport extends HeadlessScript {
                     }
                     return op.getInput(0) != v && op.getInput(1) == v && constants(op, 2)
                             ? field(op, 2) >>> constant(op, 2) : all;
-                case PcodeOp.ZPULL:
+                case ZPULL:
                     if (!constants(op, 1)) {
                         return all;
                     }
                     return field(op, 1) & (constant(op, 1) == 0 ? ends ? 0 : used(out, place, depth + 1)
                             : moved(out, place, depth) << constant(op, 1));
-                case PcodeOp.SPULL:
+                case SPULL:
                     return constants(op, 1) ? field(op, 1) : all;
                 case PcodeOp.COPY:
                 case PcodeOp.CAST:
