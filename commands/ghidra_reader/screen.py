@@ -50,6 +50,7 @@ class GhidraScreen(Live):
         self.fills, kept = getattr(args, "fill_gaps", False), {}
         if self.fills:
             kept = _manifest(args.output)
+        self.gaps = len(gaps.listed(kept)) if kept else 0
         self.analyzed = kept["identity"]["analysis"] != "disabled" if kept else not args.no_analysis
         server = self.task == "export-verbose" and args.path
         self.what = verbose_export.shown(kept["program"]["file_name"] if kept else args.path or "" if server else args.file.name if args.file
@@ -64,7 +65,7 @@ class GhidraScreen(Live):
         if self.task == "export-verbose":
             # The export looks for these functions itself.
             steps = [step for step in steps if step != "script"] + list(EXPORT)
-            kinds = args.kinds.split(",")
+            kinds = [kind.strip() for kind in args.kinds.split(",")]
             if kept:  # The records have the singular.
                 kinds = [f"{kind}s" for kind in kept["identity"]["kinds"]]
             if "all" not in kinds and not {"functions", "globals"} <= set(kinds):
@@ -107,7 +108,8 @@ class GhidraScreen(Live):
             self.functions = step["functions_found"] or self.functions
             self.progress.text = self._text(step)
             if name == "records" and isinstance(beat["progress"], dict):
-                self.whole = many(sum(beat["progress"]["totals"].values()), "record")
+                # With --fill-gaps a time limit can end the step early, and the run goes on with what it has.
+                self.whole = "" if self.fills else many(sum(beat["progress"]["totals"].values()), "record")
             elif step["total"] and name in ("copy", "check"):
                 self.whole = f"{step['total']:,} {'blocks' if name == 'copy' else 'records'}"
             # Not a list comprehension with an `if`: in Python 3.13 a stop inside of one would leave the lock taken.
@@ -210,9 +212,10 @@ class GhidraScreen(Live):
         stopped = error["code"] in ("STOPPED", "TIME_LIMIT") or "interrupted" in error["message"]
         self.progress.stopped = stopped
         self.leave()
-        if self.fills and error["code"] == "ALREADY_COMPLETE":
-            band("good", "NO GAPS TO FILL")
-            note("dim", "Every item of this export has its record, so there was nothing to do.")
+        if error["code"] == "ALREADY_COMPLETE":
+            band("good", "NO GAPS TO FILL" if self.fills else "ALREADY COMPLETE")
+            text = verbose_export.shown_text(error["message"])
+            note("dim", "Every item of this export has its record, so there was nothing to do." if self.fills else f"{text[:1].upper()}{text[1:]}.")
             out()
             return
         band("warn" if stopped else "bad", ("TIME LIMIT REACHED" if error["code"] == "TIME_LIMIT" else "STOPPED") if stopped else "GAPS NOT FILLED" if self.fills else FAILED[self.task],
@@ -256,7 +259,7 @@ class GhidraScreen(Live):
         """The command that exports only what is missing. Its lines start at the edge and stay whole, so that it can be copied."""
         lines, advice = gaps.command(Path(result["output"]), result["fill_gaps"])
         title("Fill the gaps")
-        note("dim", "This exports only what is missing, with more time or memory, and puts it into this export. The analysis is not repeated.")
+        note("dim", "This tries only what is missing again, with higher limits, and puts it into this export. The analysis is not repeated.")
         out()
         for line in lines:
             out(paint(verbose_export.escape(line), "accent"))
@@ -295,7 +298,9 @@ class GhidraScreen(Live):
         total = sum(count["total"] for count in counts.values())
         good = not lacks and not result["analysis_timed_out"]
         if again:
-            text = "GAPS FILLED" if good else f"{again['filled']:,} OF {many(again['items'], 'GAP', 'GAPS')} FILLED"
+            # Not again["filled"]: that also counts a function that has everything but its C now, which is still a gap.
+            before, left = self.gaps or again["items"], len(gaps.listed(manifest))
+            text = "GAPS FILLED" if good else f"{max(0, before - left):,} OF {many(before, 'GAP', 'GAPS')} FILLED"
         else:
             text = "EXPORTED" if good else "EXPORTED, WITH GAPS"
         band("good" if good else "warn", text, many(total, "record"))
@@ -316,9 +321,11 @@ class GhidraScreen(Live):
             if items := manifest[key]:
                 fact("Missing", f"{many(len(items), 'record')} {text}: " + ", ".join(verbose_export.shown(item["name"] or item["id"]) for item in items[:5])
                      + (f" and {len(items) - 5:,} more" if len(items) > 5 else "") + ".")
+        if again and before > again["items"]:
+            fact("Note", f"{many(before - again['items'], 'item was', 'items were')} not tried, because the run came to its --timeout first.")
         if again and again["filled"] < again["items"]:
             late = [f"{again[key]:,} ran out of {what}" for key, what in (("timed_out", "time"), ("out_of_memory", "memory")) if again[key]]
-            fact("This run", f"{again['filled']:,} of {many(again['items'], 'item')} came out better" + (f". {' and '.join(late)}" if late else "") + ".")
+            fact("Note", f"Of {many(again['items'], 'item')} that this run tried, {again['filled']:,} came out better" + (f". {' and '.join(late)}" if late else "") + ".")
         if result["decompile_errors"]:
             fact("Note", f"{many(result['decompile_errors'], 'function has', 'functions have')} no decompiled C. Their instructions are in the export.")
         if result["analysis_timed_out"]:
