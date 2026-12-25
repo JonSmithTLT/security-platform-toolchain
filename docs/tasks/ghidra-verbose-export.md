@@ -36,9 +36,9 @@ every 5 seconds at first and less often later, and a table of what the export
 has at the end:
 
 ```text
-Part 1 of 3. Ghidra analyzes temperature with up to 8043 MiB of memory (--heap-mb). A large program can take hours or days, and a stop or too little memory in this part loses its work. After 14 days (--analysis-timeout) the export goes on with what Ghidra has found by then.
+Part 1 of 3. Ghidra analyzes temperature with up to 8043 MiB of memory (--heap-mb). A large program can take hours or days, and a stop in this part loses its work. There is no time limit.
   1:06  analysis step Decompiler Switch Analysis (62%), 12,345 functions found so far
-Part 2 of 3. Exporting. You can stop with Ctrl+C and go on later with the same command and --resume. After 14 days (--timeout) it stops in the same way.
+Part 2 of 3. Exporting. You can stop with Ctrl+C and go on later with the same command and --resume. There is no time limit.
   2:30  1,234 of 5,000 functions (24%)
 ```
 
@@ -65,11 +65,11 @@ disk mount for a large binary.
 | `--repository`, `--path`, `--revision` | none | Export this saved program instead of a file. |
 | `--kinds` | `all` | Comma list of `functions`, `data-types`, `strings`, `globals`, `memory`, or `all`. |
 | `--function-timeout` | 2m | Time limit for one item, 1s to 1d. |
-| `--timeout` | 14d | [Time limit](#time-limits) for the export step of one run, 1m to 365d. Import and analysis are not counted. |
+| `--timeout` | 0 | [Time limit](#time-limits) for the export step of one run, 1m to 365d, or 0 for no limit. Import and analysis are not counted. |
 | `--checkpoint-every` | 100 | Items between checkpoints. |
 | `--heartbeat-interval` | 30s | Interval of `heartbeat.json` and the JSON progress lines. On a terminal it is 5 at most. |
 | `--part-mib` | 64 | Start a new part file after this size. |
-| `--analysis-timeout` | 14d | [Time limit](#time-limits) for Ghidra's analysis, 10s to 365d. |
+| `--analysis-timeout` | 0 | [Time limit](#time-limits) for Ghidra's analysis, 10s to 365d, or 0 for no limit. |
 | `--no-analysis` | off | Export without auto-analysis. |
 | `--heap-mb` | half of the memory that the container can use, 2048 to 31744 | [Java memory](#memory) in MiB, 512 to 131072. |
 | `--backend-log` | none | With `--repository`: a new private file for Ghidra's raw output during the copy. It can name the server and the account. A resume that needs no copy makes no file. |
@@ -373,19 +373,19 @@ a function that is also called inside.
 
 ## Time limits
 
-An export can run for days. These limits exist, and only the first two
-end a step of a program that is just large:
+An export can run for days, and by default no time limit ends it. You can
+set the first two of these:
 
 | Limit | Default | What is kept |
 |---|---|---|
-| Analysis, `--analysis-timeout` | 14 days | What Ghidra has found by then. The export goes on with it. |
-| Export step, `--timeout` | 14 days for each run | Every record. `--resume` goes on from there. |
+| Analysis, `--analysis-timeout` | none | What Ghidra has found by then. The export goes on with it. |
+| Export step, `--timeout` | none | Every record. `--resume` goes on from there. |
 | One item, `--function-timeout` | 2 minutes | A record that says `timed_out`. The export goes on. |
 | Copy from a server that sends nothing | 1 hour, fixed | Nothing. `--resume` copies again. |
 
-Write a time as `90m`, `12h`, `3d` or `1d12h`, or as a number of seconds. The analysis is the one part
-that cannot be continued: if you stop the reader during it, a resume
-analyzes again from the start.
+Write a time as `90m`, `12h`, `3d` or `1d12h`, or as a number of seconds.
+`0` means no limit. The analysis is the one part that cannot be continued:
+if you stop the reader during it, a resume analyzes again from the start.
 
 Each item has its own time limit. When it passes, the reader stops that
 item, writes a record with `status` set to `timed_out`, the `stage` it
@@ -401,7 +401,8 @@ When only the decompiler fails, the record stays `complete` with
 Import and analysis run once per export, in the first run. If the
 analysis reaches `--analysis-timeout`, Ghidra stops analyzing and
 the export goes on with what it found. The manifest then has
-`analysis.timed_out` and `program.analysis_timed_out` set to true. Raise
+`analysis.timed_out` and `program.analysis_timed_out` set to true, and
+`analysis.cut_by` is `time`. Raise
 the limit and start a new export if you need the full analysis. If
 import and analysis together run an hour past `--analysis-timeout`, the
 reader stops them with `TIME_LIMIT`, and nothing of the analysis is kept.
@@ -419,24 +420,25 @@ at most 31744 MiB. The first line on a terminal says how much. Java takes
 only what it needs. The decompiler runs outside Java, so leave it some of
 the machine's memory when you set `--heap-mb` yourself.
 
-If Ghidra runs out of memory, the error says so. If the container's own
+When 90% of that memory is in use, Ghidra ends its analysis and the export
+goes on with what it found, as at a time limit. The summary says so, and in
+the manifest `analysis.cut_by` is `memory`. One step can fill gigabytes within
+minutes: a 30 MB compiler with 47,000 functions needs more than 13 GB in the
+step "Create Address Tables".
+
+If Ghidra still runs out of memory, the error says so. If the container's own
 limit (`docker run --memory`) is too low, the system kills Ghidra, and the
 error says that. Allow about twice as much as `--heap-mb`. What is kept
 depends on the part:
 
 - **During the analysis:** nothing. `--resume` analyzes again, so give it a
-  higher `--heap-mb` right away. A 30 MB compiler with 47,000 functions ran out
-  of 8043 MiB after 25 minutes.
+  higher `--heap-mb`, or start a new export with an `--analysis-timeout` that
+  ends before.
 - **During the export:** the analysis, and the records up to the last
   checkpoint. `--resume` goes on from there.
 
-If the machine has no more memory to give, start a new export with an
-`--analysis-timeout` that ends the analysis before it runs out. That export
-has what Ghidra found by then. A resume cannot change this limit.
-
 If several exports run at once, each takes up to half of the memory. Then
 set `--heap-mb` for each.
-
 ## Heartbeat
 
 Every `--heartbeat-interval` the reader rewrites `heartbeat.json` and
@@ -458,7 +460,7 @@ to show what happens:
 {"phase": "analysis", "elapsed_seconds": 66, "progress": null,
  "step": {"part": 1, "parts": 3, "name": "analyze", "detail": "Decompiler Switch Analysis",
           "done": 620, "total": 1000, "percent": 62, "functions_found": 12345,
-          "step_seconds": 14, "part_seconds": 66, "part_limit_seconds": 1209600,
+          "step_seconds": 14, "part_seconds": 66, "part_limit_seconds": null,
           "text": "analysis step Decompiler Switch Analysis (62%), 12,345 functions found so far"}}
 ```
 

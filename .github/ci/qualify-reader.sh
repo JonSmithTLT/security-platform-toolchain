@@ -170,6 +170,12 @@ grep '^{' "$work/larger.err" | jq -es '[.[].step | select(. != null and .name ==
     | any(.[]; .detail != null and .step_seconds >= 0 and .part_limit_seconds == 15)
     and any(.[]; .percent != null and .percent <= 100) and any(.[]; .functions_found > 0)'
 jq -e '.result.state == "complete" and .result.analysis_timed_out' "$work/larger.json"
+# analyze says the same while it works, and its result says why the analysis is not whole.
+mkdir -m 700 "$work/larger-out"
+"${runner[@]}" --user "$operator" "${mount[@]}" -v "$work/larger-out:/artifacts:rw,Z" "$image" analyze /sample/larger \
+    --output /artifacts --timeout 15 > "$work/larger-analyze.json" 2> "$work/larger-analyze.err"
+grep '^{' "$work/larger-analyze.err" | jq -es '[.[].step] | all(.[]; .part == 1 and .parts == 1 and .part_limit_seconds == 15)'
+jq -e '.result.program | .analysis_timed_out and .analysis_cut_by == "time" and .function_count > 0' "$work/larger-analyze.json"
 if ! "${verbose_run[@]}" "${verbose[@]}" --output /artifacts/slow --function-seconds 2 --stall-function main \
     > "$work/verbose-slow.json" 2> /dev/null; then
     verbose_failed verbose-slow slow

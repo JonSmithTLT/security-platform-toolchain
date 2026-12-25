@@ -57,20 +57,29 @@ docker run --rm --pull=never --network=none --read-only \
 ```
 
 Options: `--max-file-mib` (default `128`, max `1024`), `--timeout`
-(default and max `14d`), `--max-cpu` (default `2`, max `16`),
+(up to `14d`, default `0`: no limit), `--heap-mb`, `--max-cpu` (default `2`, max `16`),
 `--no-analysis`, `--project-dir` (omit for disposable `-deleteProject`),
 `--project-name`, `--scratch-dir`, and `--job-id`.
 
-Ghidra gets half of the memory that the container can use, at least 2048 MiB
-and at most 31744 MiB.
+Without `--heap-mb`, Ghidra gets half of the memory that the container can
+use, at least 2048 MiB and at most 31744 MiB.
+See [memory](ghidra-verbose-export.md#memory).
 
-A script that hangs keeps its container for that time and an hour more, so
-give `run-script` a lower `--timeout` when nobody looks after it.
+With `docker run -t` you see the step that Ghidra is at, with its percentage
+where Ghidra has one, how long it has taken, and the functions found so far.
+Without `-t`, stderr has the same as JSON lines, in the form of the
+[heartbeat](ghidra-verbose-export.md#heartbeat) of an export, and stdout has
+only the result. `run-script` shows the step without a percentage.
+
+With a `--timeout`, the scripts and saving get an hour more, and then the job
+stops with an error. Without one, a script that hangs keeps its container, so
+give `run-script` a `--timeout` when nobody looks after it.
 
 Ghidra stops analysis at `--timeout` and still exits normally.
 The result then says `"analysis": "enabled"` with
 `"analysis_timed_out": true`, and the program holds only part of the
-analysis. Raise the limit, or treat facts missing from that run as
+analysis. `analysis_cut_by` says why: `time`, or `memory` if Java had almost
+none left. Raise that limit, or treat facts missing from that run as
 unknown, not absent. The flag also appears in
 `normalized/ghidra-export.json`, the summary and `job-report.json`.
 
@@ -162,11 +171,10 @@ let Ghidra analyze it, save it and close the project.
   `--project-name`.
 - **Several projects in one folder:** the reader refuses them. Copy
   `NAME.gpr` and `NAME.rep` of one project into a new folder, and use that.
-- **A large program:** the analysis can take hours or days, and `analyze`
-  shows nothing until it ends. If you gave it a `--timeout` and
-  its result says `"analysis_timed_out": true`, functions and types can be
-  missing. Make the project again in an empty folder, with a larger
-  `--timeout`.
+- **A large program:** the analysis can take hours or days. If the result says
+  `"analysis_timed_out": true`, functions and types can be missing. Make the
+  project again in an empty folder, with a larger `--timeout` or `--heap-mb`,
+  whichever `analysis_cut_by` names.
 - **A project of an older Ghidra:** open each program in Ghidra 12.2, let
   Ghidra convert it, and save it. Or make the project again with `analyze`.
 

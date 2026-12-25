@@ -73,6 +73,10 @@ import java.io.BufferedOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.lang.management.ManagementFactory;
+import java.lang.management.MemoryPoolMXBean;
+import java.lang.management.MemoryType;
+import java.lang.management.MemoryUsage;
 import java.lang.reflect.Field;
 import java.math.BigInteger;
 import java.nio.channels.FileChannel;
@@ -110,7 +114,9 @@ import java.util.concurrent.Future;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Consumer;
 
 public class SptVerboseExport extends HeadlessScript {
     static final String FORMAT = "spt.ghidra-verbose/1-draft";
@@ -210,10 +216,33 @@ public class SptVerboseExport extends HeadlessScript {
             config.load(in);
         }
         Path status = Path.of(config.getProperty("status"));
-        if ("analysis".equals(config.getProperty("mode"))) {
+        String mode = config.getProperty("mode", "export");
+        if (mode.equals("watch")) {
+            watchAnalysis();
+            return;
+        }
+        if (mode.equals("changes")) {
+            // Ghidra's launcher analyzes what the scripts before this one changed, also after a cut at the time limit.
+            // After a cut for lack of memory it would run out of it.
+            if (!Files.readString(status).contains("memory")) {
+                analyzeProgram(manager -> { });
+            }
+            step("save", new TreeMap<>());
+            return;
+        }
+        if (mode.equals("analysis")) {
             // First launch: import and analysis only. Headless Ghidra saves the program to the
             // project after this script returns; the export launch opens that saved program.
-            boolean cut = Boolean.parseBoolean(config.getProperty("analyze")) && analyzeProgram();
+            String cut = "false";
+            if (Boolean.parseBoolean(config.getProperty("analyze"))) {
+                cut = analyzeProgram(manager -> {
+                    manager.initializeOptions();
+                    manager.reAnalyzeAll(null);
+                });
+                if (cut.equals("false")) {
+                    GhidraProgramUtilities.markProgramAnalyzed(currentProgram);
+                }
+            }
             step("save", new TreeMap<>());
             Files.writeString(status, "analyzed " + cut + "\n", StandardCharsets.UTF_8);
             return;
@@ -231,38 +260,102 @@ public class SptVerboseExport extends HeadlessScript {
 
     /**
      * What Ghidra's own launcher does without -noanalysis, but with a monitor that can say how far it is, and with a
-     * time limit that can be longer than 24 days. Returns whether the analysis was cut at that limit.
+     * time limit that can be longer than 24 days. Returns "true" if the analysis was cut at that limit, "memory" if it was
+     * cut because Java had almost no memory left, and otherwise "false".
      */
-    boolean analyzeProgram() throws Exception {
+    String analyzeProgram(Consumer<AutoAnalysisManager> start) throws Exception {
         AutoAnalysisManager manager = AutoAnalysisManager.getAnalysisManager(currentProgram);
         Watched watched = new Watched(manager);
         ScheduledExecutorService clock = daemon("spt-analysis-clock");
         // Counting can wait for the lock of the program. It has its own thread, so that nothing waits for it.
         ScheduledExecutorService counter = daemon("spt-analysis-counter");
+        ScheduledExecutorService memory = daemon("spt-analysis-memory");
+        Heap heap = new Heap();
         AtomicLong functions = new AtomicLong();
         long every = Long.parseLong(config.getProperty("heartbeat_ms"));
-        clock.schedule(watched::cancel, Long.parseLong(config.getProperty("limit_ms")), TimeUnit.MILLISECONDS);
+        long limit = Long.parseLong(config.getProperty("limit_ms"));
+        if (limit > 0) {
+            clock.schedule(watched::cancel, limit, TimeUnit.MILLISECONDS);
+        }
         clock.scheduleAtFixedRate(() -> step("analyze", watched.look(functions.get())), 0, every, TimeUnit.MILLISECONDS);
         counter.scheduleWithFixedDelay(() -> functions.set(currentProgram.getFunctionManager().getFunctionCount()),
                 every, every, TimeUnit.MILLISECONDS);
+        memory.scheduleWithFixedDelay(() -> {
+            if (heap.full()) {
+                watched.cancel();
+            }
+        }, 1, 1, TimeUnit.SECONDS);
         try {
-            manager.initializeOptions();
-            manager.reAnalyzeAll(null);
+            start.accept(manager);
             manager.startAnalysis(watched);
         } finally {
             clock.shutdownNow();
+            memory.shutdownNow();
             // Not interrupted: it can be reading the program.
             counter.shutdown();
             // A last look can still be under way, and the next step is written to the same file.
             clock.awaitTermination(30, TimeUnit.SECONDS);
             counter.awaitTermination(30, TimeUnit.SECONDS);
         }
+        // Only if the cut came before the end.
+        if (heap.full && watched.isCancelled()) {
+            println("Analysis cut because Java had almost no memory left");
+            return "memory";
+        }
         if (watched.isCancelled()) {
             println("Analysis cut at its time limit");
-            return true;
+            return "true";
         }
-        GhidraProgramUtilities.markProgramAnalyzed(currentProgram);
-        return false;
+        return "false";
+    }
+
+    /** For run-script, where Ghidra's launcher runs the analysis: say its step. Nobody can ask it for a percentage. */
+    void watchAnalysis() {
+        AutoAnalysisManager manager = AutoAnalysisManager.getAnalysisManager(currentProgram);
+        Watched watched = new Watched(manager);
+        Program program = currentProgram;
+        AtomicBoolean began = new AtomicBoolean();
+        long every = Long.parseLong(config.getProperty("heartbeat_ms"));
+        // A daemon, so it ends with Ghidra.
+        daemon("spt-analysis-watch").scheduleWithFixedDelay(() -> {
+            boolean active = watched.active() != null;
+            if (active) {
+                began.set(true);
+            }
+            if (began.get() && !active) {
+                step("script", new TreeMap<>());
+            } else {
+                // This can wait for the program while Ghidra works on it. Then the last step stays.
+                step("analyze", watched.look(active ? program.getFunctionManager().getFunctionCount() : 0));
+            }
+        }, 0, every, TimeUnit.MILLISECONDS);
+    }
+
+    /** Sees that the analysis is about to run out of Java memory, while there is enough left to save its work. */
+    static final class Heap {
+        // One step of a large program can fill gigabytes in a minute or two. It needs some of that to notice the cut.
+        static final double FULL = 0.9;
+        final List<MemoryPoolMXBean> pools = new ArrayList<>();
+        volatile boolean full;
+
+        Heap() {
+            for (MemoryPoolMXBean pool : ManagementFactory.getMemoryPoolMXBeans()) {
+                if (pool.getType() == MemoryType.HEAP) {
+                    pools.add(pool);
+                }
+            }
+        }
+
+        /** Counts only what was still in use after Java's last collection. The rest can be garbage. */
+        boolean full() {
+            long used = 0;
+            for (MemoryPoolMXBean pool : pools) {
+                MemoryUsage kept = pool.getCollectionUsage();
+                used += kept == null ? 0 : kept.getUsed();
+            }
+            full |= used > FULL * Runtime.getRuntime().maxMemory();
+            return full;
+        }
     }
 
     static ScheduledExecutorService daemon(String name) {

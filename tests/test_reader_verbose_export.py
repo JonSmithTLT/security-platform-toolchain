@@ -149,6 +149,7 @@ class FakeScript:
         self.fingerprint_salt = ""
         self.analysis_crash = False
         self.analysis_timed_out = False
+        self.cut = None
         self.save_fails = False
         self.program_missing = False
         self.launches = 0
@@ -183,7 +184,7 @@ class FakeScript:
             # Ghidra creates the project files first, runs the script, and saves the program last.
             (project / (ve.PROJECT_NAME + ".gpr")).write_bytes(b"")
             (project / (ve.PROJECT_NAME + ".rep")).mkdir()
-            status.write_text(f"analyzed {'true' if self.analysis_timed_out else 'false'}\n")
+            status.write_text(f"analyzed {self.cut or ('true' if self.analysis_timed_out else 'false')}\n")
             if self.save_fails:
                 self.save_fails = False
                 return 1
@@ -384,10 +385,35 @@ def test_defaults_allow_an_unattended_run_of_many_days():
     parser = argparse.ArgumentParser()
     ve.arguments(parser.add_subparsers(dest="task"))
     parsed = parser.parse_args(["export-verbose", "/sample/x", "--output", "/artifacts/x"])
-    assert parsed.total_seconds == parsed.analysis_seconds == 14 * 24 * 3600
+    assert parsed.total_seconds == parsed.analysis_seconds == 0
     assert parsed.kinds == "all" and parsed.function_seconds == 120 and parsed.checkpoint_every == 100
     assert parsed.resume is False and parsed.stall_function is None
     assert ve.check_options(parsed) == ve.ORDER
+
+
+def test_without_a_limit_nothing_ends_a_long_analysis_or_export(env, monkeypatch, capfd):
+    real, deadlines = ve._run_ghidra, []
+
+    def run(*a, hard_deadline=None, **k):
+        deadlines.append(hard_deadline)
+        return real(*a, hard_deadline=hard_deadline, **k)
+
+    monkeypatch.setattr(ve, "_run_ghidra", run)
+    ve.run(args(env, total_seconds=0, analysis_seconds=0))
+    assert deadlines == [None, None]
+    beats = [json.loads(line)["step"] for line in capfd.readouterr().err.splitlines()]
+    assert all(step["part_limit_seconds"] is None for step in beats if step)
+    manifest, _ = records(env.tmp / "export")
+    assert manifest["analysis"]["cut_by"] is None and manifest["identity"]["analysis_seconds"] == 0
+
+
+def test_an_analysis_cut_for_lack_of_memory_is_kept_and_told(env):
+    env.script.cut = "memory"
+    result = ve.run(args(env))
+    manifest, _ = records(env.tmp / "export")
+    assert manifest["analysis"]["cut_by"] == "memory" == manifest["runs"][0]["analysis"]["cut_by"]
+    assert manifest["analysis"]["timed_out"] and manifest["program"]["analysis_timed_out"] and result["analysis_timed_out"]
+    assert "almost no memory left" in ve.summary(result) and "--heap-mb" in ve.summary(result)
 
 
 @pytest.mark.parametrize("option,value", [
@@ -1120,9 +1146,9 @@ def test_a_person_gets_a_line_for_each_phase_and_a_table(env, monkeypatch, capfd
     assert {e["GHIDRA_HEADLESS_MAXMEM"] for e in env.environments} == {"6000M"}
     assert code == 0 and lines == [
         "Part 1 of 3. Ghidra analyzes sample with up to 6000 MiB of memory (--heap-mb). A large program can take hours or "
-        "days, and a stop or too little memory in this part loses its work. After 14 days (--analysis-timeout) the export goes on with what Ghidra has found by then.",
+        "days, and a stop in this part loses its work. There is no time limit.",
         "Part 2 of 3. Exporting. You can stop with Ctrl+C and go on later with the same command and --resume. "
-        "After 14 days (--timeout) it stops in the same way.",
+        "There is no time limit.",
         "Part 3 of 3. Checking every record."]
     manifest = json.loads((env.tmp / "export/manifest.json").read_bytes())
     rows = {line[:line.index("  ")]: line.split()[-3:] for line in out.splitlines()[2:] if "  " in line}
