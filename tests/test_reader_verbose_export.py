@@ -15,7 +15,6 @@ import os
 import re
 import shlex
 import shutil
-import re
 import signal
 import sys
 import time
@@ -1240,7 +1239,14 @@ def watched(monkeypatch, capfd, env, *more, name="export", terminal=True, term="
     monkeypatch.setattr("sys.argv", ["reader", "export-verbose", str(env.binary), "--output", str(env.tmp / name),
                                      "--scratch-dir", str(env.tmp / "scratch"), "--checkpoint-every", "2", *more])
     monkeypatch.setenv("HOME", "/")
-    code = cli.main()
+    # A finished run ignores stops until its process ends. Here the process goes on with other tests.
+    monkeypatch.setattr(ve, "SCREEN", None)
+    before = {number: signal.getsignal(number) for number in (signal.SIGINT, signal.SIGTERM)}
+    try:
+        code = cli.main()
+    finally:
+        for number, handler in before.items():
+            signal.signal(number, handler)
     out, err = capfd.readouterr()
     return code, out, err.splitlines()
 
