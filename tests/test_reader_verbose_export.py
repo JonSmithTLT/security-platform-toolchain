@@ -1044,7 +1044,9 @@ def test_a_stop_after_the_manifest_leaves_a_complete_export(env, monkeypatch):
     real = ve.shutil.rmtree
 
     def removed(path, *a, **k):
-        if (env.tmp / "export/manifest.json").exists():
+        # Only here. The run removes its scratch folder with the same function, when it no longer handles signals.
+        if Path(path).name == ve.PROJECT:
+            assert (env.tmp / "export/manifest.json").exists()
             os.kill(os.getpid(), signal.SIGTERM)
         return real(path, *a, **k)
 
