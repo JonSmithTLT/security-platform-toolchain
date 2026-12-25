@@ -264,12 +264,12 @@ class Dashboard:
             self.down_at = None
         elif self.down_at is None or fields.get("target_starts") != self.fields.get("target_starts"):
             self.down_at = now  # each start that failed since is a new target
-        self.fields, self.at = {**self.fields, **fields}, now
-        if self.fields.get("resumed"):
+        if fields.get("resumed", self.fields.get("resumed")):
             # An AFL++ process goes on with its own count of the earlier jobs.
             for worker in fields.get("workers", ()):
                 if "crash_count" in worker:
                     worker["crash_count"] = max(worker["crash_count"] - self.earlier.setdefault(worker["name"], worker["crash_count"]), 0)
+        self.fields, self.at = {**self.fields, **fields}, now
         if not self.counted():
             return
         if self.protocol:
@@ -333,6 +333,9 @@ class Dashboard:
         return f"{int(value):,}" if value is not None else "-"
 
     def speed(self) -> str:
+        workers = self.fields.get("workers", ())
+        if workers and all(worker.get("state") == "ended" for worker in workers):
+            return "0"  # the field has the last speed until one starts again
         value = self.fields.get("cases_per_second" if self.protocol else "execs_per_second")
         return qa_tools.rate_text(value) if value is not None else "-"
 
@@ -445,9 +448,10 @@ class Dashboard:
         machine = []
         if "cpu_percent" in self.fields:
             # The field itself is a share of all cores that the job may use, also of those that it leaves free.
-            used = [worker["cpu_percent"] for worker in self.fields.get("workers", ()) if "cpu_percent" in worker]
-            of = f"{len(self.fields.get('workers', ()))} core{'s' if len(self.fields.get('workers', ())) != 1 else ''}"
-            machine.append(("CPU", f"{sum(used) / 100:.1f} of {of}" if used else f"{self.fields['cpu_percent']:.0f}%", ""))
+            workers = self.fields.get("workers", ())
+            used = sum(worker.get("cpu_percent", 0) for worker in workers) / 100
+            of = f"{used:.1f} of {len(workers)} core{'s' if len(workers) != 1 else ''}"
+            machine.append(("CPU", of if workers else f"{self.fields['cpu_percent']:.0f}%", ""))
         if "memory_bytes" in self.fields:
             limit = f" of {gib(self.fields['memory_limit_bytes'])}" if self.fields.get("memory_limit_bytes") else ""
             machine.append(("Memory", f"{gib(self.fields['memory_bytes'])}{limit}", ""))
