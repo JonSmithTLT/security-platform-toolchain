@@ -762,7 +762,7 @@ class Progress:
 
 def campaign_progress(every: float = 0.0) -> Progress:
     """The dashboard if a person can see one, or else the table. every is for heartbeats that come no more often."""
-    if sys.stderr.isatty():
+    if sys.stderr is not None and sys.stderr.isatty():
         import live_screen  # only here, because it needs a terminal
 
         if live_screen.usable():
@@ -1383,7 +1383,11 @@ def print_result(report: dict[str, Any], summary: Path, log: str) -> None:
             return
         stream = sys.stdout
     else:
-        print(json.dumps(report), flush=True)
+        # What was said before comes first, as long as someone reads it.
+        end = time.monotonic() + 1
+        while screen is not None and screen.busy() and time.monotonic() < end:
+            time.sleep(0.01)
+        print(json.dumps(report) + "\n", end="", flush=True)  # in one piece: stderr can go to the same place
         give_screen()
         stream = sys.stderr
         time.sleep(STREAM_ORDER_SECONDS)

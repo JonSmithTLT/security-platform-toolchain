@@ -2192,6 +2192,22 @@ Path(sys.argv[2] + "/after").write_text("x")
 
 def test_a_job_without_stderr_says_nothing_on_stdout(tmp_path):
     run = subprocess.run(["bash", "-c", 'exec "$@" 2>&-', "-", sys.executable, "-c", "import sys; sys.path.insert(0, sys.argv[1]); import qa_tools; "
-                          "qa_tools.take_screen(); qa_tools.say('a line'); qa_tools.give_screen(); print('works')", str(ROOT / "commands")],
+                          "qa_tools.take_screen(); qa_tools.campaign_progress(); qa_tools.say('a line'); qa_tools.give_screen(); print('works')", str(ROOT / "commands")],
                          capture_output=True, text=True, timeout=60, check=False)
     assert (run.returncode, run.stdout) == (0, "works\n")
+
+
+def test_the_json_line_stays_whole_and_after_what_was_said():
+    """With 2>&1, a program finds the report in the one line that starts with a brace."""
+    script = """
+import sys; from pathlib import Path
+sys.path.insert(0, sys.argv[1]); import qa_tools
+qa_tools.take_screen()
+for number in range(200): qa_tools.say(f"line {number}")
+qa_tools.print_result({"status": "success", "long": "x" * 40000}, Path("/none"), "")
+"""
+    for _ in range(5):
+        run = subprocess.run([sys.executable, "-c", script, str(ROOT / "commands")], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                             timeout=60, check=True)
+        lines = run.stdout.splitlines()
+        assert lines[:-1] == [f"line {number}" for number in range(200)] and json.loads(lines[-1])["status"] == "success"
