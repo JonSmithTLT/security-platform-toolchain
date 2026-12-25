@@ -27,7 +27,9 @@ project pins.
 `g_stats.tcp.drop`, only its end (`tcp.drop`, `drop`), a whole global, or
 `struct tcp_pcb.state` for a field of every object of a type. A key from a
 counter dump works too, such as `RX.drops`, even if the field has another name.
-Capitals do not matter. A name of a whole structure or array covers everything
+If the code only has the key as a text, and it is
+not clear which value goes with it, `note` says where the text is and `similar`
+begins with what is read just before it. Capitals do not matter. A name of a whole structure or array covers everything
 in it, and a field also gets the lines that change all of its structure at
 once. If several fields fit, `status` is `ambiguous`, and
 each of the `candidates` works as the next `name`. A candidate such as
@@ -56,7 +58,18 @@ also has:
 `initializers` lists where the object itself gets its first value, and lines
 such as `.drops = 5` that give one to a field of this name. The last kind can
 belong to another type with the same field name.
-`paths` shows how calls lead to each function, product code before tests.
+`paths` shows how calls lead to each function, product code before tests. If not all
+fit, `complete` is `false`, and those from `main` come first, by different callers. A call with
+`if` is only in builds with that `#if` line, such as one from an optional web interface. If the repository
+has several programs, a path starts in one that the function is linked into. There is no build to ask, so this
+comes from which file defines what the others use, and it can be wrong. A path that would need a file of
+another program is left out, and then `complete` is `false`. One through files that no program is known to have,
+such as a plugin, comes last.
+
+**What was not counted.** The answer lists code that changes a counter. A case
+that should count but leaves earlier changes nothing, so no list shows it. Read
+`may_exit` at each site. Then ask with `function` for the functions in `paths` and for what
+calls them or is called by them, and look at each return before the count.
 
 **`at`: one line in full.** `trace --at src/tcp_in.c:432` lists every
 condition around the line. For each value in a condition it shows where the
@@ -108,7 +121,8 @@ lines) took 0.5 GB of memory, and Redis with its libraries (450,000 lines)
 took 1.7 GB. A large project can need several calls:
 on `TRACE_NOT_READY`, send the same call again and it goes on from there. The
 command line does this by itself, but reads the project again on every run.
-Set `path` to one directory only if the answer is `TRACE_LIMIT`, because uses
+`BUILD_CHANGED` means that `compile_commands.json` is another one than on the page before, so start
+again without the cursor. Set `path` to one directory only if the answer is `TRACE_LIMIT`, because uses
 outside that directory are then missing.
 
 ## Add a build if you have one

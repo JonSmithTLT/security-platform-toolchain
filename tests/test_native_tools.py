@@ -308,6 +308,12 @@ def test_a_folder_that_cannot_be_read_is_never_left_out_unseen(tmp_path, monkeyp
         log = io.StringIO()
         summary = native_tools.collect_gcov_coverage(tmp_path, tmp_path, tmp_path / "raw", log)
         assert summary["folders_not_read"] == 1 and f"cannot read {tmp_path / 'locked'}" in log.getvalue()
+        # A folder that can be listed and not entered is named too, also when it has only notes.
+        (tmp_path / "locked").chmod(0o700)
+        (tmp_path / "locked/a.gcno").write_bytes(b"oncgR58A")
+        (tmp_path / "locked").chmod(0o444)
+        summary = native_tools.collect_gcov_coverage(tmp_path, tmp_path, tmp_path / "raw", log)
+        assert (summary["folders_not_read"], summary["objects_never_run"]) == (1, 0)
         absolute = str(tmp_path / "locked/a.h")
         assert native_tools._find_covered_source(absolute, None, tmp_path / "a.gcda", tmp_path, 1) is None
     finally:
@@ -383,6 +389,7 @@ def test_collect_gcov_coverage_aggregates_and_writes_reports(tmp_path, monkeypat
         "files": 1,
         "sources_not_found": 0,
         "folders_not_read": 0,
+        "objects_never_run": 0,
     }
     cov_doc = json.loads((raw_dir / "coverage.json").read_text(encoding="utf-8"))
     assert cov_doc["files"][0]["path"] == "sum.c"
@@ -648,6 +655,8 @@ def test_unmeasured_notes_do_not_fail_a_single_compiler_build(tmp_path, monkeypa
     monkeypatch.setattr(native_tools.subprocess, "run", fake_run)
     summary = native_tools.collect_gcov_coverage(tmp_path, tmp_path, tmp_path / "raw", io.StringIO())
     assert summary["gcov_versions"] == ["8.5.0"] and summary["gcda_count"] == 2
+    assert summary["objects_never_run"] == 1
+    assert json.loads((tmp_path / "raw/coverage.json").read_text())["objects_never_run"] == ["never-run.gcno"]
     # Measured or not, a second compiler version in the same build can lose counts.
     (tmp_path / "new.gcno").write_bytes(b"oncg 26B")
     (tmp_path / "new.gcda").write_bytes(GCC16_GCDA)

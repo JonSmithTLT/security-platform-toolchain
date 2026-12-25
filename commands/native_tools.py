@@ -799,12 +799,12 @@ def collect_gcov_coverage(
     def cannot_read(error, folder=None):
         not_read[str(folder or error.filename)] = error.strerror
 
-    gcda_files = []
+    gcda_files, notes = [], []
     for path in _walk_files(search_root, cannot_read):
-        if path.suffix == ".gcda":
+        if path.suffix in (".gcda", ".gcno"):
             try:
                 if stat.S_ISREG(path.lstat().st_mode):
-                    gcda_files.append(path)
+                    (gcda_files if path.suffix == ".gcda" else notes).append(path)
             except OSError as error:  # Its folder can be listed but not entered.
                 cannot_read(error, path.parent)
     for folder, reason in not_read.items():
@@ -813,6 +813,16 @@ def collect_gcov_coverage(
         reason = f"; cannot read {min(not_read)}" if not_read else ""
         raise CoverageMissingError(
             f"no .gcda coverage measurements found; enable --coverage instrumentation{reason}")
+
+    # The compiler writes a note for each file that it instruments, and only a program that ran writes counts.
+    # An empty note, as of a precompiled header, and the notes of CMake's own compiler test say nothing.
+    measured = {path.with_suffix("") for path in gcda_files}
+    not_run = sorted(path.relative_to(search_root).as_posix().encode("utf-8", "replace").decode() for path in notes
+                     if path.with_suffix("") not in measured
+                     and not any(part.startswith("CompilerId") for part in path.parts)
+                     and os.access(path, os.R_OK) and _coverage_stamp(path))
+    if not_run:
+        print(f"compiled for coverage but never run, so not in the numbers: {', '.join(not_run)}", file=log, flush=True)
 
     print(f"--- gcov ({len(gcda_files)} .gcda files) ---", file=log, flush=True)
     if steps is not None:
@@ -912,6 +922,7 @@ def collect_gcov_coverage(
             "line_rate": round(total_hit / grand_total, 4),
         },
         "sources_not_found": sorted(not_found),
+        "objects_never_run": not_run,
         "files": file_records,
     }
     (raw_dir / "coverage.json").write_text(json.dumps(coverage_doc, indent=2) + "\n", encoding="utf-8")
@@ -928,6 +939,7 @@ def collect_gcov_coverage(
         "files": len(file_records),
         "sources_not_found": len(not_found),
         "folders_not_read": len(not_read),
+        "objects_never_run": len(not_run),
     }
 
 

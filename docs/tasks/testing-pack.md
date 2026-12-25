@@ -11,14 +11,26 @@ pack as free space, and access to Docker for your own user.
 ## Start here
 
 Work in the pack's folder. In WSL, copy it to your Linux home folder first,
-because files under `/mnt/c` are slow. Then run one command, as yourself:
+because files under `/mnt/c` are slow. First compare what this prints with the
+SHA-256 that you got separately from the pack. If it differs, run nothing from the pack:
+
+```bash
+sha256sum SHA256SUMS
+```
+
+The list covers the script too, so check that before you start it:
+
+```bash
+grep '  spt-pack.sh$' SHA256SUMS | sha256sum -c
+```
+
+Then run one command, as yourself:
 
 ```bash
 bash spt-pack.sh init
 ```
 
-It checks the files. Compare the first line that this prints with the SHA-256
-that you got separately from the pack. Then it checks this machine, asks what
+It checks all other files. Then it checks this machine, asks what
 you want to do, and shows the whole plan before it changes anything. It loads
 only the images for your choice, tries each one with a small example, and ends
 in your workspace, which shows how to start on your own work. If something is
@@ -32,6 +44,23 @@ load their images from it.
 `bash spt-pack.sh init --for build fuzz`. They are `build`, `fuzz`, `protocol`,
 `ghidra`, `search`, `scan`, `web` or `all`. For `search`, add `--projects` with the
 folder that contains your Git checkouts.
+
+## Move to a newer pack
+
+The setup does not upgrade in place. Move the old copies away first, with your
+own changes in them, and then run `init` in the new pack:
+
+```bash
+mv ~/spt ~/spt-old
+mv ~/spt-pack ~/spt-pack-old
+```
+
+If you scan images, also move `~/grype-db` away. Otherwise `init` keeps the
+vulnerability database of the old pack.
+
+If the new pack was made on the same day and from the same commit as the old
+one, nothing has to move, but run `bash spt-pack.sh load` first. Its images have
+the same versions, so `init` would keep the ones that are loaded.
 
 ## Load it
 

@@ -55,13 +55,14 @@ check_once() {
 
 # An archive can stay behind as a whole. One that is here in part is an error.
 check() {
-    local sum file archive problems=0
-    local -A here=() missing=()
+    local sum file archive problems=0 strays=0
+    local -A here=() missing=() known=()
     [[ -f $pack/SHA256SUMS ]] || fail "SHA256SUMS is missing."
     printf 'SHA-256 of SHA256SUMS, to compare with the one that the sender gave you:\n  %s\n' \
         "$(sha256sum < "$pack/SHA256SUMS" | cut -d' ' -f1)"
     while read -r sum file; do
         [[ $sum =~ ^[0-9a-f]{64}$ && $file != /* && $file != *..* ]] || fail "SHA256SUMS has a line that is not valid."
+        known[$file]=1
         archive=${file%%.tar.gz*}
         # The list of the files in this archive stays behind with it.
         [[ $file != data/FILES.sha256 ]] || archive=data/vulnerability-data
@@ -81,6 +82,14 @@ check() {
             problems=1
         fi
     done < "$pack/SHA256SUMS"
+    # A piece of an older pack would be unpacked together with the right ones.
+    for file in "$pack"/*/*.tar.gz*; do
+        file=${file#"$pack/"}
+        if [[ -f $pack/$file && ! ${known[$file]:-} ]]; then
+            echo "NOT OF THIS PACK  $file"
+            strays=1
+        fi
+    done
     for archive in "${!missing[@]}"; do
         if [[ ${here[$archive]:-} ]]; then
             echo "MISSING ${missing[$archive]}"
@@ -89,6 +98,7 @@ check() {
             echo "not here $archive"
         fi
     done
+    [[ $strays == 0 ]] || fail "Remove the files that are not of this pack. Then run this again."
     [[ $problems == 0 ]] || fail "Copy the files above again."
     mkdir -p "$HOME/.config/spt"
     identity >> "$HOME/.config/spt/checked-packs"

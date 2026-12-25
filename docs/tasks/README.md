@@ -14,7 +14,7 @@ guide. To run one of the images, start with
 | A program, or a Ghidra project | [Read it without a desktop](ghidra-local.md) or [from a Ghidra Server](ghidra-server.md) | [Export everything about it](ghidra-verbose-export.md) as text, or let [an agent research it](ghidra-research.md). |
 | An export of a program that you want to search | [Put it in the always-running search](program-search.md) | Agents and dashboards find its functions, strings, constants and types, together with your source and documents and the links between them, without Ghidra. |
 | A project that needs other limits, such as a week of fuzzing | [Keep its settings in one file](settings.md) | See and change every time limit and memory limit in one place. |
-| A web app | [Build it offline](frontend-build.md) | Check it in [Chromium and Firefox](frontend-browser-smoke.md). |
+| A web app | [Build it offline](frontend-build.md) | Check it in [Chromium and Firefox](../images/frontend-browser.md). |
 | Reports, folders or files to check, and no Docker | [File jobs](file-jobs.md) | [Check a job report](file-validation.md), [convert scanner reports](file-conversion.md), [compare paths](file-diff.md) or [verify copied files](file-inventory.md). |
 | `spt`, `catalog.json` and `parts/` | [Choose components](component-setup.md) | Review sizes and paths, install, and run the first check in the installed guide. |
 | A connected machine, and an offline one that must build `spt-search` | [Build it without a network](offline-search-image.md) | Run the file jobs and the search servers there. |

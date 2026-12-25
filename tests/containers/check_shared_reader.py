@@ -113,7 +113,9 @@ def every_tool(connect, repository, paths, revisions, binaries):
             result = client(tool, **arguments, offset=at, limit=20)
             called.add(tool)
             assert result["status"] == "ok" and result["page"]["offset"] == at, result
-            found, at = found + result["records"], result["page"]["next_offset"]
+            found, following = found + result["records"], result["page"]["next_offset"]
+            assert following is None or at < following == len(found), (tool, at, result["page"])
+            at = following
         same(len(found), result["page"]["total"])
         return found
 
