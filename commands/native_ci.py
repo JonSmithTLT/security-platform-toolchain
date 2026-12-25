@@ -19,6 +19,7 @@ if str(ROOT / "commands") not in sys.path:
     sys.path.insert(0, str(ROOT / "commands"))
 
 import native_tools  # noqa: E402
+import spt_settings  # noqa: E402
 
 WORKSPACE = Path("/workspace")
 RPM_LIST = ROOT / "native-rpms.txt"
@@ -30,9 +31,17 @@ BUILD_STOPPED = 78
 
 def add_analysis_timeout(parser):
     parser.add_argument(
-        "--analysis-timeout", type=int, default=0, metavar="SECONDS",
+        "--analysis-timeout", type=spt_settings.seconds, default=0, metavar="TIME",
         help="stop cppcheck, and clang-tidy, after this time each and keep what it found (default 0: no limit)",
     )
+    spt_settings.add_option(parser)
+    return spt_settings.Section("analysis", parser, ("analysis-timeout",))
+
+
+def _read(parser, tokens, mode, settings):
+    """The arguments, with the settings that the project has for its analysis."""
+    parser.set_defaults(mode=mode)
+    return spt_settings.parse(parser, tokens, {mode: settings} if settings else {}, folder=lambda _args: WORKSPACE, command="mode")
 
 
 class StopSignal:
@@ -65,6 +74,7 @@ def parse_args(argv):
             description=f"Run Rocky 8 Native {sub} workflow.",
             allow_abbrev=False,
         )
+        settings = None
         if sub == "analyze-source":
             parser.add_argument(
                 "--allow-missing-compile-commands",
@@ -76,7 +86,7 @@ def parse_args(argv):
                 default=native_tools.DEFAULT_CLANG_TIDY_CHECKS,
                 help="clang-tidy checks expression",
             )
-            add_analysis_timeout(parser)
+            settings = add_analysis_timeout(parser)
         elif sub == "collect-coverage":
             parser.add_argument(
                 "--coverage-root",
@@ -89,8 +99,7 @@ def parse_args(argv):
             parser.add_argument("--name", default="spt_harness", help="output fixture binary name")
             parser.add_argument("--from-workspace", action="store_true", help="replace harness.c from /workspace/harness.c")
             parser.add_argument("--smoke", action="store_true", help="execute built fixture once and require exit 0")
-        args = parser.parse_args(tokens[1:])
-        args.mode = sub
+        args = _read(parser, tokens[1:], sub, settings)
     else:
         parser = argparse.ArgumentParser(
             description="Build and test a clean, read-only /workspace with Ninja on Rocky 8.",
@@ -105,14 +114,13 @@ def parse_args(argv):
         parser.add_argument("--revision", help="source revision declared by the caller")
         parser.add_argument("--with-coverage", action="store_true", help="collect gcov/lcov coverage after CTest")
         parser.add_argument("--with-analysis", action="store_true", help="run cppcheck and clang-tidy after build")
-        add_analysis_timeout(parser)
+        settings = add_analysis_timeout(parser)
         # Every usage error also shows build mode: a command without "build --" in front looks like a preset.
         parser.usage = (parser.format_usage().removeprefix("usage: ").rstrip()
                         + "\n       native_ci.py build -- COMMAND ...  (run a command in your mounted project)")
         if tokens[:1] == ["build"] and len(tokens) > 1 and not tokens[1].startswith("-"):
             parser.error("to run a command, put -- after build, for example: build -- ./build.sh")
-        args = parser.parse_args(tokens)
-        args.mode = "preset"
+        args = _read(parser, tokens, "preset", settings)
         if args.expect_tests is not None and args.expect_tests < 1:
             parser.error("--expect-tests must be positive")
         for name in (args.preset, args.build_preset, args.test_preset):
@@ -549,6 +557,8 @@ def main(argv=None):
     if tokens[:2] == ["build", "--"]:
         return run_build(tokens[2:])
     args = parse_args(tokens)
+    if args.settings_note:
+        print(args.settings_note, file=sys.stderr, flush=True)
     os.umask(0o077)
     try:
         return run(args, Path(os.environ.get("ARTIFACTS_DIR", "/artifacts")).resolve())
