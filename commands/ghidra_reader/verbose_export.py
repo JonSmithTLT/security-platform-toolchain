@@ -41,7 +41,7 @@ from jsonschema import Draft7Validator
 from commands import spt_settings
 
 from . import config as server_config
-from . import cores, global_access, local_batch, local_mcp, local_project, pointer_access, profile, routes, runtime
+from . import cores, global_access, local_batch, local_mcp, local_project, pointer_access, profile, routes, runtime, trust
 from .research import escape
 
 
@@ -626,6 +626,8 @@ def _count(value) -> int | None:
 class Watch:
     """Knows how far this run is, and tells it: in heartbeat.json for programs, and in lines for a person."""
 
+    JUDGE_SECONDS = 3
+
     def __init__(self, output: Path | None, *, run_started: str = "", started: float = 0.0, limits: dict | None = None,
                  parts: int = 3):
         # Without an output directory there is no heartbeat.json.
@@ -637,6 +639,9 @@ class Watch:
         # Where the script of the launch at hand says which step it is at.
         self.live: Path | None = None
         self.phase, self.phase_began, self.step, self.step_began = None, 0.0, None, 0.0
+        # How far each part with functions is judged, and what was found.
+        self.judged: dict[Path, int] = {}
+        self.doubts = {"unusable": 0, "partial": 0}
         # When a count last changed, to notice a copy that stands still.
         self.moved, self.last = started, None
 
@@ -648,6 +653,9 @@ class Watch:
         """Write one heartbeat. `progress` and `step` replace what the script says."""
         if progress is None and self.output is not None and phase not in ("analysis", "copy"):
             progress = _read_json(self.counts / ".progress.json")
+            if isinstance(progress, dict):
+                # Not only at the end: that can be days away.
+                progress = {**progress, "untrusted_c": self.judge()}
         beat = {
             "format": HEARTBEAT_FORMAT,
             "phase": phase,
@@ -671,6 +679,19 @@ class Watch:
             with suppress(OSError):
                 os.write(2, canonical(beat) + b"\n")
         return beat
+
+    def judge(self) -> dict:
+        """Count the functions so far whose C can't be trusted. A look takes a few seconds at most, and the next one goes on."""
+        ends = time.monotonic() + self.JUDGE_SECONDS
+        with suppress(OSError, ValueError, KeyError, TypeError):
+            for path in sorted((self.counts / "records").glob("function-*.jsonl")):
+                with path.open("rb") as stream:
+                    stream.seek(self.judged.get(path, 0))
+                    while time.monotonic() < ends and (line := stream.readline()).endswith(b"\n"):
+                        self.judged[path] = self.judged.get(path, 0) + len(line)
+                        if found := untrusted(json.loads(line)):
+                            self.doubts["unusable" if found["grade"] == trust.UNUSABLE else "partial"] += 1
+        return dict(self.doubts)
 
     def _step(self, phase: str, progress, given: dict | None) -> dict | None:
         """What the run does now, in the same form for every phase."""
@@ -728,6 +749,8 @@ class Watch:
             for key, word in (("timed_out_this_run", "timed out"), ("errors_this_run", "failed")):
                 if progress.get(key):
                     parts.append(f"{progress[key]:,} {word} in this run")
+            if unusable := (progress.get("untrusted_c") or {}).get("unusable"):
+                parts.append(f"{unusable:,} without usable C")
             return ", ".join(parts)
         if name == "room" and detail:
             return (f"the disk with the Ghidra project is too full to save the analysis: that needs {shown(detail)}. "
@@ -782,6 +805,19 @@ def summary(result: dict) -> str:
         lines.append(f"Exported again: {again['items']:,}. Better now: {again['filled']:,}{late}.")
     if result["decompile_errors"]:
         lines.append(f"Functions without decompiled C: {result['decompile_errors']:,}. Their instructions are in the export.")
+    # Ghidra calls these a success, so nothing else tells about them.
+    if result["unusable_c"]:
+        names = [item for item in manifest["untrusted_c"] if item["grade"] == trust.UNUSABLE]
+        lines.append(f"Functions whose C can't be used: {result['unusable_c']:,}. Ghidra gave C for them that is blank or leaves "
+                     "out most of the code. Their instructions are in the export.")
+        lines += [f"  {shown(item['name'])}: {'; '.join(trust.REASONS.get(reason, reason) for reason in item['reasons'])}."
+                  for item in names[:5]]
+        if len(names) > 5:
+            lines.append(f"  And {len(names) - 5:,} more.")
+    if result["partial_c"]:
+        lines.append(f"Functions whose C leaves something out: {result['partial_c']:,}.")
+    if result["unusable_c"] or result["partial_c"]:
+        lines.append("untrusted_c in manifest.json lists all of them with the reasons.")
     if result["analysis_timed_out"]:
         if manifest["analysis"].get("cut_by") == "memory":
             lines.append("Ghidra's analysis was cut because Java had almost no memory left, so functions and types can be "
@@ -792,13 +828,16 @@ def summary(result: dict) -> str:
                          "For all of it, start a new export with a higher --analysis-timeout.")
     for failed in manifest["derived_errors"]:
         lines.append(f"Missing: {NAMES.get(failed['kind'], 'the functions that Ghidra leaves out')}, because that step failed.")
-    if result["fill_gaps"]:
-        from . import gaps
+    from . import gaps  # It uses this module.
 
+    if result["fill_gaps"]:
         command, note = gaps.command(output, result["fill_gaps"])
         lines += ["", "To export only what is missing again, with more time or memory, and put it into this export:", "",
                   *("  " + escape(line) for line in command), "", note,
                   "For this the analyzed program stays in project/. Delete that folder if you don't want it.", ""]
+    elif not gaps.listed(manifest) and (output / "project").exists():
+        lines.append("The analyzed program stays in project/, so that you can look at these functions in Ghidra: "
+                     "open project/spt-verbose.gpr. Another try gives the same C. Delete that folder if you don't need it.")
     elif (output / "project").exists():
         lines.append("Another try would not help: what is missing failed again with raised limits, or has had the most time and "
                      "memory there is. The analyzed program is still in project/. Delete that folder if you don't need it.")
@@ -845,6 +884,19 @@ def _helpers(width: int, size: int):
         return None
 
 
+def untrusted(record: dict) -> dict | None:
+    """What is wrong with the C of a function record, or None if nothing is. Ghidra itself reports no error for it."""
+    if record["status"] != "complete" or record["is_external"] or record["decompiled"]["c"] is None:
+        return None
+    try:
+        found = trust.check(record)
+    except Exception as failed:  # An export of days must not end on this. Say that nobody looked.
+        return {"grade": "unknown", "reasons": [type(failed).__name__], "lost": None}
+    if found is None or found.ok:
+        return None
+    return {"grade": found.grade, "reasons": list(found.reasons), "lost": found.lost}
+
+
 def _check_lines(kind: str, lines: list[bytes]) -> tuple[list[dict], str | None]:
     """The records of these lines, cut down to what finalize() needs, and what is wrong with the one after them, if any."""
     validator, good = _validator(RECORD_SCHEMA), []
@@ -865,6 +917,8 @@ def _check_lines(kind: str, lines: list[bytes]) -> tuple[list[dict], str | None]
                     if key in record}
             if undecompiled:
                 kept["undecompiled"] = record["decompiled"]["error"]
+            elif found := untrusted(record):
+                kept["untrusted"] = found
             kept["callers"] = bool(record.get("callers"))
             record = kept
         good.append(record)
@@ -904,7 +958,7 @@ def finalize(output: Path, *, expected: dict, options: dict, program: dict, beat
             "INVALID_CHECKPOINT", "the export is not complete")
     counts = {kind: {"total": data["totals"][kind], "complete": 0, "timed_out": 0, "error": 0}
               for kind in data["kinds"]}
-    timeouts, errors, undecompiled, seen = [], [], [], set()
+    timeouts, errors, undecompiled, doubtful, seen = [], [], [], [], set()
     used = {"global", "global_fields", "function", "data_type"}
     join = None
     # Without the data types, the rows have offsets and no names.
@@ -947,6 +1001,8 @@ def finalize(output: Path, *, expected: dict, options: dict, program: dict, beat
                 elif "undecompiled" in record:
                     # The rest of the record is good, so it stays complete, but list it.
                     undecompiled.append({"id": record["id"], "name": record["name"], "error": record["undecompiled"]})
+                elif "untrusted" in record:
+                    doubtful.append({"id": record["id"], "name": record["name"], **record["untrusted"]})
             require(wrong is None, "INVALID_EXPORT", wrong if wrong != "schema" else
                     f"record {number + 1} of {part['path']} does not match the record schema")
         require(checksum.hexdigest() == part["sha256"] and number == part["records"],
@@ -1014,6 +1070,7 @@ def finalize(output: Path, *, expected: dict, options: dict, program: dict, beat
         "timeouts": timeouts,
         "errors": errors,
         "decompile_errors": undecompiled,
+        "untrusted_c": doubtful,
         "parts": data["parts"],
         "derived": derived,
         "derived_errors": derived_errors,
@@ -1026,8 +1083,10 @@ def finalize(output: Path, *, expected: dict, options: dict, program: dict, beat
 
     encoded = json.dumps(manifest, sort_keys=True, indent=2, ensure_ascii=True).encode("ascii") + b"\n"
     _replace(output / "manifest.json", encoded)
-    # The saved analysis is only needed to resume, and to fill gaps. It can have taken days.
-    if not (timeouts or errors or undecompiled):
+    unusable = sum(item["grade"] == trust.UNUSABLE for item in doubtful)
+    # The saved analysis is only needed to resume, to fill gaps, and to look at what Ghidra did not understand. It can have
+    # taken days.
+    if not (timeouts or errors or undecompiled or unusable):
         with suppress(OSError):
             shutil.rmtree(output / PROJECT)
     return {
@@ -1038,6 +1097,8 @@ def finalize(output: Path, *, expected: dict, options: dict, program: dict, beat
         "timeouts": len(timeouts),
         "errors": len(errors),
         "decompile_errors": len(undecompiled),
+        "unusable_c": unusable,
+        "partial_c": len(doubtful) - unusable,
         "derived_errors": len(derived_errors),
         "analysis_timed_out": data["analysis"]["timed_out"],
         # What to give the reader to export only the missing items again, or null.

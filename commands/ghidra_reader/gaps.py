@@ -187,7 +187,7 @@ def _fill(args, output: Path, watch) -> dict:
     manifest = _read(output / "manifest.json")
     data = _checked(output, manifest)
     items = listed(manifest)
-    ve.require(items, "ALREADY_COMPLETE", "this export has no gaps to fill")
+    ve.require(items, "ALREADY_COMPLETE", "this export has no gaps that another try could fill")
     ve.require(ve._project_saved(output), "INVALID_CHECKPOINT",
                "the saved analysis is not in the export directory any more; start a new export")
     if ve.SCREEN is not None:

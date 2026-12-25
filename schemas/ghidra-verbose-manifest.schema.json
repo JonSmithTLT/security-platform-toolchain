@@ -109,6 +109,21 @@
         "properties": {"id": {"type": "string"}, "name": {"type": "string"}, "error": {"type": ["string", "null"]}}
       }
     },
+    "untrusted_c": {
+      "description": "Functions for which Ghidra gave C without an error, although it is blank or leaves something out. unusable: it says little or nothing about the function. partial: something is missing. unknown: the check itself failed. Exports from before this field have no list.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "name", "grade", "reasons", "lost"],
+        "properties": {
+          "id": {"type": "string"},
+          "name": {"type": "string"},
+          "grade": {"enum": ["unusable", "partial", "unknown"]},
+          "reasons": {"type": "array", "minItems": 1, "items": {"type": "string"}},
+          "lost": {"description": "The share of the instructions that the C leaves out, if known.", "type": ["number", "null"], "minimum": 0, "maximum": 1}
+        }
+      }
+    },
     "parts": {"type": "array", "items": {"$ref": "#/definitions/part"}},
     "derived": {
       "description": "Files that follow from the records. Empty if the export leaves out globals or functions.",

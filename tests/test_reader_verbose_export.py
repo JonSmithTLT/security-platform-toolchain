@@ -145,6 +145,7 @@ class FakeScript:
     def __init__(self, items):
         self.items = items
         self.undecompiled = set()
+        self.blank = set()
         self.slow = set()
         self.crash_after = None
         self.torn = False
@@ -276,6 +277,8 @@ class FakeScript:
                 if not parts or parts[-1]["kind"] != kind:
                     parts.append({"path": f"records/{kind}-00001.jsonl", "kind": kind, "records": 0, "bytes": 0})
                 row = record(kind, index)
+                if kind == "function" and index in self.blank:
+                    row["disassembly"] = [{**row["disassembly"][0], "address": f"{0x401000 + n:08x}"} for n in range(40)]
                 if kind == "function" and index in self.undecompiled:
                     row["decompiled"] = {"c": None, "signature": None, "error": "Low-level Error: bad data"}
                 if kind == "function" and index in self.slow:
@@ -2129,3 +2132,46 @@ def test_more_memory_is_offered_for_a_function_that_ran_out_of_it(tmp_path):
                 "runs": [{"options": {"function_seconds": 90.0}}],
                 "errors": [{"kind": "function", "id": "function:1", "type": "java.lang.OutOfMemoryError"}]}
     assert gaps.arguments(tmp_path, manifest)[-4:] == ["--function-timeout", "1m30s", "--heap-mb", "6000"]
+
+
+# ---- C that can't be trusted -----------------------------------------------------------------------
+
+
+def test_a_blank_function_is_no_success(env):
+    env.script.blank = {3}
+    result = ve.run(args(env))
+    root = env.tmp / "export"
+    manifest, _ = records(root)
+    assert manifest["untrusted_c"] == [{"id": "function:00000003", "name": "function_3", "grade": "unusable",
+                                        "reasons": ["blank"], "lost": 0.0}]
+    assert (result["unusable_c"], result["partial_c"], result["decompile_errors"]) == (1, 0, 0)
+    # Nothing else failed. Even so, the analysis stays, because somebody has to look at the function in Ghidra.
+    assert (root / "project").is_dir() and result["fill_gaps"] is None
+    text = ve.summary(result)
+    assert "can't be used: 1" in text and "function_3: the C is blank" in text and "Another try gives the same C" in text
+    env.script.blank = set()
+    clean = ve.run(args(env, "clean"))
+    assert clean["unusable_c"] == 0 and "can't be used" not in ve.summary(clean) and not (env.tmp / "clean/project").exists()
+
+
+def test_blank_functions_are_counted_while_the_export_runs(env):
+    env.script.blank = {1, 3}
+    ve.run(args(env))
+    watch = ve.Watch(env.tmp / "export")
+    (env.tmp / "export/.progress.json").write_text(json.dumps({
+        "kind": "function", "done": {"function": 7}, "totals": {"function": 9}, "current": None}))
+    with (env.tmp / "export/records/function-00001.jsonl").open("ab") as stream:
+        stream.write(b'{"half')
+    for _ in range(2):
+        beat = watch.beat("export")
+        assert beat["progress"]["untrusted_c"] == {"unusable": 2, "partial": 0}
+        assert beat["step"]["text"] == "7 of 9 functions (77%), 2 without usable C"
+
+
+def test_a_failure_of_the_judgement_does_not_end_the_export(env, monkeypatch):
+    def fails(_):
+        raise RecursionError
+
+    monkeypatch.setattr(ve.trust, "check", fails)
+    result = ve.run(args(env))
+    assert result["partial_c"] and records(env.tmp / "export")[0]["untrusted_c"][0]["reasons"] == ["RecursionError"]
