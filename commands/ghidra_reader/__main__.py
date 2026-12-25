@@ -57,7 +57,7 @@ def main():
                 result = runtime.doctor()
             elif args.task == "store-login":
                 try:
-                    config.store(sys.stdin.read(65536))
+                    config.store(sys.stdin.read(8 << 20))
                 except config.ReaderError as exc:
                     report(args, {"code": str(exc), "message": "The login was not stored, because it is not valid."})
                     return 1

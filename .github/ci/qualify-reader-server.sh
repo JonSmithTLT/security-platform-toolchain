@@ -111,6 +111,8 @@ check() {
 }
 
 echo "Storing a login that a person types and one from a folder"
+python3 -B "$root/tests/containers/check_ghidra_login.py" leftovers --image "$image" --name "$login" \
+    --network "$network" --ca "$work/settings/ca.crt"
 python3 -B "$root/tests/containers/check_ghidra_login.py" ask --image "$image" --name "$login" \
     --network "$network" --host "$server" --ca "$work/settings/ca.crt" --password "$initial"
 stored_reader=(docker run --rm -i "${limits[@]}" --user "$(id -u):60999" -v "$login:/run/spt:ro" -v "$work/out:/out:rw,z" "$image")

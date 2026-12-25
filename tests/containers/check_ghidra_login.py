@@ -44,6 +44,14 @@ def ask(args):
         answer("Certificate [", str(args.ca))
         answer("Password", password)
         if not number:
+            for name in ("environ", "mem"):
+                try:
+                    Path("/proc", str(pid), name).open("rb").close()
+                except PermissionError:
+                    continue
+                require(os.getuid() == 0, f"the {name} of the setup can be read while it has the password")
+            limit = next(row for row in Path("/proc", str(pid), "limits").read_text().splitlines() if "core file" in row)
+            require(limit.split()[4:6] == ["1", "1"], f"core dumps of the setup: {limit}")
             answer("Try again?", "y")
     try:
         while data := os.read(terminal, 4096):
@@ -57,6 +65,27 @@ def ask(args):
     left = subprocess.run(["docker", "volume", "ls", "--quiet", "--filter", f"name={args.name}"], capture_output=True, text=True)
     require(left.stdout.split() == [args.name], f"volumes left: {left.stdout}")
     print("The password was typed without being shown, a wrong one was refused, and the right one was stored")
+
+
+def leftovers(args):
+    """Close the terminal during a sign-in. The next run, or --remove, leaves nothing of it. An empty volume is no login."""
+    program = [sys.executable, "-B", str(ROOT / "mcp-servers/ghidra_login.py"), "--image", args.image, "--name", args.name]
+    found = ["docker", "volume", "ls", "--quiet", "--filter", f"name={args.name}"]
+    docker("volume", "create", args.name)
+    for number in (signal.SIGHUP, signal.SIGKILL):
+        process = subprocess.Popen([*program, "--network", args.network, "--from", str(args.ca.parent)],
+                                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        require("Signing in" in process.stdout.readline(), "no sign-in")
+        process.send_signal(number)
+        process.wait(60)
+        left = [name for name in docker(*found[1:]).split() if name != args.name]
+        require(len(left) == (number == signal.SIGKILL), f"volumes after {number.name}: {left}")
+    for container in docker("ps", "--quiet", "--filter", f"volume={left[0]}").split():
+        docker("rm", "--force", container)
+    refused = subprocess.run([*program, "--remove"], capture_output=True, text=True)
+    require(refused.returncode == 1 and "did not make" in refused.stderr, "it deleted a volume that is not its own")
+    require(docker(*found[1:]).split() == [args.name], "a trial is left")
+    print("A setup that was closed or killed left no password behind")
 
 
 def docker(*arguments):
@@ -100,10 +129,10 @@ def private(args):
 
 
 parser = argparse.ArgumentParser(description=__doc__)
-parser.add_argument("what", choices=("ask", "private"))
+parser.add_argument("what", choices=("ask", "leftovers", "private"))
 for option in ("--image", "--name", "--network", "--host", "--password", "--container"):
     parser.add_argument(option)
 parser.add_argument("--ca", type=Path)
 arguments = parser.parse_args()
 signal.alarm(900)
-(ask if arguments.what == "ask" else private)(arguments)
+{"ask": ask, "leftovers": leftovers, "private": private}[arguments.what](arguments)

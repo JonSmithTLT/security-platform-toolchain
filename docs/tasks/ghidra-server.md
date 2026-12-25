@@ -75,11 +75,16 @@ everyone else who can read the machine as root.
 | Another user of the machine, without Docker | No |
 | A program or AI agent that runs as you, without access to Docker | No. The reader runs with your user number but another group, so Linux does not let your other programs look into it. It also writes no core dumps |
 | Someone with a copy or a backup of your home folder | No |
-| Everyone who may use Docker on this machine, and root | **Yes.** Access to Docker is as good as root |
+| Everyone who may use Docker on this machine, and root | **Yes.** Access to Docker is as good as root. If you can run `docker` without `sudo`, so can every program of yours that is not kept from it, for example by a sandbox |
 | Someone with the disk, or a backup of the whole machine | **Yes**, unless the disk is encrypted |
 | Any program that runs as you, with rootless Docker or Podman | **Yes**, because their storage is yours |
 
-So use an account that may only read, and do not give an agent access to
+This is about the time after the setup. While you type the password, a
+program that runs as you could still catch it, for example by watching the
+terminal, or by changing SPT's files before you run them. So stop programs
+that you do not trust first.
+
+Use an account that may only read, and do not give an agent access to
 Docker. `docker volume prune --all` deletes the login when no container uses
 it. Then run the setup again. These options of `ghidra_login.py` help:
 

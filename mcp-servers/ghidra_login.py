@@ -2,12 +2,15 @@
 """Ask for the login of a Ghidra Server, check it there and keep it in Docker's own storage, out of your home folder."""
 
 import argparse
+import contextlib
+import ctypes
 import getpass
 import hashlib
 import json
 import os
 import re
 import shlex
+import signal
 import socket
 import ssl
 import subprocess
@@ -19,6 +22,7 @@ from pathlib import Path
 IMAGE = "registry.internal/security-platform/spt-ghidra-reader:latest"
 # The group that may read the stored login. commands/ghidra_reader/config.py says why it is this one.
 GROUP = 60999
+LABEL = "spt.ghidra-login"
 FILES = ("server.json", "password", "ca.crt")
 LIMITS = ["--rm", "--interactive", "--pull=never", "--log-driver=none", "--read-only", "--cap-drop=ALL",
           "--security-opt=no-new-privileges", "--tmpfs=/tmp:rw,exec,nosuid,nodev,size=1g"]
@@ -57,8 +61,52 @@ def docker(*arguments, **options):
     return subprocess.run(["docker", *map(str, arguments)], capture_output=True, text=True, **options)
 
 
+def protect():
+    """Keep your other programs out of this one while it has the password, and end cleanly when the terminal closes."""
+    def stop(*_):
+        raise KeyboardInterrupt
+
+    if os.name != "posix":
+        return
+    import resource
+    # The limit 1 also stops a dump that the kernel hands to a program, which 0 does not. Docker's client inherits it.
+    limit = 1 if resource.getrlimit(resource.RLIMIT_CORE)[1] else 0
+    resource.setrlimit(resource.RLIMIT_CORE, (limit, limit))
+    with contextlib.suppress(OSError, AttributeError):
+        ctypes.CDLL(None).prctl(4, 0, 0, 0, 0)   # PR_SET_DUMPABLE: no other program of this user may read its memory.
+    for number in (signal.SIGHUP, signal.SIGTERM):
+        signal.signal(number, stop)
+
+
+def label(volume):
+    """The label of a volume that this program made: its name, or for a trial the name that it is for. None without one."""
+    done = docker("volume", "inspect", "--format", f'{{{{index .Labels "{LABEL}"}}}}', volume)
+    return done.stdout.strip() or None if done.returncode == 0 else None
+
+
 def stored(volume):
-    return docker("volume", "inspect", volume).returncode == 0
+    return label(volume) is not None
+
+
+def make(image, volume, owner):
+    """Make the volume. Docker makes an empty one by itself when a reader is started before there is a login."""
+    if docker("volume", "inspect", volume).returncode == 0:
+        inside = docker("run", *LIMITS, "--network=none", "--user=0:0", "--volume", f"{volume}:/run/spt:ro",
+                        "--entrypoint=/bin/ls", image, "-A", "/run/spt")
+        if inside.returncode or inside.stdout.strip():
+            raise Failure(f"The Docker volume {volume} has other data. Choose another name with --name.")
+        if docker("volume", "rm", volume).returncode:
+            raise Failure(f"The empty Docker volume {volume} is in use. Stop the container that uses it, then run this again.")
+    if docker("volume", "create", "--label", f"{LABEL}={owner}", volume).returncode:
+        raise Failure("Docker could not make the storage for the login.")
+
+
+def clean(volume):
+    """Delete what a run that was killed left behind."""
+    found = docker("volume", "ls", "--quiet", "--filter", f"label={LABEL}={volume}").stdout.split()
+    for name in found:
+        if name != volume:
+            docker("volume", "rm", name)
 
 
 def from_folder(folder):
@@ -75,11 +123,11 @@ def from_folder(folder):
         raise Failure(f"A file in {folder} is not UTF-8 text.") from None
 
 
-def keep(image, volume, login):
+def keep(image, volume, login, owner=None):
     """Store a login. It goes through standard input, so that no command line, variable, file or log has it."""
     new = not stored(volume)
-    if docker("volume", "create", volume).returncode:
-        raise Failure("Docker could not make the storage for the login.")
+    if new:
+        make(image, volume, owner or volume)
     done = docker("run", *LIMITS, "--network=none", f"--user=0:{GROUP}", "--volume", f"{volume}:/run/spt", image,
                   "store-login", input=json.dumps(login))
     if done.returncode:
@@ -118,8 +166,9 @@ def check_and_keep(image, volume, login, user, network, unchecked):
 
     Return the repositories, or None when the server cannot be reached and unchecked() says to keep the login anyway."""
     trial = f"{volume}-new-{uuid.uuid4().hex[:8]}"
+    clean(volume)
     try:
-        keep(image, trial, login)
+        keep(image, trial, login, volume)
         print("Signing in to the Ghidra Server. This starts Ghidra and can take half a minute ...", flush=True)
         found = sign_in(image, trial, user, network)
     except Refused as exc:
@@ -228,6 +277,7 @@ def ask_until_it_works(image, volume, user, network="bridge"):
                 return False
             continue
         report(found)
+        restart(volume)
         return True
 
 
@@ -247,6 +297,7 @@ def take_over(folder, image, volume, user, network="bridge"):
     login = from_folder(folder)
     found = check_and_keep(image, volume, login, user, network, lambda: True)
     report(found)
+    restart(volume)
     path = folder / "password"
     exposed = path.stat().st_mode & 0o077 and folder.stat().st_mode & 0o077
     print(f"{path} still has the password as plain text. SPT does not need this file any more.")
@@ -284,12 +335,16 @@ def main(argv=None):
     parser.add_argument("--network", default="bridge", help="Docker network to sign in from, default: %(default)s")
     parser.add_argument("--remove", action="store_true", help="delete the stored login")
     args = parser.parse_args(argv)
+    protect()
     try:
         if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}", args.name):
             raise Failure("The name can have letters, digits, dots, dashes and underscores.")
         if docker("info").returncode:
             raise Failure("Docker does not answer. Start Docker, or ask for access to it, then run this again.")
         if args.remove:
+            clean(args.name)
+            if docker("volume", "inspect", args.name).returncode == 0 and not stored(args.name):
+                raise Failure(f"SPT did not make the Docker volume {args.name}, so it was not deleted.")
             if stored(args.name) and docker("volume", "rm", args.name).returncode:
                 raise Failure("A server or an export still uses the login. Stop it, then run this again.")
             print("No login is stored now.")
@@ -303,12 +358,11 @@ def main(argv=None):
         elif not ask_until_it_works(args.image, args.name, owner(), args.network):
             print("Nothing was changed.")
             return 1
-        restart(args.name)
     except (Failure, OSError) as exc:
         print(f"Stopped: {exc}", file=sys.stderr)
         return 1
     except (EOFError, KeyboardInterrupt):
-        print("\nStopped. Nothing was changed.", file=sys.stderr)
+        print("\nStopped.", file=sys.stderr)
         return 1
     return 0
 

@@ -42,6 +42,7 @@ def test_the_password_goes_only_through_standard_input(monkeypatch):
         return subprocess.CompletedProcess(command, 0, "", "")
 
     monkeypatch.setattr(login.subprocess, "run", run)
+    monkeypatch.setattr(login, "stored", lambda volume: True)
     login.keep("image", "volume", {"server.json": "{}", "password": PASSWORD, "ca.crt": None})
     assert not any(PASSWORD in part for command, _ in calls for part in command)
     assert [json.loads(text)["password"] for _, text in calls if text] == [PASSWORD]
@@ -58,8 +59,9 @@ def test_only_a_login_that_works_replaces_the_stored_one(monkeypatch, code, keep
             raise login.Refused(code)
         return ["Weather"]
 
-    monkeypatch.setattr(login, "keep", lambda image, volume, data: places.append(volume))
+    monkeypatch.setattr(login, "keep", lambda image, volume, data, *_: places.append(volume))
     monkeypatch.setattr(login, "sign_in", sign_in)
+    monkeypatch.setattr(login, "clean", lambda volume: None)
     monkeypatch.setattr(login, "docker", lambda *arguments, **_: removed.append(arguments))
     try:
         found = login.check_and_keep("image", "volume", {}, 1, "bridge", lambda: keep)

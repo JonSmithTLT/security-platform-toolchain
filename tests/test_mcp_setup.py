@@ -97,7 +97,8 @@ def test_the_ghidra_server_is_set_up_only_when_asked_for(home, tmp_path, monkeyp
 def test_the_ghidra_login_is_stored_once_and_asked_for_only_in_a_terminal(home, tmp_path, monkeypatch, capsys):
     login, calls = setup.ghidra_login, []
     monkeypatch.setattr(login, "storage", lambda: "spt-ghidra-1234")
-    monkeypatch.setattr(login, "stored", lambda volume: "stored" in calls)
+    monkeypatch.setattr(login, "before", lambda *_: "stored" in calls)
+    monkeypatch.setattr(login, "protect", lambda: None)
     monkeypatch.setattr(login, "take_over", lambda folder, *rest: calls.append((folder, *rest)))
     monkeypatch.setattr(login, "ask_until_it_works", lambda *_: "stored" in calls)
     monkeypatch.setattr(setup.subprocess, "run", lambda command, **_: subprocess.CompletedProcess(command, 0, ""))

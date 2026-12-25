@@ -68,15 +68,17 @@ def ghidra_storage(args):
     args.ghidra is True to use the stored login, or to ask for one, and a folder to take the login from there."""
     if not args.ghidra_image:
         raise Failure("Give the image of the Ghidra reader with --ghidra-image.")
-    volume, user = ghidra_login.storage(), owner()[0]
-    if args.ghidra is True and ghidra_login.stored(volume):
-        return volume
-    if args.ghidra is True and not sys.stdin.isatty():
-        raise Failure("SPT has no login for your Ghidra Server yet, and asks for the password in a terminal. Run this there: "
-                      f"python3.12 {HERE / 'ghidra_login.py'} --image {args.ghidra_image}")
     if subprocess.run(["docker", "image", "inspect", args.ghidra_image], capture_output=True).returncode:
         raise Failure(f"There is no image {args.ghidra_image} on this machine. Build it, load it from a bundle, or name the one "
                       "that you have with --ghidra-image.")
+    volume, user = ghidra_login.storage(), owner()[0]
+    if args.ghidra is True:
+        if ghidra_login.before(args.ghidra_image, volume):
+            return volume
+        if not sys.stdin.isatty():
+            raise Failure("SPT has no login for your Ghidra Server yet, and asks for the password in a terminal. Run this there: "
+                          f"python3.12 {HERE / 'ghidra_login.py'} --image {args.ghidra_image}")
+    ghidra_login.protect()
     if args.ghidra is not True:
         ghidra_login.take_over(Path(args.ghidra).expanduser().resolve(), args.ghidra_image, volume, user)
     elif not ghidra_login.ask_until_it_works(args.ghidra_image, volume, user):
