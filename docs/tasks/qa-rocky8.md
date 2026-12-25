@@ -125,7 +125,7 @@ At the end the job prints its summary, which is also in `reports/` below its res
 
 That command has the folders, the package or target and its arguments filled in. A container can't always see which folder of the host is mounted in it, for example when the folder is on another disk than Docker's own files. The command then has names such as `FOLDER_AT_WORKSPACE`, and a line under it says what to put there. The name of the image is always SPT's own: if yours has another name, change it. `qa_protocol_target.py` does not print the values that `-e` sets for your program, because they can be passwords.
 
-A program can read `job-report.json` from stdout, as one line. If stdout is no terminal, the job prints that line there, and then the summary on stderr. With `docker run -t`, or when `qa_protocol_target.py` runs in a terminal, there is only the summary. `job-report.json` is written in both cases.
+A program can read `job-report.json` from stdout, as one line. If stdout is no terminal, the job prints that line there, and then the summary on stderr. With `docker run -t`, or when `qa_protocol_target.py` runs in a terminal, there is only the result for you: the outcome in a band, what went wrong and where, the most telling numbers, and the command that replays it. The whole summary is in its file. A terminal without colors, such as `TERM=dumb`, gets the summary itself. `job-report.json` is written in both cases.
 
 The summary of a campaign does not repeat what an engine can never tell:
 

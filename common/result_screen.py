@@ -45,6 +45,8 @@ class Terminal:
         return getattr(sys.stderr, name)
 
     def start(self):
+        if self.thread is not None:  # The job has done it already.
+            return
         try:
             place = sys.stderr.fileno()
         except (OSError, ValueError, AttributeError):  # the last one: there is no stderr

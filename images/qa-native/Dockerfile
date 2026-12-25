@@ -16,7 +16,7 @@ FROM scratch AS aflpp-source
 # Application files, with modes normalized once (minimal Rocky 8.10 omits findutils).
 FROM docker.io/library/rockylinux:8.10@sha256:bb506c7fb739275cb4af329f8ff21c558af43b4398bf1bb3d93ae417dac92732 AS app
 COPY common/emit-artifact-manifest.py common/result_screen.py common/terminal_ui.py /opt/spt/common/
-COPY commands/cores.py commands/crash_report.py commands/engine_options.py commands/fuzz_cores.py commands/fuzz_package.py commands/live_screen.py commands/qa_native.py commands/qa_tools.py commands/replay_command.py commands/spt_settings.py /opt/spt/commands/
+COPY commands/cores.py commands/crash_report.py commands/engine_options.py commands/fuzz_cores.py commands/fuzz_package.py commands/live_screen.py commands/qa_native.py commands/qa_result.py commands/qa_tools.py commands/replay_command.py commands/spt_settings.py /opt/spt/commands/
 COPY commands/file_jobs/workers/result-normalizers.py /opt/spt/commands/file_jobs/workers/
 COPY examples/qa/native/ /opt/spt/examples/qa/native/
 RUN /usr/libexec/platform-python -c 'import os, pathlib; r = pathlib.Path("/opt/spt"); os.chmod(r, 0o755); [os.chmod(p, 0o755 if p.is_dir() else 0o644) for p in r.rglob("*") if not p.is_symlink()]'
