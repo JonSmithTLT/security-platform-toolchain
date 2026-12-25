@@ -18,6 +18,7 @@ Open `spt.toml` there and remove the `#` in front of a setting to change it:
 ```toml
 [fuzz]
 timeout = "3d"
+cores = "all"
 
 [ghidra-export]
 analysis-timeout = "30d"
@@ -29,6 +30,7 @@ otherwise lists what the file changes:
 
 ```text
   [fuzz] timeout = "3d"
+  [fuzz] cores = "all"
   [ghidra-export] analysis-timeout = "30d"
   [ghidra-export] heap-mb = 16000
 ```
@@ -36,7 +38,7 @@ otherwise lists what the file changes:
 Then start jobs as before. A job says what it took from the file:
 
 ```text
-Settings from /workspace/spt.toml: timeout 3d.
+Settings from /workspace/spt.toml: timeout 3d, cores all.
 ```
 
 ## What wins
@@ -52,7 +54,7 @@ does not start if the file has a mistake.
 
 Write `90s`, `15m`, `12h`, `3d` or `1d12h`. A plain number is seconds. For
 fuzzing and code analysis, 0 means no limit, and that is the default. A Ghidra
-export has a limit of 14 days, which you can raise to 365.
+export has none either, unless you set one.
 
 ## What is in the file
 

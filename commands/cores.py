@@ -90,3 +90,14 @@ def memory() -> dict[str, int]:
     if free or total:
         state["free"] = free
     return state
+
+
+def killed_for_memory() -> int | None:
+    """How many programs of this container the kernel ended because memory ran out."""
+    for folder in _cgroup_folders("memory"):
+        for name in ("memory.events", "memory.oom_control"):
+            with contextlib.suppress(OSError, ValueError):
+                found = re.search(r"^oom_kill ([0-9]+)$", (folder / name).read_text(encoding="ascii"), re.MULTILINE)
+                if found:
+                    return int(found[1])
+    return None
