@@ -150,12 +150,28 @@ def test_the_end_of_the_fuzzer_is_no_fault(clock):
 
 
 def test_problems_of_the_job_before_are_not_new(clock):
-    old = {"check": "no reply", "message": "", "field": "", "times": 1}
-    beat = {**BOOFUZZ, "resumed": True, "problem_count": 1, "problems": [old]}
+    old = {"check": "no reply", "message": "", "field": "", "times": 1, "known": True}
+    beat = {**BOOFUZZ, "resumed": True, "failure_count": 1, "problem_count": 1, "problems": [old]}
     made = board(beat)
-    assert made.events == [] and made.status()[1] == "RUNNING"
-    made.update({**beat, "failure_count": 1, "problem_count": 2, "problems": [old, {**old, "check": "died"}]})
-    assert [event[2] for event in made.events] == ["New problem: died"]
+    assert made.events[0][1:] == ("warn", "Known from an earlier job: no reply") and made.status()[1] == "RUNNING"
+    made.update({**beat, "failure_count": 2, "problem_count": 2, "problems": [old, {**old, "check": "died", "known": False}]})
+    assert made.events[-1][2] == "New problem: died" and made.status()[1] == "NEW PROBLEM"
+
+
+def test_a_heartbeat_can_say_that_the_job_saves(clock):
+    assert board({**BOOFUZZ, "target_state": "exited", "saving": True}).status()[1] == "ENDED"
+
+
+def test_each_new_target_gets_its_time(clock):
+    made = board(BOOFUZZ)
+    for start in range(1, 6):
+        made.update({**BOOFUZZ, "test_case_count": 480 + start, "target_state": "exited", "target_starts": start})
+        clock[0] += 5
+        assert made.status()[1] == "RUNNING"
+    rare = live_screen.Dashboard("app", "boofuzz", None, True, every=30.0)
+    rare.update({**BOOFUZZ, "target_state": "exited", "target_starts": 1})
+    clock[0] += 30
+    assert rare.status()[1] == "RUNNING"
 
 
 def test_new_finds_are_told_once_and_those_of_an_earlier_job_are_not_new(clock):
@@ -363,7 +379,7 @@ def test_a_terminal_without_a_size_gets_the_table(tmp_path):
     assert "live False" in shown and "\x1b" not in shown
 
 
-def test_ctrl_z_does_nothing_and_a_job_sent_to_the_background_goes_on(tmp_path):
+def test_a_job_sent_to_the_background_goes_on(tmp_path):
     script = RUN + '''
 print("\\x1b]0;ready\\x07", end="", file=sys.stderr, flush=True)
 time.sleep(1)
@@ -383,8 +399,82 @@ os.kill(shell, signal.SIGKILL)
 os.write(2, b"END")
 os._exit(0)
 '''
-    shown, _ = in_terminal(script, str(tmp_path), typed=b"\x1a", after="ready")
+    shown, _ = in_terminal(script, str(tmp_path), after="ready")
     assert "STARTING" in shown and shown.partition("SHELL")[2] == "\x1b[?25h\x1b[?1049lEND"
+
+
+def test_the_shell_gets_the_terminal_from_a_job_that_was_sent_to_the_background_early(tmp_path):
+    script = RUN.replace('progress.about(', '''
+shell = os.fork()
+if not shell:
+    time.sleep(60)
+    os._exit(0)
+os.setpgid(shell, shell)
+signal.pthread_sigmask(signal.SIG_BLOCK, [signal.SIGTTOU])
+os.tcsetpgrp(2, shell)
+progress.about(''', 1) + '''
+beats.emit(state="running", elapsed_seconds=5.0, exec_count=1000)
+beats.emit(state="completed", elapsed_seconds=6.0)
+os.kill(shell, signal.SIGKILL)
+'''
+    shown, _ = in_terminal(script, str(tmp_path))
+    assert "live True" in shown and "\x1b" not in shown and re.search(r"0:05 of 1:00 +1,000 ", shown)
+
+
+def test_what_is_drawn_is_the_picture(monkeypatch, clock):
+    """With colors, after a resize, and after a pause in which something else wrote there."""
+    sent, size = [], [130, 42]
+    made = live_screen.LiveProgress()
+    made.board = board({**BOOFUZZ, "failure_count": 1})
+    monkeypatch.setattr(made, "_write", sent.append)
+    monkeypatch.setattr(live_screen.terminal_ui, "size", lambda *_: live_screen.os.terminal_size(size))
+    monkeypatch.setattr(live_screen.terminal_ui, "paint", lambda text, *roles, stream=None: f"\x1b[1m{text}\x1b[0m")
+    monkeypatch.setattr(type(made.board), "lines", lambda self, *_, real=live_screen.Dashboard.lines: self.__dict__.setdefault(
+        "drawn", []).append(real(self, *_)) or self.drawn[-1])
+
+    def right():
+        want = "\n".join("".join(part for part, _ in line).rstrip() for line in made.board.drawn[-1])
+        return screen("".join(sent)).rstrip("\n") == want.rstrip("\n")
+
+    for step, new_size in enumerate([(130, 42)] * 5 + [(60, 20), (60, 20), (130, 42), (130, 42)]):
+        size[:] = new_size
+        made._draw()
+        assert right() and ("\x1b[2J" in sent[-1]) == (step in (0, 5, 7)) and len(sent[-1]) < (700 if step not in (0, 5, 7) else 20000)
+        clock[0] += 0.25
+    sent.append("\x1b[9;9Hsomething else")
+    assert not right()
+    clock[0] += 3
+    made._draw()
+    assert right()
+    made.board.new_at = clock[0]  # another color, and the same words elsewhere
+    old, made.cells = made.cells, [[(letter, "") for letter, _ in line] for line in made.cells]
+    made._draw()
+    assert len(sent[-1]) > 2000 and old != []
+
+
+def test_ctrl_z_does_not_stop_a_job_with_a_dashboard(tmp_path):
+    # Only a job of a shell can be stopped.
+    script = '''
+import os, signal, sys
+signal.signal(signal.SIGTTOU, signal.SIG_IGN)
+job = os.fork()
+if job:
+    os.setpgid(job, job)
+    os.tcsetpgrp(0, job)
+    _, status = os.waitpid(job, os.WUNTRACED)
+    if os.WIFSTOPPED(status):
+        os.kill(job, signal.SIGKILL)
+    os.tcsetpgrp(0, os.getpgrp())
+    print("stopped" if os.WIFSTOPPED(status) else "ended")
+    sys.exit()
+os.setpgid(0, 0)
+''' + RUN + '''
+print("\\x1b]0;ready\\x07", end="", file=sys.stderr, flush=True)
+time.sleep(1.5)
+beats.emit(state="completed", elapsed_seconds=2.0)
+'''
+    shown, same = in_terminal(script, str(tmp_path), typed=b"\x1a", after="ready")
+    assert same and shown.endswith("ended\r\n")
 
 
 def test_a_fault_of_the_dashboard_leaves_the_table(tmp_path):
@@ -392,13 +482,14 @@ def test_a_fault_of_the_dashboard_leaves_the_table(tmp_path):
 time.sleep(0.4)
 qa_tools.dashboard.board.lines = None
 time.sleep(0.6)
+print("echo", bool(__import__("termios").tcgetattr(2)[3] & 8), file=sys.stderr)
 beats.emit(state="running", elapsed_seconds=5.0, exec_count=1000)
 beats.emit(state="completed", elapsed_seconds=6.0)
 qa_tools.say("The summary")
 '''
     shown, same = in_terminal(script, str(tmp_path))
     after = shown.partition("\x1b[?1049l")[2]
-    assert same and "TypeError" in after and re.search(r"0:05 of 1:00 +1,000 ", after) and "The summary" in after
+    assert same and "TypeError" in after and "echo True" in after and re.search(r"0:05 of 1:00 +1,000 ", after) and "The summary" in after
 
 
 def test_without_a_terminal_there_is_only_the_table(capfd):

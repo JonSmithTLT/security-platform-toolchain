@@ -1884,6 +1884,8 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
             before = [(0.0, 0)]  # the times and the cases of the last lines
             warned = False
 
+            last_beat: dict[str, Any] = {}
+
             def _proto_hb(elapsed: float) -> None:
                 nonlocal warned
                 c_count, f_count = 0, 0
@@ -1919,6 +1921,7 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
                     extra["cases_per_second"] = round((c_count - before[0][1]) / (elapsed - before[0][0]), 1)
                 before.append((elapsed, c_count))
                 extra.update(container.progress() if container is not None else {})
+                last_beat.update(cases=c_count, failures=f_count, **extra)
                 hb.emit("running", cases=c_count, failures=f_count, **extra)
 
             if already_exhausted:
@@ -1980,6 +1983,7 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
                     pass_fds=(state.lock_fd,) if state.lock_fd is not None else (),
                 )
                 heartbeat.progress.saving()
+                hb.emit("running", **last_beat, saving=True)
                 qa_tools.echo_bounded(boofuzz_log, log_stream)
                 if container is not None:
                     last_end = container.stop()

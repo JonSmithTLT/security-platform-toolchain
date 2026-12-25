@@ -530,3 +530,14 @@ def test_a_carried_finding_names_the_database_of_the_job_that_found_it(monkeypat
     assert len(own) == len(carried) == 2
     assert not any("that job's raw/" in finding["message"] for finding in own)
     assert all("that job's raw/boofuzz-results/run-boofuzz.db" in finding["message"] for finding in carried)
+
+
+def test_the_newest_problems_say_what_an_earlier_job_found():
+    first = qpf.FailureGroups("kv", ("no reply",))
+    first.add("no reply", 1, 1, "[get]:[get.key:1]")
+    key = first.export()["groups"][0]["key"]
+    later = qpf.FailureGroups("kv", ("no reply",), [key])
+    later.add("no reply", 2, 2, "[get]:[get.key:2]")
+    later.add("no reply", 3, 3, "[get]:[get.size:2]")
+    assert [(problem["field"], problem["known"]) for problem in later.newest(10)] == [("get.key", True), ("get.size", False)]
+    assert [problem["field"] for problem in later.newest(1)] == ["get.size"]

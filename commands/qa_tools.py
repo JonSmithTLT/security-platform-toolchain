@@ -709,7 +709,8 @@ class HeartbeatWriter:
     """Best-effort JSONL heartbeat: a failed write is logged once and disables
     further heartbeats instead of aborting the supervised campaign.
 
-    latest, if given, is a file that always holds only the last heartbeat, for a program that watches the job.
+    latest, if given, is a file that always holds only the last heartbeat, for a program that watches the job. Each
+    heartbeat tries again to write it.
     progress, if given, shows the same facts to a person, with or without these files."""
 
     def __init__(
@@ -722,6 +723,7 @@ class HeartbeatWriter:
         self.log_stream = log_stream
         self.progress = progress
         self.error = ""
+        self.latest_failed = False  # the last time
         self.interval = 0.0
         self.written_at, self.written_state = 0.0, None  # for a dashboard
 
@@ -766,10 +768,15 @@ class HeartbeatWriter:
         if self.latest is not None and (self.path is None or os.path.realpath(self.path) != os.path.realpath(self.latest)):
             try:
                 write_json_atomic(self.latest, payload)
+                news = f"{HEARTBEAT_NAME} is written again" if self.latest_failed else ""
+                self.latest_failed = False
             except (QAToolError, OSError) as exc:
-                self.latest = None
-                if self.log_stream is not None:
-                    print(f"{HEARTBEAT_NAME} stopped after a failure ({exc})", file=self.log_stream, flush=True)
+                # The next one can work: a disk can be full for a moment, in a campaign of days.
+                news = "" if self.latest_failed else f"{HEARTBEAT_NAME} could not be written ({exc}). The job goes on trying"
+                self.latest_failed = True
+            if news and self.log_stream is not None:
+                with contextlib.suppress(OSError):  # the log can be on the same disk
+                    print(news, file=self.log_stream, flush=True)
         if self.path is None or self.error:
             return
         try:

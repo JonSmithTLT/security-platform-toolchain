@@ -294,6 +294,7 @@ class FailureGroups:
         self._protocol = protocol
         self._literals = literals
         self._known = frozenset(known)
+        self._earlier = set(self._known)  # what earlier jobs found, for whoever watches this one
         # By fingerprint, so that groups read back from the campaign state continue with the same keys.
         self._groups: dict[str, dict[str, Any]] = {}
         self._case: Any = None
@@ -311,6 +312,7 @@ class FailureGroups:
     def restore(self, exported: dict[str, Any], case: Any = None, case_keys: Iterable[str] = ()) -> None:
         """Continue from checked groups of an earlier export, and from the keys its latest case had counted."""
         self._groups = {group["key"]: group for group in exported["groups"]}
+        self._earlier.update(self._groups)
         self.failed_checks, self.beyond_limit = exported["failed_checks"], exported["beyond_limit"]
         self._case, self._case_keys = case, set(case_keys)
 
@@ -378,7 +380,7 @@ class FailureGroups:
     def newest(self, limit: int) -> list[dict[str, Any]]:
         """The problems that were found last, for whoever watches the job. Each becomes a finding at its end."""
         return [{"check": group["check"], "message": group["message_path"], "field": group["fields"][0] if group["fields"] else "",
-                 "times": group["occurrences"]} for group in list(self._groups.values())[-limit:]]
+                 "times": group["occurrences"], "known": group["key"] in self._earlier} for group in list(self._groups.values())[-limit:]]
 
     def __len__(self) -> int:
         return len(self._groups)

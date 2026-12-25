@@ -78,16 +78,16 @@ The colored band at the top says how the campaign is:
 | Band | What it means |
 | --- | --- |
 | Green, `RUNNING` | It works, and found nothing new in the last 10 minutes |
-| Red, `NEW CRASH` or `NEW PROBLEM` | The last new one is less than 10 minutes old. A problem of a protocol is new if its check or its message field is |
+| Red, `NEW CRASH` or `NEW PROBLEM` | The last new one is less than 10 minutes old. A problem of a protocol is new if its check or its message field is, also compared with the earlier jobs of a campaign that goes on |
 | Red, `TARGET DOWN` | The server accepts no connection, or its container has not run for more than 10 seconds |
 | Yellow, `STALLED` | AFL++ found no new input for more than half of the run, once that is over 10 minutes |
-| Yellow, `STUCK` or `NO NEWS` | No new run or test case for 30 seconds, or no word from the fuzzer for a minute. With a long `--heartbeat-interval`, three intervals |
+| Yellow, `STUCK` or `NO NEWS` | No new run or test case for 30 seconds, or no word from the fuzzer for a minute. With a long `--heartbeat-interval`, three intervals. libFuzzer has no `STUCK`: it ends by itself at an input that takes 20 minutes |
 | Yellow, `PROCESS ENDED` | One of several fuzzing processes ended, and the others go on |
 | `STARTING`, `STOPPING`, `TIME IS UP`, `ENDED` | It tries the first inputs, or it has ended and saves the results |
 
 Below it are the numbers of [the table](#the-table-of-a-running-campaign), the speed and the progress over the whole run, and what happened, the last first. In a small window the less important parts are left out. AFL++ does not say where a crash is: the replay after the campaign does. libFuzzer says its count of runs only now and then, so `Runs` is then the least that it can be.
 
-`Ctrl+C` stops the campaign and keeps the results. `Ctrl+Z` does nothing. Docker keeps what a container prints until it is removed, which is about 65 MB for each day of a dashboard. `--log-driver none` after `docker run` avoids that. For the table instead of the dashboard, set `TERM=dumb`, with Docker as `-e TERM=dumb`. `NO_COLOR=1` turns the colors off. If a job was killed and the terminal stays odd, type `reset`.
+`Ctrl+C` stops the campaign and keeps the results. `Ctrl+Z` does nothing. Docker keeps what a container prints until it is removed, which is about 65 to 100 MB for each day of a dashboard. `--log-driver none` after `docker run` avoids that. For the table instead of the dashboard, set `TERM=dumb`, with Docker as `-e TERM=dumb`. `NO_COLOR=1` turns the colors off. If a job was killed and the terminal stays odd, type `reset`.
 
 ### The table of a running campaign
 
@@ -118,7 +118,7 @@ A site or a script that watches a job reads `heartbeat.json` in the output folde
 
 | Field | What it says |
 | --- | --- |
-| `finished` | `false` while the job runs. The last one has `true`, and `state` then says how it ended |
+| `finished` | `false` while the job runs. The last one has `true`, and `state` then says how it ended. The job still writes its reports then: they are complete when the container has ended |
 | `timestamp` | When it was written. A running job writes every few seconds. If `state` is `running` and this is over a minute old, the job was probably killed. A larger `--heartbeat-interval` makes this slower |
 | `state` | `starting`, `checking_seeds` or `running`, and at the end the stop reason, `completed`, `cancelled` or `error` |
 | `elapsed_seconds`, `planned_seconds` | How far the job is. `planned_seconds` is 0 for a campaign that runs until it is stopped. `planned_runs` or `planned_cases` are there if the job has such a limit |
@@ -126,10 +126,12 @@ A site or a script that watches a job reads `heartbeat.json` in the output folde
 | `execs_per_second`, `edges_found`, `corpus_count`, `seconds_since_new_input` | The other columns of its table |
 | `corpus_waiting`, `rounds_done`, `timeout_count`, `stability_percent` | More from AFL++: the inputs that wait for their first turn, the full rounds, the runs that took too long, and the stability |
 | `test_case_count`, `failure_count`, `cases_per_second`, `changing`, `target_deaths` | The columns of a protocol campaign. `changing` is a list |
-| `problem_count`, `problems` | The different problems of a protocol campaign so far, and the last 10 of them: the `check` that failed, the `message` and the `field` that was changed, and how many `times`. The last heartbeat has only the count |
+| `problem_count`, `problems` | The different problems of a protocol campaign so far, and the last 10 of them: the `check` that failed, the `message` and the `field` that was changed, how many `times`, and whether it is `known` from an earlier job of the campaign. The last heartbeat has only the count |
+| `saving` | True in a protocol campaign once its fuzzer has ended and the job saves the results |
+| `findings_done`, `replay_reproduced`, `replay_flaky`, `replay_changed`, `replay_not_reproduced`, `replay_not_replayable`, `replay_not_run` | How far a `replay` of `qa-protocol` is, and how many findings had each result. `replay_not_run` are those that it did not try, for example because its time was up |
 | `inputs_done`, `inputs_total`, `reproduced_count` | How far a `replay` of `qa-native` is |
 
-A field that is not known yet is missing. A `--heartbeat-file` with this same path gets its lines, as before, and there is no such object then. If there is no file, the job stopped before it could use the output folder, and its last lines say why. To keep every heartbeat and not only the last, add `--heartbeat-file`: see [the lifecycle](#campaign-lifecycle-orchestrator--site-supervision).
+A field that is not known yet is missing. If the file cannot be written, for example because the disk is full, the next heartbeat tries again. A `--heartbeat-file` with this same path gets its lines, as before, and there is no such object then. If there is no file, the job stopped before it could use the output folder, and its last lines say why. To keep every heartbeat and not only the last, add `--heartbeat-file`: see [the lifecycle](#campaign-lifecycle-orchestrator--site-supervision).
 
 ### Huge memory requests
 
