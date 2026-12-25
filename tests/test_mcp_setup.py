@@ -142,7 +142,7 @@ def mode(path):
 
 
 @pytest.mark.parametrize("folder, file, told", [
-    (0o755, 0o644, True), (0o750, 0o640, True), (0o700, 0o644, False), (0o710, 0o604, False), (0o755, 0o600, False)])
+    (0o755, 0o644, True), (0o750, 0o640, True), (0o700, 0o644, False), (0o710, 0o604, True), (0o755, 0o600, False)])
 def test_a_token_that_was_opened_is_closed(token, folder, file, told):
     token.parent.chmod(folder)
     token.chmod(file)
@@ -172,18 +172,25 @@ def test_a_folder_that_refuses_or_ignores_permissions_does_not_stop_the_setup(to
         assert not setup.close(token)
 
 
-def test_a_setup_that_closed_the_token_says_so_and_keeps_it(home, monkeypatch, capsys):
+@pytest.mark.parametrize("name", ["token", "headers.json"])
+def test_a_setup_closes_the_token_says_so_and_keeps_it(token, home, monkeypatch, capsys, name):
     run = ["--projects", str(home.parent / "code"), "--home", str(home), "--no-clients"]
     monkeypatch.setattr(setup.shutil, "which", lambda name: name)
-    monkeypatch.setattr(setup, "start", lambda *_: None)
     assert setup.main(run) == 0 and "--new-token" not in capsys.readouterr().out
-    token = (home / "token").read_text()
-    monkeypatch.setattr(setup, "close", lambda path: path == home / "token")
-    assert setup.main(run) == 0 and "--new-token" in capsys.readouterr().out
+    before = (home / "token").read_text()
+    home.chmod(0o755)
+    (home / name).chmod(0o644)
+    # Said also when the setup then fails, because the next one finds the file closed.
+    write = setup.write
+    monkeypatch.setattr(setup, "write", lambda *_: 1 / 0)
+    with pytest.raises(ZeroDivisionError):
+        setup.main(run)
+    assert "--new-token" in capsys.readouterr().out and mode(home / name) == 0o600
+    monkeypatch.setattr(setup, "write", write)
     # A client on Windows has a copy, so the setup never changes the token by itself.
-    assert (home / "token").read_text() == token
-    assert setup.main([*run, "--new-token"]) == 0 and "--new-token" not in capsys.readouterr().out
-    assert (home / "token").read_text() != token
+    assert setup.main(run) == 0 and (home / "token").read_text() == before
+    assert setup.main([*run, "--new-token"]) == 0 and "may have been" not in capsys.readouterr().out
+    assert (home / "token").read_text() != before
 
 
 def test_a_readable_password_is_not_forgotten_when_a_setup_stops(home, tmp_path):
