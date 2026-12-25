@@ -55,9 +55,10 @@ _REPLACED = re.compile(r"Function: (\S+) replaced with injection")
 _INNER = re.compile(r"V?PS[LR]LDQ|V?PCLMUL\w*|CMOV\w+|CPUID")
 # These do nothing, so Ghidra gives the address behind them for a block that starts with one.
 _IDLE = re.compile(r"_?NOP\w*|ENDBR\w*|PAUSE|PREFETCH\w*|[LMS]FENCE|F?WAIT")
-# A jump on x86, ARM, MIPS and PowerPC. A call goes on behind it, so it ends no block.
-_CALLS = r"BLX?(?:EQ|NE|CS|CC|HS|LO|MI|PL|VS|VC|HI|LS|GE|LT|GT|LE)?|BLA|BLR\w*|JAL\w*|B\w*ALC?"
-_JUMPS = re.compile(rf"(?!(?:{_CALLS})\b)(?:J|LOOP|B|CB|TB)[\w.]*")
+# The jumps of x86, ARM, MIPS and PowerPC. A call goes on behind it, so it ends no block. A word that is not here ends none
+# either, which can only make too much count as left out: beql is a jump on MIPS and a call on PowerPC.
+_JUMPS = re.compile(r"J(?!AL|IALC)\w*|LOOP\w*|B|BC|CBN?Z|TBN?Z|BDN?Z|BSO|BNS"
+                    r"|B\.?(?:EQ|NE|CS|CC|HS|LO|MI|PL|VS|VC|HI|LS|GE|LT|GT|LE)(?:U|C|UC|ZL?|ZC)?(?:\.[NW])?[+-]?|B\.(?:AL|N|W)")
 _AT = re.compile(r"0x([0-9a-fA-F]+)")
 _NAME = re.compile(r"[A-Za-z_$][\w$]*")
 _TRIVIAL = re.compile(r"\s*(?:return\b[\s()\w-]*|halt(?:_\w+)?\s*\(\s*\)|)\s*")

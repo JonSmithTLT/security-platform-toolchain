@@ -63,7 +63,8 @@ CALL = {"texts": [(5, "CALL 0x00002000")], "callees": [("helper", 5, "00002000")
     # A call of the function itself in what is left out.
     (record(REMOVED % 0x100a + GOOD, texts=[(9, "JMP 0x00001001"), (11, "CALL 0x00001000")]), "unusable", ("removed_code",)),
     *[(record(REMOVED % 0x100b + GOOD, texts=[(9, "b 0x00001001"), (10, "_nop"), (13, call), (14, "_nop")]), "unusable",
-       ("removed_code",)) for call in ("jalr t9", "jal 0x00001000", "bgezal zero,0x00001000", "bleq 0x00001000", "bla 0x00001000")],
+       ("removed_code",)) for call in ("jalr t9", "jal 0x00001000", "bgezal zero,0x00001000", "bleq 0x00001000", "bla 0x00001000",
+                                                "jialc t9,0x0", "bgezall zero,0x00001000", "beql 0x00001000", "bic r0,r0,#0x1000")],
     # On MIPS the instruction behind a branch still belongs to it.
     (record(REMOVED % 0x100b + GOOD, texts=[(9, "beq v0,zero,0x00001001"), (10, "_nop")]), "unusable", ("removed_code",)),
     (record(REMOVED % 0x100b + GOOD, texts=[(9, "beq v0,zero,0x00001001"), (10, "_li a0,0x1")]), "unusable", ("removed_code",)),
@@ -95,3 +96,13 @@ def test_the_grade_of_c(given, grade, reasons):
 def test_a_function_of_another_library_has_no_c_to_judge():
     assert trust.check(record(None, external=True)) is None
     assert trust.check(record(None, instructions=0, thunk={"address": "00002000"})) is None
+
+
+@pytest.mark.parametrize("words, jumps", [
+    ("JMP JZ JNBE JRCXZ LOOP LOOPNE B B.EQ B.W BEQ BLE BLT BLS BLO BLT.W CBZ CBNZ TBNZ J JR JIC BEQZ BLEZ BLEZL BLTZ BLTC BNEZC "
+     "BGEU BDNZ BNE+", True),
+    ("CALL JAL JALR JALX JIALC BL BLX BLEQ BLNE.W BLA BLR BLRL BAL BALC BGEZAL BLTZALL BEQL BLTL BDNZL BT BTS BSF BSR BSWAP BLSR "
+     "BIC BFI BREAK BKPT TBL", False),
+])
+def test_only_a_jump_ends_a_block(words, jumps):
+    assert [word for word in words.split() if bool(trust._JUMPS.fullmatch(word)) != jumps] == []

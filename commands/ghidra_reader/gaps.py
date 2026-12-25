@@ -386,7 +386,7 @@ def _make_parts(output: Path, folder: Path, runs: list[Path], data: dict, items:
                             changes[number] = new[key]
                             filled += new[key].good > _rank(record)[0]
                         elif (key in new and (record["status"] == "timed_out" or record["status"] == "complete"
-                              and (new[key].failed == "timed_out" or new[key].failed and _late(record)))):
+                              and (new[key].failed == "timed_out" or _late(record)))):
                             # The old record says more, but not that a longer limit did not help either. Without that, the
                             # next command would be the same one again.
                             # A function that ran out of time without any C has it in another place.

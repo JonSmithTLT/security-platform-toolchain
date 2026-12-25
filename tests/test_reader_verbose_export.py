@@ -2438,7 +2438,7 @@ def test_c_without_a_syntax_tree_is_listed_but_no_gap(env, monkeypatch):
     assert result["partial_c"] == 1 and result["fill_gaps"] is None
 
 
-@pytest.mark.parametrize("kind_of_error", ["java.lang.IllegalStateException", gaps.MEMORY, "invalid"])
+@pytest.mark.parametrize("kind_of_error", ["java.lang.IllegalStateException", gaps.MEMORY, "invalid", "no C"])
 @pytest.mark.parametrize("before", ["blank", "timed out"])
 def test_the_next_command_differs_when_another_try_failed(env, monkeypatch, kind_of_error, before):
     """Otherwise a person could run the same command for ever."""
@@ -2448,6 +2448,8 @@ def test_the_next_command_differs_when_another_try_failed(env, monkeypatch, kind
         row = plain(kind, index)
         if failing and kind == "function" and index == 3 and kind_of_error == "invalid":
             row["callers"] = "none"
+        elif failing and kind == "function" and index == 3 and kind_of_error == "no C":
+            row["decompiled"].update(c=None, signature=None, error="Low-level Error", tried=["no_types"], way=None)
         elif failing and kind == "function" and index == 3:
             row = {**{key: row[key] for key in ("format", "kind", "id", "name")}, "status": "error", "stage": "decompile",
                    "error": {"type": kind_of_error, "message": None}}
