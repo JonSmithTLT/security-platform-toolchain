@@ -37,6 +37,7 @@ class Settings:
     username: str = field(repr=False)
     password: str = field(repr=False)
     # None: the certificate of the server must come from an authority that the image already trusts.
+    # Ghidra checks that from 12.2 on. An older one, put in by commands/ghidra_reader/replace.py, then checks nothing.
     ca: Path | None = field(repr=False)
 
     def java(self):

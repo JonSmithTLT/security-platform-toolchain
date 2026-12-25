@@ -37,9 +37,13 @@ on:
       - examples/ghidra-reader/temperature.c
       - tests/fixtures/global-struct/**
       - images/ghidra-reader/**
+      - scripts/replace_ghidra.py
+      - scripts/spt
+      - common/terminal_ui.py
       - mcp-servers/compose.yml
       - mcp-servers/ghidra_login.py
       - mcp-servers/setup.py
+      - tests/containers/change_ghidra_package.py
       - tests/containers/check_ghidra_login.py
       - tests/containers/check_shared_reader.py
       - tests/containers/check_stdio_reader.py
@@ -65,6 +69,7 @@ on:
       - tests/test_reader_local_mcp.py
       - tests/test_reader_local_project.py
       - tests/test_reader_profile.py
+      - tests/test_reader_replace.py
       - tests/test_reader_verbose_export.py
 
 permissions: {}
@@ -111,6 +116,23 @@ jobs:
         env:
           DOCKER_CONTEXT: spt-reader-receiver
         run: bash .github/ci/qualify-reader-globals.sh "$(cat "$RUNNER_TEMP/spt-reader/loaded-id")"
+      - name: Replace the Ghidra of the image from a package on disk
+        env:
+          DOCKER_CONTEXT: spt-reader-receiver
+        run: |
+          python3.12 -I -B scripts/spt replace-ghidra --json "$RUNNER_TEMP"/spt-reader/assets/ghidra_*_PUBLIC_*.zip |
+              tee "$RUNNER_TEMP/replaced.json"
+          jq -e '.status == "ok" and .official_release == .ghidra and .warnings == [] and (.parts | length) == 4' \
+              "$RUNNER_TEMP/replaced.json"
+          # The same package with another version name and a plugin that somebody added.
+          mkdir "$RUNNER_TEMP/changed"
+          python3.12 -I -B tests/containers/change_ghidra_package.py \
+              "$RUNNER_TEMP"/spt-reader/assets/ghidra_*_PUBLIC_*.zip "$RUNNER_TEMP/changed/ours.zip"
+          python3.12 -I -B scripts/spt replace-ghidra --json "$RUNNER_TEMP/changed/ours.zip" |
+              tee "$RUNNER_TEMP/changed.json"
+          jq -e '.status == "ok" and .official_release == null and (.ghidra | endswith("-our.team.3")) and
+              (.warnings | length) >= 2 and ([.plugins[], .left_out[]] | map(.name) == ["TeamTools"])' \
+              "$RUNNER_TEMP/changed.json"
       - name: Read and export from a real Ghidra Server
         env:
           DOCKER_CONTEXT: spt-reader-receiver
