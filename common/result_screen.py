@@ -46,7 +46,7 @@ class Terminal:
     def start(self):
         try:
             place = sys.stderr.fileno()
-        except (OSError, ValueError):
+        except (OSError, ValueError, AttributeError):  # the last one: there is no stderr
             return
         sys.stderr.flush()
         self.ending = False
@@ -84,6 +84,8 @@ class Terminal:
                     print(left, end="", file=sys.stderr, flush=True)
 
     def write(self, text):
+        if not text:  # print(end="") writes this too, and to the thread it would look like the end
+            return 0
         if self.thread is None:
             return sys.stderr.write(text)
         with self.lock:

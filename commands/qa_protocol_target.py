@@ -89,7 +89,7 @@ def say(text: str, stream: Any = None) -> None:
         return
     stream = stream or qa_tools.screen or sys.stderr
     try:
-        print(text, file=stream, flush=True)
+        print(text + "\n", end="", file=stream, flush=True)  # in one piece: others write there too
     except (OSError, ValueError):
         os.dup2(os.open(os.devnull, os.O_WRONLY), stream.fileno())  # else Python tries again when it exits, and fails
 
@@ -1145,7 +1145,6 @@ def main(argv: list[str] | None = None) -> int:
             parser.exit(2, f"The settings are not right, so nothing was started. {exc}\n")
         rest = [*more, *rest]
         notes += [note] if note else []
-    qa_tools.take_screen()
     for note in notes:
         say(note)
     os.umask(0o077)
@@ -1165,6 +1164,7 @@ def main(argv: list[str] | None = None) -> int:
             parser.error(wrong)
         if args.fuzzer_image.startswith("-"):
             parser.error("--fuzzer-image needs the name of an image")
+        qa_tools.take_screen()
         return run(args, rest, line_words)
     except (ValueError, OSError, subprocess.SubprocessError) as exc:
         code = f"{exc.code}: " if isinstance(exc, qa_tools.QAToolError) else ""

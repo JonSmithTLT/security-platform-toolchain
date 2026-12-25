@@ -390,6 +390,23 @@ def test_a_sign_that_the_terminal_does_not_know():
     assert lines_of('r.out("a line \\u00e9"); r.SCREEN.finish()', PYTHONIOENCODING="ascii:backslashreplace").stderr == "a line \\xe9\n"
 
 
+def test_an_empty_line_does_not_end_the_writing():
+    code = """
+import time
+r.SCREEN.write("a line\\n"); time.sleep(0.3)
+r.SCREEN.write(""); time.sleep(0.3)
+r.SCREEN.write("another\\n"); time.sleep(0.3)
+print(r.SCREEN.busy()); r.SCREEN.ask("the last"); r.SCREEN.finish()"""
+    run = lines_of(code)
+    assert run.stdout == "False\n" and run.stderr == "a line\nanother\nthe last"
+
+
+def test_a_command_without_stderr_still_works():
+    run = subprocess.run(["bash", "-c", 'exec "$@" 2>&-', "-", sys.executable, "-c", LINES + "r.SCREEN.finish(); print('works')",
+                          str(ROOT / "commands"), str(ROOT / "common")], capture_output=True, text=True, timeout=60, check=False)
+    assert run.stdout == "works\n"
+
+
 def test_without_room_for_a_thread_the_lines_still_come():
     code = """
 r.SCREEN.finish()
