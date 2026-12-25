@@ -32,6 +32,7 @@ SOURCES = (
     "commands/ghidra_reader/SptVerboseExport.java",
     "commands/ghidra_reader/global_access.py",
     "commands/ghidra_reader/pointer_access.py",
+    "commands/ghidra_reader/trust.py",
     "commands/ghidra_reader/verbose_export.py",
     "commands/ghidra_reader/gaps.py",
     "commands/ghidra_reader/config.py",

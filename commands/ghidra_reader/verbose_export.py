@@ -15,6 +15,7 @@ from __future__ import annotations
 import ctypes
 import errno
 import fcntl
+import glob
 import hashlib
 import json
 import multiprocessing
@@ -28,7 +29,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from collections import deque
+from collections import Counter, deque
 from concurrent.futures import ProcessPoolExecutor
 from concurrent.futures.process import BrokenProcessPool
 from contextlib import contextmanager, suppress
@@ -42,7 +43,7 @@ from jsonschema.exceptions import best_match
 from commands import spt_settings
 
 from . import config as server_config
-from . import cores, global_access, local_batch, local_mcp, local_project, pointer_access, profile, routes, runtime
+from . import cores, global_access, local_batch, local_mcp, local_project, pointer_access, profile, routes, runtime, trust
 from .research import escape
 
 
@@ -167,7 +168,8 @@ def arguments(commands) -> spt_settings.Section:
     export.add_argument("--backend-log", type=Path,
                         help="with --repository: new private file for Ghidra's raw output during the copy")
     export.add_argument("--no-analysis", action="store_true", help="skip automatic analysis")
-    export.add_argument("--scratch-dir", type=Path, default=Path("/tmp"), help="local scratch directory")
+    export.add_argument("--scratch-dir", type=Path, help="folder for Ghidra's temporary files, which can take gigabytes (default: "
+                        "/tmp, or a folder beside --output if /tmp is too small for the program)")
     export.add_argument("--stall-function", default=None,
                         help="testing only: hold this function until its time limit to check the timeout path")
     spt_settings.add_option(export)
@@ -627,6 +629,8 @@ def _count(value) -> int | None:
 class Watch:
     """Knows how far this run is, and tells it: in heartbeat.json for programs, and in lines for a person."""
 
+    JUDGE_SECONDS = 3
+
     def __init__(self, output: Path | None, *, run_started: str = "", started: float = 0.0, limits: dict | None = None,
                  parts: int = 3):
         # Without an output directory there is no heartbeat.json.
@@ -638,6 +642,9 @@ class Watch:
         # Where the script of the launch at hand says which step it is at.
         self.live: Path | None = None
         self.phase, self.phase_began, self.step, self.step_began = None, 0.0, None, 0.0
+        # How far each part with functions is judged, and what was found.
+        self.judged: dict[Path, int] = {}
+        self.doubts = {"unusable": 0, "partial": 0}
         # When a count last changed, to notice a copy that stands still.
         self.moved, self.last = started, None
 
@@ -649,6 +656,9 @@ class Watch:
         """Write one heartbeat. `progress` and `step` replace what the script says."""
         if progress is None and self.output is not None and phase not in ("analysis", "copy"):
             progress = _read_json(self.counts / ".progress.json")
+            if isinstance(progress, dict):
+                # Not only at the end: that can be days away.
+                progress = {**progress, "untrusted_c": self.judge()}
         beat = {
             "format": HEARTBEAT_FORMAT,
             "phase": phase,
@@ -672,6 +682,19 @@ class Watch:
             with suppress(OSError):
                 os.write(2, canonical(beat) + b"\n")
         return beat
+
+    def judge(self) -> dict:
+        """Count the functions so far whose C can't be trusted. A look takes a few seconds at most, and the next one goes on."""
+        ends = time.monotonic() + self.JUDGE_SECONDS
+        with suppress(Exception):  # Only a number for people. It must not end an export of days.
+            for path in sorted((self.counts / "records").glob("function-*.jsonl")):
+                with path.open("rb") as stream:
+                    stream.seek(self.judged.get(path, 0))
+                    while time.monotonic() < ends and (line := stream.readline()).endswith(b"\n"):
+                        self.judged[path] = self.judged.get(path, 0) + len(line)
+                        if found := untrusted(json.loads(line)):
+                            self.doubts[found["grade"]] = self.doubts.get(found["grade"], 0) + 1
+        return dict(self.doubts)
 
     def _step(self, phase: str, progress, given: dict | None) -> dict | None:
         """What the run does now, in the same form for every phase."""
@@ -729,6 +752,8 @@ class Watch:
             for key, word in (("timed_out_this_run", "timed out"), ("errors_this_run", "failed")):
                 if progress.get(key):
                     parts.append(f"{progress[key]:,} {word} in this run")
+            if unusable := (progress.get("untrusted_c") or {}).get("unusable"):
+                parts.append(f"{unusable:,} without usable C")
             return ", ".join(parts)
         if name == "room" and detail:
             return (f"the disk with the Ghidra project is too full to save the analysis: that needs {shown(detail)}. "
@@ -783,6 +808,21 @@ def summary(result: dict) -> str:
         lines.append(f"Exported again: {again['items']:,}. Better now: {again['filled']:,}{late}.")
     if result["decompile_errors"]:
         lines.append(f"Functions without decompiled C: {result['decompile_errors']:,}. Their instructions are in the export.")
+    # Ghidra calls these a success, so nothing else tells about them.
+    if result["unusable_c"]:
+        names = [item for item in manifest["untrusted_c"] if item["grade"] == trust.UNUSABLE]
+        lines.append(f"Functions whose C can't be used: {result['unusable_c']:,}. Ghidra gave C for them that is blank or leaves "
+                     "out most of the code. Their instructions are in the export.")
+        lines += [f"  {shown(item['name'])}: {'; '.join(REASONS.get(reason, reason) for reason in item['reasons'])}."
+                  for item in names[:5]]
+        if len(names) > 5:
+            lines.append(f"  And {len(names) - 5:,} more.")
+    if result["partial_c"]:
+        lines.append(f"Functions whose C leaves something out or can be wrong in places: {result['partial_c']:,}.")
+    if result["unchecked_c"]:
+        lines.append(f"Functions whose C could not be checked: {result['unchecked_c']:,}. The check itself failed for them.")
+    if result["unusable_c"] or result["partial_c"] or result["unchecked_c"]:
+        lines.append("untrusted_c in manifest.json lists all of them with the reasons.")
     if result["analysis_timed_out"]:
         if manifest["analysis"].get("cut_by") == "memory":
             lines.append("Ghidra's analysis was cut because Java had almost no memory left, so functions and types can be "
@@ -793,13 +833,16 @@ def summary(result: dict) -> str:
                          "For all of it, start a new export with a higher --analysis-timeout.")
     for failed in manifest["derived_errors"]:
         lines.append(f"Missing: {NAMES.get(failed['kind'], 'the functions that Ghidra leaves out')}, because that step failed.")
-    if result["fill_gaps"]:
-        from . import gaps
+    from . import gaps  # It uses this module.
 
+    if result["fill_gaps"]:
         command, note = gaps.command(output, result["fill_gaps"])
         lines += ["", "To export only what is missing again, with more time or memory, and put it into this export:", "",
                   *("  " + escape(line) for line in command), "", note,
                   "For this the analyzed program stays in project/. Delete that folder if you don't want it.", ""]
+    elif result["unusable_c"] and (output / "project").exists():
+        lines.append("The analyzed program stays in project/, so that you can look at these functions in Ghidra: "
+                     "open project/spt-verbose.gpr. No other try is known to help. Delete that folder if you don't need it.")
     elif (output / "project").exists():
         lines.append("Another try would not help: what is missing failed again with raised limits, or has had the most time and "
                      "memory there is. The analyzed program is still in project/. Delete that folder if you don't need it.")
@@ -846,6 +889,30 @@ def _helpers(width: int, size: int):
         return None
 
 
+# The reason in `untrusted_c` of a function with C whose reads and writes could not be found.
+NO_USES = "no_memory_uses"
+REASONS = {**trust.REASONS, NO_USES: "its reads and writes of memory could not be found"}
+
+
+def untrusted(record: dict) -> dict | None:
+    """What is wrong with the C of a function record, or None if nothing is. Ghidra itself reports no error for it."""
+    if record["status"] != "complete" or record["is_external"] or record["decompiled"]["c"] is None:
+        return None
+    try:
+        found = trust.check(record)
+    except Exception as failed:  # An export of days must not end on this. Say that nobody looked.
+        return {"grade": "unknown", "reasons": [type(failed).__name__], "lost": None}
+    grade, reasons, lost = found or (trust.GOOD, (), 0.0)
+    missing = {key: record["decompiled"][key] for key in ("limit_seconds", "out_of_memory") if key in record["decompiled"]}
+    if record.get("memory", {}).get("status") in ("error", "no_syntax_tree"):
+        # The C is there, but not what it reads and writes.
+        grade, reasons = trust.PARTIAL if grade == trust.GOOD else grade, (*reasons, NO_USES)
+    if grade == trust.GOOD:
+        return None
+    # Text without a single word is no more use than C with an empty body.
+    return {"grade": trust.UNUSABLE if grade == trust.NONE else grade, "reasons": list(reasons), "lost": lost, **missing}
+
+
 def failed_check(validator, record) -> dict | None:
     """What to write in place of a record that does not match the schema, or None if nobody can tell which item it is."""
     if not (isinstance(record, dict) and record.get("format") == FORMAT and record.get("kind") in ORDER
@@ -882,7 +949,10 @@ def _check_lines(kind: str, lines: list[bytes]) -> tuple[list[dict], str | None]
             kept = {key: record[key] for key in ("kind", "id", "name", "status", "stage", "limit_seconds", "error", *_JOINED[kind])
                     if key in record}
             if undecompiled:
-                kept["undecompiled"] = record["decompiled"]["error"]
+                kept["undecompiled"] = {key: record["decompiled"][key]
+                                        for key in ("error", "tried", "limit_seconds", "out_of_memory") if key in record["decompiled"]}
+            elif found := untrusted(record):
+                kept["untrusted"] = found
             kept["callers"] = bool(record.get("callers"))
             record = kept
         good.append({**record, "in_its_place": made} if made else record)
@@ -970,7 +1040,7 @@ def finalize(output: Path, *, expected: dict, options: dict, program: dict, beat
             "INVALID_CHECKPOINT", "the export is not complete")
     counts = {kind: {"total": data["totals"][kind], "complete": 0, "timed_out": 0, "error": 0}
               for kind in data["kinds"]}
-    timeouts, errors, undecompiled, seen = [], [], [], set()
+    timeouts, errors, undecompiled, doubtful, seen = [], [], [], [], set()
     used = {"global", "global_fields", "function", "data_type"}
     join = None
     # Without the data types, the rows have offsets and no names.
@@ -1014,7 +1084,9 @@ def finalize(output: Path, *, expected: dict, options: dict, program: dict, beat
                                    "stage": record["stage"], "type": record["error"]["type"]})
                 elif "undecompiled" in record:
                     # The rest of the record is good, so it stays complete, but list it.
-                    undecompiled.append({"id": record["id"], "name": record["name"], "error": record["undecompiled"]})
+                    undecompiled.append({"id": record["id"], "name": record["name"], **record["undecompiled"]})
+                elif "untrusted" in record:
+                    doubtful.append({"id": record["id"], "name": record["name"], **record["untrusted"]})
             require(wrong is None, "INVALID_EXPORT", wrong if wrong != "schema" else
                     f"record {number + 1} of {part['path']} does not match the record schema")
         require(checksum.hexdigest() == part["sha256"] and number == part["records"],
@@ -1090,6 +1162,7 @@ def finalize(output: Path, *, expected: dict, options: dict, program: dict, beat
         "timeouts": timeouts,
         "errors": errors,
         "decompile_errors": undecompiled,
+        "untrusted_c": doubtful,
         "parts": data["parts"],
         "derived": derived,
         "derived_errors": derived_errors,
@@ -1102,8 +1175,11 @@ def finalize(output: Path, *, expected: dict, options: dict, program: dict, beat
 
     encoded = json.dumps(manifest, sort_keys=True, indent=2, ensure_ascii=True).encode("ascii") + b"\n"
     _replace(output / "manifest.json", encoded)
-    # The saved analysis is only needed to resume, and to fill gaps. It can have taken days.
-    if not (timeouts or errors or undecompiled):
+    grades = Counter(item["grade"] for item in doubtful)
+    unusable = grades[trust.UNUSABLE]
+    # The saved analysis is only needed to resume, to fill gaps, and to look at what Ghidra did not understand. It can have
+    # taken days.
+    if not (unusable or gaps.listed(manifest)):
         with suppress(OSError):
             shutil.rmtree(output / PROJECT)
     return {
@@ -1114,6 +1190,9 @@ def finalize(output: Path, *, expected: dict, options: dict, program: dict, beat
         "timeouts": len(timeouts),
         "errors": len(errors),
         "decompile_errors": len(undecompiled),
+        "unusable_c": unusable,
+        "partial_c": grades[trust.PARTIAL],
+        "unchecked_c": grades["unknown"],
         "derived_errors": len(derived_errors),
         "analysis_timed_out": data["analysis"]["timed_out"],
         # What to give the reader to export only the missing items again, or null.
@@ -1257,10 +1336,8 @@ def run(args) -> dict:
         "cores": args.plan.cores,
         "stall_function": args.stall_function,
     }
-    scratch_base = local_batch._require_dir(args.scratch_dir, "scratch directory")
-    with tempfile.TemporaryDirectory(prefix="spt-verbose-", dir=scratch_base) as scratch:
-        root = Path(scratch)
-        os.chmod(root, 0o700)
+    size = _size(args.file) if args.file is not None else None
+    with scratch_folder(args, output, size) as root:
         if selection:
             target = None
             program = {"name": args.path.rsplit("/", 1)[1], "sha256": None, "size": None,
@@ -1286,6 +1363,7 @@ def run(args) -> dict:
             except FileExistsError:
                 raise ExportError("TARGET_EXISTS", "--output already exists; use --resume or a new name") from None
         with _locked(output):
+            remove_old_scratch(output, root)
             # An empty directory means a stop before the first checkpoint: start from the beginning.
             fresh = not args.resume or not any(output.iterdir())
             if fresh:
@@ -1304,6 +1382,48 @@ def run(args) -> dict:
                     with suppress(OSError):
                         watch.beat("stopped" if stopped else "failed")
                 raise
+
+
+TEMPORARY = Path("/tmp")
+SCRATCH = "spt-verbose-"
+# Ghidra's temporary files took 8 times the program before its analysis had ended (node, 125 MB).
+TEMPORARY_TIMES, TEMPORARY_LEAST = 32, 256 << 20
+
+
+@contextmanager
+def scratch_folder(args, output: Path, size: int | None):
+    """A folder for Ghidra's temporary files. A container's /tmp is often small, and it is full after hours of analysis."""
+    base, prefix = args.scratch_dir, SCRATCH
+    if base is None:
+        base, beside = TEMPORARY, output.parent.resolve()
+        here, there = free_space(base), free_space(beside)
+        # The size of a server's program is not known yet.
+        needed = max(TEMPORARY_LEAST, TEMPORARY_TIMES * size) if size else 2 << 30
+        # The disk of --output gets the analysis too, so it must have clearly more. Ghidra takes no folder with odd characters,
+        # and for a copy from a server none in a folder whose name starts with a dot.
+        if (here is not None and here < needed and (there is None or there > 2 * here)
+                and os.access(beside, os.W_OK | os.X_OK) and re.fullmatch(r"[\w./+@%,=-]+", str(beside)) and "/." not in str(beside)):
+            base, prefix = beside, _beside(output)
+            if SCREEN is not None:
+                say(f"Ghidra's temporary files go to {escape(str(beside))}, because /tmp has only {here >> 20:,} MiB free. They are "
+                    "deleted at the end.")
+    args.scratch_dir = local_batch._require_dir(base, "scratch directory")
+    with tempfile.TemporaryDirectory(prefix=prefix, dir=args.scratch_dir) as scratch:
+        os.chmod(scratch, 0o700)
+        yield Path(scratch)
+
+
+def _beside(output: Path) -> str:
+    """The start of the names of this export's temporary folders. The name of --output itself can have any character.
+    None may start with a dot: Ghidra makes a project in it for a copy from a server, and refuses such a path."""
+    return f"spt-scratch-{hashlib.sha256(os.fsencode(output.name)).hexdigest()[:16]}-"
+
+
+def remove_old_scratch(output: Path, root: Path) -> None:
+    """Delete what a killed run of this export left beside it. Only for the holder of the lock."""
+    for path in output.parent.resolve().glob(f"{_beside(output)}*"):
+        if path.name != root.name and re.fullmatch(r"[a-z0-9_]{8}", path.name[-8:]) and not path.is_symlink():
+            shutil.rmtree(path, ignore_errors=True)
 
 
 def _logged(log: Path, offset: int, text: bytes) -> bool:
@@ -1349,7 +1469,13 @@ def full_disk(log: Path, offset: int, folders, *, logged: bool = True) -> str | 
     if not room:
         return "one of its folders"
     least = min(room, key=room.get)
-    return f"{escape(str(least))} ({room[least] >> 20:,} MiB free)"
+    # Ghidra has ended and has deleted most of its temporary files, so what is free now can look like enough.
+    now = ", now that Ghidra's temporary files are gone" if _temporary(least) else ""
+    return f"{escape(str(least))} ({room[least] >> 20:,} MiB free{now})"
+
+
+def _temporary(folder: Path) -> bool:
+    return folder.name.startswith((SCRATCH, "spt-scratch-", "spt-local-batch-"))
 
 
 def why_failed(message: str, code: int, log: Path, offset: int, heap_mb: int, *, folders=(),
@@ -1358,6 +1484,9 @@ def why_failed(message: str, code: int, log: Path, offset: int, heap_mb: int, *,
     resume = again.startswith("rerun")
 
     def make_room(full: str) -> str:
+        if any(_temporary(folder) and folder.is_relative_to(TEMPORARY) and full.startswith(escape(str(folder))) for folder in folders):
+            return (f"the disk is full at {full}; give --scratch-dir a folder on a larger disk, or the container a larger /tmp, "
+                    f"then {'rerun with --resume' if resume else 'run it again'}")
         return f"the disk is full at {full}; make room, then {'rerun with --resume' if resume else 'run it again'}"
 
     if full := full_disk(log, offset, folders):
