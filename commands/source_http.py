@@ -23,6 +23,8 @@ WORKERS = 2
 WAIT = 30
 HEAD_SECONDS = 10
 LIST_SECONDS = 15
+# How long the health uses one list of the repositories, and how long it waits for a new one.
+LOOK_SECONDS, LOOK_WAIT = 30, 2
 STUCK_SECONDS = 4 * source_git.SECONDS
 # How long one call waits for a trace. The work goes on, and the next call gets the answer.
 TRACE_WAIT = 25
@@ -358,14 +360,26 @@ def answer_traces(root):
 
 def details(root, tracer):
     """What the health of this server says besides what all servers say."""
+    known, looked, looking = None, 0, None
+
     async def ask():
-        found = await asyncio.to_thread(names, root)
-        readable = await asyncio.to_thread(os.access, root, os.R_OK | os.X_OK)
-        problem = None if readable else {
-            "code": "PROJECTS_UNAVAILABLE", "message": "The projects folder cannot be read. Check that it is there, then "
-            "run docker compose up -d in the settings folder."}
-        return {"state": "failing" if problem else "ready", "problem": problem, "repositories": len(found),
-                "trace_memory_bytes": tracer.memory()}
+        # This asks Git about each checkout, so it is not done for each question, and nobody waits long for it.
+        nonlocal known, looked, looking
+        if looking is None and (known is None or known["status"] != "ok" or time.monotonic() - looked > LOOK_SECONDS):
+            looking = asyncio.create_task(asyncio.to_thread(list_repositories, root))
+        if looking is not None:
+            await asyncio.wait({looking}, timeout=LOOK_WAIT)
+            if looking is not None and looking.done():
+                known, looked, looking = looking.result(), time.monotonic(), None
+        problem = None
+        if known is not None and known["status"] != "ok":
+            problem = {"code": "PROJECTS_UNAVAILABLE" if known["status"] == "error" else "NO_REPOSITORIES", "message": (
+                "The projects folder cannot be read, or has no checkout that can be searched. Check that it is there. "
+                "list_repositories says what is wrong with each checkout. After the folder was away, run docker compose "
+                "restart source in the settings folder.")}
+        return {"state": "failing" if problem else "ready", "problem": problem,
+                "repositories": None if known is None else len(known["repositories"]),
+                "skipped": None if known is None else len(known["skipped"]), "trace_memory_bytes": tracer.memory()}
     return ask
 
 

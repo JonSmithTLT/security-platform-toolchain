@@ -90,8 +90,10 @@ def size(count):
 def facts(name, health):
     """The lines about one server that only this server has."""
     more = health["details"]
-    if name == "spt-source" and "repositories" in more:
-        yield f"{more['repositories']} repositories to search"
+    if name == "spt-source" and more.get("repositories") is not None:
+        count, skipped = more["repositories"], more.get("skipped")
+        yield (f"{count} {'repository' if count == 1 else 'repositories'} to search"
+               + (f", {skipped} that cannot be searched: list_repositories says why" if skipped else ""))
     if name == "spt-search" and "collections" in more:
         text = f"{more['collections']} collections in the index"
         if more.get("last_added"):

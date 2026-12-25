@@ -60,7 +60,7 @@ def servers(tmp_path):
 
 def test_it_says_what_each_server_does(servers):
     replies = {
-        "SOURCE": health("spt-source", running=1, details={"repositories": 4, "trace_memory_bytes": None}, work=[
+        "SOURCE": health("spt-source", running=1, details={"repositories": 4, "skipped": 1, "trace_memory_bytes": None}, work=[
             {"tool": "trace_source", "client": "codex/0.180.0 a1b2c3", "state": "running", "seconds": 125.2, "step": "Reading C files",
              "step_seconds": 20, "done": 1200, "total": 4000}]),
         "GHIDRA": health("spt-ghidra", details={

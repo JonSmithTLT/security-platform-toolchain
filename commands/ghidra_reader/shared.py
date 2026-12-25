@@ -50,7 +50,7 @@ ANSWER_SECONDS = 100
 KEEP_SECONDS = 300
 SHORT_SECONDS = 20
 KEEP = 50
-# While nobody asks anything, how often to check that the Ghidra Server is still there.
+# How often to check that the Ghidra Server is still there, while no call needs it.
 IDLE_SECONDS = 60
 # The waits before another start after a failure. Too many logins in a row can lock an account.
 RETRY_SECONDS = (2, 10, 60, 300)
@@ -259,9 +259,10 @@ class Shared:
                 self.retry = None
 
     async def _until_ended(self):
-        """Wait until the session is lost. While nobody asks anything, look whether it still works.
+        """Wait until the session is lost. When no call reached the Ghidra Server for a while, look whether it is still there.
 
-        So a Ghidra Server that went away shows in the health, and the next question does not pay for it.
+        Most calls are answered from the open copy and would not notice. So a server that went away shows in the health,
+        and the next question does not pay for it.
         """
         while True:
             try:
@@ -270,10 +271,12 @@ class Shared:
                     return
             except TimeoutError:
                 pass
-            if self.turns.taken or time.monotonic() - self.answered < IDLE_SECONDS or (reader := self.reader) is None:
+            if time.monotonic() - self.answered < IDLE_SECONDS or self.reader is None:
                 continue
             await self.turns.acquire(None)
             try:
+                if (reader := self.reader) is None:
+                    continue
                 with self.state.working("a check of the Ghidra Server") as self.current:
                     self.current.running()
                     if await reader.alive():
@@ -322,7 +325,8 @@ class Shared:
             going.task.add_done_callback(lambda task: self._finished(key, going))
         me, gone = object(), mcp_http.GONE.get()
         going.waiters[me] = gone
-        self.state.others.add(going.work)
+        if not going.task.done():
+            self.state.others.add(going.work)
         if (request := server_state.REQUEST.get()) is not None:
             request.work = going.work
         try:
@@ -416,8 +420,8 @@ class Shared:
         if result["error"] is not None and result["error"]["code"] in LOST and not reader.stopped:
             # The error can come from a server that is gone.
             reader.stopped = not await reader.alive()
-        if not reader.stopped:
-            self.answered = time.monotonic()
+            if not reader.stopped:
+                self.answered = time.monotonic()
         if reader.stopped:
             # Such as after a restart of the Ghidra Server. The keeper starts a new session.
             reader.upstream.kill()
@@ -444,7 +448,10 @@ class Shared:
             else:
                 routes.validate(tool, arguments)
             if tool in ("repositories", "browse"):
-                return await reader.dispatch(tool, arguments)
+                result = await reader.dispatch(tool, arguments)
+                if result["error"] is None:
+                    self.answered = time.monotonic()
+                return result
             if tool == "open_program":
                 return await self._open(reader, client, arguments)
             if tool == "programs":
@@ -493,6 +500,7 @@ class Shared:
             require(len(others) < research.PROGRAMS, "PROGRAM_LIMIT")
         # Also when Ghidra still has it open for somebody.
         await self._done(reader.available(selection))
+        self.answered = time.monotonic()
         await self._bring(reader, {handle: selection}, [handle])
         client.programs.pop(oldest, None)
         program = client.programs[handle] = reader.opened[handle]

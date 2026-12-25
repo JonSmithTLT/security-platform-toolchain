@@ -58,7 +58,7 @@ at their own time limit. So a server answers before that:
 | Server | After | The answer |
 |---|---|---|
 | `spt-ghidra` | 100 seconds | `STILL_WORKING` with the step. The work goes on, and the same call sent again gets the result. It is kept for 5 minutes |
-| `spt-source` | About 13 seconds, only for a trace | `TRACE_NOT_READY` with the step. The same call sent again goes on from there |
+| `spt-source` | About 13 seconds, only for a trace. Up to 25 while another trace runs | `TRACE_NOT_READY` with the step. The same call sent again goes on from there |
 
 ## Read the log
 
@@ -112,7 +112,7 @@ Every server has this address, on its own port. The answer has the schema `spt.s
 
 | Server | `details` |
 |---|---|
-| `spt-source` | The number of repositories |
+| `spt-source` | How many repositories can be searched, how many cannot, and the memory of the trace process |
 | `spt-search` | Collections, waiting and failed imports, what it indexes now, when it added something last, the size of the index and the free disk space. `checked_seconds_ago` grows during a long import |
 | `spt-ghidra` | Whether it is signed in, how long ago the Ghidra Server last answered, when it tries again, the number of clients, and each open program with its path and revision |
 

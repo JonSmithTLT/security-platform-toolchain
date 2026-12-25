@@ -529,6 +529,7 @@ def test_a_long_call_says_what_it_does_and_the_same_call_gets_the_answer(monkeyp
         await asyncio.sleep(0.05)
         # It ended while nobody waited. The next call gets that answer, and one more asks Ghidra again.
         assert (await room.state_of_strings(mine))[0] == 1 and not room.shared.going
+        assert not room.shared.state.work_now()   # Collected later, it does not show as running again.
         assert (await room.state_of_strings(mine))[0] == 2
     running(work)
 
@@ -588,7 +589,9 @@ def test_a_server_that_goes_away_while_nobody_asks_is_noticed(monkeypatch):
         assert first["signed_in"] and first["sessions"] == 1
         room.failures.append(ReaderError("CONNECTION_FAILED"))
         room.labs[0].lost.add("server_repositories")
-        await asyncio.sleep(0.3)
+        for _ in range(30):   # These need no Ghidra Server, so they do not put off the look at it.
+            await room.ask("a", "programs")
+            await asyncio.sleep(0.01)
         monkeypatch.setattr(server_state, "KEEP_SECONDS", 0)
         health = await room.shared.state.health()
         assert (health["state"], health["problem"]["code"]) == ("failing", "CONNECTION_FAILED") and room.labs[0].killed
