@@ -60,6 +60,7 @@ CAMPAIGN_HOOK = "define_campaign"
 DB_NAME = "run-boofuzz.db"
 SUMMARY_NAME = "campaign-summary.json"
 PROGRESS_NAME = "progress.json"
+NEWEST_PROBLEMS = 10  # that a heartbeat names
 # What the run command writes there for the session child on a resume: failures that earlier jobs reported.
 KNOWN_FAILURES_NAME = "known-failures.json"
 # What the run command tells the session child about the traffic records and the campaign state.
@@ -609,6 +610,7 @@ class _CaseTracker:
             {"test_case_count": self.cases, "failure_count": self.failures, "case_index": self.current_index,
              "last_case_index": max(0, self._done_index),
              "target_unreachable": self.watch is None and self.target_unreachable,
+             "problem_count": len(self.groups), "problems": self.groups.newest(NEWEST_PROBLEMS),
              "changing": [field[: self.NAME_CHARS] for field in qa_protocol_findings.parse_case_name(self.current_name)[1][:20]],
              **(self.store.progress() if self.store is not None else {}),
              **({"cases_skipped": self.watch.cases_skipped} if self.watch is not None else {})},
@@ -1506,7 +1508,7 @@ class _JobHeartbeat:
             args.heartbeat_file,
             {"job_id": args.job_id, "tool": "protocol-fuzzing", "protocol": args.protocol, "planned_seconds": args.timeout,
              **({"planned_cases": args.max_cases} if getattr(args, "max_cases", 0) else {})},
-            progress=qa_tools.Progress(),
+            progress=qa_tools.campaign_progress() if args.command == "run" else qa_tools.Progress(),
         )
         self.started = time.monotonic()
         self.resumed = False
@@ -1808,6 +1810,7 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
             if not already_exhausted:
                 qa_tools.say(engine_text(
                     _pkg_version("boofuzz"), boundary_first=args.boundary_first == "on", own_container=container is not None))
+                hb.writer.progress.about(f"{args.host}:{port} ({transport.name})", f"boofuzz {_pkg_version('boofuzz')}", protocol=True)
                 hb.start(f"Fuzzing {args.host}:{port} ({transport.name}) with {campaign_script.name} "
                          + qa_tools.campaign_length_text(
                              args.timeout, f"{args.max_cases:,} test cases" if args.max_cases else "no case is left" if not args.timeout else "",
@@ -1878,11 +1881,11 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
             boofuzz_log = raw_dir / "boofuzz.log"
             db_path = boofuzz_out / DB_NAME
             progress_path = boofuzz_out / PROGRESS_NAME
-            before = (0.0, 0)  # the time and the cases of the line before
+            before = [(0.0, 0)]  # the times and the cases of the last lines
             warned = False
 
             def _proto_hb(elapsed: float) -> None:
-                nonlocal before, warned
+                nonlocal warned
                 c_count, f_count = 0, 0
                 extra: dict[str, Any] = {}
                 if progress_path.is_file() and not progress_path.is_symlink():
@@ -1897,8 +1900,11 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
                             qa_tools.say("The target accepts no connection any more. If it is not back in "
                                          f"{TARGET_WAIT_SECONDS // 60} minutes, the job ends and keeps its results.", sys.stderr)
                         warned = gone
+                        heartbeat.progress.target_gone(gone)
                         if isinstance(progress.get("changing"), list):
                             extra["changing"] = [str(field) for field in progress["changing"]]
+                        if isinstance(progress.get("problems"), list):
+                            extra.update(problem_count=int(progress["problem_count"]), problems=progress["problems"])
                     except (ValueError, OSError):
                         pass
                 elif db_path.is_file() and not db_path.is_symlink():
@@ -1906,9 +1912,12 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
                         c_count, f_count, _ = _inspect_boofuzz_db(db_path)
                     except sqlite3.Error:
                         pass
-                if elapsed > before[0] and c_count >= before[1]:
-                    extra["cases_per_second"] = round((c_count - before[1]) / (elapsed - before[0]), 1)
-                before = (elapsed, c_count)
+                # Over one interval, also when a dashboard asks more often: the count itself is only from the last second.
+                while len(before) > 1 and elapsed - before[1][0] >= args.heartbeat_interval:
+                    before.pop(0)
+                if elapsed > before[0][0] and c_count >= before[0][1]:
+                    extra["cases_per_second"] = round((c_count - before[0][1]) / (elapsed - before[0][0]), 1)
+                before.append((elapsed, c_count))
                 extra.update(container.progress() if container is not None else {})
                 hb.emit("running", cases=c_count, failures=f_count, **extra)
 
@@ -1965,7 +1974,7 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
                     stdout_path=boofuzz_log,
                     cancel_event=cancel_event,
                     heartbeat_cb=heartbeat.guard(_proto_hb) if heartbeat.active else None,
-                    heartbeat_interval=args.heartbeat_interval,
+                    heartbeat_interval=heartbeat.every(args.heartbeat_interval),
                     stop_grace_seconds=SESSION_STOP_GRACE_SECONDS,
                     trim_logs=(target_log,),
                     pass_fds=(state.lock_fd,) if state.lock_fd is not None else (),
@@ -2078,6 +2087,7 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
                 "state": stop_reason,
                 "test_case_count": test_case_count,
                 "failure_count": failure_count,
+                "problem_count": len(failure_groups["groups"]),
                 "budget_reached": budget_reached,
                 "last_case_index": last_case_index,
                 "exhausted": exhausted,
@@ -2287,6 +2297,7 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
       if state is not None and state_ended and report["status"] == "success":
           state.reported()
     finally:
+        hb.writer.progress.close()
         if state is not None:
             state.release()
         # The job log is closed: a later heartbeat failure must not try to log to it.

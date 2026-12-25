@@ -109,9 +109,9 @@ JOB_ID=my-replay python3.12 commands/qa_protocol_target.py replay \
 
 ## Read the result
 
-While it runs, a table shows the count, the speed and the message field that it
-changes now. `heartbeat.json` in the output folder has
-[the same for a program](../tasks/qa-rocky8.md#progress-for-a-program).
+While it runs in a terminal, a [dashboard](../tasks/qa-rocky8.md#the-dashboard)
+shows the problems, the speed and the field that it changes now.
+`heartbeat.json` in the output folder has [the same for a program](../tasks/qa-rocky8.md#progress-for-a-program).
 
 **The exit code doesn't tell you whether it found something.** 0 means that the
 job ran to its end, with or without findings. 1 means that it did not: read

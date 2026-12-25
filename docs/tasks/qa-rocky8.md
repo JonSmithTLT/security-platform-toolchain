@@ -56,7 +56,7 @@ For a real project, compile the target on the build side and pass it with `--pac
 
 ### What a job prints
 
-This holds for `qa-native`, `qa-protocol` and `qa_protocol_target.py`. A job says on stderr what it starts and how long that takes. While it fuzzes or replays, it prints a line every 5 seconds in the first minute, then every 30 seconds, and after an hour every 5 minutes. For a campaign these lines are [a table](#the-table-of-a-running-campaign). Ctrl+C or `SIGTERM` ends it early and keeps the results, and the summary then says so. Use `docker stop -t 60`: after 10 seconds, plain `docker stop` kills a job that is still writing its results. A replay of `qa-native` gives no result for the input that runs then.
+This holds for `qa-native`, `qa-protocol` and `qa_protocol_target.py`. A job says on stderr what it starts and how long that takes. While it fuzzes or replays, it prints a line every 5 seconds in the first minute, then every 30 seconds, and after an hour every 5 minutes. For a campaign these lines are [a table](#the-table-of-a-running-campaign), and in a terminal there is [a dashboard](#the-dashboard) instead. Ctrl+C or `SIGTERM` ends it early and keeps the results, and the summary then says so. Use `docker stop -t 60`: after 10 seconds, plain `docker stop` kills a job that is still writing its results. A replay of `qa-native` gives no result for the input that runs then.
 
 At the end the job prints its summary, which is also in `reports/` below its results folder. The summary names the different bugs with their place and where the files are. If a campaign found something, it ends with the command that replays it.
 
@@ -68,6 +68,24 @@ The summary of a campaign does not repeat what an engine can never tell:
 
 - AFL++ keeps nothing that the target prints. So its campaigns cannot say how many different bugs the crashes are, or which errors the target reported and survived. Replay the crashes to see that.
 - libFuzzer stops at its first crash, so its campaign has one at most.
+
+### The dashboard
+
+In a terminal, `fuzz` and a protocol campaign fill the window with a dashboard that you can leave open for days. With `docker run`, that needs `-it`. `qa_protocol_target.py` needs no option. At the end the terminal is as it was before, and the summary follows there.
+
+The colored band at the top says how the campaign is:
+
+| Band | What it means |
+| --- | --- |
+| Green, `RUNNING` | It works, and found nothing new in the last 10 minutes |
+| Red, `NEW CRASH` or `NEW PROBLEM` | The last new one is less than 10 minutes old. A problem of a protocol is new if its check or its message field is |
+| Red, `TARGET DOWN` | The server accepts no connection, or its container has not run for 10 seconds |
+| Yellow, `STALLED` | AFL++ found no new input for more than half of the run, once that is over 10 minutes |
+| Yellow, `STUCK` or `NO NEWS` | No new run or test case for 30 seconds, or no word from the fuzzer for a minute |
+
+Below it are the numbers of [the table](#the-table-of-a-running-campaign), the speed and the progress over the whole run, and what happened, the last first. In a small window the less important parts are left out. AFL++ does not say where a crash is: the replay after the campaign does.
+
+`Ctrl+C` stops the campaign and keeps the results. For the table instead of the dashboard, set `TERM=dumb`, with Docker as `-e TERM=dumb`. `NO_COLOR=1` turns the colors off. If a job was killed and the terminal stays odd, type `reset`.
 
 ### The table of a running campaign
 
@@ -88,7 +106,7 @@ The summary of a campaign does not repeat what an engine can never tell:
 
 A `-` means that the engine did not say it yet, or, as with libFuzzer and `New input`, that it never does. The summary has the last values, and with AFL++ also the full rounds through the inputs and the stability. A stability well below 100% means that the same input does not always take the same way through the target, for example because of threads or random numbers, and AFL++ then works worse.
 
-AFL++'s own screen is off, because it needs a terminal and redraws it all the time, which makes a log unreadable. These numbers come from the file that AFL++ writes for this purpose, `fuzzer_stats`. The complete file is in `raw/afl-out/default/` of the results. There is no percentage of code covered: AFL++'s own one (`bitmap_cvg`) is of its table of 65,536 entries and not of your program.
+AFL++'s own screen is off, also in a terminal: it would make a log unreadable. These numbers come from the file that AFL++ writes for this purpose, `fuzzer_stats`. The complete file is in `raw/afl-out/default/` of the results. There is no percentage of code covered: AFL++'s own one (`bitmap_cvg`) is of its table of 65,536 entries and not of your program.
 
 For a protocol, the columns are the test cases, the cases per second, the failing cases, how often the target died (with a target in its own container), and the message field that the current case changes.
 
@@ -106,6 +124,7 @@ A site or a script that watches a job reads `heartbeat.json` in the output folde
 | `execs_per_second`, `edges_found`, `corpus_count`, `seconds_since_new_input` | The other columns of its table |
 | `corpus_waiting`, `rounds_done`, `timeout_count`, `stability_percent` | More from AFL++: the inputs that wait for their first turn, the full rounds, the runs that took too long, and the stability |
 | `test_case_count`, `failure_count`, `cases_per_second`, `changing`, `target_deaths` | The columns of a protocol campaign. `changing` is a list |
+| `problem_count`, `problems` | The different problems of a protocol campaign so far, and the last 10 of them: the `check` that failed, the `message` and the `field` that was changed, and how many `times`. The last heartbeat has only the count |
 | `inputs_done`, `inputs_total`, `reproduced_count` | How far a `replay` of `qa-native` is |
 
 A field that is not known yet is missing. A `--heartbeat-file` with this same path gets its lines, as before, and there is no such object then. If there is no file, the job stopped before it could use the output folder, and its last lines say why. To keep every heartbeat and not only the last, add `--heartbeat-file`: see [the lifecycle](#campaign-lifecycle-orchestrator--site-supervision).

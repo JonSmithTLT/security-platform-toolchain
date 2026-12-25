@@ -304,6 +304,7 @@ def _run_job(args: argparse.Namespace) -> int:
     latest_file = artifacts_dir / qa_tools.HEARTBEAT_NAME
     heartbeat = qa_tools.HeartbeatWriter(None, {"job_id": args.job_id, "tool": tool_name}, latest=latest_file)
     heartbeat.emit(state="starting", elapsed_seconds=0.0)
+    progress = qa_tools.campaign_progress() if args.command == "fuzz" else qa_tools.Progress()
     cancel_event = threading.Event()
     prev_sigterm = signal.getsignal(signal.SIGTERM)
     prev_sigint = signal.getsignal(signal.SIGINT)
@@ -369,7 +370,7 @@ def _run_job(args: argparse.Namespace) -> int:
                         library_dir=library_dir,
                         package=report.get("package"),
                         max_allocation_mb=args.max_allocation_mb,
-                        progress=qa_tools.Progress(),
+                        progress=progress,
                         latest_file=latest_file,
                         replay_lines=_replay_lines,
                     )
@@ -437,7 +438,7 @@ def _run_job(args: argparse.Namespace) -> int:
                         findings=findings,
                         max_allocation_mb=args.max_allocation_mb,
                         cancel_event=cancel_event,
-                        progress=qa_tools.Progress(),
+                        progress=progress,
                         heartbeat=heartbeat,
                     )
                     report["replay"] = {
@@ -479,7 +480,7 @@ def _run_job(args: argparse.Namespace) -> int:
                             normalized_dir=normalized_dir,
                             report_dir=report_dir,
                             log_stream=log_stream,
-                            progress=qa_tools.Progress(),
+                            progress=progress,
                             cancel_event=cancel_event,
                         )
                     report["fixtures"] = {
@@ -542,6 +543,7 @@ def _run_job(args: argparse.Namespace) -> int:
         qa_tools.write_json(artifacts_dir / "job-report.json", report)
         qa_tools.emit_manifest(artifacts_dir, args.job_id)
     finally:
+        progress.close()
         signal.signal(signal.SIGTERM, prev_sigterm)
         signal.signal(signal.SIGINT, prev_sigint)
 

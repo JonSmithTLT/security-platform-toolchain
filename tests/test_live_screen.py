@@ -1,0 +1,310 @@
+"""The dashboard of a fuzzing campaign: what it says, that it always fits, and that the terminal is given back."""
+
+from __future__ import annotations
+
+import json
+import re
+import sys
+from pathlib import Path
+
+import pytest
+
+if sys.platform != "linux":
+    pytest.skip("the images run on Linux", allow_module_level=True)
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT / "commands") not in sys.path:
+    sys.path.insert(0, str(ROOT / "commands"))
+
+import live_screen  # noqa: E402
+import qa_tools  # noqa: E402
+from test_terminal_ui import in_terminal  # noqa: E402
+
+AFL = {"state": "running", "elapsed_seconds": 100.0, "exec_count": 1234567, "execs_per_second": 9400.4, "crash_count": 0, "hang_count": 0,
+       "edges_found": 1811, "corpus_count": 199, "corpus_waiting": 12, "seconds_since_new_input": 5}
+BOOFUZZ = {"state": "running", "elapsed_seconds": 100.0, "test_case_count": 480, "cases_per_second": 4.25, "failure_count": 0,
+           "target_deaths": 0, "target_state": "running", "changing": ["publish.message.topic", "publish.message.id"]}
+WORKERS = [{"name": f"core{number}", "state": "running", "execs_per_second": 1000.0 + number, "crash_count": number % 3} for number in range(16)]
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    """A clock that only the test moves."""
+    now = [1000.0]
+    monkeypatch.setattr(live_screen.time, "monotonic", lambda: now[0])
+    return now
+
+
+def board(*beats, planned=None, title="app-fuzz", clock=None, every=1.0):
+    protocol = "test_case_count" in beats[0]
+    made = live_screen.Dashboard(title, "boofuzz 0.4.2" if protocol else "AFL++", planned, protocol)
+    for beat in beats:
+        made.update(beat)
+        if clock is not None:
+            clock[0] += every
+    return made
+
+
+def text(made, columns=130, rows=42):
+    return "\n".join("".join(part for part, _ in line) for line in made.lines(columns, rows))
+
+
+# ---------------------------------------------------------------------------
+# What it says
+# ---------------------------------------------------------------------------
+
+
+def test_it_shows_the_numbers_of_the_heartbeat(clock):
+    shown = text(board(AFL, planned=1000))
+    for name, value in (("Runs", "1,234,567"), ("Runs per second", "9,400"), ("Last new input", "0:05 ago"), ("Last crash", "-"),
+                        ("Inputs kept", "199, 12 not tried yet")):
+        assert re.search(rf"{name} +{re.escape(value)}( |$)", shown), name
+    assert "1:40 of 16:40" in shown and " 10%" in shown and "RUNNING   no crashes so far" in shown
+    # The large numbers of the tiles have their exact value as text when there is no room for tiles.
+    small = text(board({**AFL, "crash_count": 3}, planned=1000), 100, 20)
+    assert re.search(r"Crashes +3 ", small) and re.search(r"Edges reached +1,811 ", small)
+    shown = text(board(BOOFUZZ))
+    assert re.search(r"Cases per second +4\.2 ", shown) and re.search(r"Changing now +publish\.message\.topic and 1 more ", shown)
+    assert "It runs until you stop it" in shown
+
+
+def test_a_field_that_is_not_known_is_no_zero(clock):
+    libfuzzer = {name: AFL[name] for name in ("state", "elapsed_seconds", "exec_count", "crash_count", "hang_count")}
+    shown = text(board(libfuzzer), 100, 20)
+    assert re.search(r"Edges reached +- ", shown) and re.search(r"Last new input +- ", shown)
+    assert "Target died" not in text(board({name: value for name, value in BOOFUZZ.items() if not name.startswith("target")}))
+
+
+@pytest.mark.parametrize("value, shown", [
+    (None, "-"), (0, "0"), (950, "950"), (9999, "9999"), (10_000, "10.0k"), (123_456, "123k"), (4_560_000, "4.56M"), (12_300_000_000, "12.3G")])
+def test_a_large_number_is_short(value, shown):
+    assert live_screen.short(value) == shown and len({len(row) for row in live_screen.big(shown)}) == 1
+
+
+def test_the_band_says_what_matters_most(clock):
+    def band(made):
+        return made.status()[:2]
+
+    assert band(board({"state": "starting", "test_case_count": 0})) == ("accent", "STARTING")
+    assert band(board({"state": "checking_seeds", "exec_count": 0})) == ("accent", "STARTING")
+    made = board(AFL)
+    assert band(made) == ("good", "RUNNING")
+    made.update({**AFL, "exec_count": 1300000, "crash_count": 2})
+    assert band(made) == ("bad", "NEW CRASH") and made.status()[2] == "0:00 ago, 2 crashes so far"
+    for step in range(1, 15):  # it stays for 10 minutes
+        assert band(made) == ("bad", "NEW CRASH")
+        clock[0] += 45
+        made.update({**AFL, "exec_count": 1300000 + step, "crash_count": 2, "elapsed_seconds": 100.0 + step * 45})
+    assert band(made) == ("good", "RUNNING")
+    clock[0] += 31
+    made.update({"state": "running", "exec_count": 1300014, "elapsed_seconds": 800.0})
+    assert band(made) == ("warn", "STUCK")  # no new run
+    clock[0] += 61
+    assert band(made) == ("warn", "NO NEWS")
+    made.stopping = True
+    assert band(made) == ("warn", "STOPPING")
+    assert band(board({**AFL, "elapsed_seconds": 7200.0, "seconds_since_new_input": 3700})) == ("warn", "STALLED")
+    assert band(board({**AFL, "elapsed_seconds": 7200.0, "seconds_since_new_input": 3500})) == ("good", "RUNNING")
+    assert band(board({**AFL, "elapsed_seconds": 60.0}, planned=60)) == ("good", "TIME IS UP")
+    ended = [{**WORKERS[0], "state": "ended"}, *WORKERS[1:]]
+    assert band(board({**AFL, "workers": ended})) == ("warn", "PROCESS ENDED")
+
+
+def test_a_target_that_is_replaced_is_not_down(clock):
+    made = board(BOOFUZZ)
+    for seconds, word in ((5, "RUNNING"), (6, "TARGET DOWN")):
+        clock[0] += seconds
+        made.update({**BOOFUZZ, "test_case_count": 480 + seconds, "target_state": "exited"})
+        assert made.status()[1] == word
+    made.update({**BOOFUZZ, "test_case_count": 500})
+    assert made.status()[1] == "RUNNING"
+    made.gone = True
+    assert made.status()[:2] == ("bad", "TARGET DOWN")
+
+
+def test_new_finds_are_told_once_and_those_of_an_earlier_job_are_not_new(clock):
+    made = board({**AFL, "crash_count": 2}, {**AFL, "crash_count": 2}, {**AFL, "crash_count": 3, "hang_count": 1}, clock=clock)
+    assert [event[1:] for event in made.events] == [
+        ("bad", "2 new crashes"), ("bad", "1 new crash (3 in total)"), ("warn", "1 new hang")]
+    again = board({**AFL, "crash_count": 2, "resumed": True}, {**AFL, "crash_count": 2, "resumed": True}, clock=clock)
+    assert again.events == [] and again.status()[1] == "RUNNING"
+
+
+def test_a_failure_of_a_known_problem_is_not_new(clock):
+    died = {"check": "died: SIGABRT", "message": "publish", "field": "publish.topic", "times": 1}
+    reply = {"check": "no reply", "message": "", "field": "", "times": 1}
+    made = board(BOOFUZZ, {**BOOFUZZ, "failure_count": 1, "problem_count": 1, "problems": [died]}, clock=clock)
+    assert made.status() == ("bad", "NEW PROBLEM", "0:01 ago, 1 problem so far")
+    clock[0] += 600
+    beat = {**BOOFUZZ, "test_case_count": 9000, "failure_count": 3, "problem_count": 1, "problems": [{**died, "times": 3}]}
+    made.update(beat)
+    assert made.status()[1] == "RUNNING" and re.search(r"Last failure +0:00 ago", text(made))
+    made.update({**beat, "failure_count": 4, "problem_count": 2, "problems": [died, reply]})
+    assert made.status() == ("bad", "NEW PROBLEM", "0:00 ago, 2 problems so far")
+    assert [event[1:] for event in made.events] == [
+        ("bad", "New problem: died: SIGABRT, when publish.topic was changed"),
+        ("warn", "2 more failing cases, all of problems that it already found"), ("bad", "New problem: no reply")]
+    assert re.search(r"Problems +2 .* Failing cases +4 ", text(made, 100, 20))
+
+
+def test_the_time_is_below_the_graphs(clock):
+    made = board(*({**AFL, "elapsed_seconds": float(second)} for second in range(1, 31)), clock=clock)
+    axis = next(line for line in text(made).splitlines() if re.search(r"0:00 +0:31", line))
+    assert axis.index("0:31") + 4 - axis.index("0:00") == 30  # one column for each reading
+    for second in range(31, 2000):
+        made.update({**AFL, "elapsed_seconds": float(second)})
+        clock[0] += 1
+    assert re.search(r"0:00 {40,}33:20 ", text(made))
+
+
+def test_a_graph_covers_the_whole_run():
+    history = live_screen.History()
+    for value in range(1, 100_001):
+        history.add(value)
+    assert len(history.values) < live_screen.SAMPLES
+    rows = history.bars(50, 4, "12345678")
+    assert [len(row) for row in rows] == [50] * 4 and rows[0].endswith("8") and rows[0].startswith(" ") and rows[-1].endswith("8")
+    assert live_screen.History().bars(50, 2, "12345678") == ["", ""]
+
+
+# ---------------------------------------------------------------------------
+# That it fits, and is safe
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("terminal", ["xterm-256color", "linux"])
+@pytest.mark.parametrize("beat", [
+    {"state": "starting"}, AFL, {**AFL, "workers": WORKERS, "cpu_percent": 93.4, "cores": 16, "memory_bytes": 3 << 30, "memory_limit_bytes": 8 << 30},
+    {**AFL, **dict.fromkeys(("exec_count", "crash_count", "hang_count", "edges_found", "corpus_count", "corpus_waiting"), 987654321012)},
+    {**BOOFUZZ, "changing": ["x" * 500], "planned_cases": 10 ** 12}, {**BOOFUZZ, "failure_count": 10 ** 12, "target_deaths": 10 ** 12},
+])
+def test_it_fits_in_every_window(monkeypatch, terminal, beat):
+    monkeypatch.setenv("TERM", terminal)
+    made = board(beat, planned=3600, title="名前" * 40)
+    for _ in range(300):
+        made.tell("something happened " * 20, "bad")
+    for columns in (1, 5, 20, 39, 40, 71, 72, 73, 80, 100, 131, 250):
+        for rows in (1, 2, 5, 6, 7, 10, 15, 20, 23, 24, 25, 30, 42, 90):
+            lines = made.lines(columns, rows)
+            assert 1 <= len(lines) <= rows and all(live_screen.length(line) <= max(columns - 1, 1) for line in lines), (columns, rows)
+            assert len(lines) == rows or rows > 10 and columns < 72 or len(lines) >= min(rows, 5), (columns, rows, len(lines))
+
+
+def test_the_processes_are_shown_and_the_ended_ones_come_first(clock):
+    workers = [*WORKERS, {"name": "last", "state": "ended", "execs_per_second": 5.0}]
+    shown = text(board({**AFL, "workers": workers, "cpu_percent": 93.4, "cores": 17, "memory_bytes": 3 << 30, "memory_limit_bytes": 8 << 30}))
+    assert "16 of 17 run" in shown and re.search(r"last +ended", shown) and re.search(r"core2 +1,002/s  2 crashes", shown)
+    assert shown.index("last ") < shown.index("core0 ")
+    assert re.search(r"CPU +93% of 17 cores", shown) and re.search(r"Memory +3\.0 GiB of 8\.0 GiB", shown)
+    many = text(board({**AFL, "workers": WORKERS * 8}))
+    assert re.search(r"and \d+ more", many) and "128 of 128 run" in many
+
+
+def test_text_of_a_target_cannot_control_the_terminal():
+    bad = "a\x1b[2J\x9b2J\r\n\u202e\x07b"
+    made = board({**BOOFUZZ, "changing": [bad]}, title=bad)
+    made.tell(bad)
+    for size in ((130, 42), (60, 20), (30, 5)):
+        assert all(character.isprintable() or character == "\n" for character in text(made, *size))
+
+
+def test_a_heartbeat_with_wrong_types_is_no_trouble():
+    beats = json.loads('[{"state": 5, "exec_count": "many", "test_case_count": 3, "failure_count": -1, "cases_per_second": 1e999, "changing": "x",'
+                       ' "target_deaths": true, "workers": 7, "elapsed_seconds": null},'
+                       ' {"state": "running", "test_case_count": 4, "elapsed_seconds": NaN, "changing": [null, {}], "workers": [1, {"name": {}, "state": []}]}]')
+    made = board(*beats)
+    assert made.fields["test_case_count"] == 4 and "failure_count" not in made.fields and "cases_per_second" not in made.fields
+    assert text(made) and text(made, 30, 9)
+
+
+# ---------------------------------------------------------------------------
+# In a terminal
+# ---------------------------------------------------------------------------
+
+RUN = f'''
+import json, os, signal, sys, time
+sys.path.insert(0, {str(ROOT / "commands")!r})
+import qa_tools
+progress = qa_tools.campaign_progress()
+print("live", progress.live, file=sys.stderr, flush=True)
+from pathlib import Path
+beats = qa_tools.HeartbeatWriter(Path(sys.argv[1]) / "all.jsonl", {{}}, progress=progress, latest=Path(sys.argv[1]) / "heartbeat.json")
+every = beats.every(5.0)
+print("every", every, file=sys.stderr)
+progress.about("app-fuzz", "AFL++")
+progress.start("Fuzzing app-fuzz", 60)
+beats.emit(state="running", elapsed_seconds=0.0, exec_count=0)
+'''
+
+
+def last_screen(shown):
+    return re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", shown.partition("\x1b[?1049l")[0].rpartition("\x1b[H")[2])
+
+
+def test_the_terminal_gets_the_dashboard_and_is_given_back(tmp_path):
+    script = RUN + '''
+for step in range(1, 4):
+    time.sleep(0.4)
+    beats.emit(state="running", elapsed_seconds=float(step), exec_count=step * 1000, crash_count=step // 3)
+qa_tools.say("The target \\x1b[31m says something")
+time.sleep(0.4)
+beats.emit(state="crash_found", elapsed_seconds=4.0, exec_count=3000, crash_count=1)
+qa_tools.say("The summary")
+'''
+    shown, same = in_terminal(script, str(tmp_path), columns=100, rows=30)
+    before, _, rest = shown.partition("\x1b[?1049h")
+    dashboard, _, after = rest.partition("\x1b[?1049l")
+    assert "live True" in before and "every 1.0" in before and "Fuzzing app-fuzz" in before
+    assert same and after.replace("\r", "").endswith("says something\nThe summary\n")
+    assert shown.count("\x1b[?25l") == shown.count("\x1b[?25h") == 1
+    final = last_screen(shown)
+    assert "NEW CRASH" in final and "1 new crash " in final and re.search(r"Runs +3,000 ", final) and "The target ?[31m says" in final
+    # The files are written as often as without it: at the start, not each second, and at the end.
+    lines = [json.loads(line) for line in (tmp_path / "all.jsonl").read_text().splitlines()]
+    assert [line["state"] for line in lines] == ["running", "crash_found"]
+    assert json.loads((tmp_path / "heartbeat.json").read_text())["finished"] is True
+
+
+def test_ctrl_c_is_said_at_once_and_typing_does_not_show(tmp_path):
+    script = RUN + '''
+stopped = []
+signal.signal(signal.SIGINT, lambda *_: (stopped.append(1), qa_tools.say_stopping()))
+print("\\x1b]0;ready\\x07", end="", file=sys.stderr, flush=True)
+beats.emit(state="running", elapsed_seconds=1.0, exec_count=1000)
+while not stopped:
+    time.sleep(0.05)
+time.sleep(0.6)
+beats.emit(state="cancelled", elapsed_seconds=2.0)
+'''
+    shown, same = in_terminal(script, str(tmp_path), typed=b"typed words\n\x03", after="ready", columns=100, rows=30)
+    assert same and "typed words" not in shown and "STOPPING" in last_screen(shown) and "Stopping, and" not in shown
+
+
+@pytest.mark.parametrize("end", ["raise ValueError('a fault')", "sys.exit(3)"])
+def test_the_terminal_is_given_back_after_a_fault(tmp_path, end):
+    shown, same = in_terminal(RUN + f"time.sleep(0.4)\n{end}\n", str(tmp_path))
+    assert same and shown.count("\x1b[?1049h") == shown.count("\x1b[?1049l") == 1 and shown.rindex("\x1b[?25h") > shown.rindex("\x1b[?25l")
+
+
+@pytest.mark.parametrize("settings, colors", [({"NO_COLOR": "1"}, False), ({}, True)])
+def test_no_color_is_respected(tmp_path, settings, colors):
+    script = RUN + 'time.sleep(0.4)\nbeats.emit(state="completed")\n'
+    shown, _ = in_terminal(script, str(tmp_path), **settings)
+    assert "STARTING" in shown and bool(re.search(r"\x1b\[[0-9;]+m", shown)) is colors
+
+
+def test_a_plain_terminal_gets_the_table(tmp_path):
+    script = RUN + 'beats.emit(state="running", elapsed_seconds=5.0, exec_count=1000)\nbeats.emit(state="completed")\n'
+    shown, _ = in_terminal(script, str(tmp_path), TERM="dumb")
+    assert "live False" in shown and "every 5.0" in shown and "\x1b" not in shown and re.search(r"0:05 of 1:00 +1,000 ", shown)
+
+
+def test_a_job_in_the_background_of_a_terminal_gets_the_table(tmp_path):
+    script = RUN.replace("import qa_tools\n", "import qa_tools\nif os.fork():\n    os.wait()\n    os._exit(0)\nos.setpgid(0, 0)\n", 1)
+    shown, _ = in_terminal(script, str(tmp_path))
+    assert "live False" in shown and "\x1b" not in shown
+
+
+def test_without_a_terminal_there_is_only_the_table(capfd):
+    assert type(qa_tools.campaign_progress()) is qa_tools.Progress and qa_tools.dashboard is None
+    assert not live_screen.usable() and capfd.readouterr().err == ""

@@ -5,16 +5,20 @@ from __future__ import annotations
 
 import argparse
 import concurrent.futures
+import fcntl
 import hashlib
 import json
 import os
+import pty
 import re
+import select
 import shutil
 import statistics
 import struct
 import subprocess
 import sys
 import tempfile
+import termios
 import time
 import uuid
 import zlib
@@ -580,6 +584,54 @@ def _last_heartbeat(out: Path) -> dict:
     return json.loads((out / "heartbeat.json").read_bytes())
 
 
+def _dashboard(name: str, engine: str, image: str, out_root: Path, args: list[str], *, stop_after: float) -> tuple[dict[str, str], str, str, dict]:
+    """Run a campaign in a terminal as a person would, and press Ctrl+C. Returns the last numbers of the dashboard, all
+    that it showed, what the terminal has after it, and the last heartbeat."""
+    job_id = f"qa-{name}-{uuid.uuid4().hex[:10]}"
+    out = out_root / name
+    out.mkdir(mode=0o700)
+    print(f"Checking {name}", flush=True)
+    cmd = _base_cmd(engine, image, ["-it", "-v", f"{out}:/artifacts:rw,Z"], job_id) + args
+    ours, theirs = pty.openpty()
+    # Too low for the large digits, so that each number is there as text.
+    fcntl.ioctl(theirs, termios.TIOCSWINSZ, struct.pack("HHHH", 20, 110, 0, 0))
+    before = termios.tcgetattr(theirs)
+    proc = subprocess.Popen(cmd, stdin=theirs, stdout=theirs, stderr=theirs, start_new_session=True,
+                            preexec_fn=lambda: fcntl.ioctl(0, termios.TIOCSCTTY, 0), env={**os.environ, "TERM": "xterm-256color"})
+    shown, started, stopped, stop_at = b"", time.monotonic(), False, float("inf")
+    try:
+        while proc.poll() is None or select.select([ours], [], [], 0.2)[0]:
+            if select.select([ours], [], [], 0.2)[0]:
+                shown += os.read(ours, 65536)
+            if stop_at == float("inf") and b"\x1b[?1049h" in shown:
+                stop_at = time.monotonic() + stop_after
+            if not stopped and time.monotonic() >= stop_at:
+                stopped = True
+                os.write(ours, b"\x03")
+            require(time.monotonic() - started < 120, f"{name} does not end: {shown[-500:]!r}")
+        require(termios.tcgetattr(theirs) == before, f"{name} left the terminal changed")
+    finally:
+        proc.kill()
+        proc.wait()
+        os.close(ours)
+        os.close(theirs)
+    text = shown.decode("utf-8", "replace")
+    require(proc.returncode == 0 and text.count("\x1b[?1049h") == text.count("\x1b[?1049l") == 1, f"{name} exited {proc.returncode}: {text[-800:]}")
+    dashboard, _, after = text.partition("\x1b[?1049l")
+    last = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", dashboard.rpartition("\x1b[H")[2])
+    numbers = dict(re.findall(r"([A-Z][a-z]+(?: [a-z]+){0,2}) {2,}(\S+)", last))
+    verify_artifacts(out, job_id)
+    dashboard, after = (re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", part).replace("\r", "") for part in (dashboard, after))
+    return numbers, dashboard, after, _last_heartbeat(out)
+
+
+def _check_shown(name: str, numbers: dict[str, str], beat: dict, fields: dict[str, str]) -> dict[str, list[int]]:
+    """Whether the dashboard ended with numbers of the campaign, which can have grown since it was drawn."""
+    pairs = {title: [int(numbers.get(title, "-1").replace(",", "")), beat[field]] for title, field in fields.items()}
+    require(all(1 <= seen <= real for seen, real in pairs.values()), f"{name} showed {numbers} for {beat}")
+    return pairs
+
+
 def _run_printed_replay(engine: str, image: str, out: Path, said: str) -> dict:
     """Run the replay command at the end of a job as a person would, with only the names replaced that it says to replace."""
     command = said.partition("\n## Replay the crashes\n")[2].partition("\nmkdir -p ")[2]
@@ -938,6 +990,14 @@ def qualify_native(engine: str, image: str, work: Path, summary: dict) -> None:
         "seed_count_in": [r1_camp["seed_count_in"], r2_camp["seed_count_in"]],
         "seed_count_out": [r1_camp["seed_count_out"], r2_camp["seed_count_out"]],
     }
+
+    # In a terminal, a campaign has a dashboard, and its summary comes after that.
+    numbers, _shown, after, beat = _dashboard("fuzz-dashboard", engine, image, out_root, [
+        "fuzz", "--engine", "afl", "--allow-default-seed", "--build-source", "/opt/spt/examples/qa/native/campaign_file.c"], stop_after=12)
+    require(beat["state"] in ("cancelled", "crash_found") and "# Fuzz Summary" in after and "Stopped by Ctrl+C" in after, f"no summary: {after}")
+    require(int(numbers["Runs"].replace(",", "")) > beat["exec_count"] // 2, f"the dashboard was late: {numbers} for {beat}")
+    summary["fuzz_dashboard"] = _check_shown("fuzz-dashboard", numbers, beat, {
+        "Runs": "exec_count", "Edges reached": "edges_found", "Inputs kept": "corpus_count"})
 
     # 14a. A run with a crash ends with the command that replays it, and that command works as printed.
     found_out, _found_rep, found_proc = _run_case(
@@ -1597,6 +1657,14 @@ def qualify_protocol(engine: str, image: str, work: Path, summary: dict) -> None
     last = _last_heartbeat(p2_out)
     require(last["finished"] is True and last["test_case_count"] == 2 and last["state"] == phb_lines[-1]["state"], f"heartbeat.json {last}")
     require(f"The fuzzer is boofuzz {p2_camp['boofuzz_version']}, ".encode() in p2_proc.stderr, "the job does not say what the fuzzer is")
+    # The same for a protocol.
+    numbers, shown, after, beat = _dashboard("protocol-dashboard", engine, image, out_root, [
+        "run", "--campaign", "/opt/spt/examples/qa/protocol/campaign_template.py",
+        "--target-script", "/opt/spt/examples/qa/protocol/stateful_target.py"], stop_after=3)
+    require("New problem: internal error reply, when set.String3 was changed" in shown, "the dashboard does not name the planted bug")
+    require(beat["state"] == "cancelled" and "# Protocol Fuzzing Summary" in after, f"no summary: {after}")
+    summary["protocol_dashboard"] = _check_shown("protocol-dashboard", numbers, beat, {
+        "Test cases": "test_case_count", "Problems": "problem_count"})
     summary["protocol_resume"] = {
         "run_count": pstate_meta["run_count"],
         "run2_index_start": p2_camp["index_start"],

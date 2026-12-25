@@ -11,6 +11,7 @@ on:
       - .dockerignore
       - commands/crash_report.py
       - commands/fuzz_package.py
+      - commands/live_screen.py
       - commands/qa_native.py
       - commands/qa_protocol.py
       - commands/qa_protocol_boundary.py
@@ -30,6 +31,7 @@ on:
       - commands/qa_tools.py
       - commands/replay_command.py
       - common/emit-artifact-manifest.py
+      - common/terminal_ui.py
       - docs/images/qa-native.md
       - docs/images/qa-protocol.md
       - docs/tasks/qa-rocky8.md

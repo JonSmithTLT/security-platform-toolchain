@@ -15,6 +15,7 @@ on:
       - commands/crash_report.py
       - commands/file_jobs/**
       - commands/fuzz_package.py
+      - commands/live_screen.py
       - commands/native_ci.py
       - commands/native_tools.py
       - commands/qa_native.py
@@ -34,6 +35,7 @@ on:
       - commands/qa_tools.py
       - commands/replay_command.py
       - common/emit-artifact-manifest.py
+      - common/terminal_ui.py
       - common/emit-job-report.py
       - examples/qa/native/**
       - examples/qa/protocol/**

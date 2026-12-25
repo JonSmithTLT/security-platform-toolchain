@@ -375,6 +375,14 @@ class FailureGroups:
         group["example_cases"].append(example)
         return True
 
+    def newest(self, limit: int) -> list[dict[str, Any]]:
+        """The problems that were found last, for whoever watches the job. Each becomes a finding at its end."""
+        return [{"check": group["check"], "message": group["message_path"], "field": group["fields"][0] if group["fields"] else "",
+                 "times": group["occurrences"]} for group in list(self._groups.values())[-limit:]]
+
+    def __len__(self) -> int:
+        return len(self._groups)
+
     def export(self) -> dict[str, Any]:
         return {
             "failed_checks": self.failed_checks,

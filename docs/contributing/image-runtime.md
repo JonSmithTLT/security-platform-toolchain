@@ -54,6 +54,11 @@ command of every image that can take longer than about ten seconds:
   output folder, with `state`, `finished` and a `timestamp`. See
   [the fields of the fuzzing jobs](../tasks/qa-rocky8.md#progress-for-a-program).
 
+For colors, boxes and signs in a terminal, use
+[`terminal_ui.py`](../../common/terminal_ui.py). It gives plain text where these
+don't work, or with `NO_COLOR`. The fuzzing images also have
+[a dashboard](../tasks/qa-rocky8.md#the-dashboard), which only a terminal gets.
+
 For a tool that is silent while it works, a shell wrapper uses `log_watch_start`
 from the [log helpers](../../common/logging.sh). It takes a function that prints
 the step, for example from the tool's own log.

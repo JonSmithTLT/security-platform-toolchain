@@ -561,12 +561,22 @@ STOPPING = "\nStopping, and saving the results.\n"
 
 def say_stopping() -> None:
     """For a signal handler, which must not use print(). Set the event of the job first."""
+    if dashboard is not None:
+        dashboard.stopping()
+        return
     with contextlib.suppress(OSError):
         os.write(2, STOPPING.encode())
 
 
+# The live_screen.LiveProgress that has the terminal now, if one has.
+dashboard: Any = None
+
+
 def say(text: str, stream: Any = None) -> None:
     """Print to stderr, or to this stream. Whoever started the job may have stopped reading: that changes nothing."""
+    if dashboard is not None and stream in (None, sys.stderr):
+        dashboard.tell(text)
+        return
     try:
         print(text, file=stream or sys.stderr, flush=True)
     except (OSError, ValueError):
@@ -575,6 +585,7 @@ def say(text: str, stream: Any = None) -> None:
 
 # A heartbeat of a job that goes on has one of these states. Any other state is how it ended.
 RUNNING_STATES = ("starting", "checking_seeds", "running")
+LIVE_SECONDS = 1.0  # how often a dashboard gets new numbers
 HEADER_EVERY = 20  # lines of a progress table, so that the header stays in sight
 
 
@@ -593,8 +604,10 @@ def changing_text(fields: Sequence[str]) -> str:
 class Progress:
     """Tells the person who waits for a long job that it runs, on stderr: what starts, then a line now and then.
 
-    A campaign prints the lines as a table, with what its engine knows. A replay prints them as words."""
+    A campaign prints the lines as a table, with what its engine knows. A replay prints them as words.
+    live_screen.LiveProgress shows a campaign as a dashboard instead."""
 
+    live = False  # whether it wants numbers more often than the heartbeat files
     WORDS = {"findings_done": ("finding replayed", "findings replayed"), "replay_reproduced": ("came back", "came back")}
     # The columns of a table: the field of the heartbeat, the header, the width, and how the value is shown.
     COUNT = "{:,}".format
@@ -614,6 +627,15 @@ class Progress:
         self.next = 4.5
         self.last = 0.0
         self.rows = 0
+
+    def about(self, title: str, engine: str, *, protocol: bool = False) -> None:
+        """What is fuzzed, and with what. The table does not say it again."""
+
+    def target_gone(self, gone: bool) -> None:
+        """Whether the target accepts no connection. The job says that in words too."""
+
+    def close(self) -> None:
+        """No more lines come."""
 
     def start(self, text: str, planned: float | None = None) -> None:
         self.planned = planned
@@ -667,6 +689,16 @@ class Progress:
             self._row(elapsed, [column for column in self.PROTOCOL if column[0] not in left_out], fields)
 
 
+def campaign_progress() -> Progress:
+    """The dashboard if a person can see one, or else the table."""
+    if sys.stderr.isatty():
+        import live_screen  # only here, because it needs a terminal
+
+        if live_screen.usable():
+            return live_screen.LiveProgress()
+    return Progress()
+
+
 HEARTBEAT_NAME = "heartbeat.json"  # in the output folder of a job. The Ghidra export has one too
 
 
@@ -687,6 +719,13 @@ class HeartbeatWriter:
         self.log_stream = log_stream
         self.progress = progress
         self.error = ""
+        self.interval = 0.0
+        self.written_at, self.written_state = 0.0, None  # for a dashboard
+
+    def every(self, interval: float) -> float:
+        """How often a campaign must send a heartbeat, for files that get one after each interval."""
+        self.interval = interval
+        return min(interval, LIVE_SECONDS) if self.progress is not None and self.progress.live else interval
 
     @property
     def active(self) -> bool:
@@ -714,6 +753,11 @@ class HeartbeatWriter:
     def emit(self, **fields: Any) -> None:
         if self.progress is not None:
             self.progress.show(fields)
+            # A dashboard gets more heartbeats than the files.
+            now, state = time.monotonic(), fields.get("state")
+            if self.progress.live and state == self.written_state == "running" and now - self.written_at < self.interval:
+                return
+            self.written_at, self.written_state = now, state
         payload = {"timestamp": utc_now(), **self.base, **fields, "finished": fields.get("state") not in RUNNING_STATES}
         # A job can have asked for its lines in a file of the same name. That file stays as it was asked for.
         if self.latest is not None and (self.path is None or os.path.realpath(self.path) != os.path.realpath(self.latest)):
@@ -1811,6 +1855,7 @@ def run_fuzz_native(
             replay_label = target_label
 
         if progress is not None:
+            progress.about(target_label, engine_name)
             progress.start(
                 f"Fuzzing {target_label} with {engine_name} "
                 + campaign_length_text(timeout_seconds, f"{max_runs:,} runs" if max_runs is not None else "",
@@ -2011,7 +2056,7 @@ def run_fuzz_native(
                 stdout_path=engine_log,
                 cancel_event=cancel_event,
                 heartbeat_cb=heartbeat.guard(_lf_hb) if heartbeat.active else None,
-                heartbeat_interval=heartbeat_interval,
+                heartbeat_interval=heartbeat.every(heartbeat_interval),
                 stop_grace_seconds=LIBFUZZER_STOP_GRACE_SECONDS,
                 signal_leader_only=True,
                 stop_signal=signal.SIGUSR1 if hasattr(signal, "SIGUSR1") else signal.SIGTERM,
@@ -2126,7 +2171,8 @@ def run_fuzz_native(
                     # For the target alone, so that afl-fuzz itself keeps the image's libraries.
                     **({"AFL_TARGET_ENV": " ".join(f'{name}="{value}"' for name, value in target_env.items())}
                        if target_env else {}),
-                    "AFL_FUZZER_STATS_UPDATE_INTERVAL": "5",  # seconds. AFL++ waits a minute, and progress reads them
+                    # Seconds. AFL++ waits a minute, and progress reads them.
+                    "AFL_FUZZER_STATS_UPDATE_INTERVAL": "1" if progress is not None and progress.live else "5",
                     **extra_afl_env,
                 },
             )
@@ -2164,7 +2210,7 @@ def run_fuzz_native(
                 stdout_path=engine_log,
                 cancel_event=cancel_event,
                 heartbeat_cb=heartbeat.guard(_afl_hb) if heartbeat.active else None,
-                heartbeat_interval=heartbeat_interval,
+                heartbeat_interval=heartbeat.every(heartbeat_interval),
                 stop_grace_seconds=AFL_STOP_GRACE_SECONDS,
                 signal_leader_only=True,
             )

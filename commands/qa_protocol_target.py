@@ -61,6 +61,8 @@ LOG_BYTES, LOG_LINES, MAX_LOGS = 256 << 10, 5000, 200
 STUCK_MARGIN_SECONDS = 15 * 60
 CANCEL_MARGIN_SECONDS = 45
 POLL_SECONDS = 0.02
+# A line of the fuzzer's table, or its header. A dashboard shows the same numbers.
+TABLE_LINE = re.compile(r"  (Time {3}|[0-9]+:[0-9]{2}(:[0-9]{2})? )")
 # The options about the target that a replay has too, with their defaults.
 TARGET_DEFAULTS: dict[str, Any] = {
     "target_ready_seconds": 60, "target_stop_seconds": 10, "target_memory_mb": qa_protocol_memory.DEFAULT_MB, "target_log_file": None,
@@ -81,6 +83,9 @@ class EngineError(qa_tools.QAToolError):
 
 def say(text: str, stream: Any = None) -> None:
     """Print to stderr, or to this stream. Who started this command may have stopped reading: that changes nothing."""
+    if qa_tools.dashboard is not None and stream is None:
+        qa_tools.dashboard.tell(text)
+        return
     stream = stream or sys.stderr
     try:
         print(text, file=stream, flush=True)
@@ -377,6 +382,9 @@ class Runner:
         self.killed = self.cancelled = False
         self.follower: subprocess.Popen[bytes] | None = None
         self.follower_broke = False
+        self.reader: threading.Thread | None = None  # of the follower, when there is a dashboard
+        self.progress = qa_tools.campaign_progress() if fuzzer.command == "run" else qa_tools.Progress()
+        self.news_lock, self.news_at, self.news = threading.Lock(), 0.0, {}
         self.state: dict[str, Any] = {"version": handshake.VERSION, "state": "waiting", "answered": 0, "start": 0, "end": None,
                                       "error_code": "", "error": ""}
         self.facts: dict[str, Any] = {}
@@ -479,7 +487,34 @@ class Runner:
     def _follow(self, *options: str) -> None:
         """What the fuzzer says while it works goes to stderr here too. Its result comes last, in finish()."""
         self.follower = subprocess.Popen(["docker", "logs", "--follow", *options, self.ids["fuzzer"]], stdin=subprocess.DEVNULL,
-                                         stdout=subprocess.DEVNULL, start_new_session=True)
+                                         stdout=subprocess.DEVNULL, start_new_session=True,
+                                         stderr=subprocess.PIPE if self.progress.live else None)
+        if self.progress.live:
+            self.reader = threading.Thread(target=self._read_follower, args=(self.follower,), daemon=True)
+            self.reader.start()
+
+    def _read_follower(self, follower: subprocess.Popen[bytes]) -> None:
+        """The same for a terminal with a dashboard, which has the numbers from heartbeat.json."""
+        assert follower.stderr is not None
+        with follower.stderr:
+            for data in follower.stderr:
+                text = qa_tools.shown_text(data.decode("utf-8", "replace").rstrip("\r\n"))
+                # The last heartbeat comes before the summary. So the dashboard is gone when that is printed.
+                self._show_news()
+                shown = TABLE_LINE.match(text) or (qa_tools.dashboard is not None and text in ("", qa_tools.STOPPING.strip()))
+                if not shown:
+                    say(text)
+
+    def _show_news(self) -> None:
+        """Give the last heartbeat of the fuzzer to the dashboard, once."""
+        with self.news_lock:
+            try:
+                beat = handshake._load(self.artifacts / qa_tools.HEARTBEAT_NAME, qa_protocol_replay.MAX_JSON_BYTES)
+            except (OSError, ValueError):
+                return
+            if beat != self.news:
+                self.news = beat
+                self.progress.show(beat)
 
     def start_holder(self) -> None:
         """The network outlives each target, so what a target leaves in it must not stop the next one."""
@@ -541,6 +576,8 @@ class Runner:
         self.kill_at = time.monotonic() + qa_tools.seconds_allowed(self.fuzzer.timeout) + self.args.target_ready_seconds + STUCK_MARGIN_SECONDS
         self.why_killed = "The fuzzer did not end long after its time budget, so it was killed"
         self._run("fuzzer", container)
+        self.progress.about(f"{self.line.image}, port {self.fuzzer.port}", "boofuzz", protocol=True)
+        self.progress.planned = self.fuzzer.timeout
         self._follow()
         if self.cancelled:
             self._pass_stop()
@@ -723,6 +760,9 @@ class Runner:
                     raise EngineError("FUZZER_STUCK", f"{self.why_killed}, but the engine did not end its container")
                 self.killed, self.kill_at = True, time.monotonic() + REMOVE_SECONDS
                 docker("kill", self.ids["fuzzer"], ok=False)
+            if self.progress.live and time.monotonic() >= self.news_at:
+                self.news_at = time.monotonic() + qa_tools.LIVE_SECONDS
+                self._show_news()
             if self.state["state"] != "failed":
                 try:
                     if self.waits["holder"].poll() is not None and not self._still_runs("holder"):
@@ -759,6 +799,8 @@ class Runner:
         """Pass a stop on to the fuzzer once, and go on answering it: it still needs its target stopped."""
         if not self.cancelled:
             self.cancelled = True
+            if qa_tools.dashboard is not None:
+                qa_tools.dashboard.stopping()
             if "fuzzer" in self.waits:
                 self._pass_stop()
 
@@ -776,7 +818,10 @@ class Runner:
         if self.follower is None:
             return False
         try:
-            return self.follower.wait(timeout=QUICK_SECONDS) == 0 and not self.follower_broke
+            whole = self.follower.wait(timeout=QUICK_SECONDS) == 0 and not self.follower_broke
+            if self.reader is not None:
+                self.reader.join(QUICK_SECONDS)
+            return whole
         except subprocess.TimeoutExpired:
             self.follower.kill()
             self.follower.wait()
@@ -816,6 +861,7 @@ class Runner:
 
     def finish(self, error: qa_tools.QAToolError | None) -> int:
         """Remove the containers, write the report if the fuzzer did not, and print last. Returns the exit code of the job."""
+        self.progress.close()
         unseen = "target" in self.ids  # the fuzzer has not seen how this target ends
         code, how, left = self._remove_all() if self.facts else (1, "", [])  # without facts no container was made
         if self.signals is not None:  # the target could not be ended
