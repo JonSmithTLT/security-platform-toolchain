@@ -10,7 +10,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [big]
+        part: [example]
     runs-on: ubuntu-24.04
     timeout-minutes: 358
     permissions:
@@ -32,6 +32,7 @@ jobs:
         run: |
           mkdir -p ~/evidence; git log --oneline -3 | tee ~/evidence/commit.txt
           case $PART in
+            example) images=qa-native ;;
             fuzz) images='native-rocky8 qa-native search ghidra-reader' ;;
             checks) images='native-rocky8 search' ;;
             export | big) images='native-rocky8 search ghidra-reader' ;;

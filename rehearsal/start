@@ -2,3 +2,4 @@ fuzz 300
 checks 60m 60
 export 75 60
 big 80 300 big
+example 6
