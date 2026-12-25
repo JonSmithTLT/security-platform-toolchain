@@ -35,6 +35,7 @@ TIMEOUT = 120
 MEMORY = {"source_memory_mb": ("SPT_SOURCE_MEMORY_MB", 8192, 2048, 1048576),
           "search_memory_mb": ("SPT_SEARCH_MEMORY_MB", 3072, 1024, 1048576),
           "ghidra_heap_mb": ("SPT_GHIDRA_HEAP_MB", 3072, 512, 32768)}
+CORES = re.compile(r"half|all|[1-9][0-9]{0,3}")
 GHIDRA_EXTRA_MB = 4096  # What the Ghidra container gets on top of Java's part.
 LOG_LEVELS, LOG_FORMATS = ("debug", "info", "warn", "error"), ("text", "json")
 # The exit code when the servers run, but a client or its skills are not set up. scripts/first_run.py reads it.
@@ -145,10 +146,10 @@ def owner():
     return (0, 0) if "name=rootless" in options.stdout else (os.getuid(), os.getgid())
 
 
-def memory(home, args):
-    """The memory settings: from the options, else those of an earlier setup, else the defaults."""
+def capacity(home, args):
+    """The memory and the cores of the servers: from the options, else those of an earlier setup, else the defaults."""
     try:
-        old = dict(re.findall(r"^(\w+)='(\d+)'$", (home / ".env").read_text(encoding="utf-8"), re.MULTILINE))
+        old = dict(re.findall(r"^(\w+)='(\w+)'$", (home / ".env").read_text(encoding="utf-8"), re.MULTILINE))
     except FileNotFoundError:
         old = {}
     settings = {}
@@ -157,7 +158,10 @@ def memory(home, args):
         settings[name] = int(old.get(name, default)) if given is None else given
         if not least <= settings[name] <= most:
             raise Failure(f"--{option.replace('_', '-')} must be from {least} to {most}, not {settings[name]}.")
-    return settings | {"SPT_GHIDRA_MEMORY_MB": settings["SPT_GHIDRA_HEAP_MB"] + GHIDRA_EXTRA_MB}
+    cores = args.ghidra_cores or old.get("SPT_GHIDRA_CORES", "half")
+    if not CORES.fullmatch(cores):
+        raise Failure(f"--ghidra-cores must be half, all or a whole number from 1, not {cores}.")
+    return settings | {"SPT_GHIDRA_MEMORY_MB": settings["SPT_GHIDRA_HEAP_MB"] + GHIDRA_EXTRA_MB, "SPT_GHIDRA_CORES": cores}
 
 
 def close(path):
@@ -188,7 +192,7 @@ def configure(home, args):
     """Write the token and the settings. Everything that can be wrong is checked before anything is written."""
     folder = projects_folder(args.projects)
     ghidra = args.ghidra
-    limits = memory(home, args)
+    limits = capacity(home, args)
     uid, gid = owner()
     exports, documents = own_folder(args.exports, "exports"), own_folder(args.documents, "documents")
     compose = (HERE / "compose.yml").read_text(encoding="utf-8")
@@ -448,6 +452,8 @@ def main(argv=None):
         _, default, least, most = MEMORY[option]
         parser.add_argument(f"--{option.replace('_', '-')}", type=int, metavar="MB",
                             help=f"{help_text}. {least} to {most}, default: the value of the last setup, at first {default}")
+    parser.add_argument("--ghidra-cores", metavar="CORES", help="how many CPU cores Ghidra uses in spt-ghidra: a number, half or "
+                        "all. Default: the value of the last setup, at first half")
     parser.add_argument("--home", type=Path, default=Path.home() / ".config" / "spt-mcp",
                         help="folder for the token and settings, default: %(default)s")
     parser.add_argument("--log-level", choices=LOG_LEVELS, default="info", help="how much the servers write in their logs: "
@@ -465,7 +471,7 @@ def main(argv=None):
         if not shutil.which("docker"):
             raise Failure("Docker is not installed, or not on your PATH.")
         projects_folder(args.projects)
-        memory(home, args)   # A wrong value is refused before anyone types a password.
+        capacity(home, args)   # A wrong value is refused before anyone types a password.
         folder, args.checked = args.ghidra, None
         args.ghidra = ghidra_storage(args) if args.ghidra else None
         if args.ghidra and args.checked is not None:

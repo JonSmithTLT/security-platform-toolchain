@@ -38,7 +38,7 @@ def options(home, **changes):
     return SimpleNamespace(**dict(dict(projects=str(home.parent / "code"), image="site/image:1", source_port=8801,
                                        ghidra=None, ghidra_image=None, ghidra_port=8802,
                                        search_port=8803, exports=str(home.parent / "code"), documents=str(home.parent / "code"),
-                                       source_memory_mb=None, search_memory_mb=None, ghidra_heap_mb=None,
+                                       source_memory_mb=None, search_memory_mb=None, ghidra_heap_mb=None, ghidra_cores=None,
                                        new_token=False, log_level="info", log_format="text"), **changes))
 
 
@@ -85,6 +85,22 @@ def test_the_memory_of_the_servers_can_be_set_and_is_kept(home):
     with pytest.raises(setup.Failure, match="--ghidra-heap-mb must be from 512 to 32768, not 40000"):
         setup.configure(home, options(home, ghidra_heap_mb=40000))
     assert limits() == changed
+
+
+def test_the_cores_of_ghidra_can_be_set_and_are_kept(home):
+    def cores():
+        return re.search(r"^SPT_GHIDRA_CORES='(.*)'$", (home / ".env").read_text(), re.MULTILINE)[1]
+
+    setup.configure(home, options(home))
+    assert cores() == "half"
+    assert '--cores, "${SPT_GHIDRA_CORES:-half}"' in (home / "compose.yml").read_text()
+    for given, kept in (("16", "16"), (None, "16"), ("all", "all")):
+        setup.configure(home, options(home, ghidra_cores=given))
+        assert cores() == kept
+    for wrong in ("0", "many", "1.5"):
+        with pytest.raises(setup.Failure, match="--ghidra-cores must be"):
+            setup.configure(home, options(home, ghidra_cores=wrong))
+    assert cores() == "all"
 
 
 def test_the_check_of_the_ghidra_server_sets_what_the_compose_file_needs():

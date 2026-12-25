@@ -170,7 +170,7 @@ you remove them. Give the name of the server and not `localhost`, because that
 means the container itself.
 
 `spt-ghidra` takes up to 7 GB of memory, 3 GB of it for Java.
-[Give it more](#give-a-server-more-memory) for large programs.
+[Give it more](#give-a-server-more-memory-or-cores) for large programs.
 
 - **Each client has its own programs**, up to four from one repository, and
   sees and closes only those. The agents of one session share them. A
@@ -205,7 +205,7 @@ to do. The server tries again by itself, after a refused login only every 5
 minutes so that the account is not locked. To give it a new
 password, run `python3.12 mcp-servers/ghidra_login.py`.
 
-## Give a server more memory
+## Give a server more memory or cores
 
 Run the setup again with the same options as before and one of these. The value
 is kept for later setups.
@@ -215,6 +215,10 @@ is kept for later setups.
 | `--source-memory-mb` | 8192 | `spt-source` ends while it traces a very large project |
 | `--search-memory-mb` | 3072 | `spt-search` ends while it indexes a very large export |
 | `--ghidra-heap-mb` | 3072 | `spt-ghidra` runs out of memory with large programs. This is Java's part, at most 32768. The container gets 4096 more |
+
+`spt-ghidra` uses half of the machine's cores. `--ghidra-cores` takes a number,
+`half` or `all`. Several cores help with searches of a whole program for its
+decompiled code or numbers, not with opening a program: Ghidra does that with one.
 
 An export that failed three times is not tried again by itself, also with more
 memory. Send its folder to `/v1/import`, as in

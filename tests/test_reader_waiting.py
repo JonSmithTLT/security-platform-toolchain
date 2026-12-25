@@ -106,29 +106,34 @@ def test_the_bridge_gets_no_time_limit_of_its_own(monkeypatch):
     assert sys.argv == ["bridge-mcp-ghidra", "--transport", "stdio"]
 
 
-def test_ghidras_own_steps_reach_the_client_that_waits(monkeypatch):
-    told = []
+def test_ghidras_own_steps_reach_the_client_that_waits(monkeypatch, tmp_path):
+    told, logged = [], []
     monkeypatch.setattr(waiting, "LOOK_SECONDS", 0.01)
     monkeypatch.setattr(waiting.Activity, "moved", lambda self: True)
-    monkeypatch.setattr(waiting.server_state, "step", lambda text, *more: told.append((text, *more)))
+    monkeypatch.setattr(server_state, "step", lambda text, done=None: told.append((text, done)))
+    monkeypatch.setattr(server_state, "log", lambda level, text, event: logged.append((level, event)))
 
     async def run():
         login, stream = transport.LoginWatch(), asyncio.StreamReader()
         pump = asyncio.create_task(login.pump(stream, None))
 
-        async def work():
-            for line in (b"INFO  Upgrading Symbol Table... (ConsoleTaskMonitor)  \n",
-                         b"INFO  Performing Re-Disassembly... (ConsoleTaskMonitor)  \nINFO  secret/name (Other)  \n",
-                         b"INFO  Disassembled 128 K (ConsoleTaskMonitor)  \n"):
-                stream.feed_data(line)
-                await asyncio.sleep(0.05)
-            stream.feed_eof()
+        class Bridge:
+            async def call_tool(self, name, arguments):
+                for line in (b"INFO  Upgrading Symbol Table... (ConsoleTaskMonitor)  \n",
+                             b"INFO  Performing Re-Disassembly... (ConsoleTaskMonitor)  \nINFO  secret/name (Other)  \n",
+                             b"INFO  Disassembled  128 K (ConsoleTaskMonitor)  \n"):
+                    stream.feed_data(line)
+                    await asyncio.sleep(0.05)
+                return name
 
-        await waiting.wait(work(), 5, "Opening the program", lambda: login.said)
+        upstream = transport.Upstream(Bridge(), None, login=login)
+        assert await upstream._answer("open_program", {}) == "open_program"
+        stream.feed_eof()
         await pump
 
     asyncio.run(run())
-    assert list(dict.fromkeys(told)) == [
-        ("Opening the program. Upgrading Symbol Table", None),
-        ("Opening the program. Performing Re-Disassembly", None),
-        ("Opening the program. Performing Re-Disassembly, instructions", 128000)]
+    why = "Ghidra converts the program, which an older version saved. "
+    assert [told for told in dict.fromkeys(told) if told[0].startswith(why)] == [
+        (why + "Upgrading Symbol Table", None), (why + "Performing Re-Disassembly", None),
+        (why + "Performing Re-Disassembly, instructions", 128000)]
+    assert logged == [("info", "converting")]

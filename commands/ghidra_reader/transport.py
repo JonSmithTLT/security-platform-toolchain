@@ -10,6 +10,7 @@ from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 from urllib.parse import quote
 
+from commands import server_state
 from commands.server_state import step
 
 from . import checkpoint, cores, diagnostics, profile, research_routes, runtime, waiting, wire
@@ -143,7 +144,7 @@ class LoginWatch:
         self.found = asyncio.Event()
         # The backend whose output this is.
         self.process = None
-        # The last step that Ghidra named, and how many instructions it has read.
+        # The last step of a conversion that Ghidra named, and how many instructions it has read.
         self.said = None
 
     async def read(self, size):
@@ -248,8 +249,20 @@ class Upstream:
     def _answer(self, name, arguments):
         if self.login is not None:
             self.login.said = None
-        return waiting.wait(self.client.call_tool(name, arguments=arguments), CALL_SECONDS, STEPS.get(name, "Asking Ghidra"),
-                            lambda: self.login and self.login.said)
+        told = False
+
+        def news():
+            nonlocal told
+            if name != "open_program" or self.login is None or self.login.said is None:
+                return None
+            if not told:
+                told = True
+                server_state.log("info", "An older Ghidra saved this program, so Ghidra converts it now, and each time it is opened. "
+                                 "Saving it once with this version of Ghidra ends that.", "converting")
+            step_name, count = self.login.said
+            return f"Ghidra converts the program, which an older version saved. {step_name}", count
+
+        return waiting.wait(self.client.call_tool(name, arguments=arguments), CALL_SECONDS, STEPS.get(name, "Asking Ghidra"), news)
 
     async def read(self, name, /, **arguments):
         """Call one research route in one of its pinned shapes. Return its research_routes.Reply."""

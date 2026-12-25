@@ -59,7 +59,7 @@ services:
     # Only this group may read the login. It also stops your other programs from looking into the process, which has
     # the same user as they do: Linux compares the group too.
     user: "${SPT_UID:?Run setup.py}:60999"
-    command: [serve, --heap-mb, "${SPT_GHIDRA_HEAP_MB:-3072}"]
+    command: [serve, --heap-mb, "${SPT_GHIDRA_HEAP_MB:-3072}", --cores, "${SPT_GHIDRA_CORES:-half}"]
     tmpfs:
       - /tmp:mode=1777,exec,size=2g   # Ghidra unpacks and runs its decompiler here. It counts as memory.
     mem_limit: ${SPT_GHIDRA_MEMORY_MB:-7168}m   # Java's part and 4 GiB for the decompiler and /tmp.

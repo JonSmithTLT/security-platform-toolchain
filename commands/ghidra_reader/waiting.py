@@ -64,8 +64,8 @@ class Activity:
 async def wait(work, quiet_seconds, text=None, news=lambda: None):
     """Return what the coroutine `work` returns, or raise TimeoutError once nothing has moved for quiet_seconds.
 
-    With `text`, the client that waits hears how much has come over the network. `news` returns what Ghidra itself
-    said last, as a text and a number, or None.
+    With `text`, the client that waits hears how much has come over the network. `news` returns a better step,
+    as a text and a number, or None.
     """
     task = asyncio.ensure_future(work)
     try:
@@ -79,8 +79,8 @@ async def wait(work, quiet_seconds, text=None, news=lambda: None):
                 moved = time.monotonic()
                 said = news()
                 megabytes = (activity.bytes - first) // 1_000_000
-                if text and said:
-                    server_state.step(f"{text}. {said[0]}", said[1])
+                if said:
+                    server_state.step(*said)
                 elif text and megabytes >= WORTH_MB:
                     server_state.step(f"{text}. Megabytes received", megabytes)
                 else:
