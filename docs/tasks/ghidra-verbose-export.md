@@ -420,8 +420,8 @@ at most 31744 MiB. The first line on a terminal says how much. Java takes
 only what it needs. The decompiler runs outside Java, so leave it some of
 the machine's memory when you set `--heap-mb` yourself.
 
-When more than 90% of that memory is really in use, Ghidra ends its analysis and the export
-goes on with what it found, as at a time limit. The summary says so, and in
+When more than about 85% of that memory is really in use, Ghidra ends its
+analysis and the export goes on with what it found, as at a time limit. The summary says so, and in
 the manifest `analysis.cut_by` is `memory`. One step can fill gigabytes within
 minutes: a 30 MB compiler with 47,000 functions needs more than 13 GB in the
 step "Create Address Tables".

@@ -311,7 +311,11 @@ public class SptVerboseExport extends HeadlessScript {
         switch (cut.get()) {
             case "memory" -> println("Analysis cut because Java had almost no memory left");
             case "true" -> println("Analysis cut at its time limit");
-            default -> { }
+            default -> {
+                if (watched.isCancelled()) {
+                    throw new IllegalStateException("Ghidra ended its analysis early");
+                }
+            }
         }
         return cut.get();
     }
@@ -339,9 +343,11 @@ public class SptVerboseExport extends HeadlessScript {
     /** Sees that the analysis is about to run out of Java memory, while there is enough left to save its work. */
     static final class Heap {
         // One step of a large program can fill gigabytes in a minute or two. It needs some of that to notice the cut.
-        static final double FULL = 0.9;
+        static final double SUSPECT = 0.9;
+        static final double FULL = 0.85;
         final List<MemoryPoolMXBean> pools = new ArrayList<>();
-        long asked;
+        // Not before this, or a program that needs most of the memory would only collect.
+        long next = System.nanoTime();
 
         Heap() {
             for (MemoryPoolMXBean pool : ManagementFactory.getMemoryPoolMXBeans()) {
@@ -353,22 +359,24 @@ public class SptVerboseExport extends HeadlessScript {
 
         /** After most collections some garbage is left. So a high number is only a reason to collect all of it, and look again. */
         boolean full() {
-            if (!high() || (asked != 0 && System.nanoTime() - asked < TimeUnit.SECONDS.toNanos(15))) {
+            long now = System.nanoTime();
+            if (now - next < 0 || !over(SUSPECT)) {
                 return false;
             }
             System.gc();
-            asked = System.nanoTime();
-            return high();
+            long end = System.nanoTime();
+            next = end + Math.max(TimeUnit.SECONDS.toNanos(5), 3 * (end - now));
+            return over(FULL);
         }
 
-        /** Whether more than that was in use after Java's last collection. */
-        boolean high() {
+        /** Whether more than this share was in use after Java's last collection. */
+        boolean over(double share) {
             long used = 0;
             for (MemoryPoolMXBean pool : pools) {
                 MemoryUsage kept = pool.getCollectionUsage();
                 used += kept == null ? 0 : kept.getUsed();
             }
-            return used > FULL * Runtime.getRuntime().maxMemory();
+            return used > share * Runtime.getRuntime().maxMemory();
         }
     }
 
