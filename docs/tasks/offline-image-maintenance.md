@@ -74,8 +74,8 @@ The recipe starts from a pinned public image, which `ROCKY_IMAGE` replaces. Copy
 take the copy that your registry team provides:
 
 ```bash
-docker pull docker.io/library/rockylinux:8.10@sha256:d4eb7e54a7d6ca9b6409975c94fea6f03b351f9da7806808601f548b2a881d5b
-docker tag docker.io/library/rockylinux:8.10@sha256:d4eb7e54a7d6ca9b6409975c94fea6f03b351f9da7806808601f548b2a881d5b \
+docker pull docker.io/library/rockylinux:8.10@sha256:bb506c7fb739275cb4af329f8ff21c558af43b4398bf1bb3d93ae417dac92732
+docker tag docker.io/library/rockylinux:8.10@sha256:bb506c7fb739275cb4af329f8ff21c558af43b4398bf1bb3d93ae417dac92732 \
     registry.example.internal/rockylinux:8.10
 docker push registry.example.internal/rockylinux:8.10
 ```

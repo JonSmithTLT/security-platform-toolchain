@@ -244,20 +244,20 @@ def test_dependabot_ignores_only_the_planned_platform_moves():
     ignored = {}
     for block in re.split(r"^  - ", text, flags=re.MULTILINE)[1:]:
         ecosystem = re.match(r"package-ecosystem: (\S+)\n", block)
-        directory = re.search(r"^    directory: (\S+)$", block, re.MULTILINE)
-        assert ecosystem and directory, block
+        folders = re.findall(r"^    directory: (\S+)$", block, re.MULTILINE)
+        for listed in re.findall(r"^    directories:\n((?:      - .*\n)+)", block, re.MULTILINE):
+            folders += re.findall(r"^      - (\S+)$", listed, re.MULTILINE)
+        assert ecosystem and folders, block
         rules = re.search(r"^    ignore:\n((?:      .*\n)+)", block, re.MULTILINE)
         if rules:
             entries = re.findall(r"^      - dependency-name: (\S+)\n        versions: (\[.*\])$",
                                  rules.group(1), re.MULTILINE)
             assert len(entries) == rules.group(1).count("dependency-name"), block
-            ignored[(ecosystem.group(1), directory.group(1))] = {
-                name: json.loads(versions) for name, versions in entries}
+            for folder in folders:
+                ignored[(ecosystem.group(1), folder)] = {name: json.loads(versions) for name, versions in entries}
         else:
             assert "ignore:" not in block, block
-    assert ignored == {
-        ("docker", "/images/frontend-browser"): {"library/rockylinux": [">= 9"]},
-        ("docker", "/images/frontend-node-toolchain"): {"library/rockylinux": [">= 9"]},
-        ("docker", "/images/ghidra-reader"): {"library/rockylinux": [">= 9"]},
-        ("docker", "/images/tools-base"): {"library/rockylinux": [">= 9"]},
-    }
+    # Every image whose recipe starts from Rocky's own image, so that a new one cannot be forgotten.
+    rocky = {"/" + path.parent.relative_to(ROOT).as_posix() for path in (ROOT / "images").glob("*/Dockerfile*")
+             if "docker.io/library/rockylinux:" in path.read_text(encoding="utf-8")}
+    assert ignored == {("docker", folder): {"library/rockylinux": [">= 9"]} for folder in rocky}
