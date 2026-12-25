@@ -1482,7 +1482,7 @@ public class SptVerboseExport extends HeadlessScript {
             use.put("type", ref.getReferenceType().getName());
             use.put("function", from == null ? null : from.getEntryPoint().toString());
             use.put("function_name", from == null ? null : from.getName());
-            refs.put(ref.getFromAddress() + "\t" + refs.size(), use);
+            refs.put(ref.getFromAddress() + "\t" + ref.getReferenceType().getName() + "\t" + refs.size(), use);
         }
         r.put("references", new ArrayList<>(refs.values()));
     }
@@ -2076,6 +2076,8 @@ public class SptVerboseExport extends HeadlessScript {
         int count = 0;
         while (places.hasNext()) {
             Address to = places.next();
+            // Ghidra keeps them in the order in which its analysis found them, which can differ from run to run.
+            TreeMap<String, Object> uses = new TreeMap<>();
             for (Reference ref : currentProgram.getReferenceManager().getReferencesTo(to)) {
                 if (++count % 256 == 0) {
                     check(monitor);
@@ -2087,8 +2089,9 @@ public class SptVerboseExport extends HeadlessScript {
                 use.put("type", ref.getReferenceType().getName());
                 use.put("function", from == null ? null : from.getEntryPoint().toString());
                 use.put("function_name", from == null ? null : from.getName());
-                refs.add(use);
+                uses.put(ref.getFromAddress() + "\t" + ref.getReferenceType().getName() + "\t" + uses.size(), use);
             }
+            refs.addAll(uses.values());
         }
         r.put("references", refs);
     }
