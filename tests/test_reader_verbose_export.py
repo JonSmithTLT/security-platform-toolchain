@@ -15,6 +15,7 @@ import shlex
 import shutil
 import signal
 import sys
+import time
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -1227,11 +1228,12 @@ def test_only_a_copy_that_stands_still_is_ended(tmp_path, monkeypatch):
     monkeypatch.setattr(ve.os, "killpg", lambda pid, number: killed.append(now[0]))
 
     class Child:
-        pid = 4321
+        pid, returncode = 4321, None
         __enter__, __exit__ = (lambda self: self), (lambda self, *_: False)
 
         def wait(self, timeout=None):
             if timeout is None:
+                self.returncode = -9
                 return -9
             now[0] += 1800
             # A block every half an hour for two days, then nothing more.
@@ -1245,6 +1247,39 @@ def test_only_a_copy_that_stands_still_is_ended(tmp_path, monkeypatch):
         ve._run_ghidra(["ghidra"], {}, tmp_path, tmp_path / "log", watch=watch, phase="copy", heartbeat_seconds=30,
                        stall_seconds=ve.COPY_STALL_SECONDS, late=ve.ExportError("TIME_LIMIT", "late"))
     assert killed == [99 * 1800]
+
+
+@pytest.mark.parametrize("broken", ["file", "stderr"])
+def test_a_heartbeat_that_cannot_be_written_does_not_end_the_run(env, monkeypatch, broken):
+    real_replace, real_write, missed = ve._replace, os.write, []
+
+    def replace_file(path, data):
+        if broken == "file" and path.name == "heartbeat.json":
+            missed.append(path)
+            raise OSError(28, "No space left on device")
+        return real_replace(path, data)
+
+    def write(stream, data):
+        if broken == "stderr" and stream == 2:
+            missed.append(stream)
+            raise BrokenPipeError
+        return real_write(stream, data)
+
+    monkeypatch.setattr(ve, "_replace", replace_file)
+    monkeypatch.setattr(ve.os, "write", write)
+    result = ve.run(args(env))
+    assert result["state"] == "complete" and missed
+    assert ("This run took" in ve.summary(result)) == (broken == "stderr")
+
+
+def test_an_unexpected_failure_ends_ghidra_at_once(tmp_path, monkeypatch):
+    watch = ve.Watch(tmp_path)
+    monkeypatch.setattr(watch, "beat", lambda phase: 1 / 0)
+    began = time.monotonic()
+    with pytest.raises(ZeroDivisionError):
+        ve._run_ghidra(["sleep", "60"], None, tmp_path, tmp_path / "log", watch=watch, phase="analysis",
+                       heartbeat_seconds=0.1, hard_deadline=began + 60, late=ve.ExportError("TIME_LIMIT", "late"))
+    assert time.monotonic() - began < 20
 
 
 @pytest.mark.parametrize("old,now,says", [(b"", b"java.lang.OutOfMemoryError: Java heap space\n", "--heap-mb"),

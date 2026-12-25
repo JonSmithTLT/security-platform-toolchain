@@ -64,6 +64,9 @@ Options: `--max-file-mib` (default `128`, max `1024`), `--timeout-seconds`
 Ghidra gets half of the memory that the container can use, at least 2048 MiB
 and at most 31744 MiB.
 
+A script that hangs keeps its container for that time and an hour more, so
+give `run-script` a lower `--timeout-seconds` when nobody looks after it.
+
 Ghidra stops analysis at `--timeout-seconds` and still exits normally.
 The result then says `"analysis": "enabled"` with
 `"analysis_timed_out": true`, and the program holds only part of the

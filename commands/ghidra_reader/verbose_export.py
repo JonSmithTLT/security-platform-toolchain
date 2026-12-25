@@ -571,12 +571,15 @@ class Watch:
         # Another program may have written these files. What they say must not end the export.
         with suppress(AttributeError, KeyError, TypeError, ValueError):
             beat["step"] = self._step(phase, progress, step)
-        _replace(self.output / "heartbeat.json", canonical(beat) + b"\n")
+        # A full disk, or a reader of stderr that has gone, must not end a run of days either.
+        with suppress(OSError):
+            _replace(self.output / "heartbeat.json", canonical(beat) + b"\n")
         if SCREEN is not None:
             with suppress(AttributeError, KeyError, TypeError, ValueError):
                 SCREEN.show(beat)
         else:
-            os.write(2, canonical(beat) + b"\n")
+            with suppress(OSError):
+                os.write(2, canonical(beat) + b"\n")
         return beat
 
     def _step(self, phase: str, progress, given: dict | None) -> dict | None:
@@ -660,9 +663,11 @@ def summary(result: dict) -> str:
     output = Path(result["output"])
     manifest = json.loads((output / "manifest.json").read_bytes())
     source = manifest["source"]
-    took = clock(json.loads((output / "heartbeat.json").read_bytes())["elapsed_seconds"])
+    # The last heartbeat may be missing or old, because the export goes on without it.
+    last = _read_json(output / "heartbeat.json")
+    took = clock(last["elapsed_seconds"]) if last and last["phase"] == "finished" else None
     lines = [f"Exported {shown(manifest['program']['file_name'])}" + (f", revision {source['revision']}" if source else "")
-             + f". This run took {took}.", ""]
+             + (f". This run took {took}." if took else "."), ""]
     rows = [("", "Records", "Timed out", "Failed")]
     rows += [(NAMES[kind].capitalize(), *(f"{count[key]:,}" for key in ("total", "timed_out", "error")))
              for kind in reversed(ORDER) if (count := result["counts"].get(kind))]
@@ -914,6 +919,12 @@ def _run_ghidra(command, env, cwd, log_path: Path, *, watch: Watch, phase: str, 
                                 os.killpg(child.pid, signal.SIGKILL)
                             child.wait()
                             raise late
+            except BaseException:
+                # Leaving the block waits for Ghidra, without a limit.
+                if child.returncode is None:
+                    with suppress(ProcessLookupError):
+                        os.killpg(child.pid, signal.SIGKILL)
+                raise
             finally:
                 signal.signal(signal.SIGTERM, previous[0])
                 signal.signal(signal.SIGINT, previous[1])
