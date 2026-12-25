@@ -792,7 +792,7 @@ def _fuzz_libfuzzer(tmp_path: Path, name: str, target: Path | None, **kwargs):
             build_source=kwargs.pop("build_source", None),
             corpus_dir=kwargs.pop("corpus_dir", None),
             allow_default_seed=kwargs.pop("allow_default_seed", True),
-            timeout_seconds=5,
+            timeout_seconds=kwargs.pop("timeout_seconds", 5),
             max_runs=1,
             raw_dir=out / "raw",
             evidence_dir=out / "ev",
@@ -838,7 +838,7 @@ def test_state_identity_is_recorded_before_the_engine_runs(tmp_path):
 
 
 def test_build_source_keeps_the_binary_that_ran(tmp_path, monkeypatch):
-    def fake_build(spec, source_path, work_dir, env, log_stream):
+    def fake_build(spec, source_path, work_dir, env, log_stream, cancel_event):
         binary = work_dir / "build" / f"{spec.name}_target"
         binary.parent.mkdir(parents=True, exist_ok=True)
         crash = 'echo boom > "${prefix}crash-abc"'
@@ -909,7 +909,7 @@ def test_collect_crashes_names_saved_target_and_crash_for_both_engines(tmp_path)
 
 
 def test_afl_build_source_keeps_the_binary_and_names_it_in_replay_commands(tmp_path, monkeypatch):
-    def fake_build(spec, source_path, work_dir, env, log_stream):
+    def fake_build(spec, source_path, work_dir, env, log_stream, cancel_event):
         binary = work_dir / "build" / f"{spec.name}_target"
         binary.parent.mkdir(parents=True, exist_ok=True)
         return _exe(binary, "#!/bin/sh\nexit 0\n")
@@ -1875,7 +1875,7 @@ def test_a_stop_during_the_seed_check_is_a_clean_end(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("stopped", [True, False])
 def test_the_seed_check_keeps_the_binary_it_built(tmp_path, monkeypatch, stopped):
-    def build(spec, source_path, work_dir, env, log_stream):
+    def build(spec, source_path, work_dir, env, log_stream, cancel_event):
         binary = work_dir / "libfuzzer_target"
         _exe(binary, "#!/bin/bash\nkill -SEGV $$\n")
         return binary
@@ -1927,6 +1927,108 @@ def test_minimise_refuses_shell_characters_only_for_a_script(
     assert caught.value.code == ("BAD_ARGS" if script and special else "EMPTY_OUTPUT")
     if not script:  # echo stands in for the C program and prints what it was given
         assert f"{target} {argument} @@" in (raw / "afl-cmin.log").read_text(encoding="utf-8")
+
+
+def test_minimise_names_its_option_when_the_time_is_up(tmp_path, monkeypatch):
+    target, cmin = tmp_path / "target", tmp_path / "afl-cmin"
+    _exe(target, "#!/bin/bash\nexit 0\n")
+    _exe(cmin, "#!/bin/sh\nexec sleep 30\n")
+    source = tmp_path / "corpus"
+    source.mkdir()
+    (source / "a").write_bytes(b"one")
+    monkeypatch.setattr(qa_tools.shutil, "which", lambda _name: str(cmin))
+    with (tmp_path / "log").open("w", encoding="utf-8") as log_stream, pytest.raises(qa_tools.QAToolError) as caught:
+        qa_tools.manage_fixtures("minimise", [source], tmp_path / "kept", target_path=target, timeout_seconds=1,
+                                 raw_dir=tmp_path / "raw", normalized_dir=tmp_path / "norm",
+                                 report_dir=tmp_path / "rep", log_stream=log_stream)
+    assert caught.value.code == "AFL_CMIN_FAILED" and "in 1 seconds" in str(caught.value) and "--timeout SECONDS" in str(caught.value)
+
+
+def test_a_stopped_replay_ends_the_input_that_runs_and_keeps_the_others(tmp_path):
+    target, cases = tmp_path / "target", tmp_path / "cases"
+    _exe(target, '#!/bin/bash\n[[ $1 == *slow ]] && exec sleep 60\nexit 0\n')
+    cases.mkdir()
+    for name in ("a-fast", "b-slow", "c-fast"):
+        (cases / name).write_bytes(b"x")
+    cancel = threading.Event()
+    timer = threading.Timer(2.0, cancel.set)
+    timer.start()
+    began = time.monotonic()
+    with (tmp_path / "log").open("w", encoding="utf-8") as log_stream:
+        result, _ = qa_tools.replay_cases(
+            target, cases, timeout_seconds=10**7, raw_dir=tmp_path / "raw",
+            evidence_dir=tmp_path / "ev", normalized_dir=tmp_path / "norm", report_dir=tmp_path / "rep",
+            log_stream=log_stream, cancel_event=cancel)
+    timer.join()
+    assert time.monotonic() - began < 20
+    assert result["cancelled"] is True and [item["input"] for item in result["results"]] == ["a-fast"]
+
+
+def test_a_stopped_compile_ends(tmp_path, monkeypatch):
+    clang = tmp_path / "bin/clang"
+    clang.parent.mkdir()
+    _exe(clang, "#!/bin/bash\nexec sleep 60\n")
+    source = tmp_path / "x.c"
+    source.write_text("int a;\n")
+    cancel = threading.Event()
+    cancel.set()
+    env = {**os.environ, "PATH": f"{clang.parent}:{os.environ['PATH']}"}
+    monkeypatch.setenv("PATH", env["PATH"])
+    began = time.monotonic()
+    with (tmp_path / "log").open("w", encoding="utf-8") as log_stream, pytest.raises(qa_tools.QAToolError) as caught:
+        qa_tools._build_fuzz_target(qa_tools.get_engine_spec("libfuzzer"), source, tmp_path, env, log_stream, cancel)
+    assert caught.value.code == "CANCELLED" and time.monotonic() - began < 20
+
+
+def test_a_stopped_minimise_ends(tmp_path, monkeypatch):
+    target, cmin = tmp_path / "target", tmp_path / "afl-cmin"
+    _exe(target, "#!/bin/bash\nexit 0\n")
+    _exe(cmin, "#!/bin/sh\nexec sleep 60\n")
+    source = tmp_path / "corpus"
+    source.mkdir()
+    (source / "a").write_bytes(b"one")
+    monkeypatch.setattr(qa_tools.shutil, "which", lambda _name: str(cmin))
+    cancel = threading.Event()
+    cancel.set()
+    began = time.monotonic()
+    with (tmp_path / "log").open("w", encoding="utf-8") as log_stream, pytest.raises(qa_tools.QAToolError) as caught:
+        qa_tools.manage_fixtures("minimise", [source], tmp_path / "kept", target_path=target, cancel_event=cancel,
+                                 raw_dir=tmp_path / "raw", normalized_dir=tmp_path / "norm",
+                                 report_dir=tmp_path / "rep", log_stream=log_stream)
+    assert caught.value.code == "CANCELLED" and time.monotonic() - began < 20
+
+
+def test_a_campaign_without_a_time_runs_until_it_is_stopped_and_can_go_on(tmp_path):
+    target = tmp_path / "endless"
+    _exe(target, "#!/bin/bash\n"
+                 'printf "%s\\n" "$@" > "$(dirname "$0")/args"\n'
+                 "echo found > \"$1/new-input-$$\"\n"
+                 "trap 'echo \"stat::number_of_executed_units: 500\"; exit 0' USR1\n"
+                 "while :; do sleep 0.1; done\n")
+    state = tmp_path / "state"
+    for job, resume in (("one", False), ("two", True)):
+        cancel = threading.Event()
+        threading.Timer(2.0, cancel.set).start()
+        camp, status = _fuzz_libfuzzer(tmp_path, job, target, state_dir=state, resume=resume, cancel_event=cancel, timeout_seconds=0)
+        assert (status, camp["cancelled"], camp["ended_early"], camp["planned_seconds"]) == ("success", True, False, 0)
+        assert "-max_total_time=0" in (tmp_path / "args").read_text().split()
+    # The second job has the input that the first one found.
+    assert len(list((state / "libfuzzer-corpus").glob("new-input-*"))) == 2 and camp["resumed"] is True
+    summaries = [path.read_text() for path in tmp_path.rglob("fuzz-summary.md")]
+    assert summaries and all("- Stopped by Ctrl+C or a stop signal, after 0:0" in text and " of 0" not in text for text in summaries)
+
+
+@pytest.mark.parametrize("engine", ["afl", "libfuzzer"])
+def test_a_campaign_has_no_longest_time(tmp_path, engine):
+    def refused(seconds):
+        with (tmp_path / "log").open("w", encoding="utf-8") as log_stream, pytest.raises(qa_tools.QAToolError) as caught:
+            qa_tools.run_fuzz_native(
+                engine, target_path=tmp_path / "none", build_source=None, corpus_dir=None, allow_default_seed=True,
+                timeout_seconds=seconds, max_runs=None, raw_dir=tmp_path / "raw", evidence_dir=tmp_path / "ev",
+                normalized_dir=tmp_path / "norm", report_dir=tmp_path / "rep", log_stream=log_stream)
+        return caught.value.code
+    assert refused(0) == refused(60 * 24 * 3600) == "TARGET_MISSING"
+    assert refused(-1) == "BAD_TIMEOUT"
 
 
 def test_a_fault_in_the_findings_of_a_failed_job_keeps_its_report(tmp_path, monkeypatch):
