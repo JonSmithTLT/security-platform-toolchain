@@ -1,0 +1,426 @@
+"""Export again only the items of a finished export that failed, `export-verbose --fill-gaps`.
+
+An export with gaps keeps its saved analysis. The script reads that analysis again and writes the records of the listed
+items into a folder of this run, gaps/run-00001. This module then puts them in the place of the old ones. In this order,
+so that a stop at any moment leaves an export that is whole, or that the next run finishes:
+
+1. gaps/new/ gets every part that changes. Until here a stop leaves the export as it was, and gaps/ has what is done.
+2. gaps/ready.json, the new checkpoint, appears in one step. From here on the change goes on, whoever runs next.
+3. The old manifest moves to gaps/, the new parts and the checkpoint take their places, and the new manifest is made.
+4. gaps/ becomes gaps-done/ in one step, and is deleted.
+"""
+
+from __future__ import annotations
+
+import errno
+import hashlib
+import json
+import os
+import re
+import shlex
+import shutil
+import signal
+import stat
+import tempfile
+import time
+from contextlib import suppress
+from pathlib import Path
+from typing import NamedTuple
+
+from commands import replay_command, spt_settings
+
+from . import cores, local_batch, local_mcp, runtime
+from . import verbose_export as ve
+
+
+FOLDER, OLD_FOLDER = "gaps", "gaps-done"
+READY = "ready.json"
+RUN = re.compile(r"run-[0-9]{5}")
+MAX_MANIFEST_BYTES = 4 * ve.MAX_CHECKPOINT_BYTES
+IMAGE = "registry.internal/security-platform/spt-ghidra-reader:latest"
+# An item that ran out of time gets this many times its last limit in the printed command.
+MORE = 5
+MAX_ITEM_SECONDS = ve.DAY
+MEMORY = "java.lang.OutOfMemoryError"
+# What every record with a gap has in its line, whatever else it says. The script writes JSON without spaces.
+MARKS = (b'"status":"timed_out"', b'"status":"error"', b'"c":null')
+
+
+def listed(manifest: dict) -> list[tuple[str, str]]:
+    """The kind and id of each item that has no record, or a function without its C."""
+    return ([(item["kind"], item["id"]) for item in (*manifest["timeouts"], *manifest["errors"])]
+            + [("function", item["id"]) for item in manifest["decompile_errors"]])
+
+
+def arguments(output: Path, manifest: dict) -> list[str] | None:
+    """What to give the reader to fill the gaps, with more of what was missing. None where that has no use."""
+    if not listed(manifest) or not ve._project_saved(output):
+        return None
+    # A function that has everything but its C keeps that record when it fails again, so timeouts and errors don't list it.
+    last, options = manifest["runs"][-1].get("gaps") or {}, manifest["options"]
+    late = [item.get("limit_seconds") or options["function_seconds"] for item in manifest["timeouts"]]
+    if last.get("timed_out"):
+        late.append(last["limit_seconds"])
+    seconds = min(MAX_ITEM_SECONDS, max(late) * MORE) if late else options["function_seconds"]
+    heap = more_heap = options.get("heap_mb")
+    if heap and (last.get("out_of_memory") or any(item["type"] == MEMORY for item in manifest["errors"])):
+        more_heap = min(ve.MAX_HEAP_MB, 2 * heap)
+    # What failed for another reason than time or memory is worth one more try, because that one raises Ghidra's own limits.
+    untried = (last.get("items", 0) - last.get("filled", 0) < len(listed(manifest))
+               and (manifest["errors"] or manifest["decompile_errors"]))
+    if not (untried or late and min(late) < MAX_ITEM_SECONDS or more_heap != heap):
+        return None
+    words = ["export-verbose", "--output", str(output), "--fill-gaps", "--function-timeout",
+             spt_settings.time_text(max(1, round(seconds)))]
+    # A heap that somebody chose stays. Otherwise the reader takes what the machine has.
+    if heap and (more_heap > heap or heap > local_batch.default_heap_mb()):
+        words += ["--heap-mb", str(more_heap)]
+    return words
+
+
+def command(output: Path, words: list[str], mounts=None) -> tuple[list[str], str]:
+    """The whole command for a person, and what to replace in it. Outside of a container only the words for the reader."""
+    if mounts is None:
+        try:
+            mounts = replay_command.read_mounts(
+                replay_command.MOUNTINFO.read_text(encoding="utf-8", errors="surrogateescape"))
+        except OSError:
+            mounts = []
+    mount = replay_command.mount_of(str(output), mounts)
+    if mount is None or replay_command.UNFIT.search(mount.place):
+        return [shlex.join(words)], "Give this to the reader in the way that you started the export."
+    found = replay_command.host_folder(mount, mounts)
+    folder = found or "YOUR_FOLDER"
+    note = "" if found else f"Replace YOUR_FOLDER with the folder that you mounted at {mount.place}. "
+    return ([
+        "docker run --rm -t --network none --read-only --cap-drop ALL \\",
+        '    --security-opt no-new-privileges --user "$(id -u):$(id -g)" \\',
+        "    --tmpfs /tmp:rw,exec,nosuid,nodev,size=1g \\",
+        f"    -v {shlex.quote(f'{folder}:{mount.place}')} \\",
+        f"    {IMAGE} \\",
+        f"    {shlex.join(words)}",
+    ], note + "If your image has another name, put it in.")
+
+
+def fill(args) -> dict:
+    """Export the listed items again and return the new result of the whole export."""
+    local_mcp.ensure_no_server_env()
+    ve.check_options(args)
+    ve.require(args.file is None and args.repository is None and args.path is None and args.revision is None
+               and args.backend_log is None and not args.resume and not args.no_analysis and args.kinds == "all",
+               "INVALID_ARGUMENT", "--fill-gaps reads the saved analysis in --output, so give it no program, and no "
+                                   "--kinds, --resume or --no-analysis")
+    local_batch._require_dir(args.scratch_dir, "scratch directory")
+    if args.heap_mb is None:
+        args.heap_mb = local_batch.default_heap_mb()
+    args.plan = cores.plan(args.cores, local_batch.memory_mb(), args.heap_mb)
+    if ve.SCREEN is not None:
+        ve.say(args.plan.says())
+    output = args.output
+    ve.require(not output.is_symlink(), "INVALID_DESTINATION", "--output must not be a symlink")
+    ve.require(output.is_dir(), "INVALID_CHECKPOINT", "--fill-gaps needs an existing export directory")
+    watch = ve.Watch(output, run_started=ve.now_text(), started=time.monotonic(), limits={"export": args.total_seconds},
+                     parts=2)
+    def stop(_signum, _frame):
+        _ignore_stops()
+        raise ve._Stop
+
+    with ve._locked(output):
+        previous = signal.signal(signal.SIGTERM, stop), signal.signal(signal.SIGINT, stop)
+        try:
+            _only_files(output)
+            return _fill(args, output, watch)
+        except ve._Stop:
+            if watch.phase is not None:
+                watch.beat("stopped")
+            raise ve.ExportError("STOPPED", "stopped by a signal; run the same command again to go on") from None
+        except (ve.ExportError, OSError) as exc:
+            # A first Ctrl+C can have ended Ghidra or the check. A second one must not end the report on it.
+            _ignore_stops()
+            if watch.phase is not None:
+                # A run that is refused at once leaves every file as it was, the heartbeat included.
+                watch.beat("stopped" if getattr(exc, "code", "") in ("STOPPED", "TIME_LIMIT") else "failed")
+            if isinstance(exc, ve.ExportError):
+                message = exc.message.replace("rerun with --resume", "rerun with --fill-gaps")
+                raise ve.ExportError(exc.code, message.replace("then resume", "then rerun with --fill-gaps")) from None
+            if exc.errno in (errno.ENOSPC, errno.EDQUOT):
+                raise ve.ExportError("EXPORT_FAILED", f"the disk is full, at {ve.escape(str(output))} or at the scratch directory "
+                                                      f"{ve.escape(str(args.scratch_dir))}; make room, then run the same command "
+                                                      "again") from None
+            raise
+        finally:
+            signal.signal(signal.SIGTERM, previous[0])
+            signal.signal(signal.SIGINT, previous[1])
+
+
+def _ignore_stops() -> None:
+    for signum in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(signum, signal.SIG_IGN)
+
+
+def _only_files(output: Path) -> None:
+    """Refuse a link or a device anywhere in the export, because this run writes and deletes there. No reader makes one."""
+    def unreadable(error):
+        raise error
+
+    for folder, folders, files in os.walk(output, onerror=unreadable):
+        for name in folders + files:
+            info = os.lstat(os.path.join(folder, name))
+            # Of the files with a second name elsewhere, only the ones that a run writes into can do harm there.
+            shared = info.st_nlink > 1 and (name.endswith(".tmp") or Path(folder).name == "logs")
+            ve.require(stat.S_ISDIR(info.st_mode) or stat.S_ISREG(info.st_mode) and not shared, "INVALID_CHECKPOINT",
+                       f"{ve.shown(name)} in the export directory is a link, has a second name elsewhere or is no ordinary file. "
+                       "Copy the export without links (cp -r), and fill that copy")
+    for name in (FOLDER, OLD_FOLDER, "records", "logs", "derived"):
+        ve.require(not (output / name).exists() or (output / name).is_dir(), "INVALID_CHECKPOINT",
+                   f"{name} in the export directory is not a folder")
+
+
+def _fill(args, output: Path, watch) -> dict:
+    folder = output / FOLDER
+    if (output / OLD_FOLDER).exists():
+        ve.remove_strays(output)
+        shutil.rmtree(output / OLD_FOLDER)
+    if (folder / READY).is_file():
+        # The last run was stopped while it put the new records in place. Its work is done, so end that first.
+        _check_ready(output, folder)
+        return _put_in_place(args, output, watch)
+    manifest = _read(output / "manifest.json")
+    data = _checked(output, manifest)
+    items = listed(manifest)
+    ve.require(items, "ALREADY_COMPLETE", "this export has no gaps to fill")
+    ve.require(ve._project_saved(output), "INVALID_CHECKPOINT",
+               "the saved analysis is not in the export directory any more; start a new export")
+    if ve.SCREEN is not None:
+        ve.SCREEN.starts["export"] = (
+            f"Exporting {len(items):,} item{'' if len(items) == 1 else 's'} again, each for up to "
+            f"{ve.span(int(args.function_seconds)) if args.function_seconds >= 1 else 'a second'} (--function-timeout). "
+            "The export stays as it is until they are done. You can stop with Ctrl+C and go on later with the same command.")
+    folder.mkdir(mode=0o700, exist_ok=True)
+    runs = _runs(folder, data)
+    done = {key for key, new in _new_records(runs, set(items)).items()
+            if new.good == 2 or new.failed == "timed_out" and new.limit >= args.function_seconds}
+    todo = [key for key in items if key not in done]
+    # A record that took an hour is worth a checkpoint of its own.
+    args.checkpoint_every = 1
+    options = {**manifest["options"], "function_seconds": float(args.function_seconds), "total_seconds": args.total_seconds,
+               "checkpoint_every": args.checkpoint_every, "heartbeat_seconds": args.heartbeat_seconds,
+               "part_mib": args.part_mib, "heap_mb": args.heap_mb, "cores": args.plan.cores,
+               "stall_function": args.stall_function}
+    run = {"started": watch.run_started, "options": options, "resumed_from": None, "analysis": None,
+           **ve.other_reader(manifest["identity"], _reader())}
+    if todo:
+        place = folder / f"run-{int(runs[-1].name[-5:]) + 1 if runs else 1:05d}"
+        place.mkdir(mode=0o700)
+        # The ones that ended without C. Most often they are too large for Ghidra's own limits.
+        large = {item["id"] for item in manifest["decompile_errors"]}
+        _export(args, output, place, manifest, data, todo, sorted(large & {item for _, item in todo}), run, watch)
+        runs.append(place)
+    _make_parts(output, folder, runs, data, set(items), run)
+    return _put_in_place(args, output, watch)
+
+
+def _export(args, output: Path, place: Path, manifest: dict, data: dict, todo: list, large: list, run: dict, watch) -> None:
+    """Let the script write the records of the items into the folder of this run."""
+    (output / "logs").mkdir(mode=0o700, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="spt-verbose-", dir=args.scratch_dir) as scratch:
+        root = Path(scratch)
+        os.chmod(root, 0o700)
+        env = ve.prepare_launch(args, root)
+        code, offset, state = ve.launch_export(
+            args, root=root, env=env, output=output, watch=watch, records=place, only=todo, large=large,
+            fingerprint=data["fingerprint"], program=None if manifest.get("source") else manifest["program"]["file_name"],
+            find=manifest["identity"]["analysis"] != "disabled", expected=manifest["identity"], kinds=data["kinds"],
+            runs=[run], analysis=data["analysis"], sequence=1, resume=None)
+        if state == "mismatch":
+            raise ve.ExportError("CHECKPOINT_MISMATCH", "the saved analysis differs from the export; start a new export")
+        if state not in ("complete", "stopped"):
+            raise ve._failed("Ghidra did not finish; the export is as it was; see logs/analyzeHeadless.log, then resume",
+                             code, output / "logs" / "analyzeHeadless.log", offset, args.heap_mb, (output, root))
+
+
+def _runs(folder: Path, data: dict) -> list[Path]:
+    """The folders of earlier runs that were stopped, the oldest first. Anything else in gaps/ goes."""
+    kept = []
+    for entry in sorted(folder.iterdir()):
+        good = False
+        if RUN.fullmatch(entry.name) and entry.is_dir():
+            with suppress(ve.ExportError, OSError):
+                made = ve.load_checkpoint(entry)
+                good = made["fingerprint"] == data["fingerprint"] and made["identity"] == data["identity"] and all(
+                    ve._prefix_sha256(entry / part["path"], part["bytes"]) == part["sha256"] for part in made["parts"])
+        if good:
+            kept.append(entry)
+        elif entry.is_dir():
+            shutil.rmtree(entry)
+        else:
+            entry.unlink()
+    return kept
+
+
+class New(NamedTuple):
+    """Where a new record is, and not the record: a large one has many megabytes."""
+
+    path: Path
+    at: int
+    good: int
+    limit: float
+    failed: str
+
+
+def _new_records(runs: list[Path], items: set) -> dict:
+    """The best new record of each item."""
+    validator = ve._validator(ve.RECORD_SCHEMA)
+    new = {}
+    for folder in runs:
+        data = ve.load_checkpoint(folder)
+        limit = data["runs"][-1]["options"]["function_seconds"]
+        for part in data["parts"]:
+            with (folder / part["path"]).open("rb") as stream:
+                for _ in range(part["records"]):
+                    at = stream.tell()
+                    record = json.loads(stream.readline())
+                    valid = validator.is_valid(record)
+                    record = record if valid else ve.failed_check(validator, record)
+                    key = record and (record["kind"], record["id"])
+                    ve.require(key in items, "INVALID_EXPORT", "a new record is not valid; the export is as it was")
+                    # One that does not match the schema stays out of the export. The old record says more.
+                    rank = _rank(record, limit) if valid else (-1, 0)
+                    if key not in new or rank >= new[key][2:4]:
+                        failed = record["status"] if record["status"] != "complete" else ""
+                        if failed == "error" and record["error"]["type"] == MEMORY:
+                            failed = "memory"
+                        new[key] = New(folder / part["path"], at, *rank, failed)
+                    # A record can have hundreds of megabytes. Don't hold two.
+                    del record
+    return new
+
+
+def _read(path: Path) -> dict:
+    ve.require(path.is_file(), "INVALID_CHECKPOINT", "this export has no manifest, so it is not complete; use --resume first")
+    ve.require(path.stat().st_size <= MAX_MANIFEST_BYTES, "INVALID_CHECKPOINT", "the manifest is too large")
+    try:
+        manifest = json.loads(path.read_bytes())
+    except (OSError, ValueError):
+        raise ve.ExportError("INVALID_CHECKPOINT", "the manifest is not valid JSON") from None
+    ve.require(ve._validator(ve.MANIFEST_SCHEMA).is_valid(manifest), "INVALID_CHECKPOINT",
+               "the manifest does not match its schema")
+    # Another build of the reader is fine: the script compares what it finds with the fingerprint of the export.
+    ve.require(manifest["identity"]["ghidra"] == ve._ghidra_version(), "CHECKPOINT_MISMATCH",
+               "this export was made with another version of Ghidra; fill its gaps with an image that has that one")
+    return manifest
+
+
+def _reader() -> dict:
+    return {"version": runtime.VERSION, "candidate": ve.candidate(), "build_sha256": runtime.build_id()}
+
+
+def _whole(path: Path, part: dict) -> bool:
+    return path.is_file() and path.stat().st_size == part["bytes"] and ve._prefix_sha256(path, part["bytes"]) == part["sha256"]
+
+
+def _checked(output: Path, manifest: dict) -> dict:
+    """The checkpoint of the finished export. Refuse one that is not whole."""
+    data = ve.load_checkpoint(output)
+    ve.require(data["state"] == "complete" and data["identity"] == manifest["identity"]
+               and data["parts"] == manifest["parts"], "CHECKPOINT_MISMATCH", "the manifest and the checkpoint do not belong together")
+    for part in data["parts"]:
+        ve.require(_whole(output / part["path"], part), "INVALID_CHECKPOINT", "a part is missing or differs from the manifest")
+    return data
+
+
+def _rank(record: dict, limit: float = 0) -> tuple[int, float]:
+    """2 for a whole record, 1 for a function without its C, 0 for an item that failed. Of two that failed, the one with the
+    longer limit says more. An error does not have it in the record."""
+    if record["status"] != "complete":
+        return 0, record.get("limit_seconds") or limit
+    return (1 if record["kind"] == "function" and not record["is_external"] and record["decompiled"]["c"] is None else 2), 0
+
+
+def _make_parts(output: Path, folder: Path, runs: list[Path], data: dict, items: set, run: dict) -> None:
+    """Write each part that changes, with the new records in it, and then the checkpoint that names them all."""
+    new = _new_records(runs, items)
+    left, filled, parts = set(items), 0, []
+    fresh = folder / "new"
+    (fresh / "records").mkdir(parents=True, mode=0o700)
+    for part in data["parts"]:
+        # Which lines get another record. Most parts have none, and they stay where they are.
+        changes = {}
+        if any(kind == part["kind"] for kind, _ in items):
+            with (output / part["path"]).open("rb") as stream:
+                for number, line in enumerate(stream):
+                    if any(mark in line for mark in MARKS):
+                        record = json.loads(line)
+                        key = record["kind"], record["id"]
+                        left.discard(key)
+                        if key in new and new[key][2:4] >= _rank(record):
+                            changes[number] = new[key]
+                            filled += new[key].good > _rank(record)[0]
+        if not changes:
+            parts.append(part)
+            continue
+        checksum, size = hashlib.sha256(), 0
+        with (output / part["path"]).open("rb") as stream, (fresh / part["path"]).open("xb") as out:
+            for number, line in enumerate(stream):
+                if number in changes:
+                    with changes[number].path.open("rb") as source:
+                        source.seek(changes[number].at)
+                        line = source.readline()
+                checksum.update(line)
+                size += len(line)
+                out.write(line)
+            out.flush()
+            os.fsync(out.fileno())
+        parts.append({**part, "bytes": size, "sha256": checksum.hexdigest()})
+    ve.require(not left, "INVALID_EXPORT", "an item of the manifest is not in the records; the export is as it was")
+    ended = [one.failed for one in new.values()]
+    run = {**run, "gaps": {"items": len(new), "filled": filled, "timed_out": ended.count("timed_out"),
+                           "out_of_memory": ended.count("memory"),
+                           "limit_seconds": max([run["options"]["function_seconds"], *(one.limit for one in new.values())])}}
+    ve._replace(folder / READY, ve.canonical({
+        **data, "parts": parts, "runs": [*data["runs"], run], "sequence": data["sequence"] + 1, "updated": ve.now_text()}) + b"\n")
+
+
+def _check_ready(output: Path, folder: Path) -> None:
+    """Each part must be whole, in its new place or still in gaps/new/, before anything else moves."""
+    moved = (folder / "manifest.json").is_file()
+    _read((folder if moved else output) / "manifest.json")
+    try:
+        ready = _ready(folder)
+        good = all(_whole(folder / "new" / part["path"], part) or _whole(output / part["path"], part) for part in ready["parts"])
+    except ve.ExportError:
+        good = False
+    if not good and not moved:
+        shutil.rmtree(folder)
+        raise ve.ExportError("INVALID_CHECKPOINT", "what the stopped run left was damaged and is deleted; the export is as it "
+                                                   "was; run the same command again")
+    ve.require(good, "INVALID_CHECKPOINT", "a part is damaged, so the export cannot be finished; start a new export")
+
+
+def _ready(folder: Path) -> dict:
+    """The new checkpoint, checked like any other."""
+    return ve.load_checkpoint(folder, READY)
+
+
+def _put_in_place(args, output: Path, watch) -> dict:
+    """Every step of this can come a second time, because a run can be stopped at any of them."""
+    folder = output / FOLDER
+    ready = _ready(folder)
+    if not (folder / "manifest.json").exists():
+        # Without its manifest nobody takes the export for a finished one while its parts change.
+        os.replace(output / "manifest.json", folder / "manifest.json")
+    old = _read(folder / "manifest.json")
+    for part in ready["parts"]:
+        if (folder / "new" / part["path"]).is_file():
+            os.replace(folder / "new" / part["path"], output / part["path"])
+    ve._replace(output / "checkpoint.json", ve.canonical(ready) + b"\n")
+    program = {"name": old["program"]["file_name"], "size": old["program"]["size"], "sha256": old["program"]["sha256"],
+               "source": old.get("source")}
+    result = ve._finish(output, args, expected=old["identity"], options=ready["runs"][-1]["options"], program=program, watch=watch,
+                        tidy=False)
+    # The export is complete. What is left takes a moment.
+    _ignore_stops()
+    os.replace(folder, output / OLD_FOLDER)
+    ve.remove_strays(output)
+    shutil.rmtree(output / OLD_FOLDER, ignore_errors=True)
+    return result
