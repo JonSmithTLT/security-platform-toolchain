@@ -623,7 +623,7 @@ def analysis(folder, **program):
     return folder
 
 
-CUT, NONE = {"analysis_timed_out": True}, {"analyzed": False}
+CUT, NONE = {"analyzed": False, "analysis_timed_out": True}, {"analyzed": False}
 
 
 @pytest.mark.parametrize("less", [CUT, NONE])
@@ -681,6 +681,29 @@ def test_a_cut_export_can_still_be_chosen_by_name(tmp_path):
     search_jobs.work(index, root)
     search_jobs.scan(index, root)
     assert not search_jobs.work(index, root) and not names(index, "0x1f40")
+
+
+@pytest.mark.parametrize("less", ["cut", "strings"])
+def test_a_fuller_export_that_was_skipped_before_does_not_undo_the_choice(tmp_path, less):
+    root, index = tmp_path / "exports", tmp_path / "index.sqlite"
+    export(root / "january", revision=3, created="2026-01-01T00:00:00Z")
+    export(root / "february", revision=3, created="2026-02-01T00:00:00Z")
+    chosen = export(root / less, STATION[1:], revision=3, created="2027-01-01T00:00:00Z")
+    analysis(chosen, **CUT) if less == "cut" else only(chosen, "string")
+
+    def turn():
+        search_jobs.scan(index, root)
+        return search_jobs.work(index, root)
+
+    turn()
+    assert {job["source"]: job["state"] for job in search_jobs.jobs(index)} == {
+        "january": "skipped", "february": "done", less: "skipped"}
+    search_index.remove(index, "lab/Weather/v1/station")
+    search_jobs.submit(index, root, less)
+    assert turn() and not turn() and not names(index, "0x1f40")
+    # Asked for by name, or made after the choice, a full one counts again.
+    search_jobs.submit(index, root, "january")
+    assert turn() and names(index, "0x1f40") == ["readSensorValue"]
 
 
 def test_a_fuller_export_that_an_earlier_version_skipped_comes_back(tmp_path):

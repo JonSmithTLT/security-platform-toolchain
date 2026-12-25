@@ -143,9 +143,15 @@ def submit(index, root, export, *, again=True):
             attempts = 0 if again else old[1]
         else:
             # Asked for by name, an export comes back after its program was removed.
-            wanted = not old or old[0] == "skipped" and _fuller(index, details) or again and (old[0] == "done" and not _indexed(index, "manifest", digest)
-                                           or old[0] == "skipped" and not _indexed(index, "name", details["collection"]))
+            wanted = (not old
+                      or old[0] == "skipped" and (again or old[1] < ATTEMPTS) and _fuller(index, details)
+                      or again and old[0] == "done" and not _indexed(index, "manifest", digest)
+                      or again and old[0] == "skipped" and not _indexed(index, "name", details["collection"]))
         if wanted:
+            if again:
+                # The user chose this one. A fuller one that was skipped before must not come back by itself and undo that.
+                db.execute("UPDATE job SET attempts = ? WHERE state = 'skipped' AND type = 'program' AND collection = ?",
+                           (ATTEMPTS, details["collection"]))
             db.execute(f"REPLACE INTO job VALUES ({', '.join('?' * len(COLUMNS))})",
                        (digest, "program", str(folder.relative_to(root)), details["collection"], details["revision"], details["exported"],
                         "queued", 0, sum(details["records"].values()), None, None, _now(), attempts))

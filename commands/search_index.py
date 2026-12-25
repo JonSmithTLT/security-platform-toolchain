@@ -92,8 +92,8 @@ MESSAGES = {
     "EXPORT_OLDER": "The index already holds a later revision or export of this program.",
     "EXPORT_NARROWER": "The index keeps what it has, because this export lacks kinds of record that the index holds of this program, "
                        "such as its functions. Export the program with all kinds, or take the program out with remove and import this export by name.",
-    "EXPORT_LESS_ANALYZED": "The index keeps what it has, because Ghidra's analysis was cut short or left out in this export, and not in the "
-                            "one that the index holds. Export the program with more time or memory, or take the program out with remove and "
+    "EXPORT_LESS_ANALYZED": "The index keeps what it has, because Ghidra's analysis was cut short or left out in this export, and got further in "
+                            "the one that the index holds. Export the program with more time or memory, or take the program out with remove and "
                             "import this export by name.",
     "EXPORT_NOTHING": "The export has no functions, data types, strings or globals, so there is nothing to search.",
 }
@@ -437,7 +437,7 @@ def add(path, folder, progress=lambda done: None):
             require(order > 0 or order == 0 and (details["exported"] >= old[2] or fuller(details, held)), "EXPORT_OLDER")
             # Someone exported only the strings, for example. That must not take the functions away.
             require(set(held["records"]) <= set(details["records"]), "EXPORT_NARROWER")
-            # An analysis that ran out of time or memory finds fewer functions.
+            # An analysis that was cut short finds fewer functions.
             require(order > 0 or not fuller(held, details), "EXPORT_LESS_ANALYZED")
             program = old[0]
         else:
