@@ -598,6 +598,11 @@ class _CaseTracker:
         self.write_progress()
         self._stop_for_the_store()
 
+    def passed_over(self) -> int:
+        """How many earlier cases boofuzz has made again, while it is on the way to the first case of a resumed job."""
+        made = int(getattr(self.session, "total_mutant_index", 0) or 0)
+        return made if self.current_index is None and made < self.index_start else 0
+
     def write_progress(self, *, force: bool = False) -> None:
         if self._progress_path is None:
             return
@@ -610,6 +615,7 @@ class _CaseTracker:
             {"test_case_count": self.cases, "failure_count": self.failures, "case_index": self.current_index,
              "last_case_index": max(0, self._done_index),
              "target_unreachable": self.watch is None and self.target_unreachable,
+             **({"passed_over": self.passed_over(), "resumes_at": self.index_start} if self.passed_over() else {}),
              "changing": [field[: self.NAME_CHARS] for field in qa_protocol_findings.parse_case_name(self.current_name)[1][:20]],
              **(self.store.progress() if self.store is not None else {}),
              **({"cases_skipped": self.watch.cases_skipped} if self.watch is not None else {})},
@@ -881,6 +887,22 @@ def _normal_messages(session: Any, boofuzz: Any) -> Iterator[tuple[str, Callable
         yield session._message_path_to_str(path), _sender(list(path))
 
 
+def _say_the_way_to_the_first_case(session: Any, tracker: _CaseTracker) -> None:
+    """boofuzz makes every case before the first one of a resumed campaign too, without sending it. After millions of
+    cases that takes minutes, in which it says nothing."""
+    run = getattr(session, "_main_fuzz_loop", None)
+    if tracker.index_start <= 1 or run is None:
+        return
+
+    def _counted(cases: Any) -> Any:
+        for number, case in enumerate(cases):
+            if number % 1000 == 0 and session.total_mutant_index < tracker.index_start:
+                tracker.write_progress()
+            yield case
+
+    session._main_fuzz_loop = lambda cases: run(_counted(cases))
+
+
 def _watch_connection_failures(session: Any, boofuzz: Any, lost: dict[str, bool]) -> None:
     """Record when a lost connection ends boofuzz's main loop.
 
@@ -1120,6 +1142,7 @@ def run_session_child(args: argparse.Namespace) -> int:
                         checks, args.port, connection_options.get("recv_timeout", DEFAULT_CONNECTION_SETTINGS["recv_timeout"]),
                         store if store is not None and store.recording else None, out_dir, transport) if checks else None).install()
             _watch_connection_failures(session, boofuzz, lost)
+            _say_the_way_to_the_first_case(session, tracker)
             if store is not None and not stop["requested"]:
                 store.facts = tracker.state_facts
                 qa_protocol_record.label_traffic(session, store)
@@ -1211,6 +1234,7 @@ def run_session_child(args: argparse.Namespace) -> int:
                 if tracker.watch.hangs is not None:
                     summary["hangs"] = tracker.watch.hangs.export()
             tracker.write_progress(force=True)
+            summary["passed_over"] = tracker.passed_over()
         summary["stopped_early"] = stop["requested"]
         summary["forced_stop"] = stop["forced"]
         # A later resume of an exhausted campaign runs nothing, so judge by the last case boofuzz opened,
@@ -1910,7 +1934,8 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
                         c_count = int(progress.get("test_case_count", 0))
                         f_count = int(progress.get("failure_count", 0))
                         extra = {name: int(progress[name]) for name in (
-                            "last_case_index", "segment", "record_bytes", "records_dropped", "cases_skipped") if name in progress}
+                            "last_case_index", "segment", "record_bytes", "records_dropped", "cases_skipped", "passed_over",
+                            "resumes_at") if name in progress}
                         gone = progress.get("target_unreachable") is True
                         if gone and not warned:
                             qa_tools.say("The target accepts no connection any more. If it is not back in "
@@ -2054,7 +2079,10 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
             # A resume that finds no case left is the end of the campaign, not an error. Nor is a job in which each case has
             # a value that hangs the target.
             if not cancelled and test_case_count <= 0 and not cases_skipped and not (resumed and exhausted):
-                raise qa_tools.QAToolError("ZERO_TEST_CASES", "Boofuzz executed zero test cases")
+                raise qa_tools.QAToolError(
+                    "ZERO_TEST_CASES", "Boofuzz executed zero test cases" + (
+                        f". It needed all {args.timeout}s to get to case {index_start:,}, where the campaign goes on. Pass a "
+                        "longer --timeout, or none" if timed_out and summary_data.get("passed_over") else ""))
 
             # Reaching the time budget is the planned end of the campaign, as in qa-native.
             budget_reached = bool(timed_out)
@@ -2175,7 +2203,9 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
                     f"- Stop reason: {stop_reason}" + (" (time budget reached)" if budget_reached else ""),
                     *([qa_tools.stopped_text(duration, args.timeout)] if cancelled else []),
                     f"- Duration: {duration}s" + (f" of {args.timeout}s" if args.timeout else ""),
-                    *([f"- Resumed: at case {index_start}, up to case {last_case_index}"] if resumed else []),
+                    *([f"- Resumed: at case {index_start:,}, "
+                       + (f"up to case {last_case_index:,}" if last_case_index >= index_start else
+                          "and no case was left" if exhausted else "but it ended before that case ran")] if resumed else []),
                     f"- Test cases: {test_case_count:,}"
                     + (f" ({qa_tools.rate_text(test_case_count / campaign_record['fuzzing_seconds'])} per second)"
                        if test_case_count and campaign_record["fuzzing_seconds"] >= 1 else "") + (", and no case is left" if exhausted else ""),

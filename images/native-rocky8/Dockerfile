@@ -57,6 +57,7 @@ RUN --mount=type=bind,from=site-repos,target=/run/site-repos \
         compiler-rt \
         cppcheck \
         file \
+        findutils \
         gcc \
         gcc-c++ \
         gcc-toolset-16-binutils \
@@ -78,6 +79,7 @@ RUN --mount=type=bind,from=site-repos,target=/run/site-repos \
         shadow-utils \
         tar \
         valgrind \
+        which \
     && cp -L /usr/bin/llvm-symbolizer /usr/local/bin/llvm-symbolizer \
     && rpm -e llvm \
     && mkdir -p /opt/spt \

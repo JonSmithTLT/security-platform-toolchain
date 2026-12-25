@@ -15,6 +15,7 @@ on:
       - commands/cores.py
       - commands/crash_report.py
       - commands/file_jobs/**
+      - commands/engine_options.py
       - commands/fuzz_cores.py
       - commands/fuzz_package.py
       - commands/native_ci.py
