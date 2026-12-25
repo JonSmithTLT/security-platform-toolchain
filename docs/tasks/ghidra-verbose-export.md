@@ -36,7 +36,7 @@ every 5 seconds at first and less often later, and a table of what the export
 has at the end:
 
 ```text
-Part 1 of 3. Ghidra analyzes temperature. A large program can take hours or days, and a stop in this part loses its work. After 14 days (--analysis-seconds) the export goes on with what Ghidra has found by then.
+Part 1 of 3. Ghidra analyzes temperature with up to 8043 MiB of memory (--heap-mb). A large program can take hours or days, and a stop or too little memory in this part loses its work. After 14 days (--analysis-seconds) the export goes on with what Ghidra has found by then.
   1:06  analysis step Decompiler Switch Analysis (62%), 12,345 functions found so far
 Part 2 of 3. Exporting. You can stop with Ctrl+C and go on later with the same command and --resume. After 14 days (--total-seconds) it stops in the same way.
   2:30  1,234 of 5,000 functions (24%)
@@ -71,7 +71,7 @@ disk mount for a large binary.
 | `--part-mib` | 64 | Start a new part file after this size. |
 | `--analysis-seconds` | 1209600 (14 days) | [Time limit](#time-limits) for Ghidra's analysis, 10 to 31536000 (365 days). |
 | `--no-analysis` | off | Export without auto-analysis. |
-| `--heap-mb` | 2048 | Java memory in MiB, 512 to 131072. Raise it for a large program. |
+| `--heap-mb` | half of the memory that the container can use, 2048 to 31744 | [Java memory](#memory) in MiB, 512 to 131072. |
 | `--backend-log` | none | With `--repository`: a new private file for Ghidra's raw output during the copy. It can name the server and the account. A resume that needs no copy makes no file. |
 | `--resume` | off | Continue the export in `--output`. |
 | `--stall-function NAME` | none | For tests only. Hold this function until its time limit. |
@@ -406,13 +406,29 @@ the limit and start a new export if you need the full analysis. If
 import and analysis together run an hour past `--analysis-seconds`, the
 reader stops them with `TIME_LIMIT`, and nothing of the analysis is kept.
 
-Memory can end a long run too. If Ghidra runs out of it, the error says so.
-Then resume with a higher `--heap-mb`.
-
 `--total-seconds` covers the export step of one run. It starts when the
 export step starts, so a long analysis does not use it up. At the limit
 the reader finishes the current item, writes a checkpoint and exits
 with `TIME_LIMIT`. Run the same command with `--resume` to continue.
+
+## Memory
+
+Ghidra needs more memory for a larger program. Without `--heap-mb` it
+gets half of the memory that the container can use, at least 2048 MiB and
+at most 31744 MiB. The first line on a terminal says how much. Java takes
+only what it needs. The decompiler runs outside Java, so leave it some of
+the machine's memory when you set `--heap-mb` yourself.
+
+If Ghidra runs out of memory, the error says so. What is kept depends on
+the part:
+
+- **During the analysis:** nothing. `--resume` analyzes again, so give it a
+  higher `--heap-mb` right away. A 30 MB compiler ran out of 5000 MiB after 33 minutes.
+- **During the export:** the analysis, and the records up to the last
+  checkpoint. `--resume` goes on from there.
+
+If the machine has no more memory to give, `--analysis-seconds` ends the
+analysis before it runs out, and the export has what Ghidra found by then.
 
 ## Heartbeat
 

@@ -138,6 +138,25 @@ def _validate_script_args(script_args: list[str]) -> list[str]:
 SCRIPT_ERROR = b"ERROR REPORT SCRIPT ERROR:"
 
 
+# Java memory: half of what this container can use, because a large program needs far more than Ghidra's own 2 GiB.
+# The decompiler runs outside Java and needs some of the rest. Past 31 GiB Java's pointers double in size.
+LOW_HEAP_MB, HIGH_HEAP_MB = 2048, 31 * 1024
+MEMORY_LIMITS = (Path("/sys/fs/cgroup/memory.max"), Path("/sys/fs/cgroup/memory/memory.limit_in_bytes"))
+MEMINFO = Path("/proc/meminfo")
+
+
+def default_heap_mb() -> int:
+    """Return the Java memory that Ghidra gets unless --heap-mb says otherwise."""
+    sizes = []
+    for path in MEMORY_LIMITS:
+        # "max", or a number past the machine's memory, means that the container has no limit.
+        with suppress(OSError, ValueError):
+            sizes.append(int(path.read_text(encoding="ascii")) >> 20)
+    with suppress(OSError, ValueError, IndexError):
+        sizes.append(int(MEMINFO.read_text(encoding="ascii").split("MemTotal:", 1)[1].split()[0]) >> 10)
+    return max(LOW_HEAP_MB, min(HIGH_HEAP_MB, min(sizes, default=0) // 2))
+
+
 def _child_env(scratch_root: Path) -> dict[str, str]:
     # Strict allowlist: never forward GHIDRA_SERVER_* or unrelated credentials.
     return {
@@ -147,6 +166,7 @@ def _child_env(scratch_root: Path) -> dict[str, str]:
         "LANG": "C.UTF-8",
         "HOME": str(scratch_root),
         "TMPDIR": str(scratch_root),
+        "GHIDRA_HEADLESS_MAXMEM": f"{default_heap_mb()}M",
         "JAVA_TOOL_OPTIONS": f"-Duser.home={scratch_root} -Djava.io.tmpdir={scratch_root}",
     }
 

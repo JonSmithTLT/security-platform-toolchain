@@ -66,8 +66,6 @@ DEFAULT_FUNCTION_SECONDS = 120.0
 ANALYSIS_GRACE_SECONDS = 3600
 # A copy from a server can take as long as it needs, but Ghidra gives no error when the server stops answering.
 COPY_STALL_SECONDS = 3600
-# Without --heap-mb, Ghidra's launcher sets this.
-DEFAULT_HEAP_MB = 2048
 MIN_HEAP_MB, MAX_HEAP_MB = 512, 131072
 # What SptServerCopy.java can refuse, and what to tell the caller.
 REFUSED = {
@@ -143,7 +141,9 @@ def arguments(commands) -> None:
     export.add_argument("--max-file-mib", type=int, default=128, help="maximum binary size in MiB (1-1024)")
     export.add_argument("--max-cpu", type=int, default=2, help="Ghidra max CPU count (1-16)")
     export.add_argument("--heap-mb", type=int,
-                        help=f"JVM max heap in MiB, {MIN_HEAP_MB}-{MAX_HEAP_MB} (default 2048)")
+                        help=f"JVM max heap in MiB, {MIN_HEAP_MB}-{MAX_HEAP_MB} "
+                             "(default half of the container's memory, "
+                             f"{local_batch.LOW_HEAP_MB}-{local_batch.HIGH_HEAP_MB})")
     export.add_argument("--backend-log", type=Path,
                         help="with --repository: new private file for Ghidra's raw output during the copy")
     export.add_argument("--no-analysis", action="store_true", help="skip automatic analysis")
@@ -491,8 +491,10 @@ class Screen:
         self.starts = {
             "copy": f"Copying revision {args.revision} of {what} from the Ghidra Server.",
             "analysis": f"Ghidra reads {what}." if args.no_analysis else
-                        f"Ghidra analyzes {what}. A large program can take hours or days, and a stop in this part loses "
-                        f"its work. After {span(args.analysis_seconds)} (--analysis-seconds) the export goes on with "
+                        f"Ghidra analyzes {what} with up to {args.heap_mb or local_batch.default_heap_mb()} MiB of "
+                        "memory (--heap-mb). A large program can take hours or days, and a stop or too little memory "
+                        "in this part loses its work. "
+                        f"After {span(args.analysis_seconds)} (--analysis-seconds) the export goes on with "
                         "what Ghidra has found by then.",
             "export": "Exporting. You can stop with Ctrl+C and go on later with the same command and --resume. "
                       f"After {span(args.total_seconds)} (--total-seconds) it stops in the same way.",
@@ -927,6 +929,8 @@ def _outcome(status: Path) -> list[str]:
 def run(args) -> dict:
     local_mcp.ensure_no_server_env()
     kinds = check_options(args)
+    if args.heap_mb is None:
+        args.heap_mb = local_batch.default_heap_mb()
     selection = server_selection(args)
     settings = server_settings() if selection else None
     output = args.output
@@ -1001,9 +1005,9 @@ def _out_of_memory(log: Path, offset: int) -> bool:
     return False
 
 
-def _failed(message: str, log: Path, offset: int, heap_mb: int | None) -> ExportError:
+def _failed(message: str, log: Path, offset: int, heap_mb: int) -> ExportError:
     if _out_of_memory(log, offset):
-        return ExportError("EXPORT_FAILED", f"Ghidra ran out of its {heap_mb or DEFAULT_HEAP_MB} MiB of memory; rerun "
+        return ExportError("EXPORT_FAILED", f"Ghidra ran out of its {heap_mb} MiB of memory; rerun "
                                             "with --resume and a higher --heap-mb")
     return ExportError("EXPORT_FAILED", message)
 
@@ -1106,8 +1110,7 @@ def _run_locked(args, *, root: Path, target: Path | None, settings, output: Path
     env = local_batch._child_env(root)
     # Ghidra opens a project only for the user who made it. With one fixed name, any user can resume.
     env["JAVA_TOOL_OPTIONS"] += " -Duser.name=reader"
-    if args.heap_mb is not None:
-        env["GHIDRA_HEADLESS_MAXMEM"] = f"{args.heap_mb}M"
+    env["GHIDRA_HEADLESS_MAXMEM"] = f"{args.heap_mb}M"
     project = output / PROJECT
 
     if data["state"] == "analysis":

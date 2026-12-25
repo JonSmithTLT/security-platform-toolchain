@@ -1066,10 +1066,12 @@ def watched(monkeypatch, capfd, env, *more, name="export", terminal=True):
 
 
 def test_a_person_gets_a_line_for_each_phase_and_a_table(env, monkeypatch, capfd):
+    monkeypatch.setattr(ve.local_batch, "default_heap_mb", lambda: 6000)
     code, out, lines = watched(monkeypatch, capfd, env)
+    assert {e["GHIDRA_HEADLESS_MAXMEM"] for e in env.environments} == {"6000M"}
     assert code == 0 and lines == [
-        "Part 1 of 3. Ghidra analyzes sample. A large program can take hours or days, and a stop in this part loses its "
-        "work. After 14 days (--analysis-seconds) the export goes on with what Ghidra has found by then.",
+        "Part 1 of 3. Ghidra analyzes sample with up to 6000 MiB of memory (--heap-mb). A large program can take hours or "
+        "days, and a stop or too little memory in this part loses its work. After 14 days (--analysis-seconds) the export goes on with what Ghidra has found by then.",
         "Part 2 of 3. Exporting. You can stop with Ctrl+C and go on later with the same command and --resume. "
         "After 14 days (--total-seconds) it stops in the same way.",
         "Part 3 of 3. Checking every record."]
@@ -1214,6 +1216,22 @@ def test_too_little_memory_is_told_only_for_this_run(env, monkeypatch, old, now,
     with pytest.raises(ve.ExportError, match=says) as exc:
         ve.run(args(env, resume=True))
     assert exc.value.code == "EXPORT_FAILED"
+
+
+@pytest.mark.parametrize("limit,machine,heap", [
+    ("max", 16000, 8000), (str(8000 << 20), 16000, 4000), (str(2 ** 63 - 4096), 16000, 8000), (None, 16000, 8000),
+    (str(3000 << 20), 16000, ve.local_batch.LOW_HEAP_MB), ("max", 512000, ve.local_batch.HIGH_HEAP_MB),
+    ("max", None, ve.local_batch.LOW_HEAP_MB)])
+def test_without_an_option_ghidra_gets_half_of_the_memory(tmp_path, monkeypatch, limit, machine, heap):
+    if limit is not None:
+        (tmp_path / "limit").write_text(limit + "\n")
+    if machine is not None:
+        (tmp_path / "meminfo").write_text(f"MemTotal:       {machine << 10} kB\nMemFree:        1 kB\n")
+    monkeypatch.setattr(ve.local_batch, "MEMORY_LIMITS", (tmp_path / "missing", tmp_path / "limit"))
+    monkeypatch.setattr(ve.local_batch, "MEMINFO", tmp_path / "meminfo")
+    assert ve.local_batch.default_heap_mb() == heap
+    # The commands without --heap-mb, analyze and run-script, get the same.
+    assert ve.local_batch._child_env(tmp_path)["GHIDRA_HEADLESS_MAXMEM"] == f"{heap}M"
 
 
 @pytest.mark.parametrize("code,output", [(137, b""), (-9, b""), (0, b"java.lang.OutOfMemoryError: Java heap space\n")])
