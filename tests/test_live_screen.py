@@ -13,11 +13,13 @@ if sys.platform != "linux":
     pytest.skip("the images run on Linux", allow_module_level=True)
 
 ROOT = Path(__file__).resolve().parents[1]
-if str(ROOT / "commands") not in sys.path:
-    sys.path.insert(0, str(ROOT / "commands"))
+for folder in (ROOT / "commands", ROOT / "tests/containers"):
+    if str(folder) not in sys.path:
+        sys.path.insert(0, str(folder))
 
 import live_screen  # noqa: E402
 import qa_tools  # noqa: E402
+from qualify_qa import screen  # noqa: E402
 from test_terminal_ui import in_terminal  # noqa: E402
 
 AFL = {"state": "running", "elapsed_seconds": 100.0, "exec_count": 1234567, "execs_per_second": 9400.4, "crash_count": 0, "hang_count": 0,
@@ -112,7 +114,7 @@ def test_the_band_says_what_matters_most(clock):
 
 def test_a_target_that_is_replaced_is_not_down(clock):
     made = board(BOOFUZZ)
-    for seconds, word in ((5, "RUNNING"), (6, "TARGET DOWN")):
+    for seconds, word in ((5, "RUNNING"), (9, "RUNNING"), (2, "TARGET DOWN")):
         clock[0] += seconds
         made.update({**BOOFUZZ, "test_case_count": 480 + seconds, "target_state": "exited"})
         assert made.status()[1] == word
@@ -120,6 +122,40 @@ def test_a_target_that_is_replaced_is_not_down(clock):
     assert made.status()[1] == "RUNNING"
     made.gone = True
     assert made.status()[:2] == ("bad", "TARGET DOWN")
+
+
+def test_numbers_that_come_rarely_do_not_change_the_state(clock):
+    made = live_screen.Dashboard("app", "boofuzz 0.4.2", None, True, every=30.0)
+    for count in range(1, 6):
+        made.update({**BOOFUZZ, "test_case_count": count})
+        clock[0] += 89
+        assert made.status()[1] == "RUNNING", count
+    clock[0] += 5
+    assert made.status()[1] == "NO NEWS"
+
+
+def test_libfuzzer_that_does_not_say_its_runs_is_not_stuck(clock):
+    made = live_screen.Dashboard("app", "libFuzzer", None, False)
+    for second in range(4000):
+        made.update({"state": "running", "elapsed_seconds": float(second), "exec_count": 65536, "crash_count": 0})
+        clock[0] += 1
+    assert made.status()[1] == "RUNNING" and re.search(r"Runs +at least 65,536 ", text(made))
+
+
+def test_the_end_of_the_fuzzer_is_no_fault(clock):
+    made = board(AFL)
+    made.saving = True
+    clock[0] += 500
+    assert made.status() == ("good", "ENDED", "It saves the results")
+
+
+def test_problems_of_the_job_before_are_not_new(clock):
+    old = {"check": "no reply", "message": "", "field": "", "times": 1}
+    beat = {**BOOFUZZ, "resumed": True, "problem_count": 1, "problems": [old]}
+    made = board(beat)
+    assert made.events == [] and made.status()[1] == "RUNNING"
+    made.update({**beat, "failure_count": 1, "problem_count": 2, "problems": [old, {**old, "check": "died"}]})
+    assert [event[2] for event in made.events] == ["New problem: died"]
 
 
 def test_new_finds_are_told_once_and_those_of_an_earlier_job_are_not_new(clock):
@@ -201,6 +237,7 @@ def test_the_processes_are_shown_and_the_ended_ones_come_first(clock):
 
 
 def test_text_of_a_target_cannot_control_the_terminal():
+    assert live_screen.plain("a\u0e31\u0941\u20dd\ufe0f\u1161\u0301b") == "a??????b"  # they take no column of their own
     bad = "a\x1b[2J\x9b2J\r\n\u202e\x07b"
     made = board({**BOOFUZZ, "changing": [bad]}, title=bad)
     made.tell(bad)
@@ -238,7 +275,7 @@ beats.emit(state="running", elapsed_seconds=0.0, exec_count=0)
 
 
 def last_screen(shown):
-    return re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", shown.partition("\x1b[?1049l")[0].rpartition("\x1b[H")[2])
+    return screen(shown.partition("\x1b[?1049l")[0])
 
 
 def test_the_terminal_gets_the_dashboard_and_is_given_back(tmp_path):
@@ -263,6 +300,21 @@ qa_tools.say("The summary")
     lines = [json.loads(line) for line in (tmp_path / "all.jsonl").read_text().splitlines()]
     assert [line["state"] for line in lines] == ["running", "crash_found"]
     assert json.loads((tmp_path / "heartbeat.json").read_text())["finished"] is True
+
+
+def test_only_changes_are_written_and_they_give_the_same_picture(clock):
+    made, cells, shown = board(AFL, planned=9000), [], "\x1b[?1049h\x1b[2J"
+    for step in range(600):
+        made.update({**AFL, "elapsed_seconds": float(step), "exec_count": step * 9000, "execs_per_second": 9000 + step % 100, "crash_count": step // 200})
+        lines = made.lines(130, 42 if step < 550 else 20)
+        new = [[(letter, role) for part, role in line for letter in part] for line in lines]
+        new += [[]] * (len(cells) - len(new))
+        shown += "".join(f"\x1b[{row + 1};{column + 1}H" + "".join(part for part, _ in line) for row, column, line in live_screen.changes(cells, new))
+        cells = new
+        clock[0] += 1
+        if step % 50 == 0 or step == 599:
+            assert screen(shown).rstrip("\n") == "\n".join("".join(part for part, _ in line).rstrip() for line in lines).rstrip("\n")
+    assert len(shown) < 600 * 700
 
 
 def test_ctrl_c_is_said_at_once_and_typing_does_not_show(tmp_path):
@@ -303,6 +355,50 @@ def test_a_job_in_the_background_of_a_terminal_gets_the_table(tmp_path):
     script = RUN.replace("import qa_tools\n", "import qa_tools\nif os.fork():\n    os.wait()\n    os._exit(0)\nos.setpgid(0, 0)\n", 1)
     shown, _ = in_terminal(script, str(tmp_path))
     assert "live False" in shown and "\x1b" not in shown
+
+
+def test_a_terminal_without_a_size_gets_the_table(tmp_path):
+    # "docker run -t" in a script.
+    shown, _ = in_terminal(RUN, str(tmp_path), columns=0, rows=0)
+    assert "live False" in shown and "\x1b" not in shown
+
+
+def test_ctrl_z_does_nothing_and_a_job_sent_to_the_background_goes_on(tmp_path):
+    script = RUN + '''
+print("\\x1b]0;ready\\x07", end="", file=sys.stderr, flush=True)
+time.sleep(1)
+shell = os.fork()  # which gets the terminal
+if not shell:
+    time.sleep(60)
+    os._exit(0)
+os.setpgid(shell, shell)
+signal.pthread_sigmask(signal.SIG_BLOCK, [signal.SIGTTOU])
+os.tcsetpgrp(2, shell)
+signal.pthread_sigmask(signal.SIG_UNBLOCK, [signal.SIGTTOU])
+time.sleep(0.5)
+os.write(2, b"SHELL")
+time.sleep(1)
+beats.emit(state="completed", elapsed_seconds=2.0)
+os.kill(shell, signal.SIGKILL)
+os.write(2, b"END")
+os._exit(0)
+'''
+    shown, _ = in_terminal(script, str(tmp_path), typed=b"\x1a", after="ready")
+    assert "STARTING" in shown and shown.partition("SHELL")[2] == "\x1b[?25h\x1b[?1049lEND"
+
+
+def test_a_fault_of_the_dashboard_leaves_the_table(tmp_path):
+    script = RUN + '''
+time.sleep(0.4)
+qa_tools.dashboard.board.lines = None
+time.sleep(0.6)
+beats.emit(state="running", elapsed_seconds=5.0, exec_count=1000)
+beats.emit(state="completed", elapsed_seconds=6.0)
+qa_tools.say("The summary")
+'''
+    shown, same = in_terminal(script, str(tmp_path))
+    after = shown.partition("\x1b[?1049l")[2]
+    assert same and "TypeError" in after and re.search(r"0:05 of 1:00 +1,000 ", after) and "The summary" in after
 
 
 def test_without_a_terminal_there_is_only_the_table(capfd):

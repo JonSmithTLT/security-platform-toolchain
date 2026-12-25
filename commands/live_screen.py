@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import atexit
 import contextlib
+import itertools
 import os
 import sys
 import termios
@@ -31,6 +32,8 @@ NEW_SECONDS = 600  # a crash is new for this long, so that somebody who comes ba
 STILL_SECONDS = 30  # without a new run or test case, something is wrong
 DOWN_SECONDS = 10  # a target that is replaced is away for less
 SILENT_SECONDS = 60  # without any news of the fuzzer
+SIZE_SECONDS = 1.0  # until a new terminal of Docker has its size
+WHOLE_SECONDS = 600  # the window is drawn new this often, for a person who attached to it later
 SAMPLES = 240  # of a graph. When it is full, each two become one, so that it always covers the whole run
 MAX_EVENTS, MAX_FIELDS, MAX_WORKERS = 200, 100, 1024
 WORKER_COLUMNS = 34  # for one process in its panel
@@ -53,15 +56,30 @@ DIGITS = {
 def plain(text: Any) -> str:
     """Text of a target or a file name: one line, no control codes, and each character one column wide."""
     return "".join(
-        "?" if unicodedata.east_asian_width(letter) in "WF" or unicodedata.combining(letter) or not letter.isprintable() else letter
-        for letter in str(text)[:1000])
+        "?" if unicodedata.east_asian_width(letter) in "WF" or unicodedata.category(letter)[0] == "M" or "\u1160" <= letter <= "\u11ff"
+        or not letter.isprintable() else letter for letter in str(text)[:1000])
 
 
-def usable(stream: Any = None) -> bool:
-    """Whether a person can see a dashboard here: a terminal with control codes, and this job in its foreground."""
-    stream = stream or sys.stderr
+def in_front() -> bool:
+    """Whether this job is in the foreground of the terminal on stderr. In the background, the terminal is the shell's."""
     try:
-        return terminal_ui.styled(stream) and os.tcgetpgrp(stream.fileno()) == os.getpgrp()
+        return os.tcgetpgrp(sys.stderr.fileno()) == os.getpgrp()
+    except (OSError, ValueError, AttributeError):
+        return False
+
+
+def usable() -> bool:
+    """Whether a person can see a dashboard here: a terminal with control codes and a size, and this job in its foreground."""
+    try:
+        if not terminal_ui.styled(sys.stderr) or not in_front():
+            return False
+        # "docker run -t" without a terminal of its own, as in a CI job, never gives this one a size.
+        until = time.monotonic() + SIZE_SECONDS
+        while not all(os.get_terminal_size(sys.stderr.fileno())):
+            if time.monotonic() >= until:
+                return False
+            time.sleep(0.02)
+        return True
     except (OSError, ValueError, AttributeError):
         return False
 
@@ -116,6 +134,25 @@ class History:
             parts = [min(height - row * steps, steps) for height in heights]
             lines.append("".join(shapes[part - 1] if part > 0 else " " for part in parts))
         return lines
+
+
+Cell = tuple[str, str]  # one character and its roles
+
+
+def changes(old: list[list[Cell]], new: list[list[Cell]]) -> list[tuple[int, int, Line]]:
+    """What to write where the window shows the old lines: the row, the column and the text, from the first to the last
+    character of each line that is another one."""
+    found = []
+    for row, line in enumerate(new):
+        before = old[row] if row < len(old) else []
+        before = before + [(" ", "")] * (len(line) - len(before))
+        line = line + [(" ", "")] * (len(before) - len(line))
+        places = [place for place, (one, other) in enumerate(zip(before, line)) if one != other]
+        if places:
+            part = line[places[0]:places[-1] + 1]
+            found.append((row, places[0], [("".join(letter for letter, _ in cells), role)
+                                           for role, cells in itertools.groupby(part, key=lambda cell: cell[1])]))
+    return found
 
 
 def length(line: Line) -> int:
@@ -188,14 +225,19 @@ def shares(wide: int, parts: int) -> list[int]:
 class Dashboard:
     """What the window shows. It knows the numbers and the time, but no terminal."""
 
-    def __init__(self, title: str, engine: str, planned: float | None, protocol: bool) -> None:
+    def __init__(self, title: str, engine: str, planned: float | None, protocol: bool, every: float = 0.0) -> None:
         self.title, self.engine, self.planned, self.protocol = plain(title), plain(engine), planned or None, protocol
         # The names of the two counts that matter most in a heartbeat.
         self.work, self.find = ("test_case_count", "failure_count") if protocol else ("exec_count", "crash_count")
+        # A fuzzer that sends its numbers less often is not silent for that.
+        self.slack = max(3 * every, 0.0)
+        # libFuzzer says its count of runs when it finds something, and else only each time that it has doubled.
+        self.rarely = engine == "libFuzzer"
         self.fields: dict[str, Any] = {}
         self.at = time.monotonic()  # when the fields came
         self.turn = 0
         self.stopping = False
+        self.saving = False  # the fuzzer has ended
         self.gone = False  # the target accepts no connection
         self.speeds, self.growth = History(), History()
         self.events: list[tuple[float, str, str]] = []  # when, a role, and a text
@@ -204,7 +246,7 @@ class Dashboard:
         self.found_at: float | None = None  # when the last find came
         self.new_at: float | None = None  # when the last one came that is not known to be an old problem
         self.worked_at = self.at  # when the last run or test case came
-        self.up_at = self.at  # when the target was last seen to run
+        self.down_at: float | None = None  # since when the container of the target does not run
 
     # ---- the numbers ----
 
@@ -215,8 +257,12 @@ class Dashboard:
         if fields.get(self.work) != self.fields.get(self.work) or not self.counted():
             self.worked_at = now
         if fields.get("target_state", "running") == "running":
-            self.up_at = now
+            self.down_at = None
+        elif self.down_at is None:
+            self.down_at = now
         self.fields, self.at = {**self.fields, **fields}, now
+        if not self.counted() or (fields.get("resumed") and not fields.get("failure_count")):
+            self.problems.update(tuple(problem.values()) for problem in fields.get("problems", ()))  # of the job before
         if not self.counted():
             return
         if self.protocol:
@@ -303,14 +349,18 @@ class Dashboard:
         now, clock = time.monotonic(), qa_tools.clock_text
         if self.stopping:
             return "warn", "STOPPING", "It saves the results"
+        if self.saving:
+            return "good", "ENDED", "It saves the results"
         if self.planned and self.elapsed() >= self.planned:
             return "good", "TIME IS UP", "It saves the results"
         if self.fields.get("state") == "checking_seeds":
             return "accent", "STARTING", "It checks the inputs of the earlier campaign"
-        if self.since() > SILENT_SECONDS:
+        if self.since() > max(SILENT_SECONDS, self.slack):
             return "warn", "NO NEWS", f"The fuzzer has said nothing for {clock(self.since())}"
-        if self.gone or now - self.up_at > DOWN_SECONDS:
-            return "bad", "TARGET DOWN", "It accepts no connection" if self.gone else f"For {clock(now - self.up_at)}"
+        if self.gone:
+            return "bad", "TARGET DOWN", "It accepts no connection"
+        if self.down_at is not None and now - self.down_at > DOWN_SECONDS:
+            return "bad", "TARGET DOWN", f"For {clock(now - self.down_at)}"
         if not self.counted():
             return "accent", "STARTING", "" if self.protocol else "It tries the seeds"
         if self.new_at is not None and now - self.new_at < NEW_SECONDS:
@@ -318,7 +368,7 @@ class Dashboard:
         ended = [worker["name"] for worker in self.fields.get("workers", ()) if worker.get("state") == "ended"]
         if ended:
             return "warn", "PROCESS ENDED", f"{len(ended)} of {len(self.fields['workers'])}: {', '.join(ended)}. The others go on"
-        if now - self.worked_at > STILL_SECONDS:
+        if not self.rarely and now - self.worked_at > max(STILL_SECONDS, self.slack):
             return "warn", "STUCK", f"No new {'test case' if self.protocol else 'run'} for {clock(now - self.worked_at)}"
         quiet = self.quiet()
         if quiet is not None and self.elapsed() > 600 and quiet > self.elapsed() / 2:
@@ -385,7 +435,7 @@ class Dashboard:
         if "memory_bytes" in self.fields:
             limit = f" of {gib(self.fields['memory_limit_bytes'])}" if self.fields.get("memory_limit_bytes") else ""
             machine.append(("Memory", f"{gib(self.fields['memory_bytes'])}{limit}", ""))
-        return [*([] if with_tiles else counts), ("Runs", self.count("exec_count"), ""), ("Runs per second", self.speed(), ""),
+        return [*([] if with_tiles else counts), ("Runs", ("at least " if self.rarely and self.counted() else "") + self.count("exec_count"), ""), ("Runs per second", self.speed(), ""),
                 ("Last crash", last, ""), ("Last new input", f"{clock(quiet)} ago" if quiet is not None else "-", ""),
                 ("Inputs kept", self.count("corpus_count") + waiting, ""), *machine]
 
@@ -480,29 +530,35 @@ class LiveProgress(qa_tools.Progress):
 
     live = True
 
-    def __init__(self) -> None:
+    def __init__(self, every: float = 0.0) -> None:
         super().__init__()
+        self.every = every  # how often heartbeats come, if that is more than a moment
         self.title, self.engine, self.protocol = "", "", False
         self.board: Dashboard | None = None
         self.lock = threading.RLock()  # of the terminal. A signal handler must not take it
         self.done = threading.Event()
         self.thread: threading.Thread | None = None
         self.size: tuple[int, int] = (0, 0)
+        self.cells: list[list[Cell]] = []  # what the window shows
+        self.whole_at = 0.0  # when all of it was last drawn
         self.kept: list[str] = []  # the lines that the terminal gets at the end
         self.keyboard: list[Any] | None = None  # how it was
+        self.fault = ""  # why it could not go on. Then there is the table
 
     def about(self, title: str, engine: str, *, protocol: bool = False) -> None:
         self.title, self.engine, self.protocol = title, engine, protocol
 
     def show(self, fields: dict[str, Any]) -> None:
-        if self.done.is_set():
+        if self.fault:
+            super().show(fields)
+        elif self.done.is_set():
             return
-        if fields.get("state") not in qa_tools.RUNNING_STATES:
+        elif fields.get("state") not in qa_tools.RUNNING_STATES:
             self.close()
         elif self.board is None:
             if not self.title:
                 return  # nothing is fuzzed yet
-            self.board = Dashboard(self.title, self.engine, self.planned, self.protocol)
+            self.board = Dashboard(self.title, self.engine, self.planned, self.protocol, self.every)
             self.board.update(fields)
             self._begin()
         else:
@@ -512,6 +568,10 @@ class LiveProgress(qa_tools.Progress):
         """For a signal handler, so it only sets a flag."""
         if self.board is not None:
             self.board.stopping = True
+
+    def saving(self) -> None:
+        if self.board is not None:
+            self.board.saving = True
 
     def target_gone(self, gone: bool) -> None:
         if self.board is not None:
@@ -526,11 +586,13 @@ class LiveProgress(qa_tools.Progress):
 
     def _begin(self) -> None:
         with contextlib.suppress(OSError, ValueError, termios.error):
-            # What is typed would show up in the dashboard. Ctrl+C still works.
-            if os.isatty(0) and os.tcgetpgrp(0) == os.getpgrp():
-                before, quiet = termios.tcgetattr(0), termios.tcgetattr(0)
+            # What is typed would show up in the dashboard. Ctrl+C still works, but Ctrl+Z would leave the shell in here.
+            if in_front():
+                terminal = sys.stderr.fileno()
+                before, quiet = termios.tcgetattr(terminal), termios.tcgetattr(terminal)
                 quiet[3] &= ~termios.ECHO
-                termios.tcsetattr(0, termios.TCSADRAIN, quiet)
+                quiet[6][termios.VSUSP] = b"\0"
+                termios.tcsetattr(terminal, termios.TCSADRAIN, quiet)
                 self.keyboard = before
         qa_tools.dashboard = self
         atexit.register(self.close)
@@ -541,7 +603,17 @@ class LiveProgress(qa_tools.Progress):
     def _run(self) -> None:
         while not self.done.is_set():
             with self.lock:
-                self._draw()
+                try:
+                    if in_front():
+                        self._draw()
+                    else:
+                        self.cells, self.size = [], (0, 0)  # the shell writes there now
+                except Exception as exc:  # noqa: BLE001 - the campaign matters more than its picture
+                    self.fault = f"The dashboard had to end ({type(exc).__name__}: {exc}). The campaign goes on, with a table."
+                    self.done.set()
+                    qa_tools.dashboard = None
+                    self._write("\x1b[?25h\x1b[?1049l")
+                    qa_tools.say(self.fault)
             self.done.wait(DRAW_SECONDS)
 
     def _write(self, text: str) -> None:
@@ -554,12 +626,19 @@ class LiveProgress(qa_tools.Progress):
         assert self.board is not None
         found = terminal_ui.size(sys.stderr)
         size = (found.columns, found.lines)
-        lines = ["".join(terminal_ui.paint(text, *role.split(), stream=sys.stderr) if role.split() and text else text for text, role in line)
-                 for line in self.board.lines(*size)]
-        clear = "" if size == self.size else "\x1b[2J"
-        self.size = size
-        # All at once, where the terminal can do that.
-        self._write(f"\x1b[?2026h{clear}\x1b[H" + "\r\n".join(f"{line}\x1b[K" for line in lines) + "\x1b[J\x1b[?2026l")
+        cells = [[(letter, role) for text, role in line for letter in text] for line in self.board.lines(*size)]
+        clear = ""
+        if size != self.size or time.monotonic() - self.whole_at >= WHOLE_SECONDS:
+            clear, self.cells, self.whole_at = "\x1b[2J", [], time.monotonic()
+        # Only what is new: Docker keeps all that a container prints, and a campaign can take weeks.
+        cells += [[]] * (len(self.cells) - len(cells))
+        news = "".join(
+            f"\x1b[{row + 1};{column + 1}H" + "".join(
+                terminal_ui.paint(text, *role.split(), stream=sys.stderr) if role.split() else text for text, role in line)
+            for row, column, line in changes(self.cells, cells))
+        self.size, self.cells = size, cells
+        if clear or news:  # all at once, where the terminal can do that
+            self._write(f"\x1b[?2026h{clear}{news}\x1b[?2026l")
 
     def close(self) -> None:
         """Give the terminal back as it was, with the lines that came meanwhile."""
@@ -569,12 +648,13 @@ class LiveProgress(qa_tools.Progress):
             if thread is None:
                 return
             qa_tools.dashboard = None
-            self._write("\x1b[?25h\x1b[?1049l")
+            if not self.fault:
+                self._write("\x1b[?25h\x1b[?1049l")
         thread.join()
         atexit.unregister(self.close)
-        if self.keyboard is not None:
-            with contextlib.suppress(OSError, termios.error):
-                termios.tcflush(0, termios.TCIFLUSH)
-                termios.tcsetattr(0, termios.TCSADRAIN, self.keyboard)
+        if self.keyboard is not None and in_front():  # from the background, this would stop the job
+            with contextlib.suppress(OSError, ValueError, termios.error):
+                termios.tcflush(sys.stderr.fileno(), termios.TCIFLUSH)
+                termios.tcsetattr(sys.stderr.fileno(), termios.TCSADRAIN, self.keyboard)
         for text in self.kept:
             qa_tools.say(text)

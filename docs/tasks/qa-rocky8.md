@@ -71,7 +71,7 @@ The summary of a campaign does not repeat what an engine can never tell:
 
 ### The dashboard
 
-In a terminal, `fuzz` and a protocol campaign fill the window with a dashboard that you can leave open for days. With `docker run`, that needs `-it`. `qa_protocol_target.py` needs no option. At the end the terminal is as it was before, and the summary follows there.
+In a terminal, `fuzz` and a protocol campaign fill the window with a dashboard that you can leave open for days. With `docker run`, that needs `-it`. `qa_protocol_target.py` needs no option. It is there if stderr is a terminal, so `> result.json` still takes the JSON. At the end the terminal is as it was before, and the summary follows there.
 
 The colored band at the top says how the campaign is:
 
@@ -79,13 +79,15 @@ The colored band at the top says how the campaign is:
 | --- | --- |
 | Green, `RUNNING` | It works, and found nothing new in the last 10 minutes |
 | Red, `NEW CRASH` or `NEW PROBLEM` | The last new one is less than 10 minutes old. A problem of a protocol is new if its check or its message field is |
-| Red, `TARGET DOWN` | The server accepts no connection, or its container has not run for 10 seconds |
+| Red, `TARGET DOWN` | The server accepts no connection, or its container has not run for more than 10 seconds |
 | Yellow, `STALLED` | AFL++ found no new input for more than half of the run, once that is over 10 minutes |
-| Yellow, `STUCK` or `NO NEWS` | No new run or test case for 30 seconds, or no word from the fuzzer for a minute |
+| Yellow, `STUCK` or `NO NEWS` | No new run or test case for 30 seconds, or no word from the fuzzer for a minute. With a long `--heartbeat-interval`, three intervals |
+| Yellow, `PROCESS ENDED` | One of several fuzzing processes ended, and the others go on |
+| `STARTING`, `STOPPING`, `TIME IS UP`, `ENDED` | It tries the first inputs, or it has ended and saves the results |
 
-Below it are the numbers of [the table](#the-table-of-a-running-campaign), the speed and the progress over the whole run, and what happened, the last first. In a small window the less important parts are left out. AFL++ does not say where a crash is: the replay after the campaign does.
+Below it are the numbers of [the table](#the-table-of-a-running-campaign), the speed and the progress over the whole run, and what happened, the last first. In a small window the less important parts are left out. AFL++ does not say where a crash is: the replay after the campaign does. libFuzzer says its count of runs only now and then, so `Runs` is then the least that it can be.
 
-`Ctrl+C` stops the campaign and keeps the results. For the table instead of the dashboard, set `TERM=dumb`, with Docker as `-e TERM=dumb`. `NO_COLOR=1` turns the colors off. If a job was killed and the terminal stays odd, type `reset`.
+`Ctrl+C` stops the campaign and keeps the results. `Ctrl+Z` does nothing. Docker keeps what a container prints until it is removed, which is about 65 MB for each day of a dashboard. `--log-driver none` after `docker run` avoids that. For the table instead of the dashboard, set `TERM=dumb`, with Docker as `-e TERM=dumb`. `NO_COLOR=1` turns the colors off. If a job was killed and the terminal stays odd, type `reset`.
 
 ### The table of a running campaign
 

@@ -383,7 +383,7 @@ class Runner:
         self.follower: subprocess.Popen[bytes] | None = None
         self.follower_broke = False
         self.reader: threading.Thread | None = None  # of the follower, when there is a dashboard
-        self.progress = qa_tools.campaign_progress() if fuzzer.command == "run" else qa_tools.Progress()
+        self.progress = qa_tools.campaign_progress(fuzzer.heartbeat_interval) if fuzzer.command == "run" else qa_tools.Progress()
         self.news_lock, self.news_at, self.news = threading.Lock(), 0.0, {}
         self.state: dict[str, Any] = {"version": handshake.VERSION, "state": "waiting", "answered": 0, "start": 0, "end": None,
                                       "error_code": "", "error": ""}

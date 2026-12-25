@@ -1455,6 +1455,8 @@ def test_a_dashboard_has_the_numbers_and_the_summary_comes_after_it(bench, monke
     import live_screen
 
     monkeypatch.setattr(qa_tools, "campaign_progress", live_screen.LiveProgress)
+    monkeypatch.setattr(live_screen, "in_front", lambda: True)
+    monkeypatch.setattr(live_screen.termios, "tcgetattr", lambda _: (_ for _ in ()).throw(OSError))
     monkeypatch.setenv("TERM", "xterm")
     table = "  Time          Cases  Cases/s\n  0:05 of 1:00    480       96\n"
     bench.save(output="the report\n", said=table + "A line \x1b[2J of the fuzzer\n# The summary\n", said_late=True)

@@ -584,9 +584,25 @@ def _last_heartbeat(out: Path) -> dict:
     return json.loads((out / "heartbeat.json").read_bytes())
 
 
+def screen(shown: str) -> str:
+    """What a window shows after the output of a dashboard, which writes only what changed."""
+    rows: dict[int, dict[int, str]] = {}
+    row = column = 1
+    for place, clear, letter in re.findall(r"\x1b\[(\d+;\d+)H|\x1b\[(2J)|\x1b\[[0-9;?]*[A-Za-z]|([^\x1b])", shown.rpartition("\x1b[?1049h")[2]):
+        if place:
+            row, column = map(int, place.split(";"))
+        elif clear:
+            rows = {}
+        elif letter:
+            rows.setdefault(row, {})[column] = letter
+            column += 1
+    return "\n".join("".join(rows.get(row, {}).get(column, " ") for column in range(1, max(rows.get(row, {0: ""})) + 1)).rstrip()
+                     for row in range(1, max(rows, default=0) + 1))
+
+
 def _dashboard(name: str, engine: str, image: str, out_root: Path, args: list[str], *, stop_after: float) -> tuple[dict[str, str], str, str, dict]:
-    """Run a campaign in a terminal as a person would, and press Ctrl+C. Returns the last numbers of the dashboard, all
-    that it showed, what the terminal has after it, and the last heartbeat."""
+    """Run a campaign in a terminal as a person would, and press Ctrl+C. Returns the last numbers of the dashboard, its
+    last picture, what the terminal has after it, and the last heartbeat."""
     job_id = f"qa-{name}-{uuid.uuid4().hex[:10]}"
     out = out_root / name
     out.mkdir(mode=0o700)
@@ -618,11 +634,13 @@ def _dashboard(name: str, engine: str, image: str, out_root: Path, args: list[st
     text = shown.decode("utf-8", "replace")
     require(proc.returncode == 0 and text.count("\x1b[?1049h") == text.count("\x1b[?1049l") == 1, f"{name} exited {proc.returncode}: {text[-800:]}")
     dashboard, _, after = text.partition("\x1b[?1049l")
-    last = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", dashboard.rpartition("\x1b[H")[2])
+    # Docker keeps all of it for as long as the container is there.
+    require(len(dashboard) < 40_000 + 2_000 * stop_after, f"{name} wrote {len(dashboard)} characters")
+    last = screen(dashboard)
     numbers = dict(re.findall(r"([A-Z][a-z]+(?: [a-z]+){0,2}) {2,}(\S+)", last))
     verify_artifacts(out, job_id)
-    dashboard, after = (re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", part).replace("\r", "") for part in (dashboard, after))
-    return numbers, dashboard, after, _last_heartbeat(out)
+    after = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", after).replace("\r", "")
+    return numbers, last, after, _last_heartbeat(out)
 
 
 def _check_shown(name: str, numbers: dict[str, str], beat: dict, fields: dict[str, str]) -> dict[str, list[int]]:
@@ -994,7 +1012,7 @@ def qualify_native(engine: str, image: str, work: Path, summary: dict) -> None:
     # In a terminal, a campaign has a dashboard, and its summary comes after that.
     numbers, _shown, after, beat = _dashboard("fuzz-dashboard", engine, image, out_root, [
         "fuzz", "--engine", "afl", "--allow-default-seed", "--build-source", "/opt/spt/examples/qa/native/campaign_file.c"], stop_after=12)
-    require(beat["state"] in ("cancelled", "crash_found") and "# Fuzz Summary" in after and "Stopped by Ctrl+C" in after, f"no summary: {after}")
+    require(beat["state"] in ("cancelled", "crash_found", "hang_found") and "# Fuzz Summary" in after and "Stopped by Ctrl+C" in after, f"no summary: {after}")
     require(int(numbers["Runs"].replace(",", "")) > beat["exec_count"] // 2, f"the dashboard was late: {numbers} for {beat}")
     summary["fuzz_dashboard"] = _check_shown("fuzz-dashboard", numbers, beat, {
         "Runs": "exec_count", "Edges reached": "edges_found", "Inputs kept": "corpus_count"})

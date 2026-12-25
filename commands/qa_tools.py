@@ -634,6 +634,9 @@ class Progress:
     def target_gone(self, gone: bool) -> None:
         """Whether the target accepts no connection. The job says that in words too."""
 
+    def saving(self) -> None:
+        """The fuzzer has ended, and what follows can take a while."""
+
     def close(self) -> None:
         """No more lines come."""
 
@@ -689,13 +692,13 @@ class Progress:
             self._row(elapsed, [column for column in self.PROTOCOL if column[0] not in left_out], fields)
 
 
-def campaign_progress() -> Progress:
-    """The dashboard if a person can see one, or else the table."""
+def campaign_progress(every: float = 0.0) -> Progress:
+    """The dashboard if a person can see one, or else the table. every is for heartbeats that come no more often."""
     if sys.stderr.isatty():
         import live_screen  # only here, because it needs a terminal
 
         if live_screen.usable():
-            return live_screen.LiveProgress()
+            return live_screen.LiveProgress(every)
     return Progress()
 
 
@@ -2063,6 +2066,8 @@ def run_fuzz_native(
                 trim_logs=(engine_log,),  # all that the target prints goes there
             )
             engine_seconds = round(time.monotonic() - engine_started, 3)
+            if progress is not None:
+                progress.saving()
             echo_bounded(engine_log, log_stream)
             log_text = read_tail_text(engine_log, max_bytes=MAX_STDOUT_BYTES)
             exec_matches = LIBFUZZER_EXECS_RE.findall(log_text) or LIBFUZZER_PROGRESS_RE.findall(log_text)
@@ -2215,6 +2220,8 @@ def run_fuzz_native(
                 signal_leader_only=True,
             )
             engine_seconds = round(time.monotonic() - engine_started, 3)
+            if progress is not None:
+                progress.saving()
             echo_bounded(engine_log, log_stream)
             fuzzing_started = afl_started_fuzzing(engine_log)
             if timed_out and not fuzzing_started:
