@@ -6,9 +6,11 @@ import ghidra.app.decompiler.DecompInterface;
 import ghidra.app.decompiler.DecompileOptions;
 import ghidra.app.decompiler.DecompileResults;
 import ghidra.app.decompiler.DecompiledFunction;
+import ghidra.app.plugin.core.analysis.AutoAnalysisManager;
 import ghidra.app.util.headless.HeadlessScript;
 import ghidra.app.util.opinion.ElfLoader;
 import ghidra.framework.Application;
+import ghidra.framework.cmd.Command;
 import ghidra.program.model.address.Address;
 import ghidra.program.model.address.AddressIterator;
 import ghidra.program.model.address.AddressRange;
@@ -62,6 +64,7 @@ import ghidra.program.model.symbol.Reference;
 import ghidra.program.model.symbol.ReferenceIterator;
 import ghidra.program.model.symbol.Symbol;
 import ghidra.program.model.symbol.SymbolIterator;
+import ghidra.program.util.GhidraProgramUtilities;
 import ghidra.util.exception.CancelledException;
 import ghidra.util.task.TaskMonitor;
 import ghidra.util.task.TaskMonitorAdapter;
@@ -70,6 +73,7 @@ import java.io.BufferedOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.lang.reflect.Field;
 import java.math.BigInteger;
 import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
@@ -106,6 +110,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicLong;
 
 public class SptVerboseExport extends HeadlessScript {
     static final String FORMAT = "spt.ghidra-verbose/1-draft";
@@ -208,7 +213,9 @@ public class SptVerboseExport extends HeadlessScript {
         if ("analysis".equals(config.getProperty("mode"))) {
             // First launch: import and analysis only. Headless Ghidra saves the program to the
             // project after this script returns; the export launch opens that saved program.
-            Files.writeString(status, "analyzed " + analysisTimeoutOccurred() + "\n", StandardCharsets.UTF_8);
+            boolean cut = Boolean.parseBoolean(config.getProperty("analyze")) && analyzeProgram();
+            step("save", new TreeMap<>());
+            Files.writeString(status, "analyzed " + cut + "\n", StandardCharsets.UTF_8);
             return;
         }
         try {
@@ -217,6 +224,127 @@ public class SptVerboseExport extends HeadlessScript {
         } catch (Throwable error) {
             Files.writeString(status, "failed " + error.getClass().getName() + "\n", StandardCharsets.UTF_8);
             throw error;
+        }
+    }
+
+    // ---- Analysis ------------------------------------------------------------------------------
+
+    /**
+     * What Ghidra's own launcher does without -noanalysis, but with a monitor that can say how far it is, and with a
+     * time limit that can be longer than 24 days. Returns whether the analysis was cut at that limit.
+     */
+    boolean analyzeProgram() throws Exception {
+        AutoAnalysisManager manager = AutoAnalysisManager.getAnalysisManager(currentProgram);
+        Watched watched = new Watched(manager);
+        ScheduledExecutorService clock = daemon("spt-analysis-clock");
+        // Counting can wait for the lock of the program. It has its own thread, so that nothing waits for it.
+        ScheduledExecutorService counter = daemon("spt-analysis-counter");
+        AtomicLong functions = new AtomicLong();
+        long every = Long.parseLong(config.getProperty("heartbeat_ms"));
+        clock.schedule(watched::cancel, Long.parseLong(config.getProperty("limit_ms")), TimeUnit.MILLISECONDS);
+        clock.scheduleAtFixedRate(() -> step("analyze", watched.look(functions.get())), 0, every, TimeUnit.MILLISECONDS);
+        counter.scheduleWithFixedDelay(() -> functions.set(currentProgram.getFunctionManager().getFunctionCount()),
+                every, every, TimeUnit.MILLISECONDS);
+        try {
+            manager.initializeOptions();
+            manager.reAnalyzeAll(null);
+            manager.startAnalysis(watched);
+        } finally {
+            clock.shutdownNow();
+            // Not interrupted: it can be reading the program.
+            counter.shutdown();
+            // A last look can still be under way, and the next step is written to the same file.
+            clock.awaitTermination(30, TimeUnit.SECONDS);
+            counter.awaitTermination(30, TimeUnit.SECONDS);
+        }
+        if (watched.isCancelled()) {
+            println("Analysis cut at its time limit");
+            return true;
+        }
+        GhidraProgramUtilities.markProgramAnalyzed(currentProgram);
+        return false;
+    }
+
+    static ScheduledExecutorService daemon(String name) {
+        return Executors.newSingleThreadScheduledExecutor(r -> {
+            Thread thread = new Thread(r, name);
+            thread.setDaemon(true);
+            return thread;
+        });
+    }
+
+    /** Keeps what Ghidra's analysis tells its monitor. */
+    static final class Watched extends TaskMonitorAdapter {
+        final AutoAnalysisManager manager;
+        final AtomicLong progress = new AtomicLong();
+        volatile long maximum;
+        volatile String message;
+        // The task that gave the maximum. One task can run another one in between, with its own numbers.
+        volatile Object measured;
+
+        Watched(AutoAnalysisManager manager) {
+            super(true);
+            this.manager = manager;
+        }
+
+        @Override public void setMessage(String text) { message = text; }
+        @Override public String getMessage() { return message; }
+        @Override public void setProgress(long value) { progress.set(value); }
+        @Override public void incrementProgress(long amount) { progress.addAndGet(amount); }
+        @Override public long getProgress() { return progress.get(); }
+        @Override public long getMaximum() { return maximum; }
+        @Override public void setMaximum(long value) { maximum = value; measured = active(); }
+        @Override public void initialize(long value) { setMaximum(value); progress.set(0); }
+
+        /** Ghidra has no public way to ask for the task at hand. Null if it cannot be found. */
+        Object active() {
+            try {
+                return ACTIVE == null ? null : ACTIVE.get(manager);
+            } catch (ReflectiveOperationException error) {
+                return null;
+            }
+        }
+
+        Map<String, Object> look(long functions) {
+            Map<String, Object> seen = new TreeMap<>();
+            Object task = active();
+            String name = null;
+            try {
+                name = task == null ? null : ((Command<?>) TASK.get(task)).getName();
+            } catch (ReflectiveOperationException | RuntimeException error) {
+                // The message is often the name too.
+            }
+            long done = progress.get(), total = maximum;
+            boolean known = task != null && task == measured && total > 0 && done >= 0 && done <= total;
+            seen.put("task", name == null ? message : name);
+            seen.put("message", message);
+            seen.put("done", known ? done : null);
+            seen.put("total", known ? total : null);
+            seen.put("functions", functions > 0 ? functions : null);
+            return seen;
+        }
+
+        static final Field ACTIVE = field(AutoAnalysisManager.class, "activeTask");
+        static final Field TASK = ACTIVE == null ? null : field(ACTIVE.getType(), "task");
+
+        static Field field(Class<?> type, String name) {
+            try {
+                Field field = type.getDeclaredField(name);
+                field.setAccessible(true);
+                return field;
+            } catch (ReflectiveOperationException | RuntimeException error) {
+                return null;
+            }
+        }
+    }
+
+    /** Say which step this launch is at, for the progress that the reader shows. */
+    void step(String name, Map<String, Object> values) {
+        try {
+            values.put("step", name);
+            replace(Path.of(config.getProperty("step")), json(values) + "\n");
+        } catch (Throwable ignored) {
+            // A missed progress update must never stop the export.
         }
     }
 
@@ -243,6 +371,7 @@ public class SptVerboseExport extends HeadlessScript {
         Map<String, List<Item>> items = new LinkedHashMap<>();
         MessageDigest fingerprint = MessageDigest.getInstance("SHA-256");
         for (String kind : kinds) {
+            step("list", new TreeMap<>(Map.of("kind", kind, "done", items.size(), "total", kinds.size())));
             List<Item> list = collect(kind);
             items.put(kind, list);
             totals.put(kind, (long) list.size());
@@ -274,11 +403,7 @@ public class SptVerboseExport extends HeadlessScript {
             checkpoint(kinds, kinds.get(0), 0, programFingerprint, run, "running");
         }
 
-        ScheduledExecutorService heartbeat = Executors.newSingleThreadScheduledExecutor(r -> {
-            Thread thread = new Thread(r, "spt-heartbeat");
-            thread.setDaemon(true);
-            return thread;
-        });
+        ScheduledExecutorService heartbeat = daemon("spt-heartbeat");
         long every = Long.parseLong(config.getProperty("heartbeat_ms"));
         heartbeat.scheduleAtFixedRate(this::progress, 0, every, TimeUnit.MILLISECONDS);
         openDecompiler();

@@ -17,14 +17,19 @@ import ghidra.framework.remote.RMIServerPortFactory;
 import ghidra.framework.remote.RepositoryItem;
 import ghidra.framework.store.Version;
 import ghidra.util.exception.UserAccessException;
+import ghidra.util.task.TaskMonitorAdapter;
 
 import java.io.InputStream;
 import java.net.UnknownHostException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.security.cert.CertificateException;
 import java.util.Properties;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
 
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLParameters;
@@ -104,14 +109,57 @@ public class SptServerCopy extends HeadlessScript {
                 // The file was there a moment ago. Ghidra gives null when the connection is lost.
                 throw new Refused("CONNECTION_FAILED");
             }
-            DomainFile copy = source.copyVersionTo(revision,
-                    state.getProject().getProjectData().getRootFolder(), monitor);
+            Path step = Path.of(config.getProperty("step"));
+            Blocks blocks = new Blocks();
+            ScheduledExecutorService clock = Executors.newSingleThreadScheduledExecutor(r -> {
+                Thread thread = new Thread(r, "spt-copy-clock");
+                thread.setDaemon(true);
+                return thread;
+            });
+            clock.scheduleAtFixedRate(() -> tell(step, "copy", blocks), 0,
+                    Long.parseLong(config.getProperty("heartbeat_ms")), TimeUnit.MILLISECONDS);
+            DomainFile copy;
+            try {
+                copy = source.copyVersionTo(revision, state.getProject().getProjectData().getRootFolder(), blocks);
+            } finally {
+                clock.shutdownNow();
+                clock.awaitTermination(30, TimeUnit.SECONDS);
+            }
+            tell(step, "save", null);
             if (copy == null) {
                 throw new Refused("CONNECTION_FAILED");
             }
             copy.setName(file);
         } finally {
             remote.close();
+        }
+    }
+
+    /** The blocks of the program's database that have arrived. */
+    static final class Blocks extends TaskMonitorAdapter {
+        volatile long done;
+        volatile long total;
+
+        Blocks() { super(true); }
+
+        @Override public void initialize(long value) { total = value; done = 0; }
+        @Override public void setMaximum(long value) { total = value; }
+        @Override public long getMaximum() { return total; }
+        @Override public void setProgress(long value) { done = value; }
+        @Override public long getProgress() { return done; }
+        @Override public synchronized void incrementProgress(long amount) { done += amount; }
+    }
+
+    /** Say which step the copy is at, for the progress that the reader shows. */
+    static void tell(Path step, String name, Blocks blocks) {
+        try {
+            Path temporary = step.resolveSibling(step.getFileName() + ".tmp");
+            Files.writeString(temporary, blocks == null || blocks.total <= 0 ? "{\"step\":\"" + name + "\"}\n"
+                    : "{\"step\":\"" + name + "\",\"done\":" + Math.min(blocks.done, blocks.total)
+                            + ",\"total\":" + blocks.total + "}\n");
+            Files.move(temporary, step, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+        } catch (Exception ignored) {
+            // A missed progress update must never stop the copy.
         }
     }
 

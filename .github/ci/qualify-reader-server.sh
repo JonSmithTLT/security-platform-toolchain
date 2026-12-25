@@ -115,11 +115,15 @@ check "$work/browse.json" '[.records[] | [.name, .revision]] == [["libsensor.so"
 saved=(--repository Weather --path /products/v1/station)
 for revision in 1 2; do
     "${reader[@]}" export-verbose "${saved[@]}" --revision "$revision" --output "/out/r$revision" \
-        > "$work/r$revision.json" 2> /dev/null &
+        --heartbeat-seconds 1 > "$work/r$revision.json" 2> "$work/r$revision.err" &
 done
 wait
 for revision in 1 2; do
     check "$work/r$revision.json" '.status == "ok" and .result.state == "complete" and .result.errors == 0'
+    # The progress says that this is a copy, which has no time limit, and goes on through all three parts.
+    grep '^{' "$work/r$revision.err" | jq -s '[.[] | select(.step != null) | .step + {phase}]' > "$work/steps.json"
+    check "$work/steps.json" 'any(.[]; .phase == "copy" and .name == "connect" and .part_limit_seconds == null)
+        and (map(.part) | unique) == [1, 2, 3]'
 done
 
 echo "Stopping an export and finishing it while the server is down"
