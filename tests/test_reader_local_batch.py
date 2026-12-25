@@ -10,7 +10,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from commands.ghidra_reader import batch, local_batch
+from commands.ghidra_reader import batch, local_batch, verbose_export
 
 
 DATA = b"local batch binary fixture"
@@ -28,6 +28,7 @@ def _make_args(tmp_path, **overrides):
         "output": tmp_path / "out",
         "max_file_mib": 128,
         "timeout_seconds": 300,
+        "heap_mb": None,
         "max_cpu": 2,
         "no_analysis": False,
         "project_dir": None,
@@ -49,10 +50,11 @@ def fake_headless(tmp_path, monkeypatch):
         monkeypatch.delenv(var, raising=False)
     monkeypatch.setenv("UNRELATED_SECRET", "do-not-leak")
     state = SimpleNamespace(calls=[], staged_scripts={}, record=RECORD, child=MagicMock(), returncode=0,
-                            log=b"headless log line\n")
+                            analysis="analyzed false\n", configs={}, log=b"headless log line\n")
     state.child.__enter__.return_value = state.child
     state.child.wait.side_effect = lambda timeout: state.returncode
     state.child.pid = 4321
+    state.child.returncode = None
 
     real_popen = subprocess.Popen
 
@@ -71,6 +73,12 @@ def fake_headless(tmp_path, monkeypatch):
         for entry in script_path.iterdir():
             if entry.is_file():
                 state.staged_scripts[entry.name] = entry.read_bytes()
+        for index, word in enumerate(command):
+            if word == verbose_export.SCRIPT.name:
+                config = dict(line.split("=", 1) for line in Path(command[index + 1]).read_text().splitlines())
+                state.configs[config["mode"]] = config
+                if config["mode"] == "analysis" and state.analysis is not None:
+                    Path(config["status"]).write_text(state.analysis)
         report = Path(command[command.index(batch.SCRIPT.name) + 1])
         if state.record is not None:
             report.write_bytes(state.record)
@@ -88,13 +96,17 @@ def test_analyze_emits_schema_valid_artifacts(tmp_path, fake_headless):
     assert result["program"] == {
         "name": "sample", "sha256": SHA, "processor": "x86",
         "function_count": 3, "analysis": "enabled", "analysis_timed_out": False,
+        "analysis_cut_by": None,
     }
-    command, _ = fake_headless.calls[0]
-    assert "-noanalysis" not in command
+    command, options = fake_headless.calls[0]
+    # SPT's script runs the analysis, and at the end once more over what the other scripts changed.
+    assert "-noanalysis" in command and "-analysisTimeoutPerFile" not in command
+    assert options["env"]["GHIDRA_HEADLESS_MAXMEM"] == f"{local_batch.default_heap_mb()}M"
     assert "-deleteProject" in command
     scripts = [command[index + 1] for index, word in enumerate(command) if word == "-postScript"]
-    assert scripts == ["SptFindFunctions.java", batch.SCRIPT.name]
-    assert command[command.index("-analysisTimeoutPerFile") + 1] == "300"
+    assert scripts == ["SptVerboseExport.java", "SptFindFunctions.java", batch.SCRIPT.name, "SptVerboseExport.java"]
+    assert list(fake_headless.configs) == ["analysis", "changes"] and fake_headless.configs["analysis"]["next"] == "script"
+    assert fake_headless.configs["analysis"]["limit_ms"] == "300000" and fake_headless.configs["changes"]["limit_ms"] == "0"
     assert command[command.index("-max-cpu") + 1] == "2"
 
     for rel in result["output_files"].values():
@@ -114,11 +126,11 @@ def test_analyze_emits_schema_valid_artifacts(tmp_path, fake_headless):
 
 
 def test_analyze_reports_analysis_cut_by_the_time_limit(tmp_path, fake_headless):
-    # Ghidra stops analysis at the limit, runs the post-script and exits 0.
-    fake_headless.record = RECORD.replace(b"false", b"true")
+    fake_headless.analysis = "analyzed true\n"
     args = _make_args(tmp_path)
     result = local_batch.execute(args)
     assert result["program"]["analysis"] == "enabled" and result["program"]["analysis_timed_out"] is True
+    assert result["program"]["analysis_cut_by"] == "time"
     export = json.loads((args.output / "normalized/ghidra-export.json").read_text(encoding="utf-8"))
     assert export["program"]["analysis_timed_out"] is True
     summary = (args.output / "reports/ghidra-export-summary.md").read_text(encoding="utf-8")
@@ -237,10 +249,20 @@ def test_analyze_failure_and_timeout(tmp_path, fake_headless, monkeypatch):
 
     stopped = []
     monkeypatch.setattr(local_batch.os, "killpg", lambda pid, sig: stopped.append((pid, sig)))
-    fake_headless.child.wait.side_effect = subprocess.TimeoutExpired("analyzeHeadless", 330)
+    now = [0.0]
+    monkeypatch.setattr(verbose_export.time, "monotonic", lambda: now[0])
+
+    def wait(timeout=None):
+        if timeout is None:
+            return -9
+        now[0] += timeout
+        raise subprocess.TimeoutExpired("analyzeHeadless", timeout)
+
+    fake_headless.child.wait.side_effect = wait
     with pytest.raises(batch.BatchError, match="timed out"):
         local_batch.execute(_make_args(tmp_path))
-    assert stopped == [(4321, signal.SIGKILL)]
+    # The hour after the limit is for the scripts and for saving.
+    assert set(stopped) == {(4321, signal.SIGKILL)} and 3900 < now[0] < 4000
 
 
 def test_analyze_rejects_bad_metadata_and_limits(tmp_path, fake_headless):
@@ -253,3 +275,92 @@ def test_analyze_rejects_bad_metadata_and_limits(tmp_path, fake_headless):
         local_batch.execute(_make_args(tmp_path, timeout_seconds=5))
     with pytest.raises(batch.BatchError, match="max-cpu"):
         local_batch.execute(_make_args(tmp_path, max_cpu=99))
+
+
+def test_an_analysis_cut_for_lack_of_memory_is_kept_and_told(tmp_path, fake_headless):
+    fake_headless.analysis = "analyzed memory\n"
+    args = _make_args(tmp_path, heap_mb=3000)
+    program = local_batch.execute(args)["program"]
+    assert program["analysis_timed_out"] is True and program["analysis_cut_by"] == "memory"
+    assert "cut for lack of memory" in (args.output / "reports/ghidra-export-summary.md").read_text(encoding="utf-8")
+    assert fake_headless.calls[0][1]["env"]["GHIDRA_HEADLESS_MAXMEM"] == "3000M"
+
+
+def test_an_analysis_that_did_not_end_is_a_failure(tmp_path, fake_headless):
+    fake_headless.analysis = None
+    with pytest.raises(batch.BatchError, match="did not finish"):
+        local_batch.execute(_make_args(tmp_path))
+
+
+def test_no_time_limit_waits_for_as_long_as_ghidra_works(tmp_path, fake_headless, monkeypatch):
+    now = [0.0]
+    monkeypatch.setattr(verbose_export.time, "monotonic", lambda: now[0])
+
+    def wait(timeout):
+        now[0] += 86400
+        if now[0] < 60 * 86400:
+            raise subprocess.TimeoutExpired("analyzeHeadless", timeout)
+        return 0
+
+    fake_headless.child.wait.side_effect = wait
+    assert local_batch.execute(_make_args(tmp_path, timeout_seconds=0))["program"]["analysis_cut_by"] is None
+    assert fake_headless.configs["analysis"]["limit_ms"] == "0"
+
+
+@pytest.mark.parametrize("terminal", [True, False])
+def test_analyze_says_what_it_does_while_it_works(tmp_path, fake_headless, monkeypatch, capfd, terminal):
+    monkeypatch.setattr("sys.stderr.isatty", lambda: terminal)
+    waits = []
+
+    def wait(timeout):
+        waits.append(timeout)
+        if len(waits) > 3:
+            return 0
+        step = Path(fake_headless.configs["analysis"]["step"])
+        step.write_text(json.dumps({"step": "analyze", "task": "Stack", "done": 30 * len(waits), "total": 100, "functions": 7}))
+        raise subprocess.TimeoutExpired("analyzeHeadless", timeout)
+
+    fake_headless.child.wait.side_effect = wait
+    if terminal:
+        monkeypatch.setattr(verbose_export.Screen, "SECONDS", 0)
+    args = _make_args(tmp_path, heap_mb=3000, timeout_seconds=0)
+    local_batch.execute(args)
+    out, err = capfd.readouterr()
+    lines = err.splitlines()
+    assert out == "" and not (args.output / "heartbeat.json").exists()
+    if terminal:
+        assert lines[0] == ("Ghidra reads sample and analyzes it, with up to 3000 MiB of memory (--heap-mb). A large program can "
+                            "take hours or days. There is no time limit. To stop, press Ctrl+C. That loses the work.")
+        assert lines[1] == "  0:00  analysis step Stack (30%), 7 functions found so far"
+    else:
+        steps = [json.loads(line)["step"] for line in lines]
+        assert [step["percent"] for step in steps] == [None, 30, 60, 90]
+        assert {(step["part"], step["parts"], step["part_limit_seconds"]) for step in steps} == {(1, 1, None)}
+
+
+def test_run_script_leaves_the_analysis_to_ghidras_launcher(tmp_path, fake_headless):
+    (tmp_path / "scripts").mkdir()
+    (tmp_path / "scripts/Probe.java").write_text("// probe\n")
+    fake_headless.record = RECORD.replace(b"false", b"true")
+    args = _make_args(tmp_path, task="run-script", script_dir=tmp_path / "scripts", post_script="Probe.java")
+    assert local_batch.execute(args)["program"]["analysis_cut_by"] == "time"
+    command, _ = fake_headless.calls[0]
+    assert "-noanalysis" not in command and command[command.index("-analysisTimeoutPerFile") + 1] == "300"
+    assert command[command.index("-preScript") + 1] == "SptVerboseExport.java" and list(fake_headless.configs) == ["watch"]
+    assert fake_headless.configs["watch"]["analyze"] == "true"
+    local_batch.execute(_make_args(tmp_path, task="run-script", script_dir=tmp_path / "scripts", post_script="Probe.java",
+                                   timeout_seconds=0))
+    assert "-analysisTimeoutPerFile" not in fake_headless.calls[1][0]
+
+
+def test_a_project_that_was_not_saved_matters_only_if_someone_keeps_it(tmp_path, fake_headless):
+    fake_headless.log = b"INFO  REPORT: Save failed for: /sample (HeadlessAnalyzer)\n"
+    assert local_batch.execute(_make_args(tmp_path))["project_state"] == "fresh_headless_analysis"
+    assert "project" not in fake_headless.configs["changes"]
+    project = tmp_path / "proj"
+    project.mkdir()
+    other = tmp_path / "other"
+    other.mkdir()
+    with pytest.raises(batch.BatchError, match="could not save the program"):
+        local_batch.execute(_make_args(other, project_dir=project))
+    assert fake_headless.configs["changes"]["project"] == str(project.resolve())

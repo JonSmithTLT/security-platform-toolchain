@@ -156,13 +156,13 @@
 # --- Exporting a program with Ghidra: export-verbose ---
 [ghidra-export]
 
-# Time limit for Ghidra's analysis, such as 12h or 30d, 10s to 365d (default 14d); at the limit
-# the export goes on with what Ghidra has found
-# analysis-timeout = "14d"
+# Time limit for Ghidra's analysis, such as 12h or 30d, 10s to 365d, or 0 for no limit (default
+# 0); at the limit the export goes on with what Ghidra has found
+# analysis-timeout = "0s"
 
-# Time limit for the export step of this run, such as 12h or 30d, 1m to 365d (default 14d);
-# --resume goes on after it
-# timeout = "14d"
+# Time limit for the export step of this run, such as 12h or 30d, 1m to 365d, or 0 for no limit
+# (default 0); --resume goes on after it
+# timeout = "0s"
 
 # Time limit for one item, such as 90s or 1h, 1s to 1d (default 2m)
 # Parts of a second work too, such as 1.5

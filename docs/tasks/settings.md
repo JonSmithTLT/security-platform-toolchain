@@ -54,7 +54,7 @@ does not start if the file has a mistake.
 
 Write `90s`, `15m`, `12h`, `3d` or `1d12h`. A plain number is seconds. For
 fuzzing and code analysis, 0 means no limit, and that is the default. A Ghidra
-export has a limit of 14 days, which you can raise to 365.
+export has none either, unless you set one.
 
 ## What is in the file
 
