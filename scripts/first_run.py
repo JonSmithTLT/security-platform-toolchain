@@ -225,30 +225,41 @@ def inputs(name):
     return found
 
 
-def older(names):
+def older(names, packed):
     """The images that were made before the last change here of the files that they are made from."""
+    if output("git", "rev-parse", "--is-shallow-repository") == "true":
+        # Its first commit seems to change every file.
+        return []
     found = []
     for name in names:
-        # The first parent: a change counts from its merge, and not from the day it was written.
-        changed = output("git", "log", "-1", "--first-parent", "--format=%ct", "--", *inputs(name), ":(exclude)*.md")
-        made = output("docker", "image", "inspect", "--format", "{{.Created}}", tag(name))
-        try:
-            if changed and made and datetime.fromisoformat(made).timestamp() < int(changed):
-                found.append(name)
-        except ValueError:
-            continue
+        # The first parent: a change counts from its merge, and not from the day it was written. The note about the recipe
+        # is not in the image.
+        changed = output("git", "log", "-1", "--first-parent", "--format=%ct", "--", *inputs(name),
+                         f":(exclude)images/{name}/README.md")
+        # A build that finds all its steps in Docker's cache keeps the old day, but it names the image again. Loading an
+        # image names it too, so that day says nothing about the images of a pack.
+        days = ["{{.Created}}"] if name in packed else ["{{.Created}}", "{{json .Metadata.LastTagTime}}"]
+        made = []
+        for day in days:
+            with contextlib.suppress(ValueError):
+                text = output("docker", "image", "inspect", "--format", day, tag(name)) or ""
+                made.append(datetime.fromisoformat(text.strip('"')).timestamp())
+        if changed and made and max(made) < int(changed):
+            found.append(name)
     return found
 
 
-def renewal(names, pack, packed):
+def renewal(names, pack, packed, lost):
     """How to replace images. Only what can be made again here may be removed."""
-    if not pack:
-        return ("To build them again, which needs internet, stop here, remove them and run the setup again:\n"
-                f"    docker image rm -f {' '.join(map(tag, names))}")
-    if all(name in packed for name in names):
-        return f"They come from {pack}. A newer pack brings newer ones."
-    return (f"Do not remove them: {pack} does not have all of them. Copy their archives from a newer pack into its folder "
-            "images, or use a newer pack.")
+    if lost:
+        return (f"Do not remove what is here: the testing pack is not at {lost} now. Name a newer pack with --pack. To build "
+                f"without a pack, remove {SAVED} and run the setup again.")
+    if pack and all(name in packed for name in names):
+        return f"A newer pack than {pack} brings newer ones."
+    if pack:
+        return f"Use a newer pack. Do not remove what is here, because {pack} cannot replace all of it."
+    return ("To build again, which needs internet, first remove what is here with this, then run the setup again:\n"
+            f"    docker image rm -f {' '.join(map(tag, names))}")
 
 
 def find_pack(given, saved):
@@ -405,7 +416,7 @@ def ghidra_image():
     return old if old != "none" and image_id(old) else tag("ghidra-reader")
 
 
-def review(chosen, missing, pack, packed, servers, lost=None):
+def review(chosen, missing, pack, packed, servers, lost, unattended):
     """Show everything that will happen. Return the images to get and whether the vulnerability data comes along."""
     images = list(dict.fromkeys(name for job in chosen for name in JOBS[job][1]))
     wanted = [name for name in images if not ready(name, packed)]
@@ -455,12 +466,13 @@ def review(chosen, missing, pack, packed, servers, lost=None):
     else:
         for label, value in rows:
             say(f"  {label:<10}{value}")
-    old = older([name for name in images if name not in wanted])
+    old = older([name for name in images if name not in wanted], packed)
     if old:
-        status("note", f"Older than their files in this repository: {', '.join(old)}. {renewal(old, pack, packed)}")
+        status("note", f"Older than their files in this repository: {', '.join(old)}. {renewal(old, pack, packed, lost)}")
     blocks = [f"images/{name}.tar.gz, or its .part files, is not in the pack. Copy it there, or build this image as "
               f"{ROOT / check_docs.PAGES / name}.md says." for name in absent]
-    if lost and build:
+    # Without questions nobody sees the review in time, so then a pack that is gone stops a build.
+    if lost and build and unattended:
         blocks.append(f"{', '.join(build)} would be built from the internet, because the testing pack is not at {lost} now. "
                       f"Name its folder with --pack. To build without a pack, remove {SAVED}.")
     needs = [name for name in dict.fromkeys(sum((JOBS[job][2] for job in chosen), [])) if name in missing]
@@ -484,7 +496,7 @@ def review(chosen, missing, pack, packed, servers, lost=None):
     for block in blocks:
         status("BLOCKED", block)
     if blocks:
-        raise Problem("Nothing was changed. Fix what is blocked, or choose other jobs.")
+        raise Problem("Nothing was set up. Fix what is blocked, or choose other jobs.")
     return load, build, data
 
 
@@ -586,7 +598,7 @@ def example(name, show=False):
     return good
 
 
-def set_up(chosen, pack, packed, load, build, data, servers):
+def set_up(chosen, pack, packed, lost, load, build, data, servers):
     """Do what the review said. A failure of one part does not stop the others. Return the problems."""
     problems, images = [], list(dict.fromkeys(name for job in chosen for name in JOBS[job][1]))
     if load:
@@ -611,8 +623,8 @@ def set_up(chosen, pack, packed, load, build, data, servers):
         if image_id(tag(name)) and not example(name):
             problems.append(f"The example of {name} failed. If you changed files in {Path.home() / 'spt-try' / name}, move "
                             "that folder away and run this again.")
-            if name not in load + build and older([name]):
-                problems[-1] += f" The image is older than its files in this repository. {renewal([name], pack, packed)}"
+            if name not in load + build and older([name], packed):
+                problems[-1] += f" The image is older than its files in this repository. {renewal([name], pack, packed, lost)}"
     if "search" in chosen and servers["projects"] and image_id(tag("search")):
         heading("STARTING the servers for agents", 4)
         try:
@@ -752,13 +764,12 @@ def main(argv=None):
                 servers = choose_servers(args, chosen)
             # Also when the review stops it: the next visit must not build what this pack can have by then.
             remember(pack)
-            # Nobody sees the review in time when no question is asked, so then a pack that is gone stops a build.
-            lost = recall().get("pack") if args.jobs and not pack else None
-            load, build, data = review(chosen, missing, pack, packed, servers, lost)
+            lost = None if pack else recall().get("pack")
+            load, build, data = review(chosen, missing, pack, packed, servers, lost, bool(args.jobs))
             if not args.jobs:
                 terminal_ui.forget_typed()
                 ask("Press Enter to start, or q to stop: ")
-            problems = set_up(chosen, pack, packed, load, build, data, servers)
+            problems = set_up(chosen, pack, packed, lost, load, build, data, servers)
             states |= {job: all(image_id(tag(name)) for name in JOBS[job][1]) for job in chosen}
         if servers["windows"] and servers.get("started"):
             heading("ON WINDOWS")

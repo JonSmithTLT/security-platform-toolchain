@@ -52,8 +52,8 @@ git -C $try/projects/sample add .
 git -C $try/projects/sample -c user.name=me -c user.email=me@localhost commit -qm first --allow-empty
 echo 'Call `sum_gcc_major()` to see which GCC built the program.' > $try/documents/notes.md
 (
-# Stop the servers at the end, also when something fails.
-trap "docker compose --project-directory $try/settings down" EXIT
+# Stop the servers at the end, also when something fails or you press Ctrl-C.
+trap "docker compose --project-directory $try/settings down > /dev/null 2>&1" EXIT
 python3.12 mcp-servers/setup.py --no-clients --home $try/settings \
     --projects $try/projects --documents $try/documents --exports $try/exports \
     --source-port 8821 --search-port 8823

@@ -127,6 +127,13 @@ def test_no_color_keeps_the_layout_without_colors():
     assert "╭" in shown and "`name`" in shown and not re.search(r"\x1b\[[0-9;]*m", shown)
 
 
+def test_what_was_typed_before_a_question_is_forgotten():
+    script = START + ("import time; print('type now', flush=True); time.sleep(1); ui.forget_typed()\n"
+                      "import select; print('left', len(select.select([sys.stdin], [], [], 0)[0]))")
+    assert "left 0" in in_terminal(script, typed=b"early\n\n", after="type now")[0]
+    assert "left 1" in in_terminal(script.replace("ui.forget_typed()", ""), typed=b"early\n\n", after="type now")[0]
+
+
 def test_output_to_a_file_has_no_control_codes():
     done = subprocess.run([sys.executable, "-B", "-c", START + "with ui.Progress('an-image') as p: pass\np.result(False, 'See log')\n"
                            "print(ui.paint('text', 'bad'), ui.markdown('`name`'))"], capture_output=True, text=True, check=True,
