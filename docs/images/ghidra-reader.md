@@ -86,7 +86,9 @@ docker run -t --rm --network none --user "$(id -u):$(id -g)" \
 ```
 
 - **A large program** can take hours. If it stops, run the same command with
-  `--resume` and it goes on. Give Ghidra more memory with `--heap-mb 8192`.
+  `--resume` and it goes on. Ghidra gets half of the memory
+  that the container can use. [Give it more](../tasks/ghidra-verbose-export.md#memory) with
+  `--heap-mb`.
 - **A program on your Ghidra Server** keeps the names and types that people gave
   it. [Set up the connection](../tasks/ghidra-server.md#configure-a-source), then
   [export it from there](../tasks/ghidra-verbose-export.md#export-a-saved-program-from-a-ghidra-server).

@@ -86,7 +86,7 @@
     "session_seconds": {
       "min": 1,
       "default": 3600,
-      "max": 86400
+      "max": 1209600
     }
   },
   "diagnostics": {
@@ -127,8 +127,13 @@
     "same_build_only": true,
     "total_seconds": {
       "min": 60,
-      "default": 172800,
-      "max": 1209600
+      "default": 1209600,
+      "max": 31536000
+    },
+    "analysis_seconds": {
+      "min": 10,
+      "default": 1209600,
+      "max": 31536000
     }
   },
   "local_analyst": {
