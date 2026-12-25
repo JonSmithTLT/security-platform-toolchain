@@ -581,27 +581,35 @@ into the export. It needs neither the program nor the server:
 
 - It takes what the manifest lists: `timeouts`, `errors`, and the functions
   without C in `decompile_errors`. Nothing is analyzed again.
-- `--function-timeout` is the new limit for each of them. The printed command
-  has five times the last one. For an item that ran out of memory it also has
-  twice the `--heap-mb`. `--cores` works as in any export.
+- `--function-timeout` is the new limit for each of them. If an item ran out of time, the
+  printed command has five times the longest limit so far, up to a day. If one ran out of
+  memory, it also has twice the `--heap-mb`. `--cores` works as in any export.
 - Ghidra gives up on a function with more than 100,000 instructions. For the functions
   in `decompile_errors` this limit is raised to 10,000,000, and the one on the
   size of the result from 50 MiB to 1 GiB. Such a function can take very long.
 - All other records stay as they are, byte for byte. The files in `derived/`
   and the manifest are made again. The manifest's last entry in `runs` has
-  `gaps`, with how many `items` it tried and how many it `filled`.
+  `gaps`, with how many `items` it tried, how many it `filled` and how many
+  `timed_out` again.
 - What fails again stays listed, and the end has the next command. A
-  function that had everything but its C keeps that record.
+  function that had everything but its C keeps that record, and so does one that
+  ran out of time under a longer limit. If all of them failed again although time and
+  memory were enough, there is no next command, because it would end the same way.
 - **A stop is safe at any time.** The old export stays whole until the new records are
   on the disk. The same command goes on: it keeps the items that were done, up
   to the first one that was not. If the stop came while the records were put in place,
-  the manifest is missing until you run the command again.
+  the manifest can be missing until you run the command again. That run only finishes the
+  change and exports nothing, so its `--function-timeout` has no effect.
+- `--timeout` limits the whole run. What is done by then goes into the export, and the
+  rest stays listed.
+- On the disk it needs room for a second copy of each part that has a missing
+  item, 64 MiB each or a little more.
 - Run it as often as you like. Without gaps it says `ALREADY_COMPLETE` and
   changes nothing.
 
 `project/` goes away when no gap is left. If you don't want to fill the gaps,
 delete it yourself. A program finds the arguments of the command in
-`result.fill_gaps`, which is null without gaps. The image must be the one that made the
+`result.fill_gaps`, which is null if there is nothing to fill or another try is of no use. The image must be the one that made the
 export. After it, [index the export](program-search.md) again if you search it.
 
 ## Check a finished export

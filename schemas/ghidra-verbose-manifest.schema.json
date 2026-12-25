@@ -206,12 +206,13 @@
           "started": {"type": "string"},
           "options": {"type": ["object", "null"]},
           "gaps": {
-            "description": "Only on a run with --fill-gaps: how many items it exported again, and how many of them are better now.",
+            "description": "Only on a run with --fill-gaps: how many items it exported again, how many of them are better now, and how many ran out of time again.",
             "type": "object",
-            "required": ["items", "filled"],
+            "required": ["items", "filled", "timed_out"],
             "properties": {
-              "items": {"type": "integer", "minimum": 1},
-              "filled": {"type": "integer", "minimum": 0}
+              "items": {"type": "integer", "minimum": 0},
+              "filled": {"type": "integer", "minimum": 0},
+              "timed_out": {"type": "integer", "minimum": 0}
             }
           },
           "analysis": {

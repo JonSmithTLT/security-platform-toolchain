@@ -311,8 +311,8 @@ def _replace(path: Path, data: bytes) -> None:
     os.replace(temporary, path)
 
 
-def load_checkpoint(output: Path) -> dict:
-    path = output / "checkpoint.json"
+def load_checkpoint(output: Path, name: str = "checkpoint.json") -> dict:
+    path = output / name
     info = _regular(path, "INVALID_CHECKPOINT", "no checkpoint to resume from")
     require(info.st_size <= MAX_CHECKPOINT_BYTES, "INVALID_CHECKPOINT", "checkpoint is too large")
     try:
@@ -754,6 +754,9 @@ def summary(result: dict) -> str:
         if names := [shown(item["name"] or item["id"]) for item in manifest[key][:5]]:
             more = len(manifest[key]) - len(names)
             lines.append(f"{text}: {', '.join(names)}" + (f" and {more:,} more." if more else "."))
+    if again := manifest["runs"][-1].get("gaps"):
+        late = f", and {again['timed_out']:,} ran out of time" if again["timed_out"] else ""
+        lines.append(f"Exported again: {again['items']:,}. Better now: {again['filled']:,}{late}.")
     if result["decompile_errors"]:
         lines.append(f"Functions without decompiled C: {result['decompile_errors']:,}. Their instructions are in the export.")
     if result["analysis_timed_out"]:
@@ -773,6 +776,9 @@ def summary(result: dict) -> str:
         lines += ["", "To export only what is missing again, with more time or memory, and put it into this export:", "",
                   *("  " + escape(line) for line in command), "", note,
                   "For this the analyzed program stays in project/. Delete that folder if you don't want it.", ""]
+    elif (output / "project").exists():
+        lines.append("What is missing failed again with raised limits, so another try would end the same way. The analyzed "
+                     "program is still in project/. Delete that folder if you don't need it.")
     lines.append(f"The export is in {escape(str(output))}. Its manifest.json has these numbers, every item that failed and the checksums.")
     return "\n".join(lines)
 
@@ -1047,7 +1053,7 @@ def _check_output(output: Path, resume: bool) -> None:
         require(output.is_dir(), "INVALID_CHECKPOINT", "--resume needs an existing export directory")
         require(not (output / "manifest.json").exists(), "ALREADY_COMPLETE",
                 "this export is already complete; if it lists items that failed, --fill-gaps exports them again")
-        require(not (output / "gaps/ready").exists(), "INVALID_CHECKPOINT",
+        require(not (output / "gaps/ready.json").exists(), "INVALID_CHECKPOINT",
                 "a run with --fill-gaps was stopped at its end; run it again to finish it")
     else:
         require(not output.exists(), "TARGET_EXISTS", "--output already exists; use --resume or a new name")
