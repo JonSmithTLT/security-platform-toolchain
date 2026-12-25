@@ -34,6 +34,8 @@ REASONS = {
     "LOGIN_REFUSED": "The server refused the username or the password.",
     "CERTIFICATE_NOT_TRUSTED": "The certificate of the server does not match. It must also be for the name that you gave.",
     "SERVER_NOT_FOUND": "The container cannot find a server with that name.",
+    "SERVER_VERSION_UNSUPPORTED": "The Ghidra in the image cannot connect to a server of this version. Ghidra 12.2 needs "
+                                  "12.1 or newer. docs/tasks/ghidra-replace.md says how to put your Ghidra into the image.",
     "CONNECTION_FAILED": "The container cannot connect to the server. Check the name, the port and the network.",
     "TIMEOUT": "The server did not answer in time.",
 }
@@ -43,8 +45,8 @@ class Failure(Exception):
     """A message for the person who runs this."""
 
 
-# With these, the login itself can still be right.
-UNREACHABLE = {"SERVER_NOT_FOUND", "CONNECTION_FAILED", "TIMEOUT"}
+# With these, the login itself can still be right: the server was not asked about it.
+UNREACHABLE = {"SERVER_NOT_FOUND", "CONNECTION_FAILED", "SERVER_VERSION_UNSUPPORTED", "TIMEOUT"}
 
 
 class Refused(Failure):
@@ -322,7 +324,7 @@ def ask_until_it_works(image, volume, user, network="bridge"):
 
 def report(found):
     if found is None:
-        say("The login was stored WITHOUT a check, because the server could not be reached.", "warn")
+        say("The login was stored WITHOUT a check, because SPT could not connect to the server.", "warn")
     else:
         say(f"Signed in. The account sees {len(found)} repositor{'y' if len(found) == 1 else 'ies'}"
             f"{': ' + ', '.join(found[:5]) if found else ''}{' and more' if len(found) > 5 else ''}.", "good")

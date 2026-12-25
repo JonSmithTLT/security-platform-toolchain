@@ -608,13 +608,16 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "doctor":
         print(json.dumps(_doctor_info(), indent=2))
         return 0
+    qa_tools.take_screen()
     if args.settings_note:
         qa_tools.say(args.settings_note)
     try:
         return _run_job(args)
     except (ValueError, OSError, subprocess.CalledProcessError) as exc:
-        print(f"qa-native: {exc}", file=sys.stderr)
+        qa_tools.say(f"qa-native: {exc}")
         return 1
+    finally:
+        qa_tools.give_screen()
 
 
 if __name__ == "__main__":

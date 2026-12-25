@@ -25,13 +25,13 @@ replies can still change.
 of your own, use the [full export](ghidra-verbose-export.md) and search its
 files. The tools answer one question at a time.
 
-**The first call can need a second one.** In a large program Ghidra needs
-more than the 20 seconds of one call to list all strings or data.
-The answer then has `"unfinished": true`, also if it has no rows yet.
-`unknown` has `time_budget`, and `more.next` goes on. Later calls use what
-was read. In a test with 53,507 functions the first `find_function`
-and `read_function` took about 21 seconds, and `find_global` needed
-several calls.
+**The first call can take longer, or need a second one.** Ghidra lists all
+strings or data of a program once, for the first question that needs them.
+In a test with 52,863 functions and 606,000 pieces of data, the first text
+search took 26 seconds and the first `references` 62. Later calls use what
+was read. One call starts no new work after 20 seconds, or 60 on the
+always-running server. The answer then has `"unfinished": true`, also if it
+has no rows yet. `unknown` has `time_budget`, and `more.next` goes on.
 
 ## What the server needs
 
@@ -74,9 +74,7 @@ How to read each answer:
   `unknown` says what was skipped, and why.
 - `unfinished` means that work is left, mostly because the time of the
   call ran out. Make the call in `more.next` before you conclude anything,
-  above all if there are no rows. If `unknown` has `bridge_gave_up` or
-  `backend_busy`, Ghidra is still at work on something. Wait a minute
-  first. If the bridge gives up a second time, the session ends.
+  above all if there are no rows.
 - `detail` is `brief`, `standard` or `full`. It changes how much you see,
   not the facts or the ids. `searched.left_out` counts what is left out.
   For `at_address`, `full` is the same as `standard`.

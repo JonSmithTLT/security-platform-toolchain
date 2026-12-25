@@ -999,7 +999,7 @@ def test_an_expected_name_must_match(bench, sample):  # noqa: F811
             result = await ask(reader, [handle], text)
             assert good and result["status"] == "ok" or result["error"] == {"code": "NAME_MISMATCH", "session": "open"}
             assert good is (result["status"] == "ok")
-        assert [kw["limit"] for route, kw in lab.sent if route == "find_functions"] == [20000]
+        assert [kw["limit"] for route, kw in lab.sent if route == "find_functions"] == [1000000]
     running(work, bench)
 
 
@@ -1293,8 +1293,8 @@ def test_a_connection_uses_one_heap_size_and_its_own_folder(monkeypatch, tmp_pat
     started = []
 
     @asynccontextmanager
-    async def backend(settings, home, token, log=None, heap_mb=None, login=None):
-        started.append(heap_mb)
+    async def backend(settings, home, token, log=None, heap_mb=None, login=None, processors=None):
+        started.append((heap_mb, processors))
         yield 20000
 
     @asynccontextmanager
@@ -1305,17 +1305,28 @@ def test_a_connection_uses_one_heap_size_and_its_own_folder(monkeypatch, tmp_pat
         pass
 
     monkeypatch.setitem(sys.modules, "mcp", SimpleNamespace(ClientSession=pair, StdioServerParameters=SimpleNamespace))
-    monkeypatch.setitem(sys.modules, "mcp.client.stdio", SimpleNamespace(stdio_client=pair))
+    stdio = SimpleNamespace(stdio_client=pair, TextReceiveStream=None)
+    monkeypatch.setitem(sys.modules, "mcp.client", SimpleNamespace(stdio=stdio))
     monkeypatch.setattr(transport, "_backend", backend)
     for owner, name in ((transport, "_discover"), (transport.Upstream, "connect"), (transport.Upstream, "disconnect")):
         monkeypatch.setattr(owner, name, nothing)
     monkeypatch.setattr(transport.shutil, "disk_usage", lambda path: SimpleNamespace(free=5 if path == tmp_path else 0))
 
+    monkeypatch.setattr(transport.cores, "usable_cpus", lambda: (10, 10))
+    memory = [64_000]
+    monkeypatch.setattr(transport.local_batch, "memory_mb", lambda: memory[0])
+
     async def run(**options):
         async with transport.connected(settings(tmp_path), tmp_path, **options) as upstream:
             return upstream.heap_mb, upstream.free()
     assert asyncio.run(run()) == (768, 5) and asyncio.run(run(research=True, heap_mb=2048)) == (2048, 5)
-    assert started == [768, 2048]
+    asyncio.run(run(asked_cores="7"))
+    assert started == [(768, 5), (2048, 5), (768, 7)]
+    # Each decompiler needs memory beside Java.
+    memory[0] = 768 + 4 * transport.cores.DECOMPILER_MB
+    asyncio.run(run(asked_cores="all"))
+    assert started[-1] == (768, 4)
+    assert stdio.TextReceiveStream is transport.Lines
 
 
 @pytest.mark.parametrize("request_", [["--h"], ["--he"], ["--hel"], ["--help"], ["-h"]])

@@ -729,7 +729,20 @@ def whole(name, arguments):
             or name == "search_instructions" and "function" not in arguments)
 
 
-def decode(name, arguments, result):
+def _as_converted(value):
+    """The reply about a program that Ghidra converted in memory when it opened it, without the mark for that.
+
+    What changes after the open still shows: the reader compares the change token of every call.
+    """
+    if type(value) is dict:
+        rows = value.get("functions")
+        for revision in (value, *(row.get("revision") for row in (rows.values() if type(rows) is dict else ()) if type(row) is dict)):
+            if type(revision) is dict and revision.get("unsaved_changes") is True:
+                revision["unsaved_changes"] = False
+    return value
+
+
+def decode(name, arguments, result, converted=False):
     """Check one reply against its request. Return a Reply, or raise if it cannot be used at all."""
     route = ROUTES[name]
     try:
@@ -740,6 +753,8 @@ def decode(name, arguments, result):
         if route.fact is None or reason is None:
             raise
         return missing(name, arguments, reason)
+    if converted and name in ("get_functions", "get_change_token"):
+        value = _as_converted(value)
     reply, asked = route.decode(arguments, value), about(arguments)
     # The gap's own address wins, such as the first byte that is missing.
     return Reply(reply.value, [{**gap, **asked, **gap} for gap in reply.unknown])

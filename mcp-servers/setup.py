@@ -41,6 +41,7 @@ LOGS = {"log_level": ("SPT_LOG_LEVEL", ("info", "debug", "warn", "error")), "log
 MEMORY = {"source_memory_mb": ("SPT_SOURCE_MEMORY_MB", 8192, 2048, 1048576),
           "search_memory_mb": ("SPT_SEARCH_MEMORY_MB", 3072, 1024, 1048576),
           "ghidra_heap_mb": ("SPT_GHIDRA_HEAP_MB", 3072, 512, 32768)}
+CORES = re.compile(r"half|all|[1-9][0-9]{0,3}")
 GHIDRA_EXTRA_MB = 4096  # What the Ghidra container gets on top of Java's part.
 # The exit code when the servers run, but a client or its skills are not set up. scripts/first_run.py reads it.
 CLIENTS_FAILED = 3
@@ -152,7 +153,7 @@ def owner():
 
 
 def kept(home, args):
-    """The settings for logs and memory: from the options, else those of an earlier setup, else the defaults."""
+    """The settings for logs, memory and cores: from the options, else those of an earlier setup, else the defaults."""
     try:
         old = dict(re.findall(r"^(\w+)='(\w+)'$", (home / ".env").read_text(encoding="utf-8"), re.MULTILINE))
     except FileNotFoundError:
@@ -165,7 +166,11 @@ def kept(home, args):
         settings[name] = given if given is not None else int(old[name]) if old.get(name, "").isdecimal() else default
         if not least <= settings[name] <= most:
             raise Failure(f"--{option.replace('_', '-')} must be from {least} to {most}, not {settings[name]}.")
-    return settings | {"SPT_GHIDRA_MEMORY_MB": settings["SPT_GHIDRA_HEAP_MB"] + GHIDRA_EXTRA_MB}
+    before = old.get("SPT_GHIDRA_CORES", "")
+    cores = args.ghidra_cores or (before if CORES.fullmatch(before) else "half")
+    if not CORES.fullmatch(cores):
+        raise Failure(f"--ghidra-cores must be half, all or a whole number from 1, not {cores}.")
+    return settings | {"SPT_GHIDRA_MEMORY_MB": settings["SPT_GHIDRA_HEAP_MB"] + GHIDRA_EXTRA_MB, "SPT_GHIDRA_CORES": cores}
 
 
 def close(path):
@@ -469,6 +474,8 @@ def main(argv=None):
         _, default, least, most = MEMORY[option]
         parser.add_argument(f"--{option.replace('_', '-')}", type=int, metavar="MB",
                             help=f"{help_text}. {least} to {most}, default: the value of the last setup, at first {default}")
+    parser.add_argument("--ghidra-cores", metavar="CORES", help="how many CPU cores Ghidra uses in spt-ghidra: a number, half or "
+                        "all. Default: the value of the last setup, at first half")
     parser.add_argument("--home", type=Path, default=Path.home() / ".config" / "spt-mcp",
                         help="folder for the token and settings, default: %(default)s")
     parser.add_argument("--log-level", choices=LOGS["log_level"][1], help="how much the servers write in their logs: "

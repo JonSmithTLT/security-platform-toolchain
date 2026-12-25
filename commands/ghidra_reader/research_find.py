@@ -16,7 +16,7 @@ from .responses import _NUMBER, _POSITIVE, _TEXT, _object, _optional
 from .routes import HANDLE
 
 
-LIST_PAGE = 20000
+LIST_PAGE = 1000000
 # The most rows of find_function on one page.
 MATCHES = 50
 # The most call instructions read from one function.
@@ -92,7 +92,7 @@ async def _program_info(call, *, program_id, detail="standard", cursor=None):
         info.update(image_base=ground[0]["base_address"], language=ground[0]["language"],
                     compiler=ground[0]["compiler"])
     info.update({key: program[key] for key in ("function_count", "listed_function_count", "import_count")},
-                limits={"open_programs": PROGRAMS, "call_seconds": ROUTES["get_metadata"].starts,
+                limits={"open_programs": PROGRAMS, "call_seconds": ROUTES["get_metadata"].starts + call.past.extra,
                         "page_bytes": PAGE_BYTES, "heap_mb": call.upstream.heap_mb})
     segments = [] if ground is None else [
         {"name": block["name"], "start": block["start"], "end": block["end"], "size": block["size"],

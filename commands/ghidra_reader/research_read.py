@@ -24,8 +24,8 @@ ROWS = 50
 # The most functions that one call follows, and the most call instructions it reads from one function.
 NODES = 200
 SITES = 5000
-STRING_PAGE = 5000
-DATA_PAGE = 50000
+STRING_PAGE = 1000000
+DATA_PAGE = 1000000
 # The functions whose C is kept for each open program.
 KEPT = 300
 # The most places of a text that are checked for being a whole string.
@@ -698,9 +698,11 @@ async def _references(call, *, program_id, target, length=None, detail="standard
         named = [item for item in functions.names.get(target, ()) if "address_space" not in item]
         start = _entry(named[0]) if len(named) == 1 else None
     if functions is not None and start in functions.entries:
-        # The list of the data can take minutes in a large program. Read what does not need it first.
+        # The list of the data can take a minute in a large program. Read what does not need it first.
         await _refs(call, program_id, range(start, start + (length or 1)))
-    data = await _data(call, program_id)
+    entry = functions is not None and start in functions.entries
+    # For a function it is needed only if data refers to it.
+    data = None if entry else await _data(call, program_id)
     asked = _asked(cursor, program_id=program_id, target=target, detail=detail,
                    **({} if length is None else {"length": length}))
     about, candidates, rows, left_out = {"program": label}, [], [], Counter()
@@ -740,10 +742,13 @@ async def _references(call, *, program_id, target, length=None, detail="standard
         about.update(address=f"{start:08x}", length=length)
         wanted = [*range(start, start + length), *near]
         found = await _refs(call, program_id, wanted)
-        if len(found) < len(wanted) and data is not None and not call.unfinished:
+        if len(found) < len(wanted) and (entry or data is not None) and not call.unfinished:
             call.miss("references", "not_read", address=f"0x{start:x}", program=label)
         pairs = [(address - start, one) for address, all_ in sorted(found.items()) for one in all_]
         around = await _users(call, program_id, [one for _, one in pairs if "from_function" in one])
+        if entry and any(_useful(blocks, one) and type(around.get(int(one["from_address"], 16))) is not dict
+                         for _, one in pairs if one["from_address"] != "Entry Point"):
+            data = await _data(call, program_id)
         for offset, one in pairs:
             if not _useful(blocks, one):
                 left_out["entry_and_unwind_tables"] += 1

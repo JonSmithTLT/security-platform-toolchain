@@ -132,6 +132,8 @@ def test_the_certificate_is_optional_but_never_ignored(tmp_path):
      "CERTIFICATE_NOT_TRUSTED"),
     ([b"x" * 70000, b"ERROR Server Not Found (example.invalid).\n", b"Server access denied (\n"],
      "SERVER_NOT_FOUND"),
+    ([b"ERROR An error occurred while connecting to the server (example.invalid:13100).\n",
+      b"Incompatible Ghidra Server - detected interface version 9.0.\n"], "SERVER_VERSION_UNSUPPORTED"),
 ])
 def test_a_failed_login_says_why(tmp_path, chunks, code):
     async def run():
@@ -238,6 +240,16 @@ def test_cli_checks_page_before_starting(monkeypatch):
                                offset=start, limit=count)
         with pytest.raises(config.ReaderError, match="INVALID_ARGUMENT"):
             asyncio.run(service.run(None, args))
+
+
+def test_a_program_too_large_for_the_listing_is_sent_to_the_full_export(capsys):
+    assert service.report_failure("export", "EXPORT_LIMIT") == 1
+    assert json.loads(capsys.readouterr().out)["error"] == {
+        "code": "EXPORT_LIMIT",
+        "message": "This export takes fewer than 50,000 functions and 256 MiB. "
+                   "export-verbose exports the same saved program in full, without these limits."}
+    service.report_failure("export", "CONFIG_INVALID")
+    assert json.loads(capsys.readouterr().out)["error"] == {"code": "CONFIG_INVALID"}
 
 
 def test_diagnostic_output(capsys):
