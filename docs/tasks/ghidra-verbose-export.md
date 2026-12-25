@@ -626,7 +626,9 @@ candidate, the options of the last run, the analysis, counts per kind
 and status, timed-out and failed items, decompiler failures, every part
 and every `derived` file with its size, record count and SHA-256, and each run with its own
 options. Before writing it, the reader checks every record against the
-record schema and the counts against the checkpoint. Then it deletes
+record schema and the counts against the checkpoint. A record that does not match the
+schema is replaced by an error with the stage `check` and the type `InvalidRecord`, and
+`logs/invalid-records.jsonl` keeps the original. Then it deletes
 `project/`, unless the export has [gaps](#fill-the-gaps-of-an-export). If the rows on the uses of globals cannot be made, the export
 is still complete, and `derived_errors` says so. The following checks the parts again offline.
 
