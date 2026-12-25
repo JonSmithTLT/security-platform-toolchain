@@ -218,6 +218,15 @@ fi
 jq -e '.status == "ok" and .result.timeouts == 1 and .result.counts.function.timed_out == 1' \
     "$work/verbose-slow.json"
 jq -e '[.timeouts[] | [.name, .stage]] == [["main", "stall"]]' "$work/verbose/slow/manifest.json"
+# Only that function again. The other records may not change, and the export must be the one without a gap.
+[[ -f $work/verbose/slow/project/spt-verbose.gpr ]]
+if ! "${verbose_run[@]}" "$image" export-verbose --output /artifacts/slow --fill-gaps > "$work/verbose-filled.json" 2> /dev/null; then
+    verbose_failed verbose-filled slow
+fi
+jq -e '.result.timeouts == 0 and .result.fill_gaps == null' "$work/verbose-filled.json"
+jq -e '.runs[-1].gaps == {items: 1, filled: 1}' "$work/verbose/slow/manifest.json"
+[[ ! -e $work/verbose/slow/project && ! -e $work/verbose/slow/gaps ]]
+diff -r "$work/verbose/functions/records" "$work/verbose/slow/records"
 
 # Stop once during analysis, then kill while main is held after some checkpointed records. The
 # last resume must give the same records as the clean export and must not analyze again.

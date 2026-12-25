@@ -205,6 +205,15 @@
         "properties": {
           "started": {"type": "string"},
           "options": {"type": ["object", "null"]},
+          "gaps": {
+            "description": "Only on a run with --fill-gaps: how many items it exported again, and how many of them are better now.",
+            "type": "object",
+            "required": ["items", "filled"],
+            "properties": {
+              "items": {"type": "integer", "minimum": 1},
+              "filled": {"type": "integer", "minimum": 0}
+            }
+          },
           "analysis": {
             "description": "Set on the run that imported and analyzed the program; null on runs that read the saved analysis.",
             "anyOf": [
@@ -237,7 +246,7 @@
       }
     },
     "analysis": {
-      "description": "The one import and analysis of this export, or the one copy from the server, saved in project/ until the export is complete.",
+      "description": "The one import and analysis of this export, or the one copy from the server, saved in project/ until the export is complete and has no gaps.",
       "type": "object",
       "required": ["timed_out", "seconds", "finished"],
       "properties": {

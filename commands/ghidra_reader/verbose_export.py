@@ -135,6 +135,9 @@ def arguments(commands) -> spt_settings.Section:
                         help="new export directory, or an existing one with --resume")
     export.add_argument("--resume", action="store_true",
                         help="continue an interrupted export in --output from its last checkpoint")
+    export.add_argument("--fill-gaps", action="store_true",
+                        help="export only the items that a finished export in --output lists as failed or timed out, from its "
+                             "saved analysis, and put them in; give more --function-timeout or --heap-mb, and no file")
     export.add_argument("--kinds", default="all",
                         help="comma list of functions, data-types, strings, globals, memory, or all (default)")
     export.add_argument("--function-timeout", "--function-seconds", dest="function_seconds", metavar="TIME",
@@ -440,7 +443,7 @@ def _properties(values: dict) -> bytes:
 
 
 def script_config(*, output: Path, status: Path, kinds, args, deadline_ms: int, expected: dict, runs: list,
-                  analysis: dict, sequence: int, resume: dict | None, step: Path) -> dict:
+                  analysis: dict, sequence: int, resume: dict | None, step: Path, only=(), large=(), fingerprint: str = "") -> dict:
     values = {
         "mode": "export",
         "output": str(output),
@@ -463,7 +466,14 @@ def script_config(*, output: Path, status: Path, kinds, args, deadline_ms: int, 
         "analysis_timed_out": "true" if analysis["timed_out"] else "false",
         "sequence": sequence,
         "resume": "true" if resume is not None else "false",
+        "only": len(only),
+        "only.fingerprint": fingerprint,
     }
+    for index, (kind, item) in enumerate(only):
+        values[f"only.{index}"] = f"{kind}\t{item}"
+    values["large"] = len(large)
+    for index, item in enumerate(large):
+        values[f"large.{index}"] = item
     if resume is not None:
         values["resume.fingerprint"] = resume["fingerprint"]
         values["resume.kind"] = resume["next"]["kind"] or ""
@@ -599,6 +609,8 @@ class Watch:
                  parts: int = 3):
         # Without an output directory there is no heartbeat.json.
         self.output, self.run_started, self.started, self.parts = output, run_started, started, parts
+        # Where the script writes its counts.
+        self.counts = output
         # The time limit of each phase that has one.
         self.limits = {phase: seconds or None for phase, seconds in (limits or {}).items()}
         # Where the script of the launch at hand says which step it is at.
@@ -614,7 +626,7 @@ class Watch:
     def beat(self, phase: str, *, progress=None, step: dict | None = None) -> dict:
         """Write one heartbeat. `progress` and `step` replace what the script says."""
         if progress is None and self.output is not None and phase not in ("analysis", "copy"):
-            progress = _read_json(self.output / ".progress.json")
+            progress = _read_json(self.counts / ".progress.json")
         beat = {
             "format": HEARTBEAT_FORMAT,
             "phase": phase,
@@ -754,6 +766,13 @@ def summary(result: dict) -> str:
                          "For all of it, start a new export with a higher --analysis-timeout.")
     for failed in manifest["derived_errors"]:
         lines.append(f"Missing: {NAMES.get(failed['kind'], 'the functions that Ghidra leaves out')}, because that step failed.")
+    if result["fill_gaps"]:
+        from . import gaps
+
+        command, note = gaps.command(output, result["fill_gaps"])
+        lines += ["", "To export only what is missing again, with more time or memory, and put it into this export:", "",
+                  *("  " + escape(line) for line in command), "", note,
+                  "For this the analyzed program stays in project/. Delete that folder if you don't want it.", ""]
     lines.append(f"The export is in {escape(str(output))}. Its manifest.json has these numbers, every item that failed and the checksums.")
     return "\n".join(lines)
 
@@ -973,11 +992,14 @@ def finalize(output: Path, *, expected: dict, options: dict, program: dict, beat
     }
     problems = sorted(_validator(MANIFEST_SCHEMA).iter_errors(manifest), key=str)
     require(not problems, "INVALID_EXPORT", "manifest does not match its schema")
+    from . import gaps  # It uses this module.
+
     encoded = json.dumps(manifest, sort_keys=True, indent=2, ensure_ascii=True).encode("ascii") + b"\n"
     _replace(output / "manifest.json", encoded)
-    # The records hold everything the export promises; the saved analysis is only needed to resume.
-    with suppress(OSError):
-        shutil.rmtree(output / PROJECT)
+    # The saved analysis is only needed to resume, and to fill gaps. It can have taken days.
+    if not (timeouts or errors or undecompiled):
+        with suppress(OSError):
+            shutil.rmtree(output / PROJECT)
     return {
         "state": "complete",
         "output": str(output),
@@ -988,6 +1010,8 @@ def finalize(output: Path, *, expected: dict, options: dict, program: dict, beat
         "decompile_errors": len(undecompiled),
         "derived_errors": len(derived_errors),
         "analysis_timed_out": data["analysis"]["timed_out"],
+        # What to give the reader to export only the missing items again, or null.
+        "fill_gaps": gaps.arguments(output, manifest),
         "parts": len(data["parts"]),
         "runs": len(data["runs"]),
         "format": FORMAT,
@@ -1022,7 +1046,9 @@ def _check_output(output: Path, resume: bool) -> None:
     if resume:
         require(output.is_dir(), "INVALID_CHECKPOINT", "--resume needs an existing export directory")
         require(not (output / "manifest.json").exists(), "ALREADY_COMPLETE",
-                "this export is already complete")
+                "this export is already complete; if it lists items that failed, --fill-gaps exports them again")
+        require(not (output / "gaps/ready").exists(), "INVALID_CHECKPOINT",
+                "a run with --fill-gaps was stopped at its end; run it again to finish it")
     else:
         require(not output.exists(), "TARGET_EXISTS", "--output already exists; use --resume or a new name")
 
@@ -1087,6 +1113,10 @@ def _outcome(status: Path) -> list[str]:
 
 
 def run(args) -> dict:
+    if args.fill_gaps:
+        from . import gaps
+
+        return gaps.fill(args)
     local_mcp.ensure_no_server_env()
     kinds = check_options(args)
     if args.heap_mb is None:
@@ -1326,6 +1356,61 @@ def _copy_from_server(args, settings, *, env: dict, root: Path, project: Path, o
     _replace(project / (PROJECT_NAME + ".rep") / "project.prp", local_project.PROPERTIES)
 
 
+def prepare_launch(args, root: Path, *more: Path) -> dict:
+    """Put the scripts into the scratch folder, and return the environment of Ghidra."""
+    scripts = root / "scripts"
+    scripts.mkdir()
+    for script in (SCRIPT, local_batch.FIND_SCRIPT, *more):
+        (scripts / script.name).write_bytes(script.read_bytes())
+    env = local_batch._child_env(root)
+    # Ghidra opens a project only for the user who made it. With one fixed name, any user can resume.
+    env["JAVA_TOOL_OPTIONS"] += " -Duser.name=reader"
+    env["GHIDRA_HEADLESS_MAXMEM"] = f"{args.heap_mb}M"
+    env["GHIDRA_HEADLESS_JAVA_OPTIONS"] = cores.java_options(args.plan.cores)
+    return env
+
+
+def launch_export(args, *, root: Path, env: dict, output: Path, watch: Watch, program: str | None, find: bool, expected: dict,
+                  kinds, runs: list, analysis: dict, sequence: int, resume: dict | None, records: Path | None = None,
+                  only=(), large=(), fingerprint: str = "") -> tuple[int, int, str | None]:
+    """Let the script write the records of the saved program, all of them or `only` some, to `records` in place of output.
+
+    For the functions in `large`, Ghidra's own limits on the size of a function are raised.
+    Return the exit code, where the log of this launch begins, and how the script says that it ended."""
+    project = output / PROJECT
+    _clear_project_locks(project)
+    status = root / "status.txt"
+    config = root / "export.properties"
+    live = root / "export-step.json"
+    log = output / "logs" / "analyzeHeadless.log"
+    watch.counts = records or output
+    began = time.monotonic()
+    deadline_ms = int(time.time() * 1000) + args.total_seconds * 1000 if args.total_seconds else NEVER_MS
+    config.write_bytes(_properties(script_config(
+        output=(records or output).resolve(), status=status, kinds=kinds, args=args, deadline_ms=deadline_ms,
+        expected=expected, runs=runs, analysis=analysis, sequence=sequence, resume=resume,
+        step=live, only=only, large=large, fingerprint=fingerprint)))
+    # The project of a server program holds only that one, and -process would read a * in its name as a pattern.
+    names = [] if program is None else [program]
+    command = [local_batch.ANALYZE_HEADLESS, str(project), PROJECT_NAME, "-process", *names,
+               "-noanalysis", "-readOnly", "-max-cpu", str(args.plan.analysis), "-scriptPath", str(root / "scripts"),
+               *(("-postScript", local_batch.FIND_SCRIPT.name, str(output.resolve() / FOUND)) if find else ()),
+               "-postScript", SCRIPT.name, str(config)]
+    with suppress(FileNotFoundError):
+        (output / FOUND).unlink()
+    watch.launch(live)
+    watch.beat("export")
+    offset = _size(log)
+    code = _run_ghidra(command, env, root, log, watch=watch, phase="export", heartbeat_seconds=beat_seconds(args),
+                       hard_deadline=(began + args.total_seconds + args.function_seconds + STOP_GRACE_SECONDS
+                                      if args.total_seconds else None),
+                       late=ExportError("TIME_LIMIT", "the run passed --timeout and did not stop by itself; what "
+                                                      "it wrote up to the last checkpoint is kept; rerun with --resume "
+                                                      "to continue"))
+    outcome = _outcome(status)
+    return code, offset, outcome[0] if outcome else None
+
+
 def _run_locked(args, *, root: Path, target: Path | None, settings, output: Path, kinds, expected: dict,
                 options: dict, program: dict, watch: Watch, fresh: bool, context: dict) -> dict:
     data = load_checkpoint(output) if fresh else prepare_resume(output, expected)
@@ -1343,15 +1428,7 @@ def _run_locked(args, *, root: Path, target: Path | None, settings, output: Path
         (output / ".progress.json").unlink()
     (output / "logs").mkdir(mode=0o700, exist_ok=True)
     log = output / "logs" / "analyzeHeadless.log"
-    scripts = root / "scripts"
-    scripts.mkdir()
-    for script in (SCRIPT, local_batch.FIND_SCRIPT, *((COPY_SCRIPT,) if settings else ())):
-        (scripts / script.name).write_bytes(script.read_bytes())
-    env = local_batch._child_env(root)
-    # Ghidra opens a project only for the user who made it. With one fixed name, any user can resume.
-    env["JAVA_TOOL_OPTIONS"] += " -Duser.name=reader"
-    env["GHIDRA_HEADLESS_MAXMEM"] = f"{args.heap_mb}M"
-    env["GHIDRA_HEADLESS_JAVA_OPTIONS"] = cores.java_options(args.plan.cores)
+    env = prepare_launch(args, root, *((COPY_SCRIPT,) if settings else ()))
     project = output / PROJECT
 
     if data["state"] == "analysis":
@@ -1387,36 +1464,10 @@ def _run_locked(args, *, root: Path, target: Path | None, settings, output: Path
                                runs=runs, analysis=analysis)
         data = {**data, "state": "analyzed"}
 
-    _clear_project_locks(project)
-    status = root / "status.txt"
-    config = root / "export.properties"
-    live = root / "export-step.json"
-    step = time.monotonic()
-    deadline_ms = int(time.time() * 1000) + args.total_seconds * 1000 if args.total_seconds else NEVER_MS
-    resume = data if data["state"] in ("running", "stopped") else None
-    config.write_bytes(_properties(script_config(
-        output=output.resolve(), status=status, kinds=kinds, args=args, deadline_ms=deadline_ms,
-        expected=expected, runs=runs, analysis=analysis, sequence=sequence, resume=resume,
-        step=live)))
-    # The project of a server program holds only that one, and -process would read a * in its name as a pattern.
-    names = [] if settings else [program["name"]]
-    command = [local_batch.ANALYZE_HEADLESS, str(project), PROJECT_NAME, "-process", *names,
-               "-noanalysis", "-readOnly", "-max-cpu", str(args.plan.analysis), "-scriptPath", str(root / "scripts"),
-               *(() if args.no_analysis else ("-postScript", local_batch.FIND_SCRIPT.name, str(output.resolve() / FOUND))),
-               "-postScript", SCRIPT.name, str(config)]
-    with suppress(FileNotFoundError):
-        (output / FOUND).unlink()
-    watch.launch(live)
-    watch.beat("export")
-    offset = _size(log)
-    code = _run_ghidra(command, env, root, log, watch=watch, phase="export", heartbeat_seconds=beat_seconds(args),
-                       hard_deadline=(step + args.total_seconds + args.function_seconds + STOP_GRACE_SECONDS
-                                      if args.total_seconds else None),
-                       late=ExportError("TIME_LIMIT", "the run passed --timeout and did not stop by itself; what "
-                                                      "it wrote up to the last checkpoint is kept; rerun with --resume "
-                                                      "to continue"))
-    outcome = _outcome(status)
-    state = outcome[0] if outcome else None
+    code, offset, state = launch_export(
+        args, root=root, env=env, output=output, watch=watch, program=None if settings else program["name"],
+        find=not args.no_analysis, expected=expected, kinds=kinds, runs=runs, analysis=analysis, sequence=sequence,
+        resume=data if data["state"] in ("running", "stopped") else None)
     if state == "complete":
         return _finish(output, args, expected=expected, options=options, program=program, watch=watch)
     if state == "mismatch":

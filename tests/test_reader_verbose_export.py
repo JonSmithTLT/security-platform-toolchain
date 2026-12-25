@@ -27,7 +27,7 @@ from jsonschema import Draft7Validator
 from commands import cores as machine_cores
 from commands.ghidra_reader import __main__ as cli
 from commands.ghidra_reader import config as server_config
-from commands.ghidra_reader import build, runtime, verbose_export as ve
+from commands.ghidra_reader import build, gaps, runtime, verbose_export as ve
 
 
 BUILD = "b" * 64
@@ -155,6 +155,7 @@ class FakeScript:
         self.save_fails = False
         self.program_missing = False
         self.launches = 0
+        self.asked = set()
         self.analyses = 0
         self.copy_outcome = "copied"
         self.copies = []
@@ -204,6 +205,9 @@ class FakeScript:
         out = Path(cfg["output"])
         (out / "records").mkdir(exist_ok=True)
         kinds = cfg["kinds"].split(",")
+        only = {tuple(cfg[f"only.{n}"].split("\t")) for n in range(int(cfg["only"]))}
+        wanted = {kind: [index for index in range(self.items[kind]) if not only or (kind, f"{kind}:{index:08x}") in only]
+                  for kind in kinds}
         every = int(cfg["checkpoint_every"])
         # Like the script: kind, id, name and a content summary of every item.
         checksum = hashlib.sha256(self.fingerprint_salt.encode())
@@ -211,7 +215,11 @@ class FakeScript:
             for index in range(self.items[kind]):
                 checksum.update(f"{kind}\t{kind}:{index:08x}\t{kind}_{index}\tsummary\n".encode())
         fingerprint = checksum.hexdigest()
-        totals = {kind: self.items[kind] for kind in kinds}
+        if only and cfg["only.fingerprint"] != fingerprint:
+            status.write_text("mismatch\n")
+            return
+        self.asked = only
+        totals = {kind: len(wanted[kind]) for kind in kinds}
         done = {kind: 0 for kind in kinds}
         parts, start_kind, start_index = [], 0, 0
         sequence = int(cfg["sequence"])
@@ -257,7 +265,7 @@ class FakeScript:
         for k in range(start_kind, len(kinds)):
             kind = kinds[k]
             since = 0
-            for index in range(start_index if k == start_kind else 0, self.items[kind]):
+            for index in wanted[kind][start_index if k == start_kind else 0:]:
                 if self.stop_at == (kind, index):
                     checkpoint(kind, index, "stopped")
                     status.write_text("stopped\n")
@@ -338,7 +346,7 @@ def env(tmp_path, monkeypatch):
 
 
 def args(env, name="export", **overrides):
-    values = dict(file=env.binary, output=env.tmp / name, resume=False, kinds="all", function_seconds=120.0,
+    values = dict(file=env.binary, output=env.tmp / name, resume=False, fill_gaps=False, kinds="all", function_seconds=120.0,
                   total_seconds=ve.DEFAULT_TOTAL_SECONDS, checkpoint_every=2, heartbeat_seconds=30, part_mib=64,
                   analysis_seconds=3600, max_file_mib=128, cores="2", no_analysis=False,
                   scratch_dir=env.tmp / "scratch", stall_function=None, heap_mb=None, backend_log=None, repository=None, path=None,
@@ -1628,3 +1636,174 @@ def test_without_helpers_the_export_checks_alone(env, monkeypatch):
     monkeypatch.setattr(ve, "CHUNK_BYTES", 100)
     monkeypatch.setattr(ve, "ProcessPoolExecutor", refuse)
     assert ve._helpers(4, 10_000) is None and ve.run(args(env))["state"] == "complete"
+
+
+# ---- Gaps -----------------------------------------------------------------------------------------
+
+
+def with_gaps(env, slow=(1, 4), undecompiled=(2,)):
+    env.script.slow, env.script.undecompiled = set(slow), set(undecompiled)
+    result = ve.run(args(env))
+    env.script.slow, env.script.undecompiled = set(), set()
+    return result
+
+
+def refill(env, **more):
+    return ve.run(args(env, file=None, fill_gaps=True, function_seconds=600.0, **more))
+
+
+def test_an_export_with_gaps_keeps_its_analysis_and_says_how_to_fill_them(env):
+    result = with_gaps(env)
+    root = env.tmp / "export"
+    assert (root / "project").is_dir()
+    assert result["fill_gaps"] == ["export-verbose", "--output", str(root), "--fill-gaps", "--function-timeout", "10m"]
+    assert "--fill-gaps --function-timeout 10m" in ve.summary(result)
+    clean = ve.run(args(env, "clean"))
+    assert clean["fill_gaps"] is None and "--fill-gaps" not in ve.summary(clean) and not (env.tmp / "clean/project").exists()
+
+
+def test_filling_the_gaps_gives_the_export_without_them(env):
+    with_gaps(env)
+    ve.run(args(env, "clean"))
+    analyses = env.script.analyses
+    result = refill(env)
+    root = env.tmp / "export"
+    manifest, joined = records(root)
+    whole, wanted = records(env.tmp / "clean")
+    assert joined == wanted and manifest["parts"] == whole["parts"] and manifest["derived"] == whole["derived"]
+    assert manifest["timeouts"] == manifest["errors"] == manifest["decompile_errors"] == []
+    # Only the missing ones, from the analysis that was there.
+    assert env.script.asked == {("function", f"function:{n:08x}") for n in (1, 2, 4)} and env.script.analyses == analyses
+    assert manifest["runs"][-1]["gaps"] == {"items": 3, "filled": 3} and manifest["options"]["function_seconds"] == 600
+    assert manifest["identity"] == whole["identity"] and len(manifest["runs"]) == 2
+    assert result["fill_gaps"] is None and not (root / "project").exists() and not (root / "gaps").exists()
+    assert ve.load_checkpoint(root)["parts"] == manifest["parts"]
+    # Once more is refused and changes nothing.
+    before = snapshot(root)
+    with pytest.raises(ve.ExportError) as exc:
+        refill(env)
+    assert exc.value.code == "ALREADY_COMPLETE" and snapshot(root) == before
+
+
+def test_what_fails_again_stays_listed_and_a_better_record_is_not_lost(env):
+    with_gaps(env)
+    env.script.slow = {2, 4}
+    result = refill(env)
+    root = env.tmp / "export"
+    manifest, joined = records(root)
+    assert [item["id"] for item in manifest["timeouts"]] == ["function:00000004"]
+    # Function 2 had everything but its C. This time it ran out of time, which has nothing.
+    assert [item["id"] for item in manifest["decompile_errors"]] == ["function:00000002"]
+    rows = [json.loads(line) for line in joined["function"].splitlines()]
+    assert rows[1]["status"] == "complete" and rows[2]["disassembly"] and rows[4]["status"] == "timed_out"
+    assert manifest["runs"][-1]["gaps"] == {"items": 3, "filled": 1}
+    assert (root / "project").is_dir() and result["fill_gaps"][-1] == "50m"
+    env.script.slow = set()
+    assert refill(env)["fill_gaps"] is None
+    ve.run(args(env, "clean"))
+    assert records(root)[1] == records(env.tmp / "clean")[1]
+
+
+def test_a_stopped_refill_leaves_the_export_whole_and_goes_on(env):
+    with_gaps(env)
+    root = env.tmp / "export"
+    before = {name: data for name, data in snapshot(root).items() if name.startswith(("records", "manifest", "checkpoint", "derived"))}
+    env.script.crash_after = 2
+    with pytest.raises(ve.ExportError) as exc:
+        refill(env)
+    assert "--fill-gaps" in exc.value.message and "resume" not in exc.value.message
+    assert before == {name: data for name, data in snapshot(root).items() if name in before}
+    refill(env)
+    # The first of the two was in the last checkpoint of the stopped run. The other one may be half written.
+    assert env.script.asked == {("function", f"function:{n:08x}") for n in (2, 4)}
+    ve.run(args(env, "clean"))
+    assert records(root)[1] == records(env.tmp / "clean")[1] and not (root / "gaps").exists()
+
+
+@pytest.mark.parametrize("call", range(1, 8))
+def test_a_stop_while_the_records_are_put_in_place_is_finished_by_the_next_run(env, monkeypatch, call):
+    with_gaps(env)
+    real, calls = os.replace, 0
+
+    def stopped(source, target):
+        nonlocal calls
+        if (env.tmp / "export/gaps/ready").exists() and "heartbeat" not in str(target):
+            calls += 1
+            if calls == call:
+                raise KeyboardInterrupt
+        real(source, target)
+
+    monkeypatch.setattr(gaps.os, "replace", stopped)
+    try:
+        refill(env)
+        assert calls < call
+        return
+    except KeyboardInterrupt:
+        pass
+    monkeypatch.setattr(gaps.os, "replace", real)
+    root = env.tmp / "export"
+    if not (root / "manifest.json").exists():
+        with pytest.raises(ve.ExportError, match="--fill-gaps"):
+            ve.run(args(env, resume=True))
+    launches = env.script.launches
+    result = refill(env)
+    assert env.script.launches == launches and result["fill_gaps"] is None
+    ve.run(args(env, "clean"))
+    assert records(root)[1] == records(env.tmp / "clean")[1] and not (root / "gaps").exists()
+
+
+@pytest.mark.parametrize("change, code", [
+    ("build", "CHECKPOINT_MISMATCH"), ("project", "INVALID_CHECKPOINT"), ("part", "INVALID_CHECKPOINT"),
+    ("analysis", "CHECKPOINT_MISMATCH"), ("file", "INVALID_ARGUMENT"), ("manifest", "INVALID_CHECKPOINT")])
+def test_a_refused_refill_changes_no_record(env, monkeypatch, change, code):
+    with_gaps(env)
+    root, more = env.tmp / "export", {}
+    if change == "build":
+        monkeypatch.setattr(runtime, "build_id", lambda: "c" * 64)
+    elif change == "project":
+        shutil.rmtree(root / "project")
+    elif change == "part":
+        path = root / "records/string-00001.jsonl"
+        path.write_bytes(path.read_bytes().replace(b"hello", b"jello", 1))
+    elif change == "analysis":
+        env.script.fingerprint_salt = "another"
+    elif change == "file":
+        more = {"file": env.binary}
+    else:
+        (root / "manifest.json").unlink()
+    before = {name: data for name, data in snapshot(root).items() if name.startswith(("records", "manifest", "checkpoint", "derived"))}
+    with pytest.raises(ve.ExportError) as exc:
+        ve.run(args(env, **{"file": None, "fill_gaps": True, **more}))
+    assert exc.value.code == code
+    assert before == {name: data for name, data in snapshot(root).items() if name in before}
+
+
+def test_a_server_program_is_filled_without_the_server(server):
+    server.script.slow = {3}
+    ve.run(saved(server))
+    server.script.slow = set()
+    copies = len(server.script.copies)
+    ve.run(args(server, file=None, fill_gaps=True))
+    manifest, _ = records(server.tmp / "export")
+    assert manifest["timeouts"] == [] and manifest["source"]["revision"] and len(server.script.copies) == copies
+
+
+def test_the_printed_command_names_the_folder_of_the_host():
+    words = ["export-verbose", "--output", "/artifacts/a b", "--fill-gaps"]
+    mounts = [gaps.replay_command.Mount("/artifacts", "8:1", "/home/me/out"),
+              gaps.replay_command.Mount("/etc/hostname", "8:1", "/var/lib/docker/containers/x/hostname")]
+    text, note = gaps.command(Path("/artifacts/a b"), words, mounts)
+    assert "-v /home/me/out:/artifacts " in "\n".join(text) and "--output '/artifacts/a b' --fill-gaps" in text[-1]
+    assert "Replace" not in note
+    text, note = gaps.command(Path("/artifacts/a b"), words, mounts[:1])
+    assert "-v YOUR_FOLDER:/artifacts " in "\n".join(text) and "mounted at /artifacts" in note
+    assert gaps.command(Path("/somewhere/a"), words, mounts)[0] == ["export-verbose --output '/artifacts/a b' --fill-gaps"]
+
+
+def test_more_memory_is_offered_for_a_function_that_ran_out_of_it(tmp_path):
+    project = tmp_path / "project"
+    (project / "spt-verbose.rep").mkdir(parents=True)
+    (project / "spt-verbose.gpr").touch()
+    manifest = {"timeouts": [], "decompile_errors": [], "options": {"function_seconds": 90.0, "heap_mb": 3000},
+                "errors": [{"kind": "function", "id": "function:1", "type": "java.lang.OutOfMemoryError"}]}
+    assert gaps.arguments(tmp_path, manifest)[-4:] == ["--function-timeout", "1m30s", "--heap-mb", "6000"]
