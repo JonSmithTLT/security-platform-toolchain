@@ -14,7 +14,7 @@ from builtins import BaseExceptionGroup
 from pathlib import Path
 
 from commands import mcp_http, server_state
-from common.spt_export import InvalidExport, verify
+from common.spt_export import MAX_BYTES, MAX_RECORDS, InvalidExport, verify
 
 from . import config, cores, diagnostics, local_project, research, routes, runtime, snapshot, transport
 from .responses import explained, response
@@ -263,11 +263,18 @@ def error_code(exc):
     return "SESSION_FAILED"
 
 
+ADVICE = {
+    "EXPORT_LIMIT": f"This export takes fewer than {MAX_RECORDS:,} functions and {MAX_BYTES >> 20} MiB. "
+                    "export-verbose exports the same saved program in full, without these limits.",
+}
+
+
 def report_failure(task, code):
     if task == "mcp":
         print(json.dumps({"status": "error", "error": {"code": code}}), file=sys.stderr)
     elif task in ("export", "verify-export"):
-        print(json.dumps({"status": "error", "result": None, "error": {"code": code}}))
+        advice = {"message": ADVICE[code]} if code in ADVICE else {}
+        print(json.dumps({"status": "error", "result": None, "error": {"code": code, **advice}}))
     else:
         print(json.dumps(response("functions" if task == "read" else task, error=code)))
     return 1

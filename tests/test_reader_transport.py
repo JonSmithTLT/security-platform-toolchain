@@ -242,6 +242,16 @@ def test_cli_checks_page_before_starting(monkeypatch):
             asyncio.run(service.run(None, args))
 
 
+def test_a_program_too_large_for_the_listing_is_sent_to_the_full_export(capsys):
+    assert service.report_failure("export", "EXPORT_LIMIT") == 1
+    assert json.loads(capsys.readouterr().out)["error"] == {
+        "code": "EXPORT_LIMIT",
+        "message": "This export takes fewer than 50,000 functions and 256 MiB. "
+                   "export-verbose exports the same saved program in full, without these limits."}
+    service.report_failure("export", "CONFIG_INVALID")
+    assert json.loads(capsys.readouterr().out)["error"] == {"code": "CONFIG_INVALID"}
+
+
 def test_diagnostic_output(capsys):
     assert service.error_code(RuntimeError("internal message")) == "SESSION_FAILED"
     assert service.error_code(TimeoutError()) == "TIMEOUT"
