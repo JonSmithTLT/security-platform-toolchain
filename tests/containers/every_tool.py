@@ -146,6 +146,19 @@ class Asked:
         return f"every one of the {len(offered)} tools with every argument, {self.count} questions: {', '.join(offered)}"
 
 
+async def large_trace(ask, commit):
+    """More C code than one core reads for a trace: every file changes the field on another condition."""
+    found, page = [], None
+    while page is None or page["next_cursor"]:
+        cursor = {"cursor": page["next_cursor"]} if page else {}
+        told = await ask("trace_source", repository="meter", commit=commit, name="struct tally.seen", limit=20, **cursor)
+        assert not told["gaps"], told["gaps"]
+        found += [(row["at"], row["function"], row["code"], [when["text"] for when in row["when"]]) for row in told["sites"]]
+        page = told["page"]
+    assert found == [(f"code/part{number:02}.c:29007", f"part{number}", "tally.seen++;", [f"on > {number}"])
+                     for number in range(source_sample.LARGE_CODE)], found
+
+
 async def large(find, commit):
     """A project with more files and more text than one reader can hold at once. Every line has to be there, in order."""
     code = [(f"code/part{number:02}.c", 29_007) for number in range(source_sample.LARGE_CODE)]
@@ -203,6 +216,7 @@ async def source(client, commits):
     assert found == [] and "No line matches." in note and "Use mode regex" in note, note
     assert note.endswith("Files not searched: 1 binary."), note
     await large(find, commits[2])
+    await large_trace(ask, commits[2])
 
     async def trace(**arguments):
         return await ask("trace_source", **gauge, **arguments)

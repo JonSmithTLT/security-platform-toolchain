@@ -3,6 +3,7 @@
 import ast
 import bisect
 import copy
+import functools
 import heapq
 import itertools
 import json
@@ -142,6 +143,7 @@ class Index:
         self.other = {path: text for path, text in texts.items() if path.endswith(OTHER_C)}
         # File with main -> files of that program, and those that it has in every build. Made when first asked for.
         self.linked, self.firm, self.needs_of, self.known = {}, {}, None, None
+        self.above = {}         # function -> what _above() found
         self.reader = None      # the processes that read files, while there are any
         self.work = self._work()
         if wait:
@@ -1263,6 +1265,7 @@ class Index:
         Of several programs, those with all `homes` count, such as the file that defines the variable in question.
         With `strict`, there is no chain if the only ones go through a file of another program.
         """
+        skip = functools.cache(skip)        # asked about the same few files many thousand times
         chains, queue, complete = [], [((key, None, None, ()),)], True
         used, visited, cut = 0, {}, False
         while queue and len(chains) < limit and not cut:
@@ -1379,6 +1382,24 @@ class Index:
                         found.append(chain)
         return found
 
+    def _above(self, key):
+        """What calls a function, as [(caller, length of that step, the step)], without calls that are no shorter.
+
+        Kept, because each question about paths goes over the same calls many times.
+        """
+        if key not in self.above:
+            shortest, self.above[key] = {}, []
+            for caller, call, pointer in self.edges(key):
+                upper = caller.name, caller.path
+                if not caller.name or upper == key:
+                    continue
+                built = self.build.state(self, caller.path, call.when) if self.build else None
+                step = 1 + (pointer is True) + (100 if built is False else 2 * bool(call.when) if built is None else 0)
+                if step < shortest.get(upper, step + 1):
+                    shortest[upper] = step
+                    self.above[key].append((upper, step, (key, f"{caller.path}:{call.line}", pointer, call.when)))
+        return self.above[key]
+
     def _nearest(self, key, files, skip, main=None, through=None, budget=4_000, known=None):
         """The shortest chain from `main`, or from each function that nothing calls, as [(length, chain)].
 
@@ -1400,21 +1421,17 @@ class Index:
                 ends += [(length, top)] * (not main)
                 continue
             called = left_out = False
-            for caller, call, pointer in self.edges(top):
-                upper = caller.name, caller.path
-                if not caller.name or upper == top:
-                    continue
+            for upper, step, hop in self._above(top):
                 called = True
-                if skip(caller.path) or files is not None and caller.path not in files and (
-                        known is None or caller.path in known):
+                if skip(upper[1]) or files is not None and upper[1] not in files and (
+                        known is None or upper[1] in known):
                     left_out = True
                     continue
                 if upper in done or top == key and through and upper != through:
                     continue
-                built = self.build.state(self, caller.path, call.when) if self.build else None
-                far = length + 1 + (pointer is True) + (100 if built is False else 2 * bool(call.when) if built is None else 0)
+                far = length + step
                 if far < best.get(upper, far + 1):
-                    best[upper], below[upper] = far, (top, f"{caller.path}:{call.line}", pointer, call.when)
+                    best[upper], below[upper] = far, hop
                     heapq.heappush(heap, (far, next(order), upper))
             if not called and not left_out and not main:
                 ends.append((length, top))
