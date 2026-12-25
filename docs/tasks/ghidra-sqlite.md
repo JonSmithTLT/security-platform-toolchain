@@ -110,13 +110,15 @@ program that has the file open keeps the old one until it opens it again.
 
 ## What it costs
 
-Measured on exports of three programs without debug data. The work uses one core:
+Measured on exports of three programs without debug data. The work uses one core.
+No real program of the size in the last row was tried:
 
 | Program | Functions | JSON export | SQLite file | Time to make it | Memory |
 |---|---|---|---|---|---|
 | libjq | 916 | 18 MB | 12 MB | 3 s | 47 MB |
 | Bash | 3,015 | 124 MB | 75 MB | 20 s | 108 MB |
 | libcrypto | 11,256 | 265 MB | 170 MB | 47 s | 219 MB |
+| Made from four copies of libcrypto | 44,604 | 1,059 MB | 674 MB | 167 s | 310 MB |
 
 | Update of the libcrypto file | Time |
 |---|---|

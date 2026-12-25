@@ -643,7 +643,8 @@ def write_json(file, folder):
     with opened(file) as db:
         text = db.execute("SELECT manifest FROM export").fetchone()[0]
         manifest = json.loads(text)
-        lines = {"records": records(db), "derived": _derived_lines(db)}
+        # The rows of each derived kind have an order of their own, whatever the order of the parts.
+        lines = {"records": records(db), **{kind: _derived_lines(db, kind) for kind in DERIVED}}
         for group, field in PARTS.items():
             for part in manifest.get(field) or ():
                 path = folder / part["path"]
@@ -651,27 +652,27 @@ def write_json(file, folder):
                 digest = hashlib.sha256()
                 with path.open("xb") as stream:
                     for _ in range(part["records"]):
-                        line = next(lines[group], "").encode() + b"\n"
+                        line = next(lines.get(part["kind"], lines["records"]), "").encode() + b"\n"
                         digest.update(line)
                         stream.write(line)
                 require(digest.hexdigest() == part["sha256"], f"{part['path']} differs from what the export had.")
-            require(next(lines[group], None) is None, "The file has more records than its manifest says.")
+        require(all(next(rows, None) is None for rows in lines.values()), "The file has more records than its manifest says.")
         # Last, as in the export itself: a folder with a manifest is complete.
         (folder / "manifest.json").write_bytes(text.encode())
     return manifest
 
 
-def _derived_lines(db):
-    for kind, columns in DERIVED.items():
-        for *cells, rest in db.execute(f"SELECT {', '.join(columns.names)}, rest FROM {kind} ORDER BY id"):
-            if line := _line(rest):
-                yield line
-                continue
-            rest = json.loads(rest) if rest else {}
-            row = {**columns.read(cells), "format": f"spt.ghidra-{kind.replace('_', '-')}/1-draft", "kind": kind, **rest.get("fields", {})}
-            for field in rest.get("absent", ()):
-                del row[field]
-            yield canonical(row)
+def _derived_lines(db, kind):
+    columns = DERIVED[kind]
+    for *cells, rest in db.execute(f"SELECT {', '.join(columns.names)}, rest FROM {kind} ORDER BY id"):
+        if line := _line(rest):
+            yield line
+            continue
+        rest = json.loads(rest) if rest else {}
+        row = {**columns.read(cells), "format": f"spt.ghidra-{kind.replace('_', '-')}/1-draft", "kind": kind, **rest.get("fields", {})}
+        for field in rest.get("absent", ()):
+            del row[field]
+        yield canonical(row)
 
 
 def search(db, words, limit=20):

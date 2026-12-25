@@ -112,6 +112,16 @@ def test_the_json_written_back_is_the_export_byte_for_byte(saved, tmp_path):
     assert files(tmp_path / "back") == files(tmp_path / "export")
 
 
+def test_the_order_of_the_derived_parts_does_not_matter(tmp_path):
+    folder = export(tmp_path / "export", derived=[{**row, "offset": number} for number in range(6) for row in (ACCESS, POINTER)], size=2)
+    manifest = json.loads((folder / "manifest.json").read_bytes())
+    manifest["derived"] = [manifest["derived"][number] for number in (3, 0, 4, 1, 5, 2)]
+    (folder / "manifest.json").write_bytes(line(manifest))
+    ghidra_sqlite.save(tmp_path / "file", folder)
+    ghidra_sqlite.write_json(tmp_path / "file", tmp_path / "back")
+    assert files(tmp_path / "back") == files(folder)
+
+
 def test_a_line_that_python_writes_in_another_way_comes_back_as_it_was(tmp_path):
     """Java writes small and large numbers with an E."""
     folder = export(tmp_path / "export")
