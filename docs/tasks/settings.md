@@ -94,5 +94,6 @@ limits for the analysis or for one function.
   [options](ghidra-local.md) only.
 
 These limits are fixed: one hour without any answer while a program is copied from
-a Ghidra Server, 60 seconds for a crashed program to finish its core dump, and 5
-minutes to replace a protocol target.
+a Ghidra Server, 60 seconds for a crashed program to finish its core dump, 5
+minutes to replace a protocol target, and 10 minutes for a protocol target without
+a container of its own to accept connections again.
