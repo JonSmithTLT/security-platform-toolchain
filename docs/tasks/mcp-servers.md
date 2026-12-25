@@ -214,6 +214,10 @@ is kept for later setups.
 | `--search-memory-mb` | 3072 | `spt-search` ends while it indexes a very large export |
 | `--ghidra-heap-mb` | 3072 | `spt-ghidra` runs out of memory with large programs. This is Java's part, at most 32768. The container gets 4096 more |
 
+An export that failed three times is not tried again by itself, also with more
+memory. Send its folder to `/v1/import`, as in
+[the paths for a dashboard](program-search.md#use-it-from-a-dashboard).
+
 ## What agents see
 
 In `spt-source`:
