@@ -158,6 +158,13 @@ def test_problems_of_the_job_before_are_not_new(clock):
     assert made.events[-1][2] == "New problem: died" and made.status()[1] == "NEW PROBLEM"
 
 
+def test_a_campaign_that_goes_on_says_how_far_it_is_to_its_case(clock):
+    made = board({"state": "running", "test_case_count": 0, "passed_over": 2666001, "resumes_at": 3403425, "resumed": True})
+    assert made.status() == ("accent", "STARTING", "It goes to case 3,403,425, where the campaign goes on. Now at 2,666,001")
+    made.update({**BOOFUZZ, "test_case_count": 1})
+    assert made.status()[1] == "RUNNING"
+
+
 def test_a_heartbeat_can_say_that_the_job_saves(clock):
     assert board({**BOOFUZZ, "target_state": "exited", "saving": True}).status()[1] == "ENDED"
 

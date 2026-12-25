@@ -364,6 +364,8 @@ class Dashboard:
             return "bad", "TARGET DOWN", "It accepts no connection"
         if self.down_at is not None and now - self.down_at > max(DOWN_SECONDS, self.slack):
             return "bad", "TARGET DOWN", f"For {clock(now - self.down_at)}"
+        if not self.counted() and self.fields.get("resumes_at"):
+            return "accent", "STARTING", f"It goes to case {self.count('resumes_at')}, where the campaign goes on. Now at {self.count('passed_over')}"
         if not self.counted():
             return "accent", "STARTING", "" if self.protocol else "It tries the seeds"
         if self.new_at is not None and now - self.new_at < NEW_SECONDS:
