@@ -1126,6 +1126,48 @@ def test_callers_in_a_circle_are_not_called_tests(tmp_path):
                                        "pub.c": "int pub(void) { return 1; }\nint other(void) { return 2; }\n", "plugins/p.c": "int pub(void);\n" + circle})
     chains, complete, tests = starts(where, "pub")
     assert chains and chains[0][1] == "plugins/p.c" and not complete and not tests
+    assert not any(hop["function"] == "pub" for chain in result(where, function="pub")["paths"][0]["chains"] for hop in chain[:-1])
+
+
+def test_what_was_asked_before_does_not_change_an_answer(tmp_path):
+    """A test links the plugin, so its files are in a program as soon as somebody asks for what only tests call."""
+    where = project(tmp_path / "app", {
+        "main.c": "int tick(void);\nint mine(void);\nint main(void) { return tick() + mine(); }\n", "tick.c": "int (*hook)(void);\nint tick(void) { return hook(); }\n",
+        "go.c": GO + "int lonely(void) { return 2; }\nint mine(void) { return 3; }\n",
+        "plugin/p.c": "int go(void);\nextern int (*hook)(void);\nstatic int on_tick(void) { return go(); }\nint plugin_init(void) { hook = on_tick; return 0; }\n",
+        "test/t.c": "int plugin_init(void);\nint lonely(void);\nint main(void) { return plugin_init() + lonely(); }\n"})
+    before = result(where, function="go")["paths"]
+    assert any(hop["file"] == "plugin/p.c" for chain in before[0]["chains"] for hop in chain)
+    assert starts(where, "lonely") == ([("main", "test/t.c")], False, True)
+    assert result(where, function="go")["paths"] == before
+
+
+def test_a_function_that_only_tests_reach_is_not_shown_with_a_path_of_another_program(tmp_path):
+    """The tool has a stub of store(). The server calls the real one, so its path cannot lead to the stub."""
+    where = project(tmp_path / "app", {
+        "server.c": "int store(void);\nint main(void) { return store(); }\n", "store.c": "int store(void) { return 1; }\n",
+        "tool/tool.c": "int other(void);\nint main(void) { return other(); }\n",
+        "tool/stub.c": "int store(void) { return 0; }\nint other(void) { return 2; }\n",
+        "test/t.c": "int store(void);\nint main(void) { return store(); }\n"})
+    path, = result(where, function="store@tool/stub.c")["paths"]
+    assert path["only_from_tests"] and {chain[0]["file"] for chain in path["chains"]} == {"test/t.c"}
+
+
+def test_only_one_of_two_mains_can_be_in_a_program(tmp_path):
+    """Both sides of an #else have a main(), so this file is a program in every build."""
+    where = project(tmp_path / "app", {
+        "a.c": "int go(void);\nint shared(void) { return 1; }\n#ifdef WIN32\nint main(void) { return go(); }\n#else\nint main(int n) { return go(); }\n#endif\n",
+        "b.c": "int shared(void);\nint go(void);\nint main(void) { return shared() + go(); }\n", "go.c": GO})
+    index = source_index.Index({name: (where[0] / name).read_text() for name in ("a.c", "b.c", "go.c")})
+    assert sorted(index.programs("a.c")) == ["a.c"] and sorted(index.programs("go.c")) == ["a.c", "b.c"]
+
+
+def test_an_example_and_an_optional_main_come_after_the_program(tmp_path):
+    calls = "".join(f"int c{number}(void) {{ return go(); }}\n" for number in range(4))
+    main = "int c0(void);\nint main(void) { return c0(); }\n"
+    where = project(tmp_path / "app", {"example.c": main, "deep/er/server.c": main, "calls.c": f"int go(void);\n{calls}#ifdef ALONE\n{main}#endif\n", "go.c": GO})
+    chains, complete, _ = starts(where, "go")
+    assert chains[0] == ("main", "deep/er/server.c") and not complete
 
 
 # --- Counters, keys and pages ---
@@ -1133,6 +1175,8 @@ def test_callers_in_a_circle_are_not_called_tests(tmp_path):
 
 @pytest.mark.parametrize("code, counts", [
     ("int n;\nvoid f(void) { n++; }\n", True), ("int n;\nvoid f(void) { n = n + 1; }\n", True), ("int n;\nvoid f(void) { __sync_fetch_and_add(&n, 1); }\n", True),
+    ("int n;\nvoid f(void) { InterlockedIncrement(&n); }\n", True), ("int n;\nvoid f(void) { InterlockedExchange(&n, 0); }\n", False),
+    ("int n;\nvoid f(void) { sync_address(&n); }\n", False),
     ("int n;\nvoid f(void) { n |= 4; }\n", False), ("char *n;\nvoid f(int a) { n += a; }\n", False)])
 def test_only_a_counter_gets_the_note_on_what_is_not_counted(tmp_path, code, counts):
     assert ("changes the counter" in result(project(tmp_path / "app", {"a.c": code}), name="n").get("note", "")) is counts
@@ -1146,6 +1190,18 @@ def test_a_key_in_the_code_leads_to_what_its_own_statement_reads(tmp_path):
     assert "a.c:6" in lost["note"] and lost["similar"][0] == "n_lost"
     assert "a.c" not in trace(where, name="$SYS/old")["result"]["note"]
     assert "a.c:8" in trace(where, name="flush")["result"]["note"]
+
+
+def test_the_name_of_a_function_in_a_table_of_commands_is_a_function(tmp_path):
+    where = project(tmp_path / "app", {"a.c": "void flush(void) { }\nstruct { char *name; void (*run)(void); } commands[] = {{\"flush\", flush}};\n"})
+    assert trace(where, name="flush")["result"]["note"].startswith("This is a function")
+
+
+def test_of_many_places_of_a_text_the_ones_with_a_value_come_first(tmp_path):
+    places = "".join(f"void h{number}(void) {{ help(\"k.y\"); }}\n" for number in range(6))
+    where = project(tmp_path / "app", {"a.c": f"int n_lost;\n{places}void report(void) {{ put(\"k.y\", fmt(n_lost)); }}\n"})
+    answer = trace(where, name="k.y")["result"]
+    assert "at a.c:8, " in answer["note"] and "2 more places" in answer["note"] and answer["similar"][0] == "n_lost"
 
 
 def test_a_page_of_another_build_is_refused(tmp_path):

@@ -252,8 +252,10 @@ class Links:
             if place == repository or ahead < 0.02 and (ahead <= -0.02 or place not in alike):
                 continue
             for rival, match in self._source_of(number, place).items():
-                theirs = self._fit(number, rival)
-                if match[0] != "possible" and (theirs >= fit if ahead >= 0.02 else theirs > fit and self.record(rival)[2]["name"] == name) and (
+                theirs, same = self._fit(number, rival), self.record(rival)[2]["name"] == name
+                # The compiler changes a call or a text here and there. Of a far closer version that is no sign.
+                near = same and ahead >= 0.1 and theirs[0] >= fit[0] - 1 and (fit[0] <= 0 or self._common(number, rival, "string"))
+                if match[0] != "possible" and (near or (theirs >= fit if ahead >= 0.02 else theirs > fit and same)) and (
                         best is None or (ahead, theirs) > best[0]):
                     best = (ahead, theirs), rival
         return best and best[1]
@@ -345,13 +347,14 @@ class Links:
         """Source functions that contain the same rare things, or that the callers call where nothing else fits."""
         if (number, repository) not in self._first_look:
             self._first_look[number, repository] = self._look(number, repository)
-        found = self._first_look[number, repository]
+        found, around = self._first_look[number, repository], {}
         if found and all(match[0] == "possible" for match in found.values()):
             around = self._around(number, repository, found)
             found = self._look(number, repository, around) if around else found
         if self._unrelated(self.record(number)[0], repository):
             # A number or a call to a library is in many programs, so there it is chance, however many there are.
-            found = {other: match for other, match in found.items() if self._common(number, other, "string") or any(
+            found = {other: match for other, match in found.items() if self._common(number, other, "string") or other in around or len(
+                self._common(number, other, "number")) >= 3 or any(
                 name not in self._library(number) for name in self._common(number, other, "call"))}
         return found
 
@@ -361,7 +364,7 @@ class Links:
         Only those count that have no name either and are likely by what they contain themselves.
         """
         program, _, record = self.record(number)
-        around, counted = {}, set()
+        around, counted, chance = {}, set(), self._unrelated(program, repository)
         for key_, field, called in (("callees", "target", True), ("callers", "function", False)):
             places = dict.fromkeys(row[field] for row in record[key_] if row.get(field) and not named(row["name"]))
             for where in list(places)[:MAX_AROUND]:
@@ -373,7 +376,7 @@ class Links:
                         plainly = self.record(near)[2]
                         self._first_look[near, repository] = {} if plainly.get("is_thunk") or plainly.get("is_external") else self._look(near, repository)
                     for source, match in self._first_look[near, repository].items():
-                        if match[0] != "likely":
+                        if match[0] != "likely" or chance and not self._common(near, source, "string"):
                             continue
                         name = self.record(source)[2]["name"]
                         for other in found:

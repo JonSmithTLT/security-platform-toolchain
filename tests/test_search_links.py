@@ -621,6 +621,25 @@ def test_a_number_tells_two_versions_with_the_same_texts_apart(world, right):
     assert _sources(world, "FUN_00110000") == [(right, "odd_one", "likely"), ({"m1": "m2", "m2": "m1"}[right], "odd_one", "possible")]
 
 
+def test_a_far_closer_version_stays_first_although_the_compiler_changed_a_call(world):
+    _made_of(world, {"old": _bulk("unit", FAULTS[:70]) + _c("odd_one", FOUR[:3], calls=["app_0", "app_8"]), "right": _bulk("unit", FAULTS) + _c("odd_one", FOUR[:3], calls=["app_0"])},
+             [function("odd_one", "00110000", strings=_strings(*FOUR[:3]), callees=[
+                 {"call_site": "00103004", "is_external": False, "is_thunk": False, "name": name, "target": target}
+                 for name, target in (("app_0", "00120000"), ("app_8", "00130000"))])], FAULTS)
+    assert _sources(world, "odd_one", collection="built@") == [("right", "odd_one", "strong"), ("old", "odd_one", "likely")]
+
+
+def test_a_small_library_keeps_links_by_several_numbers_or_a_neighbor(world):
+    helper = {"call_site": "00103004", "is_external": False, "is_thunk": False, "name": "FUN_00110100", "target": "00110100"}
+    _made_of(world, {"app": _bulk("app", FAULTS), "lib": _c("lib_open", FOUR[:2]) + _c("lib_crc", numbers=[79191, 65521, 54321])
+                     + _c("lib_mix", numbers=[70001, 70003], calls=["lib_open"])},
+             [function("FUN_00110000", "00110000", constants=[*_number(79191), *_number(65521), *_number(54321)]),
+              function("FUN_00110100", "00110100", strings=_strings(*FOUR[:2])),
+              function("FUN_00110200", "00110200", constants=[*_number(70001), *_number(70003)], callees=[helper])], FAULTS)
+    assert _sources(world, "FUN_00110000") == [("lib", "lib_crc", "likely")]
+    assert _sources(world, "FUN_00110200") == [("lib", "lib_mix", "likely")]
+
+
 def test_a_neighbor_that_says_little_does_not_make_a_link_sure(world):
     def call(*targets):
         return [{"call_site": "00103004", "is_external": False, "is_thunk": False, "name": f"FUN_{target}", "target": target} for target in targets]

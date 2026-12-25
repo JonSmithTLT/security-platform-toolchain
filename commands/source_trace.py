@@ -729,7 +729,7 @@ class Answer:
     def nothing(self, name):
         last = tidy(name).split(".")[-1]
         found = self.printed_at(name.strip())
-        if last in self.index.functions and not found:
+        if last in self.index.functions and not any(found.values()):
             return "unknown", {"note": "This is a function. Ask again with function instead of name."}, []
         out = {"note": "No global, field or printed key has this name in the C code that was read."}
         similar = self.names.similar(name)
@@ -814,12 +814,14 @@ class Answer:
         """How execution gets to each function, from the nearest entry points. `homes` are files that the program needs."""
         out = []
         for name, path in functions:
-            chains, complete = self.index.routes((name, path), ROUTES, skip=source_index.TESTS.search, homes=homes)
+            chains, complete = self.index.routes((name, path), ROUTES, skip=source_index.TESTS.search, homes=homes, strict=True)
             entry = {"function": name, "file": path, "complete": complete, "chains": []}
             if not chains:
-                chains, _ = self.index.routes((name, path), ROUTES)
+                chains, _ = self.index.routes((name, path), ROUTES, strict=True)
                 if any(source_index.TESTS.search(hop[0][1]) for chain in chains for hop in chain):
                     entry["only_from_tests"] = True
+                elif not chains:
+                    chains, _ = self.index.routes((name, path), ROUTES, skip=source_index.TESTS.search, homes=homes)
             for chain in chains:
                 hops = []
                 for number, ((hop, file), _, _, _) in enumerate(chain):
@@ -1067,7 +1069,7 @@ def _adds(row):
     """Whether this line adds to the value, itself or through an atomic function."""
     if row.kind == "rmw":
         return row.access.op in ("++", "--", "+=", "-=")
-    return re.search(r"(?i)(?:atomic|sync)\w*(?:add|sub|inc|dec)|interlocked", row.access.callee or "") is not None
+    return re.search(r"(?i:(?:atomic|sync|interlocked)\w*(?:add|sub|incr?|decr?|increment|decrement))(?![a-z])", row.access.callee or "") is not None
 
 
 def _trace(project, request, offset, limit, path):

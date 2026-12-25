@@ -141,7 +141,7 @@ class Index:
         self.texts, self.build = texts, build
         self.other = {path: text for path, text in texts.items() if path.endswith(OTHER_C)}
         # File with main -> files of that program, and those that it has in every build. Made when first asked for.
-        self.linked, self.firm, self.needs_of = {}, {}, None
+        self.linked, self.firm, self.needs_of, self.known = {}, {}, None, None
         self.work = self._work()
         if wait:
             for _ in self.work:
@@ -1216,7 +1216,7 @@ class Index:
                     seen.add(mark)
                     yield caller, call, pointer
 
-    def routes(self, key, limit=3, depth=12, budget=4_000, skip=lambda path: False, homes=()):
+    def routes(self, key, limit=3, depth=12, budget=4_000, skip=lambda path: False, homes=(), strict=False):
         """Call chains from an entry point down to a function. Return (chains, whether all fit).
 
         Each step of a chain is ((name, file), place of the call to it, whether that goes through a pointer, the
@@ -1224,6 +1224,7 @@ class Index:
         that has this function come first, by different callers, because the nearest entry is often a callback that few
         builds have. Callers in files that `skip` names are left out, and then the answer is not complete.
         Of several programs, those with all `homes` count, such as the file that defines the variable in question.
+        With `strict`, there is no chain if the only ones go through a file of another program.
         """
         chains, queue, complete = [], [((key, None, None, ()),)], True
         used, visited, cut = 0, {}, False
@@ -1271,9 +1272,15 @@ class Index:
             ranks = [self._fits(chain, programs) for chain in chains]
             fits = [chain for _, chain in sorted(zip(ranks, chains), key=lambda row: (
                 row[0], row[1][0][0][0] != "main", row[1][0][0][1] not in self.needs_of[3])) if _ < 2]
-            return fits or chains, complete and 2 not in ranks
-        return self._chosen(key, programs, limit, skip) or sorted(chains, key=lambda chain: self._fits(chain, programs)) or [
-            chain for _, chain in self._nearest(key, None, skip)][:limit], False
+            return fits or ([] if strict else chains), complete and 2 not in ranks
+        found = self._chosen(key, programs, limit, skip)
+        for more in (chains, None):         # what the search above met by chance, and then whatever there is
+            if more is None:
+                more = [] if found else [chain for _, chain in self._nearest(key, None, skip)]
+            for chain in sorted(more, key=lambda chain: self._fits(chain, programs)):
+                if len(found) < limit and chain not in found and self._fits(chain, programs) < (2 if strict or found else 3):
+                    found.append(chain)
+        return found, False
 
     def _fits(self, chain, programs):
         """0 if a program has all of a chain, 1 if that is not known, 2 if a file on the way is only in other programs."""
@@ -1281,6 +1288,8 @@ class Index:
             return 0
         ranks, (start, first) = [2], chain[0][0]
         known = self._in_programs()
+        if start == "main" and first not in self.linked:
+            return 1                # one of so many that its program was not worked out
         for main, files in programs.items():
             if start != "main" or first == main:
                 missing = {hop[0][1] for hop in chain} - files
@@ -1288,8 +1297,14 @@ class Index:
         return min(ranks)
 
     def _in_programs(self):
-        """The files that some program is known to have. The others can be a plugin or start in another way."""
-        return set().union(*self.linked.values())
+        """The files that some program is known to have. The others can be a plugin or start in another way.
+
+        Programs of tests do not count. An answer must not depend on what was asked before.
+        """
+        if self.known is None:
+            self.programs("", TESTS.search)
+            self.known = set().union(*(files for main, files in self.linked.items() if not TESTS.search(main)))
+        return self.known
 
     def _chosen(self, key, programs, limit, skip):
         """The chains that say most, if not all can be shown."""
@@ -1321,8 +1336,10 @@ class Index:
         # Last, through files that no program is known to have, such as a plugin or the code of another system.
         known = self._in_programs()
         for main in ranked:
-            loose = [chain for start in (main, None) for _, chain in self._nearest(key, programs[main], skip, start, known=known)]
-            found += [chain for chain in loose if len(chain) > 1 and self._fits(chain, programs) == 1 and chain not in found][:max(0, limit - len(found))]
+            for start in (main, None) if len(found) < limit else ():
+                for _, chain in self._nearest(key, programs[main], skip, start, known=known):
+                    if len(found) < limit and len(chain) > 1 and self._fits(chain, programs) == 1 and chain not in found:
+                        found.append(chain)
         return found
 
     def _nearest(self, key, files, skip, main=None, through=None, budget=4_000, known=None):
@@ -1342,6 +1359,9 @@ class Index:
             if main and top == ("main", main):
                 ends.append((length, top))
                 break
+            if top[0] == "main" and top != key:     # nothing in a program comes before its main()
+                ends += [(length, top)] * (not main)
+                continue
             called = left_out = False
             for caller, call, pointer in self.edges(top):
                 upper = caller.name, caller.path
