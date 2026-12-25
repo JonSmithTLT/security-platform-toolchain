@@ -20,6 +20,8 @@ SOURCES = (
     "commands/ghidra_reader/profile.py",
     "commands/ghidra_reader/install.py",
     "commands/ghidra_reader/runtime.py",
+    "commands/ghidra_reader/replace.py",
+    "commands/ghidra_reader/try_out.py",
     "commands/ghidra_reader/batch.py",
     "commands/ghidra_reader/local_batch.py",
     "commands/ghidra_reader/local_mcp.py",

@@ -7,6 +7,7 @@ it, also with another version of Ghidra.
 | To | Open |
 |---|---|
 | Analyze a file on disk, run a script, or let an agent read a local project | [Local Ghidra workflows](ghidra-local.md) |
+| Put another Ghidra into the image, from your own zip | [Use your own Ghidra](ghidra-replace.md) |
 | Read a program on a Ghidra Server | [Server and MCP walkthrough](ghidra-server.md) |
 | Let an agent research programs, or compare data between them | [Research](ghidra-research.md), [data](ghidra-data.md) |
 | Export everything about a program | [Verbose export](ghidra-verbose-export.md) |
@@ -81,7 +82,10 @@ downloads. The image gets the
 name that all guides use. To move it to another machine,
 [make a testing pack](testing-pack.md#make-a-pack).
 
-For another version of Ghidra, first make a reviewed copy of the profile, as
+To use another Ghidra that you already have as a zip, don't build:
+[put it into the finished image](ghidra-replace.md). That needs no internet.
+
+To build with another version from its public release, first make a reviewed copy of the profile, as
 [Change the versions](../contributing/ghidra-reader.md) describes. Then give
 that file:
 
