@@ -167,14 +167,25 @@ def main():
             time.sleep(1)
         print("PASS index: a new export, a repository and a document are searchable without a command")
         for service, port, ask, everything in (
-                ("source", args.port, lambda client: search(client, commits[1]), lambda client: every_tool.source(client, commits)),
-                ("search", args.port + 2, look_up, lambda client: every_tool.search(client, http))):
+                ("source", args.port, lambda client: search(client, commits[1]), lambda client: every_tool.source(
+                    client, commits, f"http://127.0.0.1:{args.port}/v1/health", token)),
+                ("search", args.port + 2, look_up, lambda client: every_tool.search(client, http, address + "/v1/health", token))):
             print(f"{service}:")
             name = run(*compose, "ps", "--quiet", service)
             ports = json.loads(run("docker", "inspect", "--format", "{{json .NetworkSettings.Ports}}", name))
             assert [entry["HostIp"] for entry in ports["8000/tcp"]] == ["127.0.0.1"], ports
             print("PASS address: published on 127.0.0.1 only")
             asyncio.run(check(name, f"http://127.0.0.1:{port}/mcp", token, ask, everything, args.restart_docker))
+            log = subprocess.run(["docker", "logs", name], check=True, capture_output=True, text=True)
+            log = log.stdout + log.stderr
+            # Each call has its line, and nothing that was asked, found or secret is in it.
+            assert log.count(" call ") >= CLIENTS * CALLS and ": ok in " in log, log[-2000:]
+            leaked = [word for word in (token, "s3cret-argument", "meter_report", "readSensorValue", "station_report") if word in log]
+            assert not leaked, f"the log holds {leaked}"
+            print("PASS log: a line for each call, without arguments, answers or the token")
+        shown = run(sys.executable, "-I", str(ROOT / "scripts/spt"), "servers", "--home", str(home))
+        assert shown.count("ready") == 2 and token not in shown, shown
+        print("PASS spt servers: both are shown as ready")
         # A later export with only the strings must not take the functions away, and the status names it.
         smaller = export_sample.export(work / "strings", every_tool.RECORDS, created="2027-01-01T00:00:00Z")
         manifest = json.loads((smaller / "manifest.json").read_text())

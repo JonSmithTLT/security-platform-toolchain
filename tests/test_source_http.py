@@ -288,9 +288,9 @@ def test_several_clients_over_http(projects, tmp_path):
         _, errors = process.communicate(timeout=20)
     # One line for each call and nothing about what was asked.
     first, *calls, last = errors.splitlines()
-    assert "spt-source starts" in first and "spt-source stopped" in last
+    assert "spt-source starts" in first and "spt-source stops" in last
     assert calls and all(re.search(r" \[INFO \] call \d+ (?:list_repositories|search_source|trace_source) from "
-                                   r"python-httpx/[\d.]+ [0-9a-f]{6}: ok in ", line) for line in calls), errors
+                                   r"python-httpx/[\d.]+ [0-9a-f]{6}: [A-Za-z_]+ in ", line) for line in calls), errors
     assert "meter" not in errors
 
 

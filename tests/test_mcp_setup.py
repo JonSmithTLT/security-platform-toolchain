@@ -38,7 +38,7 @@ def options(home, **changes):
     return SimpleNamespace(**dict(dict(projects=str(home.parent / "code"), image="site/image:1", source_port=8801,
                                        ghidra=None, ghidra_image=None, ghidra_port=8802,
                                        search_port=8803, exports=str(home.parent / "code"), documents=str(home.parent / "code"),
-                                       new_token=False), **changes))
+                                       new_token=False, log_level="info", log_format="text"), **changes))
 
 
 def test_the_token_is_private_and_kept_until_a_new_one_is_asked_for(home):

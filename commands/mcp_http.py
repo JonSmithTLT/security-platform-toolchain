@@ -229,6 +229,7 @@ def application(server, token, healthy, hosts, routes=None, background=None, cli
             task = asyncio.create_task(background()) if background else None
             await send({"type": "lifespan.startup.complete"})
             await receive()
+            server_state.log("info", f"{state.server} stops.", "stop", server=state.server)
             if task:
                 task.cancel()
                 await asyncio.gather(task, return_exceptions=True)
@@ -334,4 +335,3 @@ def run(server, *, token_file, healthy, routes=None, host="0.0.0.0", port=8000, 
     server_state.log("info", f"{state.server} starts, version {state.version}.", "start", server=state.server,
                      version=state.version)
     uvicorn.Server(config).run()
-    server_state.log("info", f"{state.server} stopped.", "stop", server=state.server)

@@ -84,7 +84,7 @@ def span(seconds):
 
 
 def size(count):
-    return f"{count / 1e9:.1f} GB" if count >= 1e8 else f"{count / 1e6:.0f} MB"
+    return f"{count / 2**30:.1f} GB" if count >= 2**27 else f"{count / 2**20:.0f} MB"
 
 
 def facts(name, health):
@@ -98,6 +98,8 @@ def facts(name, health):
             text += f", the last one added {more['last_added']}"
         if (job := more.get("indexing")):
             text += f". Indexing a {job['type']} now" + (f": {100 * job['done'] // job['total']}%" if job["total"] else "")
+        if more.get("checked_seconds_ago") is None:
+            text += ". The first look through all folders is not finished"
         yield text + (f", {more['queued']} waiting" if more.get("queued") else "") + (f", {more['failed']} FAILED" if more.get("failed") else "")
     if name == "spt-ghidra" and "ghidra_server" in more:
         server = more["ghidra_server"]

@@ -222,6 +222,10 @@ def every_tool(connect, repository, paths, revisions, binaries):
     same(ask("close_program", **one), [{"program_id": first}])
     same([row["program_id"] for row in ask("programs")], [second])
     called.add("open_program")
+    health = client("server_status")
+    called.add("server_status")
+    same(sorted((row["program_path"], row["revision"]) for row in health["details"]["programs"]), sorted(zip(paths, revisions)))
+    assert health["state"] == "ready" and health["details"]["ghidra_server"]["signed_in"], health
     offered = {tool["name"] for tool in client.request("tools/list", {})["tools"]}
     assert offered == called, f"no check here for {offered ^ called}"
     return sorted(called)
@@ -248,6 +252,7 @@ def main():
         for result in pool.map(ask, clients * 6, handles * 6):
             assert result["status"] == "ok", result
     foreign = ask(clients[0], handles[1])
+    assert "open_program" in foreign["error"].pop("message"), foreign
     assert foreign["error"] == {"code": "UNKNOWN_PROGRAM", "session": "open"}, foreign
     print("PASS two clients at once, each with its own program")
     names = every_tool(lambda: Client(args.url, token), args.repository, *zip(*selections), args.binaries)
@@ -287,6 +292,12 @@ def main():
     kill(" --here")
     print("PASS crash of the server: answered after", recovered(reopen=True))
     assert restarts() == before + 1
+    log = subprocess.run(["docker", "logs", args.container], check=True, capture_output=True, text=True)
+    log = log.stdout + log.stderr
+    assert "open_program from " in log and ": UNKNOWN_PROGRAM in " in log, log[-2000:]
+    leaked = [word for word in (token, args.repository, *(path for path, _ in selections), "poll_sensor", "changeme", "viewer") if word in log]
+    assert not leaked, f"the log holds {leaked}"
+    print("PASS log: a line for each call, without arguments, answers, the token or the login")
 
 
 if __name__ == "__main__":

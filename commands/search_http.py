@@ -146,8 +146,7 @@ class Service:
                 problem = {"code": "INDEXER_DOWN", "message": (
                     "The process that fills the index is not running, so new files are not found. It is started again within "
                     f"{RESTART_SECONDS} seconds. If this stays, see the log.")}
-            state = "failing" if problem else "starting" if looked is None else "ready"
-            return {"state": state, "problem": problem, **more}
+            return {"state": "failing" if problem else "ready", "problem": problem, **more}
         return await asyncio.to_thread(ask)
 
     async def call(self, name, arguments, agent=False):

@@ -241,7 +241,7 @@ class Tracer:
         request = server_state.REQUEST.get()
         self._work = server_state.Work(source_mcp.TRACE, server_state.CLIENT.get())
         self._work.running()
-        self._work.at("Finding the commit")
+        self._work.at("Reading the project")
         self._state.others.add(self._work)
         if request is not None:
             request.work = self._work
