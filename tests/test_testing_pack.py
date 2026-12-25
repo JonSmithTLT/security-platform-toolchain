@@ -100,7 +100,7 @@ def test_a_load_that_fails_says_why_on_a_line_of_its_own(pack):
         (pack / "images").mkdir()
         (pack / "images/one.tar.gz").write_bytes(b"x")
         failed = shown(pack, "load")
-        (folder / "docker").write_text("#!/bin/sh\n[ $1 != image ] || echo a warning >&2\n")
+        (folder / "docker").write_text("#!/bin/sh\n[ \"$2\" != load ] || { cat > /dev/null; echo a warning >&2; }\n")
         warned = receive(pack, "load").stderr
     finally:
         os.environ["PATH"] = before
