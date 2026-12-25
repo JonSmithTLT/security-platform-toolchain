@@ -61,7 +61,10 @@ NOTES = "# Notes\n\n`station_report()` prints the last value.\n"
 
 
 def samples(projects, exports, documents):
-    """Write two repositories, a document and an export that belong together. Return the commits of the repository meter."""
+    """Write two repositories, a document and an export that belong together.
+
+    Return the commits of the repository meter: the two of its history, and a very large one that is not checked out.
+    """
     commits = source_sample.history(projects)
     (projects / "original").rename(projects / "meter")
     gauge = projects / "gauge"
@@ -75,7 +78,7 @@ def samples(projects, exports, documents):
     source_sample.git(gauge, "add", "--all")
     source_sample.git(gauge, "commit", "-qm", "gauge")
     (documents / "notes.md").write_text(NOTES, encoding="utf-8")
-    return commits
+    return [*commits, source_sample.large(projects / "meter")]
 
 
 def lines(reply):
@@ -143,6 +146,26 @@ class Asked:
         return f"every one of the {len(offered)} tools with every argument, {self.count} questions: {', '.join(offered)}"
 
 
+async def large(find, commit):
+    """A project with more files and more text than one reader can hold at once. Every line has to be there, in order."""
+    code = [(f"code/part{number:02}.c", 29_007) for number in range(source_sample.LARGE_CODE)]
+    code += [("code/tally.h", 1), ("code/tally.h", 2)]
+    notes = [(f"notes/{number // 1000:02}/{number:05}.txt", 2) for number in range(0, source_sample.LARGE_FILES, 100)]
+    where = {"repository": "meter", "commit": commit, "word": True, "limit": 200}
+    for mode in ("literal", "regex"):
+        found, offset = [], 0
+        while True:
+            rows, note = await find(**where, query="tally" if mode == "literal" else "tal+y", mode=mode, offset=offset)
+            assert rows and "NOT COMPLETE" not in note, note
+            found += [row[:2] for row in rows if not row[2].startswith("#include")]
+            offset += len(rows)
+            if "offset" not in note:
+                break
+        assert found == code + notes, (mode, len(found), found[:5])
+        rows, note = await find(**where, query="tally", mode=mode, path="notes/20")
+        assert [row[:2] for row in rows] == notes[-10:] and note == f"meter at {commit}. 10 lines.", note
+
+
 async def source(client, commits):
     ask = Asked(client)
     listed = await ask("list_repositories")
@@ -176,6 +199,7 @@ async def source(client, commits):
     found, note = await find(**gauge, query="lost|SENSOR")
     assert found == [] and "No line matches." in note and "Use mode regex" in note, note
     assert note.endswith("Files not searched: 1 binary."), note
+    await large(find, commits[2])
 
     async def trace(**arguments):
         return await ask("trace_source", **gauge, **arguments)
