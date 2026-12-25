@@ -530,3 +530,22 @@ def test_a_carried_finding_names_the_database_of_the_job_that_found_it(monkeypat
     assert len(own) == len(carried) == 2
     assert not any("that job's raw/" in finding["message"] for finding in own)
     assert all("that job's raw/boofuzz-results/run-boofuzz.db" in finding["message"] for finding in carried)
+
+
+def test_the_newest_problems_say_what_an_earlier_job_found():
+    first = qpf.FailureGroups("kv", ("no reply",))
+    first.add("no reply", 1, 1, "[get]:[get.key:1]")
+    key = first.export()["groups"][0]["key"]
+    later = qpf.FailureGroups("kv", ("no reply",), [key])
+    later.add("no reply", 2, 2, "[get]:[get.key:2]")
+    later.add("no reply", 3, 3, "[get]:[get.size:2]")
+    assert [(problem["field"], problem["known"]) for problem in later.newest(10)] == [("get.key", True), ("get.size", False)]
+    assert [problem["field"] for problem in later.newest(1)] == ["get.size"]
+
+
+def test_a_problem_without_a_field_is_known_to_the_next_job():
+    first = _groups((1, "odd name", "no reply"), (2, "set:[set.key:0, set.value:0]", "no reply"))
+    known, _ = qpf.merged_known_keys([], first)
+    later = qpf.FailureGroups("kv", ("no reply",), known)
+    later.add("no reply", 9, 9, "odd name")
+    assert known == [first["groups"][0]["key"]] and later.newest(1)[0]["known"] is True
