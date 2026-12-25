@@ -8,14 +8,18 @@ from __future__ import annotations
 import argparse
 import contextlib
 import os
+from dataclasses import dataclass
 from pathlib import Path
 
 from commands import spt_settings
 
 CGROUP = Path("/sys/fs/cgroup")
 PROC = Path("/proc")
-# What to keep free for each decompiler, a process beside Java. Most take under 100 MiB; a very large function takes more.
+# What to keep free for each decompiler, a process beside Java. Most take under 100 MiB. The export itself makes large
+# functions wait for memory, see Ahead in SptVerboseExport.java.
 DECOMPILER_MB = 256
+# Ghidra's own analysis does not, and runs one more than it is told. For the interpreter loop of Python each takes 2.1 GiB.
+ANALYSIS_MB = 2200
 HELP = ("CPU cores to use: a number, half or all. The default is half: half of the machine's cores, or all that the "
         "container may use if it has a limit of its own")
 
@@ -45,20 +49,40 @@ def usable() -> tuple[int, int]:
     return may, max(machine, may)
 
 
-def plan(asked: str, memory_mb: int, heap_mb: int) -> tuple[int, str]:
-    """The number of cores, and a sentence that says it. memory_mb is what the container can use, 0 if not known."""
+@dataclass(frozen=True)
+class Plan:
+    cores: int
+    # The part of them that Ghidra's analysis gets.
+    analysis: int
+    # What the decompilers may take together, or 0 if not known.
+    beside_mb: int
+    machine: int
+    why: str
+
+    def says(self, *, export: bool = True) -> str:
+        """One sentence for the person. export: whether anything but Ghidra's analysis uses the cores."""
+        if not export:
+            why = ", as many as fit in memory beside Java" if self.analysis < self.cores else self.why
+            return f"It uses {self.analysis} of {self.machine} CPU cores (--cores){why}."
+        less = f" Ghidra's analysis gets {self.analysis} of them, because of the memory." if self.analysis < self.cores else ""
+        return f"It uses {self.cores} of {self.machine} CPU cores (--cores){self.why}.{less}"
+
+
+def plan(asked: str, memory_mb: int, heap_mb: int) -> Plan:
+    """memory_mb is what the container can use, 0 if not known."""
     may, machine = usable()
     if asked == "half":
         chosen = may if may < machine else max(1, machine // 2)
     else:
         chosen = may if asked == "all" else int(asked)
-    why = ""
+    why, beside = "", max(DECOMPILER_MB, memory_mb - heap_mb) if memory_mb else 0
     if chosen > may:
         chosen, why = may, ", all that it may use"
-    room = max(1, (memory_mb - heap_mb) // DECOMPILER_MB) if memory_mb else chosen
-    if chosen > room:
-        chosen, why = room, ", as many as fit in memory beside Java"
-    return chosen, f"It uses {chosen} of {machine} CPU cores (--cores){why}."
+    if beside and chosen > beside // DECOMPILER_MB:
+        chosen, why = beside // DECOMPILER_MB, ", as many as fit in memory beside Java"
+    # Whoever gives a number knows the program.
+    careful = beside and asked in ("half", "all")
+    return Plan(chosen, min(chosen, max(1, beside // ANALYSIS_MB - 1)) if careful else chosen, beside, machine, why)
 
 
 def java_options(cores: int) -> str:

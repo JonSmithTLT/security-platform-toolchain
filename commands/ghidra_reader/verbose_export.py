@@ -12,6 +12,7 @@ preparation, the heartbeat, the time limits and the final manifest.
 
 from __future__ import annotations
 
+import ctypes
 import errno
 import fcntl
 import hashlib
@@ -29,6 +30,7 @@ import tempfile
 import time
 from collections import deque
 from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures.process import BrokenProcessPool
 from contextlib import contextmanager, suppress
 from datetime import datetime, timezone
 from functools import partial
@@ -447,7 +449,8 @@ def script_config(*, output: Path, status: Path, kinds, args, deadline_ms: int, 
         "heartbeat_ms": beat_seconds(args) * 1000,
         "part_bytes": args.part_mib * 1024 * 1024,
         "stall_function": args.stall_function or "",
-        "cores": args.used_cores,
+        "cores": args.plan.cores,
+        "decompiler_mb": args.plan.beside_mb,
         "identity": canonical(expected).decode("ascii"),
         "identity_sha256": identity_sha256(expected),
         # Every run with its own options, this one last, so a test option used earlier stays visible.
@@ -766,10 +769,28 @@ _JOINED = {"function": ("memory", "thunk_final_target", "callers")}
 CHUNK_BYTES = 1 << 20
 
 
-def _ignore_stop() -> None:
-    # The export itself ends its helpers. They must not write checkpoints or messages of their own.
-    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+def _start_helper(parent: int) -> None:
+    # Ctrl+C reaches every process of the terminal. The export itself ends its helpers, with SIGTERM.
     signal.signal(signal.SIGINT, signal.SIG_IGN)
+    signal.signal(signal.SIGTERM, signal.SIG_DFL)
+    # Without the export nobody ends them, and they would hold its lock. 1 is PR_SET_PDEATHSIG.
+    with suppress(OSError, AttributeError):
+        ctypes.CDLL(None).prctl(1, signal.SIGKILL, 0, 0, 0)
+    if os.getppid() != parent:
+        os._exit(1)
+
+
+def _helpers(width: int, size: int):
+    """Processes that check records, or None where the export does it alone."""
+    # Starting them for a small export would take longer than its check.
+    if width == 1 or size <= 8 * CHUNK_BYTES:
+        return None
+    try:
+        return ProcessPoolExecutor(width, mp_context=multiprocessing.get_context("fork"),
+                                   initializer=_start_helper, initargs=(os.getpid(),))
+    except (ImportError, NotImplementedError, OSError):
+        # They need /dev/shm, which a container can lack.
+        return None
 
 
 def _check_lines(kind: str, lines: list[bytes]) -> tuple[list[dict], str | None]:
@@ -878,13 +899,14 @@ def finalize(output: Path, *, expected: dict, options: dict, program: dict, beat
         require(checksum.hexdigest() == part["sha256"] and number == part["records"],
                 "INVALID_EXPORT", "a part differs from the checkpoint")
 
-    # Starting helpers for a small export would take longer than its check.
     width = options.get("cores") or 1
-    helpers = (ProcessPoolExecutor(width, mp_context=multiprocessing.get_context("fork"), initializer=_ignore_stop)
-               if width > 1 and sum(part["bytes"] for part in data["parts"]) > 8 * CHUNK_BYTES else None)
+    helpers = _helpers(width, sum(part["bytes"] for part in data["parts"]))
     try:
         for part in data["parts"]:
             check(helpers, part)
+    except BrokenProcessPool:
+        raise ExportError("EXPORT_FAILED", "a process that checks the records was killed, most often because memory ran out; "
+                                           "every record is kept; rerun with --resume and fewer --cores") from None
     finally:
         if helpers is not None:
             helpers.shutdown(wait=False, cancel_futures=True)
@@ -1065,9 +1087,9 @@ def run(args) -> dict:
     kinds = check_options(args)
     if args.heap_mb is None:
         args.heap_mb = local_batch.default_heap_mb()
-    args.used_cores, says = cores.plan(args.cores, local_batch.memory_mb(), args.heap_mb)
+    args.plan = cores.plan(args.cores, local_batch.memory_mb(), args.heap_mb)
     if SCREEN is not None:
-        say(says)
+        say(args.plan.says())
     selection = server_selection(args)
     settings = server_settings() if selection else None
     output = args.output
@@ -1088,7 +1110,7 @@ def run(args) -> dict:
         "analysis": "saved" if selection else "disabled" if args.no_analysis else "enabled",
         "analysis_seconds": None if selection else args.analysis_seconds,
         "heap_mb": args.heap_mb,
-        "cores": args.used_cores,
+        "cores": args.plan.cores,
         "stall_function": args.stall_function,
     }
     scratch_base = local_batch._require_dir(args.scratch_dir, "scratch directory")
@@ -1237,7 +1259,7 @@ def _import_and_analyze(args, target: Path, *, env: dict, root: Path, project: P
                              analyze="false" if args.no_analysis else "true", limit_ms=args.analysis_seconds * 1000,
                              project=project)
     command = [local_batch.ANALYZE_HEADLESS, str(project), PROJECT_NAME, "-import", str(target), "-noanalysis",
-               "-max-cpu", str(args.used_cores), "-scriptPath", str(root / "scripts"),
+               "-max-cpu", str(args.plan.analysis), "-scriptPath", str(root / "scripts"),
                "-postScript", SCRIPT.name, str(config)]
     watch.launch(root / ANALYSIS_STEP)
     watch.beat("analysis")
@@ -1325,7 +1347,7 @@ def _run_locked(args, *, root: Path, target: Path | None, settings, output: Path
     # Ghidra opens a project only for the user who made it. With one fixed name, any user can resume.
     env["JAVA_TOOL_OPTIONS"] += " -Duser.name=reader"
     env["GHIDRA_HEADLESS_MAXMEM"] = f"{args.heap_mb}M"
-    env["GHIDRA_HEADLESS_JAVA_OPTIONS"] = cores.java_options(args.used_cores)
+    env["GHIDRA_HEADLESS_JAVA_OPTIONS"] = cores.java_options(args.plan.cores)
     project = output / PROJECT
 
     if data["state"] == "analysis":
@@ -1375,7 +1397,7 @@ def _run_locked(args, *, root: Path, target: Path | None, settings, output: Path
     # The project of a server program holds only that one, and -process would read a * in its name as a pattern.
     names = [] if settings else [program["name"]]
     command = [local_batch.ANALYZE_HEADLESS, str(project), PROJECT_NAME, "-process", *names,
-               "-noanalysis", "-readOnly", "-max-cpu", str(args.used_cores), "-scriptPath", str(root / "scripts"),
+               "-noanalysis", "-readOnly", "-max-cpu", str(args.plan.analysis), "-scriptPath", str(root / "scripts"),
                *(() if args.no_analysis else ("-postScript", local_batch.FIND_SCRIPT.name, str(output.resolve() / FOUND))),
                "-postScript", SCRIPT.name, str(config)]
     with suppress(FileNotFoundError):

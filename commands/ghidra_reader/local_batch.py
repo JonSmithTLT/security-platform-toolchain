@@ -148,6 +148,8 @@ def _validate_script_args(script_args: list[str]) -> list[str]:
     return script_args
 
 
+RESULTS = ("job-report.json", "tool-result.json", "artifact-manifest.json", "normalized/ghidra-export.json",
+           "reports/ghidra-export-summary.md")
 SCRIPT_ERROR = b"ERROR REPORT SCRIPT ERROR:"
 
 
@@ -397,9 +399,10 @@ def _run_headless(
         safe_script_args = _validate_script_args(list(script_args or []))
 
     heap_mb = heap_mb or default_heap_mb()
-    max_cpu, says = cores.plan(asked_cores, memory_mb(), heap_mb)
+    plan = cores.plan(asked_cores, memory_mb(), heap_mb)
+    max_cpu = plan.analysis
     if verbose_export.SCREEN is not None:
-        verbose_export.say(says)
+        verbose_export.say(plan.says(export=False))
     export_mode = "run-script" if is_run_script else "analyze"
     project_state = "persistent_local_project" if persistent_project else "fresh_headless_analysis"
     effective_job_id = job_id.strip() if job_id is not None else f"ghidra-{export_mode}-{int(time.time())}"
@@ -409,6 +412,10 @@ def _run_headless(
     raw_dir.mkdir(parents=True, exist_ok=True)
     log_path = raw_dir / "analyzeHeadless.log"
     _check_not_symlink(log_path, "log file")
+    # The results of an earlier job in the same output folder. If this one fails, they would look like its results.
+    for name in RESULTS:
+        with suppress(FileNotFoundError):
+            (output_dir / name).unlink()
 
     with tempfile.TemporaryDirectory(prefix="spt-local-batch-", dir=scratch_base) as scratch:
         root = Path(scratch)
@@ -481,7 +488,7 @@ def _run_headless(
         log_path.write_bytes(b"")
         env = _child_env(root)
         env["GHIDRA_HEADLESS_MAXMEM"] = f"{heap_mb}M"
-        env["GHIDRA_HEADLESS_JAVA_OPTIONS"] = cores.java_options(max_cpu)
+        env["GHIDRA_HEADLESS_JAVA_OPTIONS"] = cores.java_options(plan.cores)
         began = time.monotonic()
         watch = verbose_export.Watch(None, run_started=verbose_export.now_text(), started=began, parts=1,
                                      limits={"analysis": None if no_analysis else timeout_seconds})

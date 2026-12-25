@@ -435,12 +435,17 @@ It uses 4 of 8 CPU cores (--cores).
 - **Checking:** the records are checked on all of them. The two files about
   the uses of globals are then made on one core.
 
-The records are the same for any number, and in the same order. You can
-resume with another number. An export of Bash (3,015 functions), without the
+The records are the same for any number, and in the same order. Only a
+function that needs about as long as `--function-timeout` can end in time with
+one number and not with another. You can resume with another number. An export of Bash (3,015 functions), without the
 analysis, took 191 seconds on one core, 115 on two and 85 on four.
 
-Each decompiler is a process beside Java. The number is chosen so that each
-has 256 MiB. A function of many thousand lines can need more.
+Each decompiler is a process beside Java, and most take less than 100 MiB.
+A very large function can take gigabytes: the interpreter loop of Python takes
+2.1 GiB. So in the export, large functions wait until there is memory for
+them. Ghidra's own analysis does not do that. With `half` or `all` it
+therefore gets fewer cores where memory is short, 2200 MiB for each, and the
+first line says how many. A number that you give holds for the analysis too.
 
 ## Memory
 

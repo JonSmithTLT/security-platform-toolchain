@@ -111,6 +111,7 @@ import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentSkipListMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
@@ -119,9 +120,11 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
@@ -620,7 +623,7 @@ public class SptVerboseExport extends HeadlessScript {
                             break outer;
                         }
                         progressIndex = i;
-                        write(kind, ahead.take());
+                        write(kind, ahead.take(i));
                         done.merge(kind, 1L, Long::sum);
                         if (++sinceCheckpoint >= checkpointEvery) {
                             boolean last = i + 1 == list.size();
@@ -745,17 +748,19 @@ public class SptVerboseExport extends HeadlessScript {
 
     /** One worker thread with a decompiler of its own, for one item at a time. */
     final class Lane {
-        DecompInterface decompiler;
+        volatile DecompInterface decompiler;
         ExecutorService worker = newWorker();
         // Progress, read by the heartbeat thread.
         volatile Item item;
         volatile long started;
 
         DecompInterface decompiler() {
-            if (decompiler == null) {
-                decompiler = openDecompiler();
+            DecompInterface open = decompiler;
+            if (open == null) {
+                open = openDecompiler();
+                decompiler = open;
             }
-            return decompiler;
+            return open;
         }
 
         /** The next item gets a new decompiler. The process of this one may hang or be gone. */
@@ -776,7 +781,8 @@ public class SptVerboseExport extends HeadlessScript {
             closeDecompiler();
         }
 
-        Map<String, Object> capture(Item item) throws InterruptedException {
+        /** The record, or null if Java ran out of memory and other lanes were at work. */
+        Map<String, Object> capture(Item item, boolean alone) throws InterruptedException {
             TaskMonitor monitor = new TaskMonitorAdapter(true);
             Stage stage = new Stage(this);
             CountDownLatch finished = new CountDownLatch(1);
@@ -811,6 +817,9 @@ public class SptVerboseExport extends HeadlessScript {
                 if (cause instanceof TimedOut) {
                     closeDecompiler();
                     timedOut(record, stage);
+                } else if (cause instanceof OutOfMemoryError && !alone) {
+                    closeDecompiler();
+                    return null;
                 } else {
                     record.put("status", "error");
                     record.put("stage", stage.name);
@@ -833,7 +842,7 @@ public class SptVerboseExport extends HeadlessScript {
         record.put("limit_seconds", functionMs / 1000.0);
     }
 
-    /** A record as it goes to the file. */
+    /** A record as it goes to the file. It has no bytes if Java's memory ran out while other lanes needed some of it. */
     record Line(byte[] bytes, String status) { }
 
     /**
@@ -844,12 +853,28 @@ public class SptVerboseExport extends HeadlessScript {
         static final int MOST = 5000;
         final long mostBytes = Math.min(512L << 20, Runtime.getRuntime().maxMemory() / 8);
         final AtomicLong waiting = new AtomicLong();
-        final ArrayDeque<Future<Line>> queue = new ArrayDeque<>();
+        final AtomicInteger working = new AtomicInteger();
+        final Semaphore finished = new Semaphore(0);
+        final ArrayDeque<CompletableFuture<Line>> queue = new ArrayDeque<>();
         final BlockingQueue<Lane> free = new LinkedBlockingQueue<>();
         final ExecutorService pool;
         final int width;
         final List<Item> items;
         int next;
+        // The decompilers run beside Java, each in its own process. Together they may take this many MiB.
+        final int most = Math.max(1, Integer.parseInt(config.getProperty("decompiler_mb", "0")));
+        final Semaphore memory = new Semaphore(most, true);
+        static final int KEPT_MB = 256;
+        // The interpreter loop of Python has 57 KiB of code and needs 2.1 GiB.
+        static final int MB_PER_KIB = 40;
+
+        /** What the decompiler may need for this item, on the safe side. A function that needs more than all waits for all. */
+        int decompilerMb(Item item) {
+            if (most == 1 || !(item.target instanceof Function f) || f.isExternal()) {
+                return 0;
+            }
+            return (int) Math.min(most, Math.max(KEPT_MB / 2, f.getBody().getNumAddresses() * MB_PER_KIB / 1024));
+        }
 
         Ahead(List<Item> items, int from, List<Lane> lanes) {
             this.items = items;
@@ -863,42 +888,89 @@ public class SptVerboseExport extends HeadlessScript {
             });
         }
 
-        Line take() throws Exception {
+        /** The record of item `index`, which is the one after the last. */
+        Line take(int index) throws Exception {
             fill();
-            Future<Line> first = queue.remove();
-            while (true) {
+            CompletableFuture<Line> first = queue.remove();
+            while (!first.isDone()) {
+                await();
+                fill();
+            }
+            Line line;
+            try {
+                line = first.get();
+            } catch (ExecutionException failure) {
+                if (failure.getCause() instanceof Exception cause) {
+                    throw cause;
+                }
+                throw (Error) failure.getCause();
+            }
+            waiting.addAndGet(-line.bytes().length);
+            if (line.status().equals("no_memory")) {
+                // It may have been the memory of another item that was missing. Once more, with nothing beside it.
+                while (working.get() > 0) {
+                    await();
+                }
+                Lane lane = free.take();
                 try {
-                    Line line = first.get(200, TimeUnit.MILLISECONDS);
-                    waiting.addAndGet(-line.bytes().length);
-                    return line;
-                } catch (TimeoutException slow) {
-                    fill();
-                } catch (ExecutionException failure) {
-                    if (failure.getCause() instanceof Exception cause) {
-                        throw cause;
-                    }
-                    throw (Error) failure.getCause();
+                    return line(lane.capture(items.get(index), true));
+                } finally {
+                    free.add(lane);
                 }
             }
+            return line;
+        }
+
+        void await() throws InterruptedException {
+            finished.tryAcquire(200, TimeUnit.MILLISECONDS);
+            finished.drainPermits();
         }
 
         void fill() {
-            while (next < items.size()
-                    && (queue.size() < 2 * width || (queue.size() < MOST && waiting.get() < mostBytes))) {
+            while (next < items.size() && (queue.size() < width
+                    || (working.get() < 2 * width && queue.size() < MOST && waiting.get() < mostBytes))) {
                 Item item = items.get(next++);
-                queue.add(pool.submit(() -> {
-                    Lane lane = free.take();
-                    try {
-                        Map<String, Object> record = lane.capture(item);
-                        Line line = new Line((json(record) + "\n").getBytes(StandardCharsets.UTF_8),
-                                String.valueOf(record.get("status")));
-                        waiting.addAndGet(line.bytes().length);
-                        return line;
-                    } finally {
-                        free.add(lane);
-                    }
-                }));
+                CompletableFuture<Line> result = new CompletableFuture<>();
+                queue.add(result);
+                working.incrementAndGet();
+                pool.execute(() -> work(item, result));
             }
+        }
+
+        void work(Item item, CompletableFuture<Line> result) {
+            Lane lane = null;
+            int megabytes = decompilerMb(item);
+            boolean reserved = false;
+            try {
+                memory.acquire(megabytes);
+                reserved = true;
+                lane = free.take();
+                Map<String, Object> record = lane.capture(item, width == 1);
+                Line line = record == null ? new Line(new byte[0], "no_memory") : line(record);
+                waiting.addAndGet(line.bytes().length);
+                result.complete(line);
+            } catch (OutOfMemoryError full) {
+                result.complete(new Line(new byte[0], "no_memory"));
+            } catch (Throwable failure) {
+                result.completeExceptionally(failure);
+            } finally {
+                if (lane != null) {
+                    if (megabytes > KEPT_MB) {
+                        // The process does not give the memory back.
+                        lane.closeDecompiler();
+                    }
+                    free.add(lane);
+                }
+                if (reserved) {
+                    memory.release(megabytes);
+                }
+                working.decrementAndGet();
+                finished.release();
+            }
+        }
+
+        Line line(Map<String, Object> record) {
+            return new Line((json(record) + "\n").getBytes(StandardCharsets.UTF_8), String.valueOf(record.get("status")));
         }
 
         @Override public void close() {

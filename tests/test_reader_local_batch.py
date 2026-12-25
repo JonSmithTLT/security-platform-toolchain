@@ -363,3 +363,14 @@ def test_a_project_that_was_not_saved_matters_only_if_someone_keeps_it(tmp_path,
     with pytest.raises(batch.BatchError, match="could not save the program"):
         local_batch.execute(_make_args(other, project_dir=project))
     assert fake_headless.configs["changes"]["project"] == str(project.resolve())
+
+
+def test_a_failed_job_leaves_no_result_of_an_earlier_one(tmp_path, fake_headless):
+    args = _make_args(tmp_path)
+    result = local_batch.execute(args)
+    results = {name for name in result["output_files"].values() if not name.startswith("raw/")}
+    assert results == set(local_batch.RESULTS)
+    fake_headless.returncode = 1
+    with pytest.raises(batch.BatchError):
+        local_batch.execute(args)
+    assert [name for name in results if (args.output / name).exists()] == []

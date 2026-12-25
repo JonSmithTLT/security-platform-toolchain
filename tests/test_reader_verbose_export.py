@@ -1533,8 +1533,19 @@ def test_the_cores_fit_the_machine_the_container_and_the_memory(
     monkeypatch.setattr(ve.cores, "CGROUP", tmp_path)
     monkeypatch.setattr(ve.cores.os, "cpu_count", lambda: machine)
     monkeypatch.setattr(ve.cores.os, "sched_getaffinity", lambda _: set(range(allowed)))
-    number, text = ve.cores.plan(asked, memory, 4096)
-    assert number == used and text.startswith(f"It uses {used} of {machine} CPU cores (--cores)") and says in text
+    plan = ve.cores.plan(asked, memory, 4096)
+    assert plan.cores == used and plan.says().startswith(f"It uses {used} of {machine} CPU cores (--cores)") and says in plan.says()
+
+
+@pytest.mark.parametrize("asked,memory,analysis", [("all", 8000, 1), ("all", 32000, 11), ("16", 32000, 16), ("all", 0, 32)])
+def test_ghidras_analysis_gets_fewer_cores_where_memory_is_short(tmp_path, monkeypatch, asked, memory, analysis):
+    monkeypatch.setattr(ve.cores, "CGROUP", tmp_path)
+    monkeypatch.setattr(ve.cores.os, "cpu_count", lambda: 32)
+    monkeypatch.setattr(ve.cores.os, "sched_getaffinity", lambda _: set(range(32)))
+    plan = ve.cores.plan(asked, memory, 4096)
+    assert plan.analysis == analysis
+    assert ("because of the memory" in plan.says()) == (plan.analysis < plan.cores)
+    assert plan.says(export=False).startswith(f"It uses {plan.analysis} of 32 ")
 
 
 @pytest.mark.parametrize("text", ["0", "-1", "most", "1.5", ""])
@@ -1579,3 +1590,37 @@ def test_the_check_finds_the_same_with_helpers(env, monkeypatch, break_it):
         except ve.ExportError as exc:
             found.append((exc.code, exc.message))
     assert found[0] == found[1] and isinstance(found[0], tuple) == bool(break_it)
+
+
+def killed_check(kind, lines):
+    os.kill(os.getpid(), signal.SIGKILL)
+
+
+def test_a_killed_helper_ends_the_check_and_says_so(env, monkeypatch):
+    monkeypatch.setattr(ve, "CHUNK_BYTES", 100)
+    real = ve._check_lines
+
+    def late(*_):
+        raise AssertionError("the check hangs")
+
+    monkeypatch.setattr(ve, "_check_lines", killed_check)
+    monkeypatch.setattr(ve.cores, "plan", lambda *_: ve.cores.Plan(3, 3, 0, 3, ""))
+    before = signal.signal(signal.SIGALRM, late)
+    signal.alarm(20)
+    try:
+        with pytest.raises(ve.ExportError, match="fewer --cores"):
+            ve.run(args(env))
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, before)
+    monkeypatch.setattr(ve, "_check_lines", real)
+    assert ve.run(args(env, resume=True))["state"] == "complete"
+
+
+def test_without_helpers_the_export_checks_alone(env, monkeypatch):
+    def refuse(*_, **__):
+        raise OSError("no /dev/shm")
+
+    monkeypatch.setattr(ve, "CHUNK_BYTES", 100)
+    monkeypatch.setattr(ve, "ProcessPoolExecutor", refuse)
+    assert ve._helpers(4, 10_000) is None and ve.run(args(env))["state"] == "complete"
