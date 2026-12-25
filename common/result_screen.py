@@ -45,7 +45,7 @@ class Terminal:
     def start(self):
         try:
             place = sys.stderr.fileno()
-        except (OSError, ValueError):
+        except (OSError, ValueError, AttributeError):  # the last one: there is no stderr
             return
         sys.stderr.flush()
         self.ending = False
@@ -83,6 +83,8 @@ class Terminal:
                     print(left, end="", file=sys.stderr, flush=True)
 
     def write(self, text):
+        if not text:  # print(end="") writes this too, and to the thread it would look like the end
+            return 0
         if self.thread is None:
             return sys.stderr.write(text)
         with self.lock:
@@ -161,17 +163,18 @@ def fit(text, room, gap=0):
 
 def whole_numbers(text, room):
     """The text, shortened if it must be, without a part of a number at its end: that would be a wrong one."""
-    text = cut(text, 4000)
+    text = cut(text[:4 * room + 200], 2000)
     if ui.cells(text) <= room:
         return text
     kept = cut(text, room)[:-1]
-    if re.fullmatch(r"[\d,]+", kept) and text[len(kept)] == " ":
+    if re.fullmatch(r"[\d.,]+", kept) and text[len(kept)] == " ":
         return kept
-    if re.search(r"\d,?$", kept) and re.match(r",?\d", text[len(kept):]):
-        kept = kept.rstrip("0123456789,").rstrip()
+    if re.search(r"\d[.,]?$", kept) and re.match(r"[.,]?\d", text[len(kept):]):
+        kept = kept.rstrip("0123456789.,")
+    kept = kept.rstrip()
     if kept:
         return kept + sign("more")
-    number = re.match(r"[\d,]*", text)[0]
+    number = re.match(r"(\d+([.,]\d+)*)?", text)[0]
     return number if len(number) <= room else ""
 
 

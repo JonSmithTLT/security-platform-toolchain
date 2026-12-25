@@ -281,3 +281,5 @@ def test_a_number_is_whole_or_not_there(made, monkeypatch):
     for room, wanted in ((34, tests), (29, "1,204 passed, 3 failed, 12 s…"), (16, "1,204 passed, 3…"), (5, "1,204"), (4, "")):
         assert result_screen.whole_numbers(tests, room) == wanted
     assert result_screen.whole_numbers("99 of 1,204 files", 10) == "99 of…"
+    assert result_screen.whole_numbers("coverage 71.05 % done", 14) == "coverage…"
+    assert [result_screen.whole_numbers("71.0 % of it", room) for room in range(5)] == ["", "", "", "", "71.0"]

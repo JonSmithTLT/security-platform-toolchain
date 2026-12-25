@@ -453,3 +453,12 @@ with r.SCREEN.lock: r.SCREEN.ending = True; r.SCREEN.change.notify()
 time.sleep(0.3)
 r.out("late"); r.SCREEN.finish(); r.out("after")"""
     assert lines_of(code).stderr == "late\nafter\n"
+
+
+def test_nothing_to_write_is_not_the_end():
+    code = """
+import time
+r.out("a", end=""); time.sleep(0.2); r.SCREEN.write(""); time.sleep(0.2); r.out("b"); time.sleep(0.2)
+print(r.SCREEN.thread.is_alive()); r.SCREEN.finish()"""
+    run = lines_of(code)
+    assert (run.stdout, run.stderr) == ("True\n", "ab\n")
