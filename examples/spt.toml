@@ -165,8 +165,9 @@
 # JVM max heap in MiB, 512-131072 (default half of the container's memory, 2048-31744)
 # heap-mb = 8192   # an example: it has no fixed default
 
-# CPU cores to use: a number, half or all. The default is half: half of the machine's cores, or
-# all that the container may use if it has a limit of its own
+# CPU cores to use. The default is half: half of the machine's cores, or all that the container
+# may use if it has a limit of its own
+# all, half or a number
 # cores = "half"
 
 # Maximum binary size in MiB (1-1024, default 128)

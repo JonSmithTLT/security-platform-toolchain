@@ -49,14 +49,6 @@ def exact_seconds(text: str) -> float:
     return float(seconds(text))
 
 
-def cores(text: str) -> str:
-    """How many CPU cores to use: a number, all, or half. The job works out what these two are on its machine."""
-    text = text.strip()
-    if text in ("all", "half") or (re.fullmatch(r"[0-9]{1,4}", text) and int(text) > 0):
-        return text
-    raise argparse.ArgumentTypeError(f"{text!r} is not a number of cores: write a whole number from 1, all or half")
-
-
 def time_text(value: float) -> str:
     """The shortest text that seconds() reads back as this many whole seconds."""
     rest, parts = int(value), []

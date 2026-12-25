@@ -41,11 +41,6 @@ def show(path):
                     read(str(value))
                 except argparse.ArgumentTypeError as exc:
                     raise spt_settings.SettingsError(f"{path}: [{section}] {option}: {exc}") from exc
-            elif option == "cores":
-                try:
-                    spt_settings.cores(text.strip('"'))
-                except argparse.ArgumentTypeError as exc:
-                    raise spt_settings.SettingsError(f"{path}: [{section}] {option}: {exc}") from exc
             elif isinstance(usual, bool):
                 if not isinstance(value, bool):
                     raise spt_settings.SettingsError(f"{path}: [{section}] {option} must be true or false, not {text}")

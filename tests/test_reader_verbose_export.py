@@ -24,6 +24,7 @@ from types import SimpleNamespace
 import pytest
 from jsonschema import Draft7Validator
 
+from commands import cores as machine_cores
 from commands.ghidra_reader import __main__ as cli
 from commands.ghidra_reader import config as server_config
 from commands.ghidra_reader import build, runtime, verbose_export as ve
@@ -1530,18 +1531,20 @@ def test_a_wait_for_room_is_shown_at_once(tmp_path, monkeypatch, capfd):
 def test_the_cores_fit_the_machine_the_container_and_the_memory(
         tmp_path, monkeypatch, asked, machine, allowed, quota, memory, used, says):
     (tmp_path / "cpu.max").write_text(quota + "\n")
-    monkeypatch.setattr(ve.cores, "CGROUP", tmp_path)
-    monkeypatch.setattr(ve.cores.os, "cpu_count", lambda: machine)
-    monkeypatch.setattr(ve.cores.os, "sched_getaffinity", lambda _: set(range(allowed)))
+    monkeypatch.setattr(machine_cores, "CGROUP", tmp_path)
+    monkeypatch.setattr(machine_cores, "PROC", tmp_path)
+    monkeypatch.setattr(machine_cores.os, "cpu_count", lambda: machine)
+    monkeypatch.setattr(machine_cores.os, "sched_getaffinity", lambda _: set(range(allowed)))
     plan = ve.cores.plan(asked, memory, 4096)
     assert plan.cores == used and plan.says().startswith(f"It uses {used} of {machine} CPU cores (--cores)") and says in plan.says()
 
 
 @pytest.mark.parametrize("asked,memory,analysis", [("all", 8000, 1), ("all", 32000, 11), ("16", 32000, 16), ("all", 0, 32)])
 def test_ghidras_analysis_gets_fewer_cores_where_memory_is_short(tmp_path, monkeypatch, asked, memory, analysis):
-    monkeypatch.setattr(ve.cores, "CGROUP", tmp_path)
-    monkeypatch.setattr(ve.cores.os, "cpu_count", lambda: 32)
-    monkeypatch.setattr(ve.cores.os, "sched_getaffinity", lambda _: set(range(32)))
+    monkeypatch.setattr(machine_cores, "CGROUP", tmp_path)
+    monkeypatch.setattr(machine_cores, "PROC", tmp_path)
+    monkeypatch.setattr(machine_cores.os, "cpu_count", lambda: 32)
+    monkeypatch.setattr(machine_cores.os, "sched_getaffinity", lambda _: set(range(32)))
     plan = ve.cores.plan(asked, memory, 4096)
     assert plan.analysis == analysis
     assert ("because of the memory" in plan.says()) == (plan.analysis < plan.cores)
@@ -1558,10 +1561,11 @@ def test_an_older_limit_of_the_container_counts_too(tmp_path, monkeypatch):
     (tmp_path / "cpu").mkdir()
     (tmp_path / "cpu/cpu.cfs_quota_us").write_text("200000\n")
     (tmp_path / "cpu/cpu.cfs_period_us").write_text("100000\n")
-    monkeypatch.setattr(ve.cores, "CGROUP", tmp_path)
-    assert ve.cores._limit() == 2
+    monkeypatch.setattr(machine_cores, "CGROUP", tmp_path)
+    monkeypatch.setattr(machine_cores, "PROC", tmp_path)
+    assert machine_cores._cpu_limit() == 2
     (tmp_path / "cpu/cpu.cfs_quota_us").write_text("-1\n")
-    assert ve.cores._limit() is None
+    assert machine_cores._cpu_limit() is None
 
 
 @pytest.mark.parametrize("break_it", [None, "json", "schema", "twice"])
