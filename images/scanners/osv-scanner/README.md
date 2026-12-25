@@ -78,7 +78,7 @@ The image gives 20 when:
 - an `OSV_LOCKFILES` entry is missing, unreadable, not a file or outside the
   folder;
 - OSV Scanner skips a folder that it cannot open, such as one whose name is not
-  valid UTF-8. Rename the folder;
+  valid UTF-8. Rename the folder, or skip it or its parent with `OSV_EXCLUDE`;
 - OSV Scanner cannot read a file, fails, or writes no readable report;
 - OSV Scanner's exit code disagrees with its report;
 - `OSV_OFFLINE` asks for online mode;
