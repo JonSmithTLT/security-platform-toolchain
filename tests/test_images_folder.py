@@ -11,8 +11,9 @@ from commands.ghidra_reader import build as ghidra_build
 
 
 ROOT = Path(__file__).resolve().parents[1]
-# The reader is built in two steps, because its base takes long and seldom changes.
-RECIPES = {"ghidra-reader": {"Dockerfile", "Dockerfile.base"}}
+# The reader is built in two steps, because its base takes long and seldom changes. The third recipe puts a
+# user's own Ghidra into the finished image: scripts/replace_ghidra.py.
+RECIPES = {"ghidra-reader": {"Dockerfile", "Dockerfile.base", "Dockerfile.replace"}}
 
 
 def test_every_folder_in_images_is_an_image_with_a_page():

@@ -575,12 +575,24 @@ STOPPING = "\nStopping, and saving the results.\n"
 
 def say_stopping() -> None:
     """For a signal handler, which must not use print(). Set the event of the job first."""
+    board = dashboard  # its own thread can take it away
+    if board is not None:
+        board.stopping()
+        return
     with contextlib.suppress(OSError):
         os.write(2, STOPPING.encode())
 
 
+# The live_screen.LiveProgress that has the terminal now, if one has.
+dashboard: Any = None
+
+
 def say(text: str, stream: Any = None) -> None:
     """Print to stderr, or to this stream. Whoever started the job may have stopped reading: that changes nothing."""
+    board = dashboard
+    if board is not None and stream in (None, sys.stderr):
+        board.tell(text)
+        return
     try:
         print(text, file=stream or sys.stderr, flush=True)
     except (OSError, ValueError):
@@ -589,6 +601,7 @@ def say(text: str, stream: Any = None) -> None:
 
 # A heartbeat of a job that goes on has one of these states. Any other state is how it ended.
 RUNNING_STATES = ("starting", "checking_seeds", "running")
+LIVE_SECONDS = 1.0  # how often a dashboard gets new numbers
 HEADER_EVERY = 20  # lines of a progress table, so that the header stays in sight
 
 
@@ -607,8 +620,10 @@ def changing_text(fields: Sequence[str]) -> str:
 class Progress:
     """Tells the person who waits for a long job that it runs, on stderr: what starts, then a line now and then.
 
-    A campaign prints the lines as a table, with what its engine knows. A replay prints them as words."""
+    A campaign prints the lines as a table, with what its engine knows. A replay prints them as words.
+    live_screen.LiveProgress shows a campaign as a dashboard instead."""
 
+    live = False  # whether it wants numbers more often than the heartbeat files
     WORDS = {"findings_done": ("finding replayed", "findings replayed"), "replay_reproduced": ("came back", "came back")}
     # The columns of a table: the field of the heartbeat, the header, the width, and how the value is shown.
     COUNT = "{:,}".format
@@ -628,6 +643,18 @@ class Progress:
         self.next = 4.5
         self.last = 0.0
         self.rows = 0
+
+    def about(self, title: str, engine: str, *, protocol: bool = False) -> None:
+        """What is fuzzed, and with what. The table does not say it again."""
+
+    def target_gone(self, gone: bool) -> None:
+        """Whether the target accepts no connection. The job says that in words too."""
+
+    def saving(self) -> None:
+        """The fuzzer has ended, and what follows can take a while."""
+
+    def close(self) -> None:
+        """No more lines come."""
 
     def start(self, text: str, planned: float | None = None) -> None:
         self.planned = planned
@@ -667,7 +694,7 @@ class Progress:
         elapsed = float(fields.get("elapsed_seconds") or 0)
         if fields.get("state") == "checking_seeds":
             self.line(elapsed, "checking the inputs of the earlier campaign")
-        elif fields.get("state") != "running" or not elapsed:
+        elif fields.get("state") != "running" or not elapsed or fields.get("saving"):
             return
         elif "findings_done" in fields:
             counts = [(fields[name], words) for name, words in self.WORDS.items() if name in fields]
@@ -683,6 +710,16 @@ class Progress:
             self._row(elapsed, [column for column in self.PROTOCOL if column[0] not in left_out], fields)
 
 
+def campaign_progress(every: float = 0.0) -> Progress:
+    """The dashboard if a person can see one, or else the table. every is for heartbeats that come no more often."""
+    if sys.stderr.isatty():
+        import live_screen  # only here, because it needs a terminal
+
+        if live_screen.usable():
+            return live_screen.LiveProgress(every)
+    return Progress()
+
+
 HEARTBEAT_NAME = "heartbeat.json"  # in the output folder of a job. The Ghidra export has one too
 
 
@@ -690,7 +727,8 @@ class HeartbeatWriter:
     """Best-effort JSONL heartbeat: a failed write is logged once and disables
     further heartbeats instead of aborting the supervised campaign.
 
-    latest, if given, is a file that always holds only the last heartbeat, for a program that watches the job.
+    latest, if given, is a file that always holds only the last heartbeat, for a program that watches the job. Each
+    heartbeat tries again to write it.
     progress, if given, shows the same facts to a person, with or without these files."""
 
     def __init__(
@@ -703,6 +741,14 @@ class HeartbeatWriter:
         self.log_stream = log_stream
         self.progress = progress
         self.error = ""
+        self.latest_failed = False  # the last time
+        self.interval = 0.0
+        self.written_at, self.written_state = 0.0, None  # for a dashboard
+
+    def every(self, interval: float) -> float:
+        """How often a campaign must send a heartbeat, for files that get one after each interval."""
+        self.interval = interval
+        return min(interval, LIVE_SECONDS) if self.progress is not None and self.progress.live else interval
 
     @property
     def active(self) -> bool:
@@ -730,15 +776,25 @@ class HeartbeatWriter:
     def emit(self, **fields: Any) -> None:
         if self.progress is not None:
             self.progress.show(fields)
+            # A dashboard gets more heartbeats than the files.
+            now, state = time.monotonic(), fields.get("state")
+            if self.progress.live and state == self.written_state == "running" and now - self.written_at < self.interval and not fields.get("saving"):
+                return
+            self.written_at, self.written_state = now, state
         payload = {"timestamp": utc_now(), **self.base, **fields, "finished": fields.get("state") not in RUNNING_STATES}
         # A job can have asked for its lines in a file of the same name. That file stays as it was asked for.
         if self.latest is not None and (self.path is None or os.path.realpath(self.path) != os.path.realpath(self.latest)):
             try:
                 write_json_atomic(self.latest, payload)
+                news = f"{HEARTBEAT_NAME} is written again" if self.latest_failed else ""
+                self.latest_failed = False
             except (QAToolError, OSError) as exc:
-                self.latest = None
-                if self.log_stream is not None:
-                    print(f"{HEARTBEAT_NAME} stopped after a failure ({exc})", file=self.log_stream, flush=True)
+                # The next one can work: a disk can be full for a moment, in a campaign of days.
+                news = "" if self.latest_failed else f"{HEARTBEAT_NAME} could not be written ({exc}). The job goes on trying"
+                self.latest_failed = True
+            if news and self.log_stream is not None:
+                with contextlib.suppress(OSError):  # the log can be on the same disk
+                    print(news, file=self.log_stream, flush=True)
         if self.path is None or self.error:
             return
         try:
@@ -1947,6 +2003,7 @@ def run_fuzz_native(
             replay_label = target_label
 
         if progress is not None:
+            progress.about(target_label, engine_name)
             progress.start(
                 f"Fuzzing {target_label} with {engine_name} "
                 + campaign_length_text(timeout_seconds, f"{max_runs:,} runs" if max_runs is not None else "",
@@ -2206,7 +2263,7 @@ def run_fuzz_native(
                 ))
                 inputs_shared.prepare(workers[-1])
 
-            def _lf_numbers(max_bytes: int = 32768) -> tuple[int, dict[str, int | float]]:
+            def _lf_numbers(max_bytes: int = 32768, *, last: bool = False) -> tuple[int, dict[str, int | float]]:
                 """The runs of all processes, and what else they say. Each worker gets its own facts."""
                 for worker in workers:
                     tail = read_tail_text(worker.log, max_bytes=max_bytes).rpartition(fuzz_cores.AGAIN)[2]
@@ -2222,7 +2279,8 @@ def run_fuzz_native(
                 for key in ("edges_found", "corpus_count"):
                     if values := [facts[key] for facts in known if key in facts]:
                         found[key] = max(values)
-                if speed := sum(facts.get("execs_per_second", 0) for facts in known):
+                active = workers if last else [worker for worker in workers if worker.exit_code is None]
+                if (speed := sum(worker.facts.get("execs_per_second", 0) for worker in active)) or not active:
                     found["execs_per_second"] = speed
                 return sum(facts.get("exec_count", 0) for facts in known), found
 
@@ -2319,14 +2377,16 @@ def run_fuzz_native(
                 timeout=seconds_allowed(timeout_seconds),
                 cancel_event=cancel_event,
                 heartbeat=heartbeat.guard(_lf_hb) if heartbeat.active else None,
-                heartbeat_interval=heartbeat_interval,
+                heartbeat_interval=heartbeat.every(heartbeat_interval),
                 grace_seconds=LIBFUZZER_STOP_GRACE_SECONDS,
                 stop_signal=signal.SIGUSR1 if hasattr(signal, "SIGUSR1") else signal.SIGTERM,
                 end_all=_lf_ended,
                 start_again=_lf_again,
             )
             engine_seconds = round(time.monotonic() - engine_started, 3)
-            exec_count, details = _lf_numbers(MAX_STDOUT_BYTES)
+            if progress is not None:
+                progress.saving()
+            exec_count, details = _lf_numbers(MAX_STDOUT_BYTES, last=True)
             for worker in workers:  # one can crash while it is asked to end
                 if worker.log.exists() and (_lf_saved(worker) or (worker.exit_code and _lf_found(worker))):
                     crashes_found.take(worker, _lf_saved(worker))
@@ -2475,7 +2535,8 @@ def run_fuzz_native(
                     # For the target alone, so that afl-fuzz itself keeps the image's libraries.
                     **({"AFL_TARGET_ENV": " ".join(f'{key}="{value}"' for key, value in target_env.items())}
                        if target_env else {}),
-                    "AFL_FUZZER_STATS_UPDATE_INTERVAL": "5",  # seconds. AFL++ waits a minute, and progress reads them
+                    # Seconds. AFL++ waits a minute, and progress reads them.
+                    "AFL_FUZZER_STATS_UPDATE_INTERVAL": "1" if progress is not None and progress.live else "5",
                     **({"AFL_SYNC_TIME": fuzz_cores.SYNC_MINUTES, **job_env} if shares else {}),
                     **({"AFL_AUTORESUME": "1"} if goes_on else {}),
                     **options.checked_env,
@@ -2529,7 +2590,7 @@ def run_fuzz_native(
                     timeout=seconds_allowed(timeout_seconds),
                     cancel_event=cancel_event,
                     heartbeat=heartbeat.guard(_afl_hb) if heartbeat.active else None,
-                    heartbeat_interval=heartbeat_interval,
+                    heartbeat_interval=heartbeat.every(heartbeat_interval),
                     grace_seconds=AFL_STOP_GRACE_SECONDS,
                     main_ready=main_mark.exists,
                     # AFL++'s own AFL_BENCH_UNTIL_CRASH also stops at a crash that an earlier job reported.
@@ -2542,6 +2603,8 @@ def run_fuzz_native(
                 if distinct is not None:
                     distinct.end_watch()
             engine_seconds = round(time.monotonic() - engine_started, 3)
+            if progress is not None:
+                progress.saving()
             for worker in workers:
                 echo_bounded(worker.log, log_stream)
             started_workers = [worker for worker in workers if afl_started_fuzzing(worker.log)]

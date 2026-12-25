@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import resource
@@ -2138,3 +2139,25 @@ def test_the_command_turns_core_dumps_off_for_its_target(tmp_path, hard, expecte
     assert done.returncode == 0, done.stdout + done.stderr
     printed = (tmp_path / "out/results/replay-runner/raw/case-0001.stdout.log").read_text(encoding="utf-8")
     assert printed.startswith(expected + " ") and "disable_coredump=0" in printed
+
+
+def test_the_last_heartbeat_is_written_after_a_failure(tmp_path, monkeypatch):
+    log, latest, real, full = io.StringIO(), tmp_path / "heartbeat.json", qa_tools.write_json_atomic, []
+
+    def write(path, payload):
+        if full:
+            raise OSError(28, "No space left on device")
+        real(path, payload)
+
+    monkeypatch.setattr(qa_tools, "write_json_atomic", write)
+    beats = qa_tools.HeartbeatWriter(None, {}, log, latest=latest)
+    beats.emit(state="running", exec_count=1)
+    full.append(True)
+    beats.emit(state="running", exec_count=2)
+    beats.emit(state="running", exec_count=3)
+    assert json.loads(latest.read_text())["exec_count"] == 1
+    full.clear()
+    beats.emit(state="completed", exec_count=4)
+    beat = json.loads(latest.read_text())
+    assert beat["exec_count"] == 4 and beat["finished"] is True
+    assert log.getvalue().count("could not be written") == 1 and log.getvalue().count("written again") == 1

@@ -1,6 +1,7 @@
 """Runtime identity checks for the installed candidate, with no server connection."""
 
 import importlib.metadata
+import json
 import os
 import platform
 import re
@@ -15,6 +16,7 @@ JDK = Path("/opt/jdk")
 GHIDRA = Path("/opt/ghidra")
 EXTENSION = Path("/opt/reader-extension.jar")
 VERSION = "1.0.0"
+REPLACED = profile.ROOT / profile.REPLACED
 
 
 def build_id():
@@ -39,7 +41,9 @@ def doctor():
     release = profile.properties((JDK / "release").read_bytes())
     app = profile.properties((GHIDRA / "Ghidra/application.properties").read_bytes())
     extension = profile.properties(Path("/opt/extension.properties").read_bytes())
-    major = profile.java_compatibility(config, app, release, extension)
+    replaced = json.loads(REPLACED.read_bytes()) if REPLACED.is_file() else None
+    # A Ghidra that the user put in may differ from the one that the extension was made for. That is a warning then.
+    major = profile.java_compatibility(config, app, release, extension, replaced=replaced is not None)
     profile.require(profile.digest(EXTENSION) == config["mcp"]["jar_sha256"], "extension mismatch")
     for tool in ["java", "javac", "jar"]:
         subprocess.run([str(JDK / "bin" / tool), "--version"], capture_output=True, check=True, timeout=15)
@@ -53,8 +57,9 @@ def doctor():
     return {
         "profile_sha256": profile.profile_id(config),
         "build_sha256": build_id(),
-        "ghidra": app["application.version"], "temurin": release["IMPLEMENTOR_VERSION"],
+        "ghidra": config["ghidra"]["version"], "temurin": release["IMPLEMENTOR_VERSION"],
         "java_major": major, "python": platform.python_version(),
         "mcp": importlib.metadata.version("ghidra-mcp-bridge"), "wheel_count": len(packages),
         "uid": os.getuid(), "gid": os.getgid(),
+        **({"replaced": replaced} if replaced else {}),
     }

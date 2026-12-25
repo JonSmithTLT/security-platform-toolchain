@@ -204,6 +204,8 @@ elif args[0] == "cp":
 elif args[0] == "logs":
     if "--follow" in args and plan.get("no_follow"):
         fail("the connection is gone")
+    while plan.get("said_late") and not (HOME / "say").exists():
+        time.sleep(0.01)
     sys.stderr.write(plan.get("said", ""))
     sys.stderr.flush()
     sys.stdout.write(plan.get("output", "output\n"))
@@ -1447,6 +1449,31 @@ def test_a_job_with_compose(bench):
     assert bench.left() == [] and len([call for call in bench.calls("compose") if "up" in call]) == 4
     used = json.loads((bench.home / "compose-used.json").read_text())["services"]["app"]["labels"]
     assert used["spt.qa-target.role"] == "target"
+
+
+def test_a_dashboard_has_the_numbers_and_the_summary_comes_after_it(bench, monkeypatch, capfd):
+    import live_screen
+
+    monkeypatch.setattr(qa_tools, "campaign_progress", live_screen.LiveProgress)
+    monkeypatch.setattr(live_screen, "in_front", lambda: True)
+    monkeypatch.setattr(live_screen.termios, "tcgetattr", lambda _: (_ for _ in ()).throw(OSError))
+    monkeypatch.setenv("TERM", "xterm")
+    table = "  Time          Cases  Cases/s\n  0:05 of 1:00    480       96\n"
+    bench.save(output="the report\n", said=table + "A line \x1b[2J of the fuzzer\n# The summary\n", said_late=True)
+    beat = {"state": "running", "elapsed_seconds": 5.0, "test_case_count": 480, "failure_count": 0}
+    play = f'''
+beats = HOME.parent / "job/heartbeat.json"
+qa_tools.write_json_atomic(beats, {beat!r})
+time.sleep(1.6)
+qa_tools.write_json_atomic(beats, {({**beat, "state": "completed"})!r})
+(HOME / "say").touch()
+'''
+    assert bench.run(play + GO_ON) == 0, (bench.home / "play.log").read_text()
+    shown = capfd.readouterr().err
+    before, _, rest = shown.partition("\x1b[?1049h")
+    dashboard, _, after = rest.partition("\x1b[?1049l")
+    assert "RUNNING" in dashboard and f"{APP}, port 9000" in dashboard and qa_tools.dashboard is None
+    assert "# The summary" in after and "A line ?[2J of" in after and "0:05 of" not in shown
 
 
 @pytest.fixture
