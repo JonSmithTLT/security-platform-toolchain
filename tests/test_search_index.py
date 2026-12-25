@@ -614,6 +614,75 @@ def test_a_later_revision_with_fewer_kinds_waits_until_you_ask_for_it(tmp_path):
     assert search_index.add(index, only(export(tmp_path / "r5", STATION[1:], revision=5), "string", "function"))["removed"] == 1
 
 
+def analysis(folder, **program):
+    """Change what an export says about Ghidra's analysis."""
+    path = folder / "manifest.json"
+    data = json.loads(path.read_text())
+    data["program"].update(program)
+    path.write_text(json.dumps(data))
+    return folder
+
+
+CUT, NONE = {"analysis_timed_out": True}, {"analyzed": False}
+
+
+@pytest.mark.parametrize("less", [CUT, NONE])
+@pytest.mark.parametrize("order", [("full", "less"), ("less", "full"), ("both",)])
+@pytest.mark.parametrize("created", ["2025-01-01T00:00:00Z", "2027-01-01T00:00:00Z"])
+@pytest.mark.parametrize("revision", [None, 3])
+def test_an_analysis_that_was_cut_short_does_not_take_functions_away(tmp_path, less, order, created, revision):
+    root, index = tmp_path / "exports", tmp_path / "index.sqlite"
+    search_jobs.settle(index)
+    for step in order:
+        if step != "less":
+            analysis(export(root / "full", revision=revision), analyzed=True)
+        if step != "full":
+            analysis(export(root / "less", STATION[1:], revision=revision, created=created), **less)
+        search_jobs.scan(index, root)
+        search_jobs.work(index, root)
+    assert names(index, "0x1f40") == ["readSensorValue"]
+    assert search_index.collections(index)[0]["analysis_timed_out"] is False
+    jobs = {job["source"]: job for job in search_jobs.jobs(index)}
+    assert jobs["full"]["state"] == "done"
+    if order[0] == "less":
+        assert jobs["less"]["state"] == "done"
+    else:
+        code = "EXPORT_OLDER" if created < "2026" else "EXPORT_LESS_ANALYZED"
+        assert (jobs["less"]["state"], jobs["less"]["error"]["code"]) == ("skipped", code)
+
+
+def test_an_export_that_was_cut_short_is_used_where_it_is_the_best(tmp_path):
+    index = tmp_path / "index.sqlite"
+    first = analysis(export(tmp_path / "none", STATION[3:], revision=3, created="2027-01-01T00:00:00Z"), **NONE)
+    search_index.add(index, first)
+    search_index.add(index, analysis(export(tmp_path / "cut", STATION[1:], revision=3), **CUT))
+    assert names(index, "station_report") == ["station_report"] and not names(index, "0x1f40")
+    # A later run that was cut short too, and a later revision, are what the user has now.
+    again = analysis(export(tmp_path / "again", STATION[2:], revision=3, created="2028-01-01T00:00:00Z"), **CUT)
+    assert search_index.add(index, again)["removed"] == 1
+    search_index.add(index, export(tmp_path / "full", revision=3))
+    assert search_index.add(index, analysis(export(tmp_path / "r4", STATION[1:], revision=4), **CUT))["removed"] == 1
+    # More kinds count for more than a whole analysis.
+    other = tmp_path / "other.sqlite"
+    search_index.add(other, only(export(tmp_path / "strings"), "string"))
+    search_index.add(other, analysis(export(tmp_path / "all"), **CUT))
+    assert names(other, "0x1f40") == ["readSensorValue"]
+
+
+def test_a_cut_export_can_still_be_chosen_by_name(tmp_path):
+    root, index = tmp_path / "exports", tmp_path / "index.sqlite"
+    export(root / "full", revision=3)
+    analysis(export(root / "cut", STATION[1:], revision=3, created="2027-01-01T00:00:00Z"), **CUT)
+    search_jobs.scan(index, root)
+    search_jobs.work(index, root)
+    assert [job["source"] for job in search_jobs.jobs(index)][0] == "cut"   # Someone has to know.
+    search_index.remove(index, "lab/Weather/v1/station")
+    assert search_jobs.submit(index, root, "cut")["state"] == "queued"
+    search_jobs.work(index, root)
+    search_jobs.scan(index, root)
+    assert not search_jobs.work(index, root) and not names(index, "0x1f40")
+
+
 def test_a_fuller_export_that_an_earlier_version_skipped_comes_back(tmp_path):
     root, index = tmp_path / "exports", tmp_path / "index.sqlite"
     search_index.add(index, only(export(root / "strings", revision=3, created="2027-01-01T00:00:00Z"), "string"))

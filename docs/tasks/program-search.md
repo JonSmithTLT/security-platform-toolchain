@@ -32,6 +32,8 @@ it, and only the export has the memory, the fields of the globals and the
 | A later revision of the same program on a Ghidra Server | Replaces the program. Only records that differ are written again. |
 | An earlier revision | Skips it. |
 | The same or a later revision with fewer kinds, such as only strings | Skips it with `EXPORT_NARROWER`, which `collection_status` shows, and keeps what it has. To use it anyway, take the program out with `remove`, then import this export by name with `/v1/import`. |
+| The same revision, but Ghidra's analysis was cut short or left out | Skips it with `EXPORT_LESS_ANALYZED` in the same way, if the index holds an export with more of the analysis. |
+| The same revision with the whole analysis, after one that was cut short | Replaces the program, also if that export is the older one. |
 | The same revision with more kinds | Replaces the program, also if that export is the older one. |
 | Only memory | Skips it with `EXPORT_NOTHING`. |
 | A local binary that was built again | Adds another program. Its name ends with the first 12 digits of the binary's SHA-256. |

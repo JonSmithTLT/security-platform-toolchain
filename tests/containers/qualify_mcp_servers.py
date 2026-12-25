@@ -189,6 +189,21 @@ def main():
         hits = asyncio.run(http("/v1/search", {"query": "readSensorValue", "kind": "function"}))["hits"]
         assert (jobs[0]["error"]["code"], hits[0]["name"]) == ("EXPORT_NARROWER", "readSensorValue"), (jobs, hits)
         print("PASS smaller export: refused by name, and the functions are still found")
+        # So must one whose analysis was cut short, with one function less.
+        cut = export_sample.export(work / "cut", [row for row in every_tool.RECORDS if row["name"] != "readSensorValue"],
+                                   created="2027-01-02T00:00:00Z")
+        manifest = json.loads((cut / "manifest.json").read_text())
+        manifest["program"]["analysis_timed_out"] = True
+        (cut / "manifest.json").write_text(json.dumps(manifest))
+        cut.rename(exports / "cut")
+        end = time.monotonic() + 60
+        while "cut" not in (codes := {job["source"]: (job["error"] or {}).get("code") for job in asyncio.run(http("/v1/status", {}))["jobs"]
+                                      if job["state"] == "skipped"}):
+            assert time.monotonic() < end, f"the export that was cut short was not refused: {codes}"
+            time.sleep(1)
+        hits = asyncio.run(http("/v1/search", {"query": "readSensorValue", "kind": "function"}))["hits"]
+        assert (codes["cut"], hits[0]["name"]) == ("EXPORT_LESS_ANALYZED", "readSensorValue"), (codes, hits)
+        print("PASS export cut short: refused by name, and the functions are still found")
     except BaseException:
         subprocess.run([*compose, "logs", "--tail", "40"], check=False)
         raise

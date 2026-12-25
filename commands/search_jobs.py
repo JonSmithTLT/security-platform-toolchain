@@ -30,7 +30,7 @@ PAUSE = 15
 # keep the others waiting.
 ATTEMPTS = 3
 # Skipped for what the export lacks, and not because the index has something later. Someone has to know.
-REFUSED = ("EXPORT_NARROWER", "EXPORT_NOTHING")
+REFUSED = ("EXPORT_NARROWER", "EXPORT_LESS_ANALYZED", "EXPORT_NOTHING")
 RETRY_SECONDS = 300
 VERSION = 2
 TABLE = """CREATE TABLE IF NOT EXISTS job (
@@ -174,13 +174,13 @@ def _indexed(index, column, value):
 
 
 def _fuller(index, details):
-    """Whether an export has more kinds than the index has of the same revision. It can have been skipped before that counted."""
+    """Whether an export has more than the index has of the same revision. It can have been skipped before that counted."""
     try:
         with search_index.opened(index) as db:
             row = db.execute("SELECT revision, details FROM program WHERE name = ?", (details["collection"],)).fetchone()
     except Problem:
         return False
-    return row is not None and row[0] == details["revision"] and set(json.loads(row[1])["records"]) < set(details["records"])
+    return row is not None and row[0] == details["revision"] and search_index.fuller(details, json.loads(row[1]))
 
 
 def job(index, number):
@@ -194,7 +194,7 @@ def jobs(index):
     """The latest jobs, those that still need work or were refused first."""
     with _opened(index) as db:
         return [_shown(row) for row in db.execute(
-            "SELECT * FROM job ORDER BY state IN ('done', 'skipped') AND ifnull(error, '') NOT IN (?, ?), updated DESC, id LIMIT ?",
+            "SELECT * FROM job ORDER BY state IN ('done', 'skipped') AND ifnull(error, '') NOT IN (?, ?, ?), updated DESC, id LIMIT ?",
             (*REFUSED, MAX_JOBS))]
 
 
@@ -212,7 +212,7 @@ def scan(index, root):
             submit(index, root, os.path.relpath(folder, root), again=False)
     # A failure or a refusal of an export that is gone, or that was made again, is of no use to anyone.
     with _opened(index) as db:
-        for number, export in db.execute("SELECT id, source FROM job WHERE (state = 'failed' OR error IN (?, ?)) AND type = 'program'", REFUSED).fetchall():
+        for number, export in db.execute("SELECT id, source FROM job WHERE (state = 'failed' OR error IN (?, ?, ?)) AND type = 'program'", REFUSED).fetchall():
             now = None
             with contextlib.suppress(Exception):
                 now = _describe(root / export)[1]
@@ -280,16 +280,19 @@ def settle(index):
 
 
 def _widest(db, root, first):
-    """Of the waiting exports of the same program, the one with the most kinds of record, or else the first."""
+    """Of the waiting exports of the same program, the one with the most kinds of record, or else the first.
+
+    Of the exports of one revision with the same kinds, one with a whole analysis comes first."""
     rows = db.execute("SELECT id, source, attempts, type FROM job WHERE state IN ('queued', 'running') AND type = 'program' "
                       "AND collection = (SELECT collection FROM job WHERE id = ?) ORDER BY revision DESC, exported DESC, id", first[:1]).fetchall()
 
-    def kinds(row):
+    def worth(row):
         with contextlib.suppress(Exception):   # The import says what is wrong with it.
-            return len(_describe(Path(root) / row[1])[2]["records"])
-        return 0
+            details = _describe(Path(root) / row[1])[2]
+            return len(details["records"]), details["revision"] or 0, search_index.analyzed(details)
+        return 0, 0, 0
 
-    return max(rows, key=kinds) if len(rows) > 1 else first
+    return max(rows, key=worth) if len(rows) > 1 else first
 
 
 def work(index, root, projects=None, documents=None):
