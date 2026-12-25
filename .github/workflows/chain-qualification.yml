@@ -17,6 +17,7 @@ on:
       - commands/file_jobs/**
       - commands/fuzz_package.py
       - commands/native_ci.py
+      - commands/native_screen.py
       - commands/native_tools.py
       - commands/spt_settings.py
       - commands/qa_native.py
@@ -38,6 +39,8 @@ on:
       - commands/replay_command.py
       - common/emit-artifact-manifest.py
       - common/emit-job-report.py
+      - common/result_screen.py
+      - common/terminal_ui.py
       - examples/qa/native/**
       - examples/qa/protocol/**
       - images/native-rocky8/**
