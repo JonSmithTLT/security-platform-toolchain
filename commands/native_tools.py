@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import shutil
 import stat
 import signal
@@ -20,6 +21,7 @@ import time
 import xml.etree.ElementTree as ET
 from collections import deque
 from pathlib import Path
+from typing import NamedTuple
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT / "commands") not in sys.path:
@@ -50,7 +52,17 @@ CLANG_TIDY_COUNT_RE = re.compile(r"\d+ (?:warning|error)s? |Suppressed \d+ |Use 
 
 # With these, cppcheck gives up on a file, or on one way to compile it, and says nothing about the rest. It still exits 0.
 CPPCHECK_GAVE_UP = frozenset({"syntaxError", "unknownMacro", "preprocessorErrorDirective", "internalAstError",
-                              "internalError", "cppcheckError"})
+                              "internalError", "cppcheckError", "cppcheckLimit", "instantiationError"})
+# A compiler of the image can say which macros it sets by itself. These of its options change them.
+COMPILER_FOLDERS = (Path("/usr"), Path("/opt"))
+MACRO_OPTION_RE = re.compile(r"-(?:std=|m|O|ansi$|pthread$|fopenmp$|f(?:no-)?(?:pic|PIC|pie|PIE|exceptions|rtti)$|f(?:un)?signed-char$|ffast-math$|fsanitize=|-target=)")
+GCC, NEWEST_GCC = Path("/usr/bin/gcc"), Path("/opt/rh/gcc-toolset-16/root/usr/bin/gcc")
+COMPILER_LAUNCHERS = frozenset({"env", "ccache", "sccache", "distcc", "icecc", "time", "nice"})
+# The next word belongs to them, and can look like an option of its own.
+OPTIONS_WITH_A_WORD = frozenset({"-o", "-MF", "-MT", "-MQ", "-include-pch", "-mllvm", "-arch", "--param", "-Xlinker",
+                                 "-Xassembler", "-Xpreprocessor", "-T", "-L", "-l", "-z", "-u", "-isysroot", "--sysroot", "-imultilib"})
+PLAIN_MACRO_RE = re.compile(r"#define (\w+)(?: ([\w.+-]*))?")
+CPPCHECK_BAILED_RE = re.compile(r"^Bailing out from checking (.+?) since there was an internal error", re.M)
 CPPCHECK_SEVERITY_MAP = {
     "error": "high",
     "warning": "medium",
@@ -420,14 +432,21 @@ def _join_cppcheck_xml(path: Path, reports: list[Path]) -> None:
 
     trees = [ET.parse(report) for report in reports]
     errors = trees[0].getroot().find("errors")
-    errors[:] = sorted((error for tree in trees for error in tree.getroot().iterfind("./errors/error")), key=place)
+    # Two runs can read the same header.
+    found = {ET.tostring(error).strip(): error for tree in trees for error in tree.getroot().iterfind("./errors/error")}
+    errors[:] = sorted(found.values(), key=place)
     trees[0].write(path, encoding="utf-8", xml_declaration=True)
 
 
-def _gave_up(findings: list[dict]) -> list[dict]:
-    """The places where cppcheck stopped reading, each once. A place in a header counts for the files that include it."""
-    places = {(item.get("location", {}).get("file", ""), item.get("location", {}).get("line_start", 0), item["rule_id"]): None
+def _gave_up(findings: list[dict], said: str, source_root: Path) -> list[dict]:
+    """The places where cppcheck stopped reading, each once. A place in a header counts for the files that include it.
+
+    Of some, it speaks only in what it prints, and not in its report. Those have no line."""
+    places = {(item.get("location", {}).get("file", ""), item.get("location", {}).get("line_start", 0), item["rule_id"])
               for item in findings if item["rule_id"] in CPPCHECK_GAVE_UP}
+    for name in CPPCHECK_BAILED_RE.findall(said):
+        path = Path(name)
+        places.add((str(path.relative_to(source_root.resolve())) if path.is_relative_to(source_root.resolve()) else name, 0, "internalError"))
     return [{"file": file, "line": line, "rule_id": rule} for file, line, rule in sorted(places)]
 
 
@@ -483,16 +502,137 @@ def _is_below(source_root: Path, folder: Path, entry: dict) -> bool:
     return os.path.isfile(path) and Path(path).resolve().is_relative_to(source_root.resolve())
 
 
-def _entries_of(db_dir: Path | None, sources: list[Path]) -> list[dict]:
-    """The entries of a compile database that say how to compile one of the sources, each with its full path."""
-    wanted = {str(path.resolve()) for path in sources}
+def _own_macros(words: tuple[str, ...], language: str, env: dict[str, str]) -> dict[str, str]:
+    """The macros that a compiler sets by itself, such as __linux__. Without them cppcheck skips the code that needs one."""
+    path = Path(shutil.which(words[0]) or GCC).resolve() if "\0" not in words[0] else GCC
+    if not any(path.is_relative_to(folder) for folder in COMPILER_FOLDERS):
+        path = GCC   # Never run a program of the project for this.
+    # The compiler can be one that this image does not have, and its options unknown to the others.
+    for command in ([path, *words[1:]], [NEWEST_GCC, *(word for word in words[1:] if word.startswith("-std="))], [path], [GCC]):
+        with contextlib.suppress(OSError, ValueError, subprocess.TimeoutExpired):
+            found = subprocess.run([*map(str, command), "-dM", "-E", "-x", language, os.devnull], env=env, text=True, errors="replace",
+                                   stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=60, check=False)
+            # A type in words, or a text, decides no #if.
+            macros = {match[1]: match[2] or "" for match in map(PLAIN_MACRO_RE.fullmatch, found.stdout.splitlines()) if match}
+            if found.returncode == 0 and macros:
+                return macros
+    return {}
+
+
+def _words(entry: dict) -> list[str]:
+    """The words of a compile command from the compiler on, with those of its response files. None left: not readable."""
+    words, command = entry.get("arguments"), entry.get("command")
+    if not (isinstance(words, list) and words):
+        try:
+            words = shlex.split(command) if isinstance(command, str) else []
+        except ValueError:
+            return []
+    if not all(isinstance(word, str) for word in words):
+        return []
+    while words and (os.path.basename(words[0]) in COMPILER_LAUNCHERS or re.match(r"\w+=", words[0])):
+        words = words[1:]
     found = []
+    for word in words:
+        if word.startswith("@"):
+            with contextlib.suppress(OSError, ValueError):
+                found += shlex.split(Path(entry["directory"], word[1:]).read_text(encoding="utf-8"))
+                continue
+        if word != "-Xclang":   # Only says that the next word is for a part of Clang.
+            found.append(word)
+    return found
+
+
+class _Flags(NamedTuple):
+    """What cppcheck needs from a compile command."""
+
+    decide: list[str]   # the compiler, and the options that change its own macros
+    language: str
+    macros: dict[str, str | None]   # None: undefined
+    folders: list[str]   # for headers
+    forced: list[str]   # files that the compiler reads first
+
+
+def _flags(entry: dict) -> _Flags | None:
+    """Read the compile command of an entry, whose directory is a full path. None: it has none that can be read."""
+    words = _words(entry)
+    if not words:
+        return None
+    language = "c" if entry["file"].endswith(".c") else "c++"
+    decide, macros, folders, forced = words[:1], {}, [], []
+    rest = iter(words[1:])
+    for word in rest:
+        if word == "-target":
+            decide.append(f"--target={next(rest, '')}")
+            continue
+        if word in OPTIONS_WITH_A_WORD:
+            next(rest, "")
+            continue
+        for option in ("-isystem", "-idirafter", "-iquote", "-include", "-imacros", "-I", "-D", "-U", "-x"):
+            if word.startswith(option):
+                value = word[len(option):] or next(rest, "")
+                name, equals, text = value.partition("=")
+                name = "".join(name.split())   # MAX(a, b)
+                if option == "-x":
+                    language = value if value in ("c", "c++") else language
+                elif option in ("-D", "-U"):
+                    macros.pop(name, None)
+                    macros[name] = None if option == "-U" else text if equals else "1"
+                elif option in ("-include", "-imacros"):
+                    forced.append(value)
+                else:
+                    folders.append(os.path.normpath(os.path.join(entry["directory"], value)))
+                break
+        else:
+            if MACRO_OPTION_RE.match(word):
+                decide.append(word)
+    # Like the compiler, look for these in the folder where it runs, and then in those for headers.
+    places = [[path for folder in (entry["directory"], *folders) if os.path.isfile(path := os.path.join(folder, name))] for name in forced]
+    return _Flags(decide, language, macros, folders, [os.path.normpath(found[0]) for found in places if found])
+
+
+def _cppcheck_runs(db_dir: Path | None, sources: list[Path], scratch: Path, env: dict[str, str]):
+    """Return the runs of cppcheck, each with its files, its number of steps and its options, and the files without flags.
+
+    cppcheck 2.4 knows only -I, -D, -U and -std in a compile database, and reads quotes in its own way. So each command
+    is written again. A file that the compiler includes by itself is an option for a whole run."""
+    wanted = {str(path.resolve()): path for path in sources}
+    groups: dict[tuple[str, ...], list[dict]] = {}
+    known: dict[tuple, dict[str, str]] = {}
+    named = set()
     for entry in db_dir and _read_compile_commands(db_dir / "compile_commands.json") or []:
         folder = os.path.join(db_dir.resolve(), str(entry.get("directory", "")))
+        if "\0" in folder + entry["file"]:
+            continue
         path = os.path.realpath(os.path.join(folder, entry["file"]))
-        if path in wanted and (entry.get("command") or entry.get("arguments")):
-            found.append({**entry, "directory": folder, "file": path})
-    return found
+        # JSON cannot hold a name that is not UTF-8, which is not printable for Python. The list of files can.
+        if path not in wanted or not (flags := _flags({**entry, "directory": folder})):
+            continue
+        decide, language, macros, folders, forced = flags
+        key = (*decide, language)
+        if key not in known:
+            known[key] = _own_macros(tuple(decide), language, env)
+        command = ["cc", *(word for word in decide if word.startswith("-std="))]
+        for name, value in {**{name: value for name, value in known[key].items() if name not in macros}, **macros}.items():
+            escaped = (value or "").replace("\\", "\\\\").replace('"', '\\"')
+            command.append(f"-U{name}" if value is None else f'-D{name}="{escaped}"' if escaped else f"-D{name}=")
+        command += [f'-I"{include}"' for include in folders]
+        entry = {"directory": folder, "file": path, "command": " ".join([*command, "-c", "file"])}
+        if not all(text.isprintable() for text in (*entry.values(), *forced)):
+            continue
+        groups.setdefault(tuple(forced), []).append(entry)
+        named.add(path)
+    runs = []
+    for number, (forced, entries) in enumerate(groups.items()):
+        database = scratch / f"database-{number}" / "compile_commands.json"
+        database.parent.mkdir()
+        database.write_text(json.dumps(entries), encoding="utf-8")
+        runs.append(({entry["file"] for entry in entries}, len(entries), [f"--project={database}", *(f"--include={path}" for path in forced)]))
+    without = [path for path in wanted if path not in named]
+    if without:
+        file_list = scratch / "sources.txt"
+        file_list.write_bytes(b"".join(os.fsencode(path) + b"\n" for path in without))
+        runs.append((set(without), len(without), [f"--file-list={file_list}"]))
+    return runs, without
 
 
 def _compile_folders(db_dir: Path) -> dict[str, set[str]]:
@@ -500,6 +640,8 @@ def _compile_folders(db_dir: Path) -> dict[str, set[str]]:
     folders: dict[str, set[str]] = {}
     for entry in _read_compile_commands(db_dir / "compile_commands.json") or []:
         folder = os.path.join(db_dir, str(entry.get("directory", "")))
+        if "\0" in folder + entry["file"]:
+            continue
         folders.setdefault(os.path.realpath(os.path.join(folder, entry["file"])), set()).add(folder)
     return folders
 
@@ -563,7 +705,7 @@ def run_source_analysis(
     db_dir, compile_commands = _find_compile_commands(source_root, compile_db_dir)
     late: list[str] = []
     stopped = False
-    cppcheck_files = clang_tidy_files = without_flags = 0
+    cppcheck_files = clang_tidy_files = 0
     with tempfile.TemporaryDirectory(prefix="spt-analysis-") as scratch:
         env = _clean_env(Path(scratch))
         cpp_exit: int | None = 0
@@ -574,23 +716,19 @@ def run_source_analysis(
                 steps.begin("There are no source files to check.")
             cppcheck_xml.write_text('<?xml version="1.0" encoding="UTF-8"?>\n<results version="2"><errors/></results>\n', encoding="utf-8")
         # With the flags that the project compiles a file with, cppcheck knows its headers and macros. For a file that
-        # the database does not name it has to guess them, so those come in a run of their own.
-        entries = _entries_of(db_dir, sources)
-        named = {entry["file"] for entry in entries}
-        rest = [path for path in sources if str(path.resolve()) not in named]
-        without_flags = len(rest)
-        database, file_list = Path(scratch) / "compile_commands.json", Path(scratch) / "sources.txt"
-        database.write_text(json.dumps(entries), encoding="utf-8", errors="surrogateescape")
-        file_list.write_bytes(b"".join(os.fsencode(path.resolve()) + b"\n" for path in rest))
+        # the database does not name it has to guess them.
+        runs, without = _cppcheck_runs(db_dir, sources, Path(scratch), env)
         until = time.monotonic() + timeout
         reports: list[Path] = []
-        for count, given, what in ((len(named), f"--project={database}", ""),
-                                   (len(rest), f"--file-list={file_list}", ", without compile flags")):
-            if not count or cpp_exit != 0:
-                continue
+        finished: set[str] = set()
+        said = ""
+        for files, count, given in runs:
+            if cpp_exit != 0:
+                break
+            what = ", without compile flags" if given[0].startswith("--file-list") else ""
             report, cppcheck_txt = (Path(scratch) / f"cppcheck-{len(reports)}.{suffix}" for suffix in ("xml", "txt"))
             if steps is not None:
-                steps.begin(f"Checking {count:,} source files with cppcheck{what}.", cppcheck_txt)
+                steps.begin(f"Checking {len(files):,} source {'file' if len(files) == 1 else 'files'} with cppcheck{what}.", cppcheck_txt)
             # Without a folder for its notes, cppcheck leaves out what it finds across files when it runs several jobs.
             notes = Path(tempfile.mkdtemp(dir=scratch))
             cpp_exit = None
@@ -605,7 +743,7 @@ def run_source_analysis(
                             "--suppress=missingIncludeSystem",
                             f"--cppcheck-build-dir={notes}",
                             f"-j{jobs}",
-                            given,
+                            *given,
                             f"--output-file={report}",
                         ],
                         cwd=source_root,
@@ -618,8 +756,14 @@ def run_source_analysis(
                 except (subprocess.TimeoutExpired, Stopped) as end:
                     stopped = isinstance(end, Stopped)
             cpp_text = cppcheck_txt.read_text(encoding="utf-8", errors="replace")
-            log.write(cpp_text)
-            cppcheck_files += count if cpp_exit == 0 else min(count, _cppcheck_files_done(cpp_text))
+            # It repeats all macros of each file, which are hundreds.
+            log.write(re.sub(r"^(Checking .+?): \w.*\.\.\.$", r"\1 with its macros ...", cpp_text, flags=re.M))
+            said += cpp_text
+            if cpp_exit == 0:
+                finished |= files
+                cppcheck_files = len(finished)
+            else:   # A file that is compiled twice counts twice in what cppcheck says.
+                cppcheck_files += max(0, _cppcheck_files_done(cpp_text) - (count - len(files)))
             cppcheck_status = ("ran" if cpp_exit == 0 else f"exit_{cpp_exit}" if cpp_exit is not None else
                                "stopped" if stopped else "timeout")
             if cpp_exit != 0:
@@ -632,7 +776,7 @@ def run_source_analysis(
             late.append(f"cppcheck after {cppcheck_files:,} of {len(sources):,} files")
             print("cppcheck was stopped" if stopped else "cppcheck reached --analysis-timeout", file=log, flush=True)
         findings = parse_cppcheck_xml(cppcheck_xml, source_root)
-        gave_up = _gave_up(findings)
+        gave_up = _gave_up(findings, said, source_root)
 
         clang_tidy_status = f"skipped_{compile_commands}_compile_commands"
         reason = {
@@ -736,7 +880,7 @@ def run_source_analysis(
         "cppcheck_exit_code": cpp_exit,
         "cppcheck_files": cppcheck_files,
         "cppcheck_findings": len(findings),
-        "cppcheck_files_without_flags": without_flags,
+        "cppcheck_files_without_flags": len(without),
         "cppcheck_not_in_full": gave_up,
         "compile_commands": compile_commands,
         "clang_tidy": clang_tidy_status,
@@ -744,7 +888,9 @@ def run_source_analysis(
         "clang_tidy_files": clang_tidy_files,
         "clang_tidy_diagnostics": clang_tidy_count,
     }
-    (raw_dir / "analysis-summary.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
+    names = [os.path.relpath(path, source_root.resolve()) for path in without]
+    (raw_dir / "analysis-summary.json").write_text(
+        json.dumps({**summary, "cppcheck_names_without_flags": names}, indent=2) + "\n", encoding="utf-8")
 
     missing = f"{reason}; pass --allow-missing-compile-commands for cppcheck-only analysis"
     if late:

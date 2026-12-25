@@ -153,6 +153,11 @@ def _fake_tools(monkeypatch, fake_run):
     monkeypatch.setattr(native_tools, "run_side_by_side", side_by_side)
 
 
+def _made(folder):
+    folder.mkdir()
+    return folder
+
+
 def _project(folder, count):
     folder.mkdir()
     for number in range(1, count + 1):
@@ -181,7 +186,8 @@ def test_the_time_limit_keeps_what_the_tools_found(tmp_path, monkeypatch, slow_a
     assert [item["location"]["file"] for item in findings] == [f"f{number}.c" for number in range(1, cppcheck[3] + 1)]
     assert ("cppcheck after 2 of 5 files" in str(caught.value)) == (cppcheck[0] == "timeout")
     assert (f"clang-tidy after {clang_tidy[2]} of 5 files" in str(caught.value)) == (clang_tidy[0] == "timeout")
-    assert json.loads((tmp_path / "raw/analysis-summary.json").read_text()) == summary
+    assert json.loads((tmp_path / "raw/analysis-summary.json").read_text()) == {
+        **summary, "cppcheck_names_without_flags": ["f2.c", "f3.c", "f4.c", "f5.c"]}
     # A problem in a header is there once, with its note, and not again for each file that includes it.
     text = (tmp_path / "raw/clang-tidy.txt").read_text()
     once = 1 if clang_tidy[2] else 0
@@ -276,6 +282,56 @@ with open(given["--output-file"], "w") as xml:
     (project / "own.c").unlink()
     summary, _ = native_tools.run_source_analysis(project, None, tmp_path / "raw2", io.StringIO())
     assert (summary["cppcheck_not_in_full"], summary["completeness"], native_tools.not_in_full(summary)) == ([], "complete", "")
+
+
+def test_a_compile_command_is_written_so_that_cppcheck_reads_it(tmp_path, monkeypatch):
+    """cppcheck 2.4 knows only -I, -D and -U, and stops at a macro in the quotes of a shell. qualify_native.py runs it."""
+    monkeypatch.setattr(native_tools, "_own_macros", lambda words, language, env: {"__linux__": "1", "OWN": "1", language: "", "OFF": "1"})
+    for name in ("a.c", "b.cpp", "c.c", "gone.c", "caf\u00e9.c", os.fsdecode(b"bad\xff.c")):
+        (tmp_path / name).write_text("int a;\n")
+    sources = sorted(path for path in tmp_path.iterdir() if path.name != "gone.c")
+    (_made(tmp_path / "inc") / "forced.h").write_text("")
+    (tmp_path / "flags").write_text("-DFROM_FILE")
+    (tmp_path / "compile_commands.json").write_text(json.dumps([
+        {"directory": "/x", "file": str(tmp_path / "a.c"),
+         "command": f"env LANG=C ccache /usr/bin/cc @{tmp_path}/flags -DV='\"1 0\"' -D N=2 -UOFF -DOWN=3 -I 'a b' -isystem /sys -iquote/q -std=c99 --target=x -DE= -o a.o -c a.c"},
+        {"directory": ".", "file": "b.cpp", "arguments": ["c++", "-DV=\"1 0\"", "-I/a b", "-Iinc", "-include", "forced.h", "-include", "gone.h", "-Xclang", "-include-pch",
+                                                           "-Xclang", "a.pch", "-mllvm", "-Ino", "-DMAX(a, b)=a", "b.cpp"]},
+        {"directory": ".", "file": "c.c", "command": "cc -DBROKEN='"}, {"directory": ".", "file": "c.c"},
+        {"directory": ".", "file": "c.c", "command": 5}, {"directory": ".", "file": "c.c", "arguments": [1]},
+        {"directory": ".", "file": "c\0.c", "command": "cc"},
+        {"directory": ".", "file": "caf\u00e9.c", "command": "cc"},
+        {"directory": ".", "file": os.fsdecode(b"bad\xff.c"), "command": "cc"}]))
+    runs, without = native_tools._cppcheck_runs(tmp_path, sources, _made(tmp_path / "scratch"), {})
+    read = lambda run: json.loads(Path(run[2][0].partition("=")[2]).read_text())   # noqa: E731
+    first, accent = read(runs[0])
+    assert first["command"] == ('cc -std=c99 -D__linux__="1" -Dc= -DFROM_FILE="1" -DV="\\"1 0\\"" -DN="2" -UOFF -DOWN="3" -DE= '
+                                '-I"/x/a b" -I"/sys" -I"/q" -c file')
+    assert Path(accent["file"]).name == "caf\u00e9.c" and runs[1][2][1:] == [f"--include={tmp_path}/inc/forced.h"]
+    assert '-DV="\\"1 0\\""' in read(runs[1])[0]["command"] and read(runs[1])[0]["command"].endswith(f'-DMAX(a,b)="a" -I"/a b" -I"{tmp_path}/inc" -c file')
+    assert sorted(Path(path).name for path in without) == [os.fsdecode(b"bad\xff.c"), "c.c"]
+    assert (tmp_path / "scratch/sources.txt").read_bytes().count(b"\n") == 2 and len(runs) == 3
+
+
+def test_the_macros_of_a_compiler_that_is_not_here_come_from_another(tmp_path):
+    env = dict(os.environ)
+    for words in (("/gone/g++", "-mcpu=cortex-m4"), ("gcc", "-std=c++99999")):
+        assert "__linux__" in native_tools._own_macros(words, "c++", env)
+
+
+def test_a_file_that_cppcheck_only_says_it_left_is_named_too(tmp_path):
+    said = f"Checking {tmp_path}/a b.c ...\nBailing out from checking {tmp_path}/a b.c since there was an internal error: bad macro\n"
+    assert native_tools._gave_up([], said, tmp_path) == [{"file": "a b.c", "line": 0, "rule_id": "internalError"}]
+
+
+def test_no_program_of_the_project_runs_to_learn_its_macros(tmp_path, monkeypatch):
+    compiler = tmp_path / "cc"
+    compiler.write_text(f"#!/bin/sh\ntouch {tmp_path}/ran\n")
+    compiler.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path}:{os.environ['PATH']}")
+    for name in ("cc", str(compiler)):
+        native_tools._own_macros((name,), "c", dict(os.environ))
+    assert not (tmp_path / "ran").exists()
 
 
 def test_files_are_checked_side_by_side_and_reported_in_order(tmp_path, monkeypatch):
@@ -580,7 +636,7 @@ def test_run_source_analysis_runs_clang_tidy_and_skips_build_dir(tmp_path, monke
         if cmd[0] == "cppcheck":
             listed = json.loads(Path(next(a for a in cmd if a.startswith("--project=")).split("=", 1)[1]).read_text())
             assert [entry["file"] for entry in listed] == [str((src_root / "app.c").resolve())]
-            assert "-DA=1" in listed[0]["command"] and not any(a.startswith("--file-list=") for a in cmd)
+            assert '-DA="1"' in listed[0]["command"] and not any(a.startswith("--file-list=") for a in cmd)
             out_arg = next(a for a in cmd if a.startswith("--output-file="))
             Path(out_arg.split("=", 1)[1]).write_text(
                 '<?xml version="1.0"?><results version="2"><errors/></results>',

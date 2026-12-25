@@ -43,7 +43,7 @@ python3.11 tests/containers/qualify_native_build.py --engine "$engine" --skip-pr
 ```
 
 The last command checks [build mode](native-build.md). From `qualify_native.py`,
-expect forty cases to pass with a read-only source directory (mode 0555).
+expect forty-one cases to pass with a read-only source directory (mode 0555).
 The first two cases compile both C and C++ and execute
 the arithmetic and instrumentation checks. The second case also checks
 that both GCC sanitizer libraries are loaded into the running program.
@@ -374,12 +374,14 @@ presets, run [its checks](#check-the-image).
 - Ctrl+C or `docker stop -t 60` ends a job of any kind early, with all that it
   started. It exits 130 or 143, and
   its message says so. A stopped analysis keeps what it found, as at the limit.
-- `cppcheck` reads each file with its flags from `compile_commands.json`, and so
-  only the code that this build compiles. For a file that is not in there it
-  guesses the headers and macros and finds less. `cppcheck_files_without_flags`
-  counts those.
-- Where `cppcheck` cannot read the code, it leaves out the rest of the file and
-  still ends well. The message of the job names these files,
+- `cppcheck` reads each file with its headers and macros from
+  `compile_commands.json`, and so only the code that this build compiles. To
+  check code under another `#ifdef`, analyze a build that sets it. For a file
+  that is not in there it guesses, finds less, and can skip a whole file with
+  an `#error` without a word. `cppcheck_files_without_flags` counts those files, and
+  `raw/analysis-summary.json` names them.
+- Where `cppcheck` says that it cannot read the code, it leaves out the rest of
+  the file and still ends well. The message of the job names these files,
   `cppcheck_not_in_full` lists each place, and `completeness` is `partial`. The
   job still exits 0. The usual reason is a macro from a header that it did not
   find: add the file to the build, or to `compile_commands.json`.

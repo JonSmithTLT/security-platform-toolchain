@@ -157,16 +157,21 @@ def test_the_project_sets_its_own_number_of_build_jobs(tmp_path):
     """In the file itself, through inherits, or in a file that it includes. The first parent with a number wins."""
     (tmp_path / "cmake").mkdir()
     (tmp_path / "cmake/more.json").write_text(json.dumps({"buildPresets": [{"name": "far", "jobs": 7}]}))
-    (tmp_path / "CMakePresets.json").write_text(json.dumps({"include": ["cmake/more.json"], "buildPresets": [
+    (tmp_path / "CMakePresets.json").write_text("// CMake reads /* comments\n/* and */" + json.dumps({"note": "a // b", "include": ["cmake/more.json"], "buildPresets": [
         {"name": "own", "jobs": 12, "inherits": "far"}, {"name": "child", "inherits": ["plain", "own", "far"]},
         {"name": "plain", "configurePreset": "x"}, {"name": "outside", "inherits": "far"}, {"name": "serial", "jobs": 1}]}))
     (tmp_path / "CMakeUserPresets.json").write_text(json.dumps({"buildPresets": [{"name": "mine", "inherits": "own"}]}))
     found = {name: runner.preset_jobs(tmp_path, name) for name in ("own", "child", "plain", "outside", "serial", "mine", "gone")}
+    (tmp_path / "CMakeUserPresets.json").write_bytes(b'{"buildPresets": [{"name": "odd", "jobs": -3, "displayName": "\xe9\t"}]}')
+    assert runner.preset_jobs(tmp_path, "odd") is None
+    (tmp_path / "CMakeUserPresets.json").write_text('{"buildPresets": [3]}')
+    with pytest.raises(runner.PresetsUnreadable):
+        runner.preset_jobs(tmp_path, "own")
     assert found == {"own": 12, "child": 12, "plain": None, "outside": 7, "serial": 1, "mine": 12, "gone": None}
 
 
 @pytest.mark.parametrize("options, preset, expected, jobs", [
-    ([], {}, ["--parallel", "5"], 5), ([], {"jobs": 12}, [], 12), (["--cores", "3"], {"jobs": 12}, ["--parallel", "3"], 3),
+    ([], {}, ["--parallel", "5"], 5), ([], {"jobs": 12}, ["--parallel", "12"], 12), (["--cores", "3"], {"jobs": 12}, ["--parallel", "3"], 3),
 ])
 def test_the_build_uses_the_cores_unless_the_preset_says_otherwise(project, monkeypatch, options, preset, expected, jobs):
     (runner.WORKSPACE / "CMakePresets.json").write_text(json.dumps({"buildPresets": [{"name": "debug", **preset}]}))

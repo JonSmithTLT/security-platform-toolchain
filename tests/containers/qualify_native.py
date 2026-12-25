@@ -208,8 +208,10 @@ foreach(step 1 2 3)
   list(APPEND steps step${step})
 endforeach()
 add_custom_target(meet ALL DEPENDS ${steps})
+include_directories(SYSTEM "mark s")
 add_executable(known known.c)
-target_include_directories(known PRIVATE marks)
+add_executable(own own.c)
+target_compile_definitions(known PRIVATE "TEXT=\\"a b\\"")
 enable_testing()
 add_test(NAME known COMMAND known)
 """,
@@ -221,7 +223,10 @@ done
 echo "the other steps did not start"
 exit 1
 """,
-    "marks/mark.h": "#define MARK(a, b)\n",
+    "mark s/mark.h": "#define MARK(a, b)\n",
+    # The compiler itself sets __linux__.
+    "own.c": "int main(int argc, char **argv) {\n    (void)argv;\n#ifdef __linux__\n    if (argc > 9) { int z = 0; return argc / z; }\n"
+             "#endif\n    return 0;\n}\n",
     **{name: f"#include <mark.h>\nstatic int MARK(2, 3)\n{function}(int a);\nstatic int MARK(2, 3)\n{function}(int a) {{ int *p = 0; if (a > 9) return *p; return 0; }}\n"
              f"int main(int argc, char **argv) {{ (void)argv; return {function}(argc); }}\n"
        for name, function in (("known.c", "known"), ("other.c", "other"))},
@@ -457,7 +462,7 @@ def qualify(engine, image, source, output):
         elif name == "analysis-compile-flags":
             result = json.loads((out / "results/native-ci/tool-result.json").read_bytes())
             found = [(item["rule_id"], item["location"]["file"]) for item in result["findings"] if item["severity"] in ("high", "medium")]
-            require(("nullPointer", "known.c") in found or ("nullPointerRedundantCheck", "known.c") in found,
+            require(("nullPointer", "known.c") in found and ("zerodiv", "own.c") in found,
                     f"cppcheck reads a file with the flags of the build: {found}")
             stopped = report["analysis"]["cppcheck_not_in_full"]
             require([item["file"] for item in stopped] == ["other.c"] and report["completeness"] == "partial",
@@ -613,7 +618,7 @@ def qualify(engine, image, source, output):
 
     verify_planted_bugs(command, image, output)
 
-    print("All forty Native qualification cases passed.")
+    print("All forty-one Native qualification cases passed.")
 
 
 def main():

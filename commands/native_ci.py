@@ -4,6 +4,7 @@ import argparse
 import json
 import os
 import platform
+import re
 import shutil
 import signal
 import subprocess
@@ -58,18 +59,24 @@ def add_cores(parser, what):
     )
 
 
+class PresetsUnreadable(Exception):
+    """CMake accepts the presets, and this program cannot read them."""
+
+
 def preset_jobs(folder, name):
     """Return the number of jobs that a build preset sets, itself or through a preset that it inherits, or None.
 
-    It is read here because CMake lets a number from the environment win over the preset. The configure step has
-    already told CMake to check these files."""
+    It is read here because CMake lets a number from the environment win over the preset. CMake has checked the files in
+    the configure step, and it also reads comments in them."""
     presets, seen = {}, set()
 
     def read(path):
         if path in seen or not path.is_file():
             return
         seen.add(path)
-        data = json.loads(path.read_text(encoding="utf-8-sig"))
+        text = path.read_text(encoding="utf-8-sig", errors="replace")
+        data = json.loads(re.sub(r'("(?:[^"\\]|\\.)*")|//[^\n]*|/\*.*?\*/', lambda match: match[1] or " ", text, flags=re.DOTALL),
+                          strict=False)
         for preset in data.get("buildPresets", []):
             presets[preset["name"]] = preset
         for more in data.get("include", []):
@@ -78,17 +85,20 @@ def preset_jobs(folder, name):
 
     def jobs(name, below=()):
         preset = presets.get(name, {})
-        if "jobs" in preset:
-            return preset["jobs"]
+        if isinstance(preset.get("jobs"), int):
+            return preset["jobs"] if preset["jobs"] > 0 else None
         parents = preset.get("inherits", [])
         for parent in [parents] if isinstance(parents, str) else parents:
             if parent not in below and (found := jobs(parent, (*below, name))) is not None:
                 return found
         return None
 
-    for file in ("CMakePresets.json", "CMakeUserPresets.json"):
-        read(folder / file)
-    return jobs(name)
+    try:
+        for file in ("CMakePresets.json", "CMakeUserPresets.json"):
+            read(folder / file)
+        return jobs(name)
+    except (ValueError, TypeError, KeyError, AttributeError) as error:   # CMake reads more than this does.
+        raise PresetsUnreadable from error
 
 
 class StopSignal:
@@ -268,16 +278,12 @@ def execute_preset(args, raw, log, report, result, says):
         stage_project(source)
         build_dir = None
         compilers = {}
-        # The number of the project itself comes before SPT's own.
-        own = None if args.cores else preset_jobs(source, meta["build_preset"])
         jobs = native_tools.usable_jobs(args.cores or "all")
-        report["build_jobs"] = result["build_jobs"] = own if own is not None else jobs
         steps = [
             # clang-tidy needs compile_commands.json, which CMake writes only when asked.
             ("configure", ["cmake", "--preset", meta["configure_preset"],
                            *(["-DCMAKE_EXPORT_COMPILE_COMMANDS=ON"] if args.with_analysis else [])]),
-            ("build", ["cmake", "--build", "--preset", meta["build_preset"],
-                       *(["--parallel", str(jobs)] if own is None else [])]),
+            ("build", ["cmake", "--build", "--preset", meta["build_preset"]]),
             ("test", ["ctest", "--preset", meta["test_preset"], "--no-tests=error",
                       "--output-on-failure", "--output-junit", str(xml)]),
         ]
@@ -314,6 +320,13 @@ def execute_preset(args, raw, log, report, result, says):
                 build_dir = find_ninja_build_dir(source)
                 if build_dir is None:
                     raise ValueError("expected a Ninja build directory below the source copy")
+                # The number of the project itself comes before SPT's own.
+                try:
+                    build_jobs = (None if args.cores else preset_jobs(source, meta["build_preset"])) or jobs
+                    report["build_jobs"] = result["build_jobs"] = build_jobs
+                    steps[1][1].extend(["--parallel", str(build_jobs)])
+                except PresetsUnreadable:
+                    print("CMake chooses the number of build jobs: it is not known from the presets", file=log, flush=True)
                 compilers = native_tools.detect_compilers(build_dir)
                 report["compilers"] = result["compilers"] = compilers
                 for language, found in compilers.items():
@@ -434,7 +447,7 @@ def summary_text(report):
                 " finished no file" if checked["clang_tidy"] in ("timeout", "stopped") else " did not run")
         lines.append(f"  cppcheck: {checked['cppcheck_findings']:,} findings, clang-tidy{tidy}")
         if checked.get("cppcheck_files_without_flags") and checked["compile_commands"] == "present":
-            lines.append(f"  Not in compile_commands.json, so checked with less certainty: {checked['cppcheck_files_without_flags']:,} files")
+            lines.append(f"  Files that cppcheck read without compile flags, and so with less certainty: {checked['cppcheck_files_without_flags']:,}")
         gaps = native_tools.not_in_full(checked)
         if gaps and gaps not in report["message"]:
             lines.append(f"  {gaps}")
