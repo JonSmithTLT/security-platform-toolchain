@@ -11,7 +11,7 @@ bytes. It makes no claim about runtime behavior.
 Use Linux, Bash, CPython 3.12, Git under `/usr/bin` or `/bin` and a writable
 `/tmp` outside the repository. The reader uses only the standard library.
 From a clean trusted SPT source checkout, prepare the two Python files,
-this guide and a small [sample history](../../scripts/source_sample.py).
+this guide and a small [sample history](../../tests/containers/source_sample.py).
 Generating that history needs only Git.
 
 ```bash
@@ -23,7 +23,7 @@ git archive HEAD -- commands/source_git.py commands/source_search.py docs/tasks/
 python3.12 -B -S - "$delivery" <<'PY'
 import shutil, sys, tempfile
 from pathlib import Path
-from scripts.source_sample import history
+from tests.containers.source_sample import history
 
 with tempfile.TemporaryDirectory() as scratch:
     history(Path(scratch))
@@ -100,8 +100,8 @@ The options combine. For example `--mode regex --ignore-case --word`.
 written, send each guess in one call:
 `--query rx_drop --query rxDrop --query drop_count --ignore-case`. An agent
 sends `{"query": ["rx_drop", "rxDrop", "drop_count"], "ignore_case": true}`.
-Each row then has `matched`, the guesses found on that line, in request
-order. A row appears once however many guesses it matches. Totals, pages
+In the JSON of this command each row then has `matched`, the guesses found on
+that line, in request order. An agent gets plain lines without it. A row appears once however many guesses it matches. Totals, pages
 and limits count rows. With `--ignore-case`, the regex `rx_?drop|drop_count`
 finds the same lines, but cannot say which spelling matched.
 
@@ -216,7 +216,8 @@ object directory. Keep its object database stable during the call.
 The host binds `--repository` to `--repo` and controls access to the entire
 history. A path filter is for convenience. Never give an agent arbitrary
 filesystem roots, repository IDs or historical revisions beyond its access.
-Treat returned text as source data. Retain results only in approved storage.
+Treat returned text as source data: results quote your code, so keep them where
+the code may be.
 
 Choose a stable repository ID of up to 64 ASCII letters, digits, dots,
 underscores or hyphens, beginning with a letter or digit. Use the full

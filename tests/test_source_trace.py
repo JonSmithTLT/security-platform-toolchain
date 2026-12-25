@@ -11,7 +11,7 @@ import pytest
 from jsonschema import Draft7Validator
 
 from commands import source_index, source_mcp, source_trace
-from scripts import source_sample as sample
+from containers import source_sample as sample
 from tests.test_source_graph_fixture import KEY, builder, compile_db, evaluate
 
 
@@ -78,8 +78,9 @@ def score(index, config="all"):
                      "function": row.function.name}
             if row.kind == "rmw":
                 entry["op"] = {"++": "inc", "--": "dec"}.get(access.op, "compound")
+            guards = [guard for guard in guards if row.function.guards[guard][0] not in ("may-exit", "join", "scope")]
             if guards:
-                kind, text, line, _, _ = row.function.guards[guards[-1]]
+                kind, text, line, *_ = row.function.guards[guards[-1]]
                 entry["guard"] = {"kind": kind, "text": text, "line": line}
             rows.append(entry)
     for key, fields in index.keys.items():
@@ -259,6 +260,78 @@ def test_one_counter_by_every_name_people_use(port, name):
     chain, = answer["paths"][0]["chains"]
     assert [hop["function"] for hop in chain] == ["main", "rx"]
     assert chain[0]["calls_at"] == f"src/port.c:{line('rx(&g_port')}"
+
+
+LEAVES = """struct s { int n, d; } g;
+int f(int a, int b, int c) {
+    if (a) {
+        if (b == 0) return 1;
+        else if (c < 2) return 2;
+        g.d += 2;
+    }
+    for (int i = 0; i < c; i++) {
+        if (i == b) continue;
+        while (a) {
+            if (b) break;
+            if (c) return 3;
+        }
+        g.d += 3;
+    }
+    switch (c) {
+    case 1: break;
+    case 2: if (a) return 4; break;
+    default: g.d--;
+    }
+    if (a) g.d = 1;
+    else if (b) return 5;
+    else { if (c) goto out; }
+    do {
+        if (a) break;
+        if (b) abort();
+    } while (0);
+    g.n++;
+out:
+    g.n--;
+    return 0;
+}
+int only_inner(int a) {
+    while (a) { if (g.d) break; if (g.n) continue; }
+    if (a) { switch (g.d) { case 1: break; } do { if (a) break; } while (0); goto in; in: a++; }
+    g.n = 7;
+    return a;
+}
+"""
+
+
+def test_an_exit_from_inside_a_statement_is_never_left_out_silently(tmp_path):
+    """Found on Redis: a `return` in an `if` in an `if` was missing from the conditions of the code after both."""
+    where = project(tmp_path / "leaves", {"a.c": LEAVES})
+    rows = LEAVES.split("\n")
+
+    def leaving(text):
+        answer = result(where, at=f"a.c:{next(n for n, row in enumerate(rows, 1) if text in row)}")
+        point = next(point for point in answer["points"] if point.get("fields"))
+        return point.get("when", []), {(entry["text"], rows[at["line"] - 1].split(") ")[-1].strip()): at.get("when")
+                                       for entry in point.get("may_exit", []) for at in entry["exits"]}
+
+    first = {("a", "return 1;"): ["b == 0"], ("a", "return 2;"): ["!(b == 0)", "c < 2"]}
+    assert leaving("g.d += 2")[1] == {}         # both exits always leave here, so they are conditions
+    when, may = leaving("g.d += 3")
+    assert [entry["text"] for entry in when] == ["!(i == b)", "i < c"]
+    assert may == {**first, ("while (a)", "return 3;"): ["a", "c"]}
+    when, may = leaving("g.n++")
+    assert when == [] and may == {
+        **first, ("for (i < c)", "return 3;"): ["i < c", "a", "c"],
+        ("switch (c)", "return 4; break;"): ["switch (c) case 2", "a"], ("b", "return 5;"): ["!(a)"],
+        ("!(b)", "goto out; }"): ["!(a)", "c"], ("do (0)", "abort();"): ["b"]}
+    # At the label, the goto to it is no exit. All others still are.
+    del may["!(b)", "goto out; }"]
+    assert leaving("g.n--")[1] == may
+    # What only leaves an inner loop or switch, or jumps within the arm, still arrives here.
+    assert leaving("g.n = 7") == ([], {})
+    # A list of places shows only the nearest ones, and how many there are.
+    site = next(site for site in result(where, name="g.n")["sites"] if site.get("op") == "++")
+    assert [entry["text"] for entry in site["may_exit"]] == ["do (0)", "!(b)"] and site["may_exit_total"] == 6
 
 
 def test_where_a_value_in_a_condition_comes_from(port):
@@ -469,11 +542,11 @@ def seen(site):
 @pytest.mark.parametrize("name,text,expected", [
     # Conditions: what still holds at the line, and what a jump can go around.
     ("g.x", "void f(int a, int b) {\n if (a) return;\n if (b) {\nL: g.y++;\n }\n g.x++;\n if (b == 2) goto L;\n}\n",
-     [("9", "++", [])]),
+     [("9", "++", ["!(a)"])]),
     ("g.x", "void f(int a, int b) {\n if (a) goto L;\n if (b) {\nL: g.x++;\n }\n}\n", [("7", "++", ["L", "~b"])]),
     ("g.x", "void f(int a) {\n do { if (a) continue; g.y++; } while (0);\n g.x++;\n}\n", [("6", "++", [])]),
     ("g.x", "void f(int a, int b) {\n switch (a) { case 1: if (b) {\n case 2: g.x++; } }\n}\n",
-     [("6", "++", ["switch (a) case 2", "~b"])]),
+     [("6", "++", ["~switch (a) case 2", "~b", "~switch (a) case 1"])]),
     ("n", "void f(int a) {\n switch (a) {\n case 1: g.y++;\n __attribute__((fallthrough));\n case 2: n++;\n }\n}\n",
      [("8", "++", ["switch (a) case 1, case 2"])]),
     ("n", "void f(int a, int b) {\n switch (a) {\n case 1: if (b) { break; } else { break; }\n case 2: n++;\n }\n}\n",

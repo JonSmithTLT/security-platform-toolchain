@@ -18,7 +18,7 @@ initial=changeme
 finish() {
     # Every container of this script is on this network, also one that a stop left running.
     docker ps --all --quiet --filter "network=$network" | xargs -r docker rm --force --volumes > /dev/null 2>&1 || true
-    docker network rm "$network" > /dev/null 2>&1 || true
+    docker network rm "$network" "spt-reader-server-$$_default" > /dev/null 2>&1 || true
     rm -rf -- "$work"
 }
 trap finish EXIT
@@ -139,11 +139,58 @@ docker stop "$server" > /dev/null
 check "$work/resumed.json" '.status == "ok" and .result.runs == 2'
 docker start "$server" > /dev/null
 
-echo "Checking that each refusal says why"
+echo "Keeping one server running for two clients, through a crash of each part and a restart of the server"
+shared="$work/shared"
+mkdir "$shared"
+cp "$root/mcp-servers/compose.yml" "$shared/"
+python3 -I -c 'import secrets; print(secrets.token_urlsafe(32))' > "$shared/token"
+port=$(python3 -I -c 'import socket; s = socket.create_server(("127.0.0.1", 0)); print(s.getsockname()[1])')
+cat > "$shared/.env" <<ENV
+SPT_NAME='spt-reader-server-$$'
+SPT_TOKEN_ID='check'
+SPT_PROJECTS='$shared'
+SPT_PROJECTS_TARGET='/projects'
+SPT_UID='$(id -u)'
+SPT_GID='$(id -g)'
+SPT_MCP_IMAGE='none'
+SPT_EXPORTS='$shared'
+SPT_DOCUMENTS='$shared'
+SPT_GHIDRA_IMAGE='$image'
+SPT_GHIDRA_PORT='$port'
+SPT_GHIDRA_SETTINGS='$work/settings'
+COMPOSE_PROFILES='ghidra'
+ENV
+# The network of the Ghidra Server publishes no ports.
+cat > "$shared/compose.override.yml" <<YAML
+services:
+  ghidra: {networks: [default, server]}
+networks:
+  server: {name: $network, external: true}
+YAML
+compose=(docker compose --project-directory "$shared" -f "$shared/compose.yml" -f "$shared/compose.override.yml")
+"${compose[@]}" up --detach --wait ghidra > "$work/compose.log" 2>&1 || { cat "$work/compose.log" >&2; exit 1; }
+if ! python3 -I "$root/tests/containers/check_shared_reader.py" --url "http://127.0.0.1:$port/mcp" --repository Weather \
+    --binaries "$work/programs" \
+    --container "$("${compose[@]}" ps --quiet ghidra)" --token-file "$shared/token" \
+    --restart-server "docker restart $server" /products/v1/station:2 /products/v1/libsensor.so:1; then
+    "${compose[@]}" logs ghidra >&2
+    exit 1
+fi
+"${compose[@]}" down > "$work/compose.log" 2>&1
+
+echo "Comparing the same answers for an agent that starts its own reader"
 for _ in $(seq 1 12); do
     if "${reader[@]}" repositories > "$work/restarted.json" 2> /dev/null; then break; fi
     sleep 1
 done
+if ! timeout 600 python3 -I "$root/tests/containers/check_stdio_reader.py" --reader "${reader[*]} mcp" --repository Weather \
+    --binaries "$work/programs" /products/v1/station:2 /products/v1/libsensor.so:1 2> "$work/own-reader.log"; then
+    echo "The check of an agent's own reader failed or took over 10 minutes. The end of its messages:" >&2
+    tail -n 60 "$work/own-reader.log" >&2
+    exit 1
+fi
+
+echo "Checking that each refusal says why"
 check "$work/restarted.json" '.status == "ok"'
 refused() {
     local code=$1 rc=0

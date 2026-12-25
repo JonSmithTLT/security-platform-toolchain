@@ -14,10 +14,10 @@ from pathlib import Path
 
 import pytest
 
-from commands import trace_bench as tb
+from containers import trace_bench as tb
 
 ROOT = Path(__file__).resolve().parents[1]
-FIXTURE = ROOT / "examples/trace-bench"
+FIXTURE = ROOT / "tests/fixtures/trace-bench"
 REFERENCE = FIXTURE / "reference-oracle.json"
 IMAGE = os.environ.get("SPT_TRACE_BENCH_IMAGE")
 PROGRAMS = ("relayd", "libframe.so", "libvault.so", "libmetrics.so")

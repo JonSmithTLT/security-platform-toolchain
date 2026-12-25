@@ -15,7 +15,7 @@ from scripts.check_smoke_job import check_manifest
 
 ROOT = Path(__file__).resolve().parents[1]
 JOBS = ROOT / "scripts/file_jobs.py"
-FIXTURES = ROOT / "examples/normalizer-fixtures"
+FIXTURES = ROOT / "tests/fixtures/normalizers"
 RESULT = Path("results/result-normalizers")
 SUMMARY = RESULT / "raw/normalization-summary.json"
 SARIF = RESULT / "normalized/result-normalizers.sarif"
@@ -90,7 +90,7 @@ def test_batch_converts_golden_reports_and_retains_every_input(tmp_path):
         assert path.is_relative_to(out / "results") and path.name == "tool-result.json"
         assert read(path)["target"] == item["input"]
         assert read(path)["summary"]["total"] == item["findings"] == 1
-    compare = runpy.run_path(str(ROOT / "scripts/test-normalizer-fixtures.py"))["assert_subset"]
+    compare = runpy.run_path(str(ROOT / "tests/normalizer_fixtures.py"))["assert_subset"]
     for fixture in FIXTURES.iterdir():
         compare(read(fixture / "expected.json"), read(out / "results" / fixture.name / "tool-result.json"))
 
@@ -104,7 +104,7 @@ def test_codeql_key_matches_the_worker(tmp_path):
     # Call the worker with the arguments the retired image wrapper passed.
     (old / SUMMARY).parent.mkdir(parents=True)
     subprocess.run(
-        [sys.executable, "-I", "-B", ROOT / "images/result-normalizers/result-normalizers.py",
+        [sys.executable, "-I", "-B", ROOT / "commands/file_jobs/workers/result-normalizers.py",
          "--input", source, "--format", "codeql", "--summary-out", old / SUMMARY,
          "--aggregate-out", old / RESULT / "tool-result.json", "--output", old / per_tool,
          "--sarif-out", old / SARIF],
@@ -179,7 +179,7 @@ def test_two_logs_of_one_crash_are_one_finding_in_the_batch(tmp_path):
     # The worker alone joins them too.
     batch.rename(tmp_path / "raw")
     subprocess.run(
-        [sys.executable, "-I", "-B", ROOT / "images/result-normalizers/result-normalizers.py", "--input", tmp_path / "raw",
+        [sys.executable, "-I", "-B", ROOT / "commands/file_jobs/workers/result-normalizers.py", "--input", tmp_path / "raw",
          "--summary-out", tmp_path / "summary.json", "--aggregate-out", tmp_path / "aggregate.json"],
         cwd=tmp_path, check=True, capture_output=True, timeout=20,
     )

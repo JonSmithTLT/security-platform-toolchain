@@ -14,7 +14,7 @@ Check the files changed by a PR before deciding which verification applies.
 | Rocky base in `images/frontend-browser/` | 1 | Rebuild the image. The build starts both browsers. |
 | CI wheels in `.github/ci/` | 1 | Keep pins and hashes together. Run the [contract checks](ci.md#reproduce-locally) in a fresh environment. |
 | GitHub Actions | 5 | Verify the release and retain full commit pins. |
-| Dockerfiles in `images/base` and `images/tools-base` | 5 each | Check consumers of the changed base and build them on Linux. |
+| Dockerfiles in `images/ghidra-reader` and `images/tools-base` | 5 each | Check consumers of the changed base and build them on Linux. |
 
 The npm and CI Python schedules apply a [seven-day cooldown](https://docs.github.com/en/code-security/reference/supply-chain-security/dependabot-options-reference#cooldown)
 to routine version updates. Security updates remain eligible immediately.
@@ -29,7 +29,7 @@ those separately. The CI Python group also combines minor and patch updates.
 The npm limit of 5 leaves room for one open PR per group.
 
 Dependabot ignores one platform move, which needs its own planned change: Rocky
-Linux 9 or later for the Rocky 8 images in `images/base`, `images/tools-base`,
+Linux 9 or later for the Rocky 8 images in `images/ghidra-reader`, `images/tools-base`,
 `images/frontend-node-toolchain` and `images/frontend-browser`.
 
 GitHub handles [security update PRs](https://docs.github.com/en/code-security/dependabot/working-with-dependabot/dependabot-options-reference#open-pull-requests-limit)
@@ -86,13 +86,10 @@ CPython on Rocky Linux 8 (glibc 2.28, x86-64). It writes one lock per group and
 the ledger `requirements/py3XX-wheels.sha256`, which names one exact wheel and its
 SHA-256 for every pin. It installs nothing and accepts wheels only, so no package code runs.
 
-Both `make` targets below use `requirements/py312` only. The
-[package archive](python-wheelhouse.md), the
-[`spt-search` image](../images/search/README.md) and the
-[wheel components](tasks/wheel-components.md) all use those locks.
-Dependabot does not update them. A change of the `core-python`, `rag-light` or
-`security-research-python` lock changes what a receiver installs, so raise the
-version of each component that holds it before the next delivery.
+There is one group, `core-python`. The [`spt-search` image](../images/search/README.md)
+holds all of it, and the [file jobs](tasks/file-jobs.md) use six of its packages.
+Dependabot does not update it. When one of those six changes, raise the version of
+the `reporting` component in the [file job catalog](../catalog/file-jobs.json).
 
 In a `.in` file, write one package name per line, with version limits if you need them.
 The script refuses options, URLs, paths and `@` references, because they could change
@@ -164,7 +161,7 @@ approve. A release that PyPI removed or yanked in the meantime is one possible r
    ```
 
    The build uses the fetched data in the Docker context. The smoke
-   installs with networking disabled. Follow the [frontend guide](frontend-node-toolchain.md)
+   installs with networking disabled. Follow the [frontend guide](tasks/frontend-packages.md)
    and exercise the changed tool on a small application. When changing
    Playwright, [rebuild the browser image](../images/frontend-browser/README.md#change-the-version).
 4. After merge, verify the default-branch run and GitHub's current dependency

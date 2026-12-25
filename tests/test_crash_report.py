@@ -451,6 +451,38 @@ def test_a_program_that_libfuzzer_stopped_gets_only_a_suggestion(head):
     assert key["suggestion"].endswith(" in step_a") and key["reason"].startswith("libFuzzer stopped the program")
 
 
+# GCC 8.5 on Rocky 8: malloc() of a length from the input, reached from two callers. calloc() gives no "WARNING" line.
+REFUSED = """\
+{note}==22==AddressSanitizer's allocator is terminating the process instead of returning 0
+==22==If you don't like this behavior set allocator_may_return_null=1
+==22==AddressSanitizer CHECK failed: ../../../../libsanitizer/sanitizer_common/sanitizer_allocator.cc:216 "((0)) != (0)" (0x0, 0x0)
+    #0 0x7feb08e5c256  (/lib64/libasan.so.5+0xfb256)
+    #1 0x7feb08e7959d in __sanitizer::CheckFailed(char const*, int, char const*, unsigned long long, unsigned long long) (/lib64/libasan.so.5+0x11859d)
+    #2 0x7feb08d88f9a  (/lib64/libasan.so.5+0x27f9a)
+    #3 0x7feb08e50b7e in __interceptor_malloc (/lib64/libasan.so.5+0xefb7e)
+    #4 0x40098d in grow /in/a.c:4
+    #5 {address} in {caller} /in/a.c:6
+    #6 0x400b3e in main /in/a.c:8
+    #7 0x7feb089ae5c4 in __libc_start_main (/lib64/libc.so.6+0x235c4)
+"""
+
+
+def test_an_allocation_that_gcc_8_refuses_is_a_report_with_a_key():
+    note = "==22==WARNING: AddressSanitizer failed to allocate 0xffffffffffff0000 bytes\n"
+    log = REFUSED.format(note="", address="0x400a73", caller="load")
+    report = crash_report.parse_log(log.encode())
+    event, = report["events"]
+    assert (report["parse_status"], report["sanitizer"], report["crash_type"]) == ("parsed", "asan", "huge-allocation")
+    assert (event["fatal"], event["kind"], report["crash_key"]["stacks"]) == (True, "huge-allocation", [["grow", "load"]])
+    again = _key(REFUSED.format(note=note, address="0x400a99", caller="load").encode())
+    other = _key(REFUSED.format(note=note, address="0x400a73", caller="save").encode())
+    assert again["value"] == report["crash_key"]["value"] != other["value"]
+    # A harmless error before it is not what ended the program.
+    both = crash_report.parse_log(b"/in/a.c:3:5: runtime error: division by zero\n" + log.encode())
+    assert [event["fatal"] for event in both["events"]] == [False, True] and both["main_event"] == 1
+    assert crash_report.check_signal(both, "SIGABRT")
+
+
 def test_a_signal_that_is_no_crash_gives_no_key():
     log = "Program received signal {}, x.\n#0  0x1 in wait_all () at a.c:4\n#1  0x3 in main () at a.c:20\n"
     assert _key(log.format("SIGSEGV").encode())["stacks"] == [["wait_all"]]
@@ -1006,7 +1038,7 @@ def test_a_signal_that_the_log_explains_leaves_the_key(tmp_path):
 # Findings, and a crash compared with an earlier one
 # ---------------------------------------------------------------------------
 
-WRITER = runpy.run_path(str(ROOT / "images/result-normalizers/result-normalizers.py"))
+WRITER = runpy.run_path(str(ROOT / "commands/file_jobs/workers/result-normalizers.py"))
 
 
 def _findings(*names: str) -> list[dict]:
@@ -1479,17 +1511,17 @@ def test_sarif_has_a_valid_uri_that_gives_the_path_again(tmp_path, path, uri):
 
 
 def test_the_native_image_copies_the_module():
-    native = (ROOT / "images/fuzzing/Dockerfile.rocky8").read_text(encoding="utf-8")
+    native = (ROOT / "images/qa-native/Dockerfile").read_text(encoding="utf-8")
     assert re.search(r"^COPY commands/crash_report\.py .*/opt/spt/commands/$", native, re.M)
-    assert "\nCOPY images/result-normalizers/result-normalizers.py /opt/spt/images/result-normalizers/\n" in native
+    assert "\nCOPY commands/file_jobs/workers/result-normalizers.py /opt/spt/commands/file_jobs/workers/\n" in native
 
 
 def test_the_protocol_image_loads_its_files_without_the_module(tmp_path):
     copied = re.findall(r"^COPY (commands/.*) /opt/spt/commands/$",
-                        (ROOT / "images/protocol-fuzzing/Dockerfile.rocky8").read_text(encoding="utf-8"), re.M)
+                        (ROOT / "images/qa-protocol/Dockerfile").read_text(encoding="utf-8"), re.M)
     names = copied[0].split()
     assert "commands/qa_tools.py" in names and "commands/crash_report.py" not in names
-    for name in [*names, "images/result-normalizers/result-normalizers.py"]:
+    for name in [*names, "commands/file_jobs/workers/result-normalizers.py"]:
         shutil.copy(ROOT / name, tmp_path)
     code = (
         "import sys, runpy; sys.path.insert(0, sys.argv[1]); import qa_tools\n"

@@ -196,7 +196,7 @@ def test_the_same_package_in_two_lockfiles_gives_two_findings(scan):
 def test_the_result_normalizer_keeps_the_image_findings(scan):
     proc, _, _ = scan(FAKE_RC="1", FAKE_REPORT=VULN)
     assert proc.returncode == 10
-    normalizers = runpy.run_path(str(ROOT / "images/result-normalizers/result-normalizers.py"))
+    normalizers = runpy.run_path(str(ROOT / "commands/file_jobs/workers/result-normalizers.py"))
     tool, normalized = normalizers["normalize_osv"](scan.out / "results/osv-scanner/raw/osv-scanner.json")
     image = tool_result(scan)
     assert tool == "osv-scanner" and normalized["summary"] == image["summary"]
@@ -353,6 +353,3 @@ def test_image_pins_a_checked_release():
     assert re.search(r"^ARG OSV_SCANNER_SHA256=[0-9a-f]{64}$", dockerfile, re.M)
     assert "sha256sum --check --strict" in dockerfile and not re.search(r"\| *(ba)?sh\b", dockerfile)
     assert tuple(int(part) for part in version.split(".")) >= (2, 8, 0)
-    renovate = json.loads((ROOT / "renovate.json").read_text(encoding="utf-8"))
-    notes = [rule for rule in renovate["packageRules"] if "google/osv-scanner" in rule.get("matchDepNames", [])]
-    assert notes and "OSV_SCANNER_SHA256" in notes[0]["prBodyNotes"][0]

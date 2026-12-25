@@ -1,6 +1,6 @@
 # Read one saved program without a desktop
 
-Use the [opt-in reader image](ghidra-reader.md) with a reachable, authorized
+Use the [Ghidra reader image](../images/ghidra-reader.md) with a reachable, authorized
 Ghidra Server. First find the file by browsing, then verify a name or
 annotation saved in that program. Use the shell for individual reads or the
 stdio MCP server to keep two programs open while you work.
@@ -11,7 +11,7 @@ for everything about a program, with its decompiled C, callers and types.
 Without a server, an agent can [read a local
 project](ghidra-local.md#read-a-local-project-with-an-agent).
 
-The pilot targets Linux x86-64, Ghidra 12.2 on both sides, a read-only
+This works on Linux x86-64, with Ghidra 12.2 on both sides, a read-only
 username and password, and a server certificate that is checked. It reads
 the **current saved revision** of one exact path. If revision 4 has been
 replaced by revision 5, asking for 4 fails. A different product version
@@ -41,22 +41,21 @@ The reader neither upgrades the project nor starts automatic analysis.
 {"id":"weather-lab","host":"ghidra.example.invalid","port":13100,"username":"viewer"}
 ```
 
-Use the Bash session from the transfer guide with `image` set to its
-verified ID or tag. Set `READER_SETTINGS` to the absolute path of the
+In Bash, set `READER_SETTINGS` to the absolute path of the
 dedicated directory. The `:Z` option relabels it for private use.
 Run readers sequentially or use a separate dedicated settings directory
 for each simultaneous container. Limit network access to the authorized
 service. No Internet service is required at runtime.
 
-For a component install, keep the `reader` array from its guide for
-Docker or rootless Podman. For a standalone Podman archive, set up
-that array and list the repositories as follows.
+Set up the `reader` array and list the repositories. For Podman, see
+[Check the image](ghidra-reader.md#check-the-image).
 
 ```bash
+image=registry.internal/security-platform/spt-ghidra-reader:latest
 settings="${READER_SETTINGS:?Set READER_SETTINGS to the absolute configuration directory}"
 [[ "$settings" == /* && -d "$settings" ]] || exit 1
-reader=(podman run --rm --pull=never --read-only
-  --userns=keep-id:uid=1001,gid=1001 --cap-drop=ALL
+reader=(docker run --rm --pull=never --read-only
+  --user "$(id -u):$(id -g)" --cap-drop=ALL
   --security-opt=no-new-privileges --tmpfs /tmp:rw,exec,nosuid,nodev,size=1g
   -v "$settings:/run/spt:ro,Z")
 "${reader[@]}" "$image" repositories
@@ -300,8 +299,9 @@ short diagnostic on stderr and exits before exposing tools.
 | `CERTIFICATE_NOT_TRUSTED` | See [server certificates](#server-certificates). |
 | `SERVER_NOT_FOUND` | The host name cannot be resolved inside the container. |
 | `CONNECTION_FAILED`, `TIMEOUT` | Check the host, the three ports and the network, and that `ca.crt` holds a PEM certificate. `--backend-log` keeps Ghidra's own message. |
-| `INVALID_ARGUMENT`, `REPOSITORY_NOT_FOUND`, `UNKNOWN_PROGRAM` | Correct the input. Use canonical paths with no repeated separators, dot segments or trailing slash. List current handles. |
+| `INVALID_ARGUMENT`, `REPOSITORY_NOT_FOUND`, `UNKNOWN_PROGRAM` | Correct the input. A research tool names the wrong `argument`, or lists the `arguments` that it takes. With neither, two arguments do not go together, or the tool needs one of two. Use canonical paths with no repeated separators, dot segments or trailing slash. List current handles. |
 | `DUPLICATE_NAME`, `PROGRAM_LIMIT`, `OTHER_REPOSITORY` | Close a handle or start a separate session. The limit is four programs per reader. Open programs need different file names, because upstream names a program in its replies by the file name only. |
+| `PATH_NOT_FOUND`, `NOT_A_PROGRAM` | The repository has no such program. Use a path from `browse`. If it worked before, somebody moved or deleted the program. |
 | `REVISION_MISMATCH`, `PROGRAM_MISMATCH`, `UNSAFE_WORKING_COPY` | Recheck the saved revision and checkout state with the owner. Never silently substitute the latest revision. |
 | `BUSY` | Only for research tools. Another call was still running after 5 seconds. Nothing was read. Ask again. |
 | `BRIDGE_GAVE_UP` | Only for research tools. The bridge stopped waiting for Ghidra twice, so the session has ended. Restart the client. |
@@ -343,7 +343,7 @@ differ from `page.function_count`. `page.import_count` is measured
 separately. Comparing counts cannot establish which imports are functions.
 This interface does not describe all globals, structures, call edges,
 overlays, external locations or dynamic binding. No desktop, local copy
-of the original binary, embedding service or database is needed.
+of the original binary or database is needed.
 
 ### Keep raw backend output for yourself
 

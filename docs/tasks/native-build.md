@@ -101,6 +101,33 @@ chmod 0644 "$accounts"
 `ssh` looks for `.ssh` in the directory of this entry, not in `HOME`. Never make `/etc/passwd` writable: `su` in
 the image is setuid root and would accept a new root account.
 
+## Record compile_commands.json
+
+CMake writes this file itself with `-DCMAKE_EXPORT_COMPILE_COMMANDS=ON`. For Make or a script, put
+`record-compile-commands` in front of the build and start from a clean tree:
+
+```bash
+docker run --rm --init --user "$(id -u):$(id -g)" \
+    -v "$PWD:$PWD" -w "$PWD" "$image" build -- record-compile-commands make -j8
+```
+
+It writes `compile_commands.json` in the working directory, or where `--output FILE` says. clang-tidy
+and the [source census](source-census.md) read it. The build runs as usual and its exit code is kept. Only when the build
+succeeds and the file cannot be written is it 1.
+
+- The file holds the paths of the build. [`analyze-source`](native-ci.md#analysis-coverage-and-fixture-packaging) reads
+  the project at `/workspace`, so for it, record with `-v "$PWD:/workspace" -w /workspace`. It refuses
+  a file with other paths.
+- Only what the build compiles is recorded. After a build of a few changed files, `--append` keeps the other entries.
+  If nothing was compiled, the old file stays and a note says so.
+- It sees `gcc`, `cc`, `clang` and their C++ forms, also with a full path, a prefix such as `arm-none-eabi-` or a
+  version, and through `ccache`. It does not see a compiler with another name, a statically linked one, or one that the
+  build starts with an empty environment, such as `env -i`.
+- Files that the build deletes again, such as configure tests, are left out.
+- CMake's own compiler tests are recorded too. For CMake, use the option above instead.
+- It loads a small library into each program of the build with `LD_PRELOAD`, which replaces no function. So that
+  programs built with AddressSanitizer still start, it adds `verify_asan_link_order=0` to `ASAN_OPTIONS`.
+
 ## Make a project image
 
 A build that installs packages needs root, so install them once, in an image of
@@ -137,6 +164,8 @@ What moves out of a build that runs as root today:
 | `chown` or `chmod` of the results, `su` or `sudo` to another user | remove, the files already belong to the caller |
 | caches and settings in `/root` | `HOME`, from a mounted directory if they must survive |
 | other output outside the project | a directory in the project, or another mount |
+
+### Take a folder over from root
 
 A build tree that the old build left behind still belongs to root. The checks above pass, and the build then fails with
 `Permission denied`. With Docker, take the project over once:
@@ -179,11 +208,11 @@ them from the PowerTools repository, which the example's `dnf` line enables.
 
 ## What is tested
 
-The [qualification script](../../scripts/qualify_native_build.py) runs build mode on the image, with two user
+The [qualification script](../../tests/containers/qualify_native_build.py) runs build mode on the image, with two user
 IDs that the image does not know, and builds and uses the example project image:
 
 ```bash
-python3.11 scripts/qualify_native_build.py --engine docker "$image"  # or podman
+python3.11 tests/containers/qualify_native_build.py --engine docker "$image"  # or podman
 ```
 
 CI also runs it with `--offline-rebuild`, which rebuilds the image and the example project image from a local
@@ -200,6 +229,6 @@ The [sample multi-module project](../../examples/sample-multimodule-project/READ
 build: modules with their own CMake files, static libraries in a shared library, a static zlib, CMock mocks and
 Valgrind. Its script builds it in a root image and in a project image in build mode, and compares the build folders.
 
-The [trace bench](../../examples/trace-bench/README.md) also compiles in build mode. It builds small C programs at
+The [trace bench](../../tests/fixtures/trace-bench/README.md) also compiles in build mode. It builds small C programs at
 `-O0` and `-O2` and records which function and callers produce each log line, error code and crash, to score
 answers to tracing questions.

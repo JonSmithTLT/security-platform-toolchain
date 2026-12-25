@@ -1,6 +1,6 @@
 # images/tools-base/Dockerfile
 # Rocky Linux 8.10 base for the tool images: Python 3.12, git, jq, curl, tini, the shared scripts and schemas, and
-# the non-root user. It has the same interface as images/base/Dockerfile, which is Ubuntu.
+# the non-root user.
 # Build with the repository root as context. Needs BuildKit (Docker 23 or later) or podman build.
 
 # The site's dnf repository files, given with --build-context site-repos=DIR. Empty by default: dnf then uses the
@@ -86,7 +86,6 @@ COPY common/logging.sh    /usr/local/lib/spt/logging.sh
 COPY common/entrypoint.sh /usr/local/bin/entrypoint.sh
 COPY common/emit-job-report.py /usr/local/bin/emit-job-report
 COPY common/emit-artifact-manifest.py /usr/local/bin/emit-artifact-manifest
-COPY common/spt-stub-tool.sh /usr/local/bin/spt-stub-tool
 COPY schemas/             /usr/local/share/spt/schemas/
 
 RUN sed -i 's/\r$//' \
@@ -94,8 +93,7 @@ RUN sed -i 's/\r$//' \
         /usr/local/bin/entrypoint.sh \
         /usr/local/bin/emit-job-report \
         /usr/local/bin/emit-artifact-manifest \
-        /usr/local/bin/spt-stub-tool \
-    && chmod 0755 /usr/local/bin/entrypoint.sh /usr/local/bin/emit-job-report /usr/local/bin/emit-artifact-manifest /usr/local/bin/spt-stub-tool \
+    && chmod 0755 /usr/local/bin/entrypoint.sh /usr/local/bin/emit-job-report /usr/local/bin/emit-artifact-manifest \
         /usr/local/share/spt/schemas \
     && chmod 0644 /usr/local/lib/spt/logging.sh /usr/local/share/spt/schemas/*.schema.json
 

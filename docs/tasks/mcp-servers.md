@@ -6,11 +6,9 @@ crash and after a reboot. Agents need no access to Docker.
 
 | Server | Address | What agents can do |
 |---|---|---|
-| `spt-source` | `http://127.0.0.1:8801/mcp` | Find exact text in your Git repositories, with commit, file and line |
-| `spt-search` | `http://127.0.0.1:8803/mcp` | [Search every program that you exported from Ghidra](program-search.md), with revision and address |
-
-To [trace a C field or function](source-trace.md), use
-[one pinned session](source-agent.md). This server does not have that tool yet.
+| `spt-source` | `http://127.0.0.1:8801/mcp` | Find exact text in your Git repositories, and [trace C fields, conditions and calls](source-trace.md), with commit, file and line |
+| `spt-ghidra` | `http://127.0.0.1:8802/mcp` | [Research saved programs](ghidra-research.md) on your Ghidra Server. Only if you [add it](#add-your-ghidra-server) |
+| `spt-search` | `http://127.0.0.1:8803/mcp` | [Search programs exported from Ghidra, your repositories and your documents together](program-search.md), with links between them |
 
 ## Set it up
 
@@ -27,9 +25,11 @@ python3.12 mcp-servers/setup.py --projects ~/code
 it shows up by itself. Agents can read every committed file in all of them,
 old commits included, so choose a folder that holds only what they may see.
 A search reads commits. It never reads changes that you have not committed.
+Only a trace also uses a `compile_commands.json` that it finds in the checkout.
 
 The setup also makes `~/spt-exports`. Full Ghidra exports that you put there
-become searchable by themselves. `--exports` names another folder.
+become searchable by themselves. `--exports` names another folder. In the same
+way it makes `~/spt-documents` for text documents, and `--documents` names another.
 
 The setup:
 
@@ -43,7 +43,7 @@ The setup:
 
 Start a new Codex or Claude Code session and ask it to list the repositories and the Ghidra programs.
 With `--no-clients` the setup leaves both clients alone. If a client already
-has an entry of your own named `spt-source` or `spt-search`, the setup does not change it and
+has an entry of your own with the name of one of these servers, the setup does not change it and
 says so. The servers and the other client are still set up, but the exit status
 is 1. What you add to the entries of the setup, such as a timeout, stays, unless
 Claude Code refuses it. Then the setup says so and writes the entry without
@@ -56,7 +56,143 @@ setup says what to remove.
 
 Docker must start at boot, or nothing comes back after a reboot. Check with
 `systemctl is-enabled docker`. Docker Desktop has its own setting for this and
-starts when you sign in.
+starts when you sign in. A WSL distribution without systemd can start Docker with
+the `command` setting under `[boot]` in `/etc/wsl.conf`.
+
+Docker can print `Your kernel does not support swap limit capabilities` while
+it starts the servers. This is harmless: the memory limit of the servers then
+does not count swap.
+
+## Skills and agents that come with it
+
+The setup also installs SPT's skills and agents for you, in each client that it
+sets up. They work in all your repositories.
+
+| | Claude Code | Codex |
+|---|---|---|
+| Every folder of [`skills/`](../../skills) | `~/.claude/skills` | `~/.agents/skills` |
+| Every file of [`agents/`](../../agents) | `~/.claude/agents` | `~/.codex/agents` |
+
+| Name | For | Needs |
+|---|---|---|
+| Skill `spt-reverse-engineer-binary` and agent `spt-reverse-engineer` | [Questions about compiled programs](ghidra-research.md) | `spt-ghidra` or a full export |
+| Skill `spt-research-program-source-and-documents` and agent `spt-researcher` | [Questions that need programs, source and documents together](program-search.md) | `spt-search`. `spt-source` for tracing C code |
+| Skill `spt-review-c-code-for-security` and agent `spt-c-security-reviewer` | Security reviews of C code and C changes | `spt-source` helps, but it works without |
+| Skill `spt-triage-fuzz-crashes` | [What a fuzzing job found](crash-key.md): which bugs, in which order, and whether a fix works | The image of the job, `qa-native` or `qa-protocol`, to replay. For `qa-protocol` this repository too |
+| Skill `spt-write-protocol-fuzz-campaign` | [Campaign scripts for `qa-protocol`](qa-rocky8.md#campaign-scripts) | The `qa-protocol` image, to run them |
+
+Claude Code picks an agent by its description. Codex starts one when you ask for
+it by name, or when a skill says so. Run the setup again to update them. A file
+that you changed, or that you had before, is left alone, and the setup says so when
+it differs. To get SPT's version, move yours away and run the setup again. A small
+file `.spt-installed-*.json` in each folder tells the setup which files are its own.
+`--no-clients` installs none.
+
+For Claude Code on Windows, copy the folders `skills` and `agents` of this checkout
+into `%USERPROFILE%\.claude` yourself.
+
+## Clients on Windows
+
+When SPT runs in WSL and Claude Code on Windows, the setup does not find Claude
+Code. It then prints two ways to add the servers there, with your own names and
+folders filled in. Windows reaches servers in WSL at the same address.
+
+**In the Claude desktop app:** start a local session in the Code tab and paste
+the text that the setup prints. Claude then adds the servers to `.claude.json` in
+your Windows home folder, which the app reads. Quit the app, open it again and
+start a new session.
+
+**In PowerShell**, if you have the `claude` command. The desktop app does not
+bring it; `irm https://claude.ai/install.ps1 | iex` installs it.
+
+```powershell
+$env:Path += ";$env:USERPROFILE\.local\bin"
+$t = wsl.exe -d 'NAME' -u 'YOU' -- cat '/home/YOU/.config/spt-mcp/token'
+claude mcp add --transport http --scope user spt-source http://127.0.0.1:8801/mcp --header "Authorization: Bearer $t"
+claude mcp add --transport http --scope user spt-search http://127.0.0.1:8803/mcp --header "Authorization: Bearer $t"
+claude mcp list
+```
+
+Both ways keep a copy of the token in your settings on Windows. After
+`--new-token`, or with another port, paste the new text in the app again. In
+PowerShell, first run `claude mcp remove --scope user` with each name. After you
+[add your Ghidra Server](#add-your-ghidra-server), the text and the commands of
+the setup have `spt-ghidra` too, so use them again in the same way.
+
+For Codex on Windows, add this to `%USERPROFILE%\.codex\config.toml`, and the
+same for `spt-search` with port 8803 and, if you have it, `spt-ghidra` with 8802:
+
+```toml
+[mcp_servers.spt-source]
+url = "http://127.0.0.1:8801/mcp"
+http_headers = { "Authorization" = "Bearer THE-TOKEN" }
+tool_timeout_sec = 120
+```
+
+**Keep WSL running.** With Docker Desktop the servers run as long as Docker
+Desktop does. With Docker installed inside your WSL distribution, Windows stops
+the distribution about 15 seconds after you close its last window, and the
+servers with it. To prevent that, put this in `%USERPROFILE%\.wslconfig` and run
+`wsl --shutdown` once:
+
+```ini
+[general]
+instanceIdleTimeout=-1
+```
+
+After you start Windows, that distribution still has to be started once, for
+example by opening a window of it.
+
+## Add your Ghidra Server
+
+You need the image of the [Ghidra reader](../images/ghidra-reader.md#get-it) and a folder
+with `server.json`, `password` and `ca.crt`, as the
+[server guide](ghidra-server.md) describes. Your own user must be able to
+read them. Use an account that may only read. Then run the setup with two
+more options:
+
+```bash
+python3.12 mcp-servers/setup.py --projects ~/code \
+  --ghidra ~/.config/spt-ghidra --ghidra-image registry.internal/security-platform/spt-ghidra-reader:latest
+```
+
+Give both options again each time that you run the setup. Without them it
+takes the server away, but its entries in Codex and Claude Code stay until
+you remove them. In `server.json` give the name of the server and not
+`localhost`, because that means the container itself.
+
+`spt-ghidra` takes up to 7 GB of memory, 3 GB of it for Java.
+
+- **Each client has its own programs**, up to four from one repository, and
+  sees and closes only those. The agents of one session share them. A
+  client that does not repeat the `Mcp-Session-Id` header that it gets
+  shares its programs with all other clients that do not.
+- **Calls run one after the other**, and clients take turns. A call that
+  waits longer than 45 seconds gets `BUSY`. If an agent stops a call that
+  waits, it is dropped. One that already runs ends as usual.
+- **Ghidra has six programs open at a time.** The one that nobody used for
+  the longest time makes room and comes back when it is needed. Two
+  programs with the same file name, such as two versions, also take turns.
+  An agent that asks for the next page after such a change gets
+  `CURSOR_STALE` and asks the question again. While two agents work in
+  turns on two repositories, or on two programs with one file name, this
+  can happen at every page. Let one finish first, or ask narrower
+  questions.
+- **`STARTING`** means that Ghidra is not ready yet. Try again after some
+  seconds.
+- **`UNKNOWN_PROGRAM`** comes after a restart of the container. The agent
+  then opens the program again.
+- **`REVISION_MISMATCH`** or **`PATH_NOT_FOUND`** means that somebody saved a newer revision, or
+  moved or deleted the program. The agent closes it and opens what `browse`
+  shows. An answer about its other programs can say `newer_revision`, with
+  the name of the one that was left out.
+
+If the server cannot sign in, every call gets the reason, such as
+`LOGIN_REFUSED`, and `docker compose logs ghidra` has it too. The
+[server guide](ghidra-server.md#interpret-failures-and-coverage) says what
+to do. The server tries again by itself, after a refused login only every 5
+minutes so that the account is not locked. After you corrected the password,
+run `docker compose restart ghidra` to go on at once.
 
 ## What agents see
 
@@ -64,15 +200,21 @@ In `spt-source`:
 
 - `list_repositories` gives each repository with its branch and commit, and
   names the folders that it cannot search, with the reason.
-- `search_source` searches one repository. Without `commit` it reads the
-  commit that is checked out at that moment. The
-  [reader guide](source-search.md) explains the search modes and limits.
+- `search_source` finds text in one repository, like `rg`. It prints
+  `path:line:text`, and at the end how many lines match. Agents should use it
+  first for any name or text. Without `commit` it reads the commit that is
+  checked out at that moment. The [rules for agents](source-agent.md#give-the-agent-these-rules)
+  explain the options.
+- `trace_source` answers which code changes a C field, under which conditions,
+  and which calls lead there. It needs no build. The first question about a
+  large project takes several calls, because the server reads the project then.
+  The [tracing guide](source-trace.md) explains the answers.
 
 The three tools of `spt-search` have [their own guide](program-search.md).
 
-Several agents can search at once. Two source searches and four program
-searches run together, and the others wait their turn. A call that waits longer
-than 30 seconds gets `SEARCH_BUSY`,
+Several agents can search at once. Two source searches, one trace and four
+program searches run together, and the others wait their turn. A call that waits
+longer than 30 seconds gets `SEARCH_BUSY`,
 and the agent can send it again.
 
 When a server goes away in the middle of a call, that call fails. The next ones
@@ -92,7 +234,8 @@ Run these in the settings folder: `cd ~/.config/spt-mcp`.
 | Start them again | `docker compose up -d` |
 | Remove the containers | `docker compose down` |
 
-A server that you stop yourself stays stopped, also after a reboot.
+A server that you stop or remove yourself does not come back after a reboot.
+`docker compose up -d` brings it back.
 
 To use a new image, or to change a folder, the image or a port,
 run `setup.py` again. Give every option that is not at its default. The token stays
@@ -107,8 +250,8 @@ mistake.
 | A repository is missing | Ask the agent for `list_repositories` and read `skipped`. Only folders directly in the projects folder count. |
 | A linked worktree is skipped | Its main checkout must be in the projects folder too. A projects folder under `/tmp`, `/opt` or `/var`, or on Windows, cannot serve linked worktrees. |
 | A Ghidra program is missing | Ask the agent for `collection_status`. It names exports that are unfinished, unreadable or failed. |
-| The server does not come back after a reboot | The projects folder and the exports folder must be there when Docker starts. A network drive that is mounted later is not. Run `docker compose up -d`. |
-| `permission denied` on a host with SELinux enforcing | Docker needs a label on the projects folder, the exports folder and `~/.config/spt-mcp/index`. See the [container access guide](linux-container-access.md). |
+| The server does not come back after a reboot | The folders for projects, exports and documents must be there when Docker starts. A network drive that is mounted later is not. Run `docker compose up -d`. |
+| `permission denied` on a host with SELinux enforcing | Docker needs a label on the folders for projects, exports and documents, and on `~/.config/spt-mcp/index`. See the [container access guide](linux-container-access.md). |
 
 ## Who can reach it
 
@@ -116,11 +259,15 @@ Each server listens on `127.0.0.1` only, so other machines cannot connect.
 Other users of the same machine can reach the address but not use it without
 the token. The token gives access to all servers in this setup. Treat it as a
 password, and give each person their own setup. The second person on one
-machine needs other ports, such as `--source-port 8811 --search-port 8813`.
+machine needs other ports, such as
+`--source-port 8811 --search-port 8813 --ghidra-port 8812`.
 
 ## Not checked yet
 
-- Docker restarts were checked. A real reboot, Docker Desktop, rootless Docker
-  and SELinux enforcing were not.
+- Docker restarts were checked, and a reboot of a Windows PC with Docker inside
+  WSL and a WSL window open. Not checked: a reboot of a Linux machine, Docker
+  Desktop, rootless Docker and SELinux enforcing.
+- The steps for clients on Windows, and the setting that keeps WSL running, were
+  written from the documentation and not run on Windows.
 - Codex 0.180 and Claude Code 2.1.357 were checked on Linux. Older versions
   were not.

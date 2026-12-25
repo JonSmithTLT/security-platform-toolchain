@@ -1,54 +1,42 @@
 # Known Limitations
 
-This file records limitations for `v0.1.2` and for the changes made since then
-on the way to 1.0. These are not blockers for the offline bundle release, but
-they should be understood before treating the bundle as a polished production
-distribution.
+What SPT on `main` can't do, or does differently than you may expect. What isn't
+built yet is in [Future Work](FUTURE_WORK.md).
 
 ## Version Pinning
 
-- Several tools installed through Ubuntu packages are pinned only by the Ubuntu
-  base image and package repository state at build time.
-- Some data sources are time-sensitive and should be represented in generated
-  bundle manifests and checksums.
+- Tools installed with `dnf` are pinned only by the state of the package
+  repositories at build time. Each image lists what it installed.
+- The Grype and OSV databases change every day. The same scan can find more a
+  week later.
 
 ## No call graph
 
-- GitNexus was removed. Its licence is noncommercial, and the LadybugDB search
-  extensions it needs can no longer be fetched.
-- Removed with it: the `spt-gitnexus` image and its Make targets, the call
-  checks `source_calls`, `source_readiness` and `source_prepared`, the
-  `--smoke gitnexus` option of `validate`, and the LadybugDB extensions in
-  data bundles.
+- No tool gives a call graph of a whole project, or the impact of a change.
 - For exact text, use [source-search](docs/tasks/source-search.md).
 - For C code, [source tracing](docs/tasks/source-trace.md) lists the callers
   of a function, the calls that lead to a line and the uses of a field. It
   names the lines that it could not follow. It reads the text of one commit, so
   it does not prove that a call ran.
-- Nothing replaces it for other languages, C++ included, or for the impact of
-  a change. Search names with the `search_source` agent tool, follow a
+- There is no tracing for other languages, C++ included. Search names with the `search_source` agent tool, follow a
   function with `git log -L`, and compare two commits with the `diff` command
   of the [`source-diff`](docs/tasks/file-diff.md) file job.
 
 ## No general source scan, YARA or symbolic execution
 
-- The `semgrep`, `yara`, `codeql` and `symbolic` images were removed with
-  [no replacement](MIGRATING-1.0.md#semgrep-yara-codeql-and-angr).
-- For C and C++, `native-rocky8` still runs cppcheck and clang-tidy.
+- For C and C++, `native-rocky8` runs cppcheck and clang-tidy. No image checks the
+  source of other languages.
+- No image has Semgrep, YARA, CodeQL or angr. v0.1.2 did, and
+  [nothing replaces them](MIGRATING-1.0.md#semgrep-yara-codeql-and-angr).
 
 ## Fuzzing
 
-- The Ubuntu `fuzzing` image is removed. [`qa-native`](docs/tasks/qa-rocky8.md)
-  fuzzes with AFL++ and libFuzzer. See
+- [`qa-native`](docs/tasks/qa-rocky8.md) fuzzes with AFL++ and libFuzzer. There is
+  no Honggfuzz. If you used the fuzzing image of v0.1.2, see
   [the migration guide](MIGRATING-1.0.md#images-that-qa-native-replaces).
-- There is no Honggfuzz. The removed image had the program, but its
-  `FUZZ_ENGINE=honggfuzz` mode never started a campaign.
 
 ## Ghidra
 
-- The `ghidra-base`, `ghidra-exporter` and `ghidra-mcp` images are removed. The
-  [Ghidra reader](docs/tasks/ghidra-reader.md) replaces them. See
-  [the migration guide](MIGRATING-1.0.md#images-that-ghidra-reader-replaces).
 - Python scripts do not run. They need PyGhidra, which the image does not have.
 - The [reader qualification job](docs/ci.md#reader-qualification) loads the
   image into an empty store, imports a local example and reads and exports a
@@ -62,7 +50,7 @@ distribution.
 
 - `run-osv-scanner` scans offline only, against the OSV database mounted
   at `/osv-db`. It exits 0 clean, 10 with findings and 20 when it did not scan.
-  See its [README](images/osv-scanner/README.md).
+  See its [README](images/scanners/osv-scanner/README.md).
 - An ecosystem missing from the database gives 20, even when the other
   ecosystems were checked.
 - OSV Scanner reads lockfiles and some manifests by name. Files with other
@@ -95,8 +83,8 @@ distribution.
 
 ## Rocky 8 Build Images
 
-- The Rocky 8 recipes (`images/base`, `images/c-cpp-analysis`, `images/fuzzing`
-  and `images/protocol-fuzzing`, file `Dockerfile.rocky8`), the
+- The Rocky 8 recipes (`images/ghidra-reader`, `images/native-rocky8`, `images/qa-native`
+  and `images/qa-protocol`), the
   [base for tool images](images/tools-base/README.md), the
   [frontend image](images/frontend-node-toolchain/README.md), the
   [browser image](images/frontend-browser/README.md) and the
@@ -125,14 +113,11 @@ distribution.
   [hand-kept list](docs/tasks/package-list.md#keep-a-list-of-the-static-libraries)
   of these libraries.
 
-## Data Bundle Sensitivity
+## The vulnerability databases can alarm antivirus programs
 
-- Full data bundles may trigger AV, EDR, DLP, mail gateway, or repository
-  scanning tools.
-- Public advisory datasets can contain PoC strings, exploit commands,
-  suspicious indicators, RCE snippets, webshell examples, or scanner fixtures.
-- The bundle is not intended to contain live malware samples, real credentials,
-  proprietary target data, or private incident data.
+- Public advisories can contain proof-of-concept strings and exploit commands.
+  The testing pack keeps the databases in a folder of their own. See the
+  [security notes](SECURITY_NOTES.md).
 
 ## Crash keys
 
@@ -142,21 +127,15 @@ distribution.
 - AFL++ keeps no output of the program, so its crashes have no crash key and
   errors that did not stop the campaign are not counted. Replay the inputs
   against a build with sanitizers to get both.
-- `fixed` in a replay means "did not crash this time". It is no proof that
+- `not_reproduced` in a replay means "did not crash this time". It is no proof that
   the bug is fixed.
 - The conversion of Valgrind text reports uses no crash keys.
 
-## CI Scope
+## What the checks don't cover
 
-- The current strongest validation is local Docker smoke testing.
-- A polished release candidate should add automated CI for schemas, shell
-  syntax, Makefile targets, documentation links, and generated manifest checks.
-- Full Docker image build and functional smoke may be too heavy for hosted CI,
-  but should be run on a controlled connected build host before release.
-
-## Restore Validation
-
-- Publishing is not complete until release assets are reassembled, checksummed,
-  loaded with `docker load`, and verified with `make verify-offline`.
-- A stronger release candidate should run at least one functional smoke from
-  the reloaded image bundle.
+- CI builds all nine images and runs jobs in each, on Docker. A merge to `main`
+  needs only the tests without an image. The image checks run on a pull request
+  that changes their files, and every night. See [what CI checks](docs/ci.md).
+- The testing pack is installed on a bare Rocky Linux 8 container without a
+  network. Podman, SELinux in enforcing mode and a real transfer were not tried.
+- Images are not signed.

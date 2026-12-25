@@ -24,14 +24,14 @@ def file_job(job_id, *arguments):
 
 
 @pytest.fixture
-def evaluate(tmp_path, installed, monkeypatch):
-    root = tmp_path / "job artifacts" / "eval-runner"
-    validation = root.parent / "validation/eval-runner"
-    job_id = "functional-eval-runner"
-    text = root.parent / "intel/advisory.md"
-    text.parent.mkdir(parents=True)
-    text.write_text("example passage", encoding="utf-8")
-    cases = tmp_path / "cases.jsonl"
+def compare(tmp_path, installed, monkeypatch):
+    root = tmp_path / "job artifacts" / "diff-impact"
+    validation = root.parent / "validation/diff-impact"
+    job_id = "functional-diff-impact"
+    source = tmp_path / "source"
+    source.mkdir()
+    for name in ("app.py", "requirements.txt"):
+        (source / name).write_text("example\n", encoding="utf-8")
 
     def validator(argv, *, check):
         # Simulate only the engine boundary. Run the real validate job below.
@@ -49,12 +49,9 @@ def evaluate(tmp_path, installed, monkeypatch):
 
     monkeypatch.setattr(smoke.subprocess, "run", validator)
 
-    def produce(phrase="example", **edits):
-        if phrase is not None:
-            case = {"name": "advisory mentions CWE", "file": str(text), "contains": phrase}
-            cases.write_text(json.dumps(case) + "\n", encoding="utf-8")
-        # A failed evaluation exits 1. Its report must still stop the smoke.
-        file_job(job_id, "eval", "--cases", str(cases), "--artifacts", str(root))
+    def produce(folder="source", **edits):
+        # A folder that is not there is a failed job. Its report must still stop the smoke.
+        file_job(job_id, "diff", "--input", str(tmp_path / folder), "--artifacts", str(root))
         report = root / "job-report.json"
         if edits:
             report.write_text(json.dumps({**smoke.read(report), **edits}), encoding="utf-8")
@@ -67,79 +64,79 @@ def evaluate(tmp_path, installed, monkeypatch):
 def refused(root, validation, reason, again):
     """The validate job refuses the evidence. The separate check must refuse it too."""
     with pytest.raises(subprocess.CalledProcessError) as exc:
-        smoke.check("eval-runner", root, validation, "test-runtime")
+        smoke.check("diff-impact", root, validation, "test-runtime")
     assert exc.value.returncode == 1
     assert reason in json.loads(exc.value.stdout)["error"]["message"]
     assert smoke.read(validation / "job-report.json")["status"] == "failure"
     with pytest.raises((ValueError, OSError), match=again):
-        smoke.check_job("eval-runner", root, validation)
+        smoke.check_job("diff-impact", root, validation)
 
 
-@pytest.mark.parametrize("phrase,expected", [("example", "success"), ("absent", "failure")])
-def test_validation_preserves_producer_and_verdict(evaluate, phrase, expected):
-    root, validation = evaluate(phrase)
+@pytest.mark.parametrize("folder,expected", [("source", "success"), ("absent", "failure")])
+def test_validation_preserves_producer_and_verdict(compare, folder, expected):
+    root, validation = compare(folder)
     originals = {p: p.read_bytes() for p in root.rglob("*") if p.is_file()}
     assert smoke.read(root / "job-report.json")["status"] == expected
     if expected == "success":
-        smoke.check("eval-runner", root, validation, "test-runtime")
+        smoke.check("diff-impact", root, validation, "test-runtime")
         assert smoke.read(validation / "job-report.json")["status"] == "success"
     else:
         refused(root, validation, "status=success", "status=success")
     assert originals == {p: p.read_bytes() for p in root.rglob("*") if p.is_file()}
     with pytest.raises(subprocess.CalledProcessError) as exc:
-        smoke.check("eval-runner", root, validation, "test-runtime")
+        smoke.check("diff-impact", root, validation, "test-runtime")
     assert exc.value.returncode == 2 and b"NEW_DIRECTORY" in exc.value.stdout
 
 
 @pytest.mark.parametrize("edits,reason,again", [
     ({"status": "finished"}, "Invalid field at $.status", "status=success"),
     ({"status": "error"}, "status=success", "status=success"),
-    ({"job_id": "unrelated"}, "job_id=functional-eval-runner", "job_id=functional-eval-runner"),
-    ({"tool": "schema-validator"}, "tool=eval-runner", "tool=eval-runner"),
+    ({"job_id": "unrelated"}, "job_id=functional-diff-impact", "job_id=functional-diff-impact"),
+    ({"tool": "schema-validator"}, "tool=diff-impact", "tool=diff-impact"),
     ({"exit_code": 23}, "exit_code=0", "exit_code=0"),
 ])
-def test_invalid_or_failed_report_stops_smoke(evaluate, edits, reason, again):
-    root, validation = evaluate(**edits)
+def test_invalid_or_failed_report_stops_smoke(compare, edits, reason, again):
+    root, validation = compare(**edits)
     refused(root, validation, reason, again)
 
 
-def test_no_evaluation_is_not_a_pass(evaluate):
-    # A missing case file is a failed job, not a zero-case pass.
-    root, validation = evaluate(None)
-    assert smoke.read(root / "job-report.json")["case_count"] == 0
-    refused(root, validation, "status=success", "status=success")
+def test_a_job_that_missed_the_fixture_is_not_a_pass(compare, tmp_path):
+    (tmp_path / "source/app.py").unlink()
+    root, validation = compare()
+    assert smoke.read(root / "job-report.json")["status"] == "success"
+    refused(root, validation, "missing fixture inputs", "missing fixture inputs")
 
 
 @pytest.mark.parametrize("rebuild_manifest", [False, True])
-def test_missing_tool_result_cannot_shrink_required_coverage(evaluate, installed, rebuild_manifest):
-    root, validation = evaluate()
-    (root / "results/eval-runner/tool-result.json").unlink()
+def test_missing_tool_result_cannot_shrink_required_coverage(compare, installed, rebuild_manifest):
+    root, validation = compare()
+    (root / "results/diff-impact/tool-result.json").unlink()
     if rebuild_manifest:
-        installed("emit-artifact-manifest", root, "functional-eval-runner")
-    refused(root, validation, "Missing required evidence: results/eval-runner/tool-result.json",
+        installed("emit-artifact-manifest", root, "functional-diff-impact")
+    refused(root, validation, "Missing required evidence: results/diff-impact/tool-result.json",
             "status=success" if rebuild_manifest else "inventory mismatch")
     # A validator that passes the remaining files still falls short of the required count.
-    partial, job_id = root.parent / "partial", "functional-eval-runner-validator"
+    partial, job_id = root.parent / "partial", "functional-diff-impact-validator"
     proc = file_job(job_id, "validate", "--mode", "schemas", "--input", str(root), "--artifacts", str(partial))
     assert proc.returncode == 0, proc.stdout
     with pytest.raises(ValueError, match="validated_count"):
-        smoke.check_validation(root, partial, job_id, "eval-runner")
+        smoke.check_validation(root, partial, job_id, "diff-impact")
 
 
-def test_changed_raw_evaluation_is_rejected_even_if_the_case_still_passes(evaluate):
-    root, validation = evaluate()
-    path = root / "results/eval-runner/raw/eval-results.json"
+def test_changed_raw_result_is_rejected_even_if_the_check_still_passes(compare):
+    root, validation = compare()
+    path = root / "results/diff-impact/raw/impact.json"
     # Preserve the counts, result and file length while changing a metadata field.
     raw = path.read_bytes()
-    changed = raw.replace(b"generated_at", b"generated_on")
+    changed = raw.replace(b'"target"', b'"tarnet"')
     assert changed != raw
     path.write_bytes(changed)
     refused(root, validation, "sha256", "sha256")
 
 
 @pytest.mark.parametrize("empty", [False, True])
-def test_missing_report_and_empty_validation_cannot_pass(evaluate, empty):
-    root, validation = evaluate()
+def test_missing_report_and_empty_validation_cannot_pass(compare, empty):
+    root, validation = compare()
     if empty:
         root.rename(root.with_name("unused"))
         root.mkdir()
@@ -164,33 +161,33 @@ def test_failed_validator_command_cannot_pass(tmp_path, monkeypatch):
         smoke.check("fixture", producer, producer / "out", "test-runtime")
 
 
-def test_a_wrong_verdict_from_the_validator_still_stops_the_smoke(evaluate, monkeypatch):
-    root, validation = evaluate(status="error")
+def test_a_wrong_verdict_from_the_validator_still_stops_the_smoke(compare, monkeypatch):
+    root, validation = compare(status="error")
 
     def accepts(argv, *, check):
         # This mode checks the schemas only, so it passes a job that reports an error.
-        proc = file_job("functional-eval-runner-validator", "validate", "--mode", "schemas",
+        proc = file_job("functional-diff-impact-validator", "validate", "--mode", "schemas",
                         "--input", str(root), "--artifacts", str(validation))
         assert proc.returncode == 0, proc.stdout
 
     monkeypatch.setattr(smoke.subprocess, "run", accepts)
     with pytest.raises(ValueError, match="status=success"):
-        smoke.check("eval-runner", root, validation, "test-runtime")
+        smoke.check("diff-impact", root, validation, "test-runtime")
 
 
-def test_incomplete_checks_and_changed_report_are_rejected(evaluate):
-    root, validation = evaluate()
-    smoke.check("eval-runner", root, validation, "test-runtime")
+def test_incomplete_checks_and_changed_report_are_rejected(compare):
+    root, validation = compare()
+    smoke.check("diff-impact", root, validation, "test-runtime")
     path = validation / "results/schema-validator/raw/validation-summary.json"
     summary = smoke.read(path)
     summary["validations"][-1] = summary["validations"][0]
     path.write_text(json.dumps(summary), encoding="utf-8")
     with pytest.raises(ValueError, match="duplicate validation"):
-        smoke.check_validation(root, validation, "functional-eval-runner-validator", "eval-runner")
+        smoke.check_validation(root, validation, "functional-diff-impact-validator", "diff-impact")
     report = root / "job-report.json"
     report.write_bytes(report.read_bytes().replace(b"success", b"failure"))
     with pytest.raises(ValueError, match="sha256"):
-        smoke.check_manifest(root, "functional-eval-runner")
+        smoke.check_manifest(root, "functional-diff-impact")
 
 
 def test_expected_failures_need_their_own_evidence(tmp_path):
@@ -249,7 +246,7 @@ def test_expected_failures_need_their_own_evidence(tmp_path):
 
 def test_normalizer_preserves_original_results(tmp_path):
     producer = tmp_path / "semgrep"
-    shutil.copytree(ROOT / "examples/normalizer-fixtures/semgrep", producer)
+    shutil.copytree(ROOT / "tests/fixtures/normalizers/semgrep", producer)
     old = producer / "tool-result.json"
     old.write_text("original", encoding="utf-8")
     out = tmp_path / "normalizers"
@@ -263,7 +260,7 @@ def test_normalizer_preserves_original_results(tmp_path):
 
 
 def test_driver_checks_every_finalized_job_and_propagates_command_failures():
-    script = (ROOT / "examples/functional-smoke/run-functional-smoke.sh").read_text(encoding="utf-8")
+    script = (ROOT / "tests/containers/functional-smoke/run-functional-smoke.sh").read_text(encoding="utf-8")
     jobs = re.findall(r"^finalize_artifacts (\S+) (.+)$", script, re.MULTILINE)
     # File jobs write their own manifest into "${OUT_DIR}/<name>".
     files = [(name, f'"${{OUT_DIR}}/{name}"') for name in re.findall(r"^file_job (\S+) ", script, re.MULTILINE)]
@@ -276,7 +273,7 @@ def test_driver_checks_every_finalized_job_and_propagates_command_failures():
     # Cleanup has a separate best-effort ownership repair. Producer commands must stop on error.
     commands = script.replace("\\\n", " ").splitlines()
     assert not any("||" in line for line in commands if line.startswith("docker run "))
-    assert 'file_job normalizers convert --input "${ROOT_DIR}/examples/normalizer-fixtures/semgrep/raw/semgrep.json"' in script
+    assert 'file_job normalizers convert --input "${ROOT_DIR}/tests/fixtures/normalizers/semgrep/raw/semgrep.json"' in script
     # The default checker runs the validate file job in the Python runtime image.
     assert re.search(r'scripts/check_smoke_job\.py" "\$\{name\}" "\$\{dir\}" \\\n.*"\$\(image search\)"', script)
     # The fixtures hold findings, so each scanner must give the findings code 10.

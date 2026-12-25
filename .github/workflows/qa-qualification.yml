@@ -13,12 +13,15 @@ on:
       - commands/fuzz_package.py
       - commands/qa_native.py
       - commands/qa_protocol.py
+      - commands/qa_protocol_boundary.py
+      - commands/qa_protocol_fields.py
       - commands/qa_protocol_findings.py
       - commands/qa_protocol_handshake.py
       - commands/qa_protocol_hangs.py
       - commands/qa_protocol_replay.py
       - commands/qa_protocol_record.py
       - commands/qa_protocol_signals.py
+      - commands/qa_protocol_memory.py
       - commands/qa_protocol_state.py
       - commands/qa_protocol_target.py
       - commands/qa_protocol_target_line.py
@@ -26,15 +29,16 @@ on:
       - commands/qa_protocol_watch.py
       - commands/qa_tools.py
       - common/emit-artifact-manifest.py
+      - docs/images/qa-native.md
+      - docs/images/qa-protocol.md
       - docs/tasks/qa-rocky8.md
       - examples/qa/**
-      - examples/pipelines/qa-native-rocky8.yaml
-      - examples/pipelines/qa-protocol-rocky8.yaml
-      - images/fuzzing/Dockerfile.rocky8
-      - images/protocol-fuzzing/Dockerfile.rocky8
-      - images/result-normalizers/result-normalizers.py
+      - images/qa-native/**
+      - images/qa-protocol/**
+      - commands/file_jobs/workers/result-normalizers.py
+      - scripts/check_docs.py
       - scripts/check_runtime_mounts.py
-      - scripts/qualify_qa.py
+      - tests/containers/qualify_qa.py
       - tests/test_crash_findings.py
       - tests/test_crash_report.py
       - tests/test_qa_tools.py
@@ -65,8 +69,8 @@ jobs:
           set -euo pipefail
           native_img="spt-qa-native-check:${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
           proto_img="spt-qa-protocol-check:${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
-          docker build --pull --file images/fuzzing/Dockerfile.rocky8 --tag "$native_img" .
-          docker build --pull --file images/protocol-fuzzing/Dockerfile.rocky8 --tag "$proto_img" .
+          docker build --pull --file images/qa-native/Dockerfile --tag "$native_img" .
+          docker build --pull --file images/qa-protocol/Dockerfile --tag "$proto_img" .
           for pair in "$native_img:qa-native.tar" "$proto_img:qa-protocol.tar"; do
             img="${pair%:*}"
             tarname="${pair##*:}"
@@ -89,10 +93,16 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          python scripts/qualify_qa.py --engine docker \
+          python tests/containers/qualify_qa.py --engine docker \
             --work-dir "$RUNNER_TEMP/qa-qualify" \
             --native-image "spt-qa-native-check:${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" \
             --protocol-image "spt-qa-protocol-check:${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+      - name: Run the first run of both image pages as they are written
+        run: |
+          docker tag "spt-qa-protocol-check:${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" registry.internal/security-platform/spt-qa-protocol:latest
+          docker tag "spt-qa-native-check:${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" registry.internal/security-platform/spt-qa-native:latest
+          python scripts/check_docs.py --run qa-protocol
+          python scripts/check_docs.py --run qa-native
       # Every job's report, logs and findings: what a failed run needs to be diagnosed. AFL++ names
       # its files with ':', which upload-artifact refuses, so the work directory is uploaded as a tarball.
       - name: Pack the qualification evidence of a failed run

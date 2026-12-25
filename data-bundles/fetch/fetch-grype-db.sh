@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # Fetch the newest Grype vulnerability database for the scanners image.
-# Run it on a connected machine about once a month. fetch-all.sh runs it too,
-# unless INCLUDE_GRYPE_DB=0.
+# Run it on a connected machine about once a month.
 #
 # Writes <out>/grype-db/:
 #   vulnerability-db.tar.zst  the archive named in Grype's listing, checked

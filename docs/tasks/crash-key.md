@@ -41,6 +41,11 @@ kind, top frame, source line and crash key.
 - A line such as `script.lua:3: runtime error: ...`, which some interpreters print, is not a report. UBSan's line counts
   if it has words that UBSan uses, or a stack or UBSan's `SUMMARY` line after it. `limitations` gives the number of
   lines that were not counted. AddressSanitizer's note that it `failed to allocate` memory is not a report either.
+- **Huge memory requests.** `kind` is `huge-allocation` when the program asks for more memory at once than it may have,
+  for example because an input holds a huge length. `requested_bytes` is the size, or `null` if the log does not have it.
+  `qa-native` sets a [limit](qa-rocky8.md#huge-memory-requests), and ASan and libFuzzer have limits too. All of them give
+  the same key. Without ASan, `malloc()` mostly returns `NULL` there, and the program may handle that. To fuzz past it,
+  use `--max-allocation-mb 0` and set `allocator_may_return_null=1` in the program with `__asan_default_options()`.
 
 ## The crash key
 
@@ -88,6 +93,7 @@ One bug can get two keys when:
 - one index is just past the end of an array in one run and far past it in another: `out-of-bounds` and `bad-access`;
 - the stack overflows and one log is from gdb. ASan says `stack-exhaustion`, gdb only `bad-access`. In a cycle of more
   than three functions the key from gdb also depends on the function that ran last;
+- the program asked for too much memory, and one log is from GCC 8 and one from clang or a newer GCC;
 - one log is from GCC 8 and one from clang, and the stack has a lambda, a nested template, or an exception that left a
   `noexcept` function;
 - GCC 8 builds the program once with `-g` and once without, and the stack has a lambda or a class in an anonymous
@@ -195,7 +201,7 @@ harmless error that every run prints. So all errors of both runs are compared, w
   So is a run with an error that has no key, or with more than 200 errors.
 
 - `status` still says only whether the input crashed. A sanitizer's report counts as a crash, also if the program went
-  on. `fixed` means that it **did not crash this time**. This is no proof that the bug is fixed: another build, other
+  on. `not_reproduced` means that it **did not crash this time**. This is no proof that the bug is fixed: another build, other
   memory contents or another thread order can hide it.
 - `matched_prior_crash` is true only for `same`, and `signature_changed` only for `changed`. Without a baseline both are
   false.

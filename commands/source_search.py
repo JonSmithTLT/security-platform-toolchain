@@ -7,6 +7,7 @@ import json
 import os
 import re
 import time
+import unicodedata
 from contextlib import closing
 from pathlib import Path
 
@@ -17,9 +18,15 @@ from commands.source_git import SourceError, check
 MAX_MATCHES = 1_000
 MAX_LINE = 1_024
 MAX_RESPONSE = 256 * 1_024
+# For plain output, which cuts long lines and counts what it does not show.
+PLAIN_LINES, PLAIN_LINE, PLAIN_CHARS = 200, 300, 24_000
+PLAIN_BYTES = 16 * 1_024 * 1_024
+SKIPPED = {"binary": "binary", "symlink": "symbolic link(s)", "non_utf8": "not UTF-8", "path_encoding": "with a name that is not UTF-8"}
 MAX_QUERIES = 8
 MODES = ("literal", "regex")
 WORD = rb"[0-9A-Za-z_]"
+# Control and format characters and line separators, and a letter that shows nothing. Tab and the joiners of scripts and emoji are fine.
+HIDDEN, SHOWN = ("Cc", "Cf", "Zl", "Zp"), "\t\u200c\u200d"
 MESSAGES = {
     "INVALID_REQUEST": "Check the repository ID, full commit ID, query, relative path and page limit.",
     "INVALID_CURSOR": "Use the latest next_cursor with the same selection, query and limit.",
@@ -34,6 +41,9 @@ MESSAGES = {
     "PATTERN_TOO_COMPLEX": "Use fewer or smaller {m,n} repeats and no backreferences, narrow the path, "
                            "or search with mode literal.",
 }
+PLAIN_MESSAGES = dict(MESSAGES, INVALID_REQUEST=(
+    f"Check the query (one line, up to 256 bytes), mode ({' or '.join(MODES)}), the relative path, "
+    f"limit (1 to {PLAIN_LINES}), offset and the names of the arguments."))
 
 
 def _json(value):
@@ -44,11 +54,11 @@ def _error(code):
     return {"status": "error", "result": None, "error": {"code": code, "message": MESSAGES[code]}}
 
 
-def _request(repo, repository, commit, query, path, limit, mode="literal", ignore_case=False, word=False):
+def _request(repo, repository, commit, query, path, limit, mode="literal", ignore_case=False, word=False, most=20):
     check(isinstance(repo, (str, Path)) and bool(repo)
           and type(repository) is str and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", repository)
           and type(commit) is str and re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", commit)
-          and type(limit) is int and 1 <= limit <= 20
+          and type(limit) is int and 1 <= limit <= most
           and type(mode) is str and mode in MODES and type(ignore_case) is bool and type(word) is bool
           and (type(query) is str or type(query) is list and 0 < len(query) <= MAX_QUERIES), "INVALID_REQUEST")
     try:
@@ -113,7 +123,7 @@ def _texts(files, coverage):
         yield source, name, blob, raw
 
 
-def _regex(texts, queries, deadline, ignore_case, word):
+def _regex(texts, queries, deadline, ignore_case, word, maximum=None):
     """Map each (source, blob ID) to {line: (Git's text, indexes of the queries that matched)}."""
     groups = {}
     for source, _, blob, _ in texts:
@@ -125,8 +135,8 @@ def _regex(texts, queries, deadline, ignore_case, word):
         # over MAX_LINE bytes plus a CR, always ends in SEARCH_LIMIT. Git may also
         # report one empty line after each file's final newline. So more output
         # than this can only end in SEARCH_LIMIT.
-        maximum = MAX_MATCHES * (MAX_LINE + 1 + 96) + len(blobs) * 96
-        hits = source_git.grep(source.store, source.commit, list(blobs), queries, deadline, maximum=maximum,
+        most = maximum or MAX_MATCHES * (MAX_LINE + 1 + 96) + len(blobs) * 96
+        hits = source_git.grep(source.store, source.commit, list(blobs), queries, deadline, maximum=most,
                                ignore_case=ignore_case, word=word)
         for index, lines in enumerate(hits):
             for (blob, number), text in lines.items():
@@ -136,7 +146,7 @@ def _regex(texts, queries, deadline, ignore_case, word):
     return found
 
 
-def _scan(repo, request, offset, limit):
+def _scan(repo, request, offset, limit, plain=False):
     deadline = time.monotonic() + source_git.SECONDS
     source = request["source"]
     several = type(request["query"]) is list
@@ -159,7 +169,7 @@ def _scan(repo, request, offset, limit):
             # before Git searches. Git then reads only the blobs this scan searches
             # and only decides which lines match. Blobs, text and limits come from here.
             texts = list(texts)
-            found = _regex(texts, queries, deadline, ignore_case, word)
+            found = _regex(texts, queries, deadline, ignore_case, word, PLAIN_BYTES if plain else None)
         for origin, name, blob, raw in texts:
             if request["mode"] == "regex":
                 # One blob may sit at several paths. Each path gets its own copy.
@@ -193,7 +203,7 @@ def _scan(repo, request, offset, limit):
                     line = body.removesuffix(b"\r")
                 # Check every hit so an unreadable later page cannot look like a
                 # complete first page. Never publish a clipped line as evidence.
-                check(total < MAX_MATCHES and len(line) <= MAX_LINE, "SEARCH_LIMIT")
+                check(plain or total < MAX_MATCHES and len(line) <= MAX_LINE, "SEARCH_LIMIT")
                 if offset <= total < offset + limit:
                     record = {**source, "path": name, "blob": blob, "line": number, "text": line.decode()}
                     if origin.path:
@@ -206,6 +216,8 @@ def _scan(repo, request, offset, limit):
     source_git.remaining(deadline)
     check(coverage["entries"] == coverage["searched"] + sum(skipped.values()))
     coverage["complete"] = not any(skipped.values())
+    if plain:
+        return records, total, coverage
     check(offset == 0 or offset < total, "INVALID_CURSOR")
     end = offset + len(records)
     page = dict(offset=offset, limit=limit, returned=len(records), total=total,
@@ -231,6 +243,58 @@ def search_source(repo, commit, query, *, repository, path=None, limit=5, cursor
         return _error(str(exc))
     except (OSError, ValueError):
         return _error("SOURCE_READ_FAILED")
+
+
+def _visible(text):
+    """Text of a repository on one line. A character that moves the cursor or turns the text around could forge a result."""
+    return "".join(json.dumps(char)[1:-1] if char not in SHOWN and unicodedata.category(char) in HIDDEN or char == "\u3164" else char
+                   for char in text)
+
+
+def _numbers(numbers):
+    return ", ".join(f"{count:,} {name}" for name, count in numbers if count)
+
+
+def plain_search(repo, commit, query, *, repository, path=None, limit=50, offset=0, mode="literal",
+                 ignore_case=False, word=False):
+    """Search like rg: return (True, `path:line:text` rows and one last line) or (False, the error)."""
+    try:
+        request = _request(repo, repository, commit, query, path, limit, mode, ignore_case, word, PLAIN_LINES)
+        check(type(offset) is int and offset >= 0, "INVALID_REQUEST")
+        records, total, coverage = _scan(repo, request, offset, limit, plain=True)
+    except SourceError as exc:
+        code = str(exc)
+        return False, f"{code}: {PLAIN_MESSAGES[code]}"
+    except (OSError, ValueError):
+        return False, f"SOURCE_READ_FAILED: {PLAIN_MESSAGES['SOURCE_READ_FAILED']}"
+    rows, room = [], PLAIN_CHARS
+    for record in records:
+        text = record["text"]
+        if len(text) > PLAIN_LINE:
+            text = f"{text[:PLAIN_LINE]} [cut, {len(text):,} characters]"
+        row = f"{_visible(record['path'])}:{record['line']}:{_visible(text)}"
+        room -= len(row) + 1
+        if room < 0 and rows:
+            break
+        rows.append(row)
+    end, notes = offset + len(rows), []
+    if end < total:
+        notes.append(f"Lines {offset + 1:,} to {end:,} of {total:,}. Narrow it with path or a longer query, or go on with "
+                     f"offset {end}.")
+    elif rows:
+        notes.append(f"{total:,} line{'s' * (total != 1)}.")
+    else:
+        notes.append(f"Only {total:,} lines match." if total else "No line matches.")
+        texts = query if type(query) is list else [query]
+        if not total and mode == "literal" and any(re.search(r"[|\\^$*+?]|\[.*\]", text) for text in texts):
+            notes.append("The query was read as plain text. Use mode regex for a pattern.")
+    skipped = _numbers((name, coverage["skipped"][key]) for key, name in SKIPPED.items())
+    missing = [module["path"] for module in coverage.get("submodules", ()) if not module["searched"]]
+    if skipped:
+        notes.append(f"Files not searched: {skipped}.")
+    if missing:
+        notes.append(f"Submodules not searched: {_visible(', '.join(missing[:5]))}{' and others' * (len(missing) > 5)}.")
+    return True, "\n".join([*rows, f"[{repository} at {commit}. {' '.join(notes)}]"])
 
 
 class Parser(argparse.ArgumentParser):

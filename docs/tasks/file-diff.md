@@ -63,8 +63,8 @@ locally. Git still reads repository configuration. The command ignores
 the calling shell's Git selection, system and global Git configuration
 and replacement objects. To reproduce an earlier comparison, pass both
 full commit IDs from `impact.json` and choose a fresh output directory
-outside the input. Pass either ID to the optional `source-search`
-component for a literal lookup at that revision. A path list alone
+outside the input. Pass either ID to the
+[source search](source-search.md) for a literal lookup at that revision. A path list alone
 cannot establish which functions or tests are affected.
 
 ## Recognize a failed comparison

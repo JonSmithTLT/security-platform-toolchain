@@ -1,7 +1,7 @@
 """Offline tests for qa-protocol's own boofuzz Session (session-child) and the run lifecycle around it.
 
 boofuzz is not installed where these run, so the session child is tested in-process against a small
-fake boofuzz module, and the run command against a fake child process. scripts/qualify_qa.py runs the
+fake boofuzz module, and the run command against a fake child process. tests/containers/qualify_qa.py runs the
 real thing in the built image.
 """
 
@@ -160,6 +160,11 @@ def fake_boofuzz(monkeypatch):
     module.IFuzzLoggerBackend = FakeBackend
     module.exception = types.SimpleNamespace(BoofuzzTargetConnectionFailedError=FakeConnectionFailed)
     monkeypatch.setitem(sys.modules, "boofuzz", module)
+    # qa_protocol_fields guards its boofuzz imports and falls back to placeholders against this bare module;
+    # qa_protocol_boundary.fuzz then delegates to FakeSession.fuzz() (no _main_fuzz_loop seam). Re-import both
+    # fresh so the fallback happens against this fake rather than a cached real-boofuzz import.
+    for name in ("qa_protocol_fields", "qa_protocol_boundary"):
+        monkeypatch.delitem(sys.modules, name, raising=False)
     FakeSession.plan = []
     FakeSession.last = None
     FakeTarget.down = False
@@ -627,9 +632,20 @@ def test_a_failure_becomes_a_finding_and_a_sarif_result(tmp_path, monkeypatch, f
         schema = json.loads((ROOT / f"schemas/{name}.schema.json").read_text(encoding="utf-8"))
         assert list(Draft7Validator(schema).iter_errors(data)) == []
     summary_md = (tmp_path / "art-0/results/protocol-fuzzing/reports/protocol-summary.md").read_text(encoding="utf-8")
-    assert "- Findings: 1 (each is a lead, not a confirmed bug)" in summary_md and finding["id"] in summary_md
+    assert "- Findings: 1\n" in summary_md and "Each one is a lead, not a confirmed bug." in summary_md and finding["id"] in summary_md
     manifest = json.loads((tmp_path / "art-0/manifest.json").read_text(encoding="utf-8"))
     assert f"results/protocol-fuzzing/normalized/{qa_protocol.SARIF_NAME}" in {a["path"] for a in manifest["artifacts"]}
+
+
+def test_a_job_says_what_it_does_and_ends_with_its_summary(tmp_path, monkeypatch, fake_child, capsys):
+    _run(tmp_path, monkeypatch, [])
+    said = capsys.readouterr()
+    summary = (tmp_path / "art-0/results/protocol-fuzzing/reports/protocol-summary.md").read_text(encoding="utf-8")
+    assert said.err.startswith("Fuzzing 127.0.0.1:") and " Ctrl+C ends it early and keeps the results.\n" in said.err
+    assert said.err.endswith("\n" + summary + "\n") and "| Protocol check failed: no reply | kv      | kv.key        |" in summary
+    assert "Stopped early" not in summary and "raw/target" not in summary
+    # A program that reads stdout gets the report, as always.
+    assert json.loads(said.out) == json.loads((tmp_path / "art-0/job-report.json").read_text(encoding="utf-8"))
 
 
 def test_a_clean_run_has_an_empty_sarif_file(tmp_path, monkeypatch, fake_child):

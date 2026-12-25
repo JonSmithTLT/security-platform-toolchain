@@ -5,7 +5,7 @@ how did the program get there?” It reads the C code of one Git commit,
 submodules included. It needs no build, no compiler and no network. You need
 Linux, Git, CPython 3.11 or later and a trusted local checkout.
 
-An agent uses the `trace_source` tool of the [source server](source-agent.md),
+An agent uses the `trace_source` tool of the [always-running server](mcp-servers.md) or of a [pinned session](source-agent.md),
 next to `search_source`. On a command line, run it from the SPT checkout:
 
 ```bash
@@ -46,6 +46,7 @@ also has:
 | Key | Meaning |
 |---|---|
 | `when` | The nearest conditions around the line. `early-exit` is an earlier `if` that would have left. A condition with `if` is only in some builds. One with `bypassed: true` does not have to hold, because a `goto` or `case` can enter behind it. |
+| `may_exit` | An earlier `if`, loop or `switch` that can leave from inside, so that this line is not always reached. `exits` has the line of each `return`, `goto`, `break`, endless loop or call such as `exit()`, with the conditions inside that lead to it. A `goto` back to an earlier line counts too. A function of the project that never returns is not known as one, so look at calls such as `panic()` yourself. |
 | `from_goto` | For code under a label, each `goto` that leads there, with its own condition. |
 | `also_changes` | Fields that the same straight run of code changes. They tell two sites of one counter apart. |
 | `if` | The `#if` lines around it. Both sides of an `#if` are read. |

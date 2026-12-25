@@ -1160,7 +1160,14 @@ def run_job(world, tmp_path, monkeypatch, act, *words):
     return code, out, [json.loads(line) for line in (tmp_path / "beats").read_text().splitlines()]
 
 
-def test_a_job_reports_what_came_back(world, tmp_path, monkeypatch):
+def test_the_summary_needs_no_title_of_a_finding():
+    item = {"id": "a", "verdict": "reproduced", "reproduced": 3, "of": 3, "needs": "case", "reason": None}
+    result = {"source_job_id": "found", "same_image": True, "same_options": True, "stop_reason": "completed", "budget_reached": False,
+              "duration_seconds": 1.0, "results": [item]}
+    assert "| reproduced | 3 of 3    |         | case  | a       |" in qprp._markdown(result, [{"id": "a"}, {}])
+
+
+def test_a_job_reports_what_came_back(world, tmp_path, monkeypatch, capsys):
     world.job.part((b"PING\n", b"OK\r\n"), (b"ABORT\n", None), (b"BYE\n", b"OK\r\n"))
     world.job.finding("target-died-sigabrt", 2, first_case={"id": "case-0002", "index": 2, "name": "m", "evidence": {}}).finding("target-exited", 3)
     code, out, beats = run_job(world, tmp_path, monkeypatch, crash_on("ABORT"))
@@ -1168,6 +1175,12 @@ def test_a_job_reports_what_came_back(world, tmp_path, monkeypatch):
     result = json.loads((base / "normalized/protocol-replay.json").read_bytes())
     Draft7Validator(json.loads((ROOT / "schemas/protocol-replay.schema.json").read_bytes())).validate(result)
     assert code == 0 and result["same_image"] and result["same_options"] and result["source_job_id"] == "found"
+    said = capsys.readouterr()
+    assert said.err.startswith("Replaying 2 findings of job found, up to 3 times each, for at most ")
+    assert said.err.endswith("\n" + (base / "reports/protocol-summary.md").read_text(encoding="utf-8") + "\n")
+    assert json.loads(said.out)["status"] == "success"
+    rows = [[cell.strip() for cell in line.split("|")[1:3]] for line in said.err.splitlines() if line.startswith("| ")]
+    assert rows[2] == ["reproduced", "3 of 3"] and rows[3][0] == "changed"
     # The sequence of the second has the crash of the first, so its target ended in another way.
     assert [item["verdict"] for item in result["results"]] == ["reproduced", "changed"]
     tool = json.loads((base / "tool-result.json").read_bytes())

@@ -1,13 +1,13 @@
 # Check a release selector offline
 
-Use this opt-in example to verify that a trusted staged Playwright runner can launch
+Use this example to verify that a trusted staged Playwright runner can launch
 headless Chromium and read a completed UI update. Two fictional products
 share version 1.8. A version check alone could accept the previous product.
 
 ## Prepare the runner
 
 Run from the repository root on an isolated Linux runner with Node 22.
-Supply these inputs separately from the [frontend npm cache](../frontend-node-toolchain.md).
+Supply these inputs separately from the [frontend npm cache](frontend-packages.md).
 
 - `SPT_PLAYWRIGHT_DIR` is the absolute project directory containing
   `node_modules/playwright` and its matching `playwright-core`. Both packages

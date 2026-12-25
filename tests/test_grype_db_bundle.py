@@ -254,28 +254,9 @@ def test_the_grype_version_can_be_given(fetch, upstream):
     assert proc.returncode != 0 and "cannot tell the Grype version" in proc.stderr
 
 
-def test_a_left_staging_folder_is_not_a_dataset(fetch, upstream, tmp_path):
-    upstream()
-    assert fetch().returncode == 0
-    # A run killed with SIGKILL leaves its staging folder behind.
-    (fetch.out / ".grype-db.AbC123").mkdir()
-    proc = subprocess.run([sys.executable, "-I", "-B", ROOT / "scripts/data-check-freshness.py", fetch.out,
-                           tmp_path / "freshness"], capture_output=True, text=True, timeout=20)
-    assert proc.returncode == 0, proc.stderr
-    rows = json.loads((tmp_path / "freshness/data-freshness.json").read_text(encoding="utf-8"))
-    assert [(row["dataset"], row["status"]) for row in rows] == [("grype-db", "fresh")]
-
-
 def test_docker_builds_leave_the_grype_database_out():
     ignored = (ROOT / ".dockerignore").read_text(encoding="utf-8").splitlines()
     assert "data-bundles/sources/grype-db/" in ignored and "data-bundles/sources/.grype-db.*/" in ignored
-
-
-def test_fetch_all_can_skip_it():
-    text = (ROOT / "data-bundles/fetch/fetch-all.sh").read_text(encoding="utf-8")
-    fetchers = text.split("FETCHERS=(", 1)[1].split(")", 1)[0]
-    assert "fetch-grype-db.sh" not in fetchers
-    assert 'if [[ "${INCLUDE_GRYPE_DB:-1}" != "0" ]]; then' in text
 
 
 # ── Import on the offline side, then scan ───────────────────────────────────

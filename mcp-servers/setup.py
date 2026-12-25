@@ -2,6 +2,7 @@
 """Set up SPT's always-running MCP servers once: token, containers, Codex and Claude Code."""
 
 import argparse
+import getpass
 import hashlib
 import json
 import os
@@ -13,17 +14,23 @@ import sys
 import tomllib
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import skills  # noqa: E402
+
 
 HERE = Path(__file__).resolve().parent
 IMAGE = "registry.internal/security-platform/spt-search:latest"
 # Name in the clients: port setting and default port.
-SERVERS = {"spt-source": ("SPT_SOURCE_PORT", 8801), "spt-search": ("SPT_SEARCH_PORT", 8803)}
+SERVERS = {"spt-source": ("SPT_SOURCE_PORT", 8801), "spt-ghidra": ("SPT_GHIDRA_PORT", 8802),
+           "spt-search": ("SPT_SEARCH_PORT", 8803)}
 TARGET = "/projects"
 # Folders the image needs. A projects folder under one of them is mounted at TARGET.
-SYSTEM = ("artifacts", "bin", "dev", "etc", "lib", "lib64", "opt", "proc", "run", "sbin", "sys", "tmp", "usr", "var")
+SYSTEM = ("artifacts", "bin", "dev", "documents", "etc", "exports", "index", "lib", "lib64", "opt", "proc", "run", "sbin", "sys", "tmp", "usr", "var")
 # The first line in each Codex table that this script writes, so that it never changes a table of yours.
 MARK = "# SPT's setup.py wrote this table and updates url and http_headers."
 TIMEOUT = 120
+# The exit code when the servers run, but a client or its skills are not set up. scripts/first_run.py reads it.
+CLIENTS_FAILED = 3
 
 
 class Failure(Exception):
@@ -54,15 +61,29 @@ def projects_folder(value):
     return folder
 
 
-def exports_folder(value):
-    """The folder for finished Ghidra exports. The default one is made when it is missing, a mistyped one is not."""
-    folder = Path(value or Path.home() / "spt-exports").expanduser().resolve()
+def ghidra_folder(value):
+    """Return the folder with the settings of the Ghidra Server, as the reader takes them."""
+    folder = Path(value).expanduser().resolve()
+    missing = [name for name in ("server.json", "password") if not (folder / name).is_file()]
+    if missing:
+        raise Failure(f"{folder} has no {' and no '.join(missing)}. The guide docs/tasks/ghidra-server.md says what belongs there.")
+    linked = [name for name in ("server.json", "password", "ca.crt") if (folder / name).is_symlink()]
+    if linked:
+        raise Failure(f"{' and '.join(linked)} in {folder} must be a file and not a link.")
+    if any(character in str(folder) for character in "\n\r'"):
+        raise Failure("The path of the Ghidra settings cannot contain a quote or a line break.")
+    return folder
+
+
+def own_folder(value, name):
+    """The folder for exports or documents. The default one is made when it is missing, a mistyped one is not."""
+    folder = Path(value or Path.home() / f"spt-{name}").expanduser().resolve()
     if value is None:
         folder.mkdir(mode=0o700, exist_ok=True)
     if not folder.is_dir():
         raise Failure(f"There is no folder {folder}.")
     if any(character in str(folder) for character in "\n\r'"):
-        raise Failure("The path of the exports folder cannot contain a quote or a line break.")
+        raise Failure(f"The path of the {name} folder cannot contain a quote or a line break.")
     return folder
 
 
@@ -86,8 +107,11 @@ def owner():
 def configure(home, args):
     """Write the token and the settings. Everything that can be wrong is checked before anything is written."""
     folder = projects_folder(args.projects)
+    ghidra = ghidra_folder(args.ghidra) if args.ghidra else None
+    if ghidra and not args.ghidra_image:
+        raise Failure("Give the image of the Ghidra reader with --ghidra-image.")
     uid, gid = owner()
-    exports = exports_folder(args.exports)
+    exports, documents = own_folder(args.exports, "exports"), own_folder(args.documents, "documents")
     compose = (HERE / "compose.yml").read_text(encoding="utf-8")
     home.mkdir(mode=0o700, parents=True, exist_ok=True)
     # Docker would make a missing folder as root.
@@ -104,22 +128,34 @@ def configure(home, args):
         "SPT_TOKEN_ID": hashlib.sha256(token.encode()).hexdigest()[:16],
         "SPT_PROJECTS": folder, "SPT_PROJECTS_TARGET": target(folder), "SPT_UID": uid, "SPT_GID": gid,
         "SPT_MCP_IMAGE": args.image, "SPT_SOURCE_PORT": args.source_port,
-        "SPT_EXPORTS": exports, "SPT_SEARCH_PORT": args.search_port}
+        "SPT_EXPORTS": exports, "SPT_DOCUMENTS": documents, "SPT_SEARCH_PORT": args.search_port,
+        "SPT_GHIDRA_IMAGE": args.ghidra_image or "none", "SPT_GHIDRA_PORT": args.ghidra_port,
+        "SPT_GHIDRA_SETTINGS": ghidra or home, "COMPOSE_PROFILES": "ghidra" if ghidra else ""}
     # Single quotes: Compose takes the value as it is, without looking for variables.
     write(home / ".env", "".join(f"{name}='{value}'\n" for name, value in settings.items()))
     write(home / "compose.yml", compose)
 
 
-def start(home):
-    command = ["docker", "compose", "--project-directory", str(home), "-f", str(home / "compose.yml"), "up",
-               "--detach", "--wait", "--remove-orphans"]
+def start(home, images, ghidra=False):
+    compose = ["docker", "compose", "--project-directory", str(home), "-f", str(home / "compose.yml")]
+    command = [*compose, "up", "--detach", "--wait", "--remove-orphans"]
     # Compose prefers these variables to the settings file. COMPOSE_PROJECT_NAME would even make it remove the
     # containers of another project.
     env = {name: value for name, value in os.environ.items() if not name.startswith(("COMPOSE_", "SPT_"))}
+    if not ghidra:
+        # Compose leaves a server of an earlier setup running when it is no longer asked for.
+        old = [*compose, "--profile", "ghidra"]
+        if subprocess.run([*old, "ps", "--all", "--quiet", "ghidra"], env=env, capture_output=True, text=True).stdout:
+            subprocess.run([*old, "rm", "--stop", "--force", "ghidra"], env=env, capture_output=True)
+            print("spt-ghidra was removed, because --ghidra was not given. Its entries in Codex and Claude Code are still there.")
     if subprocess.run(command, env=env).returncode:
+        for option, image in images.items():
+            if subprocess.run(["docker", "image", "inspect", image], capture_output=True).returncode:
+                raise Failure(f"There is no image {image} on this machine. Build it, load it from a bundle, or name the one that "
+                              f"you have with {option}.")
         raise Failure("The servers did not start. Docker's message is above. If a port is in use, for example by "
-                      "another person's servers, choose others with --source-port and --search-port. If a server "
-                      "ended at once, the image can be older than this checkout: build it again.")
+                      "another person's servers, choose others with --source-port, --search-port or --ghidra-port. If "
+                      "a server ended at once, the image can be older than this checkout: build it again.")
 
 
 def helper(home):
@@ -279,15 +315,45 @@ def codex(home, urls):
     return each(urls, register)
 
 
+def windows_steps(home, urls):
+    """How to add the servers to Claude Code on Windows when the setup ran in WSL. "" outside WSL."""
+    distro = os.environ.get("WSL_DISTRO_NAME")
+    if not distro:
+        return ""
+    token = f"wsl.exe -d '{distro}' -u '{getpass.getuser()}' -- cat '{home / 'token'}'"
+    servers = "; ".join(f"{name} with url {url}" for name, url in urls.items())
+    commands = ['$env:Path += ";$env:USERPROFILE\\.local\\bin"', f"$t = {token}",
+                *(f'claude mcp add --transport http --scope user {name} {url} --header "Authorization: Bearer $t"'
+                  for name, url in urls.items()), "claude mcp list"]
+    return "\n".join([
+        "", "The servers run in WSL. For the Claude desktop app on Windows, start a local session in its Code tab",
+        "and paste this:", "",
+        "  Add these MCP servers to the top-level mcpServers in .claude.json in my Windows home folder: "
+        f"{servers}. Each has type http and the header Authorization with the value Bearer TOKEN. "
+        f"In PowerShell, this prints the token: {token}. Write the file with a script that reads the token itself, "
+        "and never show the token. First make a backup. Keep everything else in the file, and save it as UTF-8 "
+        "without a byte order mark.", "",
+        "Then quit the app, open it again and start a new session.", "",
+        "Or use PowerShell on Windows, if you have the claude command there:", "",
+        *(f"  {line}" for line in commands), "",
+        'For Codex on Windows, and to keep WSL running, read "Clients on Windows" in docs/tasks/mcp-servers.md.'])
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--projects", required=True, help="folder that contains your Git checkouts; agents can read "
                         "every committed file in all of them, including old commits")
     parser.add_argument("--exports", help="folder for finished Ghidra exports, which spt-search indexes by itself; "
                         "default: ~/spt-exports, which is made if needed")
+    parser.add_argument("--documents", help="folder with text documents, which spt-search indexes by itself; "
+                        "default: ~/spt-documents, which is made if needed")
     parser.add_argument("--image", default=IMAGE, help="default: %(default)s")
     parser.add_argument("--source-port", type=int, default=SERVERS["spt-source"][1], help="default: %(default)s")
     parser.add_argument("--search-port", type=int, default=SERVERS["spt-search"][1], help="default: %(default)s")
+    parser.add_argument("--ghidra", metavar="FOLDER", help="also run spt-ghidra, with the server.json, password and ca.crt "
+                        "of your Ghidra Server in this folder")
+    parser.add_argument("--ghidra-image", metavar="TAG", help="image of the Ghidra reader, for --ghidra")
+    parser.add_argument("--ghidra-port", type=int, default=SERVERS["spt-ghidra"][1], help="default: %(default)s")
     parser.add_argument("--home", type=Path, default=Path.home() / ".config" / "spt-mcp",
                         help="folder for the token and settings, default: %(default)s")
     parser.add_argument("--new-token", action="store_true", help="replace the token")
@@ -295,12 +361,14 @@ def main(argv=None):
     args = parser.parse_args(argv)
     urls = {"spt-source": f"http://127.0.0.1:{args.source_port}/mcp",
             "spt-search": f"http://127.0.0.1:{args.search_port}/mcp"}
+    if args.ghidra:
+        urls["spt-ghidra"] = f"http://127.0.0.1:{args.ghidra_port}/mcp"
     home = args.home.expanduser().resolve()
     try:
         if not shutil.which("docker"):
             raise Failure("Docker is not installed, or not on your PATH.")
         configure(home, args)
-        start(home)
+        start(home, {"--image": args.image} | ({"--ghidra-image": args.ghidra_image} if args.ghidra else {}), bool(args.ghidra))
         print("Running, and started again by Docker when needed:")
         for name, url in urls.items():
             print(f"  {name}  {url}")
@@ -310,16 +378,35 @@ def main(argv=None):
     except (Failure, OSError) as exc:
         print(f"Setup stopped: {exc}", file=sys.stderr)
         return 1
-    failed = False
+    failed = missing = False
     # A problem with one client must not leave the other one with an old token or port.
     for title, register in (("Claude Code", claude), ("Codex", codex)):
+        found = True
         try:
-            print(f"{title}: " + ("set up. Start a new session to use the servers." if register(home, urls)
-                                 else "its command was not found, so not set up."))
+            found = register(home, urls)
+            if found:
+                print(f"{title}: set up. Start a new session to use the servers.")
+            else:
+                missing = missing or title == "Claude Code"
+                print(f"{title}: not found here, so not set up. If you install it here later, run this again.")
         except (Failure, OSError) as exc:
             failed = True
             print(f"{title}: NOT set up: {exc}", file=sys.stderr)
-    return int(failed)
+        if not found:
+            continue
+        # Also after a problem with a server: the skills do not depend on it.
+        try:
+            notes, errors = skills.install("codex" if title == "Codex" else "claude")
+        except Exception as exc:  # whatever it is, the other client still gets its turn
+            notes, errors = [], [f"not installed: {exc}"]
+        for note in notes:
+            print(f"{title}, skills and agents: {note}")
+        for error in errors:
+            failed = True
+            print(f"{title}, skills and agents: {error}", file=sys.stderr)
+    if missing and (steps := windows_steps(home, urls)):
+        print(steps)
+    return CLIENTS_FAILED if failed else 0
 
 
 if __name__ == "__main__":

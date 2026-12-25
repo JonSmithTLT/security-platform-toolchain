@@ -1,198 +1,61 @@
-# Data Bundles
+# Data for the scanners
 
-Data bundles carry vulnerability intelligence, rule packs, and research corpora
-separately from Docker images.
+The [scanners image](../images/scanners/README.md) holds programs, not data. It
+finds known vulnerabilities with two databases that you fetch on a connected
+machine and mount read-only. This folder has the scripts that fetch them, and
+the script that fills the package cache for the web app build image.
 
-The image bundle answers: "Which tools can run offline?"
+| Data | Script | Used by | Size |
+|---|---|---|---|
+| Grype database | `fetch/fetch-grype-db.sh` | `run-image-scanner` and [the monthly check](../docs/tasks/vulnerability-check.md) | About 244 MB |
+| OSV database | `fetch/fetch-osv-db.sh` | [`run-osv-scanner`](../images/scanners/osv-scanner/README.md) | Depends on the ecosystems |
+| npm packages | `fetch/fetch-frontend-npm-cache.sh` | [The build of `frontend-node-toolchain`](../docs/tasks/frontend-packages.md) | Part of the image |
 
-The data bundle answers: "What vulnerability and research knowledge do those
-tools use offline?"
+`fetch/fetch-lib.sh` has what the scripts share: downloads, retries, checksums
+and the cache, with `fetch/artifact-cache.sh`.
 
-## Layout
-
-```text
-data-bundles/
-├── README.md
-├── sources/
-│   ├── cwe/
-│   ├── capec/
-│   ├── mitre-attack/
-│   ├── cisa-kev/
-│   ├── nvd/
-│   ├── osv/
-│   ├── epss/
-│   ├── github-advisory-db/
-│   └── vendor-advisories/
-└── out/
-    ├── spt-data-bundle-<TAG>.tar
-    └── spt-data-bundle-<TAG>.tar.sha256
-```
-
-## Connected-Side Flow
-
-Fetch or stage datasets under `data-bundles/sources/`, then bundle them:
+## Fetch the databases
 
 ```bash
-make data-fetch TAG=2026-04-25
-make data-bundle TAG=2026-04-25
-make data-bundle-sanitized TAG=2026-04-25
-make data-bundle-smoke TAG=2026-04-25
-make functional-smoke TAG=2026-04-25 DATA_DIR=data-bundles/sources
+make data-fetch-grype-db
+make data-fetch-osv OSV_ECOSYSTEMS="Rocky Linux,PyPI,npm"
 ```
 
-`make data-fetch` runs every script under `data-bundles/fetch/`.
-`scripts/export-data-bundle.sh` also writes a source manifest, source
-checksums, full tar checksum, and split part checksums under
-`data-bundles/out/`.
+`make data-fetch` does both, with every OSV ecosystem. The data goes to
+`data-bundles/sources/`, which Git ignores. `DATA_DIR` names another folder. A
+[testing pack](../docs/tasks/testing-pack.md#make-a-pack) carries both to an
+offline machine, apart from the rest because they can alarm antivirus programs.
+See the [security notes](../SECURITY_NOTES.md).
 
-To publish a smaller update against a previous full bundle, keep that bundle's
-`spt-data-bundle-<BASE>.source-checksums.sha256` and run:
-
-```bash
-make data-delta-bundle TAG=2026-04-26 \
-  BASE_DATA_SOURCE_SUMS=data-bundles/out/spt-data-bundle-2026-04-25.source-checksums.sha256
-```
-
-The delta tar contains added/modified files under `sources/` plus a
-`delta-manifest.json` listing added, modified, and removed paths.
-
-To build a sanitized advisory/intel variant for AV/DLP-constrained environments:
-
-```bash
-make data-bundle-sanitized TAG=2026-04-26
-```
-
-This writes:
-
-- `data-bundles/out/spt-data-sanitized-bundle-<TAG>.tar`
-- `data-bundles/out/spt-data-sanitized-bundle-<TAG>.manifest.json`
-- `data-bundles/out/spt-data-sanitized-bundle-<TAG>.source-checksums.sha256`
-- `data-bundles/out/spt-data-sanitized-bundle-<TAG>.sanitization-report.json`
-
-The sanitizer currently redacts advisory-heavy text fields from GitHub Advisory
-DB, NVD, OSV, and vendor advisories while preserving structural metadata for
-indexing and triage.
-
-## Air-Gapped Flow
-
-```bash
-sha256sum -c spt-data-bundle-2026-04-25.parts.sha256
-cat spt-data-bundle-2026-04-25.tar.part-* > spt-data-bundle-2026-04-25.tar
-sha256sum -c spt-data-bundle-2026-04-25.tar.sha256
-mkdir -p /opt/spt-data
-tar -xf spt-data-bundle-2026-04-25.tar -C /opt/spt-data
-```
-
-The data bundle is optional. Import the image bundle by itself for image-only
-or fixture-based smoke tests. Import the data bundle when full offline
-vulnerability/intelligence coverage is required.
-
-Full data bundles may trigger AV/DLP because public advisory datasets
-can include PoC strings, exploit commands, webshell snippets, suspicious
-indicators, and scanner fixtures. See `SECURITY_NOTES.md`.
-
-Mount the data read-only into tools:
+Use the data:
 
 ```bash
 mkdir -p artifacts
 docker run --rm --network none --user "$(id -u):$(id -g)" \
-  -v /opt/spt-data/sources/osv:/osv-db:ro \
+  -v "$PWD/data-bundles/sources/osv:/osv-db:ro" \
   -v "$PWD/project:/workspace:ro" \
   -v "$PWD/artifacts:/artifacts" \
-  "$REGISTRY/spt-scanners:$TAG" run-osv-scanner
+  registry.internal/security-platform/spt-scanners:latest run-osv-scanner
 ```
 
-`run-osv-scanner` exits 0 clean, 10 with findings and 20 when it did not
-scan. It reads this fetcher's layout. See its [README](../images/osv-scanner/README.md).
+`run-osv-scanner` exits 0 clean, 10 with findings and 20 when it did not scan.
 
-## Recommended Sources
-
-| Source | Purpose |
-|--------|---------|
-| CWE | Weakness taxonomy |
-| CAPEC | Attack pattern taxonomy |
-| MITRE ATT&CK | Tactics, techniques, mitigations |
-| CISA KEV | Known exploited vulnerability catalog |
-| NVD/CVE | CVE records and CVSS data |
-| OSV | Open source vulnerability database |
-| EPSS | Exploit prediction scores |
-| GitHub Advisory DB | Ecosystem advisories |
-| Vendor advisories | Product-specific vulnerability intelligence |
-| Frontend npm cache | Offline Node/React/Vite dependency cache for the downstream web UI |
-| Grype database | Vulnerability database for `run-image-scanner`, fetched monthly |
-
-Keep raw source metadata, dataset version, fetch date, checksum, and license
-notes with each dataset.
-
-## Fetch Configuration
-
-Most public sources have default URLs. Organization-specific advisory
-sources can be overridden through environment variables.
+## Settings
 
 | Variable | Purpose |
-|----------|---------|
-| `NVD_YEARS` | NVD feeds to fetch. Default: `modified recent`. Example: `2024 2025 modified recent` |
-| `OSV_FETCH_MODE` | OSV DB fetch mode. Default: `direct`; set `scanner` to use local `osv-scanner` |
-| `OSV_ECOSYSTEMS` | Optional comma-separated OSV ecosystems to fetch, for example `PyPI,npm`. Names can contain spaces, such as `Rocky Linux`. Default: all ecosystems from OSV |
-| `VENDOR_ADVISORY_URLS` | Space-separated vendor advisory URLs to fetch |
-| `CISA_KEV_URL` | Override CISA KEV URL |
-| `CWE_URL` | Override CWE URL |
-| `CAPEC_URL` | Override CAPEC URL |
-| `MITRE_ATTACK_BASE_URL` | Override MITRE ATT&CK STIX base URL |
-| `EPSS_URL` | Override EPSS URL |
-| `NVD_FEED_BASE_URL` | Override NVD feed base URL |
-| `GHSA_REPO_URL` | Override GitHub Advisory Database repo URL |
-| `INCLUDE_GRYPE_DB` | Set `0` to leave the Grype database out of `make data-fetch`. Default: `1` |
+|---|---|
+| `OSV_ECOSYSTEMS` | Comma-separated ecosystems, for example `PyPI,npm`. Names can contain spaces, such as `Rocky Linux`. Default: all |
+| `OSV_FETCH_MODE` | Default: `direct`. `scanner` uses a local OSV Scanner 2.3 or earlier with the lockfiles in the current folder. With `run-osv-scanner`, use the default |
 | `GRYPE_DB_GRYPE_VERSION` | The Grype version the database is for. Default: `GRYPE_VERSION` in `images/scanners/Dockerfile` |
-| `GRYPE_DB_BASE_URL` | Override the Grype database address. Default: `https://grype.anchore.io/databases/v6`. It is written into the bundle and the log, so it must not hold a user name or password: the fetcher refuses one that does |
+| `GRYPE_DB_BASE_URL` | Another address for the Grype database. Default: `https://grype.anchore.io/databases/v6`. It is written into the data and the log, so the script refuses one with a user name or password |
+| `FORCE_FETCH=1` | Fetch again, and do not use the cache. The OSV cache does not notice new data by itself |
 
-## CVE Cross-Reference Index
+## The Grype database
 
-Build an offline SQLite index after fetching data sources:
-
-```bash
-make cve-index DATA_DIR=data-bundles/sources
-```
-
-The index is written to `data-bundles/out/spt-cve-index.sqlite` by default.
-It joins NVD CVSS/CWE metadata, EPSS scores, CISA KEV status, OSV aliases and
-affected package records, and optional GitHub Advisory Database records. The
-index is an enrichment/correlation aid, not the canonical finding model.
-
-To expose that index to local analyst tools without changing the finding model:
-
-```bash
-make cve-api CVE_INDEX_OUT=data-bundles/out/spt-cve-index.sqlite
-```
-
-The API opens SQLite read-only and serves `/healthz`, `/metadata`,
-`/cves/{cve}`, `/search?q=...`, and `/packages?name=...`.
-
-## OSV Offline Cache
-
-The OSV fetcher downloads OSV ecosystem zip databases directly into the cache
-layout of OSV Scanner 2.3 and earlier. `run-osv-scanner` also reads it:
-
-```text
-data-bundles/sources/osv/osv-scanner/<ecosystem>/all.zip
-```
-
-Set `OSV_FETCH_MODE=scanner` to use a locally installed `osv-scanner` instead.
-Scanner mode needs OSV Scanner 2.3 or earlier and lockfiles in the current
-folder. With `run-osv-scanner`, use the default direct mode.
-
-## Grype Database
-
-The scanners image has no Grype database. `run-image-scanner` needs one that is less than 90 days old,
-and warns after 35 days. Fetch a new one once a month on a connected machine:
-
-```bash
-make data-fetch-grype-db DATA_DIR=data-bundles/sources
-```
-
-`make data-fetch` fetches it too, unless `INCLUDE_GRYPE_DB=0` is set. The fetcher
-reads Grype's schema 6 list, downloads the newest archive (about 244 MB) and
-checks the sha256 that the list publishes. It writes:
+`run-image-scanner` needs a database that is less than 90 days old, and warns
+after 35 days. So fetch a new one once a month. The script reads Grype's schema
+6 list, downloads the newest archive and checks the sha256 that the list
+publishes. It writes:
 
 ```text
 data-bundles/sources/grype-db/
@@ -203,44 +66,21 @@ data-bundles/sources/grype-db/
 └── SHA256SUMS
 ```
 
-`grype-db-manifest.json` gives the archive's `archive_sha256`, the `built`
-date, the `schema_version`, the `grype_version` it pairs with and
-`fetched_at`. The Grype version comes from `images/scanners/Dockerfile`;
-set `GRYPE_DB_GRYPE_VERSION` to change it. The cache key holds the listed build,
-its checksum and the day, so an older database is never restored from the
-cache. A cached copy is checked against the listing's sha256 again before use.
-After a new database is stored in the cache, the fetcher removes every other
-Grype database entry, also one for another mirror or Grype version, so the
-cache keeps one of about 244 MB. A failed run keeps the last good folder.
-
-`docker build` leaves `grype-db/` and the fetcher's hidden staging folders out
-of the build context, and `data-check-freshness` skips hidden folders.
+`grype-db-manifest.json` gives the `archive_sha256`, the `built` date, the
+`schema_version`, the `grype_version` it pairs with and `fetched_at`. The cache
+key holds the listed build, its checksum and the day, so an older database is
+never restored from the cache, and the cache keeps only one. A failed run keeps
+the last good folder. `docker build` leaves `grype-db/` out of the build context.
 
 On the offline side, import the folder with the image's `import-grype-db` and
 mount the result read-only at `/grype-db`. See
 [Check a build image for fixes offline](../docs/tasks/vulnerability-check.md).
 
-## Sanitized Bundles
+## The OSV database
 
-The generic archive produced by `make data-bundle` is:
-
-```text
-spt-data-bundle-<TAG>.tar
-```
-
-Use the names below only if you publish explicit release variants. Full bundles
-are for maximum RE/vulnerability research coverage:
+The script writes one zip file for each ecosystem, in a layout that
+`run-osv-scanner` reads:
 
 ```text
-intel-data-full-<TAG>.tar.zst
+data-bundles/sources/osv/osv-scanner/<ecosystem>/all.zip
 ```
-
-Use sanitized bundles for environments that cannot accept AV/DLP-sensitive
-advisory text:
-
-```text
-intel-data-sanitized-<TAG>.tar.zst
-```
-
-Sanitized bundles should exclude or redact PoC/exploit-heavy records and will
-have reduced coverage.

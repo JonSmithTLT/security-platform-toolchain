@@ -17,7 +17,7 @@ from copy import deepcopy
 from posixpath import basename
 from typing import NamedTuple
 
-from .config import require
+from .config import ReaderError, require
 from .definitions import _failed
 from .research_routes import ROUTES, Reply, about, missing, whole
 from .responses import (_CURSOR, _ERROR, _NULL, _NUMBER, _POSITIVE, _TEXT, _object, _optional, _Validator,
@@ -38,7 +38,7 @@ REASONS = (
     "uninitialized", "untyped", "several_names_one_value",
     # Addresses and programs.
     "outside_program", "no_function_at_address", "needs_load_base", "ambiguous_name", "ambiguous_space",
-    "library_not_open", "external_library",
+    "library_not_open", "external_library", "newer_revision",
 )
 # The codes with which a tool may refuse a call after it has read something. The session goes on.
 REFUSALS = frozenset({"CURSOR_STALE", "NAME_MISMATCH"})
@@ -95,13 +95,52 @@ def input_schema(name):
             "required": [key for key in tool.inputs if key not in tool.optional]}
 
 
+# The arguments that name something in a program.
+_WRITTEN = ("function", "functions", "target", "reach", "field")
+
+
+class WrongArgument(ReaderError):
+    """An argument that is valid alone, but not with the others."""
+
+    def __init__(self, argument):
+        super().__init__("INVALID_ARGUMENT")
+        self.argument = argument
+
+
 def validate(name, arguments):
     require(_Validator(input_schema(name)).is_valid(arguments), "INVALID_ARGUMENT")
-    for key in ("function", "functions", "target", "reach", "field"):
+    for key in _WRITTEN:
         value = arguments.get(key, [])
         # Upstream cannot find what has no visible character, and it refuses a control character.
         require(all(text.strip() and min(text) >= " " for text in ([value] if type(value) is str else value)),
                 "INVALID_ARGUMENT")
+
+
+def wrong(name, arguments):
+    """Say what is wrong with a refused call: the first bad `argument`, or all `arguments` that the tool takes.
+
+    A name that the tool does not have comes from the caller, so it is not repeated.
+    """
+    schema = input_schema(name)
+    known = schema["properties"]
+    if set(arguments) - set(known) or set(schema.get("required", ())) - set(arguments):
+        return {"arguments": list(known)}
+    for key, value in arguments.items():
+        alone = {**schema, "properties": {key: known[key]}, "required": []}
+        texts = [text for text in (value if type(value) is list else [value]) if type(text) is str]
+        if not _Validator(alone).is_valid({key: value}) or key in _WRITTEN and any(
+                not text.strip() or min(text) < " " for text in texts) or (
+                # resolve() wants a function.
+                key in ("function", "functions", "reach") and any(_OTHER_ID.fullmatch(text) for text in texts)):
+            return {"argument": key}
+    return {}
+
+
+def refusal(name, arguments, exc):
+    """Return what failure() can say about the input of a call that ended with this error."""
+    if isinstance(exc, WrongArgument):
+        return {"argument": exc.argument}
+    return wrong(name, arguments) if str(exc) == "INVALID_ARGUMENT" else {}
 
 
 def output_schema():
@@ -122,7 +161,7 @@ def strict_schema(name, local=False):
     listed = _object(program=_TEXT, program_id=_TEXT, **source["properties"])
     lists = {"rows": tool.rows, "searched": tool.searched, "unknown": _UNKNOWN, **tool.lists}
     record = _optional(
-        [*_KEYS, *tool.lists], query=arguments, basis={"const": "live"}, answer=_ANSWER,
+        [*_KEYS, *tool.lists], query=arguments, basis={"const": "live"}, answer=_ANSWER, unfinished=_MARKED,
         programs={"type": "array", "items": listed, "minItems": 1},
         **{key: {"type": "array", "items": item} for key, item in lists.items()},
         more=_object(total={"anyOf": [_NULL, _POSITIVE]}, returned=_NUMBER,
@@ -130,7 +169,9 @@ def strict_schema(name, local=False):
     schema = _object(schema={"const": "spt.tool-result/2"}, tool={"const": name}, kind={"const": tool.kind},
                      status={"enum": ["ok", "error"]}, source={"anyOf": [_NULL, source]},
                      records={"type": "array", "items": record, "maxItems": 1}, page=_NULL,
-                     error={"anyOf": [_NULL, _ERROR]})
+                     error={"anyOf": [_NULL, {**_ERROR, "properties": {
+                         **_ERROR["properties"], "argument": {"enum": sorted(TOOLS[name].inputs)},
+                         "arguments": {"type": "array", "items": _TEXT, "minItems": 1}}}]})
     schema["$schema"] = "http://json-schema.org/draft-07/schema#"
     schema["oneOf"] = [
         {"properties": {"status": {"const": "ok"}, "records": {"minItems": 1}, "error": _NULL}},
@@ -648,7 +689,8 @@ def response(name, call, query, *, rows, searched, more=None, **lists):
     programs = [{"program": basename(program["program_path"]), "program_id": handle, **call.place.source(program)}
                 for handle, program in call.touched.items()]
     record = {"query": query, "basis": "live", "answer": "found" if rows else "unknown" if unknown else "none",
-              "programs": programs}
+              # An agent that sees no rows yet must not take that for the answer.
+              **({"unfinished": True} if more is not None and more["total"] is None else {}), "programs": programs}
     shared = {"rows": rows, "searched": searched, "unknown": unknown}
     if not (record.keys() | shared.keys()).isdisjoint(lists):
         raise ValueError("a tool cannot replace a shared key")
@@ -659,8 +701,8 @@ def response(name, call, query, *, rows, searched, more=None, **lists):
     return _checked(name, status="ok", source=source, records=[record], error=None, local=call.place.local)
 
 
-def failure(name, *, error, reason=None, session=None):
-    detail = {"code": error, "reason": reason, "session": session}
+def failure(name, *, error, reason=None, session=None, **about):
+    detail = {"code": error, "reason": reason, "session": session, **about}
     return _checked(name, status="error", source=None, records=[],
                     error={key: value for key, value in detail.items() if value is not None})
 

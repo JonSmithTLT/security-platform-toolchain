@@ -1,0 +1,103 @@
+# The npm packages of the frontend image, and how to update them
+
+The [frontend image](../images/frontend-node-toolchain.md) carries Node 22 and a
+cache of npm packages, so that `npm ci` works without internet. This page says
+which packages it has, how to build the cache, and how to change it.
+
+## What is in it
+
+`requirements/frontend/package.json` names the packages:
+
+- React, Vite, TypeScript, React Router
+- OpenAPI-generated types and typed fetch
+- React Query and Zod
+- Tailwind, CVA, Radix primitives, lucide
+- command palette, toasts, resizable panes, virtualized lists
+- TanStack Table, React Flow, dagre, Recharts
+- forms, markdown/JSON/code artifact viewers, CSV/YAML helpers
+- Vitest, Testing Library, MSW, ESLint, Prettier
+- Playwright. Its browsers are in the [browser image](../images/frontend-browser.md)
+
+The checks install with npm. `pnpm` is in the cache too, but nothing here tests it.
+
+## Build
+
+```bash
+make frontend-npm-fetch DATA_DIR=data-bundles/sources
+make frontend-npm-verify DATA_DIR=data-bundles/sources
+make frontend-node-toolchain DATA_DIR=data-bundles/sources
+make frontend-npm-smoke
+```
+
+These four targets default to Docker. For native rootless Podman on Linux,
+run `export FRONTEND_ENGINE=podman` before the commands above. Use the
+default `REGISTRY_CACHE=0` with Podman. The fetcher also recognizes a Docker
+compatibility command that reports `Podman Engine` in `docker version`.
+It uses `--userns=keep-id` for Podman and runs the fetch with the caller's
+UID and GID. SELinux relabeling is limited to disposable copies of the
+input files, generated cache files and smoke output.
+
+Generated data lands under:
+
+```text
+data-bundles/sources/frontend-npm/node22/
+  npm-cache/
+  package/package.json
+  package/package-lock.json
+  frontend-npm-manifest.json
+  SHA256SUMS
+```
+
+### Updating the cache
+
+`make frontend-npm-fetch` uses `npm ci` with lifecycle scripts disabled. It
+requires both files in `requirements/frontend/` and mounts copies read-only.
+The fetch and build use the Node 22 stage of
+`images/frontend-node-toolchain/Dockerfile`: Rocky Linux 8.10 with Rocky's
+own `nodejs` and `npm` packages. To take those packages from your site's
+repository, set `SITE_REPOS` to the folder with the `.repo` files for the
+fetch and for `make frontend-node-toolchain`. A direct build needs
+`--build-context site-repos=DIR`. See
+[Maintain the images offline](offline-image-maintenance.md).
+It stages a fresh cache and replaces the generated `node22/` directory only
+after the fetch succeeds. Keep personal files outside that directory.
+
+A first build can fetch a missing directory. A stale or incomplete cache
+requires an explicit refresh. After a lockfile change, rerun the four
+commands above in order. Refresh older caches once to regenerate checksums
+without npm logs. The fetcher uses GNU coreutils, findutils and `flock`
+from util-linux. A second fetch against the same cache stops immediately.
+
+On failure, inspect `artifacts/frontend-npm-fetch/frontend-npm-fetch.log`
+locally. The last 40 lines also appear on stderr outside GitHub Actions.
+The next fetch can remove marked, abandoned staging directories after 24
+hours. It leaves unmarked directories and any `.fetch.*/previous` backup
+alone. If a fetch was interrupted and `node22/` is missing, inspect the
+reported backup before deciding whether to restore it. A cleanup warning
+after publication means the new cache is in place. Check the reported
+directory for files owned by a previous build user.
+
+For an intentional update on a connected Node 22 host, work in
+`requirements/frontend/`. For example, to refresh PostCSS within the current
+manifest constraints, run `npm update postcss --package-lock-only --ignore-scripts --no-audit --no-fund`.
+Review the entire diff, including transitive and major version changes.
+A wildcard permits a major update. Return to the repository root and run the
+build and offline checks before submitting the lockfile.
+
+Read the actual Node version, lockfile SHA-256 and package count from
+`frontend-npm-manifest.json`. The count includes optional packages for
+other platforms. Measure the generated directory with `du -sh` on the build host.
+
+`eslint` and `@eslint/js` stay at version 9, because `eslint-plugin-jsx-a11y` needs it.
+
+## Use it without internet
+
+[The image page](../images/frontend-node-toolchain.md) has a first run and the
+command for your own project. Keep your project's manifest and lockfile
+together. If the lockfile needs a package that is not in the cache, the
+install fails: add the package here first.
+
+`make frontend-npm-smoke` installs everything that is in the image's cache, and
+loads the main packages.
+
+To move the image, [make a testing pack](testing-pack.md#make-a-pack).

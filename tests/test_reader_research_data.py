@@ -1,6 +1,6 @@
 """find_global, find_field, find_type, find_number, read_data and field_accesses.
 
-The replies come from examples/global-struct-fixture, built with -O2 and read through the pinned bridge. Its
+The replies come from tests/fixtures/global-struct, built with -O2 and read through the pinned bridge. Its
 hand-written access_key.json says which function touches which field. tests/fixtures/reader-field-replies.json
 keeps the parts of the replies that the tools use, with the p-code as in tests/fixtures/reader-pcode/README.md.
 Small made programs stand in for what that program lacks.
@@ -24,7 +24,7 @@ from test_reader_research_read import Ghidra, gaps, listing, program
 
 ROOT = Path(__file__).parents[1]
 RECORDED = json.loads((ROOT / "tests/fixtures/reader-field-replies.json").read_bytes())
-KEY = json.loads((ROOT / "examples/global-struct-fixture/access_key.json").read_bytes())["rows"]
+KEY = json.loads((ROOT / "tests/fixtures/global-struct/access_key.json").read_bytes())["rows"]
 FLAGS = ("is_register", "is_constant", "is_unique", "is_addrtied", "is_hash", "is_persistent")
 
 
@@ -202,11 +202,16 @@ def test_what_one_function_touches(monkeypatch):
     session(monkeypatch, work)
 
 
-@pytest.mark.parametrize("given", [{}, {"field": "g_cfg.magic", "function": "main"}, {"field": "g_cfg.magic", "length": 4}])
-def test_field_accesses_refuses_what_it_cannot_mean(given, monkeypatch):
+@pytest.mark.parametrize("given, named", [
+    ({}, None), ({"field": "g_cfg.magic", "function": "main"}, None),
+    ({"field": "g_cfg.magic", "length": 4}, "length"), ({"function": "main", "length": 4}, "length"),
+    ({"field": "g_cfg->390", "length": 4}, "field"), ({"field": "g_cfg->0x8", "length": 0}, "length"),
+    ({"function": "global:5000"}, "function")])
+def test_field_accesses_refuses_what_it_cannot_mean(given, named, monkeypatch):
     async def work(go, lab):
         result = await go.reader.dispatch("field_accesses", {"program_id": go.first, **given})
         assert result["error"]["code"] == "INVALID_ARGUMENT"
+        assert result["error"].get("argument") == named
     session(monkeypatch, work)
 
 

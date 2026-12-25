@@ -29,6 +29,7 @@ from typing import Any
 
 import qa_protocol_findings as findings_of
 import qa_protocol_handshake as handshake
+import qa_protocol_memory as memory_of
 import qa_protocol_record as record
 import qa_protocol_state as state_of
 import qa_protocol_transport as transport_of
@@ -140,6 +141,11 @@ class SourceJob:
         if found is None:
             raise NotReplayableError("the job did not keep the state check that found it")
         return found, max(seconds, ANSWER_SECONDS)
+
+    def memory_mb(self) -> int:
+        """The limit for the memory of the job's target, 0 when it was not looked at."""
+        limit = (self.target.get("settings") or {}).get("memory_mb")
+        return limit if isinstance(limit, int) and not isinstance(limit, bool) and limit > 0 else 0
 
     def segment_of_start(self, start: Any) -> int:
         """The segment of this job's start of the target. Earlier jobs of a campaign counted their starts from 1 too."""
@@ -279,16 +285,18 @@ class Plan:
         if self.rule.startswith(findings_of.STATE_RULES):
             self.state, self.state_seconds = source.state_check(
                 self.rule.removeprefix(findings_of.STATE_CHANGED_RULE).removeprefix(findings_of.STATE_SILENT_RULE))
+        self.by_memory = self.rule == findings_of.MEMORY_RULE
+        self.first_suspect = end["first_case"] if self.by_memory else 0
         self._places, self._had_copy = source.places(self.segment, self.begin, self.last), source.has_case_copy()
         self.case_first = self.first
-        if self.basis in ("silent", "since_check"):
+        if self.basis in ("silent", "since_check", "by_memory"):
             # Which of the unanswered cases hung the target is not known, so all of them are the case. The same goes for the
-            # cases after the last good answer to a state check.
+            # cases after the last good answer to a state check, and for those that ran while the memory grew.
             silent = (frame.seq for frame in source.frames(self.segment, self.begin, self.last) if frame.case >= end["first_case"])
             self.case_first = min(next(silent, self.first), self.first)
         # An end counts once this record is reached. The finding names the last case before the end was seen, and when an
         # earlier one is the cause, the target can end earlier now than it did then.
-        self.cause = {"silent": self.case_first, "since_check": self.case_first, "later": self.begin}.get(self.basis, self.first)
+        self.cause = {"silent": self.case_first, "since_check": self.case_first, "by_memory": self.case_first, "later": self.begin}.get(self.basis, self.first)
         self.whole = not source.missing(self.segment, self.begin, self.last) and not source.damaged(self.segment)
         if not any(frame.kind == record.SEND for frame in self.frames("case")):
             raise NotReplayableError("the records of its case are not in the job's directory, or it sent nothing")
@@ -576,6 +584,12 @@ class Replay:
         # What targets did without any traffic, and whether they then answered a message: each with the seconds that it had.
         self._idle: list[tuple[float, dict[str, Any], dict[str, float]]] = []
         self._failed_after: dict[str, float] = {}
+        # The memory of the targets. Not looked at when the campaign or this replay is told not to.
+        limit = source.memory_mb() if client.state()["container"].get("settings", {}).get("memory_mb", 0) else 0
+        self._memory = client.memory(limit) if limit else None
+        self._jumps: list[memory_of.Jump] = []  # of the last target
+        self._grew: list[memory_of.Jump] = []  # in the attempts of this finding
+        self._limit, self._unread = limit << 10, 0  # targets in a row
         self._answering: dict[tuple[int, int, bool], list[tuple[float, bool]]] = {}
         # For each state check, how long each target without traffic was watched before it gave the same answer again.
         self._kept: dict[str, list[float]] = {}
@@ -589,8 +603,11 @@ class Replay:
         if self.broken is not None or self._stopping():
             return {**said, "reason": self._why_stopped()}
         try:
+            self._grew = []
             plan = Plan(self._source, finding)
             self._same_log_options(plan)
+            if plan.by_memory and self._memory is None:
+                raise NotReplayableError("this replay does not look at the memory of the target (--target-memory-mb 0)")
         except NotReplayableError as exc:
             return {**said, "verdict": "not_replayable", "reason": str(exc)}
         except (ValueError, KeyError, TypeError, AttributeError, OSError, RecursionError) as exc:
@@ -607,7 +624,7 @@ class Replay:
                     said["reason"] = "; ".join(filter(None, (said["reason"], (
                         f"{said['of']} targets without this traffic {'still answered' if asked else 'did not do the same'}, "
                         "which is no proof for a failure that comes only sometimes"))))
-                if plan.state is not None and said["verdict"] == "reproduced" and not problem:
+                if (plan.state is not None or plan.by_memory) and said["verdict"] == "reproduced" and not problem:
                     said["damaged_by"] = self._damaged_by(plan, said["needs"])
         except NotReplayableError as exc:
             said, problem = self._verdict(said, plan), str(exc)
@@ -688,16 +705,22 @@ class Replay:
         number = start["container_start"]
 
         def _ended() -> bool:
+            self._look_at_memory()  # often enough to miss none of the readings
             state = self._client.state()
             return state["start"] == number and state["state"] == "exited"
 
+        self._jumps = []
+        if self._memory is not None:
+            self._memory.new_target(number)
+            self._memory.ready(self._stopping)
         began, clock = time.time(), time.monotonic()
         try:
             traffic(_ended)
+            lasted = time.monotonic() - clock
+            self._look_at_memory(fresh=not _ended())
         except BaseException:
             self._client.stop()
             raise
-        lasted = time.monotonic() - clock
         stopped, end = self._stopping(), self._client.stop()
         if self._client.stopped != "confirmed":
             self._client.check_runner()
@@ -707,9 +730,37 @@ class Replay:
         ended = end if end is not None and end["by_itself"] else None
         marks, unread = self._log_of(number, began)
         # When it failed: the seconds from the first message until the target ended, or until each line of its log.
-        self._failed_after = {**{findings_of.LOG_RULE + name: at - began for name, at in marks.items()}, "": lasted}
+        self._failed_after = {**{findings_of.LOG_RULE + name: at - began for name, at in marks.items()}, "": lasted,
+                              **{findings_of.MEMORY_RULE: jump.since - clock for jump in self._jumps[:1]}}
         return {"start": number, "clean_start": start["state"], "ended": watch.end_of(ended)[0] if ended is not None else "",
-                "exit_code": ended["exit_code"] if ended is not None else None, "target_log": sorted(marks), "target_log_unread": unread}
+                "exit_code": ended["exit_code"] if ended is not None else None, "target_log": sorted(marks), "target_log_unread": unread,
+                "memory_grew": [{"used_mb": jump.used >> 10, "reserved_mb": jump.reserved >> 10} for jump in self._jumps]}
+
+    def _look_at_memory(self, fresh: bool = False) -> None:
+        if self._memory is None:
+            return
+        if fresh:
+            self._memory.fresh(self._stopping)
+        try:
+            jump = self._memory.look()
+        except ValueError:
+            return  # a later look can work, and an attempt without any is none
+        if jump is not None:
+            self._jumps.append(jump)
+
+    def _told(self, frames: Iterator[record.Frame]) -> Iterator[record.Frame]:
+        """The same records, and the watch of the memory knows which case runs."""
+        assert self._memory is not None
+        case, name = 0, ""
+        for frame in frames:
+            if frame.kind == record.CASE_BEGIN:
+                name = str(frame.info().get("name", ""))
+            if frame.kind == record.SEND and frame.traffic != record.PROBE and frame.case != case:
+                case = frame.case
+                self._memory.sent((case, name))
+            yield frame  # it was played when this goes on
+            if frame.kind == record.RECV:
+                self._memory.answered()
 
     def _settle(self, ended: Callable[[], bool], seconds: float | None = None) -> None:
         """Time for a late crash, or for a line of the log that comes later."""
@@ -729,7 +780,8 @@ class Replay:
             player = Player(self._args.port, ended, self._stopping, recorded_pace=self._args.pace == "recorded",
                             transport=self._transport)
             try:
-                player.play(plan.frames(scope), plan.first, plan.cause, plan.waits)
+                frames = plan.frames(scope)
+                player.play(self._told(frames) if plan.by_memory else frames, plan.first, plan.cause, plan.waits)
                 plan.check_records()  # a file that is gone is skipped
                 if plan.rule == findings_of.UNREACHABLE_RULE:
                     player.unreachable = player.unreachable or not self._connects()
@@ -751,6 +803,13 @@ class Replay:
         if seen is None or player is None:
             return None
         self.attempts += 1
+        self._grew += self._jumps
+        if plan.by_memory and not self._memory_known():
+            self._unread += 1
+            if self._unread >= UNREAD_CONTROLS:
+                raise NotReplayableError("the memory of new targets could not be read")
+            return self._attempt(plan, scope)
+        self._unread = 0
         if player.compared() == "different":
             with (self._raw / "answers.jsonl").open("a", encoding="ascii") as lines:
                 lines.write(json.dumps({"start": seen["start"], "campaign": [before.facts() for before, _ in player.sides],
@@ -791,13 +850,24 @@ class Replay:
             pass
         return None
 
+    def _memory_known(self) -> bool:
+        return self._memory is not None and self._memory.known()
+
     def _first_wrong_answer(self, plan: Plan, scope: str) -> dict[str, Any] | None:
-        assert plan.state is not None
-        wrong, found = plan.rule.removesuffix(plan.state.name), None  # type: str, dict[str, Any] | None
+        wrong = plan.rule.removesuffix(plan.state.name) if plan.state is not None else ""
+        found: dict[str, Any] | None = None
+        jumps = 0  # before the case
+
+        def _came_back(known: state_of.Answer, ended: Callable[[], bool]) -> bool:
+            if plan.state is not None:
+                return self._state_of(plan, known, ended) == wrong
+            self._look_at_memory(fresh=True)
+            return len(self._jumps) > jumps
 
         def _step(ended: Callable[[], bool]) -> None:
-            nonlocal found
-            known, case = self._prepared(plan), None  # type: state_of.Answer, dict[str, Any] | None
+            nonlocal found, jumps
+            known: state_of.Answer = self._prepared(plan) if plan.state is not None else ()
+            case: dict[str, Any] | None = None
             player = Player(self._args.port, ended, self._stopping, transport=self._transport)
             try:
                 for index, group in itertools.groupby(plan.frames(scope), lambda frame: frame.case):
@@ -805,15 +875,16 @@ class Replay:
                     if index:  # else these are requests of SPT between two cases, and what they show is the work of the last one
                         name = next((str(frame.info().get("name", "")) for frame in frames if frame.kind == record.CASE_BEGIN), "")
                         case = {"index": index, "name": name}
-                    player.play(iter(frames))
+                    jumps = len(self._jumps)
+                    player.play(self._told(iter(frames)) if plan.by_memory else iter(frames))
                     if not player.finished or ended() or self._stopping():
                         return
                     player.finished = False
-                    if case is not None and frames[-1].seq >= plan.case_first and self._state_of(plan, known, ended) == wrong:
+                    if case is not None and frames[-1].seq >= plan.case_first and _came_back(known, ended):
                         found = case
                         return
                 self._settle(ended)  # as in the attempts: the damage can come late
-                if case is not None and not ended() and self._state_of(plan, known, ended) == wrong:
+                if case is not None and not ended() and _came_back(known, ended):
                     found = case
             finally:
                 player.close()
@@ -852,6 +923,9 @@ class Replay:
             wrong = wrong or player.compared() == "different"
         elif not player.cause_sent:
             good = False  # whatever happened, its messages did not do it
+        elif plan.by_memory:
+            # Cases before those that can be the cause made no jump then, or one that a good message makes too.
+            good = any(index >= plan.first_suspect for jump in self._jumps for index, _name in jump.cases)
         elif plan.state is not None:
             good = not rule and state + plan.state.name == plan.rule
         elif plan.rule == findings_of.UNREACHABLE_RULE:
@@ -904,21 +978,33 @@ class Replay:
                 if answered is None:
                     return "no control"
                 seen.append((need, answered))
+        # As the growth of one case can take long, that of a target without traffic may too.
+        window = max([memory_of.WINDOW_SECONDS, *(2 * jump.seconds for jump in self._grew)]) if plan.by_memory else 0.0
         while True:
             for _, idle, after in self._idle:
                 if self._same_end(plan, idle) and after.get(plan.rule, after[""]) <= need + CONTROL_MARGIN_SECONDS + POLL_SECONDS * 5:
                     return "a target that gets no traffic does the same, so the recorded messages are not the cause"
-            enough = [idle for seconds, idle, _ in self._idle if seconds >= need]
+            enough = [idle for seconds, idle, _ in self._idle if seconds >= need and idle["window"] >= window]
             unread = [idle["target_log_unread"] for idle in enough if idle["target_log_unread"]] if plan.rule.startswith(findings_of.LOG_RULE) else []
+            if plan.by_memory:
+                unread = ["the host command got nothing" for idle in enough if not idle["memory_known"]]
             if len(enough) - len(unread) >= wanted:
                 return ""
             if len(unread) >= UNREAD_CONTROLS:
-                return f"the log of a target that gets no traffic could not be read in full, so there is nothing to compare with: {unread[-1]}"
+                what = "memory" if plan.by_memory else "log"
+                return f"the {what} of a target that gets no traffic could not be read in full, so there is nothing to compare with: {unread[-1]}"
             self.controls += 1
-            idle = self._with_target(lambda ended: self._settle(ended, need + CONTROL_MARGIN_SECONDS))
+            if self._memory is not None:
+                self._memory.window = max(window, memory_of.WINDOW_SECONDS)
+            try:
+                idle = self._with_target(lambda ended: self._settle(ended, need + CONTROL_MARGIN_SECONDS))
+            finally:
+                if self._memory is not None:
+                    self._memory.window = memory_of.WINDOW_SECONDS
             if idle is None:
                 return "no control"
-            self._idle.append((need, idle, self._failed_after))
+            self._idle.append((need, {**idle, "memory_known": self._memory_known(), "window": window,
+                                      "jumps": self._jumps}, self._failed_after))
 
     def _changes_by_itself(self, plan: Plan, need: float, wanted: int) -> str:
         """Whether a target without traffic changes its answer to a state check, as _by_itself says it."""
@@ -943,6 +1029,9 @@ class Replay:
     def _same_end(self, plan: Plan, idle: dict[str, Any]) -> bool:
         if plan.rule.startswith(findings_of.LOG_RULE):
             return plan.rule.removeprefix(findings_of.LOG_RULE) in idle["target_log"]
+        if plan.by_memory:
+            # The attempts can have had that growth too, besides the one of the message.
+            return all(any(jump.excused_by(alone, self._limit) for alone in memory_of.joined(idle["jumps"])) for jump in self._grew)
         return bool(idle["ended"]) if plan.rule == findings_of.UNREACHABLE_RULE else idle["ended"] == plan.rule
 
     def _new_target_answers(self, plan: Plan, seconds: float) -> bool | None:
@@ -976,14 +1065,16 @@ def confirmed(finding: dict[str, Any], said: dict[str, Any], job_id: str) -> dic
     again = said["verdict"] == "reproduced"
     what = "its case alone" if said["needs"] == "case" else "all that the target got before it, and its case"
     check = not said["rule_id"].startswith("target-")
-    by = said.get("damaged_by")
+    by, memory = said.get("damaged_by"), said["rule_id"] == findings_of.MEMORY_RULE
     late = f" ({said['reason']})" if said["reason"] else ""
     return {
         **{name: finding[name] for name in kept if name in finding}, "confidence": "high" if again and not check else "medium",
         "message": f"{finding.get('title', '')}. Found by job {findings_of.plain_text(job_id, 200)} and replayed against new targets: it came back "
         f"in {said['reproduced']} of {said['of']} attempts with {what}{late}."
         + (" The target gave the same answers as in the campaign. The campaign script's own check did not run again." if check else "")
-        + (f" On one more target, the answer was wrong for the first time after case {by['index']} {findings_of.plain_text(by['name'], 300)}." if by else ""),
+        + (f" On one more target, {'the memory grew' if memory else 'the answer was wrong for the first time'} after case {by['index']} "
+           f"{findings_of.plain_text(by['name'], 300)}." if by else ""),
+        **({"cwe": findings_of.MEMORY_CWE} if memory else {}),
         **({"first_case": {name: finding["first_case"].get(name) for name in ("id", "index", "name")}} if "first_case" in finding else {}),
         "occurrences": said["reproduced"], "replay": {name: value for name, value in said.items() if name != "attempts"},
     }
@@ -998,14 +1089,23 @@ def validate(args: Any) -> None:
         raise qa_tools.QAToolError("SYMLINK_REJECTED", f"Refusing symlink heartbeat file: {args.heartbeat_file}")
 
 
-def _markdown(result: dict[str, Any]) -> str:
+def _markdown(result: dict[str, Any], findings: list[dict[str, Any]]) -> str:
+    def known(value: bool) -> str:
+        return "yes" if value else "no"
+
     lines = ["# Protocol Replay Summary", "", f"- Findings of job: {findings_of.plain_text(result['source_job_id'], 200)}",
-             f"- Same target image: {result['same_image']}", f"- Same target options: {result['same_options']}",
-             f"- Stop reason: {result['stop_reason']}" + (" (time budget reached)" if result["budget_reached"] else ""), ""]
-    for item in result["results"]:
-        lines.append(f"- {findings_of.plain_text(item['id'], 200)}: {item['verdict']}"
-                     + (f", {item['reproduced']} of {item['of']}" if item["of"] else "") + (f", needs {item['needs']}" if item["needs"] else "")
-                     + (f" ({item['reason']})" if item["reason"] else ""))
+             f"- Same target image: {known(result['same_image'])}", f"- Same target options: {known(result['same_options'])}",
+             f"- Stop reason: {result['stop_reason']}" + (" (time budget reached)" if result["budget_reached"] else ""),
+             *(["- **Stopped early:** by Ctrl+C or a stop signal"] if result["stop_reason"] == "cancelled" else []),
+             f"- Duration: {result['duration_seconds']}s", "", f"## Findings replayed: {len(result['results'])}", ""]
+    titles = {str(item.get("id", "")): str(item.get("title", "")) for item in findings}
+    lines += qa_tools.markdown_table(("Result", "Came back", "Problem", "Needs", "Finding", "Remark"), [
+        (item["verdict"].replace("_", " "), f"{item['reproduced']} of {item['of']}" if item["of"] else "not tried",
+         findings_of.plain_text(titles.get(item["id"], ""), 200), item["needs"] or "", findings_of.plain_text(item["id"], 200), item["reason"] or "")
+        for item in result["results"]])
+    lines += qa_tools.files_section("results/protocol-fuzzing", [
+        ("raw/target", "what the target printed, for each start"), (f"normalized/{RESULT_NAME}", "each attempt"),
+        ("tool-result.json", "the findings that came back"), ("reports/protocol-summary.md", "this summary")])
     return "\n".join([*lines, ""])
 
 
@@ -1023,7 +1123,14 @@ def run(args: Any, beats: Any, sarif_writer: Callable[[], dict[str, Any]]) -> in
     tool_result: dict[str, Any] = {**common, "target": args.protocol, "findings": [], "status": "error",
                                    "summary": {name: 0 for name in ("total", "critical", "high", "medium", "low", "info")}}
     cancel = threading.Event()
-    before = {number: signal.signal(number, lambda _signum, _frame: cancel.set()) for number in (signal.SIGTERM, signal.SIGINT)}
+
+    def _on_signal(_signum: int, _frame: Any) -> None:
+        first = not cancel.is_set()
+        cancel.set()
+        if first:
+            qa_tools.say_stopping()
+
+    before = {number: signal.signal(number, _on_signal) for number in (signal.SIGTERM, signal.SIGINT)}
     transport = transport_of.Transport(args.transport, args.tls_server_name)
     client = watch.TargetClient(args.target_container, transport)
     deadline, next_beat = beats.started + args.timeout, 0.0
@@ -1051,6 +1158,8 @@ def run(args: Any, beats: Any, sarif_writer: Callable[[], dict[str, Any]]) -> in
             todo = chosen(source.findings, args.finding)
             if not todo:
                 raise qa_tools.QAToolError("REPLAY_NO_FINDINGS", f"Job {findings_of.plain_text(source.job_id, 200)} has no finding to replay")
+            beats.start(f"Replaying {len(todo)} {'finding' if len(todo) == 1 else 'findings'} of job {findings_of.plain_text(source.job_id, 200)}, "
+                        f"up to {args.attempts} times each, for at most {qa_tools.clock_text(args.timeout)}", args.timeout)
             replay = Replay(client, source, args, args.target_container / handshake.RUNNER_DIR, raw, _stopping, transport)
             for finding in todo:
                 results.append(replay.finding(finding))
@@ -1071,7 +1180,7 @@ def run(args: Any, beats: Any, sarif_writer: Callable[[], dict[str, Any]]) -> in
                      if said["verdict"] in ("reproduced", "flaky")]
             tool_result.update(findings=found, summary=writer["summarize"](found), status="success")
             qa_tools.write_json(normalized / RESULT_NAME, result)
-            (base / "reports/protocol-summary.md").write_text(_markdown(result), encoding="utf-8")
+            (base / "reports/protocol-summary.md").write_text(_markdown(result, todo), encoding="utf-8")
             told = ", ".join(f"{count} {name}" for name, count in result["verdicts"].items() if count)
             if replay.broken is not None:
                 raise replay.broken
@@ -1100,5 +1209,5 @@ def run(args: Any, beats: Any, sarif_writer: Callable[[], dict[str, Any]]) -> in
     finally:
         for number, handler in before.items():
             signal.signal(number, handler)
-    print(json.dumps(report))
+    qa_tools.print_result(report, base / "reports/protocol-summary.md", "")
     return int(report["exit_code"])

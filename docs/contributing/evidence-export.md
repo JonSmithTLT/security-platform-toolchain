@@ -4,7 +4,7 @@ Use `spt.export/1-draft` when a task has text worth searching and source bytes
 worth keeping. This is a draft interchange format and a reference implementation
 in the source tree. Existing images keep their current commands and report
 formats. A build-only image need not produce this export.
-The [opt-in saved-program reader](../tasks/ghidra-export.md) can create
+The [saved-program reader](../tasks/ghidra-export.md) can create
 and verify an export with the same writer and verifier used here.
 
 ## Try a complete snapshot
@@ -112,7 +112,7 @@ The [reference verifier](../../common/spt_export.py) checks a nonempty
 snapshot with up to 4,096 files (including metadata), 256 MiB total, 4 MiB
 per metadata file or record line and 50,000 records. It requires ordinary
 files, rejects links and unused payloads, and checks each type's exact
-count across all parts. These are local pilot limits. Larger workloads need
+count across all parts. These are local limits. Larger workloads need
 separate sizing and recovery tests.
 
 **What a pass means.** The declared records arrived with their cited bytes.

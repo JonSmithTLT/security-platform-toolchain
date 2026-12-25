@@ -26,13 +26,8 @@ from scripts import lock_wheels
 LOCKS = lock_wheels.REQUIREMENTS / "py312"
 # This ledger covers every wheel group. A profile needs only its own rows.
 CHECKSUMS = LOCKS.parent / "py312-wheels.sha256"
-# Reporting can reuse the runtime supply, but has its own six-wheel identity.
-GROUPS = {
-    "reporting": "core-python",
-    "runtime": "core-python",
-    "security-research": "security-research-python",
-    "rag": "rag-light",
-}
+# Each profile takes its wheels from one group. The file jobs need six of the search image's packages.
+GROUPS = {"reporting": "core-python"}
 REPORTING = {"attrs", "jsonschema", "jsonschema-specifications", "referencing", "rpds-py", "typing-extensions"}
 # Rocky Linux 8. A wheel must suit this release, whatever Python patch or glibc the checking machine has.
 TARGET = "cp312-manylinux_2_28_x86_64"
@@ -61,9 +56,8 @@ def selection(profile):
         name = canonicalize_name(match[1], validate=True)
         require(name not in pins, f"duplicate pin for {name}")
         pins[name] = str(Version(match[2]))
-    selected = REPORTING if profile == "reporting" else set(pins)
-    require(selected and selected <= pins.keys(), "incomplete profile lock")
-    return pins, selected, hashlib.sha256(raw).hexdigest()
+    require(REPORTING <= pins.keys(), "incomplete profile lock")
+    return pins, REPORTING, hashlib.sha256(raw).hexdigest()
 
 
 def approvals(path):

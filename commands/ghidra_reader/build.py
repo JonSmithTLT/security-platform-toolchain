@@ -12,8 +12,8 @@ from pathlib import Path
 from . import profile
 
 
-RECIPE = "images/ghidra-mcp/Dockerfile.reader"
-BASE_RECIPE = "images/base/Dockerfile.rocky8"
+RECIPE = "images/ghidra-reader/Dockerfile"
+BASE_RECIPE = "images/ghidra-reader/Dockerfile.base"
 SOURCES = (
     "commands/ghidra_reader/__main__.py",
     "commands/ghidra_reader/compatibility.json",
@@ -25,8 +25,11 @@ SOURCES = (
     "commands/ghidra_reader/local_mcp.py",
     "commands/ghidra_reader/local_project.py",
     "commands/ghidra_reader/SptDescribe.java",
+    "commands/ghidra_reader/SptFindFunctions.java",
     "commands/ghidra_reader/SptServerCopy.java",
     "commands/ghidra_reader/SptVerboseExport.java",
+    "commands/ghidra_reader/global_access.py",
+    "commands/ghidra_reader/pointer_access.py",
     "commands/ghidra_reader/verbose_export.py",
     "commands/ghidra_reader/config.py",
     "commands/ghidra_reader/responses.py",
@@ -42,6 +45,8 @@ SOURCES = (
     "commands/ghidra_reader/research_routes.py",
     "commands/ghidra_reader/service.py",
     "commands/ghidra_reader/session.py",
+    "commands/ghidra_reader/shared.py",
+    "commands/mcp_http.py",
     "commands/ghidra_reader/definitions.py",
     "commands/ghidra_reader/snapshot.py",
     "commands/ghidra_reader/checkpoint.py",
@@ -54,6 +59,8 @@ SOURCES = (
     "common/spt_export.py",
     "common/write_export.py",
     "schemas/artifact-manifest.schema.json",
+    "schemas/ghidra-global-access.schema.json",
+    "schemas/ghidra-pointer-access.schema.json",
     "schemas/ghidra-verbose-manifest.schema.json",
     "schemas/ghidra-verbose-record.schema.json",
     "schemas/job-report.schema.json",

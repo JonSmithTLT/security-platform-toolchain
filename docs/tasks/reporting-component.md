@@ -5,8 +5,7 @@ includes the SPT validator, three schemas, two sample reports and six
 verified reporting wheels. It needs Linux x86-64 with glibc 2.28 or newer,
 such as Rocky Linux 8, CPython 3.12 with `venv`, Bash and `jq`. The launcher
 stops before it writes anything if you run it with another Python.
-It runs locally without the saved-job client, a package index or an
-image engine.
+It runs locally without a package index or an image engine.
 
 ## Select reporting
 
@@ -32,11 +31,11 @@ request=(init "$PWD" --root "$device/components" --select reporting --sha256 "$c
 "${spt[@]}" "${request[@]}" | tee "$device/preview.json"
 ```
 
-Confirm the destination and that `reporting` version 2 is the only
+Confirm the destination and that `reporting` version 3 is the only
 change. Stop if the plan differs. Then approve that exact preview.
 
 ```bash
-plan=$(jq -er 'select(.result.changes == {"reporting":[null,2]}) | .result.plan_sha256' "$device/preview.json")
+plan=$(jq -er 'select(.result.changes == {"reporting":[null,3]}) | .result.plan_sha256' "$device/preview.json")
 "${spt[@]}" "${request[@]}" --apply "$plan"
 launcher="$device/spt"
 root="$device/components"
@@ -72,7 +71,7 @@ check_report() {
     [[ ${report##*/} == job-report.json && -f $report && -r $report ]] || return 2
     out=$(mktemp -d "$device/check.XXXXXXXX") || return 2
     echo "$out"
-    "$py" -B -I "$deps/images/schema-validator/schema-validator.py" \
+    "$py" -B -I "$deps/commands/file_jobs/workers/schema-validator.py" \
         --target "$report" --schemas-dir "$deps/schemas" \
         --summary-out "$out/summary.json" --tool-result-out "$out/tool-result.json" || code=$?
     jq -e --arg path "$report" '.validated_count == 1 and .validations[0].path == $path

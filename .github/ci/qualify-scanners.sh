@@ -22,9 +22,9 @@ trap cleanup EXIT
 
 # Stage only the files the two Dockerfiles copy, with owner-only modes.
 stage="$work/stage"
-for file in common/{entrypoint.sh,logging.sh,emit-job-report.py,emit-artifact-manifest.py,spt-stub-tool.sh} \
+for file in common/{entrypoint.sh,logging.sh,emit-job-report.py,emit-artifact-manifest.py} \
             schemas/*.schema.json images/tools-base/{Dockerfile,requirements.txt} \
-            images/{scanners,secrets,osv-scanner,image-scanner,sbom}/*; do
+            images/scanners/{,secrets/,osv-scanner/,image-scanner/,sbom/}*.* images/scanners/Dockerfile; do
     install -D -m 0600 "$file" "$stage/$file"
 done
 docker build --pull -f "$stage/images/tools-base/Dockerfile" -t "$base" "$stage"
@@ -42,4 +42,11 @@ bash .github/ci/qualify-secrets.sh
 bash .github/ci/qualify-osv-scanner.sh
 bash .github/ci/qualify-sbom.sh
 bash .github/ci/qualify-image-scanner.sh
+
+# The image pages use the public names. Run their first command as it is written.
+names=registry.internal/security-platform
+docker tag "$SCANNERS_IMAGE" "$names/spt-scanners:latest"
+docker tag "$base" "$names/spt-tools-base:latest"
+python3 scripts/check_docs.py --run scanners
+python3 scripts/check_docs.py --run tools-base
 echo "All scanner checks passed"

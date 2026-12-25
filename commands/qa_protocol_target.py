@@ -42,6 +42,7 @@ if str(ROOT / "commands") not in sys.path:
 import qa_protocol  # noqa: E402
 import qa_protocol_findings  # noqa: E402
 import qa_protocol_handshake as handshake  # noqa: E402
+import qa_protocol_memory  # noqa: E402
 import qa_protocol_replay  # noqa: E402
 import qa_protocol_signals  # noqa: E402
 import qa_protocol_target_line as target_line  # noqa: E402
@@ -51,7 +52,7 @@ import qa_tools  # noqa: E402
 
 LABEL = "spt.qa-target"
 ROLES = ("fuzzer", "target", "holder")  # in the order in which they are removed
-FUZZER_OUTPUT = "fuzzer-output.txt"
+FUZZER_OUTPUT, FUZZER_RESULT = "fuzzer-output.txt", "fuzzer-result.txt"
 # Limits of the calls to the engine. The fuzzer waits 300 seconds for a whole reset, and ends the session after that.
 QUICK_SECONDS, REMOVE_SECONDS, START_SECONDS = 30, 60, 60
 AWAY_SECONDS = 60
@@ -231,11 +232,12 @@ def kept_data(facts: dict[str, Any]) -> list[str]:
     ])
 
 
-def output_end(container: str, path: Path) -> str:
-    """Write the end of a container's output to path. Returns why there is none."""
+def output_end(container: str, path: Path, *, errors: bool = True) -> str:
+    """Write the end of a container's output to path, with what it wrote to stderr or without. Returns why there is none."""
     kept = b""
     with subprocess.Popen(["docker", "logs", "--tail", str(LOG_LINES), container], stdin=subprocess.DEVNULL,
-                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True) as proc:
+                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT if errors else subprocess.DEVNULL,
+                          start_new_session=True) as proc:
         timer = threading.Timer(QUICK_SECONDS, proc.kill)
         timer.start()
         try:
@@ -359,12 +361,16 @@ class Runner:
         self.logs = 0
         self.plan = qa_protocol_signals.Plan(args.target_log_text, args.target_log_file, args.target_signal_off)
         self.signals: qa_protocol_signals.Signals | None = None
+        self.memory: qa_protocol_memory.Sampler | None = None
+        self.memory_number = 0  # of the last reading, over all targets
         self.marked_bytes = self.word_bytes = 0
         self.stop_at = ""
         self.end_due = False  # the start of now has no end line yet
         self.kill_at = float("inf")
         self.why_killed = ""
         self.killed = self.cancelled = False
+        self.follower: subprocess.Popen[bytes] | None = None
+        self.follower_broke = False
         self.state: dict[str, Any] = {"version": handshake.VERSION, "state": "waiting", "answered": 0, "start": 0, "end": None,
                                       "error_code": "", "error": ""}
         self.facts: dict[str, Any] = {}
@@ -409,6 +415,8 @@ class Runner:
         self.line = target_line.read(line_words, docker)
         for name in (handshake.RUNNER_DIR, handshake.FUZZER_DIR):
             (self.private / name).mkdir()
+        if self.args.target_memory_mb:
+            (self.dir / handshake.MEMORY_NAME).touch()
         try:
             self.lock = handshake.take_lock(self.dir / handshake.LOCK_NAME)  # until this process ends
         except OSError as exc:
@@ -420,7 +428,8 @@ class Runner:
             say(f"qa-protocol: left alone: {note}")
         self.image_id = self.line.prepare(self.private, f"spt-qa-{self.token}")
         settings = {"reset_seconds": self.args.target_reset_seconds, "ready_seconds": self.args.target_ready_seconds,
-                    "stop_seconds": self.args.target_stop_seconds, "silence_seconds": self.args.target_silence_seconds}
+                    "stop_seconds": self.args.target_stop_seconds, "silence_seconds": self.args.target_silence_seconds,
+                    "memory_mb": self.args.target_memory_mb}
         self.facts = {
             "image": self.line.image, "image_id": self.image_id, "options_sha256": "", "start_state": "unknown", "kept_data": [],
             "started_with": self.line.kind, "dropped_options": self.line.dropped, "services_not_started": self.line.not_started,
@@ -428,6 +437,8 @@ class Runner:
             "engine": engine, "core_dumps": core_dumps(), "settings": settings, "signals_sha256": self.plan.sha256,
             "signals": {"off": sorted(self.args.target_signal_off), "file": self.plan.log and self.plan.log_file is not None,
                         "log_lines": 0, "sources": {}, "threads": None},
+            **({"memory": {"starts_read": 0, "starts_unread": 0, "unread": "", "most_used_mb": 0, "most_reserved_mb": 0}}
+               if self.args.target_memory_mb else {}),
         }
 
     def put(self, **changes: Any) -> None:
@@ -457,6 +468,11 @@ class Runner:
     def _watch(self, role: str) -> None:
         self.waits[role] = subprocess.Popen(["docker", "wait", self.ids[role]], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                             stderr=subprocess.DEVNULL, start_new_session=True)
+
+    def _follow(self, *options: str) -> None:
+        """What the fuzzer says while it works goes to stderr here too. Its result comes last, in finish()."""
+        self.follower = subprocess.Popen(["docker", "logs", "--follow", *options, self.ids["fuzzer"]], stdin=subprocess.DEVNULL,
+                                         stdout=subprocess.DEVNULL, start_new_session=True)
 
     def start_holder(self) -> None:
         """The network outlives each target, so what a target leaves in it must not stop the next one."""
@@ -518,6 +534,7 @@ class Runner:
         self.kill_at = time.monotonic() + self.fuzzer.timeout + self.args.target_ready_seconds + STUCK_MARGIN_SECONDS
         self.why_killed = "The fuzzer did not end long after its time budget, so it was killed"
         self._run("fuzzer", container)
+        self._follow()
         if self.cancelled:
             self._pass_stop()
 
@@ -561,6 +578,7 @@ class Runner:
                 not after["Running"] and (code not in (0, 137, 128 + self.stop_signal) or (code == 137 and new_oom))))
         if self.end_due:
             end, log = self.state["end"], ""
+            self._end_memory()
             self._end_signals(end["start"], why)
             if end["by_itself"] or why != "schedule":
                 log = handshake.log_name(end["start"])
@@ -577,6 +595,24 @@ class Runner:
         remove(self.ids["target"], self.volumes)
         del self.ids["target"]
         self.waits.pop("target", None)
+
+    def _end_memory(self) -> None:
+        memory, self.memory = self.memory, None
+        if memory is None:
+            return
+        memory.end()
+        self.memory_number = memory.number
+        sums = self.facts["memory"]
+        sums["starts_unread" if memory.unread else "starts_read"] += 1
+        sums["unread"] = sums["unread"] or qa_protocol_findings.plain_text(memory.unread, 200)
+        sums["most_used_mb"] = max(sums["most_used_mb"], memory.most_used >> 10)
+        sums["most_reserved_mb"] = max(sums["most_reserved_mb"], memory.most_reserved >> 10)
+
+    def _processes(self, container: str) -> Path | None:
+        """The file with the IDs of a container's processes, None when it has ended."""
+        facts = facts_of(container)
+        pid = facts["State"]["Pid"] if facts is not None else 0
+        return qa_protocol_signals.thread_file(pid).with_name("cgroup.procs") if pid else None
 
     def _end_signals(self, start: int, why: str) -> None:
         """Read the signals of this start to their end, before its container goes."""
@@ -658,6 +694,10 @@ class Runner:
             self._watch("target")
             signals.started()
             self.signals = signals
+            if self.args.target_memory_mb:
+                container = self.ids["target"]
+                self.memory = qa_protocol_memory.Sampler(self.dir / handshake.MEMORY_NAME, number, self.memory_number)
+                self.memory.begin(lambda: self._processes(container))
             self.put(state="running", answered=request["n"])
             if not first:
                 seconds = round(time.monotonic() - began, 3)
@@ -700,6 +740,11 @@ class Runner:
         found = facts_of(self.ids[role])
         if found is not None and found["State"]["Running"]:
             self._watch(role)
+            if role == "fuzzer" and self.follower is not None:  # its connection is gone too, and something may be lost
+                self.follower_broke = True
+                self.follower.kill()
+                self.follower.wait()
+                self._follow("--since", f"{time.time():.3f}")
             return True
         return False
 
@@ -719,6 +764,17 @@ class Runner:
 
     # ---- the end of the job ----
 
+    def _followed(self) -> bool:
+        """Whether all that the ended fuzzer wrote to stderr has come out here. If not, it is printed again at the end."""
+        if self.follower is None:
+            return False
+        try:
+            return self.follower.wait(timeout=QUICK_SECONDS) == 0 and not self.follower_broke
+        except subprocess.TimeoutExpired:
+            self.follower.kill()
+            self.follower.wait()
+            return False
+
     def _remove_all(self) -> tuple[int, str, list[str]]:
         """Remove what is left in order: fuzzer, target, holder. Returns the fuzzer's exit code and what it means, and
         the containers that could not be removed."""
@@ -733,6 +789,8 @@ class Runner:
                 code = found["State"]["ExitCode"]
                 how = "out of memory" if found["State"]["OOMKilled"] else f"exit code {code}"
                 output_end(self.ids["fuzzer"], self.private / FUZZER_OUTPUT)
+                if self._followed():
+                    output_end(self.ids["fuzzer"], self.private / FUZZER_RESULT, errors=False)
             for role in ROLES:
                 try:
                     if role == "target":
@@ -755,6 +813,8 @@ class Runner:
         code, how, left = self._remove_all() if self.facts else (1, "", [])  # without facts no container was made
         if self.signals is not None:  # the target could not be ended
             self.signals.close()
+        if self.memory is not None:
+            self.memory.end()
         reported = all((self.artifacts / name).is_file() for name in ("job-report.json", "manifest.json"))
         if error is None and not reported:
             if self.killed:
@@ -776,8 +836,13 @@ class Runner:
             notes.append(f"containers of this job are left ({'; '.join(left)}); qa_protocol_target.py cleanup removes them")
         if keep:
             notes.append(f"what is known of the target is in {self.private}")
-        said = self.private / FUZZER_OUTPUT
-        text = said.read_text(encoding="utf-8", errors="replace") if said.is_file() else ""
+        # The summary has gone to stderr with the rest. What is left is the report as a line of JSON, for a program.
+        said = self.private / FUZZER_RESULT
+        if not said.is_file():
+            said = self.private / FUZZER_OUTPUT
+        elif sys.stdout.isatty() and sys.stderr.isatty():
+            said = None
+        text = said.read_text(encoding="utf-8", errors="replace") if said is not None and said.is_file() else ""
         if not keep:
             shutil.rmtree(self.private)
         if text:
@@ -864,6 +929,7 @@ def run(args: argparse.Namespace, fuzzer_words: list[str], line_words: list[str]
     error = None
     try:
         runner.prepare(line_words)
+        say("Starting the target once, to see that it answers.")
         runner.start_holder()
         # A trial: a line that SPT cannot take over is refused before the fuzzer starts.
         runner.create_target()
@@ -897,6 +963,9 @@ def main(argv: list[str] | None = None) -> int:
         command.add_argument("--heartbeat-file", type=Path, help="A file of this host for progress lines")
         command.add_argument("--target-ready-seconds", type=int, default=60, metavar="N", help="How long a start may take until the port answers")
         command.add_argument("--target-stop-seconds", type=int, default=10, metavar="N", help="What the target gets to stop in order")
+        command.add_argument("--target-memory-mb", type=int, default=qa_protocol_memory.DEFAULT_MB, metavar="N",
+                             help="Report a message after which the target asked for this many MiB more, or used a quarter of it more "
+                                  "(default %(default)s, 0: do not look at its memory)")
         command.add_argument("--target-log-file", metavar="PATH", help="Also read this log file inside the target's container")
         command.add_argument("--target-log-text", action="append", default=[], metavar="NAME=TEXT",
                              help="A text whose line in the target's log is a finding, target-log-NAME. Can be given 20 times")
@@ -923,7 +992,8 @@ def main(argv: list[str] | None = None) -> int:
             left = cleanup(args.job)
             say("\n".join(left) or "nothing is left", sys.stdout)
             return 1 if left else 0
-        for name, low in (("target_ready_seconds", 1), ("target_reset_seconds", 0), ("target_stop_seconds", 0), ("target_silence_seconds", 0)):
+        for name, low in (("target_ready_seconds", 1), ("target_reset_seconds", 0), ("target_stop_seconds", 0), ("target_silence_seconds", 0),
+                          ("target_memory_mb", 0)):
             if getattr(args, name) is not None and getattr(args, name) < low:
                 parser.error(f"--{name.replace('_', '-')} must be at least {low}")
         wrong = qa_protocol_signals.options_error(args.target_log_text, args.target_log_file, args.target_signal_off)

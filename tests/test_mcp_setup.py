@@ -18,6 +18,15 @@ SPEC.loader.exec_module(setup)
 URLS = {"spt-source": "http://127.0.0.1:8801/mcp"}
 
 
+@pytest.fixture(autouse=True)
+def installed(tmp_path, monkeypatch):
+    """The clients that got the skills. No test here writes into the real home folder."""
+    clients = []
+    monkeypatch.setattr(setup.Path, "home", lambda: tmp_path)
+    monkeypatch.setattr(setup.skills, "install", lambda client: clients.append(client) or ([], []))
+    return clients
+
+
 @pytest.fixture
 def home(tmp_path, monkeypatch):
     monkeypatch.setattr(setup, "owner", lambda: (1234, 5678))
@@ -27,7 +36,8 @@ def home(tmp_path, monkeypatch):
 
 def options(home, **changes):
     return SimpleNamespace(**dict(dict(projects=str(home.parent / "code"), image="site/image:1", source_port=8801,
-                                       search_port=8803, exports=str(home.parent / "code"),
+                                       ghidra=None, ghidra_image=None, ghidra_port=8802,
+                                       search_port=8803, exports=str(home.parent / "code"), documents=str(home.parent / "code"),
                                        new_token=False), **changes))
 
 
@@ -55,7 +65,46 @@ def test_the_token_is_private_and_kept_until_a_new_one_is_asked_for(home):
     names = set(re.findall(r"^(\w+)=", settings, re.MULTILINE))
     compose = (home / "compose.yml").read_text()
     assert compose == (ROOT / "mcp-servers/compose.yml").read_text()
-    assert set(re.findall(r"\$\{(\w+)", compose)) == names
+    assert set(re.findall(r"\$\{(\w+)", compose)) | {"COMPOSE_PROFILES"} == names
+
+
+def test_the_check_of_the_ghidra_server_sets_what_the_compose_file_needs():
+    # Compose reads the whole file, also to start one server.
+    script = (ROOT / ".github/ci/qualify-reader-server.sh").read_text()
+    needed = re.findall(r"\$\{(\w+):?\?", (ROOT / "mcp-servers/compose.yml").read_text())
+    assert {name for name in needed if f"\n{name}=" not in script} == set()
+
+
+def test_the_ghidra_server_is_set_up_only_when_asked_for(home, tmp_path, monkeypatch, capsys):
+    setup.configure(home, options(home))
+    assert "COMPOSE_PROFILES=''\n" in (home / ".env").read_text()
+    folder = tmp_path / "ghidra"
+    folder.mkdir()
+    (folder / "server.json").write_text("{}")
+    with pytest.raises(setup.Failure, match="has no password"):
+        setup.configure(home, options(home, ghidra=str(folder), ghidra_image="site/reader:1"))
+    (folder / "password").write_text("x")
+    with pytest.raises(setup.Failure, match="--ghidra-image"):
+        setup.configure(home, options(home, ghidra=str(folder)))
+    setup.configure(home, options(home, ghidra=str(folder), ghidra_image="site/reader:1", ghidra_port=8812))
+    text = (home / ".env").read_text()
+    assert (f"SPT_GHIDRA_IMAGE='site/reader:1'\nSPT_GHIDRA_PORT='8812'\nSPT_GHIDRA_SETTINGS='{folder}'\n"
+            "COMPOSE_PROFILES='ghidra'\n") in text
+    seen = []
+    monkeypatch.setattr(setup.subprocess, "run",
+                        lambda command, **_: seen.append(command) or subprocess.CompletedProcess(
+                            command, 0, "0123abcd" if "ps" in command else ""))
+    setup.start(home, {}, True)
+    assert [("rm" in command, "up" in command) for command in seen] == [(False, True)]
+    # A setup without it takes the one of an earlier setup away, and says what stays.
+    setup.start(home, {})
+    assert [next(word for word in ("ps", "rm", "up") if word in command) for command in seen[1:]] == ["ps", "rm", "up"]
+    assert "Its entries in Codex and Claude Code are still there." in capsys.readouterr().out
+    # The reader takes no links.
+    (folder / "password").rename(folder / "real")
+    (folder / "password").symlink_to("real")
+    with pytest.raises(setup.Failure, match="password in .* must be a file"):
+        setup.configure(home, options(home, ghidra=str(folder), ghidra_image="site/reader:1"))
 
 
 def test_two_people_on_one_machine_get_their_own_servers(home, tmp_path):
@@ -71,8 +120,9 @@ def test_the_exports_folder_is_made_only_when_it_is_the_default(home, tmp_path, 
     with pytest.raises(setup.Failure, match="no folder"):
         setup.configure(home, options(home, exports=str(tmp_path / "typo")))
     assert not home.exists()
-    setup.configure(home, options(home, exports=None))
+    setup.configure(home, options(home, exports=None, documents=None))
     assert f"SPT_EXPORTS='{tmp_path / 'spt-exports'}'" in (home / ".env").read_text()
+    assert f"SPT_DOCUMENTS='{tmp_path / 'spt-documents'}'" in (home / ".env").read_text()
     assert [stat.S_IMODE(folder.stat().st_mode) for folder in (tmp_path / "spt-exports", home / "index")] == [0o700, 0o700]
 
 
@@ -100,15 +150,56 @@ def test_the_compose_file_uses_the_settings_that_keep_setups_apart():
 def test_variables_of_the_shell_do_not_change_the_servers(home, monkeypatch):
     seen = []
     monkeypatch.setattr(setup.subprocess, "run",
-                        lambda command, env: seen.append(env) or subprocess.CompletedProcess(command, 0))
+                        lambda command, env, **_: seen.append(env) or subprocess.CompletedProcess(command, 0))
     for name in ("COMPOSE_PROJECT_NAME", "SPT_SOURCE_PORT", "DOCKER_HOST"):
         monkeypatch.setenv(name, "x")
-    setup.start(home)
+    setup.start(home, {})
     assert not [name for name in seen[0] if name.startswith(("COMPOSE_", "SPT_"))] and seen[0]["DOCKER_HOST"] == "x"
 
 
+@pytest.mark.parametrize("there, hint", [(1, "There is no image own:1"), (0, "If a port is in use")])
+def test_a_missing_image_is_named(home, monkeypatch, there, hint):
+    monkeypatch.setattr(setup.subprocess, "run", lambda command, **options: subprocess.CompletedProcess(
+        command, there if command[1] == "image" else 1))
+    with pytest.raises(setup.Failure, match=hint):
+        setup.start(home, {"--image": "own:1"})
+
+
+def skills_setup(home, monkeypatch, claude=True):
+    monkeypatch.setattr(setup.shutil, "which", lambda name: name)
+    monkeypatch.setattr(setup, "start", lambda *_: None)
+    monkeypatch.setattr(setup, "claude", lambda *_: claude)
+    monkeypatch.setattr(setup, "codex", lambda *_: True)
+    return setup.main(["--projects", str(home.parent / "code"), "--home", str(home)])
+
+
+def test_a_client_that_is_not_there_gets_no_skills(home, monkeypatch, installed):
+    assert skills_setup(home, monkeypatch, claude=False) == 0 and installed == ["codex"]
+
+
+def test_a_skill_that_was_left_alone_is_said_and_is_no_error(home, monkeypatch, capsys):
+    monkeypatch.setattr(setup.skills, "install", lambda client: (["yours"], []))
+    assert skills_setup(home, monkeypatch) == 0
+    assert "Codex, skills and agents: yours" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("problem", [OSError("full"), RecursionError("deep"), None])
+def test_a_problem_with_the_skills_of_one_client_is_an_error_and_the_other_gets_its_own(home, monkeypatch, capsys, problem):
+    clients = []
+
+    def install(client):
+        clients.append(client)
+        if client == "claude" and problem:
+            raise problem
+        return [], ["not written"] if client == "claude" else []
+
+    monkeypatch.setattr(setup.skills, "install", install)
+    assert skills_setup(home, monkeypatch) == setup.CLIENTS_FAILED and clients == ["claude", "codex"]
+    assert capsys.readouterr().err.startswith("Claude Code, skills and agents: not ")
+
+
 @pytest.mark.parametrize("client", ["claude", "codex", "locked"])
-def test_a_problem_with_one_client_leaves_the_other_one_up_to_date(home, tmp_path, monkeypatch, capsys, client):
+def test_a_problem_with_one_client_leaves_the_other_one_up_to_date(home, tmp_path, monkeypatch, capsys, installed, client):
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
     monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex"))
     (tmp_path / "codex").mkdir()
@@ -122,8 +213,10 @@ def test_a_problem_with_one_client_leaves_the_other_one_up_to_date(home, tmp_pat
     monkeypatch.setattr(setup.shutil, "which", lambda name: name)
     monkeypatch.setattr(setup.subprocess, "run", lambda command, **_: commands.append(command)
                         or subprocess.CompletedProcess(command, 0, "", ""))
-    assert setup.main(["--projects", str(tmp_path / "code"), "--home", str(home)]) == 1
+    assert setup.main(["--projects", str(tmp_path / "code"), "--home", str(home)]) == setup.CLIENTS_FAILED
     out, errors = capsys.readouterr()
+    # The skills do not need the servers.
+    assert installed == ["claude", "codex"]
     assert errors.count("NOT set up") == 1 and errors.startswith("Claude" if client == "claude" else "Codex")
     assert out.count("set up. Start") == 1
     if client == "claude":
@@ -399,6 +492,34 @@ def test_what_claude_refuses_is_said_and_the_plain_entry_is_tried(home, tmp_path
         assert "gone: timeout, silent. Its message: " + ("none" if bad == "silent" else "no timeout") in out
     assert commands[0][2] == "remove"
     assert json.loads(commands[-1][-1]) == {"type": "http", "url": URLS["spt-source"], "headersHelper": setup.helper(home)}
+
+
+def test_a_setup_in_wsl_says_how_to_add_the_servers_on_windows(home, monkeypatch, capsys):
+    monkeypatch.setattr(setup, "start", lambda *_: None)
+    monkeypatch.setattr(setup.shutil, "which", lambda name: "/usr/bin/docker" if name == "docker" else None)
+    monkeypatch.setattr(setup.Path, "home", lambda: home.parent)
+    monkeypatch.setattr(setup.getpass, "getuser", lambda: "me")
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    monkeypatch.delenv("CODEX_HOME", raising=False)
+    arguments = ["--projects", str(home.parent / "code"), "--home", str(home), "--search-port", "8813"]
+    monkeypatch.delenv("WSL_DISTRO_NAME", raising=False)
+    assert setup.main(arguments) == 0
+    assert "PowerShell" not in capsys.readouterr().out
+    monkeypatch.setenv("WSL_DISTRO_NAME", "Rocky 8")
+    assert setup.main(arguments) == 0
+    said = capsys.readouterr().out
+    assert f"$t = wsl.exe -d 'Rocky 8' -u 'me' -- cat '{home / 'token'}'" in said
+    assert 'spt-source http://127.0.0.1:8801/mcp --header "Authorization: Bearer $t"' in said
+    assert "spt-search http://127.0.0.1:8813/mcp" in said
+    # The desktop app has no claude command, so it gets a text to paste, before the commands.
+    assert "spt-source with url http://127.0.0.1:8801/mcp; spt-search with url http://127.0.0.1:8813/mcp" in said
+    assert said.index("Code tab") < said.index("claude mcp add")
+    assert '$env:Path += ";$env:USERPROFILE\\.local\\bin"' in said
+    assert (home / "token").read_text().strip() not in said
+    # A setup that finds Claude Code has nothing to add.
+    monkeypatch.setattr(setup, "claude", lambda home, urls: True)
+    assert setup.main(arguments) == 0
+    assert "PowerShell" not in capsys.readouterr().out
 
 
 def test_the_claude_helper_prints_the_header(home):

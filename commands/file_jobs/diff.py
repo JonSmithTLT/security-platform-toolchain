@@ -42,7 +42,7 @@ def inspect(worker, args):
 
 
 def execute(args, job):
-    worker = runpy.run_path(str(job.path("images/diff-impact/diff-impact.py")))
+    worker = runpy.run_path(str(job.path("commands/file_jobs/workers/diff-impact.py")))
     target = str(args.input)
     try:
         details, names = inspect(worker, args)

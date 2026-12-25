@@ -15,7 +15,7 @@ import pytest
 
 
 ROOT = Path(__file__).resolve().parents[1]
-FIXTURE = ROOT / "examples/global-struct-fixture"
+FIXTURE = ROOT / "tests/fixtures/global-struct"
 
 
 def load(name):

@@ -20,6 +20,12 @@
       "source": {"type": "github", "repo": "anchore/syft"}
     },
     {
+      "name": "gitleaks (scanners)",
+      "file": "images/scanners/Dockerfile",
+      "pattern": "^ARG GITLEAKS_VERSION=(\\S+)$",
+      "source": {"type": "github", "repo": "gitleaks/gitleaks"}
+    },
+    {
       "name": "gitleaks (CI)",
       "file": ".github/ci/check.sh",
       "pattern": "/gitleaks/releases/download/v([^/]+)/",
@@ -33,7 +39,7 @@
     },
     {
       "name": "AFL++ (QA native image)",
-      "file": "images/fuzzing/Dockerfile.rocky8",
+      "file": "images/qa-native/Dockerfile",
       "pattern": "^ARG AFLPP_COMMIT=([0-9a-f]{40})$",
       "source": {"type": "github", "repo": "AFLplusplus/AFLplusplus", "compare": "commit"}
     },
@@ -51,27 +57,14 @@
     },
     {
       "name": "boofuzz (QA protocol image)",
-      "file": "images/protocol-fuzzing/Dockerfile.rocky8",
-      "pattern": "boofuzz==(\\S+)",
-      "source": {"type": "pypi", "package": "boofuzz"},
-      "hold": "boofuzz-0.4"
-    },
-    {
-      "name": "boofuzz (legacy protocol image)",
-      "file": "images/protocol-fuzzing/Dockerfile",
+      "file": "images/qa-protocol/Dockerfile",
       "pattern": "boofuzz==(\\S+)",
       "source": {"type": "pypi", "package": "boofuzz"},
       "hold": "boofuzz-0.4"
     },
     {
       "name": "scapy (QA protocol image)",
-      "file": "images/protocol-fuzzing/Dockerfile.rocky8",
-      "pattern": "scapy==(\\S+)",
-      "source": {"type": "pypi", "package": "scapy"}
-    },
-    {
-      "name": "scapy (legacy protocol image)",
-      "file": "images/protocol-fuzzing/Dockerfile",
+      "file": "images/qa-protocol/Dockerfile",
       "pattern": "scapy==(\\S+)",
       "source": {"type": "pypi", "package": "scapy"}
     },
@@ -117,7 +110,7 @@
     },
     {
       "name": "Node (browser image)",
-      "file": "images/frontend-browser/Dockerfile.rocky8",
+      "file": "images/frontend-browser/Dockerfile",
       "pattern": "module enable nodejs:([0-9]+) ",
       "source": {"type": "node-lts"}
     }

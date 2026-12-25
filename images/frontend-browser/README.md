@@ -1,5 +1,8 @@
 # frontend-browser
 
+To use the image, start with [its page](../../docs/images/frontend-browser.md). This is
+the reference for its recipe.
+
 Chromium and Firefox for Playwright on Rocky Linux 8.10 (x86-64 only), for checks of a
 built UI without internet. The browsers match the Playwright version in
 `requirements/frontend/package-lock.json`.
@@ -27,8 +30,8 @@ one does not start, the build stops. To take the RPMs from your site's
 repository, set `SITE_REPOS` to the folder with its `.repo` files. The npm
 packages, the browsers and two libraries still come from the internet.
 
-`make build-all` and `make bundle` leave this image out. To send it to an
-offline receiver, use the [browser component](../../docs/tasks/frontend-components.md#send-the-optional-browser-when-needed).
+To send it to an offline machine, use the [testing pack](../../docs/tasks/testing-pack.md),
+or [move the build image and this one by hand](../../docs/tasks/frontend-build.md#on-the-connected-builder).
 
 ## Use
 
@@ -36,7 +39,7 @@ Mount a folder that holds your test and its `node_modules`:
 
 ```bash
 docker run --rm --network none --user "$(id -u):$(id -g)" -e HOME=/tmp \
-  -v "$PWD:/workspace:ro,Z" "$REGISTRY/spt-frontend-browser:$TAG" node check-ui.js
+  -v "$PWD:/workspace:ro,Z" registry.internal/security-platform/spt-frontend-browser:latest node check-ui.js
 ```
 
 If a test runner writes reports, mount a writable folder for them.

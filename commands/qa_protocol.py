@@ -37,6 +37,7 @@ if str(ROOT / "commands") not in sys.path:
 
 import qa_protocol_findings  # noqa: E402
 import qa_protocol_hangs  # noqa: E402
+import qa_protocol_memory  # noqa: E402
 from qa_protocol_handshake import HANG_SKIP  # noqa: E402
 import qa_protocol_record  # noqa: E402
 import qa_protocol_replay  # noqa: E402
@@ -48,7 +49,7 @@ import qa_tools  # noqa: E402
 
 BUILTIN_PROTOCOL_EXAMPLES = ROOT / "examples/qa/protocol"
 # The SARIF writer that the report conversion job uses too.
-SARIF_WRITER = ROOT / "images/result-normalizers/result-normalizers.py"
+SARIF_WRITER = ROOT / "commands/file_jobs/workers/result-normalizers.py"
 SARIF_NAME = "protocol-fuzzing.sarif"
 RPM_LIST = ROOT / "qa-protocol-rpms.txt"
 PIP_LIST = ROOT / "qa-protocol-pip.txt"
@@ -664,7 +665,7 @@ class _CaseTracker:
                 self.failing_ids.append(case["id"])
                 self.failing_cases.append(case)
             self.groups.add(text, None, end["last_case"], end["last_name"], evidence, end)
-            if not end["rule_id"].startswith(qa_protocol_findings.STATE_RULES):  # that target still runs
+            if not end["rule_id"].startswith(qa_protocol_findings.LIVE_RULES):  # that target still runs
                 self.ended_start = end["start"]
         finally:
             self.counting = False
@@ -823,12 +824,13 @@ class _NoLog:
         return lambda *_args, **_kwargs: None
 
 
-def _normal_messages(session: Any, boofuzz: Any) -> Iterator[tuple[str, Callable[[], None]]]:
-    """Each message of the campaign with nothing in it changed: (its path, what sends it and those that lead to it)."""
+def _normal_messages(session: Any, boofuzz: Any) -> Iterator[tuple[str, Callable[[], bool]]]:
+    """Each message of the campaign with nothing in it changed: (its path, what sends it and those that lead to it, and says
+    whether that worked)."""
     from boofuzz.mutation_context import MutationContext  # noqa: PLC0415 - only the session child needs boofuzz
 
-    def _sender(path: list[Any]) -> Callable[[], None]:
-        def _send() -> None:
+    def _sender(path: list[Any]) -> Callable[[], bool]:
+        def _send() -> bool:
             target, logger = session.targets[0], session._fuzz_data_logger
             quiet = _NoLog()
             session._fuzz_data_logger = quiet
@@ -842,8 +844,9 @@ def _normal_messages(session: Any, boofuzz: Any) -> Iterator[tuple[str, Callable
                     context.protocol_session = boofuzz.ProtocolSession(previous_message=session.nodes[edge.src], current_message=node)
                     data = session._callback_current_node(node=node, edge=edge, test_case_context=context.protocol_session)
                     session.transmit_normal(target, node, edge, callback_data=data, mutation_context=context)
+                return True
             except Exception:  # noqa: BLE001 - only what it does to the target counts here, and the state checks ask for that
-                pass
+                return False
             finally:
                 target.close()
                 session._fuzz_data_logger = logger
@@ -976,6 +979,11 @@ def run_session_child(args: argparse.Namespace) -> int:
                 )
             try:
                 import boofuzz  # noqa: PLC0415 - only the session child needs boofuzz
+
+                # These import boofuzz at module load, so keep them here with it, not at the top of the file,
+                # where the offline unit tests import qa_protocol without boofuzz installed.
+                import qa_protocol_boundary  # noqa: PLC0415
+                import qa_protocol_fields  # noqa: PLC0415
             except ImportError as exc:
                 raise CampaignError("BOOFUZZ_MISSING", f"boofuzz is not installed: {exc}") from exc
             module = _load_campaign(args.campaign)
@@ -1048,9 +1056,11 @@ def run_session_child(args: argparse.Namespace) -> int:
                                     f"{CAMPAIGN_HOOK} must not call session.fuzz(); SPT runs the session")
 
             session.fuzz = _no_fuzz
+            ctx = CampaignContext(host=args.host, port=args.port, protocol=args.protocol, mode=args.mode,
+                                  transport=args.transport)
+            qa_protocol_fields.install(ctx)
             try:
-                hook(session, CampaignContext(host=args.host, port=args.port, protocol=args.protocol, mode=args.mode,
-                                              transport=args.transport))
+                hook(session, ctx)
             except CampaignError:
                 raise
             except Exception as exc:  # noqa: BLE001 - any error in the operator's script is reported
@@ -1066,6 +1076,18 @@ def run_session_child(args: argparse.Namespace) -> int:
             if not getattr(session, "edges", None):
                 raise CampaignError("CAMPAIGN_EMPTY",
                                     f"{CAMPAIGN_HOOK} added no messages: call session.connect(s_get(...))")
+            # A length-prefixed field written as s_size + s_string can never render an empty, oversized or
+            # mismatched length, so it misses the cases that break most parsers. Warn, and name it, so the gap
+            # is not silent; ctx.text(...) covers it.
+            unhelpered = qa_protocol_fields.unhelpered_length_prefixes(session)
+            if unhelpered:
+                summary.setdefault("warnings", []).extend(
+                    f"length-prefixed field {name!r} uses s_size + s_string, so it misses the empty, oversized "
+                    f"and length/content-mismatch cases; use ctx.text(...) for boundary coverage" for name in unhelpered)
+                for name in unhelpered:
+                    print(f"CAMPAIGN WARNING: length-prefixed field {name!r} uses s_size + s_string, so it misses "
+                          f"the empty, oversized and length/content-mismatch cases; use ctx.text(...) for boundary "
+                          f"coverage", file=sys.stderr, flush=True)
             if checks and args.target_container is None:
                 summary["state_checks"] = {"active": False, "messages_untried": 0, "checks": {}}
             elif args.target_container is not None:
@@ -1085,6 +1107,7 @@ def run_session_child(args: argparse.Namespace) -> int:
                     raise CampaignError(exc.code, str(exc)) from exc
             if not stop["requested"]:
                 if tracker.watch is not None:
+                    tracker.watch.normal = lambda: _normal_messages(session, boofuzz)
                     try:
                         tracker.watch.begin(_normal_messages(session, boofuzz), qa_protocol_state.NORMAL_SHARE * args.timeout)
                     except qa_tools.QAToolError as exc:
@@ -1092,7 +1115,7 @@ def run_session_child(args: argparse.Namespace) -> int:
                 print(f"--- fuzzing from case {index_start} to {index_end or 'the end'} ---", flush=True)
                 fuzzing_since = time.monotonic()
                 try:
-                    session.fuzz()
+                    qa_protocol_boundary.fuzz(session, boundary_first=args.boundary_first == "on")
                     if tracker.watch is not None and not stop["requested"]:
                         tracker.watch.finish(False)
                 except KeyboardInterrupt:
@@ -1159,6 +1182,8 @@ def run_session_child(args: argparse.Namespace) -> int:
                 if tracker.watch.checks is not None:
                     summary["state_checks"] = {"active": True, "messages_untried": tracker.watch.checks.messages_untried,
                                                "checks": tracker.watch.checks.facts}
+                if tracker.watch.judge.facts["limit_mb"]:
+                    summary["target_memory"] = tracker.watch.judge.facts
                 if tracker.watch.hangs is not None:
                     summary["hangs"] = tracker.watch.hangs.export()
             tracker.write_progress(force=True)
@@ -1206,6 +1231,7 @@ def _session_child_command(
     target_container: Path | None = None,
     transport: Transport = TCP,
     timeout: int = 45,
+    boundary_first: bool = True,
 ) -> list[str]:
     return [
         sys.executable, "-I", "-B", str(Path(__file__).resolve()), "session-child",
@@ -1219,6 +1245,7 @@ def _session_child_command(
         *(["--parent-pid", str(parent_pid)] if parent_pid else []),
         *(["--target-container", str(target_container)] if target_container is not None else []),
         "--timeout", str(timeout),
+        "--boundary-first", "on" if boundary_first else "off",
     ]
 
 
@@ -1266,6 +1293,8 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     run.add_argument("--resume", action="store_true", help="Resume from existing --state-dir checkpoint")
     run.add_argument("--record", choices=["on", "off"], default="on",
                      help="Record every message that is sent and received (default on)")
+    run.add_argument("--boundary-first", choices=["on", "off"], default="on",
+                     help="Try every field's extreme values (empty/0/min/max/oversized) first, before the ordinary campaign (default on)")
     run.add_argument("--record-max-bytes", type=int, default=qa_protocol_record.DEFAULT_MAX_BYTES,
                      help="Limit on the traffic records kept in --state-dir")
     run.add_argument("--record-artifact-max-bytes", type=int, default=qa_protocol_record.DEFAULT_ARTIFACT_MAX_BYTES,
@@ -1319,6 +1348,7 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     child.add_argument("--parent-pid", type=int, default=0)
     child.add_argument("--target-container", type=Path, default=None)
     child.add_argument("--timeout", type=int, default=45, help="The time budget of the campaign. The session does not end itself")
+    child.add_argument("--boundary-first", choices=["on", "off"], default="on")
 
     records = subparsers.add_parser("records", help="List the traffic records of one .spr file as JSON lines",
                                     allow_abbrev=False)
@@ -1379,11 +1409,18 @@ def _read_summary(path: Path) -> dict[str, Any]:
 
 
 def _findings_markdown(findings: list[dict[str, Any]]) -> list[str]:
-    lines = ["", "## Findings", ""] if findings else []
-    lines += [f"- {item['title']} ({item['id']}). {item['message']}" for item in findings[:MAX_SUMMARY_FINDINGS]]
-    if len(findings) > MAX_SUMMARY_FINDINGS:
-        lines.append(f"- {len(findings) - MAX_SUMMARY_FINDINGS} more findings are in tool-result.json.")
-    return lines
+    """A table of the findings, and below it what each of them says. The rows of both have the same numbers."""
+    if not findings:
+        return []
+    shown = findings[:MAX_SUMMARY_FINDINGS]
+    lines = ["", f"## Findings: {len(findings)}", "", *qa_tools.markdown_table(
+        ("No.", "Times", "Severity", "Problem", "Message", "Changed field"),
+        [(str(number), str(item.get("occurrences", 1)), item["severity"], item["title"], item.get("message_path") or "not known",
+          ", ".join(item.get("fields") or ()) or "not known") for number, item in enumerate(shown, 1)])]
+    if len(findings) > len(shown):
+        lines += ["", f"{len(findings) - len(shown)} more findings are in tool-result.json."]
+    lines += ["", "Each one is a lead, not a confirmed bug. Replay the job to see which ones come back.", ""]
+    return lines + [f"{number}. {item['id']}: {item['message']}" for number, item in enumerate(shown, 1)]
 
 
 def _validate_run_args(args: argparse.Namespace) -> None:
@@ -1423,10 +1460,10 @@ def _validate_run_args(args: argparse.Namespace) -> None:
         raise qa_tools.QAToolError("BAD_HEARTBEAT_INTERVAL", "--heartbeat-interval must be >= 0.5")
     if args.resume and args.state_dir is None:
         raise qa_tools.QAToolError("RESUME_REQUIRES_STATE_DIR", "--resume requires --state-dir")
-    if args.state_dir is not None and (args.state_dir.is_symlink() or not args.state_dir.is_dir()):
-        raise qa_tools.QAToolError("STATE_DIR_INVALID", f"--state-dir must be an existing directory: {args.state_dir}")
     if args.heartbeat_file is not None and args.heartbeat_file.is_symlink():
         raise qa_tools.QAToolError("SYMLINK_REJECTED", f"Refusing symlink heartbeat file: {args.heartbeat_file}")
+    if args.state_dir is not None:
+        qa_tools.prepare_state_dir(args.state_dir, resume=args.resume)
 
 
 class _JobHeartbeat:
@@ -1436,6 +1473,7 @@ class _JobHeartbeat:
         self.writer = qa_tools.HeartbeatWriter(
             args.heartbeat_file,
             {"job_id": args.job_id, "tool": "protocol-fuzzing", "protocol": args.protocol},
+            progress=qa_tools.Progress(),
         )
         self.started = time.monotonic()
         self.resumed = False
@@ -1450,6 +1488,11 @@ class _JobHeartbeat:
             resumed=self.resumed,
             **extra,
         )
+
+    def start(self, text: str, planned: float) -> None:
+        """Tell the person who waits what starts now."""
+        if self.writer.progress is not None:
+            self.writer.progress.start(f"{text}. Ctrl+C ends it early and keeps the results.", planned)
 
     def final(self, state: str, cases: int = 0, failures: int = 0, **extra: Any) -> None:
         if self.final_sent:
@@ -1644,7 +1687,10 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
     prev_sigint = signal.getsignal(signal.SIGINT)
 
     def _on_signal(_signum: int, _frame: Any) -> None:
+        first = not cancel_event.is_set()
         cancel_event.set()
+        if first:
+            qa_tools.say_stopping()
 
     signal.signal(signal.SIGTERM, _on_signal)
     signal.signal(signal.SIGINT, _on_signal)
@@ -1694,6 +1740,7 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
                 "protocol": args.protocol, "mode": args.mode, "script_sha256": script_sha256,
                 "boofuzz_version": _pkg_version("boofuzz"), "python": ".".join(platform.python_version_tuple()[:2]),
                 "transport": transport.name, "host": args.host, "port": args.port, "numbering": CASE_NUMBERING,
+                "boundary_first": args.boundary_first == "on",
                 **({"tls_server_name": transport.server_name} if transport.server_name else {}),
             }
             if container is not None:
@@ -1724,6 +1771,10 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
             hb.emit("starting")
 
             port = args.port if args.port else _pick_free_port(args.host, transport)
+            if not already_exhausted:
+                hb.start(f"Fuzzing {args.host}:{port} ({transport.name}) with {campaign_script.name} for "
+                         + qa_tools.clock_text(args.timeout)
+                         + (f" or {args.max_cases:,} test cases" if args.max_cases else ""), args.timeout)
             if not already_exhausted:
                 state.check_room(external=target_script is None and container is None)
                 if state.active:
@@ -1845,6 +1896,7 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
                     target_container=args.target_container,
                     transport=transport,
                     timeout=args.timeout,
+                    boundary_first=args.boundary_first == "on",
                 )
                 session_started = True
                 hb.emit("running")
@@ -1922,6 +1974,7 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
                 hangs = qa_protocol_hangs.checked(summary_data.get("hangs") or state.doc.get("hangs") or {"values": [], "fields": []})
                 cases_skipped = int(summary_data.get("cases_skipped", 0))
                 state_checks = qa_protocol_state.checked_facts(summary_data.get("state_checks"))
+                target_memory = qa_protocol_memory.checked_facts(summary_data.get("target_memory"))
             except (TypeError, ValueError) as exc:
                 raise qa_tools.QAToolError("BOOFUZZ_FAILED", f"{SUMMARY_NAME} is malformed: {exc}") from exc
             # With hang-skip off, the job left no value out. The state keeps them for a later job.
@@ -2037,6 +2090,7 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
                 **({"target_container": container.summary(), "cases_skipped": cases_skipped, "given_up": given_up}
                    if container is not None else {}),
                 **({"state_checks": state_checks} if state_checks is not None else {}),
+                **({"target_memory": target_memory} if target_memory is not None else {}),
             }
             qa_tools.write_json(normalized_dir / "protocol-campaign.json", campaign_record)
             summary_md = "\n".join(
@@ -2046,28 +2100,33 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
                     f"- Protocol: {args.protocol}",
                     f"- Target: {args.host}:{port} ({transport.name})",
                     f"- Campaign script: {campaign_script.name} (sha256 {script_sha256})",
-                    f"- Boofuzz: {campaign_record['boofuzz_version']}",
                     f"- Stop reason: {stop_reason}" + (" (time budget reached)" if budget_reached else ""),
-                    f"- Resumed: {resumed} (index_start={index_start}, last_case_index={last_case_index})",
-                    f"- Test cases: {test_case_count}",
-                    f"- Case space exhausted: {exhausted}",
-                    f"- Failing cases: {failure_count}",
-                    f"- Findings: {len(findings)} (each is a lead, not a confirmed bug)",
+                    *([f"- **Stopped early:** by Ctrl+C or a stop signal, after {duration} of {args.timeout} s"] if cancelled else []),
+                    f"- Duration: {duration}s of {args.timeout}s",
+                    *([f"- Resumed: at case {index_start}, up to case {last_case_index}"] if resumed else []),
+                    f"- Test cases: {test_case_count:,}" + (", and no case is left" if exhausted else ""),
+                    f"- Failing cases: {failure_count:,}",
+                    f"- Findings: {len(findings)}",
                     *(f"- Of these, from job {item['job_id']}, which did not report them ({item['reason']}): "
                       f"{item['finding_count']} findings, {item['failure_count']} failing cases"
                       + (", target unreachable at the end" if item["target_unreachable"] else "") for item in carried_over),
-                    f"- Traffic records: {recording['records']} written, {recording['records_dropped']} dropped by the "
+                    *([f"- Target container: {container.sentence()}"] if container is not None else []),
+                    *(["- **Target unreachable at the end:** it stopped accepting connections"] if target_unreachable else []),
+                    *([f"- Cases skipped, because a value in them kept hanging the target: {cases_skipped}"] if cases_skipped else []),
+                    f"- Traffic records: {recording['records']:,} written, {recording['records_dropped']} dropped by the "
                     f"campaign so far, {recording['records_lost']} not written"
                     + (f"; ended early ({recording['stopped']})" if recording["stopped"] else "")
                     if state.recording else "- Traffic records: off",
-                    f"- Target unreachable at the end: {target_unreachable}",
-                    *([f"- Target container: {container.sentence()}",
-                       f"- Cases skipped, because a value in them kept hanging the target: {cases_skipped}"]
-                      if container is not None else []),
-                    *(f"- {note[0].upper()}{note[1:]}" for note in qa_protocol_state.notes(state_checks)),
-                    f"- Pcap status: {pcap_status}",
-                    f"- Duration: {duration}s of {args.timeout}s",
+                    *(f"- {note[0].upper()}{note[1:]}" for note in qa_protocol_state.notes(state_checks) + qa_protocol_memory.notes(target_memory)),
+                    *([f"- Packet capture: {pcap_status}"] if args.pcap or args.require_pcap else []),
                     *_findings_markdown(findings),
+                    *qa_tools.files_section("results/protocol-fuzzing", [
+                        *([("raw/target", "what the target printed, for each start")] if container is not None else []),
+                        *([("raw/segments", "the messages of the failing cases (qa_protocol.py records reads them)")]
+                          if state.recording and failure_count else []),
+                        ("tool-result.json", "all findings"),
+                        ("reports/protocol-summary.md", "this summary"),
+                    ]),
                     "",
                 ]
             )
@@ -2087,7 +2146,7 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
                 notes.append("target unreachable at the end: it stopped accepting connections")
             if container is not None:
                 notes.append(f"target container: {container.sentence()}")
-            notes += qa_protocol_state.notes(state_checks)
+            notes += qa_protocol_state.notes(state_checks) + qa_protocol_memory.notes(target_memory)
             if recording["stopped"]:
                 why = "the limit is reached" if recording["stopped"] == "limit" else "the disk is nearly full"
                 notes.append(f"no room for more traffic records ({why}): "
@@ -2177,7 +2236,7 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
         signal.signal(signal.SIGTERM, prev_sigterm)
         signal.signal(signal.SIGINT, prev_sigint)
 
-    print(json.dumps(report))
+    qa_tools.print_result(report, report_dir / "protocol-summary.md", "logs/protocol-fuzzing.log")
     return int(report["exit_code"])
 
 

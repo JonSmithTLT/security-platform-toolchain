@@ -12,6 +12,7 @@ import stat
 import subprocess
 import tarfile
 import tempfile
+import time
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
@@ -48,8 +49,6 @@ TEMPLATE_ENGINE_MAP = {
     "unit-sanitized": "unit",
     "libfuzzer-c": "libfuzzer",
     "afl-c": "afl",
-    "honggfuzz-c": "honggfuzz",
-    "boofuzz-protocol": "boofuzz",
 }
 
 SUPPORTED_ROCKY8_TEMPLATES = frozenset({"unit-derived", "unit-sanitized"})
@@ -135,14 +134,26 @@ def _is_excluded(path: Path, source_root: Path, exclude_dirs: tuple[Path, ...]) 
     return "build" in rel.parts
 
 
+def _walk_files(root: Path, on_error, skip=lambda folder: False) -> list[Path]:
+    """List the files below root, without the folders to skip. on_error gets each folder that cannot be read."""
+    found = []
+    for folder, folders, names in os.walk(root, onerror=on_error):
+        folders[:] = [name for name in folders if not skip(Path(folder, name))]
+        found += [Path(folder, name) for name in names]
+    return sorted(found)
+
+
 def _collect_source_files(
     source_root: Path,
     *,
     exclude_dirs: tuple[Path, ...] = (),
     limit: int = MAX_ANALYSIS_FILES,
 ) -> tuple[list[Path], int, bool]:
+    def fail(error):
+        raise error
+
     all_files: list[Path] = []
-    for path in sorted(source_root.rglob("*")):
+    for path in _walk_files(source_root, fail, lambda folder: _is_excluded(folder, source_root, exclude_dirs)):
         if path.is_symlink() or not path.is_file():
             continue
         if _is_excluded(path, source_root, exclude_dirs):
@@ -195,19 +206,47 @@ def parse_cppcheck_xml(xml_path: Path, source_root: Path | None = None) -> list[
     return findings
 
 
-def _find_compile_commands(source_root: Path, compile_db_dir: Path | None) -> Path | None:
+def _find_compile_commands(source_root: Path, compile_db_dir: Path | None) -> tuple[Path | None, str]:
+    """Return the folder of the first compile database that names a file of the project, or the reason for none."""
+    # For a file that the database does not name, clang-tidy guesses: it takes the flags of a similar name.
     if compile_db_dir is not None:
-        candidate = compile_db_dir / "compile_commands.json"
-        if candidate.is_file() and not candidate.is_symlink():
-            return candidate.parent
+        candidates = [compile_db_dir / "compile_commands.json"]
+    else:
+        candidates = [source_root / "compile_commands.json", *sorted(source_root.rglob("compile_commands.json"))]
+    state, unclear = "missing", None
+    for path in candidates:
+        if path.is_file() and not path.is_symlink():
+            entries = _read_compile_commands(path)
+            if entries is None:
+                unclear = unclear or path.parent
+            elif any(_is_below(source_root, path.parent, entry) for entry in entries):
+                return path.parent, "present"
+            elif state != "other_paths":
+                state = "other_paths" if entries else "empty"
+    if unclear and state != "other_paths":
+        return unclear, "present"
+    return None, state
+
+
+def _read_compile_commands(path: Path) -> list[dict] | None:
+    """Read a compile database. None means that only clang-tidy can judge it: it accepts more than JSON."""
+    text = path.read_text(encoding="utf-8-sig", errors="surrogateescape")
+    try:
+        entries = json.loads(text) if text.strip() else []
+    except ValueError:
+        try:  # A comma after the last entry is common in a file that a script joined.
+            entries = json.loads(re.sub(r",(\s*[\]}])", r"\1", text))
+        except ValueError:
+            return None
+    if not isinstance(entries, list) or not all(isinstance(entry, dict) and isinstance(entry.get("file"), str)
+                                                for entry in entries):
         return None
-    root_candidate = source_root / "compile_commands.json"
-    if root_candidate.is_file() and not root_candidate.is_symlink():
-        return root_candidate.parent
-    for found in sorted(source_root.rglob("compile_commands.json")):
-        if found.is_file() and not found.is_symlink():
-            return found.parent
-    return None
+    return entries
+
+
+def _is_below(source_root: Path, folder: Path, entry: dict) -> bool:
+    path = os.path.join(folder, str(entry.get("directory", "")), entry["file"])
+    return os.path.isfile(path) and Path(path).resolve().is_relative_to(source_root.resolve())
 
 
 def _count_clang_tidy_diagnostics(text: str) -> int:
@@ -279,8 +318,12 @@ def run_source_analysis(
             cpp_exit = cpp_proc.returncode
             findings = parse_cppcheck_xml(cppcheck_xml, source_root)
 
-        db_dir = _find_compile_commands(source_root, compile_db_dir)
-        clang_tidy_status = "skipped_missing_compile_commands"
+        db_dir, compile_commands = _find_compile_commands(source_root, compile_db_dir)
+        clang_tidy_status = f"skipped_{compile_commands}_compile_commands"
+        reason = {
+            "empty": "compile_commands.json is empty",
+            "other_paths": f"compile_commands.json names no file in {source_root}; make it with the project at that path",
+        }.get(compile_commands, "compile_commands.json not found")
         clang_tidy_exit: int | None = None
         clang_tidy_count = 0
         completeness = "complete"
@@ -293,7 +336,7 @@ def run_source_analysis(
         if db_dir is None:
             completeness = "incomplete" if require_compile_commands else "partial"
             print(
-                f"compile_commands.json missing; clang-tidy skipped (completeness={completeness})",
+                f"{reason}; clang-tidy skipped (completeness={completeness})",
                 file=log,
                 flush=True,
             )
@@ -325,6 +368,10 @@ def run_source_analysis(
             clang_tidy_status = "ran" if tidy_proc.returncode == 0 else f"exit_{tidy_proc.returncode}"
             tidy_text = clang_tidy_txt.read_text(encoding="utf-8", errors="replace")
             clang_tidy_count = _count_clang_tidy_diagnostics(tidy_text)
+            if "Error while trying to load a compilation database" in tidy_text:
+                # clang-tidy then goes on without any flags and exits 0.
+                clang_tidy_status = "bad_compile_commands"
+                completeness = "partial"
             _echo_bounded(clang_tidy_txt, log)
             if tidy_proc.returncode != 0:
                 completeness = "partial"
@@ -338,7 +385,7 @@ def run_source_analysis(
         "cppcheck": "ran" if cpp_exit == 0 else f"exit_{cpp_exit}",
         "cppcheck_exit_code": cpp_exit,
         "cppcheck_findings": len(findings),
-        "compile_commands": "present" if db_dir is not None else "missing",
+        "compile_commands": compile_commands,
         "clang_tidy": clang_tidy_status,
         "clang_tidy_exit_code": clang_tidy_exit,
         "clang_tidy_diagnostics": clang_tidy_count,
@@ -349,59 +396,64 @@ def run_source_analysis(
         raise ValueError(f"cppcheck failed with exit code {cpp_exit}")
     if db_dir is None and require_compile_commands:
         raise AnalysisIncompleteError(
-            "compile_commands.json not found; pass --allow-missing-compile-commands for cppcheck-only analysis"
+            f"{reason}; pass --allow-missing-compile-commands for cppcheck-only analysis"
         )
+    if clang_tidy_status == "bad_compile_commands" and require_compile_commands:
+        raise ValueError(f"clang-tidy cannot read {db_dir / 'compile_commands.json'}")
     if clang_tidy_exit is not None and clang_tidy_exit != 0:
         raise ValueError(f"clang-tidy failed with exit code {clang_tidy_exit}")
     return summary, findings
 
 
-def parse_gcov_text(text: str) -> tuple[str | None, dict[int, int]]:
-    """Parse GCC .gcov text into (source_path, {lineno: hit_count})."""
-    source_path: str | None = None
-    lines: dict[int, int] = {}
-    for raw_line in text.splitlines():
-        parts = raw_line.split(":", 2)
-        if len(parts) < 3:
-            continue
-        count_raw, lineno_raw, content = parts[0].strip(), parts[1].strip(), parts[2]
-        if lineno_raw == "0":
-            if content.startswith("Source:"):
-                source_path = content.removeprefix("Source:").strip()
-            continue
-        if not (lineno_raw.isascii() and lineno_raw.isdigit()):
-            continue
-        lineno = int(lineno_raw)
-        if lineno < 1:
-            continue
-        if count_raw in ("-", ""):
-            continue
-        # A template line appears once in total and again per instantiation. Keep the highest count.
-        if count_raw.startswith("#") or count_raw.startswith("="):
-            lines.setdefault(lineno, 0)
-            continue
-        cleaned = count_raw.rstrip("*")
-        if cleaned.isascii() and cleaned.isdigit():
-            lines[lineno] = max(lines.get(lineno, 0), int(cleaned))
-    return source_path, lines
+def parse_gcov(data: bytes, compressed: bool) -> tuple[str | None, dict[str, dict[int, int]]]:
+    """Parse the output of gcov -i into (the compiler's working directory, {source: {line: hits}})."""
+    # Each function has its own entry for a line, such as every instance of a template. Their sum is the
+    # count that gcov prints beside the source. This output needs no source, unlike the annotated one.
+    files: dict[str, dict[int, int]] = {}
+    if compressed:  # GCC 9 and later write JSON, and only they record the directory.
+        document = json.loads(gzip.decompress(data).decode("utf-8", "surrogateescape"))
+        for item in document["files"]:
+            lines = files.setdefault(item["file"], {})
+            for line in item["lines"]:
+                lines[line["line_number"]] = lines.get(line["line_number"], 0) + line["count"]
+        return document.get("current_working_directory"), files
+    lines = {}
+    for row in data.decode("utf-8", "surrogateescape").split("\n"):
+        kind, _, value = row.partition(":")
+        if kind == "file":
+            lines = files.setdefault(value, {})
+        elif kind == "lcount":
+            number, count = value.split(",")[:2]
+            lines[int(number)] = lines.get(int(number), 0) + int(count)
+    return None, files
 
 
-def _normalize_coverage_path(source_str: str, source_root: Path, base_dir: Path | None = None) -> str | None:
-    if not source_str or source_str.startswith("/usr/"):
-        return None
-    resolved_root = source_root.resolve()
-    candidate = Path(source_str)
-    if not candidate.is_absolute():
-        candidate = ((base_dir or resolved_root) / candidate).resolve()
-    else:
-        candidate = candidate.resolve()
+def _may_have_line(path: Path, number: int) -> bool:
+    """Tell whether a file is long enough. One that cannot be read may be."""
     try:
-        rel = candidate.relative_to(resolved_root).as_posix()
-    except ValueError:
-        return None
-    if "\n" in rel or "\r" in rel:
-        return None
-    return rel
+        with path.open("rb") as handle:
+            return sum(1 for _ in handle) >= number
+    except OSError:
+        return True
+
+
+def _find_covered_source(name: str, directory: str | None, gcda: Path, root: Path, last_line: int) -> Path | None:
+    """Find a source as the compiler named it. root is the resolved source root."""
+    # A file with too few lines is another one. Do not guess where a project was before it moved: a source
+    # that is not found shows in the report, and counts beside the wrong source do not.
+    # os.path.isfile also says no for a path that this user may not read, such as one in /root.
+    if os.path.isabs(name) or directory and os.path.isabs(directory):
+        path = Path(directory or "/", name)
+        return path.resolve() if os.path.isfile(path) and _may_have_line(path, last_line) else None
+    # GCC 8 does not record where it ran. Make usually runs it in the object's folder or in one above it.
+    # Later versions can record a relative folder, with -ffile-prefix-map. Then it is known up to its start.
+    name = os.path.join(directory or "", name)
+    for folder in gcda.resolve().parents:
+        if not folder.is_relative_to(root):
+            break
+        if os.path.isfile(folder / name) and _may_have_line(folder / name, last_line):
+            return (folder / name).resolve()
+    return None
 
 
 def _write_lcov(path: Path, aggregated: dict[str, dict[int, int]]) -> None:
@@ -484,17 +536,68 @@ def require_one_compiler(build_dir: Path) -> None:
         )
 
 
+def _write_cobertura(path: Path, aggregated: dict[str, dict[int, int]]) -> None:
+    """Write Cobertura XML, which Jenkins and GitLab read. The counts are for lines only, without branches."""
+    def rates(line_maps):
+        valid = sum(len(line_map) for line_map in line_maps)
+        covered = sum(1 for line_map in line_maps for count in line_map.values() if count > 0)
+        return covered, valid, {"line-rate": f"{covered / valid:.4f}" if valid else "0", "branch-rate": "0",
+                                "complexity": "0"}
+
+    def clean(text):  # XML 1.0 cannot hold control characters, which a file name can.
+        return re.sub(r"[\x00-\x1f\ufffe\uffff]", "\ufffd", text)
+
+    covered, valid, attributes = rates(aggregated.values())
+    root = ET.Element("coverage", {
+        **attributes, "lines-covered": str(covered), "lines-valid": str(valid), "branches-covered": "0",
+        "branches-valid": "0", "version": "spt-native-ci", "timestamp": str(int(time.time()))})
+    ET.SubElement(ET.SubElement(root, "sources"), "source").text = "."
+    packages = ET.SubElement(root, "packages")
+    folders: dict[str, list[str]] = {}
+    for rel_path in sorted(aggregated):
+        folders.setdefault(os.path.dirname(rel_path), []).append(rel_path)
+    for folder, paths in sorted(folders.items()):
+        package = ET.SubElement(packages, "package", {
+            "name": clean(folder.replace("/", ".")), **rates([aggregated[rel_path] for rel_path in paths])[2]})
+        classes = ET.SubElement(package, "classes")
+        for rel_path in paths:
+            item = ET.SubElement(classes, "class", {
+                "name": clean(os.path.basename(rel_path)), "filename": clean(rel_path),
+                **rates([aggregated[rel_path]])[2]})
+            ET.SubElement(item, "methods")
+            lines = ET.SubElement(item, "lines")
+            for lineno, count in sorted(aggregated[rel_path].items()):
+                ET.SubElement(lines, "line", number=str(lineno), hits=str(count), branch="false")
+    ET.ElementTree(root).write(path, encoding="utf-8", xml_declaration=True)
+
+
 def collect_gcov_coverage(search_root: Path, source_root: Path, raw_dir: Path, log) -> dict:
     raw_dir.mkdir(parents=True, exist_ok=True)
-    gcda_files = sorted(
-        p for p in search_root.rglob("*.gcda")
-        if p.is_file() and not p.is_symlink()
-    )
+    not_read: dict[str, str] = {}
+
+    def cannot_read(error, folder=None):
+        not_read[str(folder or error.filename)] = error.strerror
+
+    gcda_files = []
+    for path in _walk_files(search_root, cannot_read):
+        if path.suffix == ".gcda":
+            try:
+                if stat.S_ISREG(path.lstat().st_mode):
+                    gcda_files.append(path)
+            except OSError as error:  # Its folder can be listed but not entered.
+                cannot_read(error, path.parent)
+    for folder, reason in not_read.items():
+        print(f"cannot read {folder}: {reason}", file=log, flush=True)
     if not gcda_files:
-        raise CoverageMissingError("no .gcda coverage measurements found; enable --coverage instrumentation")
+        reason = f"; cannot read {min(not_read)}" if not_read else ""
+        raise CoverageMissingError(
+            f"no .gcda coverage measurements found; enable --coverage instrumentation{reason}")
 
     print(f"--- gcov ({len(gcda_files)} .gcda files) ---", file=log, flush=True)
     aggregated: dict[str, dict[int, int]] = {}
+    not_found: set[str] = set()
+    records: list[tuple[Path, str | None, str, dict[int, int]]] = []
+    resolved_root = source_root.resolve()
     failed_count = 0
     for gcda in gcda_files:
         if gcda.with_suffix(".gcno").is_symlink():
@@ -511,7 +614,7 @@ def collect_gcov_coverage(search_root: Path, source_root: Path, raw_dir: Path, l
             run_dir = tmp_root / f"gcda-{idx}"
             run_dir.mkdir()
             proc = subprocess.run(
-                [gcov, "--preserve-paths", str(gcda.resolve())],
+                [gcov, "-i", str(gcda.resolve())],
                 cwd=run_dir,
                 env=env,
                 stdout=log,
@@ -524,19 +627,28 @@ def collect_gcov_coverage(search_root: Path, source_root: Path, raw_dir: Path, l
                 failed_count += 1
                 print(f"gcov exited {proc.returncode} for {gcda.name}", file=log, flush=True)
                 continue
-            for gcov_file in sorted(run_dir.glob("*.gcov")):
-                source_str, line_map = parse_gcov_text(gcov_file.read_text(encoding="utf-8", errors="replace"))
-                if not source_str or not line_map:
-                    continue
-                rel_path = _normalize_coverage_path(source_str, source_root, base_dir=gcda.parent)
-                if rel_path is None:
-                    continue
-                bucket = aggregated.setdefault(rel_path, {})
-                for lineno, count in line_map.items():
-                    bucket[lineno] = max(bucket.get(lineno, 0), count)
+            for gcov_file in sorted(run_dir.iterdir()):
+                directory, files = parse_gcov(gcov_file.read_bytes(), gcov_file.suffix == ".gz")
+                records += [(gcda, directory, name, line_map) for name, line_map in files.items()
+                            if line_map and not name.startswith(("/usr/", "<"))]
 
     if failed_count > 0:
         raise CoverageMissingError(f"gcov failed for {failed_count} of {len(gcda_files)} .gcda files")
+
+    for gcda, directory, name, line_map in records:
+        found = _find_covered_source(name, directory, gcda, resolved_root, max(line_map))
+        if found is not None and not found.is_relative_to(resolved_root):
+            continue
+        rel_path = "" if found is None else found.relative_to(resolved_root).as_posix()
+        if not rel_path.isprintable() or not rel_path:  # The reports cannot hold a name with control characters.
+            not_found.add(os.path.join(directory or "", name).encode("utf-8", "replace").decode())
+            continue
+        bucket = aggregated.setdefault(rel_path, {})
+        for lineno, count in line_map.items():
+            bucket[lineno] = max(bucket.get(lineno, 0), count)
+
+    if not_found:
+        print(f"no source file for the counts of: {', '.join(sorted(not_found))}", file=log, flush=True)
 
     file_records: list[dict] = []
     total_hit = 0
@@ -562,7 +674,8 @@ def collect_gcov_coverage(search_root: Path, source_root: Path, raw_dir: Path, l
 
     grand_total = total_hit + total_missed
     if grand_total == 0:
-        raise CoverageMissingError("gcov produced zero executable line records under source root")
+        reason = f"; {len(not_found)} sources were not found, such as {min(not_found)}" if not_found else ""
+        raise CoverageMissingError(f"gcov produced zero executable line records under source root{reason}")
 
     coverage_doc = {
         "schema_version": "1.0.0",
@@ -574,10 +687,12 @@ def collect_gcov_coverage(search_root: Path, source_root: Path, raw_dir: Path, l
             "lines_total": grand_total,
             "line_rate": round(total_hit / grand_total, 4),
         },
+        "sources_not_found": sorted(not_found),
         "files": file_records,
     }
     (raw_dir / "coverage.json").write_text(json.dumps(coverage_doc, indent=2) + "\n", encoding="utf-8")
     _write_lcov(raw_dir / "coverage.info", aggregated)
+    _write_cobertura(raw_dir / "coverage.xml", aggregated)
 
     return {
         "gcov_versions": gcov_versions,
@@ -587,6 +702,8 @@ def collect_gcov_coverage(search_root: Path, source_root: Path, raw_dir: Path, l
         "lines_total": grand_total,
         "line_rate": coverage_doc["summary"]["line_rate"],
         "files": len(file_records),
+        "sources_not_found": len(not_found),
+        "folders_not_read": len(not_read),
     }
 
 

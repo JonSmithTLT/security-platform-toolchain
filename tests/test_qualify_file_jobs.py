@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from scripts import qualify_file_jobs as proof
+from containers import qualify_file_jobs as proof
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -67,12 +67,13 @@ def test_valid_and_invalid_reports_need_matching_evidence(tmp_path, staged):
 
 
 def test_every_proof_runs(tmp_path, monkeypatch):
-    names = ["convert", "evaluate", "diff", "documents", "validate", "helpers", "candidates", "inventory"]
+    names = ["convert", "diff", "validate", "helpers", "inventory"]
     seen = []
     for name in names:
-        monkeypatch.setattr(proof, name, lambda run, work, name=name: seen.append(name)
-                            or {"source_path": "notes.md", "text": "sample"})
+        monkeypatch.setattr(proof, name, lambda run, work, name=name: seen.append(name))
     monkeypatch.setattr(sys, "argv", ["qualify", "--engine", "docker", "--output", str(tmp_path / "out"), "image"])
+    # The program refuses to run as root, and a cloud agent often is root.
+    monkeypatch.setattr(proof.os, "getuid", lambda: 1000)
     proof.main()
     assert seen == names
 

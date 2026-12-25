@@ -128,9 +128,10 @@ def test_same_inputs_give_the_same_bytes_and_readable_files(folder, uv, monkeypa
 
     # The wheel tools read these files with their own parsers.
     monkeypatch.setattr(wheel_profile, "LOCKS", folder)
-    monkeypatch.setitem(wheel_profile.GROUPS, "rag", "alpha")
-    pins, selected, _ = wheel_profile.selection("rag")
-    assert pins == {"beta": "1.5", "zeta": "3.0"} and selected == set(pins)
+    monkeypatch.setitem(wheel_profile.GROUPS, "reporting", "alpha")
+    monkeypatch.setattr(wheel_profile, "REPORTING", {"beta"})
+    pins, selected, _ = wheel_profile.selection("reporting")
+    assert pins == {"beta": "1.5", "zeta": "3.0"} and selected == {"beta"}
     assert wheel_profile.approvals(locks.ledger_path(folder))[f"alpha/{best}"] == digest(best)
 
 

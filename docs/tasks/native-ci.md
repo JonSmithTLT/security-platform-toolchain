@@ -1,46 +1,45 @@
 # Build and test a C/C++ project inside Rocky Linux 8
 
-Use this opt-in image for a clean Ninja build and CTest run from project
-presets. Run from Bash on Linux x86-64 as the receiving user. The
-[existing C/C++ image](../../images/c-cpp-analysis/README.md) keeps its
-Ubuntu source checks. This separate [recipe](../../images/c-cpp-analysis/Dockerfile.rocky8)
-leaves the default bundle and Make targets unchanged.
+Use the [native-rocky8](../images/native-rocky8.md) image for a clean Ninja build
+and CTest run from project presets, with reports for CI.
 
 To run a project's own build script in the mounted project instead, use
 [build mode](native-build.md). It also covers project images and static libraries.
 
-## Start with a delivery
+## Set up the shell
 
-Use a local rootless Podman engine or a standard local Docker daemon
-without UID remapping. The transfer checks use Python 3.11 on the host.
-The image includes its own Python, GCC, G++, CMake, Ninja, AddressSanitizer
-and UndefinedBehaviorSanitizer. No host compiler is required. GCC 8.5 is the
+[Load or build the image](../images/native-rocky8.md#get-it) first. It has its
+own Python, GCC, G++, CMake, Ninja, AddressSanitizer and
+UndefinedBehaviorSanitizer, so the host needs no compiler. GCC 8.5 is the
 default. GCC 16 is installed beside it for projects that
 [select it](#choose-the-compiler).
 
-Work in the directory supplied by the [sender](#build-and-transfer).
-Check the digest of `SHA256SUMS` through a trusted channel first.
+Run this in Bash on Linux x86-64, in the repository folder. The commands on this
+page use these names. For Docker, it must not remap user IDs. Podman has its own
+store: copy a built image there with `docker save "$image" | podman load`.
 
 ```bash
-set -euo pipefail
-engine=podman  # or docker
-sha256sum --check SHA256SUMS
-"$engine" load -i native.tar
-image=$(cat image.txt)
-expected=$(cat image-id.txt)
-actual=$("$engine" image inspect --format '{{.Id}}' "$image")
-test "${actual#sha256:}" = "${expected#sha256:}"
-
-mode=mapped
-identity=(--userns=keep-id:uid=1001,gid=1001)
-if [[ "$engine" == docker ]]; then
-    mode=host
-    identity=(--user "$(id -u):$(id -g)")
+engine=docker  # or podman, rootless
+image=registry.internal/security-platform/spt-native-rocky8:latest
+mode=host
+identity=(--user "$(id -u):$(id -g)")
+if [[ "$engine" == podman ]]; then
+    mode=mapped
+    identity=(--userns=keep-id:uid=1001,gid=1001)
 fi
 work=$(mktemp -d)
+```
+
+## Check the image
+
+On a new machine, or after a change to the image, run its checks. They need
+Python 3.11 and take several minutes. To run your own project, skip to
+[Run one job](#run-one-job).
+
+```bash
 python3.11 scripts/check_runtime_mounts.py --engine "$engine" --mode "$mode" --parent "$work" "$image"
-python3.11 scripts/qualify_native.py --engine "$engine" --output "$work/checks" "$image"
-python3.11 scripts/qualify_native_build.py --engine "$engine" --skip-project-image "$image"
+python3.11 tests/containers/qualify_native.py --engine "$engine" --output "$work/checks" "$image"
+python3.11 tests/containers/qualify_native_build.py --engine "$engine" --skip-project-image "$image"
 ```
 
 The last command checks [build mode](native-build.md). From `qualify_native.py`,
@@ -60,7 +59,7 @@ Seventeen of the cases build a small program with one planted bug for each
 supported pair in [Find memory and threading errors](#find-memory-and-threading-errors).
 Each must run cleanly without the bug and name its source line with it.
 Inspect the per-case evidence in `$work/checks`. See the
-[example](../../examples/native-ci/) and [qualification script](../../scripts/qualify_native.py).
+[example](../../examples/native-ci/) and [qualification script](../../tests/containers/qualify_native.py).
 
 ## Run one job
 
@@ -255,13 +254,13 @@ that `address,undefined` can be combined. For Clang, set
   before switching CI. Running the binaries outside the builder is outside
   the scope of this check.
 
-## Build and transfer
+## Build it
 
 Use a connected Linux x86-64 builder and a clean source snapshot.
 The base digest is pinned. Rocky package repositories can change.
 The build upgrades every package that the base brought, so the image has
 Rocky's fixes as of the build day, and CI fails when an update is still
-available. Rebuild with `--no-cache` to pick up later fixes, for example
+available. Rebuild with `make native-rocky8 NO_CACHE=1` to pick up later fixes, for example
 monthly: a cached build reuses the packages of the earlier one. Compare the
 installed versions in `results/native-ci/raw/native-rpms.txt` between builds
 and retain the exact tested image ID and archive. To list the image's
@@ -311,43 +310,23 @@ The recipe needs BuildKit (Docker 23 or later) or `podman build`: the legacy
 builder (`DOCKER_BUILDKIT=0`) cannot read its `RUN --mount` lines.
 
 ```bash
-set -euo pipefail
-engine=podman  # or docker
-image="localhost/spt-native-ci:rocky8-$(date -u +%Y%m%dT%H%M%SZ)"
-"$engine" build --file images/c-cpp-analysis/Dockerfile.rocky8 --tag "$image" .
-delivery=$(mktemp -d)
-mkdir -p "$delivery"/{scripts,examples,docs/tasks}
-cp scripts/{qualify_native,qualify_native_build,check_runtime_mounts}.py "$delivery/scripts/"
-cp -R examples/native-ci examples/native-project-image "$delivery/examples/"
-cp docs/tasks/{native-ci,native-build,linux-container-access,package-list,vulnerability-check,offline-image-maintenance}.md \
-    "$delivery/docs/tasks/"
-cd "$delivery"
-printf '%s\n' "$image" > image.txt
-"$engine" image inspect --format '{{.Id}}' "$image" > image-id.txt
-"$engine" save -o native.tar "$image"
-find native.tar image*.txt examples scripts docs -type f -exec sha256sum {} + > SHA256SUMS
-sha256sum SHA256SUMS
-pwd
+make native-rocky8
 ```
 
-Transfer this directory and send the digest independently. Source links in
-these guides refer to the matching repository snapshot. Keep the previous
-verified archive and tag to roll back. Run the receiving checks after
-each change to the image or project presets.
+To move the image, [make a testing pack](testing-pack.md#make-a-pack). Keep the
+previous one to roll back. After each change to the image or the project's
+presets, run [its checks](#check-the-image).
 
-## Phase 12 P6 additions: analysis, coverage and fixture packaging
+## Analysis, coverage and fixture packaging
 
-The Rocky Linux 8.10 Native image (`images/c-cpp-analysis/Dockerfile.rocky8`)
-adds opt-in workflows replacing the legacy Ubuntu `c-cpp-analysis` (`22`),
-`coverage-tools` (`23`), and `harness-builder` (`24`) roles while keeping all
-legacy recipes intact until retirement approval:
-
-| Legacy image | Rocky 8 Native command | Outputs under `results/native-ci/` |
+| Task | Command | Outputs under `results/native-ci/` |
 |---|---|---|
-| `c-cpp-analysis` (22) | `<preset> --with-analysis` or `analyze-source [--allow-missing-compile-commands]` | `raw/cppcheck.xml`, `raw/clang-tidy.txt`, `raw/analysis-summary.json`, normalized `cppcheck` findings in `tool-result.json` (`clang-tidy` diagnostics are counted in `analysis-summary.json`) |
-| `coverage-tools` (23) | `<preset> --with-coverage` or `collect-coverage [--coverage-root SUBDIR]` | `raw/coverage.json`, `raw/coverage.info` (LCOV) |
-| `harness-builder` (24) | `package-fixture --template NAME [--name BIN] [--from-workspace] [--smoke]` | `normalized/harness-manifest.json`, `raw/harness-package.tar.gz` |
+| Source checks | `<preset> --with-analysis` or `analyze-source [--allow-missing-compile-commands]` | `raw/cppcheck.xml`, `raw/clang-tidy.txt`, `raw/analysis-summary.json`, normalized `cppcheck` findings in `tool-result.json` (`clang-tidy` diagnostics are counted in `analysis-summary.json`) |
+| Coverage | `<preset> --with-coverage` or `collect-coverage [--coverage-root SUBDIR]` | `raw/coverage.json`, `raw/coverage.info` (LCOV), `raw/coverage.xml` (Cobertura) |
+| Unit-test fixtures | `package-fixture --template NAME [--name BIN] [--from-workspace] [--smoke]` | `normalized/harness-manifest.json`, `raw/harness-package.tar.gz` |
 
+- `coverage.xml` is for Jenkins, GitLab and other readers of Cobertura files.
+  Its paths start at the project root. It counts lines and has no branch data.
 - Coverage runs **before** the temporary preset build tree is discarded. Missing
   `.gcda` files or failed `gcov` runs fail with `status="error"` and
   `stage="coverage"` instead of passing as `0%`.
@@ -356,11 +335,28 @@ legacy recipes intact until retirement approval:
   Files from any other compiler, including Clang, fail with `no matching gcov`.
   Earlier images ran GCC 8.5's `gcov` on them, which only warned and could
   return incomplete data.
+- A source named by a relative path, as most Makefiles do, is looked up in the
+  folder where the compiler ran. GCC 8.5 does not record that folder, and later
+  versions only a part of it with `-ffile-prefix-map`. Then the
+  `.gcda` file's folder is tried first and then each one above it. If two of
+  them hold a file of that name, the nearest that is long enough counts.
+- Sources that are not where the compiler found them are left out. The report
+  counts them in `sources_not_found`, and `coverage.json` names them. So for
+  `collect-coverage`, build with the project at `/workspace`, as a whole. It
+  counts folders without read permission in `folders_not_read`, and the log
+  names them.
 - With a toolset compiler, `--with-analysis` makes clang-tidy read that
   toolset's C++ headers. GCC 8.5 builds and `analyze-source` keep Clang's
   configured default, the GCC 15 headers.
+- `analyze-source` reads the project in place, so that each file gets its own
+  flags from `compile_commands.json`. It exits 1 when cppcheck or clang-tidy
+  fails, for example on a file that Clang cannot parse, or when it may not read
+  a folder. A `compile_commands.json` that is empty, or that names no file in
+  the project because it was made at another path, does not count.
+  `compile_commands` in the report then says `empty` or `other_paths`.
 - Standalone `analyze-source` treats a missing `compile_commands.json` as
-  `completeness="incomplete"` (`status="error"`). Pass
+  `completeness="incomplete"` (`status="error"`). A project without CMake
+  can [record one](native-build.md#record-compile_commandsjson). Pass
   `--allow-missing-compile-commands` explicitly for `cppcheck`-only partial
   runs (`completeness="partial"`).
 - `package-fixture` allowlists Rocky 8-supported templates (`unit-derived`,
@@ -374,10 +370,9 @@ legacy recipes intact until retirement approval:
   UndefinedBehaviorSanitizer. `harness-manifest.json` lists them in
   `sanitizers` (empty for `unit-derived`). Use it when a regression fixture
   must report memory errors: replaying a saved crash input against a plain
-  `unit-derived` build reports a read past a buffer or after `free` as fixed,
+  `unit-derived` build reports a read past a buffer or after `free` as `not_reproduced`,
   because the program exits cleanly. Run it with `ASAN_OPTIONS=detect_leaks=0`,
   because a host can forbid the `ptrace` call that leak detection needs; `--smoke` sets this
   and also stops on any UBSan report. The `qa-native` image has the
   runtimes, so `qa-native replay --target` can use the extracted binary. The
-  template lives in `images/c-cpp-analysis/templates-rocky8/` and is not part
-  of the legacy `harness-builder` image.
+  template lives in `images/native-rocky8/templates/`.

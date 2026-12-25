@@ -1,0 +1,323 @@
+#!/usr/bin/env bash
+# Run small offline jobs in the scanners and search images, and check every result.
+
+set -euo pipefail
+# Ensure artifact directories are world-writable so the spt user (UID 1001)
+# inside containers can write to bind-mounted paths created by the host user.
+# On NTFS/WSL this is automatic; on native Linux ext4 the default umask (022)
+# produces 755 directories that block container writes.
+umask 0000
+
+REGISTRY="${1:-${REGISTRY:-registry.internal/security-platform}}"
+TAG="${2:-${TAG:-latest}}"
+DATA_DIR="${3:-${DATA_DIR:-data-bundles/sources}}"
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
+if [[ "${DATA_DIR}" != /* ]]; then
+    DATA_DIR="${ROOT_DIR}/${DATA_DIR}"
+fi
+DATA_DIR="$(cd "${DATA_DIR}" && pwd)"
+OUT_DIR="${ROOT_DIR}/artifacts/functional-smoke"
+FIXTURE_DIR="${OUT_DIR}/fixture"
+HOST_UID="$(id -u)"
+HOST_GID="$(id -g)"
+
+log() {
+    printf '==> %s\n' "$*"
+}
+
+fail() {
+    printf '%s\n' "$*" >&2
+    exit 1
+}
+
+image() {
+    printf '%s/spt-%s:%s' "${REGISTRY}" "$1" "${TAG}"
+}
+
+repair_artifact_ownership() {
+    [[ -e "${OUT_DIR}" ]] || return 0
+    docker run --rm --network none --user 0 \
+        -v "${OUT_DIR}:/target" \
+        "$(image tools-base)" \
+        sh -c "chown -R ${HOST_UID}:${HOST_GID} /target" >/dev/null 2>&1 || true
+}
+
+assert_file() {
+    if [[ ! -f "$1" ]]; then
+        printf 'missing expected file: %s\n' "$1" >&2
+        exit 1
+    fi
+}
+
+assert_json_number_gt() {
+    local file="$1"
+    local expr="$2"
+    local min="$3"
+    docker run --rm --network none \
+        -v "${file}:/check.json:ro" \
+        "$(image tools-base)" \
+        python3 -c "import json; data=json.load(open('/check.json')); value=${expr}; assert value > ${min}, value"
+}
+
+finalize_artifacts() {
+    local name="$1"
+    local dir="$2"
+    docker run --rm --network none \
+        -e JOB_ID="functional-${name}" \
+        -e ARTIFACTS_DIR=/artifacts \
+        -v "${dir}:/artifacts" \
+        "$(image tools-base)" \
+        emit-artifact-manifest --artifacts-dir /artifacts --job-id "functional-${name}"
+    # The images run as spt. Let the host user check every file.
+    docker run --rm --network none --user 0 -v "${dir}:/artifacts" "$(image tools-base)" \
+        chmod -R a+rX /artifacts
+}
+
+# Run a file job from this checkout inside the search image, as the host user.
+# The job writes its own report and manifest. Let later containers read them.
+file_job() {
+    local name="$1"
+    shift
+    docker run --rm --network none --user "${HOST_UID}:${HOST_GID}" \
+        -e JOB_ID="functional-${name}" \
+        -v "${ROOT_DIR}:${ROOT_DIR}:ro" \
+        -v "${OUT_DIR}:${OUT_DIR}" \
+        "$(image search)" \
+        python3 -I -B "${ROOT_DIR}/scripts/file_jobs.py" "$@" --artifacts "${OUT_DIR}/${name}"
+    chmod -R a+rwX "${OUT_DIR}/${name}"
+}
+
+assert_contract() {
+    local name="$1"
+    local dir="$2"
+    assert_file "${dir}/job-report.json"
+    assert_file "${dir}/manifest.json"
+    if [[ ! -d "${dir}/logs" ]]; then
+        printf 'missing expected logs directory: %s/logs\n' "${dir}" >&2
+        exit 1
+    fi
+    if [[ ! -d "${dir}/results" ]]; then
+        printf 'missing expected results directory: %s/results\n' "${dir}" >&2
+        exit 1
+    fi
+    if [[ -n "${SPT_FILE_VALIDATOR_PYTHON:-}" ]]; then
+        JOB_ID="functional-${name}-validator" "${SPT_FILE_VALIDATOR_PYTHON}" -I -B \
+            "${ROOT_DIR}/scripts/file_jobs.py" validate --smoke "${name}" --input "${dir}" \
+            --artifacts "${OUT_DIR}/validation/${name}"
+    else
+        python3 "${ROOT_DIR}/scripts/check_smoke_job.py" "${name}" "${dir}" \
+            "${OUT_DIR}/validation/${name}" "$(image search)"
+    fi
+}
+
+write_coverage_inventory() {
+    mkdir -p "${OUT_DIR}"
+    cat > "${OUT_DIR}/functional-smoke-coverage.txt" <<'TXT'
+covered:
+  tools-base
+  search
+  scanners (run-sbom, run-secrets, run-osv-scanner, run-image-scanner)
+
+covered-by-file-jobs-in-search:
+  normalizers (convert)
+  diff-impact (diff)
+  re-lightweight (inventory)
+  schema-validator (validate, for every job above)
+
+notes:
+  osv-scanner runs against a one-record fixture database, not the full OSV data.
+TXT
+}
+
+[[ -f "${DATA_DIR}/grype-db/grype-db-manifest.json" ]] \
+    || fail "no Grype database in ${DATA_DIR}/grype-db: run make data-fetch-grype-db DATA_DIR=${DATA_DIR} on a connected machine"
+
+GRYPE_DB=""
+cleanup() {
+    [[ -z "${GRYPE_DB}" ]] || rm -rf -- "${GRYPE_DB}"
+    repair_artifact_ownership
+}
+trap cleanup EXIT
+repair_artifact_ownership
+rm -rf "${OUT_DIR}"
+mkdir -p "${FIXTURE_DIR}"
+write_coverage_inventory
+
+cat > "${FIXTURE_DIR}/app.py" <<'PY'
+import os
+import subprocess
+
+password = "hardcoded-password"
+cmd = input("cmd: ")
+os.system(cmd)
+subprocess.call(cmd, shell=True)
+PY
+
+cat > "${FIXTURE_DIR}/vuln.c" <<'C'
+#include <stdio.h>
+#include <string.h>
+
+int main(int argc, char **argv) {
+    char buf[8];
+    if (argc > 1) {
+        strcpy(buf, argv[1]);
+    }
+    printf("%s\n", buf);
+    return 0;
+}
+C
+
+cat > "${FIXTURE_DIR}/requirements.txt" <<'REQ'
+requests==2.31.0
+REQ
+
+cat > "${FIXTURE_DIR}/secrets.txt" <<'TXT'
+AWS_ACCESS_KEY_ID=AKIAIOSFODNN7EXAMPLE
+-----BEGIN RSA PRIVATE KEY-----
+MIIEpAIBAAKCAQEAtestonlytestonlytestonlytestonlytestonlytestonly
+-----END RSA PRIVATE KEY-----
+TXT
+
+log "Search image imports core offline utilities"
+docker run --rm --network none \
+    "$(image search)" \
+    python3 -c "import click, jsonschema, requests, rich, typer, yaml; print('search imports OK')"
+
+log "The convert file job converts a saved Semgrep report"
+file_job normalizers convert --input "${ROOT_DIR}/tests/fixtures/normalizers/semgrep/raw/semgrep.json"
+assert_contract normalizers "${OUT_DIR}/normalizers"
+assert_file "${OUT_DIR}/normalizers/results/semgrep/tool-result.json"
+assert_json_number_gt "${OUT_DIR}/normalizers/results/semgrep/tool-result.json" "len(data.get('findings', []))" 0
+
+log "run-sbom generates a CycloneDX SBOM"
+mkdir -p "${OUT_DIR}/sbom"
+docker run --rm --network none \
+    -e JOB_ID=functional-sbom \
+    -e ARTIFACTS_DIR=/artifacts \
+    -v "${FIXTURE_DIR}:/workspace:ro" \
+    -v "${OUT_DIR}/sbom:/artifacts" \
+    "$(image scanners)" run-sbom
+finalize_artifacts sbom "${OUT_DIR}/sbom"
+assert_contract sbom "${OUT_DIR}/sbom"
+assert_file "${OUT_DIR}/sbom/sbom/sbom.cyclonedx.json"
+assert_json_number_gt "${OUT_DIR}/sbom/sbom/sbom.cyclonedx.json" "len(data.get('components', []))" 0
+
+log "run-secrets executes Gitleaks offline"
+mkdir -p "${OUT_DIR}/secrets"
+# The planted sample must give the findings code: 0 is clean, 20 did not scan.
+set +e
+docker run --rm --network none \
+    -e JOB_ID=functional-secrets \
+    -e ARTIFACTS_DIR=/artifacts \
+    -e SECRETS_TOOLS=gitleaks \
+    -v "${FIXTURE_DIR}:/workspace:ro" \
+    -v "${OUT_DIR}/secrets:/artifacts" \
+    "$(image scanners)" run-secrets
+secrets_status=$?
+set -e
+if [[ "${secrets_status}" != 10 ]]; then
+    fail "run-secrets exited ${secrets_status}; expected 10 for the planted sample"
+fi
+finalize_artifacts secrets "${OUT_DIR}/secrets"
+assert_contract secrets "${OUT_DIR}/secrets"
+assert_file "${OUT_DIR}/secrets/results/secrets/raw/gitleaks.json"
+assert_json_number_gt "${OUT_DIR}/secrets/results/secrets/raw/gitleaks.json" "len(data if isinstance(data, list) else [])" 0
+
+log "OSV scanner matches a fixture database offline"
+# A one-record database in the layout of fetch-osv-db.sh, and a lockfile it
+# matches. The fixture must give the findings code: 0 is clean, 20 did not scan.
+OSV_FIXTURE="${OUT_DIR}/osv-fixture"
+mkdir -p "${OSV_FIXTURE}/workspace" "${OSV_FIXTURE}/db/osv-scanner/PyPI" "${OUT_DIR}/osv-scanner"
+cp "${FIXTURE_DIR}/requirements.txt" "${OSV_FIXTURE}/workspace/requirements.txt"
+cat > "${OSV_FIXTURE}/SPT-SMOKE-0001.json" <<'JSON'
+{"schema_version": "1.6.0", "id": "SPT-SMOKE-0001", "modified": "2026-01-01T00:00:00Z",
+ "summary": "Functional smoke fixture advisory",
+ "severity": [{"type": "CVSS_V3", "score": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N"}],
+ "affected": [{"package": {"ecosystem": "PyPI", "name": "requests"}, "versions": ["2.31.0"]}]}
+JSON
+docker run --rm --network none \
+    -v "${OSV_FIXTURE}:/fixture" \
+    "$(image tools-base)" \
+    python3 -c "import zipfile; zipfile.ZipFile('/fixture/db/osv-scanner/PyPI/all.zip', 'w').write('/fixture/SPT-SMOKE-0001.json', 'SPT-SMOKE-0001.json')"
+set +e
+docker run --rm --network none \
+    -e JOB_ID=functional-osv-scanner \
+    -e ARTIFACTS_DIR=/artifacts \
+    -e GODEBUG=netdns=go+2 \
+    -v "${OSV_FIXTURE}/workspace:/workspace:ro" \
+    -v "${OSV_FIXTURE}/db:/osv-db:ro" \
+    -v "${OUT_DIR}/osv-scanner:/artifacts" \
+    "$(image scanners)" run-osv-scanner
+osv_status=$?
+set -e
+if [[ "${osv_status}" != 10 ]]; then
+    fail "run-osv-scanner exited ${osv_status}; expected 10 for the fixture database"
+fi
+# GODEBUG makes Go print every host lookup. An offline scan makes none.
+if grep -q "hostLookupOrder" "${OUT_DIR}/osv-scanner/logs/osv-scanner.log"; then
+    fail "osv-scanner attempted a network lookup"
+fi
+finalize_artifacts osv-scanner "${OUT_DIR}/osv-scanner"
+assert_contract osv-scanner "${OUT_DIR}/osv-scanner"
+
+log "Image scanner imports the Grype database and scans offline"
+# The database is in a temporary folder, not in the evidence: it takes about 4.3 GB.
+mkdir -p "${OUT_DIR}/image-scanner"
+GRYPE_DB="$(mktemp -d)"
+docker run --rm --network none --user "${HOST_UID}:${HOST_GID}" \
+    -v "${DATA_DIR}/grype-db:/in:ro" \
+    -v "${GRYPE_DB}:/grype-db" \
+    "$(image scanners)" import-grype-db /in
+# Grype makes the database private to the user that imports it. The scan runs as spt.
+chmod -R a+rX "${GRYPE_DB}"
+# The fixture's requirements.txt pins requests 2.31.0, which has known
+# advisories, so it must give the findings code 10. 0 is a clean scan. 20 means
+# Grype did not scan, for example because the database is more than 90
+# days old; the job report gives the reason. After 35 days it still scans and
+# the job report has a warning.
+set +e
+docker run --rm --network none \
+    -e JOB_ID=functional-image-scanner \
+    -e ARTIFACTS_DIR=/artifacts \
+    -e IMAGE_SCAN_TARGET=/workspace \
+    -e GRYPE_DB_AUTO_UPDATE=false \
+    -e GRYPE_CHECK_FOR_APP_UPDATE=false \
+    -v "${GRYPE_DB}:/grype-db:ro" \
+    -v "${FIXTURE_DIR}:/workspace:ro" \
+    -v "${OUT_DIR}/image-scanner:/artifacts" \
+    "$(image scanners)" run-image-scanner
+scanner_status=$?
+set -e
+if [[ "${scanner_status}" != 10 ]]; then
+    scanner_reason="$(docker run --rm --network none \
+        -v "${OUT_DIR}/image-scanner:/check:ro" \
+        "$(image tools-base)" \
+        python3 -c "import json; print(json.load(open('/check/job-report.json')).get('reason', ''))" 2>/dev/null || true)"
+    fail "image-scanner exited ${scanner_status}; expected 10 for the fixture's requests 2.31.0 (20 means Grype did not scan): ${scanner_reason:-no reason in the job report}"
+fi
+finalize_artifacts image-scanner "${OUT_DIR}/image-scanner"
+assert_contract image-scanner "${OUT_DIR}/image-scanner"
+assert_file "${OUT_DIR}/image-scanner/results/image-scanner/raw/grype.json"
+if ! scanner_db="$(docker run --rm --network none \
+    -v "${OUT_DIR}/image-scanner:/check:ro" \
+    "$(image tools-base)" \
+    python3 -c "import json; r = json.load(open('/check/job-report.json')); print(r['grype_db_built'], r['grype_db_age_days'], r['grype_db_freshness'], r.get('warning', ''))")"; then
+    fail "image-scanner job report does not name its database"
+fi
+log "Image scanner database: ${scanner_db}"
+if grep -Eiq "failed to fetch latest version|toolbox-data\.anchore\.io|network is unreachable" "${OUT_DIR}/image-scanner/logs/image-scanner.log"; then
+    fail "image-scanner attempted a network update/version check"
+fi
+
+# The search image has no file or strings command, so this leaves out --inspect.
+log "The inventory file job lists the fixture files"
+file_job re-lightweight inventory --input "${FIXTURE_DIR}"
+assert_contract re-lightweight "${OUT_DIR}/re-lightweight"
+assert_file "${OUT_DIR}/re-lightweight/results/re-lightweight/raw/inventory.jsonl"
+
+log "The diff file job inventories a source-only fixture"
+file_job diff-impact diff --input "${FIXTURE_DIR}"
+assert_contract diff-impact "${OUT_DIR}/diff-impact"
+assert_file "${OUT_DIR}/diff-impact/results/diff-impact/raw/impact.json"
+
+log "Functional smoke test passed"

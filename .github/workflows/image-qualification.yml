@@ -16,28 +16,14 @@ on:
       - catalog/file-jobs.json
       - commands/file_jobs/**
       - common/**
-      - docker-compose.yml
       - docs/tasks/offline-search-image.md
-      - docs/tasks/wheel-components.md
-      - examples/functional-smoke/run-functional-smoke.sh
       - examples/validate-job-report/**
-      - images/base/**
-      - images/diff-impact/**
-      - images/eval-runner/**
-      - images/intel-ingest/**
       - images/search/**
-      - images/rag-indexer/**
-      - images/result-normalizers/**
-      - images/schema-validator/**
       - images/tools-base/**
       - requirements/py312-wheels.sha256
       - requirements/py312/**
       - schemas/**
-      - scripts/build-cve-index.py
-      - scripts/candidate_data.py
       - scripts/check_smoke_job.py
-      - scripts/cve-index-smoke.py
-      - scripts/fetch_wheel_inputs.py
       - commands/mcp_http.py
       - commands/program_search.py
       - commands/search_*.py
@@ -45,18 +31,12 @@ on:
       - scripts/fetch_wheelhouse.py
       - scripts/file_jobs.py
       - scripts/lock_wheels.py
-      - scripts/qualify_file_jobs.py
-      - scripts/research_delivery.py
+      - tests/containers/qualify_file_jobs.py
       - scripts/spt
-      - scripts/wheel_delivery.py
-      - scripts/wheel_profile.py
       - tests/conftest.py
-      - tests/test_fetch_wheel_inputs.py
       - tests/test_fetch_wheelhouse.py
       - tests/test_search_image.py
       - tests/test_qualify_file_jobs.py
-      - tests/test_wheel_delivery.py
-      - tests/test_wheel_profile.py
 
 permissions: {}
 
@@ -78,5 +58,5 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
-      - name: Build the images from delivered wheels, restore them and run the file jobs
+      - name: Build the images from the approved wheels, restore them and run the file jobs
         run: bash .github/ci/qualify-images.sh

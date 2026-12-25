@@ -1,7 +1,7 @@
 # search
 
 SPT's search servers for agents, on the [Rocky 8 tools base](../tools-base/README.md).
-One image holds them all. Each server runs in its own container, so one crash
+[Its page](../../docs/images/search.md) starts it with one command. One image holds them all. Each server runs in its own container, so one crash
 stops one server. People set them up with the
 [always-running MCP servers guide](../../docs/tasks/mcp-servers.md).
 
@@ -31,12 +31,8 @@ The build itself installs them without a network and refuses any wheel that
 [the checksum list](../../requirements/py312-wheels.sha256) does not name. If
 the list changed, delete that folder and build again.
 
-Without internet, give the build a folder with the same wheels, such as
-`profile/wheels` of a delivered [`runtime-wheels` component](../../docs/tasks/wheel-components.md):
+To build it on a machine without internet, see
+[Build the search image without a network](../../docs/tasks/offline-search-image.md).
 
-```bash
-make search SEARCH_WHEELS=/path/to/profile/wheels
-```
-
-[`qualify_mcp_servers.py`](../../scripts/qualify_mcp_servers.py) checks several
-clients, a crash, a hang and a Docker restart.
+[`qualify_mcp_servers.py`](../../tests/containers/qualify_mcp_servers.py) checks every
+tool with every argument, several clients, a crash, a hang and a Docker restart.

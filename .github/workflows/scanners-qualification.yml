@@ -17,13 +17,12 @@ on:
       - common/**
       - data-bundles/fetch/fetch-grype-db.sh
       - data-bundles/fetch/fetch-lib.sh
-      - images/image-scanner/**
-      - images/osv-scanner/**
-      - images/sbom/**
+      - docs/images/scanners.md
+      - docs/images/tools-base.md
       - images/scanners/**
-      - images/secrets/**
       - images/tools-base/**
       - schemas/**
+      - scripts/check_docs.py
 
 permissions: {}
 

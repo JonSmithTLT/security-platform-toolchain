@@ -6,6 +6,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import runpy
 import shutil
 import subprocess
@@ -40,6 +41,19 @@ def invoke(*args, launcher=CLI, error=None):
         return data["error"]
     assert result.returncode == 0 and data["status"] == "ok" and data["error"] is None, data
     return data["result"]
+
+
+def blocks(path):
+    """The Bash blocks of a guide."""
+    return re.findall(r"^```bash\n(.*?)^```$", path.read_text(encoding="utf-8"), re.MULTILINE | re.DOTALL)
+
+
+def bash(home, text, *, builder=False, failure=False, **variables):
+    env = dict(HOME=str(home), TMPDIR=str(home), PATH=os.environ["PATH"], **variables)
+    proc = subprocess.run(["bash", "--noprofile", "--norc", "-c", text], env=env, text=True,
+                          cwd=ROOT if builder else home, capture_output=True, stdin=subprocess.DEVNULL, timeout=30)
+    assert (proc.returncode != 0) == failure, proc
+    return proc.stdout.splitlines()
 
 
 def entry(version=1, **requires):
@@ -79,14 +93,9 @@ def apply(args):
 
 def test_component_text_is_identical_in_lf_and_crlf_git_archives(tmp_path):
     """Check tracked sender inputs before adding the verified wheels or generated Git bundle."""
-    paths = (
-        "LICENSE", "scripts/spt",
-        "docs/tasks/reporting-component.md", "images/schema-validator/schema-validator.py",
-        "schemas/job-report.schema.json", "schemas/tool-result.schema.json", "schemas/artifact-manifest.schema.json",
-        "examples/validate-job-report/valid/job-report.json", "examples/validate-job-report/invalid/job-report.json",
-        "docs/tasks/source-component.md", "commands/source_git.py", "commands/source_search.py",
-        "commands/source_mcp.py", "commands/source_c.py", "commands/source_index.py", "commands/source_trace.py",
-    )
+    roles = json.loads((ROOT / "catalog/file-jobs.json").read_bytes())["roles"].values()
+    paths = sorted({"LICENSE", "scripts/spt"}.union(*(
+        {role["guide"], *role["files"], *([role["module"]] if "module" in role else [])} for role in roles)))
 
     def git(*args):
         return subprocess.check_output(["git", "-c", "core.autocrlf=false", *args], cwd=tmp_path)

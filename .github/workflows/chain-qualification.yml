@@ -11,6 +11,7 @@ on:
       - .github/ci/requirements.txt
       - .dockerignore
       - catalog/file-jobs.json
+      - commands/compile_db.py
       - commands/crash_report.py
       - commands/file_jobs/**
       - commands/fuzz_package.py
@@ -18,12 +19,16 @@ on:
       - commands/native_tools.py
       - commands/qa_native.py
       - commands/qa_protocol.py
+      - commands/qa_protocol_boundary.py
+      - commands/qa_protocol_fields.py
       - commands/qa_protocol_findings.py
       - commands/qa_protocol_handshake.py
       - commands/qa_protocol_hangs.py
       - commands/qa_protocol_replay.py
       - commands/qa_protocol_record.py
+      - commands/qa_protocol_memory.py
       - commands/qa_protocol_state.py
+      - commands/qa_protocol_target.py
       - commands/qa_protocol_transport.py
       - commands/qa_protocol_watch.py
       - commands/qa_tools.py
@@ -31,19 +36,15 @@ on:
       - common/emit-job-report.py
       - examples/qa/native/**
       - examples/qa/protocol/**
-      - images/c-cpp-analysis/Dockerfile.rocky8
-      - images/c-cpp-analysis/afl-gcc-fast.sh
-      - images/c-cpp-analysis/templates-rocky8/**
-      - images/fuzzing/Dockerfile.rocky8
-      - images/harness-builder/templates/**
-      - images/protocol-fuzzing/Dockerfile.rocky8
-      - images/result-normalizers/result-normalizers.py
-      - images/schema-validator/schema-validator.py
+      - images/native-rocky8/**
+      - images/qa-native/**
+      - images/qa-protocol/**
       - schemas/**
       - scripts/check_smoke_job.py
       - scripts/file_jobs.py
-      - scripts/qualify_chain.py
-      - scripts/qualify_qa.py
+      - tests/containers/qualify_chain.py
+      - tests/containers/qualify_qa.py
+      - scripts/spt
 
 permissions: {}
 
@@ -76,15 +77,15 @@ jobs:
         run: |
           set -euo pipefail
           tag="${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
-          docker build --pull --file images/c-cpp-analysis/Dockerfile.rocky8 --tag "spt-chain-native:$tag" .
-          docker build --pull --file images/fuzzing/Dockerfile.rocky8 --tag "spt-chain-qa-native:$tag" .
-          docker build --pull --file images/protocol-fuzzing/Dockerfile.rocky8 --tag "spt-chain-qa-protocol:$tag" .
+          docker build --pull --file images/native-rocky8/Dockerfile --tag "spt-chain-native:$tag" .
+          docker build --pull --file images/qa-native/Dockerfile --tag "spt-chain-qa-native:$tag" .
+          docker build --pull --file images/qa-protocol/Dockerfile --tag "spt-chain-qa-protocol:$tag" .
       - name: Chain the images offline and check every hand-off
         shell: bash
         run: |
           set -euo pipefail
           tag="${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
-          "$RUNNER_TEMP/ci/bin/python" scripts/qualify_chain.py --engine docker \
+          "$RUNNER_TEMP/ci/bin/python" tests/containers/qualify_chain.py --engine docker \
             --output "$RUNNER_TEMP/chain-jobs" \
             --native-image "spt-chain-native:$tag" \
             --qa-image "spt-chain-qa-native:$tag" \

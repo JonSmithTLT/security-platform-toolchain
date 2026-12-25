@@ -1,9 +1,12 @@
-# Search exported Ghidra programs
+# Search programs, source and documents together
 
-`spt-search` finds functions, data types, strings and globals in every program
-that you exported in full from Ghidra. Agents search with three tools. A
-dashboard or a script can send the same questions over HTTP, from the command
-line or from Python. Neither needs Ghidra to be running.
+`spt-search` finds code and text in three places at once: the programs that you
+exported in full from Ghidra, your Git repositories, and a folder with text
+documents. Each result also shows what it connects to in the other places, such
+as the source of a decompiled function and the documents that name it, and back.
+Agents search with three tools. A dashboard or a script can send the same
+questions over HTTP, from the command line or from Python. Neither needs Ghidra
+to be running.
 
 It is a keyword search. It finds words, parts of names, numbers and addresses,
 not meanings.
@@ -27,13 +30,27 @@ not indexed until it is complete.
 | A local binary that was built again | Adds another program. Its name ends with the first 12 digits of the binary's SHA-256. |
 | A damaged export | Changes nothing and reports the job as failed. It tries again twice, five minutes apart. An export with a part that is missing or too short stays under `unfinished`. |
 
+## Add source and documents
+
+| You have | What to do | What the index holds |
+|---|---|---|
+| Git repositories | Nothing. The setup gave the server your projects folder. | The commit that is checked out, with submodules that are there. Uncommitted edits are not in it. C and C++ files are cut into functions, types, macros and variables. Other files are cut into pieces of up to 60 lines. |
+| Text documents | Put them in `~/spt-documents`, or give your folder to the setup with `--documents`. Folders in it are fine. | Markdown, RST, HTML, AsciiDoc and plain text, cut at their headings, and JSON, YAML, CSV, XML and other text. |
+
+The server looks every 15 seconds. After a new commit or an edited document it
+reads only the files that changed. A repository or document that you delete
+leaves the index too. PDF and Word files are not read, and `collection_status`
+counts what it leaves out. A file that takes longer than 20 seconds to read, or
+that has more than 20,000 parts, is left out and named there. No build or header is
+needed to read C.
+
 ## What agents see
 
 | Tool | Answer |
 |---|---|
-| `collection_status` | The programs with their revision or digest, what is missing from each, and imports that run or failed |
-| `search` | The best records first, with program, revision, address and up to three lines that match |
-| `get_evidence` | One record in full: decompiled C, callers, callees, strings, constants, types, comments and instructions |
+| `collection_status` | The programs, repositories and documents with their revision, digest or commit, what is missing from each, and imports that run or failed |
+| `search` | The best records from each side in turn, with where they are, up to three lines that match, and up to three links |
+| `get_evidence` | One record: the decompiled C with its strings, the names of its callers and callees with how often they call and up to five links, or the lines of the file. `omitted` names every other field, such as constants, parameters and instructions, and `field` reads one of them, or every call site in `callers` |
 
 What a query finds:
 
@@ -48,13 +65,49 @@ What a query finds:
 | `0x101120` | The record at this address, or the function around it |
 
 Every word must match. If no record has them all, records with some of them
-come back, and `matched` says `any_word`. `program`, `kind` and `field` narrow a
-search. A field that is too long for one answer is named in `omitted` and can
-be read in parts. `incomplete` says that more records match than the pages can
+come back, and `matched` says `any_word`. `collection`, `kind` and `field` narrow a
+search. A field that is not in the answer is named in `omitted` and can
+be read with `field`, a long one in parts. `incomplete` says that more records match than the pages can
 list, so narrow the search.
 
 Decompiled code is Ghidra's reading of the binary, and a name can be a person's
-guess. Cite the program, its revision and the address.
+guess. Cite the program, its revision and the address, or the repository, its
+commit, the file and the line.
+
+## Links and how sure they are
+
+| From | To | Because |
+|---|---|---|
+| Function in a program | Function in source, and back | The same name, and strings, calls or numbers in common |
+| Function that Ghidra calls `FUN_...` | Function in source, and back | Rare strings, numbers and calls in common, and who calls it |
+| Data type | `struct`, `union` or `enum` in source, and back | The same name, and the names of the members |
+| Global | Variable in source, and back | The same name |
+| String in a program | The source or document that has the same text, and back | The text |
+| Any of these | A part of a document, and back | The document names it, or has its address |
+
+Every link has `because`, which gives the reasons, and one of three levels in `certainty`:
+
+| Level | Meaning |
+|---|---|
+| `strong` | Two independent things agree, such as the name and a string. Or a text of at least 8 characters is the same, and nothing else there has it. Or a document names it and is in the same repository. |
+| `likely` | One thing says so, and nothing else fits as well. |
+| `possible` | Something else fits as well, or something speaks against it. Check it before you use it. |
+
+A function without a name also gets the documents that name its likely source.
+Such a link has `through`, and is only as sure as its weakest step.
+
+Links are worked out when you ask, so they always fit what the index holds now.
+They do not prove that a program was built from the commit in the index. If
+the two differ in age, names still match while lines and strings can differ.
+
+How well this works, measured on Redis (450,000 lines) without debug symbols:
+its program has 1,350 functions without a name. 275 of them got a likely source,
+and 263 of those were right. Another 249 have the right function among up to
+three possible ones. The other functions in that program kept their names, which
+helps. In a program without any names only functions with unusual strings or
+numbers get a likely source, about one in eleven on Redis, and 90 of 93 in a
+sample were right.
+A wrong one is often a function that the compiler built into this one, or one next to it.
 
 ## Use it from a dashboard
 
@@ -71,8 +124,8 @@ curl --noproxy '*' -H "$header" -H 'Content-Type: application/json' \
 | `/v1/import` | `{"export": "folder"}`, below the exports folder | A job. The same export always has the same job, so a repeated request does no work twice. A failed one is tried again. |
 | `/v1/job` | `{"job": "..."}` | `state` is `queued`, `running`, `done`, `skipped` or `failed`. `done` and `total` count records while it runs. |
 | `/v1/status` | `{}` | The same as `collection_status` |
-| `/v1/search` | `query`, and optional `program`, `kind`, `field`, `limit`, `cursor` | The same as `search` |
-| `/v1/evidence` | `evidence`, and optional `field`, `offset` | The same as `get_evidence` |
+| `/v1/search` | `query`, and optional `collection`, `kind`, `field`, `limit`, `cursor` | The same hits as `search`, with the reasons of each link |
+| `/v1/evidence` | `evidence`, and optional `field`, `offset` | One record with every field and all links. Only what is too long is left out and named in `omitted` |
 
 Every answer of these paths has `status`, `result` and `error`. An error has a
 stable `code`. A request that the server refuses before that, such as one with a
@@ -88,6 +141,7 @@ They keep an index of their own in `~/.local/share/spt-search`.
 
 ```bash
 python3.12 -m commands.program_search import ~/spt-exports/temperature
+python3.12 -m commands.program_search import-files --projects ~/code --documents ~/notes
 python3.12 -m commands.program_search search 'sensor value' --limit 5
 python3.12 -m commands.program_search evidence 'temperature@0123456789ab#0123456789abcdef'
 ```
@@ -97,7 +151,8 @@ from commands import search_index
 reply = search_index.search("index.sqlite", "sensor value", kind="function")
 ```
 
-`remove` takes a program out. In the server's index it stays out until you
+`remove` takes a program out. An update of the server from an index that had only
+programs brings such a program back once, if its export is still there. A repository comes back with its next commit. In the server's index it stays out until you
 export it again, or import it by name with `/v1/import`. An import of the same
 program that failed a moment ago is still tried again. If `remove` answers
 `INDEX_BUSY`, wait for the running import.
@@ -125,5 +180,15 @@ docker compose exec search python3 -m commands.program_search \
 - An export with a single record of more than 256 MiB is refused.
 - One revision of each server program is kept.
 - One program at a time is indexed. Searches go on meanwhile.
-- Source code and documents are not in this index. Use
-  [source search](mcp-servers.md) for source.
+- The C reader works without a build. It does not expand macros, so a function
+  that a macro makes is found by its text only, and of two versions under `#if`
+  both are there.
+- C++ classes and templates are cut roughly: a method in a class is part of the class.
+- A file over 4 MiB is left out and counted. A repository can have up to 200,000
+  files and 512 MiB of text.
+- To search old commits, or with a regular expression, use
+  [source search](mcp-servers.md).
+- A string, number or call that more than 30 records share gives no link.
+- Links take at most 4 seconds of a search. After that `links_incomplete` is true, and
+  the evidence of a hit still has its links.
+- A document that uses an ordinary word such as `save` as a name gives only a possible link.

@@ -5,6 +5,7 @@ for python in python3.11 python3.12; do
     command -v "$python" > /dev/null || { echo "Install $python first. The build and the receiver need both." >&2; exit 1; }
 done
 umask 077
+root=$PWD
 phase=${1:-local}
 case "$phase" in
     local)
@@ -22,18 +23,17 @@ if [[ $phase != receive ]]; then
     base=$(jq -er .image "$work/plan.json")
     docker pull "$base" >/dev/null
     base_tag="localhost/spt-base-rocky8:qualify"
-    docker build --pull=false -f images/base/Dockerfile.rocky8 -t "$base_tag" . >/dev/null
+    docker build --pull=false -f images/ghidra-reader/Dockerfile.base -t "$base_tag" . >/dev/null
     python3.11 -m commands.ghidra_reader.profile fetch "$work/assets" > "$work/fetch.json"
     python3.11 -m commands.ghidra_reader.profile check "$work/assets" > "$work/checked.json"
     echo "Building with networking disabled for build steps"
     python3.11 -m commands.ghidra_reader.build --engine docker --base-image "$base_tag" "$work/assets" > "$work/reader.json"
     tag=$(jq -er .tag "$work/reader.json")
     docker image inspect --format '{{.Id}}' "$tag" > "$work/actual-id"
-    python3.11 -B -E -s scripts/reader_component.py pack --engine docker --version 3 --with-recovery \
-        --build-receipt "$work/reader.json" --delivery "$work/delivery" | tee "$work/packed.json"
-    jq -e '(.components | keys) == ["ghidra-reader"]
-        and (.components["ghidra-reader"].files["image.tar"].parts | length > 1)' \
-        "$work/delivery/catalog.json"
+    docker run --rm --pull=never --read-only --network=none --user "$(id -u):$(id -g)" \
+        --tmpfs '/tmp:rw,exec,nosuid,nodev,size=512m' "$tag" doctor > "$work/sent-doctor.json"
+    docker image save --output "$work/image.tar" "$tag"
+    python3.12 "$root/scripts/image_config_id.py" < "$work/image.tar" > "$work/config-id"
     if [[ $phase == send ]]; then exit 0; fi
 else
     [[ $(docker context show) == spt-reader-receiver ]]
@@ -41,31 +41,18 @@ else
     [[ -z $images ]]
 fi
 
-# Simulate independently received digests. Use only transferred code from here.
 cd "$work"
-launcher_sha=$(jq -er .result.launcher_sha256 packed.json)
-catalog_sha=$(jq -er .result.sha256 packed.json)
-install -m 0600 delivery/spt spt
-printf '%s  spt\n' "$launcher_sha" | sha256sum --check -
-spt=(python3.12 -I "$work/spt")
-request=(init "$work/delivery" --root "$work/state" --select ghidra-reader --sha256 "$catalog_sha" --json)
-"${spt[@]}" "${request[@]}" > plan-init.json
-plan=$(jq -er 'select(.result.changes == {"ghidra-reader":[null,3]}) | .result.plan_sha256' plan-init.json)
-"${spt[@]}" "${request[@]}" --apply "$plan" > installed.json
-mv delivery detached
-"${spt[@]}" status --root "$work/state" --json > selection.json
-jq -es '.[0] == .[1]' installed.json selection.json
-reader_dir=$(jq -er '.result.active["ghidra-reader"].path' selection.json)
-python3.12 -B -E -s "$reader_dir/scripts/reader_component.py" load --engine docker \
-    --launcher "$work/spt" --root "$work/state" | tee loaded.json
-jq -es '.[0].result.config_id == .[1].result.config_id
-    and .[0].result.build_sha256 == .[1].result.build_sha256
-    and .[0].result.profile_sha256 == .[1].result.profile_sha256' packed.json loaded.json
-if [[ $phase == receive ]]; then jq -e .result.loaded loaded.json; fi
-image=$(jq -er .result.image_id loaded.json)
+# The image must be the same one after it travelled as a file, although an engine can give it another ID.
+tag=$(jq -er .tag reader.json)
+docker image load --input image.tar
+rm -- image.tar
+docker image save "$tag" | python3.12 "$root/scripts/image_config_id.py" | cmp - config-id
+image=$(docker image inspect --format '{{.Id}}' "$tag")
+printf '%s\n' "$image" > loaded-id
+cp "$root"/examples/ghidra-reader/{settings.c,temperature.c} "$root/tests/containers/local_session.py" "$work"
 
 echo "Testing host ownership and reuse across two containers"
-python3.12 -B -E -s "$reader_dir/scripts/check_runtime_mounts.py" --engine docker --mode host \
+python3.12 -B -E -s "$root/scripts/check_runtime_mounts.py" --engine docker --mode host \
     --parent "$work" "$image"
 
 runner=(docker run --rm --pull=never --read-only --network=none
@@ -76,8 +63,7 @@ operator="$(id -u):$(id -g)"
 jq -es '.[0] == {"status":"ok","result":.[1],"error":null}
     and .[1].diagnostics.default == false and .[1].diagnostics.report == "spt.capture-diagnostic/1"
     and .[1].recovery.default == false and .[1].contracts.functions.continue_with == "next_offset"' \
-    "$work/version.json" "$reader_dir/commands/ghidra_reader/compatibility.json"
-jq -e '.result.active["ghidra-reader"].guide | endswith("/docs/tasks/ghidra-recovery.md")' selection.json
+    "$work/version.json" "$root/commands/ghidra_reader/compatibility.json"
 
 echo "Checking a private diagnostic from the installed image without server settings"
 mkdir -m 700 "$work/check"
@@ -95,7 +81,7 @@ jq -es '.[0].schema == "spt.capture-diagnostic/1" and .[0].build_sha256 == .[1].
 
 mkdir "$work/input"
 # The checks of the local project compare addresses with nm, which counts from 0 only in such a program.
-cc -g -O0 -fPIE -pie -o "$work/input/temperature" "$reader_dir/temperature.c"
+cc -g -O0 -fPIE -pie -o "$work/input/temperature" "$work/temperature.c"
 mount=(-v "$work/input:/sample:ro,Z")
 
 # The runner's UID may equal the image default. A working runtime under
@@ -242,7 +228,7 @@ calls=$(jq -nc --arg inside "$(printf '0x%x' $((16#$inside + 4)))" --arg after "
     ["at_address", {frames: [{module: "temperature", offset: $inside}, {module: "temperature", offset: $after}],
                     modules: [{name: "temperature", program_id: "HANDLE"}]}]]')
 if ! "${runner[@]}" --user "$operator" -v "$work/local:/project:ro,Z" \
-    -v "$reader_dir/local_session.py:/run/local_session.py:ro,Z" --entrypoint /opt/reader/bin/python \
+    -v "$work/local_session.py:/run/local_session.py:ro,Z" --entrypoint /opt/reader/bin/python \
     "$image" /run/local_session.py "$calls" > "$work/local-replies.json"; then
     cat "$work/local-replies.json" >&2 || true
     exit 1
@@ -316,7 +302,7 @@ PY
 echo "Checking the tools that trace functions, data and fields against the source of a second program"
 mkdir "$work/settings"
 mkdir -m 700 "$work/settings/project" "$work/settings/out"
-cc -g -O0 -fPIE -pie -o "$work/settings/settings" "$reader_dir/settings.c"
+cc -g -O0 -fPIE -pie -o "$work/settings/settings" "$work/settings.c"
 "${runner[@]}" --user "$operator" -v "$work/settings/settings:/sample/settings:ro,Z" \
     -v "$work/settings/project:/project:rw,Z" -v "$work/settings/out:/artifacts:rw,Z" \
     "$image" analyze /sample/settings --output /artifacts --project-dir /project \
@@ -337,7 +323,7 @@ calls=$(jq -nc '[
     ["read_data", {program_id: "HANDLE", target: "settings"}],
     ["field_accesses", {program_id: "HANDLE", field: "settings.backup.timeout_ms"}]]')
 if ! "${runner[@]}" --user "$operator" -v "$work/settings/project:/project:ro,Z" \
-    -v "$reader_dir/local_session.py:/run/local_session.py:ro,Z" --entrypoint /opt/reader/bin/python \
+    -v "$work/local_session.py:/run/local_session.py:ro,Z" --entrypoint /opt/reader/bin/python \
     "$image" /run/local_session.py "$calls" > "$work/settings/replies.json"; then
     cat "$work/settings/replies.json" >&2 || true
     exit 1
@@ -468,7 +454,7 @@ actual_id = (work / "actual-id").read_text().strip().removeprefix("sha256:")
 require(reader["image_id"].removeprefix("sha256:") == actual_id, "image ID")
 require(doctor["status"] == "ok" and result["status"] == "ok", "doctor and sample status")
 identity = doctor["result"]
-require(identity == read("loaded")["result"]["doctor"], "transferred doctor")
+require(doctor == read("sent-doctor"), "transferred doctor")
 for stage in ("plan", "fetch", "checked", "reader"):
     require(read(stage)["profile_sha256"] == identity["profile_sha256"], f"{stage} profile")
 require(reader["tag"].endswith(":" + identity["build_sha256"][:24]), "build fingerprint")

@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from scripts import check_smoke_job as smoke
-from scripts import qualify_file_jobs as sample
+from containers import qualify_file_jobs as sample
 
 
 JOBS = Path(__file__).resolve().parents[1] / "scripts/file_jobs.py"

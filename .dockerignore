@@ -5,11 +5,10 @@
 artifacts/
 artifacts-smoke/
 .tmp-smoke/
-offline-bundles/out/
-data-bundles/out/
 data-bundles/sources/frontend-npm/.fetch.*
 data-bundles/sources/python-wheels/.fetch.*
 data-bundles/sources/grype-db/
+data-bundles/sources/ghidra-reader/
 data-bundles/sources/.grype-db.*/
 __pycache__/
 .pytest_cache/

@@ -13,7 +13,7 @@ from test_component_setup import ROOT, SETUP, apply, entry, invoke, package, sel
 
 
 def test_numbered_choice_includes_only_required_files(tmp_path, monkeypatch, capsys):
-    media, _, sha = package(tmp_path, {"saved-jobs": entry(reporting=1), "reporting": entry(), "alt": entry()})
+    media, _, sha = package(tmp_path, {"sample": entry(reporting=1), "reporting": entry(), "alt": entry()})
     state = tmp_path / "my setup"
     (media / "parts/alt").rename(tmp_path / "pending")
     launcher = media / "spt"
@@ -24,11 +24,11 @@ def test_numbered_choice_includes_only_required_files(tmp_path, monkeypatch, cap
     assert scan["checks"] == {"installed": None, "incoming": "layout_only", "workloads": "not_checked"}
     assert scan["revision"] == 0 and scan["catalog_sha256"] == sha and "plan_sha256" not in scan
     items = scan["available"]
-    assert list(items) == ["alt", "reporting", "saved-jobs"]
+    assert list(items) == ["alt", "reporting", "sample"]
     assert items["alt"]["action"] == "blocked" and items["alt"]["issue"]["code"] == "MISSING_PART"
-    assert items["saved-jobs"]["action"] == "add" and items["saved-jobs"]["active_version"] is None
-    assert items["saved-jobs"]["include"] == {"reporting": 1}
-    assert items["saved-jobs"]["reuse"] == {} and items["saved-jobs"]["issue"] is None
+    assert items["sample"]["action"] == "add" and items["sample"]["active_version"] is None
+    assert items["sample"]["include"] == {"reporting": 1}
+    assert items["sample"]["reuse"] == {} and items["sample"]["issue"] is None
     # The old scripted inventory stays independent of menu numbers and layout checks.
     catalog = invoke("init", *args[1:], launcher=launcher)
     assert catalog["kind"] == "available"
@@ -43,17 +43,17 @@ def test_numbered_choice_includes_only_required_files(tmp_path, monkeypatch, cap
     assert not state.exists()
     assert SETUP["execute"](SETUP["arguments"]())["revision"] == 1
     text = capsys.readouterr().out
-    assert "3. Verify an image  [saved-jobs]" in text and "Include reporting v1" in text
+    assert "3. Verify an image  [sample]" in text and "Include reporting v1" in text
     assert "MISSING_PART" in text and "Proposed selection" in text
     scan = invoke(*args, launcher=launcher)
-    assert scan["command"] == "update" and scan["available"]["saved-jobs"]["action"] == "unchanged"
-    assert set(scan["active"]) == {"reporting", "saved-jobs"}
+    assert scan["command"] == "update" and scan["available"]["sample"]["action"] == "unchanged"
+    assert set(scan["active"]) == {"reporting", "sample"}
     # A custom guide can use a familiar ID without being the standard recipe.
-    assert scan["active"]["saved-jobs"]["next_step"].startswith("Read the installed guide")
+    assert scan["active"]["sample"]["next_step"].startswith("Read the installed guide")
 
 
 def test_redirected_stdout_never_prompts_or_installs(tmp_path, monkeypatch):
-    media, _, sha = package(tmp_path, {"example": entry()})
+    media, _, sha = package(tmp_path, {"sample": entry()})
     state = tmp_path / "state"
     monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
     monkeypatch.setattr(sys.stdout, "isatty", lambda: False)
@@ -66,18 +66,8 @@ def test_redirected_stdout_never_prompts_or_installs(tmp_path, monkeypatch):
     with pytest.raises(SETUP["Problem"], match="independent catalog digest"):
         run("tasks")
     assert run("init", "--sha256", sha)["kind"] == "available"
-    assert run("init", "--sha256", sha, "--select", "example")["kind"] == "plan"
+    assert run("init", "--sha256", sha, "--select", "sample")["kind"] == "plan"
     assert not state.exists()
-
-
-def test_frontend_guide_requires_its_installed_tools(tmp_path):
-    state = tmp_path / "state"
-    incoming = package(tmp_path, {"frontend-build": entry()})
-    args = ["tasks", "--guide", "frontend", "--root", state]
-    invoke(*args, error="INACTIVE_COMPONENT")
-    invoke(*args, *incoming, error="USAGE")
-    apply(select("init", state, incoming, "frontend-build"))
-    invoke(*args, error="UNSUPPORTED")
 
 
 def test_compare_a_client_only_update_and_reopen_after_rollback(tmp_path):

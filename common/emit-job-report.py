@@ -21,7 +21,7 @@ Options:
 
 Environment variables (all overridable by CLI flags):
     JOB_ID        — unique identifier for this pipeline run
-    SPT_TOOL      — tool name (e.g. semgrep, codeql)
+    SPT_TOOL      — tool name (e.g. secrets, sbom)
     SPT_STATUS    — success | failure | error
     ARTIFACTS_DIR — directory where job-report.json is written (default: /artifacts)
     SPT_SCHEMA    — path to job-report.schema.json

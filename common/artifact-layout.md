@@ -1,8 +1,8 @@
 # Artifact Layout
 
 Every tool image writes its outputs into a shared `$ARTIFACTS_DIR` volume.
-The layout below is **mandatory** so that platform ingestion, the MCP server,
-and Jenkins post-steps can reliably locate files without per-tool configuration.
+The layout below is **mandatory** so that the file jobs, your CI and any
+program that reads the results find the files without settings for each tool.
 
 ```
 $ARTIFACTS_DIR/                         # e.g. /artifacts  (Docker volume)
@@ -47,13 +47,13 @@ tool's native output format.
 
 ### `results/<tool-name>/raw/`
 
-Unmodified output from the tool (SARIF, CodeQL BQRS/SARIF, AFL crash list,
+Unmodified output from the tool (SARIF, AFL++ crash files,
 Gitleaks JSON, Syft JSON, etc.).  Preserved for audit and re-analysis.
 
 ### `results/<tool-name>/evidence/`
 
 Binary artefacts referenced by findings: crashing inputs, PoC scripts,
-patched binaries, network captures, symbolic-execution witnesses.
+network captures, minimized corpora.
 
 ### `logs/<tool-name>.log`
 
@@ -70,5 +70,5 @@ Supported formats: `cyclonedx-json`, `cyclonedx-xml`, `spdx-json`.
 * All timestamps are **UTC ISO-8601** (`2026-04-25T00:00:00Z`).
 * All file paths inside JSON are **relative to `$ARTIFACTS_DIR`**.
 * SHA-256 hex digests are lower-case, 64 characters.
-* Tool names are lower-case, hyphen-separated (e.g. `c-cpp-analysis`).
+* Tool names are lower-case, hyphen-separated (e.g. `image-scanner`).
 * Each tool run appends to, never overwrites, the `logs/` directory.

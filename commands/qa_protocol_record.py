@@ -1985,7 +1985,7 @@ class _Recovery:
             end = qa_protocol_findings.checked_end(frame.info())
         except ValueError as exc:
             raise qa_tools.QAToolError("STATE_CORRUPT", f"Record {frame.seq} of segment {segment['id']}: {exc}") from exc
-        if not end["rule_id"].startswith(qa_protocol_findings.STATE_RULES):  # that target still ran
+        if not end["rule_id"].startswith(qa_protocol_findings.LIVE_RULES):  # that target still ran
             self._job["ended_start"] = end["start"]
         if end["basis"] == "in_flight" and case is not None:
             self._failure(segment, part, case, frame, end)

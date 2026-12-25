@@ -10,6 +10,7 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import json
+import mmap
 import os
 import re
 import resource
@@ -165,8 +166,18 @@ SEED_CHECK_SECONDS = {"afl": 1, "libfuzzer": 10}
 # How many of the inputs that fail this check get a finding of their own. fuzz-campaign.json lists them all.
 MAX_REJECTED_FINDINGS = 50
 
+ENGINE_NAMES = {"afl": "AFL++", "libfuzzer": "libFuzzer"}
+# A summary lists this many different bugs. tool-result.json has them all.
+MAX_SUMMARY_BUGS = 20
+
 # disable_coredump=0 leaves the core limit alone. ASan would set it to 0, and see skip_core_dumps.
-REPLAY_ASAN_OPTIONS = "abort_on_error=1:symbolize=1:detect_leaks=0:handle_abort=1:disable_coredump=0"
+# verify_asan_link_order=0 lets the library of the allocation limit come before ASan's.
+REPLAY_ASAN_OPTIONS = "abort_on_error=1:symbolize=1:detect_leaks=0:handle_abort=1:disable_coredump=0:verify_asan_link_order=0"
+# A target with AddressSanitizer ends when it asks for more memory than this at once, on every machine. Without the limit,
+# a machine that grants the request shows the same input as a hang, or as a good one. images/qa-native/malloc-limit.c.
+MALLOC_LIMIT_LIBRARY = Path(__file__).resolve().parents[1] / "lib/spt-malloc-limit.so"
+DEFAULT_MAX_ALLOCATION_MB = 1024
+MAX_ALLOCATION_MB_LIMIT = 1024 * 1024
 # How long a crashed program may take to die after its timeout, while the host writes its core dump.
 CORE_DUMP_SECONDS = 60
 
@@ -207,6 +218,28 @@ def clean_env(work_dir: Path, extra: dict[str, str] | None = None) -> dict[str, 
 def library_env(library_dir: Path | None) -> dict[str, str]:
     """The environment in which a packaged target finds the shared libraries of its package."""
     return {} if library_dir is None else {"LD_LIBRARY_PATH": str(library_dir)}
+
+
+def allocation_limit_env(binary: Path, max_allocation_mb: int) -> dict[str, str]:
+    """The environment in which a target ends when it asks for more memory than this at once. Empty if it cannot.
+
+    The library calls AddressSanitizer's functions, so the target must have them. GCC's AddressSanitizer is a library
+    too, and starts behind another one only with verify_asan_link_order=0 in ASAN_OPTIONS.
+    """
+    if not max_allocation_mb or not MALLOC_LIMIT_LIBRARY.is_file():
+        return {}
+    with binary.open("rb") as stream:
+        if os.fstat(stream.fileno()).st_size == 0:
+            return {}
+        with mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as data:
+            if data[:4] != b"\x7fELF" or data.find(b"__asan_init") < 0:
+                return {}
+    return {"LD_PRELOAD": str(MALLOC_LIMIT_LIBRARY), "SPT_MAX_ALLOCATION_BYTES": str(max_allocation_mb << 20)}
+
+
+def check_max_allocation(max_allocation_mb: int) -> None:
+    if not 0 <= max_allocation_mb <= MAX_ALLOCATION_MB_LIMIT:
+        raise QAToolError("BAD_MAX_ALLOCATION", f"--max-allocation-mb must be between 0 and {MAX_ALLOCATION_MB_LIMIT}")
 
 
 def hash_regular_file(path: Path) -> str:
@@ -396,6 +429,18 @@ def run_bounded(
     return rc, False, sig
 
 
+def prepare_state_dir(state_dir: Path, *, resume: bool) -> None:
+    """Make the state directory of a new campaign if it is not there. To resume, it must exist: a wrong path would
+    otherwise look like an empty campaign."""
+    if not resume and not state_dir.is_symlink() and not state_dir.exists():
+        try:
+            state_dir.mkdir(mode=0o700)
+        except OSError as exc:
+            raise QAToolError("STATE_DIR_INVALID", f"--state-dir cannot be made: {state_dir}: {exc.strerror}") from exc
+    if state_dir.is_symlink() or not state_dir.is_dir():
+        raise QAToolError("STATE_DIR_INVALID", f"--state-dir must be a directory and no symlink{', and --resume needs an existing one' if resume else ''}: {state_dir}")
+
+
 def write_json(path: Path, data: Any, *, exclusive: bool = True) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     mode = "x" if exclusive else "w"
@@ -444,24 +489,98 @@ def append_heartbeat(heartbeat_path: Path, payload: dict[str, Any]) -> None:
         os.close(fd)
 
 
+def clock_text(seconds: float) -> str:
+    """A duration for a person: 0:05, 12:30 or 1:02:03."""
+    minutes, rest = divmod(int(seconds), 60)
+    hours, minutes = divmod(minutes, 60)
+    return f"{hours}:{minutes:02d}:{rest:02d}" if hours else f"{minutes}:{rest:02d}"
+
+
+STREAM_ORDER_SECONDS = 0.2  # Docker copies stdout and stderr each by itself, so what comes second must wait a little
+STOPPING = "\nStopping, and saving the results.\n"
+
+
+def say_stopping() -> None:
+    """For a signal handler, which must not use print(). Set the event of the job first."""
+    with contextlib.suppress(OSError):
+        os.write(2, STOPPING.encode())
+
+
+def say(text: str, stream: Any = None) -> None:
+    """Print to stderr, or to this stream. Whoever started the job may have stopped reading: that changes nothing."""
+    try:
+        print(text, file=stream or sys.stderr, flush=True)
+    except (OSError, ValueError):
+        pass
+
+
+class Progress:
+    """Tells the person who waits for a long job that it runs, on stderr: what starts, then a line now and then."""
+
+    COUNTS = {
+        "exec_count": ("run", "runs"), "test_case_count": ("test case", "test cases"), "crash_count": ("crash", "crashes"),
+        "hang_count": ("hang", "hangs"), "failure_count": ("failing case", "failing cases"),
+        "findings_done": ("finding replayed", "findings replayed"), "replay_reproduced": ("came back", "came back"),
+    }
+
+    def __init__(self) -> None:
+        self.planned: float | None = None
+        self.next = 4.5
+        self.last = 0.0
+
+    def start(self, text: str, planned: float | None = None) -> None:
+        self.planned = planned
+        say(text)
+
+    def line(self, elapsed: float, text: str) -> None:
+        """Print this if it is time: every 5 seconds in the first minute, then every 30, after an hour every 5 minutes."""
+        if elapsed < self.last:
+            self.next = 4.5  # the next part of the job has a clock of its own
+        self.last = elapsed
+        if elapsed < self.next:
+            return
+        self.next = elapsed + (4.5 if elapsed < 60 else 29.5 if elapsed < 3600 else 299.5)
+        say(f"  {clock_text(elapsed)}{f' of {clock_text(self.planned)}' if self.planned else ''}  {text}")
+
+    def show(self, fields: dict[str, Any]) -> None:
+        """The fields of a heartbeat as such a line."""
+        elapsed = float(fields.get("elapsed_seconds") or 0)
+        if fields.get("state") == "checking_seeds":
+            self.line(elapsed, "checking the inputs of the earlier campaign")
+        elif fields.get("state") == "running" and elapsed:
+            # A replay has no test cases of its own.
+            left_out = ("test_case_count", "failure_count") if "findings_done" in fields else ()
+            counts = [(fields[name], words) for name, words in self.COUNTS.items() if name in fields and name not in left_out]
+            if counts and not left_out and not any(count for count, _ in counts):
+                self.line(elapsed, "starting up")
+            else:
+                self.line(elapsed, ", ".join(f"{count:,} {words[count != 1]}" for count, words in counts))
+
+
 class HeartbeatWriter:
     """Best-effort JSONL heartbeat: a failed write is logged once and disables
-    further heartbeats instead of aborting the supervised campaign."""
+    further heartbeats instead of aborting the supervised campaign.
 
-    def __init__(self, path: Path | None, base: dict[str, Any], log_stream: Any = None) -> None:
+    progress, if given, shows the same facts to a person, with or without a heartbeat file."""
+
+    def __init__(
+        self, path: Path | None, base: dict[str, Any], log_stream: Any = None, progress: Progress | None = None
+    ) -> None:
         self.path = path
         self.base = dict(base)
         self.log_stream = log_stream
+        self.progress = progress
         self.error = ""
 
     @property
     def active(self) -> bool:
-        return self.path is not None and not self.error
+        return self.progress is not None or (self.path is not None and not self.error)
 
     def emit(self, **fields: Any) -> None:
-        if not self.active:
+        if self.progress is not None:
+            self.progress.show(fields)
+        if self.path is None or self.error:
             return
-        assert self.path is not None
         payload = {"timestamp": utc_now(), **self.base, **fields}
         try:
             append_heartbeat(self.path, payload)
@@ -470,7 +589,7 @@ class HeartbeatWriter:
 
     def disable(self, exc: BaseException) -> None:
         """Record the first heartbeat failure, log it once and stop further heartbeats."""
-        if self.error:
+        if self.error or self.path is None:
             return
         code = exc.code if isinstance(exc, QAToolError) else "HEARTBEAT_ERROR"
         self.error = f"{code}: {exc}"
@@ -688,11 +807,16 @@ def _collect_crashes(
     raw_dir: Path,
     evidence_dir: Path,
     out_json: Path,
-    case_prefix: str = "",
+    below_evidence: bool = False,
     crash_key: dict[str, Any] | None = None,
     target_args: Sequence[str] = (),
 ) -> tuple[int, int, list[str]]:
+    """Copy the saved inputs: crashes to evidence_dir, and hangs to a folder beside it.
+
+    With below_evidence the replay commands name an input from the folder of both.
+    """
     evidence_dir.mkdir(parents=True, exist_ok=True)
+    hangs_dir = evidence_dir.with_name("hangs")
     crashes: list[dict[str, Any]] = []
     replay_commands: list[str] = []
     hang_count = 0
@@ -704,9 +828,11 @@ def _collect_crashes(
         digest = hash_regular_file(src)
         idx = len(crashes) + 1
         safe_name = f"{kind}-{idx}-{safe_filename(src.name)}"
-        dest = evidence_dir / safe_name
+        folder = hangs_dir if kind == "hang" else evidence_dir
+        folder.mkdir(parents=True, exist_ok=True)
+        dest = folder / safe_name
         shutil.copyfile(src, dest)
-        replay_cmd = command_text(target_label, target_args, f"{case_prefix}{dest.name}")
+        replay_cmd = command_text(target_label, target_args, f"{folder.name}/{dest.name}" if below_evidence else dest.name)
         replay_commands.append(replay_cmd)
         crashes.append(
             {
@@ -751,8 +877,8 @@ def _fuzz_findings(engine: str, crashes: list[dict[str, Any]], report: dict[str,
     import crash_report
 
     findings: list[dict[str, Any]] = []
-    name = {"afl": "AFL++", "libfuzzer": "libFuzzer"}.get(engine, engine)
-    unexplained = [(item, f"evidence/crashes/{Path(item['path']).name}") for item in crashes]
+    name = ENGINE_NAMES.get(engine, engine)
+    unexplained = [(item, "evidence/" + "/".join(Path(item["path"]).parts[-2:])) for item in crashes]
     if report is not None:
         saved_input = ""
         if any(event["fatal"] for event in report["events"]) and unexplained:
@@ -778,6 +904,79 @@ def _fuzz_findings(engine: str, crashes: list[dict[str, Any]], report: dict[str,
             finding["severity"] = "medium"  # a busy machine can be the reason
         findings.append(finding)
     return findings
+
+
+def shown_text(text: str) -> str:
+    """Text of a log or a file name for a terminal, which would obey some control characters in it."""
+    return re.sub(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]", "?", text)
+
+
+def markdown_table(header: Sequence[str], rows: Sequence[Sequence[str]]) -> list[str]:
+    """The lines of a table that is also easy to read as plain text."""
+    cells = [[" ".join(shown_text(cell).split()).replace("|", "\\|") for cell in row] for row in (header, *rows)]
+    widths = [max(map(len, column)) for column in zip(*cells)]
+    lines = ["| " + " | ".join(cell.ljust(width) for cell, width in zip(row, widths)) + " |" for row in cells]
+    return [lines[0], "| " + " | ".join("-" * width for width in widths) + " |", *lines[1:]]
+
+
+def _bug_table(findings: list[dict[str, Any]]) -> list[str]:
+    """The different bugs that the logs of a job name, for its summary. A crash that no log explains is not one."""
+    import crash_report
+
+    crashes = [item for item in crash_report.job_findings(findings) if item["rule_id"].startswith("crash-")]
+    bugs = [item for item in crashes if "raw" in item]
+    unexplained = sum(item["occurrences"] for item in crashes if "raw" not in item)
+    without_report = ["", f"Crashes without a report that says where: {unexplained}. They can be one bug or many. "
+                      "Replay them on a build with sanitizers."] if unexplained else []
+    if not bugs:
+        return without_report
+    bugs.sort(key=lambda item: (item["severity"] != "high", -item["occurrences"]))
+    rows, places = [], []
+    for item in bugs[:MAX_SUMMARY_BUGS]:
+        location = item.get("location") or {}
+        place = f"{location['file'].rsplit('/', 1)[-1]}:{location.get('line_start', '?')}" if location else ""
+        names = [name["fully_qualified_name"] for name in item.get("logical_locations", ())]
+        asked = (item.get("raw") or {}).get("requested_bytes")
+        problem = item["title"].removeprefix("Program error: ")
+        rows.append((
+            str(item["occurrences"]), problem + (f", {crash_report.size_text(asked)}" if asked is not None else ""),
+            place or "not known", " < ".join(names) or "not known", (item.get("evidence") or {}).get("file", ""),
+        ))
+        places.append(place)
+    lines = ["", f"## Different bugs: {len(bugs)}", "",
+             *markdown_table(("Times", "Problem", "Place", "Function < its callers", "Full report"), rows)]
+    if len(bugs) > len(rows):
+        lines += ["", f"{len(bugs) - len(rows)} more are in tool-result.json."]
+    if len(set(filter(None, places))) < len([place for place in places if place]):
+        lines += ["", "Rows with the same place can be one bug that is reached through different callers."]
+    return lines + without_report
+
+
+def files_section(root: str, files: Sequence[tuple[str, str]]) -> list[str]:
+    """Where the results are, below the output folder of the job."""
+    width = max(len(name) for name, _ in files)
+    return ["", f"## Files, in {root} of the output folder", "", *(f"- {name.ljust(width)}  {text}" for name, text in files)]
+
+
+def print_result(report: dict[str, Any], summary: Path, log: str) -> None:
+    """End a job. A person gets the summary, the file that the job wrote. A program that reads stdout gets
+    job-report.json there, as one line. If stdout is no terminal, nobody knows who reads it: then the summary goes to
+    stderr, after the line, so that it is the last thing on a screen that shows both."""
+    if sys.stdout.isatty():
+        stream = sys.stdout
+    else:
+        print(json.dumps(report), flush=True)
+        stream = sys.stderr
+        time.sleep(STREAM_ORDER_SECONDS)
+    if summary.is_file():
+        say(shown_text(summary.read_text(encoding="utf-8")), stream)
+    if report["status"] == "error":
+        code = f"{report['error_code']}: " if report.get("error_code") else ""
+        where = f"\nThe log is {log} in the output folder." if log else ""
+        say(f"The job failed. {code}{report.get('message', '')}{where}", stream)
+    elif report["status"] == "failure":
+        because = f", because {report['failure_means']}" if report.get("failure_means") else f": {report.get('message', '')}"
+        say(f"The job did all its work. Its exit code is {report['exit_code']}{because}.", stream)
 
 
 def _runtime_errors(report: dict[str, Any]) -> tuple[int | None, list[dict[str, Any]]]:
@@ -935,6 +1134,7 @@ def _seed_from_campaign(
     progress: Callable[[], None],
     log_stream: Any,
     library_dir: Path | None = None,
+    max_allocation_mb: int = DEFAULT_MAX_ALLOCATION_MB,
 ) -> dict[str, Any]:
     """Copy the inputs of an earlier campaign that this target survives to seeds_dir, and the others to rejected_dir.
 
@@ -946,6 +1146,7 @@ def _seed_from_campaign(
         "ASAN_OPTIONS": REPLAY_ASAN_OPTIONS, "MSAN_OPTIONS": "abort_on_error=1:disable_coredump=0",
         "UBSAN_OPTIONS": "abort_on_error=1",
         **library_env(library_dir),
+        **allocation_limit_env(binary, max_allocation_mb),
     })
     started = time.monotonic()
     counts = {"used": 0, "crash": 0, "hang": 0, "not_checked": 0}
@@ -1153,6 +1354,8 @@ def run_fuzz_native(
     from_campaign: Path | None = None,
     library_dir: Path | None = None,
     package: dict[str, Any] | None = None,
+    max_allocation_mb: int = DEFAULT_MAX_ALLOCATION_MB,
+    progress: Progress | None = None,
 ) -> tuple[dict[str, Any], str]:
     """Run a bounded offline native fuzzing campaign and emit normalized artifacts.
 
@@ -1162,6 +1365,8 @@ def run_fuzz_native(
     of this new campaign if the target survives them. It is only read.
     library_dir and package belong to a target from a checked fuzz package: where its shared libraries are, and what
     the package's manifest says about the build.
+    A target with AddressSanitizer that asks for more than max_allocation_mb at once ends there, which is a crash.
+    progress, if given, tells the person who waits what happens.
     """
     import crash_report  # the qa-protocol image has this file but not that one
 
@@ -1187,10 +1392,12 @@ def run_fuzz_native(
         if state_dir is not None and state_dir.resolve() == from_campaign.resolve():
             raise QAToolError("BAD_ARGS", "Give the new campaign its own empty --state-dir, not that of --from-campaign")
     if state_dir is not None:
-        if state_dir.is_symlink() or not state_dir.is_dir():
-            raise QAToolError("STATE_DIR_INVALID", f"--state-dir must be an existing non-symlink directory: {state_dir}")
+        prepare_state_dir(state_dir, resume=resume)
     if heartbeat_file is not None and heartbeat_file.is_symlink():
         raise QAToolError("SYMLINK_REJECTED", f"Refusing symlink heartbeat file: {heartbeat_file}")
+
+    check_max_allocation(max_allocation_mb)
+    engine_name = ENGINE_NAMES.get(spec.name, spec.name)
 
     raw_dir.mkdir(parents=True, exist_ok=True)
     normalized_dir.mkdir(parents=True, exist_ok=True)
@@ -1230,7 +1437,8 @@ def run_fuzz_native(
                     "verified; use an empty --state-dir",
                 )
 
-    heartbeat = HeartbeatWriter(heartbeat_file, {"job_id": job_id, "tool": "fuzzing", "engine": spec.name}, log_stream)
+    heartbeat = HeartbeatWriter(heartbeat_file, {"job_id": job_id, "tool": "fuzzing", "engine": spec.name}, log_stream,
+                                progress)
 
     def emit_hb(
         state_label: str, elapsed: float, execs: int = 0, crashes: int = 0, hangs: int = 0, **extra: Any
@@ -1299,7 +1507,6 @@ def run_fuzz_native(
             built_target = evidence_dir / "target" / binary.name
             # Both paths resolve from results/fuzzing/evidence.
             replay_label = f"target/{built_target.name}"
-            case_prefix = f"{crashes_ev.name}/"
         else:
             assert target_path is not None
             if target_path.is_symlink() or not target_path.is_file():
@@ -1309,8 +1516,14 @@ def run_fuzz_native(
             binary = target_path
             target_label = target_path.name
             replay_label = target_label
-            case_prefix = ""
 
+        if progress is not None:
+            progress.start(
+                f"Fuzzing {target_label} with {engine_name} for {clock_text(timeout_seconds)}"
+                f"{f' or {max_runs:,} runs' if max_runs is not None else ''}. Ctrl+C ends it early and keeps the results.",
+                timeout_seconds,
+            )
+        limit_env = allocation_limit_env(binary, max_allocation_mb)
         program = crash_report.binary_identity(binary)
         target_sha, target_build_id = program["sha256"], program["build_id"]
         target_libraries = (
@@ -1379,6 +1592,7 @@ def run_fuzz_native(
                 seeds_dir=work_corpus, rejected_dir=evidence_dir / "rejected-seeds", seconds=timeout_seconds,
                 cancelled=cancel_event.is_set if cancel_event is not None else lambda: False,
                 progress=_seed_progress, log_stream=log_stream, library_dir=library_dir,
+                max_allocation_mb=max_allocation_mb,
             )
             if findings is not None:
                 findings.extend(_rejected_seed_findings(earlier))
@@ -1398,6 +1612,7 @@ def run_fuzz_native(
                                     "engine did not start."],
                     "resumed": False, "cancelled": True, "heartbeat_error": heartbeat.error, "stop_reason": "cancelled",
                     "planned_seconds": timeout_seconds, "engine_seconds": 0.0, "ended_early": False,
+                    "max_allocation_mb": max_allocation_mb if limit_env else None,
                     "replay_commands": [], "exit_code": None, "engine_signal": "",
                     **build_facts, "default_seed_used": default_seed_used,
                     "seed_count_in": seed_count + earlier["used_count"], "seed_count_out": 0,
@@ -1408,7 +1623,7 @@ def run_fuzz_native(
                 write_json(normalized_dir / "fuzz-campaign.json", stopped)
                 (report_dir / "fuzz-summary.md").write_text(
                     f"# Fuzz Summary\n\n- Engine: {spec.name}\n- Target: {target_label}\n- Stop reason: cancelled\n"
-                    f"- {stopped['limitations'][0]}\n", encoding="utf-8",
+                    f"- **Stopped early:** by Ctrl+C or a stop signal\n- {stopped['limitations'][0]}\n", encoding="utf-8",
                 )
                 return stopped, "success"
             seed_count += earlier["used_count"]
@@ -1493,13 +1708,17 @@ def run_fuzz_native(
             ]
             if max_runs is not None:
                 cmd.append(f"-runs={max_runs}")
+            # Its own limits, which are 2 GiB, must not stop a target that may have more.
+            cmd.append(f"-malloc_limit_mb={max_allocation_mb or MAX_ALLOCATION_MB_LIMIT}")
+            cmd.append(f"-rss_limit_mb={max(2048, 2 * max_allocation_mb) if max_allocation_mb else 0}")
             cmd.extend(libfuzzer_args)
             run_env = clean_env(
                 work_dir,
                 {
-                    "ASAN_OPTIONS": "abort_on_error=1:symbolize=1:detect_leaks=0:disable_coredump=0",
+                    "ASAN_OPTIONS": "abort_on_error=1:symbolize=1:detect_leaks=0:disable_coredump=0:verify_asan_link_order=0",
                     "UBSAN_OPTIONS": "abort_on_error=1:print_stacktrace=1",
                     **library_env(library_dir),
+                    **limit_env,
                 },
             )
             emit_hb("running", 0.0)
@@ -1541,7 +1760,7 @@ def run_fuzz_native(
             )
             stopped_by_report = any(event["fatal"] for event in engine_report["events"])
             crash_count, hang_count, replay_commands = _collect_crashes(
-                spec.name, replay_label, raw_dir, crashes_ev, normalized_dir / "crashes.json", case_prefix,
+                spec.name, replay_label, raw_dir, crashes_ev, normalized_dir / "crashes.json", build_source is not None,
                 engine_report["crash_key"] if stopped_by_report else None, replay_args,
             )
             crash_unsaved = crash_count == 0 and hang_count == 0 and any(
@@ -1624,6 +1843,7 @@ def run_fuzz_native(
             if max_runs is not None:
                 cmd.extend(["-E", str(max_runs)])
             cmd.extend(["--", *target_command(str(binary), target_args, "@@")])
+            target_env = {**library_env(library_dir), **limit_env}
             run_env = clean_env(
                 work_dir,
                 {
@@ -1632,10 +1852,12 @@ def run_fuzz_native(
                     "AFL_NO_AFFINITY": "1",
                     "AFL_NO_UI": "1",
                     "AFL_TMPDIR": str(afl_tmp),
-                    "ASAN_OPTIONS": "abort_on_error=1:symbolize=0:detect_leaks=0:disable_coredump=0",
+                    "ASAN_OPTIONS": "abort_on_error=1:symbolize=0:detect_leaks=0:disable_coredump=0:verify_asan_link_order=0",
                     **_afl_core_env(),
                     # For the target alone, so that afl-fuzz itself keeps the image's libraries.
-                    **({"AFL_TARGET_ENV": f'LD_LIBRARY_PATH="{library_dir}"'} if library_dir is not None else {}),
+                    **({"AFL_TARGET_ENV": " ".join(f'{name}="{value}"' for name, value in target_env.items())}
+                       if target_env else {}),
+                    "AFL_FUZZER_STATS_UPDATE_INTERVAL": "5",  # seconds. AFL++ waits a minute, and progress reads them
                     **extra_afl_env,
                 },
             )
@@ -1720,7 +1942,7 @@ def run_fuzz_native(
             stats = _parse_afl_stats(afl_out / "default/fuzzer_stats")
             exec_count = stats.get("execs_done", 0)
             crash_count, hang_count, replay_commands = _collect_crashes(
-                spec.name, replay_label, raw_dir, crashes_ev, normalized_dir / "crashes.json", case_prefix,
+                spec.name, replay_label, raw_dir, crashes_ev, normalized_dir / "crashes.json", build_source is not None,
                 target_args=replay_args,
             )
             queue_dir = afl_run_out / "default/queue"
@@ -1834,30 +2056,46 @@ def run_fuzz_native(
         "planned_seconds": timeout_seconds,
         "engine_seconds": engine_seconds,
         "ended_early": ended_early,
+        # libFuzzer has a limit of its own, for every target.
+        "max_allocation_mb": (max_allocation_mb or None) if limit_env or spec.name == "libfuzzer" else None,
         "corpus_in": corpus_dir.as_posix() if corpus_dir is not None else "default-seed",
         "corpus_out": seeds_ev.as_posix(),
         "replay_commands": replay_commands,
     }
     write_json(normalized_dir / "fuzz-campaign.json", campaign)
+    bugs = _bug_table(findings or [])
     summary_md = "\n".join(
         [
             "# Fuzz Summary",
             "",
-            f"- Engine: {spec.name} ({spec.status})",
             f"- Target: {target_label}",
+            f"- Engine: {engine_name}",
             f"- Stop reason: {stop_reason}",
-            f"- Duration: {duration}s (engine {engine_seconds}s of {timeout_seconds}s planned)",
+            *([f"- **Stopped early:** by Ctrl+C or a stop signal, after {engine_seconds} of {timeout_seconds} s"]
+              if cancelled else []),
             *(["- **Ended early:** the engine stopped by itself well before its time budget; see logs/fuzzing.log"] if ended_early else []),
-            f"- Executions: {exec_count}",
-            f"- Crashes: {crash_count}",
+            f"- Duration: {duration}s (engine {engine_seconds}s of {timeout_seconds}s planned)",
+            f"- Executions: {exec_count:,}",
+            f"- Crashes: {crash_count}" + (" saved inputs" if crash_count and not bugs else ""),
             f"- Hangs: {hang_count}",
-            "- Runtime errors that did not stop the campaign: "
-            + (f"{'at least ' * at_least}{runtime_error_count}" if runtime_error_count is not None
-               else "not known, " + (limitation or "AFL++ does not keep the target's output")),
+            *([f"- Runtime errors that did not stop the campaign: {'at least ' * at_least}{runtime_error_count}"]
+              if runtime_error_count else []),
+            *([f"- Runtime errors that did not stop the campaign: not known, {limitation}"]
+              if limitation and runtime_error_count is None else [f"- {limitation}"] if limitation else []),
             f"- Seeds in/out: {seed_count}/{corpus_out_count}",
             *([f"- Inputs of the earlier campaign: {earlier['used_count']} of {earlier['input_count']} used, "
                f"{earlier['crash_count']} crash this target, {earlier['hang_count']} do not end in time, "
                f"{earlier['not_checked_count']} not checked"] if earlier is not None else []),
+            *bugs,
+            *(["", "To see how many different bugs these crashes are, and where, run `replay` with `--cases` on the "
+               "crashes folder."] if crash_count and not bugs else []),
+            *files_section("results/fuzzing", [
+                *([("evidence/crashes", "the inputs that crash the target")] if crash_count else []),
+                *([("evidence/hangs", "the inputs that did not finish in time")] if hang_count else []),
+                ("evidence/seeds", "the inputs that the fuzzer kept, to start another campaign"),
+                ("tool-result.json", "all findings"),
+                ("reports/fuzz-summary.md", "this summary"),
+            ]),
             "",
         ]
     )
@@ -1885,6 +2123,7 @@ def _attempt_reproduction(
     timeout: int,
     target_args: Sequence[str] = (),
     library_dir: Path | None = None,
+    max_allocation_mb: int = DEFAULT_MAX_ALLOCATION_MB,
 ) -> dict[str, Any]:
     if binary.is_symlink() or not binary.is_file():
         return {
@@ -1921,6 +2160,7 @@ def _attempt_reproduction(
                 "ASAN_OPTIONS": REPLAY_ASAN_OPTIONS,
                 "UBSAN_OPTIONS": "abort_on_error=1:print_stacktrace=1",
                 **library_env(library_dir),
+                **allocation_limit_env(binary, max_allocation_mb),
             },
         )
         try:
@@ -2023,6 +2263,7 @@ def _debugger_backtrace(
     cancel_event: threading.Event | None = None,
     target_args: Sequence[str] = (),
     library_dir: Path | None = None,
+    max_allocation_mb: int = DEFAULT_MAX_ALLOCATION_MB,
 ) -> dict[str, Any]:
     """Run the crashing input once under gdb and keep the backtrace where the target stopped.
 
@@ -2047,7 +2288,7 @@ def _debugger_backtrace(
     cmd = [gdb, "-nx", "-batch"]
     for setting in (*GDB_SETUP, *_gdb_logging_setup(result["version"], gdb_log)):
         cmd += ["-iex", setting]
-    for name, value in library_env(library_dir).items():
+    for name, value in {**library_env(library_dir), **allocation_limit_env(binary, max_allocation_mb)}.items():
         cmd += ["-iex", f"set environment {name} {value}"]  # for the target, not for gdb itself
     cmd += ["-ex", "run", "-ex", f"bt {GDB_MAX_FRAMES}", "--args", *target_command(str(binary), target_args, str(crash_input))]
     with tempfile.TemporaryDirectory(prefix="spt-gdb-") as tmp:
@@ -2191,6 +2432,7 @@ def triage_crash_log(
     crash_input_path: Path | None = None,
     target_args: Sequence[str] = (),
     library_dir: Path | None = None,
+    max_allocation_mb: int = DEFAULT_MAX_ALLOCATION_MB,
     campaign_dir: Path | None = None,
     job_id: str = "",
     repro_timeout: int = DEFAULT_TIMEOUT_SECONDS,
@@ -2212,6 +2454,7 @@ def triage_crash_log(
     """
     import crash_report  # the qa-protocol image has this file but not that one
 
+    check_max_allocation(max_allocation_mb)
     if log_path.is_symlink() or not log_path.is_file():
         raise QAToolError("LOG_MISSING", f"Crash log not found or symlink: {log_path}")
     raw_dir.mkdir(parents=True, exist_ok=True)
@@ -2235,7 +2478,11 @@ def triage_crash_log(
             timeout=repro_timeout,
             target_args=target_args,
             library_dir=library_dir,
+            max_allocation_mb=max_allocation_mb,
         )
+        if cancel_event is not None and cancel_event.is_set() and repro["signal"] in ("SIGINT", "SIGTERM"):
+            # Ctrl+C in a terminal ends the target too.
+            repro.update(status="execution_error", detail="the job was stopped during the run")
         repro_cmd = command_text(binary_path.name, target_args, crash_input_path.name)
     else:
         repro = {
@@ -2258,6 +2505,7 @@ def triage_crash_log(
             binary_path, crash_input_path, raw_dir / "gdb.log", timeout=repro_timeout, cancel_event=cancel_event,
             target_args=target_args,
             library_dir=library_dir,
+            max_allocation_mb=max_allocation_mb,
         )
 
     # With -fno-sanitize-recover UBSan ends the program, and a clang log does not say so. The stack under gdb does.
@@ -2410,7 +2658,7 @@ def _compare_case(earlier: list[dict[str, Any]], status: str, reason: str, crash
 
     if not earlier:
         found = "no_baseline", ""
-    elif status == "fixed":
+    elif status == "not_reproduced":
         found = "not_reproduced", "the program did not crash this time, which is no proof that the bug is fixed"
     elif not crash:
         found = "not_comparable", f"the run gave nothing to compare: {reason}"
@@ -2428,6 +2676,7 @@ def _replayed_crash(
     target: Path, case: Path, sig: str, program: dict[str, str], out_log: Path, err_log: Path, *, timeout: int,
     target_args: Sequence[str] = (),
     library_dir: Path | None = None,
+    max_allocation_mb: int = DEFAULT_MAX_ALLOCATION_MB,
 ) -> tuple[dict[str, Any], bool, list[str]]:
     """(the reports in the output of a crashed case, whether they explain the signal, gdb's stack if gdb ran)."""
     import crash_report
@@ -2444,7 +2693,7 @@ def _replayed_crash(
         # UBSan can have ended the program at its own report. The log does not say so, but the stack under gdb does.
         debugger = _debugger_backtrace(
             target, case, err_log.with_suffix(".gdb.log"), timeout=timeout, target_args=target_args,
-            library_dir=library_dir,
+            library_dir=library_dir, max_allocation_mb=max_allocation_mb,
         )
         frames = debugger["frames"]
         if crash_report.sanitizer_ended(frames):
@@ -2472,17 +2721,21 @@ def replay_cases(
     baseline_path: Path | None = None,
     target_args: Sequence[str] = (),
     library_dir: Path | None = None,
+    max_allocation_mb: int = DEFAULT_MAX_ALLOCATION_MB,
     raw_dir: Path,
     evidence_dir: Path,
     normalized_dir: Path,
     report_dir: Path,
     log_stream: Any,
     findings: list[dict[str, Any]] | None = None,
+    cancel_event: threading.Event | None = None,
+    progress: Progress | None = None,
 ) -> tuple[dict[str, Any], str]:
     """Replay each regular file in cases_dir against target_path with 1:1 records.
 
     baseline_path is a crashes.json, crash-triage.json or replay-result.json of an earlier job: a crash is then
     compared with the earlier one of the same input. findings, if given, gets the findings of the crashes.
+    A set cancel_event ends the job after the input that runs then. progress, if given, tells a person what happens.
     """
     import crash_report  # the qa-protocol image has this file but not that one
 
@@ -2492,6 +2745,7 @@ def replay_cases(
         raise QAToolError("TARGET_NOT_EXECUTABLE", f"Replay target is not executable: {target_path}")
     if timeout_seconds < 1 or timeout_seconds > 600:
         raise QAToolError("BAD_TIMEOUT", "timeout_seconds must be between 1 and 600")
+    check_max_allocation(max_allocation_mb)
 
     raw_dir.mkdir(parents=True, exist_ok=True)
     evidence_dir.mkdir(parents=True, exist_ok=True)
@@ -2506,7 +2760,7 @@ def replay_cases(
             "status": "environment_error",
             "reason": "no_cases_found",
             "case_count": 0,
-            "fixed_count": 0,
+            "not_reproduced_count": 0,
             "reproduced_count": 0,
             "timeout_count": 0,
             "environment_error_count": 0,
@@ -2523,6 +2777,13 @@ def replay_cases(
 
     program = crash_report.binary_identity(target_path)
     binary_sha = program["sha256"]
+    limit_env = {} if use_valgrind else allocation_limit_env(target_path, max_allocation_mb)
+    if progress is not None:
+        progress.start(
+            f"Replaying {len(cases)} input{'s' if len(cases) != 1 else ''} on {target_path.name}, "
+            f"each for at most {timeout_seconds} s. Ctrl+C ends it early and keeps the results."
+        )
+    started = time.monotonic()
     results: list[dict[str, Any]] = []
     raw_results: list[dict[str, Any]] = []
 
@@ -2534,9 +2795,15 @@ def replay_cases(
                 "ASAN_OPTIONS": REPLAY_ASAN_OPTIONS,
                 "UBSAN_OPTIONS": "abort_on_error=1:print_stacktrace=1",
                 **library_env(library_dir),
+                **limit_env,
             },
         )
         for idx, case in enumerate(cases, 1):
+            if cancel_event is not None and cancel_event.is_set():
+                break
+            if progress is not None and results:
+                crashed = sum(item["status"] == "still_repro" for item in results)
+                progress.line(time.monotonic() - started, f"{len(results)} of {len(cases)} inputs, {crashed} crashed again")
             rel_name = case.relative_to(cases_dir).as_posix()
             input_sha = hash_regular_file(case)
             cmd = target_command(str(target_path), target_args, str(case))
@@ -2580,6 +2847,9 @@ def replay_cases(
                     ))
                 continue
 
+            if cancel_event is not None and cancel_event.is_set() and sig in ("SIGINT", "SIGTERM"):
+                break  # Ctrl+C in a terminal ends the target too. That says nothing about the input.
+
             stdout_text = read_bounded_text(out_log)
             stderr_text = read_bounded_text(err_log)
             combined = stdout_text + "\n" + stderr_text
@@ -2594,7 +2864,7 @@ def replay_cases(
                 case_status = "still_repro"
                 reason = f"signal:{sig}" if sig else "crash_marker"
             else:
-                case_status = "fixed"
+                case_status = "not_reproduced"
                 reason = "clean_exit" if rc == 0 else f"nonzero_exit:{rc}"
 
             compared: dict[str, Any] = {}
@@ -2608,7 +2878,7 @@ def replay_cases(
                 shutil.copyfile(case, evidence_dir / f"{idx:04d}-{safe_filename(case.name)}")
                 crash, explained, frames = _replayed_crash(
                     target_path, case, sig, program, out_log, err_log, timeout=timeout_seconds, target_args=target_args,
-                    library_dir=library_dir,
+                    library_dir=library_dir, max_allocation_mb=max_allocation_mb,
                 )
                 if crash["limitation"]:
                     print(f"WARNING: {rel_name}: {crash['limitation']}", file=log_stream, flush=True)
@@ -2663,23 +2933,28 @@ def replay_cases(
                 }
             )
 
+    cancelled = len(results) < len(cases)
+    if cancelled:
+        print(f"replay: stopped after {len(results)} of {len(cases)} cases", file=log_stream, flush=True)
     statuses = {item["status"] for item in results}
-    if statuses == {"fixed"}:
-        aggregate = "fixed"
+    if statuses == {"not_reproduced"}:
+        aggregate = "not_reproduced"
         job_status = "success"
     elif statuses == {"still_repro"}:
         aggregate = "still_repro"
         job_status = "failure"
-    elif statuses == {"environment_error"}:
+    elif statuses <= {"environment_error"}:
         aggregate = "environment_error"
         job_status = "error"
     else:
         aggregate = "mixed"
         job_status = "failure"
+    if cancelled and job_status == "success":
+        job_status = "failure"  # the inputs that did not run can still crash
 
     reproduced_count = sum(1 for item in results if item["status"] == "still_repro")
     timeout_count = sum(1 for item in results if item["timeout"])
-    fixed_count = sum(1 for item in results if item["status"] == "fixed")
+    not_reproduced_count = sum(1 for item in results if item["status"] == "not_reproduced")
     env_error_count = sum(1 for item in results if item["status"] == "environment_error")
     comparison_counts = {name: sum(1 for item in results if item["comparison"] == name) for name in COMPARISONS}
 
@@ -2687,10 +2962,12 @@ def replay_cases(
         "schema_version": SCHEMA_VERSION,
         "status": aggregate,
         "case_count": len(results),
-        "fixed_count": fixed_count,
+        "cancelled": cancelled,
+        "not_reproduced_count": not_reproduced_count,
         "reproduced_count": reproduced_count,
         "timeout_count": timeout_count,
         "environment_error_count": env_error_count,
+        "max_allocation_mb": max_allocation_mb if limit_env else None,
         "baseline": None if baseline_path is None else {
             "file": baseline_path.name, "sha256": hash_regular_file(baseline_path), "input_count": len(earlier),
         },
@@ -2703,15 +2980,25 @@ def replay_cases(
         [
             "# Replay Summary",
             "",
-            f"- Status: {aggregate}",
-            f"- Total inputs: {len(results)}",
-            f"- Fixed: {fixed_count} (did not crash this time, which is no proof that the bug is fixed)",
-            f"- Reproduced: {reproduced_count}",
-            f"- Timeouts: {timeout_count}",
-            f"- Environment errors: {env_error_count}",
-            "- Compared with the baseline: "
-            + ("none given" if baseline_path is None
-               else ", ".join(f"{count} {name}" for name, count in comparison_counts.items())),
+            f"- Target: {target_path.name}",
+            f"- Inputs: {len(results)}",
+            *([f"- **Stopped early:** by Ctrl+C or a stop signal, after {len(results)} of {len(cases)} inputs"]
+              if cancelled else []),
+            f"- Crashed again: {reproduced_count}",
+            f"- Did not crash this time: {not_reproduced_count}"
+            + (" (this is no proof that a bug is fixed)" if not_reproduced_count else ""),
+            *([f"- Did not finish in {timeout_seconds} s: {timeout_count}"] if timeout_count else []),
+            *([f"- Could not be run: {env_error_count - timeout_count}"] if env_error_count > timeout_count else []),
+            *(["- Compared with the baseline: "
+               + ", ".join(f"{count} {name}" for name, count in comparison_counts.items() if count)]
+              if baseline_path is not None else []),
+            *_bug_table(findings or []),
+            *files_section("results/replay-runner", [
+                ("raw/case-0001.stderr.log", "what the target printed for the first input, and so on"),
+                ("normalized/replay-result.json", "the result of each input"),
+                ("tool-result.json", "all findings"),
+                ("reports/replay-summary.md", "this summary"),
+            ]),
             "",
         ]
     )

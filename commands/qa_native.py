@@ -30,7 +30,7 @@ import fuzz_package  # noqa: E402
 import qa_tools  # noqa: E402
 
 # The SARIF writer that the report conversion job uses too.
-SARIF_WRITER = ROOT / "images/result-normalizers/result-normalizers.py"
+SARIF_WRITER = ROOT / "commands/file_jobs/workers/result-normalizers.py"
 BUILTIN_NATIVE_EXAMPLES = ROOT / "examples/qa/native"
 RPM_LIST = ROOT / "qa-native-rpms.txt"
 AFL_VERSION = ROOT / "afl-version.txt"
@@ -42,6 +42,8 @@ PACKAGE_HELP = (
     "A fuzz package made by spt-fuzz-package on the build side, instead of a target path. Its files are checked "
     "against its manifest before the target runs, with the shared libraries of the package"
 )
+# The file that a job ends with.
+SUMMARIES = {"fuzz": "fuzz-summary.md", "triage-log": "triage.md", "replay": "replay-summary.md", "fixtures": "corpus-summary.md"}
 
 
 def _os_release() -> str:
@@ -137,6 +139,13 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     fix.add_argument("--timeout", type=int, default=120)
     fix.add_argument("--workspace", type=Path, default=None)
     fix.add_argument("--artifacts-dir", type=Path, default=None)
+
+    for command in (fuzz, triage, replay):
+        command.add_argument(
+            "--max-allocation-mb", type=int, default=qa_tools.DEFAULT_MAX_ALLOCATION_MB, metavar="MB",
+            help="A target with AddressSanitizer that asks for more memory than this at once ends there, and that is "
+                 "reported (default: %(default)s). 0 is no limit",
+        )
 
     args = parser.parse_args(argv)
     args.job_id = os.environ.get("JOB_ID", "").strip()
@@ -293,7 +302,10 @@ def _run_job(args: argparse.Namespace) -> int:
     prev_sigint = signal.getsignal(signal.SIGINT)
 
     def _on_signal(_signum: int, _frame: Any) -> None:
+        first = not cancel_event.is_set()
         cancel_event.set()
+        if first:
+            qa_tools.say_stopping()
 
     signal.signal(signal.SIGTERM, _on_signal)
     signal.signal(signal.SIGINT, _on_signal)
@@ -340,6 +352,8 @@ def _run_job(args: argparse.Namespace) -> int:
                         from_campaign=_resolve_input_path(args.from_campaign, workspace),
                         library_dir=library_dir,
                         package=report.get("package"),
+                        max_allocation_mb=args.max_allocation_mb,
+                        progress=qa_tools.Progress(),
                     )
                     report["metadata"]["engine"] = campaign["engine"]
                     report["campaign"] = campaign
@@ -363,6 +377,7 @@ def _run_job(args: argparse.Namespace) -> int:
                         crash_input_path=crash_in,
                         target_args=args.target_args,
                         library_dir=library_dir,
+                        max_allocation_mb=args.max_allocation_mb,
                         campaign_dir=_resolve_input_path(args.campaign, workspace),
                         job_id=args.job_id,
                         repro_timeout=args.repro_timeout,
@@ -398,10 +413,13 @@ def _run_job(args: argparse.Namespace) -> int:
                         report_dir=report_dir,
                         log_stream=log_stream,
                         findings=findings,
+                        max_allocation_mb=args.max_allocation_mb,
+                        cancel_event=cancel_event,
+                        progress=qa_tools.Progress(),
                     )
                     report["replay"] = {
                         k: replay_res.get(k)
-                        for k in ("status", "case_count", "fixed_count", "reproduced_count", "timeout_count",
+                        for k in ("status", "case_count", "not_reproduced_count", "reproduced_count", "timeout_count",
                                   "environment_error_count", "baseline", "comparison_counts")
                     }
                     tool_result["target"] = target.name
@@ -410,8 +428,13 @@ def _run_job(args: argparse.Namespace) -> int:
                         report["exit_code"] = 0
                     elif status == "failure":
                         report["exit_code"] = 1
+                        report["failure_means"] = (
+                            "an input still crashes the target" if replay_res["reproduced_count"]
+                            else "not every input ran to its end"
+                        )
                     else:
                         report["exit_code"] = 2
+                    report["cancelled"] = replay_res.get("cancelled", False)
                     report["message"] = f"replay {replay_res['status']}"
                     if replay_res.get("baseline"):
                         compared = ", ".join(f"{n} {name}" for name, n in replay_res["comparison_counts"].items() if n)
@@ -443,8 +466,10 @@ def _run_job(args: argparse.Namespace) -> int:
                     report["message"] = f"fixtures {args.mode} completed"
                 if writer is not None:
                     _add_findings(tool_result, findings, writer)
-                    # An empty SARIF file says that nothing is wrong. A crash log without a finding was not understood.
-                    if report["status"] != "error" and (findings or args.command != "triage-log"):
+                    # An empty SARIF file says that nothing is wrong. A crash log without a finding was not understood, and
+                    # a replay that was stopped did not run every input.
+                    unclear = args.command == "triage-log" or (args.command == "replay" and report["cancelled"])
+                    if report["status"] != "error" and (findings or not unclear):
                         qa_tools.write_json_atomic(
                             normalized_dir / f"{tool_name}.sarif", writer["tool_result_to_sarif"](tool_result)
                         )
@@ -485,7 +510,9 @@ def _run_job(args: argparse.Namespace) -> int:
         signal.signal(signal.SIGTERM, prev_sigterm)
         signal.signal(signal.SIGINT, prev_sigint)
 
-    print(json.dumps(report))
+    qa_tools.print_result(
+        report, report_dir / SUMMARIES[args.command], f"logs/{tool_name}.log"
+    )
     return int(report["exit_code"])
 
 

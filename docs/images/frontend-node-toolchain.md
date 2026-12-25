@@ -1,0 +1,137 @@
+# frontend-node-toolchain
+
+**Bottom line:** builds and tests a React web app without internet. It has Node
+22, npm and about 700 packages ready to install, so `npm ci` works on a machine
+that can't reach the npm registry.
+
+| | |
+|---|---|
+| **Image** | `registry.internal/security-platform/spt-frontend-node-toolchain:latest` |
+| **Needs** | Docker on Linux x86-64, or in WSL on Windows. Access to Docker for your own user |
+| **Network** | None to run it. Building the image needs internet |
+| **Size** | 0.6 GB, or 270 MB to transfer. An installed project takes about 500 MB more |
+
+## Use it for
+
+- Installing, testing and building a web app with React, Vite, TypeScript, Tailwind and Vitest
+- Looking at the built app in your own browser
+
+To test the app in Chromium and Firefox, take [frontend-browser](frontend-browser.md).
+
+## Get it
+
+From the [testing pack](../tasks/testing-pack.md), in the pack's folder:
+
+```bash
+bash spt-pack.sh load frontend-node-toolchain
+```
+
+Or build it, which takes a few minutes and needs internet:
+
+```bash
+make frontend-npm-fetch
+make frontend-node-toolchain
+```
+
+`docker image ls | grep frontend-node` shows it when it is there.
+
+## First run
+
+This copies a small React app, installs its packages, runs its two tests and
+builds it, all without a network. It takes about 20 seconds. Paste it in the repository folder, which is
+`~/spt` if you used the [testing pack](../tasks/testing-pack.md#load-it).
+
+```bash
+try=~/spt-try/frontend-node-toolchain
+mkdir -p $try
+cp -R examples/frontend-build/. requirements/frontend/package.json \
+    requirements/frontend/package-lock.json $try
+docker run --rm --init --network none --user "$(id -u):$(id -g)" -e HOME=/tmp \
+    -v "$try:$try" -w "$try" \
+    registry.internal/security-platform/spt-frontend-node-toolchain:latest \
+    bash -c 'npm ci --offline --ignore-scripts && npm test && npm run build'
+```
+
+A good run has these lines:
+
+```text
+added 696 packages
+...
+Tests  2 passed (2)
+...
+dist/index.html
+...
+✓ built in
+```
+
+The built app is in `dist/`. To see it, start a small server and open
+http://127.0.0.1:4173 in your browser. Ctrl-C stops it.
+
+```bash
+try=~/spt-try/frontend-node-toolchain
+docker run --rm -it --init --user "$(id -u):$(id -g)" -e HOME=/tmp \
+    -v "$try:$try" -w "$try" -p 127.0.0.1:4173:4173 \
+    registry.internal/security-platform/spt-frontend-node-toolchain:latest \
+    npx vite preview --host 0.0.0.0
+```
+
+## Use it on your own work
+
+**Without internet, your app can use only the packages and versions in the
+image.** npm finds them through the lockfile, so start your app from the two
+files that came with it. In the repository folder:
+
+```bash
+mkdir -p MY_APP
+cp requirements/frontend/package.json requirements/frontend/package-lock.json MY_APP
+```
+
+For an app with TypeScript, Tailwind, Radix, forms, unit tests and tests in both
+browsers, copy `examples/react-app/` too. Its `vite.config.mts` shows the two plugins
+that React and Tailwind need, and its `playwright.config.cjs` tests the built app.
+
+Then run your own npm scripts with the `docker run` of the first run, with
+`try=$PWD/MY_APP` before it. To remove a package that you don't use, run this in
+place of its last line, and then `npm ci` again:
+
+```bash
+    npm uninstall --package-lock-only --offline PACKAGE
+```
+
+To add a package, [update the lockfile and the image](../tasks/frontend-packages.md#updating-the-cache)
+on a machine with internet, and transfer the new image.
+
+## Read the result
+
+The output and the exit code are those of npm: 0 when all is well, and anything
+else when a step failed. The steps after a failed one don't run.
+
+A failed test shows `×` or `FAIL` with its name, and `dist/` keeps the build from
+before. Your files, `node_modules` included, belong to you.
+
+## When it goes wrong
+
+| You see | Why | Do this |
+|---|---|---|
+| `npm error code ENOTCACHED` | The package, or that version of it, isn't in the image. npm names it | Use the version in the image's lockfile, or update the image |
+| The same, for a package that is in the image, such as `react` | There is no `package-lock.json`, so npm asks the internet which versions exist | Start from the lockfile that comes with the image |
+| `can only install with an existing package-lock.json` | The same, with `npm ci` | The same |
+| `Log files were not written` | npm wants to write its log into the image | Nothing. The real error is above it |
+| `EACCES` or `permission denied` in your folder | It belongs to root after an older run | Remove `node_modules` as root once, and keep `--user` |
+
+## Limits
+
+- `npm install NAME` can't add a package without internet. It waits for a minute or
+  more before it says so.
+- `--ignore-scripts` skips the install scripts of packages. All that the sample
+  uses works without them. A package that needs its script may not.
+- It has no `git`, Python or C compiler, so npm can't compile a native package.
+- It has no `pnpm` command. Not tested: an internal npm registry instead of the
+  packages in the image.
+
+## More
+
+- [What is in it](../tasks/frontend-packages.md), and how to update the packages
+- [Move and check it as a verified delivery](../tasks/frontend-build.md)
+- [Test the app in a browser](frontend-browser.md)
+- [The recipe](../../images/frontend-node-toolchain/README.md)

@@ -9,7 +9,8 @@ from pathlib import Path
 import pytest
 
 from commands import source_mcp, source_search
-from scripts import source_sample as sample
+from containers import source_sample as sample
+from containers.every_tool import lines
 
 try:
     from mcp import ClientSession, StdioServerParameters
@@ -31,7 +32,7 @@ async def exchange(server, errlog):
         tools = (await client.list_tools()).tools
         # The client checks structuredContent against the listed outputSchema on success.
         hit = await client.call_tool("search_source", {"query": "return scale_reading(x);", "path": "src/meter.c"})
-        bad = await client.call_tool("search_source", {"query": "meter_report", "limit": 21})
+        bad = await client.call_tool("search_source", {"query": "meter_report", "limit": 201})
         guesses = await client.call_tool("search_source", {"query": ["meterReport", "meter_report", r"[a-z]+_reading"],
                                                            "mode": "regex", "word": True, "path": "src/meter.c"})
         pattern = await client.call_tool("search_source", {"query": "(", "mode": "regex"})
@@ -61,29 +62,18 @@ def test_stdio_round_trip_lists_the_tool_and_cites_a_committed_line(tmp_path):
     assert tool.name == "search_source" and tool.description == source_mcp.DESCRIPTION
     assert tool.annotations.readOnlyHint and not tool.annotations.destructiveHint
     assert tool.inputSchema == source_mcp.INPUT
-    assert tool.outputSchema == source_mcp.output_schema("spt-meter", first)
+    assert tool.outputSchema is None
 
     assert tracer.name == "trace_source" and tracer.description == source_mcp.TRACE_DESCRIPTION
     assert tracer.annotations.readOnlyHint and tracer.outputSchema == source_mcp.TRACE_OUTPUT
 
-    body = answer(hit)
-    assert body["status"] == "ok" and body["error"] is None
-    result = body["result"]
-    assert result["source"] == {"repository": "spt-meter", "commit": first}
-    assert result["coverage"]["complete"] and result["page"]["next_cursor"] is None
-    row, = result["records"]
+    rows, note = lines(hit)
+    assert rows == [("src/meter.c", 11, "    return scale_reading(x);")] and note == f"spt-meter at {first}. 1 line."
     blob = sample.git(repo, "rev-parse", f"{first}:src/meter.c")
-    assert row == dict(repository="spt-meter", commit=first, path="src/meter.c", blob=blob, line=11,
-                       text="    return scale_reading(x);")
-    assert sample.git(repo, "cat-file", "blob", blob).splitlines()[row["line"] - 1] == row["text"]
-
-    assert answer(bad) == source_search._error("INVALID_REQUEST")
-
-    listed = answer(guesses)["result"]
-    assert listed["mode"] == "regex" and listed["word"] is True
-    assert [(r["line"], r["matched"]) for r in listed["records"]] == [
-        (2, [r"[a-z]+_reading"]), (6, [r"[a-z]+_reading"]), (10, ["meter_report"]), (11, [r"[a-z]+_reading"])]
-    assert answer(pattern) == source_search._error("INVALID_PATTERN")
+    assert sample.git(repo, "cat-file", "blob", blob).splitlines()[10] == rows[0][2]
+    assert [row[1] for row in lines(guesses)[0]] == [2, 6, 10, 11]
+    for reply, code in ((bad, "INVALID_REQUEST"), (pattern, "INVALID_PATTERN")):
+        assert reply.isError and reply.content[0].text == f"{code}: {source_search.PLAIN_MESSAGES[code]}"
 
     point, = answer(trace)["result"]["points"]
     assert (point["kind"], point["function"], point["arguments"]) == ("call", "scale_reading", ["x"])

@@ -19,7 +19,7 @@ if str(ROOT / "commands") not in sys.path:
 import qa_protocol_findings as qpf  # noqa: E402
 
 TEMPLATE = ROOT / "examples/qa/protocol/campaign_template.py"
-WRITER = runpy.run_path(str(ROOT / "images/result-normalizers/result-normalizers.py"))
+WRITER = runpy.run_path(str(ROOT / "commands/file_jobs/workers/result-normalizers.py"))
 
 # The parts of the SARIF 2.1.0 schema that the shared writer uses, closed against any other property.
 TEXT = {"type": "string", "minLength": 1}
@@ -479,11 +479,11 @@ def test_the_shared_writer_adds_nothing_to_other_tools_results():
 
 
 def test_the_image_holds_every_file_the_command_loads():
-    recipe = (ROOT / "images/protocol-fuzzing/Dockerfile.rocky8").read_text(encoding="utf-8")
+    recipe = (ROOT / "images/qa-protocol/Dockerfile").read_text(encoding="utf-8")
     copied = {word for line in recipe.splitlines() if line.startswith("COPY ") for word in line.split()[1:-1]}
     assert {"commands/qa_protocol.py", "commands/qa_protocol_findings.py", "commands/qa_tools.py",
-            "images/result-normalizers/result-normalizers.py"} <= copied
-    assert "COPY images/result-normalizers/result-normalizers.py /opt/spt/images/result-normalizers/" in recipe
+            "commands/file_jobs/workers/result-normalizers.py"} <= copied
+    assert "COPY commands/file_jobs/workers/result-normalizers.py /opt/spt/commands/file_jobs/workers/" in recipe
 
 
 EVIDENCE = {"segment": 1, "part": 2, "offset": 0, "records": [5, 9], "sequence_from": 1, "sequence": "complete",

@@ -23,15 +23,14 @@ PINNED = {
     "grype": "0.124.0",
     "osv-scanner": "2.8.0",
     "syft": "1.58.0",
+    "gitleaks (scanners)": "8.30.1",
     "gitleaks (CI)": "8.30.1",
     "tini (tools base)": "0.19.0",
     "AFL++ (QA native image)": "dbaf11913c1b2702dee5b4d3dcfffd52f1defe50",
     "Ghidra (reader)": "12.2",
     "GhidraMCP (reader)": "7.1.0",
     "boofuzz (QA protocol image)": "0.4.2",
-    "boofuzz (legacy protocol image)": "0.4.2",
     "scapy (QA protocol image)": "2.8.0",
-    "scapy (legacy protocol image)": "2.5.0",
     "mcp (Ghidra reader bridge)": "1.30.0",
     "mcp (CI checks)": "1.30.0",
     "Playwright (frontend npm lock)": "1.66.1",
@@ -100,15 +99,14 @@ def test_report_on_recorded_answers():
         "grype": vc.CURRENT,
         "osv-scanner": vc.CURRENT,
         "syft": vc.CURRENT,
+        "gitleaks (scanners)": vc.CURRENT,
         "gitleaks (CI)": vc.CURRENT,
         "tini (tools base)": vc.CURRENT,
         "AFL++ (QA native image)": vc.CURRENT,
         "Ghidra (reader)": vc.CURRENT,
         "GhidraMCP (reader)": vc.BEHIND,
         "boofuzz (QA protocol image)": vc.CURRENT,
-        "boofuzz (legacy protocol image)": vc.CURRENT,
         "scapy (QA protocol image)": vc.CURRENT,
-        "scapy (legacy protocol image)": vc.BEHIND,
         "mcp (Ghidra reader bridge)": vc.HELD,
         "mcp (CI checks)": vc.HELD,
         "Playwright (frontend npm lock)": vc.CURRENT,
@@ -125,7 +123,7 @@ def test_report_on_recorded_answers():
     assert all(url.startswith("https://") for url in fetch.calls)
 
     text, findings = vc.report(list(rows.values()), holds, DAY)
-    assert findings == 4
+    assert findings == 3
     assert "- Node (frontend toolchain): behind" in text
     # Every row shows its notes, including the limits of rows that need no attention.
     lock = "`requirements/frontend/package-lock.json`"

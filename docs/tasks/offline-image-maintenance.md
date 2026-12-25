@@ -54,19 +54,19 @@ A build given this directory with `--build-context site-repos="$HOME/site-repos"
 Without `--build-context site-repos`, both recipes use the public mirrors, as before.
 
 The other Rocky 8 recipes take the same `--build-context site-repos` for their dnf steps:
-`images/base/Dockerfile.rocky8` (the base of the Ghidra reader), `images/tools-base/Dockerfile` (the
+`images/ghidra-reader/Dockerfile.base` (the base of the Ghidra reader), `images/tools-base/Dockerfile` (the
 [base for tool images](../../images/tools-base/README.md)),
-`images/frontend-node-toolchain/Dockerfile` (the [frontend image](../frontend-node-toolchain.md#updating-the-cache)),
-`images/frontend-browser/Dockerfile.rocky8` (the [browser image](../../images/frontend-browser/README.md)),
-`images/fuzzing/Dockerfile.rocky8` (qa-native) and
-`images/protocol-fuzzing/Dockerfile.rocky8` (qa-protocol). They name the repositories in
+`images/frontend-node-toolchain/Dockerfile` (the [frontend image](frontend-packages.md#updating-the-cache)),
+`images/frontend-browser/Dockerfile` (the [browser image](../../images/frontend-browser/README.md)),
+`images/qa-native/Dockerfile` (qa-native) and
+`images/qa-protocol/Dockerfile` (qa-protocol). They name the repositories in
 `/opt/spt/rocky8-base-repos.txt`, `tools-base-repos.txt`, `frontend-node-repos.txt`, `frontend-browser-repos.txt`, `qa-native-repos.txt` and `qa-protocol-repos.txt`. They keep
 their pinned public base. The base for tool images still downloads tini and the jsonschema wheels from the internet.
 The browser image downloads its browsers, npm packages and two
 libraries. qa-protocol downloads Boofuzz and Scapy: see [Rocky 8 QA](qa-rocky8.md#building).
 
-For the images that Make builds, `make tools-base SITE_REPOS="$HOME/site-repos"` passes the directory on, and so do
-`make frontend-npm-fetch`, `make frontend-node-toolchain` and `make frontend-browser`.
+`make tools-base SITE_REPOS="$HOME/site-repos"` passes the directory on, and so do `make native-rocky8`,
+`make qa-native`, `make qa-protocol`, `make frontend-npm-fetch`, `make frontend-node-toolchain`, `make frontend-browser` and `make ghidra-reader`.
 
 ## Put the Rocky base in the local registry
 
@@ -95,7 +95,7 @@ directory of its own, under the name `aflpp.tar.gz`. The commit is in both recip
 
 ```bash
 mkdir -p "$HOME/aflpp-source"
-commit=$(sed -n 's/^ARG AFLPP_COMMIT=//p' images/fuzzing/Dockerfile.rocky8)
+commit=$(sed -n 's/^ARG AFLPP_COMMIT=//p' images/qa-native/Dockerfile)
 curl -fL -o "$HOME/aflpp-source/aflpp.tar.gz" "https://github.com/AFLplusplus/AFLplusplus/archive/$commit.tar.gz"
 ```
 
@@ -111,13 +111,13 @@ image=registry.example.internal/spt/native-rocky8:$(date -u +%Y%m%d)
 docker pull "$base"
 docker build --no-cache --build-arg ROCKY_IMAGE="$base" --build-context site-repos="$HOME/site-repos" \
     --build-context aflpp-source="$HOME/aflpp-source" \
-    --file images/c-cpp-analysis/Dockerfile.rocky8 --tag "$image" .
+    --file images/native-rocky8/Dockerfile --tag "$image" .
 docker push "$image"
 docker image inspect --format '{{index .RepoDigests 0}}' "$image"
 ```
 
 The last line prints the reference with the digest, `registry.example.internal/spt/native-rocky8@sha256:...`.
-Use it as `NATIVE_IMAGE` below, and run the [receiving checks](native-ci.md#start-with-a-delivery) on it.
+Use it as `NATIVE_IMAGE` below, and run the [checks](native-ci.md#check-the-image) on it.
 
 The image records what it was built from:
 
@@ -217,7 +217,7 @@ public repositories and PyPI.
 ## What is tested
 
 The [Native qualification workflow](../../.github/workflows/native-qualification.yml) runs
-`python scripts/qualify_native_build.py --engine docker --offline-rebuild "$image"`. It places exactly the
+`python tests/containers/qualify_native_build.py --engine docker --offline-rebuild "$image"`. It places exactly the
 image's packages, with their module metadata, in a local `file://` repository, and then:
 
 - rebuilds the build image with `--network=none`, from the base under a local name, and requires the same

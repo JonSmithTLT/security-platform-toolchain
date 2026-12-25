@@ -78,7 +78,7 @@ updates:
     schedule:
       interval: weekly
     open-pull-requests-limit: 1
-    # Rocky Linux 8 only, as for /images/base.
+    # Rocky Linux 8 only, as for /images/ghidra-reader.
     ignore:
       - dependency-name: library/rockylinux
         versions: [">= 9"]
@@ -93,7 +93,7 @@ updates:
     schedule:
       interval: weekly
     open-pull-requests-limit: 1
-    # Rocky Linux 8 only, as for /images/base.
+    # Rocky Linux 8 only, as for /images/ghidra-reader.
     ignore:
       - dependency-name: library/rockylinux
         versions: [">= 9"]
@@ -104,7 +104,7 @@ updates:
       - release-review-required
 
   - package-ecosystem: docker
-    directory: /images/base
+    directory: /images/ghidra-reader
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
@@ -123,7 +123,7 @@ updates:
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
-    # Rocky Linux 8 only, as for /images/base.
+    # Rocky Linux 8 only, as for /images/ghidra-reader.
     ignore:
       - dependency-name: library/rockylinux
         versions: [">= 9"]

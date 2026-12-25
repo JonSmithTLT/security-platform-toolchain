@@ -14,8 +14,6 @@ ROOT = Path(__file__).resolve().parents[1]
 SCHEMAS = ROOT / "schemas"
 TOOL_ALIASES = {
     "normalizers": "result-normalizers",
-    "harness-builder-afl": "harness-builder",
-    "harness-builder-libfuzzer": "harness-builder",
 }
 
 
@@ -90,12 +88,6 @@ def check_fixture(name, root, report):
                 "missing fixture inputs from inventory")
         expect(impact, mode="inventory", changed_file_count=len(names))
         expect(report, mode="inventory", changed_file_count=len(names))
-    elif name == "eval-runner":
-        expect(report, pass_count=1, fail_count=0)
-        evaluation = read(root / "results/eval-runner/raw/eval-results.json")
-        expect(evaluation, case_count=1, pass_count=1, fail_count=0)
-        row, = evaluation["results"]
-        expect(row, name="advisory mentions CWE", file=str(root.parent / "intel/advisory.md"), passed=True)
 
 
 def check_manifest(root, job_id):
@@ -128,7 +120,7 @@ def required_validations(root, name, *schema_dirs):
         "manifest.json": "artifact-manifest.schema.json",
     }
     # A missing file must not silently reduce the minimum coverage.
-    if name not in {"c-cpp-analysis", "secrets"}:
+    if name != "secrets":
         tool = TOOL_ALIASES.get(name, name)
         required[f"results/{tool}/tool-result.json"] = "tool-result.schema.json"
     if name == "normalizers":

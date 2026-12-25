@@ -10,8 +10,8 @@ filesystem**, including any filesystem used for persistent state.
 
 Use a trusted local image with `/bin/sh`, `id` and `cat`. The host needs
 Python 3.12 and a local Docker or Podman engine. Use the [probe](../../scripts/check_runtime_mounts.py)
-from the source tree or the transferred reader delivery. Set `image` to
-the verified tag. Set `SPT_WORK_DIR` to an existing writable directory
+from the repository. Set `image` to
+the name of the image. Set `SPT_WORK_DIR` to an existing writable directory
 on the receiving filesystem. Select one engine.
 
 ```bash
@@ -66,13 +66,10 @@ translate IDs differently. Check `docker info` and use the local
 administrator's mapping for those configurations. A remote engine mounts
 paths on its own host. The probe assumes a local engine.
 
-When adapting the [reader guide](ghidra-reader.md) to standard Linux
-Docker, use `docker` for the engine, including `--engine docker` for
-the builder. Export with `docker save -o reader.tar "$image"`, load
-with `docker load -i reader.tar` and verify the supplied image ID.
-Replace the Podman user namespace option in **each** run command with
-the Docker host flags above, including MCP and verification. Keep
-the read-only input and writable output mounts distinct. Only apply
+The Ghidra guides use the Docker flags. For Podman, replace the `--user` option
+in **each** run command with the mapping that passed, including the one that
+starts a server for an agent. Keep the read-only input and the writable output
+in separate folders. Only apply
 [private relabeling](https://docs.docker.com/engine/storage/bind-mounts/#configure-the-selinux-label)
 to directories dedicated to a single container at a time.
 

@@ -20,8 +20,8 @@ import qa_native  # noqa: E402
 import qa_tools  # noqa: E402
 
 pytestmark = pytest.mark.skipif(not (shutil.which("gcc") and shutil.which("ldd")), reason="needs gcc and ldd")
-WRAPPER = ROOT / "images/c-cpp-analysis/afl-gcc-fast.sh"
-RECIPES = ("images/c-cpp-analysis/Dockerfile.rocky8", "images/fuzzing/Dockerfile.rocky8")
+WRAPPER = ROOT / "images/native-rocky8/afl-gcc-fast.sh"
+RECIPES = ("images/native-rocky8/Dockerfile", "images/qa-native/Dockerfile")
 # afl-fuzz sets __AFL_SHM_ID, and what afl-gcc-fast links in reads it. The text is all that a package looks for.
 AFL_MARK = 'const char *mark = "__AFL_SHM_ID"; const char *shown(void) { return mark; }\n'
 
@@ -197,7 +197,7 @@ def test_replay_and_triage_run_the_packaged_target_with_its_libraries(packed, bu
     (cases / "bad").write_text("BOOM")
     (cases / "good").write_text("fine")
     code, report = job(monkeypatch, tmp_path / "replay", "replay", "--package", packed, "--cases", cases)
-    assert (code, report["replay"]["fixed_count"], report["replay"]["reproduced_count"]) == (1, 1, 1)
+    assert (code, report["replay"]["not_reproduced_count"], report["replay"]["reproduced_count"]) == (1, 1, 1)
     assert report["package"]["manifest_sha256"] == fuzz_package.sha256(packed / fuzz_package.MANIFEST)
     assert "parsed 7" in (tmp_path / "replay/results/replay-runner/raw/case-0002.stdout.log").read_text()
 
