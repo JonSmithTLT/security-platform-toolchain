@@ -28,7 +28,9 @@ The repository with all guides is then in `~/spt`. To come back or to add a
 job, run `~/spt/scripts/spt init`. Keep the pack for that, because later jobs
 load their images from it.
 
-`q` stops at any question. Without questions, name the jobs:
+Pick jobs with the arrow keys and Space, or with their numbers, then press
+Enter. `q` stops at any question. `NO_COLOR=1` in front of the command turns the
+colors off, and output to a file is plain text. Without questions, name the jobs:
 `bash spt-pack.sh init --for build fuzz`. They are `build`, `fuzz`, `protocol`,
 `ghidra`, `search`, `scan`, `web` or `all`. For `search`, add `--projects` with the
 folder that contains your Git checkouts.
