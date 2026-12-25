@@ -315,3 +315,29 @@ def test_a_narrow_terminal_has_the_count_and_its_share(monkeypatch):
         progress.text = text
         line = re.sub(r"\x1b\[[0-9;]*m", "", progress.line("spin", "accent"))
         assert ui.cells(line) <= columns and wanted in re.sub(" +", " ", line) and ("─" in line) is bar
+
+
+def test_a_share_never_takes_the_place_of_its_count(monkeypatch):
+    monkeypatch.setenv("TERM", "xterm")
+    monkeypatch.setattr(ui, "rich", lambda _stream=None: True)
+    for text in ("455 of 1,213 functions", "1,234,567 of 2,345,678 records", "9 of about 9 files", "5 of 7"):
+        for age in (0, 36000):
+            for columns in range(32, 121):
+                monkeypatch.setattr(result_screen, "width", lambda columns=columns: columns)
+                progress = result_screen.Progress()
+                progress.begin("Write the records")
+                progress.text, progress.started = text, progress.started - age
+                line = re.sub(r"\x1b\[[0-9;]*m", "", progress.line("spin", "accent"))
+                assert ui.cells(line) < columns
+                assert "%" not in line or result_screen.AMOUNT.search(text)[0] in line, (columns, line)
+                assert not age or "  10:00:00" in line
+
+
+def test_without_colors_the_bar_ends_where_the_work_is(monkeypatch):
+    monkeypatch.setattr(ui, "rich", lambda _stream=None: False)
+    monkeypatch.setattr(result_screen, "width", lambda: 100)
+    progress = result_screen.Progress()
+    progress.begin("Write the records")
+    progress.text = "50 of 100 files"
+    line = progress.line("spin", "accent")
+    assert line.count(ui.sign("line")) == 7 and " 50 %" in line

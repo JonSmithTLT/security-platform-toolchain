@@ -19,7 +19,7 @@ from pathlib import Path
 import replay_command as mounts
 import terminal_ui as ui
 
-AMOUNT = re.compile(r"([\d,]+) of (about )?([\d,]+)\b")
+AMOUNT = re.compile(r"(\d[\d,]*) of (about )?(\d[\d,]*)\b")
 ROWS = 8  # of one list. The files have all of it.
 
 
@@ -261,26 +261,32 @@ class Progress:
     def line(self, mark, role, name_role=()):
         """One step: mark is "spin" for the one at work, or how it ended."""
         first = min(36, width() // 2)
-        seconds = took(time.monotonic() - self.started)
-        room = width() - first - 14
+        # Two cells before the time, also after ten hours.
+        seconds = f"{'  ' + took(time.monotonic() - self.started):>8}"
+        room = width() - first - 6 - len(seconds)
         found, text = AMOUNT.search(self.text) if mark == "spin" else None, self.text
         bar = ""
         # The count matters most, then its share, then the bar.
-        if found and room >= found.end() + 7:
+        # A text that goes on after the count needs one more cell, for the sign that it was cut.
+        whole = found.end() + (found.end() < len(text)) if found else 0
+        if found and room >= whole + 7:
             done, total = (int(number.replace(",", "")) for number in found.group(1, 3))
             if total:
                 # Rounded down, so that 100 is all of it. What is only about the total never says that.
                 percent, line = min(100 * done // total, 99 if found[2] else 100), sign("line")
                 bar = paint(f"{percent:>3} %", "bold") + "  "
                 room -= 7
-                if room >= max(found.end() + 15, 33):
+                if room >= max(whole + 15, 33):
                     full = 14 * percent // 100
-                    bar = paint(line * full, "accent") + paint(line * (14 - full), "dim") + " " + bar
+                    rest = line * (14 - full)
+                    # Without colors, what is still to do would look like what is done.
+                    rest = " " * len(rest) if paint(rest, "dim") == rest else paint(rest, "dim")
+                    bar = paint(line * full, "accent") + rest + " " + bar
                     room -= 15
         text = whole_numbers(text, max(room, 1))
         shape = sign("spin")[self.turn % len(sign("spin"))] if mark == "spin" else sign(mark)
         name, text = fit(self.name, first, 2), fit(text, max(room, 1))
-        return f"  {paint(shape, role)} {paint(name, *name_role) if name_role else name}{bar}{paint(f'{text}{seconds:>8}', 'dim')}"
+        return f"  {paint(shape, role)} {paint(name, *name_role) if name_role else name}{bar}{paint(f'{text}{seconds}', 'dim')}"
 
     def draw(self):
         if not self.name:
