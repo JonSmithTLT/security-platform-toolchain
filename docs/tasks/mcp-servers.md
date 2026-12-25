@@ -212,7 +212,7 @@ is kept for later setups.
 
 | Option | Default | Raise it when |
 |---|---|---|
-| `--source-memory-mb` | 8192 | `spt-source` ends while it traces a very large project |
+| `--source-memory-mb` | 8192 | `trace_source` answers `TRACE_LIMIT`. It reads up to one hundredth of this in C code |
 | `--search-memory-mb` | 3072 | `spt-search` ends while it indexes a very large export |
 | `--ghidra-heap-mb` | 3072 | `spt-ghidra` runs out of memory with large programs. This is Java's part, at most 32768. The container gets 4096 more |
 

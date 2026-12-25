@@ -571,6 +571,8 @@ def test_far_lines_are_found_and_counted_right():
         first = rng.randrange(len(starts))
         last = rng.randrange(first, len(starts))
         assert source_git.next_line(raw, starts[first], last - first) == starts[last]
+    # The block that ends the way holds exactly as many newlines as are asked for.
+    assert source_git.next_line(b"\n" * 300 + b"x" * 70_000 + b"\n", 0, 300) == 300
     for count in (1, 300, 70_000):
         with pytest.raises(source_git.SourceError):
             source_git.next_line(raw, starts[-1], count)
@@ -952,7 +954,7 @@ def test_a_submodule_that_is_left_out_leaves_no_large_files_behind(project, monk
     app, _ = project
     common = app / "lib/common"
     (common / "aaa.bin").write_bytes(b"x" * 5000)
-    (common / "link").symlink_to("aaa.bin")
+    (common / "aab").symlink_to("aaa.bin")
     place = common / ("d" * 200) / ("e" * 200) / ("f" * 200) / ("g" * 200) / ("h" * 200)
     place.mkdir(parents=True)
     (place / ("i" * 100)).write_text("x")
@@ -962,7 +964,7 @@ def test_a_submodule_that_is_left_out_leaves_no_large_files_behind(project, monk
     limit(monkeypatch, blob=4000)
     reply = lookup(app, sample.git(app, "rev-parse", "HEAD"), query="needle")
     assert rows(reply) == ALL[2:] and reply["result"]["coverage"]["submodules"][-1]["reason"] == "limit"
-    assert "too_large" not in reply["result"]["coverage"]
+    assert "too_large" not in reply["result"]["coverage"] and reply["result"]["coverage"]["skipped"]["symlink"] == 0
 
 
 def test_skipped_submodules_never_take_the_count_over_its_limit(project, monkeypatch):

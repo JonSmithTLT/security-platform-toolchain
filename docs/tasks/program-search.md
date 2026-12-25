@@ -202,8 +202,9 @@ docker compose exec search python3 -m commands.program_search \
   that a macro makes is found by its text only, and of two versions under `#if`
   both are there.
 - C++ classes and templates are cut roughly: a method in a class is part of the class.
-- A file over 4 MiB is left out and counted. A repository can have up to 200,000
-  files and 512 MiB of text.
+- A file over 4 MiB is left out and counted. A repository can have up to a million files.
+  On 4 cores, all of PostgreSQL was indexed in 1 minute with an index of 0.1 GB, and the
+  Linux kernel in 28 minutes with 4.8 GB. While it is indexed, it needs that space twice.
 - To search old commits, or with a regular expression, use
   [source search](mcp-servers.md).
 - A string, number or call that more than 30 records share gives no link.

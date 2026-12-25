@@ -43,7 +43,7 @@ RUN --mount=type=bind,from=wheels,target=/run/wheels \
 
 FROM ${NATIVE_IMAGE}
 USER 0:0
-# Packages that the build scripts call. The base image has neither git nor find, for example. Many -devel and -static
+# Packages that the build scripts call. The base image has no git, for example. Many -devel and -static
 # packages are in PowerTools, which Rocky leaves disabled. The preset runner copies native-rpms.txt into its evidence,
 # so the list must include what is added here. With site repository files, dnf reads only those and checks every
 # signature. Pin a version as name-version-release, for example unzip-6.0-47.el8_10 (name-version takes its newest
@@ -58,7 +58,6 @@ RUN --mount=type=bind,from=site-repos,target=/run/site-repos \
             --setopt=cachedir=/run/site-dnf/cache --setopt=logdir=/run/site-dnf/log; \
     fi \
     && dnf -y "$@" --setopt=install_weak_deps=False install \
-        findutils \
         git-core \
     && dnf clean all \
     && rpm -qa > /opt/spt/native-rpms.txt \

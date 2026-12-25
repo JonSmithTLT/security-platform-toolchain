@@ -389,6 +389,62 @@ def test_a_trace_that_stops_reading_for_now_says_where_it_is(projects, monkeypat
         tracer.close()
 
 
+def test_the_state_shows_what_is_read_between_the_questions(projects, monkeypatch):
+    # The first line of a question says what the process does: its answer, and the lines after that.
+    script = """
+import json, sys, time
+def say(**message):
+    print(json.dumps(message), flush=True)
+def not_ready():
+    say(status="error", result=None, error={"code": "TRACE_NOT_READY", "message": "x"})
+sys.stdin.readline()
+say(step=["Reading the C code", 1, 4])
+not_ready()
+time.sleep(0.3)
+say(step=["Reading the C code", 3, 4])
+sys.stdin.readline()
+say(status="ok", result=None, error=None)
+say(step=["Matching functions and calls", None, None])
+sys.stdin.readline()
+time.sleep(0.6)
+not_ready()
+say(rest=True)
+sys.stdin.readline()
+say(rest=True)
+say(step=["Following the code", None, None])
+time.sleep(0.6)
+sys.stdin.readline()
+"""
+    state = source_http.server_state.State("spt-source", "1")
+    tracer = source_http.Tracer(projects[0], state)
+    tracer._command = [sys.executable, "-c", script]
+
+    def shown(step):
+        end = time.monotonic() + 10
+        while [work.shown()["step"] for work in state.others] != step and time.monotonic() < end:
+            time.sleep(0.01)
+        assert [work.shown()["step"] for work in state.others] == step
+        return [work.shown()["done"] for work in state.others]
+
+    try:
+        assert "1 of 4 (25%)" in tracer(TRACE)["error"]["message"]
+        time.sleep(0.6)
+        assert shown(["Reading the C code"]) == [3]
+        # An answer about another project does not hide that the first one goes on.
+        assert tracer(dict(TRACE, repository="old"))["status"] == "ok"
+        shown(["Matching functions and calls"])
+        # The process can be done before anybody comes for its answer.
+        monkeypatch.setattr(source_http, "TRACE_WAIT", 0.2)
+        assert tracer(TRACE)["error"]["code"] == "TRACE_NOT_READY"
+        shown([])
+        # That it was done before it saw a question says nothing about that question.
+        tracer(TRACE)
+        shown(["Following the code"])
+    finally:
+        tracer.close()
+    assert not state.others
+
+
 def test_a_long_trace_says_where_it_is_also_when_nobody_waits(projects, monkeypatch):
     state = source_http.server_state.State("spt-source", "1")
     tracer = source_http.Tracer(projects[0], state)
@@ -437,6 +493,160 @@ def test_the_health_recovers_after_a_listing_that_failed_or_hung(projects, monke
         return codes, hung["message"], (await ask())["state"]
     codes, hung, state = asyncio.run(main())
     assert codes == ["PROJECTS_UNAVAILABLE"] and "does not answer" in hung and state == "ready"
+
+
+SLOW = """
+import os, signal, sys, time
+from commands import source_http
+source_http.SLICE = 0.2
+source_http.source_trace.SECONDS = 1.5
+parts, starts = {}, {}
+
+def error(code):
+    return source_http._error(code, source_http.source_trace)
+
+def search(root, arguments, tool):
+    name = arguments["repository"]
+    if arguments.get("name") == "wrong":
+        return error("INVALID_REQUEST")
+    if name == "small":
+        return {"status": "ok", "result": {"parts": parts, "starts": starts}, "error": None}
+    if name == "waits" and "large" in parts and parts["large"] < 8:
+        return error("TRACE_NOT_READY")
+    time.sleep(source_http.source_trace.SECONDS)
+    parts[name] = parts.get(name, 0) + 1
+    if parts[name] == 1:
+        starts[name] = starts.get(name, 0) + 1
+    if parts[name] < 8:
+        return error("TRACE_NOT_READY")
+    if name == "killed":
+        os.kill(os.getpid(), signal.SIGKILL)
+    if name == "failed":
+        del parts[name]
+        return error("TRACE_LIMIT")
+    return {"status": "ok", "result": {"parts": parts[name]}, "error": None}
+
+source_http.search = search
+source_http.answer_traces(None)
+"""
+
+
+@pytest.fixture
+def slow(tmp_path):
+    """A tracer whose process needs eight parts for every project but one."""
+    made = source_http.Tracer(tmp_path)
+    made._command = [sys.executable, "-c", SLOW]
+
+    def ask(name, /, **more):
+        reply = made({"repository": name, **more})
+        return reply["status"] if reply["error"] is None else reply["error"]["code"]
+
+    made.ask = ask
+    yield made
+    made.close()
+
+
+def parts(tracer):
+    return tracer({"repository": "small"})["result"]["parts"]
+
+
+def test_a_large_project_goes_on_between_questions_and_holds_up_no_other(slow):
+    assert slow.ask("large") == "TRACE_NOT_READY"
+    began = time.monotonic()
+    seen = [parts(slow)["large"]]
+    assert time.monotonic() - began < 1.4       # it waited for a short part, not for one as long as a question gets
+    while seen[-1] < 8 and len(seen) < 200:
+        time.sleep(0.1)
+        seen.append(parts(slow)["large"])
+    # Every question about the small one is answered after one short part of the large one, not when that is finished.
+    assert seen[-1] == 8 and max(after - before for before, after in zip(seen, seen[1:])) <= 4 and len(seen) > 2, seen
+    assert slow.ask("large") == "ok"
+
+
+def test_a_wrong_question_does_not_stop_the_work(slow):
+    assert slow.ask("large") == "TRACE_NOT_READY" and slow.ask("large", name="wrong") == "INVALID_REQUEST"
+    for _ in range(100):
+        if parts(slow)["large"] == 8:
+            break
+        time.sleep(0.1)
+    assert parts(slow)["large"] == 8
+
+
+def test_a_project_that_waits_for_room_lets_the_other_one_finish(slow):
+    assert slow.ask("large") == "TRACE_NOT_READY" and slow.ask("waits") == "TRACE_NOT_READY"
+    for _ in range(300):
+        if parts(slow).get("waits") == 8:
+            break
+        time.sleep(0.1)
+    assert parts(slow) == {"large": 8, "waits": 8}
+
+
+@pytest.mark.parametrize("between", ["", "before", "after"])
+@pytest.mark.parametrize("name", ["failed", "killed"])
+def test_a_trace_that_fails_when_nobody_waits_is_not_started_again_without_a_word(slow, name, between):
+    assert slow.ask(name) == "TRACE_NOT_READY"
+    child = slow._child
+    if between == "before":
+        assert slow.ask("small") == "ok"
+    if name == "killed":
+        child.wait(20)
+    else:
+        time.sleep(4)
+    if between == "after":
+        assert slow.ask("small") == "ok"
+    assert slow.ask(name) == "TRACE_LIMIT"
+    assert slow.ask(name) == "TRACE_NOT_READY"      # told once, and then tried again
+
+
+def test_a_wrong_question_before_the_end_of_the_process_hides_nothing(slow):
+    assert slow.ask("killed") == "TRACE_NOT_READY"
+    child = slow._child
+    assert slow.ask("killed", name="wrong") == "INVALID_REQUEST"
+    child.wait(20)
+    assert slow.ask("killed") == "TRACE_LIMIT"
+
+
+def test_a_step_that_never_ends_is_told_to_its_own_project(slow, monkeypatch):
+    monkeypatch.setattr(source_http, "TRACE_WAIT", 0.3)
+    monkeypatch.setattr(source_http, "TRACE_SECONDS", 0.1)
+    assert slow.ask("large") == "TRACE_NOT_READY"
+    monkeypatch.setattr(source_http, "TRACE_WAIT", 0.31)
+    os.kill(slow._child.pid, signal.SIGSTOP)
+    slow.ask("small")               # stops the process, and starts another one
+    monkeypatch.setattr(source_http, "TRACE_WAIT", 20)
+    assert slow.ask("large") == "TRACE_LIMIT" and slow.ask("small") == "ok"
+
+
+@pytest.mark.parametrize("between", [False, True])
+def test_a_late_error_reaches_the_project_it_is_about(slow, monkeypatch, between):
+    slow._command = [sys.executable, "-c", SLOW.replace("< 8", "< 0")]
+    monkeypatch.setattr(source_http, "TRACE_WAIT", 0.5)
+    assert slow.ask("failed") == "TRACE_NOT_READY"
+    monkeypatch.setattr(source_http, "TRACE_WAIT", 20)
+    if between:
+        assert slow.ask("small") == "ok"
+    began = time.monotonic()
+    assert slow.ask("failed") == "TRACE_LIMIT"
+    # That was the first answer, and the work did not start again for it.
+    assert time.monotonic() - began < (1 if between else 2)
+    assert slow({"repository": "small"})["result"]["starts"] == {"failed": 1}
+
+
+def test_an_old_failure_and_one_about_a_question_are_not_kept(monkeypatch):
+    kept, limit = source_http.Failures(), source_http._error("TRACE_LIMIT", source_http.source_trace)
+    kept.add("a", limit)
+    assert kept.take("b") is None and kept.take("a") is limit and kept.take("a") is None
+    kept.add("a", source_http._error("COMMIT_UNAVAILABLE", source_http.source_trace))
+    assert kept.take("a") is None
+    monkeypatch.setattr(source_http.Failures, "KEPT", 0)
+    kept.add("a", limit)
+    assert kept.take("a") is None
+
+
+def test_too_much_code_to_trace_names_directories_here_too(projects, monkeypatch):
+    monkeypatch.setattr(source_http.source_trace, "MAX_BYTES", 100)
+    error = source_http.search(projects[0], TRACE, source_http.source_mcp.TRACE)["error"]
+    assert error["code"] == "TRACE_LIMIT" and "Set path to the directory that matters" in error["message"], error
 
 
 def test_a_slow_start_of_a_trace_says_to_ask_again(projects, monkeypatch):

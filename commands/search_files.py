@@ -20,7 +20,7 @@ from commands.search_index import Problem, require
 DOCUMENTS = "documents"
 # No repository can have this name.
 DOCUMENTS_NAME = "documents/"
-LIMITS = source_git.Limits(entries=200_000, tree=64 << 20, bytes=512 << 20)
+LIMITS = source_git.Limits(entries=1_000_000, tree=512 << 20, bytes=1 << 40)
 SECONDS = 120
 MAX_FILE = source_git.MAX_BLOB
 PART = 16 << 20
@@ -162,18 +162,18 @@ class Documents:
             yield path, self._bytes(path)
 
 
-def found(projects=None, documents=None):
+def found(projects=None, documents=None, only=None):
     """The repositories and the documents folder as they are now, and the checkouts that cannot be read.
 
-    The second one is None if the projects folder itself cannot be read.
+    `only` is the name of the one source to look at. The second one is None if the projects folder itself cannot be read.
     """
     sources, skipped = [], []
-    if projects is not None:
-        reply = source_http.list_repositories(projects)
+    if projects is not None and only != DOCUMENTS_NAME:
+        reply = source_http.list_repositories(projects, only)
         sources += [Repository(Path(projects) / row["repository"], row["repository"], row["commit"], row["branch"])
                     for row in reply["repositories"]]
         skipped = None if reply["status"] == "error" else reply["skipped"]
-    if documents is not None and Path(documents).is_dir():
+    if documents is not None and only in (None, DOCUMENTS_NAME) and Path(documents).is_dir():
         folder = Documents(documents)
         if not folder.empty():
             sources.append(folder)
