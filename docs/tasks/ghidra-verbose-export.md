@@ -222,8 +222,10 @@ give away. It can't prove that the rest of the C is right.
 Before that, the export tries to get C by itself:
 
 - It raises Ghidra's limit for unreadable bytes, which otherwise costs the
-  C of a big function because of one wrong turn. Ghidra before 12.1 has
+  C of a big function because of one wrong turn. Ghidra 12.0 has
   no setting for it.
+- If Ghidra gives up because the function or its C is too large, it asks once
+  more with higher limits (`larger_limits`).
 - If the C leaves out most of the function as code that never runs, it asks
   once more for all of the code (`keep_unreachable`). The C can then have
   parts such as `if (true) { return 0; }`.
@@ -623,9 +625,10 @@ into the export. It needs neither the program nor the server:
 - `--function-timeout` is the new limit for each of them. If an item ran out of time, the
   printed command has five times the longest limit that a listed item had, up to a day. If one ran out of
   memory, it also has twice the `--heap-mb`. `--cores` works as in any export.
-- Ghidra gives up on a function with more than 100,000 instructions. For the functions
-  in `decompile_errors` this limit is raised to 10,000,000, and the one on the
-  size of the result from 50 MiB to 1 GiB. Such a function can take very long.
+- Ghidra gives up on a function with more than 100,000 instructions. When a function
+  meets that limit, the export raises it to 10,000,000, and the one on the
+  size of the result from 50 MiB to 1 GiB. For the functions in `decompile_errors`,
+  `--fill-gaps` does this from the start. Such a function can take very long.
 - All other records stay as they are, byte for byte. The files in `derived/`
   and the manifest are made again. The manifest's last entry in `runs` has
   `gaps`: how many `items` it tried, how many it `filled`, how many

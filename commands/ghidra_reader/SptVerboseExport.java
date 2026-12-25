@@ -226,7 +226,7 @@ public class SptVerboseExport extends HeadlessScript {
     volatile long runTimedOut;
     volatile long runErrors;
     volatile long runWritten;
-    // Ghidra has this option since 12.1.
+    // Ghidra 12.2 has this option, and 12.0 does not.
     static final Method MAX_BAD_DATA = maxBadData();
     // A second copy of the program, in which types can go away. Nobody saves it.
     Program copy;
@@ -1340,6 +1340,19 @@ public class SptVerboseExport extends HeadlessScript {
             if (result.isTimedOut()) {
                 throw new TimedOut();
             }
+            List<Object> tried = new ArrayList<>();
+            Second second = null;
+            if (result.getDecompiledFunction() == null && !stage.lane.forLarge && tooLarge(result.getErrorMessage())) {
+                // Not from the start: a result of a gigabyte also needs Java's memory, and hardly any function has one.
+                tried.add("larger_limits");
+                decompiler = stage.lane.decompiler(true);
+                left = functionMs - (System.currentTimeMillis() - stage.lane.started);
+                result = decompiler.decompileFunction(f, (int) Math.max(1, (left + 999) / 1000), monitor);
+                check(monitor);
+                if (result.isTimedOut()) {
+                    throw new TimedOut();
+                }
+            }
             DecompiledFunction c = result.getDecompiledFunction();
             HighFunction high = result.getHighFunction();
             if (c == null && high == null) {
@@ -1357,8 +1370,7 @@ public class SptVerboseExport extends HeadlessScript {
                 }
                 c = result.getDecompiledFunction();
             }
-            List<Object> tried = new ArrayList<>();
-            Second second = null;
+            String way = c != null && !tried.isEmpty() ? "larger_limits" : null;
             if (c == null) {
                 second = withoutTypes(f, stage, monitor, tried);
             } else if (high != null && c.getC().contains("WARNING: Removing unreachable block")) {
@@ -1367,10 +1379,11 @@ public class SptVerboseExport extends HeadlessScript {
             if (second != null) {
                 c = second.c;
                 high = second.high;
+                way = second.way;
             }
             if (!tried.isEmpty()) {
                 decompiled.put("tried", tried);
-                decompiled.put("way", second == null ? null : second.way);
+                decompiled.put("way", way);
             }
             check(monitor);
             stage.name = "memory";
@@ -1422,6 +1435,12 @@ public class SptVerboseExport extends HeadlessScript {
         } finally {
             decompiler.dispose();
         }
+    }
+
+    /** Whether Ghidra gave up at one of the limits that a decompiler for large functions raises. */
+    static boolean tooLarge(String message) {
+        return message != null && (message.contains("Response buffer size exceeded")
+                || message.contains("maximum allowable instructions"));
     }
 
     /** How many instructions have a part in the C. */
