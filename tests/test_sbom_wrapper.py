@@ -86,7 +86,7 @@ def test_a_link_to_a_folder_is_read(sbom, tmp_path):
 
 def test_a_stopped_run_is_an_error(sbom):
     proc, job, _ = sbom(FAKE_STOP="1")
-    assert proc.returncode == 20 and "stopped unexpectedly" in job["reason"]
+    assert proc.returncode == 20 and "was stopped" in job["reason"]
     assert not list(sbom.out.glob("sbom/*"))
 
 

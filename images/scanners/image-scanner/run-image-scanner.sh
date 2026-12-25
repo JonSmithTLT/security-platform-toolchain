@@ -10,6 +10,7 @@
 
 set -euo pipefail
 source /usr/local/lib/spt/logging.sh
+spt_stoppable "$@"
 
 : "${IMAGE_SCAN_TARGET:=/workspace}"
 : "${ARTIFACTS_DIR:=/artifacts}"
@@ -69,8 +70,9 @@ not_scanned() {
 on_exit() {
     local rc=$?
     trap - EXIT
+    trap "" HUP INT TERM
     if (( rc != EXIT_CLEAN && rc != EXIT_FINDINGS && rc != EXIT_NOT_SCANNED )); then
-        not_scanned "the wrapper stopped unexpectedly with exit code ${rc} (see logs/image-scanner.log)"
+        not_scanned "the wrapper ${SPT_ENDED} with exit code ${rc} (see logs/image-scanner.log)"
     fi
     exit "${rc}"
 }
