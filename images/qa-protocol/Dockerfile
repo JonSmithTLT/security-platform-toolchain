@@ -9,7 +9,7 @@
 FROM scratch AS site-repos
 
 # Application files, with modes normalized once (minimal Rocky 8.10 omits findutils).
-FROM docker.io/library/rockylinux:8.10@sha256:d4eb7e54a7d6ca9b6409975c94fea6f03b351f9da7806808601f548b2a881d5b AS app
+FROM docker.io/library/rockylinux:8.10@sha256:bb506c7fb739275cb4af329f8ff21c558af43b4398bf1bb3d93ae417dac92732 AS app
 COPY common/emit-artifact-manifest.py /opt/spt/common/
 COPY commands/qa_protocol.py commands/qa_protocol_findings.py commands/qa_protocol_record.py commands/qa_tools.py /opt/spt/commands/
 COPY commands/qa_protocol_handshake.py commands/qa_protocol_hangs.py commands/qa_protocol_memory.py commands/qa_protocol_replay.py commands/qa_protocol_state.py /opt/spt/commands/
@@ -19,7 +19,7 @@ COPY commands/file_jobs/workers/result-normalizers.py /opt/spt/commands/file_job
 COPY examples/qa/protocol/ /opt/spt/examples/qa/protocol/
 RUN /usr/libexec/platform-python -c 'import os, pathlib, stat; r = pathlib.Path("/opt/spt"); os.chmod(r, 0o755); [os.chmod(p, 0o755 if (p.is_dir() or (p.is_file() and (os.lstat(p).st_mode & stat.S_IXUSR))) else 0o644) for p in r.rglob("*") if not p.is_symlink()]'
 
-FROM docker.io/library/rockylinux:8.10@sha256:d4eb7e54a7d6ca9b6409975c94fea6f03b351f9da7806808601f548b2a881d5b
+FROM docker.io/library/rockylinux:8.10@sha256:bb506c7fb739275cb4af329f8ff21c558af43b4398bf1bb3d93ae417dac92732
 
 LABEL org.opencontainers.image.description="SPT Rocky Linux 8.10 QA protocol image (Boofuzz, Scapy)"
 
