@@ -425,7 +425,8 @@ error says that. Allow about twice as much as `--heap-mb`. What is kept
 depends on the part:
 
 - **During the analysis:** nothing. `--resume` analyzes again, so give it a
-  higher `--heap-mb` right away. A 30 MB compiler ran out of 5000 MiB after 33 minutes.
+  higher `--heap-mb` right away. A 30 MB compiler with 47,000 functions ran out
+  of 8043 MiB after 25 minutes.
 - **During the export:** the analysis, and the records up to the last
   checkpoint. `--resume` goes on from there.
 
