@@ -215,7 +215,7 @@ class GhidraScreen(Live):
         self.leave()
         if error["code"] == "ALREADY_COMPLETE":
             # Not _manifest(): an export of another Ghidra version is complete too.
-            listed, missing, short, steps, read = None, 0, False, (), False
+            listed, missing, short, steps, read, kept = None, 0, False, (), False, None
             with contextlib.suppress(OSError, ValueError, KeyError, TypeError, AttributeError):
                 kept = json.loads((Path(self.args.output) / "manifest.json").read_bytes())
                 missing, listed = len(gaps.listed(kept)), kept.get("untrusted_c")
@@ -236,7 +236,7 @@ class GhidraScreen(Live):
                 note("warn", f"Missing: {step}, because that step failed.")
             if poor:
                 note("warn", f"The C of {many(poor, 'function')} is blank or leaves out most of the code. untrusted_c in manifest.json names them.")
-            if known and not read:
+            if not read and (known or not isinstance(kept, dict)):
                 note("warn", "manifest.json is damaged, so it is not known what else is missing.")
             if not known:
                 note("warn", "It is not known whether the C of all functions can be used. Some of it can be blank or leave out code.")

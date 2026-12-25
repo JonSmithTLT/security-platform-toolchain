@@ -235,6 +235,34 @@ def test_no_finding_is_only_counted(result):
     assert "5 INPUTS DID NOT RUN" in shown and re.search(r"! Could not be run +5 times\n +Exec format error", shown)
 
 
+def test_a_replay_that_broke_off_is_no_success(result, tmp_path, monkeypatch, capsys):
+    counts = {"case_count": 3, "reproduced_count": 0, "timeout_count": 0, "environment_error_count": 0, "not_reproduced_count": 3}
+    broken = {"status": "error", "exit_code": 1, "message": "[Errno 28] No space left on device"}
+    shown = plain(result("# Replay Summary\n", replay=counts, **broken))
+    assert "NO RESULT" in shown and "No space left" in shown and "NO INPUT CRASHED" not in shown
+    shown = plain(result("# Replay Summary\n", [SIGNAL], replay=counts | {"reproduced_count": 1, "not_reproduced_count": 2}, **broken))
+    assert "1 OF 3 INPUTS CRASHED" in shown and "No space left" in shown
+    # The step itself, when no one said that the last input had run.
+    for ended, mark in ((True, "✓"), (False, "✗")):
+        progress = qa_result.ReplayProgress()
+        progress.replaying("app", 3, 2)
+        progress.replayed(1.0, 2, 3, 0, 0, "third")
+        if ended:
+            progress.replay_ended(3, 3)
+        progress.close()
+        result_screen.SCREEN.finish()
+        assert f"{mark} Run the inputs" in plain(capsys.readouterr().err)
+
+
+@pytest.mark.parametrize("kind, campaign", [("Fuzz", CAMPAIGN | {"crash_count": 0}), ("Protocol Fuzzing", {"test_case_count": 12})])
+def test_a_campaign_that_was_stopped_early_is_not_green(result, monkeypatch, kind, campaign):
+    bands = []
+    monkeypatch.setattr(qa_result, "band", lambda role, *_: bands.append(role))
+    for line in ("- **Stopped early:** by Ctrl+C or a stop signal, after 12 of 600 s", "- Stopped by Ctrl+C or a stop signal, after 0:12"):
+        result(f"# {kind} Summary\n\n- Target: app\n{line}\n", campaign=campaign, cancelled=True)
+    assert bands == ["warn", "good"]
+
+
 def test_an_error_does_not_hide_what_was_found_before(result):
     shown = plain(result("", [SIGNAL], status="error", exit_code=1, message="it broke"))
     assert "ENDED WITH AN ERROR" in shown and "it broke" in shown and "Bad access" in shown and "NO RESULT" not in shown

@@ -59,6 +59,7 @@ class ReplayProgress(Live, qa_tools.Progress):
     def __init__(self) -> None:
         qa_tools.Progress.__init__(self)
         Live.__init__(self, "Crash Replay")
+        self.done = False
 
     def replaying(self, target: str, total: int, limit: float) -> None:
         self.about = f"{target}  {sign('dot')}  {many(total, 'input')}, each for at most {took(limit)}"
@@ -78,6 +79,7 @@ class ReplayProgress(Live, qa_tools.Progress):
 
     def replay_ended(self, done: int, total: int) -> None:
         with self.lock:
+            self.done = True
             self.progress.text = f"{done:,} of {total:,} inputs" if done < total else many(total, "input")
 
     def start_screen(self) -> None:
@@ -98,7 +100,7 @@ class ReplayProgress(Live, qa_tools.Progress):
     def close(self, good: bool = True) -> None:
         if qa_tools.dashboard is self:
             qa_tools.dashboard = None
-            Live.close(self, good)
+            Live.close(self, good and self.done)
             self.leave()
 
 
@@ -201,8 +203,9 @@ def shares(parts: Sequence[tuple[int, str, str]]) -> None:
     out()
 
 
-def outcome(report: dict[str, Any], kind: str, findings: list[dict[str, Any]], rows: list[Problem], runs: int | None = None) -> None:
-    """The band with what came out. runs are those of this job alone, where the summary says them."""
+def outcome(report: dict[str, Any], kind: str, findings: list[dict[str, Any]], rows: list[Problem], runs: int | None = None, early: bool = False) -> None:
+    """The band with what came out. runs are those of this job alone, where the summary says them. early: a campaign was
+    stopped before its time was over."""
     def said(role: str, text: str, beside: str = "") -> None:
         band(role, text, beside)
         if len(text) + len(beside) + 4 > width() - 4 and beside:  # the band has no room for it
@@ -213,7 +216,11 @@ def outcome(report: dict[str, Any], kind: str, findings: list[dict[str, Any]], r
     after = f"after {took(seconds)}" if seconds >= 1 else "in less than a second"
     replay, campaign, stopped = report.get("replay") or {}, report.get("campaign") or {}, bool(report.get("cancelled"))
     different = len([row for row in rows if row.known])
-    if kind == "Replay Summary" and replay.get("case_count"):
+    # An error after the inputs had run, such as a full disk. With 2, some inputs did not run, which the counts say.
+    broke = report["status"] == "error" and report["exit_code"] == 1
+    code = f"{report['error_code']}: " if report.get("error_code") else ""
+    why = qa_tools.shown_text(f"{code}{report.get('message', '')}")
+    if kind == "Replay Summary" and replay.get("case_count") and (replay["reproduced_count"] or not broke):
         crashed, total, late = replay["reproduced_count"], replay["case_count"], replay["timeout_count"]
         failed = replay["environment_error_count"] - late
         if crashed:
@@ -230,14 +237,16 @@ def outcome(report: dict[str, Any], kind: str, findings: list[dict[str, Any]], r
         if replay["not_reproduced_count"]:
             note("dim", "An input that did not crash this time is no proof that its bug is fixed.")
             out()
+        if broke:
+            note("bad", why)
+            out()
     elif report["status"] == "error":
         # What was found before the error counts too.
         said("warn" if stopped else "bad", "STOPPED" if stopped else "ENDED WITH AN ERROR" if findings else "NO RESULT", after)
-        code = f"{report['error_code']}: " if report.get("error_code") else ""
         if stopped and kind == "Replay Summary":
             note("warn", "It was stopped before an input had run to its end.")
         else:
-            note("warn" if stopped else "bad", qa_tools.shown_text(f"{code}{report.get('message', '')}"))
+            note("warn" if stopped else "bad", why)
         out()
     elif kind == "Fuzz Summary":
         crashes, hangs = campaign["crash_count"], campaign["hang_count"]
@@ -251,7 +260,7 @@ def outcome(report: dict[str, Any], kind: str, findings: list[dict[str, Any]], r
         elif hangs:
             said("warn", f"{many(hangs, 'INPUT', 'INPUTS')} DID NOT FINISH", ran)
         else:
-            said("good" if runs and not rows else "warn", "NOTHING RAN" if not runs
+            said("good" if runs and not rows and not early else "warn", "NOTHING RAN" if not runs
                  else f"NO CRASH, BUT {many(len(rows), 'PROBLEM', 'PROBLEMS')}" if rows else "NO CRASH FOUND", ran)
     elif kind == "Crash Triage":
         again = "reproduced" if report["triage"]["reproduction"]["status"] == "reproduced" else ""
@@ -270,7 +279,7 @@ def outcome(report: dict[str, Any], kind: str, findings: list[dict[str, Any]], r
         elif findings:
             said("bad", many(len(findings), "FINDING", "FINDINGS"), ran)
         else:
-            said("good" if count else "warn", "NO FAILURE FOUND" if count else "NO CASE RAN", ran)
+            said("good" if count and not early else "warn", "NO FAILURE FOUND" if count else "NO CASE RAN", ran)
     elif kind == "Protocol Replay Summary":
         verdicts = replay["verdicts"]
         came, total = verdicts.get("reproduced", 0) + verdicts.get("flaky", 0), sum(verdicts.values())
@@ -367,7 +376,8 @@ def show(report: dict[str, Any], summary: Path, log: str, *, on_host: bool = Fal
     findings = json.loads((results / "tool-result.json").read_text(encoding="utf-8")).get("findings") or []
     parts, rows = sections(text), problems(findings)
     runs = re.search(r"^- Executions: ([\d,]+)", text, re.MULTILINE)
-    outcome(report, parts[0][0] if parts else "", findings, rows, int(runs[1].replace(",", "")) if runs else None)
+    outcome(report, parts[0][0] if parts else "", findings, rows, int(runs[1].replace(",", "")) if runs else None,
+            "\n- **Stopped early:**" in text)
     show_problems(rows)
     shown = [line for _, lines in parts[1:] for line in lines if line.startswith(SAID_OF_BUGS)]
     for line in shown:
