@@ -63,9 +63,12 @@ def _unsigned(item) -> None:
             _unsigned(one)
     elif isinstance(item, dict):
         if item.get("kind") == "global" or (item.get("base") or {}).get("kind") == "global" or "values" in item:
-            for key in ("offset", "anchor"):
-                if item.get(key, 0) < 0:
-                    item[key] += 1 << 64
+            # Both count from the same end: before a list at the start of memory, only the offset is negative.
+            if item.get("anchor", item.get("offset", 0)) < 0:
+                item.update({key: item[key] + (1 << 64) for key in ("offset", "anchor") if key in item})
+            walk = item.get("next")
+            if walk and walk["at"] < 0:
+                walk["at"] += 1 << 64
         for one in item.values():
             _unsigned(one)
 

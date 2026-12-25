@@ -530,24 +530,37 @@ def test_a_read_that_the_decompiled_code_leaves_out():
     assert {(row["access_kind"], row["method"]) for row in rows} == {("write", "direct"), ("read", "reference")}
 
 
-def test_a_kernel_in_the_upper_half_has_its_globals():
-    start = 0xffffffff81003060
-    signed = start - (1 << 64)
-    place = {"offset": signed, "anchor": signed, "steps": [], "loop": False}
-    records = [
-        {"format": "spt.ghidra-verbose/1-draft", "kind": "global", "id": f"global:{start:x}", "name": "counter",
-         "status": "complete", "address": f"{start:x}", "label": "counter", "length": 8, "typed": True, "length_from": "data", "inside": None,
-         "fields_left_out": None, "long_arrays": [], "structs": [], "data_type": {"name": "long", "path": "/long", "size": 8},
-         "block": {"name": ".bss", "initialized": False, "write": True, "execute": False}, "leaf_count": 1},
-        {"format": "spt.ghidra-verbose/1-draft", "kind": "global_fields", "id": f"global_fields:{start:x}+0-8", "name": "counter",
-         "status": "complete", "global": f"global:{start:x}", "address": f"{start:x}", "references": [],
-         "rows": [{"key": f"{start:x}+0x0/8", "offset": 0, "length": 8, "bit_offset": None, "bit_size": None,
-                   "views": [{"path": "", "type": "/long", "type_class": "s64"}]}]},
-        {"kind": "function", "id": "function:ffffffff81001050", "name": "bump", "status": "complete", "callers": [],
-         "thunk_final_target": None, "memory": {"status": "complete", "unknown_bases": 0, "addresses": [], "accesses": [
-             {"instruction": "ffffffff81001057", "base": {"kind": "global"}, "width": 8, "kind": "write", "certain": True,
-              "others": False, **place}]}},
-    ]
-    blocks = [{"start": "ffffffff81003000", "end": "ffffffff81003fff", "execute": False, "loaded": True}]
-    row, = join(records, blocks=blocks)
-    assert (row["global_name"], row["address"], row["access_kind"], row["possible"]) == ("counter", f"{start:x}", "write", False)
+def _at(address, name, points_to=0):
+    """A pointer in the program, as two records."""
+    row = {"key": f"{address:016x}+0x0/8", "offset": 0, "length": 8, "bit_offset": None, "bit_size": None,
+           "views": [{"path": "", "type": "/void *", "type_class": "pointer",
+                      **({"value": {"address": f"{points_to:016x}"}} if points_to else {})}]}
+    return [{"kind": "global", "id": f"global:{address:016x}", "name": name, "status": "complete", "address": f"{address:016x}",
+             "label": name, "length": 8, "typed": True, "length_from": "data", "inside": None, "fields_left_out": None,
+             "long_arrays": [], "structs": []},
+            {"kind": "global_fields", "id": f"global_fields:{address:016x}+0-8", "name": name, "status": "complete",
+             "address": f"{address:016x}", "references": [], "rows": [row]}]
+
+
+@pytest.mark.parametrize("start", [0, 0xffffffff80000000])
+def test_a_kernel_in_the_upper_half_has_its_globals(start):
+    first, second = start + 0x3000, start + 0x3100
+    # Java writes the address as a signed number.
+    signed = first - (1 << 64) if start else first
+    place = {"offset": signed, "anchor": signed, "steps": [], "loop": False, "width": 8, "kind": "write", "certain": True,
+             "others": False}
+    walk = {"next": {"at": signed, "links": [[0, 0]]}}
+    functions = [{"kind": "function", "id": f"function:{start + number:016x}", "name": name, "status": "complete", "callers": [],
+                  "thunk_final_target": None, "memory": {"status": "complete", "unknown_bases": 0, "addresses": [], "accesses": [
+                      {"instruction": f"{start + number:016x}", "base": {"kind": "global", **more}, **place}]}}
+                 for number, name, more in ((0x1000, "one", {}), (0x1100, "all", walk))]
+    blocks = [{"start": f"{start + 0x3000:016x}", "end": f"{start + 0x3fff:016x}", "execute": False, "loaded": True}]
+    rows = join(_at(first, "first", second) + _at(second, "second") + functions, blocks=blocks)
+    assert {(row["function_name"], row["global_name"], row["possible"]) for row in rows if row["function"]} == {
+        ("one", "first", False), ("all", "first", True), ("all", "second", True)}
+
+
+def test_an_offset_before_a_list_at_the_start_of_memory_stays_negative():
+    item = {"base": {"kind": "global"}, "offset": -8, "anchor": 16}
+    global_access._unsigned([item])
+    assert item == {"base": {"kind": "global"}, "offset": -8, "anchor": 16}
