@@ -59,7 +59,8 @@ def number(address: str) -> int | None:
 def _unsigned(item, low: int, high: int) -> None:
     """Make the signed addresses of globals in a function's memory the ones that the globals have.
 
-    What is negative and not between low and high is a distance, such as the start of an index before the first element. The offset can be an address beside an anchor that is only the first value of an index.
+    What is negative and not between low and high is a distance, such as the start of an index before the first element.
+    The offset can be an address beside an anchor that is only the first value of an index.
     """
     def fixed(value: int) -> int:
         return value + (1 << 64) if value < 0 and low <= value + (1 << 64) <= high else value
