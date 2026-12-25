@@ -11,7 +11,7 @@
 # repository files of the base. They are mounted only while dnf runs, so they never become part of the image.
 FROM scratch AS site-repos
 
-FROM docker.io/library/rockylinux:8.10@sha256:d4eb7e54a7d6ca9b6409975c94fea6f03b351f9da7806808601f548b2a881d5b AS runtime
+FROM docker.io/library/rockylinux:8.10@sha256:bb506c7fb739275cb4af329f8ff21c558af43b4398bf1bb3d93ae417dac92732 AS runtime
 
 # The pinned base carries the packages of its release. Upgrade them first, in this layer, so that the image gets
 # Rocky's current fixes and frontend-browser-rpms.txt lists what is really installed.
@@ -86,7 +86,7 @@ FROM runtime AS browsers
 
 # SHA-256 of the sorted checksum list of all browser files. Playwright checks no checksum itself. After a change of
 # version the build stops and prints the new value.
-ARG BROWSERS_SHA256=aeca30c8807a624766510e0f7769ad6667fdb02ad4dc6dc0af2c9ed00c268b88
+ARG BROWSERS_SHA256=fbf938ba472cb3ca617cd761a4dfcc01606a04e6f903c10515fe1231658f86df
 
 # conda-forge builds these for glibc 2.17 and later.
 ARG LIBSTDCXX=libstdcxx-14.4.0-h934c35e_8

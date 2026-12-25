@@ -55,8 +55,6 @@ docker run --rm --init --network none --user "$(id -u):$(id -g)" -e HOME=/tmp \
 A good run has these lines:
 
 ```text
-added 696 packages
-...
 Tests  2 passed (2)
 ...
 dist/index.html
