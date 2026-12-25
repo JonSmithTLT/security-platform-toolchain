@@ -136,7 +136,7 @@ echo "PASS findings: requests 2.31.0 is in the matches, with a fix"
 
 count=$(jq .finding_count "$work/out/findings/job-report.json")
 mkdir "$work/out/screen"
-see screen 10 'VULNERABILITY SCAN' 'Read and compare the packages 1 package' "$count KNOWN VULNERABILIT" 'Fix now' \
+see screen 10 'IMAGE SCANNER' 'Read and compare the packages 1 package' "$count KNOWN VULNERABILIT" 'Fix now' \
     'Update requests 2.31.0 to 2.' -- \
     -v "$findings:/workspace:ro" -v "$db:/grype-db:ro" -v "$work/out/screen:/artifacts" "$image" run-image-scanner
 

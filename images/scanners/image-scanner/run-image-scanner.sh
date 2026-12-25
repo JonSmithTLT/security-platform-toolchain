@@ -79,7 +79,11 @@ on_exit() {
 }
 trap on_exit EXIT
 
-mkdir -p "${RAW_DIR}" "${ARTIFACTS_DIR}/logs"
+if ! mkdir -p "${RAW_DIR}" "${ARTIFACTS_DIR}/logs"; then
+    trap - EXIT
+    log_error "Cannot write to ARTIFACTS_DIR=${ARTIFACTS_DIR}"
+    exit "${EXIT_NOT_SCANNED}"
+fi
 # Never leave results from an earlier run in place.
 rm -f -- "${RAW_OUT}" "${DB_STATUS_OUT}" "${RESULT}" "${LOG_FILE}" "${ARTIFACTS_DIR}/job-report.json"
 : > "${LOG_FILE}"
@@ -97,6 +101,7 @@ MAX_DAYS=$(( 10#${IMAGE_SCAN_DB_MAX_AGE_DAYS} ))
 
 log_info "Running Grype"
 log_about "Grype, offline"
+log_plan "Check the vulnerability data" "Read and compare the packages"
 log_step "Check the vulnerability data"
 log_info "  Target : ${IMAGE_SCAN_TARGET}"
 log_info "  Offline: GRYPE_DB_AUTO_UPDATE=${GRYPE_DB_AUTO_UPDATE}, GRYPE_CHECK_FOR_APP_UPDATE=${GRYPE_CHECK_FOR_APP_UPDATE}"
@@ -296,6 +301,7 @@ if ! SEVERITIES=$(jq -e '
     not_scanned "grype wrote an unreadable report: its matches have no readable severity (see logs/image-scanner.log)"
 fi
 
+log_tool_said "${LOG_FILE}"
 jq -n --arg target "${IMAGE_SCAN_TARGET}" --argjson count "${FINDING_COUNT}" \
     --argjson severities "${SEVERITIES}" --argjson database "${DATABASE}" \
     '$severities.by_severity as $s

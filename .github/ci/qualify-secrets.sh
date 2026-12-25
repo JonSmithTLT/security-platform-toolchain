@@ -205,7 +205,7 @@ jq -e '
 echo "PASS findings: the raw report lists the token in the folder and the key in the history"
 
 mkdir "$work/out/screen"
-see screen 10 'SECRET SCAN' 'Search the git history 2 commits' '1 POSSIBLE SECRET IN YOUR FILES 1 more in older commits' \
+see screen 10 'SECRET SCANNER' 'Search the git history 2 commits' '1 POSSIBLE SECRET IN YOUR FILES more in older commits, in 1 file' \
     'GitHub token notes/token.txt:1' 'Private key config/deploy.key in 1 commit' "Results $work/out/screen" -- \
     -v "$findings:/workspace:ro" -v "$work/out/screen:/artifacts" "$image" run-secrets
 

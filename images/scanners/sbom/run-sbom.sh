@@ -68,7 +68,11 @@ on_exit() {
 }
 trap on_exit EXIT
 
-mkdir -p "${SBOM_DIR}" "${RAW_DIR}" "${ARTIFACTS_DIR}/logs"
+if ! mkdir -p "${SBOM_DIR}" "${RAW_DIR}" "${ARTIFACTS_DIR}/logs"; then
+    trap - EXIT
+    log_error "Cannot write to ARTIFACTS_DIR=${ARTIFACTS_DIR}"
+    exit 20
+fi
 # Never leave a list from an earlier run in place, in any format.
 rm -f -- "${SBOM_DIR}"/sbom.* "${RAW_DIR}"/sbom.* "${RESULT}" "${LOG_FILE}" "${ARTIFACTS_DIR}/job-report.json"
 
@@ -112,6 +116,7 @@ syft "${TARGET_REPO}" --output "${SBOM_FORMAT}=${SBOM_FILE}" -v 2>&1 | tee "${LO
 SYFT_RC=${PIPESTATUS[0]}
 log_watch_stop
 log_step_note ""
+log_tool_said "${LOG_FILE}"
 set -e
 if (( SYFT_RC != 0 )); then
     not_scanned "syft failed with exit code ${SYFT_RC} (see logs/sbom.log)"

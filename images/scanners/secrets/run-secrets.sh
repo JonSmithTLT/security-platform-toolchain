@@ -275,6 +275,13 @@ count_commits() {
     [[ -z "${SPT_STEPS:-}" ]] || COMMITS=$(cd "${TARGET}" && "${GIT_ENV[@]}" git rev-list --all --no-merges --count 2> /dev/null) || COMMITS=""
 }
 
+plan_steps() {
+    local steps=("Search the files")
+    (( ${#COPIED[@]} == 0 )) || steps+=("Search files named like archives")
+    [[ ! -e "${TARGET}/.git" ]] || steps+=("Search the git history")
+    log_plan "${steps[@]}"
+}
+
 # Run one gitleaks mode from inside the target, so reported paths are relative.
 # Sets MODE_COUNT on success; records a reason and returns 1 otherwise.
 run_gitleaks() {
@@ -382,7 +389,7 @@ if (( ${#REASONS[@]} == 0 )) && [[ -n "${STATE[gitleaks]:-}" ]]; then
         if ! check_archive_names || ! stopping_members > "${WORK}/stopping.txt"; then
             not_scanned "cannot check the files that are named like archives (needs room in ${WORK} for a copy of them)"
             STATE[gitleaks]=error
-        elif report_archives; run_gitleaks dir "${WORK}/dir.json"; then
+        elif report_archives; plan_steps; run_gitleaks dir "${WORK}/dir.json"; then
             DIR_STATE=ran
             DIR_COUNT=${MODE_COUNT}
             DIR_BYTES=${MODE_BYTES}

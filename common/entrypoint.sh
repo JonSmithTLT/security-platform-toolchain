@@ -36,7 +36,7 @@ fi
 mkdir -p "${ARTIFACTS_DIR}"
 
 # For the log of a job. A person in a terminal gave these values, and wants to see the tool.
-if [[ ! -t 1 || ! -t 2 || "${LOG_LEVEL}" == debug ]]; then
+if [[ ! -t 1 || ! -t 2 || "${LOG_LEVEL,,}" == debug ]]; then
     log_info "=== security-platform-toolchain entrypoint ==="
     log_info "JOB_ID        : ${JOB_ID}"
     log_info "ARTIFACTS_DIR : ${ARTIFACTS_DIR}"

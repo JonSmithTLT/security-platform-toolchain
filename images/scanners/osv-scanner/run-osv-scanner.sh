@@ -264,7 +264,8 @@ list_ecosystems() {
         | sed 's#.*/##' | sort
 }
 
-log_step "Check the vulnerability data"
+    log_plan "Check the vulnerability data" "Read and compare the lockfiles"
+    log_step "Check the vulnerability data"
 if [[ ! -e "${DB_DIR}" ]]; then
     not_scanned "no OSV database at ${DB_DIR}: mount one read-only (see data-bundles/README.md)"
 elif [[ ! -d "${DB_DIR}" ]]; then

@@ -61,6 +61,12 @@ def size(stream=None):
     return shutil.get_terminal_size()
 
 
+def size_known(stream=None):
+    with contextlib.suppress(OSError, ValueError):
+        return os.get_terminal_size((stream or sys.stdout).fileno()).columns > 0
+    return False
+
+
 def width(stream=None):
     # The last column stays empty, because some terminals wrap there.
     return min(size(stream).columns - 1, WIDEST)
@@ -77,6 +83,21 @@ def cut(text, room, stream=None):
     """One line of text, without control codes, that fits."""
     text = "".join(character for character in CODES.sub("", text) if character.isprintable())
     return text if len(text) <= room else text[:max(room - 1, 0)] + sign("more", stream)
+
+
+@contextlib.contextmanager
+def window(name, stream=None):
+    """Name the window or tab of the terminal, such as "Image Scanner", and give back its own name at the end."""
+    # A terminal without a size has no window: it is `docker run -t` into a file.
+    named = styled(stream) and rich(stream) and size_known(stream)
+    if named:
+        print(f"\x1b[22;2t\x1b]2;SPT {sign('dot', stream)} {cut(name, 60, stream)}\x07", end="", flush=True, file=stream)
+    try:
+        yield
+    finally:
+        if named:
+            with contextlib.suppress(OSError):
+                print("\x1b[23;2t", end="", flush=True, file=stream)
 
 
 def banner(name, title, text, stream=None):
