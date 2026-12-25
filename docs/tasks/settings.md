@@ -1,7 +1,7 @@
 # Set the limits for your project
 
-**Bottom line:** one file in your project, `spt.toml`, holds how long jobs run
-and how much memory they get. One command writes it with every setting and its
+**Bottom line:** one file in your project, `spt.toml`, holds how long jobs run,
+and how much memory and how many cores they get. One command writes it with every setting and its
 default. You change it once, and the jobs use it.
 
 ## Write the file
@@ -18,6 +18,7 @@ Open `spt.toml` there and remove the `#` in front of a setting to change it:
 ```toml
 [fuzz]
 timeout = "3d"
+cores = "all"
 
 [ghidra-export]
 analysis-timeout = "30d"
@@ -29,6 +30,7 @@ otherwise lists what the file changes:
 
 ```text
   [fuzz] timeout = "3d"
+  [fuzz] cores = "all"
   [ghidra-export] analysis-timeout = "30d"
   [ghidra-export] heap-mb = 16000
 ```
@@ -36,7 +38,7 @@ otherwise lists what the file changes:
 Then start jobs as before. A job says what it took from the file:
 
 ```text
-Settings from /workspace/spt.toml: timeout 3d.
+Settings from /workspace/spt.toml: timeout 3d, cores all.
 ```
 
 ## What wins
@@ -52,7 +54,7 @@ does not start if the file has a mistake.
 
 Write `90s`, `15m`, `12h`, `3d` or `1d12h`. A plain number is seconds. For
 fuzzing and code analysis, 0 means no limit, and that is the default. A Ghidra
-export has a limit of 14 days, which you can raise to 365.
+export has none either, unless you set one.
 
 ## What is in the file
 
@@ -65,7 +67,7 @@ export has a limit of 14 days, which you can raise to 365.
 | `[protocol-target]` | `qa_protocol_target.py run` | The folder of `--workspace` |
 | `[fixtures]` | `fixtures --mode minimise` of qa-native | The folder at `/workspace` |
 | `[protocol-replay]` | `qa_protocol_target.py replay` | Only the file of `--settings`. The replay command that a campaign prints names it |
-| `[analysis]` | `--with-analysis` and `analyze-source` of [native-rocky8](../images/native-rocky8.md) | The folder at `/workspace` |
+| `[native]` | A preset and `analyze-source` of [native-rocky8](../images/native-rocky8.md) | The folder at `/workspace` |
 | `[ghidra-export]` | `export-verbose` of the [Ghidra reader](../images/ghidra-reader.md) | Next to the program. For a program on a Ghidra Server, next to the export |
 
 `qa_protocol_target.py` runs on your machine and needs Python 3.11 or later to

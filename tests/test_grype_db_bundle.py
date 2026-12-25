@@ -1,5 +1,6 @@
 """Fetch, import and use a Grype database bundle with a fake listing and a stand-in Grype, offline."""
 
+import fcntl
 import hashlib
 import json
 import os
@@ -285,6 +286,47 @@ def offline(tmp_path, installed):
 
     run.db, run.out = db, tmp_path / "out"
     return run
+
+
+def test_an_import_clears_what_a_stopped_one_left_unless_another_runs(fetch, upstream, offline):
+    upstream()
+    assert fetch().returncode == 0
+    left = offline.db / "tmp-v6-import1"
+    left.mkdir()
+    (left / "vulnerability.db").write_text("half", encoding="utf-8")
+    folder = os.open(offline.db, os.O_RDONLY)
+    fcntl.flock(folder, fcntl.LOCK_EX)
+    proc, calls = offline("import-grype-db", fetch.bundle)
+    assert proc.returncode == 1 and "another import is writing" in proc.stderr
+    assert left.exists() and not [call for call in calls if call.startswith("db import")]
+    os.close(folder)
+    assert offline("import-grype-db", fetch.bundle)[0].returncode == 0
+    assert not left.exists()
+
+
+def test_an_import_that_fails_says_why_and_leaves_nothing(fetch, upstream, offline, tmp_path):
+    upstream()
+    assert fetch().returncode == 0
+    grype = tmp_path / "fake-bin/grype"
+    grype.rename(tmp_path / "grype")
+    grype.write_text(f"""#!/bin/bash
+[[ "$1 $2" == "db import" ]] || exec "{tmp_path}/grype" "$@"
+mkdir "$GRYPE_DB_CACHE_DIR/tmp-v6-import7"
+echo "invalid header" >&2
+exit 1
+""", encoding="utf-8")
+    grype.chmod(0o700)
+    # Twice: the lock ends with the import. Not through offline(), which reads the output until every process has closed it.
+    environment = {"PATH": os.pathsep.join((str(tmp_path / "fake-bin"), str(tmp_path / "runtime"), str(Path(sys.executable).parent), os.defpath)),
+                   "GRYPE_DB_CACHE_DIR": str(offline.db), "FAKE_LOG": str(tmp_path / "calls"), "SPT_LIB": str(tmp_path / "runtime")}
+    for number in range(2):
+        with open(tmp_path / f"output{number}", "w+", encoding="utf-8") as output:
+            code = subprocess.call([str(tmp_path / "runtime/import-grype-db"), str(fetch.bundle)], stdout=subprocess.DEVNULL, stderr=output,
+                                   env=environment, timeout=20)
+            output.seek(0)
+            text = output.read()
+        assert code == 1 and "invalid header" in text and "grype db import failed" in text
+        assert not list(offline.db.glob("tmp-*"))
 
 
 def test_import_then_scan_reports_the_archive_checksum(fetch, upstream, offline, tmp_path):

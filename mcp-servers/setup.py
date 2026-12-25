@@ -241,7 +241,8 @@ def start(home, images, ghidra=False):
                 raise Failure(f"There is no image {image} on this machine. Build it, load it from a bundle, or name the one that "
                               f"you have with {option}.")
         raise Failure("The servers did not start. Docker's message is above. If a port is in use, for example by "
-                      "another person's servers, choose others with --source-port, --search-port or --ghidra-port. If "
+                      "another person's servers, choose others: python3.12 mcp-servers/setup.py --projects FOLDER with "
+                      "--source-port, --search-port or --ghidra-port. The guided setup keeps them after that. If "
                       "a server ended at once, the image can be older than this checkout: build it again.")
 
 

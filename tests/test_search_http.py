@@ -211,7 +211,7 @@ def test_an_import_that_ends_its_process_fails_and_a_deleted_index_is_made_again
         # The running process notices that the index is gone.
         (tmp_path / "exports/poison/manifest.json").unlink()
         for path in tmp_path.glob("index.sqlite*"):
-            path.unlink()
+            path.unlink(missing_ok=True)  # SQLite removes its own two when it closes the index
         wait(lambda: index.exists() and states() == {"station": "done"} and search_index.collections(index))
         assert len(started) == 1 + search_jobs.ATTEMPTS + 1
     finally:

@@ -12,6 +12,12 @@
 # End the campaign after this time (default 0: it runs until you stop it)
 # timeout = "0s"
 
+# CPU cores to fuzz on, with one process on each: a number, all, or half of the machine (default:
+# half). If the container has a CPU limit, half is all that it may use. Never more than fit in
+# memory
+# all, half or a number
+# cores = "half"
+
 # Optional maximum executions cap
 # max-runs = 1000000   # an example: it has no fixed default
 
@@ -135,8 +141,13 @@
 # heartbeat-interval = "5s"
 
 
-# --- Code analysis in native-rocky8: --with-analysis and analyze-source ---
-[analysis]
+# --- Builds and code analysis: native-rocky8 with a preset, and analyze-source ---
+[native]
+
+# How many files to build and check at once (default: for the build the jobs of its preset.
+# Otherwise all cores that this container may use, if its memory allows)
+# all, half or a number
+# cores = "all"   # an example: it has no fixed default
 
 # Stop cppcheck, and clang-tidy, after this time each and keep what it found (default 0: no limit)
 # analysis-timeout = "0s"
@@ -145,13 +156,13 @@
 # --- Exporting a program with Ghidra: export-verbose ---
 [ghidra-export]
 
-# Time limit for Ghidra's analysis, such as 12h or 30d, 10s to 365d (default 14d); at the limit
-# the export goes on with what Ghidra has found
-# analysis-timeout = "14d"
+# Time limit for Ghidra's analysis, such as 12h or 30d, 10s to 365d, or 0 for no limit (default
+# 0); at the limit the export goes on with what Ghidra has found
+# analysis-timeout = "0s"
 
-# Time limit for the export step of this run, such as 12h or 30d, 1m to 365d (default 14d);
-# --resume goes on after it
-# timeout = "14d"
+# Time limit for the export step of this run, such as 12h or 30d, 1m to 365d, or 0 for no limit
+# (default 0); --resume goes on after it
+# timeout = "0s"
 
 # Time limit for one item, such as 90s or 1h, 1s to 1d (default 2m)
 # Parts of a second work too, such as 1.5

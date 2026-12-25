@@ -62,7 +62,7 @@ def _opened(index):
         db.execute("CREATE TABLE IF NOT EXISTS belongs (identity TEXT NOT NULL, generation INTEGER NOT NULL)")
         yield db
     except sqlite3.Error as exc:
-        raise Problem("INDEX_UNAVAILABLE") from exc
+        raise search_index.broken(path, exc, "JOBS_UNAVAILABLE") from exc
     finally:
         if db is not None:
             db.close()
@@ -329,8 +329,9 @@ def _import(index, root, projects, documents, number, type_, source, progress):
 
 def settle(index):
     """Forget the jobs when somebody deleted the index or put back an older copy. They would say that all is done."""
-    with search_index.opened(index, write=True) as db, _opened(index) as jobs_:
+    with search_index.opened(index, write=True) as db:
         identity, generation = db.execute("SELECT identity, generation FROM state").fetchone()
+    with _opened(index) as jobs_:
         before = jobs_.execute("SELECT identity, generation FROM belongs").fetchone()
         if before == (identity, generation):
             return
@@ -397,7 +398,9 @@ def work(index, root, projects=None, documents=None):
                     # The next look finds what is there now.
                     db.execute("DELETE FROM job WHERE id = ?", row[:1])
                     continue
-                note(state="skipped" if exc.code in ("EXPORT_OLDER", *REFUSED) else "failed", error=exc.code, attempts=row[2] + 1)
+                note(state="skipped" if exc.code in ("EXPORT_OLDER", *REFUSED) else "failed", error=exc.code,
+                     # A full disk is not the fault of the export, however long it lasts.
+                     attempts=row[2] + (exc.code != "INDEX_FULL"))
             except Exception as exc:
                 server_state.log("error", f"An import failed: {server_state.failure(exc)}", "failure")
                 note(state="failed", error="IMPORT_FAILED", attempts=row[2] + 1)
