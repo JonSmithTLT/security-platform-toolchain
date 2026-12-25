@@ -265,14 +265,18 @@ class Progress:
         room = width() - first - 14
         found, text = AMOUNT.search(self.text) if mark == "spin" else None, self.text
         bar = ""
-        if found and room >= 40:
+        # The count matters most, then its share, then the bar.
+        if found and room >= found.end() + 7:
             done, total = (int(number.replace(",", "")) for number in found.group(1, 3))
             if total:
                 # Rounded down, so that 100 is all of it. What is only about the total never says that.
                 percent, line = min(100 * done // total, 99 if found[2] else 100), sign("line")
-                full = 14 * percent // 100
-                bar = paint(line * full, "accent") + paint(line * (14 - full), "dim") + paint(f" {percent:>3} %", "bold") + "  "
-        room -= 22 if bar else 0
+                bar = paint(f"{percent:>3} %", "bold") + "  "
+                room -= 7
+                if room >= max(found.end() + 15, 33):
+                    full = 14 * percent // 100
+                    bar = paint(line * full, "accent") + paint(line * (14 - full), "dim") + " " + bar
+                    room -= 15
         text = whole_numbers(text, max(room, 1))
         shape = sign("spin")[self.turn % len(sign("spin"))] if mark == "spin" else sign(mark)
         name, text = fit(self.name, first, 2), fit(text, max(room, 1))
@@ -296,7 +300,7 @@ class Progress:
             # What belongs to the step hangs below it. It is neither in the column nor in the color of the steps to come.
             coming = [f"    {paint(sign('last' if text is self.below[-1] else 'branch') + sign('line'), 'accent')} {cut(text, width() - 8)}"
                       for text in self.below]
-            coming += [paint(f"  {sign('dot')} {cut(name, width() - 5)}", "dim") for name in self.plan]
+            coming += [paint(f"  {sign('next')} {cut(name, width() - 5)}", "dim") for name in self.plan]
             if len(coming) + 2 > ui.size(sys.stderr).lines:
                 coming = []
             # The cursor goes back up to the line of this step, so that the next one is drawn over all of it.

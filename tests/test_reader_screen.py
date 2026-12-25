@@ -300,3 +300,18 @@ def test_details_hang_below_their_step_and_a_count_has_its_share(made, monkeypat
     for text, share in (("1,212 of 1,213 files", " 99 %"), ("1,213 of 1,213 files", " 100 %"), ("9 of about 9 files", " 99 %"), ("12 of about 9 files", " 99 %")):
         shown.progress.text = text
         assert share in re.sub(" +", " ", shown.progress.line("spin", "accent"))
+
+
+def test_a_narrow_terminal_has_the_count_and_its_share(monkeypatch):
+    monkeypatch.setenv("TERM", "xterm")
+    for columns, text, wanted, bar in ((99, "455 of 1,213 functions", " 37 % 455 of 1,213 functions ", True), (79, "455 of 1,213 functions", " 37 % 455 of 1,213 functions ", False),
+                                       (79, "10,700 of 10,790 records", " 99 % 10,700 of 10,790 reco… ", False),
+                                       (92, "1,234,567 of 12,345,678 records", " 9 % 1,234,567 of 12,345,678 records ", False),
+                                       (49, "455 of 1,213 functions", " 455 of… ", False)):
+        monkeypatch.setattr(result_screen, "width", lambda columns=columns: columns)
+        monkeypatch.setattr(ui, "rich", lambda _stream=None: True)
+        progress = result_screen.Progress()
+        progress.begin("Write")
+        progress.text = text
+        line = re.sub(r"\x1b\[[0-9;]*m", "", progress.line("spin", "accent"))
+        assert ui.cells(line) <= columns and wanted in re.sub(" +", " ", line) and ("─" in line) is bar

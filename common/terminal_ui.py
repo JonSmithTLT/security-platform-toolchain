@@ -33,9 +33,9 @@ LOGO = """\
 ╚══════╝╚═╝        ╚═╝""".splitlines()
 SHADES = (43, 43, 37, 37, 31, 31)
 UNICODE = {"good": "✓", "warn": "!", "bad": "✗", "dim": "•", "on": "●", "off": "○", "point": "›", "line": "─",
-           "box": "╭╮╰╯│", "spin": "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏", "more": "…", "keys": "↑↓", "dot": "·", "branch": "├", "last": "└"}
+           "box": "╭╮╰╯│", "spin": "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏", "more": "…", "keys": "↑↓", "dot": "·", "next": "·", "branch": "├", "last": "└"}
 ASCII = {"good": "+", "warn": "!", "bad": "x", "dim": "-", "on": "*", "off": ".", "point": ">", "line": "-",
-         "box": "++++|", "spin": "|/-\\", "more": "~", "keys": "Up/Down", "dot": "|", "branch": "|", "last": "`"}
+         "box": "++++|", "spin": "|/-\\", "more": "~", "keys": "Up/Down", "dot": "|", "next": ".", "branch": "|", "last": "`"}
 WIDEST = 100
 
 
