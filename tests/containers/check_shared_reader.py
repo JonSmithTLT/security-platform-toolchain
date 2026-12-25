@@ -222,11 +222,12 @@ def every_tool(connect, repository, paths, revisions, binaries):
     same(ask("close_program", **one), [{"program_id": first}])
     same([row["program_id"] for row in ask("programs")], [second])
     called.add("open_program")
-    health = client("server_status")
-    called.add("server_status")
-    same(sorted((row["program_path"], row["revision"]) for row in health["details"]["programs"]), sorted(zip(paths, revisions)))
-    assert health["state"] == "ready" and health["details"]["ghidra_server"]["signed_in"], health
     offered = {tool["name"] for tool in client.request("tools/list", {})["tools"]}
+    if "server_status" in offered:   # Only of a server that keeps running.
+        health = client("server_status")
+        called.add("server_status")
+        same(sorted((row["program_path"], row["revision"]) for row in health["details"]["programs"]), sorted(zip(paths, revisions)))
+        assert health["state"] == "ready" and health["details"]["ghidra_server"]["signed_in"], health
     assert offered == called, f"no check here for {offered ^ called}"
     return sorted(called)
 
@@ -256,6 +257,7 @@ def main():
     assert foreign["error"] == {"code": "UNKNOWN_PROGRAM", "session": "open"}, foreign
     print("PASS two clients at once, each with its own program")
     names = every_tool(lambda: Client(args.url, token), args.repository, *zip(*selections), args.binaries)
+    assert "server_status" in names
     print(f"PASS the content of each of the {len(names)} tools: {', '.join(names)}")
 
     def processes(text):
