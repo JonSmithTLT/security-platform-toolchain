@@ -44,7 +44,7 @@ builds it, all without a network. It takes about 20 seconds. Paste it in the rep
 ```bash
 try=~/spt-try/frontend-node-toolchain
 mkdir -p $try
-cp -R examples/frontend-build/. requirements/frontend/package.json \
+cp -Ru --backup=numbered examples/frontend-build/. requirements/frontend/package.json \
     requirements/frontend/package-lock.json $try
 docker run --rm --init --network none --user "$(id -u):$(id -g)" -e HOME=/tmp \
     -v "$try:$try" -w "$try" \

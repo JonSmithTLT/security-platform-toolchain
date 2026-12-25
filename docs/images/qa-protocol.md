@@ -45,7 +45,8 @@ describes its messages are in the image. It takes about 10 seconds.
 
 ```bash
 try=~/spt-try/qa-protocol
-rm -rf $try
+# Keep an earlier result under another name.
+if [ -e $try/result ]; then mv $try/result $try/result.$(date +%s); fi
 mkdir -p $try/result
 docker run --rm --network none --user "$(id -u):$(id -g)" \
     -e JOB_ID=first-run -v "$try/result:/artifacts" \
