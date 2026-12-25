@@ -821,6 +821,18 @@ def test_a_record_outside_the_schema_costs_only_itself(env, monkeypatch, cores):
     assert records(root)[1] == records(env.tmp / "clean")[1]
 
 
+@pytest.mark.parametrize("make", [os.symlink, os.link])
+def test_the_log_of_invalid_records_is_never_a_file_elsewhere(env, make):
+    ve.run(args(env))
+    root, outside = env.tmp / "export", env.tmp / "outside"
+    outside.write_text("mine")
+    spoil(root, "function", lambda record: record.update(body_size=-1))
+    make(outside, root / "logs/invalid-records.jsonl")
+    with pytest.raises(ve.ExportError) as exc:
+        ve.run(args(env, resume=True))
+    assert exc.value.code == "INVALID_CHECKPOINT" and outside.read_text() == "mine"
+
+
 def test_an_invalid_new_record_does_not_replace_an_old_one(env, monkeypatch):
     with_gaps(env)
     real = ve.canonical
