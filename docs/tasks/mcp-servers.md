@@ -161,7 +161,8 @@ it](ghidra-server.md#where-the-login-is-kept) is in the server guide.
 If you have a folder with `server.json` and `password` from an older version,
 give it once: `--ghidra FOLDER`. The setup takes the login over and offers to
 delete the readable password. To change the password later, run
-`python3.12 mcp-servers/ghidra_login.py`. It also starts the server again.
+`python3.12 mcp-servers/ghidra_login.py`. It also starts
+the server again, if that uses the stored login already.
 
 Give both options again each time that you run the setup. Without them it
 takes the server away, but its entries in Codex and Claude Code stay until

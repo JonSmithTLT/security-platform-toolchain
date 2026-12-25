@@ -80,8 +80,7 @@ def leftovers(args):
         process.wait(60)
         left = [name for name in docker(*found[1:]).split() if name != args.name]
         require(len(left) == (number == signal.SIGKILL), f"volumes after {number.name}: {left}")
-    for container in docker("ps", "--quiet", "--filter", f"volume={left[0]}").split():
-        docker("rm", "--force", container)
+    # The sign-in of the killed one can still run.
     refused = subprocess.run([*program, "--remove"], capture_output=True, text=True)
     require(refused.returncode == 1 and "did not make" in refused.stderr, "it deleted a volume that is not its own")
     require(docker(*found[1:]).split() == [args.name], "a trial is left")

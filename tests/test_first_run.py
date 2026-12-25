@@ -406,22 +406,31 @@ def test_a_missing_program_blocks_only_the_jobs_that_need_it(machine, pack, monk
 def test_a_later_setup_of_the_servers_keeps_the_ports_and_the_ghidra_server(machine, monkeypatch, tmp_path):
     first_run.SERVERS.mkdir(parents=True)
     (first_run.SERVERS / ".env").write_text("SPT_PROJECTS='/old'\nSPT_SOURCE_PORT='9001'\nCOMPOSE_PROFILES='ghidra'\n"
-                                            "SPT_GHIDRA_SETTINGS='/ghidra'\nSPT_GHIDRA_IMAGE='mine/reader:1'\n")
+                                            f"SPT_GHIDRA_SETTINGS='{tmp_path}'\nSPT_GHIDRA_IMAGE='mine/reader:1'\n")
     (machine / "mine").mkdir()
     (machine / "mine/reader:1").write_text("here")
     (tmp_path / "code/app/.git").mkdir(parents=True)
-    servers = first_run.choose_servers(first_run.argparse.Namespace(jobs=["search"], projects=str(tmp_path / "code")), ["search"])
+    again = first_run.argparse.Namespace(jobs=["search"], projects=str(tmp_path / "code"))
+    stored = []
+    monkeypatch.setattr(first_run.server_setup().ghidra_login, "stored", lambda volume: bool(stored))
+    # An older setup kept the login in a folder. Once it was taken over, or is gone, the stored one counts.
+    assert first_run.choose_servers(again, ["search"])["ghidra"] is True
+    (tmp_path / "password").write_text("x")
+    stored.append(1)
+    assert first_run.choose_servers(again, ["search"])["ghidra"] is True
+    stored.clear()
+    servers = first_run.choose_servers(again, ["search"])
     seen = []
     monkeypatch.setattr(first_run, "run", lambda *command, **options: seen.append([str(part) for part in command]))
     first_run.start_servers(servers)
     command = " ".join(seen[0])
-    assert f"--projects {tmp_path}/code" in command and "--source-port 9001" in command and "--ghidra /ghidra" in command
+    assert f"--projects {tmp_path}/code" in command and "--source-port 9001" in command and f"--ghidra {tmp_path}" in command
     assert "--ghidra-image mine/reader:1" in command
     # The login of a newer setup is not in a folder.
     first_run.start_servers(servers | {"ghidra": True})
     assert " --ghidra --ghidra-image mine/reader:1" in " ".join(seen[1])
     settings = first_run.SERVERS / ".env"
-    settings.write_text(settings.read_text().replace("SPT_GHIDRA_SETTINGS='/ghidra'", "SPT_GHIDRA_LOGIN='spt-ghidra-1'"))
+    settings.write_text(settings.read_text().replace(f"SPT_GHIDRA_SETTINGS='{tmp_path}'", "SPT_GHIDRA_LOGIN='spt-ghidra-1'"))
     assert first_run.choose_servers(first_run.argparse.Namespace(jobs=["search"], projects=str(tmp_path / "code")),
                                     ["search"])["ghidra"] is True
 

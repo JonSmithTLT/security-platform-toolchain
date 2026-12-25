@@ -80,7 +80,7 @@ def ghidra_storage(args):
                           f"python3.12 {HERE / 'ghidra_login.py'} --image {args.ghidra_image}")
     ghidra_login.protect()
     if args.ghidra is not True:
-        ghidra_login.take_over(Path(args.ghidra).expanduser().resolve(), args.ghidra_image, volume, user)
+        args.checked = ghidra_login.take_over(Path(args.ghidra).expanduser().resolve(), args.ghidra_image, volume, user)
     elif not ghidra_login.ask_until_it_works(args.ghidra_image, volume, user):
         print("spt-ghidra is left out, because there is no login. Run this again to add it.")
         return None
@@ -157,7 +157,7 @@ def start(home, images, ghidra=False):
         old = [*compose, "--profile", "ghidra"]
         if subprocess.run([*old, "ps", "--all", "--quiet", "ghidra"], env=env, capture_output=True, text=True).stdout:
             subprocess.run([*old, "rm", "--stop", "--force", "ghidra"], env=env, capture_output=True)
-            print("spt-ghidra was removed, because --ghidra was not given. Its entries in Codex and Claude Code are still there.")
+            print("spt-ghidra was removed, because this setup is without it. Its entries in Codex and Claude Code are still there.")
     if subprocess.run(command, env=env).returncode:
         for option, image in images.items():
             if subprocess.run(["docker", "image", "inspect", image], capture_output=True).returncode:
@@ -377,11 +377,15 @@ def main(argv=None):
         if not shutil.which("docker"):
             raise Failure("Docker is not installed, or not on your PATH.")
         projects_folder(args.projects)
+        folder = args.ghidra
         args.ghidra = ghidra_storage(args) if args.ghidra else None
         if args.ghidra:
             urls["spt-ghidra"] = f"http://127.0.0.1:{args.ghidra_port}/mcp"
         configure(home, args)
         start(home, {"--image": args.image} | ({"--ghidra-image": args.ghidra_image} if args.ghidra else {}), bool(args.ghidra))
+        if isinstance(folder, str):
+            # Only now, when no server reads the folder any more.
+            ghidra_login.offer_to_delete(Path(folder).expanduser().resolve(), args.checked)
         print("Running, and started again by Docker when needed:")
         for name, url in urls.items():
             print(f"  {name}  {url}")
@@ -390,6 +394,9 @@ def main(argv=None):
             return 0
     except (Failure, ghidra_login.Failure, OSError) as exc:
         print(f"Setup stopped: {exc}", file=sys.stderr)
+        return 1
+    except (EOFError, KeyboardInterrupt):
+        print("\nSetup stopped. Run it again to finish.", file=sys.stderr)
         return 1
     failed = missing = False
     # A problem with one client must not leave the other one with an old token or port.

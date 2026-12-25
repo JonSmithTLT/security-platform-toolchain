@@ -391,7 +391,9 @@ def choose_servers(args, chosen):
                                            args.projects or old.get("SPT_PROJECTS") or checkouts(), setup.projects_folder)
     if old.get("COMPOSE_PROFILES") == "ghidra":
         # Before SPT kept the login itself, it was in a folder. The setup of the servers takes it over from there.
-        result["ghidra"] = True if "SPT_GHIDRA_LOGIN" in old else Path(old["SPT_GHIDRA_SETTINGS"])
+        folder, login = Path(old.get("SPT_GHIDRA_SETTINGS", "")), setup.ghidra_login
+        plain = "SPT_GHIDRA_LOGIN" not in old and (folder / "password").is_file() and not login.stored(login.storage())
+        result["ghidra"] = folder if plain else True
     elif not args.jobs and result["projects"] and "ghidra" in chosen:
         say("  With a login, agents can also read the programs on your Ghidra Server. SPT asks for it when the images are "
             "ready,\n  hides the password while you type, and keeps it out of your files.")

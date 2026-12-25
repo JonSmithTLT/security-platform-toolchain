@@ -96,17 +96,37 @@ def make(image, volume, owner):
         if inside.returncode or inside.stdout.strip():
             raise Failure(f"The Docker volume {volume} has other data. Choose another name with --name.")
         if docker("volume", "rm", volume).returncode:
-            raise Failure(f"The empty Docker volume {volume} is in use. Stop the container that uses it, then run this again.")
+            raise Failure(f"The empty Docker volume {volume} is in use. Remove the container that uses it, then run this again.")
     if docker("volume", "create", "--label", f"{LABEL}={owner}", volume).returncode:
         raise Failure("Docker could not make the storage for the login.")
 
 
 def clean(volume):
     """Delete what a run that was killed left behind."""
+    for name in trials(volume):
+        # A sign-in goes on in its container after this program was killed.
+        for container in docker("ps", "--all", "--quiet", "--filter", f"volume={name}").stdout.split():
+            docker("rm", "--force", container)
+        docker("volume", "rm", name)
+
+
+def trials(volume):
     found = docker("volume", "ls", "--quiet", "--filter", f"label={LABEL}={volume}").stdout.split()
-    for name in found:
-        if name != volume:
-            docker("volume", "rm", name)
+    return [name for name in found if name != volume]
+
+
+@contextlib.contextmanager
+def alone(volume):
+    """Let one setup at a time work on a login. The kernel frees this name when the program ends, however it ends."""
+    if sys.platform != "linux":
+        yield
+        return
+    with socket.socket(socket.AF_UNIX) as lock:
+        try:
+            lock.bind(f"\0spt-ghidra-login-{volume}")
+        except OSError:
+            raise Failure("Another setup of this login is running. Finish or stop it first.") from None
+        yield
 
 
 def from_folder(folder):
@@ -165,6 +185,11 @@ def check_and_keep(image, volume, login, user, network, unchecked):
     """Sign in with a login that is stored on the side. Only one that works replaces the one of before.
 
     Return the repositories, or None when the server cannot be reached and unchecked() says to keep the login anyway."""
+    with alone(volume):
+        return _check_and_keep(image, volume, login, user, network, unchecked)
+
+
+def _check_and_keep(image, volume, login, user, network, unchecked):
     trial = f"{volume}-new-{uuid.uuid4().hex[:8]}"
     clean(volume)
     try:
@@ -293,17 +318,33 @@ def report(found):
 
 
 def take_over(folder, image, volume, user, network="bridge"):
-    """Store the login of a folder, then offer to delete its readable password."""
+    """Store the login of a folder. Return whether it was checked: then the readable password can go."""
     login = from_folder(folder)
     found = check_and_keep(image, volume, login, user, network, lambda: True)
     report(found)
     restart(volume)
+    return found is not None
+
+
+def served_from(folder):
+    """Whether an always-running server of an older setup still reads the folder."""
+    ids = docker("ps", "--all", "--quiet", "--filter", "label=com.docker.compose.service=ghidra").stdout.split()
+    return bool(ids) and str(folder) in docker("inspect", "--format", "{{range .Mounts}}{{println .Source}}{{end}}",
+                                               *ids).stdout.splitlines()
+
+
+def offer_to_delete(folder, checked):
+    """Get rid of the readable password, unless a server still needs it."""
     path = folder / "password"
+    if served_from(folder):
+        print(f"spt-ghidra still reads {folder}, so keep it for now. To move the server to the stored login, run "
+              f"mcp-servers/setup.py with --ghidra {shlex.quote(str(folder))}.")
+        return
     exposed = path.stat().st_mode & 0o077 and folder.stat().st_mode & 0o077
     print(f"{path} still has the password as plain text. SPT does not need this file any more.")
     if exposed:
         print("Its permissions let other users of this machine in, so change the password on the server too.")
-    if found is not None and sys.stdin.isatty() and input(f"Delete {path} now? [Y/n]: ").strip().lower() != "n":
+    if checked and sys.stdin.isatty() and input(f"Delete {path} now? [Y/n]: ").strip().lower() != "n":
         path.unlink()
         print("Deleted. Backups can still have it.")
     else:
@@ -342,17 +383,21 @@ def main(argv=None):
         if docker("info").returncode:
             raise Failure("Docker does not answer. Start Docker, or ask for access to it, then run this again.")
         if args.remove:
-            clean(args.name)
+            with alone(args.name):
+                clean(args.name)
+            if trials(args.name):
+                raise Failure("Docker could not delete the login of a setup that was stopped: " + " ".join(trials(args.name)))
             if docker("volume", "inspect", args.name).returncode == 0 and not stored(args.name):
                 raise Failure(f"SPT did not make the Docker volume {args.name}, so it was not deleted.")
             if stored(args.name) and docker("volume", "rm", args.name).returncode:
-                raise Failure("A server or an export still uses the login. Stop it, then run this again.")
+                raise Failure("A container still has the login, perhaps a stopped one. Remove it, then run this again.")
             print("No login is stored now.")
             return 0
         if docker("image", "inspect", args.image).returncode:
             raise Failure(f"There is no image {args.image} here. Build it or load it, or name yours with --image.")
         if args.folder:
-            take_over(args.folder.expanduser().resolve(), args.image, args.name, owner(), args.network)
+            folder = args.folder.expanduser().resolve()
+            offer_to_delete(folder, take_over(folder, args.image, args.name, owner(), args.network))
         elif not sys.stdin.isatty():
             raise Failure("Run this in a terminal, because it asks for the password. Without one, use --from.")
         elif not ask_until_it_works(args.image, args.name, owner(), args.network):

@@ -132,7 +132,13 @@ def test_the_plain_password_goes_away_only_after_a_check_and_a_yes(folder, answe
     folder.chmod(0o755)
     (folder / "password").chmod(0o644)
     answers += [] if answer is None else [answer]
-    login.take_over(folder, "image", "volume", 1)
+    checked = login.take_over(folder, "image", "volume", 1)
+    # A server of an older setup still needs the file.
+    with monkeypatch.context() as context:
+        context.setattr(login, "served_from", lambda place: place == folder)
+        login.offer_to_delete(folder, checked)
+        assert (folder / "password").exists() and "still reads" in capsys.readouterr().out
+    login.offer_to_delete(folder, checked)
     assert (folder / "password").exists() != deleted and (folder / "server.json").exists() and not answers
     assert "change the password on the server too" in capsys.readouterr().out
 
