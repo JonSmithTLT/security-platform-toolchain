@@ -75,6 +75,14 @@ def test_a_run_that_goes_on_shows_only_its_own_steps(made):
     assert shown.progress.plan == ["List what it has", "Write the records", "Check the records"] and "Analyze" not in made.read()
 
 
+def test_a_second_analysis_has_its_own_name(made):
+    shown = made()
+    for name in ("import", "analyze", "script", "analyze", "save"):
+        shown.show(beat("analysis", name))
+    assert re.findall(r"[✓+] (.*?) \d", made.read()) == [
+        "Read the file", "Analyze the program", "Look for missed functions", "Analyze what was added"]
+
+
 def test_time_limits_are_told(made):
     shown = made(timeout_seconds=7200)
     shown.show(beat("analysis", "analyze"))

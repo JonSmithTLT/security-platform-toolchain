@@ -71,6 +71,9 @@ class GhidraScreen(Live):
             return
         with self.lock:
             name = step["name"]
+            if name == "analyze" and self.step == self.names["script"]:
+                # Functions that were missed bring new code, which Ghidra analyzes too.
+                self.names["analyze"] = "Analyze what was added"
             if name in self.names and self.names[name] != self.step:
                 self._begin(self.names[name])
             self.functions = step["functions_found"] or self.functions
