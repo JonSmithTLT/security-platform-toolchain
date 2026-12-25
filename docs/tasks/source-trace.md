@@ -148,6 +148,9 @@ long.
   directory are then missing, and `gaps` says so. Without this error, do not set `path`.
 - The server keeps up to two projects, if they fit in that limit together. Another one takes the
   place of the one that was used least recently, and that one is read again when it is asked for.
+  If agents ask about two projects that do not fit together at the same time, one waits until
+  the other is read, and they can push each other out again. Ask about one after the other, or
+  give the server more memory.
 - `BUILD_CHANGED` means that `compile_commands.json` is another one than on the page before, so
   start again without the cursor.
 
