@@ -91,7 +91,7 @@ REFUSED = {
     "REPOSITORY_NOT_FOUND": "the server has no such repository, or this account may not read it",
     "REVISION_NOT_FOUND": "the program has no such saved revision",
     "SERVER_NOT_FOUND": "the host name of the Ghidra Server cannot be resolved",
-    "SERVER_VERSION_UNSUPPORTED": "the Ghidra Server is too old; this image needs one of version 12.1 or newer",
+    "SERVER_VERSION_UNSUPPORTED": "the Ghidra Server has a version that the Ghidra in this image cannot connect to; Ghidra 12.2 needs a server of 12.1 or newer",
 }
 LOG_EXISTS = "--backend-log already exists; use a new name"
 LOG_UNWRITABLE = "--backend-log cannot be created"

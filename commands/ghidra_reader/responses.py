@@ -82,7 +82,7 @@ MESSAGES = {
     "LOGIN_REFUSED": "The Ghidra Server refused the account or the password. Tell the person who set it up. Asking again does not help.",
     "CERTIFICATE_NOT_TRUSTED": "The certificate of the Ghidra Server is not trusted. Tell the person who set it up to check ca.crt and the host name.",
     "SERVER_NOT_FOUND": "The host name of the Ghidra Server cannot be found. Tell the person who set it up.",
-    "SERVER_VERSION_UNSUPPORTED": "The Ghidra Server is too old for the Ghidra in this server, which needs 12.1 or newer. Tell the person who set it up. Asking again does not help.",
+    "SERVER_VERSION_UNSUPPORTED": "The Ghidra Server has a version that the Ghidra in this server cannot connect to. Ghidra 12.2 needs a server of 12.1 or newer. Tell the person who set it up. Asking again does not help.",
     "CONNECTION_FAILED": "The Ghidra Server cannot be reached. This server tries again by itself. If it stays so, tell the person who set it up.",
     "TIMEOUT": "Ghidra did not answer in time, so the work was given up. Ask for less, or try once more.",
     "BRIDGE_GAVE_UP": "Ghidra needed too long for this twice. Ask for less.",
