@@ -38,6 +38,31 @@ message=$(docker run --rm --pull=never --network=none "$SCANNERS_IMAGE" 2>&1) ||
     || { echo "FAIL: the image without a command gave exit $status: $message" >&2; exit 1; }
 echo 'PASS image: no command gives exit 20 and names the checks'
 
+# Ctrl+C ends a scan, also one whose tool ignores it, and the scan says so. The slow tool is a stand-in.
+mkdir -p "$work/stop/target" "$work/stop/out"
+echo sample > "$work/stop/target/file"
+printf '#!/bin/bash\n[[ $1 != version ]] || exit 0\ntrap "" INT\necho working\nexec sleep 100\n' > "$work/stop/slow"
+chmod 0755 "$work/stop/slow"
+for scan in run-secrets:gitleaks run-sbom:syft; do
+    for signal in INT TERM; do
+        rm -rf -- "$work/stop/out/"*
+        name="spt-stop-${tag##*.}-${scan%:*}-${signal,,}"
+        docker run -d --pull=never --network=none --name "$name" --user "$(id -u):$(id -g)" \
+            -v "$work/stop/slow:/usr/local/bin/${scan#*:}:ro" -v "$work/stop/target:/workspace:ro" \
+            -v "$work/stop/out:/artifacts" "$SCANNERS_IMAGE" "${scan%:*}" > /dev/null
+        for (( try = 0; try < 60; try++ )); do
+            docker logs "$name" 2>&1 | grep -q '^working' && break
+            sleep 0.5
+        done
+        docker kill -s "$signal" "$name" > /dev/null
+        status=$(timeout 20 docker wait "$name") || status="none, it went on"
+        docker rm -f "$name" > /dev/null
+        [[ $status == 20 && $(jq -r '.status + ": " + .reason' "$work/stop/out/job-report.json") == "error: the wrapper was stopped"* ]] \
+            || { echo "FAIL: ${scan%:*} after $signal gave exit $status" >&2; exit 1; }
+    done
+    echo "PASS ${scan%:*}: Ctrl+C and docker stop end it with exit 20 and a report"
+done
+
 bash .github/ci/qualify-secrets.sh
 bash .github/ci/qualify-osv-scanner.sh
 bash .github/ci/qualify-sbom.sh
