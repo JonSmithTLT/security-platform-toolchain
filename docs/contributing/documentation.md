@@ -56,7 +56,8 @@ Images differ, so these may change:
   folder, the text above it says so. It leaves the reader in the folder where they
   were: use full paths and no `cd`.
 - A first run writes only below `~/spt-try/`, never into the repository, and
-  works again when you repeat it. It never removes anything there, because the
+  works again when you repeat it. Every command in it exits with 0, or ends in
+  `|| ...`, because the guided setup stops at the first one that fails. It never removes anything there, because the
   reader may have put files in the folder: move an earlier result aside, and copy
   a sample with `cp -Ru --backup=numbered`, which keeps a file that was changed.
 - Use the full name, `registry.internal/security-platform/spt-NAME:latest`. The

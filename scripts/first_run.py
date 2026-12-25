@@ -32,6 +32,7 @@ REGISTRY = testing_pack.REGISTRY
 SAVED = Path.home() / ".config/spt/setup.json"
 UNPACKED = Path.home() / "spt-pack"
 GRYPE = Path.home() / "grype-db"
+DATA_GB = 5
 SERVERS = Path.home() / ".config/spt-mcp"
 # Name: (what you want to do, its images in the order of their examples, the programs that it needs here).
 # The example of a job, and what to do next, come from the page of each image.
@@ -250,6 +251,13 @@ def free_space(folder):
         return None
 
 
+def same_disk(one, other):
+    try:
+        return os.stat(one).st_dev == os.stat(other).st_dev
+    except OSError:
+        return False
+
+
 # The questions
 
 def choose(states):
@@ -377,22 +385,26 @@ def review(chosen, missing, pack, packed, servers):
     data = "scan" in chosen and not (GRYPE / "grype-db-manifest.json").is_file() and has_data(pack)
     heading("SETUP REVIEW", 3)
     rows = [("" if number else "Jobs", JOBS[job][0]) for number, job in enumerate(chosen)]
-    build = [name for name in wanted if name not in packed]
+    # With a pack nothing is built: the machine can be offline, and nobody asked for it.
+    absent = [name for name in wanted if pack and name not in packed]
+    build = [name for name in wanted if name not in packed and name not in absent]
     load = [name for name in wanted if name in packed]
     if load:
         rows.append(("Load", f"{', '.join(load)}   (from {pack})"))
     if build:
         rows.append(("Build", f"{', '.join(build)}   (needs internet, often 5 to 15 minutes for each)"))
+    if absent:
+        rows.append(("Missing", f"{', '.join(absent)}   (not in {pack})"))
     if not wanted:
         rows.append(("Images", f"{', '.join(images)}: already here"))
-    size = sum(map(gigabytes, wanted))
+    size = sum(map(gigabytes, load + build))
     root = Path(output("docker", "info", "--format", "{{.DockerRootDir}}") or "/")
     # Docker keeps the packed layers for a while, or for good, next to the unpacked ones.
     need, free = 1.5 * size, free_space(root)
     if size:
         rows.append(("Space", f"about {need:.0f} GB for images{'' if free is None else f', {free:.0f} GB are free'}"))
     if data:
-        rows.append(("Data", f"vulnerability data, 5 GB in {UNPACKED} and {GRYPE}"))
+        rows.append(("Data", f"vulnerability data, {DATA_GB} GB in {UNPACKED} and {GRYPE}"))
         rows.append(("", "Its advisories can quote exploit code, which some antivirus programs report"))
     if "search" in chosen:
         if servers["projects"]:
@@ -417,7 +429,8 @@ def review(chosen, missing, pack, packed, servers):
         status("note", f"{', '.join(old)}: made before the last commit of this repository, so changes since then can be "
                "missing. To make them again, stop here, remove them with this and run the setup again:\n"
                f"docker image rm -f {' '.join(map(tag, old))}")
-    blocks = []
+    blocks = [f"images/{name}.tar.gz is not in the pack. Copy it there, or build this image as "
+              f"{ROOT / check_docs.PAGES / name}.md says." for name in absent]
     needs = [name for name in dict.fromkeys(sum((JOBS[job][2] for job in chosen), [])) if name in missing]
     if any(testing_pack.IMAGES[name][0].startswith("make ") for name in build) and not has("make"):
         needs.append("make")
@@ -425,10 +438,17 @@ def review(chosen, missing, pack, packed, servers):
         needs.append("python3.11")
     if needs:
         blocks.append(f"{', '.join(needs)} missing. To add:\n{install(needs, pack)}")
-    if free is not None and free < need:
-        blocks.append(f"There is not enough free space in {root}.")
-    if data and (free_space(Path.home()) or 5) < 5:
-        blocks.append(f"There is not enough free space in {Path.home()} for the vulnerability data.")
+    home = Path.home()
+    if data and free is not None and same_disk(root, home):
+        if free < need + DATA_GB:
+            blocks.append(f"There is not enough free space: {root} and {home} are on one disk with {free:.0f} GB free, "
+                          f"and images and vulnerability data need about {need + DATA_GB:.0f} GB.")
+    else:
+        if free is not None and free < need:
+            blocks.append(f"There is not enough free space in {root}.")
+        left = free_space(home) if data else None
+        if left is not None and left < DATA_GB:
+            blocks.append(f"There is not enough free space in {home} for the vulnerability data.")
     for block in blocks:
         status("BLOCKED", block)
     if blocks:
@@ -521,7 +541,8 @@ def example(name, show=False):
     if show:
         say("\n" + "".join(f"  {terminal_ui.paint(line, 'accent')}\n" for line in command.splitlines()))
     progress = terminal_ui.Progress(name)
-    code, text = follow(progress, "bash", "-c", command, show=show)
+    # A command that fails ends it. Otherwise the last one could succeed with what an earlier run left.
+    code, text = follow(progress, "bash", "-e", "-o", "pipefail", "-c", command, show=show)
     log.write_text(text, encoding="utf-8")
     absent = check_docs.not_printed(expected, check_docs.ANSI.sub("", text))
     good = code == 0 and not absent

@@ -91,7 +91,7 @@ def test_the_output_of_a_first_run_can_have_a_heading_in_it():
 
 
 @pytest.mark.parametrize("command, code", [("echo good", 0), ("echo bad", 1), ("echo good; exit 3", 1),
-                                           ("echo good; false", 1), ("echo good; cd /", 0),
+                                           ("echo good; false", 1), ("false; echo good", 1), ("false | cat; echo good", 1), ("echo good; cd /", 0),
                                            ("cat docs/images/x.md | tail -n 2; cd /", 1)])
 def test_a_first_run_must_print_what_the_page_shows(tmp_path, monkeypatch, command, code):
     (tmp_path / check.PAGES).mkdir(parents=True)

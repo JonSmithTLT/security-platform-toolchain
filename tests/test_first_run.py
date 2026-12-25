@@ -48,7 +48,7 @@ def machine(tmp_path, monkeypatch):
     for folder in (state, programs, home):
         folder.mkdir()
     # Nothing else of the real machine is there, so that the tests do not depend on it.
-    for name in ("bash", "cat", "dirname", "mkdir"):
+    for name in ("bash", "cat", "cp", "dirname", "id", "mkdir"):
         (programs / name).symlink_to(shutil.which(name))
     for name in ("docker", "jq", "curl", "git", "make", "python3.11"):
         (programs / name).write_text(DOCKER if name == "docker" else "#!/bin/sh\n")
@@ -276,6 +276,43 @@ def test_an_example_that_is_run_again_keeps_the_files_in_its_folder(tmp_path, na
     attempt()
     assert sorted(path.read_text() for path in folder.rglob("mine.txt")) == wanted
     assert changed is None or changed.read_text() == "mine"
+
+
+def test_an_image_that_the_pack_does_not_have_blocks_the_setup_and_is_not_built(machine, pack, capfd):
+    assert first_run.main(["--for", "build", "protocol", "--pack", str(pack)]) == 1
+    shown = capfd.readouterr()
+    assert "BLOCKED   images/qa-protocol.tar.gz is not in the pack" in shown.out and "Nothing was changed" in shown.err
+    assert not [call for call in calls(machine) if call.startswith(("build", "run", "pack"))]
+    # Without a pack it is built, and one that somebody built is no longer missing from the pack.
+    first_run.main(["--for", "protocol"])
+    assert [call for call in calls(machine) if call.startswith("build") and "qa-protocol" in call]
+    first_run.main(["--for", "protocol", "--pack", str(pack)])
+    assert "BLOCKED" not in capfd.readouterr().out
+
+
+@pytest.mark.parametrize("one_disk, docker, home, blocked", [
+    (True, 6, 6, "on one disk with 6 GB free"), (True, 8, 8, ""), (False, 6, 6, ""), (False, 6, 0, "for the vulnerability data"),
+    (False, 0, 6, "not enough free space in /."), (False, None, 6, ""), (False, None, 4, "for the vulnerability data")])
+def test_images_and_data_on_one_disk_need_the_space_of_both(machine, pack, monkeypatch, capfd, one_disk, docker, home, blocked):
+    (pack / "images/scanners.tar.gz").touch()
+    with (pack / "images.tsv").open("a") as rows:
+        rows.write("scanners\tregistry.internal/security-platform/spt-scanners:1\tlayers\n")
+    monkeypatch.setattr(first_run, "gigabytes", lambda name: 1)  # 1.5 GB while it is loaded
+    monkeypatch.setattr(first_run, "has_data", lambda pack: True)
+    monkeypatch.setattr(first_run, "same_disk", lambda one, other: one_disk)
+    monkeypatch.setattr(first_run, "free_space", lambda folder: docker if str(folder) == "/" else home)
+    monkeypatch.setattr(first_run, "set_up", lambda *arguments: [])
+    assert first_run.main(["--for", "scan", "--pack", str(pack)]) == int(bool(blocked))
+    shown = capfd.readouterr().out
+    assert blocked in shown and ("BLOCKED" in shown) is bool(blocked)
+
+
+def test_an_example_fails_when_only_its_last_command_works(machine, monkeypatch):
+    monkeypatch.setattr(first_run, "page", lambda name: "## First run\n\n```bash\nbash -c 'exit 17'\necho good\n```\n\n"
+                                                        "```text\ngood\n```\n")
+    assert not first_run.example("native-rocky8")
+    monkeypatch.setattr(first_run, "page", lambda name: "## First run\n\n```bash\necho good\n```\n\n```text\ngood\n```\n")
+    assert first_run.example("native-rocky8")
 
 
 def test_every_job_has_images_with_a_page_and_a_recipe():

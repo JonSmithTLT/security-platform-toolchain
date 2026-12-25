@@ -163,10 +163,12 @@ def run_page(name):
         # Docker keeps its settings in the real home folder.
         env = {**os.environ, "HOME": home}
         env.setdefault("DOCKER_CONFIG", str(Path.home() / ".docker"))
-        # A pasted block keeps going after an error, so only the output and the last status count.
+        # The first run stops at a command that fails, as the guided setup does. A pasted block keeps going after an
+        # error, so for the second one only the output and the last status count.
         # Both runs share one shell: a reader may paste it again, in the folder where the first one left them.
         marker = f"spt-docs-{os.urandom(8).hex()}"
-        script = f"{command}\nprintf '\\n%s %s\\n' {marker} $?\n" * 2
+        once = f"{command}\nprintf '\\n%s %s\\n' {marker} $?\n"
+        script = f"set -eo pipefail\n{once}set +eo pipefail\n{once}"
         result = subprocess.run(["bash", "-c", script], cwd=ROOT, env=env, text=True, stdout=subprocess.PIPE,
                                 stderr=subprocess.STDOUT)
         parts = re.split(rf"^{marker} (\d+)\n", ANSI.sub("", result.stdout), flags=re.MULTILINE)
@@ -180,7 +182,7 @@ def run_page(name):
                 print(f"{PAGES}/{name}.md: the first run failed, exit code {status}", file=sys.stderr)
                 return 1
         if len(runs) != 2:
-            print(f"{parts[-1]}{PAGES}/{name}.md: the first run ended the shell", file=sys.stderr)
+            print(f"{parts[-1]}{PAGES}/{name}.md: a command of the first run failed, or ended the shell", file=sys.stderr)
             return 1
     print(f"{PAGES}/{name}.md: the first run works as written")
     return 0
