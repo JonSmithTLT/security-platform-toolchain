@@ -1440,7 +1440,7 @@ def test_the_settings_for_a_saved_program_are_next_to_the_export(tmp_path):
 @pytest.mark.parametrize("says,free", [(b"java.io.IOException: No space left on device\n", 50 << 20), (b"", 1000)])
 def test_a_full_disk_is_named_and_does_not_throw_the_analysis_away(env, monkeypatch, says, free):
     log = env.tmp / "export/logs/analyzeHeadless.log"
-    usage = SimpleNamespace(free=1 << 40)
+    usage = SimpleNamespace(free=1 << 40, total=1 << 41)
 
     def launch(command, **options):
         def dies(_):
@@ -1473,8 +1473,30 @@ def test_an_analysis_that_was_not_saved_fails_at_once(env, monkeypatch):
     assert ve.run(args(env, resume=True))["state"] == "complete" and env.script.analyses == 2
 
 
+@pytest.mark.parametrize("log,code,says", [
+    (b"java.lang.OutOfMemoryError\n", 1, "ran out of"), (b"", 137, "was killed"), (b"x\n", 1, "disk is full"),
+    (b"java.lang.OutOfMemoryError\nNo space left on device\n", 1, "disk is full")])
+def test_little_free_space_does_not_hide_a_known_reason(tmp_path, monkeypatch, log, code, says):
+    monkeypatch.setattr(ve.shutil, "disk_usage", lambda folder: SimpleNamespace(free=1000, total=1 << 30))
+    (tmp_path / "log").write_bytes(log)
+    assert says in ve.why_failed("another fault", code, tmp_path / "log", 0, 2048, folders=(tmp_path,))
+    # Such a file system does not say its size.
+    monkeypatch.setattr(ve.shutil, "disk_usage", lambda folder: SimpleNamespace(free=0, total=0))
+    assert ve.full_disk(tmp_path / "log", 0, (tmp_path,), logged=False) is None
+
+
+def test_a_wait_for_room_does_not_run_into_the_time_limit(tmp_path, monkeypatch):
+    watch = ve.Watch(None, run_started="now", started=time.monotonic())
+    live = tmp_path / "live.json"
+    live.write_text(json.dumps({"step": "room", "task": "6 MiB, and 3 MiB is free"}))
+    watch.launch(live)
+    code = ve._run_ghidra(["sleep", "0.5"], None, tmp_path, tmp_path / "log", watch=watch, phase="analysis",
+                          heartbeat_seconds=0.1, hard_deadline=time.monotonic(), late=ve.ExportError("TIME_LIMIT", "late"))
+    assert code == 0
+
+
 def test_an_export_without_room_for_the_file_does_not_start(env, monkeypatch):
-    monkeypatch.setattr(ve.shutil, "disk_usage", lambda folder: SimpleNamespace(free=1000))
+    monkeypatch.setattr(ve.shutil, "disk_usage", lambda folder: SimpleNamespace(free=1000, total=1 << 30))
     with pytest.raises(ve.ExportError, match="too little free disk space"):
         ve.run(args(env))
     assert not (env.tmp / "export").exists()

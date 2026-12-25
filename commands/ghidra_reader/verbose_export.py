@@ -968,6 +968,9 @@ def _run_ghidra(command, env, cwd, log_path: Path, *, watch: Watch, phase: str, 
                     except subprocess.TimeoutExpired:
                         watch.beat(phase)
                         now = time.monotonic()
+                        if hard_deadline is not None and watch.step and watch.step[1] == "room":
+                            # The work is done. It only waits for a person.
+                            hard_deadline = max(hard_deadline, now + ANALYSIS_GRACE_SECONDS)
                         if ((hard_deadline is not None and now > hard_deadline)
                                 or (stall_seconds is not None and now - watch.moved > stall_seconds)):
                             with suppress(ProcessLookupError):
@@ -1040,8 +1043,8 @@ def run(args) -> dict:
         if not args.resume:
             try:
                 # The analyzed program has at least the bytes of the file. Not enough for that is sure to fail, maybe after days.
-                size = program["size"]
-                if size and shutil.disk_usage(output.parent).free < size + (2 << 20):
+                size, free = program["size"], free_space(output.parent)
+                if size and free is not None and free < size + (2 << 20):
                     raise ExportError("OUTPUT_UNWRITABLE", f"too little free disk space for --output: Ghidra needs several times "
                                                            f"the {size / (1 << 20):,.1f} MiB of the file")
                 output.mkdir(mode=0o700)
@@ -1085,37 +1088,52 @@ def save_failed(log: Path, offset: int) -> bool:
     return _logged(log, offset, b"REPORT: Save failed for: ") or _logged(log, offset, b"REPORT: Error trying to save changes")
 
 
+def free_space(folder: Path) -> int | None:
+    """The free bytes, or None if the file system does not say its size."""
+    with suppress(OSError):
+        usage = shutil.disk_usage(folder)
+        if usage.total > 0:
+            return usage.free
+    return None
+
+
 def free_room(folder: Path) -> str:
-    try:
-        return f"{shutil.disk_usage(folder).free >> 20:,} MiB is free at {escape(str(folder))}"
-    except OSError:
-        return f"see {escape(str(folder))}"
+    free = free_space(folder)
+    return f"see {escape(str(folder))}" if free is None else f"{free >> 20:,} MiB is free at {escape(str(folder))}"
 
 
-def full_disk(log: Path, offset: int, folders) -> str | None:
-    """Name the folder whose disk is full, if one is. The log can be on that disk, and then its last lines are missing."""
-    room = {}
-    for folder in folders:
-        with suppress(OSError):
-            room[folder] = shutil.disk_usage(folder).free
-    least = min(room, key=room.get, default=None)
-    if least is None or not (room[least] < 1 << 20 or _logged(log, offset, b"No space left on device")
-                             or _logged(log, offset, b"Disk quota exceeded")):
+def full_disk(log: Path, offset: int, folders, *, logged: bool = True) -> str | None:
+    """Name the folder whose disk is full, if one is: the one with the least room when Ghidra's log has said so.
+    The log can be on that disk, and then its last lines are missing. So look at the free space too."""
+    room = {folder: free for folder in folders if (free := free_space(folder)) is not None}
+    if logged:
+        if not (_logged(log, offset, b"No space left on device") or _logged(log, offset, b"Disk quota exceeded")):
+            return None
+    elif not any(free < 1 << 20 for free in room.values()):
         return None
+    if not room:
+        return "one of its folders"
+    least = min(room, key=room.get)
     return f"{escape(str(least))} ({room[least] >> 20:,} MiB free)"
 
 
 def why_failed(message: str, code: int, log: Path, offset: int, heap_mb: int, *, folders=(),
                again: str = "rerun with --resume and") -> str:
     """The message, or the reason that is in the exit code, the log or the free space of the folders."""
-    full = full_disk(log, offset, folders)
-    if full:
-        return f"the disk is full at {full}; make room, then {'rerun with --resume' if again.startswith('rerun') else 'run it again'}"
+    resume = again.startswith("rerun")
+
+    def make_room(full: str) -> str:
+        return f"the disk is full at {full}; make room, then {'rerun with --resume' if resume else 'run it again'}"
+
+    if full := full_disk(log, offset, folders):
+        return make_room(full)
     if _out_of_memory(log, offset):
         return f"Ghidra ran out of its {heap_mb} MiB of memory; {again} a higher --heap-mb"
     if code in (-signal.SIGKILL, 128 + signal.SIGKILL):
         return ("Ghidra was killed, most often because the container's memory limit is too low for its "
-                f"{heap_mb} MiB (--heap-mb) and the decompiler; allow more, then {'resume' if again.startswith('rerun') else 'run it again'}")
+                f"{heap_mb} MiB (--heap-mb) and the decompiler; allow more, then {'resume' if resume else 'run it again'}")
+    if full := full_disk(log, offset, folders, logged=False):
+        return make_room(full)
     return message
 
 
@@ -1313,7 +1331,8 @@ def _run_locked(args, *, root: Path, target: Path | None, settings, output: Path
                                         "record is kept; rerun with --resume to continue")
     # A killed Ghidra, or one without enough memory or disk space, says nothing about the saved program. Its analysis can have
     # taken days, so keep it.
-    interrupted = code < 0 or code > 128 or _out_of_memory(log, offset) or full_disk(log, offset, (output, root))
+    interrupted = (code < 0 or code > 128 or _out_of_memory(log, offset) or full_disk(log, offset, (output, root))
+                   or full_disk(log, offset, (output,), logged=False))
     if state is None and not interrupted and load_checkpoint(output)["state"] == "analyzed":
         # The script never started, so the saved program may be missing or unreadable. No record
         # exists yet, so the next resume may safely import and analyze again.

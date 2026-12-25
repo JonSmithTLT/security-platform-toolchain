@@ -71,6 +71,7 @@ import ghidra.util.task.TaskMonitor;
 import ghidra.util.task.TaskMonitorAdapter;
 
 import java.io.BufferedOutputStream;
+import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -468,9 +469,16 @@ public class SptVerboseExport extends HeadlessScript {
 
     /** Say which step this launch is at, for the progress that the reader shows. */
     void step(String name, Map<String, Object> values) {
+        Path target = Path.of(config.getProperty("step"));
         try {
             values.put("step", name);
-            replace(Path.of(config.getProperty("step")), json(values) + "\n");
+            String text = json(values) + "\n";
+            try {
+                replace(target, text);
+            } catch (IOException full) {
+                // A full disk has no room for a second file, but often for this one.
+                Files.writeString(target, text, StandardCharsets.UTF_8);
+            }
         } catch (Throwable ignored) {
             // A missed progress update must never stop the export.
         }
@@ -480,7 +488,11 @@ public class SptVerboseExport extends HeadlessScript {
      * Ghidra saves the program after this script, and only its log says when the disk is too full for that. The analysis can
      * have taken days, so wait until there is room.
      */
-    void waitForRoom() throws Exception {
+    void waitForRoom() throws InterruptedException {
+        if (config.getProperty("project") == null) {
+            // Nobody keeps this project.
+            return;
+        }
         long needed;
         try {
             Object database = ((DomainObjectAdapterDB) currentProgram).getDBHandle();
@@ -495,10 +507,11 @@ public class SptVerboseExport extends HeadlessScript {
             println("The size of the program is not known: " + error);
             return;
         }
-        Path project = Path.of(config.getProperty("project"));
+        File project = new File(config.getProperty("project"));
         while (true) {
-            long free = Files.getFileStore(project).getUsableSpace();
-            if (free >= needed) {
+            // Some file systems do not say their size. Then both are 0.
+            long free = project.getUsableSpace();
+            if (free >= needed || project.getTotalSpace() <= 0) {
                 return;
             }
             Map<String, Object> values = new TreeMap<>();

@@ -351,3 +351,16 @@ def test_run_script_leaves_the_analysis_to_ghidras_launcher(tmp_path, fake_headl
     local_batch.execute(_make_args(tmp_path, task="run-script", script_dir=tmp_path / "scripts", post_script="Probe.java",
                                    timeout_seconds=0))
     assert "-analysisTimeoutPerFile" not in fake_headless.calls[1][0]
+
+
+def test_a_project_that_was_not_saved_matters_only_if_someone_keeps_it(tmp_path, fake_headless):
+    fake_headless.log = b"INFO  REPORT: Save failed for: /sample (HeadlessAnalyzer)\n"
+    assert local_batch.execute(_make_args(tmp_path))["project_state"] == "fresh_headless_analysis"
+    assert "project" not in fake_headless.configs["changes"]
+    project = tmp_path / "proj"
+    project.mkdir()
+    other = tmp_path / "other"
+    other.mkdir()
+    with pytest.raises(batch.BatchError, match="could not save the program"):
+        local_batch.execute(_make_args(other, project_dir=project))
+    assert fake_headless.configs["changes"]["project"] == str(project.resolve())

@@ -176,6 +176,9 @@ let Ghidra analyze it, save it and close the project.
   `"analysis_timed_out": true`, functions and types can be missing. Make the
   project again in an empty folder, with a larger `--timeout` or `--heap-mb`,
   whichever `analysis_cut_by` names.
+- **A full disk:** when the disk has no room for the finished project,
+  `analyze` says how much it needs and waits. Make room, and it goes on. With
+  `run-script` or `--no-analysis` it fails instead, and says so.
 - **A project of an older Ghidra:** open each program in Ghidra 12.2, let
   Ghidra convert it, and save it. Or make the project again with `analyze`.
 

@@ -452,7 +452,7 @@ def _run_headless(
             if not no_analysis:
                 analysis = ["-postScript", progress, str(verbose_export.analysis_config(
                     root, mode="analysis", limit_ms=timeout_seconds * 1000, next="script", **beat))]
-                after = ["-postScript", progress, str(verbose_export.analysis_config(root, mode="changes", project=active_project_dir, **beat))]
+                after = ["-postScript", progress, str(verbose_export.analysis_config(root, mode="changes", **beat, **({"project": active_project_dir} if persistent_project else {})))]
         command.extend(["-max-cpu", str(max_cpu)])
         if not persistent_project:
             command.append("-deleteProject")
@@ -493,7 +493,8 @@ def _run_headless(
             raise batch.BatchError(verbose_export.why_failed(
                 "Ghidra analysis failed; see raw/analyzeHeadless.log", status, log_path, 0, heap_mb, again="run it again with",
                 folders=folders))
-        if verbose_export.save_failed(log_path, 0):
+        # Nobody keeps a project in the scratch directory.
+        if persistent_project and verbose_export.save_failed(log_path, 0):
             raise batch.BatchError(verbose_export.why_failed(
                 "Ghidra could not save the program, most often because the disk is too full: "
                 f"{verbose_export.free_room(active_project_dir)}. Make room, then run it again", status, log_path, 0, heap_mb,
