@@ -7,6 +7,7 @@ import shutil
 import sqlite3
 import sys
 import time
+import types
 from pathlib import Path
 
 import pytest
@@ -512,6 +513,17 @@ def test_a_full_disk_is_said_and_tried_again_until_there_is_room(tmp_path, monke
     search_jobs.scan(index, root)
     search_jobs.work(index, root)
     assert search_jobs.jobs(index)[0]["state"] == "done" and names(index, "motor_7")[0] == "motor_7"
+
+
+def test_with_no_room_at_all_an_unreadable_index_is_not_called_damaged(tmp_path, monkeypatch):
+    index = tmp_path / "index.sqlite"
+    index.write_bytes(b"no database" * 1000)
+    (tmp_path / "jobs.sqlite").write_bytes(b"no database" * 1000)
+    for free, code in ((1 << 30, "INDEX_UNAVAILABLE"), (16 << 10, "INDEX_FULL")):
+        monkeypatch.setattr(search_index.shutil, "disk_usage", lambda _, free=free: types.SimpleNamespace(free=free))
+        for ask in (lambda: search_index.search(index, "motor"), lambda: search_jobs.jobs(index)):
+            with pytest.raises(search_index.Problem, match=code):
+                ask()
 
 
 def test_an_export_made_again_or_closed_takes_its_failure_away(tmp_path):
