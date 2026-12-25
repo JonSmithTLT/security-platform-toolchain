@@ -1043,10 +1043,12 @@ def _collect_crashes(
     below_evidence: bool = False,
     crash_key: dict[str, Any] | None = None,
     target_args: Sequence[str] = (),
+    saved: Sequence[tuple[Path, str]] = (),
 ) -> tuple[int, int, list[str]]:
     """Copy the saved inputs: crashes to evidence_dir, and hangs to a folder beside it.
 
-    With below_evidence the replay commands name an input from the folder of both.
+    With below_evidence the replay commands name an input from the folder of both. saved has AFL++'s inputs with their
+    kind. Each is in the folder of the process that found it.
     """
     evidence_dir.mkdir(parents=True, exist_ok=True)
     hangs_dir = evidence_dir.with_name("hangs")
@@ -1075,6 +1077,7 @@ def _collect_crashes(
                 "engine": engine,
                 "kind": kind,
                 "file_time": file_time(src),
+                **({"found_by": src.parent.parent.name} if engine == "afl" else {}),
                 "crash_key": None,
                 "replay_command": replay_cmd,
             }
@@ -1083,12 +1086,8 @@ def _collect_crashes(
             hang_count += 1
 
     if engine == "afl":
-        for item in sorted(raw_dir.glob("afl-out/default/crashes/id:*")):
-            if "README" not in item.name:
-                add_item(item, "crash")
-        for item in sorted(raw_dir.glob("afl-out/default/hangs/id:*")):
-            if "README" not in item.name:
-                add_item(item, "hang")
+        for item, kind in saved:
+            add_item(item, kind)
     elif engine == "libfuzzer":
         for item in sorted(raw_dir.glob("libfuzzer-out/crash-*")):
             add_item(item, "crash")
@@ -1315,16 +1314,22 @@ def _campaign_inputs(campaign: Path) -> tuple[dict[str, Any], list[Path]]:
         raise QAToolError("STATE_CORRUPT", f"Cannot parse {file}: {exc}") from exc
     if not isinstance(state, dict):
         raise QAToolError("STATE_CORRUPT", f"Expected JSON object in {file}")
-    folders = {"afl": campaign / "afl-state/default/queue", "libfuzzer": campaign / "libfuzzer-corpus"}
-    folder = folders.get(str(state.get("engine")))
-    if folder is None:
+    if state.get("engine") not in ("afl", "libfuzzer"):
         raise QAToolError("STATE_CORRUPT", f"{file} names no known engine")
-    if folder.resolve() != campaign.resolve() / folder.relative_to(campaign):
-        raise QAToolError("SYMLINK_REJECTED", f"Refusing symlink in the campaign: {folder}")
+    folders = [campaign / "libfuzzer-corpus"]
+    if state["engine"] == "afl":
+        import fuzz_cores
+
+        # Each process that took part has a folder of its own.
+        folders = [campaign / "afl-state/default/queue"]
+        folders += [folder / "queue" for folder in fuzz_cores.folders(campaign / "afl-state")[1:]]
     inputs: dict[str, Path] = {}
-    for item in sorted(folder.iterdir()) if folder.is_dir() else []:
-        if item.is_file() and not item.is_symlink():
-            inputs.setdefault(hash_regular_file(item), item)
+    for folder in folders:
+        if folder.resolve() != campaign.resolve() / folder.relative_to(campaign):
+            raise QAToolError("SYMLINK_REJECTED", f"Refusing symlink in the campaign: {folder}")
+        for item in sorted(folder.iterdir()) if folder.is_dir() else []:
+            if item.is_file() and not item.is_symlink():
+                inputs.setdefault(hash_regular_file(item), item)
     return state, list(inputs.values())
 
 
@@ -1539,6 +1544,44 @@ def _build_fuzz_target(
     return binary
 
 
+def _afl_queue(folder: Path) -> list[Path]:
+    """The inputs that an AFL++ process kept, if it ran before."""
+    return [item for item in sorted((folder / "queue").glob("id:*")) if item.is_file() and not item.is_symlink()]
+
+
+def _group_exit(speaker: Any, timed_out: bool, cancelled: bool) -> tuple[int, str]:
+    """The exit code and the signal of a campaign: those of the process that speaks for it. 124 at the time budget."""
+    if timed_out:
+        return 124, "SIGKILL" if speaker.killed else ""
+    if speaker.exit_code is None:  # it was stopped before it started
+        return 0, ""
+    return speaker.exit_code, speaker.signal
+
+
+def _add_worker_reports(
+    report: dict[str, Any], logs: Sequence[Path], program: dict[str, str], cancel_event: threading.Event | None,
+) -> None:
+    """Add the errors that only the other processes of a campaign reported and survived. Each names its log."""
+    import crash_report
+
+    known = {(event["kind"], event["source_location"], event["crash_type"]) for event in report["events"]}
+    for log in logs:
+        other = crash_report.read_report(
+            log, binary=program, cancelled=cancel_event.is_set if cancel_event is not None else lambda: False)
+        report["searched"] = report["searched"] and other["searched"]
+        if other["limitation"]:
+            report["limitation"] = "; ".join(filter(None, (report["limitation"], f"{log.name}: {other['limitation']}")))
+        for event in other["events"]:
+            mark = event["kind"], event["source_location"], event["crash_type"]
+            if event["fatal"] or event["same_place_as"] is not None or mark in known:
+                continue
+            known.add(mark)
+            report["events"].append({**event, "index": len(report["events"]) + 1000, "log": other["log"],
+                                     "frame_start": event["frame_start"] + len(report["frames"])})
+            report["events_distinct"] += 1
+        report["frames"].extend(other["frames"])
+
+
 # Lines AFL++ prints (with AFL_NO_UI) only once seed calibration is over and fuzzing has begun.
 AFL_FUZZING_MARKERS = (b"Entering queue cycle", b"Fuzzing test case #")
 
@@ -1605,6 +1648,7 @@ def run_fuzz_native(
     progress: Progress | None = None,
     latest_file: Path | None = None,
     replay_lines: Callable[[Path, Sequence[str]], list[str]] | None = None,
+    cores: str = "1",
 ) -> tuple[dict[str, Any], str]:
     """Run a bounded offline native fuzzing campaign and emit normalized artifacts.
 
@@ -1617,8 +1661,10 @@ def run_fuzz_native(
     A target with AddressSanitizer that asks for more than max_allocation_mb at once ends there, which is a crash.
     progress, if given, tells the person who waits what happens. latest_file always holds the last heartbeat.
     replay_lines, if given, gets the target and its arguments, and says in the summary how to replay the crashes.
+    cores is "half", "all" or a number: the campaign runs one engine process on each. See fuzz_cores.plan.
     """
-    import crash_report  # the qa-protocol image has this file but not that one
+    import crash_report  # the qa-protocol image has this file but not these two
+    import fuzz_cores
 
     spec = get_engine_spec(engine)
     if (target_path is None) == (build_source is None):
@@ -1626,6 +1672,7 @@ def run_fuzz_native(
     if spec.name == "libfuzzer" and any("@@" in arg for arg in target_args):
         raise QAToolError("BAD_ARGS", "A libFuzzer target gets its inputs in memory, so --target-arg cannot hold @@")
     check_timeout(timeout_seconds)
+    fuzz_cores.check_cores(cores)
     if max_runs is not None and max_runs < 1:
         raise QAToolError("BAD_MAX_RUNS", "max_runs must be >= 1")
     if heartbeat_interval < 0.5:
@@ -1751,6 +1798,7 @@ def run_fuzz_native(
             "planned_seconds": timeout_seconds, "engine_seconds": 0.0, "ended_early": False,
             "max_allocation_mb": max_allocation_mb if limit_env else None,
             "replay_commands": [], "exit_code": None, "engine_signal": "",
+            "cores": 0, "cores_asked": cores, "cores_usable": fuzz_cores.usable_cpus()[0], "workers": [], "duplicate_count": 0,
             **build_facts, "default_seed_used": default_seed_used,
             "seed_count_in": seed_count + (earlier["used_count"] if earlier is not None else 0), "seed_count_out": 0,
             "corpus_in": corpus_dir.as_posix() if corpus_dir is not None else "default-seed",
@@ -1927,7 +1975,44 @@ def run_fuzz_native(
         stop_reason = "completed"
         engine_seconds = 0.0
         details: dict[str, int | float] = {}  # what the engine says of its work, beyond the counts
+        distinct: fuzz_cores.Distinct | None = None
         engine_report: dict[str, Any] | None = None  # the reports in the target's output, which AFL++ does not keep
+        duplicate_count = 0  # saved inputs of one process that only say what another one's do
+        limits_env = {**library_env(library_dir), **limit_env}
+        kept_corpus = None if state_dir is None else state_dir / (
+            "libfuzzer-corpus" if spec.name == "libfuzzer" else "afl-state/default/queue")
+        samples = [
+            item for folder in (work_corpus, kept_corpus) if folder is not None and folder.is_dir()
+            for item in sorted(folder.iterdir())[:200] if item.is_file() and not item.is_symlink()
+        ]
+        # A check of the memory needs one run of the target, which "one core" does not need to wait for.
+        each_bytes = 0 if cores == "1" else fuzz_cores.ENGINE_BYTES + fuzz_cores.target_bytes(
+            lambda name: target_command(str(binary), replay_args, name), samples,
+            clean_env(work_dir, {"ASAN_OPTIONS": REPLAY_ASAN_OPTIONS, **limits_env}), work_dir / "memory-check",
+        ) + (fuzz_cores.QUARANTINE_BYTES
+             if fuzz_cores.holds_quarantine(spec.name, binary) else 0)
+        cores_plan = fuzz_cores.plan(cores, each_bytes)
+        many = cores_plan.cores > 1
+        if progress is not None and cores != "1":
+            say(cores_plan.text)
+        print(f"--- cores: {cores_plan.text} ---", file=log_stream, flush=True)
+        # What each process may use up to its share of the run limit.
+        worker_runs = None if max_runs is None else -(-max_runs // cores_plan.cores)
+        killed_before = fuzz_cores.killed_for_memory()
+        meter = fuzz_cores.Meter(cores_plan.usable)
+        workers: list[fuzz_cores.Worker] = []
+
+        def worker_dir(name: str) -> Path:
+            """Where a process and its targets work. Two targets that write to the same file would disturb each other."""
+            folder = work_dir / "cores" / name
+            folder.mkdir(parents=True, exist_ok=True)
+            return folder
+
+        def worker_log(number: int) -> Path:
+            return engine_log if number == 0 else raw_dir / f"{spec.name}-{fuzz_cores.name_of(number)}.log"
+
+        def core_fields() -> dict[str, Any]:
+            return {"cores": cores_plan.cores, **meter.read(workers), "workers": fuzz_cores.worker_fields(workers)}
 
         if spec.name == "libfuzzer":
             out_dir = raw_dir / "libfuzzer-out"
@@ -1967,67 +2052,87 @@ def run_fuzz_native(
             cmd = [
                 str(binary),
                 str(live_corpus),
-                f"-artifact_prefix={out_dir}/",
+                f"-artifact_prefix={out_dir}/",  # the name of an input is its hash, so the processes can share the folder
                 # libFuzzer measures -max_total_time on the wall clock, so it is only a far backstop;
                 # qa-native ends the run at the budget on the monotonic clock (see run_managed).
                 f"-max_total_time={0 if timeout_seconds == NO_LIMIT else min(timeout_seconds * 2 + 60, 2**31 - 1)}",
                 "-print_final_stats=1",
             ]
-            if max_runs is not None:
-                cmd.append(f"-runs={max_runs}")
+            if worker_runs is not None:
+                cmd.append(f"-runs={worker_runs}")
             # Its own limits, which are 2 GiB, must not stop a target that may have more.
             cmd.append(f"-malloc_limit_mb={max_allocation_mb or MAX_ALLOCATION_MB_LIMIT}")
             cmd.append(f"-rss_limit_mb={max(2048, 2 * max_allocation_mb) if max_allocation_mb else 0}")
-            cmd.extend(libfuzzer_args)
-            run_env = clean_env(
-                work_dir,
-                {
-                    "ASAN_OPTIONS": "abort_on_error=1:symbolize=1:detect_leaks=0:disable_coredump=0:verify_asan_link_order=0",
-                    "UBSAN_OPTIONS": "abort_on_error=1:print_stacktrace=1",
-                    **library_env(library_dir),
-                    **limit_env,
-                },
-            )
-            emit_hb("running", 0.0)
+            for number in range(cores_plan.cores):
+                name, long_first = fuzz_cores.name_of(number), number % 2 == 1
+                home = worker_dir(name)
+                # They share one corpus folder, and each reads what the others add to it (-reload, on by default).
+                workers.append(fuzz_cores.Worker(
+                    name, "long inputs from the start" if long_first else "short inputs first" if many else "",
+                    [*cmd, *(["-len_control=0"] if long_first else []), *libfuzzer_args],
+                    clean_env(home, {
+                        "ASAN_OPTIONS": "abort_on_error=1:symbolize=1:detect_leaks=0:disable_coredump=0:verify_asan_link_order=0",
+                        "UBSAN_OPTIONS": "abort_on_error=1:print_stacktrace=1",
+                        **limits_env,
+                    }), home, worker_log(number),
+                ))
+
+            def _lf_numbers(max_bytes: int = 32768) -> tuple[int, dict[str, int | float]]:
+                """The runs of all processes, and what else they say. Each worker gets its own facts."""
+                for worker in workers:
+                    tail = read_tail_text(worker.log, max_bytes=max_bytes)
+                    matches = LIBFUZZER_EXECS_RE.findall(tail) or LIBFUZZER_PROGRESS_RE.findall(tail)
+                    worker.facts = {**worker.facts, **({"exec_count": int(matches[-1])} if matches else {}), **_libfuzzer_details(tail)}
+                known = [worker.facts for worker in workers]
+                found: dict[str, int | float] = {}
+                # Each process soon knows the inputs of all, so the one that knows most speaks for the campaign.
+                for key in ("edges_found", "corpus_count"):
+                    if values := [facts[key] for facts in known if key in facts]:
+                        found[key] = max(values)
+                if speed := sum(facts.get("execs_per_second", 0) for facts in known):
+                    found["execs_per_second"] = speed
+                return sum(facts.get("exec_count", 0) for facts in known), found
+
+            emit_hb("running", 0.0, **core_fields())
 
             def _lf_hb(elapsed: float) -> None:
-                tail = read_tail_text(engine_log, max_bytes=32768)
-                matches = LIBFUZZER_EXECS_RE.findall(tail) or LIBFUZZER_PROGRESS_RE.findall(tail)
-                cur_execs = int(matches[-1]) if matches else 0
+                cur_execs, found = _lf_numbers()
                 cur_crashes = len(list(out_dir.glob("crash-*"))) + len(list(out_dir.glob("oom-*")))
                 cur_hangs = len(list(out_dir.glob("timeout-*")))
-                emit_hb("running", elapsed, execs=cur_execs, crashes=cur_crashes, hangs=cur_hangs, **_libfuzzer_details(tail))
+                emit_hb("running", elapsed, execs=cur_execs, crashes=cur_crashes, hangs=cur_hangs, **found, **core_fields())
 
             print(f"--- run libFuzzer ({target_label}, resumed={resumed}) ---", file=log_stream, flush=True)
             engine_started = time.monotonic()
             # At the budget (or on cancellation) libFuzzer gets SIGUSR1, to itself only: it finishes the
             # input in hand, prints its final stats and exits 0. SIGTERM would make it exit at once, even
             # while it is still reporting a crash, before it writes the crash-* file.
-            rc, timed_out, sig, cancelled = run_managed(
-                cmd,
-                cwd=work_dir,
-                env=run_env,
+            timed_out, cancelled = fuzz_cores.run(
+                workers,
                 timeout=seconds_allowed(timeout_seconds),
-                stdout_path=engine_log,
                 cancel_event=cancel_event,
-                heartbeat_cb=heartbeat.guard(_lf_hb) if heartbeat.active else None,
+                heartbeat=heartbeat.guard(_lf_hb) if heartbeat.active else None,
                 heartbeat_interval=heartbeat_interval,
-                stop_grace_seconds=LIBFUZZER_STOP_GRACE_SECONDS,
-                signal_leader_only=True,
+                grace_seconds=LIBFUZZER_STOP_GRACE_SECONDS,
                 stop_signal=signal.SIGUSR1 if hasattr(signal, "SIGUSR1") else signal.SIGTERM,
-                trim_logs=(engine_log,),  # all that the target prints goes there
+                # The first crash ends a campaign, as it does on one core. A process at its run limit ends with 0.
+                end_all=lambda worker: worker.exit_code != 0 or max_runs is None,
+                trim_logs=True,  # all that the target prints goes there
             )
             engine_seconds = round(time.monotonic() - engine_started, 3)
-            echo_bounded(engine_log, log_stream)
+            for worker in workers:
+                echo_bounded(worker.log, log_stream)
+            exec_count, details = _lf_numbers(MAX_STDOUT_BYTES)
+            # The process that ended the campaign speaks for it.
+            speaker = next((worker for worker in workers if worker.by_itself and worker.exit_code != 0), workers[0])
+            rc, sig = _group_exit(speaker, timed_out, cancelled)
+            engine_log = speaker.log
             log_text = read_tail_text(engine_log, max_bytes=MAX_STDOUT_BYTES)
-            exec_matches = LIBFUZZER_EXECS_RE.findall(log_text) or LIBFUZZER_PROGRESS_RE.findall(log_text)
-            if exec_matches:
-                exec_count = int(exec_matches[-1])
-            details = _libfuzzer_details(log_text)
             engine_report = crash_report.read_report(
                 engine_log, binary=program, cancelled=cancel_event.is_set if cancel_event is not None else lambda: False
             )
             stopped_by_report = any(event["fatal"] for event in engine_report["events"])
+            if many:
+                _add_worker_reports(engine_report, [worker.log for worker in workers if worker is not speaker], program, cancel_event)
             crash_count, hang_count, replay_commands = _collect_crashes(
                 spec.name, replay_label, raw_dir, crashes_ev, normalized_dir / "crashes.json", build_source is not None,
                 engine_report["crash_key"] if stopped_by_report else None, replay_args,
@@ -2079,98 +2184,124 @@ def run_fuzz_native(
             afl_out = raw_dir / "afl-out"
             afl_out.mkdir(parents=True, exist_ok=True)
             afl_run_out = afl_out
-            input_arg = str(work_corpus)
-            extra_afl_env: dict[str, str] = {}
             if state_dir is not None:
                 afl_run_out = state_dir / "afl-state"
                 if afl_run_out.is_symlink():
                     raise QAToolError("SYMLINK_REJECTED", f"Refusing symlink afl state dir: {afl_run_out}")
                 afl_run_out.mkdir(parents=True, exist_ok=True)
-                existing_queue = afl_run_out / "default/queue"
-                if resume and existing_queue.is_dir() and any(
-                    p.is_file() and not p.is_symlink() for p in existing_queue.glob("id:*")
-                ):
-                    input_arg = "-"
-                    extra_afl_env["AFL_AUTORESUME"] = "1"
+                fuzz_cores.clear_main_marks(afl_run_out)
+                if resume and _afl_queue(afl_run_out / fuzz_cores.MAIN):
                     resumed = True
-                    seed_count = len([p for p in existing_queue.glob("id:*") if p.is_file() and not p.is_symlink()])
+                    seed_count = fuzz_cores.AflNumbers(afl_run_out, []).count_corpus(now=True)
                 elif seed_count == 0:
                     if not allow_default_seed:
                         raise QAToolError("EMPTY_CORPUS", "Seed corpus is empty; pass seeds or --allow-default-seed")
                     (work_corpus / "seed0").write_bytes(b"A\n")
                     default_seed_used = True
                     seed_count = 1
-            afl_tmp = work_dir / "afl-tmp"
-            afl_tmp.mkdir(parents=True, exist_ok=True)
-            cmd = [
-                afl_fuzz,
-                "-i",
-                input_arg,
-                "-o",
-                str(afl_run_out),
-            ]
-            if max_runs is not None:
-                cmd.extend(["-E", str(max_runs)])
-            cmd.extend(["--", *target_command(str(binary), target_args, "@@")])
-            target_env = {**library_env(library_dir), **limit_env}
-            run_env = clean_env(
-                work_dir,
-                {
+            first_seeds = work_corpus
+            if resumed and any(not _afl_queue(afl_run_out / fuzz_cores.name_of(number)) for number in range(cores_plan.cores)):
+                # A process that is new in a resumed campaign starts from what the main one knows. These are copies,
+                # because AFL++ moves the inputs when it resumes.
+                first_seeds = work_dir / "resumed-corpus"
+                first_seeds.mkdir()
+                for item in _afl_queue(afl_run_out / fuzz_cores.MAIN):
+                    # Under another name: a name like its own ones would make AFL++ take the input for a find of the new process.
+                    shutil.copyfile(item, first_seeds / f"known-{item.name}")
+            asan_options = "abort_on_error=1:symbolize=0:detect_leaks=0:disable_coredump=0:verify_asan_link_order=0"
+            for number in range(cores_plan.cores):
+                name = fuzz_cores.name_of(number)
+                job, job_options, job_env = fuzz_cores.afl_job(number)
+                home = worker_dir(name)
+                goes_on = resumed and bool(_afl_queue(afl_run_out / name))
+                cmd = [afl_fuzz, "-i", "-" if goes_on else str(first_seeds), "-o", str(afl_run_out)]
+                if many:
+                    cmd.extend(["-M" if number == 0 else "-S", name, *job_options])
+                if worker_runs is not None:
+                    cmd.extend(["-E", str(worker_runs)])
+                cmd.extend(["--", *target_command(str(binary), target_args, "@@")])
+                afl_tmp = home / "afl-tmp"
+                afl_tmp.mkdir()
+                workers.append(fuzz_cores.Worker(name, job if many else "", cmd, clean_env(home, {
                     "AFL_SKIP_CPUFREQ": "1",
                     "AFL_I_DONT_CARE_ABOUT_MISSING_CRASHES": "1",
                     "AFL_NO_AFFINITY": "1",
                     "AFL_NO_UI": "1",
                     "AFL_TMPDIR": str(afl_tmp),
-                    "ASAN_OPTIONS": "abort_on_error=1:symbolize=0:detect_leaks=0:disable_coredump=0:verify_asan_link_order=0",
+                    "ASAN_OPTIONS": asan_options,
                     **_afl_core_env(),
                     # For the target alone, so that afl-fuzz itself keeps the image's libraries.
-                    **({"AFL_TARGET_ENV": " ".join(f'{name}="{value}"' for name, value in target_env.items())}
-                       if target_env else {}),
+                    **({"AFL_TARGET_ENV": " ".join(f'{key}="{value}"' for key, value in limits_env.items())}
+                       if limits_env else {}),
                     "AFL_FUZZER_STATS_UPDATE_INTERVAL": "5",  # seconds. AFL++ waits a minute, and progress reads them
-                    **extra_afl_env,
-                },
-            )
-            emit_hb("running", 0.0)
-
-            def _afl_hb(elapsed: float) -> None:
-                cur_stats = _parse_afl_stats(afl_run_out / "default/fuzzer_stats")
-                emit_hb(
-                    "running",
-                    elapsed,
-                    execs=cur_stats.get("execs_done", 0),
-                    crashes=cur_stats.get("saved_crashes", 0),
-                    hangs=cur_stats.get("saved_hangs", 0),
-                    **_afl_details(afl_run_out / "default/fuzzer_stats"),
-                )
+                    **({"AFL_SYNC_TIME": fuzz_cores.SYNC_MINUTES, **job_env} if many else {}),
+                    **({"AFL_AUTORESUME": "1"} if goes_on else {}),
+                }), home, worker_log(number)))
 
             # Findings already in the state directory were saved by an earlier job. AFL++ moves
             # them aside when it starts, but a job stopped before afl-fuzz runs leaves them in
             # place, so they are told apart by file identity. They are reported again only when
             # the earlier job was killed ("running" in the state file) before it could report them.
-            state_default = afl_run_out / "default"
-            earlier_findings = _afl_current_findings(state_default) if state_dir is not None else set()
-            stats_before = _file_identity(state_default / "fuzzer_stats") if state_dir is not None else None
+            state_folders = fuzz_cores.folders(afl_run_out)
+            earlier_findings = {found for folder in state_folders for found in _afl_current_findings(folder)}
             report_earlier = prev_state.get("last_stop_reason") == "running"
+
+            def _new_findings() -> list[tuple[Path, str]]:
+                return [
+                    (item, kind) for worker in workers for kind, sub in (("crash", "crashes"), ("hang", "hangs"))
+                    for item in _afl_finding_files(afl_run_out / worker.name, sub)
+                    if item.parent.name == sub and (item.lstat().st_dev, item.lstat().st_ino) not in earlier_findings
+                ]
+
+            if many or len(state_folders) > 1:
+                compare_dir = worker_dir("compare")
+                distinct = fuzz_cores.Distinct(
+                    # afl-showmap has no AFL_TARGET_ENV, and must not get the target's libraries itself.
+                    lambda name: ["/usr/bin/env", *(f"{key}={value}" for key, value in limits_env.items()),
+                                  *target_command(str(binary), target_args, name)],
+                    clean_env(compare_dir, {"ASAN_OPTIONS": asan_options, "AFL_SKIP_BIN_CHECK": "1",
+                                            "AFL_TMPDIR": str(compare_dir), **_afl_core_env()}),
+                    compare_dir,
+                )
+            numbers = fuzz_cores.AflNumbers(
+                afl_run_out, workers, distinct.counts if distinct is not None else lambda: fuzz_cores.count_kinds(_new_findings()))
+            emit_hb("running", 0.0, **core_fields())
+
+            def _afl_hb(elapsed: float) -> None:
+                counts, found = numbers.read()
+                emit_hb("running", elapsed, execs=counts["exec_count"], crashes=counts["crash_count"],
+                        hangs=counts["hang_count"], **found, **core_fields())
+
             print(f"--- run AFL++ ({target_label}, resumed={resumed}) ---", file=log_stream, flush=True)
             engine_started = time.monotonic()
             # AFL++'s own -V limit reads the wall clock, so a clock step ends a campaign at once or
             # stretches it. qa-native ends it at the budget on the monotonic clock instead: SIGTERM to
             # afl-fuzz alone, which stops its target, writes its stats and exits.
-            rc, timed_out, sig, cancelled = run_managed(
-                cmd,
-                cwd=work_dir,
-                env=run_env,
-                timeout=seconds_allowed(timeout_seconds),
-                stdout_path=engine_log,
-                cancel_event=cancel_event,
-                heartbeat_cb=heartbeat.guard(_afl_hb) if heartbeat.active else None,
-                heartbeat_interval=heartbeat_interval,
-                stop_grace_seconds=AFL_STOP_GRACE_SECONDS,
-                signal_leader_only=True,
-            )
+            if distinct is not None:
+                distinct.watch(_new_findings)
+            main_mark = afl_run_out / fuzz_cores.MAIN / "is_main_node"
+            try:
+                timed_out, cancelled = fuzz_cores.run(
+                    workers,
+                    timeout=seconds_allowed(timeout_seconds),
+                    cancel_event=cancel_event,
+                    heartbeat=heartbeat.guard(_afl_hb) if heartbeat.active else None,
+                    heartbeat_interval=heartbeat_interval,
+                    grace_seconds=AFL_STOP_GRACE_SECONDS,
+                    main_ready=main_mark.exists,
+                )
+            finally:
+                if distinct is not None:
+                    distinct.end_watch()
             engine_seconds = round(time.monotonic() - engine_started, 3)
-            echo_bounded(engine_log, log_stream)
-            fuzzing_started = afl_started_fuzzing(engine_log)
+            for worker in workers:
+                echo_bounded(worker.log, log_stream)
+            started_workers = [worker for worker in workers if afl_started_fuzzing(worker.log)]
+            fuzzing_started = bool(started_workers)
+            # The campaign ended well if one process did: the others are then named in the results.
+            speaker = next((worker for worker in workers if not worker.by_itself and not worker.killed
+                            and worker in started_workers), workers[0])
+            rc, sig = _group_exit(speaker, timed_out, cancelled)
             if timed_out and not fuzzing_started:
                 print(
                     f"WARNING: AFL++ was stopped at the {timeout_seconds}s budget before it finished calibrating "
@@ -2178,7 +2309,7 @@ def run_fuzz_native(
                     file=log_stream,
                     flush=True,
                 )
-            if sig == "SIGKILL":
+            if any(worker.killed for worker in workers):
                 print(
                     f"WARNING: afl-fuzz did not exit within {AFL_STOP_GRACE_SECONDS:.0f}s of SIGTERM and was killed; "
                     "its stats may be stale and a resume may have to calibrate again.",
@@ -2187,42 +2318,42 @@ def run_fuzz_native(
                 )
             # Copy summary stats and findings from persistent state into per-job /artifacts.
             if state_dir is not None and afl_run_out != afl_out:
-                src_default = afl_run_out / "default"
-                dst_default = afl_out / "default"
-                for sub in ("crashes", "hangs"):
-                    dst_sub = dst_default / sub
-                    for item in _afl_finding_files(src_default, sub):
-                        st = item.lstat()
-                        if (st.st_dev, st.st_ino) in earlier_findings:
-                            if not report_earlier:
-                                continue
-                            dest_name = f"{item.name},from-killed-job"
-                        elif item.parent.name != sub:
-                            continue  # a backup of findings an earlier job already reported
-                        else:
-                            dest_name = item.name
-                        dst_sub.mkdir(parents=True, exist_ok=True)
-                        shutil.copyfile(item, dst_sub / dest_name)
-                        os.utime(dst_sub / dest_name, ns=(st.st_atime_ns, st.st_mtime_ns))  # for file_time
-                # Stats an earlier job left behind are not this job's: copy them only if AFL++ rewrote them.
-                src_stats = src_default / "fuzzer_stats"
-                if src_stats.is_file() and not src_stats.is_symlink() and _file_identity(src_stats) != stats_before:
-                    dst_default.mkdir(parents=True, exist_ok=True)
-                    shutil.copyfile(src_stats, dst_default / "fuzzer_stats")
-            stats = _parse_afl_stats(afl_out / "default/fuzzer_stats")
-            exec_count = stats.get("execs_done", 0)
-            details = _afl_details(afl_out / "default/fuzzer_stats")
+                for src_folder in fuzz_cores.folders(afl_run_out):
+                    dst_folder = afl_out / src_folder.name
+                    for sub in ("crashes", "hangs"):
+                        dst_sub = dst_folder / sub
+                        for item in _afl_finding_files(src_folder, sub):
+                            st = item.lstat()
+                            if (st.st_dev, st.st_ino) in earlier_findings:
+                                if not report_earlier:
+                                    continue
+                                dest_name = f"{item.name},from-killed-job"
+                            elif item.parent.name != sub:
+                                continue  # a backup of findings an earlier job already reported
+                            else:
+                                dest_name = item.name
+                            dst_sub.mkdir(parents=True, exist_ok=True)
+                            shutil.copyfile(item, dst_sub / dest_name)
+                            os.utime(dst_sub / dest_name, ns=(st.st_atime_ns, st.st_mtime_ns))  # for file_time
+                    # Stats an earlier job left behind are not this job's: copy them only if AFL++ rewrote them.
+                    if numbers.is_new(src_folder.name):
+                        dst_folder.mkdir(parents=True, exist_ok=True)
+                        shutil.copyfile(numbers.stats_file(src_folder.name), dst_folder / "fuzzer_stats")
+            counts, details = numbers.read(last=True)
+            exec_count = counts["exec_count"]
+            saved = [
+                (item, kind) for folder in fuzz_cores.folders(afl_out) for kind, sub in (("crash", "crashes"), ("hang", "hangs"))
+                for item in sorted((folder / sub).glob("id:*")) if "README" not in item.name and item.is_file() and not item.is_symlink()
+            ]
+            if distinct is not None:
+                saved, duplicate_count = distinct.split(saved)
             crash_count, hang_count, replay_commands = _collect_crashes(
                 spec.name, replay_label, raw_dir, crashes_ev, normalized_dir / "crashes.json", build_source is not None,
-                target_args=replay_args,
+                target_args=replay_args, saved=saved,
             )
-            queue_dir = afl_run_out / "default/queue"
-            corpus_out_count = 0
-            if queue_dir.is_dir():
-                for item in sorted(queue_dir.glob("id:*")):
-                    if item.is_file() and not item.is_symlink():
-                        shutil.copyfile(item, seeds_ev / safe_filename(item.name))
-                        corpus_out_count += 1
+            corpus_out_count = fuzz_cores.copy_inputs(afl_run_out, seeds_ev)
+            # With what processes did that take no part this time.
+            all_execs = sum(_parse_afl_stats(numbers.stats_file(folder.name)).get("execs_done", 0) for folder in fuzz_cores.folders(afl_run_out))
             # Findings saved before a cancellation keep their stop reason; the
             # separate "cancelled" flag still records the early stop.
             if crash_count > 0:
@@ -2255,6 +2386,25 @@ def run_fuzz_native(
         spec.name, engine_seconds, timeout_seconds,
         cancelled=cancelled, max_runs=max_runs, findings=crash_count + hang_count,
     )
+    # A process that ended by itself while the others went on, or before it was told to.
+    lost = [worker for worker in workers if many and (worker.killed or (
+        worker.by_itself and (worker.exit_code != 0 or max_runs is None)
+        and not (spec.name == "libfuzzer" and crash_count + hang_count)))]
+    core_limits = [cores_plan.short] if cores_plan.short else []
+    core_limits += [
+        f"The process {worker.name} " + ("did not end when it was asked to, and was killed" if worker.killed else
+        f"ended by itself after {clock_text(worker.seconds)} ({worker.signal or f'exit code {worker.exit_code}'})"
+        ", and the others went on") + f". raw/{worker.log.name} is its log." for worker in lost
+    ]
+    killed_after = fuzz_cores.killed_for_memory()
+    if killed_after and killed_after > (killed_before or 0):
+        core_limits.append(
+            f"The system ended {killed_after - (killed_before or 0)} programs in this container because memory ran out. AFL++ can take "
+            "that for a crash of the target: such an input has sig:09 in its name. Use fewer --cores or give it more memory.")
+    if distinct is not None and distinct.not_compared:
+        core_limits.append(f"{distinct.not_compared} saved inputs were not compared with the others, so some can be the same crash.")
+    for text in core_limits:
+        print(f"WARNING: {text}", file=log_stream, flush=True)
     end_text = "it was told to" if timeout_seconds == NO_LIMIT else f"the end of its {timeout_seconds}s"
     if ended_early:
         print(
@@ -2288,11 +2438,12 @@ def run_fuzz_native(
     emit_hb(
         stop_reason, duration, execs=exec_count, crashes=crash_count, hangs=hang_count,
         engine_seconds=engine_seconds, ended_early=ended_early, **details,
+        cores=cores_plan.cores, workers=fuzz_cores.worker_fields(workers),
     )
     if state_file is not None:
         prev_total = int(prev_state.get("total_exec_count", 0))
         if spec.name == "afl" and resumed:
-            total_exec_count = max(prev_total, exec_count)
+            total_exec_count = max(prev_total, all_execs)
         else:
             total_exec_count = prev_total + exec_count
         write_json_atomic(
@@ -2316,12 +2467,17 @@ def run_fuzz_native(
         "duration_seconds": duration,
         "exec_count": exec_count,
         "engine_details": details,
+        "cores": cores_plan.cores,
+        "cores_asked": cores,
+        "cores_usable": cores_plan.usable,
+        "workers": fuzz_cores.worker_records(workers, early=lambda worker: worker in lost),
         "crash_count": crash_count,
         "hang_count": hang_count,
+        "duplicate_count": duplicate_count,
         "runtime_error_count": runtime_error_count,
         "runtime_error_count_is_minimum": at_least,
         "runtime_errors": runtime_errors,
-        "limitations": [text for text in (limitation, unverified) if text],
+        "limitations": [text for text in (limitation, unverified, *core_limits) if text],
         "seed_count_in": seed_count,
         "seed_count_out": corpus_out_count,
         "default_seed_used": default_seed_used,
@@ -2357,10 +2513,14 @@ def run_fuzz_native(
             *([stopped_text(engine_seconds, timeout_seconds)] if cancelled else []),
             *([f"- **Ended early:** the engine stopped by itself, before {end_text}; see logs/fuzzing.log"] if ended_early else []),
             f"- Duration: {duration}s (engine {engine_seconds}s" + (f" of {timeout_seconds}s planned)" if timeout_seconds else ")"),
+            *([f"- CPU cores: {cores_plan.cores} of {cores_plan.usable}, with one process on each"] if cores != "1" else []),
+            *(f"- **{text}**" for text in core_limits),
             f"- Executions: {exec_count:,}"
             + (f" ({rate_text(details['execs_per_second'])} per second)" if "execs_per_second" in details else ""),
             f"- Crashes: {crash_count}" + (" saved inputs" if crash_count and not bugs else ""),
             f"- Hangs: {hang_count}",
+            *([f"- Left out: {duplicate_count} saved inputs that reach only what one of these reaches. Each process saves its "
+               "own, and raw/afl-out has them all"] if duplicate_count else []),
             *([f"- Runtime errors that did not stop the campaign: {'at least ' * at_least}{runtime_error_count}"]
               if runtime_error_count else []),
             *([f"- Runtime errors that did not stop the campaign: not known, {limitation}"]

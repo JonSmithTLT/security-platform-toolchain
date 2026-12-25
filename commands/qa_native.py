@@ -87,6 +87,11 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     fuzz.add_argument("--allow-default-seed", action="store_true", help="Write a default seed when corpus is empty")
     fuzz.add_argument("--timeout", type=int, default=qa_tools.NO_LIMIT, metavar="SECONDS",
                       help="End the campaign after this time (default 0: it runs until you stop it)")
+    fuzz.add_argument(
+        "--cores", default="half", metavar="N",
+        help="CPU cores to fuzz on, with one process on each: a number, all, or half of the machine (default: "
+             "%(default)s). If the container has a CPU limit, half is all that it may use. Never more than fit in memory",
+    )
     fuzz.add_argument("--max-runs", type=int, default=None, help="Optional maximum executions cap")
     fuzz.add_argument("--state-dir", type=Path, default=None, help="Writable directory for persistent campaign state")
     fuzz.add_argument("--resume", action="store_true", help="Resume from existing --state-dir checkpoint")
@@ -372,6 +377,7 @@ def _run_job(args: argparse.Namespace) -> int:
                         progress=qa_tools.Progress(),
                         latest_file=latest_file,
                         replay_lines=_replay_lines,
+                        cores=args.cores,
                     )
                     report["metadata"]["engine"] = campaign["engine"]
                     report["campaign"] = campaign
