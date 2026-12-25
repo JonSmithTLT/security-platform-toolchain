@@ -112,6 +112,7 @@ A wrong one is often a function that the compiler built into this one, or one ne
 ## Use it from a dashboard
 
 Send a JSON `POST` with the token of the setup, from the same machine.
+[Connect a site or a program](site-integration.md) has the rules for pages, failures and repeats.
 
 ```bash
 header="Authorization: $(jq -r .Authorization ~/.config/spt-mcp/headers.json)"
