@@ -25,7 +25,8 @@ import native_screen  # noqa: E402
 
 COPY = "/tmp/native-ab_12xyz/src/"
 RAW = "results/native-ci/raw/"
-ANALYSIS = {"sources_total": 13, "clang_tidy": "ran", "clang_tidy_diagnostics": 0, "completeness": "complete"}
+ANALYSIS = {"sources_total": 13, "clang_tidy": "ran", "clang_tidy_diagnostics": 0, "completeness": "complete",
+            "cppcheck_files_without_flags": 0, "compile_commands": "present"}
 COVERAGE = {"lines_hit": 49, "lines_total": 69, "files": 2, "objects_never_run": 0, "sources_not_found": 0, "folders_not_read": 0}
 
 
@@ -149,9 +150,16 @@ def test_an_unexpected_number_of_tests(show):
 
 
 def test_an_analysis_of_nothing_is_not_clean(show):
-    shown = show("success", "analysis", mode="analyze-source", analysis={"sources_total": 0, "clang_tidy": "skipped_no_sources",
+    shown = show("success", "analysis", mode="analyze-source", analysis=ANALYSIS | {"sources_total": 0, "clang_tidy": "skipped_no_sources",
                                                                           "clang_tidy_diagnostics": 0, "completeness": "partial"})
     assert "NOTHING TO CHECK 0 files checked" in shown and "NO FINDINGS" not in shown
+
+
+def test_files_that_cppcheck_knows_less_about(show):
+    shown = show("success", "analysis", mode="analyze-source", analysis=ANALYSIS | {
+        "completeness": "partial", "cppcheck_files_without_flags": 2,
+        "cppcheck_not_in_full": [{"file": "a.c", "line": 3, "rule_id": "syntaxError"}]})
+    assert "cppcheck read 2 files without compile flags" in shown and "cppcheck gave up in 1 file: a.c." in shown
 
 
 def test_percent_never_rounds_up():

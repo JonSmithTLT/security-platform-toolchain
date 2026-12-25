@@ -725,6 +725,7 @@ def run_source_analysis(
         if not sources:
             if steps is not None:
                 steps.begin("There are no source files to check.", name="Check with cppcheck")
+                steps.came_of("no files")
             cppcheck_xml.write_text('<?xml version="1.0" encoding="UTF-8"?>\n<results version="2"><errors/></results>\n', encoding="utf-8")
         # With the flags that the project compiles a file with, cppcheck knows its headers and macros. For a file that
         # the database does not name it has to guess them.
@@ -736,11 +737,12 @@ def run_source_analysis(
         for files, count, given in runs:
             if cpp_exit != 0:
                 break
+            before = cppcheck_files
             what = ", without compile flags" if given[0].startswith("--file-list") else ""
             report, cppcheck_txt = (Path(scratch) / f"cppcheck-{len(reports)}.{suffix}" for suffix in ("xml", "txt"))
             if steps is not None:
                 steps.begin(f"Checking {len(files):,} source {'file' if len(files) == 1 else 'files'} with cppcheck{what}.", cppcheck_txt,
-                            name="Check with cppcheck")
+                            name="Check the rest with cppcheck" if before else "Check with cppcheck")
             # Without a folder for its notes, cppcheck leaves out what it finds across files when it runs several jobs.
             notes = Path(tempfile.mkdtemp(dir=scratch))
             cpp_exit = None
@@ -782,8 +784,10 @@ def run_source_analysis(
                 _close_cppcheck_xml(report)
             if report.is_file():
                 reports.append(report)
-            if steps is not None and len(runs) > 1:
-                steps.came_of(f"{cppcheck_files:,} of {len(sources):,} files", good=cpp_exit == 0)
+            if steps is not None:
+                its = parse_cppcheck_xml(report, source_root)
+                steps.came_of(f"{len(its):,} finding{'s'[:len(its) != 1]} in {cppcheck_files - before:,} of {len(files):,} files",
+                              good=cpp_exit == 0 and not _gave_up(its, cpp_text, source_root))
         if reports:
             _join_cppcheck_xml(cppcheck_xml, reports)
         if cpp_exit is None:
@@ -791,9 +795,6 @@ def run_source_analysis(
             print("cppcheck was stopped" if stopped else "cppcheck reached --analysis-timeout", file=log, flush=True)
         findings = parse_cppcheck_xml(cppcheck_xml, source_root)
         gave_up = _gave_up(findings, said, source_root)
-        if steps is not None:
-            steps.came_of(f"{len(findings):,} finding{'s'[:len(findings) != 1]} in {cppcheck_files:,} of {len(sources):,} files",
-                          good=cpp_exit == 0 and not gave_up)
 
         clang_tidy_status = f"skipped_{compile_commands}_compile_commands"
         reason = {
