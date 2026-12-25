@@ -397,6 +397,8 @@ def test_a_campaign_goes_on_with_another_number_of_cores(campaign, tmp_path):
         assert (args[1] == "-") == (name != "a")
         # On one core after several it is still a main process, so it takes what the others left.
         assert ("-M" in args) == (name != "a")
+        # Numbers of a process that took no part are not in the result.
+        assert len(list((out / "raw/afl-out").glob("*/fuzzer_stats"))) == int(cores)
     # The one that was new in the second job started from what the first one knew.
     assert Path((state / "afl-state/args-core-03").read_text().split("\n")[1]).name == "resumed-corpus"
 
@@ -504,6 +506,7 @@ def test_each_libfuzzer_crash_goes_with_its_own_report(campaign, tmp_path):
     assert crashes in (["INPUT-A", "INPUT-B"], ["INPUT-A2", "INPUT-B"]) and (found["crash_count"], found["duplicate_count"]) == (2, 1)
     said = {item["logical_locations"][0]["name"]: item["message"] for item in findings}
     assert len(findings) == 2 and set(said) == {"bug_a", "bug_b"}
+    assert "Left out as repeats: 1 saved. They crash like" in (out / "report/fuzz-summary.md").read_text()
     listed = json.loads((out / "normalized/crashes.json").read_text())["crashes"]
     for bug, inputs in (("bug_a", ("INPUT-A", "INPUT-A2")), ("bug_b", ("INPUT-B",))):
         (item,) = [item for item in listed if f"evidence/crashes/{Path(item['path']).name}" in said[bug]]
@@ -522,6 +525,64 @@ def test_a_libfuzzer_process_that_dies_without_a_bug_ends_nothing(campaign, tmp_
     assert [w["exec_count"] for w in found["workers"]] == [500, 540] and found["exec_count"] == 1040  # 40 before it died
     assert [w["restart_count"] for w in found["workers"]] == [0, 1]
     assert found["limitations"] == ["The process core-02 ended by itself 1 time (SIGKILL) and was started again 1 time. raw/libfuzzer-core-02.log is its log."]
+
+
+def test_a_process_that_waits_for_its_new_start_counts_once(campaign, tmp_path):
+    target = tmp_path / "bin/lf"
+    target.write_text("""#!/bin/bash
+trap 'printf "stat::number_of_executed_units: 500\\n"; exit 0' USR1
+case "$PWD" in */core-02) printf '#40\\tpulse  x\\n'; sleep 0.3; kill -9 $$;; esac
+while :; do sleep 0.05; done
+""")
+    target.chmod(0o755)
+    # It dies at about 0.5 and 3 seconds, and the third start would be at about 7.
+    found, _, out = campaign("job", "2", engine="libfuzzer", target=target, seconds=5)
+    assert [w["exec_count"] for w in found["workers"]] == [500, 80] and found["exec_count"] == 580
+    assert [w["restart_count"] for w in found["workers"]] == [0, 1]
+    assert "ended by itself 2 times (SIGKILL) and was started again 1 time." in "".join(found["limitations"])
+    beats = [json.loads(line)["exec_count"] for line in (out / "heartbeats.jsonl").read_text().splitlines()]
+    assert max(beats) == 580
+
+
+def test_a_crash_that_only_another_process_saved_names_its_input(campaign, tmp_path):
+    target = tmp_path / "bin/lf"
+    # Two processes find bug_a, and the first can't save its input.
+    target.write_text(FAKE_LIBFUZZER_CRASHES.replace("sleep 1; crash ffff", "prefix=/none/; sleep 1; crash ffff").replace("core-03)", "none)")
+                      .replace("INPUT-B bug_b", "INPUT-B bug_a"))
+    target.chmod(0o755)
+    findings = []
+    found, crashes, _ = campaign("job", "2", engine="libfuzzer", target=target, seconds=30, findings=findings)
+    assert (crashes, found["crash_count"], found["duplicate_count"], len(findings)) == (["INPUT-B"], 1, 0, 1)
+    assert "crash-0000" in findings[0]["message"]
+
+
+def test_a_runtime_error_that_several_processes_report_counts_once(tmp_path):
+    def log(name, *errors):
+        path = tmp_path / name
+        path.write_text("".join(
+            f"p.c:{line}:4: runtime error: signed integer overflow: {text} cannot be represented in type 'int'\n"
+            f"    #0 0x1 in parse /src/p.c:{line}:4\n\n" for line, text in errors))
+        return path
+
+    import crash_report
+    for bare in (False, True):
+        first, second = log("a.log", (3, "1 + 2")), log("b.log", (9, "5 + 6"), (3, "7 + 8"))
+        if bare:  # no stack, so no crash key
+            for path in (first, second):
+                path.write_text("".join(line for line in path.read_text().splitlines(True) if "#0" not in line))
+        report = crash_report.read_report(first)
+        qa_tools._add_worker_reports(report, [second], None, None)
+        # Two places in one function are two errors, and other numbers at one place are the same one.
+        assert [(event["source_location"].removeprefix("/src/"), event["occurrences"]) for event in report["events"]] == [("p.c:3:4", 2), ("p.c:9:4", 1)]
+
+
+def test_only_quick_ends_give_a_campaign_up(tmp_path, monkeypatch):
+    monkeypatch.setattr(fuzz_cores, "HOPELESS", 2)
+    monkeypatch.setattr(fuzz_cores, "_start_later", (lambda old: lambda worker: (old(worker), setattr(worker, "retry_at", time.monotonic() + 0.5)))(fuzz_cores._start_later))
+    for quick, given_up in ((60.0, True), (0.1, False)):
+        monkeypatch.setattr(fuzz_cores, "QUICK_END", quick)
+        timed_out, _ = fuzz_cores.run(workers_of(tmp_path, "sleep 0.3; exit 3"), timeout=4, start_again=lambda _: True, **RUN)
+        assert timed_out is not given_up
 
 
 def test_a_report_without_a_saved_input_takes_no_other_one(campaign, tmp_path):

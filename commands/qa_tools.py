@@ -1556,9 +1556,8 @@ def _add_worker_reports(
     import crash_report
 
     def mark_of(event: dict[str, Any]) -> tuple[str, ...]:
-        # The text of the same error can have other numbers in each process.
-        value = event["crash_key"]["value"]
-        return (value,) if value else (event["kind"], event["source_location"], event["crash_type"])
+        # The rule of crash_report.Event.same_error: its place and kind, not the numbers in its text.
+        return event["tool"], event["kind"], event["source_location"] or event["crash_key"]["value"] or event["crash_type"]
 
     known = {mark_of(event): event for event in reversed(report["events"])}
     for log in logs:
@@ -1575,7 +1574,7 @@ def _add_worker_reports(
                 known[mark]["occurrences"] += event["occurrences"]
                 continue
             known[mark] = {**event, "index": len(report["events"]) + 1000, "log": other["log"],
-                                     "frame_start": event["frame_start"] + len(report["frames"])}
+                           "frame_start": event["frame_start"] + len(report["frames"])}
             report["events"].append(known[mark])
             report["events_distinct"] += 1
         report["frames"].extend(other["frames"])
@@ -2187,22 +2186,28 @@ def run_fuzz_native(
                 engine_log, binary=program, cancelled=cancel_event.is_set if cancel_event is not None else lambda: False
             )
             # Several processes can crash at the same moment. Each crash goes with the log of its own process.
-            saved, crash_reports = [], []
+            saved, reports = [], []
             for worker in (crashed if many else [speaker]):
                 own = engine_report if worker is speaker else crash_report.read_report(
                     worker.log, binary=program, cancelled=cancel_event.is_set if cancel_event is not None else lambda: False)
                 key = own["crash_key"] if any(event["fatal"] for event in own["events"]) else None
-                same = key is not None and key["value"] is not None and any(
-                    before is not None and before["value"] == key["value"] for *_, before in saved)
-                if same or {hash_regular_file(item) for item, _ in _lf_saved(worker)} & {hash_regular_file(item) for item, *_ in saved}:
-                    duplicate_count += len(_lf_saved(worker))
+                value = key["value"] if key is not None else None
+                inputs = _lf_saved(worker)
+                position = len(saved) if inputs else None
+                before = next((report for report in reports if value is not None and report["value"] == value), None)
+                if before is not None and before["position"] is None:
+                    before["position"] = position  # the same crash, and only this process could save its input
+                elif before is not None or (
+                    {hash_regular_file(item) for item, _ in inputs} & {hash_regular_file(item) for item, *_ in saved}
+                ):
+                    duplicate_count += len(inputs)
                     continue
-                position = len(saved) if _lf_saved(worker) else None
-                saved += [(item, kind, key) for item, kind in _lf_saved(worker)]
-                if worker is speaker:
-                    speaker_position = position
                 else:
-                    crash_reports.append((own, position))
+                    reports.append({"report": own, "position": position, "value": value})
+                saved += [(item, kind, key) for item, kind in inputs]
+            if reports:  # the first is the speaker's
+                speaker_position = reports[0]["position"]
+                crash_reports = [(report["report"], report["position"]) for report in reports[1:]]
             if many:
                 _add_worker_reports(engine_report, [worker.log for worker in workers if worker is not speaker], program, cancel_event)
             crash_count, hang_count, replay_commands = _collect_crashes(
@@ -2608,9 +2613,9 @@ def run_fuzz_native(
             + (f" ({rate_text(details['execs_per_second'])} per second)" if "execs_per_second" in details else ""),
             f"- Crashes: {crash_count}" + (" saved inputs" if crash_count and not bugs else ""),
             f"- Hangs: {hang_count}",
-            *([f"- Left out: {duplicate_count} saved inputs that " + (
-                "reach only what one of these reaches. They are in raw/afl-out, in left-out-crashes and left-out-hangs"
-                if spec.name == "afl" else "crash like one of these. They are in raw/libfuzzer-out")] if duplicate_count else []),
+            *([f"- Left out as repeats: {duplicate_count} saved. " + (
+                "They reach only what one of these reaches. They are in raw/afl-out, in left-out-crashes and left-out-hangs"
+                if spec.name == "afl" else "They crash like one of these. They are in raw/libfuzzer-out")] if duplicate_count else []),
             *([f"- Runtime errors that did not stop the campaign: {'at least ' * at_least}{runtime_error_count}"]
               if runtime_error_count else []),
             *([f"- Runtime errors that did not stop the campaign: not known, {limitation}"]

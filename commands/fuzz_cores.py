@@ -402,7 +402,7 @@ LONG_RUN = 600.0
 LONGEST_WAIT = 600.0
 QUICK_END = 60.0
 HOPELESS = 6  # quick ends in a row, after which a campaign ends if no process runs
-AGAIN = "#0 SPT: this process ended by itself, and starts again"  # in its log. libFuzzer's lines start with the runs
+AGAIN = "SPT: this process ended by itself, and starts again"  # in its log
 
 
 def _stop(workers: Sequence[Worker], grace_seconds: float, stop_signal: int) -> None:
