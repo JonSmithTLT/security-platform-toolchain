@@ -18,6 +18,7 @@ import sys
 import threading
 import time
 import traceback
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -28,6 +29,7 @@ if str(ROOT / "commands") not in sys.path:
 import crash_report  # noqa: E402
 import fuzz_package  # noqa: E402
 import qa_tools  # noqa: E402
+import replay_command  # noqa: E402
 
 # The SARIF writer that the report conversion job uses too.
 SARIF_WRITER = ROOT / "commands/file_jobs/workers/result-normalizers.py"
@@ -297,6 +299,9 @@ def _run_job(args: argparse.Namespace) -> int:
     }
     findings: list[dict[str, Any]] = []
     log_path = logs_dir / f"{tool_name}.log"
+    latest_file = artifacts_dir / qa_tools.HEARTBEAT_NAME
+    heartbeat = qa_tools.HeartbeatWriter(None, {"job_id": args.job_id, "tool": tool_name}, latest=latest_file)
+    heartbeat.emit(state="starting", elapsed_seconds=0.0)
     cancel_event = threading.Event()
     prev_sigterm = signal.getsignal(signal.SIGTERM)
     prev_sigint = signal.getsignal(signal.SIGINT)
@@ -328,6 +333,15 @@ def _run_job(args: argparse.Namespace) -> int:
                     target = package.target if package is not None else _resolve_input_path(args.target, workspace)
                     build_src = _resolve_input_path(args.build_source, workspace)
                     corpus = _resolve_input_path(args.corpus, workspace)
+
+                    def _replay_lines(ran: Path, ran_args: Sequence[str]) -> list[str]:
+                        return replay_command.lines(
+                            job_id=args.job_id, artifacts=artifacts_dir, target=ran, target_args=ran_args,
+                            package=_resolve_input_path(args.package, workspace),
+                            max_allocation_mb=args.max_allocation_mb
+                            if args.max_allocation_mb != qa_tools.DEFAULT_MAX_ALLOCATION_MB else None,
+                        )
+
                     campaign, status = qa_tools.run_fuzz_native(
                         args.engine,
                         target_path=target,
@@ -354,6 +368,8 @@ def _run_job(args: argparse.Namespace) -> int:
                         package=report.get("package"),
                         max_allocation_mb=args.max_allocation_mb,
                         progress=qa_tools.Progress(),
+                        latest_file=latest_file,
+                        replay_lines=_replay_lines,
                     )
                     report["metadata"]["engine"] = campaign["engine"]
                     report["campaign"] = campaign
@@ -371,25 +387,29 @@ def _run_job(args: argparse.Namespace) -> int:
                     assert log_in is not None
                     binary = package.target if package is not None else _resolve_input_path(args.binary, workspace)
                     crash_in = _resolve_input_path(args.crash_input, workspace)
-                    triage, status = qa_tools.triage_crash_log(
-                        log_in,
-                        binary_path=binary,
-                        crash_input_path=crash_in,
-                        target_args=args.target_args,
-                        library_dir=library_dir,
-                        max_allocation_mb=args.max_allocation_mb,
-                        campaign_dir=_resolve_input_path(args.campaign, workspace),
-                        job_id=args.job_id,
-                        repro_timeout=args.repro_timeout,
-                        require_repro=args.require_repro,
-                        gdb_backtrace=not args.no_gdb,
-                        cancel_event=cancel_event,
-                        raw_dir=raw_dir,
-                        normalized_dir=normalized_dir,
-                        report_dir=report_dir,
-                        log_stream=log_stream,
-                        findings=findings,
-                    )
+                    qa_tools.say(f"Reading {log_in.name}" + (
+                        f", and running the input again for at most {qa_tools.clock_text(args.repro_timeout)}"
+                        + ("" if args.no_gdb else ", then once more in gdb") + "." if binary is not None and crash_in is not None else "."))
+                    with heartbeat.alive():
+                        triage, status = qa_tools.triage_crash_log(
+                            log_in,
+                            binary_path=binary,
+                            crash_input_path=crash_in,
+                            target_args=args.target_args,
+                            library_dir=library_dir,
+                            max_allocation_mb=args.max_allocation_mb,
+                            campaign_dir=_resolve_input_path(args.campaign, workspace),
+                            job_id=args.job_id,
+                            repro_timeout=args.repro_timeout,
+                            require_repro=args.require_repro,
+                            gdb_backtrace=not args.no_gdb,
+                            cancel_event=cancel_event,
+                            raw_dir=raw_dir,
+                            normalized_dir=normalized_dir,
+                            report_dir=report_dir,
+                            log_stream=log_stream,
+                            findings=findings,
+                        )
                     report["triage"] = triage
                     tool_result["target"] = log_in.name
                     report["status"] = status
@@ -416,6 +436,7 @@ def _run_job(args: argparse.Namespace) -> int:
                         max_allocation_mb=args.max_allocation_mb,
                         cancel_event=cancel_event,
                         progress=qa_tools.Progress(),
+                        heartbeat=heartbeat,
                     )
                     report["replay"] = {
                         k: replay_res.get(k)
@@ -443,19 +464,21 @@ def _run_job(args: argparse.Namespace) -> int:
                     inputs = [_resolve_input_path(p, workspace) for p in args.inputs]
                     input_dirs = [p for p in inputs if p is not None]
                     target = package.target if package is not None else _resolve_input_path(args.target, workspace)
-                    summary, status = qa_tools.manage_fixtures(
-                        args.mode,
-                        input_dirs,
-                        results_dir / "corpus-out",
-                        target_path=target,
-                        target_args=args.target_args,
-                        library_dir=library_dir,
-                        timeout_seconds=args.timeout,
-                        raw_dir=raw_dir,
-                        normalized_dir=normalized_dir,
-                        report_dir=report_dir,
-                        log_stream=log_stream,
-                    )
+                    with heartbeat.alive():
+                        summary, status = qa_tools.manage_fixtures(
+                            args.mode,
+                            input_dirs,
+                            results_dir / "corpus-out",
+                            target_path=target,
+                            target_args=args.target_args,
+                            library_dir=library_dir,
+                            timeout_seconds=args.timeout,
+                            raw_dir=raw_dir,
+                            normalized_dir=normalized_dir,
+                            report_dir=report_dir,
+                            log_stream=log_stream,
+                            progress=qa_tools.Progress(),
+                        )
                     report["fixtures"] = {
                         k: summary[k]
                         for k in ("mode", "input_file_count", "output_file_count", "unique_hashes", "duplicate_count", "inputs_immutable")
@@ -500,6 +523,13 @@ def _run_job(args: argparse.Namespace) -> int:
 
         # Keep the cancellation handlers installed until the report and manifest
         # are written, so a late SIGTERM cannot interrupt the final flush.
+        if "campaign" not in report:  # a campaign has written its own last heartbeat
+            failed = report["status"] == "error"
+            heartbeat.emit(
+                state="error" if failed else "cancelled" if report.get("cancelled") else "completed",
+                elapsed_seconds=round(time.monotonic() - started, 2),
+                **({"error_code": report.get("error_code", ""), "message": str(report.get("message", ""))[:300]} if failed else {}),
+            )
         report["duration_seconds"] = int(time.monotonic() - started)
         tool_result["status"] = report["status"]
         tool_result["stage"] = report["stage"]

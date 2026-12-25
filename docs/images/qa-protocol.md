@@ -2,6 +2,8 @@
 
 **Bottom line:** sends thousands of wrong messages to a network program and tells
 you which ones break it. It keeps the exact bytes, so you can send them again.
+The fuzzer is [boofuzz](https://github.com/jtpereyra/boofuzz), an open source
+project. [What SPT adds](../tasks/qa-rocky8.md#what-is-boofuzz-and-what-is-spt).
 
 | | |
 |---|---|
@@ -94,7 +96,8 @@ that your program listens on, and `--timeout` is in seconds. For UDP or TLS, add
 container, and the job goes on. To continue later, use a new `JOB_ID` and
 `--artifacts-dir`, the same `--state-dir`, and `--resume`.
 
-**3. Send the findings again.** This says which are `reproduced`:
+**3. Send the findings again.** This says which are `reproduced`. A job with
+findings ends with this command, filled in:
 
 ```bash
 JOB_ID=my-replay python3.12 commands/qa_protocol_target.py replay \
@@ -104,6 +107,10 @@ JOB_ID=my-replay python3.12 commands/qa_protocol_target.py replay \
 ```
 
 ## Read the result
+
+While it runs, a table shows the count, the speed and the message field that it
+changes now. `heartbeat.json` in the output folder has
+[the same for a program](../tasks/qa-rocky8.md#progress-for-a-program).
 
 **The exit code doesn't tell you whether it found something.** 0 means that the
 job ran to its end, with or without findings. 1 means that it did not: read

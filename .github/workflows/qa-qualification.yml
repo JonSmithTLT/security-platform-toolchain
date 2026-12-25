@@ -28,6 +28,7 @@ on:
       - commands/qa_protocol_transport.py
       - commands/qa_protocol_watch.py
       - commands/qa_tools.py
+      - commands/replay_command.py
       - common/emit-artifact-manifest.py
       - docs/images/qa-native.md
       - docs/images/qa-protocol.md

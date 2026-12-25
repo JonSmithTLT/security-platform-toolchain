@@ -39,6 +39,25 @@ checked nothing. For services, document readiness, a useful request and
 response, and how to recover from a disconnect. A listening port alone
 does not establish that a requested operation works.
 
+## Say what it does
+
+**Whoever starts a command always knows what it is doing.** This holds for every
+command of every image that can take longer than about ten seconds:
+
+- It says at once what it starts, and for how long if that is known.
+- While it works, it names the step and how far that is, such as `Step 2 of 3:
+  build` and `12 of 32`. "Still at work" alone is not enough when the tool knows more.
+- It ends with a summary in words: the result, the counts that matter and where
+  the files are.
+- All of this goes to stderr. A program that reads stdout gets the same as before.
+- A job that can take hours also keeps its last state in `heartbeat.json` in the
+  output folder, with `state`, `finished` and a `timestamp`. See
+  [the fields of the fuzzing jobs](../tasks/qa-rocky8.md#progress-for-a-program).
+
+For a tool that is silent while it works, a shell wrapper uses `log_watch_start`
+from the [log helpers](../../common/logging.sh). It takes a function that prints
+the step, for example from the tool's own log.
+
 ## Verify the boundary
 
 Run `python -m pytest -q tests/test_entrypoint.py` in the

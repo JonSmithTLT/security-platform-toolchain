@@ -181,7 +181,7 @@ def test_sources_are_analyzed_at_the_paths_in_the_compile_database(tmp_path, mon
         seen.append(source), ({"completeness": "complete"}, []))[1])
     monkeypatch.setenv("JOB_ID", "analysis")
     report = {}
-    native_ci.execute_analyze_source(native_ci.parse_args(["analyze-source"]), tmp_path, io.StringIO(), report, {})
+    native_ci.execute_analyze_source(native_ci.parse_args(["analyze-source"]), tmp_path, io.StringIO(), report, {}, None)
     assert seen == [native_ci.WORKSPACE] and report["status"] == "success"
 
 

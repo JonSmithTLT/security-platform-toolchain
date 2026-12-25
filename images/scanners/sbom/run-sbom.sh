@@ -93,9 +93,20 @@ if [[ -d "${FOLDER}" ]]; then
     fi
 fi
 
+# Syft names its steps in the log. The screen gets them now and then, in plain words.
+syft_step() {
+    if grep -q ' task completed ' "${LOG_FILE}"; then
+        printf 'step 2 of 2: listing the packages, %s searches done' "$(grep -c ' task completed ' "${LOG_FILE}")"
+    else
+        printf 'step 1 of 2: reading the target'
+    fi
+}
+
 set +e
-syft "${TARGET_REPO}" --output "${SBOM_FORMAT}=${SBOM_FILE}" 2>&1 | tee "${LOG_FILE}"
+log_watch_start syft_step
+syft "${TARGET_REPO}" --output "${SBOM_FORMAT}=${SBOM_FILE}" -v 2>&1 | tee "${LOG_FILE}" | sed -u '/^\[[0-9]*\] *INFO /d'
 SYFT_RC=${PIPESTATUS[0]}
+log_watch_stop
 set -e
 if (( SYFT_RC != 0 )); then
     not_scanned "syft failed with exit code ${SYFT_RC} (see logs/sbom.log)"

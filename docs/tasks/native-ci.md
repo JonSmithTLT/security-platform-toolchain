@@ -84,6 +84,10 @@ or skipped tests and `ASan=1 UBSan=1` in the JUnit output. Repeat with
 `ASan=0 UBSan=0`. Use `failing` with a fresh output for the negative
 control. It must fail the arithmetic check and preserve the test report.
 
+While it works, the job says on stderr which step it is at and how far that is.
+It ends there with a summary. Stdout has only the job report, as one line of JSON.
+With `docker run -t` there is no JSON on the screen, only the text.
+
 ## Use your own presets
 
 Mount a clean, trusted project with `CMakeLists.txt`, `CMakePresets.json`

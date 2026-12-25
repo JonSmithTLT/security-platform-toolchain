@@ -308,7 +308,12 @@ if (( ${#REASONS[@]} == 0 )); then
     say info "Running osv-scanner ${OSV_VERSION} offline on ${TARGET}"
     # Run from the target: OSV Scanner reads OSV_EXCLUDE folder names from its
     # working folder.
+    osv_step() {
+        printf 'reading the lockfiles and comparing their packages with the database, %s files read' \
+            "$(grep -c '^Scanned .* file and found ' "${WORK}/osv.log")"
+    }
     set +e
+    log_watch_start osv_step
     # A failed cd gives 126, which is not one of OSV Scanner's codes.
     (cd -- "${TARGET}" || exit 126
      OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY="${CACHE_DIR}" exec osv-scanner scan source \
@@ -322,6 +327,7 @@ if (( ${#REASONS[@]} == 0 )); then
         "${EXCLUDE_ARGS[@]}" \
         "${TARGET}") 2>&1 | tee -a "${LOG_FILE}" "${WORK}/osv.log" >&2
     OSV_RC=${PIPESTATUS[0]}
+    log_watch_stop
     set -e
 
     if (( OSV_RC == OSV_NO_SOURCES )); then
