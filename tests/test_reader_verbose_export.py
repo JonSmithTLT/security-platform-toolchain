@@ -13,6 +13,7 @@ import json
 import os
 import shlex
 import shutil
+import re
 import signal
 import sys
 import time
@@ -338,7 +339,7 @@ def env(tmp_path, monkeypatch):
 def args(env, name="export", **overrides):
     values = dict(file=env.binary, output=env.tmp / name, resume=False, kinds="all", function_seconds=120.0,
                   total_seconds=ve.DEFAULT_TOTAL_SECONDS, checkpoint_every=2, heartbeat_seconds=30, part_mib=64,
-                  analysis_seconds=3600, max_file_mib=128, max_cpu=2, no_analysis=False,
+                  analysis_seconds=3600, max_file_mib=128, cores="2", no_analysis=False,
                   scratch_dir=env.tmp / "scratch", stall_function=None, heap_mb=None, backend_log=None, repository=None, path=None,
                   revision=None)
     values.update(overrides)
@@ -1144,7 +1145,8 @@ def test_a_person_gets_a_line_for_each_phase_and_a_table(env, monkeypatch, capfd
     monkeypatch.setattr(ve.local_batch, "default_heap_mb", lambda: 6000)
     code, out, lines = watched(monkeypatch, capfd, env)
     assert {e["GHIDRA_HEADLESS_MAXMEM"] for e in env.environments} == {"6000M"}
-    assert code == 0 and lines == [
+    assert code == 0 and re.fullmatch(r"It uses [12] of [0-9]+ CPU cores \(--cores\)(, .*)?\.", lines.pop(0))
+    assert lines == [
         "Part 1 of 3. Ghidra analyzes sample with up to 6000 MiB of memory (--heap-mb). A large program can take hours or "
         "days, and a stop in this part loses its work. There is no time limit.",
         "Part 2 of 3. Exporting. You can stop with Ctrl+C and go on later with the same command and --resume. "
@@ -1173,7 +1175,7 @@ def test_a_person_reads_why_an_export_failed(env, monkeypatch, capfd, terminal):
     code, out, lines = watched(monkeypatch, capfd, env, terminal=terminal)
     why = "The export did not finish. TARGET_EXISTS: --output already exists; use --resume or a new name"
     if terminal:
-        assert (code, out, lines) == (1, why + "\n", [])
+        assert (code, out, len(lines)) == (1, why + "\n", 1)
     else:
         assert code == 1 and json.loads(out)["error"]["code"] == "TARGET_EXISTS" and lines == [why]
 
@@ -1517,3 +1519,63 @@ def test_a_wait_for_room_is_shown_at_once(tmp_path, monkeypatch, capfd):
     live.write_text(json.dumps({"step": "room", "task": "6 MiB, and 3 MiB is free"}))
     assert watch.beat("analysis")["step"]["name"] == "room"
     assert "needs 6 MiB, and 3 MiB is free" in capfd.readouterr().err
+
+
+@pytest.mark.parametrize("asked,machine,allowed,quota,memory,used,says", [
+    ("half", 8, 8, "max 100000", 64000, 4, ""), ("half", 8, 8, "300000 100000", 64000, 3, ""),
+    ("half", 1, 1, "max 100000", 64000, 1, ""), ("all", 32, 32, "max 100000", 64000, 32, ""),
+    ("all", 8, 6, "50000 100000", 64000, 1, ""), ("24", 32, 32, "max 100000", 64000, 24, ""),
+    ("99", 32, 32, "max 100000", 64000, 32, "all that it may use"), ("all", 32, 32, "max 100000", 5000, 3, "fit in memory"),
+    ("all", 32, 32, "max 100000", 1000, 1, "fit in memory"), ("all", 4, 4, "nonsense", 0, 4, "")])
+def test_the_cores_fit_the_machine_the_container_and_the_memory(
+        tmp_path, monkeypatch, asked, machine, allowed, quota, memory, used, says):
+    (tmp_path / "cpu.max").write_text(quota + "\n")
+    monkeypatch.setattr(ve.cores, "CGROUP", tmp_path)
+    monkeypatch.setattr(ve.cores.os, "cpu_count", lambda: machine)
+    monkeypatch.setattr(ve.cores.os, "sched_getaffinity", lambda _: set(range(allowed)))
+    number, text = ve.cores.plan(asked, memory, 4096)
+    assert number == used and text.startswith(f"It uses {used} of {machine} CPU cores (--cores)") and says in text
+
+
+@pytest.mark.parametrize("text", ["0", "-1", "most", "1.5", ""])
+def test_cores_must_be_a_number_half_or_all(text):
+    with pytest.raises(argparse.ArgumentTypeError):
+        ve.spt_settings.cores(text)
+
+
+def test_an_older_limit_of_the_container_counts_too(tmp_path, monkeypatch):
+    (tmp_path / "cpu").mkdir()
+    (tmp_path / "cpu/cpu.cfs_quota_us").write_text("200000\n")
+    (tmp_path / "cpu/cpu.cfs_period_us").write_text("100000\n")
+    monkeypatch.setattr(ve.cores, "CGROUP", tmp_path)
+    assert ve.cores._limit() == 2
+    (tmp_path / "cpu/cpu.cfs_quota_us").write_text("-1\n")
+    assert ve.cores._limit() is None
+
+
+@pytest.mark.parametrize("break_it", [None, "json", "schema", "twice"])
+def test_the_check_finds_the_same_with_helpers(env, monkeypatch, break_it):
+    """With one core and with several, a good export gives the same manifest, and a bad one the same error."""
+    monkeypatch.setattr(ve, "CHUNK_BYTES", 100)
+    ve.run(args(env))
+    output = env.tmp / "export"
+    checkpoint = json.loads((output / "checkpoint.json").read_bytes())
+    if break_it:
+        part = next(part for part in checkpoint["parts"] if part["records"] > 1)
+        lines = (output / part["path"]).read_bytes().splitlines(keepends=True)
+        lines[-1] = {"json": b"{\n", "schema": b'{"kind": "function"}\n', "twice": lines[0]}[break_it]
+        text = b"".join(lines)
+        (output / part["path"]).write_bytes(text)
+        part.update(bytes=len(text), sha256=hashlib.sha256(text).hexdigest())
+        (output / "checkpoint.json").write_text(json.dumps(checkpoint))
+    program = {"name": "sample", "sha256": "0" * 64, "size": 1}
+    options = json.loads((output / "manifest.json").read_bytes())["options"]
+    found = []
+    for cores in (1, 3):
+        try:
+            ve.finalize(output, expected=checkpoint["identity"], options={**options, "cores": cores}, program=program)
+            manifest = json.loads((output / "manifest.json").read_bytes())
+            found.append({key: manifest[key] for key in ("counts", "parts", "derived", "timeouts", "errors", "decompile_errors")})
+        except ve.ExportError as exc:
+            found.append((exc.code, exc.message))
+    assert found[0] == found[1] and isinstance(found[0], tuple) == bool(break_it)

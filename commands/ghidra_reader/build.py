@@ -32,6 +32,7 @@ SOURCES = (
     "commands/ghidra_reader/pointer_access.py",
     "commands/ghidra_reader/verbose_export.py",
     "commands/ghidra_reader/config.py",
+    "commands/ghidra_reader/cores.py",
     "commands/ghidra_reader/responses.py",
     "commands/ghidra_reader/routes.py",
     "commands/ghidra_reader/saved.py",

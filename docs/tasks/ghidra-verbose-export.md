@@ -60,8 +60,8 @@ the export directory until the export is complete, so give `--output`
 room for it. When the disk is too full to save the finished analysis, the
 export says how much room it needs and waits. Make room, and it goes on by
 itself. When the disk becomes full later, the export stops and says so. Make
-room, then rerun with `--resume`. The analysis is kept. The staged binary goes to `/tmp`; pass `--scratch-dir` on a
-disk mount for a large binary.
+room, then rerun with `--resume`. The analysis is kept. The staged binary
+goes to `/tmp`; pass `--scratch-dir` on a disk mount for a large binary.
 
 | Option | Default | Meaning |
 |---|---|---|
@@ -75,6 +75,7 @@ disk mount for a large binary.
 | `--analysis-timeout` | 0 | [Time limit](#time-limits) for Ghidra's analysis, 10s to 365d, or 0 for no limit. |
 | `--no-analysis` | off | Export without auto-analysis. |
 | `--heap-mb` | half of the memory that the container can use, 2048 to 31744 | [Java memory](#memory) in MiB, 512 to 131072. |
+| `--cores` | `half` | [CPU cores](#cpu-cores) to use: a number, `half` or `all`. |
 | `--backend-log` | none | With `--repository`: a new private file for Ghidra's raw output during the copy. It can name the server and the account. A resume that needs no copy makes no file. |
 | `--resume` | off | Continue the export in `--output`. |
 | `--stall-function NAME` | none | For tests only. Hold this function until its time limit. |
@@ -415,6 +416,31 @@ A wait for room on a full disk does not count.
 export step starts, so a long analysis does not use it up. At the limit
 the reader finishes the current item, writes a checkpoint and exits
 with `TIME_LIMIT`. Run the same command with `--resume` to continue.
+
+## CPU cores
+
+`--cores` says how many cores Ghidra uses: a number, `half` or `all`. The
+default `half` is half of the machine's cores, or all that the container may
+use if you gave it a limit with `docker run --cpus`. A number above what is
+there, or above what fits in memory, is lowered. The first line on a terminal
+and `options.cores` in the manifest say the number in use.
+
+```text
+It uses 4 of 8 CPU cores (--cores).
+```
+
+- **Import and analysis:** some of Ghidra's analysis steps use all of them.
+  Others use one core whatever you give.
+- **Export:** each core has its own decompiler and works on another function.
+- **Checking:** the records are checked on all of them. The two files about
+  the uses of globals are then made on one core.
+
+The records are the same for any number, and in the same order. You can
+resume with another number. An export of Bash (3,015 functions), without the
+analysis, took 191 seconds on one core, 115 on two and 85 on four.
+
+Each decompiler is a process beside Java. The number is chosen so that each
+has 256 MiB. A function of many thousand lines can need more.
 
 ## Memory
 

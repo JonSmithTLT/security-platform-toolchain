@@ -20,7 +20,7 @@ from jsonschema import Draft7Validator, FormatChecker
 
 from commands import spt_settings
 
-from . import batch, local_mcp, profile, runtime
+from . import batch, cores, local_mcp, profile, runtime
 
 
 PROJECT_NAME_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
@@ -54,7 +54,7 @@ def _add_common_args(parser) -> None:
     parser.add_argument("--heap-mb", type=int, default=None,
                         help=f"JVM max heap in MiB, {MIN_HEAP_MB}-{MAX_HEAP_MB} (default half of the container's memory, "
                              f"{LOW_HEAP_MB}-{HIGH_HEAP_MB})")
-    parser.add_argument("--max-cpu", type=int, default=2, help="Ghidra max CPU count (1-16)")
+    cores.add_option(parser)
     parser.add_argument("--no-analysis", action="store_true", help="skip automatic analysis")
     parser.add_argument("--project-dir", type=Path, default=None, help="existing local directory for persistent project")
     parser.add_argument("--project-name", default="spt-local", help="Ghidra project name")
@@ -155,8 +155,8 @@ MEMORY_LIMITS = (Path("/sys/fs/cgroup/memory.max"), Path("/sys/fs/cgroup/memory/
 MEMINFO = Path("/proc/meminfo")
 
 
-def default_heap_mb() -> int:
-    """Return the Java memory that Ghidra gets unless --heap-mb says otherwise."""
+def memory_mb() -> int:
+    """The memory that this container can use, or 0 if nobody knows."""
     sizes = []
     for path in MEMORY_LIMITS:
         # "max", or a number past the machine's memory, means that the container has no limit.
@@ -164,7 +164,12 @@ def default_heap_mb() -> int:
             sizes.append(int(path.read_text(encoding="ascii")) >> 20)
     with suppress(OSError, ValueError, IndexError):
         sizes.append(int(MEMINFO.read_text(encoding="ascii").split("MemTotal:", 1)[1].split()[0]) >> 10)
-    return max(LOW_HEAP_MB, min(HIGH_HEAP_MB, min(sizes, default=0) // 2))
+    return min(sizes, default=0)
+
+
+def default_heap_mb() -> int:
+    """Return the Java memory that Ghidra gets unless --heap-mb says otherwise."""
+    return max(LOW_HEAP_MB, min(HIGH_HEAP_MB, memory_mb() // 2))
 
 
 def _child_env(scratch_root: Path) -> dict[str, str]:
@@ -351,7 +356,7 @@ def _run_headless(
     max_file_mib: int,
     timeout_seconds: int,
     heap_mb: int | None,
-    max_cpu: int,
+    asked_cores: str,
     no_analysis: bool,
     project_dir: Path | None,
     project_name: str,
@@ -371,8 +376,6 @@ def _run_headless(
         raise batch.BatchError("--timeout must be 0 for no limit, or between 10s and 14d")
     if heap_mb is not None and not (MIN_HEAP_MB <= heap_mb <= MAX_HEAP_MB):
         raise batch.BatchError(f"--heap-mb must be between {MIN_HEAP_MB} and {MAX_HEAP_MB}")
-    if not (1 <= max_cpu <= 16):
-        raise batch.BatchError("--max-cpu must be between 1 and 16")
     if not PROJECT_NAME_RE.fullmatch(project_name):
         raise batch.BatchError("invalid --project-name")
     _check_not_symlink(output_dir, "--output")
@@ -393,6 +396,10 @@ def _run_headless(
         script_bytes, script_sha256 = _read_and_hash_script(script_dir, post_script)
         safe_script_args = _validate_script_args(list(script_args or []))
 
+    heap_mb = heap_mb or default_heap_mb()
+    max_cpu, says = cores.plan(asked_cores, memory_mb(), heap_mb)
+    if verbose_export.SCREEN is not None:
+        verbose_export.say(says)
     export_mode = "run-script" if is_run_script else "analyze"
     project_state = "persistent_local_project" if persistent_project else "fresh_headless_analysis"
     effective_job_id = job_id.strip() if job_id is not None else f"ghidra-{export_mode}-{int(time.time())}"
@@ -473,8 +480,8 @@ def _run_headless(
         # The log of an earlier job in the same output folder.
         log_path.write_bytes(b"")
         env = _child_env(root)
-        heap_mb = heap_mb or default_heap_mb()
         env["GHIDRA_HEADLESS_MAXMEM"] = f"{heap_mb}M"
+        env["GHIDRA_HEADLESS_JAVA_OPTIONS"] = cores.java_options(max_cpu)
         began = time.monotonic()
         watch = verbose_export.Watch(None, run_started=verbose_export.now_text(), started=began, parts=1,
                                      limits={"analysis": None if no_analysis else timeout_seconds})
@@ -551,7 +558,7 @@ def execute(args) -> dict:
                 max_file_mib=args.max_file_mib,
                 timeout_seconds=args.timeout_seconds,
                 heap_mb=args.heap_mb,
-                max_cpu=args.max_cpu,
+                asked_cores=args.cores,
                 no_analysis=args.no_analysis,
                 project_dir=args.project_dir,
                 project_name=args.project_name,
@@ -565,7 +572,7 @@ def execute(args) -> dict:
                 max_file_mib=args.max_file_mib,
                 timeout_seconds=args.timeout_seconds,
                 heap_mb=args.heap_mb,
-                max_cpu=args.max_cpu,
+                asked_cores=args.cores,
                 no_analysis=args.no_analysis,
                 project_dir=args.project_dir,
                 project_name=args.project_name,
