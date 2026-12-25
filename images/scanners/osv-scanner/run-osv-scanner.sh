@@ -372,7 +372,13 @@ if (( ${#REASONS[@]} == 0 )); then
         if [[ -n "${MISSING}" ]]; then
             not_scanned "the OSV database has no usable data for: $(clean_text "${MISSING}" 200); those packages were not checked"
         fi
-        OTHER=$(grep -E '^Error running ' "${WORK}/osv.log" | grep -v 'could not load db for' | head -n 1 || true)
+        # It skips a folder that it cannot open, such as one whose name is not UTF-8, and exits 0 or 1.
+        SKIPPED=$(sed -nE 's/^fserr \([^)]*\): //p' "${WORK}/osv.log" | head -n 1 || true)
+        if [[ -n "${SKIPPED}" ]]; then
+            not_scanned "osv-scanner skipped a folder that it could not open: $(clean_text "${SKIPPED}" 200)"
+        fi
+        OTHER=$(grep -E '^Error running ' "${WORK}/osv.log" \
+            | grep -v '^Error running vulnmatch/osvlocal enricher: could not load db for ' | head -n 1 || true)
         if [[ -n "${OTHER}" ]]; then
             not_scanned "osv-scanner reported an error: $(clean_text "${OTHER}" 200)"
         fi

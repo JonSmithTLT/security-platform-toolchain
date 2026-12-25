@@ -77,7 +77,8 @@ empty="$work/empty"
 generic="$work/generic"
 some="$work/some"
 go="$work/go"
-mkdir -p "$clean" "$findings" "$npm" "$conan" "$empty" "$generic" "$some" "$go"
+skipped="$work/skipped"
+mkdir -p "$clean" "$findings" "$npm" "$conan" "$empty" "$generic" "$some" "$go" "$skipped/"$'d\xff'
 # A package of no package manager, as in OpenSSL's own SBOM, and a Go project without dependencies:
 # OSV Scanner finds one package in each, compares none and exits 0.
 printf '%s\n' '{"bomFormat": "CycloneDX", "specVersion": "1.6", "version": 1, "components": [' \
@@ -87,6 +88,9 @@ cp -- "$generic/sbom.cdx.json" "$go/go.mod" "$some/"
 printf 'requests==2.32.4\n' > "$some/requirements.txt"
 printf 'requests==2.32.4\n' > "$clean/requirements.txt"
 printf 'requests==2.31.0\n' > "$findings/requirements.txt"
+# OSV Scanner skips a folder whose name is not UTF-8, and exits 0.
+cp -- "$clean/requirements.txt" "$skipped/"
+cp -- "$findings/requirements.txt" "$skipped/"$'d\xff/'
 # An npm lockfile, which the PyPI-only data cannot check.
 cat > "$npm/package-lock.json" << 'JSON'
 {"name": "sample", "version": "1.0.0", "lockfileVersion": 3, "requires": true,
@@ -171,6 +175,7 @@ none='.osv_scanner_exit_code == 0 and .package_count == 0 and .not_compared_coun
     and (.reason | test("^none of the packages .* can be compared with the database \\(1 found\\)"))'
 run generic-not-compared 20 "$generic" "$db" "$none"
 run go-version-not-compared 20 "$go" "$db" "$none"
+run skipped-folder 20 "$skipped" "$db" '.osv_scanner_exit_code == 0 and (.reason | test("^osv-scanner skipped a folder"))'
 mkdir "$work/out/screen-none"
 see screen-none 20 'DID NOT SCAN there is no result' 'can be compared with the database' -- \
     -v "$generic:/workspace:ro" -v "$db:/osv-db:ro" -v "$work/out/screen-none:/artifacts" "$image" run-osv-scanner

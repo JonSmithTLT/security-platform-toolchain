@@ -77,6 +77,8 @@ The image gives 20 when:
   one is a `pkg:generic` entry of an SBOM, or the Go version in a `go.mod`;
 - an `OSV_LOCKFILES` entry is missing, unreadable, not a file or outside the
   folder;
+- OSV Scanner skips a folder that it cannot open, such as one whose name is not
+  valid UTF-8. Rename the folder;
 - OSV Scanner cannot read a file, fails, or writes no readable report;
 - OSV Scanner's exit code disagrees with its report;
 - `OSV_OFFLINE` asks for online mode;
@@ -127,9 +129,10 @@ The job report records:
 - `package_count`: packages compared with the database;
 - `not_compared_count`: packages found but not compared. They have no version or
   no package manager that OSV Scanner knows, or are local Go modules. The Go
-  version that a `go.mod` names counts here too. An npm package from a local
-  file isn't compared either, but OSV Scanner doesn't say so: it counts in
-  `package_count`, unless nothing else was found. On 20, both counts can be wrong;
+  version that a `go.mod` names counts here too. A package that a
+  `package-lock.json` takes from a local file isn't compared either, but OSV
+  Scanner doesn't say so: it counts in `package_count`, unless nothing else was
+  compared. On 20, both counts can be wrong;
 - `extra_lockfile_count` and `excluded`, when `OSV_LOCKFILES` or `OSV_EXCLUDE`
   is set;
 - `affected_package_count` and `vulnerability_count`. A vulnerability and its
