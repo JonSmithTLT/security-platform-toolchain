@@ -37,8 +37,11 @@ NOTES = frozenset({"lost_jump", "stack_unclear", "overlapping_code"})
 BLANK_INSTRUCTIONS = 12
 # From this share of lost instructions on, what is left says little about the function.
 MOST = 0.5
-# Below this share, code that never runs is what it says: a check that the compiler left in.
-LITTLE = 0.01
+# Less than this share, or fewer instructions, is a check that the compiler left in. Every program of GCC has such a
+# function, register_tm_clones: it calls something that is not there.
+LITTLE, FEW = 0.01, 8
+# So many instructions must come to something, whatever they do.
+LONG = 40
 
 _TOKENS = re.compile(r'"(?:\\.|[^"\\\n])*"' r"|'(?:\\.|[^'\\\n])*'" r"|/\*.*?\*/", re.DOTALL)
 _WARNING = re.compile(r"/\*\s*WARNING(?: \(jumptable\))?:\s*(.*?)\s*\*/", re.DOTALL)
@@ -104,19 +107,18 @@ def check(record: dict) -> Trust | None:
     lines = record["disassembly"]
     dropped = _blocks(lines, removed) if removed else set()
     lost = len(dropped) / len(lines) if lines else 0.0
-    gone = [call for call in record["callees"] if call["name"] and not _named(call["name"], names, code)]
-    if gone:
-        # A call through a pointer has the name of the pointer in the C.
-        texts = {line["address"]: line["text"] for line in lines}
-        if any(_number(call["target"]) in _numbers(texts.get(call["call_site"], "")) for call in gone):
-            reasons.add("lost_calls")
-    if lost < LITTLE and "lost_calls" not in reasons:
+    texts = {line["address"]: line["text"] for line in lines}
+    # A call through a pointer has the name of the pointer in the C, so only the others can be looked for.
+    direct = [call for call in record["callees"] if _number(call["target"]) in _numbers(texts.get(call["call_site"], ""))]
+    if any(call["name"] and not _named(call["name"], names, code) for call in direct):
+        reasons.add("lost_calls")
+    elif len(dropped) < FEW or lost < LITTLE:
         reasons.discard("removed_code")
-    blank = len(lines) >= BLANK_INSTRUCTIONS and not _says_something(code)
-    # What only touches its own frame can really have no effect.
-    outside = any(not use["to"].startswith("Stack[") for use in record["data_references"])
-    if blank and (record["callees"] or outside or record["strings"] or lost >= MOST
-                  or reasons & set(_HALTS.values())):
+        lost = 0.0
+    if len(lines) >= BLANK_INSTRUCTIONS and not _says_something(code) and (
+            # What the code does and the C does not say. Code that only reads can really come to nothing.
+            direct or record["strings"] or len(lines) >= LONG or lost >= MOST or reasons & set(_HALTS.values())
+            or any("WRITE" in use["type"] and not use["to"].startswith("Stack[") for use in record["data_references"])):
         reasons.add("blank")
 
     if "blank" in reasons or lost >= MOST:
@@ -124,6 +126,12 @@ def check(record: dict) -> Trust | None:
     else:
         grade = PARTIAL if reasons - NOTES else GOOD
     return Trust(grade, tuple(reason for reason in REASONS if reason in reasons), round(lost, 4))
+
+
+def returns(record: dict) -> bool | None:
+    """Whether the C has a way back to the caller. None without C."""
+    text = record["decompiled"]["c"]
+    return None if text is None else bool(re.search(r"\breturn\b", _split(text, record)[0]))
 
 
 def _split(text: str, record: dict) -> tuple[str, list[str]]:
