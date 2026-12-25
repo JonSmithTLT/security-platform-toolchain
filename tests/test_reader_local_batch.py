@@ -200,7 +200,7 @@ def test_a_failed_script_is_not_a_success(tmp_path, fake_headless, line, fails):
     assert not (args.output / "tool-result.json").exists()
 
 
-def _failing(tmp_path, fake_headless, **options):
+def _failing(tmp_path, fake_headless, reason="script failed", **options):
     (tmp_path / "scripts").mkdir(exist_ok=True)
     (tmp_path / "scripts/Probe.java").write_text("// benign\n", encoding="utf-8")
     fake_headless.log = options.pop("log", b"") + b"ERROR REPORT SCRIPT ERROR: Probe.java : boom\n"
@@ -214,7 +214,7 @@ def _failing(tmp_path, fake_headless, **options):
 
     fake_headless.child.wait.side_effect = wait
     args = _make_args(tmp_path, task="run-script", script_dir=tmp_path / "scripts", post_script="Probe.java", **options)
-    with pytest.raises(batch.BatchError, match="script failed") as failed:
+    with pytest.raises(batch.BatchError, match=reason) as failed:
         local_batch.execute(args)
     return str(failed.value), args.output / "kept-project"
 
@@ -254,6 +254,11 @@ def test_a_link_in_place_of_the_kept_project_is_not_followed(tmp_path, fake_head
 def test_a_program_that_was_only_partly_analyzed_is_called_so(tmp_path, fake_headless):
     message, kept = _failing(tmp_path, fake_headless, log=b"ERROR Analysis timed out at 10 seconds. Processing not completed\n")
     assert "partly analyzed program, cut by --timeout, is kept" in message and kept.is_dir()
+
+
+def test_a_known_reason_does_not_hide_that_the_project_was_kept(tmp_path, fake_headless):
+    message, kept = _failing(tmp_path, fake_headless, reason="ran out of its", log=b"java.lang.OutOfMemoryError: Java heap space\n")
+    assert "higher --heap-mb. The analyzed program is kept in kept-project" in message and kept.is_dir()
 
 
 def test_a_kept_project_is_no_result_of_the_next_job(tmp_path, fake_headless):

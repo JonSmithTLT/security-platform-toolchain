@@ -59,7 +59,7 @@ docker run --rm --pull=never --network=none --read-only \
 Options: `--max-file-mib` (default `128`, max `1024`), `--timeout`
 (up to `14d`, default `0`: no limit), `--heap-mb`,
 [`--cores`](ghidra-verbose-export.md#cpu-cores) (default `half`),
-`--no-analysis`, `--project-dir` (omit for disposable `-deleteProject`),
+`--no-analysis`, `--project-dir` (without it, the project is deleted at the end),
 `--project-name`, `--scratch-dir`, and `--job-id`.
 
 Without `--heap-mb`, Ghidra gets half of the memory that the container can
