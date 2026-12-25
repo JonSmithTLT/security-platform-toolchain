@@ -23,7 +23,7 @@ import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "scripts"))
+sys.path[:0] = [str(ROOT / "scripts"), str(ROOT / "common")]
 import check_docs  # noqa: E402
 import terminal_ui  # noqa: E402
 import testing_pack  # noqa: E402
