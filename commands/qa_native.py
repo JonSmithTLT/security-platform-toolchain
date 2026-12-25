@@ -378,6 +378,7 @@ def _run_job(args: argparse.Namespace) -> int:
                         latest_file=latest_file,
                         replay_lines=_replay_lines,
                         cores=args.cores,
+                        variants=package.variants if package is not None else {},
                     )
                     report["metadata"]["engine"] = campaign["engine"]
                     report["campaign"] = campaign

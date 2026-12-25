@@ -212,13 +212,13 @@ def plan(asked: str, each_bytes: int) -> Plan:
     fits = free // each_bytes if free and each_bytes else cores
     by_memory = fits < cores
     cores = max(1, min(cores, fits))
-    of = f"{cores} of the {usable} CPU cores that this container may use" if limited else f"{cores} of {usable} CPU cores"
-    lines, short = [f"It uses {of}, with one fuzzing process on each."], ""
+    of = f"{cores} of {usable} CPU core{'s' if usable != 1 else ''}" + (" that this container may use" if limited else "")
+    lines, short = [f"It uses {of}, with one fuzzing process on each." if cores > 1 else f"It uses {of}."], ""
     if by_memory:
         short = (f"Memory for {fits or 'not even one'} fuzzing process{'es' if fits != 1 else ''}: each needs about "
                  f"{size(each_bytes)}, and {size(free)} is free. {wanted} {'were' if wanted != 1 else 'was'} wanted.")
     elif wanted > usable:
-        short = f"--cores {asked} is more than the {usable} CPU cores that there are."
+        short = f"{wanted} cores were wanted, and this job may use {usable}."
     if short:
         lines.append(short)
     elif cores < usable:
@@ -242,7 +242,19 @@ def name_of(number: int) -> str:
 SCHEDULES = ("fast", "explore", "coe", "lin", "quad", "exploit", "rare")
 
 
-def afl_job(number: int) -> tuple[str, list[str], dict[str, str]]:
+def build_for(number: int, variants: Iterable[str]) -> str:
+    """Which build of the program a process runs: a name of fuzz_package.VARIANTS, or "" for the target itself.
+
+    The first runs the target, usually with a sanitizer, on every input that any process keeps. The others are there for
+    speed, so they take the plain build. The second, and with many cores the ninth, use the one with CMPLOG.
+    """
+    have = set(variants)
+    if number in (1, 8) and "cmplog" in have:
+        return "cmplog"
+    return "plain" if number and "plain" in have else ""
+
+
+def afl_job(number: int, build: str = "") -> tuple[str, list[str], dict[str, str]]:
     """What a process does that the others do not: a few words, options and environment of afl-fuzz.
 
     This follows "Using multiple cores" in AFL++'s fuzzing_in_depth.md: each process its own power schedule, about 60%
@@ -266,6 +278,10 @@ def afl_job(number: int) -> tuple[str, list[str], dict[str, str]]:
     if at % 10 == 9:
         words.append("takes inputs in order")
         options.append("-Z")
+    if build:
+        words.insert(0, f"{build} build")
+    if build == "cmplog":
+        options += ["-c", "0", *(["-l", "2AT"] if number > 1 else [])]  # 0: the program that it fuzzes has it itself
     return ", ".join(words), options, env
 
 
@@ -282,6 +298,7 @@ class Worker:
     env: dict[str, str]
     cwd: Path
     log: Path
+    build: str = ""  # which build of the program it runs
     proc: subprocess.Popen[bytes] | None = None
     began: float = 0.0
     seconds: float = 0.0
@@ -289,6 +306,7 @@ class Worker:
     killed: bool = False  # it did not end when it was asked to
     by_itself: bool = False  # it ended before anybody asked
     cpu_seconds: float = 0.0
+    cpu_read: float = 0.0  # when
     cpu_percent: float | None = None
     facts: dict[str, Any] = field(default_factory=dict)
 
@@ -349,10 +367,11 @@ def run(
     stop_signal: int = signal.SIGTERM,
     main_ready: Callable[[], bool] = lambda: True,
     end_all: Callable[[Worker], bool] = lambda worker: False,
+    on_end: Callable[[Worker], None] = lambda worker: None,
     trim_logs: bool = False,
 ) -> tuple[bool, bool]:
     """Run the processes until the time is over, somebody asks them to end, or none is left. If one ends by itself, the
-    others go on, unless end_all says otherwise.
+    others go on, unless end_all says otherwise. on_end is told of it.
 
     The first starts alone, and the others when main_ready() is true. The time is measured on the monotonic clock.
     Returns (timed_out, cancelled).
@@ -372,6 +391,7 @@ def run(
             for worker in workers:
                 if _ended(worker):
                     worker.by_itself = True
+                    on_end(worker)
             if not waiting and not any(worker.running for worker in workers):
                 break
             if any(worker.by_itself and end_all(worker) for worker in workers):
@@ -405,11 +425,10 @@ class Meter:
 
     def __init__(self, usable: int) -> None:
         self.usable = usable
-        self.last: float | None = None
         self.tick = os.sysconf("SC_CLK_TCK") if hasattr(os, "sysconf") else 100
 
     def read(self, workers: Sequence[Worker]) -> dict[str, Any]:
-        """The CPU and memory fields of a heartbeat. The first call only starts the measuring."""
+        """The CPU and memory fields of a heartbeat, for the time since the last one."""
         children: dict[int, list[int]] = {}
         ticks: dict[int, int] = {}
         for item in PROC.iterdir():
@@ -420,9 +439,7 @@ class Meter:
                 words = (item / "stat").read_text(encoding="utf-8", errors="replace").rpartition(")")[2].split()
                 children.setdefault(int(words[1]), []).append(int(item.name))
                 ticks[int(item.name)] = sum(int(word) for word in words[11:15])  # with children that ended
-        now, before = time.monotonic(), self.last
-        self.last = now
-        whole = 0.0
+        now, whole = time.monotonic(), 0.0
         for worker in workers:
             worker.cpu_percent = None
             if not worker.running or worker.proc is None:
@@ -433,10 +450,10 @@ class Meter:
                 seen += ticks.get(pid, 0)
                 tree += children.get(pid, [])
             used = seen / self.tick
-            if before is not None and now > before and worker.cpu_seconds:
-                worker.cpu_percent = round(min(100.0, max(0.0, 100 * (used - worker.cpu_seconds) / (now - before))), 1)
+            if (since := now - (worker.cpu_read or worker.began)) > 0:
+                worker.cpu_percent = round(min(100.0, max(0.0, 100 * (used - worker.cpu_seconds) / since)), 1)
                 whole += worker.cpu_percent
-            worker.cpu_seconds = used
+            worker.cpu_seconds, worker.cpu_read = used, now
         fields: dict[str, Any] = {}
         if any(worker.cpu_percent is not None for worker in workers):
             fields["cpu_percent"] = round(min(100.0, whole / self.usable), 1)
@@ -460,8 +477,8 @@ def _inputs(queue: Path, *, first: bool) -> list[str]:
     return [name for name in names if ",sync:" not in name and (first or ",orig:" not in name)]
 
 
-def _same_bytes(maps: list[bytes]) -> int:
-    """How many edges the maps of what is still unseen name together as seen."""
+def _edges_seen(maps: list[bytes]) -> int:
+    """How many edges any of these maps has. AFL++ keeps a byte for each edge, which is 255 until an input reaches it."""
     longest = max(map(len, maps))
     unseen = int.from_bytes(b"\xff" * longest, "little")
     for one in maps:
@@ -521,15 +538,18 @@ class AflNumbers:
         if not own:
             return counts, {}
         # The main process knows the most: it takes what every other one finds.
-        lead = next((worker.name for worker in self.workers if worker.running and worker.name in own), next(iter(own)))
+        lead = next((worker.name for worker in self.workers if not worker.by_itself and worker.name in own), next(iter(own)))
         details = dict(own[lead])
         if many:
             details["timeout_count"] = timeouts
             if speed:
                 details["execs_per_second"] = round(speed, 1)
-            maps = [data for name in own if (data := _read(self.out / name / "fuzz_bitmap"))]
-            if maps:
-                details["edges_found"] = _same_bytes(maps)
+            # The edges of another build have other numbers. The main process runs every input that any other one keeps.
+            same = next(worker.build for worker in self.workers if worker.name == lead)
+            maps = [_read(self.out / worker.name / "fuzz_bitmap") for worker in self.workers
+                    if worker.name in own and worker.build == same]
+            if any(maps):
+                details["edges_found"] = _edges_seen(maps)
             details["corpus_count"] = self.count_corpus(now=last)
             details.pop("seconds_since_new_input", None)  # AFL++ also counts an input that came from another process
             if self.grew is not None:
@@ -570,11 +590,11 @@ def copy_inputs(out: Path, destination: Path) -> int:
     return sum(1 for _ in destination.iterdir())
 
 
-def clear_main_marks(out: Path) -> None:
-    """Remove the marks of main processes. A job that was killed leaves its own, and AFL++ would believe it."""
-    for folder in folders(out):
-        with contextlib.suppress(OSError):
-            (folder / "is_main_node").unlink()
+def clear_main_mark(folder: Path) -> None:
+    """Remove the mark of a main process. One that was killed leaves it behind. The others would then go on to read only
+    from that one, and none would take its place."""
+    with contextlib.suppress(OSError):
+        (folder / "is_main_node").unlink()
 
 
 def count_kinds(found: Iterable[tuple[Any, str]]) -> dict[str, int]:
@@ -681,7 +701,7 @@ def worker_fields(workers: Sequence[Worker]) -> list[dict[str, Any]]:
 def worker_records(workers: Sequence[Worker], *, early: Callable[[Worker], bool]) -> list[dict[str, Any]]:
     """The processes for fuzz-campaign.json."""
     return [{
-        "name": worker.name, "job": worker.job, "exit_code": worker.exit_code, "signal": worker.signal,
+        "name": worker.name, "job": worker.job, "build": worker.build or "target", "exit_code": worker.exit_code, "signal": worker.signal,
         "seconds": worker.seconds, "ended_early": early(worker),
         "exec_count": worker.facts.get("exec_count", 0), "crash_count": worker.facts.get("crash_count", 0),
         "hang_count": worker.facts.get("hang_count", 0), "log": f"raw/{worker.log.name}",

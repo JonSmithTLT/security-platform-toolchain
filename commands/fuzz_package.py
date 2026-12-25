@@ -42,6 +42,11 @@ LDD_LINE = re.compile(r"^\t(?:(?P<name>.+?) => (?P<path>.+?)|(?P<itself>/.+?))(?
 # What the compiler was told about the code. Include paths, definitions and file names stay out.
 CODE_FLAG = re.compile(r"-(?:O|std=|m|g|f(?!plugin|no-record-gcc-switches))\S*")
 PLUGIN = re.compile(r"-fplugin=/opt/spt/afl/(gcc\d+)/")
+# Other builds of the same program, which help the target when a campaign runs on several cores. Each has folders of its
+# own, because its libraries have the same names.
+VARIANTS = ("plain", "cmplog")
+FOLDERS = ("bin", "lib", *(f"{kind}-{name}" for name in VARIANTS for kind in ("bin", "lib")))
+CMPLOG_MARK = b"__cmplog_ins_hook"  # what AFL++ puts into a program or library whose comparisons it can watch
 SANITIZERS = {b"__asan_init": "address", b"__ubsan_handle_": "undefined", b"__tsan_init": "thread",
               b"__lsan_init": "leak"}
 
@@ -62,6 +67,7 @@ class Package:
     library_dir: Path
     manifest: dict[str, Any]
     manifest_sha256: str
+    variants: dict[str, tuple[Path, Path]]  # the other builds by name: the program and the folder of its libraries
 
 
 def sha256(path: Path) -> str:
@@ -152,18 +158,83 @@ def describe(program: Path) -> dict[str, Any]:
     }
 
 
-def create(target: Path, output: Path, extra: list[Path]) -> dict[str, Any]:
-    """Pack target, the shared libraries it starts with and the extra ones into the new directory output."""
-    if not target.is_file():
-        raise PackageError("TARGET_MISSING", f"No such program: {target}")
-    if not os.access(target, os.X_OK):
-        raise PackageError("TARGET_NOT_EXECUTABLE", f"The target is not executable: {target}")
+def create(target: Path, output: Path, extra: list[Path], variants: dict[str, Path] | None = None) -> dict[str, Any]:
+    """Pack target, the shared libraries it starts with and the extra ones into the new directory output.
+
+    variants are other builds of the target, by a name of VARIANTS."""
+    programs = {"": target, **(variants or {})}
+    for program in programs.values():
+        if not program.is_file():
+            raise PackageError("TARGET_MISSING", f"No such program: {program}")
+        if not os.access(program, os.X_OK):
+            raise PackageError("TARGET_NOT_EXECUTABLE", f"The target is not executable: {program}")
     if output.exists() or output.is_symlink():
         raise PackageError("OUTPUT_EXISTS", f"{output} exists. Delete it first, or give another --output")
     if not output.parent.is_dir():
         raise PackageError("OUTPUT_MISSING", f"No such directory: {output.parent}")
     build = describe(target)
+    found = {name: collect_libraries(program, [] if name else extra) for name, program in programs.items()}
+    check_variants(build, programs, found)
 
+    partial = Path(tempfile.mkdtemp(prefix=f".{output.name}-", dir=output.parent))
+    try:
+        files = []
+        for name, program in programs.items():
+            tail = f"-{name}" if name else ""
+            (partial / f"lib{tail}").mkdir()
+            for relative, source in [(f"bin{tail}/{program.name}", program),
+                                     *((f"lib{tail}/{library}", path) for library, path in sorted(found[name].items()))]:
+                copy = partial / relative
+                copy.parent.mkdir(exist_ok=True)
+                shutil.copyfile(source, copy)
+                copy.chmod(0o755)
+                entry: dict[str, Any] = {"path": relative, "size_bytes": copy.stat().st_size, "sha256": sha256(copy)}
+                if relative.startswith("lib"):
+                    entry["covered"] = b"__afl_area_ptr" in copy.read_bytes()
+                files.append(entry)
+            # The package must start with its own libraries, not with those of the build tree.
+            check_libraries(partial / f"bin{tail}" / program.name, partial / f"lib{tail}")
+        manifest = {
+            "format": FORMAT,
+            "target": f"bin/{target.name}",
+            **({"variants": {name: f"bin-{name}/{program.name}" for name, program in variants.items()}} if variants else {}),
+            **build,
+            "afl_commit": AFL_COMMIT.read_text(encoding="ascii").strip() if AFL_COMMIT.is_file() else "",
+            "built_on": {
+                "glibc": platform.libc_ver()[1],
+                "rpms_sha256": sha256(RPM_LIST) if RPM_LIST.is_file() else "",
+            },
+            "files": files,
+        }
+        (partial / MANIFEST).write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+        (partial / MANIFEST).chmod(0o644)
+        for folder in (partial, *(item for item in partial.iterdir() if item.is_dir())):
+            folder.chmod(0o755)
+        partial.rename(output)
+    except BaseException:
+        shutil.rmtree(partial, ignore_errors=True)
+        raise
+    return manifest
+
+
+def check_variants(build: dict[str, Any], programs: dict[str, Path], libraries: dict[str, dict[str, Path]]) -> None:
+    """Each other build must be what its name says, or the campaign would do the same work twice."""
+    for name, program in programs.items():
+        if not name:
+            continue
+        variant = describe(program)
+        if build["instrumentation"] != "afl" or variant["instrumentation"] != "afl":
+            raise PackageError("VARIANT_NOT_INSTRUMENTED",
+                               f"--{name} {program} needs a target and a build of it that are both made with afl-gcc-fast")
+        if variant["sanitizers"]:
+            raise PackageError("VARIANT_HAS_SANITIZER", f"--{name} {program} is built with a sanitizer "
+                               f"({', '.join(variant['sanitizers'])}). Only the --target needs one: the others are there for speed")
+        if name == "cmplog" and not any(CMPLOG_MARK in path.read_bytes() for path in (program, *libraries[name].values())):
+            raise PackageError("VARIANT_NOT_CMPLOG", f"--cmplog {program} was not compiled with AFL_LLVM_CMPLOG=1")
+
+
+def collect_libraries(target: Path, extra: list[Path]) -> dict[str, Path]:
+    """The shared libraries that a program starts with, and the extra ones with theirs. Without glibc."""
     libraries: dict[str, Path] = {}
     for program in (target, *extra):
         if program is not target:
@@ -180,43 +251,7 @@ def create(target: Path, output: Path, extra: list[Path]) -> dict[str, Any]:
                 raise PackageError("LIBRARY_BY_PATH", f"{program.name} names {name} by its path, so it cannot be moved. "
                                                       "Link that library with a soname (-Wl,-soname)")
             add_library(libraries, name, Path(path))
-
-    partial = Path(tempfile.mkdtemp(prefix=f".{output.name}-", dir=output.parent))
-    try:
-        files = []
-        for relative, source in [(f"bin/{target.name}", target),
-                                 *((f"lib/{name}", path) for name, path in sorted(libraries.items()))]:
-            copy = partial / relative
-            copy.parent.mkdir(exist_ok=True)
-            shutil.copyfile(source, copy)
-            copy.chmod(0o755)
-            entry: dict[str, Any] = {"path": relative, "size_bytes": copy.stat().st_size, "sha256": sha256(copy)}
-            if relative.startswith("lib/"):
-                entry["covered"] = b"__afl_area_ptr" in copy.read_bytes()
-            files.append(entry)
-        (partial / "lib").mkdir(exist_ok=True)
-        # The package must start with its own libraries, not with those of the build tree.
-        check_libraries(partial / "bin" / target.name, partial / "lib")
-        manifest = {
-            "format": FORMAT,
-            "target": f"bin/{target.name}",
-            **build,
-            "afl_commit": AFL_COMMIT.read_text(encoding="ascii").strip() if AFL_COMMIT.is_file() else "",
-            "built_on": {
-                "glibc": platform.libc_ver()[1],
-                "rpms_sha256": sha256(RPM_LIST) if RPM_LIST.is_file() else "",
-            },
-            "files": files,
-        }
-        (partial / MANIFEST).write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
-        (partial / MANIFEST).chmod(0o644)
-        for folder in (partial, partial / "bin", partial / "lib"):
-            folder.chmod(0o755)
-        partial.rename(output)
-    except BaseException:
-        shutil.rmtree(partial, ignore_errors=True)
-        raise
-    return manifest
+    return libraries
 
 
 def add_library(libraries: dict[str, Path], name: str, path: Path) -> None:
@@ -252,7 +287,7 @@ def verify(folder: Path) -> Package:
         listed = {}
         for entry in manifest["files"]:
             path = PurePosixPath(entry["path"])
-            if len(path.parts) != 2 or path.parts[0] not in ("bin", "lib") or path.parts[1] == "..":
+            if len(path.parts) != 2 or path.parts[0] not in FOLDERS or path.parts[1] == "..":
                 raise ValueError(f"it names {entry['path']!r}")
             if str(path) in listed:
                 raise ValueError(f"it names {path} twice")
@@ -261,6 +296,10 @@ def verify(folder: Path) -> Package:
             listed[str(path)] = entry["sha256"]
         if manifest["target"] not in listed or not manifest["target"].startswith("bin/"):
             raise ValueError("its target is not one of its files")
+        variants = manifest.get("variants", {})
+        if not isinstance(variants, dict) or any(
+                name not in VARIANTS or path not in listed or not path.startswith(f"bin-{name}/") for name, path in variants.items()):
+            raise ValueError("its variants are not files of it")
         for key in ("instrumentation", "afl_commit"):
             if not isinstance(manifest[key], str):
                 raise ValueError(f"{key} is not text")
@@ -284,14 +323,17 @@ def verify(folder: Path) -> Package:
     if problems:
         raise PackageError("PACKAGE_CHANGED", f"The package is not what the build side made: {'; '.join(problems[:20])}")
 
-    target, library_dir = folder / manifest["target"], folder / "lib"
-    if not os.access(target, os.X_OK):
-        raise PackageError("TARGET_NOT_EXECUTABLE", f"{target} is not executable. The copy lost its mode, or the mount "
-                                                    "is noexec: use chmod +x, or tar to move a package")
-    if re.search(r'[:;"$]', str(library_dir)):
+    builds = {"": (folder / manifest["target"], folder / "lib")}
+    builds |= {name: (folder / path, folder / f"lib-{name}") for name, path in variants.items()}
+    for program, _ in builds.values():
+        if not os.access(program, os.X_OK):
+            raise PackageError("TARGET_NOT_EXECUTABLE", f"{program} is not executable. The copy lost its mode, or the mount "
+                                                        "is noexec: use chmod +x, or tar to move a package")
+    if re.search(r'[:;"$]', str(folder)):
         raise PackageError("PACKAGE_PATH", f"The path of a package cannot hold : ; $ or \": {folder}")
-    check_libraries(target, library_dir)
-    return Package(target, library_dir, manifest, hashlib.sha256(raw).hexdigest())
+    for program, library_dir in builds.values():
+        check_libraries(program, library_dir)
+    return Package(*builds.pop(""), manifest, hashlib.sha256(raw).hexdigest(), builds)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -303,14 +345,23 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--output", type=Path, required=True, help="new directory for the package")
     parser.add_argument("--library", type=Path, action="append", default=[],
                         help="a shared library that the program opens later (dlopen). Repeat it for more")
+    parser.add_argument("--plain", type=Path, default=None, metavar="PROGRAM",
+                        help="the same program built with afl-gcc-fast and no sanitizer. A campaign on several cores uses "
+                             "it for speed, while one core runs every input in the --target")
+    parser.add_argument("--cmplog", type=Path, default=None, metavar="PROGRAM",
+                        help="the same program built like --plain and with AFL_LLVM_CMPLOG=1. One or two cores use it to get "
+                             "past comparisons with long values")
     args = parser.parse_args(argv)
+    variants = {name: path for name in VARIANTS if (path := getattr(args, name)) is not None}
     try:
-        manifest = create(args.target, args.output, args.library)
+        manifest = create(args.target, args.output, args.library, variants)
     except (PackageError, OSError, subprocess.SubprocessError) as exc:
         print(f"spt-fuzz-package: {exc}", file=sys.stderr)
         return 1
     print(f"{args.output}: {manifest['target']}, instrumentation {manifest['instrumentation']}, "
           f"sanitizers {', '.join(manifest['sanitizers']) or 'none'}")
+    for name, program in manifest.get("variants", {}).items():
+        print(f"  {program}: the {name} build, for campaigns on several cores")
     for entry in manifest["files"]:
         if "covered" in entry:
             print(f"  {entry['path']}: {'with' if entry['covered'] else 'without'} AFL++ coverage")

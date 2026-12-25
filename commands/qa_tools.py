@@ -1649,6 +1649,7 @@ def run_fuzz_native(
     latest_file: Path | None = None,
     replay_lines: Callable[[Path, Sequence[str]], list[str]] | None = None,
     cores: str = "1",
+    variants: dict[str, tuple[Path, Path]] | None = None,
 ) -> tuple[dict[str, Any], str]:
     """Run a bounded offline native fuzzing campaign and emit normalized artifacts.
 
@@ -1662,6 +1663,7 @@ def run_fuzz_native(
     progress, if given, tells the person who waits what happens. latest_file always holds the last heartbeat.
     replay_lines, if given, gets the target and its arguments, and says in the summary how to replay the crashes.
     cores is "half", "all" or a number: the campaign runs one engine process on each. See fuzz_cores.plan.
+    variants are other builds of the target with their library folders, for AFL++ on several cores. See fuzz_cores.build_for.
     """
     import crash_report  # the qa-protocol image has this file but not these two
     import fuzz_cores
@@ -1765,6 +1767,7 @@ def run_fuzz_native(
             "target": target_label,
             "target_sha256": target_sha,
             "target_libraries": target_libraries,
+            "variants_sha256": variant_sums,
             "target_args": list(target_args),
             "from_campaign": started_from,
             "run_count": run_count,
@@ -1776,6 +1779,7 @@ def run_fuzz_native(
 
     # Not known before the target is there.
     target_sha, target_build_id, target_libraries = "", "", None
+    variant_sums = {name: hash_regular_file(program_file) for name, (program_file, _) in (variants or {}).items()}
     built_target: Path | None = None
     limit_env: dict[str, str] = {}
     default_seed_used = False
@@ -1879,6 +1883,10 @@ def run_fuzz_native(
                     "RESUME_MISMATCH",
                     "Existing campaign-state.json does not match requested engine or target SHA-256. " + NEW_BUILD_HINT,
                 )
+            # A build that the campaign did not have before can join it.
+            for name, digest in prev_state.get("variants_sha256", {}).items():
+                if variant_sums.get(name, digest) != digest:
+                    raise QAToolError("RESUME_MISMATCH", f"The target is the same, but not its {name} build. " + NEW_BUILD_HINT)
             args_before = prev_state.get("target_args", [])
             if args_before != list(target_args):
                 raise QAToolError(
@@ -2189,7 +2197,8 @@ def run_fuzz_native(
                 if afl_run_out.is_symlink():
                     raise QAToolError("SYMLINK_REJECTED", f"Refusing symlink afl state dir: {afl_run_out}")
                 afl_run_out.mkdir(parents=True, exist_ok=True)
-                fuzz_cores.clear_main_marks(afl_run_out)
+                for folder in fuzz_cores.folders(afl_run_out):
+                    fuzz_cores.clear_main_mark(folder)
                 if resume and _afl_queue(afl_run_out / fuzz_cores.MAIN):
                     resumed = True
                     seed_count = fuzz_cores.AflNumbers(afl_run_out, []).count_corpus(now=True)
@@ -2211,7 +2220,10 @@ def run_fuzz_native(
             asan_options = "abort_on_error=1:symbolize=0:detect_leaks=0:disable_coredump=0:verify_asan_link_order=0"
             for number in range(cores_plan.cores):
                 name = fuzz_cores.name_of(number)
-                job, job_options, job_env = fuzz_cores.afl_job(number)
+                build = fuzz_cores.build_for(number, variants or {})
+                program_file, program_libraries = (variants or {})[build] if build else (binary, library_dir)
+                target_env = {**library_env(program_libraries), **allocation_limit_env(program_file, max_allocation_mb)}
+                job, job_options, job_env = fuzz_cores.afl_job(number, build)
                 home = worker_dir(name)
                 goes_on = resumed and bool(_afl_queue(afl_run_out / name))
                 cmd = [afl_fuzz, "-i", "-" if goes_on else str(first_seeds), "-o", str(afl_run_out)]
@@ -2219,7 +2231,7 @@ def run_fuzz_native(
                     cmd.extend(["-M" if number == 0 else "-S", name, *job_options])
                 if worker_runs is not None:
                     cmd.extend(["-E", str(worker_runs)])
-                cmd.extend(["--", *target_command(str(binary), target_args, "@@")])
+                cmd.extend(["--", *target_command(str(program_file), target_args, "@@")])
                 afl_tmp = home / "afl-tmp"
                 afl_tmp.mkdir()
                 workers.append(fuzz_cores.Worker(name, job if many else "", cmd, clean_env(home, {
@@ -2231,12 +2243,12 @@ def run_fuzz_native(
                     "ASAN_OPTIONS": asan_options,
                     **_afl_core_env(),
                     # For the target alone, so that afl-fuzz itself keeps the image's libraries.
-                    **({"AFL_TARGET_ENV": " ".join(f'{key}="{value}"' for key, value in limits_env.items())}
-                       if limits_env else {}),
+                    **({"AFL_TARGET_ENV": " ".join(f'{key}="{value}"' for key, value in target_env.items())}
+                       if target_env else {}),
                     "AFL_FUZZER_STATS_UPDATE_INTERVAL": "5",  # seconds. AFL++ waits a minute, and progress reads them
                     **({"AFL_SYNC_TIME": fuzz_cores.SYNC_MINUTES, **job_env} if many else {}),
                     **({"AFL_AUTORESUME": "1"} if goes_on else {}),
-                }), home, worker_log(number)))
+                }), home, worker_log(number), build))
 
             # Findings already in the state directory were saved by an earlier job. AFL++ moves
             # them aside when it starts, but a job stopped before afl-fuzz runs leaves them in
@@ -2289,6 +2301,7 @@ def run_fuzz_native(
                     heartbeat_interval=heartbeat_interval,
                     grace_seconds=AFL_STOP_GRACE_SECONDS,
                     main_ready=main_mark.exists,
+                    on_end=lambda worker: fuzz_cores.clear_main_mark(afl_run_out / worker.name),
                 )
             finally:
                 if distinct is not None:
@@ -2513,7 +2526,7 @@ def run_fuzz_native(
             *([stopped_text(engine_seconds, timeout_seconds)] if cancelled else []),
             *([f"- **Ended early:** the engine stopped by itself, before {end_text}; see logs/fuzzing.log"] if ended_early else []),
             f"- Duration: {duration}s (engine {engine_seconds}s" + (f" of {timeout_seconds}s planned)" if timeout_seconds else ")"),
-            *([f"- CPU cores: {cores_plan.cores} of {cores_plan.usable}, with one process on each"] if cores != "1" else []),
+            *([f"- CPU cores: {cores_plan.cores} of {cores_plan.usable}"] if cores != "1" else []),
             *(f"- **{text}**" for text in core_limits),
             f"- Executions: {exec_count:,}"
             + (f" ({rate_text(details['execs_per_second'])} per second)" if "execs_per_second" in details else ""),
