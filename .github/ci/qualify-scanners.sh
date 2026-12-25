@@ -23,7 +23,7 @@ trap cleanup EXIT
 # Stage only the files the two Dockerfiles copy, with owner-only modes.
 stage="$work/stage"
 for file in common/{entrypoint.sh,logging.sh,emit-job-report.py,emit-artifact-manifest.py} \
-            common/terminal_ui.py commands/replay_command.py \
+            common/terminal_ui.py common/result_screen.py commands/replay_command.py \
             schemas/*.schema.json images/tools-base/{Dockerfile,requirements.txt} \
             images/scanners/{,secrets/,osv-scanner/,image-scanner/,sbom/}*.* images/scanners/Dockerfile; do
     install -D -m 0600 "$file" "$stage/$file"

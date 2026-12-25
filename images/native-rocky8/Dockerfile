@@ -17,15 +17,11 @@ FROM scratch AS aflpp-source
 # Copying and normalizing them in their own stage leaves one small layer, and one commit, in the image.
 FROM ${ROCKY_IMAGE} AS app
 ARG ROCKY_IMAGE
-COPY common/emit-artifact-manifest.py /opt/spt/common/
-COPY commands/compile_db.py commands/cores.py commands/fuzz_package.py commands/native_ci.py commands/native_tools.py commands/spt_settings.py /opt/spt/commands/
+COPY common/emit-artifact-manifest.py common/result_screen.py common/terminal_ui.py /opt/spt/common/
+COPY commands/compile_db.py commands/cores.py commands/fuzz_package.py commands/native_ci.py commands/native_screen.py commands/native_tools.py commands/replay_command.py commands/spt_settings.py /opt/spt/commands/
 COPY images/native-rocky8/templates/ /opt/spt/harness-templates/
 RUN chmod 0755 /opt/spt /opt/spt/common /opt/spt/commands /opt/spt/harness-templates \
-    && chmod 0644 /opt/spt/common/emit-artifact-manifest.py \
-        /opt/spt/commands/cores.py \
-        /opt/spt/commands/native_ci.py \
-        /opt/spt/commands/native_tools.py \
-        /opt/spt/commands/spt_settings.py \
+    && chmod 0644 /opt/spt/common/*.py /opt/spt/commands/*.py \
     && chmod 0755 /opt/spt/commands/compile_db.py /opt/spt/commands/fuzz_package.py \
     && /usr/libexec/platform-python -c 'import os, pathlib; r = pathlib.Path("/opt/spt/harness-templates"); [os.chmod(p, 0o755 if (p.is_dir() or p.suffix == ".sh") else 0o644) for p in r.rglob("*") if not p.is_symlink()]' \
     && printf '%s\n' "$ROCKY_IMAGE" > /opt/spt/native-base.txt \
