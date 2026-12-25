@@ -33,6 +33,8 @@ def test_the_pages_of_this_repository_follow_the_standard():
     ("```text\n", "```\n", "needs a bash block"),
     ("| **Size** | 1.7 GB, or 620 MB to transfer |", "| **Size** | |", "has no 'Size'"),
     ("mkdir -p $try\n", "rm -rf $try\n", "removes files"),
+    ("mkdir -p $try\n", "if true; then rm -rf $try; fi\n", "removes files"),
+    ("mkdir -p $try\n", "find $try | xargs rm\n", "removes files"),
     ("## More\n", "## More\n\n## More\n", "'More' is empty"),
     ("## More\n", "## More\n" + "word " * 1000, "over the limit"),
 ])
@@ -92,6 +94,7 @@ def test_the_output_of_a_first_run_can_have_a_heading_in_it():
 
 @pytest.mark.parametrize("command, code", [("echo good", 0), ("echo bad", 1), ("echo good; exit 3", 1),
                                            ("echo good; false", 1), ("false; echo good", 1), ("false | cat; echo good", 1), ("echo good; cd /", 0),
+                                           ("mkdir ~/once; echo good", 1),
                                            ("cat docs/images/x.md | tail -n 2; cd /", 1)])
 def test_a_first_run_must_print_what_the_page_shows(tmp_path, monkeypatch, command, code):
     (tmp_path / check.PAGES).mkdir(parents=True)

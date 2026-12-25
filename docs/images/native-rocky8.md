@@ -45,6 +45,8 @@ Paste it in the repository folder, which is
 
 ```bash
 try=~/spt-try/native-rocky8
+# Keep an earlier build under another name.
+if [ -e $try/build ]; then mv $try/build $try/build.$(date +%s); fi
 mkdir -p $try
 cp -Ru --backup=numbered examples/native-ci/. $try
 docker run --rm --init --network none --user "$(id -u):$(id -g)" \
@@ -56,6 +58,8 @@ docker run --rm --init --network none --user "$(id -u):$(id -g)" \
 A good run ends like this:
 
 ```text
+[3/3] Linking CXX executable example
+...
 1/2 Test #1: arithmetic
 ...
 2/2 Test #2: instrumentation

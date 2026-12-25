@@ -2285,9 +2285,9 @@ def _memory_checks(jobs: _TargetJobs) -> None:
         report, target, findings = ended[name]
         found = [(item, item["attribution"]) for item in findings]
         # Cases that ran within the same few milliseconds can be named too.
-        # The 64 MiB that glibc keeps for a thread can be given back between the same two readings. The memory asked for
-        # then looks that much smaller, because only the highest total is known.
-        least = reserved - 64
+        # For a new thread glibc maps 128 MiB for a moment and keeps half of it. When the surplus goes away between the same
+        # two readings, the memory asked for looks 64 MiB smaller, because only the highest total is known.
+        least = reserved - 66
         require(sum(item["occurrences"] for item in findings) == len(cases)
                 and all((item["rule_id"], item["severity"], item["cwe"], end["basis"], end["untouched"])
                         == ("target-huge-allocation", "high", ["CWE-789"], "by_memory", "kept")

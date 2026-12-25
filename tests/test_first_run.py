@@ -27,7 +27,7 @@ case "$1 $2" in
     "image inspect") file="$STATE/${@: -1}"; [[ -e $file ]] && cat "$file" ;;
     "build -f") while [[ $1 != -t ]]; do shift; done; mkdir -p "$STATE/${2%/*}"; echo built > "$STATE/$2" ;;
     "run "*) [[ ! -e $STATE/broken ]] || exit 1
-        printf '1/2 Test #1: arithmetic\\n2/2 Test #2: instrumentation\\n100%% tests passed, 0 tests failed out of 2\\n' ;;
+        printf '[3/3] Linking CXX executable example\\n1/2 Test #1: arithmetic\\n2/2 Test #2: instrumentation\\n100%% tests passed, 0 tests failed out of 2\\n' ;;
 esac
 """
 PACK = """#!/bin/bash
@@ -192,7 +192,7 @@ def test_an_image_of_another_version_is_replaced_by_the_one_in_the_pack(machine,
 
 
 @pytest.mark.parametrize("made, said", [("2026-01-01T00:00:00.5Z", True), ("2026-01-03T00:00:00Z", False), ("built", False)])
-def test_the_review_names_an_image_from_before_the_last_commit(machine, monkeypatch, capfd, made, said):
+def test_the_review_names_an_image_from_before_the_last_change_of_its_files(machine, monkeypatch, capfd, made, said):
     image = machine / "registry.internal/security-platform/spt-native-rocky8:latest"
     image.parent.mkdir(parents=True)
     image.write_text(made)
@@ -202,14 +202,95 @@ def test_the_review_names_an_image_from_before_the_last_commit(machine, monkeypa
     assert ("docker image rm -f registry.internal/security-platform/spt-native-rocky8:latest" in shown) is said
 
 
+def image_made(machine, made, *tags):
+    for name in tags:
+        image = machine / f"registry.internal/security-platform/spt-{name}"
+        image.parent.mkdir(parents=True, exist_ok=True)
+        image.write_text(made)
+
+
+def test_an_old_image_is_only_to_be_removed_when_it_can_be_made_again(machine, pack, capfd):
+    """The pack may be all there is: without internet, a removed image that it does not have is gone."""
+    (machine.parent / "bin/git").write_text("#!/bin/sh\necho 1767312000\n")  # 2 January 2026
+    image_made(machine, "2026-01-01T00:00:00Z", "native-rocky8:1", "native-rocky8:latest")
+    assert first_run.main(["--for", "build", "--pack", str(pack)]) == 0
+    shown = capfd.readouterr().out
+    assert "A newer pack brings newer ones" in shown and "docker image rm" not in shown
+    (pack / "images/native-rocky8.tar.gz").unlink()
+    assert first_run.main(["--for", "build"]) == 0
+    shown = capfd.readouterr().out
+    assert "Do not remove them" in shown and "docker image rm" not in shown
+
+
+def test_only_a_change_to_the_files_of_an_image_makes_it_old(machine, monkeypatch):
+    log = machine / "asked"
+    (machine.parent / "bin/git").write_text(f"#!/bin/sh\necho \"$*\" >> {log}\n")
+    first_run.older(["scanners", "ghidra-reader"])
+    scanners, ghidra = log.read_text().splitlines()
+    assert "images/scanners/sbom/run-sbom.sh" in scanners and "common/entrypoint.sh" in scanners and "(exclude)*.md" in scanners
+    assert "commands/mcp_http.py" in ghidra and "requirements/ghidra" in ghidra and "docs" not in scanners + ghidra
+
+
+@pytest.mark.parametrize("name", [*first_run.check_docs.IMAGES, *first_run.check_docs.BASES])
+def test_the_files_of_every_image_are_found(name):
+    """A path that is no longer there would hide a change. Downloads and staged copies are not in Git."""
+    staged = ("data-bundles/", *(("app/", "assets/") if name == "ghidra-reader" else ()))
+    found = [path for path in first_run.inputs(name) if not path.startswith(staged)]
+    assert len(found) > 1 and all((ROOT / path).exists() for path in found)
+
+
+def test_a_pack_that_is_gone_does_not_make_an_unattended_setup_build(machine, pack, capfd):
+    # The first visit is blocked, and still the pack is remembered.
+    assert first_run.main(["--for", "protocol", "--pack", str(pack)]) == 1
+    pack.rename(pack.with_name("away"))
+    assert first_run.main(["--for", "protocol"]) == 1
+    assert "because the testing pack is not at" in capfd.readouterr().out
+    assert not [call for call in calls(machine) if call.startswith("build")]
+
+
+def test_an_image_that_does_not_load_is_shown_as_failed(machine, pack, capfd):
+    (pack / "spt-pack.sh").write_text("[[ $1 != load ]] || { echo no space; exit 1; }\n")
+    assert first_run.main(["--for", "build", "--pack", str(pack)]) == 1
+    shown = capfd.readouterr()
+    assert "FAILED" in shown.out and "no space" in shown.out + shown.err
+
+
+@pytest.mark.parametrize("command", ["false; echo good", "false | cat; echo good"])
+def test_an_example_stops_at_a_command_that_fails(machine, monkeypatch, tmp_path, command):
+    page = tmp_path / "x.md"
+    page.write_text(f"# x\n\n## First run\n\n```bash\n{command}\n```\n\n```text\ngood\n```\n")
+    monkeypatch.setattr(first_run, "page", lambda name: page.read_text())
+    assert not first_run.example("x")
+    page.write_text(page.read_text().replace(command, "echo good"))
+    assert first_run.example("x")
+
+
+@pytest.mark.parametrize("mode", ["set -eo pipefail\n", ""])
+def test_the_search_example_stops_its_servers_when_it_fails(tmp_path, mode):
+    programs, home = tmp_path / "bin", tmp_path / "home"
+    programs.mkdir()
+    home.mkdir()
+    for program, text in (("docker", f'echo "$*" >> {tmp_path}/calls'), ("python3.12", "exit 0"), ("curl", "exit 22"),
+                          ("sleep", "exit 0"), ("jq", "exit 0")):
+        (programs / program).write_text(f"#!/bin/sh\n{text}\n")
+        (programs / program).chmod(0o755)
+    command, _ = first_run.check_docs.first_run(first_run.page("search"))
+    subprocess.run(["bash", "-c", mode + command], cwd=ROOT, stdin=subprocess.DEVNULL, capture_output=True, timeout=60,
+                   env=os.environ | {"HOME": str(home), "PATH": f"{programs}:{os.environ['PATH']}"})
+    assert (tmp_path / "calls").read_text() == f"compose --project-directory {home}/spt-try/search/settings down\n"
+
+
 def test_an_example_that_fails_is_a_problem_and_the_exit_code_says_so(machine, pack, capfd):
     (machine / "broken").touch()
     assert first_run.main(["--for", "build", "--pack", str(pack)]) == 1
     shown = capfd.readouterr().out
     assert "PROBLEM   The example of native-rocky8 failed." in shown and "docker image rm" not in shown
-    # The second time the image is not a new one.
+    # The sample can be the cause as well as the image.
+    assert "If you changed files in" in shown and "spt-try/native-rocky8" in shown
+    image_made(machine, "2026-01-01T00:00:00Z", "native-rocky8:1", "native-rocky8:latest")
+    (machine.parent / "bin/git").write_text("#!/bin/sh\necho 1767312000\n")  # 2 January 2026
     assert first_run.main(["--for", "build"]) == 1
-    assert "docker image rm registry.internal/security-platform/spt-native-rocky8:latest" in capfd.readouterr().out
+    assert "The image is older than its files" in capfd.readouterr().out.split("PROBLEM")[1]
 
 
 @pytest.mark.parametrize("distribution, expected", [("", "sudo usermod -aG docker"),
@@ -281,9 +362,11 @@ def test_an_example_that_is_run_again_keeps_the_files_in_its_folder(tmp_path, na
 def test_an_image_that_the_pack_does_not_have_blocks_the_setup_and_is_not_built(machine, pack, capfd):
     assert first_run.main(["--for", "build", "protocol", "--pack", str(pack)]) == 1
     shown = capfd.readouterr()
-    assert "BLOCKED   images/qa-protocol.tar.gz is not in the pack" in shown.out and "Nothing was changed" in shown.err
+    assert "BLOCKED   images/qa-protocol.tar.gz, or its .part files, is not in the pack" in shown.out
+    assert "Nothing was changed" in shown.err
     assert not [call for call in calls(machine) if call.startswith(("build", "run", "pack"))]
     # Without a pack it is built, and one that somebody built is no longer missing from the pack.
+    first_run.SAVED.unlink()
     first_run.main(["--for", "protocol"])
     assert [call for call in calls(machine) if call.startswith("build") and "qa-protocol" in call]
     first_run.main(["--for", "protocol", "--pack", str(pack)])

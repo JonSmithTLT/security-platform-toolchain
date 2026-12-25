@@ -82,11 +82,14 @@ def banner(name, title, text):
 
 
 def note(role, text):
-    """A sign and a sentence. The lines after the first are commands and the like, so they stay whole."""
-    first, *rest = text.splitlines()
-    first = textwrap.wrap(first, max(width() - 4, 20), break_long_words=False, break_on_hyphens=False)
-    lines = "\n    ".join([*first, *(paint(line.strip(), "accent") for line in rest)])
-    print(f"  {paint(sign(role), role)} {lines}", flush=True)
+    """A sign and sentences. Indented lines are commands to copy, so they stay whole."""
+    lines = []
+    for line in text.splitlines():
+        if line.startswith("    "):
+            lines.append(paint(line[4:], "accent"))
+        else:
+            lines += textwrap.wrap(line, max(width() - 4, 20), break_long_words=False, break_on_hyphens=False)
+    print(f"  {paint(sign(role), role)} " + "\n    ".join(lines), flush=True)
 
 
 def heading(text, step=0, steps=0):
@@ -150,6 +153,12 @@ def keys():
     finally:
         termios.tcsetattr(sys.stdin, termios.TCSADRAIN, before)
         print("\x1b[?25h", end="", flush=True)
+
+
+def forget_typed():
+    """Drop what was typed or pasted before a question, so that it cannot answer it unread."""
+    if sys.stdin.isatty():
+        termios.tcflush(sys.stdin, termios.TCIFLUSH)
 
 
 def key():

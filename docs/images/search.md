@@ -51,6 +51,9 @@ git -C $try/projects/sample init -q
 git -C $try/projects/sample add .
 git -C $try/projects/sample -c user.name=me -c user.email=me@localhost commit -qm first --allow-empty
 echo 'Call `sum_gcc_major()` to see which GCC built the program.' > $try/documents/notes.md
+(
+# Stop the servers at the end, also when something fails.
+trap "docker compose --project-directory $try/settings down" EXIT
 python3.12 mcp-servers/setup.py --no-clients --home $try/settings \
     --projects $try/projects --documents $try/documents --exports $try/exports \
     --source-port 8821 --search-port 8823
@@ -60,7 +63,7 @@ curl -s --noproxy '*' -H 'Content-Type: application/json' \
     -d '{"query": "sum_gcc_major"}' http://127.0.0.1:8823/v1/search |
     jq -r '.result.hits[0] | "\(.name) is in \(.path), line \(.line)",
         (.links[] | "\(.certainty) link to \(.where)")'
-docker compose --project-directory $try/settings down
+)
 ```
 
 A good run finds the function, and the document that names it:

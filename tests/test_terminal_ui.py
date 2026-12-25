@@ -136,6 +136,6 @@ def test_output_to_a_file_has_no_control_codes():
 
 def test_a_command_to_copy_stays_whole_below_its_sentence():
     command = "sudo dnf install " + "a-package " * 12 + "last"
-    shown, _ = in_terminal(START + f"ui.note('warn', 'word ' * 30 + 'To add it:\\n{command}')", NO_COLOR="1")
+    shown, _ = in_terminal(START + f"ui.note('warn', 'word ' * 30 + 'To add it:\\n    {command}\\n' + 'after ' * 30)", NO_COLOR="1")
     lines = shown.replace("\r", "").splitlines()
-    assert f"    {command}" in lines and max(len(line) for line in lines if command not in line) < 80
+    assert f"    {command}" in lines and shown.count("after") == 30 and max(len(line) for line in lines if command not in line) < 80

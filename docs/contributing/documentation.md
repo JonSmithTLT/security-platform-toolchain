@@ -57,8 +57,9 @@ Images differ, so these may change:
   were: use full paths and no `cd`.
 - A first run writes only below `~/spt-try/`, never into the repository, and
   works again when you repeat it. Every command in it exits with 0, or ends in
-  `|| ...`, because the guided setup stops at the first one that fails. It never removes anything there, because the
-  reader may have put files in the folder: move an earlier result aside, and copy
+  `|| ...`, because the guided setup stops at the first one that fails. Work that must
+  run before the end, such as stopping a server, goes in a `trap`. It never removes a file that the reader
+  added there: move an earlier result aside, and copy
   a sample with `cp -Ru --backup=numbered`, which keeps a file that was changed.
 - Use the full name, `registry.internal/security-platform/spt-NAME:latest`. The
   delivery and `make` both create it. In CI, tell readers to pin a version.
@@ -110,7 +111,7 @@ CI runs this for every pull request. It fails when:
 - a first run removes files with `rm`;
 - the front page or an image page is longer than its limit.
 
-With the image loaded, this runs the first run of a page as it stands, twice, and
+With the image loaded, this runs the first run of a page as it stands, three times, and
 compares what it prints with the output on the page:
 
 ```bash

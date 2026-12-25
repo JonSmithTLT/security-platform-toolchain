@@ -80,7 +80,7 @@ def status(kind, text):
         # What stops you stands out a little more.
         say(f"  {kind}   {first}" if kind in ("BLOCKED", "PROBLEM") else f"  {kind:<8} {first}")
         for line in rest:
-            say(f"           {line.strip()}")
+            say(f"           {line.removeprefix('    ')}")
 
 
 def ask(question):
@@ -135,17 +135,17 @@ def docker_problem():
     done = subprocess.run(["docker", "info", "--format", "{{.ServerVersion}}"], capture_output=True, text=True)
     if done.returncode == 0:
         return None
-    # The first line is the sentence. The others are to copy, so status() keeps them whole.
+    # The indented lines are to copy, so status() keeps them whole.
     if "permission denied" in done.stderr.lower():
         again = f"wsl.exe --terminate {wsl()} in PowerShell, and open it again" if wsl() else "sign out and in again"
-        return (f"Your user may not use Docker. To allow it:\n{as_root(f'usermod -aG docker {getpass.getuser()}')}\n"
+        return (f"Your user may not use Docker. To allow it:\n    {as_root(f'usermod -aG docker {getpass.getuser()}')}\n"
                 f"Then {again}. This gives your user root rights on this machine.")
     if Path("/run/systemd/system").is_dir():
-        return f"Docker is not running. Start it:\n{as_root('systemctl enable --now docker')}"
+        return f"Docker is not running. Start it:\n    {as_root('systemctl enable --now docker')}"
     if wsl():
         return ("Docker is not running, and this WSL distribution has no systemd to start it. Put this in /etc/wsl.conf "
                 "as root, then run wsl.exe --shutdown in PowerShell and open WSL again:\n"
-                "[boot]\ncommand = /usr/bin/dockerd > /var/log/dockerd.log 2>&1")
+                "    [boot]\n    command = /usr/bin/dockerd > /var/log/dockerd.log 2>&1")
     return "Docker does not answer. Start it, then run this again."
 
 
@@ -179,7 +179,7 @@ def check_machine(pack):
     missing = [name for name in dict.fromkeys(sum((needs for _, _, needs in JOBS.values()), [])) if not has(name)]
     for name in missing:
         jobs = ", ".join(job for job, (_, _, needs) in JOBS.items() if name in needs)
-        status("missing", f"{name}, only needed for: {jobs}. To add it:\n{install([name], pack)}")
+        status("missing", f"{name}, only needed for: {jobs}. To add it:\n    {install([name], pack)}")
     if str(ROOT).startswith("/mnt/"):
         status("note", "This folder is on a Windows drive, which is slow. Your Linux home folder is much faster.")
     return missing
@@ -206,18 +206,49 @@ def ready(name, packed):
     return here is not None and (name not in packed or here == image_id(packed[name]))
 
 
-def older(names, packed):
-    """The images that were made before the last commit of this checkout. Those of the pack have been compared with it."""
-    commit = output("git", "log", "-1", "--format=%ct")
+def inputs(name):
+    """The files of this repository that an image is made from, as its recipes name them."""
+    folder, found = ROOT / "images" / name, [f"images/{name}"]
+    for recipe in sorted(folder.glob("Dockerfile*")):
+        text = recipe.read_text(encoding="utf-8").replace("\\\n", " ")
+        for line in re.findall(r"^COPY (.*)$", text, re.MULTILINE):
+            words = line.split()
+            if not any(word.startswith("--from") for word in words):
+                found += [word for word in words[:-1] if not word.startswith("--")]
+        if "${BASE_IMAGE}" in text:
+            found += inputs("tools-base")
+    if name == "ghidra-reader":
+        # Its build first puts together a copy of the files that this program lists.
+        listed = (ROOT / "commands/ghidra_reader/build.py").read_text(encoding="utf-8")
+        found += ["catalog/versions/ghidra-reader.json", "requirements/ghidra"]
+        found += re.findall(r'^    "([\w./-]+)",$', listed, re.MULTILINE)
+    return found
+
+
+def older(names):
+    """The images that were made before the last change here of the files that they are made from."""
     found = []
     for name in names:
-        made = output("docker", "image", "inspect", "--format", "{{.Created}}", tag(name)) if name not in packed else None
+        # The first parent: a change counts from its merge, and not from the day it was written.
+        changed = output("git", "log", "-1", "--first-parent", "--format=%ct", "--", *inputs(name), ":(exclude)*.md")
+        made = output("docker", "image", "inspect", "--format", "{{.Created}}", tag(name))
         try:
-            if made and datetime.fromisoformat(made).timestamp() < int(commit or 0):
+            if changed and made and datetime.fromisoformat(made).timestamp() < int(changed):
                 found.append(name)
         except ValueError:
             continue
     return found
+
+
+def renewal(names, pack, packed):
+    """How to replace images. Only what can be made again here may be removed."""
+    if not pack:
+        return ("To build them again, which needs internet, stop here, remove them and run the setup again:\n"
+                f"    docker image rm -f {' '.join(map(tag, names))}")
+    if all(name in packed for name in names):
+        return f"They come from {pack}. A newer pack brings newer ones."
+    return (f"Do not remove them: {pack} does not have all of them. Copy their archives from a newer pack into its folder "
+            "images, or use a newer pack.")
 
 
 def find_pack(given, saved):
@@ -374,7 +405,7 @@ def ghidra_image():
     return old if old != "none" and image_id(old) else tag("ghidra-reader")
 
 
-def review(chosen, missing, pack, packed, servers):
+def review(chosen, missing, pack, packed, servers, lost=None):
     """Show everything that will happen. Return the images to get and whether the vulnerability data comes along."""
     images = list(dict.fromkeys(name for job in chosen for name in JOBS[job][1]))
     wanted = [name for name in images if not ready(name, packed)]
@@ -424,20 +455,21 @@ def review(chosen, missing, pack, packed, servers):
     else:
         for label, value in rows:
             say(f"  {label:<10}{value}")
-    old = older([name for name in images if name not in wanted], packed)
+    old = older([name for name in images if name not in wanted])
     if old:
-        status("note", f"{', '.join(old)}: made before the last commit of this repository, so changes since then can be "
-               "missing. To make them again, stop here, remove them with this and run the setup again:\n"
-               f"docker image rm -f {' '.join(map(tag, old))}")
-    blocks = [f"images/{name}.tar.gz is not in the pack. Copy it there, or build this image as "
+        status("note", f"Older than their files in this repository: {', '.join(old)}. {renewal(old, pack, packed)}")
+    blocks = [f"images/{name}.tar.gz, or its .part files, is not in the pack. Copy it there, or build this image as "
               f"{ROOT / check_docs.PAGES / name}.md says." for name in absent]
+    if lost and build:
+        blocks.append(f"{', '.join(build)} would be built from the internet, because the testing pack is not at {lost} now. "
+                      f"Name its folder with --pack. To build without a pack, remove {SAVED}.")
     needs = [name for name in dict.fromkeys(sum((JOBS[job][2] for job in chosen), [])) if name in missing]
     if any(testing_pack.IMAGES[name][0].startswith("make ") for name in build) and not has("make"):
         needs.append("make")
     if "ghidra-reader" in build and not has("python3.11"):
         needs.append("python3.11")
     if needs:
-        blocks.append(f"{', '.join(needs)} missing. To add:\n{install(needs, pack)}")
+        blocks.append(f"{', '.join(needs)} missing. To add:\n    {install(needs, pack)}")
     home = Path.home()
     if data and free is not None and same_disk(root, home):
         if free < need + DATA_GB:
@@ -461,7 +493,7 @@ def review(chosen, missing, pack, packed, servers):
 def run(*command, **options):
     done = subprocess.run([str(part) for part in command], cwd=ROOT, **options)
     if done.returncode:
-        problem = Problem(f"This command failed with exit code {done.returncode}: {' '.join(map(str, command))}")
+        problem = Problem(f"This command failed with exit code {done.returncode}:\n    {' '.join(map(str, command))}")
         problem.code = done.returncode
         raise problem
 
@@ -554,7 +586,7 @@ def example(name, show=False):
     return good
 
 
-def set_up(chosen, pack, load, build, data, servers):
+def set_up(chosen, pack, packed, load, build, data, servers):
     """Do what the review said. A failure of one part does not stop the others. Return the problems."""
     problems, images = [], list(dict.fromkeys(name for job in chosen for name in JOBS[job][1]))
     if load:
@@ -577,9 +609,10 @@ def set_up(chosen, pack, load, build, data, servers):
     heading("TRYING the example of each image", 4)
     for name in images:
         if image_id(tag(name)) and not example(name):
-            old = "" if name in load + build else (f" The image was here before. If it is older than this repository, "
-                                                   f"remove it and run this again:\ndocker image rm {tag(name)}")
-            problems.append(f"The example of {name} failed.{old}")
+            problems.append(f"The example of {name} failed. If you changed files in {Path.home() / 'spt-try' / name}, move "
+                            "that folder away and run this again.")
+            if name not in load + build and older([name]):
+                problems[-1] += f" The image is older than its files in this repository. {renewal([name], pack, packed)}"
     if "search" in chosen and servers["projects"] and image_id(tag("search")):
         heading("STARTING the servers for agents", 4)
         try:
@@ -717,11 +750,15 @@ def main(argv=None):
         if chosen:
             if "search" in chosen:
                 servers = choose_servers(args, chosen)
-            load, build, data = review(chosen, missing, pack, packed, servers)
-            if not args.jobs:
-                ask("Press Enter to start, or q to stop: ")
+            # Also when the review stops it: the next visit must not build what this pack can have by then.
             remember(pack)
-            problems = set_up(chosen, pack, load, build, data, servers)
+            # Nobody sees the review in time when no question is asked, so then a pack that is gone stops a build.
+            lost = recall().get("pack") if args.jobs and not pack else None
+            load, build, data = review(chosen, missing, pack, packed, servers, lost)
+            if not args.jobs:
+                terminal_ui.forget_typed()
+                ask("Press Enter to start, or q to stop: ")
+            problems = set_up(chosen, pack, packed, load, build, data, servers)
             states |= {job: all(image_id(tag(name)) for name in JOBS[job][1]) for job in chosen}
         if servers["windows"] and servers.get("started"):
             heading("ON WINDOWS")
