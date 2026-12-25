@@ -614,6 +614,20 @@ def test_a_later_revision_with_fewer_kinds_waits_until_you_ask_for_it(tmp_path):
     assert search_index.add(index, only(export(tmp_path / "r5", STATION[1:], revision=5), "string", "function"))["removed"] == 1
 
 
+def test_a_fuller_export_that_an_earlier_version_skipped_comes_back(tmp_path):
+    root, index = tmp_path / "exports", tmp_path / "index.sqlite"
+    search_index.add(index, only(export(root / "strings", revision=3, created="2027-01-01T00:00:00Z"), "string"))
+    export(root / "full", revision=3)
+    search_jobs.submit(index, root, "full")
+    with sqlite3.connect(tmp_path / "jobs.sqlite") as db:
+        db.execute("UPDATE job SET state = 'skipped', error = 'EXPORT_OLDER'")
+    search_jobs.scan(index, root)
+    search_jobs.work(index, root)
+    assert names(index, "0x1f40") == ["readSensorValue"]
+    search_jobs.scan(index, root)
+    assert not search_jobs.work(index, root)
+
+
 def test_an_export_without_anything_to_search_is_no_program(index, tmp_path):
     before = snapshot(index)
     for sha in ("a" * 64, "c" * 64):

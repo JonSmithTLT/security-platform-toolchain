@@ -143,7 +143,7 @@ def submit(index, root, export, *, again=True):
             attempts = 0 if again else old[1]
         else:
             # Asked for by name, an export comes back after its program was removed.
-            wanted = not old or again and (old[0] == "done" and not _indexed(index, "manifest", digest)
+            wanted = not old or old[0] == "skipped" and _fuller(index, details) or again and (old[0] == "done" and not _indexed(index, "manifest", digest)
                                            or old[0] == "skipped" and not _indexed(index, "name", details["collection"]))
         if wanted:
             db.execute(f"REPLACE INTO job VALUES ({', '.join('?' * len(COLUMNS))})",
@@ -171,6 +171,16 @@ def _indexed(index, column, value):
             return db.execute(f"SELECT 1 FROM program WHERE {column} = ?", (value,)).fetchone() is not None
     except Problem:
         return False
+
+
+def _fuller(index, details):
+    """Whether an export has more kinds than the index has of the same revision. It can have been skipped before that counted."""
+    try:
+        with search_index.opened(index) as db:
+            row = db.execute("SELECT revision, details FROM program WHERE name = ?", (details["collection"],)).fetchone()
+    except Problem:
+        return False
+    return row is not None and row[0] == details["revision"] and set(json.loads(row[1])["records"]) < set(details["records"])
 
 
 def job(index, number):

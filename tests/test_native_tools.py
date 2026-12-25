@@ -144,6 +144,12 @@ def test_a_folder_that_cannot_be_read_is_never_left_out_unseen(tmp_path, monkeyp
         log = io.StringIO()
         summary = native_tools.collect_gcov_coverage(tmp_path, tmp_path, tmp_path / "raw", log)
         assert summary["folders_not_read"] == 1 and f"cannot read {tmp_path / 'locked'}" in log.getvalue()
+        # A folder that can be listed and not entered is named too, also when it has only notes.
+        (tmp_path / "locked").chmod(0o700)
+        (tmp_path / "locked/a.gcno").write_bytes(b"oncgR58A")
+        (tmp_path / "locked").chmod(0o444)
+        summary = native_tools.collect_gcov_coverage(tmp_path, tmp_path, tmp_path / "raw", log)
+        assert (summary["folders_not_read"], summary["objects_never_run"]) == (1, 0)
         absolute = str(tmp_path / "locked/a.h")
         assert native_tools._find_covered_source(absolute, None, tmp_path / "a.gcda", tmp_path, 1) is None
     finally:

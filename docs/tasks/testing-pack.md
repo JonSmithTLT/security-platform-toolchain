@@ -55,6 +55,9 @@ mv ~/spt ~/spt-old
 mv ~/spt-pack ~/spt-pack-old
 ```
 
+If you scan images, also move `~/grype-db` away. Otherwise `init` keeps the
+vulnerability database of the old pack.
+
 If the new pack was made on the same day and from the same commit as the old
 one, nothing has to move, but run `bash spt-pack.sh load` first. Its images have
 the same versions, so `init` would keep the ones that are loaded.

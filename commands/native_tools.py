@@ -580,12 +580,10 @@ def collect_gcov_coverage(search_root: Path, source_root: Path, raw_dir: Path, l
 
     gcda_files, notes = [], []
     for path in _walk_files(search_root, cannot_read):
-        if path.suffix == ".gcno":
-            notes.append(path)
-        if path.suffix == ".gcda":
+        if path.suffix in (".gcda", ".gcno"):
             try:
                 if stat.S_ISREG(path.lstat().st_mode):
-                    gcda_files.append(path)
+                    (gcda_files if path.suffix == ".gcda" else notes).append(path)
             except OSError as error:  # Its folder can be listed but not entered.
                 cannot_read(error, path.parent)
     for folder, reason in not_read.items():
@@ -599,7 +597,7 @@ def collect_gcov_coverage(search_root: Path, source_root: Path, raw_dir: Path, l
     # An empty note, as of a precompiled header, and the notes of CMake's own compiler test say nothing.
     measured = {path.with_suffix("") for path in gcda_files}
     not_run = sorted(path.relative_to(search_root).as_posix().encode("utf-8", "replace").decode() for path in notes
-                     if path.with_suffix("") not in measured and not path.is_symlink()
+                     if path.with_suffix("") not in measured
                      and not any(part.startswith("CompilerId") for part in path.parts)
                      and os.access(path, os.R_OK) and _coverage_stamp(path))
     if not_run:
