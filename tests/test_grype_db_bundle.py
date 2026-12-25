@@ -316,10 +316,16 @@ echo "invalid header" >&2
 exit 1
 """, encoding="utf-8")
     grype.chmod(0o700)
-    # Twice: the lock of an import ends with it.
-    for _ in range(2):
-        proc, _ = offline("import-grype-db", fetch.bundle)
-        assert proc.returncode == 1 and "invalid header" in proc.stderr and "grype db import failed" in proc.stderr
+    # Twice: the lock ends with the import. Not through offline(), which reads the output until every process has closed it.
+    environment = {"PATH": os.pathsep.join((str(tmp_path / "fake-bin"), str(tmp_path / "runtime"), str(Path(sys.executable).parent), os.defpath)),
+                   "GRYPE_DB_CACHE_DIR": str(offline.db), "FAKE_LOG": str(tmp_path / "calls"), "SPT_LIB": str(tmp_path / "runtime")}
+    for number in range(2):
+        with open(tmp_path / f"output{number}", "w+", encoding="utf-8") as output:
+            code = subprocess.call([str(tmp_path / "runtime/import-grype-db"), str(fetch.bundle)], stdout=subprocess.DEVNULL, stderr=output,
+                                   env=environment, timeout=20)
+            output.seek(0)
+            text = output.read()
+        assert code == 1 and "invalid header" in text and "grype db import failed" in text
         assert not list(offline.db.glob("tmp-*"))
 
 
