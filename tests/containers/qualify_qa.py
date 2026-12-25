@@ -1222,9 +1222,11 @@ def qualify_planted(engine: str, image: str, ws: Path, bin_dir: Path, out_root: 
         report["libfuzzer_per_bug"][key.decode()] = "/".join(named)
 
     # P2. libFuzzer finds a planted bug on its own from benign seeds (built with --build-source).
+    # On one core, because two processes can find two bugs at the same moment, and what follows compares one crash.
     disc_out, _rep, _ = _run_case(
         "planted-libfuzzer-discovery", engine, image, out_root, mounts,
-        ["fuzz", "--engine", "libfuzzer", "--build-source", "campaign_libfuzzer.c", "--corpus", "planted/seeds", "--timeout", "60"],
+        ["fuzz", "--engine", "libfuzzer", "--build-source", "campaign_libfuzzer.c", "--corpus", "planted/seeds",
+         "--timeout", "60", "--cores", "1"],
         expect_exit=0, timeout=240,
     )
     disc = json.loads((disc_out / "results/fuzzing/normalized/fuzz-campaign.json").read_bytes())
