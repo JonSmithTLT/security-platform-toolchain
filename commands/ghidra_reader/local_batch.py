@@ -338,6 +338,8 @@ def _write_outputs(
             str(manifest_path),
             "--job-id",
             job_id,
+            # Of an earlier job that failed, and perhaps many GB.
+            *(word for name in (KEPT_PROJECT, f"{KEPT_PROJECT}.partial") for word in ("--leave-out", name)),
         ],
         check=True,
         capture_output=True,
@@ -367,7 +369,7 @@ def _keep_project(project: Path, output_dir: Path) -> bool:
             shutil.rmtree(kept)
         partial.rename(kept)
         return True
-    except (OSError, shutil.Error):
+    except (OSError, shutil.Error, batch.BatchError):
         shutil.rmtree(partial, ignore_errors=True)
         return False
 
@@ -540,11 +542,18 @@ def _run_headless(
         # Ghidra also exits 0 when a script throws, does not compile or cannot be loaded. Only its log says so.
         with log_path.open("rb") as lines:
             if any(line.startswith(SCRIPT_ERROR) for line in lines):
-                message = "a Ghidra script failed; see raw/analyzeHeadless.log"
-                if keep_analysis and not verbose_export.save_failed(log_path, 0) and _keep_project(active_project_dir, output_dir):
-                    message += f". The analyzed program is kept in {KEPT_PROJECT}, and the guide says how to run a script on it"
-                raise batch.BatchError(verbose_export.why_failed(
-                    message, status, log_path, 0, heap_mb, again="run it again with", folders=folders))
+                # Look for the reason first, because the copy can fill the disk.
+                message = verbose_export.why_failed(
+                    "a Ghidra script failed; see raw/analyzeHeadless.log", status, log_path, 0, heap_mb,
+                    again="run it again with", folders=folders)
+                if keep_analysis and not verbose_export.save_failed(log_path, 0):
+                    if _keep_project(active_project_dir, output_dir):
+                        cut = verbose_export._logged(log_path, 0, b"Analysis timed out at ")
+                        message += (f". The {'partly analyzed program, cut by --timeout,' if cut else 'analyzed program'} is kept in "
+                                    f"{KEPT_PROJECT}, and the guide says how to run a script on it")
+                    else:
+                        message += f". Its analysis could not be kept in {KEPT_PROJECT}"
+                raise batch.BatchError(message)
         if persistent_project and verbose_export._logged(log_path, 0, CONFLICT):
             raise batch.BatchError(
                 f"the project {project_name} in --project-dir already has a program {file.name}, and Ghidra did not touch it; "

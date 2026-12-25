@@ -116,8 +116,9 @@ Pass each argument of the script with `--script-arg`.
 - **A script that fails ends the command with exit status 1** and
   `batch_failed`: one that throws, does not compile or cannot be loaded.
   The reason is in `raw/analyzeHeadless.log`.
-  The analyzed program stays in `kept-project` of the output folder, so you
-  don't have to [analyze it again](#run-a-script-on-a-saved-program).
+  If the message says that the analyzed program is kept in `kept-project` of
+  the output folder, you don't have to
+  [analyze it again](#run-a-script-on-a-saved-program).
 - **Use Java.** A `.py` script always fails that way, because the image
   does not have PyGhidra.
 - Only the named file is copied. For helper classes or several scripts,
@@ -147,8 +148,9 @@ results. It also exits 0 when the script fails, so look for `SCRIPT ERROR`.
 
 - **`-readOnly`** saves no change that the script makes. A change that the
   failed script made before it stopped is already in the kept project.
-- **The next failed run replaces `kept-project`.** Copy it first if you still
-  need it.
+- **The next run that keeps its program replaces `kept-project`.** Copy it
+  first if you still need it. No other run changes it, and
+  `artifact-manifest.json` does not list it. Delete it when you are done.
 - **With `--project-dir`** the program is in that folder instead, also after a
   failure. A second `analyze` or `run-script` of the same program into the same
   project is refused, but the command above works with that folder.

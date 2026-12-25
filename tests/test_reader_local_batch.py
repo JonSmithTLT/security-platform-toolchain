@@ -240,7 +240,28 @@ def test_a_copy_that_fails_does_not_hide_the_reason(tmp_path, fake_headless, mon
 
     monkeypatch.setattr(local_batch.shutil, "copytree", full)
     message, kept = _failing(tmp_path, fake_headless)
-    assert "script failed" in message and "kept" not in message and not kept.exists()
+    assert "script failed" in message and "could not be kept" in message and not kept.exists()
+
+
+def test_a_link_in_place_of_the_kept_project_is_not_followed(tmp_path, fake_headless):
+    (tmp_path / "out").mkdir()
+    (tmp_path / "elsewhere").mkdir()
+    (tmp_path / "out/kept-project").symlink_to(tmp_path / "elsewhere")
+    message, _ = _failing(tmp_path, fake_headless)
+    assert "script failed" in message and "could not be kept" in message and not list((tmp_path / "elsewhere").iterdir())
+
+
+def test_a_program_that_was_only_partly_analyzed_is_called_so(tmp_path, fake_headless):
+    message, kept = _failing(tmp_path, fake_headless, log=b"ERROR Analysis timed out at 10 seconds. Processing not completed\n")
+    assert "partly analyzed program, cut by --timeout, is kept" in message and kept.is_dir()
+
+
+def test_a_kept_project_is_no_result_of_the_next_job(tmp_path, fake_headless):
+    _message, kept = _failing(tmp_path, fake_headless)
+    fake_headless.log = b"fine\n"
+    local_batch.execute(_make_args(tmp_path, task="run-script", script_dir=tmp_path / "scripts", post_script="Probe.java"))
+    listed = [entry["path"] for entry in json.loads((kept.parent / "artifact-manifest.json").read_text())["artifacts"]]
+    assert kept.is_dir() and "raw/analyzeHeadless.log" in listed and not [path for path in listed if path.startswith("kept-project")]
 
 
 def test_a_program_that_the_project_already_has_is_named(tmp_path, fake_headless):

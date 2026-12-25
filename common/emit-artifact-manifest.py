@@ -67,6 +67,7 @@ def main() -> int:
     parser.add_argument("--artifacts-dir", default=os.environ.get("ARTIFACTS_DIR", "/artifacts"))
     parser.add_argument("--output", default=None)
     parser.add_argument("--job-id", default=os.environ.get("JOB_ID", "unknown"))
+    parser.add_argument("--leave-out", action="append", default=[], metavar="NAME", help="a file or folder at the top of the artifacts that is not listed")
     args = parser.parse_args()
 
     artifacts_dir = Path(args.artifacts_dir)
@@ -74,6 +75,8 @@ def main() -> int:
     entries = []
 
     for path in sorted(artifacts_dir.rglob("*")):
+        if path.relative_to(artifacts_dir).parts[0] in args.leave_out:
+            continue
         if not path.is_file() or path == output:
             continue
         relative = path.relative_to(artifacts_dir).as_posix()
