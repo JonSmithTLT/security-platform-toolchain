@@ -393,6 +393,8 @@ def test_the_first_crash_ends_all_libfuzzer_processes(campaign, tmp_path):
     assert (found["crash_count"], crashes, found["exit_code"], found["engine_seconds"] < 10) == (1, ["BUG"], 77, True)
     assert (found["exec_count"], found["engine_details"]["edges_found"]) == (1500, 9)
     assert [w["exit_code"] for w in found["workers"]] == [0, 77, 0] and found["limitations"] == []
+    assert "SEGV" in (out / "raw/libfuzzer.log").read_text()  # always the log of the crash
+    assert [w["log"] for w in found["workers"]] == ["raw/libfuzzer-default.log", "raw/libfuzzer.log", "raw/libfuzzer-core-03.log"]
     # What a process that did not end the campaign reported is there too, with its log.
     assert [error["log"] for error in found["runtime_errors"]] == ["libfuzzer-core-03.log"]
 

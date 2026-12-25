@@ -74,7 +74,7 @@ To measure the memory, the job runs the target on up to five inputs. An input th
 
 **What each process does.** With AFL++, the first is the main one. It takes every input that another one kept, and each of the others takes what the main one has, once a minute. They differ in the way they choose and change inputs, as AFL++'s own guide for many cores says. `workers` in `fuzz-campaign.json` has the job of each. With a [package that has more builds](fuzz-build.md#builds-for-several-cores), the main one runs the build with the sanitizer, the second and the ninth the one with CMPLOG, and the others the plain one. An input of the last minute before the end may not have reached the main one yet: it does when the campaign goes on with `--resume`.
 
-libFuzzer processes share one folder of inputs. The first crash ends them all.
+libFuzzer processes share one folder of inputs. The first crash ends them all, and `raw/libfuzzer.log` is the log of the process that found it.
 
 **One result.** The runs, the speed and the crashes are those of all processes together. Each AFL++ process saves its own crashes, so the same one is often there several times. The job runs each saved input once more and leaves out those that reach only code that another one reaches, which is AFL++'s own rule within a process. `duplicate_count` says how many, and `raw/afl-out/` has them all. With different builds, `Edges` is the number of the build that reached the most.
 

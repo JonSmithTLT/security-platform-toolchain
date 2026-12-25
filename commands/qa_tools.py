@@ -2133,7 +2133,12 @@ def run_fuzz_native(
             # The process that ended the campaign speaks for it.
             speaker = next((worker for worker in workers if worker.by_itself and worker.exit_code != 0), workers[0])
             rc, sig = _group_exit(speaker, timed_out, cancelled)
-            engine_log = speaker.log
+            if speaker is not workers[0]:
+                # libfuzzer.log always is the log that has the crash.
+                first_log = raw_dir / f"{spec.name}-{fuzz_cores.MAIN}.log"
+                engine_log.rename(first_log)
+                speaker.log.rename(engine_log)
+                workers[0].log, speaker.log = first_log, engine_log
             log_text = read_tail_text(engine_log, max_bytes=MAX_STDOUT_BYTES)
             engine_report = crash_report.read_report(
                 engine_log, binary=program, cancelled=cancel_event.is_set if cancel_event is not None else lambda: False
