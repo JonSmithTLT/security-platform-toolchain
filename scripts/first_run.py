@@ -7,6 +7,7 @@ Run it again to come back to the workspace or to add a job. Enter q at any quest
 
 import argparse
 import contextlib
+from datetime import datetime
 import functools
 import getpass
 import importlib.util
@@ -204,6 +205,20 @@ def ready(name, packed):
     return here is not None and (name not in packed or here == image_id(packed[name]))
 
 
+def older(names, packed):
+    """The images that were made before the last commit of this checkout. Those of the pack have been compared with it."""
+    commit = output("git", "log", "-1", "--format=%ct")
+    found = []
+    for name in names:
+        made = output("docker", "image", "inspect", "--format", "{{.Created}}", tag(name)) if name not in packed else None
+        try:
+            if made and datetime.fromisoformat(made).timestamp() < int(commit or 0):
+                found.append(name)
+        except ValueError:
+            continue
+    return found
+
+
 def find_pack(given, saved):
     """The testing pack to load images from. A saved one can be gone, one that you name can not."""
     pack = given or (Path(saved["pack"]) if saved.get("pack") else None)
@@ -397,6 +412,11 @@ def review(chosen, missing, pack, packed, servers):
     else:
         for label, value in rows:
             say(f"  {label:<10}{value}")
+    old = older([name for name in images if name not in wanted], packed)
+    if old:
+        status("note", f"{', '.join(old)}: made before the last commit of this repository, so changes since then can be "
+               "missing. To make them again, stop here, remove them with this and run the setup again:\n"
+               f"docker image rm -f {' '.join(map(tag, old))}")
     blocks = []
     needs = [name for name in dict.fromkeys(sum((JOBS[job][2] for job in chosen), [])) if name in missing]
     if any(testing_pack.IMAGES[name][0].startswith("make ") for name in build) and not has("make"):

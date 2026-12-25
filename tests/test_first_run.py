@@ -191,6 +191,17 @@ def test_an_image_of_another_version_is_replaced_by_the_one_in_the_pack(machine,
     assert "pack load native-rocky8" in calls(machine)
 
 
+@pytest.mark.parametrize("made, said", [("2026-01-01T00:00:00.5Z", True), ("2026-01-03T00:00:00Z", False), ("built", False)])
+def test_the_review_names_an_image_from_before_the_last_commit(machine, monkeypatch, capfd, made, said):
+    image = machine / "registry.internal/security-platform/spt-native-rocky8:latest"
+    image.parent.mkdir(parents=True)
+    image.write_text(made)
+    (machine.parent / "bin/git").write_text("#!/bin/sh\necho 1767312000\n")  # 2 January 2026
+    assert first_run.main(["--for", "build"]) == 0
+    shown = capfd.readouterr().out
+    assert ("docker image rm -f registry.internal/security-platform/spt-native-rocky8:latest" in shown) is said
+
+
 def test_an_example_that_fails_is_a_problem_and_the_exit_code_says_so(machine, pack, capfd):
     (machine / "broken").touch()
     assert first_run.main(["--for", "build", "--pack", str(pack)]) == 1
