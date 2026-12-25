@@ -110,8 +110,8 @@ The agent gets each hit with its place and its links. Every link says how sure i
 | `likely` | One thing says so, and nothing else fits as well |
 | `possible` | Something else fits too. Check it first |
 
-`cd ~/.config/spt-mcp && docker compose ps` shows whether the servers run. Each
-line must say `healthy`. The setup ends with exit code 0, or with 1
+`python3.12 mcp-servers/status.py` shows whether the servers are well and [what they
+do now](../tasks/server-status.md). The setup ends with exit code 0, or with 1
 and the reason.
 
 ## When it goes wrong

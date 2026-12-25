@@ -193,8 +193,8 @@ docker compose exec search python3 -m commands.program_search \
   in time are found by name only, and `collection_status` counts them.
 - A function without symbols is called `FUN_...`. Search for its strings,
   constants and calls.
-- Exports can lie up to four folders deep. A deeper one is not found and not
-  reported, but `/v1/import` takes it by name. Links to folders are not followed.
+- Exports can lie up to four folders deep. A deeper one is not indexed by
+  itself. `collection_status` names it under `too_deep`, and `/v1/import` takes it by name. Links to folders are not followed.
 - An export with a single record of more than 256 MiB is refused.
 - One revision of each server program is kept.
 - One program at a time is indexed. Searches go on meanwhile.

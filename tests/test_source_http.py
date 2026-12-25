@@ -262,7 +262,7 @@ def test_several_clients_over_http(projects, tmp_path):
                 "Authorization": f"Bearer {'t' * 43}"}) as (rx, tx, _), ClientSession(rx, tx) as session:
             await session.initialize()
             tools = [tool.name for tool in (await session.list_tools()).tools]
-            assert tools == ["list_repositories", "search_source", "trace_source"]
+            assert tools == ["list_repositories", "search_source", "trace_source", "server_status"]
             listed = await session.call_tool("list_repositories", {})
             assert [row["repository"] for row in listed.structuredContent["repositories"]] == ["meter", "old"]
             traced = await session.call_tool("trace_source", {"repository": "meter", "function": "meter_report@src/meter.c"})
@@ -292,7 +292,12 @@ def test_several_clients_over_http(projects, tmp_path):
     finally:
         process.terminate()
         _, errors = process.communicate(timeout=20)
-    assert errors == ""
+    # One line for each call and nothing about what was asked.
+    first, *calls, last = errors.splitlines()
+    assert "spt-source starts" in first and "spt-source stops" in last
+    assert calls and all(re.search(r" \[INFO \] call \d+ (?:list_repositories|search_source|trace_source) from "
+                                   r"python-httpx/[\d.]+ [0-9a-f]{6}: [A-Za-z_]+ in ", line) for line in calls), errors
+    assert "meter" not in errors
 
 
 TRACE = {"repository": "meter", "function": "meter_report@src/meter.c"}
@@ -366,6 +371,206 @@ def test_a_trace_that_takes_long_goes_on_and_the_next_call_gets_it(tracer, monke
     assert tracer(TRACE)["error"]["code"] == "TRACE_LIMIT"
     monkeypatch.setattr(source_http, "TRACE_WAIT", 20)
     assert tracer(TRACE)["status"] == "ok" and child.wait(5) == -signal.SIGKILL
+
+
+def test_a_trace_that_stops_reading_for_now_says_where_it_is(projects, monkeypatch):
+    # Here the process answers in time, because its own time for one call is up.
+    script = (f"import json, sys\nsys.stdin.readline()\nof = {source_http._project(TRACE)}\n"
+              "print(json.dumps({'step': ['Reading the C code', 1200, 4000], 'of': of}))\n"
+              "print(json.dumps({'status': 'error', 'result': None, 'error': {'code': 'TRACE_NOT_READY', 'message': 'x'}}), flush=True)\n"
+              "sys.stdin.readline()\n")
+    tracer = source_http.Tracer(projects[0])
+    monkeypatch.setattr(tracer, "_command", [sys.executable, "-c", script])
+    try:
+        reply = tracer(TRACE)
+        Draft7Validator(source_http.source_mcp.TRACE_OUTPUT).validate(reply)
+        assert reply["error"] == {"code": "TRACE_NOT_READY", "message": source_http.source_trace.MESSAGES["TRACE_NOT_READY"]
+                                  + " It is at: Reading the C code: 1,200 of 4,000 (30%)."}
+    finally:
+        tracer.close()
+
+
+def test_the_state_shows_what_is_read_between_the_questions(projects, monkeypatch):
+    # The first line of a question says what the process does: its answer, and the lines after that.
+    script = """
+import json, sys, time
+from commands import source_http
+def say(**message):
+    print(json.dumps(message), flush=True)
+def asked():
+    return source_http._project(json.loads(sys.stdin.readline()))
+def not_ready():
+    say(status="error", result=None, error={"code": "TRACE_NOT_READY", "message": "x"})
+first = asked()
+say(step=["Reading the C code", 1, 4], of=first)
+not_ready()
+time.sleep(0.3)
+say(step=["Reading the C code", 3, 4], of=first)
+other = asked()
+say(step=["Reading the C code", 4, 4], of=first)
+time.sleep(0.5)
+say(status="ok", result=None, error=None)
+say(step=["Matching functions and calls", None, None], of=first)
+sys.stdin.readline()
+time.sleep(0.6)
+not_ready()
+say(left=[])
+sys.stdin.readline()
+say(left=[])
+say(step=["Following the code", None, None], of=first)
+time.sleep(0.6)
+sys.stdin.readline()
+"""
+    state = source_http.server_state.State("spt-source", "1")
+    tracer = source_http.Tracer(projects[0], state)
+    tracer._command = [sys.executable, "-c", script]
+
+    def shown(step):
+        end = time.monotonic() + 10
+        while [work.shown()["step"] for work in state.others] != step and time.monotonic() < end:
+            time.sleep(0.01)
+        assert [work.shown()["step"] for work in state.others] == step
+        return [work.shown()["done"] for work in state.others]
+
+    try:
+        assert "1 of 4 (25%)" in tracer(TRACE)["error"]["message"]
+        time.sleep(0.6)
+        assert shown(["Reading the C code"]) == [3]
+        # An answer about another project does not hide that the first one goes on.
+        first, = state.others
+        reply = []
+        asking = threading.Thread(target=lambda: reply.append(tracer(dict(TRACE, repository="old"))))
+        asking.start()
+        # Until the process comes to the new question, it has nothing to say about it.
+        assert shown([source_http.source_trace.WAITS]) == [None]
+        asking.join()
+        assert reply[0]["status"] == "ok"
+        shown(["Matching functions and calls"])
+        assert state.others == {first}
+        # The process can be done before anybody comes for its answer.
+        monkeypatch.setattr(source_http, "TRACE_WAIT", 0.2)
+        assert tracer(TRACE)["error"]["code"] == "TRACE_NOT_READY"
+        shown([])
+        # That it was done before it saw a question says nothing about that question.
+        tracer(TRACE)
+        shown(["Following the code"])
+    finally:
+        tracer.close()
+    assert not state.others
+
+
+def test_a_question_that_waits_for_another_project_says_so(projects, monkeypatch):
+    other = dict(TRACE, repository="old")
+    script = f"""
+import json, sys, time
+def say(**message):
+    print(json.dumps(message), flush=True)
+first, other = {source_http._project(TRACE)}, {source_http._project(other)}
+say(step=["Reading the C code", 1, 4], of=first)
+time.sleep(1)
+say(status="error", result=None, error={{"code": "TRACE_NOT_READY", "message": "x"}})
+sys.stdin.readline(), sys.stdin.readline()
+say(status="error", result=None, error={{"code": "TRACE_NOT_READY", "message": "x"}})
+say(left=[other])
+time.sleep(0.3)
+say(step=["Reading the C code", 2, 4], of=other)
+sys.stdin.readline()
+time.sleep(9)
+"""
+    state = source_http.server_state.State("spt-source", "1")
+    tracer = source_http.Tracer(projects[0], state)
+    tracer._command = [sys.executable, "-c", script]
+    try:
+        monkeypatch.setattr(source_http, "TRACE_WAIT", 0.5)
+        assert tracer(TRACE)["error"]["message"].endswith("It is at: Reading the C code: 1 of 4 (25%).")
+        old = tracer._works[source_http._project(TRACE)]
+        request = source_http.server_state.Request(1, source_http.server_state.Work("trace_source"))
+        token = source_http.server_state.REQUEST.set(request)
+        monkeypatch.setattr(source_http, "TRACE_WAIT", 0.2)
+        assert tracer(other)["error"]["message"].endswith(f"It is at: {source_http.source_trace.WAITS}.")
+        assert request.work.line().startswith("Waiting for trace_source. It is at: Reading the C code: 1 of 4")
+        source_http.server_state.REQUEST.reset(token)
+        monkeypatch.setattr(source_http, "TRACE_WAIT", 5)
+        assert tracer(other)["error"]["code"] == "TRACE_NOT_READY"
+        # The first project was finished. A new question about it starts anew, with a new time.
+        end = time.monotonic() + 5
+        while source_http._project(TRACE) in tracer._works and time.monotonic() < end:
+            time.sleep(0.01)
+        assert list(tracer._works) == [source_http._project(other)] and state.others == set(tracer._works.values())
+        monkeypatch.setattr(source_http, "TRACE_WAIT", 0.1)
+        tracer(TRACE)
+        assert tracer._works[source_http._project(TRACE)] is not old
+    finally:
+        tracer.close()
+
+
+def test_wrong_questions_leave_nothing_behind(projects):
+    state = source_http.server_state.State("spt-source", "1")
+    tracer = source_http.Tracer(projects[0], state)
+    try:
+        for number in range(20):
+            wrong = dict(TRACE, path=f"none{number}", limit=0)
+            assert tracer(wrong)["error"]["code"] == "INVALID_REQUEST"
+        end = time.monotonic() + 5
+        while tracer._works and time.monotonic() < end:
+            time.sleep(0.01)
+        assert not tracer._works and not state.others and not tracer._reading
+    finally:
+        tracer.close()
+
+
+def test_a_long_trace_says_where_it_is_also_when_nobody_waits(projects, monkeypatch):
+    state = source_http.server_state.State("spt-source", "1")
+    tracer = source_http.Tracer(projects[0], state)
+    state.details = source_http.details(projects[0], tracer)
+    steps = (f'import json, sys, time\nof = {source_http._project(TRACE)}\nfor line in sys.stdin:\n for done in (10, 20):\n'
+             '  print(json.dumps({"step": ["Reading C files", done, 40], "of": of}), flush=True)\n'
+             ' time.sleep(0.6)\n print(json.dumps({"status": "ok"}), flush=True)\n')
+    tracer._command = [sys.executable, "-c", steps]
+    monkeypatch.setattr(source_http, "TRACE_WAIT", 0.4)
+    try:
+        reply = tracer(TRACE)
+        assert reply["error"]["message"].endswith("It is at: Reading C files: 20 of 40 (50%).")
+        health = asyncio.run(state.health())
+        assert [(one["tool"], one["state"], one["done"]) for one in health["work"]] == [("trace_source", "running", 20)]
+        assert health["details"]["repositories"] and health["details"]["trace_memory_bytes"] > 1 << 20
+        with tracer._changed:
+            assert tracer._changed.wait_for(lambda: tracer._reply, 10)
+        assert not state.others
+        tracer.close()
+        assert tracer.memory() is None
+        # Its own process names its steps too.
+        sent = []
+        own = source_http._Steps(sent.append)
+        own.about("a")
+        own.at("Reading", 1, 9), own.at("Reading", 2, 9), own.at("Following")
+        own.about("b")
+        own.only(["a", "b"]), own.about("a"), own.only(["b"]), own.about("a")
+        assert [(one["of"], *one["step"]) for one in sent] == [
+            ("a", "Reading", 1, 9), ("a", "Following", None, None), ("a", "Following", None, None)]
+    finally:
+        tracer.close()
+
+
+def test_the_health_recovers_after_a_listing_that_failed_or_hung(projects, monkeypatch):
+    real, ask = source_http.list_repositories, source_http.details(projects[0], source_http.Tracer(projects[0]))
+    release = threading.Event()
+
+    async def main():
+        def broken(root):
+            raise OSError(5, "gone")
+        monkeypatch.setattr(source_http, "list_repositories", broken)
+        codes = [(await ask())["problem"]["code"]]
+        monkeypatch.setattr(source_http, "list_repositories", lambda root: release.wait(10) and real(root))
+        monkeypatch.setattr(source_http, "LOOK_WAIT", 0.05)
+        monkeypatch.setattr(source_http, "LIST_SECONDS", 0.01)
+        hung = (await ask())["problem"]
+        release.set()
+        monkeypatch.setattr(source_http, "LOOK_WAIT", 10)
+        monkeypatch.setattr(source_http, "LIST_SECONDS", 15)
+        return codes, hung["message"], (await ask())["state"]
+    codes, hung, state = asyncio.run(main())
+    assert codes == ["PROJECTS_UNAVAILABLE"] and "does not answer" in hung and state == "ready"
 
 
 SLOW = """

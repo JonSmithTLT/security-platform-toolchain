@@ -17,6 +17,7 @@ on:
       - commands/ghidra_reader/**
       - commands/listing_client.py
       - commands/mcp_http.py
+      - commands/server_state.py
       - commands/spt_settings.py
       - common/emit-artifact-manifest.py
       - common/emit-job-report.py

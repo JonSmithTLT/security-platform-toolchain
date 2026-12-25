@@ -13,10 +13,11 @@ import threading
 from builtins import BaseExceptionGroup
 from pathlib import Path
 
+from commands import mcp_http, server_state
 from common.spt_export import InvalidExport, verify
 
 from . import config, diagnostics, local_project, research, routes, runtime, snapshot, transport
-from .responses import response
+from .responses import explained, response
 from .session import Reader
 
 
@@ -135,8 +136,11 @@ async def _lines():
         yield line
 
 
-def server(reader, text):
-    """Return the MCP server that offers the tools of this reader, with these instructions."""
+def server(reader, text, state=None):
+    """Return the MCP server that offers the tools of this reader, with these instructions.
+
+    `state` is the server_state.State of a server that keeps running. It adds the tool that tells it.
+    """
     from mcp import types
     from mcp.server.lowlevel import Server
 
@@ -144,14 +148,23 @@ def server(reader, text):
 
     @server.list_tools()
     async def tools():
-        return [types.Tool(**tool) for tool in listing(reader)]
+        return [types.Tool(**tool) for tool in listing(reader)] + ([server_state.tool(types)] if state else [])
 
     @server.call_tool(validate_input=False)
     async def call(name, arguments):
         # Validate in dispatch so invalid arguments follow the same error contract.
+        if state and name == server_state.TOOL:
+            return await server_state.told(types, state)
         if name not in reader.tools:
+            if state:
+                state.refused(None, "a call of a tool that this server does not have")
             return types.CallToolResult(isError=True, content=[types.TextContent(type="text", text="UNKNOWN_TOOL")])
-        result = await reader.dispatch(name, arguments)
+        if state:
+            return await mcp_http.answer(state, server, name, lambda: answer(name, arguments))
+        return await answer(name, arguments)
+
+    async def answer(name, arguments):
+        result = explained(await reader.dispatch(name, arguments))
         text = json.dumps(result, allow_nan=False, separators=(",", ":"))
         return types.CallToolResult(
             structuredContent=result, content=[types.TextContent(type="text", text=text)],

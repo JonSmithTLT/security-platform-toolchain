@@ -12,7 +12,7 @@ import re
 import shlex
 from collections import Counter
 
-from commands import source_c, source_read
+from commands import server_state, source_c, source_read
 from commands.source_c import CLEARS, COPIES, PARSERS, READERS, WRITERS
 
 
@@ -155,11 +155,13 @@ class Index:
         mine = [path for path in self.texts if path.endswith(C_FILES + TEXTUAL)]
         self.reader = source_read.start(self, mine)
         try:
-            sources = yield from self._every(self.lex, mine)
+            sources = yield from self._every(self.lex, mine, "Splitting the files into words")
+            server_state.step("Matching includes and macros")
             self.gather(sources)
-            self.facts = yield from self._every(self.read, [path for path in mine if path.endswith(C_FILES)])
+            self.facts = yield from self._every(self.read, [path for path in mine if path.endswith(C_FILES)], "Reading the C code")
         finally:
             self.stop()
+        server_state.step("Matching functions and calls")
         self._names()
         self._instances()
         yield
@@ -170,12 +172,14 @@ class Index:
         yield from self._rows()
         yield from self._mentions()
 
-    def _every(self, function, paths):
+    def _every(self, function, paths, step):
         """Do one step for every file. The result is in the order of the files, whichever is ready first."""
-        done, bad = dict.fromkeys(paths), set()
+        done, bad, count = dict.fromkeys(paths), set(), 0
+        server_state.step(step, 0, len(paths))
         for path, value, failed in self.reader.results(self, function, len(paths)) if self.reader else map(function, paths):
             if path is not None:
-                done[path] = value
+                done[path], count = value, count + 1
+                server_state.step(step, count, len(paths))
                 if failed:
                     bad.add(path)
             yield
@@ -1613,7 +1617,8 @@ class Index:
         # (name, whether it is a field) -> {(path, line): {reading of the function: every use explained}}
         self.seen = {}
         self.missed = {}        # field name -> {(path, first line): last line} of uses of an unknown object
-        for function in self.everything():
+        for number, function in enumerate(self.everything(), 1):
+            server_state.step("Matching struct fields, function by function", number)
             self.counted = Counter()
             for access in function.accesses:
                 self._row(function, access)
@@ -1944,6 +1949,7 @@ class Index:
 
     def _mentions(self):
         """Prepare what `unexplained` needs, and find mentions of functions that are not understood."""
+        server_state.step("Looking for uses that are not explained")
         self.order = sorted(self.rows)
         self.keepers, self.reached = {}, {}
         self.nested = None      # filled when it is first needed

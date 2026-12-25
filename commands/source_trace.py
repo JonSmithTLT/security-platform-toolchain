@@ -15,7 +15,7 @@ from collections import Counter, OrderedDict
 from contextlib import closing
 from pathlib import Path
 
-from commands import source_git, source_index, source_read, source_search
+from commands import server_state, source_git, source_index, source_read, source_search
 from commands.source_git import SourceError, check
 from commands.source_index import ELSEWHERE, spell_chain
 
@@ -47,6 +47,7 @@ WAITING = 30        # seconds without a call before a half-read project makes ro
 # Reading a large project takes longer than one call may. Each call goes on where the last one stopped.
 SECONDS = 12
 RECHECK = 60
+WAITS = "Waiting until another project is read"
 RECURSION = 6_000
 TYPES = ("struct ", "union ")
 ROUTES = 3
@@ -119,13 +120,15 @@ class Project:
         def wanted(name):
             return name.endswith(SUFFIXES)
 
+        server_state.step("Listing the files in Git")
         listed = source_git.listing(self.repo, self.commit, scope, coverage, deadline, wanted, large, LISTED)
         self.size = sum(size for _, _, _, size in listed)
         if self.size > MAX_BYTES:
             raise TooLarge(self.size, listed, self.path)
         _make_room(self)
         with closing(source_git.read(listed, deadline)) as files:
-            for source, name, blob, raw in files:
+            for number, (source, name, blob, raw) in enumerate(files, 1):
+                server_state.step("Reading the files from Git", number, len(listed))
                 if b"\0" in raw:
                     binary.append(name)
                     continue
@@ -243,7 +246,9 @@ def _project(repo, commit, path, database, deadline):
             # Dropping a project that someone is still reading in would start it again and again.
             busy = [other for other in _projects.values()
                     if other.names is None and not other.broken and time.monotonic() - other.used < WAITING]
-            check(stale or len(busy) < MAX_INDEXES, "TRACE_NOT_READY")
+            if not stale and len(busy) >= MAX_INDEXES:
+                server_state.step(WAITS)
+                check(False, "TRACE_NOT_READY")
             known = _projects[key] = Project(repo, commit, path, database)
         known.used, known.kept = time.monotonic(), 0
         _projects.move_to_end(key)
@@ -259,6 +264,7 @@ def _project(repo, commit, path, database, deadline):
     except BaseException:
         _forget(key, known)
         raise
+    server_state.step("Following the code")
     return known
 
 
@@ -286,6 +292,7 @@ def _make_room(new):
                 _projects.pop(key).close()
         if not fits():
             new.size = 0        # it takes no room yet
+            server_state.step(WAITS)
             check(False, "TRACE_NOT_READY")
 
 

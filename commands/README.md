@@ -13,12 +13,14 @@ first lines.
 | `replay_command.py` | `qa-native`, `scanners`, `native-rocky8` | Find what a folder is called on the host, and write the command that replays a crash |
 | `spt_settings.py` | `native-rocky8`, `qa-native`, `qa-protocol`, `ghidra-reader` | Reads times such as `3d`, and the [`spt.toml`](../docs/tasks/settings.md) of a project |
 | `qa_tools.py` | `qa-native`, `qa-protocol` | What both kinds of fuzzing share |
+| `live_screen.py` | `qa-native`, `qa-protocol` | The dashboard of a campaign in a terminal |
 | `qa_protocol.py` and `qa_protocol_*.py` | `qa-protocol` | Fuzz a server over the network, watch it, replay what was found |
 | `qa_protocol_target.py`, `qa_protocol_target_line.py`, `qa_protocol_signals.py` | none | Run on your machine: start the server under test, and tell the fuzzer how it does |
 | `ghidra_reader/` | `ghidra-reader` | Open a program in Ghidra, answer an agent, export what Ghidra knows. `build.py` builds the image |
 | `source_*.py` | `search` | Search source at a commit, and trace where C code reads and changes a field |
 | `search_*.py`, `program_search.py` | `search` | Search Ghidra exports, source and documents together |
 | `mcp_http.py` | `search`, `ghidra-reader` | Keep a server for agents running |
+| `server_state.py` | `search`, `ghidra-reader` | Log, health and progress of a server for agents |
 | `listing_client.py` | none | Reads a long listing from the Ghidra server, page by page. [Guide](../docs/tasks/ghidra-server.md) |
 | `file_jobs/` | none | The [file jobs](../docs/tasks/file-jobs.md). `scripts/file_jobs.py` starts them |
 

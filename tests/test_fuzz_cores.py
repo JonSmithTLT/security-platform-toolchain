@@ -274,6 +274,20 @@ def test_the_edges_of_all_processes_are_counted_once(tmp_path):
     assert numbers.read()[1]["edges_found"] == 3
 
 
+def test_a_campaign_whose_processes_all_ended_has_no_speed(tmp_path):
+    workers = workers_of(tmp_path, "", "")
+    numbers = fuzz_cores.AflNumbers(tmp_path / "out", workers)
+    for worker in workers:
+        write(tmp_path, {f"out/{worker.name}/fuzzer_stats": "execs_done : 500\nexecs_ps_last_min : 50.00\n"})
+    speeds = []
+    for running in ((True, True), (False, True), (False, False)):
+        for worker, runs in zip(workers, running):
+            worker.proc = object() if runs else None  # only asked whether there is one
+        speeds.append(numbers.read()[1]["execs_per_second"])
+    assert speeds == [100.0, 50.0, 0]
+    assert numbers.read(last=True)[1]["execs_per_second"] == 100.0  # what the summary gives
+
+
 def test_a_resumed_job_counts_only_its_own(tmp_path):
     def stats(runs, crashes, at, start=2000, speed="0.02"):
         write(tmp_path, {"out/default/fuzzer_stats": f"start_time : {start}\nlast_update : {at}\nexecs_done : {runs}\n"
@@ -606,6 +620,23 @@ while :; do sleep 0.05; done
     assert "ended by itself 2 times (SIGKILL) and was started again 1 time." in "".join(found["limitations"])
     beats = [json.loads(line)["exec_count"] for line in (out / "heartbeats.jsonl").read_text().splitlines()]
     assert max(beats) == 580
+
+
+@pytest.mark.parametrize(("dies", "left"), [("*/core-02", 100), ("*", 0)])
+def test_a_libfuzzer_process_that_waits_has_no_speed(campaign, tmp_path, dies, left):
+    target = tmp_path / "bin/lf"
+    target.write_text(f"""#!/bin/bash
+trap 'exit 0' USR1
+printf '#40\\tpulse  cov: 5 ft: 6 corp: 3/9b lim: 4 exec/s: 100 rss: 30Mb\\n'
+case "$PWD" in {dies}) sleep 1.5; kill -9 $$;; esac
+while :; do sleep 0.05; done
+""")
+    target.chmod(0o755)
+    _, _, out = campaign("job", "2", engine="libfuzzer", target=target, seconds=3)
+    speeds = {tuple(worker["state"] for worker in beat["workers"]): beat["execs_per_second"] for beat in map(json.loads, (
+        out / "heartbeats.jsonl").read_text().splitlines()) if beat["state"] == "running" and "execs_per_second" in beat}
+    assert speeds["running", "running"] == 200
+    assert speeds["running" if left else "ended", "ended"] == left
 
 
 def test_a_crash_that_only_another_process_saved_names_its_input(campaign, tmp_path):
