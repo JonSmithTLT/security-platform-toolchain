@@ -138,6 +138,22 @@ rc=0
 [[ $rc == 1 ]]
 jq -e '.error.code == "batch_failed" and (.error.message | contains("script failed"))' "$work/fails.json"
 
+echo "Checking what a person sees in a terminal"
+. "$root/.github/ci/see.sh"
+mkdir -m 700 "$work/seen"
+seen=("${mount[@]}" -v "$work/scripts:/scripts:ro,Z" -v "$work/seen:/artifacts:rw,Z" --tmpfs '/tmp:rw,exec,nosuid,nodev,size=512m' "$image")
+functions=$(jq .result.program.function_count "$work/analyze.json")
+see analyze 0 "GHIDRA ANALYSIS" "Read the file" "Analyze the program" ANALYZED "$functions functions" "for the processor x86" "$work/seen" \
+    -- "${seen[@]}" analyze /sample/temperature --output /artifacts
+see script 0 "GHIDRA SCRIPT" "Run BenignProbe.java" "SCRIPT RAN" "What the script printed" "spt-benign-probe:temperature" \
+    -- "${seen[@]}" run-script /sample/temperature --output /artifacts --script-dir /scripts --post-script BenignProbe.java
+see script-fails 1 "Run Fails.java" "SCRIPT FAILED" "IllegalStateException: on purpose" "at Fails.run(Fails.java:" \
+    -- "${seen[@]}" run-script /sample/temperature --output /artifacts --script-dir /scripts --post-script Fails.java
+see export 0 "GHIDRA EXPORT" "Write the records" "Check the records" EXPORTED records Functions "$work/seen/x" \
+    -- "${seen[@]}" export-verbose /sample/temperature --kinds functions --output /artifacts/x
+see export-exists 1 "EXPORT NOT FINISHED" TARGET_EXISTS "already exists" \
+    -- "${seen[@]}" export-verbose /sample/temperature --kinds functions --output /artifacts/x
+
 echo "Checking the experimental verbose export, its per-function time limit, and kill and resume"
 mkdir -m 700 "$work/verbose"
 verbose_run=("${runner[@]}" --user "$operator" "${mount[@]}" -v "$work/verbose:/artifacts:rw,Z")

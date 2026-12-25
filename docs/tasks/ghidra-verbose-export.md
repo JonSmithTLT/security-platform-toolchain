@@ -31,16 +31,23 @@ cp temperature "$work/sample/temperature"
   "$image" export-verbose /sample/temperature --output /artifacts/temperature
 ```
 
-With `-t` you see which of the three parts the reader is at, a progress line
-every 5 seconds at first and less often later, and a table of what the export
-has at the end:
+With `-t` you see each step while it works, the steps to come, and what Ctrl+C
+would do now. During the analysis:
 
 ```text
-Part 1 of 3. Ghidra analyzes temperature with up to 8043 MiB of memory (--heap-mb). A large program can take hours or days, and a stop in this part loses its work. There is no time limit.
-  1:06  analysis step Decompiler Switch Analysis (62%), 12,345 functions found so far
-Part 2 of 3. Exporting. You can stop with Ctrl+C and go on later with the same command and --resume. There is no time limit.
-  2:30  1,234 of 5,000 functions (24%)
+── GHIDRA EXPORT  /home/me/sample/temperature ──────────────────────────────────
+  temperature  ·  up to 8,043 MiB of memory
+  ✓ Read the file                                                          12 s
+  ⠹ Analyze the program      12,345 functions                              1:06
+    Decompiler Switch Analysis, 62 % of this part
+    No time limit. Ctrl+C loses this work
+  · Save the analysis
+  · Look for missed functions
+  · Write the records
 ```
+
+At the end you see how many records of each kind the export has, and what is
+missing. A terminal without control codes (`TERM=dumb`) gets plain lines and a table.
 
 The percentage of an analysis step is Ghidra's own. Ghidra decides on the
 way which steps follow, so nobody can say how far the whole analysis is. A

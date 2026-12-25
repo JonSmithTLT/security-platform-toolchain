@@ -11,6 +11,7 @@ import copy
 import hashlib
 import json
 import os
+import re
 import shlex
 import shutil
 import signal
@@ -1128,8 +1129,9 @@ def test_cli_reports_a_fixed_error(monkeypatch, capsys):
                       "error": {"code": "CHECKPOINT_MISMATCH", "message": "checkpoint is for a different program"}}
 
 
-def watched(monkeypatch, capfd, env, *more, name="export", terminal=True):
-    """Run the command, by default on a terminal. Return the exit code, stdout and the lines of stderr."""
+def watched(monkeypatch, capfd, env, *more, name="export", terminal=True, term="dumb"):
+    """Run the command, by default on a terminal that can't draw. Return the exit code, stdout and the lines of stderr."""
+    monkeypatch.setenv("TERM", term)
     monkeypatch.setattr(sys.stdout, "isatty", lambda: terminal)
     monkeypatch.setattr(sys.stderr, "isatty", lambda: terminal)
     monkeypatch.setattr("sys.argv", ["reader", "export-verbose", str(env.binary), "--output", str(env.tmp / name),
@@ -1157,6 +1159,23 @@ def test_a_person_gets_a_line_for_each_phase_and_a_table(env, monkeypatch, capfd
         assert rows[ve.NAMES[kind].capitalize()] == [str(count[key]) for key in ("total", "timed_out", "error")]
     for part in manifest["derived"]:
         assert ve.NAMES[part["kind"]].capitalize() in rows
+
+
+def test_a_terminal_that_can_draw_gets_steps_and_the_result(env, monkeypatch, capfd):
+    monkeypatch.setenv("COLUMNS", "100")
+    code, out, lines = watched(monkeypatch, capfd, env, term="xterm")
+    shown = re.sub(r"[ ]+", " ", re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", "\n".join(lines)))
+    manifest = json.loads((env.tmp / "export/manifest.json").read_bytes())
+    assert (code, out) == (0, "") and "GHIDRA EXPORT" in shown and "\x1b[?25h" in "\n".join(lines)
+    assert "\n + Read the file" in shown.replace("✓", "+") and "Check the records" in shown
+    for kind, count in manifest["counts"].items():
+        name = ve.NAMES[kind]
+        assert f"\n {name[:1].upper()}{name[1:]} {count['total']} " in shown
+    assert str(env.tmp / "export") in shown
+
+    code, out, lines = watched(monkeypatch, capfd, env, term="xterm")
+    shown = " ".join(lines)
+    assert (code, out) == (1, "") and "EXPORT NOT FINISHED" in shown and "TARGET_EXISTS" in shown and "\x1b[?25h" in shown
 
 
 def test_a_program_gets_json_as_before_and_then_the_table_on_stderr(env, monkeypatch, capfd):

@@ -1,0 +1,264 @@
+"""What analyze, run-script and export-verbose show a person in a terminal: the steps of Ghidra while it works, and the result.
+
+Without a terminal nothing here runs. verbose_export.Watch says how far the run is, in the form of a heartbeat.
+"""
+
+import contextlib
+import json
+import re
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+for folder in ("common", "commands"):
+    if str(ROOT / folder) not in sys.path:
+        sys.path.append(str(ROOT / folder))
+
+import terminal_ui as ui  # noqa: E402
+from result_screen import Live, band, cut, fact, host_path, many, note, out, paint, sign, title, took, width  # noqa: E402
+
+from . import local_batch, verbose_export  # noqa: E402
+
+NAMES = {"analyze": "Ghidra Analysis", "run-script": "Ghidra Script", "export-verbose": "Ghidra Export"}
+# The lines of a person for the steps of a heartbeat. "close" and "room" belong to the step before them.
+STEPS = {"connect": "Connect to the server", "copy": "Copy the program", "import": "Read the file", "analyze": "Analyze the program",
+         "save": "Save the analysis", "script": "Look for missed functions", "open": "Look for missed functions",
+         "list": "List what it has", "records": "Write the records", "check": "Check the records",
+         "global_access": "Find the uses of globals", "pointer_access": "Find the uses behind pointers"}
+EXPORT = ("open", "list", "records", "check", "global_access", "pointer_access")
+LOGS = {"analyze": "raw", "run-script": "raw", "export-verbose": "logs"}
+# What a script printed, in the log of Ghidra: INFO  Name.java> text (GhidraScript)
+PRINTED = re.compile(r"^INFO +(\S+)> (.*?) *(?:\(GhidraScript\) *)?$")
+LAST_BYTES = 4 * 1024 * 1024
+FAILED = {"analyze": "ANALYSIS FAILED", "run-script": "SCRIPT FAILED", "export-verbose": "EXPORT NOT FINISHED"}
+
+
+def wanted() -> bool:
+    """Whether a person looks at this command in a terminal that can draw it."""
+    return sys.stdout.isatty() and ui.styled(sys.stderr)
+
+
+class GhidraScreen(Live):
+    """The steps of one run. show() gets each heartbeat."""
+
+    SECONDS = 1  # between two looks at the progress
+
+    def __init__(self, args):
+        self.args, self.task = args, args.task
+        server = self.task == "export-verbose" and args.path
+        self.what = verbose_export.shown(args.path or "" if server else args.file.name if args.file else "the program")
+        about = f"{self.what}, revision {args.revision}, from the Ghidra Server" if server else self.what
+        super().__init__(NAMES[self.task], f"{about}  {sign('dot')}  up to {args.heap_mb or local_batch.default_heap_mb():,} MiB of memory")
+        steps = ["connect", "copy"] if server else ["import", *(() if args.no_analysis else ("analyze", "script", "save"))]
+        if self.task == "export-verbose":
+            # The export looks for these functions itself.
+            steps = [step for step in steps if step != "script"] + list(EXPORT)
+            kinds = args.kinds.split(",")
+            if "all" not in kinds and not {"functions", "globals"} <= set(kinds):
+                steps = [step for step in steps if not step.endswith("_access")]
+        self.names = dict(STEPS)
+        if self.task == "run-script":
+            self.names["script"] = f"Run {verbose_export.shown(args.post_script)}"
+            steps = [step for step in steps if step != "script"] + ["script"]
+        if args.no_analysis:
+            self.names["open"] = "Open the program"
+        self.step, self.functions, self.whole = "", None, ""
+        self.progress.plan = list(dict.fromkeys(self.names[step] for step in steps))
+
+    def show(self, beat: dict) -> None:
+        phase, step = beat["phase"], beat["step"]
+        if phase not in verbose_export.PARTS or step is None:
+            return
+        with self.lock:
+            name = step["name"]
+            if name in self.names and self.names[name] != self.step:
+                self._begin(self.names[name])
+            self.functions = step["functions_found"] or self.functions
+            self.progress.text = self._text(step)
+            if name == "records" and isinstance(beat["progress"], dict):
+                self.whole = many(sum(beat["progress"]["totals"].values()), "record")
+            elif step["total"] and name in ("copy", "check"):
+                self.whole = f"{step['total']:,} {'blocks' if name == 'copy' else 'records'}"
+            self.progress.below = [text for text in (self._detail(step, beat["progress"]), self._stop(phase)) if text]
+
+    def _begin(self, name: str) -> None:
+        plan = self.progress.plan
+        # What came between was over before the next look. A run that goes on with --resume starts further down.
+        between = plan[:plan.index(name)] if self.step and name in plan else []
+        for self.step in [*between, name]:
+            # The last count that was seen is older than the end of the step.
+            self.progress.text, self.whole = self.whole, ""
+            self.progress.begin(self.step)
+
+    def _text(self, step: dict) -> str:
+        done, total, name = step["done"], step["total"], step["name"]
+        if name == "room":
+            return "waiting for room on the disk"
+        if name == "analyze":
+            return many(self.functions, "function") if self.functions else ""
+        if total is None:
+            return self.whole if name in ("close", "records") else ""
+        what = {"copy": "blocks", "check": "records", "records": verbose_export.NAMES.get(step["detail"], ""), "list": ""}.get(name, "functions")
+        return f"{done:,} of {total:,} {what}".rstrip()
+
+    @staticmethod
+    def _detail(step: dict, progress) -> str:
+        """What the step is at, for the line below it."""
+        name, detail = step["name"], step["detail"]
+        if name == "analyze" and detail:
+            # Ghidra decides on the way which of these follow, so nobody knows how far the whole analysis is.
+            share = "" if step["percent"] is None else f", {step['percent']} % of this part"
+            return f"{verbose_export.shown(detail)}{share}" + (f", for {took(step['step_seconds'])}" if step["step_seconds"] >= 60 else "")
+        if name in ("room", "records"):
+            text = step["text"]
+            return text[:1].upper() + text[1:] if name == "room" else text.partition(", ")[2] if isinstance(progress, dict) else ""
+        return ""
+
+    def _stop(self, phase: str) -> str:
+        """What Ctrl+C does now, and when the run ends by itself."""
+        args, export = self.args, self.task == "export-verbose"
+        if phase in ("export", "checking"):
+            limit = args.total_seconds if phase == "export" else 0
+            text = "Ctrl+C is safe now: the same command with --resume goes on from here"
+            return text + (f". It also stops after {verbose_export.span(limit)} (--timeout)" if limit else "")
+        limit = args.analysis_seconds if export else args.timeout_seconds
+        if phase == "copy":
+            return "Ctrl+C stops the copy. With --resume it starts again"
+        end = f"After {verbose_export.span(limit)} ({'--analysis-timeout' if export else '--timeout'}) it goes on with what it has" if limit else "No time limit"
+        return f"{end}. Ctrl+C loses this work"
+
+    # The end
+
+    def _places(self, log: bool) -> None:
+        output = Path(self.args.output)
+        with contextlib.suppress(OSError, ValueError):
+            output = Path(host_path(output.absolute()) or output)
+        if log:
+            fact("Log", f"{output}/{LOGS[self.task]}/analyzeHeadless.log", "accent")
+        fact("Results", str(output), "accent")
+        out()
+
+    def failed(self, error: dict) -> None:
+        """The run ended without a result."""
+        why = []
+        if self.task == "run-script" and self.step:
+            with contextlib.suppress(OSError):
+                why = script_error(self.args.output / "raw/analyzeHeadless.log", self.args.post_script)
+            with self.lock:
+                if why and self.step != self.names["script"]:
+                    self._begin(self.names["script"])
+        self.leave()
+        stopped = error["code"] in ("STOPPED", "TIME_LIMIT") or "interrupted" in error["message"]
+        band("warn" if stopped else "bad", ("TIME LIMIT REACHED" if error["code"] == "TIME_LIMIT" else "STOPPED") if stopped else FAILED[self.task],
+             error["code"] if error["code"] not in ("STOPPED", "TIME_LIMIT", "batch_failed") else "")
+        text = verbose_export.shown_text(error["message"])
+        note("warn" if stopped else "bad", text[:1].upper() + text[1:] + ("" if text.endswith(".") else "."))
+        out()
+        for line in why:
+            out(f"  {paint(bar(), 'bad')} {cut(line, width() - 5)}")
+        if why:
+            out()
+        # A run that never started has no files.
+        if self.step:
+            self._places(log=not stopped)
+
+    def succeeded(self, result: dict) -> None:
+        with self.lock:
+            if self.progress.plan:
+                self._begin(self.progress.plan[-1])
+            self.progress.text = self.whole
+        self.close(True)
+        self.leave()
+        try:
+            (self._export if self.task == "export-verbose" else self._batch)(result)
+        except (OSError, ValueError, KeyError, IndexError, TypeError, AttributeError) as error:
+            out(f"This screen could not show the result ({type(error).__name__}). The files have all of it.")
+        self._places(log=False)
+
+    def _batch(self, result: dict) -> None:
+        program = result["program"]
+        cut_by, count = program["analysis_cut_by"], program["function_count"]
+        done = "SCRIPT RAN" if self.task == "run-script" else "READ, NOT ANALYZED" if program["analysis"] == "disabled" else "ANALYZED"
+        band("warn" if cut_by else "good", "ANALYSIS CUT SHORT" if cut_by else done, many(count, "function"))
+        fact("Program", f"{verbose_export.shown(program['name'])}, for the processor {program['processor']}")
+        if cut_by == "memory":
+            fact("Note", "Java had almost no memory left, so functions can be missing. For all of them, run it again with a higher --heap-mb.")
+        elif cut_by:
+            fact("Note", f"Ghidra stopped after {verbose_export.span(self.args.timeout_seconds)}, so functions can be missing. "
+                         "For all of them, run it again with a higher --timeout.")
+        if result["project_state"] == "persistent_local_project":
+            fact("Project", f"{self.args.project_name}, in {host_path(self.args.project_dir.absolute()) or self.args.project_dir}")
+        if self.task == "run-script":
+            said = printed(self.args.output / "raw/analyzeHeadless.log", result["post_script"])
+            out()
+            title("What the script printed", f"the last {len(said)} lines" if len(said) == 8 else "")
+            for line in said or ["nothing"]:
+                out(f"  {paint(bar(), 'accent')} {cut(line, width() - 5)}")
+            out()
+            fact("Log", f"{host_path(Path(self.args.output).absolute()) or self.args.output}/raw/analyzeHeadless.log", "accent")
+
+    def _export(self, result: dict) -> None:
+        manifest = json.loads((Path(result["output"]) / "manifest.json").read_bytes())
+        counts, names = result["counts"], verbose_export.NAMES
+        lacks = result["timeouts"] + result["errors"] + len(manifest["derived_errors"])
+        total = sum(count["total"] for count in counts.values())
+        good = not lacks and not result["analysis_timed_out"]
+        band("good" if good else "warn", "EXPORTED" if good else "EXPORTED, WITH GAPS", many(total, "record"))
+        rows = [(names[kind], count["total"], count["timed_out"] + count["error"])
+                for kind in reversed(verbose_export.ORDER) if (count := counts.get(kind))]
+        rows += [(names[part["kind"]], part["records"], 0) for part in manifest["derived"]]
+        most = max((count for _, count, _ in rows), default=0) or 1
+        first = max(len(name) for name, _, _ in rows) + 2
+        room = max(min(40, width() - first - 36), 0)
+        block = "█" if ui.rich(sys.stderr) else "#"
+        for name, count, missing in rows:
+            name = name[:1].upper() + name[1:]
+            share = block * (max(1, round(count / most * room)) if count and room else 0)
+            out(f"  {name:<{first}}{count:>11,}  {paint(f'{share:<{room}}', 'accent')}"
+                + (paint(f"  {missing:,} without a result", "warn") if missing else ""))
+        out()
+        for key, text in (("timeouts", "took too long"), ("errors", "failed")):
+            if items := manifest[key]:
+                fact("Missing", f"{many(len(items), 'record')} {text}: " + ", ".join(verbose_export.shown(item["name"] or item["id"]) for item in items[:5])
+                     + (f" and {len(items) - 5:,} more" if len(items) > 5 else "") + "."
+                     + (" For more time, start a new export with a higher --function-timeout." if key == "timeouts" else ""))
+        if result["decompile_errors"]:
+            fact("Note", f"{many(result['decompile_errors'], 'function has', 'functions have')} no decompiled C. Their instructions are in the export.")
+        if result["analysis_timed_out"]:
+            memory = manifest["analysis"].get("cut_by") == "memory"
+            why = "because Java had almost no memory left" if memory else f"after {verbose_export.span(manifest['identity']['analysis_seconds'])}"
+            fact("Note", f"Ghidra's analysis was cut {why}, so functions and types can be missing. "
+                         f"For all of it, start a new export with a higher {'--heap-mb' if memory else '--analysis-timeout'}.")
+        for item in manifest["derived_errors"]:
+            fact("Missing", f"{names.get(item['kind'], 'the functions that Ghidra leaves out')}, because that step failed.")
+        fact("Files", "manifest.json has these numbers and the checksums. The records are JSON lines, in the folder records.")
+        fact("Next", "Agents can ask about it through the search server, which reads ~/spt-exports.")
+
+
+def bar() -> str:
+    return "│" if ui.rich(sys.stderr) else "|"
+
+
+def last_lines(log: Path) -> list[str]:
+    """The end of Ghidra's log, with the start of each line."""
+    with log.open("rb") as stream:
+        stream.seek(max(0, stream.seek(0, 2) - LAST_BYTES))
+        return [line[:2000] for line in stream.read().decode("utf-8", "replace").splitlines()]
+
+
+def printed(log: Path, script: str) -> list[str]:
+    """The last lines that the script printed."""
+    return [match[2] for line in last_lines(log) if (match := PRINTED.match(line)) and match[1] == script][-8:]
+
+
+def script_error(log: Path, script: str) -> list[str]:
+    """The errors of the Java compiler, or what the script threw and the line in it."""
+    lines, start = last_lines(log), local_batch.SCRIPT_ERROR.decode()
+    compiler = re.compile(re.escape(script) + r":\d+: error: ")
+    if errors := list(dict.fromkeys(line for line in lines if compiler.match(line))):
+        return errors[:8]
+    for number, line in enumerate(lines):
+        if line.startswith(start):
+            place = next((text.strip() for text in lines[number + 1:number + 40] if f"({script}:" in text), "")
+            return [text for text in (line.removeprefix(start).replace("(HeadlessAnalyzer)", "").strip(), place) if text]
+    return []

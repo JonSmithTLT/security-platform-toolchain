@@ -9,9 +9,7 @@ import collections
 import contextlib
 import json
 import re
-import signal
 import sys
-import threading
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
@@ -22,10 +20,9 @@ if str(ROOT / "common") not in sys.path:
 import native_tools  # noqa: E402
 import terminal_ui as ui  # noqa: E402
 from result_screen import (  # noqa: E402
-    ROWS, Progress, band, cut, fact, host_path, many, note, out, paint, rest, sign, title, took, width,
+    ROWS, Live, band, cut, fact, host_path, many, note, out, paint, rest, sign, title, took, width,
 )
 
-DRAW_SECONDS = 0.1
 LAST_BYTES = 4 * 1024 * 1024  # of a log. An error further up has thousands of lines after it.
 LONGEST = 2000  # characters of a line. No error is longer, and searching a line can take far longer than reading it.
 NAMES = {"preset": "Build and Test", "analyze-source": "Code Analysis", "collect-coverage": "Code Coverage",
@@ -59,15 +56,13 @@ def wanted() -> bool:
     return sys.stdout.isatty() and ui.styled(sys.stderr)
 
 
-class Screen(native_tools.Steps):
+class Screen(Live, native_tools.Steps):
     """The steps of a job as lines that change in place."""
 
     def __init__(self, mode: str, about: str) -> None:
-        super().__init__()
-        self.progress = Progress()
-        self.window = ui.window(NAMES[mode], sys.stderr)
-        self.name, self.about = NAMES[mode], about
-        self.told = self.open = False
+        native_tools.Steps.__init__(self)
+        Live.__init__(self, NAMES[mode], about)
+        self.told = False
 
     def plan(self, *names: str) -> None:
         with self.lock:
@@ -75,7 +70,7 @@ class Screen(native_tools.Steps):
 
     def begin(self, text: str, output: Path | None = None, name: str = "") -> None:
         with self.lock:
-            self._look()  # The step before ends with its last count.
+            self.look()  # The step before ends with its last count.
             self.output, self.offset, self.count = output, 0, ""
             if output is not None and output.is_file():
                 self.offset = output.stat().st_size
@@ -88,63 +83,21 @@ class Screen(native_tools.Steps):
             if not good:
                 self.progress.wrong = self.progress.failed = True
 
-    def _look(self) -> None:
+    def look(self) -> None:
         if not self.told:
             with contextlib.suppress(OSError):
                 self.progress.text = self._count()
 
-    def _watch(self) -> None:
-        turn = 0
-        while not self.ended.wait(DRAW_SECONDS):
-            with self.lock:
-                if turn % 5 == 0:
-                    self._look()
-                self.progress.draw()
-            turn += 1
-
     def __enter__(self) -> Screen:
+        """The job starts it when it can write a report, so that a stop during the start still ends with one."""
         return self
 
-    def start(self) -> None:
-        """Draw from now on. It is not part of __enter__, so that a stop during it still ends with a report."""
-        # A signal waits until all of it is there: half a screen can't be closed.
-        before = signal.pthread_sigmask(signal.SIG_BLOCK, (signal.SIGINT, signal.SIGTERM))
-        try:
-            self._open()
-        finally:
-            signal.pthread_sigmask(signal.SIG_SETMASK, before)
-
-    def _open(self) -> None:
-        self.open = True
-        with contextlib.suppress(OSError):
-            self.window.__enter__()
-        on = host_path("/workspace")
-        with contextlib.suppress(OSError):
-            ui.heading(self.name.upper() + (f"  {on}" if on else ""), stream=sys.stderr)
-        if self.about:
-            out("  " + paint(cut(self.about, width() - 3), "dim"))
-        out("\x1b[?25l", end="")
-        self.thread = threading.Thread(target=self._watch, daemon=True)
-        self.thread.start()
-
     def close(self, good: bool) -> None:
-        """The last step has ended."""
-        self.ended.set()
-        if self.thread is not None:
-            self.thread.join()
-            self.thread = None
-        with self.lock:
-            self._look()
-            # A step that has said what came of it has ended, so what went wrong was after it.
-            self.progress.end(good or self.told)
+        # A step that has said what came of it has ended, so what went wrong was after it.
+        super().close(good or self.told)
 
     def __exit__(self, *_: object) -> None:
-        self.close(False)
-        if not self.open:
-            return
-        out("\x1b[?25h", end="")
-        with contextlib.suppress(OSError):
-            self.window.__exit__(None, None, None)
+        self.leave()
 
 
 # What the files of a job say

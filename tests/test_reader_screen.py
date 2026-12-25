@@ -1,0 +1,155 @@
+"""What a person sees of analyze, run-script and export-verbose in a terminal."""
+
+import json
+import re
+import sys
+import threading
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from commands.ghidra_reader import screen, verbose_export
+
+ERROR = "ERROR REPORT SCRIPT ERROR:  (HeadlessAnalyzer) java.lang.IllegalStateException: on purpose\n\tat Probe.run(Probe.java:3)\n"
+
+
+@pytest.fixture
+def made(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("COLUMNS", "100")
+    monkeypatch.setenv("TERM", "xterm")
+    # Without the thread, only what a test asks for is drawn.
+    monkeypatch.setattr(threading.Thread, "start", lambda _self: None)
+    monkeypatch.setattr(threading.Thread, "join", lambda _self: None)
+    (tmp_path / "raw").mkdir()
+
+    def make(task="analyze", log="", **options):
+        (tmp_path / "raw/analyzeHeadless.log").write_text(log, encoding="utf-8")
+        args = {"task": task, "file": Path("/sample/app"), "path": None, "revision": None, "heap_mb": 4096, "no_analysis": False,
+                "output": tmp_path, "timeout_seconds": 0, "analysis_seconds": 0, "total_seconds": 0, "post_script": "Probe.java",
+                "project_dir": None, "project_name": "spt", "kinds": "all"} | options
+        found = screen.GhidraScreen(SimpleNamespace(**args))
+        found.start()
+        return found
+
+    make.read = lambda: re.sub(r"[ ]+", " ", re.sub(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b\].*?\x07", "", capsys.readouterr().err))
+    return make
+
+
+def beat(phase, name, progress=None, **more):
+    step = {"name": name, "detail": None, "done": None, "total": None, "percent": None, "functions_found": None, "step_seconds": 0, "text": ""}
+    return {"phase": phase, "progress": progress, "step": step | more}
+
+
+def program(**more):
+    return {"program": {"name": "app", "processor": "x86", "function_count": 12, "analysis": "enabled", "analysis_cut_by": None} | more,
+            "project_state": "fresh_headless_analysis", "post_script": "Probe.java"}
+
+
+def test_the_steps_of_an_export(made):
+    shown = made("export-verbose")
+    assert shown.progress.plan[:3] == ["Read the file", "Analyze the program", "Save the analysis"]
+    shown.show(beat("analysis", "analyze", detail="Stack\x1b[31m", percent=25, done=5, total=20, functions_found=1234, step_seconds=70))
+    # The count of one part would look like that of the whole analysis.
+    assert shown.progress.text == "1,234 functions"
+    assert shown.progress.below[0].startswith("Stack") and shown.progress.below[0].endswith(", 25 % of this part, for 1:10")
+    assert shown.progress.below[1] == "No time limit. Ctrl+C loses this work" and "\x1b" not in shown.progress.below[0]
+    shown.show(beat("analysis", "room", detail="3 GiB", text="the disk is too full"))
+    assert (shown.progress.name, shown.progress.text) == ("Analyze the program", "waiting for room on the disk")
+    assert shown.progress.below[0] == "The disk is too full"
+    totals = {"totals": {"function": 5000, "string": 10}}
+    shown.show(beat("export", "records", totals, detail="function", done=1200, total=5000, text="1,200 of 5,000 functions (24%), main takes 0:30 so far"))
+    assert shown.progress.text == "1,200 of 5,000 functions"
+    assert shown.progress.below == ["main takes 0:30 so far", "Ctrl+C is safe now: the same command with --resume goes on from here"]
+    shown.show(beat("checking", "check", done=10, total=5010))
+    text = made.read()
+    assert "Write the records 5,010 records" in text  # and not the count of the last look
+    # Between two looks a small program has gone through several steps.
+    assert [name for name in dict.fromkeys(shown.names.values()) if re.search(rf"[✓+] {name}", text)] == [
+        "Analyze the program", "Save the analysis", "Look for missed functions", "List what it has", "Write the records"]
+
+
+def test_a_run_that_goes_on_shows_only_its_own_steps(made):
+    shown = made("export-verbose", kinds="functions")
+    shown.show(beat("export", "open"))
+    assert shown.progress.plan == ["List what it has", "Write the records", "Check the records"] and "Analyze" not in made.read()
+
+
+def test_time_limits_are_told(made):
+    shown = made(timeout_seconds=7200)
+    shown.show(beat("analysis", "analyze"))
+    assert shown.progress.below == [f"After {verbose_export.span(7200)} (--timeout) it goes on with what it has. Ctrl+C loses this work"]
+    shown = made("export-verbose", total_seconds=7200)
+    shown.show(beat("export", "open"))
+    assert shown.progress.below[0].endswith(f"It also stops after {verbose_export.span(7200)} (--timeout)")
+
+
+def test_the_result_of_an_analysis(made):
+    made().succeeded(program())
+    shown = made.read()
+    assert "ANALYZED 12 functions" in shown and "for the processor x86" in shown and "GHIDRA ANALYSIS" in shown
+    made(no_analysis=True).succeeded(program(analysis="disabled"))
+    assert "READ, NOT ANALYZED" in made.read()
+    for cut_by, option in (("memory", "--heap-mb"), ("time", "--timeout")):
+        made(timeout_seconds=60).succeeded(program(analysis_cut_by=cut_by))
+        shown = made.read()
+        assert "ANALYSIS CUT SHORT" in shown and option in shown and " ANALYZED" not in shown
+
+
+def test_what_a_script_printed(made):
+    log = "INFO  Other.java> no (GhidraScript)  \n" + "".join(f"INFO  Probe.java> line {n}\x1b[2J (GhidraScript)  \n" for n in range(10))
+    made("run-script", log).succeeded(program())
+    shown = made.read()
+    assert "SCRIPT RAN" in shown and "Run Probe.java" in shown and "the last 8 lines" in shown
+    assert "line 9" in shown and "line 2" in shown and "line 1\n" not in shown and " no" not in shown.partition("printed")[2]
+    made("run-script").succeeded(program())
+    assert re.search(r"What the script printed\n . nothing\n", made.read())
+
+
+@pytest.mark.parametrize("log, lines", [
+    (ERROR, ["java.lang.IllegalStateException: on purpose", "at Probe.run(Probe.java:3)"]),
+    ("Probe.java:3: error: missing ;\n" * 2 + ERROR, ["Probe.java:3: error: missing ;"]),
+    ("", [])])
+def test_why_a_script_failed(made, log, lines):
+    shown = made("run-script", log)
+    shown.show(beat("analysis", "import"))
+    shown.failed({"code": "batch_failed", "message": "a Ghidra script failed; see the log"})
+    text = made.read()
+    assert "SCRIPT FAILED" in text and "A Ghidra script failed; see the log." in text and "raw/analyzeHeadless.log" in text
+    assert re.findall(r"^ [│|] (.*)$", text, re.MULTILINE) == lines
+    assert bool(re.search(r"[✗x] Run Probe.java", text)) == bool(lines)
+
+
+def test_a_stop_is_not_a_failure(made):
+    for code, message, band in (("STOPPED", "stopped by a signal", "STOPPED"), ("TIME_LIMIT", "late", "TIME LIMIT REACHED"),
+                                ("batch_failed", "Ghidra analysis interrupted", "STOPPED")):
+        made("export-verbose").failed({"code": code, "message": message})
+        shown = made.read()
+        assert f"\n {band} " in shown and "NOT FINISHED" not in shown
+
+
+def test_an_export_with_gaps_is_not_green(made, tmp_path):
+    counts = {"function": {"total": 9, "complete": 7, "timed_out": 1, "error": 1}, "string": {"total": 0, "complete": 0, "timed_out": 0, "error": 0}}
+    manifest = {"derived": [], "derived_errors": [{"kind": "global_access"}], "timeouts": [{"name": "slow", "id": "1"}],
+                "errors": [{"name": None, "id": "function:2"}], "analysis": {"cut_by": "time"}, "identity": {"analysis_seconds": 60}}
+    (tmp_path / "manifest.json").write_text(json.dumps(manifest))
+    result = {"output": str(tmp_path), "counts": counts, "timeouts": 1, "errors": 1, "decompile_errors": 2, "analysis_timed_out": True}
+    made("export-verbose").succeeded(result)
+    shown = made.read()
+    assert "EXPORTED, WITH GAPS 9 records" in shown and "2 without a result" in shown
+    for text in ("took too long: slow", "failed: function:2", "2 functions have no decompiled C", "--analysis-timeout", "uses of global fields"):
+        assert text in shown
+    (tmp_path / "manifest.json").unlink()
+    made("export-verbose").succeeded(result)
+    assert "could not show the result" in made.read()
+
+
+def test_only_a_terminal_that_can_draw_gets_it(monkeypatch):
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
+    monkeypatch.setattr(sys.stderr, "isatty", lambda: True)
+    monkeypatch.setenv("TERM", "dumb")
+    assert not screen.wanted()
+    monkeypatch.setenv("TERM", "xterm")
+    assert screen.wanted()
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: False)
+    assert not screen.wanted()

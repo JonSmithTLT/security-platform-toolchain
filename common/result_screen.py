@@ -6,8 +6,10 @@ importable too: it finds what a folder is called on the host.
 
 import contextlib
 import re
+import signal
 import sys
 import textwrap
+import threading
 import time
 from pathlib import Path
 
@@ -107,10 +109,11 @@ class Progress:
         self.next = 0.0  # when to say again how far it is, where a line can't change in place
         self.wrong, self.failed = False, False  # An error in this step, and an error at all.
         self.plan = []  # The steps to come, by the names that they will have.
+        self.below = []  # What else to know while the step works. It goes away with the step.
 
     def begin(self, name):
         self.end()
-        self.name, self.text, self.started, self.next = name, "", time.monotonic(), 2.0
+        self.name, self.text, self.below, self.started, self.next = name, "", [], time.monotonic(), 2.0
         self.plan = self.plan[self.plan.index(name) + 1:] if name in self.plan else self.plan
 
     def line(self, mark, role, name_role=()):
@@ -142,7 +145,8 @@ class Progress:
                 self.next = passed + (5 if passed < 60 else 30)
         else:
             self.turn, self.drawn = self.turn + 1, True
-            coming = [paint(f"  {sign('dot')} {cut(name, width() - 5)}", "dim") for name in self.plan]
+            coming = [paint(f"    {cut(text, width() - 5)}", "dim") for text in self.below]
+            coming += [paint(f"  {sign('dot')} {cut(name, width() - 5)}", "dim") for name in self.plan]
             if len(coming) + 2 > ui.size(sys.stderr).lines:
                 coming = []
             # The cursor goes back up to the line of this step, so that the next one is drawn over all of it.
@@ -154,3 +158,62 @@ class Progress:
             mark = "bad" if self.wrong or not good and not self.failed else "good"
             out(("\r\x1b[J" if self.drawn else "") + self.line(mark, mark))
             self.name, self.drawn, self.wrong = "", False, False
+
+
+class Live:
+    """The screen of a command while it works: its name, what it works on, and its steps, drawn by a thread of its own."""
+
+    DRAW_SECONDS = 0.1
+
+    def __init__(self, name, about=""):
+        self.name, self.about = name, about
+        self.progress, self.window = Progress(), ui.window(name, sys.stderr)
+        self.lock, self.ended, self.thread, self.open = threading.Lock(), threading.Event(), None, False
+
+    def look(self):
+        """Find out how far the step is. It is called now and then, with the lock."""
+
+    def start(self, place=""):
+        # A signal waits until all of it is there: half a screen can't be closed.
+        before = signal.pthread_sigmask(signal.SIG_BLOCK, (signal.SIGINT, signal.SIGTERM))
+        try:
+            self.open = True
+            with contextlib.suppress(OSError):
+                self.window.__enter__()
+            with contextlib.suppress(OSError):
+                ui.heading(self.name.upper() + (f"  {place}" if place else ""), stream=sys.stderr)
+            if self.about:
+                out("  " + paint(cut(self.about, width() - 3), "dim"))
+            out("\x1b[?25l", end="")
+            self.thread = threading.Thread(target=self._draw, daemon=True)
+            self.thread.start()
+        finally:
+            signal.pthread_sigmask(signal.SIG_SETMASK, before)
+
+    def _draw(self):
+        turn = 0
+        while not self.ended.wait(self.DRAW_SECONDS):
+            with self.lock:
+                if turn % 5 == 0:
+                    self.look()
+                self.progress.draw()
+            turn += 1
+
+    def close(self, good):
+        """The last step has ended."""
+        self.ended.set()
+        if self.thread is not None:
+            self.thread.join()
+            self.thread = None
+        with self.lock:
+            self.look()
+            self.progress.end(good)
+
+    def leave(self):
+        """Give the terminal back."""
+        self.close(False)
+        if self.open:
+            self.open = False
+            out("\x1b[?25h", end="")
+            with contextlib.suppress(OSError):
+                self.window.__exit__(None, None, None)

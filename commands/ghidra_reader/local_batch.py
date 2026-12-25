@@ -543,7 +543,7 @@ def execute(args) -> dict:
     from . import verbose_export
 
     try:
-        verbose_export.SCREEN = verbose_export.BatchScreen(args) if sys.stderr.isatty() else None
+        verbose_export.SCREEN = verbose_export.screen(args)
         if args.task == "analyze":
             return _run_headless(
                 file=args.file,

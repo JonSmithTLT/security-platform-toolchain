@@ -493,7 +493,7 @@ def run(args, output):
         with (logs / "native-ci.log").open("x", encoding="utf-8") as log, screen or native_tools.Steps() as says:
             try:
                 if screen:
-                    screen.start()
+                    screen.start(native_screen.host_path("/workspace"))
                 if mode == "preset":
                     execute(args, raw, log, report, result, says)
                 elif mode == "analyze-source":
