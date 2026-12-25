@@ -377,7 +377,7 @@ def test_failed_call_reports_only_fixed_method_and_latest_checked_page(tmp_path,
 
 
 @pytest.mark.parametrize("bad", [
-    {"checkpoint": None}, {"timeout_seconds": 0}, {"timeout_seconds": 86401},
+    {"checkpoint": None}, {"timeout_seconds": 0}, {"timeout_seconds": 1209601},
     {"resume_sha256": "../state"}, {"checkpoint": None, "timeout_seconds": None, "resume_sha256": "a"*64},
 ])
 def test_invalid_settings_do_not_open_a_session(tmp_path, site, monkeypatch, bad):

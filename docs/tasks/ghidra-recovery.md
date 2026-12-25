@@ -51,7 +51,8 @@ the result as private. Keep progress outside the writable mount.
 
 Replace the example selection and record the printed work directory.
 Use an unused output and checkpoint name directly under `/artifacts`.
-This example allows 30 minutes for a single remote session. To diagnose
+This example allows 30 minutes for a single remote session, and
+`--timeout-seconds` can be up to 1209600 (14 days). To diagnose
 the attempt, see [the optional flags](#diagnose-one-attempt) **before**
 running the capture.
 

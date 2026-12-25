@@ -29,13 +29,18 @@ EMIT_JOB_REPORT = profile.ROOT / "common/emit-job-report.py"
 EMIT_MANIFEST = profile.ROOT / "common/emit-artifact-manifest.py"
 ANALYZE_HEADLESS = "/opt/ghidra/support/analyzeHeadless"
 CHUNK_SIZE = 1024 * 1024
+# 14 days. Ghidra counts in milliseconds and cannot count further than 24 days.
+MAX_SECONDS = 14 * 24 * 3600
+# For import, scripts and saving. A large program that was cut at its limit is still saved.
+GRACE_SECONDS = 3600
 
 
 def _add_common_args(parser) -> None:
     parser.add_argument("file", type=Path, help="local binary file to analyze")
     parser.add_argument("--output", type=Path, required=True, help="output directory for reports and logs")
     parser.add_argument("--max-file-mib", type=int, default=128, help="maximum binary size in MiB (1-1024)")
-    parser.add_argument("--timeout-seconds", type=int, default=300, help="per-file analysis timeout (10-7200)")
+    parser.add_argument("--timeout-seconds", type=int, default=MAX_SECONDS,
+                        help=f"per-file analysis timeout (10-{MAX_SECONDS}, default {MAX_SECONDS}, 14 days)")
     parser.add_argument("--max-cpu", type=int, default=2, help="Ghidra max CPU count (1-16)")
     parser.add_argument("--no-analysis", action="store_true", help="skip automatic analysis")
     parser.add_argument("--project-dir", type=Path, default=None, help="existing local directory for persistent project")
@@ -70,7 +75,7 @@ def _stage_binary(source_path: Path, target_path: Path, max_file_mib: int) -> st
                     break
                 total += len(chunk)
                 if total > limit:
-                    raise batch.BatchError(f"expected a nonempty program of at most {max_file_mib} MiB")
+                    raise batch.BatchError(f"expected a nonempty program of at most {max_file_mib} MiB (--max-file-mib)")
                 digest.update(chunk)
                 target.write(chunk)
     except batch.BatchError:
@@ -84,7 +89,7 @@ def _stage_binary(source_path: Path, target_path: Path, max_file_mib: int) -> st
     if total == 0:
         with suppress(OSError):
             target_path.unlink(missing_ok=True)
-        raise batch.BatchError(f"expected a nonempty program of at most {max_file_mib} MiB")
+        raise batch.BatchError(f"expected a nonempty program of at most {max_file_mib} MiB (--max-file-mib)")
     return digest.hexdigest()
 
 
@@ -133,6 +138,25 @@ def _validate_script_args(script_args: list[str]) -> list[str]:
 SCRIPT_ERROR = b"ERROR REPORT SCRIPT ERROR:"
 
 
+# Java memory: half of what this container can use, because a large program needs far more than Ghidra's own 2 GiB.
+# The decompiler runs outside Java and needs some of the rest. Past 31 GiB Java's pointers double in size.
+LOW_HEAP_MB, HIGH_HEAP_MB = 2048, 31 * 1024
+MEMORY_LIMITS = (Path("/sys/fs/cgroup/memory.max"), Path("/sys/fs/cgroup/memory/memory.limit_in_bytes"))
+MEMINFO = Path("/proc/meminfo")
+
+
+def default_heap_mb() -> int:
+    """Return the Java memory that Ghidra gets unless --heap-mb says otherwise."""
+    sizes = []
+    for path in MEMORY_LIMITS:
+        # "max", or a number past the machine's memory, means that the container has no limit.
+        with suppress(OSError, ValueError):
+            sizes.append(int(path.read_text(encoding="ascii")) >> 20)
+    with suppress(OSError, ValueError, IndexError):
+        sizes.append(int(MEMINFO.read_text(encoding="ascii").split("MemTotal:", 1)[1].split()[0]) >> 10)
+    return max(LOW_HEAP_MB, min(HIGH_HEAP_MB, min(sizes, default=0) // 2))
+
+
 def _child_env(scratch_root: Path) -> dict[str, str]:
     # Strict allowlist: never forward GHIDRA_SERVER_* or unrelated credentials.
     return {
@@ -142,6 +166,7 @@ def _child_env(scratch_root: Path) -> dict[str, str]:
         "LANG": "C.UTF-8",
         "HOME": str(scratch_root),
         "TMPDIR": str(scratch_root),
+        "GHIDRA_HEADLESS_MAXMEM": f"{default_heap_mb()}M",
         "JAVA_TOOL_OPTIONS": f"-Duser.home={scratch_root} -Djava.io.tmpdir={scratch_root}",
     }
 
@@ -326,8 +351,8 @@ def _run_headless(
     local_mcp.ensure_no_server_env()
     if not (1 <= max_file_mib <= 1024):
         raise batch.BatchError("--max-file-mib must be between 1 and 1024")
-    if not (10 <= timeout_seconds <= 7200):
-        raise batch.BatchError("--timeout-seconds must be between 10 and 7200")
+    if not (10 <= timeout_seconds <= MAX_SECONDS):
+        raise batch.BatchError(f"--timeout-seconds must be between 10 and {MAX_SECONDS}")
     if not (1 <= max_cpu <= 16):
         raise batch.BatchError("--max-cpu must be between 1 and 16")
     if not PROJECT_NAME_RE.fullmatch(project_name):
@@ -431,7 +456,7 @@ def _run_headless(
                 prev_term = signal.signal(signal.SIGTERM, _terminate)
                 prev_int = signal.signal(signal.SIGINT, _terminate)
                 try:
-                    status = child.wait(timeout=timeout_seconds + 30)
+                    status = child.wait(timeout=timeout_seconds + GRACE_SECONDS)
                 except subprocess.TimeoutExpired:
                     with suppress(ProcessLookupError):
                         os.killpg(child.pid, signal.SIGKILL)
