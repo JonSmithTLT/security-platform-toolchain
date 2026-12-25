@@ -218,14 +218,16 @@ instructions. It never counts such a function as done without saying so:
   where that is known.
 - The progress line counts the functions without usable C while the export
   runs, and the summary names the first five.
-- `project/` stays if one is `unusable`, so that you can open the program in
-  Ghidra and look for yourself. The instructions are in the record anyway.
+- `project/` stays if one is `unusable` or a [gap](#fill-the-gaps-of-an-export),
+  so that you can open the program in Ghidra and look for yourself. The
+  instructions are in the record anyway.
 
 A function whose C is there, but not its reads and writes of memory, is
 `partial` with the reason `no_memory_uses`.
 
 The check finds what Ghidra's own warnings, missing calls and an empty body
-give away. It can't prove that the rest of the C is right.
+give away. It can't prove that the rest of the C is right. In doubt it lists
+a function whose C is fine.
 
 Before that, the export tries to get C by itself:
 
@@ -633,8 +635,9 @@ into the export. It needs neither the program nor the server:
 ```
 
 - It takes what the manifest lists: `timeouts`, `errors`, and the functions
-  without C in `decompile_errors`. It also takes functions of `untrusted_c` with a
-  `limit_seconds`, because they ran out of time for another try. Nothing is analyzed again.
+  without C in `decompile_errors`. It also takes functions of `untrusted_c` that ran out
+  of time or memory for another try (`limit_seconds`, `out_of_memory`), if they are
+  `unusable` or have the reason `no_memory_uses`. Nothing is analyzed again.
 - `--function-timeout` is the new limit for each of them. If an item ran out of time, the
   printed command has five times the longest limit that a listed item had, up to a day. If one ran out of
   memory, it also has twice the `--heap-mb`. `--cores` works as in any export.

@@ -1417,7 +1417,7 @@ public class SptVerboseExport extends HeadlessScript {
     /** Keep the record as it is now, for when the time of the item ends during what follows. */
     void keep(Stage stage, Map<String, Object> r, Second best, List<Object> tried, String message, Map<String, Object> uses) {
         Map<String, Object> soFar = new TreeMap<>(r);
-        finish(soFar, best, tried, message, true, false, uses);
+        finish(soFar, best, tried, message, true, stage.outOfMemory, uses);
         soFar.put("status", "complete");
         stage.soFar = soFar;
     }
@@ -1537,8 +1537,7 @@ public class SptVerboseExport extends HeadlessScript {
             }
             blocks = blocks == null ? new BasicBlockModel(currentProgram) : blocks;
             CodeBlock block = blocks.getFirstCodeBlockContaining(at, monitor);
-            // Ghidra also removes parts of what a single instruction does. No block starts there, and nothing is lost.
-            if (block != null && at.equals(block.getFirstStartAddress())) {
+            if (block != null && !insideInstruction(f, at, block)) {
                 gone.add(block);
             }
         }
@@ -1547,6 +1546,31 @@ public class SptVerboseExport extends HeadlessScript {
         }
         long lost = instructions(gone.intersect(f.getBody()));
         return lost >= FEW && lost * 2 >= instructions(f.getBody());
+    }
+
+    /**
+     * Whether Ghidra removed only a part of what the instruction at this address does, such as a shift by more than the
+     * width of its register. Nothing is lost then. At the start of a block nobody can tell, except where the function starts.
+     */
+    boolean insideInstruction(Function f, Address at, CodeBlock block) {
+        // A block that starts with instructions that do nothing gets the address behind them.
+        Address start = block.getFirstStartAddress();
+        Instruction first = currentProgram.getListing().getInstructionAt(start);
+        while (first != null && first.getPcode().length == 0 && first.getNext() != null && block.contains(first.getNext().getAddress())) {
+            first = first.getNext();
+        }
+        if (first != null && at.compareTo(first.getAddress()) <= 0) {
+            return start.equals(f.getEntryPoint());
+        }
+        Instruction instruction = currentProgram.getListing().getInstructionAt(at);
+        if (instruction != null) {
+            for (PcodeOp op : instruction.getPcode()) {
+                if ((op.getOpcode() == PcodeOp.CBRANCH || op.getOpcode() == PcodeOp.BRANCH) && op.getInput(0).isConstant()) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     long instructions(AddressSetView where) {

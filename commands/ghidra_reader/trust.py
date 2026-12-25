@@ -51,6 +51,10 @@ _ADDRESS = re.compile(r"\(?\w+,\s*0x([0-9a-fA-F]+)\)")
 _ENDS = frozenset({"RET", "RETF", "RETN", "JMP", "HLT", "UD2", "B", "BR", "BX"})
 # Ghidra has code of its own in place of some small helpers of the compiler, and says so.
 _REPLACED = re.compile(r"Function: (\S+) replaced with injection")
+# These have branches of their own inside. If the program can't reach a part of one, Ghidra also reports a removed block.
+_INNER = re.compile(r"V?PS[LR]LDQ|V?PCLMUL\w*|CMOV\w+|CPUID")
+# These do nothing, so Ghidra gives the address behind them for a block that starts with one.
+_IDLE = re.compile(r"_?NOP\w*|ENDBR\w*")
 _AT = re.compile(r"0x([0-9a-fA-F]+)")
 _NAME = re.compile(r"[A-Za-z_$][\w$]*")
 _TRIVIAL = re.compile(r"\s*(?:return\b[\s()\w-]*|halt(?:_\w+)?\s*\(\s*\)|)\s*")
@@ -168,13 +172,14 @@ def _named(name: str, names: set[str], code: str) -> bool:
 def _blocks(lines: list[dict], starts: set[int]) -> set[int]:
     """The instructions of the basic blocks at these addresses. A branch has its target as a number in its text.
 
-    Ghidra also removes parts of what a single instruction does, such as a shift by more than the width of its register. No
-    block of the program starts there, and nothing is lost.
+    Ghidra also removes parts of what a single instruction does, such as a shift by more than the width of its register.
+    Nothing is lost then. Only what is surely such a case is left out here: another start of a block may look the same.
     """
     places = [_number(line["address"]) for line in lines]
-    known, leaders = set(places), set(places[:1])
+    words = [line["text"].split(" ", 1)[0].upper() for line in lines]
+    known, leaders = set(places), set()
     for number, line in enumerate(lines):
-        word = line["text"].split(" ", 1)[0].upper()
+        word = words[number]
         if (word in _ENDS or word.startswith("J")) and number + 1 < len(places):
             leaders.add(places[number + 1])
         for target in _numbers(line["text"]):
@@ -183,9 +188,17 @@ def _blocks(lines: list[dict], starts: set[int]) -> set[int]:
                 if number + 1 < len(places):
                     leaders.add(places[number + 1])
     found, inside = set(), False
-    for place in places:
-        if place in leaders:
-            inside = place in starts
+    # The function starts at the first one that does something, so that one is never left out.
+    first = next((number for number, word in enumerate(words) if not _IDLE.fullmatch(word)), 0)
+    for number, place in enumerate(places):
+        if place in leaders and number > first:
+            end = number
+            while end + 1 < len(places) and _IDLE.fullmatch(words[end]) and places[end + 1] not in leaders:
+                end += 1
+            inside = any(at in starts for at in places[number:end + 1])
+        elif place in starts and number > first:
+            # A call that does not return also ends a block, and only Ghidra knows which one does.
+            inside |= not _INNER.fullmatch(words[number]) or words[number - 1].startswith("CALL")
         if inside:
             found.add(place)
     return found

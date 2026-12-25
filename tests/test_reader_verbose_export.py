@@ -2420,3 +2420,39 @@ def test_c_without_its_uses_of_memory_is_a_gap_if_the_time_ran_out(env, monkeypa
     result = refill(env)
     assert result["partial_c"] == 0 and result["fill_gaps"] is None
     assert records(env.tmp / "export")[0]["runs"][-1]["gaps"]["filled"] == 1
+
+
+def test_c_without_a_syntax_tree_is_listed_but_no_gap(env, monkeypatch):
+    plain = record
+
+    def without(kind, index):
+        row = plain(kind, index)
+        if kind == "function" and index == 3:
+            row["memory"] = {"status": "no_syntax_tree", "accesses": [], "addresses": []}
+        return row
+
+    monkeypatch.setitem(globals(), "record", without)
+    result = ve.run(args(env))
+    item, = records(env.tmp / "export")[0]["untrusted_c"]
+    assert (item["grade"], item["reasons"]) == ("partial", ["no_memory_uses"])
+    assert result["partial_c"] == 1 and result["fill_gaps"] is None
+
+
+@pytest.mark.parametrize("kind_of_error", ["java.lang.IllegalStateException", gaps.MEMORY])
+def test_the_next_command_differs_when_another_try_failed(env, monkeypatch, kind_of_error):
+    """Otherwise a person could run the same command for ever."""
+    plain, failing = record, False
+
+    def fails(kind, index):
+        row = plain(kind, index)
+        if failing and kind == "function" and index == 3:
+            row = {**{key: row[key] for key in ("format", "kind", "id", "name")}, "status": "error", "stage": "decompile",
+                   "error": {"type": kind_of_error, "message": None}}
+        return row
+
+    env.script.blank, env.script.hurried, env.script.tried = {3}, {3}, TRIED
+    assert "10m" in ve.run(args(env, heap_mb=ve.MAX_HEAP_MB))["fill_gaps"]
+    monkeypatch.setitem(globals(), "record", fails)
+    env.script.blank, env.script.hurried, env.script.tried, failing = set(), set(), {}, True
+    result = refill(env, heap_mb=ve.MAX_HEAP_MB)
+    assert "50m" in result["fill_gaps"] and result["unusable_c"] == 1

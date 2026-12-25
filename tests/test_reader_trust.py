@@ -46,6 +46,18 @@ CALL = {"texts": [(5, "CALL 0x00002000")], "callees": [("helper", 5, "00002000")
     (record(REMOVED % 0x1024 + GOOD, texts=[(35, "JZ 0x00001001")]), "good", ()),
     # What PSLLDQ does in a case that the program can't have. The C has all of it.
     (record(REMOVED % 0x1005 + REMOVED % 0x1014 + GOOD, texts=[(5, "PSLLDQ XMM7,0x4"), (20, "PSLLDQ XMM7,0x8")]), "good", ()),
+    (record(REMOVED % 0x1000 + GOOD, texts=[(0, "PSLLDQ XMM7,0x4")]), "good", ()),
+    (record(REMOVED % 0x1001 + GOOD, texts=[(0, "ENDBR64"), (1, "PSLLDQ XMM7,0x4")]), "good", ()),
+    # The same instruction at the start of a block, or behind a call that may not return: here code can be gone.
+    (record(REMOVED % 0x100a + GOOD, texts=[(9, "JMP 0x00001001"), (10, "PSLLDQ XMM7,0x4")]), "unusable", ("removed_code",)),
+    (record(REMOVED % 0x100a + GOOD, texts=[(9, "CALL RAX"), (10, "CMOVZ EAX,EDX")]), "unusable", ("removed_code",)),
+    # Ghidra names a block by its first instruction that does something.
+    (record(REMOVED % 0x100b + GOOD, texts=[(9, "JMP 0x00001001"), (10, "NOP")]), "unusable", ("removed_code",)),
+    (record(REMOVED % 0x100c + GOOD, texts=[(9, "JMP 0x00001001"), (10, "ENDBR64"), (11, "NOP")]), "unusable", ("removed_code",)),
+    # On MIPS the instruction behind a branch still belongs to it.
+    (record(REMOVED % 0x100b + GOOD, texts=[(9, "beq v0,zero,0x00001001"), (10, "_nop")]), "unusable", ("removed_code",)),
+    (record(REMOVED % 0x100b + GOOD, texts=[(9, "beq v0,zero,0x00001001"), (10, "_li a0,0x1")]), "unusable", ("removed_code",)),
+    (record(REMOVED % 0x100a + GOOD, texts=[(9, "bxeq lr")]), "unusable", ("removed_code",)),
     # A removed block ends with its return. The cases of a switch behind it stay.
     (record(REMOVED % 0x1005 + GOOD, texts=[(4, "JZ 0x00001014"), (9, "RET")]), "good", ()),
     # A comment or a text of the program is no warning of Ghidra.

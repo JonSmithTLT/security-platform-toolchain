@@ -198,7 +198,15 @@ diff -r "$work/verbose/cores-1/derived" "$work/verbose/cores-4/derived"
     for n in $(seq 40); do echo "g[$((n % 8))] += x * $((n + 2)); use(g[$((n % 8))]);"; done
     echo '} return 0; }'
     echo '__attribute__((noinline)) int broken(int x) { g[1] = x; if (x > 3) { __asm__(".byte 0x06,0x07,0x0e"); } return g[2]; }'
-    echo 'int main(int c, char **v) { return hidden(c) + broken(c); }'
+    # As `hidden`, but the code starts with instructions that do nothing, so Ghidra names the address behind them. In
+    # `shifted` Ghidra removes only a part of what an instruction does. Nothing is missing there, so it is not listed.
+    echo '__asm__(".text\n.type marked,@function\nmarked: xor %eax,%eax\n test %eax,%eax\n jnz 1f\n movl $7,(%rdi)\n ret\n"'
+    echo '"1: endbr64\n nop\n"'
+    for n in $(seq 12); do echo "\"movl \$$n,$((n * 4))(%rdi)\\n\""; done
+    echo '"ret\n.size marked,.-marked\n.type shifted,@function\nshifted: movdqu (%rdi),%xmm0\n pslldq $4,%xmm0\n movdqu %xmm0,(%rdi)\n"'
+    for n in $(seq 4 15); do echo "\"movl \$$n,$((n * 4))(%rdi)\\n\""; done
+    echo '"ret\n.size shifted,.-shifted\n"); void marked(int *); void shifted(int *);'
+    echo 'int main(int c, char **v) { int a[16] = {c}; marked(a); shifted(a); return hidden(c) + broken(c) + a[c & 15]; }'
 } > "$work/blank.c"
 cc -O1 -o "$work/input/blank" "$work/blank.c"
 if ! "${verbose_run[@]}" "$image" export-verbose /sample/blank --output /artifacts/blank > "$work/blank.json" 2> "$work/blank.err"; then
@@ -206,9 +214,13 @@ if ! "${verbose_run[@]}" "$image" export-verbose /sample/blank --output /artifac
 fi
 jq -es 'map(select(.name == "hidden") | .decompiled) | length == 1 and .[0].way == "keep_unreachable"
     and (.[0].c | [scan("use\\(")] | length == 40)' "$work/verbose/blank/records/function-00001.jsonl"
-jq -e '.untrusted_c | map([.name, .grade, .reasons]) == [["hidden", "partial", ["kept_code"]],
-    ["broken", "partial", ["bad_instructions"]]]' "$work/verbose/blank/manifest.json"
-jq -e '.result.unusable_c == 0 and .result.partial_c == 2' "$work/blank.json"
+jq -es 'map(select(.name == "marked") | .decompiled) | length == 1 and .[0].way == "keep_unreachable"
+    and (.[0].c | contains("= 0xc;"))' "$work/verbose/blank/records/function-00001.jsonl"
+jq -es 'map(select(.name == "shifted") | .decompiled) | length == 1 and (.[0].c | contains("Removing unreachable block"))
+    and (.[0] | has("tried") | not)' "$work/verbose/blank/records/function-00001.jsonl"
+jq -e '.untrusted_c | map([.name, .grade, .reasons]) | sort == [["broken", "partial", ["bad_instructions"]],
+    ["hidden", "partial", ["kept_code"]], ["marked", "partial", ["kept_code"]]]' "$work/verbose/blank/manifest.json"
+jq -e '.result.unusable_c == 0 and .result.partial_c == 3' "$work/blank.json"
 # The same when `hidden` is the first and only function of a run. It must get its own time limit.
 if ! "${verbose_run[@]}" "$image" export-verbose /sample/blank --output /artifacts/late --function-seconds 2 --stall-function hidden \
     > "$work/late.json" 2> /dev/null; then

@@ -904,7 +904,7 @@ def untrusted(record: dict) -> dict | None:
         return {"grade": "unknown", "reasons": [type(failed).__name__], "lost": None}
     grade, reasons, lost = found or (trust.GOOD, (), 0.0)
     missing = {key: record["decompiled"][key] for key in ("limit_seconds", "out_of_memory") if key in record["decompiled"]}
-    if record.get("memory", {}).get("status") == "error":
+    if record.get("memory", {}).get("status") in ("error", "no_syntax_tree"):
         # The C is there, but not what it reads and writes.
         grade, reasons = trust.PARTIAL if grade == trust.GOOD else grade, (*reasons, NO_USES)
     if grade == trust.GOOD:

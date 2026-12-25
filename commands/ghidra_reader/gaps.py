@@ -385,9 +385,12 @@ def _make_parts(output: Path, folder: Path, runs: list[Path], data: dict, items:
                         if key in new and new[key][2:4] >= _rank(record):
                             changes[number] = new[key]
                             filled += new[key].good > _rank(record)[0]
-                        elif key in new and new[key].failed == "timed_out" and record["status"] == "complete":
-                            # The old record says more, but not that a longer limit was too short as well.
-                            record["decompiled"]["limit_seconds"] = max(new[key].limit, _late(record) or 0)
+                        elif (key in new and record["status"] == "complete"
+                              and (new[key].failed == "timed_out" or new[key].failed and _late(record))):
+                            # The old record says more, but not that a longer limit did not help either. Without that, the
+                            # next command would be the same one again.
+                            limit = new[key].limit if new[key].limit < math.inf else run["options"]["function_seconds"]
+                            record["decompiled"]["limit_seconds"] = max(limit, _late(record) or 0)
                             changes[number] = ve.canonical(record) + b"\n"
         if not changes:
             parts.append(part)
