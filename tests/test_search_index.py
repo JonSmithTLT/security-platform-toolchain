@@ -519,11 +519,28 @@ def test_with_no_room_at_all_an_unreadable_index_is_not_called_damaged(tmp_path,
     index = tmp_path / "index.sqlite"
     index.write_bytes(b"no database" * 1000)
     (tmp_path / "jobs.sqlite").write_bytes(b"no database" * 1000)
-    for free, code in ((1 << 30, "INDEX_UNAVAILABLE"), (16 << 10, "INDEX_FULL")):
-        monkeypatch.setattr(search_index.shutil, "disk_usage", lambda _, free=free: types.SimpleNamespace(free=free))
-        for ask in (lambda: search_index.search(index, "motor"), lambda: search_jobs.jobs(index)):
+    for free, codes in ((1 << 30, ("INDEX_UNAVAILABLE", "JOBS_UNAVAILABLE")), (16 << 10, ("INDEX_FULL", "INDEX_FULL"))):
+        monkeypatch.setattr(shutil, "disk_usage", lambda _, free=free: types.SimpleNamespace(free=free))
+        for ask, code in zip((lambda: search_index.search(index, "motor"), lambda: search_jobs.jobs(index)), codes):
             with pytest.raises(search_index.Problem, match=code):
                 ask()
+
+
+def test_a_damaged_list_of_imports_is_made_again_and_the_index_stays(tmp_path):
+    root, index = tmp_path / "exports", tmp_path / "index.sqlite"
+    export(root / "station")
+    search_jobs.settle(index)
+    search_jobs.scan(index, root)
+    search_jobs.work(index, root)
+    shutil.rmtree(root / "station")   # The index has the only copy now.
+    (tmp_path / "jobs.sqlite").write_bytes(b"no database" * 1000)
+    with pytest.raises(search_index.Problem, match="JOBS_UNAVAILABLE"):
+        search_jobs.pending(index)
+    # What the message says to do.
+    for path in tmp_path.glob("jobs.sqlite*"):
+        path.unlink()
+    search_jobs.settle(index)
+    assert search_jobs.pending(index) == 0 and names(index, "station_report") == ["station_report"]
 
 
 def test_an_export_made_again_or_closed_takes_its_failure_away(tmp_path):

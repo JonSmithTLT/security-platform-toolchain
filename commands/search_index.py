@@ -82,6 +82,9 @@ MESSAGES = {
     "INDEX_UNAVAILABLE": "The index is missing, damaged or cannot be read. If it is damaged, delete its files index.sqlite* and import again. The "
                          "always-running server imports again by itself; its index is in ~/.config/spt-mcp/index unless the setup got another "
                          "--home. Programs whose export is gone do not come back.",
+    "JOBS_UNAVAILABLE": "The list of imports is damaged or cannot be read. If it is damaged, delete the files jobs.sqlite* in the folder of the index, "
+                        "which is ~/.config/spt-mcp/index for the always-running server unless the setup got another --home. The server then "
+                        "makes a new list. Leave the index itself in place.",
     "INDEX_FULL": "There is no space left for the index. Make room on its disk. The always-running server then goes on by itself.",
     "INDEX_UPGRADING": "The index is being brought up to date for this version of the server. Try again in a few minutes. If it says so for more than ten "
                        "minutes, the update failed: see the log of spt-search, or delete the index, and it is built again. Without the "
@@ -234,12 +237,12 @@ def address(text):
 
 # --- The database ---
 
-def broken(path, error):
+def broken(path, error, code="INDEX_UNAVAILABLE"):
     """The problem behind an error of SQLite. With no room at all, it only speaks of a disk I/O error, as for a damaged disk."""
     full = "is full" in str(error)
     with contextlib.suppress(OSError):
         full = full or shutil.disk_usage(Path(path).parent).free < MIN_FREE
-    return Problem("INDEX_FULL" if full else "INDEX_UNAVAILABLE")
+    return Problem("INDEX_FULL" if full else "INDEX_BUSY" if "locked" in str(error) else code)
 
 
 @contextlib.contextmanager
@@ -268,8 +271,6 @@ def opened(path, *, write=False):
     except sqlite3.Error as exc:
         if "interrupted" in str(exc):
             raise Problem("SEARCH_TIMEOUT") from None
-        if "locked" in str(exc):
-            raise Problem("INDEX_BUSY") from None
         raise broken(path, exc) from exc
     finally:
         if db is not None:

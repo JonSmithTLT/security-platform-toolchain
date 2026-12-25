@@ -61,9 +61,9 @@ import_step() {
 }
 # Grype unpacks into a folder of its own there, and one that is stopped leaves gigabytes in it. The lock says that no
 # other import is using such a folder. Where the disk has no locks, nothing is deleted.
-exec {folder}< "${GRYPE_DB_CACHE_DIR}"
+exec 8< "${GRYPE_DB_CACHE_DIR}"
 code=0
-flock --nonblock --conflict-exit-code 9 "${folder}" 2> /dev/null || code=$?
+flock --nonblock --conflict-exit-code 9 8 2> /dev/null || code=$?
 (( code != 9 )) || fail "another import is writing to ${GRYPE_DB_CACHE_DIR}. Wait until it has ended"
 remove_unpacked() {
     find "${GRYPE_DB_CACHE_DIR}" -mindepth 1 -maxdepth 1 -type d -name 'tmp-*-import*' -exec rm -rf -- {} +
@@ -71,8 +71,11 @@ remove_unpacked() {
 if (( code == 0 )); then
     trap 'trap "" HUP INT TERM; remove_unpacked' EXIT
     remove_unpacked
+elif [[ -n "$(find "${GRYPE_DB_CACHE_DIR}" -mindepth 1 -maxdepth 1 -name 'tmp-*-import*' -print -quit)" ]]; then
+    log_warn "A stopped import left folders in ${GRYPE_DB_CACHE_DIR}. Delete tmp-*-import* there when no import runs"
 fi
-log_watch_start import_step
+# The lines must not keep the lock for a second after the end.
+log_watch_start import_step 8<&-
 # Without the terminal: Grype would take Ctrl+C for itself and end with exit code 0.
 { grype db import "${BUNDLE}/${ARCHIVE}" 2>&1 >&3 | cat >&2; } 3>&1 || fail "grype db import failed"
 log_watch_stop
