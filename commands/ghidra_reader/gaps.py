@@ -22,7 +22,6 @@ import shlex
 import shutil
 import signal
 import stat
-import tempfile
 import time
 from contextlib import suppress
 from pathlib import Path
@@ -123,7 +122,8 @@ def fill(args) -> dict:
                and args.backend_log is None and not args.resume and not args.no_analysis and args.kinds == "all",
                "INVALID_ARGUMENT", "--fill-gaps reads the saved analysis in --output, so give it no program, and no "
                                    "--kinds, --resume or --no-analysis")
-    local_batch._require_dir(args.scratch_dir, "scratch directory")
+    if args.scratch_dir is not None:
+        local_batch._require_dir(args.scratch_dir, "scratch directory")
     if args.heap_mb is None:
         args.heap_mb = local_batch.default_heap_mb()
     args.plan = cores.plan(args.cores, local_batch.memory_mb(), args.heap_mb)
@@ -158,7 +158,7 @@ def fill(args) -> dict:
                 raise ve.ExportError(exc.code, message.replace("then resume", "then rerun with --fill-gaps")) from None
             if exc.errno in (errno.ENOSPC, errno.EDQUOT):
                 raise ve.ExportError("EXPORT_FAILED", f"the disk is full, at {ve.escape(str(output))} or at the scratch directory "
-                                                      f"{ve.escape(str(args.scratch_dir))}; make room, then run the same command "
+                                                      f"{ve.escape(str(args.scratch_dir or ve.TEMPORARY))}; make room, then run the same command "
                                                       "again") from None
             raise
         finally:
@@ -236,9 +236,8 @@ def _fill(args, output: Path, watch) -> dict:
 def _export(args, output: Path, place: Path, manifest: dict, data: dict, todo: list, large: list, run: dict, watch) -> None:
     """Let the script write the records of the items into the folder of this run."""
     (output / "logs").mkdir(mode=0o700, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix="spt-verbose-", dir=args.scratch_dir) as scratch:
-        root = Path(scratch)
-        os.chmod(root, 0o700)
+    with ve.scratch_folder(args, output, manifest["program"]["size"]) as root:
+        ve.remove_old_scratch(output, root)
         env = ve.prepare_launch(args, root)
         code, offset, state = ve.launch_export(
             args, root=root, env=env, output=output, watch=watch, records=place, only=todo, large=large,

@@ -15,6 +15,7 @@ from __future__ import annotations
 import ctypes
 import errno
 import fcntl
+import glob
 import hashlib
 import json
 import multiprocessing
@@ -167,7 +168,8 @@ def arguments(commands) -> spt_settings.Section:
     export.add_argument("--backend-log", type=Path,
                         help="with --repository: new private file for Ghidra's raw output during the copy")
     export.add_argument("--no-analysis", action="store_true", help="skip automatic analysis")
-    export.add_argument("--scratch-dir", type=Path, default=Path("/tmp"), help="local scratch directory")
+    export.add_argument("--scratch-dir", type=Path, help="folder for Ghidra's temporary files, which can take gigabytes (default: "
+                        "/tmp, or a folder beside --output if /tmp is too small for the program)")
     export.add_argument("--stall-function", default=None,
                         help="testing only: hold this function until its time limit to check the timeout path")
     spt_settings.add_option(export)
@@ -1322,10 +1324,8 @@ def run(args) -> dict:
         "cores": args.plan.cores,
         "stall_function": args.stall_function,
     }
-    scratch_base = local_batch._require_dir(args.scratch_dir, "scratch directory")
-    with tempfile.TemporaryDirectory(prefix="spt-verbose-", dir=scratch_base) as scratch:
-        root = Path(scratch)
-        os.chmod(root, 0o700)
+    size = _size(args.file) if args.file is not None else None
+    with scratch_folder(args, output, size) as root:
         if selection:
             target = None
             program = {"name": args.path.rsplit("/", 1)[1], "sha256": None, "size": None,
@@ -1351,6 +1351,7 @@ def run(args) -> dict:
             except FileExistsError:
                 raise ExportError("TARGET_EXISTS", "--output already exists; use --resume or a new name") from None
         with _locked(output):
+            remove_old_scratch(output, root)
             # An empty directory means a stop before the first checkpoint: start from the beginning.
             fresh = not args.resume or not any(output.iterdir())
             if fresh:
@@ -1369,6 +1370,38 @@ def run(args) -> dict:
                     with suppress(OSError):
                         watch.beat("stopped" if stopped else "failed")
                 raise
+
+
+TEMPORARY = Path("/tmp")
+# Ghidra's temporary files took 8 times the program before its analysis had ended (node, 125 MB).
+TEMPORARY_TIMES, TEMPORARY_LEAST = 32, 256 << 20
+
+
+@contextmanager
+def scratch_folder(args, output: Path, size: int | None):
+    """A folder for Ghidra's temporary files. A container's /tmp is often small, and it is full after hours of analysis."""
+    base, prefix = args.scratch_dir, "spt-verbose-"
+    if base is None:
+        base, beside = TEMPORARY, output.parent
+        here, there = free_space(base), free_space(beside)
+        # The size of a server's program is not known yet.
+        needed = max(TEMPORARY_LEAST, TEMPORARY_TIMES * size) if size else 2 << 30
+        if here is not None and here < needed and (there is None or there > here) and os.access(beside, os.W_OK | os.X_OK):
+            base, prefix = beside, f".{output.name}-scratch-"
+            if SCREEN is not None:
+                say(f"Ghidra's temporary files go to {escape(str(beside))}, because /tmp has only {here >> 20:,} MiB free. They are "
+                    "deleted at the end.")
+    args.scratch_dir = local_batch._require_dir(base, "scratch directory")
+    with tempfile.TemporaryDirectory(prefix=prefix, dir=args.scratch_dir) as scratch:
+        os.chmod(scratch, 0o700)
+        yield Path(scratch)
+
+
+def remove_old_scratch(output: Path, root: Path) -> None:
+    """Delete what a killed run of this export left beside it. Only for the holder of the lock."""
+    for path in output.parent.glob(f".{glob.escape(output.name)}-scratch-*"):
+        if path != root and not path.is_symlink():
+            shutil.rmtree(path, ignore_errors=True)
 
 
 def _logged(log: Path, offset: int, text: bytes) -> bool:
@@ -1414,7 +1447,8 @@ def full_disk(log: Path, offset: int, folders, *, logged: bool = True) -> str | 
     if not room:
         return "one of its folders"
     least = min(room, key=room.get)
-    return f"{escape(str(least))} ({room[least] >> 20:,} MiB free)"
+    # Ghidra has ended and has given room back, so what is free now can look like enough.
+    return f"{escape(str(least))} ({room[least] >> 20:,} MiB free now, without Ghidra's temporary files)"
 
 
 def why_failed(message: str, code: int, log: Path, offset: int, heap_mb: int, *, folders=(),
@@ -1423,6 +1457,9 @@ def why_failed(message: str, code: int, log: Path, offset: int, heap_mb: int, *,
     resume = again.startswith("rerun")
 
     def make_room(full: str) -> str:
+        if full.startswith(f"{TEMPORARY}/"):
+            return (f"the disk is full at {full}; give --scratch-dir a folder on a larger disk, or the container a larger /tmp, "
+                    f"then {'rerun with --resume' if resume else 'run it again'}")
         return f"the disk is full at {full}; make room, then {'rerun with --resume' if resume else 'run it again'}"
 
     if full := full_disk(log, offset, folders):

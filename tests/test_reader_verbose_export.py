@@ -2336,3 +2336,41 @@ def test_c_that_stays_blank_is_not_filled(env):
     env.script.hurried = set()
     result = refill(env)
     assert result["unusable_c"] == 1 and records(env.tmp / "export")[0]["runs"][-1]["gaps"]["filled"] == 0
+
+
+@pytest.mark.parametrize("tmp_free, size, beside", [
+    (1 << 40, 100 << 20, False), (512 << 20, 100 << 20, True), (512 << 20, 10 << 20, False), (1 << 20, 10, True),
+    (1 << 30, None, True), (4 << 30, None, False)])
+def test_temporary_files_go_where_there_is_room(env, monkeypatch, tmp_free, size, beside):
+    """A /tmp of 1 GiB was full after minutes with a program of 125 MB."""
+    monkeypatch.setattr(ve, "TEMPORARY", env.tmp / "scratch")
+    monkeypatch.setattr(ve, "free_space", lambda folder: tmp_free if folder == env.tmp / "scratch" else 1 << 35)
+    given = args(env, scratch_dir=None)
+    with ve.scratch_folder(given, given.output, size) as root:
+        assert root.parent == (env.tmp if beside else env.tmp / "scratch") and root.stat().st_mode & 0o777 == 0o700
+        assert given.scratch_dir == root.parent
+    assert not root.exists()
+
+
+def test_a_scratch_folder_that_was_given_is_used(env, monkeypatch):
+    monkeypatch.setattr(ve, "free_space", lambda folder: 0)
+    given = args(env)
+    with ve.scratch_folder(given, given.output, 1 << 30) as root:
+        assert root.parent == env.tmp / "scratch"
+
+
+def test_the_next_run_deletes_what_a_kill_left_beside_the_export(env):
+    mine, other = env.tmp / ".export-scratch-abc", env.tmp / ".export2-scratch-abc"
+    for folder in (mine, other):
+        folder.mkdir()
+        (folder / "x").write_bytes(b"x")
+    ve.run(args(env, scratch_dir=None))
+    assert not mine.exists() and other.exists()
+
+
+def test_a_full_tmp_names_the_option(tmp_path, monkeypatch):
+    monkeypatch.setattr(ve, "TEMPORARY", tmp_path)
+    monkeypatch.setattr(ve.shutil, "disk_usage", lambda folder: SimpleNamespace(free=904 << 20, total=1 << 30))
+    (tmp_path / "log").write_bytes(b"No space left on device\n")
+    text = ve.why_failed("another fault", 1, tmp_path / "log", 0, 2048, folders=(tmp_path / "spt-verbose-1",))
+    assert "--scratch-dir" in text and "without Ghidra's temporary files" in text and "make room" not in text
