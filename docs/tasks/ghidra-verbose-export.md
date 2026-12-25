@@ -430,8 +430,12 @@ depends on the part:
 - **During the export:** the analysis, and the records up to the last
   checkpoint. `--resume` goes on from there.
 
-If the machine has no more memory to give, `--analysis-timeout` ends the
-analysis before it runs out, and the export has what Ghidra found by then.
+If the machine has no more memory to give, start a new export with an
+`--analysis-timeout` that ends the analysis before it runs out. That export
+has what Ghidra found by then. A resume cannot change this limit.
+
+If several exports run at once, each takes up to half of the memory. Then
+set `--heap-mb` for each.
 
 ## Heartbeat
 
@@ -471,8 +475,8 @@ to show what happens:
   Ghidra counts something else in each step, such as functions or bytes, so
   show only `percent`. It is null too when the count has not moved for 30
   seconds, because some steps go on after their count has ended.
-- `part_seconds` and `part_limit_seconds` say how much is left before a time
-  limit. The limit is null where there is none.
+- `part_seconds` and `part_limit_seconds` say about how much is left
+  before a time limit. The limit is null where there is none.
 - `step` is null in `finished`, `stopped` and `failed`.
 
 ## Stop and resume
