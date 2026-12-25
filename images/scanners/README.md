@@ -24,6 +24,11 @@ docker run --rm --network none --user "$(id -u):$(id -g)" \
 echo "exit code: $?"
 ```
 
+With `docker run -t`, a person sees each step while it works, and then a summary
+that [`scan_screen.py`](scan_screen.py) draws from the result files. It runs the same
+command, so the files and the exit code are the same. `LOG_LEVEL=debug` gives the plain
+lines in a terminal too.
+
 Give each command its own artifacts folder, because each writes a
 `job-report.json`. Without a command the image lists its commands and exits 20.
 

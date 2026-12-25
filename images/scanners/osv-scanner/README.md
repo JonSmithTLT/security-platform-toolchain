@@ -73,8 +73,13 @@ The image gives 20 when:
   still checked, but the result is incomplete;
 - OSV Scanner finds no package sources (its own exit code 128). This includes a
   C or C++ folder without a `conan.lock`;
+- none of the packages that it finds can be compared, for example when the only
+  one is a `pkg:generic` entry of an SBOM, or the Go version in a `go.mod`;
 - an `OSV_LOCKFILES` entry is missing, unreadable, not a file or outside the
   folder;
+- OSV Scanner skips a folder that it cannot open, such as one whose name is not
+  valid UTF-8. Rename the folder, or skip the folder that holds it with
+  `OSV_EXCLUDE`;
 - OSV Scanner cannot read a file, fails, or writes no readable report;
 - OSV Scanner's exit code disagrees with its report;
 - `OSV_OFFLINE` asks for online mode;
@@ -122,7 +127,13 @@ The job report records:
 
 - `exit_code` and, when the status is `error`, `reason`;
 - `osv_scanner_exit_code` and `osv_scanner_version`;
-- `package_count`: packages read from the lockfiles;
+- `package_count`: packages compared with the database;
+- `not_compared_count`: packages found but not compared. They have no version or
+  no package manager that OSV Scanner knows, or are local Go modules. The Go
+  version that a `go.mod` names counts here too. A package that a
+  `package-lock.json` takes from a local file isn't compared either, but OSV
+  Scanner doesn't say so: it counts in `package_count`, unless nothing else was
+  compared. On 20, both counts can be wrong;
 - `extra_lockfile_count` and `excluded`, when `OSV_LOCKFILES` or `OSV_EXCLUDE`
   is set;
 - `affected_package_count` and `vulnerability_count`. A vulnerability and its
@@ -146,8 +157,9 @@ gives two findings.
 - Only files that OSV Scanner recognises are read, mostly lockfiles. Other
   names are not scanned, even if they hold pinned versions. Name them in
   `OSV_LOCKFILES`.
-- Entries without an exact version, such as `requests>=2.0`, are counted in
-  `package_count` but cannot be matched. Pin them or scan a lockfile.
+- In a `requirements.txt`, `requests>=2.0` is compared as version 2.0. Entries
+  such as `requests`, `requests<3` and `requests>2.0` are not compared, and the
+  last one isn't counted. Pin them or scan a lockfile.
 - With `--offline`, OSV Scanner does not use deps.dev, so it cannot resolve
   manifests to their transitive dependencies. Scan lockfiles.
 - For C and C++, only `conan.lock` is read. `conanfile.txt` is ignored.
