@@ -38,8 +38,10 @@ TITLES = {
     "fuzz": "Fuzzing a program: qa-native fuzz",
     "replay": "Running crashes again: qa-native replay",
     "triage-log": "Explaining one crash: qa-native triage-log",
+    "fixtures": "Shrinking a set of inputs: qa-native fixtures --mode minimise",
     "protocol": "Fuzzing a server: qa-protocol run, also under qa_protocol_target.py",
     "protocol-target": "The server under test in its own container: qa_protocol_target.py run",
+    "protocol-replay": "Sending the findings of a server again: qa_protocol_target.py replay --settings FILE",
     "analysis": "Code analysis in native-rocky8: --with-analysis and analyze-source",
     "ghidra-export": "Exporting a program with Ghidra: export-verbose",
 }

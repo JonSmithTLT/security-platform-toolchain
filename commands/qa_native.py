@@ -155,13 +155,14 @@ def _parser() -> tuple[argparse.ArgumentParser, dict[str, spt_settings.Section]]
             help="A target with AddressSanitizer that asks for more memory than this at once ends there, and that is "
                  "reported (default: %(default)s). 0 is no limit",
         )
-
+    for command in (fuzz, triage, replay, fix):
         spt_settings.add_option(command)
     return parser, {
         "fuzz": spt_settings.Section("fuzz", fuzz, ("timeout", "max-runs", "max-allocation-mb", "heartbeat-interval"),
                                      {"max-runs": "1000000"}),
         "replay": spt_settings.Section("replay", replay, ("timeout", "max-allocation-mb")),
         "triage-log": spt_settings.Section("triage-log", triage, ("repro-timeout", "max-allocation-mb")),
+        "fixtures": spt_settings.Section("fixtures", fix, ("timeout",)),
     }
 
 

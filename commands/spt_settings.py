@@ -17,7 +17,8 @@ from typing import Any
 FILE_NAME = "spt.toml"
 MAX_BYTES = 64 * 1024
 # One file serves all images, and each image reads only its own parts. So a program knows the names of the others too.
-SECTIONS = ("fuzz", "replay", "triage-log", "protocol", "protocol-target", "analysis", "ghidra-export")
+SECTIONS = ("fuzz", "replay", "triage-log", "fixtures", "protocol", "protocol-target", "protocol-replay",
+            "analysis", "ghidra-export")
 NO_FILE = "none"  # as --settings none
 CHOICES_LINE, PARTS_LINE = "# One of: ", "# Parts of a second work too, such as 1.5"  # `spt settings` reads them in the example
 UNITS = {"w": 7 * 86400, "d": 86400, "h": 3600, "m": 60, "s": 1}
