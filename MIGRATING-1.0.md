@@ -281,9 +281,8 @@ What changes for all four:
 
 What changes for each:
 
-- **fuzz.** A campaign stops after 15 seconds unless you give `--timeout`,
-  not after 300, and `--timeout` is at most 3600. The old image had no
-  limit. An empty or missing corpus is an error unless you give
+- **fuzz.** Without `--timeout`, a campaign runs until you stop it, not for
+  300 seconds. In a script, always give a time. An empty or missing corpus is an error unless you give
   `--allow-default-seed`. Your corpus is not changed: libFuzzer wrote new
   inputs into it, and they are now in `results/fuzzing/evidence/seeds/`. A
   libFuzzer job that finds a crash reports `success`, not `failure`, so read
@@ -298,16 +297,14 @@ What changes for each:
   limit or could not be run. The old image exited 0. To see whether an input
   crashed, read `replay.reproduced_count` in `job-report.json`. An input that
   runs into the time limit is `environment_error`. The old image called it
-  `fixed`. The limit is 15 seconds for each input, not 30, and at most 600. A
-  folder with no inputs is an error. More counts as a crash: any report of a
-  sanitizer or of Valgrind, also if the program went on to its end or exited
-  with 1.
+  `fixed`. The limit is 15 seconds for each input, not 30. A folder with
+  no inputs is an error. More counts as a crash: any report of a sanitizer or
+  of Valgrind, also if the program went on to its end or exited with 1.
 - **fixtures.** There is no `CORPUS_OUT`: the result is in
   `results/corpus-tools/corpus-out/` below `ARTIFACTS_DIR`. All files are in
   that one folder, and names can change: special characters are replaced or
   dropped, a name that is taken gets its hash in front, and `minimise` puts a
-  number in front of each. The old `merge` kept subfolders. `minimise` fails
-  after 120 seconds unless you give `--timeout`. The old one had no limit.
+  number in front of each. The old `merge` kept subfolders.
   Empty input is an error.
 
 The results keep their folders, file names and schemas, so
@@ -406,6 +403,8 @@ What changes:
   `define_campaign(session, ctx)` and describes the messages. SPT connects,
   sends, records and reports.
 - `JOB_ID` is required, and the output folder must be empty.
+- Without `--timeout` or `--max-cases`, a campaign runs until you stop it or no
+  case is left.
 - Failed cases are findings in `tool-result.json` and in a SARIF file. The
   old report only counted them and left `findings` empty.
 - `"${jobs[@]}" validate --smoke` no longer accepts `protocol-fuzzing`.

@@ -352,10 +352,9 @@ presets, run [its checks](#check-the-image).
 - With a toolset compiler, `--with-analysis` makes clang-tidy read that
   toolset's C++ headers. GCC 8.5 builds and `analyze-source` keep Clang's
   configured default, the GCC 15 headers.
-- Both read every C and C++ source file of the project. `cppcheck` and
-  `clang-tidy` may each take 14 days, which only ends a tool that hangs.
-  `--analysis-timeout SECONDS` sets another limit, for each of the two. At the
-  limit the job exits 1 with `completeness="partial"`, and its message names the
+- Both read every C and C++ source file of the project. There is no
+  time limit. `--analysis-timeout SECONDS` sets one, for `cppcheck` and for
+  `clang-tidy` each. At the limit the job exits 1 with `completeness="partial"`, and its message names the
   option. What the tools found until then stays in the outputs. `cppcheck_files`
   and `clang_tidy_files` in `analysis` count the files that they finished.
 - Ctrl+C or `docker stop` ends a job of any kind early. It exits 130 or 143, and

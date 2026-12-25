@@ -30,8 +30,8 @@ BUILD_STOPPED = 78
 
 def add_analysis_timeout(parser):
     parser.add_argument(
-        "--analysis-timeout", type=int, default=native_tools.DEFAULT_ANALYSIS_TIMEOUT_SECONDS, metavar="SECONDS",
-        help="stop cppcheck, and clang-tidy, after this time each and keep what it found (default: 14 days)",
+        "--analysis-timeout", type=int, default=0, metavar="SECONDS",
+        help="stop cppcheck, and clang-tidy, after this time each and keep what it found (default 0: no limit)",
     )
 
 
@@ -119,8 +119,8 @@ def parse_args(argv):
             if name is not None and (not name.strip() or name.startswith("-")):
                 parser.error("expected a preset name")
 
-    if getattr(args, "analysis_timeout", 1) < 1:
-        parser.error("--analysis-timeout must be positive")
+    if getattr(args, "analysis_timeout", 0) < 0:
+        parser.error("--analysis-timeout must be 0 (no limit) or more")
     args.job_id = os.environ.get("JOB_ID", "").strip()
     if not args.job_id:
         hint = f", or put build -- in front to run {tokens[0]!r} as a command" if args.mode == "preset" else ""

@@ -28,8 +28,6 @@ RESERVED_HARNESS_NAMES = frozenset({"file.txt", "smoke.log"})
 SOURCE_SUFFIXES = frozenset({".c", ".cc", ".cpp", ".cxx"})
 MAX_HARNESS_SOURCE_BYTES = 1024 * 1024
 MAX_LOG_ECHO_BYTES = 256 * 1024
-# For cppcheck and for clang-tidy, each. It only ends a tool that hangs: large projects may take days.
-DEFAULT_ANALYSIS_TIMEOUT_SECONDS = 14 * 24 * 3600
 GCOV_VERSION_SECONDS = 60
 SYSTEM_GCOV = Path("/usr/bin/gcov")
 SYSTEM_GCOV_STAMP = "A8"
@@ -411,9 +409,9 @@ def run_source_analysis(
     exclude_dirs: tuple[Path, ...] = (),
     gcc_install_dir: Path | None = None,
     steps: Steps | None = None,
-    timeout: float = DEFAULT_ANALYSIS_TIMEOUT_SECONDS,
+    timeout: float = 0,
 ) -> tuple[dict, list[dict]]:
-    """Run cppcheck and clang-tidy, each for at most timeout seconds. What they found until then is kept."""
+    """Run cppcheck and clang-tidy, each for at most timeout seconds (0: no limit). What they found until then is kept."""
     if not checks or not CHECKS_RE.fullmatch(checks):
         raise ValueError("invalid --checks expression")
 
@@ -458,7 +456,7 @@ def run_source_analysis(
                         stdin=subprocess.DEVNULL,
                         stdout=cpp_out,
                         stderr=subprocess.STDOUT,
-                        timeout=timeout,
+                        timeout=timeout or None,
                         check=False,
                     ).returncode
                 except (subprocess.TimeoutExpired, Stopped) as end:
@@ -532,7 +530,7 @@ def run_source_analysis(
                                 stdout=output,
                                 stderr=subprocess.STDOUT,
                                 stdin=subprocess.DEVNULL,
-                                timeout=max(0.0, until - time.monotonic()),
+                                timeout=max(0.0, until - time.monotonic()) if timeout else None,
                                 check=False,
                             ).returncode
                         text = one_file.read_text(encoding="utf-8", errors="surrogateescape")

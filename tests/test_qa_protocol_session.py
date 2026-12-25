@@ -644,7 +644,7 @@ def test_a_job_says_what_it_does_and_ends_with_its_summary(tmp_path, monkeypatch
     # It says first what the fuzzer is.
     assert said.err.startswith("The fuzzer is boofuzz ") and "\nFuzzing 127.0.0.1:" in said.err
     assert "starts it again" not in said.err and "- Engine: boofuzz " in summary
-    assert " Ctrl+C ends it early and keeps the results.\n" in said.err
+    assert " Ctrl+C or docker stop ends it and keeps the results." in said.err
     assert said.err.endswith("\n" + summary + "\n") and "| Protocol check failed: no reply | kv      | kv.key        |" in summary
     assert "Stopped early" not in summary and "raw/target" not in summary
     # A program that reads stdout gets the report, as always.
@@ -994,8 +994,7 @@ def test_script_errors_reach_the_report_and_the_final_heartbeat(tmp_path, monkey
     [
         (["--max-cases", "-1"], "BAD_MAX_CASES"),
         (["--max-cases", str(qa_protocol.MAX_CASES_LIMIT + 1)], "BAD_MAX_CASES"),
-        (["--timeout", "0"], "BAD_TIMEOUT"),
-        (["--timeout", str(qa_protocol.TIMEOUT_LIMIT_SECONDS + 1)], "BAD_TIMEOUT"),
+        (["--timeout", "-1"], "BAD_TIMEOUT"),
         (["--log-max-bytes", "10"], "BAD_LOG_MAX_BYTES"),
         (["--db-pass-cases", "-1"], "BAD_DB_PASS_CASES"),
     ],
@@ -1007,9 +1006,20 @@ def test_limits_and_a_final_heartbeat_on_early_errors(tmp_path, monkeypatch, fak
     assert fake_child.calls == []
 
 
+def test_without_options_a_campaign_has_no_end(tmp_path, monkeypatch, fake_child, capsys):
+    monkeypatch.setenv("JOB_ID", "endless")
+    args = qa_protocol._parse_args(["run", "--builtin-benign"])
+    assert (args.timeout, args.max_cases, args.db_pass_cases) == (0, 0, 100)
+    rc, _report, camp, beats = _run(tmp_path, monkeypatch, ["--max-cases", "0", "--timeout", "0"])
+    said = capsys.readouterr().err
+    assert rc == 0 and (camp["planned_seconds"], camp["max_cases"], beats[-1]["planned_seconds"]) == (0, 0, 0)
+    assert "until you stop it or no case is left. Ctrl+C or docker stop ends it and keeps the results. --timeout SECONDS sets an end.\n" in said
+    assert "It cannot go on after it ends, because it has no --state-dir.\n" in said and "s of 0s" not in said
+
+
 def test_long_runs_are_accepted(tmp_path, monkeypatch, fake_child):
     rc, report, camp, beats = _run(
-        tmp_path, monkeypatch, ["--max-cases", "0", "--timeout", str(qa_protocol.TIMEOUT_LIMIT_SECONDS),
+        tmp_path, monkeypatch, ["--max-cases", "0", "--timeout", str(60 * 24 * 3600),
                                 "--db-pass-cases", "100"]
     )
     assert rc == 0 and report["stop_reason"] == "completed"

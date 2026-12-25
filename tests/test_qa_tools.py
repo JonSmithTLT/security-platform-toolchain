@@ -792,7 +792,7 @@ def _fuzz_libfuzzer(tmp_path: Path, name: str, target: Path | None, **kwargs):
             build_source=kwargs.pop("build_source", None),
             corpus_dir=kwargs.pop("corpus_dir", None),
             allow_default_seed=kwargs.pop("allow_default_seed", True),
-            timeout_seconds=5,
+            timeout_seconds=kwargs.pop("timeout_seconds", 5),
             max_runs=1,
             raw_dir=out / "raw",
             evidence_dir=out / "ev",
@@ -1956,7 +1956,7 @@ def test_a_stopped_replay_ends_the_input_that_runs_and_keeps_the_others(tmp_path
     began = time.monotonic()
     with (tmp_path / "log").open("w", encoding="utf-8") as log_stream:
         result, _ = qa_tools.replay_cases(
-            target, cases, timeout_seconds=qa_tools.TIMEOUT_LIMIT_SECONDS, raw_dir=tmp_path / "raw",
+            target, cases, timeout_seconds=10**7, raw_dir=tmp_path / "raw",
             evidence_dir=tmp_path / "ev", normalized_dir=tmp_path / "norm", report_dir=tmp_path / "rep",
             log_stream=log_stream, cancel_event=cancel)
     timer.join()
@@ -1980,8 +1980,46 @@ def test_a_stopped_compile_ends(tmp_path, monkeypatch):
     assert caught.value.code == "CANCELLED" and time.monotonic() - began < 20
 
 
+def test_a_stopped_minimise_ends(tmp_path, monkeypatch):
+    target, cmin = tmp_path / "target", tmp_path / "afl-cmin"
+    _exe(target, "#!/bin/bash\nexit 0\n")
+    _exe(cmin, "#!/bin/sh\nexec sleep 60\n")
+    source = tmp_path / "corpus"
+    source.mkdir()
+    (source / "a").write_bytes(b"one")
+    monkeypatch.setattr(qa_tools.shutil, "which", lambda _name: str(cmin))
+    cancel = threading.Event()
+    cancel.set()
+    began = time.monotonic()
+    with (tmp_path / "log").open("w", encoding="utf-8") as log_stream, pytest.raises(qa_tools.QAToolError) as caught:
+        qa_tools.manage_fixtures("minimise", [source], tmp_path / "kept", target_path=target, cancel_event=cancel,
+                                 raw_dir=tmp_path / "raw", normalized_dir=tmp_path / "norm",
+                                 report_dir=tmp_path / "rep", log_stream=log_stream)
+    assert caught.value.code == "CANCELLED" and time.monotonic() - began < 20
+
+
+def test_a_campaign_without_a_time_runs_until_it_is_stopped_and_can_go_on(tmp_path):
+    target = tmp_path / "endless"
+    _exe(target, "#!/bin/bash\n"
+                 'printf "%s\\n" "$@" > "$(dirname "$0")/args"\n'
+                 "echo found > \"$1/new-input-$$\"\n"
+                 "trap 'echo \"stat::number_of_executed_units: 500\"; exit 0' USR1\n"
+                 "while :; do sleep 0.1; done\n")
+    state = tmp_path / "state"
+    for job, resume in (("one", False), ("two", True)):
+        cancel = threading.Event()
+        threading.Timer(2.0, cancel.set).start()
+        camp, status = _fuzz_libfuzzer(tmp_path, job, target, state_dir=state, resume=resume, cancel_event=cancel, timeout_seconds=0)
+        assert (status, camp["cancelled"], camp["ended_early"], camp["planned_seconds"]) == ("success", True, False, 0)
+        assert "-max_total_time=0" in (tmp_path / "args").read_text().split()
+    # The second job has the input that the first one found.
+    assert len(list((state / "libfuzzer-corpus").glob("new-input-*"))) == 2 and camp["resumed"] is True
+    summaries = [path.read_text() for path in tmp_path.rglob("fuzz-summary.md")]
+    assert summaries and all("- Stopped by Ctrl+C or a stop signal, after 0:0" in text and " of 0" not in text for text in summaries)
+
+
 @pytest.mark.parametrize("engine", ["afl", "libfuzzer"])
-def test_a_campaign_may_run_for_two_weeks(tmp_path, engine):
+def test_a_campaign_has_no_longest_time(tmp_path, engine):
     def refused(seconds):
         with (tmp_path / "log").open("w", encoding="utf-8") as log_stream, pytest.raises(qa_tools.QAToolError) as caught:
             qa_tools.run_fuzz_native(
@@ -1989,8 +2027,8 @@ def test_a_campaign_may_run_for_two_weeks(tmp_path, engine):
                 timeout_seconds=seconds, max_runs=None, raw_dir=tmp_path / "raw", evidence_dir=tmp_path / "ev",
                 normalized_dir=tmp_path / "norm", report_dir=tmp_path / "rep", log_stream=log_stream)
         return caught.value.code
-    assert refused(14 * 24 * 3600) == "TARGET_MISSING"
-    assert refused(14 * 24 * 3600 + 1) == refused(0) == "BAD_TIMEOUT"
+    assert refused(0) == refused(60 * 24 * 3600) == "TARGET_MISSING"
+    assert refused(-1) == "BAD_TIMEOUT"
 
 
 def test_a_fault_in_the_findings_of_a_failed_job_keeps_its_report(tmp_path, monkeypatch):

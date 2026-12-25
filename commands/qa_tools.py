@@ -10,6 +10,7 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import json
+import math
 import mmap
 import os
 import re
@@ -31,8 +32,8 @@ from typing import Any
 MAX_ECHO_BYTES = 256 * 1024
 MAX_STDOUT_BYTES = 64 * 1024
 DEFAULT_TIMEOUT_SECONDS = 30
-# The most that --timeout takes, in every command. A campaign may run for a long weekend or longer.
-TIMEOUT_LIMIT_SECONDS = 14 * 24 * 3600
+# --timeout 0, the default of a campaign, sets no end.
+NO_LIMIT = 0
 SCHEMA_VERSION = "1.0.0"
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -417,7 +418,7 @@ def run_bounded(
     *,
     cwd: Path,
     env: dict[str, str],
-    timeout: int,
+    timeout: float,
     stdout_path: Path,
     stderr_path: Path | None = None,
     waiting: Callable[[], None] | None = None,
@@ -501,6 +502,37 @@ def append_heartbeat(heartbeat_path: Path, payload: dict[str, Any]) -> None:
         os.write(fd, line.encode("utf-8"))
     finally:
         os.close(fd)
+
+
+def seconds_allowed(timeout: float) -> float:
+    """What --timeout stands for: that many seconds, or no end."""
+    return math.inf if timeout == NO_LIMIT else timeout
+
+
+def stopped_text(seconds: float, timeout: float) -> str:
+    """The line of a summary about a campaign that a person or a signal ended."""
+    if timeout == NO_LIMIT:
+        return f"- Stopped by Ctrl+C or a stop signal, after {clock_text(seconds)}"
+    return f"- **Stopped early:** by Ctrl+C or a stop signal, after {seconds} of {timeout} s"
+
+
+def check_timeout(timeout: float, *, least: int = NO_LIMIT) -> None:
+    if timeout < least:
+        raise QAToolError("BAD_TIMEOUT", f"--timeout must be at least {least} second{'s' if least != 1 else ''}"
+                                         + (" (0 sets no end)" if least == NO_LIMIT else ""))
+
+
+def campaign_length_text(timeout: float, other_limit: str, *, state_dir: bool) -> str:
+    """How long a campaign runs, how to change that, and whether it can go on later, for its start line."""
+    if timeout == NO_LIMIT:
+        lines = [f"until you stop it{f' or {other_limit}' if other_limit else ''}. "
+                 "Ctrl+C or docker stop ends it and keeps the results. --timeout SECONDS sets an end."]
+    else:
+        lines = [f"for {clock_text(timeout)}{f' or {other_limit}' if other_limit else ''}. "
+                 "Ctrl+C ends it early and keeps the results."]
+    lines.append("To go on after it ends, run it again with the same --state-dir and --resume." if state_dir else
+                 "It cannot go on after it ends, because it has no --state-dir.")
+    return "\n".join(lines)
 
 
 def clock_text(seconds: float) -> str:
@@ -772,7 +804,7 @@ def run_managed(
     *,
     cwd: Path,
     env: dict[str, str],
-    timeout: int,
+    timeout: float,
     stdout_path: Path,
     cancel_event: threading.Event | None = None,
     heartbeat_cb: Callable[[float], None] | None = None,
@@ -1287,7 +1319,7 @@ def _seed_from_campaign(
     work_dir: Path,
     seeds_dir: Path,
     rejected_dir: Path,
-    seconds: int,
+    seconds: float,
     cancelled: Callable[[], bool],
     progress: Callable[[], None],
     log_stream: Any,
@@ -1447,7 +1479,7 @@ def _build_fuzz_target(
             cmd,
             cwd=build_dir,
             env=env,
-            timeout=TIMEOUT_LIMIT_SECONDS,
+            timeout=math.inf,
             stdout_path=build_log,
             waiting=stop_when_asked,
         )
@@ -1482,7 +1514,7 @@ def afl_started_fuzzing(engine_log: Path, chunk_bytes: int = 1 << 20) -> bool:
 
 
 def engine_ended_early(
-    engine: str, engine_seconds: float, planned_seconds: int, *, cancelled: bool, max_runs: int | None, findings: int
+    engine: str, engine_seconds: float, planned_seconds: float, *, cancelled: bool, max_runs: int | None, findings: int
 ) -> bool:
     """Whether a fuzzing engine stopped by itself well before its time budget.
 
@@ -1494,6 +1526,8 @@ def engine_ended_early(
         return False
     if engine == "libfuzzer" and findings > 0:
         return False
+    if planned_seconds == NO_LIMIT:
+        return True
     return engine_seconds < planned_seconds - max(5.0, planned_seconds * 0.1)
 
 
@@ -1546,11 +1580,7 @@ def run_fuzz_native(
         raise QAToolError("BAD_ARGS", "Specify exactly one of --target or --build-source")
     if spec.name == "libfuzzer" and any("@@" in arg for arg in target_args):
         raise QAToolError("BAD_ARGS", "A libFuzzer target gets its inputs in memory, so --target-arg cannot hold @@")
-    if timeout_seconds < 1 or timeout_seconds > TIMEOUT_LIMIT_SECONDS:
-        raise QAToolError(
-            "BAD_TIMEOUT",
-            f"--timeout must be between 1 and {TIMEOUT_LIMIT_SECONDS} seconds",
-        )
+    check_timeout(timeout_seconds)
     if max_runs is not None and max_runs < 1:
         raise QAToolError("BAD_MAX_RUNS", "max_runs must be >= 1")
     if heartbeat_interval < 0.5:
@@ -1696,8 +1726,9 @@ def run_fuzz_native(
 
         if progress is not None:
             progress.start(
-                f"Fuzzing {target_label} with {engine_name} for {clock_text(timeout_seconds)}"
-                f"{f' or {max_runs:,} runs' if max_runs is not None else ''}. Ctrl+C ends it early and keeps the results.",
+                f"Fuzzing {target_label} with {engine_name} "
+                + campaign_length_text(timeout_seconds, f"{max_runs:,} runs" if max_runs is not None else "",
+                                       state_dir=state_dir is not None),
                 timeout_seconds,
             )
         limit_env = allocation_limit_env(binary, max_allocation_mb)
@@ -1766,7 +1797,7 @@ def run_fuzz_native(
 
             earlier = _seed_from_campaign(
                 from_campaign, engine=spec.name, binary=binary, target_args=target_args, work_dir=work_dir,
-                seeds_dir=work_corpus, rejected_dir=evidence_dir / "rejected-seeds", seconds=timeout_seconds,
+                seeds_dir=work_corpus, rejected_dir=evidence_dir / "rejected-seeds", seconds=seconds_allowed(timeout_seconds),
                 cancelled=cancel_event.is_set if cancel_event is not None else lambda: False,
                 progress=_seed_progress, log_stream=log_stream, library_dir=library_dir,
                 max_allocation_mb=max_allocation_mb,
@@ -1882,7 +1913,7 @@ def run_fuzz_native(
                 f"-artifact_prefix={out_dir}/",
                 # libFuzzer measures -max_total_time on the wall clock, so it is only a far backstop;
                 # qa-native ends the run at the budget on the monotonic clock (see run_managed).
-                f"-max_total_time={timeout_seconds * 2 + 60}",
+                f"-max_total_time={0 if timeout_seconds == NO_LIMIT else min(timeout_seconds * 2 + 60, 2**31 - 1)}",
                 "-print_final_stats=1",
             ]
             if max_runs is not None:
@@ -1919,7 +1950,7 @@ def run_fuzz_native(
                 cmd,
                 cwd=work_dir,
                 env=run_env,
-                timeout=timeout_seconds,
+                timeout=seconds_allowed(timeout_seconds),
                 stdout_path=engine_log,
                 cancel_event=cancel_event,
                 heartbeat_cb=heartbeat.guard(_lf_hb) if heartbeat.active else None,
@@ -2071,7 +2102,7 @@ def run_fuzz_native(
                 cmd,
                 cwd=work_dir,
                 env=run_env,
-                timeout=timeout_seconds,
+                timeout=seconds_allowed(timeout_seconds),
                 stdout_path=engine_log,
                 cancel_event=cancel_event,
                 heartbeat_cb=heartbeat.guard(_afl_hb) if heartbeat.active else None,
@@ -2166,9 +2197,10 @@ def run_fuzz_native(
         spec.name, engine_seconds, timeout_seconds,
         cancelled=cancelled, max_runs=max_runs, findings=crash_count + hang_count,
     )
+    end_text = "it was told to" if timeout_seconds == NO_LIMIT else f"the end of its {timeout_seconds}s"
     if ended_early:
         print(
-            f"WARNING: {spec.name} ran {engine_seconds}s of its {timeout_seconds}s budget and stopped by itself "
+            f"WARNING: {spec.name} stopped by itself after {engine_seconds}s, before {end_text} "
             f"(exit={rc}, signal={sig or 'none'}); the engine log above says why. Findings it saved are kept.",
             file=log_stream,
             flush=True,
@@ -2259,10 +2291,9 @@ def run_fuzz_native(
             f"- Target: {target_label}",
             f"- Engine: {engine_name}",
             f"- Stop reason: {stop_reason}",
-            *([f"- **Stopped early:** by Ctrl+C or a stop signal, after {engine_seconds} of {timeout_seconds} s"]
-              if cancelled else []),
-            *(["- **Ended early:** the engine stopped by itself well before its time budget; see logs/fuzzing.log"] if ended_early else []),
-            f"- Duration: {duration}s (engine {engine_seconds}s of {timeout_seconds}s planned)",
+            *([stopped_text(engine_seconds, timeout_seconds)] if cancelled else []),
+            *([f"- **Ended early:** the engine stopped by itself, before {end_text}; see logs/fuzzing.log"] if ended_early else []),
+            f"- Duration: {duration}s (engine {engine_seconds}s" + (f" of {timeout_seconds}s planned)" if timeout_seconds else ")"),
             f"- Executions: {exec_count:,}"
             + (f" ({rate_text(details['execs_per_second'])} per second)" if "execs_per_second" in details else ""),
             f"- Crashes: {crash_count}" + (" saved inputs" if crash_count and not bugs else ""),
@@ -2935,8 +2966,7 @@ def replay_cases(
         raise QAToolError("TARGET_MISSING", f"Replay target not found or symlink: {target_path}")
     if not os.access(target_path, os.X_OK):
         raise QAToolError("TARGET_NOT_EXECUTABLE", f"Replay target is not executable: {target_path}")
-    if timeout_seconds < 1 or timeout_seconds > TIMEOUT_LIMIT_SECONDS:
-        raise QAToolError("BAD_TIMEOUT", f"--timeout must be between 1 and {TIMEOUT_LIMIT_SECONDS} seconds")
+    check_timeout(timeout_seconds, least=1)
     check_max_allocation(max_allocation_mb)
 
     raw_dir.mkdir(parents=True, exist_ok=True)
@@ -3241,7 +3271,8 @@ def manage_fixtures(
     target_path: Path | None = None,
     target_args: Sequence[str] = (),
     library_dir: Path | None = None,
-    timeout_seconds: int = 120,
+    timeout_seconds: int = NO_LIMIT,
+    cancel_event: threading.Event | None = None,
     raw_dir: Path,
     normalized_dir: Path,
     report_dir: Path,
@@ -3251,6 +3282,7 @@ def manage_fixtures(
     """Manage fixture collections on copies while keeping inputs strictly immutable."""
     if mode not in {"deduplicate", "merge", "minimise"}:
         raise QAToolError("BAD_MODE", f"Unsupported fixture mode {mode!r}; use deduplicate|merge|minimise")
+    check_timeout(timeout_seconds)
     if not input_dirs:
         raise QAToolError("NO_INPUT_DIRS", "Provide at least one input fixture directory")
 
@@ -3276,7 +3308,7 @@ def manage_fixtures(
     input_file_count = len(all_sources)
     if progress is not None:
         what = {"deduplicate": "Leaving out the copies among", "merge": "Merging", "minimise": "Shrinking with afl-cmin a set of"}[mode]
-        progress.start(f"{what} {input_file_count:,} inputs" + (f", for at most {clock_text(timeout_seconds)}." if mode == "minimise" else "."),
+        progress.start(f"{what} {input_file_count:,} inputs" + (f", for at most {clock_text(timeout_seconds)}." if mode == "minimise" and timeout_seconds else "."),
                        timeout_seconds if mode == "minimise" else None)
     bytes_before = sum(item["size_bytes"] for _, item in all_sources)
 
@@ -3349,14 +3381,24 @@ def manage_fixtures(
             )
             shutil.rmtree(output_dir)
             began = time.monotonic()
-            rc, timed_out, _ = run_bounded(
-                [afl_cmin, "-i", str(staged_in), "-o", str(output_dir), "--", *target_command(str(target_path), target_args, "@@")],
-                cwd=work_dir,
-                env=env,
-                timeout=timeout_seconds,
-                stdout_path=cmin_log,
-                waiting=(lambda: progress.line(time.monotonic() - began, "afl-cmin runs the inputs")) if progress is not None else None,
-            )
+
+            def _while_it_runs() -> None:
+                if cancel_event is not None and cancel_event.is_set():
+                    raise RunStopped
+                if progress is not None:
+                    progress.line(time.monotonic() - began, "afl-cmin runs the inputs")
+
+            try:
+                rc, timed_out, _ = run_bounded(
+                    [afl_cmin, "-i", str(staged_in), "-o", str(output_dir), "--", *target_command(str(target_path), target_args, "@@")],
+                    cwd=work_dir,
+                    env=env,
+                    timeout=seconds_allowed(timeout_seconds),
+                    stdout_path=cmin_log,
+                    waiting=_while_it_runs,
+                )
+            except RunStopped:
+                raise QAToolError("CANCELLED", "The job was asked to end while afl-cmin ran") from None
             echo_bounded(cmin_log, log_stream)
             if timed_out:
                 raise QAToolError(

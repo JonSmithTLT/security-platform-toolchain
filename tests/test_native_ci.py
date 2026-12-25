@@ -351,11 +351,11 @@ def test_a_person_gets_the_result_in_words_and_a_program_the_report(project, mon
 @pytest.mark.parametrize("start", [["analyze-source"], ["debug", "--with-analysis"]])
 def test_analysis_timeout_option(monkeypatch, capsys, start):
     monkeypatch.setenv("JOB_ID", "limits")
-    assert runner.parse_args(start).analysis_timeout == 14 * 24 * 3600
+    assert runner.parse_args(start).analysis_timeout == 0
     assert runner.parse_args([*start, "--analysis-timeout", "7200"]).analysis_timeout == 7200
     with pytest.raises(SystemExit):
-        runner.parse_args([*start, "--analysis-timeout", "0"])
-    assert "--analysis-timeout must be positive" in capsys.readouterr().err
+        runner.parse_args([*start, "--analysis-timeout", "-1"])
+    assert "--analysis-timeout must be 0 (no limit) or more" in capsys.readouterr().err
 
 
 def test_a_failed_analysis_keeps_its_findings_in_the_reports(project, monkeypatch):
