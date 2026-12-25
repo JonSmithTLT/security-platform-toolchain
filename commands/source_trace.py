@@ -351,10 +351,19 @@ class Names:
 
     def fields(self, name, found):
         """The struct fields that have the same name as the variables that were found for it."""
+        if "@" in name:
+            return []           # whoever names the file means the variable
         name = bare(tidy(name))
         if "." in name or any("." in bare(path) for path in found) or found[0].startswith(TYPES):
             return []
         return self._settle([full for path, paths in self.paths.items() if path.endswith("." + name) for full in paths])
+
+    def apart(self, name, found):
+        """The same field of other objects, for a name that is only the end of what was found."""
+        end = "." + bare(tidy(name)).lower()
+        if name.startswith(TYPES) or not all(bare(path).lower().endswith(end) for path in found):
+            return []
+        return [path for path in self.index.rows if path not in found and bare(path).lower().endswith(end)]
 
     def _settle(self, found):
         """Leave out a type's field that is only another name for the field of a known object."""
@@ -679,6 +688,16 @@ class Answer:
             gap = {"why": "this is only the variable. These fields have the same name, and each needs a question of its own"}
             cut(gap, "at", same)
             out["gaps"].insert(0, gap)
+        listed, others = {(row.path, row.line) for group in rows for row in group}, {}
+        for path in self.names.apart(name, found):
+            for row in self.index.rows[path]:
+                if (row.path, row.line) not in listed and (kinds == "all" or self.changing(row) is (kinds == "changes")):
+                    others.setdefault(place(row.path, row.line), path)
+        if others:
+            gap = {"why": "these lines are about the same field of other objects, such as one on the stack. To get them, ask for "
+                          + " or ".join(list(dict.fromkeys(others.values()))[:3])}
+            cut(gap, "at", others)
+            out["gaps"].append(gap)
         taken = {place(row.path, row.line): None for path in found for row in self.index.rows.get(path, ())
                  if self.escapes(row)}
         taken.update((place(row.path, row.line), None) for path in found for alias, _ in self.index.aliases(path)

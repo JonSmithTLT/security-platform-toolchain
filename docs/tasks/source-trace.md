@@ -101,6 +101,8 @@ another use, with the lines or files:
 - Lines that mention the field, but its owner or what they do is not known.
 - Fields with the name of the variable that you asked for. The answer is only about the variable,
   so ask for each field too.
+- Lines about the same field of another object, such as one on the stack, if you gave only the
+  end of the name.
 - Lines that store the address of the field, for example in a table.
 - Lines that give a pointer to the field, or to its structure, to code outside
   the project.
@@ -124,14 +126,21 @@ keeps it in memory for the next questions. Measured through the server on 4 core
 
 | Project | Lines of C | First question | Memory kept | Later questions |
 |---|---|---|---|---|
-@@ROWS@@
+| Git | 448,000 | 43 s | 0.8 GB | 0.1 to 2 s |
+| Redis | 447,000 | 1 minute | 0.9 GB | 0.1 to 1.5 s |
+| Linux, only `net/` | 1,330,000 | 1 to 1.5 minutes | 2.6 GB | 0.1 to 1 s |
+| OpenSSL | 1,005,000 | 2 minutes | 2.1 GB | 1.6 s, up to 14 s |
+| PostgreSQL | 1,808,000 | 5 minutes | 2.9 GB | 0.2 to 4 s |
+| FFmpeg | 1,917,000 | 5.5 minutes | 5 GB | 0.4 to 3.5 s |
+| All of Linux | | `TRACE_LIMIT`, with the directories that fit | | |
 
-While it reads, the helper processes use more: up to @@PEAK@@ in all for FFmpeg. With one
-core, the first question takes about 1.5 to 2 times as long.
+Reading the files uses all cores, but following the pointers after that uses only one. That second
+part takes most of the time for PostgreSQL. With one core, Git and OpenSSL took nearly twice as
+long.
 
 - `TRACE_NOT_READY` means that the project is still being read. Send the same call again. The
-  server goes on reading in between, and answers questions about other projects meanwhile. The
-  command line waits by itself, but it reads the project again on every run.
+  server goes on reading in between, and answers questions about other projects meanwhile, mostly
+  within 3 seconds. The command line waits by itself, but it reads the project again on every run.
 - `TRACE_LIMIT` means that one commit has too much C code, as the Linux kernel does, or that the
   memory ran out. One hundredth of the server's memory can be C code, so 82 MiB with the usual 8 GiB.
   [Give it more memory](mcp-servers.md#give-a-server-more-memory), or

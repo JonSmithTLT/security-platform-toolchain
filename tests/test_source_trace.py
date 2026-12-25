@@ -1035,6 +1035,20 @@ def test_a_function_from_outside_the_project_has_callers(tmp_path):
     assert trace(where, function="lib_write")["status"] == "unknown"
 
 
+def test_lines_about_the_same_field_of_another_object_are_named(tmp_path):
+    # PostgreSQL: a table of compiled expressions, and one that is compiled on the stack first.
+    where = project(tmp_path / "app", {"a.c": (
+        "struct re { int magic; };\nstruct slot { struct re re; };\nstatic struct slot table[4];\n"
+        "static void compile(struct re *re) {\n    re->magic = 7;\n}\n"
+        "void add(int at) {\n    struct slot made;\n    compile(&made.re);\n    table[at] = made;\n}\n")})
+    found = result(where, name="magic")
+    assert places(found) == ["a.c:10"]
+    gap, = [gap for gap in found["gaps"] if "other objects" in gap["why"]]
+    assert gap["at"] == ["a.c:5"] and gap["why"].endswith("ask for struct slot.re.magic"), gap
+    assert "a.c:5" in places(result(where, name="struct slot.re.magic"))
+    assert not [gap for gap in result(where, name="table.re.magic")["gaps"] if "other objects" in gap["why"]]
+
+
 def test_a_pointer_to_a_function_that_returns_a_type_from_outside_is_followed(tmp_path):
     # Mosquitto: a header of its tests makes ssize_t a type that no file here declares.
     where = project(tmp_path / "app", {"a.c": (
