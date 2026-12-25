@@ -19,6 +19,7 @@ sys.path[:0] = [str(ROOT / "commands"), str(ROOT / "common")]
 
 import qa_result  # noqa: E402
 import qa_tools  # noqa: E402
+import result_screen  # noqa: E402
 import terminal_ui as ui  # noqa: E402
 from test_terminal_ui import in_terminal  # noqa: E402
 
@@ -179,13 +180,34 @@ def test_the_band_of_a_campaign(result, report, band):
     assert ("Log " in plain(shown)) == (band == "NO RESULT")
 
 
+def test_the_band_of_a_campaign_fits_what_is_listed_below_it(result):
+    campaign = CAMPAIGN | {"crash_count": 0}
+    rejected = {"id": "campaign-input-crash-1", "rule_id": "campaign-input-crash", "severity": "high", "message": "It crashes.", "raw": {},
+                "title": "An input of the earlier campaign crashes with this target"}
+    for finding, band, color in ((rejected, "1 PROBLEM FOUND", 31), (rejected | {"severity": "medium"}, "NO CRASH, BUT 1 PROBLEM", 33)):
+        shown = result("# Fuzz Summary\n", [finding], campaign=campaign | {"hang_count": 0})
+        line = next(line for line in shown.splitlines() if band in line)
+        assert str(color) in line and "earlier campaign crashes" in plain(shown)
+
+
+def test_a_continued_campaign_counts_its_own_runs(result):
+    shown = plain(result("# Fuzz Summary\n\n- Executions: 25,890\n", campaign=CAMPAIGN | {"crash_count": 0}))
+    assert "25,890 runs in 21 s" in shown and "604,781" not in shown
+
+
+def test_a_crash_without_a_report_says_so(result):
+    finding = {"id": "1", "rule_id": "crash-unknown", "title": "Program error: unknown", "severity": "high", "message": "It ended.", "raw": {}}
+    assert "✗ Crash without a report" in plain(result("# Fuzz Summary\n", [finding], campaign=CAMPAIGN))
+
+
 def test_a_protocol_campaign_and_its_replay(result):
     finding = {"id": "failure-1", "rule_id": "protocol-check", "title": "Protocol check failed: internal error reply", "severity": "high",
                "message": "5 cases failed the check. Message set, changed field set.String3. This is a lead, not a confirmed bug.",
-               "message_path": "set", "fields": ["set.String3"], "occurrences": 5}
+               "message_path": "set", "fields": ["set.String3"], "occurrences": 5,
+               "logical_locations": [{"fully_qualified_name": "set"}, {"fully_qualified_name": "set:set.String3"}]}
     shown = plain(result("# Protocol Fuzzing Summary\n\n- Campaign script: app.py (sha256 0123)\n- Stop reason: disk\n", [finding],
                          campaign={"test_case_count": 1966}))
-    assert re.search(r"1 FINDING +1,966 cases, after 12 s", shown) and "internal error reply   5 times" in shown
+    assert re.search(r"1 FINDING +1,966 cases, after 12 s", shown) and "internal error reply   5 times" in shown and "set < set" not in shown
     assert "    5 cases failed the check. Message set, changed field set.String3.\n" in shown
     assert "Script   app.py\n" in shown and "Ended    disk\n" in shown
     table = "\n".join(qa_tools.markdown_table(("Result", "Came back", "Problem"), [("reproduced", "3 of 3", "It died"), ("not run", "not tried", "a|b")]))
@@ -234,10 +256,18 @@ def test_a_closed_stdout_does_not_cost_the_job(tmp_path):
     (tmp_path / "target").write_text(TARGET)
     (tmp_path / "target").chmod(0o755)
     (tmp_path / "cases/fine").write_text("x")
-    subprocess.run(["sh", "-c", 'exec "$@" >&-', "sh", sys.executable, str(ROOT / "commands/qa_native.py"), "replay", "--target", "target",
+    run = subprocess.run(["sh", "-c", 'exec "$@" >&-', "sh", sys.executable, str(ROOT / "commands/qa_native.py"), "replay", "--target", "target",
                     "--cases", "cases", "--workspace", str(tmp_path), "--artifacts-dir", str(tmp_path / "out")],
                    env={**os.environ, "JOB_ID": "job"}, capture_output=True, timeout=60)
+    assert run.returncode == 0 and "# Replay Summary" in run.stderr.decode()
     assert json.loads((tmp_path / "out/job-report.json").read_text())["replay"]["not_reproduced_count"] == 1
+
+
+def test_what_a_signal_handler_said_is_waited_for():
+    terminal = result_screen.Terminal()
+    terminal.thread = object()
+    terminal.ask("Stopping")
+    assert terminal.busy()
 
 
 @pytest.mark.parametrize("fault", [ValueError, ZeroDivisionError, RecursionError])

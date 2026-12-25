@@ -124,10 +124,14 @@ class Problem(NamedTuple):
 def problem(item: dict[str, Any]) -> Problem:
     """One finding, as the screen shows it."""
     place, names = qa_tools._stack_text(item)
+    if "fields" in item or "message_path" in item:
+        names = ""  # a part of a protocol message is no function, and the message of the finding says it
     role = "bad" if item["severity"] in ("critical", "high") else "warn"
     name, count, log = item["title"], item.get("occurrences", 1), (item.get("evidence") or {}).get("file", "")
     if item["rule_id"].startswith("crash-") and name.startswith("Program error: "):
         name = named(item.get("raw") or {}, item["rule_id"].removeprefix("crash-"))
+        if name == "Unknown":
+            name = "Crash without a report"
     # The end of a message is for whoever reads one finding alone.
     message = item["message"].partition(" This is a lead")[0]
     if not isinstance(item.get("raw"), dict):
@@ -197,8 +201,8 @@ def shares(parts: Sequence[tuple[int, str, str]]) -> None:
     out()
 
 
-def outcome(report: dict[str, Any], kind: str, findings: list[dict[str, Any]], rows: list[Problem]) -> None:
-    """The band with what came out."""
+def outcome(report: dict[str, Any], kind: str, findings: list[dict[str, Any]], rows: list[Problem], runs: int | None = None) -> None:
+    """The band with what came out. runs are those of this job alone, where the summary says them."""
     def said(role: str, text: str, beside: str = "") -> None:
         band(role, text, beside)
         if len(text) + len(beside) + 4 > width() - 4 and beside:  # the band has no room for it
@@ -237,13 +241,18 @@ def outcome(report: dict[str, Any], kind: str, findings: list[dict[str, Any]], r
         out()
     elif kind == "Fuzz Summary":
         crashes, hangs = campaign["crash_count"], campaign["hang_count"]
-        ran = f"{many(campaign['exec_count'], 'run')} in {took(campaign['duration_seconds'])}"
+        runs = campaign["exec_count"] if runs is None else runs
+        ran = f"{many(runs, 'run')} in {took(campaign['duration_seconds'])}"
+        bad = len([row for row in rows if row.role == "bad"])
         if crashes:
             said("bad", f"{many(different, 'DIFFERENT BUG', 'DIFFERENT BUGS')} FOUND" if different else f"{many(crashes, 'CRASH', 'CRASHES')} FOUND", ran)
+        elif bad:
+            said("bad", f"{many(bad, 'PROBLEM', 'PROBLEMS')} FOUND", ran)
         elif hangs:
             said("warn", f"{many(hangs, 'INPUT', 'INPUTS')} DID NOT FINISH", ran)
         else:
-            said("good" if campaign["exec_count"] else "warn", "NO CRASH FOUND" if campaign["exec_count"] else "NOTHING RAN", ran)
+            said("good" if runs and not rows else "warn", "NOTHING RAN" if not runs
+                 else f"NO CRASH, BUT {many(len(rows), 'PROBLEM', 'PROBLEMS')}" if rows else "NO CRASH FOUND", ran)
     elif kind == "Crash Triage":
         again = "reproduced" if report["triage"]["reproduction"]["status"] == "reproduced" else ""
         if rows:
@@ -357,7 +366,8 @@ def show(report: dict[str, Any], summary: Path, log: str, *, on_host: bool = Fal
     results = summary.parents[1]
     findings = json.loads((results / "tool-result.json").read_text(encoding="utf-8")).get("findings") or []
     parts, rows = sections(text), problems(findings)
-    outcome(report, parts[0][0] if parts else "", findings, rows)
+    runs = re.search(r"^- Executions: ([\d,]+)", text, re.MULTILINE)
+    outcome(report, parts[0][0] if parts else "", findings, rows, int(runs[1].replace(",", "")) if runs else None)
     show_problems(rows)
     shown = [line for _, lines in parts[1:] for line in lines if line.startswith(SAID_OF_BUGS)]
     for line in shown:

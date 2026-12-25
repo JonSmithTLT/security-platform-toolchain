@@ -903,7 +903,7 @@ class Runner:
         said = self.private / FUZZER_RESULT
         if not said.is_file():
             said = self.private / FUZZER_OUTPUT
-        elif sys.stdout.isatty() and sys.stderr is not None and sys.stderr.isatty():
+        elif sys.stdout is None or sys.stdout.isatty() and sys.stderr is not None and sys.stderr.isatty():
             said = None
         text = said.read_text(encoding="utf-8", errors="replace") if said is not None and said.is_file() else ""
         if not keep:

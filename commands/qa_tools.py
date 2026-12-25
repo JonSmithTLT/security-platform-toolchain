@@ -1377,7 +1377,7 @@ def print_result(report: dict[str, Any], summary: Path, log: str) -> None:
     """End a job. A person gets the summary, the file that the job wrote. A program that reads stdout gets
     job-report.json there, as one line. If stdout is no terminal, nobody knows who reads it: then the summary goes to
     stderr, after the line, so that it is the last thing on a screen that shows both."""
-    if sys.stdout.isatty():
+    if sys.stdout is not None and sys.stdout.isatty():
         give_screen()
         if drawn_result(report, summary, log):
             return
