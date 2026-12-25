@@ -1067,3 +1067,98 @@ def test_a_key_whose_value_is_not_known_leads_to_its_place(tmp_path):
     assert answer["result"]["similar"][0] == "n_lost"
     nothing = trace(where, name="$SYS/gone")
     assert nothing["status"] == "unknown" and nothing["result"]["note"].startswith("No global") and "similar" not in nothing["result"]
+
+
+# --- What the program of a path is, where that is not plain ---
+
+GO = "int go(void) { return 1; }\n"
+CALL_GO = "int go(void);\nint main(void) { return go(); }\n"
+
+
+def starts(where, name):
+    path, = result(where, function=name)["paths"]
+    return [(chain[0]["function"], chain[0]["file"]) for chain in path["chains"]], path["complete"], path.get("only_from_tests", False)
+
+
+@pytest.mark.parametrize("condition", ["#ifdef STANDALONE", "#ifndef NOPE", "#ifdef LATEST"])
+def test_a_file_with_an_optional_main_still_belongs_to_the_real_program(tmp_path, condition):
+    where = project(tmp_path / "app", {"src/server.c": CALL_GO, "src/util.c": f"{GO}{condition}\nint main(void) {{ return go(); }}\n#endif\n"})
+    assert starts(where, "go") == ([("main", "src/server.c"), ("main", "src/util.c")], True, False)
+
+
+def test_a_program_whose_main_has_a_condition_is_not_taken_for_a_test(tmp_path):
+    where = project(tmp_path / "app", {"src/server.c": f"#ifdef HAVE_DOMAIN_SOCKETS\n{CALL_GO}#endif\n", "tool.c": CALL_GO, "src/go.c": GO})
+    assert set(starts(where, "go")[0]) == {("main", "src/server.c"), ("main", "tool.c")}
+
+
+@pytest.mark.parametrize("entry", ["wmain", "plugin_init"])
+def test_an_entry_that_no_program_is_known_to_have_is_shown_last(tmp_path, entry):
+    where = project(tmp_path / "app", {"srv.c": f"int go(void);\nint {entry}(void) {{ return go(); }}\n", "tool.c": CALL_GO, "go.c": GO})
+    assert starts(where, "go") == ([("main", "tool.c"), (entry, "srv.c")], True, False)
+
+
+def test_a_path_through_a_file_of_another_program_is_never_complete(tmp_path):
+    where = project(tmp_path / "app", {
+        "client.c": "int read_one(void);\nint main(void) { return read_one(); }\n", "lib/read.c": "int handle(void);\nint read_one(void) { return handle(); }\n",
+        "lib/handle.c": "int handle(void) { return 0; }\n", "src/handle.c": "int go(void);\nint handle(void) { return go(); }\nint note(void) { return 2; }\n",
+        "src/server.c": "int note(void);\nint main(void) { return note(); }\n", "src/go.c": GO})
+    # The client has the other handle(), and the server never calls this one.
+    assert starts(where, "go") == ([("main", "client.c")], False, False)
+
+
+def test_code_for_another_system_is_shown_although_a_stub_is_nearer(tmp_path):
+    where = project(tmp_path / "app", {"src/main.c": "int wait1(void);\nint near(void);\nint main(void) { return wait1() + near(); }\n",
+                                       "src/near.c": "int go(void);\nint near(void) { return go(); }\n", "src/stub.c": "int wait1(void) { return 0; }\n",
+                                       "os/linux.c": "int go(void);\nint wait1(void) { return go(); }\n", "go.c": GO})
+    assert starts(where, "go") == ([("main", "src/main.c")] * 2, True, False)
+
+
+def test_the_path_from_main_is_found_behind_many_other_callers(tmp_path):
+    wrappers = "".join(f"int w{number:02}(void) {{ return go(); }}\n" for number in range(12))
+    where = project(tmp_path / "app", {"main.c": "int w11(void);\nint main(void) { return w11(); }\n", "w.c": "int go(void);\n" + wrappers, "go.c": GO})
+    chains, complete, _ = starts(where, "go")
+    assert chains[0] == ("main", "main.c") and len(chains) == 3 and not complete
+
+
+def test_callers_in_a_circle_are_not_called_tests(tmp_path):
+    circle = "".join(f"int l{at}(int n) {{ return n ? l{(at + 1) % 6}(n - 1) + l{(at + 2) % 6}(n - 1) : pub(); }}\n" for at in range(6))
+    where = project(tmp_path / "app", {"main.c": "int pub(void);\nint other(void);\nint main(void) { return other(); }\n",
+                                       "pub.c": "int pub(void) { return 1; }\nint other(void) { return 2; }\n", "plugins/p.c": "int pub(void);\n" + circle})
+    chains, complete, tests = starts(where, "pub")
+    assert chains and chains[0][1] == "plugins/p.c" and not complete and not tests
+
+
+# --- Counters, keys and pages ---
+
+
+@pytest.mark.parametrize("code, counts", [
+    ("int n;\nvoid f(void) { n++; }\n", True), ("int n;\nvoid f(void) { n = n + 1; }\n", True), ("int n;\nvoid f(void) { __sync_fetch_and_add(&n, 1); }\n", True),
+    ("int n;\nvoid f(void) { n |= 4; }\n", False), ("char *n;\nvoid f(int a) { n += a; }\n", False)])
+def test_only_a_counter_gets_the_note_on_what_is_not_counted(tmp_path, code, counts):
+    assert ("changes the counter" in result(project(tmp_path / "app", {"a.c": code}), name="n").get("note", "")) is counts
+
+
+def test_a_key_in_the_code_leads_to_what_its_own_statement_reads(tmp_path):
+    where = project(tmp_path / "app", {"a.c": (
+        "int n_sent, n_lost;\nvoid flush(void) { }\nvoid report(void)\n{\n  put(\"$SYS/sent\", fmt(n_sent));\n  put(\"$SYS/Lost\",\n      fmt(n_lost));\n"
+        "  put(\"flush\", fmt(n_sent));\n}\n/* put(\"$SYS/old\", 1) */\n")})
+    lost = trace(where, name="$sys/lost")["result"]
+    assert "a.c:6" in lost["note"] and lost["similar"][0] == "n_lost"
+    assert "a.c" not in trace(where, name="$SYS/old")["result"]["note"]
+    assert "a.c:8" in trace(where, name="flush")["result"]["note"]
+
+
+def test_a_page_of_another_build_is_refused(tmp_path):
+    root, commit = project(tmp_path / "app", {"a.c": "int n;\nvoid f(void)\n{\n#ifdef F\n  n++;\n#else\n  n--;\n#endif\n}\n"})
+
+    def build(flag):
+        (root / "compile_commands.json").write_text(json.dumps([{"directory": str(root), "file": "a.c", "command": f"cc {flag} -c a.c"}]))
+
+    build("-DF")
+    cursor = result((root, commit), name="n", limit=1)["page"]["next_cursor"]
+    assert trace((root, commit), name="n", limit=1, cursor=cursor)["status"] == "ok"
+    build("-UF")
+    assert trace((root, commit), name="n", limit=1, cursor=cursor)["error"]["code"] == "BUILD_CHANGED"
+    (root / "compile_commands.json").unlink()
+    assert trace((root, commit), name="n", limit=1, cursor=cursor)["error"]["code"] == "BUILD_CHANGED"
+    assert trace((root, commit), name="n", limit=2, cursor=cursor)["error"]["code"] == "INVALID_CURSOR"

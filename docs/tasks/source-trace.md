@@ -62,7 +62,9 @@ belong to another type with the same field name.
 fit, `complete` is `false`, and those from `main` come first, by different callers. A call with
 `if` is only in builds with that `#if` line, such as one from an optional web interface. If the repository
 has several programs, a path starts in one that the function is linked into. There is no build to ask, so this
-comes from which file defines what the others use, and it can be wrong.
+comes from which file defines what the others use, and it can be wrong. A path that would need a file of
+another program is left out, and then `complete` is `false`. One through files that no program is known to have,
+such as a plugin, comes last.
 
 **What was not counted.** The answer lists code that changes a counter. A case
 that should count but leaves earlier changes nothing, so no list shows it. Read
@@ -119,7 +121,8 @@ lines) took 0.5 GB of memory, and Redis with its libraries (450,000 lines)
 took 1.7 GB. A large project can need several calls:
 on `TRACE_NOT_READY`, send the same call again and it goes on from there. The
 command line does this by itself, but reads the project again on every run.
-Set `path` to one directory only if the answer is `TRACE_LIMIT`, because uses
+`BUILD_CHANGED` means that `compile_commands.json` is another one than on the page before, so start
+again without the cursor. Set `path` to one directory only if the answer is `TRACE_LIMIT`, because uses
 outside that directory are then missing.
 
 ## Add a build if you have one

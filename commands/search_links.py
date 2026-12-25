@@ -124,7 +124,7 @@ class Links:
     def __init__(self, db, load, seconds):
         self._db, self._load, self._end = db, load, time.monotonic() + seconds
         self._records, self._facts, self._matches, self._shares, self._gaps = {}, {}, {}, {}, {}
-        self._first_look, self._closeness = {}, {}
+        self._first_look, self._closeness, self._hits = {}, {}, {}
         self._programs = {number: (name, type_, json.loads(details)) for number, name, type_, details in db.execute(
             "SELECT id, name, type, details FROM program")}
 
@@ -171,7 +171,8 @@ class Links:
         if program is not None:
             where, values = " AND r.program = ?", [program]
         rows = self._db.execute(
-            "SELECT r.id FROM term t JOIN record r ON r.id = t.record WHERE t.hash = ? "
+            # CROSS JOIN keeps the order: the few records with this fact first, not every record of the repository.
+            "SELECT r.id FROM term t CROSS JOIN record r ON r.id = t.record WHERE t.hash = ? "
             f"AND r.kind IN ({', '.join('?' * len(kinds))}){where} LIMIT ?",
             (key(role, value), *kinds, *values, COMMON + 1)).fetchall()
         return None if len(rows) > COMMON else [number for number, in rows]
@@ -222,14 +223,22 @@ class Links:
         if (program, repository) not in self._closeness:
             rows = self._db.execute("SELECT id FROM record WHERE program = ? AND kind = 'string' ORDER BY digest LIMIT 2000", (program,)).fetchall()
             texts = [value for number, in rows for role, value in self._known(number) if role == "string" and len(value) >= 8 and " " in value][:300]
-            hits = sum(self._sharing("string", value, ("source_function", "source_variable", "source_macro"), repository) != [] for value in texts)
-            self._closeness[program, repository] = hits / len(texts) if len(texts) >= 20 else None
+            hits = {value for value in texts if self._sharing("string", value, ("source_function", "source_variable", "source_macro"), repository) != []}
+            self._closeness[program, repository] = len(hits) / len(texts) if len(texts) >= 20 else None
+            self._hits[program, repository] = hits, len(texts)
         return self._closeness[program, repository]
 
     def _unrelated(self, program, repository):
-        """Whether the texts of a program are in another repository, and hardly any in this one."""
-        closest = max((self._close(program, other) or 0 for other in self._collections("repository")), default=0)
-        return closest >= 0.1 and (self._close(program, repository) or 0) < closest / 4
+        """Whether the texts of a program are in another repository, and hardly any in this one.
+
+        A library in a repository of its own has few of them too, but some that the closest one does not have.
+        """
+        closest = max(self._collections("repository"), key=lambda other: self._close(program, other) or 0)
+        most, mine = self._close(program, closest) or 0, self._close(program, repository) or 0
+        if most < 0.1 or mine >= most / 4:
+            return False
+        (hits, total), (best, _) = self._hits[program, repository], self._hits[program, closest]
+        return len(hits - best) < 0.03 * total
 
     def _better(self, number, other):
         """The repository that fits this function of a program better than the one of `other`, and its function."""
@@ -237,21 +246,24 @@ class Links:
         mine, fit, best = self._close(program, repository) or 0, self._fit(number, other), None
         alike = {self.record(rival)[0] for rival in self._by_name(name, ("source_function",))}
         for place in self._collections("repository"):
-            # The whole program says more than one function.
+            # The whole program says which version it is. Still the function there has to fit at least as well, because
+            # a program can come from two repositories, and three versions would otherwise rank each other in a circle.
             ahead = (self._close(program, place) or 0) - mine
             if place == repository or ahead < 0.02 and (ahead <= -0.02 or place not in alike):
                 continue
             for rival, match in self._source_of(number, place).items():
                 theirs = self._fit(number, rival)
-                if match[0] != "possible" and (ahead >= 0.02 or theirs > fit and self.record(rival)[2]["name"] == name) and (
+                if match[0] != "possible" and (theirs >= fit if ahead >= 0.02 else theirs > fit and self.record(rival)[2]["name"] == name) and (
                         best is None or (ahead, theirs) > best[0]):
                     best = (ahead, theirs), rival
         return best and best[1]
 
     def _fit(self, number, other):
-        """How well the texts of two functions fit: those in common, less those that only the source has."""
-        mine, theirs = ({value for role, value in self._known(one) if role == "string"} for one in (number, other))
-        return len(mine & theirs) - len(theirs - mine)
+        """How well two functions fit: the texts in common less those that only the source has, then the numbers and calls."""
+        mine, theirs = self._known(number), self._known(other)
+        missing = sum(role == "string" for role, _ in theirs - mine)
+        texts = sum(role == "string" for role, _ in mine & theirs)
+        return texts - missing, len(mine & theirs) - texts
 
     def _sources(self, number):
         """The source functions that a function of a program can come from, in every repository."""
@@ -338,8 +350,8 @@ class Links:
             around = self._around(number, repository, found)
             found = self._look(number, repository, around) if around else found
         if self._unrelated(self.record(number)[0], repository):
-            # A number or a call to a library is in many programs, so there it is chance.
-            found = {other: match for other, match in found.items() if match[0] != "possible" or self._common(number, other, "string") or any(
+            # A number or a call to a library is in many programs, so there it is chance, however many there are.
+            found = {other: match for other, match in found.items() if self._common(number, other, "string") or any(
                 name not in self._library(number) for name in self._common(number, other, "call"))}
         return found
 
@@ -349,7 +361,7 @@ class Links:
         Only those count that have no name either and are likely by what they contain themselves.
         """
         program, _, record = self.record(number)
-        around = {}
+        around, counted = {}, set()
         for key_, field, called in (("callees", "target", True), ("callers", "function", False)):
             places = dict.fromkeys(row[field] for row in record[key_] if row.get(field) and not named(row["name"]))
             for where in list(places)[:MAX_AROUND]:
@@ -370,6 +382,9 @@ class Links:
                             upper, lower = (other, name) if called else (source, self.record(other)[2]["name"])
                             if lower in self.record(upper)[2].get("calls", ()):
                                 weight = self._weight("call", lower, repository)[0]
+                                if weight < 1 or (other, called, name) in counted:
+                                    continue            # many functions call it, or the compiler made two of it
+                                counted.add((other, called, name))
                                 around.setdefault(other, []).append((weight, f"{'calls' if called else 'called by'} {self.record(near)[2]['name']}, which is likely {name}, as in the source"))
         return around
 
@@ -546,7 +561,7 @@ class Links:
         """Some of the records with a common fact. For documents it still says something."""
         return [number for number, in self._db.execute(
             "SELECT r.id FROM term t JOIN record r ON r.id = t.record WHERE t.hash = ? AND r.kind = 'document' ORDER BY r.id LIMIT ?",
-            (key(role, value), COMMON))]
+            (key(role, value), MAX_FOLLOWED))]
 
     def _named_by(self, number):
         """What a document talks about."""
@@ -592,9 +607,13 @@ class Links:
         # A function without a name reaches the documents through its source, and they reach it the same way.
         # The best source goes first, because that is the one that a document is explained through.
         middle = [other for other, match in found.items() if match[0] != "possible" and self.record(other)[2]["kind"] == "source_function"]
-        close = {other: self._close(self.record(number)[0], self.record(other)[0]) or 0 for other in found
-                 if self.record(other)[2]["kind"] == "source_function"} if kind == "function" else {}
-        middle.sort(key=lambda other: (CERTAINTY.index(found[other][0]), -close.get(other, 0)))
+        # Among weak ones the closest repository says more than the function.
+        close = {}
+        for other, match in found.items() if kind == "function" else ():
+            if self.record(other)[2]["kind"] == "source_function":
+                fit = (0, 0) if match[0] == "possible" else self._fit(number, other)
+                close[other] = -fit[0], -fit[1], -(self._close(self.record(number)[0], self.record(other)[0]) or 0)
+        middle.sort(key=lambda other: (CERTAINTY.index(found[other][0]), close.get(other, ())))
         if kind == "function" and not named(self.record(number)[2]["name"]):
             for source in middle:
                 for other, match in self._documents_of(source).items():
@@ -608,7 +627,7 @@ class Links:
         # Those of one repository come with the best first.
         place = {other: at for at, other in enumerate(found)}
         rows = sorted(found.items(), key=lambda row: (
-            CERTAINTY.index(row[1][0]), order.get(self.record(row[0])[2]["kind"], 3), row[1][3] is not None, -close.get(row[0], 0), place[row[0]] if close else row[0]))
+            CERTAINTY.index(row[1][0]), order.get(self.record(row[0])[2]["kind"], 3), row[1][3] is not None, close.get(row[0], ()), place[row[0]] if close else row[0]))
         return [self._shown(other, *match, number) for other, match in rows[:MAX_LINKS]]
 
     def _through(self, found, other, source, first, second):

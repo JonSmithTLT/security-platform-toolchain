@@ -38,6 +38,7 @@ ROUTES = 3
 KINDS = ("changes", "reads", "all")
 COUNTED = ("This lists only code that changes the counter. A case that leaves earlier is not counted and not listed. To look for one, "
            "read may_exit here, then ask with function for the functions in paths and the calls around them, and say which you did not read.")
+LITERALS = re.compile(r'''"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|/\*.*?\*/|//[^\n]*''', re.DOTALL)
 SUFFIXES = tuple(suffix.encode() for suffix in
                  (*source_index.C_FILES, *source_index.TEXTUAL, *source_index.OTHER_C))
 DATABASES = ("compile_commands.json", "build/compile_commands.json")
@@ -45,6 +46,7 @@ MESSAGES = {
     "INVALID_REQUEST": "Give exactly one of name, function or at. Check the repository ID, full commit ID, kinds, "
                        "path and limit.",
     "INVALID_CURSOR": source_search.MESSAGES["INVALID_CURSOR"],
+    "BUILD_CHANGED": "compile_commands.json is not the one of the previous page. Start again without the cursor.",
     "REPOSITORY_UNAVAILABLE": source_search.MESSAGES["REPOSITORY_UNAVAILABLE"],
     "SUBMODULE_UNAVAILABLE": source_search.MESSAGES["SUBMODULE_UNAVAILABLE"],
     "COMMIT_UNAVAILABLE": source_search.MESSAGES["COMMIT_UNAVAILABLE"],
@@ -726,35 +728,43 @@ class Answer:
 
     def nothing(self, name):
         last = tidy(name).split(".")[-1]
-        if last in self.index.functions:
+        found = self.printed_at(name.strip())
+        if last in self.index.functions and not found:
             return "unknown", {"note": "This is a function. Ask again with function instead of name."}, []
         out = {"note": "No global, field or printed key has this name in the C code that was read."}
         similar = self.names.similar(name)
-        found = self.printed_at(name.strip())
         if found:
+            more = len(found) - 5
+            found = dict(list(found.items())[:5])
             out["note"] = clip("No global or field has this name, but the code has it as a text, at " + ", ".join(found) +
+                               (f" and {more} more places" if more > 0 else "") +
                                ". Read that place to see which value goes with it, then ask for that value by its own name." +
-                               " The first names under similar are read just before it." * any(found.values()), 400)
+                               " The first names under similar are read there or just before it." * any(found.values()) +
+                               " There is a function with this name too." * (last in self.index.functions), 500)
             similar = list(dict.fromkeys([*(field for fields in found.values() for field in fields), *similar]))[:10]
         cut(out, "similar", similar)
         out["gaps"] = self.gaps([last, f".{last}"])
         return "unknown", out, []
 
     def printed_at(self, text):
-        """Where the code has exactly this text, with the fields that the lines before it read: {place: names}."""
-        found = {}
+        """Where the code has this text, with the fields that its statement and the lines before it read: {place: names}.
+
+        Places with such fields come first. Capitals do not matter, and a comment does not count.
+        """
+        found, wanted = {}, f'"{text}"'.lower()
         for path, code in self.index.texts.items():
-            at = code.find(f'"{text}"') if path in self.index.facts and text else -1
-            while at >= 0 and len(found) < 5:
+            if path not in self.index.facts or not text or wanted not in code.lower():
+                continue
+            for at in [part.start() for part in LITERALS.finditer(code) if part[0].lower() == wanted][:50]:
                 line, fields = code.count("\n", 0, at) + 1, {}
+                last = line + code.count("\n", at, max(at, code.find(";", at + len(wanted))))
                 for function in self.index.facts[path].functions:
                     if function.line <= line <= function.end:
                         for row in self.index.by_function.get((function.name, path), ()):
-                            if line - 8 <= row.line <= line and row.kind == "read":
+                            if line - 8 <= row.line <= last and row.kind == "read":
                                 fields[bare(row.field)] = max(row.line, fields.get(bare(row.field), 0))
                 found[place(path, line)] = sorted(fields, key=lambda field: -fields[field])[:4]
-                at = code.find(f'"{text}"', at + 1)
-        return found
+        return dict(sorted(found.items(), key=lambda row: not row[1]))
 
     def gaps(self, fields):
         """What was not read or not understood and could hold another use of these fields."""
@@ -808,7 +818,8 @@ class Answer:
             entry = {"function": name, "file": path, "complete": complete, "chains": []}
             if not chains:
                 chains, _ = self.index.routes((name, path), ROUTES)
-                entry["only_from_tests"] = True
+                if any(source_index.TESTS.search(hop[0][1]) for chain in chains for hop in chain):
+                    entry["only_from_tests"] = True
             for chain in chains:
                 hops = []
                 for number, ((hop, file), _, _, _) in enumerate(chain):
@@ -1034,18 +1045,29 @@ def _request(repo, repository, commit, name, function, at, kinds, path, limit):
     return request
 
 
-def _cursor(request, limit, offset, path):
-    key = source_search._json(["source-trace/1", request, path, limit, offset]).encode("ascii")
-    return f"{offset}.{hashlib.sha256(key).hexdigest()}"
+def _cursor(request, limit, offset, path, database):
+    """The place of the next page, bound to the question and to the compile database, which is not in the commit."""
+    key = source_search._json(["source-trace/2", request, path, limit, offset]).encode("ascii")
+    build = hashlib.sha256(b"-" if database is None else b"+" + database).hexdigest()
+    return f"{offset}.{hashlib.sha256(key).hexdigest()[:48]}{build[:16]}"
 
 
-def _start(request, limit, cursor, path):
+def _start(request, limit, cursor, path, database):
     if cursor is None:
         return 0
     check(type(cursor) is str and re.fullmatch(r"[1-9][0-9]{0,6}\.[0-9a-f]{64}", cursor), "INVALID_CURSOR")
     offset = int(cursor.split(".")[0])
-    check(offset % limit == 0 and cursor == _cursor(request, limit, offset, path), "INVALID_CURSOR")
+    expected = _cursor(request, limit, offset, path, database)
+    check(offset % limit == 0 and cursor[:-16] == expected[:-16], "INVALID_CURSOR")
+    check(cursor == expected, "BUILD_CHANGED")
     return offset
+
+
+def _adds(row):
+    """Whether this line adds to the value, itself or through an atomic function."""
+    if row.kind == "rmw":
+        return row.access.op in ("++", "--", "+=", "-=")
+    return re.search(r"(?i)(?:atomic|sync)\w*(?:add|sub|inc|dec)|interlocked", row.access.callee or "") is not None
 
 
 def _trace(project, request, offset, limit, path):
@@ -1063,7 +1085,7 @@ def _trace(project, request, offset, limit, path):
         result["sites"] = [answer.site(rows, asked) for rows, asked in page]
         end = offset + len(page)
         result["page"] = {"offset": offset, "returned": len(page), "total": len(groups),
-                          "next_cursor": _cursor(request, limit, end, path) if end < len(groups) else None}
+                          "next_cursor": _cursor(request, limit, end, path, project.database) if end < len(groups) else None}
         if "function" in request:
             key = out["function"]["name"], out["function"]["file"]
             result["paths"] = answer.routes([key])
@@ -1071,7 +1093,8 @@ def _trace(project, request, offset, limit, path):
             where = dict.fromkeys((rows[0].function.name, rows[0].path) for rows, _ in page if rows[0].function.name)
             homes = {field["declared"].rpartition(":")[0] for field in out.get("fields", ()) if field.get("declared")}
             result["paths"] = answer.routes(where, homes if len(homes) == 1 else ())
-            if request["kinds"] == "changes" and any(rows[0].kind == "rmw" for rows, _ in groups):
+            if request["kinds"] == "changes" and any(_adds(rows[0]) for rows, _ in groups) and not any(
+                    "*" in field.get("type", "") for field in out.get("fields", ())):
                 result.setdefault("note", COUNTED)
     result["coverage"] = project.coverage
     result["gaps"] = [*out.get("gaps", ()), *project.notes]
@@ -1092,11 +1115,12 @@ def trace_source(repo, commit, *, repository, name=None, function=None, at=None,
     """
     try:
         request = _request(repo, repository, commit, name, function, at, kinds, path, limit)
-        offset = _start(request, limit, cursor, path)
+        database = _database(repo, compile_commands)
+        offset = _start(request, limit, cursor, path, database)
         deadline = time.monotonic() + SECONDS
         if sys.getrecursionlimit() < RECURSION:
             sys.setrecursionlimit(RECURSION)
-        project = _project(repo, commit, path, _database(repo, compile_commands), deadline)
+        project = _project(repo, commit, path, database, deadline)
         status, result = _trace(project, request, offset, limit, path)
         response = {"status": status, "result": result, "error": None}
         if len(source_search._json(response)) > MAX_RESPONSE:
