@@ -19,6 +19,7 @@ MAX_BYTES = 64 * 1024
 # One file serves all images, and each image reads only its own parts. So a program knows the names of the others too.
 SECTIONS = ("fuzz", "replay", "triage-log", "protocol", "protocol-target", "analysis", "ghidra-export")
 NO_FILE = "none"  # as --settings none
+CHOICES_LINE, PARTS_LINE = "# One of: ", "# Parts of a second work too, such as 1.5"  # `spt settings` reads them in the example
 UNITS = {"w": 7 * 86400, "d": 86400, "h": 3600, "m": 60, "s": 1}
 TIME_RE = re.compile(r"(?:(\d+)w)?(?:(\d+)d)?(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?")
 
@@ -74,6 +75,19 @@ def defaults(example: str) -> dict[str, dict[str, Any]]:
     import tomllib
 
     return tomllib.loads(re.sub(r"^# (?=[a-z][a-z0-9-]* = )", "", example, flags=re.MULTILINE))
+
+
+def notes(example: str) -> dict[tuple[str, str], list[str]]:
+    """The comment lines above each setting in the example file, by section and setting."""
+    found, section, lines = {}, "", []
+    for line in example.splitlines():
+        setting = re.match(r"# ([a-z][a-z0-9-]*) = ", line)
+        if line.startswith("["):
+            section = line.strip("[]")
+        elif setting:
+            found[section, setting[1]] = lines
+        lines = [*lines, line] if line.startswith("#") and not setting else []
+    return found
 
 
 def shown(value: Any) -> str:
@@ -148,7 +162,9 @@ class Section:
             lines.append("")
             lines += [f"# {line}" for line in textwrap.wrap(help_text, 96)]
             if action.choices is not None:
-                lines.append(f"# One of: {', '.join(map(str, action.choices))}")
+                lines.append(f"{CHOICES_LINE}{', '.join(map(str, action.choices))}")
+            if action.type is exact_seconds:
+                lines.append(PARTS_LINE)
             if action.nargs == 0:
                 shown = "false"
             elif default is None:

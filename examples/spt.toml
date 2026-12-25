@@ -20,6 +20,7 @@
 # max-allocation-mb = 1024
 
 # How often the progress files are written (default 5s)
+# Parts of a second work too, such as 1.5
 # heartbeat-interval = "5s"
 
 
@@ -77,6 +78,7 @@
 # log-max-bytes = 16777216
 
 # How often the progress files are written (default 5s)
+# Parts of a second work too, such as 1.5
 # heartbeat-interval = "5s"
 
 
@@ -121,6 +123,7 @@
 # timeout = "14d"
 
 # Time limit for one item, such as 90s or 1h, 1s to 1d (default 2m)
+# Parts of a second work too, such as 1.5
 # function-timeout = "2m"
 
 # JVM max heap in MiB, 512-131072 (default half of the container's memory, 2048-31744)

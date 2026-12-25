@@ -5,6 +5,7 @@ The new spt.toml lists every setting with its default, switched off. Remove the 
 """
 
 import argparse
+import re
 import sys
 from pathlib import Path
 
@@ -19,21 +20,29 @@ GUIDE = "docs/tasks/settings.md"
 def show(path):
     """What the file sets, and what is wrong in it. A job checks how large or small a value may be when it starts."""
     data, _ = spt_settings.load(path)
-    known = spt_settings.defaults(EXAMPLE.read_text(encoding="utf-8"))
+    example = EXAMPLE.read_text(encoding="utf-8")
+    known, notes = spt_settings.defaults(example), spt_settings.notes(example)
     lines = []
     for section, values in data.items():
         for option, value in values.items():
             if option not in known[section]:
                 raise spt_settings.SettingsError(spt_settings.unknown(path, section, option, known[section]))
             usual = known[section][option]
-            text = spt_settings.shown(value)
+            text, note = spt_settings.shown(value), notes[section, option]
+            choices = [line.removeprefix(spt_settings.CHOICES_LINE) for line in note if line.startswith(spt_settings.CHOICES_LINE)]
             if isinstance(usual, str) and usual[:1].isdigit():
+                read = spt_settings.exact_seconds if spt_settings.PARTS_LINE in note else spt_settings.seconds
                 try:
-                    spt_settings.exact_seconds(str(value))
+                    read(str(value))
                 except argparse.ArgumentTypeError as exc:
                     raise spt_settings.SettingsError(f"{path}: [{section}] {option}: {exc}") from exc
-            elif isinstance(usual, int) and (not isinstance(value, int) or isinstance(value, bool)):
+            elif isinstance(usual, bool):
+                if not isinstance(value, bool):
+                    raise spt_settings.SettingsError(f"{path}: [{section}] {option} must be true or false, not {text}")
+            elif isinstance(usual, int) and (isinstance(value, bool) or re.fullmatch(r"[+-]?[0-9]+", str(value)) is None):
                 raise spt_settings.SettingsError(f"{path}: [{section}] {option} must be a whole number, not {text}")
+            elif choices and (("on" if value else "off") if isinstance(value, bool) else value) not in choices[0].split(", "):
+                raise spt_settings.SettingsError(f"{path}: [{section}] {option} must be one of {choices[0]}, not {text}")
             lines.append(f"  [{section}] {option} = {text}")
     return lines
 

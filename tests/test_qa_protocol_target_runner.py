@@ -1481,6 +1481,23 @@ def test_the_settings_of_the_project_reach_the_target_and_the_fuzzer(tmp_path, s
     assert args.target_ready_seconds == 60 and words == ["--settings=none", "--port", "9"]
 
 
+def test_a_file_in_another_workspace_of_the_host_does_not_count(tmp_path, monkeypatch):
+    (tmp_path / "spt.toml").write_text('[protocol]\ntimeout = "1h"\n')
+    monkeypatch.setenv("WORKSPACE", str(tmp_path))
+    monkeypatch.setenv("JOB_ID", "j1")
+
+    class Seen(Exception):
+        pass
+
+    def runner(args, fuzzer, words):
+        raise Seen(fuzzer.timeout, words)
+
+    monkeypatch.setattr(qpt, "Runner", runner)
+    with pytest.raises(Seen) as seen:
+        qpt.main(["run", "--fuzzer-image", "x", "--artifacts-dir", str(tmp_path / "out"), "--port", "9", "--", "docker", "run", "y"])
+    assert seen.value.args == (0, ["--port", "9"])
+
+
 def test_a_mistake_in_the_settings_starts_no_target(tmp_path, started, capsys):
     (tmp_path / "spt.toml").write_text('[protocol]\ntimeuot = "3d"\n')
     with pytest.raises(SystemExit) as stopped:

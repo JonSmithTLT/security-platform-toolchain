@@ -994,7 +994,8 @@ def run(args: argparse.Namespace, fuzzer_words: list[str], line_words: list[str]
         fuzzer = qa_protocol._parse_args(["replay", *seen, *fuzzer_words])
         fuzzer.target_container = None
     else:
-        fuzzer = qa_protocol._parse_args(["run", *fuzzer_words])
+        # main() has read the settings. The folder that this process has as its workspace is not the campaign's.
+        fuzzer = qa_protocol._parse_args(["run", *fuzzer_words, f"--settings={spt_settings.NO_FILE}"])
     runner = Runner(args, fuzzer, fuzzer_words)
     for number in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
         if signal.getsignal(number) is not signal.SIG_IGN:  # as nohup and a shell's & set it

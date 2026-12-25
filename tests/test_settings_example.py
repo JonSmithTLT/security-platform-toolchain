@@ -13,9 +13,10 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path[:0] = [str(ROOT), str(ROOT / "commands")]
+sys.path[:0] = [str(ROOT), str(ROOT / "commands"), str(ROOT / "scripts")]
 
 import native_ci  # noqa: E402
+import project_settings  # noqa: E402
 import qa_native  # noqa: E402
 import qa_protocol  # noqa: E402
 import qa_protocol_target  # noqa: E402
@@ -111,6 +112,31 @@ def test_the_command_names_a_mistake(tmp_path, wrong, message):
     (tmp_path / "spt.toml").write_text(wrong)
     done = settings(tmp_path)
     assert done.returncode == 1 and message in done.stderr and "Traceback" not in done.stderr
+
+
+def test_the_command_takes_what_the_jobs_take(tmp_path):
+    """Each setting with values of every kind. How large a value may be is left to the job."""
+    values = ["1.5", '"1.5"', "30", '"30"', '"2m"', '"soon"', '"on"', '"maybe"', "true", "false", "[1]"]
+    wrong = []
+    path = tmp_path / "spt.toml"
+    for section in sections():
+        for option, usual in section.defaults.items():
+            for value in values:
+                path.write_text(f"[{section.name}]\n{option} = {value}\n")
+                read = spt_settings.load(path)[0][section.name][option]
+                try:
+                    section.read(option, read, "")
+                    job = True
+                except ValueError:  # the Ghidra reader has its own copy of the class
+                    job = False
+                try:
+                    project_settings.show(path)
+                    command = True
+                except ValueError:  # the Ghidra reader has its own copy of the class
+                    command = False
+                if job != command:
+                    wrong.append((section.name, option, value, usual, f"job {job}, command {command}"))
+    assert wrong == []
 
 
 def test_the_command_says_that_there_is_no_folder(tmp_path):
