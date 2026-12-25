@@ -12,9 +12,13 @@ on:
       - commands/compile_db.py
       - commands/fuzz_package.py
       - commands/native_ci.py
+      - commands/native_screen.py
       - commands/native_tools.py
+      - commands/replay_command.py
       - commands/spt_settings.py
       - common/emit-artifact-manifest.py
+      - common/result_screen.py
+      - common/terminal_ui.py
       - docs/images/native-rocky8.md
       - docs/tasks/native-build.md
       - docs/tasks/native-ci.md
@@ -30,6 +34,7 @@ on:
       - tests/containers/qualify_native_build.py
       - scripts/check_runtime_mounts.py
       - tests/test_native_ci.py
+      - tests/test_native_screen.py
       - tests/test_native_tools.py
 
 permissions: {}

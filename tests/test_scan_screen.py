@@ -45,7 +45,7 @@ def screen(tmp_path):
     lib, out = tmp_path / "lib", tmp_path / "out"
     lib.mkdir()
     out.mkdir()
-    for file in ("common/logging.sh", "common/terminal_ui.py", "commands/replay_command.py", "images/scanners/scan_screen.py"):
+    for file in ("common/logging.sh", "common/terminal_ui.py", "common/result_screen.py", "commands/replay_command.py", "images/scanners/scan_screen.py"):
         shutil.copy(ROOT / file, lib)
 
     def run(name, files=(), columns=100, stop_after=None, terminal=True, **environment):
@@ -377,7 +377,7 @@ def test_the_operating_system_is_not_a_package(screen):
 def test_a_signal_in_the_first_moments_and_after_the_scan(tmp_path, number):
     """The handlers are there before the slow imports, and a signal is passed on once the command runs."""
     screen, command = tmp_path / "scan_screen.py", tmp_path / "run-secrets"
-    for file in ("common/terminal_ui.py", "commands/replay_command.py"):
+    for file in ("common/terminal_ui.py", "common/result_screen.py", "commands/replay_command.py"):
         shutil.copy(ROOT / file, tmp_path)
     text = (ROOT / "images/scanners/scan_screen.py").read_text(encoding="utf-8")
     early = f"import os\nos.kill(os.getpid(), {number})\n"

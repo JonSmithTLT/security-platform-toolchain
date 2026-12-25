@@ -43,7 +43,7 @@ python3.11 tests/containers/qualify_native_build.py --engine "$engine" --skip-pr
 ```
 
 The last command checks [build mode](native-build.md). From `qualify_native.py`,
-expect forty cases to pass with a read-only source directory (mode 0555).
+expect forty-five cases to pass with a read-only source directory (mode 0555).
 The first two cases compile both C and C++ and execute
 the arithmetic and instrumentation checks. The second case also checks
 that both GCC sanitizer libraries are loaded into the running program.
@@ -55,6 +55,7 @@ compiler of its C and C++ code, and the sanitizer case must report a
 deliberate overflow from each sanitizer. `wrong-compiler` expects GCC 16 but
 builds with GCC 8.5, and must fail that check. `modern-gcc16` needs a header
 that only GCC 16 has, and `coverage-mixed-compilers` must be rejected.
+The `screen-` cases run in a terminal and check the words that a person sees.
 Seventeen of the cases build a small program with one planted bug for each
 supported pair in [Find memory and threading errors](#find-memory-and-threading-errors).
 Each must run cleanly without the bug and name its source line with it.
@@ -86,7 +87,9 @@ control. It must fail the arithmetic check and preserve the test report.
 
 While it works, the job says on stderr which step it is at and how far that is.
 It ends there with a summary. Stdout has only the job report, as one line of JSON.
-With `docker run -t` there is no JSON on the screen, only the text.
+With `docker run -t` a person sees the steps as they go, and then the outcome: which
+tests failed and what they printed, the errors of the compiler or of CMake, the
+findings of the analysis, and the files with the most lines that never ran.
 
 ## Use your own presets
 

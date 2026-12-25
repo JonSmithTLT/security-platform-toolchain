@@ -149,8 +149,11 @@ class Steps:
         except (OSError, ValueError):  # nobody reads it
             pass
 
-    def begin(self, text: str, output: Path | None = None) -> None:
-        """Start the next step. output is the file that its tool writes to."""
+    def plan(self, *names: str) -> None:
+        """The steps to come. Only a screen shows them."""
+
+    def begin(self, text: str, output: Path | None = None, name: str = "") -> None:
+        """Start the next step. output is the file that its tool writes to. name is what a screen calls the step."""
         with self.lock:
             self.output, self.offset, self.count = output, 0, ""
             if output is not None and output.is_file():
@@ -161,6 +164,9 @@ class Steps:
     def at(self, done: int, total: int, what: str) -> None:
         """How far a step is that has no tool to say so."""
         self.count = f"{done:,} of {total:,} {what}"
+
+    def came_of(self, text: str, good: bool = True) -> None:
+        """What a step found or made. Only a screen shows it, because the summary says it too."""
 
     def _count(self) -> str:
         if self.output is None or not self.output.is_file():
@@ -467,7 +473,7 @@ def run_source_analysis(
         cppcheck_txt = Path(scratch) / "cppcheck.txt"
         print(f"--- cppcheck ({len(sources)} files) ---", file=log, flush=True)
         if steps is not None:
-            steps.begin(f"Checking {len(sources):,} source files with cppcheck.", cppcheck_txt)
+            steps.begin(f"Checking {len(sources):,} source files with cppcheck.", cppcheck_txt, name="Check with cppcheck")
         if not sources:
             cppcheck_xml.write_text('<?xml version="1.0" encoding="UTF-8"?>\n<results version="2"><errors/></results>\n', encoding="utf-8")
             cpp_exit = 0
@@ -511,6 +517,8 @@ def run_source_analysis(
                 late.append(f"cppcheck after {cppcheck_files:,} of {len(sources):,} files")
                 print("cppcheck was stopped" if stopped else "cppcheck reached --analysis-timeout", file=log, flush=True)
             findings = parse_cppcheck_xml(cppcheck_xml, source_root)
+        if steps is not None:
+            steps.came_of(f"{len(findings):,} findings in {cppcheck_files:,} of {len(sources):,} files", good=cpp_exit == 0 or stopped)
 
         db_dir, compile_commands = _find_compile_commands(source_root, compile_db_dir)
         clang_tidy_status = f"skipped_{compile_commands}_compile_commands"
@@ -540,7 +548,7 @@ def run_source_analysis(
         else:
             print(f"--- clang-tidy ({len(sources)} files) ---", file=log, flush=True)
             if steps is not None:
-                steps.begin(f"Checking {len(sources):,} source files with clang-tidy.")
+                steps.begin(f"Checking {len(sources):,} source files with clang-tidy.", name="Check with clang-tidy")
             command = [
                 "clang-tidy",
                 "-p",
@@ -598,6 +606,9 @@ def run_source_analysis(
             clang_tidy_count = len(seen)
             if clang_tidy_status != "ran":
                 completeness = "partial"
+            if steps is not None:
+                steps.came_of(f"{clang_tidy_count:,} warnings in {clang_tidy_files:,} of {len(sources):,} files",
+                              good=clang_tidy_status == "ran" or stopped)
             _echo_bounded(clang_tidy_txt, log)
 
     summary = {
@@ -842,7 +853,7 @@ def collect_gcov_coverage(
 
     print(f"--- gcov ({len(gcda_files)} .gcda files) ---", file=log, flush=True)
     if steps is not None:
-        steps.begin(f"Reading the coverage of {len(gcda_files):,} object files with gcov.")
+        steps.begin(f"Reading the coverage of {len(gcda_files):,} object files with gcov.", name="Read the coverage")
     aggregated: dict[str, dict[int, int]] = {}
     not_found: set[str] = set()
     records: list[tuple[Path, str | None, str, dict[int, int]]] = []
@@ -941,6 +952,8 @@ def collect_gcov_coverage(
         "objects_never_run": not_run,
         "files": file_records,
     }
+    if steps is not None:
+        steps.came_of(f"{total_hit:,} of {grand_total:,} lines ran")
     (raw_dir / "coverage.json").write_text(json.dumps(coverage_doc, indent=2) + "\n", encoding="utf-8")
     _write_lcov(raw_dir / "coverage.info", aggregated)
     _write_cobertura(raw_dir / "coverage.xml", aggregated)

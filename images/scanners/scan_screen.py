@@ -23,91 +23,18 @@ import re
 import selectors
 import subprocess
 import sys
-import textwrap
 import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import replay_command as mounts
 import terminal_ui as ui
+from result_screen import ROWS, Progress, band, cut, fact, host_path, many, note, out, paint, rest, sign, title, width
 
 FINDINGS = 10
 # A line of SPT's own log.
 LINE = re.compile(r"(?:\S+ )?\[(DEBUG|INFO|WARN|ERROR) *\]")
-AMOUNT = re.compile(r"([\d,]+) of (?:about )?([\d,]+)\b")
 LEVELS = ("critical", "high", "medium", "low")
 ROLES = {"critical": "bad", "high": "bad", "medium": "warn", "low": "dim"}
-ROWS = 8  # of one list. The files have all of it.
-
-
-def out(text="", end="\n"):
-    # Without a terminal to write to, as after its window is closed, the scan still ends as it should.
-    with contextlib.suppress(OSError):
-        print(text, end=end, file=sys.stderr, flush=True)
-
-
-def note(role, text):
-    with contextlib.suppress(OSError):
-        ui.note(role, ui.cut(text, 2000), stream=sys.stderr)
-
-
-def paint(text, *roles):
-    return ui.paint(text, *roles, stream=sys.stderr)
-
-
-def cut(text, room):
-    return ui.cut(str(text), room, sys.stderr)
-
-
-def sign(name):
-    return ui.sign(name, sys.stderr)
-
-
-def width():
-    return ui.width(sys.stderr)
-
-
-def many(count, one, more=None):
-    return f"{count:,} {one if count == 1 else more or one + 's'}"
-
-
-def took(seconds):
-    minutes, rest = divmod(int(seconds), 60)
-    hours, minutes = divmod(minutes, 60)
-    if hours:
-        return f"{hours}:{minutes:02d}:{rest:02d}"
-    return f"{minutes}:{rest:02d}" if minutes else f"{rest} s"
-
-
-# The pieces of a screen
-
-def title(text, about=""):
-    out(f"  {paint(cut(text, width() - 4), 'bold')}" + (f"  {paint(cut(about, width() - len(text) - 6), 'dim')}" if about else ""))
-
-
-def band(role, text, beside=""):
-    """The outcome, in a bar that can be seen from a distance."""
-    room = width() - 4
-    text = cut(f" {text} ", room)
-    beside = f"{beside} " if beside and len(text) + len(beside) + 2 <= room else ""
-    out()
-    out("  " + paint(text + " " * (room - len(text) - len(beside)) + beside, role, "bold", "reverse"))
-    out()
-
-
-def fact(name, text, role=None):
-    """A name and a sentence or a path. A path stays whole, so that it can be copied."""
-    text = ui.cut(text, 4000)
-    lines = [text] if role else textwrap.wrap(text, max(width() - 13, 20), break_long_words=False, break_on_hyphens=False)
-    for number, line in enumerate(lines):
-        label = f"{'' if number else name:<9}"
-        out(f"  {paint(label, 'accent')}{paint(line, role) if role else line}")
-
-
-def rest(count, what):
-    if count > 0:
-        what = re.sub(r"^(\w+)s\b", r"\1", what) if count == 1 else what
-        out(f"    {paint(f'and {count:,} more {what}', 'dim')}")
 
 
 def severities(counts, fixable):
@@ -447,17 +374,6 @@ SCANS = {
 }
 
 
-def host_path(path):
-    """This path on the host, or "" when the container can't know it."""
-    try:
-        found = mounts.read_mounts(mounts.MOUNTINFO.read_text(encoding="utf-8", errors="surrogateescape"))
-    except OSError:
-        return ""
-    mount = mounts.mount_of(str(path), found)
-    folder = mounts.host_folder(mount, found) if mount else ""
-    return str(Path(folder) / Path(path).relative_to(mount.place)) if folder else ""
-
-
 def subject(variable):
     """What is scanned, in the words of the host."""
     target = os.environ.get(variable or "", "")
@@ -467,14 +383,12 @@ def subject(variable):
     return host_path(path) or ("" if path == "/workspace" else path)
 
 
-class Steps:
-    """Draws the steps. The one at work is a line that changes in place; a finished one stays."""
+class Steps(Progress):
+    """The steps that a scan says through its pipe, and its warnings."""
 
     def __init__(self):
-        self.name, self.text, self.started, self.turn, self.drawn = "", "", 0.0, 0, False
-        self.wrong, self.failed = False, False  # An error in this step, and an error at all.
+        super().__init__()
         self.ready = False  # It has said something, so it is past the start and can be stopped with a report.
-        self.plan = []  # The steps to come, by the names that they will have.
         # What the command and its tool warned of, each once.
         self.said = {"warn": {}, "error": {}, "tool": {}}
 
@@ -494,50 +408,13 @@ class Steps:
             if len(self.said[kind]) < 1000:
                 self.said[kind].setdefault(text)
         elif kind == "step":
-            self.end()
-            self.name, self.text, self.started = text, "", time.monotonic()
-            self.plan = self.plan[self.plan.index(text) + 1:] if text in self.plan else self.plan
+            self.begin(text)
         elif kind == "note":
             # The numbers of the steps are for lines without this screen.
             text = re.sub(r"^step \d+ of \d+: ", "", text)
             self.text = re.sub(r"(?<![\d.,])1 (commit|day|ecosystem|file|package)s\b", r"1 \1", text)
             if text.endswith(" MB written"):
                 self.text = re.sub(r"\b\d{4,}\b", lambda number: f"{int(number[0]):,}", text)
-
-    def line(self, mark, role, name_role=()):
-        first = min(36, width() // 2)
-        seconds = took(time.monotonic() - self.started)
-        room = width() - first - 14
-        found, text = AMOUNT.search(self.text) if mark == "spin" else None, self.text
-        bar = ""
-        if found and room >= 40:
-            done, total = (int(number.replace(",", "")) for number in found.groups())
-            if total:
-                share, line = min(done / total, 1), sign("line")
-                bar = paint(line * round(share * 14), "accent") + paint(line * (14 - round(share * 14)), "dim") + " "
-        room -= 15 if bar else 0
-        shape = sign("spin")[self.turn % len(sign("spin"))] if mark == "spin" else sign(mark)
-        name, text = f"{cut(self.name, first - 2):<{first}}", f"{cut(text, max(room, 1)):<{max(room, 1)}}"
-        return f"  {paint(shape, role)} {paint(name, *name_role) if name_role else name}{bar}{paint(f'{text}{seconds:>8}', 'dim')}"
-
-    def draw(self):
-        # `docker run -t` into a file or a program gives a terminal without a size. No one sees a line change there.
-        # In a very narrow one the line would go on in the next, and not all of it would be drawn over.
-        if self.name and ui.size_known(sys.stderr) and width() >= 30:
-            self.turn, self.drawn = self.turn + 1, True
-            coming = [paint(f"  {sign('dot')} {cut(name, width() - 5)}", "dim") for name in self.plan]
-            if len(coming) + 2 > ui.size(sys.stderr).lines:
-                coming = []
-            # The cursor goes back up to the line of this step, so that the next one is drawn over all of it.
-            out("\r\x1b[J" + "\n".join([self.line("spin", "accent", ("bold",)), *coming]) + (f"\x1b[{len(coming)}A" if coming else ""), end="")
-
-    def end(self, good=True):
-        """good says whether the command went on or ended well. An error in this step or an earlier one says more."""
-        if self.name:
-            mark = "bad" if self.wrong or not good and not self.failed else "good"
-            out(("\r\x1b[J" if self.drawn else "") + self.line(mark, mark))
-            self.name, self.drawn, self.wrong = "", False, False
-
 
 def warnings(lines):
     if lines:
