@@ -27,6 +27,7 @@ SUBCOMMANDS = frozenset({"analyze-source", "collect-coverage", "package-fixture"
 # Build mode ends with this code when it stops before the command (EX_CONFIG in sysexits.h). Build tools,
 # shells and container engines use other codes.
 BUILD_STOPPED = 78
+MAX_CORES = 1024
 
 
 def add_analysis_timeout(parser):
@@ -42,6 +43,52 @@ def _read(parser, tokens, mode, settings):
     """The arguments, with the settings that the project has for its analysis."""
     parser.set_defaults(mode=mode)
     return spt_settings.parse(parser, tokens, {mode: settings} if settings else {}, folder=lambda _args: WORKSPACE, command="mode")
+
+
+def cores_option(text):
+    if text not in ("all", "half") and not (text.isascii() and text.isdigit() and 1 <= int(text) <= MAX_CORES):
+        raise argparse.ArgumentTypeError(f"expected all, half or a number from 1 to {MAX_CORES}")
+    return text
+
+
+def add_cores(parser, what):
+    parser.add_argument(
+        "--cores", type=cores_option, metavar="all|half|NUMBER",
+        help=f"how many files to {what} at once (default all: the cores that this container may use, if its memory allows)",
+    )
+
+
+def preset_jobs(folder, name):
+    """Return the number of jobs that a build preset sets, itself or through a preset that it inherits, or None.
+
+    It is read here because CMake lets a number from the environment win over the preset. The configure step has
+    already told CMake to check these files."""
+    presets, seen = {}, set()
+
+    def read(path):
+        if path in seen or not path.is_file():
+            return
+        seen.add(path)
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+        for preset in data.get("buildPresets", []):
+            presets[preset["name"]] = preset
+        for more in data.get("include", []):
+            more = more.replace("${sourceDir}", str(folder)).replace("${fileDir}", str(path.parent))
+            read((path.parent / more).resolve())
+
+    def jobs(name, below=()):
+        preset = presets.get(name, {})
+        if "jobs" in preset:
+            return preset["jobs"]
+        parents = preset.get("inherits", [])
+        for parent in [parents] if isinstance(parents, str) else parents:
+            if parent not in below and (found := jobs(parent, (*below, name))) is not None:
+                return found
+        return None
+
+    for file in ("CMakePresets.json", "CMakeUserPresets.json"):
+        read(folder / file)
+    return jobs(name)
 
 
 class StopSignal:
@@ -87,6 +134,7 @@ def parse_args(argv):
                 help="clang-tidy checks expression",
             )
             settings = add_analysis_timeout(parser)
+            add_cores(parser, "check")
         elif sub == "collect-coverage":
             parser.add_argument(
                 "--coverage-root",
@@ -115,6 +163,7 @@ def parse_args(argv):
         parser.add_argument("--with-coverage", action="store_true", help="collect gcov/lcov coverage after CTest")
         parser.add_argument("--with-analysis", action="store_true", help="run cppcheck and clang-tidy after build")
         settings = add_analysis_timeout(parser)
+        add_cores(parser, "build and check")
         # Every usage error also shows build mode: a command without "build --" in front looks like a preset.
         parser.usage = (parser.format_usage().removeprefix("usage: ").rstrip()
                         + "\n       native_ci.py build -- COMMAND ...  (run a command in your mounted project)")
@@ -219,11 +268,16 @@ def execute_preset(args, raw, log, report, result, says):
         stage_project(source)
         build_dir = None
         compilers = {}
+        # The number of the project itself comes before SPT's own.
+        own = None if args.cores else preset_jobs(source, meta["build_preset"])
+        jobs = native_tools.usable_jobs(args.cores or "all")
+        report["build_jobs"] = result["build_jobs"] = own if own is not None else jobs
         steps = [
             # clang-tidy needs compile_commands.json, which CMake writes only when asked.
             ("configure", ["cmake", "--preset", meta["configure_preset"],
                            *(["-DCMAKE_EXPORT_COMPILE_COMMANDS=ON"] if args.with_analysis else [])]),
-            ("build", ["cmake", "--build", "--preset", meta["build_preset"], "--parallel", "2"]),
+            ("build", ["cmake", "--build", "--preset", meta["build_preset"],
+                       *(["--parallel", str(jobs)] if own is None else [])]),
             ("test", ["ctest", "--preset", meta["test_preset"], "--no-tests=error",
                       "--output-on-failure", "--output-junit", str(xml)]),
         ]
@@ -283,11 +337,13 @@ def execute_preset(args, raw, log, report, result, says):
                 gcc_install_dir=native_tools.toolset_install_dir(compilers),
                 steps=says,
                 timeout=args.analysis_timeout,
+                jobs=jobs,
             )
             report["analysis"] = result["analysis"] = summary
             report["completeness"] = result["completeness"] = summary["completeness"]
             result["findings"] = findings
-    report.update(status="success", message="build and tests passed" + coverage_gaps(report.get("coverage", {})))
+    report.update(status="success", message="build and tests passed" + coverage_gaps(report.get("coverage", {}))
+                  + analysis_gaps(report.get("analysis", {})))
 
 
 def execute_analyze_source(args, raw, log, report, result, says):
@@ -304,11 +360,18 @@ def execute_analyze_source(args, raw, log, report, result, says):
         checks=args.checks,
         steps=says,
         timeout=args.analysis_timeout,
+        jobs=native_tools.usable_jobs(args.cores or "all"),
     )
     report["analysis"] = result["analysis"] = summary
     report["completeness"] = result["completeness"] = summary["completeness"]
     result["findings"] = findings
-    report.update(status="success", exit_code=0, message="source analysis completed")
+    report.update(status="success", exit_code=0, message="source analysis completed" + analysis_gaps(summary))
+
+
+def analysis_gaps(summary):
+    """Return the end of the message about what cppcheck did not check."""
+    gaps = native_tools.not_in_full(summary)
+    return f"; {gaps}" if gaps else ""
 
 
 def coverage_gaps(cov):
@@ -370,6 +433,11 @@ def summary_text(report):
         tidy = (f": {checked['clang_tidy_diagnostics']:,}" if checked["clang_tidy_files"] else
                 " finished no file" if checked["clang_tidy"] in ("timeout", "stopped") else " did not run")
         lines.append(f"  cppcheck: {checked['cppcheck_findings']:,} findings, clang-tidy{tidy}")
+        if checked.get("cppcheck_files_without_flags") and checked["compile_commands"] == "present":
+            lines.append(f"  Not in compile_commands.json, so checked with less certainty: {checked['cppcheck_files_without_flags']:,} files")
+        gaps = native_tools.not_in_full(checked)
+        if gaps and gaps not in report["message"]:
+            lines.append(f"  {gaps}")
     lines.append("  Results: job-report.json and results/native-ci, output of the tools: logs/native-ci.log")
     return "\n".join(lines)
 

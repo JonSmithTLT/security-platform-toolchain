@@ -96,8 +96,16 @@ The runner copies the tree to executable scratch, omits `.git` and rejects
 prior CMake caches, CTest registrations and Ninja build files. Only the
 temporary copy's directories are made writable by the builder. Use
 project-relative paths and keep the Ninja binary directory under the copied
-tree, for example `${sourceDir}/build/${presetName}`. The build uses two
-parallel jobs. Increase scratch space for the source copy plus the build,
+tree, for example `${sourceDir}/build/${presetName}`.
+
+The build runs as many jobs at once as the `jobs` of your build preset says. If
+the preset has none, it uses each core that the container may use, but no more
+than one for each free GiB of memory. `--cores all`, `--cores half` or
+`--cores NUMBER` comes before both. `build_jobs` in the report has the number.
+Tests run one at a time, unless the test preset sets `jobs` under `execution`:
+tests that share a file or a port fail when they run together.
+
+Increase scratch space for the source copy plus the build,
 or substitute a dedicated writable executable scratch mount at `/tmp`.
 The build tree is discarded. Only the reports survive.
 
@@ -325,7 +333,7 @@ presets, run [its checks](#check-the-image).
 
 | Task | Command | Outputs under `results/native-ci/` |
 |---|---|---|
-| Source checks | `<preset> --with-analysis [--analysis-timeout TIME]` or `analyze-source [--analysis-timeout TIME] [--allow-missing-compile-commands]` | `raw/cppcheck.xml`, `raw/clang-tidy.txt`, `raw/analysis-summary.json`, normalized `cppcheck` findings in `tool-result.json` (`clang-tidy` diagnostics are counted in `analysis-summary.json`) |
+| Source checks | `<preset> --with-analysis [--analysis-timeout TIME] [--cores all\|half\|NUMBER]` or `analyze-source [--analysis-timeout TIME] [--cores all\|half\|NUMBER] [--allow-missing-compile-commands]` | `raw/cppcheck.xml`, `raw/clang-tidy.txt`, `raw/analysis-summary.json`, normalized `cppcheck` findings in `tool-result.json` (`clang-tidy` diagnostics are counted in `analysis-summary.json`) |
 | Coverage | `<preset> --with-coverage` or `collect-coverage [--coverage-root SUBDIR]` | `raw/coverage.json`, `raw/coverage.info` (LCOV), `raw/coverage.xml` (Cobertura) |
 | Unit-test fixtures | `package-fixture --template NAME [--name BIN] [--from-workspace] [--smoke]` | `normalized/harness-manifest.json`, `raw/harness-package.tar.gz` |
 
@@ -357,7 +365,8 @@ presets, run [its checks](#check-the-image).
 - With a toolset compiler, `--with-analysis` makes clang-tidy read that
   toolset's C++ headers. GCC 8.5 builds and `analyze-source` keep Clang's
   configured default, the GCC 15 headers.
-- Both read every C and C++ source file of the project. There is no
+- Both read every C and C++ source file of the project, several at once.
+  `--cores` sets how many, as for the build. There is no
   time limit. `--analysis-timeout 2h` sets one, for `cppcheck` and for
   `clang-tidy` each. At the limit the job exits 1 with `completeness="partial"`, and its message names the
   option. What the tools found until then stays in the outputs. `cppcheck_files`
@@ -365,6 +374,15 @@ presets, run [its checks](#check-the-image).
 - Ctrl+C or `docker stop -t 60` ends a job of any kind early, with all that it
   started. It exits 130 or 143, and
   its message says so. A stopped analysis keeps what it found, as at the limit.
+- `cppcheck` reads each file with its flags from `compile_commands.json`, and so
+  only the code that this build compiles. For a file that is not in there it
+  guesses the headers and macros and finds less. `cppcheck_files_without_flags`
+  counts those.
+- Where `cppcheck` cannot read the code, it leaves out the rest of the file and
+  still ends well. The message of the job names these files,
+  `cppcheck_not_in_full` lists each place, and `completeness` is `partial`. The
+  job still exits 0. The usual reason is a macro from a header that it did not
+  find: add the file to the build, or to `compile_commands.json`.
 - `clang-tidy` runs once for each file. A problem in a header that several files
   include is reported once.
 - `analyze-source` reads the project in place, so that each file gets its own
