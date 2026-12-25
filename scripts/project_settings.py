@@ -30,7 +30,12 @@ def show(path):
             usual = known[section][option]
             text, note = spt_settings.shown(value), notes[section, option]
             choices = [line.removeprefix(spt_settings.CHOICES_LINE) for line in note if line.startswith(spt_settings.CHOICES_LINE)]
-            if isinstance(usual, str) and usual[:1].isdigit():
+            if spt_settings.CORES_LINE in note:
+                try:
+                    spt_settings.cores(("on" if value else "off") if isinstance(value, bool) else str(value))
+                except argparse.ArgumentTypeError as exc:
+                    raise spt_settings.SettingsError(f"{path}: [{section}] {option}: {exc}") from exc
+            elif isinstance(usual, str) and usual[:1].isdigit():
                 read = spt_settings.exact_seconds if spt_settings.PARTS_LINE in note else spt_settings.seconds
                 try:
                     read(str(value))

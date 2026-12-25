@@ -32,6 +32,10 @@ check_base() {
 }
 docker build --pull -f "$parent_context/images/tools-base/Dockerfile" -t "$tools" "$parent_context"
 check_base "$tools"
+# A command that does not exist must fail. Only the Bash of Rocky Linux 8 gave 0 here, so no unit test shows it.
+code=0
+docker run --rm --pull=never --network=none "$tools" no-such-command || code=$?
+[[ $code == 127 ]]
 # The tools base is Rocky Linux 8 with its own Python 3.12, and the commands that the tool wrappers call.
 docker run --rm --pull=never --network=none "$tools" /bin/bash -ec '
     test "$(id -u):$(id -g)" = 1001:1001

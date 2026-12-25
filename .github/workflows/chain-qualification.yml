@@ -12,6 +12,7 @@ on:
       - .dockerignore
       - catalog/file-jobs.json
       - commands/compile_db.py
+      - commands/cores.py
       - commands/crash_report.py
       - commands/file_jobs/**
       - commands/fuzz_package.py
