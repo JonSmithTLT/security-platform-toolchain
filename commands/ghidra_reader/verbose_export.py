@@ -516,7 +516,9 @@ def screen(args):
     from . import screen as screens  # It uses this module, so it can only be imported here.
 
     if screens.wanted():
-        found = screens.GhidraScreen(args)
+        global SCREEN
+        # main() has to find it when a stop comes during start().
+        SCREEN = found = screens.GhidraScreen(args)
         found.start(screens.host_path(args.file.absolute()) if args.file else "")
         return found
     return Screen(args) if args.task == "export-verbose" else BatchScreen(args)

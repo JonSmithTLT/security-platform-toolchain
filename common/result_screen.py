@@ -252,6 +252,9 @@ class Progress:
                 share, line = min(done / total, 1), sign("line")
                 bar = paint(line * round(share * 14), "accent") + paint(line * (14 - round(share * 14)), "dim") + " "
         room -= 15 if bar else 0
+        if ui.cells(text) > room and (number := re.match(r"[\d,]+( of (about )?[\d,]+)?", text)):
+            # Part of a number would be a wrong one.
+            text = number[0] if len(number[0]) <= room else ""
         shape = sign("spin")[self.turn % len(sign("spin"))] if mark == "spin" else sign(mark)
         name, text = fit(self.name, first, 2), fit(text, max(room, 1))
         return f"  {paint(shape, role)} {paint(name, *name_role) if name_role else name}{bar}{paint(f'{text}{seconds:>8}', 'dim')}"
@@ -288,6 +291,16 @@ class Progress:
             self.name, self.drawn, self.wrong = "", False, False
 
 
+@contextlib.contextmanager
+def held():
+    """A signal waits until the end of this."""
+    before = signal.pthread_sigmask(signal.SIG_BLOCK, (signal.SIGINT, signal.SIGTERM))
+    try:
+        yield
+    finally:
+        signal.pthread_sigmask(signal.SIG_SETMASK, before)
+
+
 class Live:
     """The screen of a command while it works: its name, what it works on, and its steps, drawn by a thread of its own."""
 
@@ -302,9 +315,8 @@ class Live:
         """Find out how far the step is. It is called now and then, with the lock."""
 
     def start(self, place=""):
-        # A signal waits until all of it is there: half a screen can't be closed.
-        before = signal.pthread_sigmask(signal.SIG_BLOCK, (signal.SIGINT, signal.SIGTERM))
-        try:
+        # Half a screen can't be closed.
+        with held():
             self.open = True
             SCREEN.start()
             with contextlib.suppress(OSError):
@@ -318,8 +330,8 @@ class Live:
             with contextlib.suppress(RuntimeError):  # Without room for a thread, the steps come when they end.
                 thread.start()
                 self.thread = thread
-        finally:
-            signal.pthread_sigmask(signal.SIG_SETMASK, before)
+            # Whatever ends the command, the terminal gets its cursor back.
+            atexit.register(self.leave)
 
     def _draw(self):
         turn = 0

@@ -16,7 +16,7 @@ for folder in ("common", "commands"):
         sys.path.append(str(ROOT / folder))
 
 import terminal_ui as ui  # noqa: E402
-from result_screen import SCREEN, Live, band, cut, fact, host_path, many, note, out, paint, sign, title, took, width  # noqa: E402
+from result_screen import SCREEN, Live, band, cut, fact, held, host_path, many, note, out, paint, sign, title, took, width  # noqa: E402
 
 from . import local_batch, verbose_export  # noqa: E402
 
@@ -50,8 +50,6 @@ class GhidraScreen(Live):
         about = f"{self.what}, revision {args.revision}, from the Ghidra Server" if server else self.what
         super().__init__(NAMES[self.task], f"{about}  {sign('dot')}  up to {args.heap_mb or local_batch.default_heap_mb():,} MiB of memory")
         steps = ["connect", "copy"] if server else ["import", *(() if args.no_analysis else ("analyze", "script", "save"))]
-        if self.task == "analyze" and not args.project_dir:
-            steps = [step for step in steps if step != "save"]  # Nothing is saved.
         if self.task == "export-verbose":
             # The export looks for these functions itself.
             steps = [step for step in steps if step != "script"] + list(EXPORT)
@@ -59,6 +57,10 @@ class GhidraScreen(Live):
             if "all" not in kinds and not {"functions", "globals"} <= set(kinds):
                 steps = [step for step in steps if not step.endswith("_access")]
         self.names = dict(STEPS)
+        if self.task != "export-verbose" and not args.project_dir:
+            # Ghidra's script says this step anyway, but nothing is saved.
+            steps = [step for step in steps if step != "save"]
+            del self.names["save"]
         if self.task == "run-script":
             self.names["script"] = f"Run {verbose_export.shown(args.post_script)}"
             # The script ends before Ghidra saves a project, and without one nothing is saved.
@@ -86,7 +88,8 @@ class GhidraScreen(Live):
                 self.whole = many(sum(beat["progress"]["totals"].values()), "record")
             elif step["total"] and name in ("copy", "check"):
                 self.whole = f"{step['total']:,} {'blocks' if name == 'copy' else 'records'}"
-            self.progress.below = [text for text in (self._detail(step, beat["progress"]), *self._stop(phase, name)) if text]
+            # Not a list comprehension with an `if`: in Python 3.13 a stop inside of one would leave the lock taken.
+            self.progress.below = list(filter(None, (self._detail(step, beat["progress"]), *self._stop(phase, name))))
 
     def _begin(self, name: str) -> None:
         plan = self.progress.plan
@@ -111,10 +114,11 @@ class GhidraScreen(Live):
         what = {"copy": "blocks", "check": "records", "records": verbose_export.NAMES.get(step["detail"], ""), "list": ""}.get(name, "functions")
         return f"{done:,} of {total:,} {what}".rstrip()
 
-    @staticmethod
-    def _detail(step: dict, progress) -> str:
+    def _detail(self, step: dict, progress) -> str:
         """What the step is at, for the line below it."""
         name, detail = step["name"], step["detail"]
+        if name == "script" and self.task == "run-script" and not self.args.no_analysis:
+            return "First SPT looks for functions that the analysis missed"
         if name == "analyze" and detail:
             # Ghidra decides on the way which of these follow, so nobody knows how far the whole analysis is.
             share = "" if step["percent"] is None else f", {step['percent']} % of this part"
@@ -137,7 +141,7 @@ class GhidraScreen(Live):
         if args.no_analysis or step not in ("import", "analyze"):
             return ["Ctrl+C loses this work"]
         end = f"After {verbose_export.span(limit)} ({'--analysis-timeout' if export else '--timeout'}) it goes on with what it has" if limit else "No time limit"
-        return [f"{end}. Ctrl+C loses this work"]
+        return [end, "Ctrl+C loses this work"]
 
     def missed(self, step: str) -> None:
         """This step failed, and the run goes on without what it makes."""
@@ -147,9 +151,10 @@ class GhidraScreen(Live):
             self.progress.text, self.progress.wrong, self.whole = "failed", True, "failed"
 
     def start(self, place: str = "") -> None:
-        super().start(place)
         # Ghidra's launches have a handler of their own. Between them a stop must give the terminal back too.
-        self.before = signal.signal(signal.SIGTERM, self._interrupt)
+        with held():
+            self.before = signal.signal(signal.SIGTERM, self._interrupt)
+            super().start(place)
 
     @staticmethod
     def _interrupt(*_: object) -> None:
@@ -158,9 +163,6 @@ class GhidraScreen(Live):
     def leave(self) -> None:
         super().leave()
         SCREEN.finish()
-        if self.before is not None:
-            signal.signal(signal.SIGTERM, self.before)
-            self.before = None
 
     # The end
 
@@ -175,6 +177,10 @@ class GhidraScreen(Live):
 
     def failed(self, error: dict) -> None:
         """The run ended without a result."""
+        with self._ended():
+            self._failed(error)
+
+    def _failed(self, error: dict) -> None:
         why = []
         if self.task == "run-script" and self.step:
             with contextlib.suppress(OSError):
@@ -198,7 +204,23 @@ class GhidraScreen(Live):
         if self.step:
             self._places(log=not stopped)
 
+    @contextlib.contextmanager
+    def _ended(self):
+        """The files are there and the exit code is known, so a stop from here on changes nothing."""
+        with held():
+            before = signal.signal(signal.SIGINT, signal.SIG_IGN)
+            signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        try:
+            yield
+        finally:
+            signal.signal(signal.SIGINT, before)
+            signal.signal(signal.SIGTERM, signal.SIG_DFL if self.before is None else self.before)
+
     def succeeded(self, result: dict) -> None:
+        with self._ended():
+            self._succeeded(result)
+
+    def _succeeded(self, result: dict) -> None:
         with self.lock:
             if self.progress.plan:
                 self._begin(self.progress.plan[-1])

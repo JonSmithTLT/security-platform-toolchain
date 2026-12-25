@@ -77,7 +77,7 @@ disk mount for a large binary.
 | `--function-timeout` | 2m | Time limit for one item, 1s to 1d. |
 | `--timeout` | 0 | [Time limit](#time-limits) for the export step of one run, 1m to 365d, or 0 for no limit. Import and analysis are not counted. |
 | `--checkpoint-every` | 100 | Items between checkpoints. |
-| `--heartbeat-interval` | 30s | Interval of `heartbeat.json` and the JSON progress lines. On a terminal it is 5 at most. |
+| `--heartbeat-interval` | 30s | Interval of `heartbeat.json` and the JSON progress lines. On a terminal it is 1 second, or at most 5 with `TERM=dumb`. |
 | `--part-mib` | 64 | Start a new part file after this size. |
 | `--analysis-timeout` | 0 | [Time limit](#time-limits) for Ghidra's analysis, 10s to 365d, or 0 for no limit. |
 | `--no-analysis` | off | Export without auto-analysis. |
@@ -427,7 +427,7 @@ with `TIME_LIMIT`. Run the same command with `--resume` to continue.
 
 Ghidra needs more memory for a larger program. Without `--heap-mb` it
 gets half of the memory that the container can use, at least 2048 MiB and
-at most 31744 MiB. The first line on a terminal says how much. Java takes
+at most 31744 MiB. The start of the screen in a terminal says how much. Java takes
 only what it needs. The decompiler runs outside Java, so leave it some of
 the machine's memory when you set `--heap-mb` yourself.
 
@@ -454,8 +454,9 @@ set `--heap-mb` for each.
 ## Heartbeat
 
 Every `--heartbeat-interval` the reader rewrites `heartbeat.json` and
-prints the same JSON line to stderr. On a terminal it rewrites the file at
-least every 5 seconds, and prints a readable line now and then. `phase` is `analysis` during import
+prints the same JSON line to stderr. On a terminal it rewrites the file every
+second and shows the steps instead of JSON. With `TERM=dumb` it is at least every 5 seconds,
+with a readable line now and then. `phase` is `analysis` during import
 and analysis, or `copy` during the copy from a server, then `export`, then `checking` while the reader checks
 every record, and finally `finished`, `stopped` or `failed`. During
 `export`, `progress` gives the items done and the totals per kind, and
@@ -476,7 +477,7 @@ to show what happens:
           "text": "analysis step Decompiler Switch Analysis (62%), 12,345 functions found so far"}}
 ```
 
-- `text` is the line that a person sees on a terminal. It can hold names
+- `text` says it in a line for a person. It can hold names
   from the program, with control characters escaped. A web page must still
   escape it.
 - `name` is `import`, `analyze`, `room` or `save` in `analysis`; `connect`, `copy`

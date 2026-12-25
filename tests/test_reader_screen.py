@@ -26,6 +26,7 @@ def made(tmp_path, monkeypatch, capsys):
     # Without the thread, only what a test asks for is drawn.
     monkeypatch.setattr(threading.Thread, "start", lambda _self: None)
     monkeypatch.setattr(threading.Thread, "join", lambda _self: None)
+    monkeypatch.setattr(result_screen.atexit, "register", lambda _function: None)
     (tmp_path / "raw").mkdir()
 
     def make(task="analyze", log="", **options):
@@ -58,7 +59,7 @@ def test_the_steps_of_an_export(made):
     # The count of one part would look like that of the whole analysis.
     assert shown.progress.text == "1,234 functions"
     assert shown.progress.below[0].startswith("Stack") and shown.progress.below[0].endswith(", 25 % of this part, for 1:10")
-    assert shown.progress.below[1] == "No time limit. Ctrl+C loses this work" and "\x1b" not in shown.progress.below[0]
+    assert shown.progress.below[1:] == ["No time limit", "Ctrl+C loses this work"] and "\x1b" not in shown.progress.below[0]
     shown.show(beat("analysis", "room", detail="3 GiB", text="the disk is too full"))
     assert (shown.progress.name, shown.progress.text) == ("Analyze the program", "waiting for room on the disk")
     assert shown.progress.below[0] == "The disk is too full"
@@ -91,7 +92,7 @@ def test_a_second_analysis_has_its_own_name(made):
 def test_time_limits_are_told(made):
     shown = made(timeout_seconds=7200)
     shown.show(beat("analysis", "analyze"))
-    assert shown.progress.below == [f"After {verbose_export.span(7200)} (--timeout) it goes on with what it has. Ctrl+C loses this work"]
+    assert shown.progress.below == [f"After {verbose_export.span(7200)} (--timeout) it goes on with what it has", "Ctrl+C loses this work"]
     shown = made("export-verbose", total_seconds=7200)
     shown.show(beat("export", "open"))
     assert shown.progress.below[1] == f"It stops by itself after {verbose_export.span(7200)} (--timeout)"
@@ -185,7 +186,12 @@ def test_only_a_terminal_that_can_draw_gets_it(monkeypatch):
 
 
 def test_only_what_ghidra_saves_is_a_step(made, tmp_path):
-    assert "Save the analysis" not in made().progress.plan
+    shown = made()
+    # Ghidra's script says "save" also when nothing is saved.
+    for step in ("analyze", "save", "script"):
+        shown.show(beat("analysis", step))
+    shown.close(True)
+    assert "Save the analysis" not in made.read()
     assert "Save the analysis" in made(project_dir=tmp_path).progress.plan
 
 
@@ -231,3 +237,44 @@ def test_wide_characters_fit(made, monkeypatch):
         monkeypatch.setattr(ui, "rich", lambda _stream=None: True)
         assert ui.cut(text, room) == wanted and ui.cells(wanted) <= room
     assert result_screen.fit("分析", 6, 1) == "分析  "
+
+
+@pytest.mark.parametrize("number", [signal.SIGINT, signal.SIGTERM])
+def test_a_stop_while_the_screen_starts_or_after_the_run(made, monkeypatch, number):
+    """At the start the command knows its screen already, and after the run the result is shown whole."""
+    before = signal.getsignal(signal.SIGTERM), signal.getsignal(signal.SIGINT)
+    heading, band = ui.heading, screen.band
+
+    def stopped(real):
+        def draw(*args, **more):
+            os.kill(os.getpid(), number)
+            real(*args, **more)
+        return draw
+    args = made().args
+    made.read()
+    monkeypatch.setattr(verbose_export, "SCREEN", None)
+    monkeypatch.setattr(sys.stderr, "isatty", lambda: True)
+    monkeypatch.setattr(screen, "wanted", lambda: True)
+    monkeypatch.setattr(ui, "heading", stopped(heading))
+    with pytest.raises(KeyboardInterrupt):
+        verbose_export.screen(args)
+    verbose_export.SCREEN.failed({"code": "STOPPED", "message": "stopped by a signal"})
+    assert "GHIDRA ANALYSIS" in made.read()
+    monkeypatch.setattr(ui, "heading", heading)
+    monkeypatch.setattr(screen, "band", stopped(band))
+    made().succeeded(program())
+    shown = made.read()
+    assert "ANALYZED 12 functions" in shown and "Results" in shown
+    signal.signal(signal.SIGTERM, before[0])
+    assert signal.getsignal(signal.SIGINT) is before[1]
+
+
+def test_a_number_is_whole_or_not_there(made, monkeypatch):
+    monkeypatch.setenv("COLUMNS", "40")
+    monkeypatch.setattr(result_screen, "width", lambda: 39)
+    for text, wanted in (("4,015 records", " 4,015 "), ("1,234,567 records", None), ("waiting for room", "wai")):
+        progress = result_screen.Progress()
+        progress.begin("Write")
+        progress.text = text
+        line = progress.line("spin", "accent")
+        assert wanted in line if wanted else not re.search(r"1,2", line)
