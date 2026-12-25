@@ -418,8 +418,8 @@ steps = s.Steps()
 for line in ("error\\tthe folder is empty", "step\\tCheck the data"): steps.tell(line)
 steps.end(False)"""
     run = subprocess.run([sys.executable, "-c", steps, *(str(ROOT / folder) for folder in ("images/scanners", "common", "commands"))],
-                         capture_output=True, text=True, check=True, env=os.environ | {"PYTHONIOENCODING": "utf-8"})
-    assert "+ Check the data" in run.stderr
+                         capture_output=True, text=True, check=True, env=os.environ | {"PYTHONIOENCODING": "utf-8", "TERM": "xterm"})
+    assert "✓ Check the data" in run.stderr
 
 
 def test_what_grype_says_of_itself_comes_before_its_log(screen):
