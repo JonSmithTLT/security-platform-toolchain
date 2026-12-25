@@ -19,7 +19,7 @@ for folder in ("common", "commands"):
 import terminal_ui as ui  # noqa: E402
 from result_screen import SCREEN, Live, band, cut, fact, held, host_path, many, note, out, paint, sign, title, took, width  # noqa: E402
 
-from . import local_batch, verbose_export  # noqa: E402
+from . import gaps, local_batch, verbose_export  # noqa: E402
 
 NAMES = {"analyze": "Ghidra Analysis", "run-script": "Ghidra Script", "export-verbose": "Ghidra Export"}
 # The lines of a person for the steps of a heartbeat. "close" and "room" belong to the step before them.
@@ -46,15 +46,28 @@ class GhidraScreen(Live):
 
     def __init__(self, args):
         self.args, self.task = args, args.task
+        # With --fill-gaps the export itself says what was read, and how.
+        self.fills, kept = getattr(args, "fill_gaps", False), {}
+        if self.fills:
+            kept = _manifest(args.output)
+        self.gaps = len(gaps.listed(kept)) if kept else 0
+        self.analyzed = kept["identity"]["analysis"] != "disabled" if kept else not args.no_analysis
         server = self.task == "export-verbose" and args.path
-        self.what = verbose_export.shown(args.path or "" if server else args.file.name if args.file else "the program")
+        self.what = verbose_export.shown(kept["program"]["file_name"] if kept else args.path or "" if server else args.file.name if args.file
+                                         else "the program")
         about = f"{self.what}, revision {args.revision}, from the Ghidra Server" if server else self.what
+        if self.fills:
+            about = f"{self.what}, only what is missing"
         super().__init__(NAMES[self.task], f"{about}  {sign('dot')}  up to {args.heap_mb or local_batch.default_heap_mb():,} MiB of memory")
         steps = ["connect", "copy"] if server else ["import", *(() if args.no_analysis else ("analyze", "script", "save"))]
+        if self.fills:
+            steps = []
         if self.task == "export-verbose":
             # The export looks for these functions itself.
             steps = [step for step in steps if step != "script"] + list(EXPORT)
-            kinds = args.kinds.split(",")
+            kinds = [kind.strip() for kind in args.kinds.split(",")]
+            if kept:  # The records have the singular.
+                kinds = [f"{kind}s" for kind in kept["identity"]["kinds"]]
             if "all" not in kinds and not {"functions", "globals"} <= set(kinds):
                 steps = [step for step in steps if not step.endswith("_access")]
         self.names = dict(STEPS)
@@ -66,7 +79,7 @@ class GhidraScreen(Live):
             self.names["script"] = f"Run {verbose_export.shown(args.post_script)}"
             # The script ends before Ghidra saves a project, and without one nothing is saved.
             steps = [step for step in steps if step not in ("script", "save")] + ["script"]
-        if args.no_analysis:
+        if not self.analyzed:
             self.names["open"] = "Open the program"
         self.step, self.functions, self.whole = "", None, ""
         self.progress.plan = list(dict.fromkeys(self.names[step] for step in steps))
@@ -76,6 +89,10 @@ class GhidraScreen(Live):
         """What else to know about the run, before its first step."""
         for line in textwrap.wrap(text, width() - 3):
             out(f"  {paint(cut(line, width() - 3), 'dim')}")
+
+    def fill(self, what: str) -> None:
+        """What a run with --fill-gaps exports."""
+        self.add(f"Exports {what}")
 
     def show(self, beat: dict) -> None:
         phase, step = beat["phase"], beat["step"]
@@ -91,7 +108,8 @@ class GhidraScreen(Live):
             self.functions = step["functions_found"] or self.functions
             self.progress.text = self._text(step)
             if name == "records" and isinstance(beat["progress"], dict):
-                self.whole = many(sum(beat["progress"]["totals"].values()), "record")
+                # With --fill-gaps a time limit can end the step early, and the run goes on with what it has.
+                self.whole = "" if self.fills else many(sum(beat["progress"]["totals"].values()), "record")
             elif step["total"] and name in ("copy", "check"):
                 self.whole = f"{step['total']:,} {'blocks' if name == 'copy' else 'records'}"
             # Not a list comprehension with an `if`: in Python 3.13 a stop inside of one would leave the lock taken.
@@ -101,7 +119,7 @@ class GhidraScreen(Live):
         plan = self.progress.plan
         # What came between was over before the next look. A run that goes on with --resume starts further down.
         between = plan[:plan.index(name)] if self.step and name in plan else []
-        if self.task == "export-verbose" and self.step == STEPS["open"] and not self.args.no_analysis \
+        if self.task == "export-verbose" and self.step == STEPS["open"] and self.analyzed \
                 and not verbose_export._functions_added(self.args.output):
             self.whole, self.progress.wrong = "failed", True
         for self.step in [*between, name]:
@@ -139,7 +157,7 @@ class GhidraScreen(Live):
         args, export = self.args, self.task == "export-verbose"
         if phase in ("export", "checking"):
             limit = args.total_seconds if phase == "export" else 0
-            return ["Ctrl+C is safe now: the same command with --resume goes on from here",
+            return [f"Ctrl+C is safe now: the same command{'' if self.fills else ' with --resume'} goes on from here",
                     f"It stops by itself after {verbose_export.span(limit)} (--timeout)" if limit else ""]
         limit = args.analysis_seconds if export else args.timeout_seconds
         if phase == "copy":
@@ -194,7 +212,13 @@ class GhidraScreen(Live):
         stopped = error["code"] in ("STOPPED", "TIME_LIMIT") or "interrupted" in error["message"]
         self.progress.stopped = stopped
         self.leave()
-        band("warn" if stopped else "bad", ("TIME LIMIT REACHED" if error["code"] == "TIME_LIMIT" else "STOPPED") if stopped else FAILED[self.task],
+        if error["code"] == "ALREADY_COMPLETE":
+            band("good", "NO GAPS TO FILL" if self.fills else "ALREADY COMPLETE")
+            text = verbose_export.shown_text(error["message"])
+            note("dim", "Every item of this export has its record, so there was nothing to do." if self.fills else f"{text[:1].upper()}{text[1:]}.")
+            out()
+            return
+        band("warn" if stopped else "bad", ("TIME LIMIT REACHED" if error["code"] == "TIME_LIMIT" else "STOPPED") if stopped else "GAPS NOT FILLED" if self.fills else FAILED[self.task],
              error["code"] if error["code"] not in ("STOPPED", "TIME_LIMIT", "batch_failed") else "")
         text = verbose_export.shown_text(error["message"])
         note("warn" if stopped else "bad", text[:1].upper() + text[1:] + ("" if text.endswith(".") else "."))
@@ -227,6 +251,22 @@ class GhidraScreen(Live):
         except (OSError, ValueError, KeyError, IndexError, TypeError, AttributeError) as error:
             out(f"This screen could not show the result ({type(error).__name__}). The files have all of it.")
         self._places(log=False)
+        if result.get("fill_gaps"):
+            self._refill(result)
+
+    @staticmethod
+    def _refill(result: dict) -> None:
+        """The command that exports only what is missing. Its lines start at the edge and stay whole, so that it can be copied."""
+        lines, advice = gaps.command(Path(result["output"]), result["fill_gaps"])
+        title("Fill the gaps")
+        note("dim", "This tries only what is missing again, with higher limits, and puts it into this export. The analysis is not repeated.")
+        out()
+        for line in lines:
+            out(paint(verbose_export.escape(line), "accent"))
+        out()
+        note("dim", advice)
+        note("dim", "For this the analyzed program stays in project/. Delete that folder if you don't want it.")
+        out()
 
     def _batch(self, result: dict) -> None:
         program = result["program"]
@@ -253,10 +293,17 @@ class GhidraScreen(Live):
     def _export(self, result: dict) -> None:
         manifest = json.loads((Path(result["output"]) / "manifest.json").read_bytes())
         counts, names = result["counts"], verbose_export.NAMES
-        lacks = result["timeouts"] + result["errors"] + len(manifest["derived_errors"])
+        lacks = result["timeouts"] + result["errors"] + result["decompile_errors"] + len(manifest["derived_errors"])
+        again = manifest["runs"][-1].get("gaps") if self.fills else None
         total = sum(count["total"] for count in counts.values())
         good = not lacks and not result["analysis_timed_out"]
-        band("good" if good else "warn", "EXPORTED" if good else "EXPORTED, WITH GAPS", many(total, "record"))
+        if again:
+            # Not again["filled"]: that also counts a function that has everything but its C now, which is still a gap.
+            before, left = self.gaps or again["items"], len(gaps.listed(manifest))
+            text = "GAPS FILLED" if good else f"{max(0, before - left):,} OF {many(before, 'GAP', 'GAPS')} FILLED"
+        else:
+            text = "EXPORTED" if good else "EXPORTED, WITH GAPS"
+        band("good" if good else "warn", text, many(total, "record"))
         rows = [(names[kind], count["total"], count["timed_out"] + count["error"])
                 for kind in reversed(verbose_export.ORDER) if (count := counts.get(kind))]
         rows += [(names[part["kind"]], part["records"], 0) for part in manifest["derived"]]
@@ -270,11 +317,15 @@ class GhidraScreen(Live):
             out(f"  {name:<{first}}{count:>11,}  {paint(f'{share:<{room}}', 'accent')}"
                 + (paint(f"  {missing:,} without a result", "warn") if missing else ""))
         out()
-        for key, text in (("timeouts", "took too long"), ("errors", "failed")):
+        for key, text in (("timeouts", "ran out of time"), ("errors", "failed")):
             if items := manifest[key]:
                 fact("Missing", f"{many(len(items), 'record')} {text}: " + ", ".join(verbose_export.shown(item["name"] or item["id"]) for item in items[:5])
-                     + (f" and {len(items) - 5:,} more" if len(items) > 5 else "") + "."
-                     + (" For more time, start a new export with a higher --function-timeout." if key == "timeouts" else ""))
+                     + (f" and {len(items) - 5:,} more" if len(items) > 5 else "") + ".")
+        if again and before > again["items"]:
+            fact("Note", f"{many(before - again['items'], 'item was', 'items were')} not tried, because the run came to its --timeout first.")
+        if again and again["filled"] < again["items"]:
+            late = [f"{again[key]:,} ran out of {what}" for key, what in (("timed_out", "time"), ("out_of_memory", "memory")) if again[key]]
+            fact("Note", f"Of {many(again['items'], 'item')} that this run tried, {again['filled']:,} came out better" + (f". {' and '.join(late)}" if late else "") + ".")
         if result["decompile_errors"]:
             fact("Note", f"{many(result['decompile_errors'], 'function has', 'functions have')} no decompiled C. Their instructions are in the export.")
         if result["analysis_timed_out"]:
@@ -282,10 +333,21 @@ class GhidraScreen(Live):
             why = "because Java had almost no memory left" if memory else f"after {verbose_export.span(manifest['identity']['analysis_seconds'])}"
             fact("Note", f"Ghidra's analysis was cut {why}, so functions and types can be missing. "
                          f"For all of it, start a new export with a higher {'--heap-mb' if memory else '--analysis-timeout'}.")
+        if not result["fill_gaps"] and (Path(result["output"]) / verbose_export.PROJECT).exists():
+            fact("Note", "Another try would not help: what is missing failed again with raised limits, or has had the most time and memory "
+                         "there is. The analyzed program is still in project/. Delete that folder if you don't need it.")
         for item in manifest["derived_errors"]:
             fact("Missing", f"{names.get(item['kind'], 'the functions that Ghidra leaves out')}, because that step failed.")
         fact("Files", "manifest.json has these numbers and the checksums. The records are JSON lines, in the folder records.")
         fact("Next", "Agents can ask about it through the search server, which reads ~/spt-exports.")
+
+
+def _manifest(output: Path) -> dict:
+    """The manifest of a finished export, or {} where it cannot be read: then the run itself says why."""
+    for path in (output / "manifest.json", output / gaps.FOLDER / "manifest.json"):  # there while a stopped run moved the files
+        with contextlib.suppress(verbose_export.ExportError, OSError):
+            return gaps._read(path)
+    return {}
 
 
 def bar() -> str:
