@@ -10,6 +10,8 @@ from pathlib import Path
 
 import pytest
 
+from scripts import testing_pack
+
 
 ROOT = Path(__file__).resolve().parents[1]
 RECIPE = ROOT / "images/search/Dockerfile"
@@ -69,3 +71,27 @@ def test_a_wheel_folder_that_was_named_wrong_is_not_filled(tmp_path):
     done = subprocess.run(["make", "-s", "-o", "tools-base", "search", f"SEARCH_WHEELS={tmp_path / 'typo'}",
                            "DOCKER_BUILD=false"], cwd=ROOT, capture_output=True, text=True, timeout=30)
     assert done.returncode != 0 and "There is no folder" in done.stderr and not list(tmp_path.iterdir())
+
+
+def test_a_new_list_of_wheels_gets_a_folder_of_its_own(tmp_path, monkeypatch):
+    if not shutil.which("make"):
+        pytest.skip("needs make")
+    monkeypatch.setattr(testing_pack, "ROOT", tmp_path)
+    shutil.copy(ROOT / "Makefile", tmp_path)
+    (tmp_path / "requirements").mkdir()
+    # In place of the download.
+    fetch = tmp_path / "bin/python3.12"
+    fetch.parent.mkdir()
+    fetch.write_text('#!/bin/sh\necho fetched\nfor folder; do :; done\nmkdir -p "$folder/core-python"\n')
+    fetch.chmod(0o755)
+
+    def build(ledger):
+        (tmp_path / "requirements/py312-wheels.sha256").write_text(ledger)
+        done = subprocess.run(["make", "-s", "-o", "tools-base", "search", "DOCKER_BUILD=echo"], cwd=tmp_path, check=True,
+                              env={"PATH": f"{fetch.parent}:{os.environ['PATH']}"}, capture_output=True, text=True,
+                              timeout=30)
+        assert testing_pack.search_wheels().is_dir()
+        assert f"wheels={testing_pack.search_wheels().relative_to(tmp_path)} " in done.stdout
+        return "fetched" in done.stdout
+
+    assert [build("old"), build("old"), build("new"), build("new"), build("old")] == [True, False, True, False, False]
