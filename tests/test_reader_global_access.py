@@ -571,6 +571,8 @@ KERNEL = 0xffffffff81003000
     ({"offset": KERNEL + 8 - (1 << 64), "anchor": 8}, {"offset": KERNEL + 8, "anchor": 8}),
     ({"offset": 0x403000, "anchor": -8}, {"offset": 0x403000, "anchor": -8}),
     ({"offset": 0, "next": {"at": -8, "links": [[-8, 0]]}}, {"offset": 0, "next": {"at": -8, "links": [[-8, 0]]}}),
+    # An index that starts 4000 structs of 24 bytes before the list.
+    ({"offset": KERNEL - 0x17708 - (1 << 64), "anchor": KERNEL - (1 << 64)}, {"offset": KERNEL - 0x17708, "anchor": KERNEL}),
     # The start of a list can lie just before the first block.
     ({"offset": KERNEL - 0x3010 - (1 << 64)}, {"offset": KERNEL - 0x3010}),
 ])
@@ -579,6 +581,13 @@ def test_which_numbers_of_a_kernel_are_addresses(given, wanted):
     item = {"base": {"kind": "global"}, **given}
     global_access._unsigned([item], *global_access.Join(blocks=blocks).high)
     assert item == {"base": {"kind": "global"}, **wanted}
+
+
+def test_a_block_at_the_very_top_leaves_low_addresses_alone():
+    blocks = [{"start": "ffffffffffff0000", "end": "ffffffffffffffff", "execute": False, "loaded": True}]
+    item = {"base": {"kind": "global"}, "offset": 0x1008, "anchor": 0x1000}
+    global_access._unsigned([item], *global_access.Join(blocks=blocks).high)
+    assert (item["offset"], item["anchor"]) == (0x1008, 0x1000)
 
 
 def test_a_program_in_the_lower_half_has_no_signed_addresses():
