@@ -367,6 +367,22 @@ def test_a_trace_that_takes_long_goes_on_and_the_next_call_gets_it(tracer, monke
     assert tracer(TRACE)["status"] == "ok" and child.wait(5) == -signal.SIGKILL
 
 
+def test_a_trace_that_stops_reading_for_now_says_where_it_is(projects, monkeypatch):
+    # Here the process answers in time, because its own time for one call is up.
+    script = ("import json, sys\nsys.stdin.readline()\nprint(json.dumps({'step': ['Reading the C code', 1200, 4000]}))\n"
+              "print(json.dumps({'status': 'error', 'result': None, 'error': {'code': 'TRACE_NOT_READY', 'message': 'x'}}), flush=True)\n"
+              "sys.stdin.readline()\n")
+    tracer = source_http.Tracer(projects[0])
+    monkeypatch.setattr(tracer, "_command", [sys.executable, "-c", script])
+    try:
+        reply = tracer(TRACE)
+        Draft7Validator(source_http.source_mcp.TRACE_OUTPUT).validate(reply)
+        assert reply["error"] == {"code": "TRACE_NOT_READY", "message": source_http.source_trace.MESSAGES["TRACE_NOT_READY"]
+                                  + " It is at: Reading the C code: 1,200 of 4,000 (30%)."}
+    finally:
+        tracer.close()
+
+
 def test_a_long_trace_says_where_it_is_also_when_nobody_waits(projects, monkeypatch):
     state = source_http.server_state.State("spt-source", "1")
     tracer = source_http.Tracer(projects[0], state)

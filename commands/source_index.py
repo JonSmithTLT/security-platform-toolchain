@@ -11,7 +11,7 @@ import re
 import shlex
 from collections import Counter
 
-from commands import source_c
+from commands import server_state, source_c
 from commands.source_c import CLEARS, COPIES, PARSERS, READERS, WRITERS
 
 
@@ -149,7 +149,8 @@ class Index:
 
     def _work(self):
         self.sources, self.unread = {}, []
-        for path, text in self.texts.items():
+        for number, (path, text) in enumerate(self.texts.items(), 1):
+            server_state.step("Splitting the files into words", number, len(self.texts))
             if path.endswith(C_FILES + TEXTUAL):
                 try:
                     self.sources[path] = source_c.Source(path, text)
@@ -157,6 +158,7 @@ class Index:
                     self.sources[path] = source_c.Source(path, "")
                     self.unread.append(path)
                 yield
+        server_state.step("Matching includes and macros")
         self.includes = source_c.Includes(set(self.sources))
         self.missing, self.system = {}, set()
         self.headers = set()    # names of headers from outside the project
@@ -165,7 +167,8 @@ class Index:
         self._macros()
         typedefs = {name for source in self.sources.values() for name in source.typedefs}
         self.facts = {}
-        for path, source in self.sources.items():
+        for number, (path, source) in enumerate(self.sources.items(), 1):
+            server_state.step("Reading the C code", number, len(self.sources))
             if path.endswith(C_FILES):
                 try:
                     self.facts[path] = source_c.read(source, self._macro_lookup(path), self._resolver, typedefs,
@@ -177,6 +180,7 @@ class Index:
                 if self.facts[path].over and path not in self.unread:
                     self.unread.append(path)
                 yield
+        server_state.step("Matching functions and calls")
         self._names()
         self._instances()
         yield
@@ -1547,7 +1551,8 @@ class Index:
         # (name, whether it is a field) -> {(path, line): {reading of the function: every use explained}}
         self.seen = {}
         self.missed = {}        # field name -> {(path, first line): last line} of uses of an unknown object
-        for function in self.everything():
+        for number, function in enumerate(self.everything(), 1):
+            server_state.step("Matching struct fields, function by function", number)
             self.counted = Counter()
             for access in function.accesses:
                 self._row(function, access)
@@ -1878,6 +1883,7 @@ class Index:
 
     def _mentions(self):
         """Prepare what `unexplained` needs, and find mentions of functions that are not understood."""
+        server_state.step("Looking for uses that are not explained")
         self.order = sorted(self.rows)
         self.keepers, self.reached = {}, {}
         self.nested = None      # filled when it is first needed

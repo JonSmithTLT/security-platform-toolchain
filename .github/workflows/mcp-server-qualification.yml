@@ -15,6 +15,7 @@ on:
       - commands/mcp_http.py
       - commands/program_search.py
       - commands/search_*.py
+      - commands/server_state.py
       - commands/source_c.py
       - commands/source_git.py
       - commands/source_http.py

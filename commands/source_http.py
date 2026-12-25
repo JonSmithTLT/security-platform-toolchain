@@ -226,6 +226,8 @@ class Tracer:
                         if self._work is not None:
                             self._work.at(*reply["step"])
                         continue
+                    if (reply["error"] or {}).get("code") == "TRACE_NOT_READY":
+                        reply = self._not_ready()
                     self._reply = reply
                     self._end()
                     self._changed.notify_all()
