@@ -118,6 +118,20 @@ def test_the_ghidra_login_is_stored_once_and_asked_for_only_in_a_terminal(home, 
     assert setup.ghidra_storage(chosen) == "spt-ghidra-1234"
 
 
+def test_a_readable_password_is_not_forgotten_when_a_setup_stops(home, tmp_path):
+    assert setup.old_login(home) is None
+    setup.old_login(home, tmp_path / "old", True)
+    assert setup.old_login(home) == (tmp_path / "old", True)
+    assert stat.S_IMODE((home / "old-login.json").stat().st_mode) == 0o600
+    # From the settings of a version that used the folder itself.
+    (home / "old-login.json").unlink()
+    (home / ".env").write_text("SPT_GHIDRA_SETTINGS='/ghidra'\n")
+    assert setup.old_login(home) == (Path("/ghidra"), False)
+    (home / "old-login.json").unlink()
+    (home / ".env").write_text(f"SPT_GHIDRA_SETTINGS='{home}'\n")
+    assert setup.old_login(home) is None
+
+
 def test_two_people_on_one_machine_get_their_own_servers(home, tmp_path):
     names = set()
     for folder in (home, tmp_path / "other"):

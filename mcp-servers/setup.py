@@ -87,6 +87,28 @@ def ghidra_storage(args):
     return volume
 
 
+def old_login(home, folder=None, checked=False):
+    """Remember the folder that a login was taken from until its readable password is dealt with, or return it.
+
+    A setup can stop in between, and the next one takes the stored login and is not told of the folder."""
+    note = home / "old-login.json"
+    if folder:
+        home.mkdir(mode=0o700, parents=True, exist_ok=True)
+        write(note, json.dumps({"folder": str(folder), "checked": checked}) + "\n")
+    try:
+        found = json.loads(note.read_text(encoding="utf-8"))
+        return Path(found["folder"]), found["checked"]
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    try:
+        before = re.search(r"^SPT_GHIDRA_SETTINGS='(.+)'$", (home / ".env").read_text(encoding="utf-8"), re.MULTILINE)
+    except OSError:
+        return None
+    if before and Path(before[1]) != home:
+        return old_login(home, before[1])
+    return None
+
+
 def own_folder(value, name):
     """The folder for exports or documents. The default one is made when it is missing, a mistyped one is not."""
     folder = Path(value or Path.home() / f"spt-{name}").expanduser().resolve()
@@ -377,18 +399,24 @@ def main(argv=None):
         if not shutil.which("docker"):
             raise Failure("Docker is not installed, or not on your PATH.")
         projects_folder(args.projects)
-        folder = args.ghidra
+        folder, args.checked = args.ghidra, None
         args.ghidra = ghidra_storage(args) if args.ghidra else None
+        if args.ghidra and args.checked is not None:
+            old_login(home, Path(folder).expanduser().resolve(), args.checked)
+        plain = old_login(home) if args.ghidra else None
         if args.ghidra:
             urls["spt-ghidra"] = f"http://127.0.0.1:{args.ghidra_port}/mcp"
         configure(home, args)
         start(home, {"--image": args.image} | ({"--ghidra-image": args.ghidra_image} if args.ghidra else {}), bool(args.ghidra))
-        if isinstance(folder, str):
-            # Only now, when no server reads the folder any more.
-            ghidra_login.offer_to_delete(Path(folder).expanduser().resolve(), args.checked)
         print("Running, and started again by Docker when needed:")
         for name, url in urls.items():
             print(f"  {name}  {url}")
+        if plain:
+            # Only now, when no server reads the folder any more.
+            if (plain[0] / "password").is_file():
+                ghidra_login.offer_to_delete(*plain)
+            if plain[1] or not (plain[0] / "password").is_file():
+                (home / "old-login.json").unlink(missing_ok=True)
         if args.no_clients:
             print(f"Clients were not changed. They send the header in {home / 'headers.json'}.")
             return 0

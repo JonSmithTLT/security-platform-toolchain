@@ -90,7 +90,7 @@ it. Then run the setup again. These options of `ghidra_login.py` help:
 
 | Option | What it does |
 |---|---|
-| `--from FOLDER` | Takes `server.json`, `password` and `ca.crt` from a folder, checks them, and offers to delete the readable `password` |
+| `--from FOLDER` | Takes `server.json`, `password` and `ca.crt` from a folder, checks them, and offers to delete the readable `password`. When the server cannot be reached, it stores them without a check, but never in place of a login that SPT has |
 | `--name NAME` | Stores a further login. Use the name in `-v NAME:/run/spt:ro` |
 | `--network NAME` | Signs in from this Docker network, for a server that only it reaches |
 | `--remove` | Deletes the stored login |

@@ -117,13 +117,16 @@ def trials(volume):
 
 @contextlib.contextmanager
 def alone(volume):
-    """Let one setup at a time work on a login. The kernel frees this name when the program ends, however it ends."""
-    if sys.platform != "linux":
+    """Let one setup at a time work on a login. The kernel frees the lock when the program ends, however it ends."""
+    if os.name != "posix":
         yield
         return
-    with socket.socket(socket.AF_UNIX) as lock:
+    import fcntl
+    place = Path.home() / ".cache/spt"
+    place.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with (place / f"{volume}.lock").open("w", encoding="utf-8") as lock:
         try:
-            lock.bind(f"\0spt-ghidra-login-{volume}")
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError:
             raise Failure("Another setup of this login is running. Finish or stop it first.") from None
         yield
@@ -184,7 +187,7 @@ def sign_in(image, volume, user, network):
 def check_and_keep(image, volume, login, user, network, unchecked):
     """Sign in with a login that is stored on the side. Only one that works replaces the one of before.
 
-    Return the repositories, or None when the server cannot be reached and unchecked() says to keep the login anyway."""
+    Return the repositories, or None when the server cannot be reached and unchecked() says to store the login anyway."""
     with alone(volume):
         return _check_and_keep(image, volume, login, user, network, unchecked)
 
@@ -199,12 +202,12 @@ def _check_and_keep(image, volume, login, user, network, unchecked):
     except Refused as exc:
         if exc.code not in UNREACHABLE:
             raise
-        print(exc)
-        if not unchecked():
-            raise Failure("The login was not stored.") from None
+        if not unchecked(exc):
+            raise
         found = None
     finally:
-        docker("volume", "rm", trial)
+        # Also when a signal stopped this while a container still has the trial.
+        clean(volume)
     keep(image, volume, login)
     return found
 
@@ -293,8 +296,8 @@ def ask_until_it_works(image, volume, user, network="bridge"):
             login = ask(old)
             if login is None:
                 return False
-            found = check_and_keep(image, volume, login, user, network, lambda: input(
-                "Keep the login without a check? [y/N]: ").strip().lower() == "y")
+            found = check_and_keep(image, volume, login, user, network, lambda exc: input(
+                f"{exc}\nStore the login without a check? [y/N]: ").strip().lower() == "y")
         except Failure as exc:
             print(f"\n{exc}")
             # Never by itself: a server can lock an account after some wrong passwords.
@@ -318,9 +321,16 @@ def report(found):
 
 
 def take_over(folder, image, volume, user, network="bridge"):
-    """Store the login of a folder. Return whether it was checked: then the readable password can go."""
+    """Store the login of a folder. Return whether it was checked: then the readable password can go. Return None when the
+    server cannot be reached and SPT has a login already: that one can be newer, so it stays."""
     login = from_folder(folder)
-    found = check_and_keep(image, volume, login, user, network, lambda: True)
+    try:
+        found = check_and_keep(image, volume, login, user, network, lambda exc: not stored(volume))
+    except Refused as exc:
+        if exc.code not in UNREACHABLE:
+            raise
+        print(f"{exc}\nSPT keeps the login that it has. The one in {folder} was not checked and not used.")
+        return None
     report(found)
     restart(volume)
     return found is not None
@@ -345,8 +355,11 @@ def offer_to_delete(folder, checked):
     if exposed:
         print("Its permissions let other users of this machine in, so change the password on the server too.")
     if checked and sys.stdin.isatty() and input(f"Delete {path} now? [Y/n]: ").strip().lower() != "n":
-        path.unlink()
-        print("Deleted. Backups can still have it.")
+        try:
+            path.unlink()
+            print("Deleted. Backups can still have it.")
+        except OSError as exc:
+            print(f"It could not be deleted ({exc.strerror}). Delete it yourself: rm {shlex.quote(str(path))}")
     else:
         print(f"Delete it when nothing else uses it: rm {shlex.quote(str(path))}")
 
@@ -397,7 +410,10 @@ def main(argv=None):
             raise Failure(f"There is no image {args.image} here. Build it or load it, or name yours with --image.")
         if args.folder:
             folder = args.folder.expanduser().resolve()
-            offer_to_delete(folder, take_over(folder, args.image, args.name, owner(), args.network))
+            checked = take_over(folder, args.image, args.name, owner(), args.network)
+            if checked is None:
+                return 1
+            offer_to_delete(folder, checked)
         elif not sys.stdin.isatty():
             raise Failure("Run this in a terminal, because it asks for the password. Without one, use --from.")
         elif not ask_until_it_works(args.image, args.name, owner(), args.network):

@@ -51,7 +51,7 @@ def test_the_password_goes_only_through_standard_input(monkeypatch):
 @pytest.mark.parametrize("code, keep, kept", [(None, False, True), ("LOGIN_REFUSED", True, False),
                                               ("CERTIFICATE_NOT_TRUSTED", True, False), ("CONNECTION_FAILED", False, False),
                                               ("CONNECTION_FAILED", True, True)])
-def test_only_a_login_that_works_replaces_the_stored_one(monkeypatch, code, keep, kept):
+def test_only_a_login_that_works_replaces_the_stored_one(monkeypatch, tmp_path, code, keep, kept):
     places, removed = [], []
 
     def sign_in(*_):
@@ -61,15 +61,16 @@ def test_only_a_login_that_works_replaces_the_stored_one(monkeypatch, code, keep
 
     monkeypatch.setattr(login, "keep", lambda image, volume, data, *_: places.append(volume))
     monkeypatch.setattr(login, "sign_in", sign_in)
-    monkeypatch.setattr(login, "clean", lambda volume: None)
-    monkeypatch.setattr(login, "docker", lambda *arguments, **_: removed.append(arguments))
+    monkeypatch.setattr(login, "clean", removed.append)
+    monkeypatch.setattr(login.Path, "home", lambda: tmp_path)
     try:
-        found = login.check_and_keep("image", "volume", {}, 1, "bridge", lambda: keep)
+        found = login.check_and_keep("image", "volume", {}, 1, "bridge", lambda exc: keep)
         assert found == (None if code else ["Weather"])
     except login.Failure:
         assert not kept
     assert ("volume" in places) == kept
-    assert removed == [("volume", "rm", places[0])] and places[0].startswith("volume-new-")
+    # Before the trial and after it.
+    assert removed == ["volume", "volume"] and places[0].startswith("volume-new-")
 
 
 def test_a_login_from_the_questions(answers, tmp_path, monkeypatch):
@@ -150,3 +151,16 @@ def test_a_folder_with_links_or_without_a_password_is_refused(folder):
     (folder / "password").symlink_to("real")
     with pytest.raises(login.Failure, match="must be a file"):
         login.from_folder(folder)
+
+
+@pytest.mark.parametrize("before", [False, True])
+def test_an_old_folder_never_replaces_a_stored_login_without_a_check(folder, monkeypatch, capsys, before):
+    def check(image, volume, data, user, network, unchecked):
+        if not unchecked(login.Refused("CONNECTION_FAILED")):
+            raise login.Refused("CONNECTION_FAILED")
+
+    monkeypatch.setattr(login, "check_and_keep", check)
+    monkeypatch.setattr(login, "stored", lambda volume: before)
+    monkeypatch.setattr(login, "docker", lambda *command, **_: subprocess.CompletedProcess(command, 0, "", ""))
+    assert login.take_over(folder, "image", "volume", 1) is (None if before else False)
+    assert ("keeps the login that it has" in capsys.readouterr().out) == before
