@@ -59,7 +59,8 @@ class GhidraScreen(Live):
         self.names = dict(STEPS)
         if self.task == "run-script":
             self.names["script"] = f"Run {verbose_export.shown(args.post_script)}"
-            steps = [step for step in steps if step != "script"] + ["script"]
+            # The script ends before Ghidra saves a project, and without one nothing is saved.
+            steps = [step for step in steps if step not in ("script", "save")] + ["script"]
         if args.no_analysis:
             self.names["open"] = "Open the program"
         self.step, self.functions, self.whole = "", None, ""
@@ -212,7 +213,7 @@ class GhidraScreen(Live):
         rows += [(names[part["kind"]], part["records"], 0) for part in manifest["derived"]]
         most = max((count for _, count, _ in rows), default=0) or 1
         first = max(len(name) for name, _, _ in rows) + 2
-        room = max(min(40, width() - first - 36), 0)
+        room = max(min(40, width() - first - 40), 0)
         block = "█" if ui.rich(sys.stderr) else "#"
         for name, count, missing in rows:
             name = name[:1].upper() + name[1:]
