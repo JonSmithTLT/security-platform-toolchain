@@ -417,6 +417,13 @@ def test_a_later_setup_of_the_servers_keeps_the_ports_and_the_ghidra_server(mach
     command = " ".join(seen[0])
     assert f"--projects {tmp_path}/code" in command and "--source-port 9001" in command and "--ghidra /ghidra" in command
     assert "--ghidra-image mine/reader:1" in command
+    # The login of a newer setup is not in a folder.
+    first_run.start_servers(servers | {"ghidra": True})
+    assert " --ghidra --ghidra-image mine/reader:1" in " ".join(seen[1])
+    settings = first_run.SERVERS / ".env"
+    settings.write_text(settings.read_text().replace("SPT_GHIDRA_SETTINGS='/ghidra'", "SPT_GHIDRA_LOGIN='spt-ghidra-1'"))
+    assert first_run.choose_servers(first_run.argparse.Namespace(jobs=["search"], projects=str(tmp_path / "code")),
+                                    ["search"])["ghidra"] is True
 
 
 @pytest.mark.parametrize("name", [name for _, images, _ in first_run.JOBS.values() for name in images])

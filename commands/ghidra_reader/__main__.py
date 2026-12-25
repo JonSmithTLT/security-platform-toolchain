@@ -9,7 +9,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from . import batch, local_batch, local_mcp, runtime, service, shared, verbose_export
+from . import batch, config, local_batch, local_mcp, runtime, service, shared, verbose_export
 
 
 def report(args, error, stream=None):
@@ -44,6 +44,8 @@ def main():
     local_mcp.arguments(commands)
     service.arguments(commands)
     shared.arguments(commands)
+    commands.add_parser("store-login", help="keep the login of a Ghidra Server that arrives as JSON on standard input; "
+                        "mcp-servers/ghidra_login.py runs this")
     args = parser.parse_args()
     os.umask(0o077)
     try:
@@ -53,6 +55,13 @@ def main():
                 result = json.loads(Path(__file__).with_name("compatibility.json").read_bytes())
             elif args.task == "doctor":
                 result = runtime.doctor()
+            elif args.task == "store-login":
+                try:
+                    config.store(sys.stdin.read(65536))
+                except config.ReaderError as exc:
+                    report(args, {"code": str(exc), "message": "The login was not stored, because it is not valid."})
+                    return 1
+                result = "stored"
             elif args.task == "describe":
                 result = batch.describe(args.file)
             elif args.task in ("analyze", "run-script"):
@@ -91,7 +100,7 @@ def main():
         return 1
     if args.task == "mcp":
         return 0
-    if args.task not in ("version", "doctor", "describe", "analyze", "run-script", "export-verbose", "export",
+    if args.task not in ("version", "doctor", "describe", "analyze", "run-script", "export-verbose", "export", "store-login",
                          "verify-export"):
         print(json.dumps(result, allow_nan=False))
         return 0 if result["status"] in ("ok", "empty") else 1
@@ -103,4 +112,5 @@ def main():
 
 
 if __name__ == "__main__":
+    config.no_core_dumps()
     raise SystemExit(main())

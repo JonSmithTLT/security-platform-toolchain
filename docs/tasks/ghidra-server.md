@@ -26,40 +26,32 @@ The reader neither upgrades the project nor starts automatic analysis.
    advertised addresses and required ports. A typical test setup needs
    the base port and the next two. A container's own loopback is local
    to the container.
-2. Create a dedicated directory outside the checkout for these regular
-   files. Give only the reader's host user access. Put the verified
-   certificate in `ca.crt` and the single-line password in `password`.
-   Leave out `ca.crt` only if a public authority issued the server's
-   certificate. See [server certificates](#server-certificates).
-   Use a secret manager or editor. Keep the password out of arguments,
-   prompts and image layers. A final newline is allowed.
-3. Save the following shape as `server.json`. Replace the example values.
-   Choose a stable, non-secret `id` for each source and never reuse it for
-   another server. Use an IPv4 address or DNS name without a scheme.
+2. Run this in a terminal, on the machine where the reader runs. It needs
+   Python 3.12, Docker and the image:
 
-```json
-{"id":"weather-lab","host":"ghidra.example.invalid","port":13100,"username":"viewer"}
-```
+   ```bash
+   python3.12 mcp-servers/ghidra_login.py
+   ```
 
-In Bash, set `READER_SETTINGS` to the absolute path of the
-dedicated directory. The `:Z` option relabels it for private use.
-Run readers sequentially or use a separate dedicated settings directory
-for each simultaneous container. Limit network access to the authorized
-service. No Internet service is required at runtime.
+   It asks for the server, the account, the certificate and the password.
+   The password is not shown while you type. It then signs in, and stores
+   the login only if that works. No file in your home folder has it.
+   Run it again to change the password: Enter keeps the other answers.
 
-Set up the `reader` array and list the repositories. For Podman, see
-[Check the image](ghidra-reader.md#check-the-image).
+Set up the `reader` array and list the repositories.
 
 ```bash
 image=registry.internal/security-platform/spt-ghidra-reader:latest
-settings="${READER_SETTINGS:?Set READER_SETTINGS to the absolute configuration directory}"
-[[ "$settings" == /* && -d "$settings" ]] || exit 1
 reader=(docker run --rm --pull=never --read-only
-  --user "$(id -u):$(id -g)" --cap-drop=ALL
+  --user "$(id -u):60999" --cap-drop=ALL
   --security-opt=no-new-privileges --tmpfs /tmp:rw,exec,nosuid,nodev,size=1g
-  -v "$settings:/run/spt:ro,Z")
+  -v "spt-ghidra-$(id -u):/run/spt:ro")
 "${reader[@]}" "$image" repositories
 ```
+
+Keep the group `60999` in `--user`. Only that group may read the login.
+Your own user still owns what an export writes. With rootless Docker, use
+`--user 0:60999`.
 
 Expect `status` equal to `ok` with repository names under `records`,
 or `empty` for an empty listing. The image starts a private Java backend,
@@ -71,6 +63,53 @@ of them at first. So the reader starts it with `--no-lazy` and checks
 that every tool it needs is listed with the expected inputs. A missing
 tool stops the read with `BRIDGE_INCOMPATIBLE`.
 
+## Where the login is kept
+
+The login is in a Docker volume, `spt-ghidra-` and your user number. It is
+not encrypted. A server that starts again by itself, with nobody there to
+type a password, needs a key that is always at hand, and then so has
+everyone else who can read the machine as root.
+
+| Who | Can they read the password? |
+|---|---|
+| Another user of the machine, without Docker | No |
+| A program or AI agent that runs as you, without access to Docker | No. The reader runs with your user number but another group, so Linux does not let your other programs look into it. It also writes no core dumps |
+| Someone with a copy or a backup of your home folder | No |
+| Everyone who may use Docker on this machine, and root | **Yes.** Access to Docker is as good as root |
+| Someone with the disk, or a backup of the whole machine | **Yes**, unless the disk is encrypted |
+| Any program that runs as you, with rootless Docker or Podman | **Yes**, because their storage is yours |
+
+So use an account that may only read, and do not give an agent access to
+Docker. `docker volume prune --all` deletes the login when no container uses
+it. Then run the setup again. These options of `ghidra_login.py` help:
+
+| Option | What it does |
+|---|---|
+| `--from FOLDER` | Takes `server.json`, `password` and `ca.crt` from a folder, checks them, and offers to delete the readable `password` |
+| `--name NAME` | Stores a further login. Use the name in `-v NAME:/run/spt:ro` |
+| `--network NAME` | Signs in from this Docker network, for a server that only it reaches |
+| `--remove` | Deletes the stored login |
+
+### A folder instead
+
+For Podman, or when another program such as a secret manager supplies the
+login, mount a folder in its place with `-v "$settings:/run/spt:ro,Z"` and
+`--user "$(id -u):$(id -g)"`. It holds:
+
+- `password`: only the password, on one line;
+- `ca.crt`: the certificate, unless a public authority issued it;
+- `server.json`, in this shape. Choose a stable `id` for each server, and never
+  use it for another one.
+
+```json
+{"id":"weather-lab","host":"ghidra.example.invalid","port":13100,"username":"viewer"}
+```
+
+Every program that runs as you can read that password. If other users can
+read it too, or can change the settings, the reader stops with
+`PASSWORD_EXPOSED`. `chmod 700` on the folder is enough. Docker Desktop can
+show a folder of Windows as open to everyone, so use the stored login there.
+
 ## Server certificates
 
 The reader always checks the certificate of the server, and no option
@@ -79,8 +118,11 @@ Without it, it trusts the public authorities that the image and its Java
 trust. Most Ghidra Servers have a certificate of their own or of the
 site, and then the reader stops with `CERTIFICATE_NOT_TRUSTED`.
 
-If nobody can send you the certificate, take it from the server. Its
-second port, the base port plus one, speaks TLS:
+If nobody can send you the certificate, answer `server` when
+`ghidra_login.py` asks for it. It shows the fingerprint of the certificate
+that the server has, and goes on only when you say that it is the right one.
+For a folder, take it yourself. The server's second port, the base port
+plus one, speaks TLS:
 
 ```bash
 openssl s_client -connect ghidra.example.invalid:13101 < /dev/null 2> /dev/null \
@@ -136,7 +178,7 @@ a prompt. Only MCP protocol messages go to standard output.
 For a client that takes a command and an argument list, use the engine
 in `${reader[0]}` (`docker` or `podman`) as the command. Expand shell
 variables and pass each argument from `run` through `mcp` individually,
-including the same user mapping and settings mount. Each tool advertises
+including the same `--user` and the mount of the login. Each tool advertises
 its input schema and one short output schema that all replies satisfy. The
 reader checks every reply against a full schema before it sends it.
 
@@ -293,9 +335,10 @@ short diagnostic on stderr and exits before exposing tools.
 
 | Code | Action |
 |---|---|
-| `CONFIG_INVALID` | Check the filenames, settings keys, file permissions and format. |
+| `CONFIG_INVALID` | The login is missing or not valid, or the container does not run with the group `60999`. Run `ghidra_login.py` again. For a folder, check the filenames, settings keys, file permissions and format. |
+| `PASSWORD_EXPOSED` | Other users can read the password in the mounted folder, or change the settings. Run `chmod 700` on the folder, and change the password if somebody may have read it. Better, let SPT [keep the login](#where-the-login-is-kept). |
 | `BACKEND_FAILED`, `BRIDGE_INCOMPATIBLE`, `UNEXPECTED_SESSION` | Check `doctor` and the selected versions. Rebuild only from a reviewed profile. |
-| `LOGIN_REFUSED` | The server refused the account or the password. Ghidra does not say which. The first password of a new account, or one that an administrator reset, works for a day only. Change it in the Ghidra desktop application, because the reader cannot. |
+| `LOGIN_REFUSED` | The server refused the account or the password. Ghidra does not say which. The first password of a new account, or one that an administrator reset, works for a day only. Change it in the Ghidra desktop application, because the reader cannot. Then run `ghidra_login.py` again. |
 | `CERTIFICATE_NOT_TRUSTED` | See [server certificates](#server-certificates). |
 | `SERVER_NOT_FOUND` | The host name cannot be resolved inside the container. |
 | `CONNECTION_FAILED`, `TIMEOUT` | Check the host, the three ports and the network, and that `ca.crt` holds a PEM certificate. `--backend-log` keeps Ghidra's own message. |

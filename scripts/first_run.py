@@ -390,10 +390,12 @@ def choose_servers(args, chosen):
         result["projects"] = choose_folder("Which folder contains your checkouts?",
                                            args.projects or old.get("SPT_PROJECTS") or checkouts(), setup.projects_folder)
     if old.get("COMPOSE_PROFILES") == "ghidra":
-        result["ghidra"] = Path(old["SPT_GHIDRA_SETTINGS"])
+        # Before SPT kept the login itself, it was in a folder. The setup of the servers takes it over from there.
+        result["ghidra"] = True if "SPT_GHIDRA_LOGIN" in old else Path(old["SPT_GHIDRA_SETTINGS"])
     elif not args.jobs and result["projects"] and "ghidra" in chosen:
-        result["ghidra"] = choose_folder("Do you have a Ghidra Server? Name the folder with its server.json and password.",
-                                         None, setup.ghidra_folder)
+        say("  With a login, agents can also read the programs on your Ghidra Server. SPT asks for it when the images are "
+            "ready,\n  hides the password while you type, and keeps it out of your files.")
+        result["ghidra"] = ask("Do you have a Ghidra Server? [y/N]: ").lower() in ("y", "yes")
     if wsl() and result["projects"]:
         result["windows"] = bool(args.jobs) or ask("Do you use Claude Code or Codex on Windows? [Y/n]: ").lower() != "n"
     return result
@@ -541,7 +543,7 @@ def start_servers(servers):
         if old.get(name):
             command += [option, old[name]]
     if servers["ghidra"]:
-        command += ["--ghidra", servers["ghidra"], "--ghidra-image", ghidra_image()]
+        command += ["--ghidra", *([] if servers["ghidra"] is True else [servers["ghidra"]]), "--ghidra-image", ghidra_image()]
     # It prints its steps for Windows only in WSL. Here they come at the end, where they are not scrolled away.
     run(*command, env={name: value for name, value in os.environ.items() if name != "WSL_DISTRO_NAME"})
 

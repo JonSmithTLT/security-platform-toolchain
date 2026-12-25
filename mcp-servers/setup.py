@@ -15,6 +15,7 @@ import tomllib
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import ghidra_login  # noqa: E402
 import skills  # noqa: E402
 
 
@@ -61,18 +62,27 @@ def projects_folder(value):
     return folder
 
 
-def ghidra_folder(value):
-    """Return the folder with the settings of the Ghidra Server, as the reader takes them."""
-    folder = Path(value).expanduser().resolve()
-    missing = [name for name in ("server.json", "password") if not (folder / name).is_file()]
-    if missing:
-        raise Failure(f"{folder} has no {' and no '.join(missing)}. The guide docs/tasks/ghidra-server.md says what belongs there.")
-    linked = [name for name in ("server.json", "password", "ca.crt") if (folder / name).is_symlink()]
-    if linked:
-        raise Failure(f"{' and '.join(linked)} in {folder} must be a file and not a link.")
-    if any(character in str(folder) for character in "\n\r'"):
-        raise Failure("The path of the Ghidra settings cannot contain a quote or a line break.")
-    return folder
+def ghidra_storage(args):
+    """Return the Docker volume with the login of the Ghidra Server, or None when the person leaves the server out.
+
+    args.ghidra is True to use the stored login, or to ask for one, and a folder to take the login from there."""
+    if not args.ghidra_image:
+        raise Failure("Give the image of the Ghidra reader with --ghidra-image.")
+    volume, user = ghidra_login.storage(), owner()[0]
+    if args.ghidra is True and ghidra_login.stored(volume):
+        return volume
+    if args.ghidra is True and not sys.stdin.isatty():
+        raise Failure("SPT has no login for your Ghidra Server yet, and asks for the password in a terminal. Run this there: "
+                      f"python3.12 {HERE / 'ghidra_login.py'} --image {args.ghidra_image}")
+    if subprocess.run(["docker", "image", "inspect", args.ghidra_image], capture_output=True).returncode:
+        raise Failure(f"There is no image {args.ghidra_image} on this machine. Build it, load it from a bundle, or name the one "
+                      "that you have with --ghidra-image.")
+    if args.ghidra is not True:
+        ghidra_login.take_over(Path(args.ghidra).expanduser().resolve(), args.ghidra_image, volume, user)
+    elif not ghidra_login.ask_until_it_works(args.ghidra_image, volume, user):
+        print("spt-ghidra is left out, because there is no login. Run this again to add it.")
+        return None
+    return volume
 
 
 def own_folder(value, name):
@@ -107,9 +117,7 @@ def owner():
 def configure(home, args):
     """Write the token and the settings. Everything that can be wrong is checked before anything is written."""
     folder = projects_folder(args.projects)
-    ghidra = ghidra_folder(args.ghidra) if args.ghidra else None
-    if ghidra and not args.ghidra_image:
-        raise Failure("Give the image of the Ghidra reader with --ghidra-image.")
+    ghidra = args.ghidra
     uid, gid = owner()
     exports, documents = own_folder(args.exports, "exports"), own_folder(args.documents, "documents")
     compose = (HERE / "compose.yml").read_text(encoding="utf-8")
@@ -130,7 +138,7 @@ def configure(home, args):
         "SPT_MCP_IMAGE": args.image, "SPT_SOURCE_PORT": args.source_port,
         "SPT_EXPORTS": exports, "SPT_DOCUMENTS": documents, "SPT_SEARCH_PORT": args.search_port,
         "SPT_GHIDRA_IMAGE": args.ghidra_image or "none", "SPT_GHIDRA_PORT": args.ghidra_port,
-        "SPT_GHIDRA_SETTINGS": ghidra or home, "COMPOSE_PROFILES": "ghidra" if ghidra else ""}
+        "SPT_GHIDRA_LOGIN": ghidra or "none", "COMPOSE_PROFILES": "ghidra" if ghidra else ""}
     # Single quotes: Compose takes the value as it is, without looking for variables.
     write(home / ".env", "".join(f"{name}='{value}'\n" for name, value in settings.items()))
     write(home / "compose.yml", compose)
@@ -350,8 +358,9 @@ def main(argv=None):
     parser.add_argument("--image", default=IMAGE, help="default: %(default)s")
     parser.add_argument("--source-port", type=int, default=SERVERS["spt-source"][1], help="default: %(default)s")
     parser.add_argument("--search-port", type=int, default=SERVERS["spt-search"][1], help="default: %(default)s")
-    parser.add_argument("--ghidra", metavar="FOLDER", help="also run spt-ghidra, with the server.json, password and ca.crt "
-                        "of your Ghidra Server in this folder")
+    parser.add_argument("--ghidra", metavar="FOLDER", nargs="?", const=True, help="also run spt-ghidra for your Ghidra Server. "
+                        "The first time, this asks for the login and keeps it in Docker's own storage. With a folder, it takes "
+                        "server.json, password and ca.crt from there")
     parser.add_argument("--ghidra-image", metavar="TAG", help="image of the Ghidra reader, for --ghidra")
     parser.add_argument("--ghidra-port", type=int, default=SERVERS["spt-ghidra"][1], help="default: %(default)s")
     parser.add_argument("--home", type=Path, default=Path.home() / ".config" / "spt-mcp",
@@ -361,12 +370,14 @@ def main(argv=None):
     args = parser.parse_args(argv)
     urls = {"spt-source": f"http://127.0.0.1:{args.source_port}/mcp",
             "spt-search": f"http://127.0.0.1:{args.search_port}/mcp"}
-    if args.ghidra:
-        urls["spt-ghidra"] = f"http://127.0.0.1:{args.ghidra_port}/mcp"
     home = args.home.expanduser().resolve()
     try:
         if not shutil.which("docker"):
             raise Failure("Docker is not installed, or not on your PATH.")
+        projects_folder(args.projects)
+        args.ghidra = ghidra_storage(args) if args.ghidra else None
+        if args.ghidra:
+            urls["spt-ghidra"] = f"http://127.0.0.1:{args.ghidra_port}/mcp"
         configure(home, args)
         start(home, {"--image": args.image} | ({"--ghidra-image": args.ghidra_image} if args.ghidra else {}), bool(args.ghidra))
         print("Running, and started again by Docker when needed:")
@@ -375,7 +386,7 @@ def main(argv=None):
         if args.no_clients:
             print(f"Clients were not changed. They send the header in {home / 'headers.json'}.")
             return 0
-    except (Failure, OSError) as exc:
+    except (Failure, ghidra_login.Failure, OSError) as exc:
         print(f"Setup stopped: {exc}", file=sys.stderr)
         return 1
     failed = missing = False

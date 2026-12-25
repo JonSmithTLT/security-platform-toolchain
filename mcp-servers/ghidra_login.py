@@ -1,0 +1,317 @@
+#!/usr/bin/env python3
+"""Ask for the login of a Ghidra Server, check it there and keep it in Docker's own storage, out of your home folder."""
+
+import argparse
+import getpass
+import hashlib
+import json
+import os
+import re
+import shlex
+import socket
+import ssl
+import subprocess
+import sys
+import uuid
+import warnings
+from pathlib import Path
+
+IMAGE = "registry.internal/security-platform/spt-ghidra-reader:latest"
+# The group that may read the stored login. commands/ghidra_reader/config.py says why it is this one.
+GROUP = 60999
+FILES = ("server.json", "password", "ca.crt")
+LIMITS = ["--rm", "--interactive", "--pull=never", "--log-driver=none", "--read-only", "--cap-drop=ALL",
+          "--security-opt=no-new-privileges", "--tmpfs=/tmp:rw,exec,nosuid,nodev,size=1g"]
+SECONDS = 180
+REASONS = {
+    "LOGIN_REFUSED": "The server refused the username or the password.",
+    "CERTIFICATE_NOT_TRUSTED": "The certificate of the server does not match. It must also be for the name that you gave.",
+    "SERVER_NOT_FOUND": "The container cannot find a server with that name.",
+    "CONNECTION_FAILED": "The container cannot connect to the server. Check the name, the port and the network.",
+    "TIMEOUT": "The server did not answer in time.",
+}
+
+
+class Failure(Exception):
+    """A message for the person who runs this."""
+
+
+# With these, the login itself can still be right.
+UNREACHABLE = {"SERVER_NOT_FOUND", "CONNECTION_FAILED", "TIMEOUT"}
+
+
+class Refused(Failure):
+    """The server did not accept the login."""
+
+    def __init__(self, code):
+        super().__init__(f"{REASONS.get(code, 'The sign-in failed.')} ({code})")
+        self.code = code
+
+
+def storage():
+    """The name of the Docker volume of this user."""
+    return f"spt-ghidra-{os.getuid() if os.name == 'posix' else 1001}"
+
+
+def docker(*arguments, **options):
+    return subprocess.run(["docker", *map(str, arguments)], capture_output=True, text=True, **options)
+
+
+def stored(volume):
+    return docker("volume", "inspect", volume).returncode == 0
+
+
+def from_folder(folder):
+    """Return the login in a folder of an older setup. The reader takes no links, and neither does this."""
+    linked = [name for name in FILES if (folder / name).is_symlink()]
+    if linked:
+        raise Failure(f"{' and '.join(linked)} in {folder} must be a file and not a link.")
+    missing = [name for name in FILES[:2] if not (folder / name).is_file()]
+    if missing:
+        raise Failure(f"{folder} has no {' and no '.join(missing)}. If SPT keeps the login already, leave the folder out.")
+    try:
+        return {name: (folder / name).read_text(encoding="utf-8") if (folder / name).exists() else None for name in FILES}
+    except UnicodeDecodeError:
+        raise Failure(f"A file in {folder} is not UTF-8 text.") from None
+
+
+def keep(image, volume, login):
+    """Store a login. It goes through standard input, so that no command line, variable, file or log has it."""
+    new = not stored(volume)
+    if docker("volume", "create", volume).returncode:
+        raise Failure("Docker could not make the storage for the login.")
+    done = docker("run", *LIMITS, "--network=none", f"--user=0:{GROUP}", "--volume", f"{volume}:/run/spt", image,
+                  "store-login", input=json.dumps(login))
+    if done.returncode:
+        if new:
+            docker("volume", "rm", volume)
+        if "store-login" in done.stderr:
+            raise Failure(f"The image {image} is older than this checkout. Build it or load it again.")
+        if '"CONFIG_INVALID"' in done.stdout:
+            raise Failure("The login is not valid. The name of the server must be a DNS name or an IPv4 address, "
+                          "and the username and the password must each be one line of text.")
+        raise Failure(f"The login could not be stored: {done.stderr.strip()[-400:]}")
+
+
+def sign_in(image, volume, user, network):
+    """Sign in with a stored login and return the names of the repositories that the account sees."""
+    name = f"spt-ghidra-check-{uuid.uuid4().hex[:12]}"
+    try:
+        done = docker("run", *LIMITS, "--name", name, f"--user={user}:{GROUP}", f"--network={network}",
+                      "--volume", f"{volume}:/run/spt:ro", image, "repositories", timeout=SECONDS)
+    except subprocess.TimeoutExpired:
+        raise Refused("TIMEOUT") from None
+    finally:
+        docker("rm", "--force", name)
+    try:
+        reply = json.loads(done.stdout)
+        if reply["status"] in ("ok", "empty", "truncated"):
+            return [row["repository"] for row in reply["records"]]
+        code = reply["error"]["code"]
+    except (ValueError, KeyError, TypeError):
+        raise Failure(f"The reader did not start: {done.stderr.strip()[-400:]}") from None
+    raise Refused(code)
+
+
+def check_and_keep(image, volume, login, user, network, unchecked):
+    """Sign in with a login that is stored on the side. Only one that works replaces the one of before.
+
+    Return the repositories, or None when the server cannot be reached and unchecked() says to keep the login anyway."""
+    trial = f"{volume}-new-{uuid.uuid4().hex[:8]}"
+    try:
+        keep(image, trial, login)
+        print("Signing in to the Ghidra Server. This starts Ghidra and can take half a minute ...", flush=True)
+        found = sign_in(image, trial, user, network)
+    except Refused as exc:
+        if exc.code not in UNREACHABLE:
+            raise
+        print(exc)
+        if not unchecked():
+            raise Failure("The login was not stored.") from None
+        found = None
+    finally:
+        docker("volume", "rm", trial)
+    keep(image, volume, login)
+    return found
+
+
+def certificate(host, port):
+    """Take the certificate from the server, and use it only after a person compared it."""
+    try:
+        text = ssl.get_server_certificate((host, port + 1), timeout=15)
+    except (OSError, ValueError, socket.gaierror) as exc:
+        print(f"The server gave no certificate on port {port + 1}: {exc}")
+        return None
+    digest = hashlib.sha256(ssl.PEM_cert_to_DER_cert(text)).hexdigest().upper()
+    print("The server showed a certificate with this SHA-256 fingerprint:\n")
+    for start in (0, 32):
+        print("  " + ":".join(re.findall("..", digest[start:start + 32])))
+    print("\nCompare it with your administrator. If it is not the right one, someone else can get your password.")
+    return text if input("Is it the right one? Type yes to trust it: ").strip().lower() == "yes" else None
+
+
+def ask(before=None):
+    """Ask for a login. Enter keeps the value of before. None when the person leaves it out."""
+    old = json.loads(before["server.json"]) if before else {}
+
+    def question(text, default=""):
+        return input(f"{text}{f' [{default}]' if default else ''}: ").strip() or str(default)
+
+    host = question("Name or IPv4 address of your Ghidra Server" + ("" if old else ", or Enter to skip"), old.get("host", ""))
+    if not host:
+        return None
+    if host.lower() == "localhost" or host.startswith("127."):
+        raise Failure("Inside a container, that name is the container itself. Give the name that other machines use.")
+    port = question("Port", old.get("port", 13100))
+    if not port.isdecimal() or not 1 <= int(port) <= 65533:
+        raise Failure("The port is a number from 1 to 65533.")
+    same = bool(old) and (host, int(port)) == (old["host"], old["port"])
+    # Results and exports name their server by this id, so a password change must not change it.
+    ident = question("Name for it in results", old["id"] if same else re.sub(r"[^A-Za-z0-9_.-]", "-", host)[:64])
+    username = question("Username, best of an account that may only read", old.get("username", ""))
+    # Before the password: whoever has the wrong certificate must not get it.
+    print("The certificate of the server: a file from your administrator, or 'server' to take it from the server and compare "
+          "it,\nor 'public' if a public authority issued it.")
+    choice = question("Certificate", "keep" if same else "server")
+    if choice == "keep" and same:
+        ca = before["ca.crt"]
+    elif choice == "public":
+        ca = None
+    elif choice == "server":
+        ca = certificate(host, int(port))
+        if ca is None:
+            raise Failure("Without a certificate that you trust, SPT does not send the password.")
+    else:
+        try:
+            ca = Path(choice).expanduser().read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            raise Failure(f"There is no PEM certificate {choice}.") from None
+    with warnings.catch_warnings():
+        # Where typing cannot be hidden, getpass only warns and shows it.
+        warnings.simplefilter("error", getpass.GetPassWarning)
+        try:
+            password = getpass.getpass("Password (it is not shown while you type): ")
+        except getpass.GetPassWarning:
+            raise Failure("This terminal cannot hide what you type, so the password was not asked.") from None
+    if not password:
+        raise Failure("The password is empty.")
+    return {"server.json": json.dumps({"id": ident, "host": host, "port": int(port), "username": username}),
+            "password": password, "ca.crt": ca}
+
+
+def before(image, volume):
+    """The stored login without its password, or None."""
+    if not stored(volume):
+        return None
+    result = {}
+    for name in ("server.json", "ca.crt"):
+        done = docker("run", *LIMITS, "--network=none", f"--user=0:{GROUP}", "--volume", f"{volume}:/run/spt:ro",
+                      "--entrypoint=/bin/cat", image, f"/run/spt/{name}")
+        result[name] = done.stdout if done.returncode == 0 else None
+    return result if result["server.json"] else None
+
+
+def ask_until_it_works(image, volume, user, network="bridge"):
+    """Ask, sign in and store. Return whether there is a login now."""
+    old = before(image, volume)
+    while True:
+        try:
+            login = ask(old)
+            if login is None:
+                return False
+            found = check_and_keep(image, volume, login, user, network, lambda: input(
+                "Keep the login without a check? [y/N]: ").strip().lower() == "y")
+        except Failure as exc:
+            print(f"\n{exc}")
+            # Never by itself: a server can lock an account after some wrong passwords.
+            if input("Try again? [Y/n]: ").strip().lower() == "n":
+                return False
+            continue
+        report(found)
+        return True
+
+
+def report(found):
+    if found is None:
+        print("The login was stored WITHOUT a check, because the server could not be reached.")
+    else:
+        print(f"Signed in. The account sees {len(found)} repositor{'y' if len(found) == 1 else 'ies'}"
+              f"{': ' + ', '.join(found[:5]) if found else ''}{' and more' if len(found) > 5 else ''}.")
+    print("The login is in Docker's own storage. Only a person or program that may use Docker here can read it.")
+    if "name=rootless" in docker("info", "--format", "{{.SecurityOptions}}").stdout:
+        print("Docker runs rootless here, so its storage belongs to your account: your other programs can still open it.")
+
+
+def take_over(folder, image, volume, user, network="bridge"):
+    """Store the login of a folder, then offer to delete its readable password."""
+    login = from_folder(folder)
+    found = check_and_keep(image, volume, login, user, network, lambda: True)
+    report(found)
+    path = folder / "password"
+    exposed = path.stat().st_mode & 0o077 and folder.stat().st_mode & 0o077
+    print(f"{path} still has the password as plain text. SPT does not need this file any more.")
+    if exposed:
+        print("Its permissions let other users of this machine in, so change the password on the server too.")
+    if found is not None and sys.stdin.isatty() and input(f"Delete {path} now? [Y/n]: ").strip().lower() != "n":
+        path.unlink()
+        print("Deleted. Backups can still have it.")
+    else:
+        print(f"Delete it when nothing else uses it: rm {shlex.quote(str(path))}")
+
+
+def restart(volume):
+    """Let an always-running server use the new login at once. An export that runs is left alone."""
+    found = docker("ps", "--quiet", "--filter", f"volume={volume}", "--filter", "label=com.docker.compose.service=ghidra")
+    for container in found.stdout.split():
+        docker("restart", container)
+        print("spt-ghidra was started again with the new login.")
+
+
+def owner():
+    """The user of the reader's containers. Rootless Docker shows yours as root."""
+    if os.name != "posix":
+        return 1001
+    return 0 if "name=rootless" in docker("info", "--format", "{{.SecurityOptions}}").stdout else os.getuid()
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("--image", default=IMAGE, help="image of the Ghidra reader, default: %(default)s")
+    parser.add_argument("--name", default=storage(), help="Docker volume for the login, default: %(default)s. Use another "
+                        "name for each further server")
+    parser.add_argument("--from", dest="folder", metavar="FOLDER", type=Path,
+                        help="take server.json, password and ca.crt from this folder and do not ask")
+    parser.add_argument("--network", default="bridge", help="Docker network to sign in from, default: %(default)s")
+    parser.add_argument("--remove", action="store_true", help="delete the stored login")
+    args = parser.parse_args(argv)
+    try:
+        if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}", args.name):
+            raise Failure("The name can have letters, digits, dots, dashes and underscores.")
+        if docker("info").returncode:
+            raise Failure("Docker does not answer. Start Docker, or ask for access to it, then run this again.")
+        if args.remove:
+            if stored(args.name) and docker("volume", "rm", args.name).returncode:
+                raise Failure("A server or an export still uses the login. Stop it, then run this again.")
+            print("No login is stored now.")
+            return 0
+        if docker("image", "inspect", args.image).returncode:
+            raise Failure(f"There is no image {args.image} here. Build it or load it, or name yours with --image.")
+        if args.folder:
+            take_over(args.folder.expanduser().resolve(), args.image, args.name, owner(), args.network)
+        elif not sys.stdin.isatty():
+            raise Failure("Run this in a terminal, because it asks for the password. Without one, use --from.")
+        elif not ask_until_it_works(args.image, args.name, owner(), args.network):
+            print("Nothing was changed.")
+            return 1
+        restart(args.name)
+    except (Failure, OSError) as exc:
+        print(f"Stopped: {exc}", file=sys.stderr)
+        return 1
+    except (EOFError, KeyboardInterrupt):
+        print("\nStopped. Nothing was changed.", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
