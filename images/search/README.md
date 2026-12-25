@@ -26,10 +26,10 @@ policy starts it again.
 make search
 ```
 
-This fetches the wheels once into `data-bundles/sources/python-wheels/search`.
+This fetches the wheels once into a folder `search-...` in
+`data-bundles/sources/python-wheels`, and again when their list changes.
 The build itself installs them without a network and refuses any wheel that
-[the checksum list](../../requirements/py312-wheels.sha256) does not name. If
-the list changed, delete that folder and build again.
+[the checksum list](../../requirements/py312-wheels.sha256) does not name.
 
 To build it on a machine without internet, see
 [Build the search image without a network](../../docs/tasks/offline-search-image.md).

@@ -9,8 +9,9 @@ TOOLS_BASE_IMAGE ?= $(REGISTRY)/spt-tools-base:$(TAG)
 # A folder with the site's .repo files, for the images that install Rocky packages. Empty: the public mirrors.
 SITE_REPOS ?=
 SITE_REPOS_ARG = $(if $(SITE_REPOS),--build-context site-repos="$(SITE_REPOS)")
-# The core-python wheels for the search image. "make search" fetches them when this folder does not exist.
-SEARCH_WHEELS ?= data-bundles/sources/python-wheels/search/core-python
+# The core-python wheels for the search image, one folder for each version of their list. "make search" fetches them
+# when this folder does not exist.
+SEARCH_WHEELS ?= data-bundles/sources/python-wheels/search-$(shell sha256sum requirements/py312-wheels.sha256 | cut -c1-16)/core-python
 # The Ghidra reader is not here: its build first checks and stages Ghidra. See docs/tasks/ghidra-reader.md.
 IMAGES     := tools-base frontend-browser frontend-node-toolchain native-rocky8 qa-native qa-protocol scanners search
 GIT_REVISION ?= $(shell git rev-parse --short=12 HEAD 2>/dev/null || echo unknown)
