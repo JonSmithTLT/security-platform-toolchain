@@ -53,7 +53,7 @@ PAGE_BYTES = 24 * 1024
 REST_SECONDS = 60
 # With less room than this in its temporary folder, upstream can leave out matches, also later.
 MIN_FREE = 100 * 1024 * 1024
-FUNCTION_PAGE = 20000
+FUNCTION_PAGE = 1000000
 BLOCK_PAGE = 1000
 # Ghidra keeps a placeholder for each import in a block of this name. A program can use the name too.
 EXTERNAL = "EXTERNAL"
@@ -360,6 +360,8 @@ class Past:
         self.scans = {}
         # The handles that were open while the disk was nearly full.
         self.low = set()
+        # The seconds of a call in which work may start, on top of Route.starts. For a client that waits longer.
+        self.extra = 0
 
     def watch(self, upstream, opened):
         """Remember the open programs if the disk is nearly full now.
@@ -468,7 +470,7 @@ class Call:
 
     def _stopped(self, route):
         """Return why this route may not start now, or None."""
-        if clock() - self.started >= ROUTES[route].starts:
+        if clock() - self.started >= ROUTES[route].starts + self.past.extra:
             return "time_budget"
         return "backend_busy" if clock() < self.past.rests.get(route, 0) else None
 

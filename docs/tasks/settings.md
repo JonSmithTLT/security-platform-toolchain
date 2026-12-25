@@ -93,7 +93,7 @@ limits for the analysis or for one function.
   | `OSV_EXCLUDE` | none | Folders to skip, with commas between them |
 
 - **The always-running servers.** They serve all projects. Their
-  [memory and ports](mcp-servers.md#give-a-server-more-memory) are options of their setup.
+  [memory and ports](mcp-servers.md#give-a-server-more-memory-or-cores) are options of their setup.
 - **`analyze` and `run-script`** of the Ghidra reader. They have
   [options](ghidra-local.md) only.
 

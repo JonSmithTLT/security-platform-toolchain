@@ -1944,7 +1944,7 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
                         gone = progress.get("target_unreachable") is True
                         if gone and not warned:
                             qa_tools.say("The target accepts no connection any more. If it is not back in "
-                                         f"{TARGET_WAIT_SECONDS // 60} minutes, the job ends and keeps its results.", sys.stderr)
+                                         f"{TARGET_WAIT_SECONDS // 60} minutes, the job ends and keeps its results.")
                         warned = gone
                         heartbeat.progress.target_gone(gone)
                         if isinstance(progress.get("changing"), list):
@@ -2382,13 +2382,16 @@ def main(argv: list[str] | None = None) -> int:
         except (ValueError, OSError) as exc:
             print(f"qa-protocol: {exc}", file=sys.stderr)
             return 1
+    qa_tools.take_screen()
     if args.settings_note:
         qa_tools.say(args.settings_note)
     try:
         return qa_protocol_replay.run(args, _JobHeartbeat(args), _sarif_writer) if args.command == "replay" else _run_campaign(args)
     except (ValueError, OSError, subprocess.CalledProcessError) as exc:
-        print(f"qa-protocol: {exc}", file=sys.stderr)
+        qa_tools.say(f"qa-protocol: {exc}")
         return 1
+    finally:
+        qa_tools.give_screen()
 
 
 if __name__ == "__main__":

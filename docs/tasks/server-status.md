@@ -57,7 +57,7 @@ at their own time limit. So a server answers before that:
 
 | Server | After | The answer |
 |---|---|---|
-| `spt-ghidra` | 100 seconds | `STILL_WORKING` with the step. The work goes on, and the same call sent again gets the result. It is kept for 5 minutes |
+| `spt-ghidra` | 100 seconds | `STILL_WORKING` with the step. The work goes on, and the same call sent again gets the result. It is kept for 5 minutes. If nobody asks for 10 minutes and another call waits, the work ends |
 | `spt-source` | About 13 seconds, only for a trace. Up to a minute while other traces run | `TRACE_NOT_READY` with the step. The same call sent again goes on from there |
 
 ## Read the log

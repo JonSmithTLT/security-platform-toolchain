@@ -91,7 +91,7 @@ another machine or an older image can mix old and new parts.
 | Use GCC 16 | Set both compilers in your CMake preset, as in [Choose the compiler](../tasks/native-ci.md#choose-the-compiler) |
 | Find memory errors | Add `-fsanitize=address,undefined -g` to the compile and link flags. [All the checks](../tasks/native-ci.md#find-memory-and-threading-errors) |
 | Add a library, such as OpenSSL | [Make a project image](../tasks/native-build.md#make-a-project-image) once, then use its name in the command |
-| Get reports for CI | [Run a CMake preset](../tasks/native-ci.md#run-one-job) instead. It builds a copy, and writes test, coverage and analysis reports |
+| Get reports for CI | [Run a CMake preset](../tasks/native-ci.md#run-one-job) instead. It builds a copy, and writes test, coverage and analysis reports. With `-t`, it shows you what failed and why |
 | Prepare a program for fuzzing | [Compile a fuzz build](../tasks/fuzz-build.md) |
 
 ## Read the result

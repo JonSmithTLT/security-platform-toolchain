@@ -19,6 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT / "commands") not in sys.path:
     sys.path.insert(0, str(ROOT / "commands"))
 
+import native_screen  # noqa: E402
 import native_tools  # noqa: E402
 import spt_settings  # noqa: E402
 
@@ -264,7 +265,9 @@ def execute_preset(args, raw, log, report, result, says):
     xml = raw / "ctest.xml"
     with tempfile.TemporaryDirectory(prefix="native-") as scratch:
         source = Path(scratch) / "src"
-        says.begin("Copying the project to a scratch folder.")
+        says.plan("Copy the project", "Configure", "Build", "Test", *(["Read the coverage"] if args.with_coverage else []),
+                  *(["Check with cppcheck", "Check with clang-tidy"] if args.with_analysis else []))
+        says.begin("Copying the project to a scratch folder.", name="Copy the project")
         stage_project(source)
         build_dir = None
         compilers = {}
@@ -282,7 +285,7 @@ def execute_preset(args, raw, log, report, result, says):
             report["stage"] = stage
             print(f"--- {stage} ---", file=log, flush=True)
             says.begin(f"Step {len(ran) + 1} of {len(steps)}: {stage} with preset {command[command.index('--preset') + 1]}.",
-                       Path(log.name))
+                       Path(log.name), name=stage.capitalize())
             ran.append(stage)
             code = native_tools.run_step(
                 command, cwd=source, stdout=log, stderr=subprocess.STDOUT,
@@ -296,6 +299,9 @@ def execute_preset(args, raw, log, report, result, says):
             if stage == "test":
                 counts, result["cases"] = junit(xml)
                 report["tests"] = result["tests"] = counts
+                says.came_of(", ".join(f"{counts[outcome]:,} {outcome}" for outcome in ("passed", "failed", "skipped") if counts[outcome]),
+                             good=bool(counts["executed"]) and not counts["failed"] and not code
+                             and args.expect_tests in (None, counts["executed"]))
                 if not counts["executed"]:
                     raise ValueError("no tests executed")
                 if counts["failed"]:
@@ -319,6 +325,8 @@ def execute_preset(args, raw, log, report, result, says):
                     print("CMake chooses the number of build jobs: it is not known from the presets", file=log, flush=True)
                 compilers = native_tools.detect_compilers(build_dir)
                 report["compilers"] = result["compilers"] = compilers
+                says.came_of(", ".join(dict.fromkeys(
+                    f"{'GCC' if found['id'] == 'GNU' else found['id']} {found['version']}" for found in compilers.values())))
                 for language, found in compilers.items():
                     print(f"{language} compiler: {found['id']} {found['version']} ({found['path']})",
                           file=log, flush=True)
@@ -401,7 +409,7 @@ def execute_collect_coverage(args, raw, log, report, result, says):
 def execute_package_fixture(args, raw, normalized, log, report, result, says):
     _check_rocky8(report, raw)
     report["stage"] = "fixture"
-    says.begin(f"Building the fixture {args.name} from the template {args.template}.")
+    says.begin(f"Building the fixture {args.name} from the template {args.template}.", name="Build the fixture")
     fixture = native_tools.package_fixture(
         args.template,
         args.name,
@@ -481,8 +489,11 @@ def run(args, output):
     }
     result = {"schema_version": "1.0.0", "tool": "native-ci", "findings": []}
     with StopSignal() as stop:
-        with (logs / "native-ci.log").open("x", encoding="utf-8") as log, native_tools.Steps() as says:
+        screen = native_screen.Screen(mode, f"Preset {args.preset}" if mode == "preset" else "") if native_screen.wanted() else None
+        with (logs / "native-ci.log").open("x", encoding="utf-8") as log, screen or native_tools.Steps() as says:
             try:
+                if screen:
+                    screen.start()
                 if mode == "preset":
                     execute(args, raw, log, report, result, says)
                 elif mode == "analyze-source":
@@ -507,6 +518,8 @@ def run(args, output):
             if report["status"] != "success":
                 report["exit_code"] = report["exit_code"] or 1
             print(report["message"], file=log)
+            if screen:
+                screen.close(good=report["status"] == "success")
         report["duration_seconds"] = int(time.monotonic() - started)
         result.update(status=report["status"], stage=report["stage"])
         write_json(results / "tool-result.json", result)
@@ -514,9 +527,11 @@ def run(args, output):
         subprocess.run(
             [sys.executable, "-I", str(ROOT / "common/emit-artifact-manifest.py"),
              "--artifacts-dir", str(output), "--job-id", args.job_id],
-            check=True, stdout=sys.stderr,
+            check=True, stdout=subprocess.PIPE if screen else sys.stderr, stderr=subprocess.PIPE if screen else None,
         )
-        if sys.stdout.isatty():
+        if screen:
+            native_screen.show(report, result, output, summary_text(report))
+        elif sys.stdout.isatty():
             says.say(summary_text(report))
         else:
             print(json.dumps(report), flush=True)
@@ -634,6 +649,9 @@ def main(argv=None):
     try:
         return run(args, Path(os.environ.get("ARTIFACTS_DIR", "/artifacts")).resolve())
     except (ValueError, OSError, subprocess.CalledProcessError) as error:
+        native_screen.SCREEN.finish()
+        if getattr(error, "stderr", None):
+            sys.stderr.write(error.stderr.decode(errors="replace"))
         print(f"native-ci: {error}", file=sys.stderr)
         return 1
 

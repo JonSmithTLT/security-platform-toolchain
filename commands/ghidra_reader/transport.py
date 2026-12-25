@@ -2,20 +2,24 @@
 
 import asyncio
 import os
+import re
 import secrets
 import shutil
 import socket
 from contextlib import asynccontextmanager, suppress
+from pathlib import Path
 from urllib.parse import quote
 
+from commands import server_state
 from commands.server_state import step
 
-from . import checkpoint, diagnostics, profile, research_routes, runtime, wire
+from . import checkpoint, cores, diagnostics, local_batch, profile, research_routes, runtime, waiting, wire
 from .config import ReaderError, require
 
 
 LOOPBACK = "127.0.0.1"
-CALL_SECONDS = 60
+# How long a call may go on while nothing works on it, see waiting.py.
+CALL_SECONDS = 180
 READY_SECONDS = 90
 DISCOVERY_SECONDS = 60
 HEAP_MB = 768
@@ -125,9 +129,15 @@ class LoginWatch:
         b"Server access denied (": "LOGIN_REFUSED",
         b"Server authentication failed: ": "CERTIFICATE_NOT_TRUSTED",
         b"Server Not Found (": "SERVER_NOT_FOUND",
+        b"Incompatible Ghidra Server": "SERVER_VERSION_UNSUPPORTED",
     }
     # Enough of the last output to find a text that two reads split.
     KEEP = 64
+    # What Ghidra says while it converts a program of an older version. Only these, so that no name of a program gets out.
+    SAYS = re.compile(rb"^INFO +(Upgrading [A-Z][A-Za-z ]{2,30}|Processing Old [A-Z][A-Za-z ]{2,30}|Translating Old Bookmarks|"
+                      rb"Fixing Properties|Updating symbols|Translate External Addresses|Updating language|Preparing for Re-Disassembly|Clearing Old Instructions|Performing Re-Disassembly)"
+                      rb"\.\.\. +\(ConsoleTaskMonitor\)", re.MULTILINE)
+    COUNTS = re.compile(rb"^INFO +Disassembled +([0-9]{1,9}) K +\(ConsoleTaskMonitor\)", re.MULTILINE)
 
     def __init__(self):
         self.stream = None
@@ -136,9 +146,19 @@ class LoginWatch:
         self.found = asyncio.Event()
         # The backend whose output this is.
         self.process = None
+        self.line = b""
+        # The last step of a conversion that Ghidra named, and how many instructions it has read.
+        self.said = None
 
     async def read(self, size):
         chunk = await self.stream.read(size)
+        # Whole lines only. The rest waits for its end.
+        text, _, self.line = (self.line + chunk).rpartition(b"\n")
+        self.line = self.line[-500:]
+        if named := self.SAYS.findall(text):
+            self.said = named[-1].decode("ascii"), None
+        if self.said and (counted := self.COUNTS.findall(text)):
+            self.said = self.said[0].removesuffix(", instructions") + ", instructions", int(counted[-1]) * 1000
         if self.reason is None:
             text = self.rest + chunk
             self.reason = next((reason for mark, reason in self.REASONS.items() if mark in text), None)
@@ -171,6 +191,25 @@ async def _drain(tasks):
         task.cancel()
 
 
+class Lines:
+    """What the bridge writes, in pieces that end with a line. For the SDK's client, in place of anyio's TextReceiveStream."""
+
+    def __init__(self, stream, encoding="utf-8", errors="strict"):
+        self.stream, self.encoding, self.errors = stream, encoding, errors
+
+    async def __aiter__(self):
+        pieces = []
+        async for piece in self.stream:
+            whole, end, rest = piece.rpartition(b"\n")
+            if end:
+                yield b"".join((*pieces, whole, end)).decode(self.encoding, self.errors)
+                pieces = []
+            if rest:
+                pieces.append(rest)
+        if pieces:
+            yield b"".join(pieces).decode(self.encoding, self.errors)
+
+
 class Upstream:
     def __init__(self, client, settings, *, research=False, home=None, heap_mb=HEAP_MB, login=None):
         self.routes = {**ROUTES, **DATA_ROUTES} if research else ROUTES
@@ -181,6 +220,8 @@ class Upstream:
         self.heap_mb = heap_mb
         self.login = login
         self.killed = False
+        # The open programs that an older Ghidra saved. This one converts them in memory each time it opens them.
+        self.converted = set()
 
     def free(self):
         """Return the free bytes of the file system that holds the backend's temporary folder."""
@@ -227,15 +268,33 @@ class Upstream:
             report = diagnostics.current.get()
             if report is not None:
                 return await report.call(self.client, name, arguments, CALL_SECONDS)
-            result = await asyncio.wait_for(self.client.call_tool(name, arguments=arguments), timeout=CALL_SECONDS)
+            result = await self._answer(name, arguments)
             return wire.decode_result(result)
+
+    def _answer(self, name, arguments):
+        if self.login is not None:
+            self.login.said = None
+        told = False
+
+        def news():
+            nonlocal told
+            if name != "open_program" or self.login is None or self.login.said is None:
+                return None
+            if not told and server_state.CURRENT.get() is not None:   # Only a server has a log.
+                told = True
+                server_state.log("info", "An older Ghidra saved this program, so Ghidra converts it now, and each time it is opened. "
+                                 "Saving it once with this version of Ghidra ends that.", "converting")
+            step_name, count = self.login.said
+            return f"Ghidra converts the program, which an older version saved. {step_name}", count
+
+        return waiting.wait(self.client.call_tool(name, arguments=arguments), CALL_SECONDS, STEPS.get(name, "Asking Ghidra"), news)
 
     async def read(self, name, /, **arguments):
         """Call one research route in one of its pinned shapes. Return its research_routes.Reply."""
         require(name in self.research and research_routes.allowed(name, arguments), "BRIDGE_INCOMPATIBLE")
         step(STEPS.get(name, "Asking Ghidra"), again=True)
-        result = await asyncio.wait_for(self.client.call_tool(name, arguments=arguments), timeout=CALL_SECONDS)
-        return research_routes.decode(name, arguments, result)
+        result = await self._answer(name, arguments)
+        return research_routes.decode(name, arguments, result, arguments["program"] in self.converted)
 
     async def connect(self):
         require((await self.call("server_status")).get("connected") is False, "UNEXPECTED_SESSION")
@@ -262,12 +321,12 @@ def _environment(home):
     }
 
 
-def _command(s, home, token, port, heap_mb=HEAP_MB):
+def _command(s, home, token, port, heap_mb=HEAP_MB, processors=2):
     extra, options = s.backend(home)
     env = dict(_environment(home), **extra, GHIDRA_MCP_AUTH_TOKEN=token,
                GHIDRA_MCP_ALLOW_SCRIPTS="false", GHIDRA_MCP_BIND_ADDRESS=LOOPBACK)
     command = [
-        str(runtime.JDK / "bin/java"), f"-Xmx{heap_mb}m", "-XX:ActiveProcessorCount=2",
+        str(runtime.JDK / "bin/java"), f"-Xmx{heap_mb}m", f"-XX:ActiveProcessorCount={max(2, processors)}",
         "-Djava.awt.headless=true", "-Djava.net.preferIPv4Stack=true",
         f"-Djava.io.tmpdir={home}", f"-Duser.home={home}", f"-Dghidra.home={runtime.GHIDRA}",
         *options, "-Dapplication.name=GhidraMCP",
@@ -312,11 +371,11 @@ async def _discover(upstream):
 
 
 @asynccontextmanager
-async def _backend(settings, home, token, log=None, heap_mb=HEAP_MB, login=None):
+async def _backend(settings, home, token, log=None, heap_mb=HEAP_MB, login=None, processors=2):
     with socket.socket() as listener:
         listener.bind((LOOPBACK, 0))
         port = listener.getsockname()[1]
-    command, env = _command(settings, home, token, port, heap_mb)
+    command, env = _command(settings, home, token, port, heap_mb, processors)
     login = login or LoginWatch()
     process = await asyncio.create_subprocess_exec(
         *command, env=env, cwd=runtime.GHIDRA, stdin=asyncio.subprocess.DEVNULL,
@@ -365,25 +424,29 @@ async def _bridge_errors(log):
 
 
 @asynccontextmanager
-async def connected(settings, home, *, research=False, log=None, heap_mb=HEAP_MB):
+async def connected(settings, home, *, research=False, log=None, heap_mb=HEAP_MB, asked_cores="half"):
     # The full SDK is installed only inside the candidate image.
     from mcp import ClientSession, StdioServerParameters
-    from mcp.client.stdio import stdio_client
+    from mcp.client import stdio
+
+    # For each piece of a reply, its own reader copies all that came before: 43 seconds for a list of 57 MB.
+    require(hasattr(stdio, "TextReceiveStream"), "BRIDGE_INCOMPATIBLE")
+    stdio.TextReceiveStream = Lines
 
     token = secrets.token_hex(32)
     login = LoginWatch()
     step("Starting Ghidra")
-    async with _backend(settings, home, token, log, heap_mb, login) as port:
+    async with _backend(settings, home, token, log, heap_mb, login, cores.plan(asked_cores, local_batch.memory_mb(), heap_mb).cores) as port:
         env = dict(_environment(home), GHIDRA_MCP_URL=f"http://{LOOPBACK}:{port}",
                    GHIDRA_MCP_PIN_URL="1", GHIDRA_MCP_REQUIRE_PROGRAM_SELECTORS="1",
                    GHIDRA_MCP_AUTH_TOKEN=token)
         params = StdioServerParameters(
-            command="/opt/reader/bin/bridge-mcp-ghidra", args=["--transport", "stdio", "--no-lazy"],
+            command="/opt/reader/bin/python", args=["-I", "-B", str(Path(__file__).with_name("bridge.py")), "--transport", "stdio", "--no-lazy"],
             env=env, cwd=home,
         )
         step("Starting the bridge to Ghidra and checking its tools")
         async with _bridge_errors(log) as errors:
-            async with stdio_client(params, errlog=errors) as (reader, writer):
+            async with stdio.stdio_client(params, errlog=errors) as (reader, writer):
                 async with ClientSession(reader, writer) as client:
                     upstream = Upstream(client, settings, research=research,
                                         home=home, heap_mb=heap_mb, login=login)

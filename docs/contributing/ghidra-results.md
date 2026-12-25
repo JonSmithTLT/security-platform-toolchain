@@ -231,7 +231,7 @@ disk [`local_project.Project`](../../commands/ghidra_reader/local_project.py):
 | Upstream opened the program read-only | Nothing is asked: the copy is thrown away | That the original cannot change |
 | After each read, the file and the revision on the server are the same | After each read, the file has the same version and checkout state as after it was opened, and the program files of the copy are the same | That upstream saved nothing over a program |
 | The version in the change token is the revision | The version in the change token, if there is one, is that of the file | That the open program is that file |
-| The change token did not move, and there are no unsaved changes | The same. If there are some right after the open, the session goes on with `PROGRAM_NEEDS_UPGRADE` | That nothing changed in memory |
+| The change token did not move, and there are no unsaved changes. Changes right after the open mean that Ghidra converted a program of an older version, and the program then says `converted` | The same | That nothing changed in memory |
 
 Upstream says `shared: false` also for a project that belongs to a server,
 and Ghidra connects to that server while it opens the project. So the reader
@@ -250,9 +250,10 @@ it for the first time. So the reader remembers the state of a file after it
 is open, not before. Only the open of such a program may change a file.
 
 Ghidra converts a program of an older version in memory when it opens it.
-Then the program is not what was saved, so the reader closes it. It also
-closes a program whose file was renamed, because upstream names a program in
-its replies by the name in the program.
+Then the program differs from what was saved, so `open_program` marks it with
+`converted`. The change token that the reader takes right after that must not
+move. The reader closes a program whose file was renamed, because upstream
+names a program in its replies by the name in the program.
 
 ## The research record
 
@@ -345,10 +346,10 @@ start, and each answer says what was left out.
 
 | Limit | What the caller sees |
 |---|---|
-| No upstream read starts later than 20 seconds after the call arrived, or 10 seconds for `find_type_users` | `time_budget` in `unknown`, and `more.next` goes on with the work. A page with a cursor says the same while a search is still open |
+| No upstream read starts later than 20 seconds after the call arrived, or 10 seconds for `find_type_users`. On the always-running server it is 40 seconds more | `time_budget` in `unknown`, and `more.next` goes on with the work. A page with a cursor says the same while a search is still open |
 | Calls run one at a time. A research call waits 5 seconds for its turn | The error `BUSY`. Nothing was read and the session stays open. Ask again |
-| The bridge stops waiting for a read, but the work may still run in Ghidra | `bridge_gave_up`. The same read then answers `backend_busy` until 60 seconds after it started. Other reads go on. If a search is still open, `more.next` goes on with it later |
-| The bridge gives up a second time | The error `BRIDGE_GAVE_UP`. The session has ended |
+| Ghidra, its decompiler, the bridge and the network do nothing for 180 seconds. While one of them works, a read has no time limit | The error `TIMEOUT`. The session has ended |
+| On the always-running server, no client has asked for a running call for 10 minutes and another call waits | The running call ends with `TIMEOUT`. Ghidra starts again, and the server opens the programs again when they are needed |
 | One page holds at most 24 KiB of rows, with all that the tool adds to them, but always one row | `more` |
 | A byte search copies each memory block whole. One block is larger than an eighth of the Java memory | `block_too_large`. A larger `--heap-mb` helps |
 

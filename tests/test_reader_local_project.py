@@ -399,7 +399,7 @@ def test_only_the_mcp_server_takes_a_local_project(project, home, monkeypatch):
     with pytest.raises(Stop):
         asyncio.run(service.run(home, arguments("mcp", "--local-project", str(project))))
     (settings, options), = seen
-    assert type(settings) is local_project.Project and options == {"research": True, "heap_mb": 2048}
+    assert type(settings) is local_project.Project and options == {"research": True, "heap_mb": 2048, "asked_cores": "half"}
     for task in ("browse", "read", "export", "repositories"):
         assert "--local-project" not in service_help(task)
 
@@ -469,6 +469,12 @@ class Bench(Lab):
         for row in listed["programs"]:
             row["has_multiple_address_spaces"] = row["path"] in self.segmented
         return listed
+
+    def get_functions(self, program, functions, fields):
+        reply = super().get_functions(program, functions, fields)
+        for row in reply["functions"].values():
+            row["revision"] = {"unsaved_changes": program in self.older}
+        return reply
 
     def answer_get_change_token(self, program):
         return {**super().answer_get_change_token(program), "program": self.name(program),
@@ -690,7 +696,7 @@ def test_only_the_open_of_a_program_that_was_never_analyzed_may_save(path, code,
 
 
 @pytest.mark.parametrize("trait,code", [
-    ("renamed", "PROGRAM_RENAMED"), ("older", "PROGRAM_NEEDS_UPGRADE"), ("segmented", "UNSUPPORTED_ADDRESS_SPACE")])
+    ("renamed", "PROGRAM_RENAMED"), ("segmented", "UNSUPPORTED_ADDRESS_SPACE")])
 @pytest.mark.parametrize("path", ["/b", "/raw"])
 def test_a_program_that_cannot_be_read_is_closed_and_the_others_stay_open(path, trait, code):
     async def work(reader, upstream):
@@ -703,6 +709,18 @@ def test_a_program_that_cannot_be_read_is_closed_and_the_others_stay_open(path, 
         result = await reader.dispatch("functions", {"program_id": row["program_id"], "offset": 0, "limit": 2})
         assert result["status"] == "ok"
         await opened(reader, "/c")
+    session(work)
+
+
+def test_a_program_of_an_older_ghidra_is_converted_in_memory():
+    async def work(reader, upstream):
+        upstream.older.add("/a")
+        row = await opened(reader, "/a")
+        assert row["converted"] is True
+        result = await reader.dispatch("functions", {"program_id": row["program_id"], "offset": 0, "limit": 2})
+        assert result["status"] == "ok"
+        await reader.dispatch("close_program", {"program_id": row["program_id"]})
+        assert upstream.converted == set()
     session(work)
 
 

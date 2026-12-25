@@ -350,12 +350,6 @@ class Project:
         require(name == basename(path), "PROGRAM_RENAMED")
         program.update((await upstream.read("get_program_options", program=path, group="Program Information")).value)
         require(self.files == before or not program["analyzed"], "UNSAFE_WORKING_COPY")
-        try:
-            await upstream.read("get_change_token", program=path)
-        except ReaderError as exc:
-            # Ghidra converts a program of an older version in memory when it opens it.
-            require(str(exc) != "UNSAFE_WORKING_COPY", "PROGRAM_NEEDS_UPGRADE")
-            raise
 
     def same_version(self, program, token):
         version = self.listed[program["program_path"]]["version"]
