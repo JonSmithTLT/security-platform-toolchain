@@ -63,6 +63,8 @@ FETCH_RPMS = r"""
 set -euo pipefail
 kind=$1 owner=$2
 shift 2
+# Also after a failure, so that the next run may delete what is left.
+trap 'chown -R "$owner" /out' EXIT
 # The mirrors do not all have the same versions, and an image can have one that the next mirror lacks. The main server
 # has every one.
 sed -i -E \
@@ -99,7 +101,6 @@ if grep -v ': digests signatures OK$' /tmp/signatures; then echo "These packages
 createrepo_c -q .
 # clang and llvm come from a module. Without its metadata dnf refuses them.
 modifyrepo_c --mdtype=modules /var/cache/dnf/appstream-*/repodata/*-modules.yaml.* repodata > /dev/null
-chown -R "$owner" /out
 """
 
 
@@ -184,12 +185,20 @@ class Steps:
             done.unlink()
         for path in leftovers:
             for item in path.parent.glob(path.name):
-                shutil.rmtree(item) if item.is_dir() else item.unlink()
+                try:
+                    shutil.rmtree(item) if item.is_dir() else item.unlink()
+                except PermissionError as exc:
+                    raise Problem(f"{item} is left of a run that was killed, and you may not delete it. "
+                                  "Delete it with sudo, then run this again.") from exc
         result = action()
-        partial = done.with_suffix(".partial")
-        partial.write_text(json.dumps(result), encoding="utf-8")
-        partial.replace(done)
+        write_whole(done, json.dumps(result))
         return result
+
+
+def write_whole(path, text):
+    partial = path.with_name(f"{path.name}.partial")
+    partial.write_text(text, encoding="utf-8")
+    partial.replace(path)
 
 
 def image_ids(names, version):
@@ -419,9 +428,7 @@ def check_grype(folder):
         raise Problem(f"The database in {folder} is {age} days old. Fetch it again.")
 
 
-def data_part(pack, work, source, names, split):
-    folder = work / "vulnerability-data"
-    folder.mkdir()
+def check_data(source, names):
     for name in names:
         if not (source / name).is_dir():
             raise Problem(f"There is no {source / name}. Fetch it first, or leave {name} out of --data.")
@@ -429,6 +436,12 @@ def data_part(pack, work, source, names, split):
             check_osv(source / name)
         if name == "grype-db":
             check_grype(source / name)
+
+
+def data_part(pack, work, source, names, split):
+    folder = work / "vulnerability-data"
+    folder.mkdir()
+    for name in names:
         shutil.copytree(source / name, folder / name)
     save_folder(folder, pack / f"{DATA}.tar.gz", split)
     listed = "".join(f"{digest(path)}  {path.relative_to(folder)}\n" for path in sorted(folder.rglob("*")) if path.is_file())
@@ -456,8 +469,10 @@ def contents(version, commit, pack, data, scanned):
             "| Archive | Size | Files | What it is for |", "|---|---:|---:|---|"]
     for archive, purpose in rows:
         found = files(archive)
+        if not found:
+            raise Problem(f"The pack has no {archive}. Delete {pack.parent} and start from zero.")
         text.append(f"| `{archive}` | {size(found)} | {len(found)} | {purpose} |")
-    everything = [path for path in pack.rglob("*") if path.is_file()]
+    everything = [path for path in pack.rglob("*") if path.is_file() and path.name not in ("CONTENTS.md", "SHA256SUMS")]
     text.append(f"| **Everything** | **{size(everything)}** | **{len(everything)}** | |\n")
     text += ["## Images\n", "Each image also has the tag `latest`.\n",
              *(f"- `{tag(name, version)}`" for name in IMAGES), "",
@@ -506,6 +521,8 @@ def make(args):
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as exc:
             raise Problem(f"Another run is making this pack in {work}.") from exc
+        # First of all, because a folder is easily forgotten, and fetching it again changes the inputs.
+        check_data(args.data_dir.resolve(), args.data)
         check_inputs(work, args, commit)
         try:
             total = fill(args, version, commit, work)
@@ -513,6 +530,8 @@ def make(args):
             print(f"The finished parts stay in {work}, and the images in Docker. The same command goes on from there. "
                   "To start from zero, delete that folder first.", file=sys.stderr)
             raise
+        # First the notes: without its pack, a folder must not say that every step is finished.
+        shutil.rmtree(work / "done")
         (work / "pack").rename(final)
         shutil.rmtree(work)
     print((final / "CONTENTS.md").read_text(encoding="utf-8"))
@@ -532,8 +551,8 @@ def check_inputs(work, args, commit):
         name: [[str(path.relative_to(data)), path.stat().st_size, path.stat().st_mtime_ns]
                for path in sorted((data / name).rglob("*")) if path.is_file()] for name in args.data}}
     noted = work / "inputs.json"
-    if not noted.is_file():
-        noted.write_text(json.dumps(inputs), encoding="utf-8")
+    if not noted.is_file() or not list((work / "done").glob("*.json")):
+        write_whole(noted, json.dumps(inputs))
         return
     before = json.loads(noted.read_text(encoding="utf-8"))
     changed = [name for name, value in inputs.items() if before.get(name) != value]
@@ -547,7 +566,6 @@ def fill(args, version, commit, work):
     steps = Steps(work / "done")
     pack, aflpp = work / "pack", work / "aflpp-source"
     pack.mkdir(exist_ok=True)
-    # Before the slow steps, because a folder is easily forgotten.
     if args.data:
         def pack_data():
             say("Packing the vulnerability data")

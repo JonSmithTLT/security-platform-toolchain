@@ -226,7 +226,7 @@ def test_a_grype_database_that_cannot_scan_is_refused_before_the_slow_steps(tmp_
     if manifest:
         (folder / "grype-db-manifest.json").write_text(manifest)
     with pytest.raises(testing_pack.Problem, match=message):
-        testing_pack.data_part(tmp_path, tmp_path, tmp_path, ["grype-db"], 1000)
+        testing_pack.check_data(tmp_path, ["grype-db"])
 
 
 def test_a_severity_that_is_not_known_comes_last():
@@ -347,6 +347,43 @@ def test_an_image_that_is_gone_is_built_again_with_all_that_is_made_from_it(make
     del maker.images["qa-native"]
     assert maker() == 0
     assert maker.calls == ["qa-native", "tools", "save-tools", "rebuild", "save-rebuild", "host-setup", "save-host-setup", "save-qa-native", "reports"]
+
+
+def test_a_stop_while_the_pack_gets_its_name_never_gives_an_empty_one(maker, monkeypatch):
+    assert maker() == 0
+    files = whole(maker.out / "spt-one")
+    shutil.rmtree(maker.out)
+    real = shutil.rmtree
+
+    def stopped(path, *more, **options):
+        if Path(path).name == ".spt-pack-one":
+            raise KeyboardInterrupt
+        real(path, *more, **options)
+
+    monkeypatch.setattr(testing_pack.shutil, "rmtree", stopped)
+    with pytest.raises(KeyboardInterrupt):
+        maker()
+    monkeypatch.setattr(testing_pack.shutil, "rmtree", real)
+    (maker.out / "spt-one").rename(maker.out / "moved")
+    assert maker() == 0 and whole(maker.out / "spt-one") == whole(maker.out / "moved") == files
+
+
+def test_data_that_was_forgotten_can_be_fetched_and_the_run_repeated(maker, tmp_path, capsys):
+    given = ("--version", "one", "--data-dir", str(tmp_path / "sources"))
+    data = tmp_path / "sources/grype-db"
+    assert maker("--data", "grype-db", given=given) == 1 and "Fetch it first" in capsys.readouterr().err
+    data.mkdir(parents=True)
+    (data / "grype-db-manifest.json").write_text(json.dumps({"built": testing_pack.datetime.now(testing_pack.timezone.utc).isoformat()}))
+    maker.broken.add("reports")
+    assert maker("--data", "grype-db", given=given) == 1 and maker.calls[0] == "save-vulnerability-data"
+    maker.broken.clear()
+    assert maker("--data", "grype-db", given=given) == 0 and maker.calls == ["reports"]
+    # Newer data does not join the finished parts.
+    shutil.rmtree(maker.out)
+    maker.broken.add("reports")
+    assert maker("--data", "grype-db", given=given) == 1
+    (data / "more").write_text("new")
+    assert maker("--data", "grype-db", given=given) == 1 and "(data)" in capsys.readouterr().err and maker.calls == []
 
 
 def test_parts_of_different_packs_do_not_come_together(maker, capsys):

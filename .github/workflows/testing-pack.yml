@@ -65,10 +65,14 @@ jobs:
           cat "$RUNNER_TEMP"/pack/spt-testing-*/CONTENTS.md >> "$GITHUB_STEP_SUMMARY"
           sum=$(cat "$RUNNER_TEMP"/pack/spt-testing-*/SHA256SUMS | sha256sum | cut -d' ' -f1)
           echo "SHA-256 of SHA256SUMS: $sum" >> "$GITHUB_STEP_SUMMARY"
+      - name: Make room to install it
+        run: |
           docker system prune --all --force > /dev/null
           df -h /
       - name: Install it on a clean Rocky 8 machine without a network
         id: install
+        # Less than the job has, so that a check that hangs leaves time to keep the pack.
+        timeout-minutes: 30
         run: bash .github/ci/qualify-testing-pack.sh "$RUNNER_TEMP"/pack/spt-testing-*
       # Also when the install failed, so that a fault in the check does not cost the pack. The name then says it.
       - name: Keep the pack
