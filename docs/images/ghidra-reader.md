@@ -47,7 +47,8 @@ every few seconds, and needs `jq` for the question.
 
 ```bash
 try=~/spt-try/ghidra-reader
-rm -rf $try
+# Keep an earlier export under another name.
+if [ -e $try/export ]; then mv $try/export $try/export.$(date +%s); fi
 mkdir -p $try/export
 docker run --rm --network none --entrypoint cat \
     registry.internal/security-platform/spt-ghidra-reader:latest /usr/bin/rev > $try/rev
