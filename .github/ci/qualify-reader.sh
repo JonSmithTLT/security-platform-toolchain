@@ -151,18 +151,25 @@ if ! "${verbose_run[@]}" "${verbose[@]}" --output /artifacts/functions --heartbe
     > "$work/verbose.json" 2> "$work/verbose.err"; then
     verbose_failed verbose functions
 fi
-# The progress names Ghidra's own analysis steps, with a percentage where Ghidra has one, and every part of the export.
 grep '^{' "$work/verbose.err" | jq -es '[.[].step | select(. != null)]
-    | (map(.part) | unique) == [1, 2, 3]
-    and any(.[]; .name == "analyze" and .detail != null and .step_seconds >= 0 and .part_limit_seconds == 1209600)
-    and any(.[]; .name == "analyze" and .percent != null and .percent <= 100)
-    and any(.[]; .name == "check" and .percent == 100) and all(.[]; .text | length > 0)'
+    | (map(.part) | unique) == [1, 2, 3] and any(.[]; .name == "check" and .percent == 100) and all(.[]; .text | length > 0)'
 jq -e '.status == "ok" and .result.state == "complete" and .result.errors == 0
     and .result.decompile_errors == 0 and .result.counts.function.total > 0
     and .result.counts.function.complete == .result.counts.function.total' "$work/verbose.json"
 [[ $(stat -c %a "$work/verbose/functions/records") == 700
     && $(stat -c %a "$work/verbose/functions/records/function-00001.jsonl") == 600
     && ! -e "$work/verbose/functions/project" ]]
+# A larger program, because each step of the analysis of a small one can end between two looks at it. The progress names
+# Ghidra's own steps, with a percentage where Ghidra has one. The analysis is cut, and the export still ends well.
+cp /bin/bash "$work/input/larger"
+if ! "${verbose_run[@]}" "$image" export-verbose /sample/larger --kinds memory --output /artifacts/larger \
+    --heartbeat-seconds 1 --analysis-seconds 15 > "$work/larger.json" 2> "$work/larger.err"; then
+    verbose_failed larger larger
+fi
+grep '^{' "$work/larger.err" | jq -es '[.[].step | select(. != null and .name == "analyze")]
+    | any(.[]; .detail != null and .step_seconds >= 0 and .part_limit_seconds == 15)
+    and any(.[]; .percent != null and .percent <= 100) and any(.[]; .functions_found > 0)'
+jq -e '.result.state == "complete" and .result.analysis_timed_out' "$work/larger.json"
 if ! "${verbose_run[@]}" "${verbose[@]}" --output /artifacts/slow --function-seconds 2 --stall-function main \
     > "$work/verbose-slow.json" 2> /dev/null; then
     verbose_failed verbose-slow slow
