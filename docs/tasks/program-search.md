@@ -19,14 +19,21 @@ not meanings.
    folder of its own in there.
 
 That is all. The server looks for finished exports every 15 seconds and indexes
-them one after another. You can delete the export afterwards, because the index
-keeps a copy of every record. An export that is still running, or still being copied, is
+them one after another. An export that is still running, or still being copied, is
 not indexed until it is complete.
+
+Export all kinds of record, which is the default. The index holds functions, data
+types, strings and globals. Keep the export if you can: a new index is made from
+it, and only the export has the memory, the fields of the globals and the
+`derived` files. The search itself does not read it again.
 
 | You export | What the index does |
 |---|---|
 | A later revision of the same program on a Ghidra Server | Replaces the program. Only records that differ are written again. |
 | An earlier revision | Skips it. |
+| The same or a later revision with fewer kinds, such as only strings | Skips it with `EXPORT_NARROWER`, which `collection_status` shows, and keeps what it has. To use it anyway, take the program out with `remove`, then import this export by name with `/v1/import`. |
+| The same revision with more kinds | Replaces the program, also if that export is the older one. |
+| Only memory | Skips it with `EXPORT_NOTHING`. |
 | A local binary that was built again | Adds another program. Its name ends with the first 12 digits of the binary's SHA-256. |
 | A damaged export | Changes nothing and reports the job as failed. It tries again twice, five minutes apart. An export with a part that is missing or too short stays under `unfinished`. |
 
@@ -183,7 +190,8 @@ docker compose exec search python3 -m commands.program_search \
   in time are found by name only, and `collection_status` counts them.
 - A function without symbols is called `FUN_...`. Search for its strings,
   constants and calls.
-- Exports can lie up to four folders deep. Links to folders are not followed.
+- Exports can lie up to four folders deep. A deeper one is not found and not
+  reported, but `/v1/import` takes it by name. Links to folders are not followed.
 - An export with a single record of more than 256 MiB is refused.
 - One revision of each server program is kept.
 - One program at a time is indexed. Searches go on meanwhile.

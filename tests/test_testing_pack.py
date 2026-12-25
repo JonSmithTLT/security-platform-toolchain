@@ -93,6 +93,16 @@ def test_a_pack_that_is_not_complete_fails(pack, change, message):
     assert checked.returncode == 1 and message in checked.stdout, checked.stdout
 
 
+@pytest.mark.parametrize("name", ["other/tools.tar.gz.part-999", "other/tools.tar.gz", "images/old.tar.gz"])
+def test_a_piece_of_another_pack_is_refused(pack, name):
+    (pack / "images").mkdir()
+    (pack / name).write_bytes(b"old")
+    checked = receive(pack, "check")
+    assert checked.returncode == 1 and f"NOT OF THIS PACK  {name}\n" in checked.stdout and "intact" not in checked.stdout
+    (pack / name).unlink()
+    assert receive(pack, "check").returncode == 0
+
+
 def test_checksums_cannot_name_files_outside_the_pack(pack):
     with open(pack / "SHA256SUMS", "a", encoding="utf-8") as stream:
         stream.write("0" * 64 + "  ../outside\n")

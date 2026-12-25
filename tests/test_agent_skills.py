@@ -152,6 +152,14 @@ def test_a_file_that_cannot_be_read_or_removed_is_an_error_and_is_not_forgotten(
     assert update(base, {"agents/a.md": b"two"}) == ([], []) and tree(base) == {"agents/a.md": b"two"}
 
 
+def test_a_missing_file_comes_back_and_an_old_one_goes_without_other_changes(base):
+    a, b = "agents/a.md", "agents/b.md"
+    update(base, {a: b"one", b: b"b"})
+    (base / a).unlink()
+    assert update(base, {a: b"one", b: b"b"}) == ([], []) and tree(base) == {a: b"one", b: b"b"}
+    assert update(base, {a: b"one"}) == ([], []) and tree(base) == {a: b"one"}
+
+
 def test_a_setup_with_nothing_new_writes_nothing(base, monkeypatch):
     update(base, {"agents/a.md": b"one"})
     monkeypatch.setattr(skills, "replace", lambda *_: pytest.fail("written"))
