@@ -92,6 +92,9 @@ MESSAGES = {
     "EXPORT_OLDER": "The index already holds a later revision or export of this program.",
     "EXPORT_NARROWER": "The index keeps what it has, because this export lacks kinds of record that the index holds of this program, "
                        "such as its functions. Export the program with all kinds, or take the program out with remove and import this export by name.",
+    "EXPORT_LESS_ANALYZED": "The index keeps what it has, because Ghidra's analysis was cut short or left out in this export, and got further in "
+                            "the one that the index holds. Export the program with more time or memory, or take the program out with remove and "
+                            "import this export by name.",
     "EXPORT_NOTHING": "The export has no functions, data types, strings or globals, so there is nothing to search.",
 }
 TABLES = """
@@ -365,6 +368,17 @@ def complete(folder, manifest):
         return False
 
 
+def analyzed(details):
+    """How far Ghidra's analysis of an export came: 0 without one, 1 if it was cut short, 2 to its end."""
+    return 1 if details.get("analysis_timed_out") else 0 if details.get("analyzed") is False else 2
+
+
+def fuller(details, held):
+    """Whether an export has more than the one that the index holds of the same revision: more kinds, or as many and more analysis."""
+    had, has = set(held["records"]), set(details["records"])
+    return had < has or had == has and analyzed(held) < analyzed(details)
+
+
 def _records(folder, manifest):
     """Yield each record with its digest. Every part must have the digest that the manifest names."""
     for part in manifest["parts"]:
@@ -417,12 +431,14 @@ def add(path, folder, progress=lambda done: None):
                     "added": 0, "updated": 0, "removed": 0, "kept": sum(details["records"].values())}
         require(details["records"], "EXPORT_NOTHING")
         if old:
-            had, has = set(json.loads(old[4])["records"]), set(details["records"])
+            held = json.loads(old[4])
             order = (details["revision"] or 0) - (old[1] or 0)
-            # An export with more kinds of the same revision is better, also when it was made first.
-            require(order > 0 or order == 0 and (details["exported"] >= old[2] or had < has), "EXPORT_OLDER")
+            # A fuller export of the same revision is better, also when it was made first.
+            require(order > 0 or order == 0 and (details["exported"] >= old[2] or fuller(details, held)), "EXPORT_OLDER")
             # Someone exported only the strings, for example. That must not take the functions away.
-            require(had <= has, "EXPORT_NARROWER")
+            require(set(held["records"]) <= set(details["records"]), "EXPORT_NARROWER")
+            # An analysis that was cut short finds fewer functions.
+            require(order > 0 or not fuller(held, details), "EXPORT_LESS_ANALYZED")
             program = old[0]
         else:
             program = db.execute("INSERT INTO program (name, type, created, manifest, details) VALUES (?, 'program', '', '', '')",
