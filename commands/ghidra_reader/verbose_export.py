@@ -12,10 +12,12 @@ preparation, the heartbeat, the time limits and the final manifest.
 
 from __future__ import annotations
 
+import ctypes
 import errno
 import fcntl
 import hashlib
 import json
+import multiprocessing
 import os
 import platform
 import re
@@ -26,6 +28,9 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections import deque
+from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures.process import BrokenProcessPool
 from contextlib import contextmanager, suppress
 from datetime import datetime, timezone
 from functools import partial
@@ -36,7 +41,7 @@ from jsonschema import Draft7Validator
 from commands import spt_settings
 
 from . import config as server_config
-from . import global_access, local_batch, local_mcp, local_project, pointer_access, profile, routes, runtime
+from . import cores, global_access, local_batch, local_mcp, local_project, pointer_access, profile, routes, runtime
 from .research import escape
 
 
@@ -149,7 +154,7 @@ def arguments(commands) -> spt_settings.Section:
                         help="time limit for Ghidra's analysis, such as 12h or 30d, 10s to 365d, or 0 for no "
                              "limit (default 0); at the limit the export goes on with what Ghidra has found")
     export.add_argument("--max-file-mib", type=int, default=128, help="maximum binary size in MiB (1-1024, default 128)")
-    export.add_argument("--max-cpu", type=int, default=2, help="Ghidra max CPU count (1-16, default 2)")
+    cores.add_option(export)
     export.add_argument("--heap-mb", type=int,
                         help=f"JVM max heap in MiB, {MIN_HEAP_MB}-{MAX_HEAP_MB} "
                              "(default half of the container's memory, "
@@ -162,7 +167,7 @@ def arguments(commands) -> spt_settings.Section:
                         help="testing only: hold this function until its time limit to check the timeout path")
     spt_settings.add_option(export)
     return spt_settings.Section("ghidra-export", export, (
-        "analysis-timeout", "timeout", "function-timeout", "heap-mb", "max-cpu", "max-file-mib", "checkpoint-every",
+        "analysis-timeout", "timeout", "function-timeout", "heap-mb", "cores", "max-file-mib", "checkpoint-every",
         "heartbeat-interval", "part-mib"), {"heap-mb": "8192"})
 
 
@@ -189,7 +194,6 @@ def check_options(args) -> tuple[str, ...]:
         ("--heartbeat-interval", args.heartbeat_seconds, 1, 3600),
         ("--part-mib", args.part_mib, 1, 4096),
         ("--max-file-mib", args.max_file_mib, 1, 1024),
-        ("--max-cpu", args.max_cpu, 1, 16),
     ]
     for name, value, low, high in (("--timeout", args.total_seconds, 60, MAX_TOTAL_SECONDS),
                                    ("--analysis-timeout", args.analysis_seconds, 10, MAX_ANALYSIS_SECONDS)):
@@ -448,6 +452,8 @@ def script_config(*, output: Path, status: Path, kinds, args, deadline_ms: int, 
         "heartbeat_ms": beat_seconds(args) * 1000,
         "part_bytes": args.part_mib * 1024 * 1024,
         "stall_function": args.stall_function or "",
+        "cores": args.plan.cores,
+        "decompiler_mb": args.plan.beside_mb,
         "identity": canonical(expected).decode("ascii"),
         "identity_sha256": identity_sha256(expected),
         # Every run with its own options, this one last, so a test option used earlier stays visible.
@@ -781,6 +787,84 @@ def _write_rows(output: Path, module, kind: str, rows: list) -> dict:
             "records": len(rows), "bytes": len(encoded), "sha256": hashlib.sha256(encoded).hexdigest()}
 
 
+# What finalize() needs of a record after its check, besides what every record has.
+_JOINED = {"function": ("memory", "thunk_final_target", "callers")}
+CHUNK_BYTES = 1 << 20
+
+
+def _start_helper(parent: int) -> None:
+    # Ctrl+C reaches every process of the terminal. The export itself ends its helpers, with SIGTERM.
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
+    signal.signal(signal.SIGTERM, signal.SIG_DFL)
+    # Without the export nobody ends them, and they would hold its lock. 1 is PR_SET_PDEATHSIG.
+    with suppress(OSError, AttributeError):
+        ctypes.CDLL(None).prctl(1, signal.SIGKILL, 0, 0, 0)
+    if os.getppid() != parent:
+        os._exit(1)
+
+
+def _helpers(width: int, size: int):
+    """Processes that check records, or None where the export does it alone."""
+    # Starting them for a small export would take longer than its check.
+    if width == 1 or size <= 8 * CHUNK_BYTES:
+        return None
+    try:
+        return ProcessPoolExecutor(width, mp_context=multiprocessing.get_context("fork"),
+                                   initializer=_start_helper, initargs=(os.getpid(),))
+    except (ImportError, NotImplementedError, OSError):
+        # They need /dev/shm, which a container can lack.
+        return None
+
+
+def _check_lines(kind: str, lines: list[bytes]) -> tuple[list[dict], str | None]:
+    """The records of these lines, cut down to what finalize() needs, and what is wrong with the one after them, if any."""
+    validator, good = _validator(RECORD_SCHEMA), []
+    for line in lines:
+        if not line.endswith(b"\n"):
+            return good, "a part ends inside a record"
+        try:
+            record = json.loads(line)
+        except ValueError:
+            return good, "a record is not valid JSON"
+        if not validator.is_valid(record):
+            return good, "schema"
+        if record["kind"] != kind:
+            return good, "a record is in the wrong part"
+        if kind == "function":
+            undecompiled = (record["status"] == "complete" and not record["is_external"] and record["decompiled"]["c"] is None)
+            kept = {key: record[key] for key in ("kind", "id", "name", "status", "stage", "error", *_JOINED[kind]) if key in record}
+            if undecompiled:
+                kept["undecompiled"] = record["decompiled"]["error"]
+            kept["callers"] = bool(record.get("callers"))
+            record = kept
+        good.append(record)
+    return good, None
+
+
+def _chunks(path: Path, checksum):
+    """The lines of a part, about a mebibyte at a time."""
+    with path.open("rb") as stream:
+        while lines := stream.readlines(CHUNK_BYTES):
+            for line in lines:
+                checksum.update(line)
+            yield lines
+
+
+def _checked(pool, width: int, kind: str, chunks):
+    """What _check_lines says of each chunk, in order. With a pool, several are checked at a time, and few are in memory."""
+    if pool is None:
+        for lines in chunks:
+            yield _check_lines(kind, lines)
+        return
+    waiting = deque()
+    for lines in chunks:
+        waiting.append(pool.submit(_check_lines, kind, lines))
+        if len(waiting) >= 2 * width:
+            yield waiting.popleft().result()
+    while waiting:
+        yield waiting.popleft().result()
+
+
 def finalize(output: Path, *, expected: dict, options: dict, program: dict, beat=None,
              beat_seconds: float = 30) -> dict:
     """Check every part against the checkpoint and the record schema, then write the manifest."""
@@ -788,7 +872,6 @@ def finalize(output: Path, *, expected: dict, options: dict, program: dict, beat
     require(data["identity"] == expected, "CHECKPOINT_MISMATCH", "checkpoint is for a different export")
     require(data["state"] == "complete" and data["next"]["kind"] is None,
             "INVALID_CHECKPOINT", "the export is not complete")
-    validator = _validator(RECORD_SCHEMA)
     counts = {kind: {"total": data["totals"][kind], "complete": 0, "timed_out": 0, "error": 0}
               for kind in data["kinds"]}
     timeouts, errors, undecompiled, seen = [], [], [], set()
@@ -808,25 +891,17 @@ def finalize(output: Path, *, expected: dict, options: dict, program: dict, beat
             beat({"checked": checked, "records": total_records}, {"step": step, "done": done, "total": total})
             next_beat = time.monotonic() + beat_seconds
 
-    for part in data["parts"]:
+    def check(pool, part):
+        nonlocal checked
         path = output / part["path"]
         info = _regular(path, "INVALID_EXPORT", "a part is missing")
         require(info.st_size == part["bytes"], "INVALID_EXPORT", "a part differs from the checkpoint")
         checksum, number = hashlib.sha256(), 0
-        with path.open("rb") as stream:
-            for line in stream:
-                checksum.update(line)
+        for records, wrong in _checked(pool, width, part["kind"], _chunks(path, checksum)):
+            for record in records:
                 number += 1
                 checked += 1
                 tick("check", checked, total_records)
-                require(line.endswith(b"\n"), "INVALID_EXPORT", "a part ends inside a record")
-                try:
-                    record = json.loads(line)
-                except ValueError:
-                    raise ExportError("INVALID_EXPORT", "a record is not valid JSON") from None
-                require(validator.is_valid(record), "INVALID_EXPORT",
-                        f"record {number} of {part['path']} does not match the record schema")
-                require(record["kind"] == part["kind"], "INVALID_EXPORT", "a record is in the wrong part")
                 key = (record["kind"], record["id"])
                 require(key not in seen, "INVALID_EXPORT", "a record appears twice")
                 seen.add(key)
@@ -839,13 +914,25 @@ def finalize(output: Path, *, expected: dict, options: dict, program: dict, beat
                 elif record["status"] == "error":
                     errors.append({"kind": record["kind"], "id": record["id"], "name": record["name"],
                                    "stage": record["stage"], "type": record["error"]["type"]})
-                elif (record["kind"] == "function" and not record["is_external"]
-                      and record["decompiled"]["c"] is None):
+                elif "undecompiled" in record:
                     # The rest of the record is good, so it stays complete, but list it.
-                    undecompiled.append({"id": record["id"], "name": record["name"],
-                                         "error": record["decompiled"]["error"]})
+                    undecompiled.append({"id": record["id"], "name": record["name"], "error": record["undecompiled"]})
+            require(wrong is None, "INVALID_EXPORT", wrong if wrong != "schema" else
+                    f"record {number + 1} of {part['path']} does not match the record schema")
         require(checksum.hexdigest() == part["sha256"] and number == part["records"],
                 "INVALID_EXPORT", "a part differs from the checkpoint")
+
+    width = options.get("cores") or 1
+    helpers = _helpers(width, sum(part["bytes"] for part in data["parts"]))
+    try:
+        for part in data["parts"]:
+            check(helpers, part)
+    except BrokenProcessPool:
+        raise ExportError("EXPORT_FAILED", "a process that checks the records was killed, most often because memory ran out; "
+                                           "every record is kept; rerun with --resume and fewer --cores") from None
+    finally:
+        if helpers is not None:
+            helpers.shutdown(wait=False, cancel_futures=True)
     for kind, count in counts.items():
         written = count["complete"] + count["timed_out"] + count["error"]
         require(written == count["total"] == data["done"][kind], "INVALID_EXPORT",
@@ -1025,6 +1112,9 @@ def run(args) -> dict:
     kinds = check_options(args)
     if args.heap_mb is None:
         args.heap_mb = local_batch.default_heap_mb()
+    args.plan = cores.plan(args.cores, local_batch.memory_mb(), args.heap_mb)
+    if SCREEN is not None:
+        say(args.plan.says())
     selection = server_selection(args)
     settings = server_settings() if selection else None
     output = args.output
@@ -1045,6 +1135,7 @@ def run(args) -> dict:
         "analysis": "saved" if selection else "disabled" if args.no_analysis else "enabled",
         "analysis_seconds": None if selection else args.analysis_seconds,
         "heap_mb": args.heap_mb,
+        "cores": args.plan.cores,
         "stall_function": args.stall_function,
     }
     scratch_base = local_batch._require_dir(args.scratch_dir, "scratch directory")
@@ -1193,7 +1284,7 @@ def _import_and_analyze(args, target: Path, *, env: dict, root: Path, project: P
                              analyze="false" if args.no_analysis else "true", limit_ms=args.analysis_seconds * 1000,
                              project=project)
     command = [local_batch.ANALYZE_HEADLESS, str(project), PROJECT_NAME, "-import", str(target), "-noanalysis",
-               "-max-cpu", str(args.max_cpu), "-scriptPath", str(root / "scripts"),
+               "-max-cpu", str(args.plan.analysis), "-scriptPath", str(root / "scripts"),
                "-postScript", SCRIPT.name, str(config)]
     watch.launch(root / ANALYSIS_STEP)
     watch.beat("analysis")
@@ -1281,6 +1372,7 @@ def _run_locked(args, *, root: Path, target: Path | None, settings, output: Path
     # Ghidra opens a project only for the user who made it. With one fixed name, any user can resume.
     env["JAVA_TOOL_OPTIONS"] += " -Duser.name=reader"
     env["GHIDRA_HEADLESS_MAXMEM"] = f"{args.heap_mb}M"
+    env["GHIDRA_HEADLESS_JAVA_OPTIONS"] = cores.java_options(args.plan.cores)
     project = output / PROJECT
 
     if data["state"] == "analysis":
@@ -1330,7 +1422,7 @@ def _run_locked(args, *, root: Path, target: Path | None, settings, output: Path
     # The project of a server program holds only that one, and -process would read a * in its name as a pattern.
     names = [] if settings else [program["name"]]
     command = [local_batch.ANALYZE_HEADLESS, str(project), PROJECT_NAME, "-process", *names,
-               "-noanalysis", "-readOnly", "-max-cpu", str(args.max_cpu), "-scriptPath", str(root / "scripts"),
+               "-noanalysis", "-readOnly", "-max-cpu", str(args.plan.analysis), "-scriptPath", str(root / "scripts"),
                *(() if args.no_analysis else ("-postScript", local_batch.FIND_SCRIPT.name, str(output.resolve() / FOUND))),
                "-postScript", SCRIPT.name, str(config)]
     with suppress(FileNotFoundError):

@@ -15,6 +15,7 @@ on:
       - .github/ci/qualify-reader-server.sh
       - .github/ci/see.sh
       - catalog/versions/ghidra-reader.json
+      - commands/cores.py
       - commands/ghidra_reader/**
       - commands/listing_client.py
       - commands/mcp_http.py
