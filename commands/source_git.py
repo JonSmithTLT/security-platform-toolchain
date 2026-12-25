@@ -452,6 +452,10 @@ def _view(repo, commit, deadline):
 
 def next_line(raw, start, count):
     """The offset `count` lines after the one at `start`."""
+    # Far away, count the line ends of whole blocks. One step for each line would take seconds in a large file.
+    while count > 256 and (ends := raw.count(b"\n", start, start + 65536)) < count:
+        check(start < len(raw))
+        start, count = start + 65536, count - ends
     for _ in range(count):
         start = raw.find(b"\n", start) + 1
         check(start)

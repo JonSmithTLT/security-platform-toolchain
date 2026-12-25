@@ -173,8 +173,8 @@ has `error=null`. `unknown` means that nothing was found in the files that one c
   `complete=false`. A miss then applies only to the searched text.
   In a project with submodules, `submodules` lists each one in scope with
   its `path`, pinned `commit` and `searched`, true or false. When false,
-  `reason` is `unavailable` (its objects are not here) or `limit` (with it, the
-  project has over 1,000,000 files).
+  `reason` is `unavailable` (its objects are not here) or `limit` (it is over
+  a limit of `SEARCH_LIMIT`, such as 1,000,000 files).
   A search that ran out of time also has `not_reached`: how many `files` it did not
   search, and the first one, `start`. Send the same request with that `start` and
   without a cursor to search the rest. Then `skipped.before_start` counts the files
@@ -288,7 +288,7 @@ verified reader pair and its matching request. Start again without a cursor.
 | `COMMIT_UNAVAILABLE` | Confirm the commit object exists locally. Fetch missing history separately on an authorized sender. |
 | `PATH_NOT_FOUND` | Check case and spelling at that specific commit. |
 | `SEARCH_LIMIT` | Narrow the scope. The selection has more than 1,000,000 files or 512 MiB of file names, a path has more than 1,024 bytes, or the JSON answer is over 256 KiB. |
-| `SEARCH_TIMEOUT` | The 15 seconds of one search ran out before there was anything to show, or before it came to the page that the cursor asks for. Send it again, or narrow the path. |
+| `SEARCH_TIMEOUT` | The 15 seconds of one search ran out before there was anything to show, or before it came to the page that the cursor asks for. Use a longer query or narrow the path. |
 | `SOURCE_READ_FAILED` | Check system Git, permissions, local objects and writable scratch space. A damaged or missing blob invalidates the scan. |
 
 ## How large a project can be

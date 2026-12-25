@@ -44,7 +44,7 @@ MESSAGES = {
     "COMMIT_UNAVAILABLE": "Provide a full commit ID available in the selected checkout.",
     "PATH_NOT_FOUND": "Check the exact path and case at the selected commit.",
     "SEARCH_LIMIT": "The project has more files, or the answer more text, than one call can take. Select a narrower path.",
-    "SEARCH_TIMEOUT": "The time ran out before there was anything to show. Send the call again or select a narrower path.",
+    "SEARCH_TIMEOUT": "The time ran out before there was anything to show. Use a longer query or select a narrower path.",
     "SOURCE_READ_FAILED": "Check system Git, local objects, permissions and private scratch space.",
     "INVALID_PATTERN": "Fix the POSIX extended regular expression, or search with mode literal.",
     "PATTERN_TOO_COMPLEX": "Use fewer or smaller {m,n} repeats and no backreferences, narrow the path, "

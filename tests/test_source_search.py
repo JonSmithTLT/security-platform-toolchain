@@ -278,6 +278,7 @@ def test_a_search_that_runs_out_of_time_gives_what_it_has_and_names_the_rest(wid
     assert rest["result"]["page"]["total"] == len(expected) - len(reached) and rest["result"]["start"] == "b/30.txt"
     coverage = rest["result"]["coverage"]
     assert coverage["skipped"]["before_start"] == coverage["searched"] == 30 and coverage["complete"] is False
+    assert coverage["bytes"] == sum(path.stat().st_size for path in root.glob("[abc]/*.txt") if path.stem >= "30")
     assert "Only from b/30.txt on." in source_search.plain_search(root, commit, "x", repository="wide", start="b/30.txt")[1]
     error(lookup(root, commit, query="needle", mode=mode, start="b/99.txt"), "PATH_NOT_FOUND")
     error(lookup(root, commit, query="needle", mode=mode, start="../b"), "INVALID_REQUEST")
@@ -560,6 +561,34 @@ def test_the_time_of_a_call_also_counts_inside_one_part(tmp_path, monkeypatch, o
     begin = time.monotonic()
     error(lookup(tmp_path, commit, **options), "SEARCH_TIMEOUT")
     assert time.monotonic() - begin < 4
+
+
+def test_far_lines_are_found_and_counted_right():
+    rng = random.Random(3)
+    raw = b"".join(b"x" * rng.choice((0, 0, 1, 50, 70_000 if rng.random() < 0.01 else 3)) + b"\n" for _ in range(20_000)) + b"end"
+    starts = [0, *(at + 1 for at, byte in enumerate(raw) if byte == 10)]
+    for _ in range(300):
+        first = rng.randrange(len(starts))
+        last = rng.randrange(first, len(starts))
+        assert source_git.next_line(raw, starts[first], last - first) == starts[last]
+    for count in (1, 300, 70_000):
+        with pytest.raises(source_git.SourceError):
+            source_git.next_line(raw, starts[-1], count)
+
+
+def test_git_ends_with_a_call_that_ran_out_of_time(tmp_path, monkeypatch):
+    fake = tmp_path / "git"
+    fake.write_text(f"#!/bin/sh\necho $$ > {tmp_path}/pid\nexec sleep 60\n")
+    fake.chmod(0o755)
+    with pytest.raises(source_git.SourceError, match="SEARCH_TIMEOUT"):
+        source_git._run(tmp_path, dict(PATH=f"{tmp_path}:{os.defpath}"), ["grep"], 1, time.monotonic() + 2, limits=source_git._limits())
+    pid = int((tmp_path / "pid").read_text())
+    for _ in range(100):
+        status = Path(f"/proc/{pid}/stat")
+        if not status.exists() or status.read_text().split()[2] == "Z":
+            return
+        time.sleep(0.05)
+    pytest.fail("Git still runs")
 
 
 def test_a_pattern_on_every_line_keeps_only_their_numbers(tmp_path):
@@ -923,6 +952,7 @@ def test_a_submodule_that_is_left_out_leaves_no_large_files_behind(project, monk
     app, _ = project
     common = app / "lib/common"
     (common / "aaa.bin").write_bytes(b"x" * 5000)
+    (common / "link").symlink_to("aaa.bin")
     place = common / ("d" * 200) / ("e" * 200) / ("f" * 200) / ("g" * 200) / ("h" * 200)
     place.mkdir(parents=True)
     (place / ("i" * 100)).write_text("x")
