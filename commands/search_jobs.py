@@ -24,6 +24,8 @@ from commands.search_index import Problem, require
 STATES = ("queued", "running", "done", "skipped", "failed")
 MAX_DEPTH = 4
 MAX_FOLDERS = 10_000
+# How many folders below MAX_DEPTH it looks into, only to name the exports that lie too deep.
+DEEP_FOLDERS = 2_000
 MAX_JOBS = 200
 PAUSE = 15
 # A failure can have a cause that goes away, such as a full disk. An export that takes the process down must not
@@ -85,6 +87,22 @@ def _shown(row):
     code = job["error"]
     job["error"] = {"code": code, "message": search_index.MESSAGES.get(code, "The import failed. See the log of the server.")} if code else None
     return job
+
+
+def too_deep(root):
+    """The exports that are never indexed, because they lie more than MAX_DEPTH folders below root."""
+    found, seen = [], 0
+    for folder, names, files in os.walk(root):
+        depth = len(Path(folder).relative_to(root).parts)
+        seen += depth > MAX_DEPTH
+        if "manifest.json" in files and "records" in names or "checkpoint.json" in files:
+            if depth > MAX_DEPTH:
+                found.append(folder)
+            names.clear()
+        elif "manifest.json" in files and depth <= MAX_DEPTH or seen > DEEP_FOLDERS or len(found) >= 100:
+            names.clear()
+        names.sort()
+    return [os.path.relpath(folder, root).encode("utf-8", "replace").decode() for folder in found]
 
 
 def exports(root):
@@ -228,6 +246,15 @@ def looked(index):
         return None
 
 
+def missing(index):
+    """Which folders the indexing process could not use when it last looked: projects, documents or exports."""
+    try:
+        found = json.loads(Path(index).with_name("looked").read_text(encoding="ascii") or "[]")
+    except (OSError, ValueError):
+        return []
+    return [name for name in ("projects", "documents", "exports") if name in found]
+
+
 def overview(index):
     """How many jobs are in each state, the one that runs, and when something was last added to the index."""
     with _opened(index) as db:
@@ -247,10 +274,11 @@ def crashed(index):
 def look(index, projects=None, documents=None):
     """Queue what is new in the repositories and the documents, and take out what is gone.
 
-    A checkout that cannot be read for now stays in the index.
+    A checkout that cannot be read for now stays in the index. Return the folders that are missing: what the index
+    has from them stays too, and gets old.
     """
     if projects is None and documents is None:
-        return
+        return []
     sources, skipped = search_files.found(projects, documents)
     for source in sources:
         _offer(index, source)
@@ -259,13 +287,21 @@ def look(index, projects=None, documents=None):
     # An empty projects folder is more likely a drive that is missing.
     known = {"repository": projects is not None and skipped is not None and kept["repository"],
              "documents": documents is not None and Path(documents).is_dir()}
-    for row in search_index.collections(index):
+    collections = search_index.collections(index)
+    lost = []
+    if projects is not None and (skipped is None or not kept["repository"] and any(
+            row["type"] == "repository" for row in collections)):
+        lost.append("projects")
+    if documents is not None and not known["documents"]:
+        lost.append("documents")
+    for row in collections:
         if known.get(row["type"]) and row["collection"] not in kept[row["type"]]:
             search_index.remove(index, row["collection"])
     with _opened(index) as db:
         for number, type_, name in db.execute("SELECT id, type, source FROM job WHERE type != 'program'").fetchall():
             if known[type_] and name not in kept[type_]:
                 db.execute("DELETE FROM job WHERE id = ?", (number,))
+    return lost
 
 
 def _import(index, root, projects, documents, number, type_, source, progress):
@@ -367,12 +403,15 @@ def watch(index, root, pause=PAUSE, projects=None, documents=None, parent=None):
     while os.getppid() == parent:
         try:
             settle(index)
+            lost = []
             with contextlib.suppress(Problem):   # The exports go on when the documents cannot be read.
-                look(index, projects, documents)
+                lost += look(index, projects, documents)
+            if not os.access(root, os.R_OK | os.X_OK):
+                lost.append("exports")
             scan(index, root)
             work(index, root, projects, documents)
             settle(index)
-            Path(index).with_name("looked").touch(0o600)
+            Path(index).with_name("looked").write_text(json.dumps(lost), encoding="ascii")
         except Exception:
             traceback.print_exc()
             with contextlib.suppress(Problem, OSError):

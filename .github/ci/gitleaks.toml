@@ -1,5 +1,5 @@
 # The first path is where the test was until December 2026: old commits are scanned too.
-# Only exact values: the intentionally invalid three-line control in the scanner smoke test, and one version label.
+# Only exact values: the intentionally invalid three-line control in the scanner smoke test, one version label, and one made-up argument.
 [extend]
 useDefault = true
 
@@ -16,3 +16,11 @@ targetRules = ["generic-api-key"]
 description = "Version label of the crash key, not a credential"
 regexTarget = "secret"
 regexes = ['''^sptCrashKey/v1$''']
+
+[[allowlists]]
+targetRules = ["generic-api-key"]
+description = "Made-up argument that a server's log must not repeat, not a credential"
+condition = "AND"
+paths = ['''^tests/containers/(?:every_tool|qualify_mcp_servers)\.py$''']
+regexTarget = "secret"
+regexes = ['''^s3cret-argument$''']

@@ -35,7 +35,7 @@ and 2 when there is no setup.
 |---|---|
 | `ready` | It answers calls |
 | `starting` | It cannot answer yet. The line below says at which step it is |
-| `failing` | It runs but cannot do its work. The line below says why, such as a login that the Ghidra Server refused |
+| `failing` | It runs but cannot do its work. The line below says why, such as a login that the Ghidra Server refused. `spt-search` can still answer from what it has when a folder is missing, but that gets old |
 | `stuck` | A call never ended. Docker starts the server again within a minute |
 | `down` | Nothing usable answers. The line below says why and what to do |
 
@@ -113,7 +113,7 @@ Every server has this address, on its own port. The answer has the schema `spt.s
 | Server | `details` |
 |---|---|
 | `spt-source` | The number of repositories |
-| `spt-search` | Collections, waiting and failed imports, what it indexes now, when it added something last, the size of the index and the free disk space |
+| `spt-search` | Collections, waiting and failed imports, what it indexes now, when it added something last, the size of the index and the free disk space. `checked_seconds_ago` grows during a long import |
 | `spt-ghidra` | Whether it is signed in, how long ago the Ghidra Server last answered, when it tries again, the number of clients, and each open program with its path and revision |
 
 Look at `state` and not only at the HTTP status, which is 200 also for a server that
