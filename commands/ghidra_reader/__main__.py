@@ -9,6 +9,8 @@ import tempfile
 import time
 from pathlib import Path
 
+from commands import spt_settings
+
 from . import batch, local_batch, local_mcp, runtime, service, shared, verbose_export
 
 
@@ -18,6 +20,9 @@ def report(args, error, stream=None):
     if not export or not sys.stdout.isatty():
         print(json.dumps({"status": "error", "result": None, "error": error}), file=stream)
     if export:
+        # Without a terminal, stderr has only JSON lines until here.
+        if args.settings_note and not sys.stdout.isatty():
+            tell(args.settings_note)
         tell(f"The export did not finish. {error['code']}: {error['message']}")
 
 
@@ -40,11 +45,13 @@ def main():
     local = commands.add_parser("describe", help="import one small local program without analysis")
     local.add_argument("file", type=Path)
     local_batch.arguments(commands)
-    verbose_export.arguments(commands)
+    settings = verbose_export.arguments(commands)
     local_mcp.arguments(commands)
     service.arguments(commands)
     shared.arguments(commands)
-    args = parser.parse_args()
+    args = spt_settings.parse(parser, None, {"export-verbose": settings}, folder=verbose_export.settings_folder, command="task")
+    if args.settings_note and sys.stdout.isatty():
+        verbose_export.say(args.settings_note)
     os.umask(0o077)
     try:
         with tempfile.TemporaryDirectory(prefix="reader-") as home:
@@ -98,6 +105,8 @@ def main():
     if args.task != "export-verbose" or not sys.stdout.isatty():
         print(json.dumps({"status": "ok", "result": result, "error": None}))
     if args.task == "export-verbose":
+        if args.settings_note and not sys.stdout.isatty():
+            tell(args.settings_note)
         tell(verbose_export.summary(result))
     return 0
 

@@ -46,6 +46,7 @@ def run(tmp_path, *argv, toml=None):
     fuzz.add_argument("--max-allocation-mb", type=int, default=1024)
     fuzz.add_argument("--record", choices=["on", "off"], default="on")
     fuzz.add_argument("--pcap", action="store_true")
+    spt_settings.add_option(fuzz)
     commands.add_parser("doctor")
     section = spt_settings.Section("fuzz", fuzz, ["timeout", "max-allocation-mb", "record", "pcap"])
     return spt_settings.parse(parser, argv, {"fuzz": section}, folder=lambda _args: tmp_path), section
@@ -67,6 +68,19 @@ def test_the_command_line_wins(tmp_path):
     args, _ = run(tmp_path, "fuzz", "--timeout", "2h", toml='[fuzz]\ntimeout = "3d"\nmax-allocation-mb = 7\n')
     assert (args.timeout, args.max_allocation_mb) == (7200, 7)
     assert args.settings_note.endswith("max-allocation-mb 7. The command line replaces timeout.")
+
+
+def test_another_file_can_be_named(tmp_path, capsys):
+    (tmp_path / "long.toml").write_text('[fuzz]\ntimeout = "9d"\n')
+    args, _ = run(tmp_path, "fuzz", "--settings", str(tmp_path / "long.toml"), toml='[fuzz]\ntimeout = "3d"\n')
+    assert args.timeout == 9 * 86400
+    with pytest.raises(SystemExit):
+        run(tmp_path, "fuzz", "--settings", str(tmp_path / "gone.toml"))
+    assert "there is no settings file" in capsys.readouterr().err
+
+
+def test_parts_of_a_second():
+    assert spt_settings.exact_seconds("1.5") == 1.5 and spt_settings.exact_seconds("2m") == 120
 
 
 def test_the_parts_of_other_images_are_left_alone(tmp_path):

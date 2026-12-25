@@ -37,6 +37,13 @@ def seconds(text: str) -> int:
     return sum(int(number) * size for number, size in zip(found.groups(), UNITS.values()) if number)
 
 
+def exact_seconds(text: str) -> float:
+    """As seconds(), and also parts of a second such as 1.5."""
+    if re.fullmatch(r"[0-9]{1,12}\.[0-9]{1,6}", text.strip()):
+        return float(text)
+    return float(seconds(text))
+
+
 def time_text(value: float) -> str:
     """The shortest text that seconds() reads back as this many whole seconds."""
     rest, parts = int(value), []
@@ -50,7 +57,8 @@ def time_text(value: float) -> str:
 
 
 def _name(action: argparse.Action) -> str:
-    return max(action.option_strings, key=len).removeprefix("--")
+    """The first long name. An option can keep an older name after it."""
+    return next(name for name in action.option_strings if name.startswith("--")).removeprefix("--")
 
 
 def _text(value: Any) -> str:
@@ -65,7 +73,7 @@ class Section:
     def __init__(self, name: str, parser: argparse.ArgumentParser, options: Iterable[str]) -> None:
         assert name in SECTIONS, name
         self.name, self.parser = name, parser
-        actions = {_name(action): action for action in parser._actions if action.option_strings}
+        actions = {_name(action): action for action in parser._actions if any(name.startswith("--") for name in action.option_strings)}
         self.actions = {option: actions[option] for option in options}
         self.defaults = {option: action.default for option, action in self.actions.items()}
 
@@ -114,7 +122,7 @@ class Section:
                 shown = "false"
             elif default is None:
                 shown = '""   # not set'
-            elif action.type is seconds:
+            elif action.type in (seconds, exact_seconds) and default == int(default):
                 shown = f'"{time_text(default)}"'
             else:
                 shown = str(default) if isinstance(default, (int, float)) else f'"{default}"'
@@ -122,9 +130,13 @@ class Section:
         return "\n".join(lines) + "\n"
 
 
-def load(folder: Path) -> tuple[dict[str, dict[str, Any]], Path | None]:
-    """What spt.toml in this folder says, by section, and its path. Nothing if there is no such file."""
-    path = folder / FILE_NAME
+def add_option(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--settings", type=Path, default=None, metavar="FILE",
+                        help=f"Settings of the project (default: {FILE_NAME} in the project folder, if there is one)")
+
+
+def load(path: Path) -> tuple[dict[str, dict[str, Any]], Path | None]:
+    """What this file says, by section, and its path. Nothing if there is no such file."""
     try:
         with path.open("rb") as stream:
             raw = stream.read(MAX_BYTES + 1)
@@ -154,20 +166,24 @@ def load(folder: Path) -> tuple[dict[str, dict[str, Any]], Path | None]:
 
 def parse(
     parser: argparse.ArgumentParser, argv: Sequence[str] | None, sections: dict[str, Section], *, folder: Any,
+    command: str = "command",
 ) -> argparse.Namespace:
     """parse_args, with the settings of the project as the defaults.
 
-    sections has the Section of each command that has one. folder(args) names the folder of the project. The result has
-    settings_note, a line that says what came from the file, or "".
+    sections has the Section of each command that has one, and args.<command> names the command. folder(args) is the folder
+    of the project, where spt.toml is unless --settings names another file. The result has settings_note, a line that says
+    what came from the file, or "".
     """
     args = parser.parse_args(argv)
     args.settings_note = ""
-    section = sections.get(getattr(args, "command", "") or "")
+    section = sections.get(getattr(args, command, "") or "")
     if section is None:
         return args
-    where = Path(folder(args))
+    named = getattr(args, "settings", None)
     try:
-        data, path = load(where)
+        data, path = load(named or Path(folder(args)) / FILE_NAME)
+        if named is not None and path is None:
+            raise SettingsError(f"there is no settings file {named}")
         values = data.get(section.name, {})
         if not values:
             return args

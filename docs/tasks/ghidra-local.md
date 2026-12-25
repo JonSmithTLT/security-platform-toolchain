@@ -56,15 +56,15 @@ docker run --rm --pull=never --network=none --read-only \
   "$image" analyze /sample/program --output /artifacts
 ```
 
-Options: `--max-file-mib` (default `128`, max `1024`), `--timeout-seconds`
-(default and max `1209600`, 14 days), `--max-cpu` (default `2`, max `16`),
+Options: `--max-file-mib` (default `128`, max `1024`), `--timeout`
+(default and max `14d`), `--max-cpu` (default `2`, max `16`),
 `--no-analysis`, `--project-dir` (omit for disposable `-deleteProject`),
 `--project-name`, `--scratch-dir`, and `--job-id`.
 
 Ghidra gets half of the memory that the container can use, at least 2048 MiB
 and at most 31744 MiB.
 
-Ghidra stops analysis at `--timeout-seconds` and still exits normally.
+Ghidra stops analysis at `--timeout` and still exits normally.
 The result then says `"analysis": "enabled"` with
 `"analysis_timed_out": true`, and the program holds only part of the
 analysis. Raise the limit, or treat facts missing from that run as
@@ -160,10 +160,10 @@ let Ghidra analyze it, save it and close the project.
 - **Several projects in one folder:** the reader refuses them. Copy
   `NAME.gpr` and `NAME.rep` of one project into a new folder, and use that.
 - **A large program:** the analysis can take hours or days, and `analyze`
-  shows nothing until it ends. If you gave it a `--timeout-seconds` and
+  shows nothing until it ends. If you gave it a `--timeout` and
   its result says `"analysis_timed_out": true`, functions and types can be
   missing. Make the project again in an empty folder, with a larger
-  `--timeout-seconds`.
+  `--timeout`.
 - **A project of an older Ghidra:** open each program in Ghidra 12.2, let
   Ghidra convert it, and save it. Or make the project again with `analyze`.
 

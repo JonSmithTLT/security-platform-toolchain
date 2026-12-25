@@ -510,7 +510,7 @@ What changes for `ghidra-exporter`:
 - Name one file. The old image also took a folder and used the first
   executable file in it.
 - The time limit is 14 days, not 120 seconds. Set a shorter one with
-  `--timeout-seconds`. It now also covers your script: the import, the analysis
+  `--timeout`. It now also covers your script: the import, the analysis
   and the script together get an hour more, and then the job stops with an
   error. To end a script that hangs, stop the container.
 - A file over 128 MiB is refused unless you give `--max-file-mib`, up to 1024.
