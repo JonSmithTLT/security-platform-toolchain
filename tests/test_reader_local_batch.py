@@ -370,6 +370,10 @@ def test_a_failed_job_leaves_no_result_of_an_earlier_one(tmp_path, fake_headless
     result = local_batch.execute(args)
     results = {name for name in result["output_files"].values() if not name.startswith("raw/")}
     assert results == set(local_batch.RESULTS)
+    # A wrong path costs nothing.
+    with pytest.raises(batch.BatchError):
+        local_batch.execute(SimpleNamespace(**{**vars(args), "file": tmp_path / "gone"}))
+    assert [name for name in results if not (args.output / name).exists()] == []
     fake_headless.returncode = 1
     with pytest.raises(batch.BatchError):
         local_batch.execute(args)

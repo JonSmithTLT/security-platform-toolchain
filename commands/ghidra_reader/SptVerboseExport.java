@@ -852,6 +852,8 @@ public class SptVerboseExport extends HeadlessScript {
     final class Ahead implements AutoCloseable {
         static final int MOST = 5000;
         final long mostBytes = Math.min(512L << 20, Runtime.getRuntime().maxMemory() / 8);
+        // Made now, because there is no memory for it later.
+        final Line noMemory = new Line(new byte[0], "no_memory");
         final AtomicLong waiting = new AtomicLong();
         final AtomicInteger working = new AtomicInteger();
         final Semaphore finished = new Semaphore(0);
@@ -915,7 +917,7 @@ public class SptVerboseExport extends HeadlessScript {
                 try {
                     return line(lane.capture(items.get(index), true));
                 } finally {
-                    free.add(lane);
+                    giveBack(lane, decompilerMb(items.get(index)));
                 }
             }
             return line;
@@ -939,33 +941,44 @@ public class SptVerboseExport extends HeadlessScript {
 
         void work(Item item, CompletableFuture<Line> result) {
             Lane lane = null;
-            int megabytes = decompilerMb(item);
+            int megabytes = 0;
             boolean reserved = false;
             try {
+                megabytes = decompilerMb(item);
                 memory.acquire(megabytes);
                 reserved = true;
                 lane = free.take();
                 Map<String, Object> record = lane.capture(item, width == 1);
-                Line line = record == null ? new Line(new byte[0], "no_memory") : line(record);
+                Line line = record == null ? noMemory : line(record);
                 waiting.addAndGet(line.bytes().length);
                 result.complete(line);
             } catch (OutOfMemoryError full) {
-                result.complete(new Line(new byte[0], "no_memory"));
+                result.complete(noMemory);
             } catch (Throwable failure) {
                 result.completeExceptionally(failure);
             } finally {
-                if (lane != null) {
-                    if (megabytes > KEPT_MB) {
-                        // The process does not give the memory back.
-                        lane.closeDecompiler();
+                try {
+                    if (lane != null) {
+                        giveBack(lane, megabytes);
                     }
-                    free.add(lane);
+                } finally {
+                    if (reserved) {
+                        memory.release(megabytes);
+                    }
+                    working.decrementAndGet();
+                    finished.release();
                 }
-                if (reserved) {
-                    memory.release(megabytes);
+            }
+        }
+
+        void giveBack(Lane lane, int megabytes) {
+            try {
+                if (megabytes > KEPT_MB) {
+                    // The process does not give the memory back.
+                    lane.closeDecompiler();
                 }
-                working.decrementAndGet();
-                finished.release();
+            } finally {
+                free.add(lane);
             }
         }
 

@@ -180,13 +180,14 @@ jq -e '.result.program | .analysis_timed_out and .analysis_cut_by == "time" and 
 cp /bin/ls "$work/input/several"
 for cores in 1 4; do
     "${verbose_run[@]}" "$image" export-verbose /sample/several --cores "$cores" --output "/artifacts/cores-$cores" \
-        > "$work/cores-$cores.json" 2> /dev/null &
+        > "$work/cores-$cores.json" 2> "$work/cores-$cores.err" &
 done
 wait
 for cores in 1 4; do
     jq -e '.result.state == "complete" and .result.errors == 0 and .result.counts.function.total > 100' "$work/cores-$cores.json" \
         || verbose_failed "cores-$cores" "cores-$cores"
 done
+[[ $(jq .options.cores "$work/verbose/cores-1/manifest.json") == 1 && $(jq .options.cores "$work/verbose/cores-4/manifest.json") -gt 1 ]]
 diff -r "$work/verbose/cores-1/records" "$work/verbose/cores-4/records"
 diff -r "$work/verbose/cores-1/derived" "$work/verbose/cores-4/derived"
 # A disk without room for the finished analysis. The export says so and waits. Then the file that fills the disk goes away.

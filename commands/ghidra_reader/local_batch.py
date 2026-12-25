@@ -412,10 +412,6 @@ def _run_headless(
     raw_dir.mkdir(parents=True, exist_ok=True)
     log_path = raw_dir / "analyzeHeadless.log"
     _check_not_symlink(log_path, "log file")
-    # The results of an earlier job in the same output folder. If this one fails, they would look like its results.
-    for name in RESULTS:
-        with suppress(FileNotFoundError):
-            (output_dir / name).unlink()
 
     with tempfile.TemporaryDirectory(prefix="spt-local-batch-", dir=scratch_base) as scratch:
         root = Path(scratch)
@@ -424,6 +420,11 @@ def _run_headless(
         target_dir.mkdir()
         target = target_dir / file.name
         expected_sha256 = _stage_binary(file, target, max_file_mib)
+        # The results of an earlier job in the same output folder. If this one fails, they would look like its results.
+        for name in RESULTS:
+            _check_not_symlink((output_dir / name).parent, "output directory")
+            with suppress(FileNotFoundError):
+                (output_dir / name).unlink()
 
         scripts_dir = root / "scripts"
         scripts_dir.mkdir()

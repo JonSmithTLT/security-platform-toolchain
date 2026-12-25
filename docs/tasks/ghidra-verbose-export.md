@@ -444,8 +444,8 @@ Each decompiler is a process beside Java, and most take less than 100 MiB.
 A very large function can take gigabytes: the interpreter loop of Python takes
 2.1 GiB. So in the export, large functions wait until there is memory for
 them. Ghidra's own analysis does not do that. With `half` or `all` it
-therefore gets fewer cores where memory is short, 2200 MiB for each, and the
-first line says how many. A number that you give holds for the analysis too.
+therefore gets fewer cores where memory is short: 2200 MiB for each and once
+more for a spare one. The first line says how many. A number that you give holds for the analysis too.
 
 ## Memory
 
