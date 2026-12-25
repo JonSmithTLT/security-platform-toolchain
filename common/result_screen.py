@@ -35,7 +35,7 @@ class Terminal:
         # a Condition not, so `with` always has the lock itself.
         self.lock = threading.Lock()
         self.change = threading.Condition(self.lock)
-        self.lines, self.newest, self.thread, self.ending = [], "", None, False
+        self.lines, self.newest, self.thread, self.ending, self.ended = [], "", None, False, threading.Event()
 
     def __getattr__(self, name):
         # isatty, fileno and encoding, for terminal_ui
@@ -48,6 +48,7 @@ class Terminal:
             return
         sys.stderr.flush()
         self.ending = False
+        self.ended.clear()
         thread = threading.Thread(target=self._write, args=(place, sys.stderr.encoding or "utf-8", sys.stderr.errors or "replace"), daemon=True)
         try:
             thread.start()
@@ -69,7 +70,8 @@ class Terminal:
             with self.lock:
                 self.ending = True
                 self.change.notify()
-            self.thread.join()
+            # Not join(): after a stop during it, Python 3.12 takes the thread for ended.
+            self.ended.wait()
             self.thread = None
 
     def write(self, text):
@@ -96,11 +98,17 @@ class Terminal:
             self.change.notify()
 
     def _write(self, place, encoding, errors):
+        try:
+            self._write_all(place, encoding, errors)
+        finally:
+            self.ended.set()
+
+    def _write_all(self, place, encoding, errors):
         gone = False
         while True:
             with self.lock:
                 while not (self.lines or self.newest or self.ending):
-                    self.change.wait()
+                    self.change.wait(1)  # A stop during notify() can lose it, so look again now and then.
                 text = "".join(self.lines) + self.newest
                 self.lines, self.newest = [], ""
                 if not text:

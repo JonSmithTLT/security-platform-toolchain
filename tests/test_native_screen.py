@@ -348,6 +348,11 @@ def test_a_long_step_is_drawn_less_often(monkeypatch):
     progress.begin("Test")
     progress.draw()
     assert len(pictures) == before + 1
+    # A new step is lively again, however long the ones before it took.
+    for _ in range(100):
+        clock[0] += 0.1
+        progress.draw()
+    assert len(pictures) == before + 101
 
 
 LINES = """import sys
@@ -363,10 +368,26 @@ def lines_of(code, **options):
 
 
 def test_an_unexpected_error_comes_after_the_lines():
-    run = lines_of("for number in range(20000): r.out(f'line {number}')\nraise TypeError('odd')")
+    run = lines_of("r.out('x' * 5_000_000)\nraise TypeError('odd')")
     lines = run.stderr.splitlines()
-    assert run.returncode == 1 and lines[:20000] == [f"line {number}" for number in range(20000)]
-    assert lines[20000].startswith("Traceback") and lines[-1] == "TypeError: odd"
+    assert run.returncode == 1 and lines[0] == "x" * 5_000_000
+    assert lines[1].startswith("Traceback") and lines[-1] == "TypeError: odd"
+
+
+def test_an_error_of_the_job_itself_comes_after_the_lines():
+    code = """
+import native_ci
+def run(*_):
+    r.out("x" * 5_000_000)
+    raise ValueError("odd")
+native_ci.run = run
+sys.exit(native_ci.main(["debug"]))"""
+    run = lines_of(code, JOB_ID="1")
+    assert run.returncode == 1 and run.stderr == "x" * 5_000_000 + "\nnative-ci: odd\n"
+
+
+def test_a_sign_that_the_terminal_does_not_know():
+    assert lines_of('r.out("a line \\u00e9"); r.SCREEN.finish()', PYTHONIOENCODING="ascii:backslashreplace").stderr == "a line \\xe9\n"
 
 
 def test_without_room_for_a_thread_the_lines_still_come():
@@ -374,9 +395,14 @@ def test_without_room_for_a_thread_the_lines_still_come():
 r.SCREEN.finish()
 def no(self): raise RuntimeError("can't start new thread")
 r.threading.Thread.start = no
-r.SCREEN.start(); r.out("a line \\u00e9"); r.SCREEN.finish()"""
-    run = lines_of(code, PYTHONIOENCODING="ascii:backslashreplace")
-    assert (run.returncode, run.stderr) == (0, "a line \\xe9\n")
+r.SCREEN.start(); r.out("a line"); r.SCREEN.finish()
+import native_screen
+with native_screen.Screen("preset", "Preset debug") as says:
+    says.start(); says.begin("Step 1 of 1", name="Build"); says.came_of("9 of 9")
+    says.close(True)
+native_screen.SCREEN.finish()"""
+    run = lines_of(code, TERM="xterm")
+    assert run.returncode == 0 and run.stderr.startswith("a line\n") and re.search(r"Build +(\x1b\S+)?9 of 9", run.stderr), run.stderr
 
 
 def test_a_stop_at_any_moment_leaves_the_lines_free():
@@ -386,11 +412,13 @@ class Stop(Exception): pass
 def stop(*_): raise Stop
 signal.signal(signal.SIGALRM, stop)
 stops, end = 0, time.monotonic() + 3
+import faulthandler; faulthandler.dump_traceback_later(20, exit=True)
 while time.monotonic() < end:
     try:
         signal.setitimer(signal.ITIMER_REAL, 0.0002)
         while True: r.SCREEN.write("x")
     except Stop: stops += 1
+    if stops % 50 == 0: r.SCREEN.finish(); r.SCREEN.start()
 r.out("\\nthe end"); r.SCREEN.finish(); print(stops)"""
     run = lines_of(code)
     assert run.returncode == 0 and run.stderr.endswith("\nthe end\n") and int(run.stdout) > 1000

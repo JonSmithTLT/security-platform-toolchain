@@ -125,8 +125,10 @@ class Screen(native_tools.Steps):
         if self.about:
             out("  " + paint(cut(self.about, width() - 3), "dim"))
         out("\x1b[?25l", end="")
-        self.thread = threading.Thread(target=self._watch, daemon=True)
-        self.thread.start()
+        thread = threading.Thread(target=self._watch, daemon=True)
+        with contextlib.suppress(RuntimeError):  # Without room for a thread, the steps come when they end.
+            thread.start()
+            self.thread = thread
 
     def close(self, good: bool) -> None:
         """The last step has ended."""
