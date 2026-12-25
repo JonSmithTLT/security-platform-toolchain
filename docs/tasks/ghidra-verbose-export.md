@@ -108,7 +108,7 @@ directory, then exports the copy. So:
 - Nothing is checked out, changed or locked on the server. An account
   with read-only access is enough.
 - The server is used only during the copy. A resume after that needs no
-  connection, but it still needs the same settings folder mounted.
+  connection, but it still needs the same login mounted.
 
 The records have the same format as those of a local binary. The manifest
 has `source` with `server` (the `id` in your settings), `repository`,
@@ -603,7 +603,7 @@ refuses a checkpoint from another version.
 
 | Code | Meaning |
 |---|---|
-| `CONFIG_INVALID`, `LOGIN_REFUSED`, `CERTIFICATE_NOT_TRUSTED`, `SERVER_NOT_FOUND`, `CONNECTION_FAILED` | The server cannot be reached with these settings. See the [server guide](ghidra-server.md#interpret-failures-and-coverage), then resume. |
+| `CONFIG_INVALID`, `PASSWORD_EXPOSED`, `LOGIN_REFUSED`, `CERTIFICATE_NOT_TRUSTED`, `SERVER_NOT_FOUND`, `CONNECTION_FAILED` | The server cannot be reached with these settings. See the [server guide](ghidra-server.md#interpret-failures-and-coverage), then resume. |
 | `REPOSITORY_NOT_FOUND`, `PATH_NOT_FOUND`, `NOT_A_PROGRAM`, `REVISION_NOT_FOUND` | The server has no such program for this account. `browse` shows the exact names. |
 | `TARGET_EXISTS` | `--output` exists: use `--resume` or a new name. Or `--backend-log` exists: use a new name. |
 | `ALREADY_COMPLETE` | The export has a manifest. Nothing to resume. |

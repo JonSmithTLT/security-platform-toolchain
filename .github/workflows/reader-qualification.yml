@@ -33,6 +33,9 @@ on:
       - tests/fixtures/global-struct/**
       - images/ghidra-reader/**
       - mcp-servers/compose.yml
+      - mcp-servers/ghidra_login.py
+      - mcp-servers/setup.py
+      - tests/containers/check_ghidra_login.py
       - tests/containers/check_shared_reader.py
       - tests/containers/check_stdio_reader.py
       - requirements/ghidra/cp311/**

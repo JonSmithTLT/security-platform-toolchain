@@ -97,17 +97,9 @@ def test_the_check_of_the_ghidra_server_sets_what_the_compose_file_needs():
 def test_the_ghidra_server_is_set_up_only_when_asked_for(home, tmp_path, monkeypatch, capsys):
     setup.configure(home, options(home))
     assert "COMPOSE_PROFILES=''\n" in (home / ".env").read_text()
-    folder = tmp_path / "ghidra"
-    folder.mkdir()
-    (folder / "server.json").write_text("{}")
-    with pytest.raises(setup.Failure, match="has no password"):
-        setup.configure(home, options(home, ghidra=str(folder), ghidra_image="site/reader:1"))
-    (folder / "password").write_text("x")
-    with pytest.raises(setup.Failure, match="--ghidra-image"):
-        setup.configure(home, options(home, ghidra=str(folder)))
-    setup.configure(home, options(home, ghidra=str(folder), ghidra_image="site/reader:1", ghidra_port=8812))
+    setup.configure(home, options(home, ghidra="spt-ghidra-1234", ghidra_image="site/reader:1", ghidra_port=8812))
     text = (home / ".env").read_text()
-    assert (f"SPT_GHIDRA_IMAGE='site/reader:1'\nSPT_GHIDRA_PORT='8812'\nSPT_GHIDRA_SETTINGS='{folder}'\n"
+    assert (f"SPT_GHIDRA_IMAGE='site/reader:1'\nSPT_GHIDRA_PORT='8812'\nSPT_GHIDRA_LOGIN='spt-ghidra-1234'\n"
             "COMPOSE_PROFILES='ghidra'\n") in text
     seen = []
     monkeypatch.setattr(setup.subprocess, "run",
@@ -119,11 +111,44 @@ def test_the_ghidra_server_is_set_up_only_when_asked_for(home, tmp_path, monkeyp
     setup.start(home, {})
     assert [next(word for word in ("ps", "rm", "up") if word in command) for command in seen[1:]] == ["ps", "rm", "up"]
     assert "Its entries in Codex and Claude Code are still there." in capsys.readouterr().out
-    # The reader takes no links.
-    (folder / "password").rename(folder / "real")
-    (folder / "password").symlink_to("real")
-    with pytest.raises(setup.Failure, match="password in .* must be a file"):
-        setup.configure(home, options(home, ghidra=str(folder), ghidra_image="site/reader:1"))
+
+
+def test_the_ghidra_login_is_stored_once_and_asked_for_only_in_a_terminal(home, tmp_path, monkeypatch, capsys):
+    login, calls = setup.ghidra_login, []
+    monkeypatch.setattr(login, "storage", lambda: "spt-ghidra-1234")
+    monkeypatch.setattr(login, "before", lambda *_: "stored" in calls)
+    monkeypatch.setattr(login, "protect", lambda: None)
+    monkeypatch.setattr(login, "take_over", lambda folder, *rest: calls.append((folder, *rest)))
+    monkeypatch.setattr(login, "ask_until_it_works", lambda *_: "stored" in calls)
+    monkeypatch.setattr(setup.subprocess, "run", lambda command, **_: subprocess.CompletedProcess(command, 0, ""))
+    monkeypatch.setattr(setup.sys, "stdin", SimpleNamespace(isatty=lambda: False))
+    with pytest.raises(setup.Failure, match="--ghidra-image"):
+        setup.ghidra_storage(options(home, ghidra=True))
+    chosen = options(home, ghidra=True, ghidra_image="site/reader:1")
+    with pytest.raises(setup.Failure, match="ghidra_login.py --image site/reader:1"):
+        setup.ghidra_storage(chosen)
+    monkeypatch.setattr(setup.sys, "stdin", SimpleNamespace(isatty=lambda: True))
+    # Leaving it out does not stop the other servers.
+    assert setup.ghidra_storage(chosen) is None and "left out" in capsys.readouterr().out
+    folder = options(home, ghidra=str(tmp_path), ghidra_image="site/reader:1")
+    assert setup.ghidra_storage(folder) == "spt-ghidra-1234"
+    assert calls == [(tmp_path, "site/reader:1", "spt-ghidra-1234", 1234)]
+    calls.append("stored")
+    assert setup.ghidra_storage(chosen) == "spt-ghidra-1234"
+
+
+def test_a_readable_password_is_not_forgotten_when_a_setup_stops(home, tmp_path):
+    assert setup.old_login(home) is None
+    setup.old_login(home, tmp_path / "old", 1234)
+    assert setup.old_login(home) == (tmp_path / "old", 1234)
+    assert stat.S_IMODE((home / "old-login.json").stat().st_mode) == 0o600
+    # From the settings of a version that used the folder itself.
+    (home / "old-login.json").unlink()
+    (home / ".env").write_text("SPT_GHIDRA_SETTINGS='/ghidra'\n")
+    assert setup.old_login(home) == (Path("/ghidra"), False)
+    (home / "old-login.json").unlink()
+    (home / ".env").write_text(f"SPT_GHIDRA_SETTINGS='{home}'\n")
+    assert setup.old_login(home) is None
 
 
 def test_two_people_on_one_machine_get_their_own_servers(home, tmp_path):
