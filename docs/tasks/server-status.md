@@ -1,0 +1,132 @@
+# See what the servers are doing
+
+`spt servers` shows whether the [always-running servers](mcp-servers.md) are
+well, what each one does now and what went wrong last. Agents, scripts and
+sites get the same facts, and each server writes one log line for every call.
+
+## Look at all servers
+
+In the repository folder:
+
+```bash
+python3.12 mcp-servers/status.py
+```
+
+`scripts/spt servers` is the same. The options go after either one.
+
+```text
+✓ spt-source  ready     up 4 min   1 running, 0 waiting   12 answered, 3 refused or failed   1.2 GB of 8.0 GB memory
+    › trace_source for claude-code/2.1.358 a82b9e, 9 s: Reading the C code: 267 of 849 (31%)
+    2 repositories to search
+    Last refused or failed call: trace_source, TRACE_NOT_READY, 2026-12-25T06:32:24Z
+...
+```
+
+| Option | What it does |
+|---|---|
+| `--watch` | Shows it again every 2 seconds until you press Ctrl+C. `--watch 10` takes 10 seconds |
+| `--json` | Prints everything that the servers say, for a program |
+| `--home FOLDER` | Reads the settings from here, if you gave `setup.py` a `--home` |
+
+The exit code is 0 when every server is ready or starting, 1 when one is not,
+and 2 when there is no setup.
+
+| State | Meaning |
+|---|---|
+| `ready` | It answers calls |
+| `starting` | It cannot answer yet. The line below says at which step it is |
+| `failing` | It runs but cannot do its work. The line below says why, such as a login that the Ghidra Server refused. `spt-search` can still answer from what it has when a folder is missing, but that gets old |
+| `stuck` | A call never ended. Docker starts the server again within a minute |
+| `down` | Nothing usable answers. The line below says why and what to do |
+
+## While a call takes long
+
+A call that cannot work is refused at once, with a code, the reason and what to do.
+One that takes long says at which step it is:
+
+- **Claude Code** shows the step under the call, such as `Reading the C code:
+  267 of 849 (31%)`.
+- **Codex** shows only that the call runs and for how many seconds.
+- **Any agent** can call the tool `server_status`, which every server has. It answers
+  at once, also while the server is busy.
+- **A client of your own** gets the steps as MCP progress messages if it sends a
+  `progressToken` and accepts `text/event-stream`.
+
+Progress messages do not make a client wait longer. Claude Code and Codex still stop
+at their own time limit. So a server answers before that:
+
+| Server | After | The answer |
+|---|---|---|
+| `spt-ghidra` | 100 seconds | `STILL_WORKING` with the step. The work goes on, and the same call sent again gets the result. It is kept for 5 minutes |
+| `spt-source` | About 13 seconds, only for a trace. Up to a minute while other traces run | `TRACE_NOT_READY` with the step. The same call sent again goes on from there |
+
+## Read the log
+
+```bash
+cd ~/.config/spt-mcp && docker compose logs --tail 20 source
+```
+
+The other names are `search` and `ghidra`. Each call has one line when it ends: the time,
+its number, the tool, the client, the result and how long it took.
+
+```text
+2026-12-25T06:31:40Z [INFO ] spt-source starts, version 3466a7261a1e.
+2026-12-25T06:31:57Z [INFO ] call 1 trace_source from claude-code/2.1.358 a82b9e: TRACE_NOT_READY in 13.2 s
+2026-12-25T06:32:09Z [INFO ] call 2 trace_source from claude-code/2.1.358 a82b9e: ok in 11.8 s
+```
+
+The client is what the program calls itself, and a short code that is the
+same for all calls of one session. A line never has what somebody asked, an answer,
+a path, a token or a password. Refused requests, such as those without the right token,
+share one line a minute, so that they cannot push the others out. So do
+messages of libraries, one line for each kind, such as about a request that nothing could read. Requests that are no call, such as one that lists the tools, have no line.
+
+These options of `setup.py` change the log. Give them each time that you run it,
+like the others:
+
+| Option | What it does |
+|---|---|
+| `--log-level debug` | Also each step of a call and Ghidra's own messages. **These can name programs, folders and accounts.** The password is taken out |
+| `--log-level warn` | Only what needs attention |
+| `--log-format json` | One JSON object in each line, for a program that reads the logs |
+
+Docker keeps up to 30 MB of log for each server and drops the oldest lines. It also
+drops them when the container is made again, which a new setup can do.
+
+## Ask from a script or a site
+
+```bash
+curl --silent --noproxy '*' --header "Authorization: Bearer $(cat ~/.config/spt-mcp/token)" \
+  http://127.0.0.1:8801/v1/health
+```
+
+Every server has this address, on its own port. The answer has the schema `spt.server-health/1`:
+
+| Field | What it says |
+|---|---|
+| `state`, `problem` | As above. `problem` is null, or a `code` and a `message` |
+| `version`, `image`, `started`, `uptime_seconds` | What runs, and since when. The same `version` means the same programs |
+| `running`, `waiting`, `work` | The calls now. `work` has the tool, the client, the step, `done` and `total` where they are known, and the seconds |
+| `calls` | Good and failed calls since the start, how often each error code came, and the last one. `refused_requests` counts requests that were no call, and `library_messages` what libraries reported, such as a request that nothing could read |
+| `resources` | Memory with its limit, open files and threads |
+| `details` | What only this server knows, see below. With `seconds_old`, the server was too busy to say it again, and this is what it said before |
+
+| Server | `details` |
+|---|---|
+| `spt-source` | How many repositories can be searched, how many cannot, and the memory of the trace process |
+| `spt-search` | Collections, waiting and failed imports, what it indexes now, when it added something last, the size of the index and the free disk space. `checked_seconds_ago` grows during a long import |
+| `spt-ghidra` | Whether it is signed in, how long ago the Ghidra Server last answered, when it tries again, the number of clients, and each open program with its path and revision. An agent that calls `server_status` sees only its own programs, and how many others are open |
+
+Look at `state` and not only at the HTTP status, which is 200 also for a server that
+is `failing`. Ask every few seconds at most.
+
+`/healthz` needs no token and says only whether the server answers. Docker uses it.
+It stays good while the Ghidra Server is away, because a restart would not help.
+
+## Limits
+
+- The counts start again at 0 with the server.
+- `spt-ghidra` runs one call at a time, so the others show as waiting.
+- While Ghidra loads one large program, the step does not say how far it is.
+- Nothing sends a message when a server fails. A script can ask, or read the exit
+  code of `status.py`.

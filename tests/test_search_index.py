@@ -1,11 +1,14 @@
 """Keyword search over full Ghidra exports: the index, its jobs and the command."""
 
+import asyncio
 import hashlib
 import json
 import os
 import shutil
+import signal
 import sqlite3
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -14,7 +17,8 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from commands import program_search, search_index, search_jobs  # noqa: E402
+from commands import program_search, search_http, search_index, search_jobs  # noqa: E402
+from containers import source_sample  # noqa: E402
 from containers.export_sample import STATION, export, function, text  # noqa: E402
 
 @pytest.fixture
@@ -302,6 +306,84 @@ def test_only_exports_in_the_folder_can_be_imported(tmp_path, name, code):
     (tmp_path / "exports/link").symlink_to(tmp_path / "secret")
     with pytest.raises(search_index.Problem, match=code):
         search_jobs.submit(tmp_path / "index.sqlite", tmp_path / "exports", name)
+
+
+def test_an_export_that_lies_too_deep_is_named(tmp_path):
+    root, index = tmp_path / "exports", tmp_path / "index.sqlite"
+    export(root / "a/b/c/reachable")
+    export(root / "a/b/c/d/e/deep")
+    search_jobs.scan(index, root)
+    assert [job["source"] for job in search_jobs.jobs(index)] == ["a/b/c/reachable"]
+    assert search_jobs.too_deep(root) == ["a/b/c/d/e/deep"] == program_search.status(index, root)["too_deep"]
+
+
+def test_a_missing_folder_is_told_and_its_old_records_stay(tmp_path):
+    index, projects, documents = tmp_path / "index.sqlite", tmp_path / "projects", tmp_path / "documents"
+    documents.mkdir()
+    projects.mkdir()
+    (documents / "notes.md").write_text("The meter prints a report.\n")
+    source_sample.history(projects)
+    (projects / "meter.bundle").unlink()
+    with search_index.opened(index, write=True):
+        pass
+    assert search_jobs.look(index, projects, documents) == []
+    search_jobs.work(index, tmp_path, projects, documents)
+    before = [row["collection"] for row in search_index.collections(index)]
+    assert len(before) == 2
+    projects.rename(tmp_path / "away")
+    assert search_jobs.look(index, projects, documents) == ["projects"]
+    projects.mkdir()   # A drive that is not mounted leaves an empty folder.
+    documents.rename(tmp_path / "gone")
+    assert search_jobs.look(index, projects, documents) == ["projects", "documents"]
+    assert [row["collection"] for row in search_index.collections(index)] == before
+    index.with_name("missing").write_text('["projects", "documents"]')
+    problem = asyncio.run(search_http.Service(index, tmp_path, projects=projects).details())["problem"]
+    assert problem["code"] == "FOLDER_MISSING" and "for projects and for documents" in problem["message"]
+    assert program_search.status(index, tmp_path)["collections"]
+    # What goes away while the indexing process is busy shows at once.
+    index.with_name("missing").unlink()
+    projects.rmdir()
+    problem = asyncio.run(search_http.Service(index, tmp_path, projects=projects, documents=tmp_path).details())["problem"]
+    assert "the folder for projects. " in problem["message"]
+
+
+def test_a_drive_that_does_not_answer_hides_nothing_else(tmp_path, monkeypatch):
+    index, release = tmp_path / "index.sqlite", threading.Event()
+    with search_index.opened(index, write=True):
+        pass
+    monkeypatch.setattr(search_http.os, "access", lambda *_: release.wait(10))
+    service = search_http.Service(index, tmp_path, frozen=lambda: True)
+
+    async def main():
+        try:
+            return [(await service.details())["problem"]["code"] for _ in range(2)]
+        finally:
+            release.set()
+    assert asyncio.run(main()) == ["INDEXER_STUCK"] * 2
+
+
+def test_an_indexing_process_that_does_nothing_is_told(tmp_path, monkeypatch):
+    index = tmp_path / "index.sqlite"
+    monkeypatch.setattr(search_http, "LOOK_SECONDS", 0.05)
+    monkeypatch.setattr(search_http, "FROZEN_SECONDS", 1)
+    monkeypatch.setattr(search_http, "RESTART_SECONDS", 3600)
+    with search_index.opened(index, write=True):
+        pass
+    indexer = search_http.Indexer(index, tmp_path)
+    try:
+        end = time.monotonic() + 20
+        while search_jobs.looked(index) is None and time.monotonic() < end:
+            time.sleep(0.05)
+        os.kill(indexer._child.pid, signal.SIGSTOP)
+        service = search_http.Service(index, tmp_path, indexer.running, frozen=indexer.frozen)
+        assert asyncio.run(service.details())["state"] == "ready"
+        while not indexer.frozen() and time.monotonic() < end:
+            time.sleep(0.05)
+        assert asyncio.run(service.details())["problem"]["code"] == "INDEXER_STUCK"
+    finally:
+        indexer._child.kill()
+        indexer._child.wait()
+        time.sleep(0.2)
 
 
 def test_an_export_that_is_still_copied_is_indexed_when_it_is_complete(tmp_path):

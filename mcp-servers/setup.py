@@ -9,6 +9,7 @@ import os
 import re
 import secrets
 import shutil
+import stat
 import subprocess
 import sys
 import tomllib
@@ -35,6 +36,7 @@ MEMORY = {"source_memory_mb": ("SPT_SOURCE_MEMORY_MB", 8192, 2048, 1048576),
           "search_memory_mb": ("SPT_SEARCH_MEMORY_MB", 3072, 1024, 1048576),
           "ghidra_heap_mb": ("SPT_GHIDRA_HEAP_MB", 3072, 512, 32768)}
 GHIDRA_EXTRA_MB = 4096  # What the Ghidra container gets on top of Java's part.
+LOG_LEVELS, LOG_FORMATS = ("debug", "info", "warn", "error"), ("text", "json")
 # The exit code when the servers run, but a client or its skills are not set up. scripts/first_run.py reads it.
 CLIENTS_FAILED = 3
 
@@ -158,6 +160,30 @@ def memory(home, args):
     return settings | {"SPT_GHIDRA_MEMORY_MB": settings["SPT_GHIDRA_HEAP_MB"] + GHIDRA_EXTRA_MB}
 
 
+def close(path):
+    """Take a file with the token away from other users, and return whether they may have read it.
+
+    The setup makes it private, so this is for one that was opened later. It never stops a setup, and leaves alone what a
+    server may need: a file or link of somebody else, and any file when Docker gives containers other user numbers."""
+    try:
+        if os.name != "posix":
+            return False
+        found = path.lstat()
+        if not stat.S_ISREG(found.st_mode) or found.st_uid != os.getuid() or not found.st_mode & 0o077:
+            return False
+        options = subprocess.run(["docker", "info", "--format", "{{.SecurityOptions}}"], capture_output=True, text=True)
+        if options.returncode or "name=userns" in options.stdout:
+            return False
+        # Others also need to get through every folder above it.
+        folders = [folder.stat().st_mode for folder in path.resolve().parents]
+        could = found.st_mode & 0o044 and all(mode & 0o011 for mode in folders)
+        path.chmod(0o600)
+        # A Windows drive in WSL can ignore this. Then there is nothing to report as closed.
+        return bool(could and not path.lstat().st_mode & 0o077)
+    except OSError:
+        return False
+
+
 def configure(home, args):
     """Write the token and the settings. Everything that can be wrong is checked before anything is written."""
     folder = projects_folder(args.projects)
@@ -170,6 +196,11 @@ def configure(home, args):
     # Docker would make a missing folder as root.
     (home / "index").mkdir(mode=0o700, exist_ok=True)
     path = home / "token"
+    if any([close(file) for file in (path, home / "headers.json")]) and not args.new_token:
+        print("Other users of this machine may have been able to read SPT's token until now. The setup closed the file, so a "
+              "program of another user cannot read it any more. The token itself still works. If somebody could have a copy, "
+              "run mcp-servers/setup.py with all the options of this setup and --new-token. Clients on Windows then need the "
+              "new token too.")
     if args.new_token or not path.exists():
         write(path, secrets.token_urlsafe(32) + "\n")
     token = path.read_text(encoding="utf-8").strip()
@@ -183,7 +214,8 @@ def configure(home, args):
         "SPT_MCP_IMAGE": args.image, "SPT_SOURCE_PORT": args.source_port,
         "SPT_EXPORTS": exports, "SPT_DOCUMENTS": documents, "SPT_SEARCH_PORT": args.search_port,
         "SPT_GHIDRA_IMAGE": args.ghidra_image or "none", "SPT_GHIDRA_PORT": args.ghidra_port,
-        "SPT_GHIDRA_LOGIN": ghidra or "none", "COMPOSE_PROFILES": "ghidra" if ghidra else "", **limits}
+        "SPT_GHIDRA_LOGIN": ghidra or "none", "COMPOSE_PROFILES": "ghidra" if ghidra else "",
+        "SPT_LOG_LEVEL": args.log_level, "SPT_LOG_FORMAT": args.log_format, **limits}
     # Single quotes: Compose takes the value as it is, without looking for variables.
     write(home / ".env", "".join(f"{name}='{value}'\n" for name, value in settings.items()))
     write(home / "compose.yml", compose)
@@ -418,6 +450,11 @@ def main(argv=None):
                             help=f"{help_text}. {least} to {most}, default: the value of the last setup, at first {default}")
     parser.add_argument("--home", type=Path, default=Path.home() / ".config" / "spt-mcp",
                         help="folder for the token and settings, default: %(default)s")
+    parser.add_argument("--log-level", choices=LOG_LEVELS, default="info", help="how much the servers write in their logs: "
+                        "info has a line for each call, debug also each step and Ghidra's own messages, which can name programs "
+                        "and accounts; default: %(default)s")
+    parser.add_argument("--log-format", choices=LOG_FORMATS, default="text", help="json is for programs that read the logs; "
+                        "default: %(default)s")
     parser.add_argument("--new-token", action="store_true", help="replace the token")
     parser.add_argument("--no-clients", action="store_true", help="do not change the Codex and Claude Code settings")
     args = parser.parse_args(argv)
@@ -444,11 +481,14 @@ def main(argv=None):
         print("Running, and started again by Docker when needed:")
         for name, url in urls.items():
             print(f"  {name}  {url}")
+        print(f"See what they are doing: python3.12 {HERE / 'status.py'}"
+              + ("" if args.home == parser.get_default("home") else f" --home {home}"))
         if plain:
             # Only now, when no server reads the folder any more.
             if (plain[0] / "password").is_file():
                 ghidra_login.offer_to_delete(*plain)
-            if plain[1] == ghidra_login.changed(plain[0]) or not (plain[0] / "password").is_file():
+            if (plain[1] == ghidra_login.changed(plain[0]) and not ghidra_login.served_from(plain[0])
+                    or not (plain[0] / "password").is_file()):
                 (home / "old-login.json").unlink(missing_ok=True)
         if args.no_clients:
             print(f"Clients were not changed. They send the header in {home / 'headers.json'}.")

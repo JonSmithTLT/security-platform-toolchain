@@ -18,6 +18,7 @@ on:
       - commands/listing_client.py
       - commands/mcp_http.py
       - commands/spt_settings.py
+      - commands/server_state.py
       - common/emit-artifact-manifest.py
       - common/emit-job-report.py
       - common/spt_export.py

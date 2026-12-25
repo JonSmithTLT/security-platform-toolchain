@@ -2,7 +2,8 @@
 
 Every SPT server that Docker keeps running uses this module, so they share one
 address form, one token and one way to recover: a server that cannot answer
-exits, and Docker's restart policy starts it again.
+exits, and Docker's restart policy starts it again. server_state.py says what a
+server does meanwhile, in its log, to a waiting client and at /v1/health.
 """
 
 import asyncio
@@ -15,13 +16,17 @@ import re
 import secrets
 import signal
 import subprocess
-import sys
 import time
 from pathlib import Path
 
+from commands import server_state
+
 
 PATH = "/mcp"
+# Only good or not good, without the token, for Docker and the process that watches the server.
 HEALTH = "/healthz"
+# What server_state.State.health() says, with the token.
+DETAILS = "/v1/health"
 PROBE_SECONDS = 5
 PROBE_FAILURES = 3
 START_SECONDS = 60
@@ -31,6 +36,8 @@ MAX_BODY = 1 << 20
 
 # Set for each HTTP request: an event that says its client has disconnected.
 GONE = contextvars.ContextVar("GONE", default=None)
+# Whether the answer to this request is a stream, so that it can carry progress messages.
+STREAM = contextvars.ContextVar("STREAM", default=False)
 
 
 class Busy(Exception):
@@ -49,19 +56,31 @@ class Queue:
         self._wait = wait
         self._limit = limit
         self._started = {}
+        self._workers = workers
+        self._waiting = 0
 
     async def run(self, function, *args):
+        work = server_state.CURRENT.get()
+        if self._slots.locked():
+            server_state.step(f"Waiting for its turn, because {self._workers} call{'s' * (self._workers != 1)} can run at a time and "
+                              f"{self._waiting} wait{'s' * (self._waiting == 1)} before it")
+        self._waiting += 1
         try:
             async with asyncio.timeout(self._wait):
                 await self._slots.acquire()
         except TimeoutError:
             raise Busy from None
+        finally:
+            self._waiting -= 1
         gone = GONE.get()
         if gone is not None and gone.is_set():
             self._slots.release()
             raise Busy
         key = object()
         self._started[key] = time.monotonic()
+        if work is not None:
+            work.running()
+            work.at("Working on it")
         call = asyncio.create_task(asyncio.to_thread(function, *args))
 
         def done(task):
@@ -87,21 +106,19 @@ def read_token(path):
     return token
 
 
-async def _until_gone(handle, scope, receive, send):
-    """Handle one request, and drop it when its client disconnects. The SDK alone would let it run on."""
-    sent, gone = asyncio.Event(), asyncio.Event()
+async def _until_gone(handle, data, scope, receive, send):
+    """Handle one request with this body, and drop it when its client disconnects. The SDK alone would let it run on."""
+    given, gone = False, asyncio.Event()
 
     async def body():
-        if sent.is_set():
+        nonlocal given
+        if given:
             await gone.wait()
             return {"type": "http.disconnect"}
-        message = await receive()
-        if message["type"] == "http.disconnect" or not message.get("more_body"):
-            sent.set()
-        return message
+        given = True
+        return {"type": "http.request", "body": data, "more_body": False}
 
     async def watch():
-        await sent.wait()
         while (await receive())["type"] != "http.disconnect":
             pass
         gone.set()
@@ -114,6 +131,50 @@ async def _until_gone(handle, scope, receive, send):
         watching.cancel()
 
 
+def _agent(scope):
+    """What the program at the other end calls itself."""
+    return next((value for name, value in scope["headers"] if name == b"user-agent"), b"").decode("ascii", "replace")
+
+
+def _wants_progress(scope, data):
+    """Whether this is a tool call whose client asks for progress messages and can read a stream."""
+    if not any(name == b"accept" and b"text/event-stream" in value for name, value in scope["headers"]):
+        return False
+    try:
+        message = json.loads(data)
+        return message["method"] == "tools/call" and type(message["params"]["_meta"]["progressToken"]) in (str, int)
+    except (ValueError, KeyError, TypeError, RecursionError):
+        return False
+
+
+async def _unless_gone(function):
+    """Run `await function()`, but not if the client leaves before the call has its turn. What runs already goes on."""
+    gone, request = GONE.get(), server_state.REQUEST.get()
+    if gone is None:
+        return await function()
+    call, leaving = asyncio.create_task(function()), asyncio.create_task(gone.wait())
+    try:
+        await asyncio.wait({call, leaving}, return_when=asyncio.FIRST_COMPLETED)
+        if not call.done() and request.work.runs is None:
+            raise server_state.Left
+        return await call
+    finally:
+        leaving.cancel()
+        call.cancel()   # Does nothing after it has ended.
+
+
+async def answer(state, server, tool, function):
+    """Run `await function()`, which answers one call of an MCP tool, and tell the client the steps if it asked for them."""
+    tell = None
+    if STREAM.get():
+        context = server.request_context
+
+        async def tell(seconds, line):
+            await context.session.send_progress_notification(
+                context.meta.progressToken, seconds, message=line, related_request_id=str(context.request_id))
+    return await state.answer(tool, lambda: _unless_gone(function), tell)
+
+
 def _named(scope, send, client):
     """Set `client` to the name that this client repeats, or send it one. MCP calls this name a session.
 
@@ -121,7 +182,10 @@ def _named(scope, send, client):
     """
     given = [value for name, value in scope["headers"] if name == b"mcp-session-id"]
     known = len(given) == 1 and re.fullmatch(rb"[0-9a-f]{32}", given[0]) is not None
-    client.set(given[0].decode() if known else None)
+    session = given[0].decode() if known else None
+    if client is not None:
+        client.set(session)
+    server_state.CLIENT.set(server_state.client_label(_agent(scope), session))
 
     async def named(message):
         if message["type"] == "http.response.start" and not known:
@@ -131,19 +195,19 @@ def _named(scope, send, client):
 
 
 async def _body(receive):
-    """Read a small request body, or return None if it is too long or the client has gone."""
+    """Read a small request body, return None if it is too long, and False if the client has gone."""
     data, more = b"", True
     while more:
         message = await receive()
         if message["type"] == "http.disconnect":
-            return None
+            return False
         data, more = data + message.get("body", b""), message.get("more_body", False)
         if len(data) > MAX_BODY:
             return None
     return data
 
 
-def application(server, token, healthy, hosts, routes=None, background=None, client=None):
+def application(server, token, healthy, hosts, routes=None, background=None, client=None, state=None):
     """Build the ASGI application: a token check in front of stateless MCP requests.
 
     `routes` maps other paths to async functions for programs that do not speak
@@ -151,18 +215,22 @@ def application(server, token, healthy, hosts, routes=None, background=None, cli
 
     `background` is a coroutine function that runs beside the requests. `client` is a context variable that
     gets a name for the client of each request, or None if the client does not repeat the name that it got.
+
+    `state` is the server_state.State of this server.
     """
     from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
     from mcp.server.transport_security import TransportSecuritySettings
 
     # Stateless: each request stands alone, so a client carries on after a restart
     # and never has a session here that could be lost.
-    manager = StreamableHTTPSessionManager(
-        server, json_response=True, stateless=True,
-        security_settings=TransportSecuritySettings(
-            allowed_hosts=[f"{host}:*" for host in hosts],
-            allowed_origins=[f"http://{host}:*" for host in hosts]))
+    security = TransportSecuritySettings(allowed_hosts=[f"{host}:*" for host in hosts],
+                                         allowed_origins=[f"http://{host}:*" for host in hosts])
+    # Plain JSON is the easiest answer to read. Only a stream can carry progress, so a client that asks for it gets one.
+    manager, streaming = (StreamableHTTPSessionManager(server, json_response=plain, stateless=True, security_settings=security)
+                          for plain in (True, False))
     expected = b"Bearer " + token.encode("ascii")
+    state = state or server_state.State(server.name)
+    state.healthy = healthy
 
     async def reply(send, status, body, *headers):
         data = json.dumps(body).encode()
@@ -170,12 +238,25 @@ def application(server, token, healthy, hosts, routes=None, background=None, cli
             (b"content-type", b"application/json"), (b"content-length", str(len(data)).encode()), *headers]})
         await send({"type": "http.response.body", "body": data})
 
+    async def refuse(send, status, text, *headers):
+        state.refused(status, text)
+        await reply(send, status, {"error": text}, *headers)
+
+    def noted(send):
+        """Count what the SDK refuses, such as a wrong Host header."""
+        async def sent(message):
+            if message["type"] == "http.response.start" and message["status"] >= 400:
+                state.refused(message["status"], "by the MCP library")
+            await send(message)
+        return sent
+
     async def lifespan(receive, send):
         await receive()
-        async with manager.run():
+        async with manager.run(), streaming.run():
             task = asyncio.create_task(background()) if background else None
             await send({"type": "lifespan.startup.complete"})
             await receive()
+            server_state.log("info", f"{state.server} stops.", "stop", server=state.server)
             if task:
                 task.cancel()
                 await asyncio.gather(task, return_exceptions=True)
@@ -194,28 +275,38 @@ def application(server, token, healthy, hosts, routes=None, background=None, cli
             return
         given = [value for name, value in scope["headers"] if name == b"authorization"]
         if len(given) != 1 or not hmac.compare_digest(given[0], expected):
+            state.refused(401, "without the right token")
             await reply(send, 401, {"error": "Send the SPT token as a bearer token."},
                         (b"www-authenticate", b"Bearer"))
+        elif path == DETAILS and method == "GET":
+            await reply(send, 200, await state.health(), (b"cache-control", b"no-store"))
         elif routes and path in routes:
+            server_state.CLIENT.set(server_state.client_label(_agent(scope)))
             # A browser page on this machine cannot send this type without asking first, which is refused.
             kinds = [value.split(b";")[0].strip().lower() for name, value in scope["headers"] if name == b"content-type"]
             if method != "POST":
-                await reply(send, 405, {"error": "Use POST."}, (b"allow", b"POST"))
+                await refuse(send, 405, "Use POST.", (b"allow", b"POST"))
             elif kinds != [b"application/json"]:
-                await reply(send, 415, {"error": "Send JSON, with Content-Type: application/json."})
+                await refuse(send, 415, "Send JSON, with Content-Type: application/json.")
             elif (body := await _body(receive)) is None:
-                await reply(send, 413, {"error": "The request is too long."})
-            else:
-                await reply(send, *await routes[path](body))
+                await refuse(send, 413, "The request is too long.")
+            elif body is not False:
+                await reply(send, *await state.answer(path, lambda: routes[path](body)))
         elif path != PATH:
-            await reply(send, 404, {"error": f"The MCP endpoint is {PATH}."})
+            await refuse(send, 404, f"The MCP endpoint is {PATH}.")
         elif method != "POST":
-            # No server-sent stream and no session to end. Clients then use POST only.
+            # No server-sent stream and no session to end. Clients ask for both all the time, and then use POST only.
             await reply(send, 405, {"error": "Use POST."}, (b"allow", b"POST"))
         else:
-            if client is not None:
-                send = _named(scope, send, client)
-            await _until_gone(manager.handle_request, scope, receive, send)
+            send = _named(scope, send, client)
+            if (body := await _body(receive)) is None:
+                await refuse(send, 413, "The request is too long.")
+                return
+            if body is False:
+                return
+            stream = _wants_progress(scope, body)
+            STREAM.set(stream)
+            await _until_gone((streaming if stream else manager).handle_request, body, scope, receive, noted(send))
 
     return app
 
@@ -251,14 +342,14 @@ def supervise(command, port, *, start=START_SECONDS, interval=PROBE_SECONDS, fai
         elif ready:
             failed += 1
         if failed >= failures or not ready and time.monotonic() > deadline:
-            print("The server stopped answering. Exiting so that it is started again.", file=sys.stderr, flush=True)
+            server_state.log("error", "The server stopped answering. Exiting so that it is started again.", "stuck")
             child.kill()
             child.wait()
             return STUCK
 
 
 def run(server, *, token_file, healthy, routes=None, host="0.0.0.0", port=8000, hosts=("127.0.0.1", "localhost"),
-        background=None, client=None):
+        background=None, client=None, state=None):
     """Serve until a stop signal. `healthy` says whether the server can still do its work.
 
     It runs on the event loop for each probe, so it must return at once. Keep it
@@ -266,7 +357,11 @@ def run(server, *, token_file, healthy, routes=None, host="0.0.0.0", port=8000, 
     """
     import uvicorn
 
-    app = application(server, read_token(token_file), healthy, hosts, routes, background, client)
-    config = uvicorn.Config(app, host=host, port=port, log_level="warning", access_log=False, ws="none",
+    state = state or server_state.State(server.name)
+    app = application(server, read_token(token_file), healthy, hosts, routes, background, client, state)
+    state.libraries.install()
+    config = uvicorn.Config(app, host=host, port=port, log_config=None, log_level="warning", access_log=False, ws="none",
                             lifespan="on", server_header=False, timeout_graceful_shutdown=5)
+    server_state.log("info", f"{state.server} starts, version {state.version}.", "start", server=state.server,
+                     version=state.version)
     uvicorn.Server(config).run()

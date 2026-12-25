@@ -15,7 +15,7 @@ from collections import Counter, OrderedDict
 from contextlib import closing
 from pathlib import Path
 
-from commands import source_git, source_index, source_search
+from commands import server_state, source_git, source_index, source_search
 from commands.source_git import SourceError, check
 from commands.source_index import ELSEWHERE, spell_chain
 
@@ -84,7 +84,8 @@ class Project:
             return name.endswith(SUFFIXES)
 
         with closing(source_git.blobs(self.repo, self.commit, scope, coverage, deadline, wanted, large)) as files:
-            for source, name, blob, raw in files:
+            for number, (source, name, blob, raw) in enumerate(files, 1):
+                server_state.step("Reading the files from Git", number)
                 if b"\0" in raw:
                     binary.append(name)
                     continue
@@ -191,6 +192,7 @@ def _project(repo, commit, path, database, deadline):
     except BaseException:
         _forget(key, known)
         raise
+    server_state.step("Following the code")
     return known
 
 

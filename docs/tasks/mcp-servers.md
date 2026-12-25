@@ -179,6 +179,8 @@ means the container itself.
 - **Calls run one after the other**, and clients take turns. A call that
   waits longer than 45 seconds gets `BUSY`. If an agent stops a call that
   waits, it is dropped. One that already runs ends as usual.
+- **`STILL_WORKING`** comes after 100 seconds, with what the call does now. The
+  work goes on. The agent makes the same call again and gets the result.
 - **Ghidra has six programs open at a time.** The one that nobody used for
   the longest time makes room and comes back when it is needed. Two
   programs with the same file name, such as two versions, also take turns.
@@ -230,7 +232,8 @@ In `spt-source`:
   large project takes several calls, because the server reads the project then.
   The [tracing guide](source-trace.md) explains the answers.
 
-The three tools of `spt-search` have [their own guide](program-search.md).
+The three tools of `spt-search` have [their own guide](program-search.md). Every
+server also has `server_status`, which says [what it does now](server-status.md).
 
 Several agents can search at once. Two source searches, one trace and four
 program searches run together, and the others wait their turn. A call that waits
@@ -244,12 +247,16 @@ gives up on it. Then reconnect with `/mcp`, or start a new session.
 
 ## Look after it
 
+`python3.12 mcp-servers/status.py` shows all servers: whether they are well, what
+each one does now and what failed last. [What the servers are doing](server-status.md)
+explains it, with the log and the address for scripts and sites.
+
 Run these in the settings folder: `cd ~/.config/spt-mcp`.
 
 | To | Run |
 |---|---|
-| See whether the servers are healthy | `docker compose ps` |
-| Read the messages of a server | `docker compose logs source` or `search` |
+| See whether Docker keeps them running | `docker compose ps` |
+| Read the log of a server, one line for each call | `docker compose logs source`, `search` or `ghidra` |
 | Stop the servers until you start them again | `docker compose stop` |
 | Start them again | `docker compose up -d` |
 | Remove the containers | `docker compose down` |
@@ -278,8 +285,17 @@ mistake.
 Each server listens on `127.0.0.1` only, so other machines cannot connect.
 Other users of the same machine can reach the address but not use it without
 the token. The token gives access to all servers in this setup. Treat it as a
-password, and give each person their own setup. The second person on one
-machine needs other ports, such as
+password, and give each person their own setup. A program that runs as you can
+read the token, because your clients do too.
+
+The setup makes the token file private. If you run it again and the file was
+opened to other users in the meantime, it closes the file and tells you. It
+leaves a file of another user, a link, a Windows drive that ignores permissions
+and Docker with `userns-remap` as they are. To replace the token, run the setup
+with all its options and `--new-token`.
+[Clients on Windows](#clients-on-windows) then need the new one too.
+
+The second person on one machine needs other ports, such as
 `--source-port 8811 --search-port 8813 --ghidra-port 8812`.
 
 ## Not checked yet

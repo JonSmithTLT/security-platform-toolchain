@@ -151,7 +151,7 @@ def test_an_export_that_appears_is_found_by_agents_and_programs(server, tmp_path
 
     names, hit, record, wrong = asyncio.run(agent())
     # An agent cannot start an import.
-    assert names == ["collection_status", "search", "get_evidence"] and wrong is True
+    assert names == ["collection_status", "search", "get_evidence", "server_status"] and wrong is True
     assert record["address"] == hit["address"] == "00101000"
     assert post("/v1/search", {"query": "readSensorValue"})[1]["result"]["hits"][0].items() >= {**hit, "excerpts": [{"field": "name", "text": "readSensorValue"}, *hit["excerpts"]]}.items()
     # A program gets every field, and an agent what it needs first.

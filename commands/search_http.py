@@ -7,15 +7,18 @@ the same functions, and start an import, with a JSON POST.
 """
 
 import argparse
+import asyncio
+import contextlib
 import json
 import os
+import shutil
 import subprocess
 import sys
 import threading
 import time
 from pathlib import Path
 
-from commands import mcp_http, program_search, search_index, search_jobs
+from commands import mcp_http, program_search, search_index, search_jobs, server_state
 from commands.search_index import FIELDS, GROUPS, MAX_LIMIT, MAX_QUERY, Problem, require
 
 
@@ -23,6 +26,10 @@ WORKERS = 4
 WAIT = 30
 STUCK_SECONDS = 4 * search_index.SEARCH_SECONDS
 RESTART_SECONDS = 5
+# An indexing process that neither worked nor looked at the folders for this long is stuck.
+FROZEN_SECONDS, LOOK_SECONDS = 120, 10
+# A folder that does not answer for this long is a problem of its own.
+SILENT_SECONDS = 30
 STATUS, SEARCH, EVIDENCE = "collection_status", "search", "get_evidence"
 OTHER = {
     "SEARCH_BUSY": "The server is busy. Try again.",
@@ -95,11 +102,12 @@ def error(code, **details):
 class Service:
     """The functions behind the tools and the HTTP paths, with one queue for all of them."""
 
-    def __init__(self, index, exports, indexing=lambda: True, projects=None):
+    def __init__(self, index, exports, indexing=lambda: True, projects=None, documents=None, frozen=lambda: False):
         from jsonschema import Draft7Validator
 
         self.queue = mcp_http.Queue(WORKERS, WAIT, STUCK_SECONDS)
-        self._index, self._exports, self._indexing, self._projects = index, exports, indexing, projects
+        self._index, self._exports, self._indexing, self._projects, self._documents = index, exports, indexing, projects, documents
+        self._frozen, self._look = frozen, server_state.Look(self._away)
         self._calls = {
             STATUS: (self._status, INPUTS[STATUS]),
             SEARCH: (self._search, INPUTS[SEARCH]),
@@ -126,6 +134,55 @@ class Service:
                           or job["error"] and job["error"]["code"] in search_jobs.REFUSED]
         return dict(result, indexing=self._indexing())
 
+    def _away(self):
+        """The folders that cannot be read now."""
+        return [name for name, path in (("projects", self._projects), ("documents", self._documents), ("exports", self._exports))
+                if path is not None and not os.access(path, os.R_OK | os.X_OK)]
+
+    async def details(self):
+        """What the health of this server says besides what all servers say."""
+        # The rest of the health must not wait for a drive that does not answer.
+        silent = await self._look.ask(1) > SILENT_SECONDS
+        gone = self._look.result if isinstance(self._look.result, list) else []
+
+        def ask():
+            problem, more = None, {}
+            try:
+                more = search_jobs.overview(self._index)
+                more["collections"] = len(search_index.collections(self._index))
+            except Problem as exc:
+                problem = error(exc.code)["error"]
+            looked = search_jobs.looked(self._index)
+            more["checked_seconds_ago"] = None if looked is None else max(0, int(time.time() - looked))
+            folder = Path(self._index).parent
+            more["index_bytes"] = 0
+            for path in folder.glob("*.sqlite*"):
+                with contextlib.suppress(OSError):   # SQLite makes and removes small files all the time.
+                    more["index_bytes"] += path.stat().st_size
+            more["free_bytes"] = shutil.disk_usage(folder).free
+            # What the indexing process found, and what goes away while it is busy with a long import.
+            lost = search_jobs.missing(self._index)
+            lost += [name for name in gone if name not in lost]
+            if problem is None and lost:
+                problem = {"code": "FOLDER_MISSING", "message": (
+                    f"Missing, empty or not readable: the folder for {' and for '.join(lost)}. The index keeps what it had from "
+                    "there, which can be old. Bring the folder back, then run docker compose restart search in the settings folder.")}
+            if problem is None and silent:
+                problem = {"code": "FOLDER_SILENT", "message": (
+                    "One of the folders for projects, documents and exports does not answer. If it is on another machine or an "
+                    "external drive, check that. New files are not found until it answers.")}
+            if problem is None and self._indexing() and self._frozen():
+                problem = {"code": "INDEXER_STUCK", "message": (
+                    f"The process that fills the index did nothing for over {FROZEN_SECONDS} seconds, so new files are not found. "
+                    "A folder on a drive that does not answer can cause this. If this stays, run docker compose restart search in "
+                    "the settings folder.")}
+            if problem is None and not self._indexing():
+                problem = {"code": "INDEXER_DOWN", "message": (
+                    "The process that fills the index is not running, so new files are not found. It is started again within "
+                    f"{RESTART_SECONDS} seconds. If this stays, see the log.")}
+            return {"state": "failing" if problem else "ready", "problem": problem, **more}
+        return await asyncio.to_thread(ask)
+
     async def call(self, name, arguments, agent=False):
         """Answer one question. An agent gets the short form, since it pays for every word. A program gets every field."""
         function, _ = self._calls[name]
@@ -142,7 +199,7 @@ class Service:
             return error("SEARCH_BUSY")
         except Exception as exc:
             # Keep exception text and local paths out of the answer.
-            print(f"{name} failed: {type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
+            server_state.log("error", f"{name} failed: {server_state.failure(exc)}", "failure", tool=name)
             return error("SEARCH_FAILED")
 
     def routes(self):
@@ -164,10 +221,11 @@ class Service:
                 "/v1/search": route(SEARCH), "/v1/evidence": route(EVIDENCE)}
 
 
-def build(service):
+def build(service, state=None):
     from mcp import types
     from mcp.server.lowlevel import Server
 
+    state = state or server_state.State("spt-search")
     server = Server("spt-search", instructions=(
         f"Keyword search in saved Ghidra programs, source repositories and documents, with links between them. It needs no "
         f"running Ghidra. Call {STATUS} first, then {SEARCH}, then {EVIDENCE}. Follow links to get from a decompiled function "
@@ -177,13 +235,19 @@ def build(service):
 
     @server.list_tools()
     async def listed():
-        return [types.Tool(name=name, description=DESCRIPTIONS[name], inputSchema=INPUTS[name], outputSchema=OUTPUT,
-                           annotations=readonly) for name in INPUTS]
+        return [*(types.Tool(name=name, description=DESCRIPTIONS[name], inputSchema=INPUTS[name], outputSchema=OUTPUT,
+                           annotations=readonly) for name in INPUTS), server_state.tool(types)]
 
     @server.call_tool(validate_input=False)
     async def call(name, arguments):
+        if name == server_state.TOOL:
+            return await server_state.told(types, state)
         if name not in INPUTS:
+            state.refused(None, "a call of a tool that this server does not have")
             raise ValueError("Unknown tool.")
+        return await mcp_http.answer(state, server, name, lambda: answer(name, arguments))
+
+    async def answer(name, arguments):
         reply = await service.call(name, arguments, agent=True)
         text = json.dumps(reply, allow_nan=False, separators=(",", ":"), ensure_ascii=False)
         return types.CallToolResult(structuredContent=reply, content=[types.TextContent(type="text", text=text)],
@@ -202,18 +266,38 @@ class Indexer:
         for name, folder in (("--projects", projects), ("--documents", documents)):
             self._command += [name, str(folder)] if folder is not None else []
         self._child = None
+        self._sign, self._moved = None, time.monotonic()
         threading.Thread(target=self._keep, daemon=True).start()
+        threading.Thread(target=self._look_after, daemon=True).start()
 
     def _keep(self):
         while True:
             try:
                 self._child = subprocess.Popen(self._command)
                 self._child.wait()
-                print("The indexing process ended. Starting it again.", file=sys.stderr, flush=True)
+                server_state.log("error", "The indexing process ended. Starting it again.", "indexer")
                 search_jobs.crashed(self._index)
             except (OSError, Problem) as exc:   # Such as too little memory for a moment.
-                print(f"The indexing process has a problem: {exc}", file=sys.stderr, flush=True)
+                server_state.log("error", "The indexing process has a problem: "
+                                 + (exc.code if isinstance(exc, Problem) else server_state.failure(exc)), "indexer")
             time.sleep(RESTART_SECONDS)
+
+    def _look_after(self):
+        """Notice when it does nothing at all. A long import uses the processor, and a quiet time ends with a new look."""
+        while True:
+            child = self._child
+            try:
+                # Fields 14 and 15, counted after the name in brackets: the processor time so far.
+                used = Path(f"/proc/{child.pid}/stat").read_text().rpartition(")")[2].split()[11:13]
+            except (OSError, AttributeError):
+                used = None
+            sign = used, search_jobs.looked(self._index)
+            if used is None or sign != self._sign:
+                self._sign, self._moved = sign, time.monotonic()
+            time.sleep(LOOK_SECONDS)
+
+    def frozen(self):
+        return time.monotonic() - self._moved > FROZEN_SECONDS
 
     def running(self):
         return self._child is not None and self._child.poll() is None
@@ -245,8 +329,9 @@ def main(argv=None):
             with search_index.opened(args.index, write=True):
                 pass
         indexer = Indexer(args.index, exports, args.projects, args.documents)
-        service = Service(args.index, exports, indexer.running, args.projects)
-        mcp_http.run(build(service), routes=service.routes(), token_file=args.token_file, port=args.port,
+        service = Service(args.index, exports, indexer.running, args.projects, args.documents, indexer.frozen)
+        state = server_state.State("spt-search", details=service.details)
+        mcp_http.run(build(service, state), state=state, routes=service.routes(), token_file=args.token_file, port=args.port,
                      healthy=service.queue.healthy)
     except (OSError, ValueError, Problem) as exc:
         print(f"The server cannot start: {exc}", file=sys.stderr)
