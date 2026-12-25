@@ -36,6 +36,8 @@ RECURSION = 6_000
 TYPES = ("struct ", "union ")
 ROUTES = 3
 KINDS = ("changes", "reads", "all")
+COUNTED = ("This lists only code that changes the counter. A case that leaves earlier is not counted and not listed. To look for one, "
+           "read may_exit here, then ask with function for the functions in paths and the calls around them, and say which you did not read.")
 SUFFIXES = tuple(suffix.encode() for suffix in
                  (*source_index.C_FILES, *source_index.TEXTUAL, *source_index.OTHER_C))
 DATABASES = ("compile_commands.json", "build/compile_commands.json")
@@ -727,9 +729,32 @@ class Answer:
         if last in self.index.functions:
             return "unknown", {"note": "This is a function. Ask again with function instead of name."}, []
         out = {"note": "No global, field or printed key has this name in the C code that was read."}
-        cut(out, "similar", self.names.similar(name))
+        similar = self.names.similar(name)
+        found = self.printed_at(name.strip())
+        if found:
+            out["note"] = clip("No global or field has this name, but the code has it as a text, at " + ", ".join(found) +
+                               ". Read that place to see which value goes with it, then ask for that value by its own name." +
+                               " The first names under similar are read just before it." * any(found.values()), 400)
+            similar = list(dict.fromkeys([*(field for fields in found.values() for field in fields), *similar]))[:10]
+        cut(out, "similar", similar)
         out["gaps"] = self.gaps([last, f".{last}"])
         return "unknown", out, []
+
+    def printed_at(self, text):
+        """Where the code has exactly this text, with the fields that the lines before it read: {place: names}."""
+        found = {}
+        for path, code in self.index.texts.items():
+            at = code.find(f'"{text}"') if path in self.index.facts and text else -1
+            while at >= 0 and len(found) < 5:
+                line, fields = code.count("\n", 0, at) + 1, {}
+                for function in self.index.facts[path].functions:
+                    if function.line <= line <= function.end:
+                        for row in self.index.by_function.get((function.name, path), ()):
+                            if line - 8 <= row.line <= line and row.kind == "read":
+                                fields[bare(row.field)] = max(row.line, fields.get(bare(row.field), 0))
+                found[place(path, line)] = sorted(fields, key=lambda field: -fields[field])[:4]
+                at = code.find(f'"{text}"', at + 1)
+        return found
 
     def gaps(self, fields):
         """What was not read or not understood and could hold another use of these fields."""
@@ -775,11 +800,11 @@ class Answer:
 
     # -- calls
 
-    def routes(self, functions):
-        """How execution gets to each function, from the nearest entry points."""
+    def routes(self, functions, homes=()):
+        """How execution gets to each function, from the nearest entry points. `homes` are files that the program needs."""
         out = []
         for name, path in functions:
-            chains, complete = self.index.routes((name, path), ROUTES, skip=source_index.TESTS.search)
+            chains, complete = self.index.routes((name, path), ROUTES, skip=source_index.TESTS.search, homes=homes)
             entry = {"function": name, "file": path, "complete": complete, "chains": []}
             if not chains:
                 chains, _ = self.index.routes((name, path), ROUTES)
@@ -1044,7 +1069,10 @@ def _trace(project, request, offset, limit, path):
             result["paths"] = answer.routes([key])
         else:
             where = dict.fromkeys((rows[0].function.name, rows[0].path) for rows, _ in page if rows[0].function.name)
-            result["paths"] = answer.routes(where)
+            homes = {field["declared"].rpartition(":")[0] for field in out.get("fields", ()) if field.get("declared")}
+            result["paths"] = answer.routes(where, homes if len(homes) == 1 else ())
+            if request["kinds"] == "changes" and any(rows[0].kind == "rmw" for rows, _ in groups):
+                result.setdefault("note", COUNTED)
     result["coverage"] = project.coverage
     result["gaps"] = [*out.get("gaps", ()), *project.notes]
     if status is None:

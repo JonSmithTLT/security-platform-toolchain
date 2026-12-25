@@ -532,7 +532,6 @@ def test_a_path_starts_at_the_main_of_the_right_program(tmp_path):
 
     def chains(name):
         path, = result(where, function=name)["paths"]
-        assert not path["complete"]
         return [[(hop["function"], hop["file"], hop.get("if")) for hop in chain] for chain in path["chains"]]
 
     # The callbacks in web.c are nearer, but only some builds have them.
@@ -1028,3 +1027,30 @@ def test_a_build_never_calls_code_unbuilt_when_it_cannot_tell():
     index = source_index.Index(texts, source_index.Build(json.dumps(database), list(texts)))
     built = {row.access.value: row.built for row in index.rows["g"]}
     assert built == {"1": True, "2": True, "3": None, "4": None, "5": False, "6": False, "7": False}
+
+
+def test_a_counter_that_two_programs_can_reach_starts_in_the_one_that_has_it(tmp_path):
+    where = project(tmp_path / "app", {
+        "lib/send.h": "#ifdef SERVER\nextern int lost;\n#define LOST() (lost++)\n#else\n#define LOST()\n#endif\nint send_one(int n);\nint each(int n);\n",
+        "lib/send.c": "#include \"send.h\"\nint send_one(int n) { if (n > 9) { LOST(); return 1; } return 0; }\n",
+        "a/client.c": "#include \"../lib/send.h\"\nint main(void) { send_one(1); send_one(2); send_one(3); return send_one(4); }\n",
+        "src/count.c": "int lost;\nint ready;\nvoid show(void) { printf(\"%d\", ready); }\n",
+        "src/server.c": ("#include \"../lib/send.h\"\nint each(int n) { return send_one(n); }\n"
+                         "int main(void) { show(); return each(1); }\n")})
+    answer = result(where, name="lost")
+    assert places(answer) == ["lib/send.c:2"] and answer["note"] == source_trace.COUNTED
+    path, = answer["paths"]
+    assert path["chains"][0][0] == {"function": "main", "file": "src/server.c", "calls_at": "src/server.c:3"}
+    assert not any(hop["file"].startswith("a/") for chain in path["chains"] for hop in chain)
+    assert "note" not in result(where, name="lost", kinds="reads")
+
+
+def test_a_key_whose_value_is_not_known_leads_to_its_place(tmp_path):
+    where = project(tmp_path / "app", {
+        "a.c": ("int n_lost, n_sent;\nvoid f(void) { n_lost++; }\nvoid report(void)\n{\n  char buf[9];\n  int last = n_sent;\n  put(\"$SYS/sent\", last);\n"
+                "  last = n_lost;\n  snprintf(buf, 9, \"%d\", last);\n  put(\"$SYS/lost\", buf);\n}\n")})
+    answer = trace(where, name="$SYS/lost")
+    assert answer["status"] == "unknown" and "a.c:10" in answer["result"]["note"]
+    assert answer["result"]["similar"][0] == "n_lost"
+    nothing = trace(where, name="$SYS/gone")
+    assert nothing["status"] == "unknown" and nothing["result"]["note"].startswith("No global") and "similar" not in nothing["result"]

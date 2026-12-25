@@ -291,10 +291,10 @@ def check_links(ask, project):
             ("g_badge_stats", named, "global", places["g_badge_stats"], "source_variable", {lines["g_badge_stats"]}, sure),
             # These two have no name in the program, only what they use.
             ('"usage badge FILE"', stripped, "function", places["main"], "source_function", {lines["main"]}, sure),
-            ('"usage badge FILE"', stripped, "function", places["main"], "document", {"badge-format.md:1"}, sure),
+            ('"usage badge FILE"', stripped, "function", places["main"], "document", {"badge-format.md:3"}, sure),
             ("0x5bad6e01", stripped, "function", places["badge_read"], "source_function", {lines["badge_read"]}, sure | {"possible"}),
             ("main", "badge", "source_function", None, "function", {places["main"]}, sure),
-            ("badge_read", named, "function", places["badge_read"], "document", {"badge-format.md:1"}, sure),
+            ("badge_read", named, "function", places["badge_read"], "document", {"badge-format.md:3"}, sure),
             ("refuses", "documents/", "document", None, "function", {places["badge_read"]}, sure)):
         hits = [hit for hit in ask("search", query=query, collection=collection)["hits"]
                 if hit["kind"] == kind and (address is None or hit["address"] == address)]

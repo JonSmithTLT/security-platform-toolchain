@@ -94,7 +94,13 @@ Every link has `because`, which gives the reasons, and one of three levels in `c
 | `possible` | Something else fits as well, or something speaks against it. Check it before you use it. |
 
 A function without a name also gets the documents that name its likely source.
-Such a link has `through`, and is only as sure as its weakest step.
+Such a link has `through`, and is only as sure as its weakest step. The place of a
+document is the line that names the function, not the heading above it.
+
+If the index has two versions of a project, the one that has more of the program's
+texts comes first. The same function in the other one is one level less sure, and `because` names the better one.
+A repository that has hardly any of the program's texts gives no link
+that rests only on a number or on calls to a library.
 
 Links are worked out when you ask, so they always fit what the index holds now.
 They do not prove that a program was built from the commit in the index. If

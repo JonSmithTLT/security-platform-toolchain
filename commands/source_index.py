@@ -140,7 +140,8 @@ class Index:
         """
         self.texts, self.build = texts, build
         self.other = {path: text for path, text in texts.items() if path.endswith(OTHER_C)}
-        self.linked, self.needs_of = {}, None       # file with main -> files of that program, when first asked for
+        # File with main -> files of that program, and those that it has in every build. Made when first asked for.
+        self.linked, self.firm, self.needs_of = {}, {}, None
         self.work = self._work()
         if wait:
             for _ in self.work:
@@ -1215,13 +1216,14 @@ class Index:
                     seen.add(mark)
                     yield caller, call, pointer
 
-    def routes(self, key, limit=3, depth=12, budget=4_000, skip=lambda path: False):
+    def routes(self, key, limit=3, depth=12, budget=4_000, skip=lambda path: False, homes=()):
         """Call chains from an entry point down to a function. Return (chains, whether all fit).
 
         Each step of a chain is ((name, file), place of the call to it, whether that goes through a pointer, the
         `#if` conditions of that call). If all chains fit, all are there. If not, those from the `main` of a program
         that has this function come first, by different callers, because the nearest entry is often a callback that few
         builds have. Callers in files that `skip` names are left out, and then the answer is not complete.
+        Of several programs, those with all `homes` count, such as the file that defines the variable in question.
         """
         chains, queue, complete = [], [((key, None, None, ()),)], True
         used, visited, cut = 0, {}, False
@@ -1256,6 +1258,11 @@ class Index:
                     continue
                 queue.append(((upper, None, None, ()), (top, f"{caller.path}:{call.line}", pointer, call.when), *chain[1:]))
         programs = self.programs(key[1], skip)
+        for known in (self.firm, programs):         # a program that has them in every build comes first
+            fits = {main: files for main, files in programs.items() if known[main].issuperset(homes)}
+            if fits:
+                programs = fits
+                break
         if not cut and not queue:
             # A chain that starts in another program, or goes through its files, cannot happen.
             fits = [chain for chain in chains if self._possible(chain, programs)] or chains
@@ -1348,7 +1355,11 @@ class Index:
             needs = {}              # file -> {files that define one name: whether only some builds need it}
             homes = {}              # file -> functions that it alone may define in a program
 
-            def need(user, definers, when=()):
+            def some(place):
+                """Whether only some builds have this, or have it in this form."""
+                return bool(place.when) or any(macro.when for macro in self.macros.get(place.macro, ()))
+
+            def need(user, definers, when=False):
                 if definers and user not in definers:
                     known = needs.setdefault(user, {})
                     # A test often brings a stand-in for a real function.
@@ -1360,12 +1371,12 @@ class Index:
                     homes.setdefault(function.path, set()).add(function.name)
                 for call in function.calls:
                     if call.name and call.name != "main":
-                        need(function.path, {target.path for target in self.callee(call.name, function.path)}, call.when)
+                        need(function.path, {target.path for target in self.callee(call.name, function.path)}, some(call))
                 for access in function.accesses:
                     if access.chain[0][0] == "global":
                         item = self.variable(access.chain[0][1], function.path)
                         if item and item.declared and not item.static:
-                            need(function.path, {item.path, *(path for path, _ in item.also)}, access.when)
+                            need(function.path, {item.path, *(path for path, _ in item.also)}, some(access))
             uses = {}
             for (name, target), places in self.pointed_at.items():
                 for user, line in places:
@@ -1380,7 +1391,7 @@ class Index:
         found = {}
         for main in [main for main in mains if not skip(main)][:MAX_PROGRAMS]:
             if main not in self.linked:
-                self.linked[main] = self._linked(main, needs, homes, {other for other in mains if not TESTS.search(other)})
+                self.linked[main], self.firm[main] = self._linked(main, needs, homes, {other for other in mains if not TESTS.search(other)})
             if path in self.linked[main]:
                 found[main] = self.linked[main]
         return found
@@ -1404,7 +1415,10 @@ class Index:
         def clash(files, new):
             """Whether these files would bring a second main() or a second definition of a function."""
             names = set().union(*(homes.get(path, ()) for path in files))
-            return bool(new & others) or any(names & homes.get(path, set()) for path in new - files)
+            if new & others or any(names & homes.get(path, set()) for path in new - files):
+                return True
+            # What only a file with another main() defines cannot be there either.
+            return any(definers <= others for path in new - files for definers in needs.get(path, ()))
 
         def grow(files, start):
             """Add a file and all that it needs in every build."""
@@ -1437,6 +1451,7 @@ class Index:
             return set(definers)
 
         files, refused, more = grow(set(), {main}), set(), True
+        firm = files
         while more:
             more = False
             for user in sorted(files):
@@ -1450,7 +1465,7 @@ class Index:
                         refused.add(definers)
                     else:
                         files, more = wider, True
-        return files
+        return files, firm
 
     def hidden(self, key):
         """Whether something may call this function where no call was found."""
@@ -2286,7 +2301,7 @@ SYSTEM_FAMILIES = frozenset("AF CLOCK E EPOLL EVFILT F FD FIONREAD IFF INADDR IN
 # Folders of tests. How a test reaches a function says little about the product, so product code goes first.
 TESTS = re.compile(r"(?:^|/)(?:tests?|unit[-_]?tests?|fuzz(?:ing)?)/")
 SELF_TEST = re.compile(r"(?i)test|main|demo|example|bench")
-EXAMPLES = re.compile(r"(?:^|/)(?:examples?|samples?|demos?|contrib)/")
+EXAMPLES = re.compile(r"(?:^|/)(?:examples?|samples?|demos?|contrib|docs?)/")
 
 
 def divided(one, two):

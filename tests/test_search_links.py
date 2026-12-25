@@ -7,7 +7,7 @@ import subprocess
 import pytest
 
 from commands import program_search, search_files, search_index, search_jobs
-from containers.export_sample import STATION, export, function
+from containers.export_sample import STATION, export, function, text
 
 METER = '''#include "meter.h"
 /* Scaled to millivolts. */
@@ -101,7 +101,8 @@ def test_a_function_leads_to_its_source_and_its_documents_and_back(world):
     assert (source["certainty"], source["where"], source["collection"], source["commit"]) == ("strong", "src/meter.c:8", "meter", world.commit)
     assert "sensor lost" in " ".join(source["because"])
     note = links["document", "Alarms"]
-    assert note["where"] == "notes.md:1" and note["certainty"] == "likely" and note["because"][0] == "the text names station_report"
+    # The line that names it, not the heading above.
+    assert note["where"] == "notes.md:3" and note["certainty"] == "likely" and note["because"][0] == "the text names station_report"
     assert world.links("station_report", kind="source_function")["function", "station_report"]["certainty"] == "strong"
     back = world.links("alarms", kind="document")
     assert back["function", "station_report"]["certainty"] == back["source_function", "station_report"]["certainty"] == "likely"
@@ -454,3 +455,78 @@ def test_a_repository_that_is_too_large_is_a_failed_job(world, monkeypatch):
     world.look()
     (job,) = [job for job in search_jobs.jobs(world.index) if job["type"] == "repository"]
     assert (job["state"], job["error"]["code"]) == ("failed", "SOURCE_TOO_LARGE")
+
+
+TEXTS = [f"station {word} is not ready" for word in (
+    "pump valve meter probe relay motor heater cooler filter sensor pipe tank gauge fan lamp door lock bell horn fuse coil".split())]
+
+
+def _versions(world, *, first="meter-1", second="meter-2"):
+    """Two versions of one project. The program was built from the second one."""
+    def source(new):
+        body = "".join(f'    log_event("{value}");\n' for value in TEXTS[:None if new else -6])
+        return ("/* License. */\n" * (3 if new else 1) + "static void check_all(int level)\n{\n" + body + "    note_level(level);\n}\n"
+                "void start_station(int level)\n{\n    log_event(\"starting the station at level %d\");\n    check_all(level);\n}\n"
+                "void other_place(int level)\n{\n    check_all(level);\n}\n")
+
+    commit(world.projects / first, {"src/station.c": source(False), "NOTES.md": "See `check_all`.\n"})
+    commit(world.projects / second, {"src/station.c": source(True)})
+    (world.documents / "design.md").write_text("# Checks\n\nIntroduction.\n\nAll parts are looked at in `check_all()`.\n")
+    rows = [{"from": f"001013{number:02x}", "address": f"001041{number:02x}", "value": value} for number, value in enumerate(TEXTS)]
+    call = {"call_site": "00109104", "is_external": False, "is_thunk": False}
+    export(world.exports / "built", [
+        function("FUN_00109000", "00109000", strings=rows, callers=[{"call_site": "00109104", "function": "00109100", "name": "FUN_00109100"}]),
+        function("FUN_00109100", "00109100", strings=[{"from": "00109108", "address": "00104300", "value": "starting the station at level %d"}],
+                 callees=[dict(call, name="FUN_00109000", target="00109000")]),
+        # A number that a file of quite another project has too.
+        function("FUN_00109200", "00109200", constants=[{"hex": "0x1093", "signed": 4243, "count": 1}]),
+        *(text(row["value"], row["address"]) for row in rows),
+    ], name="built", sha="e" * 64)
+    world.look()
+
+
+@pytest.mark.parametrize("names", [{}, {"first": "z-old", "second": "a-new"}], ids=["old first", "new first"])
+def test_of_two_versions_the_one_that_fits_the_program_explains_the_link(world, names):
+    _versions(world, **names)
+    new = names.get("second", "meter-2")
+    rows = world.open("FUN_00109000", kind="function")["links"]
+    sources = [(row["collection"], row["where"], row["certainty"]) for row in rows if row["kind"] == "source_function"]
+    assert sources == [(new, "src/station.c:4", "likely"), (names.get("first", "meter-1"), "src/station.c:2", "possible")]
+    worse = next(row for row in rows if row["certainty"] == "possible")
+    assert worse["because"][-1] == f"{new} fits this program better, with check_all at src/station.c:4"
+    note = next(row for row in rows if row["where"].startswith("design.md"))
+    assert (note["where"], note["through"]) == ("design.md:5", "check_all at src/station.c:4")
+    # The same from the other side, and from the document.
+    back = {row["collection"]: row for row in world.open("Checks", kind="document")["links"] if row["kind"] == "function"}
+    assert next(iter(back.values()))["through"] == "check_all at src/station.c:4"
+    for place, certainty in ((new, "likely"), (names.get("first", "meter-1"), "possible")):
+        source = world.open("check_all", collection=place, kind="source_function")
+        assert [row["certainty"] for row in source["links"] if row["kind"] == "function"] == [certainty]
+
+
+def test_a_number_alone_is_no_link_to_a_project_that_the_program_is_not_from(world):
+    commit(world.projects / "meter", {"src/odd.c": "int odd(int a)\n{\n    return a * 4243;\n}\n"})
+    _versions(world)
+    assert [row["name"] for row in world.open("odd", kind="source_function")["links"]] == []
+    assert [row for row in world.open("FUN_00109200", kind="function")["links"] if row["kind"] == "source_function"] == []
+    # In the program that is from there it still counts, and so do texts everywhere.
+    assert world.links("FUN_00101300", kind="function")["source_function", "check_battery"]["certainty"] == "likely"
+
+
+def test_a_neighbour_without_a_name_confirms_a_source_but_does_not_make_one(world):
+    _versions(world)
+    row = next(row for row in world.open("FUN_00109100", kind="function")["links"] if row["kind"] == "source_function")
+    assert (row["name"], row["collection"], row["certainty"]) == ("start_station", "meter-2", "likely")
+    assert "calls FUN_00109000, which is likely check_all, as in the source" in row["because"]
+    export(world.exports / "alone", [
+        function("FUN_00109100", "00109100", strings=[{"from": "00109108", "address": "00104300", "value": "starting the station at level %d"}]),
+        function("FUN_00109000", "00109000", strings=[
+            {"from": f"001013{number:02x}", "address": f"001041{number:02x}", "value": value} for number, value in enumerate(TEXTS)]),
+        function("FUN_00109300", "00109300", callees=[
+            {"call_site": "00109304", "is_external": False, "is_thunk": False, "name": "FUN_00109000", "target": "00109000"}])],
+        name="alone", sha="f" * 64)
+    world.look()
+    # One text without the call is not enough, and the call without anything else is nothing.
+    rows = {name: [row["certainty"] for row in world.open(name, kind="function", collection="alone")["links"] if row["kind"] == "source_function"]
+            for name in ("FUN_00109100", "FUN_00109300")}
+    assert set(rows["FUN_00109100"]) == {"possible"} and rows["FUN_00109300"] == []
