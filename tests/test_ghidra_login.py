@@ -51,7 +51,7 @@ def test_the_password_goes_only_through_standard_input(monkeypatch):
 
 @pytest.mark.parametrize("code, keep, kept", [(None, False, True), ("LOGIN_REFUSED", True, False),
                                               ("CERTIFICATE_NOT_TRUSTED", True, False), ("CONNECTION_FAILED", False, False),
-                                              ("CONNECTION_FAILED", True, True)])
+                                              ("CONNECTION_FAILED", True, True), ("SERVER_VERSION_UNSUPPORTED", True, True)])
 def test_only_a_login_that_works_replaces_the_stored_one(monkeypatch, tmp_path, code, keep, kept):
     places, removed = [], []
 

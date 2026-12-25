@@ -25,7 +25,7 @@ from urllib.parse import quote, quote_plus
 
 from commands import mcp_http, server_state
 
-from . import config, research, routes, runtime, service, transport
+from . import config, cores, research, routes, runtime, service, transport
 from .config import ReaderError, require
 from .responses import MESSAGES, response
 from .session import Reader
@@ -41,11 +41,18 @@ PAGES = 200
 # How long a call waits for those before it, and how long for Ghidra to start.
 WAIT_SECONDS = 45
 START_SECONDS = 25
-# A call that has made no step for longer than this never ends. Each step has a time limit of its own.
+# A call that has made no step for longer than this never ends. Ghidra at work counts as a step.
 STUCK_SECONDS = 600
+# Work of Ghidra that no client has asked for in this time ends as soon as another call needs the turn. So Ghidra can
+# work for hours on what somebody waits for, but a search that never ends does not block the others for good.
+ABANDONED_SECONDS = 600
+ABANDONED = ("Nobody asked for this call for 10 minutes while another call waited, so the work was ended. "
+             "Make the call again, and repeat it until its answer comes.")
 # A call that takes longer than this gets an answer that says what it is doing. It goes on, and the same call sent
 # again waits for it. The setup lets Codex wait for 120 seconds. A client that gave up can do the same.
 ANSWER_SECONDS = 100
+# So one call can do more than for a client that starts a reader for itself and may wait for 60 seconds only.
+EXTRA_SECONDS = 40
 # How long an answer that nobody got is kept, if it took longer than SHORT_SECONDS to make, and how many of them.
 KEEP_SECONDS = 300
 SHORT_SECONDS = 20
@@ -60,7 +67,7 @@ HEAP_MB = 3072
 PORT = 8000
 SHARED = (" This server keeps running and is shared, but only you use and close your programs. After STARTING or BUSY, "
           "wait some seconds and make the same call again. After STILL_WORKING, make the same call again at once: it goes on "
-          "and answers when it is done. server_status says what the server is doing. After REVISION_MISMATCH or PATH_NOT_FOUND, somebody saved a newer "
+          "and answers when it is done, but it can be ended if you do not ask again for 10 minutes. server_status says what the server is doing. After REVISION_MISMATCH or PATH_NOT_FOUND, somebody saved a newer "
           "revision or moved the program, or the path is wrong: close it, and open what browse shows. After UNKNOWN_PROGRAM or CURSOR_STALE, open the program "
           "again or ask again without the cursor.")
 
@@ -116,9 +123,18 @@ class Going:
         self.waiters = {}
         # A client was told to ask for this answer again.
         self.promised = False
+        # When a client last waited for it.
+        self.asked = time.monotonic()
+        # The server ended it, because nobody asked for it any more.
+        self.given_up = False
         # A client that is still there got the answer.
         self.collected = False
         self.task = self.ended = None
+
+    def abandoned(self):
+        """True if no client waits for it, and none has for a while."""
+        return (not any(gone is None or not gone.is_set() for gone in self.waiters.values())
+                and time.monotonic() - self.asked > ABANDONED_SECONDS)
 
     def wanted(self):
         return self.promised or any(gone is None or not gone.is_set() for gone in self.waiters.values())
@@ -172,6 +188,8 @@ class Shared:
         self.state.details, self.state.for_agent = self.details, self.for_agent
         # The work of starting Ghidra, or None, and the call that has the turn.
         self.starting = self.current = None
+        # The call of a client that has the turn, or None.
+        self.runs = None
         self.sessions, self.retry, self.answered = 0, None, None
         self.going = {}
         self.connect = connect
@@ -241,6 +259,7 @@ class Shared:
                     reader = await session.__aenter__()
                 async with _entered(session, reader):
                     reader.limit, reader.handle, reader.outlives_revisions = OPEN, self._handle, True
+                    reader.past.extra = EXTRA_SECONDS
                     started = True
                     self.reader, self.code, failures = reader, "STARTING", 0
                     self.sessions, self.answered = self.sessions + 1, time.monotonic()
@@ -325,7 +344,8 @@ class Shared:
     # Calls
 
     async def dispatch(self, tool, arguments):
-        """Answer one call. If its client goes away it leaves the queue, but what already runs ends as usual."""
+        """Answer one call. If its client goes away it leaves the queue. What already runs goes on,
+        until nobody has asked for it in a while and another call waits."""
         if tool not in self.tools:
             raise ReaderError("UNKNOWN_TOOL")
         self._forget()
@@ -355,6 +375,7 @@ class Shared:
             raise
         finally:
             del going.waiters[me]
+            going.asked = time.monotonic()
             self._settle(key, going)
 
     def _finished(self, key, going):
@@ -403,28 +424,45 @@ class Shared:
                     result = self._failed(tool, code)
                     return self._explain(result, self.starting) if code == "STARTING" and self.starting else result
                 work.behind(lambda: self.current)
+                # Now too, because a client can stop to wait before the time is up.
+                self._end_abandoned()
                 try:
                     async with asyncio.timeout(end - time.monotonic()):
                         await self.turns.acquire(CLIENT.get())
                 except TimeoutError:
+                    self._end_abandoned()
                     result = self._failed(tool, "BUSY")
                     return self._explain(result, self.current) if self.current else result
                 if self.reader is not None:
                     break
                 self.turns.release()
             going.begun.set()
-            self.current = work
+            self.current, self.runs = work, going
             work.running()
             try:
                 if not going.wanted():
                     # Nobody waits for the answer any more.
                     return self._failed(tool, "BUSY")
                 result, lost = await self._run(self.reader, tool, arguments)
+                if going.given_up and result["error"] is not None:
+                    result = self._failed(tool, "TIMEOUT")
+                    result["error"]["message"] = ABANDONED
+                    return result
             finally:
-                self.current = None
+                self.current = self.runs = None
                 self.turns.release()
             if last or not lost or result["error"] is None or result["error"]["code"] not in LOST:
                 return result
+
+    def _end_abandoned(self):
+        """End the work that nobody has asked for in a while. Ghidra cannot stop one search, so it starts again."""
+        going = self.runs
+        if going is not None and going.abandoned() and self.reader is not None and not going.given_up:
+            going.given_up = True
+            server_state.log("warn", f"No client has asked for {going.work.tool} for a while, and another call waits. "
+                             "Ghidra starts again.", "abandoned", tool=going.work.tool)
+            self.reader.stopped = True
+            self.reader.upstream.kill()
 
     async def _run(self, reader, tool, arguments):
         """Return the answer, and whether the session was lost."""
@@ -603,6 +641,7 @@ def arguments(commands):
     keep.add_argument("--token-file", type=Path, default="/run/secrets/spt_mcp_token", help="file with the shared token")
     keep.add_argument("--port", type=int, default=PORT)
     keep.add_argument("--heap-mb", type=int, default=HEAP_MB, help="JVM max heap in MiB (512-32768), default %(default)s")
+    cores.add_option(keep)
     keep.add_argument("--here", action="store_true", help="serve in this process, without the process that watches it")
 
 
@@ -619,7 +658,8 @@ def execute(home, args, argv):
         place = Path(tempfile.mkdtemp(prefix="session-", dir=home))
         try:
             log = Messages(settings.password) if server_state.logs("debug") else None
-            async with transport.connected(settings, place, research=True, heap_mb=args.heap_mb, log=log) as client:
+            async with transport.connected(settings, place, research=True, heap_mb=args.heap_mb, log=log,
+                                           asked_cores=args.cores) as client:
                 async with Reader(client, server=settings.id, research=True) as reader:
                     yield reader
         finally:

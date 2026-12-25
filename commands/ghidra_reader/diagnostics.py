@@ -14,7 +14,7 @@ from contextlib import contextmanager, suppress
 from contextvars import ContextVar
 from datetime import datetime, timezone
 
-from . import rebatch, runtime, wire
+from . import rebatch, runtime, waiting, wire
 from .config import ReaderError
 
 
@@ -58,6 +58,7 @@ READER_KINDS = {
     "CERTIFICATE_NOT_TRUSTED": "connection_failed",
     "LOGIN_REFUSED": "connection_failed",
     "SERVER_NOT_FOUND": "connection_failed",
+    "SERVER_VERSION_UNSUPPORTED": "connection_failed",
     "UPSTREAM_FAILED": "upstream_unknown",
     "INVALID_EXPORT": "invalid_export",
     "EXPORT_LIMIT": "export_limit",
@@ -222,7 +223,7 @@ class Attempt:
                 raise
 
         try:
-            return await asyncio.wait_for(request(), timeout=seconds)
+            return await waiting.wait(request(), seconds)
         except BaseException as exc:
             if isinstance(exc, TimeoutError) and not sdk_timeout:
                 self.failure(exc, "reader", deadline, int(seconds * 1000))
