@@ -26,10 +26,11 @@ REASONS = {
     "flow_cut": "Ghidra stopped following the code",
     "removed_code": "Ghidra left out code that it takes for code that never runs",
     "lost_calls": "calls that the instructions have are missing in the C",
+    "lost_switch": "Ghidra could not follow a switch, so the code of its cases is missing",
     "lost_jump": "Ghidra does not know where a jump goes, so the code behind it can be missing",
     "overlapping_code": "instructions overlap, so some of them are read wrongly",
     "stack_unclear": "Ghidra lost track of the stack, so variables can be wrong",
-    "removed_little": "Ghidra left out a few instructions that it takes for code that never runs",
+    "removed_little": "Ghidra left out a little code that it takes for code that never runs",
 }
 # Reasons that alone don't make the C worse: a tail call through a pointer looks the same as a lost jump.
 NOTES = frozenset({"lost_jump", "stack_unclear", "overlapping_code", "removed_little"})
@@ -38,10 +39,12 @@ NOTES = frozenset({"lost_jump", "stack_unclear", "overlapping_code", "removed_li
 BLANK_INSTRUCTIONS = 12
 # From this share of lost instructions on, what is left says little about the function.
 MOST = 0.5
-# Less than this share, or fewer instructions, is often a check that the compiler left in. More than MUCH never is.
-LITTLE, FEW, MUCH = 0.01, 8, 100
-# Every program of GCC has a function with such a check, register_tm_clones: it calls something that is not there.
-SMALL = 20
+# Less than the first share, or fewer than FEW instructions and less than the second share, is only a note. More than MUCH
+# instructions never are.
+LITTLE, SOME, FEW, MUCH = 0.01, 0.1, 8, 100
+# Every program of GCC has two functions of this size that can jump to something that is not there, such as
+# register_tm_clones. Ghidra is right to leave that jump out.
+SMALL = 16
 # So many instructions must come to something, whatever they do.
 LONG = 40
 
@@ -67,6 +70,9 @@ _WARNINGS = (
     ("stack_unclear", ("Unable to track spacebase", "Stack frame is not setup normally",
                        "This function may have set the stack pointer")),
 )
+# A jump to a place that is in a register or in memory, and how compilers get that place from the table of a switch.
+_JUMP = re.compile(r"(?:JMP|BR|JR)\s+(?!0x)", re.IGNORECASE)
+_TABLE = re.compile(r"MOVSXD?\b.*\*(?:0x)?4\b", re.IGNORECASE)
 _HALTS = {"halt_baddata": "bad_instructions", "halt_unimplemented": "unimplemented_instructions", "halt_missing": "flow_cut"}
 
 
@@ -117,12 +123,16 @@ def check(record: dict) -> Trust | None:
     direct = [call for call in record["callees"] if call["name"] not in replaced and _number(call["target"]) in _numbers(texts.get(call["call_site"], ""))]
     if any(call["name"] and not _named(call["name"], names, code) for call in direct):
         reasons.add("lost_calls")
-    elif lost < MOST and len(dropped) <= MUCH and (len(dropped) < FEW or lost < LITTLE):
+    elif removed and len(lines) <= SMALL and any(_JUMP.match(texts[line["address"]]) for line in lines
+                                                 if _number(line["address"]) in dropped):
         reasons.discard("removed_code")
-        if dropped and len(lines) > SMALL:
-            reasons.add("removed_little")
-        else:
-            lost = 0.0
+        lost = 0.0
+    elif removed and len(dropped) <= MUCH and (lost < LITTLE or len(dropped) < FEW and lost < SOME):
+        # Also where the code is not in the listing, so that nobody can say how much it is.
+        reasons.discard("removed_code")
+        reasons.add("removed_little")
+    if "lost_jump" in reasons and any(_is_switch(lines, set(_numbers(warning))) for warning in warnings):
+        reasons.add("lost_switch")
     if len(lines) >= BLANK_INSTRUCTIONS and not _says_something(code) and (
             # What the code does and the C does not say. Code that only reads can really come to nothing.
             direct or record["strings"] or len(lines) >= LONG or lost >= MOST or reasons & set(_HALTS.values())
@@ -170,6 +180,15 @@ def _says_something(code: str) -> bool:
             break
     body = "\n".join(lines).replace("\x01", " ")
     return any(not _TRIVIAL.fullmatch(part.strip()) for part in re.split("[;{}]", body))
+
+
+def _is_switch(lines: list[dict], places: set[int]) -> bool:
+    """Whether one of the jumps at these places reads a table of distances, which only a switch has."""
+    for number, line in enumerate(lines):
+        if _number(line["address"]) in places and _JUMP.match(line["text"]):
+            if any(_TABLE.match(before["text"]) for before in lines[max(0, number - 6):number]):
+                return True
+    return False
 
 
 def _named(name: str, names: set[str], code: str) -> bool:
@@ -233,10 +252,11 @@ OTHERS = {"disassembly": "instructions", "callees": "calls", "callers": "callers
           "data_references": "data references"}
 
 
-def told(record: dict, found: dict | None = None) -> dict | None:
+def told(record: dict, found: dict | None = None, *, notes: bool = False) -> dict | None:
     """What to tell whoever asks about this function: why its C can't be trusted, what is still of use, and what to do.
 
     found is what a check of the whole export said about it, {grade, reasons, ...}. None if nothing speaks against the C.
+    notes asks for what Ghidra only had a doubt about too, where no such check looked whether that means something.
     """
     if record["kind"] != "function":
         return None
@@ -249,10 +269,10 @@ def told(record: dict, found: dict | None = None) -> dict | None:
                 "try_again": _AGAIN}
     if found is None:
         judged = check(record)
-        if judged is None or judged.ok:
+        if judged is None or judged.ok and not (notes and judged.reasons):
             return None
         found = {"grade": judged.grade, "reasons": list(judged.reasons), "lost": judged.lost}
-    reasons = [reason for reason in found["reasons"] if reason not in NOTES] or found["reasons"]
+    reasons = sorted(found["reasons"], key=NOTES.__contains__)
     said = "; ".join({**REASONS, **WHOLE}.get(reason, reason) for reason in reasons)
     share = f" About {found['lost']:.0%} of its instructions are not in the C." if 0.01 <= (found.get("lost") or 0) < 1 else ""
     if found.get("missing_bytes"):
@@ -262,6 +282,9 @@ def told(record: dict, found: dict | None = None) -> dict | None:
         start = "The C seems whole, but look out"
     if held := found.get("holds"):
         share += f" The functions at {', '.join(held[:10])}{' and others' if len(held) > 10 else ''} have no record of their own."
+    if found.get("behind_calls"):
+        share += (f" Ghidra did not read {found['behind_calls']:,} bytes after calls that seem never to return. "
+                  "They probably never run, but nobody can prove it.")
     usable = [name for name in OTHERS if record.get(name)]
     return {"grade": found["grade"], "reasons": list(found["reasons"]), "text": f"{start}: {said}.{share}", "still_usable": usable,
             "try_again": _again(found, reasons, record["decompiled"].get("tried"))}
@@ -292,6 +315,7 @@ WHOLE = {
     "cut_after_call": "Ghidra takes a call for one that never returns, and left out all that follows it",
     "listing_cut": "the C seems to have the whole function, but the instructions, calls and strings of its record stop earlier",
     "part_cut": "a part of the function that the compiler moved away ends too early",
+    "after_no_return": "some code after calls was not read",
     "slightly_short": "the function goes on for a few bytes after the place where Ghidra ended it",
     "holds_another": "Ghidra made other functions a part of this one",
 }

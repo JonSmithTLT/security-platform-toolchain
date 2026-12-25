@@ -483,7 +483,7 @@ def _has_doubts(db):
     return db.execute("SELECT 1 FROM sqlite_master WHERE name = 'doubt'").fetchone() is not None
 
 
-def _told(db, program, record):
+def _told(db, program, record, details):
     """What to tell whoever gets this record about its C, or None if nothing speaks against it."""
     if record["kind"] != "function":
         return None
@@ -491,7 +491,7 @@ def _told(db, program, record):
     if _has_doubts(db):
         row = db.execute("SELECT found FROM doubt WHERE program = ? AND key = ?", (program, record["id"])).fetchone()
     try:
-        return trust.told(record, json.loads(row[0]) if row else None)
+        return trust.told(record, json.loads(row[0]) if row else None, notes=_unchecked(details))
     except (KeyError, TypeError, ValueError, AttributeError):
         return None
 
@@ -838,8 +838,10 @@ def search(path, query, *, collection=None, kind=None, field=None, limit=10, cur
                 "SELECT p.name, p.details, r.key, r.address, r.digest, r.body, p.id FROM record r "
                 "JOIN program p ON p.id = r.program WHERE r.id = ?", (number,)).fetchone()
             record = load(zlib.decompress(body))
-            doubt = _told(db, program, record)
             found, details = None, json.loads(details)
+            doubt = _told(db, program, record, details)
+            if doubt and doubt["reasons"] == ["after_no_return"]:
+                doubt = None  # So common, and so often without a meaning, that only the evidence has it.
             if _unchecked(details):
                 unchecked.add(name)
             if not late:
@@ -951,8 +953,8 @@ def evidence(path, reference, *, field=None, offset=0, brief=False):
         except search_links.Late:
             links = None
         record = load(zlib.decompress(row[1]))
-        doubt = _told(db, row[4], record)
-    details = json.loads(row[0])
+        details = json.loads(row[0])
+        doubt = _told(db, row[4], record, details)
     # It stands before the record, so that nobody reads the C without it.
     doubt = {"trust": doubt} if doubt else {}
     if record["kind"] == "function" and _unchecked(details):

@@ -80,10 +80,12 @@ search. A field that is not in the answer is named in `omitted` and can
 be read with `field`, a long one in parts. `incomplete` says that more records match than the pages can
 list, so narrow the search.
 
-A function whose C is blank, cut or missing has `trust`, in the search and in the
+A function whose C is blank, cut, missing or in doubt has `trust`, in the search and in the
 evidence. It says why the C can't be relied on, what of the record is `still_usable`,
 such as the instructions, and what to do to `try_again`. Without `trust`, the check
-found nothing against the C, but it can still be wrong.
+found nothing against the C, but it can still be wrong. With the grade `good`, the C seems
+whole and `text` says what to look out for. Code that Ghidra did not read after a call that
+seems never to return is only named in the evidence.
 [What the grades mean](ghidra-verbose-export.md#see-what-an-export-really-contains).
 A search for an address where the program has a function that Ghidra did not find says so
 in `not_found_by_ghidra`. A program that an older version indexed gets the full check when

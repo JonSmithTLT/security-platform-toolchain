@@ -20,15 +20,17 @@ def _leb(data: bytes, at: int) -> tuple[int, int]:
     raise ValueError("too long for a number")
 
 
-def functions(data: bytes, address: int, *, little: bool = True, wide: bool = True) -> tuple[list[tuple[int, int, bool]], int]:
+def functions(data: bytes, address: int, *, little: bool = True, wide: bool = True,
+              catching: set[int] | None = None) -> tuple[list[tuple[int, int, bool]], int]:
     """Each start and length, and how many entries could not be read.
 
     The third value says whether the stack already has a frame at the start. A function begins without one, so such an
-    entry is a part of a function that the compiler moved away.
+    entry is a part of a function that the compiler moved away. catching gets the starts of those that an exception can
+    enter in the middle.
     """
     order = "little" if little else "big"
     pointer = 8 if wide else 4
-    found, unread, encodings, with_data, at = [], 0, {}, {}, 0
+    found, unread, encodings, with_data, with_catch, at = [], 0, {}, {}, set(), 0
 
     def number(place, size, signed=False):
         if place + size > len(data):
@@ -51,6 +53,9 @@ def functions(data: bytes, address: int, *, little: bool = True, wide: bool = Tr
             parent = number(start, size)
             if parent == 0:
                 encodings[at] = _encoding(data[start:min(end, start + 4096)], size, pointer)
+                letters = data[start + size + 1:start + size + 9].split(b"\0")[0]
+                if letters.startswith(b"z") and b"L" in letters:
+                    with_catch.add(at)
                 with_data[at] = data[start + size + 1:start + size + 2] == b"z"
             else:
                 encoding = encodings.get(start - parent, -1)
@@ -68,6 +73,9 @@ def functions(data: bytes, address: int, *, little: bool = True, wide: bool = Tr
                     rules = place + 2 * width
                     if with_data.get(start - parent):
                         size, rules = _leb(data, rules)
+                        # The place of the table of what is caught. It is 0 if there is none.
+                        if catching is not None and start - parent in with_catch and any(data[rules:min(end, rules + size)]):
+                            catching.add(first & (2 ** (8 * pointer) - 1))
                         rules += size
                     # Anything but "go on" (0x40 to 0x7f, 2, 3 and 4) and filling (0) holds from the first instruction on.
                     framed = rules < end and not (data[rules] & 0xC0 == 0x40 or data[rules] in (0, 1, 2, 3, 4))

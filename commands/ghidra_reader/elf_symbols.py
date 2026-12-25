@@ -85,5 +85,7 @@ def read(path: Path, state: dict) -> Symbols:
             if arm and kind == FUNCTION:
                 value &= ~1
             text = names[name:names.find(b"\0", name)].decode("utf-8", "replace")
-            to.setdefault(value + move, Symbol(value + move, size, text))
+            # Several names can stand for one place, and not each has the size.
+            if value + move not in to or size > to[value + move].size:
+                to[value + move] = Symbol(value + move, size, text)
     return Symbols(list(functions.values()), list(objects.values()), any(section[1] == 2 for section in sections))

@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import re
 import struct
 from bisect import bisect_right
@@ -36,12 +37,14 @@ MAX_LINE = 1 << 30
 CUT_BYTES, CUT_SHARE = 16, 0.02
 # The decompiler was in code that the record lacks if it met something at least this often there.
 SEEN_EVERY = 256
+# One place that it met says enough only about so many bytes.
+CLEAR = 64
 # So much code can follow a call that the compiler wrongly takes for one that returns. More is code with another way in.
 NEVER_RUNS = 128
 # Code sections where a function table has entries that are no functions of the program.
 STUBS = re.compile(r"\.plt|\.init$|\.fini$")
 # What fills the space between functions: NOPs of x86 with any prefix, INT3, zeros, and the NOP of 64-bit ARM.
-FILLING = re.compile(rb"(?:[\x66\x2e]*(?:\x90|\x0f\x1f(?:[\x00\x03]|[\x40\x43].|\x44..|\x80.{4}|\x84.{5}))|\xcc|\x00|\x1f\x20\x03\xd5)+",
+FILLING = re.compile(rb"(?:[\x66\x2e]{0,14}(?:\x90|\x0f\x1f(?:[\x00\x03]|[\x40\x43].|\x44..|\x80.{4}|\x84.{5}))|\xcc|\x00|\x1f\x20\x03\xd5)+",
                      re.DOTALL)
 # Names that Ghidra makes up when it knows none.
 MADE_UP = re.compile(r"(?:FUN|SUB|LAB|DAT|thunk_FUN|caseD)_[0-9a-fA-F]+")
@@ -202,6 +205,7 @@ class Check:
         self.blocks = about.get("memory_blocks") or []
         self.uninitialized = Ranges((number(block["start"]), number(block["end"]) + 1) for block in self.blocks
                                     if not block["initialized"] and number(block["start"]) is not None)
+        self.language = about.get("language") or ""
         self.little = ":LE:" in (about.get("language") or "")
         self.wide = ":64:" in (about.get("language") or "")
         self.records = {kind: Counter() for kind in KINDS}
@@ -216,6 +220,7 @@ class Check:
         # The stretches of code of all functions, and the places where the compiler moved a part of a function to.
         self.spans: list[tuple[int, int, int]] = []
         self.moved: set[int] = set()
+        self.catching: set[int] = set()
         self.memory: dict[str, list] = defaultdict(list)
         self.calls, self.called = set(), set()
         self.uses: Counter = Counter()
@@ -359,6 +364,8 @@ class Check:
                      "stage": record["stage"]}
             if record["status"] == "timed_out":
                 entry["limit_seconds"] = float(record["limit_seconds"])
+                if not math.isfinite(entry["limit_seconds"]):
+                    raise ValueError
             else:
                 entry["error"] = record["error"]["type"]
             if at is None:
@@ -443,6 +450,8 @@ class Check:
                  "made_up": bool(MADE_UP.fullmatch(record["name"]))}
         if judged.lost:
             entry["lost"] = judged.lost
+        if "lost_jump" in judged.reasons:
+            entry["own"] = body
         if record["memory"]["status"] not in ("complete", "external"):
             entry["memory"] = record["memory"]["status"]
         self.functions[at] = entry
@@ -495,7 +504,7 @@ class Check:
         pieces = sorted(self.memory.get(".eh_frame", ()))
         if pieces:
             data = self.bytes_at(pieces[0][0], pieces[-1][0] + len(pieces[-1][1]))
-            table, unread = eh_frame.functions(data, pieces[0][0], little=self.little, wide=self.wide)
+            table, unread = eh_frame.functions(data, pieces[0][0], little=self.little, wide=self.wide, catching=self.catching)
             if table:
                 sources.append("eh_frame")
                 found.update({start: (length, "eh_frame") for start, length, _ in table if not self.stub(start)})
@@ -548,11 +557,12 @@ class Check:
                             owner["reasons"].append("holds_another")
                 else:
                     inside += 1
-            elif entry is None and self.bodies.holds(start) and missing < trust.MOST * length:
+            elif entry is None and self.bodies.holds(start) and (missing < trust.MOST * length or start in self.moved or self.part_name(start)):
                 lost_bytes += missing
                 if owner := self.owner(start):
-                    self.note(owner, "part_cut", gaps, missing)
-                    if owner["grade"] == trust.GOOD:
+                    little = missing <= max(CUT_BYTES, CUT_SHARE * length)
+                    self.note(owner, "slightly_short" if little else "part_cut", gaps, missing)
+                    if owner["grade"] == trust.GOOD and not little:
                         owner["grade"] = trust.PARTIAL
                 parts.add({"address": f"{start:08x}", "bytes": length, "missing_bytes": missing, "missing_from": f"{gaps[0][0]:08x}"})
             elif entry is None and failed and not self.wanted(start):
@@ -572,8 +582,8 @@ class Check:
             elif missing:
                 self.note(entry, "slightly_short", gaps, missing)
                 short.add({"address": f"{start:08x}", "name": entry["name"], "missing_bytes": missing, "missing_from": f"{gaps[0][0]:08x}"})
-            elif length and "lost_jump" in entry["reasons"]:
-                # All code that the table gives this function is there, so the jump leads out of it, to another function.
+            elif length and "lost_jump" in entry["reasons"] and "lost_switch" not in entry["reasons"] and self.is_all(entry, start, length):
+                # Exactly the code that the table gives this function is there, so the jump leads out of it, to another function.
                 entry["reasons"].remove("lost_jump")
         for start, entry in self.functions.items():
             if self.stub(start) and "lost_jump" in entry.get("reasons", ()):
@@ -591,12 +601,22 @@ class Check:
         """The code of this function that Ghidra has in no function. Code that seems never to run is counted apart."""
         gaps = [gap for gap in self.bodies.outside(start, start + length) if not self.only_filling(*gap)]
         idle = [gap for gap in gaps if self.never_runs(*gap)]
-        entry = self.functions.get(start) or {}
-        # Where a jump leads nowhere, or other code is missing too, that can be the way into this code.
-        if len(idle) < len(gaps) or "lost_jump" in entry.get("reasons", ()):
+        # A part that was moved away belongs to the function that has its start. Other code without a record has no such call.
+        entry = self.functions.get(start) or self.owner(start) or {}
+        # Where a jump leads nowhere, an exception can be caught, or other code is missing too, that can be the way into this
+        # code.
+        if len(idle) < len(gaps) or "reasons" not in entry or "lost_jump" in entry["reasons"] or not {start, number(entry["id"].split(":", 1)[1])}.isdisjoint(self.catching):
             return gaps
         self.no_way_in.update({begin: end - begin for begin, end in idle})
+        if idle:
+            entry["behind_calls"] = entry.get("behind_calls", 0) + sum(end - begin for begin, end in idle)
         return []
+
+    def is_all(self, entry: dict, start: int, length: int) -> bool:
+        """Whether the function itself has all the code that the table gives it, and no other."""
+        own = entry["own"]
+        return ":x86:" in f":{self.language}" and all(self.only_filling(*gap) for gap in own.outside(start, start + length)) and all(
+            start <= low and high <= start + length for low, high in own.merge())
 
     @staticmethod
     def note(entry: dict, reason: str, gaps: list, missing: int) -> None:
@@ -652,7 +672,7 @@ class Check:
         unseen = 0
         for begin, end in gaps:
             met = [begin, *entry["beyond"][bisect_right(entry["beyond"], begin - 1):bisect_right(entry["beyond"], end - 1)], end]
-            unseen += end - begin if len(met) == 2 else sum(
+            unseen += end - begin if len(met) == 2 or len(met) == 3 and end - begin > CLEAR else sum(
                 later - before for before, later in zip(met, met[1:]) if later - before > SEEN_EVERY)
         name, target = self.after_calls.get(gaps[0][0], (None, None))
         reason = "cut_short"
@@ -684,8 +704,10 @@ class Check:
                     if not self.only_filling(begin, stop):
                         # Long filling at the end of the code in between is not code either.
                         size = stop - begin - sum(len(run[0]) for run in FILLING.finditer(self.bytes_at(begin, stop)) if len(run[0]) >= 16)
-                        loose += size
-                        places.append((size, begin))
+                        size -= min(size, self.no_way_in.get(begin, 0))  # cannot_know has these.
+                        if size:
+                            loose += size
+                            places.append((size, begin))
         places.sort(reverse=True)
         return {"code_bytes": total, "without_their_bytes": unread, "in_no_function": loose, "places": len(places),
                 "largest": [{"address": f"{at:08x}", "bytes": size} for size, at in places[:NAMED]]}
@@ -890,7 +912,7 @@ class Check:
         size = entry.get("full_bytes", entry["bytes"])
         found = {"id": entry["id"], "name": entry["name"], "grade": entry["grade"], "bytes": size or None,
                  "reasons": entry["reasons"]}
-        for key in ("missing_bytes", "missing_from", "after_call_of", "holds", "lost", "stage", "limit_seconds", "error"):
+        for key in ("missing_bytes", "missing_from", "after_call_of", "holds", "behind_calls", "lost", "stage", "limit_seconds", "error"):
             if key in entry:
                 found[key] = entry[key]
         return found
@@ -1037,7 +1059,7 @@ def findings(report: dict, absent: int) -> list[dict]:
             "Often it is what runs after an exception.")
         count = sum(entry["grade"] == trust.GOOD and not trust.NOTES.isdisjoint(entry["reasons"]) for entry in functions)
         add("doubts", "functions_with_a_note", count, f"{many(count, 'function')} with C that seems whole, but Ghidra had a doubt: "
-            "a jump that it could not follow, instructions that overlap, a stack that it lost, or a few instructions that it left out.")
+            "a jump that it could not follow, instructions that overlap, a stack that it lost, or a little code that it left out.")
         count = code["found_by_table"]["unclear"]["count"]
         add("doubts", "functions_unclear", count, f"{many(count, 'entry', 'entries')} of the program's own table without a record. They can be "
             "functions that Ghidra did not find, or parts of the functions that failed.")
@@ -1093,7 +1115,7 @@ def headline(report: dict) -> str:
         # Never "100%" here. Whoever reads only this line would take the whole export for right.
         share = good["percent_of_code"]
         written = "" if report["finished"] else " written so far"
-        usable = (f"{good['functions']:,} of {code['functions']:,} functions{written} have C without a known problem"
+        usable = (f"{good['functions']:,} of {code['functions']:,} functions{written} have C that seems whole"
                   + (f", which is {share:g}% of the code" if share is not None and share < 100 else "") + ".")
     start = {
         "damaged": "This export is damaged. Don't rely on it.",
@@ -1120,6 +1142,6 @@ def for_search(folder: Path) -> tuple[dict, dict[str, dict], list[dict]]:
     report = checked.report()
     summary = {key: report[key] for key in ("verdict", "headline")}
     summary["findings"] = [item["text"] for item in report["findings"]]
-    return summary, {entry["id"]: {key: entry[key] for key in ("grade", "reasons", "lost", "missing_bytes", "missing_from", "after_call_of", "holds")
-                                  if key in entry}
-                     for entry in checked.all_functions() if checked.doubtful(entry) and entry["grade"] not in FAILED}, checked.absent
+    return summary, {entry["id"]: {key: entry[key] for key in ("grade", "reasons", "lost", "missing_bytes", "missing_from", "after_call_of", "holds", "behind_calls")
+                                  if key in entry} | ({} if entry["reasons"] else {"reasons": ["after_no_return"]})
+                     for entry in checked.all_functions() if (checked.doubtful(entry) or "behind_calls" in entry) and entry["grade"] not in FAILED}, checked.absent

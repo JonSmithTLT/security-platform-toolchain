@@ -675,7 +675,8 @@ def test_code_whose_bytes_are_not_there_is_said(tmp_path):
 
 
 @pytest.mark.parametrize("count, gone, reasons", [
-    (60, 5, ("removed_little",)), (1000, 9, ("removed_little",)), (20_000, 150, ("removed_code",)), (14, 5, ())])
+    (60, 5, ("removed_little",)), (1000, 9, ("removed_little",)), (20_000, 150, ("removed_code",)),
+    (60, 7, ("removed_code",)), (14, 5, ("removed_code",))])
 def test_what_is_left_out_is_said_also_if_it_is_little(count, gone, reasons):
     work = record(calls=(), count=count)
     work["disassembly"][9]["text"] = f"JZ 0x{0x101000 + min(count, 9 + gone):08x}" if count > 14 else "JZ 0x0010100e"
@@ -709,9 +710,11 @@ def test_other_odd_lists_are_refused_too(tmp_path, changes):
 def test_a_table_of_only_groups_is_read_in_no_time():
     group = (16).to_bytes(4, "little") + b"\0\0\0\0\x01zR\0\x01\x78\x10\x01\x1b\0\0\0"
     started = time.process_time()
-    assert eh_frame.functions(group * 100_000, 0x200000) == ([], 0)
-    trust.check(record("/* WARNING: " + " " * 200_000 + "x */" + WORK))
-    assert time.process_time() - started < 10
+    assert eh_frame.functions(group * 200_000, 0x200000) == ([], 0)
+    trust.check(record("/* WARNING: a" + " " * 200_000 + "x */" + WORK))
+    assert export_check.FILLING.match(b"\x66" * 200_000) is None
+    assert sum(1 for _ in export_check.FILLING.finditer(b"\x66" * 200_000)) == 0
+    assert time.process_time() - started < 6
 
 
 def test_an_assembly_function_without_a_size_is_compared_by_its_start(tmp_path):
@@ -800,3 +803,132 @@ def test_a_search_result_says_too_if_nobody_checked_the_program(tmp_path, monkey
     assert search_index.search(index, "helper")["not_checked"]["collections"] == [name]
     search_index.add(index, folder)
     assert "not_checked" not in search_index.search(index, "helper")
+
+
+def test_a_jump_to_something_that_is_not_there_is_rightly_left_out():
+    work = record(removed(9, 1) + c("  return;\n"), calls=(), count=14)
+    work["disassembly"][8]["text"] = "JZ 0x0010100d"
+    assert trust.check(work).reasons == ("removed_code",)
+    work["disassembly"][12]["text"] = "JMP RAX"
+    assert trust.check(work) == ("good", (), 0.0)
+
+
+def test_removed_code_that_is_not_in_the_listing_is_said():
+    assert trust.check(record(removed(500, 1) + WORK)).reasons == ("removed_little",)
+
+
+JUMP = "  /* WARNING: Could not recover jumptable at 0x00101032. Too many branches */\n"
+
+
+def jumps(table_, **changes):
+    work = record(WORK.replace("{\n", "{\n" + JUMP, 1), **changes)
+    work["disassembly"][48]["text"] = "MOVSXD RAX,dword ptr [RDX + RAX*0x4]" if table_ else "MOV RAX,qword ptr [RDI]"
+    work["disassembly"][50]["text"] = "JMP RAX"
+    return work
+
+
+def test_a_switch_that_ghidra_could_not_follow_is_told_from_a_call_at_the_end(tmp_path):
+    assert trust.check(jumps(False)).ok and trust.check(jumps(True)).grade == "partial"
+    whole_ = export_check.check(write(tmp_path / "a", [jumps(False), HELPER], WHOLE))
+    assert whole_["verdict"] == "nothing_found"
+    report = export_check.check(write(tmp_path / "b", [jumps(True), HELPER], WHOLE))
+    assert "lost_switch" in report["code"]["reasons"] and report["verdict"] == "doubts"
+    # The table gives the function more code, which another record has. So the jump can lead there.
+    other = record(name="other", at=0x10103C, count=40)
+    report = export_check.check(write(tmp_path / "c", [jumps(False), other, HELPER], [(0x101000, 100, False), WHOLE[1]]))
+    assert report["code"]["reasons"].get("lost_jump") == 1
+    # Without knowing the jumps of this processor nobody can tell.
+    folder = write(tmp_path / "d", [jumps(False), HELPER], WHOLE)
+    program = json.loads((folder / "manifest.json").read_text())["program"]
+    report = export_check.check(edited(folder, program=dict(program, language="AARCH64:LE:64:v8A")))
+    assert report["code"]["reasons"] == {"lost_jump": 1}
+
+
+def after_call(tmp_path, entries, *others):
+    work = record(count=60, calls=())
+    work["disassembly"][59]["text"] = "CALL 0x00102000"
+    work["callees"] = [{"call_site": work["disassembly"][59]["address"], "target": "00102000", "name": "helper", "external": False}]
+    return searchable(write(tmp_path / "e", [work, DIES, *others], entries))
+
+
+def test_a_function_right_after_such_a_call_does_not_vanish(tmp_path):
+    report = export_check.check(after_call(tmp_path, [(0x101000, 60, False), (0x10103C, 100, False), WHOLE[1]]))
+    missing, = report["code"]["found_by_table"]["no_record"]["first"]
+    assert missing["address"] == "0010103c" and report["code"]["found_by_table"]["part_of_another"] == 0
+
+
+def test_the_evidence_names_code_that_was_not_read_after_a_call(tmp_path):
+    folder = after_call(tmp_path, [(0x101000, 100, False), WHOLE[1]])
+    assert export_check.check(folder)["verdict"] == "nothing_found"
+    search_index.add(tmp_path / "i", folder)
+    hit = next(hit for hit in search_index.search(tmp_path / "i", "work")["hits"] if hit["name"] == "work")
+    told = search_index.evidence(tmp_path / "i", hit["evidence"])["trust"]
+    assert "trust" not in hit and told["grade"] == "good" and "did not read 40 bytes" in told["text"]
+
+
+def test_a_function_that_catches_exceptions_says_so():
+    group = b"\0\0\0\0" + b"\x01zLR\0" + bytes([1, 0x78, 0x10, 2, 0x1B, 0x1B]) + bytes([0x0C, 7, 8, 0x90, 1])
+    data = len(group).to_bytes(4, "little") + group
+    for start, caught in ((0x100, 5), (0x200, 0)):
+        at = len(data)
+        body = (at + 4).to_bytes(4, "little") + (start - at - 8).to_bytes(4, "little", signed=True) + (16).to_bytes(4, "little") \
+            + b"\x04" + caught.to_bytes(4, "little") + bytes([0x44, 0x0E, 0x10, 0, 0, 0, 0])
+        data += len(body).to_bytes(4, "little") + body
+    catching = set()
+    found, unread = eh_frame.functions(data, 0, catching=catching)
+    assert ([start for start, *_ in found], unread, catching) == ([0x100, 0x200], 0, {0x100})
+
+
+def test_the_name_with_the_size_counts(tmp_path):
+    folder, program = with_program(tmp_path, elf(size=0), entries=())
+    state = json.loads((folder / "manifest.json").read_text())
+    from commands.ghidra_reader import elf_symbols
+
+    data = bytearray(program.read_bytes())
+    # The empty first symbol becomes a second name for work, before and after the one without a size.
+    data[120:144] = struct.pack("<IBBHQQ", 1, 0x12, 0, 1, 0x1000, 600)
+    for first, second in ((120, 144), (144, 120)):
+        data[first:first + 24], data[second:second + 24] = data[second:second + 24], data[first:first + 24]
+        program.write_bytes(data)
+        state["program"]["sha256"] = hashlib.sha256(data).hexdigest()
+        symbol, = elf_symbols.read(program, state).functions
+        assert symbol.size == 600
+
+
+@pytest.mark.parametrize("limit", ["inf", "nan", 1e999])
+def test_a_limit_without_end_is_damage(tmp_path, limit):
+    report = export_check.check(write(tmp_path / "e", [record(), HELPER, dict(LATE, limit_seconds=limit)], WHOLE))
+    assert report["verdict"] == "damaged" and json.dumps(report, allow_nan=False)
+
+
+def test_a_moved_part_that_is_mostly_missing_is_told_for_its_owner(tmp_path):
+    work = dict(record(count=60), body=[{"start": "00101000", "end": "0010103b"}, {"start": "00101103", "end": "00101110"}])
+    folder = write(tmp_path / "e", [work, HELPER], [*WHOLE, (0x101103, 50, True)])
+    assert export_check.for_search(folder)[1]["function:00101000"]["reasons"] == ["part_cut"]
+    # Some bytes are too few to say that the C lacks something.
+    folder = write(tmp_path / "f", [work, HELPER], [*WHOLE, (0x101103, 20, True)])
+    assert export_check.for_search(folder)[1]["function:00101000"]["reasons"] == ["slightly_short"]
+
+
+def test_a_doubt_of_ghidra_is_told_also_without_a_check_of_the_program():
+    work = record(WORK.replace("{\n", "{\n  /* WARNING: Unable to track spacebase fully for stack */\n", 1))
+    assert trust.told(work) is None and trust.REASONS["stack_unclear"] in trust.told(work, notes=True)["text"]
+
+
+@pytest.mark.parametrize("found, words", [
+    ({"grade": "good", "reasons": ["holds_another"], "holds": ["00101060"]}, "Create the other functions"),
+    ({"grade": "partial", "reasons": ["cut_short"], "missing_bytes": 9, "missing_from": "00101060"}, "disassemble from 00101060"),
+    ({"grade": "good", "reasons": ["overlapping_code"]}, "Compare it with the instructions"),
+])
+def test_the_advice_fits_the_reason(found, words):
+    assert words in trust.told(record(), found)["try_again"]
+
+
+def test_little_loose_code_is_named_too(tmp_path):
+    folder = write(tmp_path / "e", [record(), HELPER], [*WHOLE, (0x103000, 50, False)])
+    # The table no longer names it.
+    whole = table(0x200000, [*WHOLE, (0x103000, 50, False)])
+    less = table(0x200000, WHOLE).ljust(len(whole), b"\0")
+    change(folder, "records/memory-00001.jsonl", lambda text: text.replace(whole.hex().encode(), less.hex().encode()))
+    report = export_check.check(folder)
+    assert one(report, "loose_code") == 0 and any("What 50 bytes" in line for line in report["cannot_know"])

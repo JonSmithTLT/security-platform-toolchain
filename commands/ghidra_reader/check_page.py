@@ -23,7 +23,7 @@ from . import export_check, trust  # noqa: E402
 
 BANDS = {"damaged": ("bad", "DAMAGED"), "unfinished": ("warn", "NOT FINISHED"), "gaps": ("bad", "HAS GAPS"),
          "doubts": ("warn", "PARTS CAN'T BE TRUSTED"), "nothing_found": ("good", "NO GAP FOUND")}
-GRADES = {"good": ("good", "C without a known problem"), "partial": ("warn", "C leaves something out"),
+GRADES = {"good": ("good", "C seems whole"), "partial": ("warn", "C leaves something out"),
           "unusable": ("bad", "C blank or mostly missing"), "none": ("bad", "no C at all"),
           "timed_out": ("bad", "ran out of time"), "error": ("bad", "failed")}
 KINDS = {"memory": "memory", "data_type": "types", "string": "strings", "global": "globals", "global_fields": "fields of globals",
@@ -95,7 +95,7 @@ def page(report: dict) -> None:
     role, words = BANDS[report["verdict"]]
     code = report["code"]
     good = code and code["by_grade"]["good"]["percent_of_code"]
-    band(role, words, f"{good:g}% of the code has C without a known problem" if good is not None and good < 100 else "")
+    band(role, words, f"{good:g}% of the code has C that seems whole" if good is not None and good < 100 else "")
     for item in report["findings"]:
         level = "bad" if item["level"] in ("damaged", "gaps") else "warn"
         note(level, item["text"])
@@ -144,7 +144,7 @@ def functions(code: dict) -> None:
     if not bad:
         return
     total = code["with_problems"]
-    head("Functions with a known problem", "the ones that lost the most code first")
+    head("Functions with something to know", "the ones that lost the most code first")
     for entry in bad[:SHOWN]:
         role = "warn" if entry["grade"] == trust.GOOD else GRADES[entry["grade"]][0]
         address = entry["id"].split(":", 1)[1]
