@@ -74,7 +74,17 @@ findings="$work/findings"
 npm="$work/npm"
 conan="$work/conan"
 empty="$work/empty"
-mkdir -p "$clean" "$findings" "$npm" "$conan" "$empty"
+generic="$work/generic"
+some="$work/some"
+go="$work/go"
+mkdir -p "$clean" "$findings" "$npm" "$conan" "$empty" "$generic" "$some" "$go"
+# A package of no package manager, as in OpenSSL's own SBOM, and a Go project without dependencies:
+# OSV Scanner finds one package in each, compares none and exits 0.
+printf '%s\n' '{"bomFormat": "CycloneDX", "specVersion": "1.6", "version": 1, "components": [' \
+    '{"type": "library", "name": "openssl", "version": "3.5.0", "purl": "pkg:generic/openssl@3.5.0"}]}' > "$generic/sbom.cdx.json"
+printf 'module example.com/sample\n\ngo 1.22\n' > "$go/go.mod"
+cp -- "$generic/sbom.cdx.json" "$go/go.mod" "$some/"
+printf 'requests==2.32.4\n' > "$some/requirements.txt"
 printf 'requests==2.32.4\n' > "$clean/requirements.txt"
 printf 'requests==2.31.0\n' > "$findings/requirements.txt"
 # An npm lockfile, which the PyPI-only data cannot check.
@@ -155,6 +165,15 @@ mkdir "$work/out/screen"
 see screen 10 'LOCKFILE SCANNER' 'Read and compare the lockfiles 1 file' '1 KNOWN VULNERABILITY a fix exists for all' 'High 1 1' \
     'Update requests 2.31.0 to 2.32.0 fixes the only one' -- \
     -v "$findings:/workspace:ro" -v "$db:/osv-db:ro" -v "$work/out/screen:/artifacts" "$image" run-osv-scanner
+
+run some-not-compared 0 "$some" "$db" '.package_count == 1 and .not_compared_count == 2 and .vulnerability_count == 0'
+none='.osv_scanner_exit_code == 0 and .package_count == 0 and .not_compared_count == 1
+    and (.reason | test("^none of the packages .* can be compared with the database \\(1 found\\)"))'
+run generic-not-compared 20 "$generic" "$db" "$none"
+run go-version-not-compared 20 "$go" "$db" "$none"
+mkdir "$work/out/screen-none"
+see screen-none 20 'DID NOT SCAN there is no result' 'can be compared with the database' -- \
+    -v "$generic:/workspace:ro" -v "$db:/osv-db:ro" -v "$work/out/screen-none:/artifacts" "$image" run-osv-scanner
 
 run npm-not-covered 20 "$npm" "$db" '.reason | test("no usable data for: npm")'
 run no-package-source 20 "$conan" "$db" '.osv_scanner_exit_code == 128

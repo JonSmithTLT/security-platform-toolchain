@@ -54,6 +54,7 @@ EXCLUDES=""
 OSV_RC=""
 OSV_VERSION=""
 PACKAGES=""
+NOT_COMPARED=0
 AFFECTED=""
 VULNS=""
 
@@ -103,7 +104,7 @@ write_job_report() {
     [[ -n "${DB_FETCHED_AT}" ]] && args+=(--extra-string "db_fetched_at=${DB_FETCHED_AT}")
     [[ -n "${LOCK_COUNT}" ]] && args+=(--extra "extra_lockfile_count=${LOCK_COUNT}")
     [[ -n "${EXCLUDES}" ]] && args+=(--extra-string "excluded=${EXCLUDES}")
-    [[ -n "${PACKAGES}" ]] && args+=(--extra "package_count=${PACKAGES}")
+    [[ -n "${PACKAGES}" ]] && args+=(--extra "package_count=${PACKAGES}" --extra "not_compared_count=${NOT_COMPARED}")
     [[ -n "${AFFECTED}" ]] && args+=(--extra "affected_package_count=${AFFECTED}")
     [[ -n "${VULNS}" ]] && args+=(--extra "vulnerability_count=${VULNS}")
     [[ -f "${TOOL_RESULT}" ]] && args+=(--results-file "${TOOL_RESULT}")
@@ -302,6 +303,18 @@ else
     fi
 fi
 
+# OSV Scanner counts the Go version that a go.mod names as a package. It leaves it
+# out of the comparison, and says nothing about that.
+go_versions() {
+    local file count=0
+    while IFS= read -r file; do
+        if grep -qE '^[[:space:]]*(go|toolchain)[[:space:]]' -- "${file}" 2>/dev/null; then
+            count=$(( count + 1 ))
+        fi
+    done < <(sed -nE 's/^Scanned (.*go\.mod) file and found [0-9]+ packages?$/\1/p' "${WORK}/osv.log")
+    printf '%s' "${count}"
+}
+
 # ── Scan ───────────────────────────────────────────────────────────────────
 if (( ${#REASONS[@]} == 0 )); then
     if ! command -v osv-scanner >/dev/null; then
@@ -367,14 +380,27 @@ if (( ${#REASONS[@]} == 0 )); then
             not_scanned "osv-scanner wrote an unreadable report"
         else
             read -r AFFECTED VULNS <<< "${COUNTS}"
-            # The report lists affected packages only; the log says how many were read.
+            # The report lists affected packages only; the log says how many were read,
+            # and how many of those were left out of the comparison.
             PACKAGES=$(sed -nE 's/^Scanned .* file and found ([0-9]+) packages?$/\1/p' "${WORK}/osv.log" \
                 | awk '{ total += $1; seen = 1 } END { if (seen) print total }')
+            READ=${PACKAGES:-0}
+            if (( READ > 0 )); then
+                NOT_COMPARED=$(( $(sed -nE 's/^Filtered ([0-9]+) .*package\/s from the scan\.$/\1/p' "${WORK}/osv.log" \
+                    | awk '{ total += $1 } END { print total + 0 }') + $(go_versions) ))
+                # It names each database that it compares with, so without one it compared nothing.
+                if (( NOT_COMPARED > READ )) || ! grep -q '^Loaded .* local db from ' "${WORK}/osv.log"; then
+                    NOT_COMPARED=${READ}
+                fi
+                PACKAGES=$(( READ - NOT_COMPARED ))
+            fi
             log_step_note "$(grep -c '^Scanned .* file and found ' "${WORK}/osv.log") files, ${PACKAGES:-0} packages"
-            say info "Packages checked: ${PACKAGES:-unknown}, affected: ${AFFECTED}, vulnerabilities: ${VULNS}"
+            say info "Packages checked: ${PACKAGES:-unknown}, not compared: ${NOT_COMPARED}, affected: ${AFFECTED}, vulnerabilities: ${VULNS}"
             if (( ${#REASONS[@]} == 0 )); then
                 if [[ -z "${PACKAGES}" ]]; then
                     not_scanned "osv-scanner did not report how many packages it read"
+                elif (( READ > 0 && PACKAGES == 0 )); then
+                    not_scanned "none of the packages that osv-scanner found in ${TARGET_REPO} can be compared with the database (${READ} found): they have no version, no package manager that it knows, are local, or are the Go version in a go.mod"
                 elif (( PACKAGES == 0 )); then
                     not_scanned "osv-scanner found no packages to check in ${TARGET_REPO}"
                 elif (( (OSV_RC == OSV_FOUND) != (VULNS > 0) )); then

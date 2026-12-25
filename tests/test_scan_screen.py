@@ -177,6 +177,8 @@ def test_lockfiles(screen):
     files["results/osv-scanner/raw/osv-scanner.json"] = {"results": None}
     files["results/osv-scanner/tool-result.json"] = {"findings": []}
     has(screen("run-osv-scanner", files)[0], "NO KNOWN VULNERABILITIES 4 packages checked")
+    files["job-report.json"]["not_compared_count"] = 1
+    has(screen("run-osv-scanner", files)[0], "NO KNOWN VULNERABILITIES 4 packages checked", "1 more package was found but not compared")
 
 
 def test_package_list(screen):

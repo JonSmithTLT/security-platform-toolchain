@@ -331,7 +331,11 @@ def lockfile_scan(folder):
         findings.append({"id": finding.get("cve") or finding["rule_id"], "level": level_of(finding["severity"]),
                          "package": package["name"], "installed": installed, "kind": package.get("ecosystem"),
                          "fixes": fixes, "spans": spans, "every": every, "versions": versions})
-    vulnerabilities(findings, f"{many(load(folder / 'job-report.json')['package_count'], 'package')} checked", checked=True)
+    job = load(folder / "job-report.json")
+    vulnerabilities(findings, f"{many(job['package_count'], 'package')} checked", checked=True)
+    if left := job.get("not_compared_count"):
+        fact("Note", f"{many(left, 'more package was', 'more packages were')} found but not compared: without a version, "
+                     "without a package manager that the database knows, local, or Go itself.")
     if unknown:
         fact("Note", f"{many(unknown, 'vulnerability has no score, and counts', 'vulnerabilities have no score, and count')} as medium.")
     return folder
