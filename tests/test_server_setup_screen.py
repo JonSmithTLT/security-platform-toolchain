@@ -48,8 +48,10 @@ def stays(said):
     return "\n".join(terminal_ui.CODES.sub("", line.split("\x1b[K")[-1]) for line in said.split("\n"))
 
 
-def test_the_start_says_which_server_it_waits_for():
-    said = in_a_terminal(f"person.run('Starting', ['bash', '-c', {COMPOSE!r}])")
+@pytest.mark.parametrize("space", [" ", "  "])  # Compose 5, and older ones
+def test_the_start_says_which_server_it_waits_for(space):
+    compose = COMPOSE.replace("-1 ", f"-1{space}").replace("default ", f"default{space}")
+    said = in_a_terminal(f"person.run('Starting', ['bash', '-c', {compose!r}])")
     first, then = said.index("waiting until spt-search and spt-source can answer"), said.index("waiting until spt-search can answer")
     assert first < then
     assert "✓ Starting" in stays(said) and "Container" not in stays(said) and "waiting" not in stays(said)

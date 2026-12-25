@@ -88,7 +88,8 @@ def ghidra_storage(args):
         if ghidra_login.before(args.ghidra_image, volume):
             return volume
         if not sys.stdin.isatty():
-            raise Failure("SPT has no login for your Ghidra Server yet, and asks for the password in a terminal. Run this there: "
+            raise Failure("SPT has no login for your Ghidra Server yet, and asks for the password in a terminal. Run this there:"
+                          + ("\n    " if person.drawn(sys.stderr) else " ") +
                           f"python3.12 {HERE / 'ghidra_login.py'} --image {args.ghidra_image}")
     ghidra_login.protect()
     if args.ghidra is not True:

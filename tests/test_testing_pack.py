@@ -87,19 +87,23 @@ def test_a_person_sees_how_far_a_check_is_and_only_the_files_with_a_problem(pack
     assert code == 1 and f"DAMAGED  other/{first.name}" in lines and "\x1b[31mDAMAGED" in text and lines[-1] == "ERROR: Copy the files above again."
 
 
-def test_an_unknown_image_is_an_error_in_a_terminal_too(pack):
+def test_a_load_that_fails_says_why_on_a_line_of_its_own(pack):
     (pack / "images.tsv").write_text("one\ttag\tlayers\n")
     folder = pack.parent / "bin"
     folder.mkdir()
-    (folder / "docker").write_text("#!/bin/sh\nexit 0\n")
+    (folder / "docker").write_text("#!/bin/sh\n[ $1 = info ] || { echo no space left >&2; exit 1; }\n")
     (folder / "docker").chmod(0o755)
     before = os.environ["PATH"]
     os.environ["PATH"] = f"{folder}:{before}"
     try:
         code, _, lines = shown(pack, "load", "two")
+        (pack / "images").mkdir()
+        (pack / "images/one.tar.gz").write_bytes(b"x")
+        failed = shown(pack, "load")
     finally:
         os.environ["PATH"] = before
     assert code == 1 and lines[-1] == "ERROR: There is no image two. CONTENTS.md lists them."
+    assert failed[0] == 1 and failed[2] == ["ERROR: Docker did not load images/one. no space left"]
 
 
 def test_an_archive_can_stay_behind(pack, tmp_path):

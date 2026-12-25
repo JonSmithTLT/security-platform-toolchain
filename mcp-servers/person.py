@@ -26,7 +26,8 @@ def say(text, role="dim", stream=None):
 
 
 # What Docker Compose prints for each part that it makes: "Container spt-mcp-1234-source-1 Waiting".
-PART = re.compile(r"(?:Network|Volume|Container) (?:\S+-(source|search|ghidra)-\d+|\S+) (\w+)")
+# Before version 5 it has two spaces before the state.
+PART = re.compile(r"(?:Network|Volume|Container) (?:\S+-(source|search|ghidra)-\d+|\S+) +(\w+)")
 
 
 def run(name, command, **options):

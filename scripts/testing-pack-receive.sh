@@ -115,6 +115,11 @@ check() {
             fi
             continue
         fi
+        if [[ ! -r $pack/$file ]]; then
+            say "CANNOT READ" "  $file"
+            problems=1
+            continue
+        fi
         if [[ $live ]]; then
             now "Checking, $((total ? 100 * done / total : 0))% done: $file"
             size=$(stat -c %s "$pack/$file")
@@ -266,7 +271,7 @@ need_docker() {
 }
 
 load() {
-    local names=("$@") all=0 name tag layers actual loaded=0 number=0
+    local names=("$@") all=0 name tag layers actual problem loaded=0 number=0
     need_docker
     if [[ $# == 0 ]]; then
         all=1
@@ -286,7 +291,9 @@ load() {
         else
             echo "Loading $name"
         fi
-        stream "images/$name" | docker image load --quiet > /dev/null
+        if ! problem=$({ stream "images/$name" | docker image load --quiet > /dev/null; } 2>&1); then
+            fail "Docker did not load images/$name. ${problem:-It gave no reason.}"
+        fi
         actual=$(docker image inspect --format '{{range .RootFS.Layers}}{{println .}}{{end}}' "$tag" |
             sed '/^$/d' | sha256sum | cut -d' ' -f1)
         [[ $actual == "$layers" ]] || fail "$tag is not the image that the sender packed."
