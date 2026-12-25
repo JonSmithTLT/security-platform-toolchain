@@ -733,6 +733,21 @@ def test_a_fuller_export_that_an_earlier_version_skipped_or_replaced_comes_back(
     assert not search_jobs.work(index, root)
 
 
+def test_an_update_leaves_the_jobs_of_repositories(tmp_path):
+    """Without its job, a repository that the user took out would come back."""
+    index = tmp_path / "index.sqlite"
+    search_jobs.jobs(index)
+    with sqlite3.connect(tmp_path / "jobs.sqlite") as db:
+        for type_ in ("program", "repository", "documents"):
+            db.execute(f"INSERT INTO job VALUES ({', '.join('?' * len(search_jobs.COLUMNS))})",
+                       (type_, type_, type_, type_, None, "", "done", 0, 0, None, None, "", 0))
+        db.execute("PRAGMA user_version = 2")
+    assert {job["type"] for job in search_jobs.jobs(index)} == {"repository", "documents"}
+    with sqlite3.connect(tmp_path / "jobs.sqlite") as db:
+        db.execute("PRAGMA user_version = 1")
+    assert not search_jobs.jobs(index)
+
+
 def test_an_export_without_anything_to_search_is_no_program(index, tmp_path):
     before = snapshot(index)
     for sha in ("a" * 64, "c" * 64):

@@ -32,7 +32,7 @@ ATTEMPTS = 3
 # Skipped for what the export lacks, and not because the index has something later. Someone has to know.
 REFUSED = ("EXPORT_NARROWER", "EXPORT_LESS_ANALYZED", "EXPORT_NOTHING")
 RETRY_SECONDS = 300
-# A new number makes the server look at every export again. 3: the analysis counts, and a full export that an earlier
+# A new number makes the server look at everything again. 3: every export, because the analysis counts, and a full export that an earlier
 # version skipped or replaced comes back.
 VERSION = 3
 TABLE = """CREATE TABLE IF NOT EXISTS job (
@@ -49,10 +49,14 @@ def _opened(index):
     try:
         db = sqlite3.connect(path, timeout=10, isolation_level=None)
         path.chmod(0o600)
-        if db.execute("PRAGMA user_version").fetchone()[0] != VERSION:
+        if (version := db.execute("PRAGMA user_version").fetchone()[0]) != VERSION:
             with search_index.transaction(db):
                 # An older list has other columns or other rules. The folders say what there is to do.
-                db.execute("DROP TABLE IF EXISTS job")
+                if version == 2:   # Only the rules for programs changed.
+                    db.execute(TABLE)
+                    db.execute("DELETE FROM job WHERE type = 'program'")
+                else:
+                    db.execute("DROP TABLE IF EXISTS job")
                 db.execute(f"PRAGMA user_version = {VERSION}")
         db.execute(TABLE)
         db.execute("CREATE TABLE IF NOT EXISTS belongs (identity TEXT NOT NULL, generation INTEGER NOT NULL)")
