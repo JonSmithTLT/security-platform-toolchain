@@ -828,6 +828,25 @@ def test_a_record_outside_the_schema_costs_only_itself(env, monkeypatch, cores):
     assert records(root)[1] == records(env.tmp / "clean")[1]
 
 
+def test_a_checker_process_that_is_still_ending_does_not_block_the_next_run(tmp_path):
+    ending, alive = os.pipe()
+    with ve._locked(tmp_path):
+        child = os.fork()
+        if not child:
+            os.close(alive)
+            os.read(ending, 1)  # until the test closes its end
+            os._exit(0)
+        with pytest.raises(ve.ExportError, match="another run is using"), ve._locked(tmp_path):
+            pass
+    try:
+        with ve._locked(tmp_path):
+            pass
+    finally:
+        os.close(alive)
+        os.close(ending)
+        os.waitpid(child, 0)
+
+
 @pytest.mark.parametrize("make", [os.symlink, os.link])
 def test_the_log_of_invalid_records_is_never_a_file_elsewhere(env, make):
     ve.run(args(env))
