@@ -1139,7 +1139,11 @@ def _locked(output: Path):
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             raise ExportError("EXPORT_BUSY", "another run is using this export directory") from None
-        yield
+        try:
+            yield
+        finally:
+            # A checker process that is still ending has this lock too, and closing only our own copy would leave it.
+            fcntl.flock(fd, fcntl.LOCK_UN)
     finally:
         os.close(fd)
 
