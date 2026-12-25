@@ -37,6 +37,7 @@ on:
       - tests/containers/every_tool.py
       - tests/containers/export_sample.py
       - scripts/fetch_wheelhouse.py
+      - scripts/spt
       - tests/containers/qualify_mcp_servers.py
       - tests/containers/source_sample.py
 
