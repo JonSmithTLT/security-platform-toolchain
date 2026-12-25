@@ -250,6 +250,7 @@ fi
 printf '%s' "$initial" > "$work/settings/password"
 python3 -B "$root/tests/containers/check_ghidra_login.py" folder --image "$image" --name "$login" \
     --network "$network" --ca "$work/settings/ca.crt"
+printf 'wrong' > "$work/settings/password"
 # A wrong login replaced nothing, and the one from the folder works.
 "${stored_reader[@]}" repositories > "$work/stored.json" || true
 check "$work/stored.json" '.status == "ok"'
