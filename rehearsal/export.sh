@@ -19,6 +19,7 @@ export_it() {  # NAME [OPTIONS]
 ( while [ ! -f "$W/stop" ]; do
     echo "$(date -u +%H:%M:%S) $(docker stats --no-stream --format '{{.CPUPerc}} {{.MemUsage}}' | head -1) $(du -sm "$W/exports" | cut -f1) MB, scratch $(du -sm "$W/scratch" 2>/dev/null | cut -f1) MB $(jq -c '{phase,step,current,processed,total}' "$(find "$W/exports" -name heartbeat.json | head -1)" 2>/dev/null)"
     sleep 55; done ) > "$OUT/export-watch.txt" 2>&1 &
+( most=0; while [ ! -f "$W/stop" ]; do now=$(du -sm "$W/scratch" 2>/dev/null | cut -f1); if [ "${now:-0}" -gt $most ]; then most=$now; echo "$(date -u +%H:%M:%S) $most MB" >> "$OUT/scratch-most.txt"; fi; sleep 3; done ) &
 export_it export-1 & running=$!
 # Stop it once in the middle of part 2.
 until grep -q '"part": *2' "$OUT/export-1.err" 2>/dev/null || ! kill -0 $running 2>/dev/null || [ $SECONDS -gt $end ]; do sleep 20; done
