@@ -47,6 +47,8 @@ LONG = 40
 _TOKENS = re.compile(r'"(?:\\.|[^"\\\n])*"' r"|'(?:\\.|[^'\\\n])*'" r"|/\*.*?\*/", re.DOTALL)
 _WARNING = re.compile(r"/\*\s*WARNING(?: \(jumptable\))?:\s*(.*?)\s*\*/", re.DOTALL)
 _ADDRESS = re.compile(r"\(?\w+,\s*0x([0-9a-fA-F]+)\)")
+# What never goes on with the next instruction, on x86 and ARM.
+_ENDS = frozenset({"RET", "RETF", "RETN", "JMP", "HLT", "UD2", "B", "BR", "BX"})
 # Ghidra has code of its own in place of some small helpers of the compiler, and says so.
 _REPLACED = re.compile(r"Function: (\S+) replaced with injection")
 _AT = re.compile(r"0x([0-9a-fA-F]+)")
@@ -168,6 +170,8 @@ def _blocks(lines: list[dict], starts: set[int]) -> set[int]:
     places = [_number(line["address"]) for line in lines]
     known, leaders = set(places), set(starts)
     for number, line in enumerate(lines):
+        if line["text"].split(" ", 1)[0].upper() in _ENDS and number + 1 < len(places):
+            leaders.add(places[number + 1])
         for target in _numbers(line["text"]):
             if target in known:
                 leaders.add(target)

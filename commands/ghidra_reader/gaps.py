@@ -45,7 +45,8 @@ MAX_ITEM_SECONDS = ve.DAY
 MEMORY = "java.lang.OutOfMemoryError"
 WHOLE = 3
 # What every record with a gap has in its line, whatever else it says. The script writes JSON without spaces.
-MARKS = (b'"status":"timed_out"', b'"status":"error"', b'"c":null', b'"limit_seconds":')
+MARKS = (b'"status":"timed_out"', b'"status":"error"', b'"c":null', b'"limit_seconds":',
+         b'"out_of_memory":true')
 
 
 def listed(manifest: dict) -> list[tuple[str, str]]:
@@ -55,8 +56,9 @@ def listed(manifest: dict) -> list[tuple[str, str]]:
 
 
 def _hurried(manifest: dict) -> list[dict]:
-    """Functions whose C can't be used, where the time ran out before every other way was tried."""
-    return [item for item in manifest.get("untrusted_c", ()) if item["grade"] == "unusable" and "limit_seconds" in item]
+    """Functions whose C can't be used, where time or memory ran out before every other way was tried."""
+    return [item for item in manifest.get("untrusted_c", ())
+            if item["grade"] == "unusable" and ("limit_seconds" in item or "out_of_memory" in item)]
 
 
 def arguments(output: Path, manifest: dict) -> list[str] | None:
@@ -71,7 +73,9 @@ def arguments(output: Path, manifest: dict) -> list[str] | None:
         late.append(last["limit_seconds"])
     seconds = min(MAX_ITEM_SECONDS, max(late) * MORE) if late else options["function_seconds"]
     heap = more_heap = options.get("heap_mb")
-    if heap and (last.get("out_of_memory") or any(item["type"] == MEMORY for item in manifest["errors"])):
+    if heap and (last.get("out_of_memory")
+                 or any("out_of_memory" in item for item in (*manifest["decompile_errors"], *_hurried(manifest)))
+                 or any(item["type"] == MEMORY for item in manifest["errors"])):
         more_heap = min(ve.MAX_HEAP_MB, 2 * heap)
     # What failed for another reason than time or memory is worth one more try, because that one raises Ghidra's own limits.
     # An export that tried other ways by itself has done that already.
@@ -297,7 +301,8 @@ def _new_records(runs: list[Path], items: set) -> dict:
                     rank = _rank(record, limit) if valid else (-1, 0)
                     if key not in new or rank >= new[key][2:4]:
                         failed = record["status"] if record["status"] != "complete" else "timed_out" if _late(record) else ""
-                        if failed == "error" and record["error"]["type"] == MEMORY:
+                        if (failed == "error" and record["error"]["type"] == MEMORY
+                                or record["status"] == "complete" and record.get("decompiled", {}).get("out_of_memory")):
                             failed = "memory"
                         new[key] = New(folder / part["path"], at, *rank, failed)
                     # A record can have hundreds of megabytes. Don't hold two.
@@ -344,15 +349,19 @@ def _late(record: dict) -> float | None:
 
 
 def _rank(record: dict, limit: float = 0) -> tuple[int, float]:
-    """WHOLE for a whole record, 2 for a function with C that more time could make better, 1 for one without its C, 0 for an
-    item that failed. Of two that ran out of time, the one with the longer limit says more, and one that did not run out of
+    """WHOLE for a whole record, 2 for a function with C that can't be used or that more time could make better, 1 for one
+    without its C, 0 for an item that failed. Of two that ran out of time, the one with the longer limit says more, and one that did not run out of
     time says the most. An error does not have the limit in the record."""
     if record["status"] != "complete":
         return 0, record.get("limit_seconds") or limit
+    if record["kind"] != "function" or record["is_external"]:
+        return WHOLE, 0
     late = _late(record)
-    if record["kind"] == "function" and not record["is_external"] and record["decompiled"]["c"] is None:
+    if record["decompiled"]["c"] is None:
         return 1, late or math.inf
-    return (2, late) if late else (WHOLE, 0)
+    if late:
+        return 2, late
+    return (2, math.inf) if (ve.untrusted(record) or {}).get("grade") == "unusable" else (WHOLE, 0)
 
 
 def _make_parts(output: Path, folder: Path, runs: list[Path], data: dict, items: set, run: dict) -> None:
@@ -374,13 +383,19 @@ def _make_parts(output: Path, folder: Path, runs: list[Path], data: dict, items:
                         if key in new and new[key][2:4] >= _rank(record):
                             changes[number] = new[key]
                             filled += new[key].good > _rank(record)[0]
+                        elif key in new and new[key].failed == "timed_out" and record["status"] == "complete":
+                            # The old record says more, but not that a longer limit was too short as well.
+                            record["decompiled"]["limit_seconds"] = max(new[key].limit, _late(record) or 0)
+                            changes[number] = ve.canonical(record) + b"\n"
         if not changes:
             parts.append(part)
             continue
         checksum, size = hashlib.sha256(), 0
         with (output / part["path"]).open("rb") as stream, (fresh / part["path"]).open("xb") as out:
             for number, line in enumerate(stream):
-                if number in changes:
+                if isinstance(changes.get(number), bytes):
+                    line = changes[number]
+                elif number in changes:
                     with changes[number].path.open("rb") as source:
                         source.seek(changes[number].at)
                         line = source.readline()

@@ -2215,7 +2215,7 @@ def test_a_blank_function_is_no_success(env):
     # Nothing else failed. Even so, the analysis stays, because somebody has to look at the function in Ghidra.
     assert (root / "project").is_dir() and result["fill_gaps"] is None
     text = ve.summary(result)
-    assert "can't be used: 1" in text and "function_3: the C is blank" in text and "Another try gives the same C" in text
+    assert "can't be used: 1" in text and "function_3: the C is blank" in text and "No other try is known to help" in text
     env.script.blank = set()
     clean = ve.run(args(env, "clean"))
     assert clean["unusable_c"] == 0 and "can't be used" not in ve.summary(clean) and not (env.tmp / "clean/project").exists()
@@ -2308,3 +2308,31 @@ def test_a_manifest_from_before_the_check_can_be_filled(env):
     del manifest["untrusted_c"]
     path.write_bytes(ve.canonical(manifest) + b"\n")
     assert refill(env)["fill_gaps"] is None
+
+
+def test_the_most_time_there_is_ends_the_commands(env):
+    """A fill that runs out of time leaves the older, better record. That one must say how long was not enough."""
+    env.script.undecompiled, env.script.hurried, env.script.tried = {3}, {3}, TRIED
+    ve.run(args(env))
+    env.script.slow = {3}
+    result = refill(env)
+    assert result["fill_gaps"][-2:] == ["--function-timeout", "50m"]
+    manifest, joined = records(env.tmp / "export")
+    assert manifest["timeouts"] == [] and manifest["decompile_errors"][0]["limit_seconds"] == 600
+    assert refill(env, function_seconds=86400.0)["fill_gaps"] is None
+
+
+def test_memory_that_ran_out_during_another_try_gives_a_larger_heap(env):
+    env.script.undecompiled, env.script.tried = {3}, {**TRIED, "out_of_memory": True}
+    result = ve.run(args(env, heap_mb=4000))
+    assert result["fill_gaps"][-2:] == ["--heap-mb", "8000"]
+    env.script.undecompiled, env.script.tried = set(), {}
+    assert refill(env)["fill_gaps"] is None
+
+
+def test_c_that_stays_blank_is_not_filled(env):
+    env.script.blank, env.script.hurried, env.script.tried = {3}, {3}, TRIED
+    ve.run(args(env))
+    env.script.hurried = set()
+    result = refill(env)
+    assert result["unusable_c"] == 1 and records(env.tmp / "export")[0]["runs"][-1]["gaps"]["filled"] == 0

@@ -420,7 +420,8 @@
               "description": "The time limit, if it ran out during another try. The record has the best C until then.",
               "type": "number",
               "exclusiveMinimum": 0
-            }
+            },
+            "out_of_memory": {"description": "Present if Java's memory ran out during another try.", "const": true}
           }
         }
       }

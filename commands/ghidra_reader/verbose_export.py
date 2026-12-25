@@ -840,7 +840,7 @@ def summary(result: dict) -> str:
                   "For this the analyzed program stays in project/. Delete that folder if you don't want it.", ""]
     elif result["unusable_c"] and (output / "project").exists():
         lines.append("The analyzed program stays in project/, so that you can look at these functions in Ghidra: "
-                     "open project/spt-verbose.gpr. Another try gives the same C. Delete that folder if you don't need it.")
+                     "open project/spt-verbose.gpr. No other try is known to help. Delete that folder if you don't need it.")
     elif (output / "project").exists():
         lines.append("Another try would not help: what is missing failed again with raised limits, or has had the most time and "
                      "memory there is. The analyzed program is still in project/. Delete that folder if you don't need it.")
@@ -899,8 +899,8 @@ def untrusted(record: dict) -> dict | None:
         return None
     # Text without a single word is no more use than C with an empty body.
     grade = trust.UNUSABLE if found.grade == trust.NONE else found.grade
-    limit = record["decompiled"].get("limit_seconds")
-    return {"grade": grade, "reasons": list(found.reasons), "lost": found.lost, **({"limit_seconds": limit} if limit else {})}
+    missing = {key: record["decompiled"][key] for key in ("limit_seconds", "out_of_memory") if key in record["decompiled"]}
+    return {"grade": grade, "reasons": list(found.reasons), "lost": found.lost, **missing}
 
 
 def failed_check(validator, record) -> dict | None:
@@ -939,8 +939,8 @@ def _check_lines(kind: str, lines: list[bytes]) -> tuple[list[dict], str | None]
             kept = {key: record[key] for key in ("kind", "id", "name", "status", "stage", "limit_seconds", "error", *_JOINED[kind])
                     if key in record}
             if undecompiled:
-                kept["undecompiled"] = {key: record["decompiled"][key] for key in ("error", "tried", "limit_seconds")
-                                        if key in record["decompiled"]}
+                kept["undecompiled"] = {key: record["decompiled"][key]
+                                        for key in ("error", "tried", "limit_seconds", "out_of_memory") if key in record["decompiled"]}
             elif found := untrusted(record):
                 kept["untrusted"] = found
             kept["callers"] = bool(record.get("callers"))

@@ -207,12 +207,18 @@ public class SptVerboseExport extends HeadlessScript {
         // Not read from the lane later: by then it can have another item.
         final long started;
         volatile String name = "start";
-        // Whether a try that the record can do without ended for lack of time.
+        // Whether nothing else runs beside this item, so that more of Java's memory is not to be had.
+        final boolean alone;
+        // Whether a try that the record can do without ended for lack of time or memory.
         boolean late;
+        boolean outOfMemory;
+        // What the item gives if its time ends during such a try.
+        volatile Map<String, Object> soFar;
 
-        Stage(Lane lane) {
+        Stage(Lane lane, long started, boolean alone) {
             this.lane = lane;
-            started = lane.started;
+            this.started = started;
+            this.alone = alone;
         }
     }
 
@@ -694,8 +700,12 @@ public class SptVerboseExport extends HeadlessScript {
                 lane.close();
             }
             closePart();
-            if (copy != null) {
-                copy.release(this);
+            // A lane that was given up can still be at work in the copy. Then it goes away with Java.
+            if (copyLock.tryLock(GRACE_MS, TimeUnit.MILLISECONDS)) {
+                if (copy != null) {
+                    copy.release(this);
+                }
+                copyLock.unlock();
             }
         }
         return state;
@@ -834,9 +844,9 @@ public class SptVerboseExport extends HeadlessScript {
         /** The record, or null if Java ran out of memory and other lanes were at work. */
         Map<String, Object> capture(Item item, boolean alone) throws InterruptedException {
             TaskMonitor monitor = new TaskMonitorAdapter(true);
-            Stage stage = new Stage(this);
-            CountDownLatch finished = new CountDownLatch(1);
             started = System.currentTimeMillis();
+            Stage stage = new Stage(this, started, alone);
+            CountDownLatch finished = new CountDownLatch(1);
             this.item = item;
             Future<Map<String, Object>> future = worker.submit(() -> {
                 try {
@@ -861,6 +871,9 @@ public class SptVerboseExport extends HeadlessScript {
                     worker = newWorker();
                 }
                 closeDecompiler();
+                if (stage.soFar != null) {
+                    return stage.soFar;
+                }
                 timedOut(record, stage);
             } catch (ExecutionException failure) {
                 Throwable cause = failure.getCause();
@@ -870,6 +883,8 @@ public class SptVerboseExport extends HeadlessScript {
                 } else if (cause instanceof OutOfMemoryError && !alone) {
                     closeDecompiler();
                     return null;
+                } else if (stage.soFar != null) {
+                    return stage.soFar;
                 } else {
                     record.put("status", "error");
                     record.put("stage", stage.name);
@@ -1354,6 +1369,14 @@ public class SptVerboseExport extends HeadlessScript {
             // From here on there is a result. Whatever another try does, the record keeps at least that.
             List<Object> tried = new ArrayList<>();
             Second best = new Second(null, result.getDecompiledFunction(), result.getHighFunction());
+            boolean removed = best.c != null && best.high != null && mostlyRemoved(f, best.c.getC(), monitor);
+            if (best.c == null || removed) {
+                // Opening the second copy of a large program can take longer than the limit, and nothing can end it early.
+                Map<String, Object> soFar = new TreeMap<>(r);
+                finish(soFar, best, tried, result.getErrorMessage(), true, false, monitor);
+                soFar.put("status", "complete");
+                stage.soFar = soFar;
+            }
             if (best.c == null && !stage.lane.forLarge && tooLarge(result.getErrorMessage())) {
                 // Not from the start: a result of a gigabyte also needs Java's memory, and hardly any function has one.
                 best = better(best, "larger_limits", stage, monitor, tried,
@@ -1373,29 +1396,37 @@ public class SptVerboseExport extends HeadlessScript {
             }
             if (best.c == null) {
                 best = better(best, "no_types", stage, monitor, tried, () -> withoutTypes(f, stage, monitor));
-            } else if (best.high != null && mostlyRemoved(f, best.c.getC(), monitor)) {
+            } else if (removed) {
                 best = better(best, "keep_unreachable", stage, monitor, tried, () -> withUnreachable(f, stage, monitor));
             }
-            DecompiledFunction c = best.c;
-            HighFunction high = best.high;
-            if (!tried.isEmpty()) {
-                decompiled.put("tried", tried);
-                decompiled.put("way", best.way);
-            }
-            if (stage.late) {
-                decompiled.put("limit_seconds", functionMs / 1000.0);
-            }
-            check(monitor);
             stage.name = "memory";
-            r.put("memory", high == null
-                    ? Map.of("status", "no_syntax_tree", "accesses", List.of(), "addresses", List.of())
-                    : memory(high, monitor));
-            decompiled.put("c", c == null ? null : c.getC());
-            decompiled.put("signature", c == null ? null : c.getSignature());
-            String message = result.getErrorMessage();
-            decompiled.put("error", c != null ? null
-                    : message == null || message.isBlank() ? "no result" : message.strip());
+            finish(r, best, tried, result.getErrorMessage(), stage.late, stage.outOfMemory, monitor);
+            return;
         }
+        r.put("decompiled", decompiled);
+    }
+
+    /** Put the C and what comes from it into the record. */
+    void finish(Map<String, Object> r, Second best, List<Object> tried, String message, boolean late, boolean outOfMemory,
+            TaskMonitor monitor) throws CancelledException {
+        Map<String, Object> decompiled = new TreeMap<>();
+        if (!tried.isEmpty()) {
+            decompiled.put("tried", new ArrayList<>(tried));
+            decompiled.put("way", best.way);
+        }
+        if (late) {
+            decompiled.put("limit_seconds", functionMs / 1000.0);
+        }
+        if (outOfMemory) {
+            decompiled.put("out_of_memory", true);
+        }
+        r.put("memory", best.high == null
+                ? Map.of("status", "no_syntax_tree", "accesses", List.of(), "addresses", List.of())
+                : memory(best.high, monitor));
+        decompiled.put("c", best.c == null ? null : best.c.getC());
+        decompiled.put("signature", best.c == null ? null : best.c.getSignature());
+        decompiled.put("error", best.c != null ? null
+                : message == null || message.isBlank() ? "no result" : message.strip());
         r.put("decompiled", decompiled);
     }
 
@@ -1432,6 +1463,13 @@ public class SptVerboseExport extends HeadlessScript {
         } catch (Exception | OutOfMemoryError fault) {
             check(monitor);
             stage.lane.closeDecompiler();
+            if (fault instanceof OutOfMemoryError full) {
+                if (!stage.alone) {
+                    // The item gets another turn, with nothing beside it.
+                    throw full;
+                }
+                stage.outOfMemory = true;
+            }
             println("another try to decompile gave nothing: " + fault);
             return first;
         }
@@ -1445,7 +1483,7 @@ public class SptVerboseExport extends HeadlessScript {
     }
 
     /** A decompiler for one try. The lane's own one goes first: its process keeps the memory of the last function. */
-    DecompInterface another(Stage stage, Program program, Function f, boolean keepUnreachable) {
+    DecompInterface another(Stage stage, Program program, boolean keepUnreachable) {
         boolean forLarge = stage.lane.forLarge;
         stage.lane.closeDecompiler();
         return openDecompiler(program, forLarge, keepUnreachable);
@@ -1455,7 +1493,7 @@ public class SptVerboseExport extends HeadlessScript {
     static final int FEW = 8;
     static final Pattern REMOVED = Pattern.compile("WARNING: Removing unreachable block \\((\\w+),0x([0-9a-f]+)\\)");
 
-    /** Whether the C leaves out at least half of the instructions as code that never runs. trust.py asks the same. */
+    /** Whether the C leaves out at least half of the instructions as code that never runs. trust.py asks nearly the same. */
     boolean mostlyRemoved(Function f, String c, TaskMonitor monitor) throws CancelledException {
         Matcher removed = REMOVED.matcher(c);
         AddressSet gone = new AddressSet();
@@ -1491,7 +1529,7 @@ public class SptVerboseExport extends HeadlessScript {
      * nearly all of the function.
      */
     Second withUnreachable(Function f, Stage stage, TaskMonitor monitor) {
-        DecompInterface decompiler = another(stage, currentProgram, f, true);
+        DecompInterface decompiler = another(stage, currentProgram, true);
         try {
             return second("keep_unreachable", decompiler, f, stage, monitor);
         } finally {
@@ -1525,7 +1563,8 @@ public class SptVerboseExport extends HeadlessScript {
         }
         try {
             if (copy == null) {
-                copy = openCopy(monitor);
+                // Not with the monitor of the item: at its limit, the next one would have to start all over.
+                copy = openCopy(TaskMonitor.DUMMY);
             }
             if (secondsLeft(stage) < 1) {
                 stage.late = true;
@@ -1547,7 +1586,7 @@ public class SptVerboseExport extends HeadlessScript {
                 for (Variable local : same.getLocalVariables()) {
                     same.removeVariable(local);
                 }
-                decompiler = another(stage, copy, f, false);
+                decompiler = another(stage, copy, false);
                 return second("no_types", decompiler, same, stage, monitor);
             } finally {
                 if (decompiler != null) {

@@ -108,7 +108,8 @@
         "required": ["id", "name", "error"],
         "properties": {"id": {"type": "string"}, "name": {"type": "string"}, "error": {"type": ["string", "null"]},
           "tried": {"description": "What the export tried besides, as in the record. Absent in older exports.", "type": "array", "items": {"type": "string"}},
-          "limit_seconds": {"description": "Present if the time ran out during another try. Then more time can help.", "type": "number", "exclusiveMinimum": 0}
+          "limit_seconds": {"description": "Present if the time ran out during another try. Then more time can help.", "type": "number", "exclusiveMinimum": 0},
+          "out_of_memory": {"description": "Present if Java's memory ran out during another try. Then a larger heap can help.", "const": true}
         }
       }
     },
@@ -124,7 +125,8 @@
           "grade": {"enum": ["unusable", "partial", "unknown"]},
           "reasons": {"type": "array", "minItems": 1, "items": {"type": "string"}},
           "lost": {"description": "The share of the instructions that the C leaves out, if known.", "type": ["number", "null"], "minimum": 0, "maximum": 1},
-          "limit_seconds": {"description": "Present if the time ran out during another try. Then more time can help.", "type": "number", "exclusiveMinimum": 0}
+          "limit_seconds": {"description": "Present if the time ran out during another try. Then more time can help.", "type": "number", "exclusiveMinimum": 0},
+          "out_of_memory": {"description": "Present if Java's memory ran out during another try. Then a larger heap can help.", "const": true}
         }
       }
     },
