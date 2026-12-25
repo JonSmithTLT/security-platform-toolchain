@@ -1,0 +1,65 @@
+"""How many CPU cores Ghidra and its decompilers use: as many as --cores says, as far as the CPUs and the memory allow.
+
+--cores means the same as for fuzzing.
+"""
+
+from __future__ import annotations
+
+import argparse
+from dataclasses import dataclass
+
+from commands import spt_settings
+from commands.cores import usable_cpus
+
+# What to keep free for each decompiler, a process beside Java. Most take under 100 MiB. The export itself makes large
+# functions wait for memory, see Ahead in SptVerboseExport.java.
+DECOMPILER_MB = 256
+# Ghidra's own analysis does not, and runs one more than it is told. For the interpreter loop of Python each takes 2.1 GiB.
+ANALYSIS_MB = 2200
+HELP = ("CPU cores to use. The default is half: half of the machine's cores, or all that the "
+        "container may use if it has a limit of its own")
+
+
+def add_option(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--cores", "--max-cpu", dest="cores", type=spt_settings.cores, metavar="all|half|NUMBER", default="half", help=HELP)
+
+
+@dataclass(frozen=True)
+class Plan:
+    cores: int
+    # The part of them that Ghidra's analysis gets.
+    analysis: int
+    # What the decompilers may take together, or 0 if not known.
+    beside_mb: int
+    machine: int
+    why: str
+
+    def says(self, *, export: bool = True) -> str:
+        """One sentence for the person. export: whether anything but Ghidra's analysis uses the cores."""
+        if not export:
+            why = ", as many as fit in memory beside Java" if self.analysis < self.cores else self.why
+            return f"It uses {self.analysis} of {self.machine} CPU cores (--cores){why}."
+        less = f" Ghidra's analysis gets {self.analysis} of them, because of the memory." if self.analysis < self.cores else ""
+        return f"It uses {self.cores} of {self.machine} CPU cores (--cores){self.why}.{less}"
+
+
+def plan(asked: str, memory_mb: int, heap_mb: int) -> Plan:
+    """memory_mb is what the container can use, 0 if not known."""
+    may, machine = usable_cpus()
+    if asked == "half":
+        chosen = may if may < machine else max(1, machine // 2)
+    else:
+        chosen = may if asked == "all" else int(asked)
+    why, beside = "", max(DECOMPILER_MB, memory_mb - heap_mb) if memory_mb else 0
+    if chosen > may:
+        chosen, why = may, ", all that it may use"
+    if beside and chosen > beside // DECOMPILER_MB:
+        chosen, why = beside // DECOMPILER_MB, ", as many as fit in memory beside Java"
+    # Whoever gives a number knows the program.
+    careful = beside and asked in ("half", "all")
+    return Plan(chosen, min(chosen, max(1, beside // ANALYSIS_MB - 1)) if careful else chosen, beside, machine, why)
+
+
+def java_options(cores: int) -> str:
+    """Ghidra's launcher gives Java two threads to free memory and two compilers, for machines that run many Ghidras."""
+    return f"-XX:ParallelGCThreads={max(2, min(cores, 32))} -XX:CICompilerCount={max(2, min(cores, 8))}"

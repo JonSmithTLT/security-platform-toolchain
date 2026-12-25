@@ -229,7 +229,7 @@ start a fresh capture even if the boundary and counts still match.
 
 | Failure | What to do |
 |---|---|
-| `CANCELLED`, `CAPTURE_TIMEOUT` or `TIMEOUT` | Check the last operation. The remote-session budget is 1–86,400 seconds, default 3,600. It includes startup, replay and disconnect. The supervisor allows up to five seconds for graceful shutdown before forcing worker cleanup. Final offline publication and verification have separate costs. |
+| `CANCELLED`, `CAPTURE_TIMEOUT` or `TIMEOUT` | Check the last operation. The remote-session budget is 1 to 1,209,600 seconds (14 days), which is also the default. It includes startup, replay and disconnect. The supervisor allows up to five seconds for graceful shutdown before forcing worker cleanup. Final offline publication and verification have separate costs. |
 | `INVALID_CHECKPOINT`, `CHECKPOINT_MISMATCH` or a changed revision | Check the trusted digest, files, owner, exact build, server ID, endpoint, account, CA certificate, repository, path, revision and counts. A changed input needs a new capture. Never substitute a newer revision in an existing chain. |
 | `CHECKPOINT_BUSY`, `TARGET_EXISTS` or `OUTPUT_UNWRITABLE` | Stop competing writers. Check permissions and space. Preserve verified directories. A fresh attempt needs unused names. |
 | Connection, close or storage failure | Keep prior verified exports available. Correct the cause before a deliberate retry. Ignore files with no trusted receipt. |

@@ -595,7 +595,7 @@ screen: Any = None
 def take_screen() -> None:
     """From here on, a terminal that nobody reads can't hold up the job: say() leaves the writing to a thread."""
     global screen
-    if screen is not None:
+    if screen is not None or sys.stderr is None:
         return
     common = str(Path(__file__).resolve().parents[1] / "common")
     if common not in sys.path:
@@ -630,6 +630,8 @@ def say(text: str, stream: Any = None) -> None:
             board.tell(text)
             return
         stream = screen or sys.stderr
+    if stream is None:  # started without stderr
+        return
     try:
         print(text + "\n", end="", file=stream, flush=True)  # in one piece: others write there too
     except (OSError, ValueError):

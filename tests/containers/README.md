@@ -22,5 +22,6 @@ files with the right arguments. The checks of `scanners`, and most of those of
 | `frontend-npm-smoke.sh` | The packages in the frontend image install and load: `make frontend-npm-smoke`, by hand |
 | `trace_bench.py` | Builds and scores the [trace questions](../fixtures/trace-bench/README.md). By hand |
 | `every_tool.py`, `local_session.py` | Parts of the checks above: the questions for each search tool, and a client for the Ghidra reader |
+| `change_ghidra_package.py` | Makes a Ghidra zip as a team could have packed it, for the check of [`replace-ghidra`](../../docs/tasks/ghidra-replace.md) |
 | `export_sample.py`, `source_sample.py` | Make the small exports and the Git history that the checks and tests read |
 | `__init__.py` | Lets these files and the tests import each other |
