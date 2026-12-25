@@ -6,6 +6,8 @@
 set -euo pipefail
 # shellcheck source=/usr/local/lib/spt/logging.sh
 source /usr/local/lib/spt/logging.sh
+spt_screen "$@"
+spt_stoppable "$@"
 
 : "${TARGET_REPO:=/workspace}"
 : "${SBOM_FORMAT:=cyclonedx-json}"
@@ -58,19 +60,26 @@ not_scanned() {
 on_exit() {
     local rc=$?
     trap - EXIT
+    trap "" HUP INT TERM
     if (( rc != 0 && rc != 20 )); then
-        not_scanned "the wrapper stopped unexpectedly with exit code ${rc}"
+        not_scanned "the wrapper ${SPT_ENDED} with exit code ${rc}"
     fi
     exit "${rc}"
 }
 trap on_exit EXIT
-trap 'exit 143' HUP INT TERM
 
-mkdir -p "${SBOM_DIR}" "${RAW_DIR}" "${ARTIFACTS_DIR}/logs"
+if ! mkdir -p "${SBOM_DIR}" "${RAW_DIR}" "${ARTIFACTS_DIR}/logs" \
+    || ! can_write "${ARTIFACTS_DIR}" "${ARTIFACTS_DIR}/logs" "${SBOM_DIR}" "${RESULTS_DIR}" "${RAW_DIR}"; then
+    trap - EXIT
+    log_error "Cannot write to ARTIFACTS_DIR=${ARTIFACTS_DIR}"
+    exit 20
+fi
 # Never leave a list from an earlier run in place, in any format.
 rm -f -- "${SBOM_DIR}"/sbom.* "${RAW_DIR}"/sbom.* "${RESULT}" "${LOG_FILE}" "${ARTIFACTS_DIR}/job-report.json"
 
 log_info "Generating SBOM"
+log_about "Syft, offline"
+log_step "List the packages"
 log_info "  Target : ${TARGET_REPO}"
 log_info "  Format : ${SBOM_FORMAT}"
 log_info "  Output : ${SBOM_FILE}"
@@ -107,6 +116,8 @@ log_watch_start syft_step
 syft "${TARGET_REPO}" --output "${SBOM_FORMAT}=${SBOM_FILE}" -v 2>&1 | tee "${LOG_FILE}" | sed -u '/^\[[0-9]*\] *INFO /d'
 SYFT_RC=${PIPESTATUS[0]}
 log_watch_stop
+log_step_note ""
+log_tool_said "${LOG_FILE}"
 set -e
 if (( SYFT_RC != 0 )); then
     not_scanned "syft failed with exit code ${SYFT_RC} (see logs/sbom.log)"
@@ -122,5 +133,6 @@ if [[ "${SBOM_FORMAT}" == cyclonedx-json ]]; then
     COMPONENTS=(--extra "component_count=${COUNT}")
 fi
 cp -- "${SBOM_FILE}" "${RAW_DIR}/${SBOM_FILE##*/}"
+log_step_end
 report success 0 "" "${COMPONENTS[@]}"
 log_info "SBOM written"

@@ -45,6 +45,8 @@ RUN mkdir /tmp/tools \
     && install -m 0755 gitleaks osv-scanner grype syft /usr/local/bin/ \
     && rm -rf /tmp/tools
 
+# What a person sees of a scan. The commands find it beside logging.sh.
+COPY --chmod=0644 common/terminal_ui.py commands/replay_command.py images/scanners/scan_screen.py /usr/local/lib/spt/
 COPY images/scanners/secrets/gitleaks.toml /usr/local/share/spt/secrets/gitleaks.toml
 COPY images/scanners/secrets/run-secrets.sh /usr/local/bin/run-secrets
 COPY --chmod=0644 images/scanners/secrets/archive_names.py /usr/local/lib/spt/archive_names.py

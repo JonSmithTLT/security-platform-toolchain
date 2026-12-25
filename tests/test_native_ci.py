@@ -153,6 +153,56 @@ def test_inconsistent_test_evidence_cannot_pass(tmp_path, inconsistent):
         runner.junit(xml)
 
 
+def test_the_project_sets_its_own_number_of_build_jobs(tmp_path):
+    """In the file itself, through inherits, or in a file that it includes. The first parent with a number wins."""
+    (tmp_path / "cmake").mkdir()
+    (tmp_path / "cmake/more.json").write_text(json.dumps({"buildPresets": [{"name": "far", "jobs": 7}]}))
+    (tmp_path / "CMakePresets.json").write_text("// CMake reads /* comments\n/* and */" + json.dumps({"note": "a // b", "include": ["cmake/more.json"], "buildPresets": [
+        {"name": "own", "jobs": 12, "inherits": "far"}, {"name": "child", "inherits": ["plain", "own", "far"]},
+        {"name": "plain", "configurePreset": "x"}, {"name": "outside", "inherits": "far"}, {"name": "serial", "jobs": 1}]}))
+    (tmp_path / "CMakeUserPresets.json").write_text(json.dumps({"buildPresets": [{"name": "mine", "inherits": "own"}]}))
+    found = {name: runner.preset_jobs(tmp_path, name) for name in ("own", "child", "plain", "outside", "serial", "mine", "gone")}
+    (tmp_path / "CMakeUserPresets.json").write_bytes(b'{"buildPresets": [{"name": "odd", "jobs": -3, "displayName": "\xe9\t"}]}')
+    assert runner.preset_jobs(tmp_path, "odd") is None
+    (tmp_path / "CMakeUserPresets.json").write_text('{"buildPresets": [3]}')
+    with pytest.raises(runner.PresetsUnreadable):
+        runner.preset_jobs(tmp_path, "own")
+    assert found == {"own": 12, "child": 12, "plain": None, "outside": 7, "serial": 1, "mine": 12, "gone": None}
+
+
+@pytest.mark.parametrize("options, settings, preset, expected, jobs", [
+    ([], "", {}, ["--parallel", "5"], 5), ([], "", {"jobs": 12}, ["--parallel", "12"], 12),
+    (["--cores", "3"], "", {"jobs": 12}, ["--parallel", "3"], 3), ([], "cores = 2", {"jobs": 12}, ["--parallel", "2"], 2),
+    (["--cores", "3"], "cores = 2", {"jobs": 12}, ["--parallel", "3"], 3), ([], 'cores = "all"', {"jobs": 12}, ["--parallel", "5"], 5),
+])
+def test_the_build_uses_the_cores_unless_the_preset_says_otherwise(project, monkeypatch, options, settings, preset, expected, jobs):
+    (runner.WORKSPACE / "CMakePresets.json").write_text(json.dumps({"buildPresets": [{"name": "debug", **preset}]}))
+    (runner.WORKSPACE / "spt.toml").write_text(f"[native]\n{settings}\n")
+    monkeypatch.setattr(native_tools, "usable_jobs", lambda wanted: 5 if wanted == "all" else int(wanted))
+    seen = []
+
+    def step(command, *, cwd, **_options):
+        if "--build" in command:
+            seen.append(command[4:])
+            return 1
+        (cwd / "CMakeCache.txt").write_text(f"CMAKE_GENERATOR:INTERNAL=Ninja\nCMAKE_HOME_DIRECTORY:INTERNAL={cwd}\n")
+        (cwd / "build.ninja").touch()
+        return 0
+
+    monkeypatch.setattr(native_tools, "run_step", step)
+    runner.run(runner.parse_args(["debug", *options]), project)
+    assert seen == [expected]
+    assert json.loads((project / "job-report.json").read_text())["build_jobs"] == jobs
+
+
+@pytest.mark.parametrize("cores", ["0", "-1", "many", "1.5", ""])
+def test_a_wrong_number_of_cores_is_refused(monkeypatch, capsys, cores):
+    monkeypatch.setenv("JOB_ID", "cores")
+    with pytest.raises(SystemExit):
+        runner.parse_args(["analyze-source", f"--cores={cores}"])
+    assert "all, half or a number" in capsys.readouterr().err
+
+
 def test_no_overwrite_and_no_root(project, monkeypatch):
     args = runner.parse_args(["debug"])
     prior = project / "job-report.json"
@@ -402,10 +452,10 @@ print(sys.argv[-1] + ":1:1: warning: w [x]")
     for name in ("one.c", "two.c"):
         (runner.WORKSPACE / name).write_text("int a;\n")
     (runner.WORKSPACE / "compile_commands.json").write_text(
-        json.dumps([{"directory": str(runner.WORKSPACE), "file": "one.c", "command": "cc -c one.c"}]))
+        json.dumps([{"directory": str(runner.WORKSPACE), "file": name, "command": "cc -c"} for name in ("one.c", "two.c")]))
     before = signal.getsignal(number)
     began = time.monotonic()
-    assert runner.run(runner.parse_args(["analyze-source"]), project) == code
+    assert runner.run(runner.parse_args(["analyze-source", "--cores", "1"]), project) == code
     assert time.monotonic() - began < 30 and signal.getsignal(number) is before
     report = json.loads((project / "job-report.json").read_text())
     result = json.loads((project / "results/native-ci/tool-result.json").read_text())

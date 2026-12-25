@@ -41,3 +41,11 @@ exit 23
     assert args[0] not in result.stderr
     assert artifacts.is_dir()
     assert (artifacts / "argv").read_text(encoding="utf-8").splitlines() == args
+
+
+def test_a_command_that_does_not_exist_fails(tmp_path):
+    shutil.copy(COMMON / "entrypoint.sh", tmp_path)
+    shutil.copy(COMMON / "logging.sh", tmp_path)
+    result = subprocess.run(["bash", "entrypoint.sh", "run-secretz"], cwd=tmp_path, capture_output=True, text=True, timeout=10,
+                            env={"PATH": os.defpath, "ARTIFACTS_DIR": str(tmp_path / "artifacts")})
+    assert result.returncode == 127 and "run-secretz: not found" in result.stderr

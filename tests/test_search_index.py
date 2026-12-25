@@ -7,6 +7,7 @@ import shutil
 import sqlite3
 import sys
 import time
+import types
 from pathlib import Path
 
 import pytest
@@ -488,6 +489,58 @@ def test_half_a_character_in_a_manifest_is_written_as_an_escape(tmp_path):
 
 def test_a_number_in_a_name_is_no_word(tmp_path):
     assert "7" not in search_index._camel("iVar7 readSensor2Value").split()
+
+
+def test_a_full_disk_is_said_and_tried_again_until_there_is_room(tmp_path, monkeypatch):
+    root, index = tmp_path / "exports", tmp_path / "index.sqlite"
+    export(root / "one", [function(f"motor_{number}", f"{0x100000 + number * 64:08x}", "  x = 1;" * 500) for number in range(300)])
+    monkeypatch.setattr(search_jobs, "RETRY_SECONDS", -1)
+    with search_index.opened(index, write=True) as db:
+        pages = db.execute("PRAGMA page_count").fetchone()[0]
+    connect = search_index.sqlite3.connect
+
+    def small(*arguments, **options):
+        db = connect(*arguments, **options)
+        db.execute(f"PRAGMA max_page_count = {pages + 5}")
+        return db
+
+    monkeypatch.setattr(search_index.sqlite3, "connect", small)
+    for _ in range(search_jobs.ATTEMPTS + 1):
+        search_jobs.scan(index, root)
+        search_jobs.work(index, root)
+        assert [(job["state"], job["error"]["code"]) for job in search_jobs.jobs(index)] == [("failed", "INDEX_FULL")]
+    monkeypatch.setattr(search_index.sqlite3, "connect", connect)
+    search_jobs.scan(index, root)
+    search_jobs.work(index, root)
+    assert search_jobs.jobs(index)[0]["state"] == "done" and names(index, "motor_7")[0] == "motor_7"
+
+
+def test_with_no_room_at_all_an_unreadable_index_is_not_called_damaged(tmp_path, monkeypatch):
+    index = tmp_path / "index.sqlite"
+    index.write_bytes(b"no database" * 1000)
+    (tmp_path / "jobs.sqlite").write_bytes(b"no database" * 1000)
+    for free, codes in ((1 << 30, ("INDEX_UNAVAILABLE", "JOBS_UNAVAILABLE")), (16 << 10, ("INDEX_FULL", "INDEX_FULL"))):
+        monkeypatch.setattr(shutil, "disk_usage", lambda _, free=free: types.SimpleNamespace(free=free))
+        for ask, code in zip((lambda: search_index.search(index, "motor"), lambda: search_jobs.jobs(index)), codes):
+            with pytest.raises(search_index.Problem, match=code):
+                ask()
+
+
+def test_a_damaged_list_of_imports_is_made_again_and_the_index_stays(tmp_path):
+    root, index = tmp_path / "exports", tmp_path / "index.sqlite"
+    export(root / "station")
+    search_jobs.settle(index)
+    search_jobs.scan(index, root)
+    search_jobs.work(index, root)
+    shutil.rmtree(root / "station")   # The index has the only copy now.
+    (tmp_path / "jobs.sqlite").write_bytes(b"no database" * 1000)
+    with pytest.raises(search_index.Problem, match="JOBS_UNAVAILABLE"):
+        search_jobs.pending(index)
+    # What the message says to do.
+    for path in tmp_path.glob("jobs.sqlite*"):
+        path.unlink()
+    search_jobs.settle(index)
+    assert search_jobs.pending(index) == 0 and names(index, "station_report") == ["station_report"]
 
 
 def test_an_export_made_again_or_closed_takes_its_failure_away(tmp_path):

@@ -18,9 +18,11 @@ FILE_NAME = "spt.toml"
 MAX_BYTES = 64 * 1024
 # One file serves all images, and each image reads only its own parts. So a program knows the names of the others too.
 SECTIONS = ("fuzz", "replay", "triage-log", "fixtures", "protocol", "protocol-target", "protocol-replay",
-            "analysis", "ghidra-export")
+            "native", "ghidra-export")
 NO_FILE = "none"  # as --settings none
 CHOICES_LINE, PARTS_LINE = "# One of: ", "# Parts of a second work too, such as 1.5"  # `spt settings` reads them in the example
+CORES_LINE = "# all, half or a number"
+MAX_CORES = 1024
 UNITS = {"w": 7 * 86400, "d": 86400, "h": 3600, "m": 60, "s": 1}
 TIME_RE = re.compile(r"(?:(\d+)w)?(?:(\d+)d)?(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?")
 
@@ -57,6 +59,13 @@ def time_text(value: float) -> str:
         if count:
             parts.append(f"{count}{unit}")
     return "".join(parts) or "0s"
+
+
+def cores(text: str) -> str:
+    """How many CPU cores: all, half or a number."""
+    if text not in ("all", "half") and not (text.isascii() and text.isdigit() and 1 <= int(text) <= MAX_CORES):
+        raise argparse.ArgumentTypeError(f"expected all, half or a number from 1 to {MAX_CORES}")
+    return text
 
 
 def _name(action: argparse.Action) -> str:
@@ -166,6 +175,8 @@ class Section:
                 lines.append(f"{CHOICES_LINE}{', '.join(map(str, action.choices))}")
             if action.type is exact_seconds:
                 lines.append(PARTS_LINE)
+            if action.type is cores:
+                lines.append(CORES_LINE)
             if action.nargs == 0:
                 shown = "false"
             elif default is None:
