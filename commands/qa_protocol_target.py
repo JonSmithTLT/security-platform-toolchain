@@ -33,6 +33,7 @@ import subprocess
 import sys
 import threading
 import time
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -50,6 +51,7 @@ import qa_protocol_target_line as target_line  # noqa: E402
 import qa_protocol_transport  # noqa: E402
 import qa_protocol_watch  # noqa: E402
 import qa_tools  # noqa: E402
+import spt_settings  # noqa: E402
 
 LABEL = "spt.qa-target"
 ROLES = ("fuzzer", "target", "holder")  # in the order in which they are removed
@@ -939,6 +941,8 @@ def replay_text(args: argparse.Namespace, job_id: str, line_words: list[str]) ->
         if value != default:
             option = f"--{name.replace('_', '-')}"
             options += [(f"{option}={one}",) for one in (value if isinstance(value, list) else [value])] if value is not True else [(option,)]
+    if args.settings_path is not None:
+        options.append(("--settings", str(args.settings_path.resolve())))
     line, hidden = without_values(line_words)
     words = [f"JOB_ID={shlex.quote(f'{job_id}-replay')} {shlex.join([sys.executable, str(Path(__file__).resolve()), 'replay'])}",
              *map(shlex.join, options), f"-- {shlex.join(line)}"]
@@ -973,6 +977,17 @@ def _replay_words(args: argparse.Namespace, words: list[str]) -> list[str]:
     return ["--port", str(port), f"--protocol={protocol}", *more, *words]
 
 
+def fuzzer_settings(command: str, path: Path, values: dict[str, Any], words: list[str]) -> tuple[list[str], str]:
+    """The [protocol] settings, or for a replay [protocol-replay], as options of the fuzzer, and the line that says what they are."""
+    section = qa_protocol.parser_and_settings()[1][command]
+    chosen = values.get(section.name, {})
+    if not chosen:
+        return [], ""
+    section.apply(chosen, str(path))
+    given = {word.partition("=")[0].removeprefix("--") for word in words}
+    return section.words(chosen), spt_settings.note_text(path, chosen, [option for option in chosen if option in given])
+
+
 def run(args: argparse.Namespace, fuzzer_words: list[str], line_words: list[str]) -> int:
     if args.command == "replay":
         fuzzer_words = _replay_words(args, fuzzer_words)
@@ -981,7 +996,8 @@ def run(args: argparse.Namespace, fuzzer_words: list[str], line_words: list[str]
         fuzzer = qa_protocol._parse_args(["replay", *seen, *fuzzer_words])
         fuzzer.target_container = None
     else:
-        fuzzer = qa_protocol._parse_args(["run", *fuzzer_words])
+        # main() has read the settings. The folder that this process has as its workspace is not the campaign's.
+        fuzzer = qa_protocol._parse_args(["run", *fuzzer_words, f"--settings={spt_settings.NO_FILE}"])
     runner = Runner(args, fuzzer, fuzzer_words)
     for number in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
         if signal.getsignal(number) is not signal.SIG_IGN:  # as nohup and a shell's & set it
@@ -1004,10 +1020,8 @@ def run(args: argparse.Namespace, fuzzer_words: list[str], line_words: list[str]
     return runner.finish(error)
 
 
-def main(argv: list[str] | None = None) -> int:
-    words = list(sys.argv[1:] if argv is None else argv)
-    line_words = words[words.index("--") + 1:] if "--" in words else []
-    words = words[:words.index("--")] if "--" in words else words
+def parser_and_settings() -> tuple[argparse.ArgumentParser, spt_settings.Section]:
+    """The parser, and the settings of run, which spt.toml can have too."""
     parser = argparse.ArgumentParser(prog="qa_protocol_target.py", allow_abbrev=False, description=__doc__.split("\n", 1)[0],
                                      epilog="All other options of run and replay go to the same command of qa_protocol.py.")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -1022,8 +1036,8 @@ def main(argv: list[str] | None = None) -> int:
         command.add_argument("--artifacts-dir", type=Path, required=True,
                              help="An empty directory of this host for the job's results. It is made if it does not exist")
         command.add_argument("--heartbeat-file", type=Path, help="A file of this host for progress lines")
-        command.add_argument("--target-ready-seconds", type=int, default=TARGET_DEFAULTS["target_ready_seconds"], metavar="N", help="How long a start may take until the port answers")
-        command.add_argument("--target-stop-seconds", type=int, default=TARGET_DEFAULTS["target_stop_seconds"], metavar="N", help="What the target gets to stop in order")
+        command.add_argument("--target-ready-seconds", type=spt_settings.seconds, default=TARGET_DEFAULTS["target_ready_seconds"], metavar="TIME", help="How long a start may take until the port answers (default 1m)")
+        command.add_argument("--target-stop-seconds", type=spt_settings.seconds, default=TARGET_DEFAULTS["target_stop_seconds"], metavar="TIME", help="What the target gets to stop in order (default 10s)")
         command.add_argument("--target-memory-mb", type=int, default=TARGET_DEFAULTS["target_memory_mb"], metavar="N",
                              help="Report a message after which the target asked for this many MiB more, or used a quarter of it more "
                                   "(default %(default)s, 0: do not look at its memory)")
@@ -1034,17 +1048,60 @@ def main(argv: list[str] | None = None) -> int:
                              help="Do not look at this signal: log, threads, or the name of a text that SPT knows. hang-skip: "
                                   "run also the values that keep hanging the target. Can be given more than once")
         command.add_argument("--allow-untested-engine", action="store_true", help="Go on with Podman, rootless mode or SELinux")
+    again.add_argument("--settings", type=Path, metavar="FILE", help="Take the part [protocol-replay] of this spt.toml (default: none)")
     # A replay has one target for each attempt, and judges a silence by itself.
     again.set_defaults(state_dir=None, workspace=None, target_reset_seconds=0, target_silence_seconds=0)
     start.add_argument("--state-dir", type=Path, help="A directory of this host that keeps the campaign between jobs")
     start.add_argument("--workspace", type=Path, help="A directory of this host with the campaign script")
-    start.add_argument("--target-reset-seconds", type=int, metavar="N", help="Replace a target that lives this long "
-                       "(default 600, or 20 times what the last replacement took if that is more; 0: never)")
-    start.add_argument("--target-silence-seconds", type=int, default=30, metavar="N",
-                       help="Replace a target that gave no answer for this long and to 10 cases, though a target of this job did (0: never)")
+    start.add_argument("--target-reset-seconds", type=spt_settings.seconds, metavar="TIME", help="Replace a target that lives this long "
+                       "(default 10m, or 20 times what the last replacement took if that is more; 0: never)")
+    start.add_argument("--target-silence-seconds", type=spt_settings.seconds, default=30, metavar="TIME",
+                       help="Replace a target that gave no answer for this long and to 10 cases, though a target of this job did (default 30s, 0: never)")
+    spt_settings.add_option(start)
+    target_settings = spt_settings.Section("protocol-target", start, (
+        "target-ready-seconds", "target-reset-seconds", "target-silence-seconds", "target-stop-seconds", "target-memory-mb"),
+        {"target-reset-seconds": '"10m"'})
     clean = commands.add_parser("cleanup", allow_abbrev=False, help="Remove the containers that killed commands left")
     clean.add_argument("--job", default="", help="Also those of this job whose private directory is gone")
-    args, rest = parser.parse_known_args(words)
+    return parser, target_settings
+
+
+def main(argv: list[str] | None = None) -> int:
+    words = list(sys.argv[1:] if argv is None else argv)
+    line_words = words[words.index("--") + 1:] if "--" in words else []
+    words = words[:words.index("--")] if "--" in words else words
+    parser, target_settings = parser_and_settings()
+
+    def _read(argv: Sequence[str] | None) -> argparse.Namespace:
+        known, others = parser.parse_known_args(argv)
+        known.rest = others
+        return known
+
+    args = spt_settings.parse(parser, words, {"run": target_settings}, folder=lambda found: found.workspace, read=_read)
+    rest = args.rest
+    notes = [args.settings_note] if args.settings_note else []
+    if args.command == "run" and (args.settings_path is not None or str(args.settings) == spt_settings.NO_FILE):
+        more, note = [], ""
+        try:
+            if args.settings_path is not None:
+                more, note = fuzzer_settings("run", args.settings_path, args.settings_values, rest)
+        except spt_settings.SettingsError as exc:
+            parser.exit(2, f"The settings are not right, so nothing was started. {exc}\n")
+        # The file is read here, or left out. The fuzzer in its container gets the settings as options, and must not read it again.
+        rest = [f"--settings={spt_settings.NO_FILE}", *more, *rest]
+        notes += [note] if note else []
+    elif args.command == "replay" and args.settings is not None and str(args.settings) != spt_settings.NO_FILE:
+        try:
+            values, path = spt_settings.load(args.settings)
+            if path is None:
+                raise spt_settings.SettingsError(f"there is no settings file {args.settings}")
+            more, note = fuzzer_settings("replay", path, values, rest)
+        except spt_settings.SettingsError as exc:
+            parser.exit(2, f"The settings are not right, so nothing was started. {exc}\n")
+        rest = [*more, *rest]
+        notes += [note] if note else []
+    for note in notes:
+        say(note)
     os.umask(0o077)
     try:
         if args.command == "cleanup":
