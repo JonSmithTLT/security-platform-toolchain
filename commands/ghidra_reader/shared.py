@@ -43,7 +43,7 @@ WAIT_SECONDS = 45
 START_SECONDS = 25
 # A call that has made no step for longer than this never ends. Ghidra at work counts as a step.
 STUCK_SECONDS = 600
-# Work of Ghidra that no client has asked for in this time ends as soon as another client needs the turn. So Ghidra can
+# Work of Ghidra that no client has asked for in this time ends as soon as another call needs the turn. So Ghidra can
 # work for hours on what somebody waits for, but a search that never ends does not block the others for good.
 ABANDONED_SECONDS = 600
 # A call that takes longer than this gets an answer that says what it is doing. It goes on, and the same call sent
@@ -65,7 +65,7 @@ HEAP_MB = 3072
 PORT = 8000
 SHARED = (" This server keeps running and is shared, but only you use and close your programs. After STARTING or BUSY, "
           "wait some seconds and make the same call again. After STILL_WORKING, make the same call again at once: it goes on "
-          "and answers when it is done. server_status says what the server is doing. After REVISION_MISMATCH or PATH_NOT_FOUND, somebody saved a newer "
+          "and answers when it is done, but it can be ended if you do not ask again for 10 minutes. server_status says what the server is doing. After REVISION_MISMATCH or PATH_NOT_FOUND, somebody saved a newer "
           "revision or moved the program, or the path is wrong: close it, and open what browse shows. After UNKNOWN_PROGRAM or CURSOR_STALE, open the program "
           "again or ask again without the cursor.")
 
@@ -421,6 +421,8 @@ class Shared:
                     result = self._failed(tool, code)
                     return self._explain(result, self.starting) if code == "STARTING" and self.starting else result
                 work.behind(lambda: self.current)
+                # Now too, because a client can stop to wait before the time is up.
+                self._end_abandoned()
                 try:
                     async with asyncio.timeout(end - time.monotonic()):
                         await self.turns.acquire(CLIENT.get())
@@ -439,10 +441,12 @@ class Shared:
                     # Nobody waits for the answer any more.
                     return self._failed(tool, "BUSY")
                 result, lost = await self._run(self.reader, tool, arguments)
+                if going.given_up and result["error"] is not None:
+                    return self._failed(tool, "TIMEOUT")
             finally:
                 self.current = self.runs = None
                 self.turns.release()
-            if last or going.given_up or not lost or result["error"] is None or result["error"]["code"] not in LOST:
+            if last or not lost or result["error"] is None or result["error"]["code"] not in LOST:
                 return result
 
     def _end_abandoned(self):
@@ -450,7 +454,7 @@ class Shared:
         going = self.runs
         if going is not None and going.abandoned() and self.reader is not None and not going.given_up:
             going.given_up = True
-            server_state.log("warn", f"No client has asked for {going.work.tool} for a while, and another one waits. "
+            server_state.log("warn", f"No client has asked for {going.work.tool} for a while, and another call waits. "
                              "Ghidra starts again.", "abandoned", tool=going.work.tool)
             self.reader.stopped = True
             self.reader.upstream.kill()

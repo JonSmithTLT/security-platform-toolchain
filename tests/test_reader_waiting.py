@@ -128,6 +128,7 @@ def test_ghidras_own_steps_reach_the_client_that_waits(monkeypatch, tmp_path):
                 return name
 
         upstream = transport.Upstream(Bridge(), None, login=login)
+        server_state.CURRENT.set(server_state.Work("open_program"))
         assert await upstream._answer("open_program", {}) == "open_program"
         stream.feed_eof()
         await pump

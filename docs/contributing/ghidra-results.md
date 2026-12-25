@@ -250,9 +250,10 @@ it for the first time. So the reader remembers the state of a file after it
 is open, not before. Only the open of such a program may change a file.
 
 Ghidra converts a program of an older version in memory when it opens it.
-Then the program is not what was saved, so the reader closes it. It also
-closes a program whose file was renamed, because upstream names a program in
-its replies by the name in the program.
+Then the program differs from what was saved, so `open_program` marks it with
+`converted`. The change token that the reader takes right after that must not
+move. The reader closes a program whose file was renamed, because upstream
+names a program in its replies by the name in the program.
 
 ## The research record
 
@@ -348,7 +349,7 @@ start, and each answer says what was left out.
 | No upstream read starts later than 20 seconds after the call arrived, or 10 seconds for `find_type_users`. On the always-running server it is 40 seconds more | `time_budget` in `unknown`, and `more.next` goes on with the work. A page with a cursor says the same while a search is still open |
 | Calls run one at a time. A research call waits 5 seconds for its turn | The error `BUSY`. Nothing was read and the session stays open. Ask again |
 | Ghidra, its decompiler, the bridge and the network do nothing for 180 seconds. While one of them works, a read has no time limit | The error `TIMEOUT`. The session has ended |
-| On the always-running server, no client has asked for a running call for 10 minutes and another client waits | Ghidra starts again, and the clients open their programs again |
+| On the always-running server, no client has asked for a running call for 10 minutes and another call waits | The running call ends with `TIMEOUT`. Ghidra starts again, and the server opens the programs again when they are needed |
 | One page holds at most 24 KiB of rows, with all that the tool adds to them, but always one row | `more` |
 | A byte search copies each memory block whole. One block is larger than an eighth of the Java memory | `block_too_large`. A larger `--heap-mb` helps |
 

@@ -375,9 +375,11 @@ def test_work_that_nobody_asks_for_any_more_ends_when_another_client_waits(monke
         await asyncio.sleep(0.01)
         assert code(await room.find("b", yours)) == "BUSY"
         assert not lab.killed and code(await again) == "STILL_WORKING"
-        # Now nobody waits for it.
-        assert code(await room.find("b", yours)) == "BUSY"
+        # Now nobody waits for it. A client that waits only for a moment is enough.
+        monkeypatch.setattr(shared, "WAIT_SECONDS", 5)
+        assert (await room.find("b", yours))["status"] == "ok"
         assert lab.killed
+        assert code(await room.find("a", mine)) == "TIMEOUT"
         await asyncio.sleep(0.05)
         assert (await room.find("b", yours))["status"] == "ok" and len(room.labs) == 2
         # The endless work was not started again in the new session.

@@ -178,9 +178,11 @@ means the container itself.
   shares its programs with all other clients that do not.
 - **Calls run one after the other**, and clients take turns. A call that
   waits longer than 45 seconds gets `BUSY`. If an agent stops a call that
-  waits, it is dropped. One that already runs ends as usual.
+  waits, it is dropped. One that already runs goes on.
 - **`STILL_WORKING`** comes after 100 seconds, with what the call does now. The
-  work goes on. The agent makes the same call again and gets the result.
+  work goes on, for hours if needed. The agent makes the same call again and
+  gets the result. If nobody asks for it for 10 minutes and another call
+  waits, the server ends it and starts Ghidra again.
 - **Ghidra has six programs open at a time.** The one that nobody used for
   the longest time makes room and comes back when it is needed. Two
   programs with the same file name, such as two versions, also take turns.

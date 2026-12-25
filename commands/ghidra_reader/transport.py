@@ -280,7 +280,7 @@ class Upstream:
             nonlocal told
             if name != "open_program" or self.login is None or self.login.said is None:
                 return None
-            if not told:
+            if not told and server_state.CURRENT.get() is not None:   # Only a server has a log.
                 told = True
                 server_state.log("info", "An older Ghidra saved this program, so Ghidra converts it now, and each time it is opened. "
                                  "Saving it once with this version of Ghidra ends that.", "converting")

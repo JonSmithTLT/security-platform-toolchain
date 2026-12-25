@@ -1313,6 +1313,8 @@ def test_a_connection_uses_one_heap_size_and_its_own_folder(monkeypatch, tmp_pat
     monkeypatch.setattr(transport.shutil, "disk_usage", lambda path: SimpleNamespace(free=5 if path == tmp_path else 0))
 
     monkeypatch.setattr(transport.cores, "usable", lambda: (10, 10))
+    memory = [64_000]
+    monkeypatch.setattr(transport.local_batch, "memory_mb", lambda: memory[0])
 
     async def run(**options):
         async with transport.connected(settings(tmp_path), tmp_path, **options) as upstream:
@@ -1320,6 +1322,11 @@ def test_a_connection_uses_one_heap_size_and_its_own_folder(monkeypatch, tmp_pat
     assert asyncio.run(run()) == (768, 5) and asyncio.run(run(research=True, heap_mb=2048)) == (2048, 5)
     asyncio.run(run(asked_cores="7"))
     assert started == [(768, 5), (2048, 5), (768, 7)]
+    # Each decompiler needs memory beside Java.
+    memory[0] = 768 + 4 * transport.cores.DECOMPILER_MB
+    asyncio.run(run(asked_cores="all"))
+    assert started[-1] == (768, 4)
+    assert stdio.TextReceiveStream is transport.Lines
 
 
 @pytest.mark.parametrize("request_", [["--h"], ["--he"], ["--hel"], ["--help"], ["-h"]])
