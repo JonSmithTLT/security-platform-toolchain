@@ -28,6 +28,34 @@ SUBCOMMANDS = frozenset({"analyze-source", "collect-coverage", "package-fixture"
 BUILD_STOPPED = 78
 
 
+def add_analysis_timeout(parser):
+    parser.add_argument(
+        "--analysis-timeout", type=int, default=0, metavar="SECONDS",
+        help="stop cppcheck, and clang-tidy, after this time each and keep what it found (default 0: no limit)",
+    )
+
+
+class StopSignal:
+    """Turns the first SIGINT or SIGTERM into native_tools.Stopped, so that a stopped job still writes its reports."""
+
+    def __init__(self):
+        self.received = None
+        self.working = True
+
+    def _stop(self, number, _frame):
+        if self.received is None and self.working:
+            self.received = number
+            raise native_tools.Stopped
+
+    def __enter__(self):
+        self.before = {number: signal.signal(number, self._stop) for number in (signal.SIGINT, signal.SIGTERM)}
+        return self
+
+    def __exit__(self, *_):
+        for number, handler in self.before.items():
+            signal.signal(number, handler)
+
+
 def parse_args(argv):
     tokens = list(sys.argv[1:] if argv is None else argv)
     if tokens and tokens[0] in SUBCOMMANDS:
@@ -48,6 +76,7 @@ def parse_args(argv):
                 default=native_tools.DEFAULT_CLANG_TIDY_CHECKS,
                 help="clang-tidy checks expression",
             )
+            add_analysis_timeout(parser)
         elif sub == "collect-coverage":
             parser.add_argument(
                 "--coverage-root",
@@ -76,6 +105,7 @@ def parse_args(argv):
         parser.add_argument("--revision", help="source revision declared by the caller")
         parser.add_argument("--with-coverage", action="store_true", help="collect gcov/lcov coverage after CTest")
         parser.add_argument("--with-analysis", action="store_true", help="run cppcheck and clang-tidy after build")
+        add_analysis_timeout(parser)
         # Every usage error also shows build mode: a command without "build --" in front looks like a preset.
         parser.usage = (parser.format_usage().removeprefix("usage: ").rstrip()
                         + "\n       native_ci.py build -- COMMAND ...  (run a command in your mounted project)")
@@ -89,6 +119,8 @@ def parse_args(argv):
             if name is not None and (not name.strip() or name.startswith("-")):
                 parser.error("expected a preset name")
 
+    if getattr(args, "analysis_timeout", 0) < 0:
+        parser.error("--analysis-timeout must be 0 (no limit) or more")
     args.job_id = os.environ.get("JOB_ID", "").strip()
     if not args.job_id:
         hint = f", or put build -- in front to run {tokens[0]!r} as a command" if args.mode == "preset" else ""
@@ -194,7 +226,7 @@ def execute_preset(args, raw, log, report, result, says):
             says.begin(f"Step {len(ran) + 1} of {len(steps)}: {stage} with preset {command[command.index('--preset') + 1]}.",
                        Path(log.name))
             ran.append(stage)
-            child = subprocess.run(
+            code = native_tools.run_step(
                 command, cwd=source, stdout=log, stderr=subprocess.STDOUT,
                 env={**os.environ, "HOME": scratch}, stdin=subprocess.DEVNULL,
             )
@@ -202,7 +234,6 @@ def execute_preset(args, raw, log, report, result, says):
                 # What CMake configured can differ from what ran, for example in an external sub-build.
                 report["object_compilers"] = result["object_compilers"] = (
                     native_tools.count_object_compilers(build_dir))
-            code = child.returncode
             report["exit_code"] = 128 - code if code < 0 else code
             if stage == "test":
                 counts, result["cases"] = junit(xml)
@@ -243,6 +274,7 @@ def execute_preset(args, raw, log, report, result, says):
                 exclude_dirs=(build_dir,) if build_dir is not None else (),
                 gcc_install_dir=native_tools.toolset_install_dir(compilers),
                 steps=says,
+                timeout=args.analysis_timeout,
             )
             report["analysis"] = result["analysis"] = summary
             report["completeness"] = result["completeness"] = summary["completeness"]
@@ -263,6 +295,7 @@ def execute_analyze_source(args, raw, log, report, result, says):
         require_compile_commands=not args.allow_missing_compile_commands,
         checks=args.checks,
         steps=says,
+        timeout=args.analysis_timeout,
     )
     report["analysis"] = result["analysis"] = summary
     report["completeness"] = result["completeness"] = summary["completeness"]
@@ -326,9 +359,9 @@ def summary_text(report):
         lines.append(f"  Coverage: {cov['lines_hit']:,} of {cov['lines_total']:,} lines ran")
     checked = report.get("analysis")
     if checked:
-        lines.append(f"  cppcheck: {checked['cppcheck_findings']:,} findings, clang-tidy: {checked['clang_tidy_diagnostics']:,}"
-                     if checked["clang_tidy_exit_code"] is not None else
-                     f"  cppcheck: {checked['cppcheck_findings']:,} findings, clang-tidy did not run")
+        tidy = (f": {checked['clang_tidy_diagnostics']:,}" if checked["clang_tidy_files"] else
+                " finished no file" if checked["clang_tidy"] in ("timeout", "stopped") else " did not run")
+        lines.append(f"  cppcheck: {checked['cppcheck_findings']:,} findings, clang-tidy{tidy}")
     lines.append("  Results: job-report.json and results/native-ci, output of the tools: logs/native-ci.log")
     return "\n".join(lines)
 
@@ -368,41 +401,48 @@ def run(args, output):
         "metadata": metadata,
     }
     result = {"schema_version": "1.0.0", "tool": "native-ci", "findings": []}
-    with (logs / "native-ci.log").open("x", encoding="utf-8") as log, native_tools.Steps() as says:
-        try:
-            if mode == "preset":
-                execute(args, raw, log, report, result, says)
-            elif mode == "analyze-source":
-                execute_analyze_source(args, raw, log, report, result, says)
-            elif mode == "collect-coverage":
-                execute_collect_coverage(args, raw, log, report, result, says)
-            elif mode == "package-fixture":
-                execute_package_fixture(args, raw, normalized, log, report, result, says)
-            else:
-                raise ValueError(f"unknown mode: {mode}")
-        except native_tools.AnalysisIncompleteError as error:
-            report.update(status="error", completeness="incomplete", message=str(error))
-            result["completeness"] = "incomplete"
-        except (ValueError, OSError, KeyError, ET.ParseError, subprocess.TimeoutExpired) as error:
-            report.update(status="error", message=str(error))
-        if report["status"] != "success":
-            report["exit_code"] = report["exit_code"] or 1
-        print(report["message"], file=log)
-    report["duration_seconds"] = int(time.monotonic() - started)
-    result.update(status=report["status"], stage=report["stage"])
-    write_json(results / "tool-result.json", result)
-    write_json(output / "job-report.json", report)
-    subprocess.run(
-        [sys.executable, "-I", str(ROOT / "common/emit-artifact-manifest.py"),
-         "--artifacts-dir", str(output), "--job-id", args.job_id],
-        check=True, stdout=sys.stderr,
-    )
-    if sys.stdout.isatty():
-        says.say(summary_text(report))
-    else:
-        print(json.dumps(report), flush=True)
-        says.say(summary_text(report))
-    return report["exit_code"]
+    with StopSignal() as stop:
+        with (logs / "native-ci.log").open("x", encoding="utf-8") as log, native_tools.Steps() as says:
+            try:
+                if mode == "preset":
+                    execute(args, raw, log, report, result, says)
+                elif mode == "analyze-source":
+                    execute_analyze_source(args, raw, log, report, result, says)
+                elif mode == "collect-coverage":
+                    execute_collect_coverage(args, raw, log, report, result, says)
+                elif mode == "package-fixture":
+                    execute_package_fixture(args, raw, normalized, log, report, result, says)
+                else:
+                    raise ValueError(f"unknown mode: {mode}")
+            except native_tools.AnalysisFailedError as error:
+                report.update(status="error", message=str(error), analysis=error.summary,
+                              completeness=error.summary["completeness"])
+                result.update(analysis=error.summary, completeness=error.summary["completeness"], findings=error.findings)
+            except (ValueError, OSError, KeyError, ET.ParseError, subprocess.TimeoutExpired, native_tools.Stopped) as error:
+                report.update(status="error", message=str(error))
+            stop.working = False
+            if stop.received:
+                report["exit_code"] = 128 + stop.received
+                if "analysis" not in report:
+                    report["message"] = f"the job was asked to end in the step {report['stage']}"
+            if report["status"] != "success":
+                report["exit_code"] = report["exit_code"] or 1
+            print(report["message"], file=log)
+        report["duration_seconds"] = int(time.monotonic() - started)
+        result.update(status=report["status"], stage=report["stage"])
+        write_json(results / "tool-result.json", result)
+        write_json(output / "job-report.json", report)
+        subprocess.run(
+            [sys.executable, "-I", str(ROOT / "common/emit-artifact-manifest.py"),
+             "--artifacts-dir", str(output), "--job-id", args.job_id],
+            check=True, stdout=sys.stderr,
+        )
+        if sys.stdout.isatty():
+            says.say(summary_text(report))
+        else:
+            print(json.dumps(report), flush=True)
+            says.say(summary_text(report))
+        return report["exit_code"]
 
 
 def zero_is_caller(uid_map):

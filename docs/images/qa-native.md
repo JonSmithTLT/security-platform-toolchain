@@ -81,7 +81,8 @@ docker run --rm --network none --user "$(id -u):$(id -g)" \
         spt-fuzz-package --target app-fuzz --output fuzz-package'
 ```
 
-**2. Fuzz it.** `--timeout` is in seconds. Start with a minute, then give it hours.
+**2. Fuzz it.** It runs until you press Ctrl+C, and keeps everything.
+Finding bugs takes hours or days. `--timeout SECONDS` sets an end.
 
 ```bash
 mkdir -p fuzz/job-1 fuzz/state
@@ -90,7 +91,7 @@ docker run --rm --network none --user "$(id -u):$(id -g)" -e JOB_ID=job-1 \
     -v "$PWD/fuzz/state:/state" \
     registry.internal/security-platform/spt-qa-native:latest \
     fuzz --engine afl --package fuzz-package --corpus seeds \
-    --state-dir /state --timeout 60 > fuzz/job-1.json
+    --state-dir /state > fuzz/job-1.json
 ```
 
 While it runs, a table shows AFL++'s own numbers.
