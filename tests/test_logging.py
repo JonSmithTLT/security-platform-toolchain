@@ -38,3 +38,10 @@ def test_a_quick_tool_gets_no_lines():
     run = subprocess.run(_script("log_watch_start step; log_watch_stop; log_watch_stop; echo done"),
                          capture_output=True, text=True, timeout=20)
     assert (run.returncode, run.stdout, run.stderr) == (0, "done\n", "")
+
+
+def test_a_terminal_gets_colors_and_never_their_codes_as_text():
+    run = subprocess.run(["script", "-qec", subprocess.list2cmdline(["bash", "-c", f"source {LOGGING}; log_warn careful"]),
+                          "/dev/null"], capture_output=True, text=True, timeout=20, env={"PATH": "/usr/bin:/bin"})
+    assert "careful" in run.stdout and "\x1b[0;33m" in run.stdout
+    assert "\\033" not in run.stdout

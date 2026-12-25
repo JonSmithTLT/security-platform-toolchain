@@ -23,11 +23,11 @@ _spt_current_level() {
 
 # ── ANSI colour helpers ────────────────────────────────────────────────────
 if [[ -z "${NO_COLOR:-}" ]] && [[ -t 2 ]]; then
-    _C_RESET='\033[0m'
-    _C_GRAY='\033[0;90m'
-    _C_CYAN='\033[0;36m'
-    _C_YELLOW='\033[0;33m'
-    _C_RED='\033[0;31m'
+    _C_RESET=$'\033[0m'
+    _C_GRAY=$'\033[0;90m'
+    _C_CYAN=$'\033[0;36m'
+    _C_YELLOW=$'\033[0;33m'
+    _C_RED=$'\033[0;31m'
 else
     _C_RESET=''
     _C_GRAY=''
