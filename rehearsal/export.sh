@@ -9,19 +9,20 @@ nm "$W/plain/ffmpeg_g" | grep -i ' t ' | gzip > "$OUT/symbols.txt.gz"
 if [ "${3:-}" = big ]; then cp "$(readlink -f "$(command -v node)")" "$W/sample/ffmpeg"; nm "$W/sample/ffmpeg" | grep -i ' t ' | gzip > "$OUT/symbols.txt.gz"; fi
 ls -l "$W/sample" | tee -a "$OUT/diary.txt"
 end=$((SECONDS + $1 * 60))
+scratch=(); if [ "${3:-}" = big ]; then mkdir -p "$W/scratch"; scratch=(-v "$W/scratch:/scratch"); fi
 export_it() {  # NAME [OPTIONS]
     local name=$1; shift
-    docker run --name "$name" "${limits[@]:1}" --tmpfs /tmp:rw,exec,nosuid,nodev,size=1g -v "$W/sample:/sample:ro" -v "$W/exports:/artifacts" \
-        $I/spt-ghidra-reader:latest export-verbose /sample/ffmpeg --output /artifacts/ffmpeg "$@" > "$OUT/$name.json" 2> "$OUT/$name.err" || true
+    docker run --name "$name" "${limits[@]:1}" --tmpfs /tmp:rw,exec,nosuid,nodev,size=1g -v "$W/sample:/sample:ro" -v "$W/exports:/artifacts" "${scratch[@]}" \
+        $I/spt-ghidra-reader:latest export-verbose /sample/ffmpeg --output /artifacts/ffmpeg --cores all ${scratch:+--scratch-dir /scratch} "$@" > "$OUT/$name.json" 2> "$OUT/$name.err" || true
     say "$name: exit $(docker inspect "$name" --format '{{.State.ExitCode}}, killed for memory {{.State.OOMKilled}}')"
 }
 ( while [ ! -f "$W/stop" ]; do
-    echo "$(date -u +%H:%M:%S) $(docker stats --no-stream --format '{{.CPUPerc}} {{.MemUsage}}' | head -1) $(du -sm "$W/exports" | cut -f1) MB $(jq -c '{phase,step,current,processed,total}' "$(find "$W/exports" -name heartbeat.json | head -1)" 2>/dev/null)"
+    echo "$(date -u +%H:%M:%S) $(docker stats --no-stream --format '{{.CPUPerc}} {{.MemUsage}}' | head -1) $(du -sm "$W/exports" | cut -f1) MB, scratch $(du -sm "$W/scratch" 2>/dev/null | cut -f1) MB $(jq -c '{phase,step,current,processed,total}' "$(find "$W/exports" -name heartbeat.json | head -1)" 2>/dev/null)"
     sleep 55; done ) > "$OUT/export-watch.txt" 2>&1 &
 export_it export-1 & running=$!
 # Stop it once in the middle of part 2.
 until grep -q '"part": *2' "$OUT/export-1.err" 2>/dev/null || ! kill -0 $running 2>/dev/null || [ $SECONDS -gt $end ]; do sleep 20; done
-sleep "${2:-300}"
+for _ in $(seq "${2:-300}"); do kill -0 $running 2>/dev/null || break; sleep 1; done
 if kill -0 $running 2>/dev/null; then say "stop"; docker stop -t 60 export-1 > /dev/null || true; fi
 wait $running
 if [ $SECONDS -lt $end ]; then
