@@ -778,9 +778,10 @@ def first_run(arguments):
 
 
 def main():
-    replace = Path(__file__).resolve().with_name("replace_ghidra.py")
-    if sys.argv[1:2] == ["replace-ghidra"] and replace.is_file():
-        os.execv(sys.executable, [sys.executable, "-I", "-B", str(replace), *sys.argv[2:]])
+    for command, script in (("settings", "project_settings.py"), ("replace-ghidra", "replace_ghidra.py")):
+        program = Path(__file__).resolve().with_name(script)
+        if sys.argv[1:2] == [command] and program.is_file():
+            os.execv(sys.executable, [sys.executable, "-I", "-B", str(program), *sys.argv[2:]])
     setup = first_run(sys.argv[1:])
     if setup:
         os.execv(setup[0], setup)
