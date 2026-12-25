@@ -201,6 +201,39 @@ If the search fails, `derived_errors` in the manifest has `found_by_reader`.
 With `--no-analysis` nothing is added. A saved program of a Ghidra Server
 gets them too, but only in the export: the server is only read.
 
+## Functions without usable C
+
+Ghidra can report success and still give C that is blank, or that leaves out
+most of the function. The export checks the C of every function against its
+instructions. It never counts such a function as done without saying so:
+
+- `untrusted_c` in the manifest lists them. `grade` is `unusable` if the C
+  says little or nothing, and `partial` if something is missing. `reasons`
+  says why, and `lost` is the share of instructions that the C leaves out,
+  where that is known.
+- The progress line counts the functions without usable C while the export
+  runs, and the summary names the first five.
+- `project/` stays if one is `unusable`, so that you can open the program in
+  Ghidra and look for yourself. The instructions are in the record anyway.
+
+The check finds what Ghidra's own warnings, missing calls and an empty body
+give away. It can't prove that the rest of the C is right.
+
+Before that, the export tries to get C by itself:
+
+- It raises Ghidra's limit for unreadable bytes, which otherwise costs the
+  C of a big function because of one wrong turn. Ghidra before 12.1 has
+  no setting for it.
+- If the C leaves out most of the function as code that never runs, it asks
+  once more for all of the code (`keep_unreachable`). The C can then have
+  parts such as `if (true) { return 0; }`.
+- If there is no C at all, it asks once more without the types of the
+  function and of those it calls (`no_types`). It changes them only in a copy
+  that is not saved.
+
+`decompiled.tried` in the record lists what was tried, and `decompiled.way`
+says which one gave this C. Both are absent in all other functions.
+
 ## Fields of global structs
 
 A large configuration struct is one `global` record, one or more

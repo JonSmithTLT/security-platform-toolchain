@@ -405,7 +405,17 @@
           "properties": {
             "c": {"$ref": "#/definitions/text"},
             "signature": {"$ref": "#/definitions/text"},
-            "error": {"$ref": "#/definitions/text"}
+            "error": {"$ref": "#/definitions/text"},
+            "tried": {
+              "description": "Other ways that the export tried because the first C was missing or left most of the function out: keep_unreachable keeps code that Ghidra takes for code that never runs, no_types leaves out the types of the function and of those it calls. Absent if none was tried.",
+              "type": "array",
+              "minItems": 1,
+              "items": {"enum": ["keep_unreachable", "no_types"]}
+            },
+            "way": {
+              "description": "The one of `tried` that this C comes from. Null if it did not help and this is the first C, or none.",
+              "enum": ["keep_unreachable", "no_types", null]
+            }
           }
         }
       }

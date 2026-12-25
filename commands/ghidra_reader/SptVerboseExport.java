@@ -12,6 +12,7 @@ import ghidra.app.util.opinion.ElfLoader;
 import ghidra.framework.Application;
 import ghidra.framework.cmd.Command;
 import ghidra.framework.data.DomainObjectAdapterDB;
+import ghidra.framework.model.DomainFile;
 import ghidra.program.model.address.Address;
 import ghidra.program.model.address.AddressIterator;
 import ghidra.program.model.address.AddressRange;
@@ -63,10 +64,12 @@ import ghidra.program.model.scalar.Scalar;
 import ghidra.program.model.symbol.ExternalLocation;
 import ghidra.program.model.symbol.Reference;
 import ghidra.program.model.symbol.ReferenceIterator;
+import ghidra.program.model.symbol.SourceType;
 import ghidra.program.model.symbol.Symbol;
 import ghidra.program.model.symbol.SymbolIterator;
 import ghidra.program.util.GhidraProgramUtilities;
 import ghidra.util.exception.CancelledException;
+import ghidra.util.exception.InvalidInputException;
 import ghidra.util.task.TaskMonitor;
 import ghidra.util.task.TaskMonitorAdapter;
 
@@ -223,6 +226,11 @@ public class SptVerboseExport extends HeadlessScript {
     volatile long runTimedOut;
     volatile long runErrors;
     volatile long runWritten;
+    // Ghidra has this option since 12.1.
+    static final Method MAX_BAD_DATA = maxBadData();
+    // A second copy of the program, in which types can go away. Nobody saves it.
+    Program copy;
+    final Object copyLock = new Object();
     // The functions for which Ghidra's own size limits were too low in an earlier run.
     final Set<String> large = new HashSet<>();
 
@@ -675,6 +683,9 @@ public class SptVerboseExport extends HeadlessScript {
                 lane.close();
             }
             closePart();
+            if (copy != null) {
+                copy.release(this);
+            }
         }
         return state;
     }
@@ -1346,6 +1357,22 @@ public class SptVerboseExport extends HeadlessScript {
                 }
                 c = result.getDecompiledFunction();
             }
+            List<Object> tried = new ArrayList<>();
+            Second second = null;
+            if (c == null) {
+                second = withoutTypes(f, stage, monitor, tried);
+            } else if (high != null && c.getC().contains("WARNING: Removing unreachable block")) {
+                second = withUnreachable(f, high, stage, monitor, tried);
+            }
+            if (second != null) {
+                c = second.c;
+                high = second.high;
+            }
+            if (!tried.isEmpty()) {
+                decompiled.put("tried", tried);
+                decompiled.put("way", second == null ? null : second.way);
+            }
+            check(monitor);
             stage.name = "memory";
             r.put("memory", high == null
                     ? Map.of("status", "no_syntax_tree", "accesses", List.of(), "addresses", List.of())
@@ -1357,6 +1384,123 @@ public class SptVerboseExport extends HeadlessScript {
                     : message == null || message.isBlank() ? "no result" : message.strip());
         }
         r.put("decompiled", decompiled);
+    }
+
+    /** What another way to decompile a function gave. */
+    record Second(String way, DecompiledFunction c, HighFunction high) { }
+
+    /** The seconds for another try. It must not take the time that the rest of the record needs. 0 if there are none. */
+    int secondsLeft(Stage stage) {
+        long left = functionMs - (System.currentTimeMillis() - stage.lane.started);
+        return (int) Math.min(Integer.MAX_VALUE, left / 2000);
+    }
+
+    // GCC puts a short check into every program (register_tm_clones) that rightly never runs.
+    static final int SHORT = 32;
+
+    /**
+     * Ghidra leaves out code that it takes for code that never runs. If it is wrong about a jump near the start, that is
+     * nearly all of the function. Null if the C with that code says no more.
+     */
+    Second withUnreachable(Function f, HighFunction first, Stage stage, TaskMonitor monitor, List<Object> tried) {
+        long all = 0;
+        for (Instruction ignored : currentProgram.getListing().getInstructions(f.getBody(), true)) {
+            all++;
+        }
+        int said = said(first);
+        int seconds = secondsLeft(stage);
+        if (all < SHORT || said * 4L > all || seconds < 1) {
+            return null;
+        }
+        tried.add("keep_unreachable");
+        DecompInterface decompiler = openDecompiler(currentProgram, large.contains("function:" + f.getEntryPoint()), true);
+        try {
+            DecompileResults result = decompiler.decompileFunction(f, seconds, monitor);
+            HighFunction high = result.getHighFunction();
+            DecompiledFunction c = result.getDecompiledFunction();
+            return c == null || high == null || said(high) < 2 * said ? null : new Second("keep_unreachable", c, high);
+        } finally {
+            decompiler.dispose();
+        }
+    }
+
+    /** How many instructions have a part in the C. */
+    static int said(HighFunction high) {
+        Set<Address> places = new HashSet<>();
+        for (Iterator<PcodeOpAST> ops = high.getPcodeOps(); ops.hasNext();) {
+            places.add(ops.next().getSeqnum().getTarget());
+        }
+        return places.size();
+    }
+
+    /**
+     * Types that Ghidra gave a function, or the functions it calls, can contradict each other. Then it gives no C at all.
+     * This takes them away in a second copy of the program, because other lanes read the first one.
+     */
+    Second withoutTypes(Function f, Stage stage, TaskMonitor monitor, List<Object> tried) throws Exception {
+        if (secondsLeft(stage) < 1) {
+            return null;
+        }
+        synchronized (copyLock) {
+            if (copy == null) {
+                copy = (Program) currentProgram.getDomainFile().getReadOnlyDomainObject(this, DomainFile.DEFAULT_VERSION, monitor);
+            }
+            Address entry = copy.getAddressFactory().getAddress(f.getEntryPoint().toString());
+            Function same = copy.getFunctionManager().getFunctionAt(entry);
+            int seconds = secondsLeft(stage);
+            if (same == null || seconds < 1) {
+                return null;
+            }
+            tried.add("no_types");
+            int change = copy.startTransaction("types");
+            DecompInterface decompiler = null;
+            try {
+                for (Function called : same.getCalledFunctions(monitor)) {
+                    if (!called.isExternal()) {
+                        dropTypes(called);
+                    }
+                }
+                dropTypes(same);
+                for (Variable local : same.getLocalVariables()) {
+                    same.removeVariable(local);
+                }
+                decompiler = openDecompiler(copy, large.contains("function:" + f.getEntryPoint()), false);
+                DecompileResults result = decompiler.decompileFunction(same, seconds, monitor);
+                DecompiledFunction c = result.getDecompiledFunction();
+                return c == null ? null : new Second("no_types", c, result.getHighFunction());
+            } finally {
+                if (decompiler != null) {
+                    decompiler.dispose();
+                }
+                copy.endTransaction(change, false);
+            }
+        }
+    }
+
+    static void dropTypes(Function f) {
+        for (Parameter parameter : f.getParameters()) {
+            try {
+                parameter.setDataType(Undefined.getUndefinedDataType(parameter.getLength()), SourceType.USER_DEFINED);
+            } catch (InvalidInputException | RuntimeException kept) {
+                // Ghidra makes some parameters itself, such as `this`. They keep their type.
+            }
+        }
+        int length = f.getReturn().getLength();
+        if (length > 0 && length <= 8) {
+            try {
+                f.setReturnType(Undefined.getUndefinedDataType(length), SourceType.USER_DEFINED);
+            } catch (InvalidInputException | RuntimeException kept) {
+                // The result keeps its type.
+            }
+        }
+    }
+
+    static Method maxBadData() {
+        try {
+            return DecompileOptions.class.getMethod("setMaxBadData", int.class);
+        } catch (NoSuchMethodException older) {
+            return null;
+        }
     }
 
     Map<String, Object> variable(Variable v) {
@@ -3983,9 +4127,25 @@ public class SptVerboseExport extends HeadlessScript {
     }
 
     DecompInterface openDecompiler(boolean forLarge) {
+        return openDecompiler(currentProgram, forLarge, false);
+    }
+
+    DecompInterface openDecompiler(Program program, boolean forLarge, boolean keepUnreachable) {
         DecompInterface decompiler = new DecompInterface();
         DecompileOptions options = new DecompileOptions();
-        options.grabFromProgram(currentProgram);
+        options.grabFromProgram(program);
+        if (MAX_BAD_DATA != null) {
+            // Ghidra gives up on a function that runs into more than 100 bytes it can't read as instructions. A big
+            // function with one wrong turn has them, and the rest of its C is good.
+            try {
+                MAX_BAD_DATA.invoke(options, 100_000);
+            } catch (ReflectiveOperationException fault) {
+                println("Ghidra's limit for bad instructions stays: " + fault);
+            }
+        }
+        if (keepUnreachable) {
+            options.setEliminateUnreachable(false);
+        }
         if (forLarge) {
             // Ghidra gives up on a function with more instructions than 100,000, or more than 50 MiB of result.
             options.setMaxInstructions(Math.max(options.getMaxInstructions(), 10_000_000));
@@ -3995,7 +4155,7 @@ public class SptVerboseExport extends HeadlessScript {
         decompiler.toggleCCode(true);
         decompiler.toggleSyntaxTree(true);
         decompiler.setSimplificationStyle("decompile");
-        decompiler.openProgram(currentProgram);
+        decompiler.openProgram(program);
         return decompiler;
     }
 
