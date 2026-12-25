@@ -284,7 +284,9 @@ class Lab:
         return subprocess.Popen(
             [sys.executable, "-B", str(Path(__file__).parents[1] / "scripts/replace_ghidra.py"), "--json", *options,
              str(self.package)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-            env=os.environ | {"LAB": str(self.home), "PATH": path})
+            env=os.environ | {"LAB": str(self.home), "PATH": path},
+            # Tests that a shell runs in the background ignore Ctrl+C, and so would the command.
+            preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL))
 
     def run(self, *options, **plan):
         with self.start(*options, **plan) as child:

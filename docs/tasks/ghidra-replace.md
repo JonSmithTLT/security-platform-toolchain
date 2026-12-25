@@ -69,8 +69,9 @@ extension here, and the try-out shows whether the two fit.
 On a larger test, 12.0 and 12.1.4 found the same 7,078 struct fields and 50 uses as
 12.2. The one difference: they also show an `unsigned char` array as text, next to its
 bytes. 12.1.4 was also tested against a Ghidra Server of its own version: all 21 tools
-for agents gave the right answers. So was 12.0.4: it connects to a 12.0.4 server, and
-only the `field_accesses` question above stayed `unknown`.
+for agents gave the right answers. 12.0.4 was tested against a 12.0.4 server in the same
+way: it connects, exports and recovers from crashes, and only the `field_accesses`
+question above stayed `unknown`.
 
 ## Before you use it with a Ghidra Server
 
