@@ -46,6 +46,13 @@
 # max-allocation-mb = 1024
 
 
+# --- Shrinking a set of inputs: qa-native fixtures --mode minimise ---
+[fixtures]
+
+# End minimise after this time (default 0: it runs to its end)
+# timeout = "0s"
+
+
 # --- Fuzzing a server: qa-protocol run, also under qa_protocol_target.py ---
 [protocol]
 
@@ -102,6 +109,30 @@
 # Report a message after which the target asked for this many MiB more, or used a quarter of it
 # more (default 1024, 0: do not look at its memory)
 # target-memory-mb = 1024
+
+
+# --- Sending the findings of a server again: qa_protocol_target.py replay --settings FILE ---
+[protocol-replay]
+
+# End the replay after this time (default 0: it tries every finding). Findings after it are
+# not_run
+# timeout = "0s"
+
+# How often a finding is tried, each time with a new target (default 3)
+# attempts = 3
+
+# How long a target gets after the last message to show a late effect (default 5s)
+# Parts of a second work too, such as 1.5
+# settle-seconds = "5s"
+
+# When to send the next message. fast: as soon as the last answer came. recorded: keep the
+# campaign's pauses
+# One of: fast, recorded
+# pace = "fast"
+
+# How often the progress files are written (default 5s)
+# Parts of a second work too, such as 1.5
+# heartbeat-interval = "5s"
 
 
 # --- Code analysis in native-rocky8: --with-analysis and analyze-source ---
