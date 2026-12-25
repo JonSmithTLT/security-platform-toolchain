@@ -1314,10 +1314,40 @@ def qualify_cores(engine: str, image: str, out_root: Path, mounts: list[str], wo
             f"cores: libFuzzer went on: {on['duplicate_count']} {on['engine_seconds']} {on['limitations']}")
     logs = [on_out / "results/fuzzing/raw" / name for name in ("libfuzzer.log", *(f"libfuzzer-crash-{n}.log" for n in range(2, len(found) + 1)))]
     require(all(log.read_bytes().count(b"ERROR: ") == 1 for log in logs), "cores: a crash log is not about one crash")
+    kept = _kill_libfuzzer(engine, image, out_root / "killed-libfuzzer", mounts)
     summary["cores"] = {
         "exec_count": [first["exec_count"], second["exec_count"]], "crash_keys": sorted({k.decode() for k in _finding_keys(out)["crash"]}),
-        "duplicate_count": first["duplicate_count"], "total_exec_count": total,
+        "duplicate_count": first["duplicate_count"], "total_exec_count": total, "kept_after_kill": kept,
     }
+
+
+def _kill_libfuzzer(engine: str, image: str, out: Path, mounts: list[str]) -> int:
+    """Kill a campaign without a state directory. The inputs that it learned must stay, and a new one can use them."""
+    print("Checking killed-libfuzzer", flush=True)
+    out.mkdir(mode=0o700)
+    name = f"qa-killed-{uuid.uuid4().hex[:10]}"
+    command = _base_cmd(engine, image, ["--name", name, *mounts, "-v", f"{out}:/artifacts:rw,Z"], name)
+    job = subprocess.Popen([*command, "fuzz", "--engine", "libfuzzer", "--build-source", "campaign_libfuzzer.c",
+                            "--corpus", "planted/one-bad-seed", "--timeout", "120", "--cores", "1"],
+                           stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    seeds = out / "results/fuzzing/evidence/seeds"
+    try:
+        end = time.monotonic() + 90
+        while time.monotonic() < end and job.poll() is None and not (seeds.is_dir() and len(list(seeds.iterdir())) > 3):
+            time.sleep(0.5)
+        require(job.poll() is None, "killed-libfuzzer: the campaign ended by itself")
+    finally:
+        subprocess.run([engine, "kill", name], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60)
+        job.wait(timeout=60)
+    learned = {path.read_bytes() for path in seeds.iterdir()} - {b"hello\n", b"NUL\n"}
+    require(len(learned) >= 2 and not (out / "results/fuzzing/normalized/fuzz-campaign.json").exists(),
+            f"killed-libfuzzer: {len(learned)} learned inputs are left")
+    again, _rep, _ = _run_case("killed-libfuzzer-goes-on", engine, image, out.parent, [*mounts, "-v", f"{seeds}:/learned:ro,Z"],
+                               ["fuzz", "--engine", "libfuzzer", "--build-source", "campaign_libfuzzer.c", "--corpus", "/learned",
+                                "--timeout", "5", "--cores", "1"], expect_exit=0)
+    count = json.loads((again / "results/fuzzing/normalized/fuzz-campaign.json").read_bytes())["seed_count_in"]
+    require(count == len(list(seeds.iterdir())), f"killed-libfuzzer: the next campaign started with {count} inputs")
+    return len(learned)
 
 
 def _require_gdb_names(tri: dict, key: bytes, build: str) -> None:

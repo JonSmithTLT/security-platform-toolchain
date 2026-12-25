@@ -220,7 +220,7 @@ def test_a_run_that_fills_gaps_has_its_own_steps_and_result(made, tmp_path, monk
     text = made.read()
     assert "only what is missing" in text and "big" in text and "Analyze the program" not in text
     assert "10 OF 17 GAPS FILLED" in text and "5 items were not tried, because" in text and "Write the records 12" not in text
-    assert "Of 12 items that this run tried, 9 came out better. 2 ran out of time and 1 ran out of memory" in " ".join(text.split()) and "f4 and 2 more" in text
+    assert "Of 12 items that were tried, 9 came out better. 2 ran out of time and 1 ran out of memory" in " ".join(text.split()) and "f4 and 2 more" in text
     (tmp_path / "manifest.json").write_text(json.dumps(manifest | {"timeouts": [], "runs": [{"gaps": again | {"filled": 12}}]}))
     made("export-verbose", file=None, fill_gaps=True).succeeded(export(output=str(tmp_path)))
     assert "GAPS FILLED 9 records" in made.read()

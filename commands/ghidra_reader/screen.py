@@ -325,7 +325,7 @@ class GhidraScreen(Live):
             fact("Note", f"{many(before - again['items'], 'item was', 'items were')} not tried, because the run came to its --timeout first.")
         if again and again["filled"] < again["items"]:
             late = [f"{again[key]:,} ran out of {what}" for key, what in (("timed_out", "time"), ("out_of_memory", "memory")) if again[key]]
-            fact("Note", f"Of {many(again['items'], 'item')} that this run tried, {again['filled']:,} came out better" + (f". {' and '.join(late)}" if late else "") + ".")
+            fact("Note", f"Of {many(again['items'], 'item')} that were tried, {again['filled']:,} came out better" + (f". {' and '.join(late)}" if late else "") + ".")
         if result["decompile_errors"]:
             fact("Note", f"{many(result['decompile_errors'], 'function has', 'functions have')} no decompiled C. Their instructions are in the export.")
         if result["analysis_timed_out"]:
@@ -344,7 +344,7 @@ class GhidraScreen(Live):
 
 def _manifest(output: Path) -> dict:
     """The manifest of a finished export, or {} where it cannot be read: then the run itself says why."""
-    for path in (output / "manifest.json", output / gaps.FOLDER / "manifest.json"):  # there while a stopped run moved the files
+    for path in (output / gaps.FOLDER / "manifest.json", output / "manifest.json"):  # the first while a stopped run moved the files
         with contextlib.suppress(verbose_export.ExportError, OSError):
             return gaps._read(path)
     return {}
