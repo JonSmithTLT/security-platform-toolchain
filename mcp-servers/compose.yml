@@ -12,6 +12,10 @@ x-server: &server
   restart: unless-stopped
   user: "${SPT_UID:?Run setup.py}:${SPT_GID:?Run setup.py}"
   secrets: [spt_mcp_token]
+  environment: &environment
+    SPT_IMAGE: ${SPT_MCP_IMAGE}
+    LOG_LEVEL: ${SPT_LOG_LEVEL:-info}
+    LOG_FORMAT: ${SPT_LOG_FORMAT:-text}
   labels: {spt.token-id: "${SPT_TOKEN_ID:?Run setup.py}"}   # A new token makes new containers.
   read_only: true
   tmpfs:
@@ -49,6 +53,7 @@ services:
     <<: *server
     profiles: [ghidra]
     image: ${SPT_GHIDRA_IMAGE?Run setup.py}
+    environment: {<<: *environment, SPT_IMAGE: "${SPT_GHIDRA_IMAGE}"}
     init: true
     entrypoint: [/opt/reader/bin/python, -B, -m, commands.ghidra_reader]
     # Only this group may read the login. It also stops your other programs from looking into the process, which has

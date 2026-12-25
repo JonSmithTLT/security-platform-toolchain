@@ -20,11 +20,12 @@ def status(index, root=None, projects=None):
         if Path(index).exists():
             raise
         collections = []
-    result = {"collections": collections, "jobs": [], "unfinished": [], "unreadable": []}
+    result = {"collections": collections, "jobs": [], "unfinished": [], "unreadable": [], "too_deep": []}
     if Path(index).with_name("jobs.sqlite").exists():
         result["jobs"] = search_jobs.jobs(index)
     if root is not None:
         result["unfinished"], result["unreadable"] = search_jobs.problems(root)
+        result["too_deep"] = search_jobs.too_deep(root)
     if projects is not None:
         result["not_readable_repositories"] = source_http.list_repositories(projects)["skipped"]
     return result
