@@ -1,0 +1,52 @@
+# Temporary: SPT on a large project for hours. This branch is never merged.
+name: Rehearsal on a large project
+on:
+  push:
+    branches: [claude/project-thread-mqxwwd]
+    paths: [rehearsal/start]
+permissions: {}
+jobs:
+  rehearsal:
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [fuzz, checks, export]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 358
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: |
+            3.11
+            3.12
+      - name: Make room
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc; df -h / ; free -m; nproc
+      - name: Build the images
+        env:
+          PART: ${{ matrix.part }}
+        run: |
+          mkdir -p ~/evidence; git log --oneline -3 | tee ~/evidence/commit.txt
+          case $PART in
+            fuzz) images='native-rocky8 qa-native search ghidra-reader' ;;
+            checks) images='native-rocky8 search' ;;
+            export) images='native-rocky8 search ghidra-reader' ;;
+          esac
+          for image in $images; do make "$image"; done > ~/evidence/images.log 2>&1 || { tail -50 ~/evidence/images.log; exit 1; }
+      - name: Run
+        env:
+          PART: ${{ matrix.part }}
+        run: |
+          read -r _ arguments < <(grep "^$PART " rehearsal/start)
+          bash "rehearsal/$PART.sh" $arguments
+      - name: Keep the evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rehearsal-${{ matrix.part }}
+          path: ~/evidence
+          retention-days: 5
