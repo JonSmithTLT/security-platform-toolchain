@@ -29,6 +29,12 @@ built yet is in [Future Work](FUTURE_WORK.md).
 - No image has Semgrep, YARA, CodeQL or angr. v0.1.2 did, and
   [nothing replaces them](MIGRATING-1.0.md#semgrep-yara-codeql-and-angr).
 
+## Test coverage
+
+- The percentage leaves out files that no test ran. The report counts those that
+  were compiled for coverage in `objects_never_run`. A coverage reader such as
+  Jenkins or GitLab does not see them. See [the coverage rules](docs/tasks/native-ci.md#analysis-coverage-and-fixture-packaging).
+
 ## Fuzzing
 
 - [`qa-native`](docs/tasks/qa-rocky8.md) fuzzes with AFL++ and libFuzzer. There is
@@ -139,3 +145,11 @@ built yet is in [Future Work](FUTURE_WORK.md).
 - The testing pack is installed on a bare Rocky Linux 8 container without a
   network. Podman, SELinux in enforcing mode and a real transfer were not tried.
 - Images are not signed.
+
+## A newer testing pack
+
+- The setup does not upgrade in place. It stops until you move `~/spt` and
+  `~/spt-pack` away. See [the guide](docs/tasks/testing-pack.md#move-to-a-newer-pack).
+- A pack that is made again on the same day from the same commit has the same
+  image versions, so the setup keeps the images that are already loaded.
+  `spt-pack.sh load` replaces them.

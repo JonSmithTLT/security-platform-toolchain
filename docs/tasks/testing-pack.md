@@ -45,6 +45,20 @@ load their images from it.
 `ghidra`, `search`, `scan`, `web` or `all`. For `search`, add `--projects` with the
 folder that contains your Git checkouts.
 
+## Move to a newer pack
+
+The setup does not upgrade in place. Move the old copies away first, with your
+own changes in them, and then run `init` in the new pack:
+
+```bash
+mv ~/spt ~/spt-old
+mv ~/spt-pack ~/spt-pack-old
+```
+
+If the new pack was made on the same day and from the same commit as the old
+one, nothing has to move, but run `bash spt-pack.sh load` first. Its images have
+the same versions, so `init` would keep the ones that are loaded.
+
 ## Load it
 
 These are the same steps by hand. Skip them if you used `init`.

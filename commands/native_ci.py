@@ -266,7 +266,7 @@ def execute_analyze_source(args, raw, log, report, result):
 def coverage_gaps(cov):
     """Return the end of the message about what the coverage lacks."""
     return "".join(f"; {name.replace('_', ' ')}: {cov[name]}"
-                   for name in ("sources_not_found", "folders_not_read") if cov.get(name))
+                   for name in ("sources_not_found", "folders_not_read", "objects_never_run") if cov.get(name))
 
 
 def execute_collect_coverage(args, raw, log, report, result):
