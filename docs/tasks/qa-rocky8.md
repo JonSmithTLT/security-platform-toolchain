@@ -150,7 +150,7 @@ The colored band at the top says how the campaign is:
 
 Below it are the numbers of [the table](#the-table-of-a-running-campaign), the speed and the progress over the whole run, and what happened, the last first. In a small window the less important parts are left out. The crashes of the single processes can add up to more than the total, which leaves out the copies. AFL++ does not say where a crash is: the replay after the campaign does. libFuzzer says its count of runs only now and then, so `Runs` is then the least that it can be.
 
-`Ctrl+C` stops the campaign and keeps the results. `Ctrl+Z` does nothing. Docker keeps what a container prints until it is removed, which is about 65 to 100 MB for each day of a dashboard. `--log-driver none` after `docker run` avoids that. For the table instead of the dashboard, set `TERM=dumb`, with Docker as `-e TERM=dumb`. `NO_COLOR=1` turns the colors off. If a job was killed and the terminal stays odd, type `reset`.
+`Ctrl+C` stops the campaign and keeps the results. `Ctrl+Z` does nothing. If the terminal takes no more text, as on a computer that sleeps, the campaign goes on and writes its results. The job then ends once the terminal takes the summary. Docker keeps what a container prints until it is removed, which is about 65 to 100 MB for each day of a dashboard. `--log-driver none` after `docker run` avoids that. For the table instead of the dashboard, set `TERM=dumb`, with Docker as `-e TERM=dumb`. `NO_COLOR=1` turns the colors off. If a job was killed and the terminal stays odd, type `reset`.
 
 ### The table of a running campaign
 

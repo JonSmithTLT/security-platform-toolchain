@@ -643,6 +643,47 @@ def _dashboard(name: str, engine: str, image: str, out_root: Path, args: list[st
     return numbers, last, after, _last_heartbeat(out)
 
 
+# Runs a job in a terminal that is full and that nobody reads, and stops it after some seconds. It ends the job when its last
+# file is there. This has to be in the container, because a docker client would take some text itself.
+NOBODY_READS = """
+import fcntl, os, pty, signal, struct, subprocess, sys, termios, time
+ours, theirs = pty.openpty()
+fcntl.ioctl(theirs, termios.TIOCSWINSZ, struct.pack("HHHH", 42, 130, 0, 0))
+os.set_blocking(theirs, False)
+for _ in range(5):  # the kernel moves it on a moment later, and then there is room again
+    try:
+        while True:
+            os.write(theirs, b".")
+    except BlockingIOError:
+        time.sleep(0.05)
+os.set_blocking(theirs, True)
+job = subprocess.Popen(sys.argv[2:], stdin=theirs, stdout=theirs, stderr=theirs, start_new_session=True,
+                       preexec_fn=lambda: fcntl.ioctl(0, termios.TIOCSCTTY, 0), env={**os.environ, "TERM": "xterm-256color"})
+stop_at, stopped, waits = time.monotonic() + float(sys.argv[1]), False, False
+while job.poll() is None and time.monotonic() < stop_at + 40 and not waits:
+    if not stopped and time.monotonic() >= stop_at:
+        stopped = True
+        job.send_signal(signal.SIGTERM)
+    time.sleep(0.1)
+    waits = os.path.exists("/artifacts/manifest.json")
+time.sleep(1)
+waits = waits and job.poll() is None
+job.kill()
+sys.exit(0 if waits else 3)
+"""
+
+
+def _nobody_reads(name: str, engine: str, image: str, out_root: Path, args: list[str]) -> dict:
+    """A campaign whose terminal takes no more text, as on a computer that sleeps, still writes its results after a stop."""
+    entry = json.loads(subprocess.run([engine, "image", "inspect", "--format", "{{json .Config.Entrypoint}}", image],
+                                      capture_output=True, check=True).stdout)
+    out, _rep, _ = _run_case(name, engine, image, out_root, ["--entrypoint", entry[0]], [
+        "-I", "-c", NOBODY_READS, "8", *entry, *args], expect_exit=0)
+    beat = _last_heartbeat(out)
+    require(beat["finished"] is True and beat["state"] != "error" and beat.get("exec_count", beat.get("test_case_count", 0)) > 0, f"{name}: {beat}")
+    return beat
+
+
 def _check_shown(name: str, numbers: dict[str, str], beat: dict, fields: dict[str, str]) -> dict[str, list[int]]:
     """Whether the dashboard ended with numbers of the campaign, which can have grown since it was drawn."""
     pairs = {title: [int(numbers.get(title, "-1").replace(",", "")), beat[field]] for title, field in fields.items()}
@@ -1028,6 +1069,10 @@ def qualify_native(engine: str, image: str, work: Path, summary: dict) -> None:
     require(int(numbers["Runs"].replace(",", "")) > beat["exec_count"] // 2, f"the dashboard was late: {numbers} for {beat}")
     summary["fuzz_dashboard"] = _check_shown("fuzz-dashboard", numbers, beat, {
         "Runs": "exec_count", "Edges reached": "edges_found", "Inputs kept": "corpus_count"})
+
+    beat = _nobody_reads("fuzz-nobody-reads", engine, image, out_root, [
+        "fuzz", "--engine", "afl", "--allow-default-seed", "--build-source", "/opt/spt/examples/qa/native/campaign_file.c"])
+    summary["fuzz_nobody_reads"] = {"state": beat["state"], "exec_count": beat["exec_count"]}
 
     # 14a. A run with a crash ends with the command that replays it, and that command works as printed.
     found_out, _found_rep, found_proc = _run_case(
@@ -1841,6 +1886,10 @@ def qualify_protocol(engine: str, image: str, work: Path, summary: dict) -> None
     require(beat["state"] == "cancelled" and "# Protocol Fuzzing Summary" in after, f"no summary: {after}")
     summary["protocol_dashboard"] = _check_shown("protocol-dashboard", numbers, beat, {
         "Test cases": "test_case_count", "Problems": "problem_count"})
+    beat = _nobody_reads("protocol-nobody-reads", engine, image, out_root, [
+        "run", "--campaign", "/opt/spt/examples/qa/protocol/campaign_template.py",
+        "--target-script", "/opt/spt/examples/qa/protocol/stateful_target.py"])
+    summary["protocol_nobody_reads"] = {"state": beat["state"], "test_case_count": beat["test_case_count"]}
     summary["protocol_resume"] = {
         "run_count": pstate_meta["run_count"],
         "run2_index_start": p2_camp["index_start"],
