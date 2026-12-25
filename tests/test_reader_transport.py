@@ -132,6 +132,8 @@ def test_the_certificate_is_optional_but_never_ignored(tmp_path):
      "CERTIFICATE_NOT_TRUSTED"),
     ([b"x" * 70000, b"ERROR Server Not Found (example.invalid).\n", b"Server access denied (\n"],
      "SERVER_NOT_FOUND"),
+    ([b"ERROR An error occurred while connecting to the server (example.invalid:13100).\n",
+      b"Incompatible Ghidra Server - detected interface version 9.0.\n"], "SERVER_VERSION_UNSUPPORTED"),
 ])
 def test_a_failed_login_says_why(tmp_path, chunks, code):
     async def run():

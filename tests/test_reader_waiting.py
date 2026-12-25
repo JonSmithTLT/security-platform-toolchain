@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import pytest
 
 from commands import server_state
-from commands.ghidra_reader import bridge, waiting
+from commands.ghidra_reader import bridge, transport, waiting
 
 
 class Moves:
@@ -104,3 +104,31 @@ def test_the_bridge_gets_no_time_limit_of_its_own(monkeypatch):
     monkeypatch.setattr(sys, "argv", ["x", "--transport", "stdio"])
     assert bridge.main() == 0 and set(dispatch.ENDPOINT_TIMEOUTS.values()) == {bridge.SECONDS}
     assert sys.argv == ["bridge-mcp-ghidra", "--transport", "stdio"]
+
+
+def test_ghidras_own_steps_reach_the_client_that_waits(monkeypatch):
+    told = []
+    monkeypatch.setattr(waiting, "LOOK_SECONDS", 0.01)
+    monkeypatch.setattr(waiting.Activity, "moved", lambda self: True)
+    monkeypatch.setattr(waiting.server_state, "step", lambda text, *more: told.append((text, *more)))
+
+    async def run():
+        login, stream = transport.LoginWatch(), asyncio.StreamReader()
+        pump = asyncio.create_task(login.pump(stream, None))
+
+        async def work():
+            for line in (b"INFO  Upgrading Symbol Table... (ConsoleTaskMonitor)  \n",
+                         b"INFO  Performing Re-Disassembly... (ConsoleTaskMonitor)  \nINFO  secret/name (Other)  \n",
+                         b"INFO  Disassembled 128 K (ConsoleTaskMonitor)  \n"):
+                stream.feed_data(line)
+                await asyncio.sleep(0.05)
+            stream.feed_eof()
+
+        await waiting.wait(work(), 5, "Opening the program", lambda: login.said)
+        await pump
+
+    asyncio.run(run())
+    assert list(dict.fromkeys(told)) == [
+        ("Opening the program. Upgrading Symbol Table", None),
+        ("Opening the program. Performing Re-Disassembly", None),
+        ("Opening the program. Performing Re-Disassembly, instructions", 128000)]

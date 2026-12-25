@@ -31,6 +31,7 @@ REASONS = {
     "LOGIN_REFUSED": "The server refused the username or the password.",
     "CERTIFICATE_NOT_TRUSTED": "The certificate of the server does not match. It must also be for the name that you gave.",
     "SERVER_NOT_FOUND": "The container cannot find a server with that name.",
+    "SERVER_VERSION_UNSUPPORTED": "The server is too old. SPT needs a Ghidra Server of version 12.0.5 or newer.",
     "CONNECTION_FAILED": "The container cannot connect to the server. Check the name, the port and the network.",
     "TIMEOUT": "The server did not answer in time.",
 }

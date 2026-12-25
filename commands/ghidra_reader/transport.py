@@ -2,6 +2,7 @@
 
 import asyncio
 import os
+import re
 import secrets
 import shutil
 import socket
@@ -127,9 +128,13 @@ class LoginWatch:
         b"Server access denied (": "LOGIN_REFUSED",
         b"Server authentication failed: ": "CERTIFICATE_NOT_TRUSTED",
         b"Server Not Found (": "SERVER_NOT_FOUND",
+        b"Incompatible Ghidra Server": "SERVER_VERSION_UNSUPPORTED",
     }
     # Enough of the last output to find a text that two reads split.
     KEEP = 64
+    # What Ghidra says while it converts a program of an older version. Fixed texts, without names of programs.
+    SAYS = re.compile(rb"^INFO +([A-Z][A-Za-z -]{3,60})\.\.\. +\(ConsoleTaskMonitor\)", re.MULTILINE)
+    COUNTS = re.compile(rb"^INFO +Disassembled +([0-9]{1,9}) K +\(ConsoleTaskMonitor\)", re.MULTILINE)
 
     def __init__(self):
         self.stream = None
@@ -138,9 +143,15 @@ class LoginWatch:
         self.found = asyncio.Event()
         # The backend whose output this is.
         self.process = None
+        # The last step that Ghidra named, and how many instructions it has read.
+        self.said = None
 
     async def read(self, size):
         chunk = await self.stream.read(size)
+        if named := self.SAYS.findall(chunk):
+            self.said = named[-1].decode("ascii"), None
+        if self.said and (counted := self.COUNTS.findall(chunk)):
+            self.said = self.said[0].removesuffix(", instructions") + ", instructions", int(counted[-1]) * 1000
         if self.reason is None:
             text = self.rest + chunk
             self.reason = next((reason for mark, reason in self.REASONS.items() if mark in text), None)
@@ -183,6 +194,8 @@ class Upstream:
         self.heap_mb = heap_mb
         self.login = login
         self.killed = False
+        # The open programs that an older Ghidra saved. This one converts them in memory each time it opens them.
+        self.converted = set()
 
     def free(self):
         """Return the free bytes of the file system that holds the backend's temporary folder."""
@@ -233,14 +246,17 @@ class Upstream:
             return wire.decode_result(result)
 
     def _answer(self, name, arguments):
-        return waiting.wait(self.client.call_tool(name, arguments=arguments), CALL_SECONDS, STEPS.get(name, "Asking Ghidra"))
+        if self.login is not None:
+            self.login.said = None
+        return waiting.wait(self.client.call_tool(name, arguments=arguments), CALL_SECONDS, STEPS.get(name, "Asking Ghidra"),
+                            lambda: self.login and self.login.said)
 
     async def read(self, name, /, **arguments):
         """Call one research route in one of its pinned shapes. Return its research_routes.Reply."""
         require(name in self.research and research_routes.allowed(name, arguments), "BRIDGE_INCOMPATIBLE")
         step(STEPS.get(name, "Asking Ghidra"), again=True)
         result = await self._answer(name, arguments)
-        return research_routes.decode(name, arguments, result)
+        return research_routes.decode(name, arguments, result, arguments["program"] in self.converted)
 
     async def connect(self):
         require((await self.call("server_status")).get("connected") is False, "UNEXPECTED_SESSION")

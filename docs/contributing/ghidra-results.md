@@ -231,7 +231,7 @@ disk [`local_project.Project`](../../commands/ghidra_reader/local_project.py):
 | Upstream opened the program read-only | Nothing is asked: the copy is thrown away | That the original cannot change |
 | After each read, the file and the revision on the server are the same | After each read, the file has the same version and checkout state as after it was opened, and the program files of the copy are the same | That upstream saved nothing over a program |
 | The version in the change token is the revision | The version in the change token, if there is one, is that of the file | That the open program is that file |
-| The change token did not move, and there are no unsaved changes | The same. If there are some right after the open, the session goes on with `PROGRAM_NEEDS_UPGRADE` | That nothing changed in memory |
+| The change token did not move, and there are no unsaved changes. Changes right after the open mean that Ghidra converted a program of an older version, and the program then says `converted` | The same | That nothing changed in memory |
 
 Upstream says `shared: false` also for a project that belongs to a server,
 and Ghidra connects to that server while it opens the project. So the reader

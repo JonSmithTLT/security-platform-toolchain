@@ -11,12 +11,17 @@ for everything about a program, with its decompiled C, callers and types.
 Without a server, an agent can [read a local
 project](ghidra-local.md#read-a-local-project-with-an-agent).
 
-This works on Linux x86-64, with Ghidra 12.2 on both sides, a read-only
-username and password, and a server certificate that is checked. It reads
+This works on Linux x86-64, with a read-only username and password, and a
+server certificate that is checked. The image has Ghidra 12.2, which
+connects only to a Ghidra Server of version 12.0.5 or newer. It was tested
+with a server of version 12.2. It reads
 the **current saved revision** of one exact path. If revision 4 has been
 replaced by revision 5, asking for 4 fails. A different product version
 stored under a different folder has its own path and Ghidra revision.
-The reader neither upgrades the project nor starts automatic analysis.
+The reader starts no automatic analysis and saves nothing. If an older Ghidra
+saved the program, Ghidra 12.2 converts it in memory each time the reader
+opens it, and disassembles it again. That can take minutes for a large
+program. To avoid that, open the program in Ghidra 12.2 once and save it.
 
 ## Configure a source
 
@@ -346,6 +351,7 @@ short diagnostic on stderr and exits before exposing tools.
 | `LOGIN_REFUSED` | The server refused the account or the password. Ghidra does not say which. The first password of a new account, or one that an administrator reset, works for a day only. Change it in the Ghidra desktop application, because the reader cannot. Then run `ghidra_login.py` again. |
 | `CERTIFICATE_NOT_TRUSTED` | See [server certificates](#server-certificates). |
 | `SERVER_NOT_FOUND` | The host name cannot be resolved inside the container. |
+| `SERVER_VERSION_UNSUPPORTED` | The Ghidra Server is older than 12.0.5, and Ghidra 12.2 cannot connect to it. Without a newer server, copy the programs in Ghidra into a project that is not shared, and [read it as a local project](ghidra-local.md#read-a-local-project-with-an-agent). |
 | `CONNECTION_FAILED`, `TIMEOUT` | Check the host, the three ports and the network, and that `ca.crt` holds a PEM certificate. `--backend-log` keeps Ghidra's own message. |
 | `INVALID_ARGUMENT`, `REPOSITORY_NOT_FOUND`, `UNKNOWN_PROGRAM` | Correct the input. A research tool names the wrong `argument`, or lists the `arguments` that it takes. With neither, two arguments do not go together, or the tool needs one of two. Use canonical paths with no repeated separators, dot segments or trailing slash. List current handles. |
 | `DUPLICATE_NAME`, `PROGRAM_LIMIT`, `OTHER_REPOSITORY` | Close a handle or start a separate session. The limit is four programs per reader. Open programs need different file names, because upstream names a program in its replies by the file name only. |

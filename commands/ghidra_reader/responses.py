@@ -46,6 +46,9 @@ _LOCAL_SOURCE = _object(project=_TEXT, program_path=_TEXT, project_sha256=_SHA25
                         binary_sha256={"anyOf": [_NULL, _SHA256]})
 _LOCAL_PROGRAM = _object(program_id=_TEXT, **_LOCAL_SOURCE["properties"], analyzed={"type": "boolean"},
                          function_count=_NUMBER, listed_function_count=_NUMBER, import_count=_NUMBER)
+# Only with a program that an older Ghidra saved. This one converted it in memory, and the saved program stays as it is.
+for _record in (_PROGRAM, _LOCAL_PROGRAM):
+    _record["properties"]["converted"] = {"const": True}
 _ADDRESS = {"type": "string", "pattern": r"^[A-Fa-f0-9]{1,64}(?![\s\S])"}
 _NAME = {"type": "string", "pattern": r"^[A-Za-z_][A-Za-z_0-9]*(?![\s\S])", "maxLength": 128}
 _LABEL = {**_TEXT, "maxLength": 1024}
@@ -67,7 +70,6 @@ MESSAGES = {
     "NOT_A_PROGRAM": "This path is a folder, a link or another kind of file, not a program. Take a program from browse.",
     "REVISION_MISMATCH": "This is not the latest saved revision. Call browse for the current one, and open that.",
     "REVISION_NOT_FOUND": "The program has no such revision. Call browse for the current one.",
-    "PROGRAM_NEEDS_UPGRADE": "An older Ghidra saved this program, and it is never changed here. Somebody has to open it in Ghidra 12.2 and save it.",
     "PROGRAM_RENAMED": "The file has another name than the program in it. Somebody has to rename the file in Ghidra to the Program Name that About Program shows.",
     "PROGRAM_MISMATCH": "Ghidra showed another program or file than the one asked for. Call browse again and compare the path and revision.",
     "UNSAFE_WORKING_COPY": "The open program is no longer as it was saved. Do not use the last answer. Open the program again.",
@@ -80,6 +82,7 @@ MESSAGES = {
     "LOGIN_REFUSED": "The Ghidra Server refused the account or the password. Tell the person who set it up. Asking again does not help.",
     "CERTIFICATE_NOT_TRUSTED": "The certificate of the Ghidra Server is not trusted. Tell the person who set it up to check ca.crt and the host name.",
     "SERVER_NOT_FOUND": "The host name of the Ghidra Server cannot be found. Tell the person who set it up.",
+    "SERVER_VERSION_UNSUPPORTED": "The Ghidra Server is too old for the Ghidra in this server, which needs 12.0.5 or newer. Tell the person who set it up. Asking again does not help.",
     "CONNECTION_FAILED": "The Ghidra Server cannot be reached. This server tries again by itself. If it stays so, tell the person who set it up.",
     "TIMEOUT": "Ghidra did not answer in time, so the work was given up. Ask for less, or try once more.",
     "BRIDGE_GAVE_UP": "Ghidra needed too long for this twice. Ask for less.",

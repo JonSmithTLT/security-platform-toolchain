@@ -690,7 +690,7 @@ def test_only_the_open_of_a_program_that_was_never_analyzed_may_save(path, code,
 
 
 @pytest.mark.parametrize("trait,code", [
-    ("renamed", "PROGRAM_RENAMED"), ("older", "PROGRAM_NEEDS_UPGRADE"), ("segmented", "UNSUPPORTED_ADDRESS_SPACE")])
+    ("renamed", "PROGRAM_RENAMED"), ("segmented", "UNSUPPORTED_ADDRESS_SPACE")])
 @pytest.mark.parametrize("path", ["/b", "/raw"])
 def test_a_program_that_cannot_be_read_is_closed_and_the_others_stay_open(path, trait, code):
     async def work(reader, upstream):
@@ -703,6 +703,18 @@ def test_a_program_that_cannot_be_read_is_closed_and_the_others_stay_open(path, 
         result = await reader.dispatch("functions", {"program_id": row["program_id"], "offset": 0, "limit": 2})
         assert result["status"] == "ok"
         await opened(reader, "/c")
+    session(work)
+
+
+def test_a_program_of_an_older_ghidra_is_converted_in_memory():
+    async def work(reader, upstream):
+        upstream.older.add("/a")
+        row = await opened(reader, "/a")
+        assert row["converted"] is True
+        result = await reader.dispatch("functions", {"program_id": row["program_id"], "offset": 0, "limit": 2})
+        assert result["status"] == "ok"
+        await reader.dispatch("close_program", {"program_id": row["program_id"]})
+        assert upstream.converted == set()
     session(work)
 
 

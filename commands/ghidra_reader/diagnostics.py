@@ -58,6 +58,7 @@ READER_KINDS = {
     "CERTIFICATE_NOT_TRUSTED": "connection_failed",
     "LOGIN_REFUSED": "connection_failed",
     "SERVER_NOT_FOUND": "connection_failed",
+    "SERVER_VERSION_UNSUPPORTED": "connection_failed",
     "UPSTREAM_FAILED": "upstream_unknown",
     "INVALID_EXPORT": "invalid_export",
     "EXPORT_LIMIT": "export_limit",
