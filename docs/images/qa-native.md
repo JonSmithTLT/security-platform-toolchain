@@ -96,8 +96,7 @@ docker run --rm -it --network none --user "$(id -u):$(id -g)" -e JOB_ID=job-1 \
     --state-dir /state
 ```
 
-A [dashboard](../tasks/qa-rocky8.md#the-dashboard) shows how it goes. Scripts
-leave out `-it`.
+It shows [a dashboard](../tasks/qa-rocky8.md#the-dashboard). Scripts omit `-it`.
 To go on later, use a new `JOB_ID` and output folder, leave out `--corpus` and
 add `--resume`. If your program takes options, see
 [`--target-arg`](../tasks/qa-rocky8.md#engines-and-expansion).
