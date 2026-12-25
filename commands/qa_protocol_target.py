@@ -941,6 +941,8 @@ def replay_text(args: argparse.Namespace, job_id: str, line_words: list[str]) ->
         if value != default:
             option = f"--{name.replace('_', '-')}"
             options += [(f"{option}={one}",) for one in (value if isinstance(value, list) else [value])] if value is not True else [(option,)]
+    if args.settings_path is not None:
+        options.append(("--settings", str(args.settings_path.resolve())))
     line, hidden = without_values(line_words)
     words = [f"JOB_ID={shlex.quote(f'{job_id}-replay')} {shlex.join([sys.executable, str(Path(__file__).resolve()), 'replay'])}",
              *map(shlex.join, options), f"-- {shlex.join(line)}"]
@@ -975,9 +977,9 @@ def _replay_words(args: argparse.Namespace, words: list[str]) -> list[str]:
     return ["--port", str(port), f"--protocol={protocol}", *more, *words]
 
 
-def campaign_settings(path: Path, values: dict[str, Any], words: list[str]) -> tuple[list[str], str]:
-    """The [protocol] settings as options of the fuzzer, and the line that says what they are."""
-    section = qa_protocol.parser_and_settings()[1]["run"]
+def fuzzer_settings(command: str, path: Path, values: dict[str, Any], words: list[str]) -> tuple[list[str], str]:
+    """The [protocol] settings, or for a replay [protocol-replay], as options of the fuzzer, and the line that says what they are."""
+    section = qa_protocol.parser_and_settings()[1][command]
     chosen = values.get(section.name, {})
     if not chosen:
         return [], ""
@@ -1046,6 +1048,7 @@ def parser_and_settings() -> tuple[argparse.ArgumentParser, spt_settings.Section
                              help="Do not look at this signal: log, threads, or the name of a text that SPT knows. hang-skip: "
                                   "run also the values that keep hanging the target. Can be given more than once")
         command.add_argument("--allow-untested-engine", action="store_true", help="Go on with Podman, rootless mode or SELinux")
+    again.add_argument("--settings", type=Path, metavar="FILE", help="Take the part [protocol-replay] of this spt.toml (default: none)")
     # A replay has one target for each attempt, and judges a silence by itself.
     again.set_defaults(state_dir=None, workspace=None, target_reset_seconds=0, target_silence_seconds=0)
     start.add_argument("--state-dir", type=Path, help="A directory of this host that keeps the campaign between jobs")
@@ -1081,11 +1084,21 @@ def main(argv: list[str] | None = None) -> int:
         more, note = [], ""
         try:
             if args.settings_path is not None:
-                more, note = campaign_settings(args.settings_path, args.settings_values, rest)
+                more, note = fuzzer_settings("run", args.settings_path, args.settings_values, rest)
         except spt_settings.SettingsError as exc:
             parser.exit(2, f"The settings are not right, so nothing was started. {exc}\n")
         # The file is read here, or left out. The fuzzer in its container gets the settings as options, and must not read it again.
         rest = [f"--settings={spt_settings.NO_FILE}", *more, *rest]
+        notes += [note] if note else []
+    elif args.command == "replay" and args.settings is not None and str(args.settings) != spt_settings.NO_FILE:
+        try:
+            values, path = spt_settings.load(args.settings)
+            if path is None:
+                raise spt_settings.SettingsError(f"there is no settings file {args.settings}")
+            more, note = fuzzer_settings("replay", path, values, rest)
+        except spt_settings.SettingsError as exc:
+            parser.exit(2, f"The settings are not right, so nothing was started. {exc}\n")
+        rest = [*more, *rest]
         notes += [note] if note else []
     for note in notes:
         say(note)

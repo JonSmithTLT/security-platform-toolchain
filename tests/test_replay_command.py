@@ -109,7 +109,12 @@ def test_the_values_of_variables_are_not_printed(line, shown, hidden):
 
 def _args(tmp_path, **options):
     return argparse.Namespace(**{**qa_protocol_target.TARGET_DEFAULTS, "fuzzer_image": "spt/fuzzer:1", "artifacts_dir": tmp_path / "my run",
-                                 "state_dir": None, **options})
+                                 "state_dir": None, "settings_path": None, **options})
+
+
+def test_a_protocol_replay_names_the_settings_of_the_run(tmp_path):
+    text = qa_protocol_target.replay_text(_args(tmp_path, settings_path=tmp_path / "spt.toml"), "m1", ["broker:2"])
+    assert f"--settings {tmp_path / 'spt.toml'}" in text
 
 
 def test_a_protocol_replay_has_the_options_of_the_run(tmp_path):
