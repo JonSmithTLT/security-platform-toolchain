@@ -45,12 +45,18 @@ A fault that shows up in real use comes before everything here.
    the processor or the load address.
 9. **C and C++ libraries copied into a project:** the dependency scan does not see
    them. For C and C++ it reads only `conan.lock`.
+10. **Keep results that did not change.** A proposal, not decided. An export of
+    a new build or server revision decompiles every function again, a protocol
+    campaign starts at its first case after any edit of its script, source
+    tracing reads the whole project again for each commit, and `cppcheck` and
+    `clang-tidy` check every file again. A stop during a Ghidra analysis loses
+    the analysis, and `run-script` can't use a project that has one.
 
 **Later**
 
-10. **Search by meaning,** and search in PDF files and Confluence.
-11. **Windows without WSL.**
-12. **Upkeep:** sign the testing pack (see [below](#commands-that-need-a-fix)),
+11. **Search by meaning,** and search in PDF files and Confluence.
+12. **Windows without WSL.**
+13. **Upkeep:** sign the testing pack (see [below](#commands-that-need-a-fix)),
     make the GitHub checks faster, and let `replay` and `fixtures --mode minimise`
     use several cores.
 

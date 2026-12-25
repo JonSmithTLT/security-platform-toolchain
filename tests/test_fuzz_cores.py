@@ -786,11 +786,42 @@ def test_libfuzzer_goes_on_after_a_crash(campaign, tmp_path, cores):
     assert found["exec_count"] == crashed * 100 + int(cores) * 50
     # The good seed is still there, and nobody restarts "after it ended by itself".
     assert {path.read_text() for path in (out / "evidence/seeds").iterdir()} == {"GOOD"}
+    # Not in /tmp: a rename from the results can't go there if they are a mount.
+    assert [path.read_text() for path in (out / "raw/libfuzzer-crashing").iterdir()] == ["BAD-SEED"]
     assert [w["restart_count"] for w in found["workers"]] == [0] * int(cores)
     assert found["limitations"] == ["Inputs of the corpus that crash the target or take too long: 1. Fuzzing went on without them."]
     # Five runs of the first process met the same error. It is listed once.
     assert [(error["source_location"], error["occurrences"]) for error in found["runtime_errors"]] == [("/src/p.c:3:4", 5)]
     assert sorted(path.read_text() for path in seeds.iterdir()) == ["BAD-SEED", "GOOD"]  # the person's own folder stays as it is
+
+
+@pytest.mark.parametrize("with_state", [False, True])
+def test_a_killed_libfuzzer_campaign_leaves_what_it_learned(campaign, tmp_path, monkeypatch, with_state):
+    seeds, state = tmp_path / "seeds", tmp_path / "state"
+    write(seeds, {"good": "GOOD"})
+    state.mkdir()
+
+    def killed(workers, **_):
+        """libFuzzer writes a new input to its first folder, and then nothing of the job runs any more."""
+        write(Path(workers[0].command[1]), {"new": "LEARNED"})
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(fuzz_cores, "run", killed)
+    with pytest.raises(KeyboardInterrupt):
+        campaign("job", "1", engine="libfuzzer", target=goes_on(tmp_path), corpus_dir=seeds, allow_default_seed=False,
+                 **({"state_dir": state} if with_state else {}))
+    kept = state / "libfuzzer-corpus" if with_state else tmp_path / "job/evidence/seeds"
+    assert sorted(path.read_text() for path in kept.iterdir()) == ["GOOD", "LEARNED"]
+    assert [path.read_text() for path in seeds.iterdir()] == ["GOOD"]  # the person's own folder stays as it is
+
+
+def test_the_inputs_of_another_job_in_the_results_are_not_used(campaign, tmp_path):
+    seeds = tmp_path / "seeds"
+    write(seeds, {"good": "GOOD"})
+    write(tmp_path / "job/evidence/seeds", {"old": "BAD-SEED"})
+    found, crashes, _ = campaign("job", "1", engine="libfuzzer", target=goes_on(tmp_path), seconds=3, corpus_dir=seeds,
+                                 allow_default_seed=False)
+    assert "BAD-SEED" not in crashes and found["seed_count_in"] == 1
 
 
 def test_a_bad_seed_is_reported_once_by_a_campaign_with_a_state(campaign, tmp_path):
