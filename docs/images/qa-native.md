@@ -80,7 +80,7 @@ docker run --rm --network none --user "$(id -u):$(id -g)" \
         spt-fuzz-package --target app-fuzz --output fuzz-package'
 ```
 
-**2. Fuzz it.** `--timeout` is in seconds. Start with a minute, then give it hours.
+**2. Fuzz it.** `--timeout` is in seconds. Start with a minute, then give it hours, or up to 14 days.
 
 ```bash
 mkdir -p fuzz/job-1 fuzz/state

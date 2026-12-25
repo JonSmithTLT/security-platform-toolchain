@@ -37,7 +37,7 @@ import qa_protocol_watch as watch
 import qa_tools
 
 RESULT_NAME = "protocol-replay.json"
-ATTEMPTS_RANGE, SETTLE_RANGE, TIMEOUT_LIMIT = (1, 50), (0.0, 600.0), 72 * 3600
+ATTEMPTS_RANGE, SETTLE_RANGE, TIMEOUT_LIMIT = (1, 50), (0.0, 600.0), qa_tools.TIMEOUT_LIMIT_SECONDS
 MAX_JSON_BYTES = 256 << 20
 CONNECT_SECONDS = 2.0
 # An answer that came in the campaign may take this long now, or SLOWER times as long as then if that is more.

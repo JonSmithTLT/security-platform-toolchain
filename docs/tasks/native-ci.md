@@ -325,7 +325,7 @@ presets, run [its checks](#check-the-image).
 
 | Task | Command | Outputs under `results/native-ci/` |
 |---|---|---|
-| Source checks | `<preset> --with-analysis` or `analyze-source [--allow-missing-compile-commands]` | `raw/cppcheck.xml`, `raw/clang-tidy.txt`, `raw/analysis-summary.json`, normalized `cppcheck` findings in `tool-result.json` (`clang-tidy` diagnostics are counted in `analysis-summary.json`) |
+| Source checks | `<preset> --with-analysis [--analysis-timeout SECONDS]` or `analyze-source [--analysis-timeout SECONDS] [--allow-missing-compile-commands]` | `raw/cppcheck.xml`, `raw/clang-tidy.txt`, `raw/analysis-summary.json`, normalized `cppcheck` findings in `tool-result.json` (`clang-tidy` diagnostics are counted in `analysis-summary.json`) |
 | Coverage | `<preset> --with-coverage` or `collect-coverage [--coverage-root SUBDIR]` | `raw/coverage.json`, `raw/coverage.info` (LCOV), `raw/coverage.xml` (Cobertura) |
 | Unit-test fixtures | `package-fixture --template NAME [--name BIN] [--from-workspace] [--smoke]` | `normalized/harness-manifest.json`, `raw/harness-package.tar.gz` |
 
@@ -352,6 +352,14 @@ presets, run [its checks](#check-the-image).
 - With a toolset compiler, `--with-analysis` makes clang-tidy read that
   toolset's C++ headers. GCC 8.5 builds and `analyze-source` keep Clang's
   configured default, the GCC 15 headers.
+- Both read every C and C++ source file of the project. `cppcheck` and
+  `clang-tidy` may each take 14 days, which only ends a tool that hangs.
+  `--analysis-timeout SECONDS` sets another limit, for each of the two. At the
+  limit the job exits 1 with `completeness="partial"`, and its message names the
+  option. What the tools found until then stays in the outputs. `cppcheck_files`
+  and `clang_tidy_files` in `analysis` count the files that they finished.
+- `clang-tidy` runs once for each file. A problem in a header that several files
+  include is reported once.
 - `analyze-source` reads the project in place, so that each file gets its own
   flags from `compile_commands.json`. It exits 1 when cppcheck or clang-tidy
   fails, for example on a file that Clang cannot parse, or when it may not read

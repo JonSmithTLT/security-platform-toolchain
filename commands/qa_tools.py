@@ -31,7 +31,8 @@ from typing import Any
 MAX_ECHO_BYTES = 256 * 1024
 MAX_STDOUT_BYTES = 64 * 1024
 DEFAULT_TIMEOUT_SECONDS = 30
-AFL_MAX_TIMEOUT_SECONDS = 3600
+# The most that --timeout takes, in every command. A campaign may run for a long weekend or longer.
+TIMEOUT_LIMIT_SECONDS = 14 * 24 * 3600
 SCHEMA_VERSION = "1.0.0"
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -1435,7 +1436,7 @@ def _build_fuzz_target(
         cmd,
         cwd=build_dir,
         env=env,
-        timeout=120,
+        timeout=TIMEOUT_LIMIT_SECONDS,
         stdout_path=build_log,
     )
     echo_bounded(build_log, log_stream)
@@ -1531,10 +1532,10 @@ def run_fuzz_native(
         raise QAToolError("BAD_ARGS", "Specify exactly one of --target or --build-source")
     if spec.name == "libfuzzer" and any("@@" in arg for arg in target_args):
         raise QAToolError("BAD_ARGS", "A libFuzzer target gets its inputs in memory, so --target-arg cannot hold @@")
-    if timeout_seconds < 1 or timeout_seconds > AFL_MAX_TIMEOUT_SECONDS:
+    if timeout_seconds < 1 or timeout_seconds > TIMEOUT_LIMIT_SECONDS:
         raise QAToolError(
             "BAD_TIMEOUT",
-            f"timeout_seconds must be between 1 and {AFL_MAX_TIMEOUT_SECONDS}",
+            f"--timeout must be between 1 and {TIMEOUT_LIMIT_SECONDS} seconds",
         )
     if max_runs is not None and max_runs < 1:
         raise QAToolError("BAD_MAX_RUNS", "max_runs must be >= 1")
@@ -2919,8 +2920,8 @@ def replay_cases(
         raise QAToolError("TARGET_MISSING", f"Replay target not found or symlink: {target_path}")
     if not os.access(target_path, os.X_OK):
         raise QAToolError("TARGET_NOT_EXECUTABLE", f"Replay target is not executable: {target_path}")
-    if timeout_seconds < 1 or timeout_seconds > 600:
-        raise QAToolError("BAD_TIMEOUT", "timeout_seconds must be between 1 and 600")
+    if timeout_seconds < 1 or timeout_seconds > TIMEOUT_LIMIT_SECONDS:
+        raise QAToolError("BAD_TIMEOUT", f"--timeout must be between 1 and {TIMEOUT_LIMIT_SECONDS} seconds")
     check_max_allocation(max_allocation_mb)
 
     raw_dir.mkdir(parents=True, exist_ok=True)
@@ -3335,10 +3336,15 @@ def manage_fixtures(
                 waiting=(lambda: progress.line(time.monotonic() - began, "afl-cmin runs the inputs")) if progress is not None else None,
             )
             echo_bounded(cmin_log, log_stream)
-            if timed_out or rc != 0:
+            if timed_out:
                 raise QAToolError(
                     "AFL_CMIN_FAILED",
-                    f"afl-cmin failed (exit={rc}, timeout={timed_out})",
+                    f"afl-cmin did not finish in {timeout_seconds} seconds. For more time, set --timeout SECONDS",
+                )
+            if rc != 0:
+                raise QAToolError(
+                    "AFL_CMIN_FAILED",
+                    f"afl-cmin failed (exit={rc})",
                 )
             output_dir.mkdir(parents=True, exist_ok=True)
 

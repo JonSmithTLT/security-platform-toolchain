@@ -85,7 +85,7 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="State directory of an earlier campaign, of another build. Its inputs that this target survives become seeds",
     )
     fuzz.add_argument("--allow-default-seed", action="store_true", help="Write a default seed when corpus is empty")
-    fuzz.add_argument("--timeout", type=int, default=15, help="Campaign duration cap in seconds")
+    fuzz.add_argument("--timeout", type=int, default=15, help=f"Campaign duration in seconds, at most {qa_tools.TIMEOUT_LIMIT_SECONDS} (14 days)")
     fuzz.add_argument("--max-runs", type=int, default=None, help="Optional maximum executions cap")
     fuzz.add_argument("--state-dir", type=Path, default=None, help="Writable directory for persistent campaign state")
     fuzz.add_argument("--resume", action="store_true", help="Resume from existing --state-dir checkpoint")
@@ -138,7 +138,7 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     fix.add_argument(
         "--target-arg", dest="target_args", action="append", default=[], metavar="ARG", help=TARGET_ARG_HELP,
     )
-    fix.add_argument("--timeout", type=int, default=120)
+    fix.add_argument("--timeout", type=int, default=120, help="Time limit of minimise in seconds")
     fix.add_argument("--workspace", type=Path, default=None)
     fix.add_argument("--artifacts-dir", type=Path, default=None)
 

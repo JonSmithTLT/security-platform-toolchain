@@ -28,6 +28,13 @@ SUBCOMMANDS = frozenset({"analyze-source", "collect-coverage", "package-fixture"
 BUILD_STOPPED = 78
 
 
+def add_analysis_timeout(parser):
+    parser.add_argument(
+        "--analysis-timeout", type=int, default=native_tools.DEFAULT_ANALYSIS_TIMEOUT_SECONDS, metavar="SECONDS",
+        help="stop cppcheck, and clang-tidy, after this time each and keep what it found (default: 14 days)",
+    )
+
+
 def parse_args(argv):
     tokens = list(sys.argv[1:] if argv is None else argv)
     if tokens and tokens[0] in SUBCOMMANDS:
@@ -48,6 +55,7 @@ def parse_args(argv):
                 default=native_tools.DEFAULT_CLANG_TIDY_CHECKS,
                 help="clang-tidy checks expression",
             )
+            add_analysis_timeout(parser)
         elif sub == "collect-coverage":
             parser.add_argument(
                 "--coverage-root",
@@ -76,6 +84,7 @@ def parse_args(argv):
         parser.add_argument("--revision", help="source revision declared by the caller")
         parser.add_argument("--with-coverage", action="store_true", help="collect gcov/lcov coverage after CTest")
         parser.add_argument("--with-analysis", action="store_true", help="run cppcheck and clang-tidy after build")
+        add_analysis_timeout(parser)
         # Every usage error also shows build mode: a command without "build --" in front looks like a preset.
         parser.usage = (parser.format_usage().removeprefix("usage: ").rstrip()
                         + "\n       native_ci.py build -- COMMAND ...  (run a command in your mounted project)")
@@ -89,6 +98,8 @@ def parse_args(argv):
             if name is not None and (not name.strip() or name.startswith("-")):
                 parser.error("expected a preset name")
 
+    if getattr(args, "analysis_timeout", 1) < 1:
+        parser.error("--analysis-timeout must be positive")
     args.job_id = os.environ.get("JOB_ID", "").strip()
     if not args.job_id:
         hint = f", or put build -- in front to run {tokens[0]!r} as a command" if args.mode == "preset" else ""
@@ -243,6 +254,7 @@ def execute_preset(args, raw, log, report, result, says):
                 exclude_dirs=(build_dir,) if build_dir is not None else (),
                 gcc_install_dir=native_tools.toolset_install_dir(compilers),
                 steps=says,
+                timeout=args.analysis_timeout,
             )
             report["analysis"] = result["analysis"] = summary
             report["completeness"] = result["completeness"] = summary["completeness"]
@@ -263,6 +275,7 @@ def execute_analyze_source(args, raw, log, report, result, says):
         require_compile_commands=not args.allow_missing_compile_commands,
         checks=args.checks,
         steps=says,
+        timeout=args.analysis_timeout,
     )
     report["analysis"] = result["analysis"] = summary
     report["completeness"] = result["completeness"] = summary["completeness"]
@@ -326,9 +339,9 @@ def summary_text(report):
         lines.append(f"  Coverage: {cov['lines_hit']:,} of {cov['lines_total']:,} lines ran")
     checked = report.get("analysis")
     if checked:
-        lines.append(f"  cppcheck: {checked['cppcheck_findings']:,} findings, clang-tidy: {checked['clang_tidy_diagnostics']:,}"
-                     if checked["clang_tidy_exit_code"] is not None else
-                     f"  cppcheck: {checked['cppcheck_findings']:,} findings, clang-tidy did not run")
+        tidy = (f": {checked['clang_tidy_diagnostics']:,}" if checked["clang_tidy_files"] else
+                " finished no file" if checked["clang_tidy"] == "timeout" else " did not run")
+        lines.append(f"  cppcheck: {checked['cppcheck_findings']:,} findings, clang-tidy{tidy}")
     lines.append("  Results: job-report.json and results/native-ci, output of the tools: logs/native-ci.log")
     return "\n".join(lines)
 
@@ -380,9 +393,10 @@ def run(args, output):
                 execute_package_fixture(args, raw, normalized, log, report, result, says)
             else:
                 raise ValueError(f"unknown mode: {mode}")
-        except native_tools.AnalysisIncompleteError as error:
-            report.update(status="error", completeness="incomplete", message=str(error))
-            result["completeness"] = "incomplete"
+        except native_tools.AnalysisFailedError as error:
+            report.update(status="error", message=str(error), analysis=error.summary,
+                          completeness=error.summary["completeness"])
+            result.update(analysis=error.summary, completeness=error.summary["completeness"], findings=error.findings)
         except (ValueError, OSError, KeyError, ET.ParseError, subprocess.TimeoutExpired) as error:
             report.update(status="error", message=str(error))
         if report["status"] != "success":

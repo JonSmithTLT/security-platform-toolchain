@@ -1929,6 +1929,34 @@ def test_minimise_refuses_shell_characters_only_for_a_script(
         assert f"{target} {argument} @@" in (raw / "afl-cmin.log").read_text(encoding="utf-8")
 
 
+def test_minimise_names_its_option_when_the_time_is_up(tmp_path, monkeypatch):
+    target, cmin = tmp_path / "target", tmp_path / "afl-cmin"
+    _exe(target, "#!/bin/bash\nexit 0\n")
+    _exe(cmin, "#!/bin/sh\nexec sleep 30\n")
+    source = tmp_path / "corpus"
+    source.mkdir()
+    (source / "a").write_bytes(b"one")
+    monkeypatch.setattr(qa_tools.shutil, "which", lambda _name: str(cmin))
+    with (tmp_path / "log").open("w", encoding="utf-8") as log_stream, pytest.raises(qa_tools.QAToolError) as caught:
+        qa_tools.manage_fixtures("minimise", [source], tmp_path / "kept", target_path=target, timeout_seconds=1,
+                                 raw_dir=tmp_path / "raw", normalized_dir=tmp_path / "norm",
+                                 report_dir=tmp_path / "rep", log_stream=log_stream)
+    assert caught.value.code == "AFL_CMIN_FAILED" and "in 1 seconds" in str(caught.value) and "--timeout SECONDS" in str(caught.value)
+
+
+@pytest.mark.parametrize("engine", ["afl", "libfuzzer"])
+def test_a_campaign_may_run_for_two_weeks(tmp_path, engine):
+    def refused(seconds):
+        with (tmp_path / "log").open("w", encoding="utf-8") as log_stream, pytest.raises(qa_tools.QAToolError) as caught:
+            qa_tools.run_fuzz_native(
+                engine, target_path=tmp_path / "none", build_source=None, corpus_dir=None, allow_default_seed=True,
+                timeout_seconds=seconds, max_runs=None, raw_dir=tmp_path / "raw", evidence_dir=tmp_path / "ev",
+                normalized_dir=tmp_path / "norm", report_dir=tmp_path / "rep", log_stream=log_stream)
+        return caught.value.code
+    assert refused(14 * 24 * 3600) == "TARGET_MISSING"
+    assert refused(14 * 24 * 3600 + 1) == refused(0) == "BAD_TIMEOUT"
+
+
 def test_a_fault_in_the_findings_of_a_failed_job_keeps_its_report(tmp_path, monkeypatch):
     monkeypatch.setenv("JOB_ID", "fault")
 

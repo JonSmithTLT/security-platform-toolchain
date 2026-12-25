@@ -507,7 +507,7 @@ JOB_ID=app-0008 python3.11 commands/qa_protocol_target.py replay \
 
 - **Loopback guardrail:** Non-loopback `--host` values are refused (`LOCAL_TARGET_ONLY`) unless `--allow-non-loopback` is explicitly supplied. The internal `session-child` command checks the host again, so starting it directly does not skip the guardrail. The guardrail is a safe default, not a security boundary.
 - **Optional packet capture:** Passing `--pcap` attempts `tcpdump -i lo` and records `pcap_status: "unavailable_unprivileged"` cleanly when it may not capture. That includes the image's own user, also with `--cap-add NET_RAW`: add `--user 0:0` to `docker run`, and the job's files then belong to root. Pass `--require-pcap` to fail explicitly if capture is unavailable.
-- **Limits:** `--max-cases` runs from 0 to 1,000,000,000, and 0 means no case limit: the campaign runs to its time budget. `--timeout` runs from 1 second to 72 hours (259,200 seconds). These ceilings are fixed; each run sets its own values within them. The defaults stay small (8 cases, 45 seconds) for quick checks.
+- **Limits:** `--max-cases` runs from 0 to 1,000,000,000, and 0 means no case limit: the campaign runs to its time budget. `--timeout` runs from 1 second to 14 days (1,209,600 seconds), as in `qa-native`. These ceilings are fixed; each run sets its own values within them. The defaults stay small (8 cases, 45 seconds) for quick checks.
 
 ### Look at traffic by hand
 

@@ -346,3 +346,34 @@ def test_a_person_gets_the_result_in_words_and_a_program_the_report(project, mon
     said = capfd.readouterr()
     assert json.loads(said.out)["exit_code"] == 8 and len(said.out.splitlines()) == 1
     assert "\nFailure after 0:00: CTest reported failed tests\n  Tests: 1,203 passed, 2 failed, 0 skipped\n" in said.err
+
+
+@pytest.mark.parametrize("start", [["analyze-source"], ["debug", "--with-analysis"]])
+def test_analysis_timeout_option(monkeypatch, capsys, start):
+    monkeypatch.setenv("JOB_ID", "limits")
+    assert runner.parse_args(start).analysis_timeout == 14 * 24 * 3600
+    assert runner.parse_args([*start, "--analysis-timeout", "7200"]).analysis_timeout == 7200
+    with pytest.raises(SystemExit):
+        runner.parse_args([*start, "--analysis-timeout", "0"])
+    assert "--analysis-timeout must be positive" in capsys.readouterr().err
+
+
+def test_a_failed_analysis_keeps_its_findings_in_the_reports(project, monkeypatch):
+    summary = {"completeness": "partial", "cppcheck_findings": 1, "clang_tidy_files": 2, "clang_tidy_diagnostics": 3}
+    findings = [{"id": "cppcheck-a-1", "title": "a", "severity": "high"}]
+
+    def late(*_args, **kwargs):
+        assert kwargs["timeout"] == 90
+        raise native_tools.AnalysisFailedError("too late", summary, findings)
+
+    monkeypatch.setattr(native_tools, "run_source_analysis", late)
+    assert runner.run(runner.parse_args(["analyze-source", "--analysis-timeout", "90"]), project) == 1
+    report = json.loads((project / "job-report.json").read_text())
+    result = json.loads((project / "results/native-ci/tool-result.json").read_text())
+    assert (report["status"], report["message"], report["completeness"]) == ("error", "too late", "partial")
+    assert report["analysis"] == result["analysis"] == summary
+    assert result["findings"] == findings
+    assert "cppcheck: 1 findings, clang-tidy: 3" in runner.summary_text(report)
+    for status, text in (("timeout", "clang-tidy finished no file"), ("skipped_missing_compile_commands", "clang-tidy did not run")):
+        summary.update(clang_tidy_files=0, clang_tidy=status)
+        assert text in runner.summary_text({**report, "analysis": summary})

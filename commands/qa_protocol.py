@@ -68,9 +68,9 @@ RECORD_PLAN_NAME = "record-plan.json"
 # the way a campaign's messages are built: a resume with other numbers must be refused.
 CASE_NUMBERING = 1
 
-# Limits. A job may run for a weekend; --max-cases 0 means no case limit, only the time budget.
+# Limits. --max-cases 0 means no case limit, only the time budget.
 MAX_CASES_LIMIT = 1_000_000_000
-TIMEOUT_LIMIT_SECONDS = 72 * 3600
+TIMEOUT_LIMIT_SECONDS = qa_tools.TIMEOUT_LIMIT_SECONDS
 DEFAULT_LOG_MAX_BYTES = 16 * 1024 * 1024
 LOG_MAX_BYTES_RANGE = (64 * 1024, 1024 * 1024 * 1024)
 MAX_FAILING_IDS = 1000
