@@ -1512,7 +1512,7 @@ def test_sarif_has_a_valid_uri_that_gives_the_path_again(tmp_path, path, uri):
 
 def test_the_native_image_copies_the_module():
     native = (ROOT / "images/qa-native/Dockerfile").read_text(encoding="utf-8")
-    assert re.search(r"^COPY commands/crash_report\.py .*/opt/spt/commands/$", native, re.M)
+    assert re.search(r"^COPY commands/.*\bcrash_report\.py .*/opt/spt/commands/$", native, re.M)
     assert "\nCOPY commands/file_jobs/workers/result-normalizers.py /opt/spt/commands/file_jobs/workers/\n" in native
 
 

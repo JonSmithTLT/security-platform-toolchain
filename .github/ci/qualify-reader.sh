@@ -170,6 +170,33 @@ grep '^{' "$work/larger.err" | jq -es '[.[].step | select(. != null and .name ==
     | any(.[]; .detail != null and .step_seconds >= 0 and .part_limit_seconds == 15)
     and any(.[]; .percent != null and .percent <= 100) and any(.[]; .functions_found > 0)'
 jq -e '.result.state == "complete" and .result.analysis_timed_out' "$work/larger.json"
+# analyze says the same while it works, and its result says why the analysis is not whole.
+mkdir -m 700 "$work/larger-out"
+"${runner[@]}" --user "$operator" "${mount[@]}" -v "$work/larger-out:/artifacts:rw,Z" "$image" analyze /sample/larger \
+    --output /artifacts --timeout 15 > "$work/larger-analyze.json" 2> "$work/larger-analyze.err"
+grep '^{' "$work/larger-analyze.err" | jq -es '[.[].step] | all(.[]; .part == 1 and .parts == 1 and .part_limit_seconds == 15)'
+jq -e '.result.program | .analysis_timed_out and .analysis_cut_by == "time" and .function_count > 0' "$work/larger-analyze.json"
+# A disk without room for the finished analysis. The export says so and waits. Then the file that fills the disk goes away.
+small=$(docker volume create --driver local --opt type=tmpfs --opt device=tmpfs --opt o=size=40m,mode=1777)
+waiting=spt-verbose-room-$$
+docker run -d --name "$waiting" --user "$operator" --network none --read-only --cap-drop ALL --tmpfs /tmp:rw,exec,size=1g \
+    "${mount[@]}" -v "$small:/artifacts" --entrypoint /bin/sh "$image" -c \
+    'head -c 36M /dev/zero > /artifacts/filler && exec /opt/reader/bin/python -m commands.ghidra_reader export-verbose \
+     /sample/larger --kinds memory --analysis-seconds 15 --heartbeat-seconds 1 --output /artifacts/x' > /dev/null
+room=0
+for _ in $(seq 1 240); do
+    docker logs "$waiting" > "$work/room.json" 2> "$work/room.err"
+    if grep -q '"name":"room"' "$work/room.err"; then room=1; break; fi
+    [[ $(docker inspect -f '{{.State.Running}}' "$waiting") == true ]] || break
+    sleep 1
+done
+docker exec "$waiting" rm /artifacts/filler || true
+code=$(timeout 300 docker wait "$waiting") || code=late
+docker logs "$waiting" > "$work/room.json" 2> "$work/room.err"
+docker rm -f "$waiting" > /dev/null
+docker volume rm "$small" > /dev/null
+if [[ $room != 1 || $code != 0 ]]; then tail -n 5 "$work/room.err" "$work/room.json" >&2; exit 1; fi
+jq -e '.result.state == "complete" and .result.errors == 0' "$work/room.json"
 if ! "${verbose_run[@]}" "${verbose[@]}" --output /artifacts/slow --function-seconds 2 --stall-function main \
     > "$work/verbose-slow.json" 2> /dev/null; then
     verbose_failed verbose-slow slow

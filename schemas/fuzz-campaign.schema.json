@@ -64,6 +64,32 @@
     "exec_count": { "type": "integer", "minimum": 0 },
     "crash_count": { "type": "integer", "minimum": 0 },
     "hang_count": { "type": "integer", "minimum": 0 },
+    "cores": { "type": "integer", "minimum": 0, "description": "How many engine processes the campaign had, one for each CPU core. 0 if the engine did not start." },
+    "cores_asked": { "type": "string", "description": "What --cores asked for: half, all or a number." },
+    "cores_usable": { "type": "integer", "minimum": 1, "description": "The CPU cores that the job could use, with the limits of its container." },
+    "duplicate_count": { "type": "integer", "minimum": 0, "description": "Saved crashes and hangs that only repeat another one. AFL++: they reach only code that the other one reaches. libFuzzer: they have the same crash key. They are not in crash_count and hang_count." },
+    "workers": {
+      "type": "array",
+      "description": "The engine processes. The first is the main one.",
+      "items": {
+        "type": "object",
+        "required": ["name", "job", "build", "exit_code", "signal", "seconds", "ended_early", "restart_count", "exec_count", "crash_count", "hang_count", "log"],
+        "properties": {
+          "name": { "type": "string", "minLength": 1, "description": "Also the name of its folder in raw/afl-out." },
+          "job": { "type": "string", "description": "What it does that the others do not." },
+          "build": { "enum": ["target", "plain", "cmplog"], "description": "Which build of the program it ran." },
+          "exit_code": { "type": ["integer", "null"], "description": "Null if it did not start." },
+          "signal": { "type": "string" },
+          "seconds": { "type": "number", "minimum": 0 },
+          "restart_count": { "type": "integer", "minimum": 0, "description": "How often it ended by itself and was started again." },
+          "ended_early": { "type": "boolean", "description": "It ended by itself while the campaign went on, or had to be killed at the end." },
+          "exec_count": { "type": "integer", "minimum": 0 },
+          "crash_count": { "type": "integer", "minimum": 0, "description": "What it saved itself, with those that others found too." },
+          "hang_count": { "type": "integer", "minimum": 0 },
+          "log": { "type": "string", "minLength": 1 }
+        }
+      }
+    },
     "runtime_error_count": { "type": ["integer", "null"], "minimum": 0, "description": "How many different errors the target reported without stopping the campaign. A repeated report counts once. Null if this is not known: the engine does not keep the output of the target, or its log could not be read." },
     "runtime_error_count_is_minimum": { "type": "boolean", "description": "True if the search of a very long log stopped early, so there can be more errors." },
     "runtime_errors": {
@@ -74,6 +100,7 @@
         "required": ["line", "tool", "crash_type", "kind", "crash_key"],
         "properties": {
           "line": { "type": "integer", "minimum": 1, "description": "The line of raw/libfuzzer.log. Of a log over 17 MiB, the line of raw/libfuzzer-read.log, which has what was read of it." },
+          "log": { "type": "string", "description": "The file in raw/ that has the line, if it is not raw/libfuzzer.log." },
           "tool": { "type": "string", "minLength": 1 },
           "crash_type": { "type": "string", "minLength": 1 },
           "kind": { "type": "string", "minLength": 1 },
