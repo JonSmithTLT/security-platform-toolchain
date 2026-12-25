@@ -55,6 +55,7 @@ OSV_RC=""
 OSV_VERSION=""
 PACKAGES=""
 NOT_COMPARED=0
+GO_MODS=()
 AFFECTED=""
 VULNS=""
 
@@ -242,6 +243,7 @@ if [[ -n "${TARGET}" && -n "${OSV_LOCKFILES//[[:space:],]/}" ]]; then
         else
             LOCK_ARGS+=(--lockfile "${PARSER:+${PARSER}:}${REAL}")
             LOCK_COUNT=$(( LOCK_COUNT + 1 ))
+            [[ "${PARSER}" != go.mod ]] || GO_MODS+=("${REAL}")
         fi
     done
 fi
@@ -306,12 +308,17 @@ fi
 # OSV Scanner counts the Go version that a go.mod names as a package. It leaves it
 # out of the comparison, and says nothing about that.
 go_versions() {
-    local file count=0
+    local file name named count=0
     while IFS= read -r file; do
-        if grep -qE '^[[:space:]]*(go|toolchain)[[:space:]]' -- "${file}" 2>/dev/null; then
+        named=0
+        for name in "${GO_MODS[@]}"; do
+            [[ "${file}" != "${name}" ]] || named=1
+        done
+        if [[ "${file}" == */go.mod || "${named}" == 1 ]] \
+            && grep -qE '^[[:space:]]*(go|toolchain)[[:space:]]' -- "${file}" 2>/dev/null; then
             count=$(( count + 1 ))
         fi
-    done < <(sed -nE 's/^Scanned (.*go\.mod) file and found [0-9]+ packages?$/\1/p' "${WORK}/osv.log")
+    done < <(sed -nE 's/^Scanned (.*) file and found [0-9]+ packages?$/\1/p' "${WORK}/osv.log")
     printf '%s' "${count}"
 }
 

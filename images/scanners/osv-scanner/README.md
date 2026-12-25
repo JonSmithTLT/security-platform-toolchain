@@ -126,8 +126,10 @@ The job report records:
 - `osv_scanner_exit_code` and `osv_scanner_version`;
 - `package_count`: packages compared with the database;
 - `not_compared_count`: packages found but not compared. They have no version or
-  no package manager that OSV Scanner knows, or are local. The Go version that a
-  `go.mod` names counts here too;
+  no package manager that OSV Scanner knows, or are local Go modules. The Go
+  version that a `go.mod` names counts here too. An npm package from a local
+  file isn't compared either, but OSV Scanner doesn't say so: it counts in
+  `package_count`, unless nothing else was found. On 20, both counts can be wrong;
 - `extra_lockfile_count` and `excluded`, when `OSV_LOCKFILES` or `OSV_EXCLUDE`
   is set;
 - `affected_package_count` and `vulnerability_count`. A vulnerability and its
@@ -151,8 +153,9 @@ gives two findings.
 - Only files that OSV Scanner recognises are read, mostly lockfiles. Other
   names are not scanned, even if they hold pinned versions. Name them in
   `OSV_LOCKFILES`.
-- An entry with a lowest version, such as `requests>=2.0`, is compared as that
-  version. One without a version is not compared. Pin them or scan a lockfile.
+- In a `requirements.txt`, `requests>=2.0` is compared as version 2.0. Entries
+  such as `requests`, `requests<3` and `requests>2.0` are not compared, and the
+  last one isn't counted. Pin them or scan a lockfile.
 - With `--offline`, OSV Scanner does not use deps.dev, so it cannot resolve
   manifests to their transitive dependencies. Scan lockfiles.
 - For C and C++, only `conan.lock` is read. `conanfile.txt` is ignored.

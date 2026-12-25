@@ -335,7 +335,7 @@ def lockfile_scan(folder):
     vulnerabilities(findings, f"{many(job['package_count'], 'package')} checked", checked=True)
     if left := job.get("not_compared_count"):
         fact("Note", f"{many(left, 'more package was', 'more packages were')} found but not compared: without a version, "
-                     "without a package manager that the database knows, local, or Go itself.")
+                     "without a package manager that the database knows, a local module, or Go itself.")
     if unknown:
         fact("Note", f"{many(unknown, 'vulnerability has no score, and counts', 'vulnerabilities have no score, and count')} as medium.")
     return folder

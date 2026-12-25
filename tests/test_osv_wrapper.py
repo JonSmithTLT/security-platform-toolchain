@@ -243,6 +243,7 @@ NPM_MISSING = ("could not load db for npm ecosystem: unable to fetch OSV databas
     ({"FAKE_PACKAGES": "none"}, "did not report how many packages"),
     ({"FAKE_PACKAGES": "0"}, "no packages to check"),
     ({"FAKE_FILTERED": "1", "FAKE_NOT_LOADED": "1"}, "can be compared with the database (1 found)"),
+    ({"FAKE_FILTERED": "3"}, "can be compared with the database (1 found)"),
     ({"FAKE_FILTERED": "1"}, "can be compared with the database (1 found)"),
     ({"FAKE_PACKAGES": "3", "FAKE_NOT_LOADED": "1"}, "can be compared with the database (3 found)"),
 ])
@@ -314,10 +315,13 @@ def test_the_go_version_of_a_go_mod_is_not_a_checked_package(scan):
     (scan.target / "go.mod").write_text("module x\n\ngo 1.22\n", encoding="utf-8")
     (scan.target / "old").mkdir()
     (scan.target / "old/go.mod").write_text("module y\n", encoding="utf-8")
-    log = "".join(f"Scanned {scan.target.resolve()}/{name} file and found 2 packages\\n" for name in ("go.mod", "old/go.mod"))
-    proc, job, _ = scan(FAKE_STDERR=log)
+    (scan.target / "app.mod").write_text("module z\n\ntoolchain go1.22.1\n", encoding="utf-8")
+    (scan.target / "cargo.mod").write_text("go 1.22\n", encoding="utf-8")
+    log = "".join(f"Scanned {scan.target.resolve()}/{name} file and found 2 packages\\n"
+                  for name in ("go.mod", "old/go.mod", "app.mod", "cargo.mod"))
+    proc, job, _ = scan(FAKE_STDERR=log, OSV_LOCKFILES="go.mod:app.mod,requirements.txt:cargo.mod")
     assert proc.returncode == 0
-    smoke.expect(job, package_count=4, not_compared_count=1)
+    smoke.expect(job, package_count=7, not_compared_count=2)
 
 
 def test_relative_paths_are_read_from_the_working_folder(scan, tmp_path):
