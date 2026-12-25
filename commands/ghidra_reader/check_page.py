@@ -61,6 +61,8 @@ def why(entry: dict) -> str:
         return f"the export of it failed: {entry['error']}"
     reasons = [name for name in entry["reasons"] if name not in trust.NOTES] or entry["reasons"]
     text = "; ".join({**trust.REASONS, **trust.WHOLE}.get(name, name) for name in reasons)
+    if entry.get("holds"):
+        text += f": {', '.join(entry['holds'][:5])}{' and others' if len(entry['holds']) > 5 else ''}"
     if entry.get("missing_bytes"):
         text += f" ({entry['missing_bytes']:,} bytes from {entry['missing_from']} on"
         text += f", after the call of {entry['after_call_of']})" if entry.get("after_call_of") else ")"
@@ -71,6 +73,7 @@ def why(entry: dict) -> str:
 
 def line(text: str = "", indent: int = 4, *roles) -> None:
     room = max(width() - indent - 2, 20)
+    text = cut(text, 4000)  # Without control codes, because names come from the program.
     for part in textwrap.wrap(text, room, break_long_words=False, break_on_hyphens=False) or [""]:
         out(" " * indent + (paint(part, *roles) if roles else part))
 
@@ -92,7 +95,7 @@ def page(report: dict) -> None:
     role, words = BANDS[report["verdict"]]
     code = report["code"]
     good = code and code["by_grade"]["good"]["percent_of_code"]
-    band(role, words, f"{good:g}% of the code has usable C" if good is not None else "")
+    band(role, words, f"{good:g}% of the code has C without a known problem" if good is not None and good < 100 else "")
     for item in report["findings"]:
         level = "bad" if item["level"] in ("damaged", "gaps") else "warn"
         note(level, item["text"])
@@ -140,10 +143,10 @@ def functions(code: dict) -> None:
     bad = code["largest_with_problems"]
     if not bad:
         return
-    total = sum(count["functions"] for grade, count in code["by_grade"].items() if grade != "good")
-    head("Functions whose C you can't rely on", "the ones that lost the most code first")
+    total = code["with_problems"]
+    head("Functions with a known problem", "the ones that lost the most code first")
     for entry in bad[:SHOWN]:
-        role = GRADES[entry["grade"]][0]
+        role = "warn" if entry["grade"] == trust.GOOD else GRADES[entry["grade"]][0]
         address = entry["id"].split(":", 1)[1]
         out(f"  {paint(sign(role), role)} {paint(cut(entry['name'], max(width() - 40, 12)), 'bold')}  "
             f"{paint(f'{address}, ' + size(entry['bytes']), 'dim')}")

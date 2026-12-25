@@ -14,6 +14,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import struct
 from bisect import bisect_right
 from collections import Counter, defaultdict
 from contextlib import suppress
@@ -40,7 +41,7 @@ FILLING = re.compile(rb"(?:[\x66\x2e]*(?:\x90|\x0f\x1f(?:[\x00\x03]|[\x40\x43].|
                      re.DOTALL)
 # Names that Ghidra makes up when it knows none.
 MADE_UP = re.compile(r"(?:FUN|SUB|LAB|DAT|thunk_FUN|caseD)_[0-9a-fA-F]+")
-CONTAINERS = re.compile(r"(?:\s*\*(?:\d+)?|\[\d+\])+$")
+PART = re.compile(r"(?:records|derived)/[a-z_]+-[0-9]+\.jsonl")
 
 EMPTY, FILLED, NOT_APPLICABLE, NOT_KNOWN, FAILED_FIELD, NOT_EXPORTED = STATES = (
     "empty", "filled", "does_not_apply", "null_without_reason", "failed", "not_exported")
@@ -70,6 +71,19 @@ class CheckError(RuntimeError):
     def __init__(self, code: str, message: str):
         super().__init__(message)
         self.code, self.message = code, message
+
+
+def plain_type(path: str) -> str:
+    """The path of a type without the pointers and arrays around it."""
+    while True:
+        short = path.rstrip()
+        digits = short.rstrip("0123456789")
+        if short.endswith("]") and (inner := short[:-1].rstrip("0123456789")).endswith("["):
+            path = inner[:-1]
+        elif digits.endswith("*"):
+            path = digits.rstrip("*")
+        else:
+            return short
 
 
 def number(address) -> int | None:
@@ -109,9 +123,9 @@ class Ranges:
         """The parts of [start, end) that are in no stretch."""
         self.merge()
         left, at = [], max(0, bisect_right(self.starts, start) - 1)
-        for low, high in self.items[at:]:
-            if low >= end:
-                break
+        while at < len(self.items) and self.items[at][0] < end:
+            low, high = self.items[at]
+            at += 1
             if low > start:
                 left.append((start, low))
             start = max(start, high)
@@ -135,6 +149,23 @@ class Listed:
         return {"count": self.count, "first": self.items}
 
 
+def _readable(data: dict) -> bool:
+    """Whether the lists have the form that the rest of this check relies on."""
+    program = {} if data.get("program") is None else data["program"]
+    if not all(isinstance(data.get(name, []), list) for name in ("parts", "derived")):
+        return False
+    parts = [*data.get("parts", ()), *data.get("derived", ())]
+    counts = data.get("counts") if "state" in data else {}
+    return (isinstance(data.get("kinds"), list) and set(map(str, data["kinds"])) <= set(KINDS) and isinstance(program, dict)
+            and all(isinstance(part, dict) and isinstance(part.get("path"), str) and type(part.get("bytes")) is int
+                    and type(part.get("records")) is int and "sha256" in part and "kind" in part for part in parts)
+            and all(isinstance(block, dict) and isinstance(block.get("start"), str) and isinstance(block.get("end"), str)
+                    and (number(block["start"]) is None) == (number(block["end"]) is None)
+                    and {"name", "initialized", "execute", "write"} <= block.keys() for block in program.get("memory_blocks") or ())
+            and isinstance(counts, dict) and all(isinstance(counts.get(kind), dict) and {"total", "complete", *FAILED} <= counts[kind].keys()
+                                                 for kind in (counts or ())))
+
+
 def read_state(folder: Path) -> tuple[dict, bool]:
     """The manifest, or the last checkpoint of an export that is not finished."""
     for name, finished in (("manifest.json", True), ("checkpoint.json", False)):
@@ -146,6 +177,8 @@ def read_state(folder: Path) -> tuple[dict, bool]:
             raise CheckError("EXPORT_INVALID", f"{name} cannot be read") from None
         if not isinstance(data, dict) or EXPORT not in (data.get("format"), data.get("export_format")):
             raise CheckError("EXPORT_INVALID", f"{name} is not of an export that this check knows ({EXPORT})")
+        if not _readable(data):
+            raise CheckError("EXPORT_INVALID", f"{name} lacks what every export has")
         return data, finished
     raise CheckError("EXPORT_UNKNOWN", "there is no export in this folder: it has no manifest.json and no checkpoint.json")
 
@@ -172,7 +205,7 @@ class Check:
         self.external = 0
         self.bodies, self.data = Ranges(), Ranges()
         # The stretches of code of all functions, and the places where the compiler moved a part of a function to.
-        self.spans: list[tuple[int, int, str]] = []
+        self.spans: list[tuple[int, int, int]] = []
         self.moved: set[int] = set()
         self.memory: dict[str, list] = defaultdict(list)
         self.calls, self.called = set(), set()
@@ -187,6 +220,11 @@ class Check:
         self.after_calls: dict[int, tuple] = {}
         self.call_targets: set | None = None
         self.untyped = Listed()
+        self.pieces: list | None = None
+        self.piece_starts: list[int] = []
+        self.whole: dict[int, bool] = {}
+        self.absent: list[dict] = []
+        self.short = 0
         self.globals = 0
 
     # ---- One pass ------------------------------------------------------------------------------
@@ -207,8 +245,12 @@ class Check:
     def lines(self, part: dict):
         """The lines of a part up to the size that the export says, whatever else is there."""
         checksum, size, count = hashlib.sha256(), 0, 0
+        path = self.folder / part["path"]
+        if not PART.fullmatch(part["path"]) or path.is_symlink() or path.exists() and not path.is_file():
+            self.damage.add({"what": "part_unreadable", "where": part["path"]})
+            return
         try:
-            with (self.folder / part["path"]).open("rb") as stream:
+            with path.open("rb") as stream:
                 while (not size or size < part["bytes"] or self.finished) and (line := stream.readline(MAX_LINE)):
                     size += len(line)
                     count += 1
@@ -359,7 +401,13 @@ class Check:
         for variable in (*record["parameters"], *record["locals"]):
             self.want(variable["type"])
         self.want(record["return_type"])
-        if judged is None or at is None:
+        if judged is not None and at is None:
+            # In a space of its own, such as an overlay. The tables of the program don't tell such places apart.
+            self.outside_functions.append({"id": record["id"], "name": record["name"], "grade": judged.grade,
+                                           "bytes": record.get("body_size") or 0, "reasons": list(judged.reasons),
+                                           "elsewhere": True, **({"lost": judged.lost} if judged.lost else {})})
+            return
+        if judged is None:
             self.external += 1
             if at is not None:
                 self.functions[at] = {"grade": None, "name": record["name"], "id": record["id"], "bytes": 0}
@@ -369,7 +417,7 @@ class Check:
             start, end = number(span["start"]), number(span["end"])
             if start is not None and end is not None:
                 self.bodies.add(start, end + 1)
-                self.spans.append((start, end, record["name"]))
+                self.spans.append((start, end, at))
                 size += end + 1 - start
         sites = {call["call_site"]: (call["name"], number(call["target"])) for call in record["callees"]}
         for line in record["disassembly"]:
@@ -395,19 +443,28 @@ class Check:
 
     def want(self, reference) -> None:
         if reference:
-            self.wanted_types[CONTAINERS.sub("", reference["path"])] += 1
+            self.wanted_types[plain_type(reference["path"])] += 1
 
     # ---- What all records say together ---------------------------------------------------------
 
     def bytes_at(self, start: int, end: int) -> bytes:
-        for pieces in self.memory.values():
-            for at, data in pieces:
-                if at <= start < at + len(data):
-                    found = data[start - at:end - at]
-                    return found if len(found) == end - start or not found else found + self.bytes_at(start + len(found), end)
-        return b""
+        """The bytes from start on, as far as the export has them without a hole."""
+        if self.pieces is None:
+            self.pieces = sorted((piece for pieces in self.memory.values() for piece in pieces), key=lambda piece: piece[0])
+            self.piece_starts = [at for at, _ in self.pieces]
+        found, at = [], bisect_right(self.piece_starts, start) - 1
+        while 0 <= at < len(self.pieces) and start < end:
+            begin, data = self.pieces[at]
+            if not begin <= start < begin + len(data):
+                break
+            found.append(data[start - begin:end - begin])
+            start, at = start + len(found[-1]), at + 1
+        return b"".join(found)
 
     def only_filling(self, start: int, end: int) -> bool:
+        # A look at the first bytes is enough for almost all code.
+        if end - start > 64 and not FILLING.match(self.bytes_at(start, start + 64)):
+            return False
         data = self.bytes_at(start, end)
         return len(data) == end - start and FILLING.fullmatch(data) is not None
 
@@ -427,15 +484,15 @@ class Check:
         found, sources = {}, []
         pieces = sorted(self.memory.get(".eh_frame", ()))
         if pieces:
-            data = b"".join(piece for _, piece in pieces)
+            data = self.bytes_at(pieces[0][0], pieces[-1][0] + len(pieces[-1][1]))
             table, unread = eh_frame.functions(data, pieces[0][0], little=self.little, wide=self.wide)
             if table:
                 sources.append("eh_frame")
                 found.update({start: (length, "eh_frame") for start, length, _ in table if not self.stub(start)})
                 self.moved = {start for start, _, framed in table if framed}
-            if unread:
-                self.reported["eh_frame_unread"] = unread
-        if self.symbols is not None:
+            hole = len(data) < sum(len(piece) for _, piece in pieces)
+            self.reported["eh_frame_unread"] = unread + hole
+        if self.symbols is not None and self.symbols.functions:
             sources.append("symbol_table")
             for symbol in self.symbols.functions:
                 if not self.stub(symbol.address):
@@ -443,7 +500,8 @@ class Check:
         return found, sources
 
     def compare_code(self) -> dict:
-        extents, sources = self.extents()
+        self.listed, sources = self.extents()
+        extents = self.listed
         absent, parts, unclear, swallowed, inside, cut = Listed(), Listed(), Listed(), Listed(), 0, []
         self.spans.sort()
         lost_bytes = unfound = 0
@@ -462,11 +520,19 @@ class Check:
                 continue
             if entry is not None and entry["grade"] is None:
                 continue
+            if entry is None and not self.finished:
+                # It can be one of those that are not written yet.
+                continue
             if entry is None and not missing:
                 # The compiler lists a part that it moved away like a function. Then Ghidra is right to have it as part of one.
                 if source == "symbol_table" and not self.part_name(start) or self.begins_here(start, length):
-                    swallowed.add({"address": f"{start:08x}", "bytes": length, "inside": self.owner(start),
+                    owner = self.owner(start)
+                    swallowed.add({"address": f"{start:08x}", "bytes": length, "inside": owner and owner["name"],
                                    **({"name": self.symbols.name(start)} if self.symbols and self.symbols.name(start) else {})})
+                    if owner:
+                        owner.setdefault("holds", []).append(f"{start:08x}")
+                        if "holds_another" not in owner["reasons"]:
+                            owner["reasons"].append("holds_another")
                 else:
                     inside += 1
             elif entry is None and self.bodies.holds(start) and missing < trust.MOST * length:
@@ -478,14 +544,20 @@ class Check:
             elif entry is None:
                 lost_bytes += missing
                 unfound += missing
-                absent.add({"address": f"{start:08x}", "bytes": length, "missing_bytes": missing, "from": source,
-                            **({"name": self.symbols.name(start)} if self.symbols and self.symbols.name(start) else {})})
+                item = {"address": f"{start:08x}", "bytes": length, "missing_bytes": missing, "from": source,
+                        **({"name": self.symbols.name(start)} if self.symbols and self.symbols.name(start) else {})}
+                absent.add(item)
+                self.absent.append(item)
             elif missing > max(CUT_BYTES, CUT_SHARE * length):
                 lost_bytes += missing
                 self.cut(entry, start, length, gaps, missing, source)
                 cut.append(entry["id"])
+            elif missing:
+                self.short += 1
         return {"sources": sources, "functions_listed": len(extents), "no_record": absent.report(), "no_record_bytes": unfound,
-                "swallowed": swallowed.report(), "part_of_another": inside, "parts_cut": parts.report(), "unclear": unclear.report(), "cut_short": len(cut), "missing_bytes": lost_bytes}
+                "swallowed": swallowed.report(), "part_of_another": inside, "parts_cut": parts.report(), "unclear": unclear.report(), "cut_short": len(cut),
+                # So few bytes that the function is not called cut.
+                "slightly_short": self.short, "entries_unread": self.reported["eh_frame_unread"], "missing_bytes": lost_bytes}
 
     def part_name(self, address: int) -> bool:
         return bool(re.search(r"\.(?:cold|part)\b", (self.symbols and self.symbols.name(address)) or ""))
@@ -496,10 +568,10 @@ class Check:
             return False
         return self.wanted(address) or address % 16 == 0 and length >= 16
 
-    def owner(self, address: int) -> str | None:
+    def owner(self, address: int) -> dict | None:
         """The function that has this address in its body."""
-        at = bisect_right(self.spans, (address, 1 << 65, "")) - 1
-        return self.spans[at][2] if at >= 0 and self.spans[at][1] >= address else None
+        at = bisect_right(self.spans, (address, 1 << 65, 0)) - 1
+        return self.functions[self.spans[at][2]] if at >= 0 and self.spans[at][1] >= address else None
 
     def wanted(self, address: int) -> bool:
         """Whether something calls this address, so that it is a function and not a part of one."""
@@ -509,8 +581,20 @@ class Check:
 
     def never_runs(self, start: int) -> bool:
         """Whether this code stands after a call of a function that really never returns. Compilers don't always know that."""
-        called = self.functions.get(self.after_calls.get(start, (None, None))[1])
-        return bool(called and called.get("never_returns") and called.get("returns") is False)
+        target = self.after_calls.get(start, (None, None))[1]
+        called = self.functions.get(target)
+        # C that is cut has no way back either. So this counts only where nothing of the called function is missing.
+        return bool(called and called.get("never_returns") and called.get("returns") is False and called["grade"] == trust.GOOD
+                    and self.is_whole(target))
+
+    def is_whole(self, start: int) -> bool:
+        """Whether Ghidra has all code of this function, as far as the tables of the program show it."""
+        if start not in self.whole:
+            self.whole[start] = True  # For functions that call each other.
+            length = self.listed.get(start, (0, ""))[0]
+            self.whole[start] = all(self.only_filling(*gap) or self.never_runs(gap[0])
+                                    for gap in self.bodies.outside(start, start + length))
+        return self.whole[start]
 
     def cut(self, entry: dict, start: int, length: int, gaps: list, missing: int, source: str) -> None:
         """This function goes on after the place where Ghidra ended it."""
@@ -526,7 +610,7 @@ class Check:
         elif target in self.functions and self.functions[target].get("never_returns"):
             reason, entry["after_call_of"] = "cut_after_call", name
         entry["reasons"].insert(0, reason)
-        if entry["grade"] != trust.NONE:
+        if entry["grade"] != trust.NONE and reason != "listing_cut":
             share = max(unseen / length, entry.get("lost", 0))
             entry["grade"] = trust.UNUSABLE if share >= trust.MOST or entry["grade"] == trust.UNUSABLE else trust.PARTIAL
 
@@ -601,6 +685,8 @@ class Check:
     def compare_references(self) -> dict:
         kinds = self.state["kinds"]
         broken = {}
+        if not self.finished:
+            return broken  # The other end of a reference can be one that is not written yet.
 
         def count(name, items):
             listed = Listed()
@@ -655,7 +741,12 @@ class Check:
     def report(self) -> dict:
         self.symbols = None
         if self.program is not None:
-            self.symbols = elf_symbols.read(self.program, self.state)
+            try:
+                self.symbols = elf_symbols.read(self.program, self.state)
+            except elf_symbols.NotThisProgram as exc:
+                raise CheckError("PROGRAM_DIFFERS", str(exc)) from None
+            except (OSError, ValueError, IndexError, OverflowError, KeyError, TypeError, struct.error):
+                raise CheckError("PROGRAM_UNREADABLE", "the file given with --program cannot be read as a program") from None
         self.read()
         self.compare_counts()
         kinds = self.state["kinds"]
@@ -668,18 +759,21 @@ class Check:
             size[entry["grade"]] += entry.get("full_bytes", entry["bytes"])
         absent = listed["no_record"]["count"] if listed else 0
         unfound = listed["no_record_bytes"] if listed else 0
-        whole = sum(size.values()) + unfound
-        bad = sorted((entry for entry in functions if entry["grade"] != trust.GOOD), key=lambda entry: (-unknown(entry), entry["id"]))
+        unsized = sum(entry["grade"] in FAILED and not entry["bytes"] for entry in functions)
+        # Without the size of all of them, a share would look better than it is.
+        whole = 0 if unsized else sum(size.values()) + unfound
+        bad = sorted((entry for entry in functions if self.doubtful(entry)), key=lambda entry: (-unknown(entry), entry["id"]))
         largest = sorted(functions, key=lambda entry: (-entry.get("full_bytes", entry["bytes"]), entry["id"]))[:20]
         code = {
-            "functions": len(functions), "of_other_libraries": self.external,
+            "functions": len(functions), "of_unknown_size": unsized, "of_other_libraries": self.external,
             "by_grade": {grade: {"functions": count[grade], "bytes": size[grade],
                                  "percent_of_code": percent(size[grade], whole)} for grade in GRADES},
             "not_found": {"functions": absent, "bytes": unfound, "percent_of_code": percent(unfound, whole)},
             "reasons": dict(sorted(Counter(reason for entry in bad for reason in entry["reasons"]).items())),
+            "with_problems": len(bad),
             "largest_with_problems": [self.shown(entry) for entry in bad[:NAMED]],
             "largest_functions": [self.shown(entry) for entry in largest],
-            "found_by_table": listed, "loose": self.loose_code(),
+            "found_by_table": listed, "loose": self.loose_code() if self.finished else None,
             "without_a_name": sum(bool(entry.get("made_up")) for entry in functions),
         } if has_code else None
         report = {
@@ -687,6 +781,7 @@ class Check:
             "folder": str(self.folder),
             "program": {key: (self.state.get("program") or {}).get(key) for key in ("file_name", "sha256", "language", "format")},
             "finished": self.finished,
+            "not_written": self.reported["not_written"],
             "records": {kind: {status: self.records[kind][status] for status in ("complete", *FAILED)} for kind in kinds},
             "not_exported_kinds": [kind for kind in KINDS if kind not in kinds],
             "code": code,
@@ -696,7 +791,9 @@ class Check:
             "fields": self.field_report(),
             "analysis": self.analysis(),
         }
+        report["_listing"] = functions
         report["findings"] = findings(report, absent)
+        report.pop("_listing", None)
         report["cannot_know"] = self.cannot_know(listed)
         worst = min((LEVELS.index(item["level"]) for item in report["findings"]), default=len(LEVELS) - 1)
         report["verdict"] = LEVELS[worst]
@@ -727,11 +824,15 @@ class Check:
                           "arguments": None})
         return steps
 
+    @staticmethod
+    def doubtful(entry: dict) -> bool:
+        return entry["grade"] != trust.GOOD or not {"listing_cut", "holds_another"}.isdisjoint(entry["reasons"])
+
     def shown(self, entry: dict) -> dict:
         size = entry.get("full_bytes", entry["bytes"])
         found = {"id": entry["id"], "name": entry["name"], "grade": entry["grade"], "bytes": size or None,
                  "reasons": entry["reasons"]}
-        for key in ("missing_bytes", "missing_from", "after_call_of", "lost", "stage", "limit_seconds", "error"):
+        for key in ("missing_bytes", "missing_from", "after_call_of", "holds", "lost", "stage", "limit_seconds", "error"):
             if key in entry:
                 found[key] = entry[key]
         return found
@@ -767,13 +868,18 @@ class Check:
         if listed is not None and not listed["sources"]:
             unknown.append("Whether Ghidra missed functions: this export has no table of functions to compare with (.eh_frame), "
                            "and no program was given.")
-        elif listed is not None and "symbol_table" not in listed["sources"]:
+        elif listed is not None and not (self.symbols and self.symbols.whole):
             unknown.append("Whether Ghidra missed functions that the program's own table (.eh_frame) leaves out, such as hand-written "
                            "assembly.")
         if self.symbols is None and "global" in self.state["kinds"]:
             unknown.append("Whether globals are missing that no code uses. If the program still has its symbols, --program compares them too.")
+        if listed is not None and listed["entries_unread"]:
+            unknown.append(f"The whole table of functions (.eh_frame): {listed['entries_unread']:,} of its entries, or all after a damaged "
+                           "one, could not be read. Functions there were not compared.")
+        if elsewhere := sum("elsewhere" in entry for entry in self.outside_functions):
+            unknown.append(f"Whether {elsewhere:,} functions in address spaces of their own, such as overlays, are whole.")
         if self.symbols is not None and not self.symbols.functions and not self.symbols.objects:
-            unknown.append("The names and sizes that the source had: the program has no symbol table.")
+            unknown.append("The names and sizes that the source had: the program has no symbol table that this check can use.")
         if "data_type" in self.state["kinds"] and not any(path.startswith("/DWARF/") for path in self.types):
             unknown.append("The structs of the source: the program has no debug data that Ghidra read, so types are Ghidra's guesses.")
         unknown.append("Whether C without a warning is right. Decompiled C is Ghidra's reading of the instructions.")
@@ -783,6 +889,8 @@ class Check:
 def unknown(entry: dict) -> float:
     """How many bytes of this function its C says nothing about, to put the worst first."""
     size = entry.get("full_bytes", entry["bytes"])
+    if entry["grade"] == trust.GOOD:
+        return 0
     if entry["grade"] != trust.PARTIAL:
         return size
     return max(entry.get("missing_bytes", 0) if "listing_cut" not in entry["reasons"] else 0, entry.get("lost", 0) * size)
@@ -793,7 +901,7 @@ def percent(part: int, whole: int) -> float | None:
     return None if not whole else 100.0 if part == whole else int(1000 * part / whole) / 10
 
 
-COMPLAINTS = re.compile(r"^\s*ERROR\s+(?!.*DWARF)(.*?)\s*(?:\((\w+)\))?\s*$")
+COMPLAINT = re.compile(r"\((\w+)\)$")
 
 
 def complaints(log: Path) -> list[dict]:
@@ -802,8 +910,10 @@ def complaints(log: Path) -> list[dict]:
     try:
         with log.open(encoding="utf-8", errors="replace") as stream:
             for line in stream:
-                if match := COMPLAINTS.match(line[:2000]):
-                    count[match[2] or "Ghidra"] += 1
+                line = line[:2000].strip()
+                if line.startswith("ERROR ") and "DWARF" not in line:
+                    found = COMPLAINT.search(line[-200:])
+                    count[found[1] if found else "Ghidra"] += 1
     except OSError:
         return []
     return [{"part": part, "errors": errors} for part, errors in count.most_common(10)]
@@ -838,7 +948,9 @@ def findings(report: dict, absent: int) -> list[dict]:
     damage = report["damage"]["count"]
     add("damaged", "damage", damage, f"{many(damage, 'place')} where the files differ from what the export wrote.")
     if not report["finished"]:
-        add("unfinished", "unfinished", 1, "The export is not finished. Run it again with --resume.")
+        add("unfinished", "unfinished", 1, "The export is not finished"
+            + (f": {many(report['not_written'], 'item')} {'is' if report['not_written'] == 1 else 'are'} not written yet" if report["not_written"] else "")
+            + ". Run it again with --resume.")
     code = report["code"]
     if code:
         grades = code["by_grade"]
@@ -850,14 +962,25 @@ def findings(report: dict, absent: int) -> list[dict]:
         add("gaps", "functions_without_record", absent,
             f"{many(absent, 'function')} in the program's own table that Ghidra did not find.")
         count = code["found_by_table"]["swallowed"]["count"]
-        add("doubts", "functions_swallowed", count, f"{many(count, 'function')} that Ghidra has only as a part of another one, so "
+        add("gaps", "functions_swallowed", count, f"{many(count, 'function')} that Ghidra has only as a part of another one, so "
             f"{'it has' if count == 1 else 'they have'} no record of {'its' if count == 1 else 'their'} own.")
         count = grades["partial"]["functions"]
         add("doubts", "functions_partial", count, f"{many(count, 'function')} with C that leaves something out.")
+        count = sum("listing_cut" in entry["reasons"] for entry in report.pop("_listing"))
+        add("doubts", "listings_cut", count, f"{many(count, 'function')} whose C is whole, but whose instructions, calls and strings stop early.")
+        count = code["found_by_table"]["slightly_short"]
+        add("doubts", "functions_slightly_short", count, f"{many(count, 'function')} that Ghidra ends a few bytes too early, too few to call their C cut. "
+            "Often it is what runs after an exception.")
+        count = code["found_by_table"]["unclear"]["count"]
+        add("doubts", "functions_unclear", count, f"{many(count, 'entry', 'entries')} of the program's own table without a record. They can be "
+            "functions that Ghidra did not find, or parts of the functions that failed.")
+        count = code["found_by_table"]["entries_unread"]
+        add("doubts", "table_unread", count, f"{many(count, 'entry', 'entries')} of the program's own table of functions could not be read, so "
+            "functions can be missing without a word here.")
         count = code["found_by_table"]["parts_cut"]["count"]
         add("doubts", "parts_cut", count, f"{many(count, 'part')} of functions, moved away by the compiler, that end too early.")
-        loose = code["loose"]["in_no_function"]
-        if loose > 0.01 * max(1, code["loose"]["code_bytes"]):
+        loose = code["loose"]["in_no_function"] if code["loose"] else 0
+        if loose and loose > 0.01 * code["loose"]["code_bytes"]:
             add("doubts", "loose_code", loose, f"{loose:,} bytes in the code sections belong to no function.")
     for kind, count in report["records"].items():
         lost = count["timed_out"] + count["error"]
@@ -894,13 +1017,16 @@ def headline(report: dict) -> str:
     usable = ""
     if code and code["functions"]:
         good = code["by_grade"]["good"]
-        usable = (f"{good['functions']:,} of {code['functions']:,} functions have C without a known problem"
-                  + (f", which is {good['percent_of_code']:g}% of the code" if good["percent_of_code"] is not None else "") + ".")
+        # Never "100%" here. Whoever reads only this line would take the whole export for right.
+        share = good["percent_of_code"]
+        written = "" if report["finished"] else " written so far"
+        usable = (f"{good['functions']:,} of {code['functions']:,} functions{written} have C without a known problem"
+                  + (f", which is {share:g}% of the code" if share is not None and share < 100 else "") + ".")
     start = {
         "damaged": "This export is damaged. Don't rely on it.",
         "unfinished": "This export is not finished.",
         "gaps": "This export has gaps.",
-        "doubts": "Every item has a record, but some can't be trusted in full.",
+        "doubts": "Nothing is plainly missing, but some of it can't be trusted in full.",
         "nothing_found": "No gap found in what this check can see.",
     }[report["verdict"]]
     return f"{start} {usable}".strip()
@@ -910,12 +1036,13 @@ def check(folder: Path, program: Path | None = None) -> dict:
     return Check(folder, program).report()
 
 
-def for_search(folder: Path) -> tuple[dict, dict[str, dict]]:
-    """What a search needs: the summary of the check, and each function whose C can't be trusted in full, by its id."""
+def for_search(folder: Path) -> tuple[dict, dict[str, dict], list[dict]]:
+    """What a search needs: the summary of the check, each function that can't be trusted in full by its id, and the
+    functions that Ghidra did not find."""
     checked = Check(folder)
     report = checked.report()
     summary = {key: report[key] for key in ("verdict", "headline")}
     summary["findings"] = [item["text"] for item in report["findings"]]
-    return summary, {entry["id"]: {key: entry[key] for key in ("grade", "reasons", "lost", "missing_bytes", "missing_from", "after_call_of")
+    return summary, {entry["id"]: {key: entry[key] for key in ("grade", "reasons", "lost", "missing_bytes", "missing_from", "after_call_of", "holds")
                                   if key in entry}
-                     for entry in checked.all_functions() if entry["grade"] not in (trust.GOOD, *FAILED)}
+                     for entry in checked.all_functions() if checked.doubtful(entry) and entry["grade"] not in FAILED}, checked.absent

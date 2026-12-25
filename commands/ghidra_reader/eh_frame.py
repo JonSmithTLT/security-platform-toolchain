@@ -10,13 +10,14 @@ SIZES = {0x00: None, 0x02: 2, 0x03: 4, 0x04: 8, 0x0A: 2, 0x0B: 4, 0x0C: 8}
 
 def _leb(data: bytes, at: int) -> tuple[int, int]:
     value = shift = 0
-    while True:
+    while shift < 70:
         byte = data[at]
         at += 1
         value |= (byte & 0x7F) << shift
         shift += 7
         if not byte & 0x80:
             return value, at
+    raise ValueError("too long for a number")
 
 
 def functions(data: bytes, address: int, *, little: bool = True, wide: bool = True) -> tuple[list[tuple[int, int, bool]], int]:
@@ -49,7 +50,7 @@ def functions(data: bytes, address: int, *, little: bool = True, wide: bool = Tr
             size = 8 if wide_entry else 4
             parent = number(start, size)
             if parent == 0:
-                encodings[at] = _encoding(data, start + size, pointer)
+                encodings[at] = _encoding(data[:min(end, start + 4096)], start + size, pointer)
                 with_data[at] = data[start + size + 1:start + size + 2] == b"z"
             else:
                 encoding = encodings.get(start - parent, -1)
@@ -72,7 +73,7 @@ def functions(data: bytes, address: int, *, little: bool = True, wide: bool = Tr
                     framed = rules < end and not (data[rules] & 0xC0 == 0x40 or data[rules] in (0, 1, 2, 3, 4))
                     if count:
                         found.append((first & (2 ** (8 * pointer) - 1), count, framed))
-        except IndexError:
+        except (IndexError, ValueError):
             unread += 1
         at = end
     return found, unread

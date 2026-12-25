@@ -82,10 +82,13 @@ list, so narrow the search.
 
 A function whose C is blank, cut or missing has `trust`, in the search and in the
 evidence. It says why the C can't be relied on, what of the record is `still_usable`,
-such as the instructions, and what to do to `try_again`. Without `trust`, nothing
-speaks against the C. [What the grades mean](ghidra-verbose-export.md#see-what-an-export-really-contains).
-A program that an older version indexed gets the full check when it is imported again.
-Until then its functions are judged one by one, and `check` is missing.
+such as the instructions, and what to do to `try_again`. Without `trust`, the check
+found nothing against the C, but it can still be wrong.
+[What the grades mean](ghidra-verbose-export.md#see-what-an-export-really-contains).
+A search for an address where the program has a function that Ghidra did not find says so
+in `not_found_by_ghidra`. A program that an older version indexed gets the full check when
+it is imported again. Until then each function is judged alone, so one that ends too early
+is not noticed, and its evidence says that in `not_checked`.
 
 Decompiled code is Ghidra's reading of the binary, and a name can be a person's
 guess. Cite the program, its revision and the address, or the repository, its

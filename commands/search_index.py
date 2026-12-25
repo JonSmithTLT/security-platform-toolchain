@@ -441,16 +441,41 @@ def _add(db, program, record, line, digest, file=None):
                 db.execute("INSERT INTO span VALUES (?, ?, ?)", (number, first, last))
 
 
+NOT_CHECKED = {"verdict": "not_checked", "headline": "This export was not checked as a whole. Each answer judges only its own record, "
+                                                     "so a function that ends too early has no warning.", "findings": []}
+
+
 def _doubts(db, program, folder, details):
     """Keep what the check of the whole export says: its summary, and the functions whose C can't be trusted."""
     db.execute("DELETE FROM doubt WHERE program = ?", (program,))
     try:
-        details["check"], found = export_check.for_search(Path(folder))
+        details["check"], found, absent = export_check.for_search(Path(folder))
     except Exception:
         # The records are right, so the search is of use without it. Each answer still judges its own record.
-        details["check"] = None
+        details["check"] = dict(NOT_CHECKED)
         return
     db.executemany("INSERT INTO doubt VALUES (?, ?, ?)", ((program, key, json.dumps(row)) for key, row in found.items()))
+    db.executemany("INSERT INTO doubt VALUES (?, ?, ?)", (
+        (program, f"absent:{row['address'].zfill(16)}", json.dumps(row)) for row in absent))
+
+
+def _absent(db, terms, collection):
+    """The functions around an address that somebody looks for, of which Ghidra found nothing."""
+    where = address(terms[0][0]) if len(terms) == 1 else None
+    if where is None or not _has_doubts(db):
+        return []
+    found = []
+    for program, name in db.execute("SELECT id, name FROM program WHERE type = 'program' AND (? IS NULL OR id = ?)", (collection, collection)):
+        row = db.execute("SELECT found FROM doubt WHERE program = ? AND key >= 'absent:' AND key <= ? ORDER BY key DESC LIMIT 1",
+                         (program, f"absent:{where}")).fetchone()
+        if row and int((row := json.loads(row[0]))["address"], 16) + row["bytes"] > int(where, 16):
+            found.append({"collection": name, "address": row["address"], "bytes": row["bytes"], "text":
+                          "The program has a function here that Ghidra did not find, so there is no record of it."})
+    return found
+
+
+def _has_doubts(db):
+    return db.execute("SELECT 1 FROM sqlite_master WHERE name = 'doubt'").fetchone() is not None
 
 
 def _told(db, program, record):
@@ -458,7 +483,7 @@ def _told(db, program, record):
     if record["kind"] != "function":
         return None
     row = None
-    if db.execute("SELECT 1 FROM sqlite_master WHERE name = 'doubt'").fetchone():
+    if _has_doubts(db):
         row = db.execute("SELECT found FROM doubt WHERE program = ? AND key = ?", (program, record["id"])).fetchone()
     try:
         return trust.told(record, json.loads(row[0]) if row else None)
@@ -474,7 +499,7 @@ def add(path, folder, progress=lambda done: None):
         old = db.execute("SELECT id, revision, created, manifest, details FROM program WHERE name = ?",
                          (details["collection"],)).fetchone()
         if old and old[3] == digest:
-            if "check" not in json.loads(old[4]):
+            if json.loads(old[4]).get("check", NOT_CHECKED)["verdict"] == "not_checked":
                 _doubts(db, old[0], folder, details)
                 db.execute("UPDATE program SET details = ? WHERE id = ?", (json.dumps(details), old[0]))
             return {"collection": details["collection"], "revision": details["revision"], "state": "unchanged",
@@ -830,7 +855,8 @@ def search(path, query, *, collection=None, kind=None, field=None, limit=10, cur
                 "evidence": f"{name}#{digest.hex()[:16]}"})
         following = offset + limit
         more = len(rows) > limit
-        return {"matched": matched, "hits": hits, "links_incomplete": late,
+        absent = _absent(db, terms, values[0] if collection is not None else None)
+        return {"matched": matched, "hits": hits, "links_incomplete": late, **({"not_found_by_ghidra": absent} if absent else {}),
                 "next_cursor": f"{generation}-{matched[:3]}-{following}-{question}" if more and following <= MAX_OFFSET else None,
                 "incomplete": cut or more and following > MAX_OFFSET}
 
@@ -919,6 +945,8 @@ def evidence(path, reference, *, field=None, offset=0, brief=False):
     details = json.loads(row[0])
     # It stands before the record, so that nobody reads the C without it.
     doubt = {"trust": doubt} if doubt else {}
+    if record["kind"] == "function" and details["type"] == "program" and details.get("check", NOT_CHECKED)["verdict"] == "not_checked":
+        doubt["not_checked"] = NOT_CHECKED["headline"]
     source = {key: details[key] for key in ("collection", "type", "revision", "commit", "source", "file", "sha256", "exported", "ghidra")
               if key in details}
     source["record_sha256"] = row[2].hex()

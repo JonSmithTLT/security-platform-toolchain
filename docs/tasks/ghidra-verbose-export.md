@@ -639,8 +639,8 @@ report as one line of JSON, and stderr has the page as plain text.
 |---|---|
 | `damaged` | Files or counts differ from what the export wrote. Don't use it. |
 | `unfinished` | The export can go on with `--resume`. |
-| `gaps` | Something is missing: functions without usable C, functions that Ghidra did not find, failed items, or kinds that were not exported. |
-| `doubts` | Every item has its record, but some can't be trusted in full. |
+| `gaps` | Something is missing: functions without usable C, functions that Ghidra did not find or made a part of another one, failed items, or kinds that were not exported. |
+| `doubts` | Nothing is plainly missing, but some of it can't be trusted in full. |
 | `nothing_found` | The check found no gap. It does not say that there is none: `cannot_know` lists what it can't see. |
 
 Each function gets a grade. The shares count bytes of code, so one huge function
@@ -657,16 +657,22 @@ without C shows:
 - **What Ghidra did not find** comes from two sources that are not Ghidra: the table of
   functions that compilers put into a program (`.eh_frame`), and with `--program FILE`
   the symbol table of the program. A copy of the program with symbols is another file
-  with another SHA-256, so it is refused.
+  with another SHA-256, so it is refused. A `.o` or `.ko` file has no addresses of its own,
+  so its symbols are not compared.
 - `missing_from` is the address where Ghidra stopped too early. `cut_after_call` means
   that Ghidra takes the call before it for one that never returns.
+- `listing_cut` means that the C has the whole function, but the instructions, calls and
+  strings of its record stop earlier. `holds_another` means that the function also contains
+  the ones named in `holds`, which have no record.
+- There is no share of the code in the answer if the size of a failed function is unknown.
 - `fields` counts for every field how many records have it `filled`, `empty`,
   `does_not_apply`, `failed`, `not_exported`, or `null_without_reason`.
 - `next` has what to do, with the arguments of the command to
   [fill the gaps](#fill-the-gaps-of-an-export) where that is possible.
 
-Tried on exports of SQLite, Bash, libc and libcrypto: 18 kinds of damage made on purpose
-were all noticed. Against SQLite's own symbols, the check named all 16 functions that Ghidra
+Tried on exports of SQLite, Bash, libc and libcrypto, and with 18 kinds of damage made on
+purpose in two exports. That shows what the check can find, not that it finds everything:
+a function that Ghidra misreads without a trace, for example, looks good here. Against SQLite's own symbols, the check named all 16 functions that Ghidra
 had made a part of another one, and named none wrongly.
 
 ## Check the files of a finished export

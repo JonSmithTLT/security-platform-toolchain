@@ -2,8 +2,11 @@
 
 import hashlib
 import json
+import sqlite3
+import struct
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -336,3 +339,245 @@ def test_the_page_works_in_a_terminal_too(tmp_path, monkeypatch, capsys):
     # A name from the program cannot change the colors of the terminal.
     assert "\x1b[" in seen and "late\x1b[31m" not in seen and "the time ran out after 5 s" in seen
     assert "--fill-gaps" in seen and "Look at these functions in Ghidra" in seen
+
+
+def one(report, code):
+    return next((item["count"] for item in report["findings"] if item["code"] == code), 0)
+
+
+def edited(folder, **changes):
+    data = json.loads((folder / "manifest.json").read_text())
+    data.update(changes)
+    (folder / "manifest.json").write_text(json.dumps(data))
+    return folder
+
+
+def test_a_damaged_table_of_functions_is_said(tmp_path):
+    # The letters of the group have no end, which is how an entry can lead outside itself.
+    data = (12).to_bytes(4, "little") + b"\0\0\0\0\x01zRPLSzz"
+    assert eh_frame.functions(data, 0x200000) == ([], 1)
+    # A number that never ends.
+    data = (40).to_bytes(4, "little") + b"\0\0\0\0\x01zR\0" + b"\xff" * 32
+    assert eh_frame.functions(data, 0x200000)[1] == 1
+    folder = write(tmp_path / "e", [record(), HELPER], WHOLE)
+    whole = table(0x200000, WHOLE)
+    change(folder, "records/memory-00001.jsonl", lambda text: text.replace(whole.hex().encode(), whole[:-20].hex().encode()))
+    report = export_check.check(folder)
+    assert one(report, "table_unread") == 1 and any(".eh_frame" in line for line in report["cannot_know"])
+
+
+def test_a_large_place_that_no_function_has_can_be_read(tmp_path):
+    check = export_check.Check(write(tmp_path / "e", [record(), HELPER], WHOLE))
+    # A gigabyte of code comes in records of 4,096 bytes, far more than calls can stand in each other.
+    check.memory[".text"] = [(0x101000 + 4096 * number, b"\x90" * 4096) for number in range(3000)]
+    assert check.only_filling(0x101000, 0x101000 + 3000 * 4096)
+    assert len(check.bytes_at(0x101800, 0x104000)) == 0x2800 and not check.only_filling(0x101000, 0x101001 + 3000 * 4096)
+
+
+def test_a_cut_function_without_return_does_not_excuse_its_caller(tmp_path):
+    work = record(count=2, calls=("helper",))
+    # Its own C ends where Ghidra stopped to read it. That is no proof that it never returns.
+    stopped = dict(HELPER, no_return=True, decompiled={"c": c(
+        "  g_state = 1;\n                    /* WARNING: Bad instruction - Truncating control flow here */\n  halt_baddata();\n"), "signature": "", "error": None})
+    report = export_check.check(write(tmp_path / "e", [work, stopped], [(0x101000, 60, False), WHOLE[1]]))
+    assert "cut_after_call" in report["code"]["reasons"]
+    # The same if only the table shows that it goes on.
+    short = dict(HELPER, no_return=True, decompiled={"c": "\nvoid helper(void)\n\n{\n  g_state = 1;\n}\n\n", "signature": "", "error": None})
+    report = export_check.check(write(tmp_path / "f", [work, short], [(0x101000, 60, False), (0x102000, 17, False)]))
+    assert "cut_after_call" in report["code"]["reasons"]
+
+
+def test_an_unfinished_export_is_not_blamed_for_what_is_still_to_come(tmp_path):
+    folder = write(tmp_path / "e", [record(), HELPER], [*WHOLE, (0x103000, 80, False)])
+    data = json.loads((folder / "manifest.json").read_text())
+    data.update(export_format=FORMAT, format="spt.ghidra-verbose-checkpoint/1-draft", totals={"function": 9, "memory": 4})
+    (folder / "checkpoint.json").write_text(json.dumps(data))
+    (folder / "manifest.json").unlink()
+    report = export_check.check(folder)
+    assert "7 items are not written yet" in report["findings"][0]["text"] and report["not_written"] == 7
+    assert not codes(report) & {"functions_without_record", "references_broken", "loose_code"}, codes(report)
+
+
+def test_a_function_in_a_space_of_its_own_is_judged(tmp_path):
+    overlay = dict(record(c("  return;\n"), name="hidden"), id="function:ov::00101000", address="ov::00101000", entry="ov::00101000",
+                   body=[{"start": "ov::00101000", "end": "ov::0010103b"}])
+    report = export_check.check(write(tmp_path / "e", [record(), HELPER, overlay], WHOLE))
+    assert report["code"]["of_other_libraries"] == 0 and one(report, "functions_unusable") == 1
+    assert any("address spaces of their own" in line for line in report["cannot_know"])
+
+
+LATE = {"format": FORMAT, "kind": "function", "id": "function:00103000", "name": "late", "status": "timed_out", "stage": "decompile", "limit_seconds": 5}
+
+
+def test_a_failed_function_of_unknown_size_leaves_no_share(tmp_path):
+    report = export_check.check(write(tmp_path / "e", [record(), HELPER, LATE], WHOLE))
+    assert report["code"]["of_unknown_size"] == 1 and "%" not in report["headline"]
+    assert report["code"]["by_grade"]["good"]["percent_of_code"] is None
+
+
+def test_an_entry_of_the_table_that_could_be_part_of_a_failed_function_is_said(tmp_path):
+    report = export_check.check(write(tmp_path / "e", [record(), HELPER, LATE], [*WHOLE, (0x103000, 80, False), (0x103800, 90, False)]))
+    assert one(report, "functions_unclear") == 1 and one(report, "functions_without_record") == 0
+
+
+def test_half_of_a_short_function_removed_is_told():
+    short = record(calls=(), count=6)
+    short["disassembly"][1]["text"] = "JZ 0x00101006"
+    short["decompiled"]["c"] = removed(2, 1) + c("  g_state = 1;\n")
+    found = trust.check(short)
+    assert found.grade == "unusable" and found.lost > 0.5 and found.reasons == ("removed_code",)
+
+
+def test_a_helper_that_ghidra_replaces_is_no_lost_call():
+    comment = "/* WARNING: Function: __x86.get_pc_thunk.bx replaced with injection: get_pc_thunk_bx */\n"
+    assert trust.check(record(comment + WORK, calls=("helper", "__x86.get_pc_thunk.bx"))).ok
+    assert "lost_calls" in trust.check(record(comment + WORK, calls=("helper", "other"))).reasons
+
+
+def test_a_few_bytes_too_early_are_counted(tmp_path):
+    report = export_check.check(write(tmp_path / "e", [record(), HELPER], [(0x101000, 72, False), WHOLE[1]]))
+    assert one(report, "functions_slightly_short") == 1 and report["verdict"] == "doubts"
+    assert report["code"]["by_grade"]["good"]["functions"] == 2
+
+
+def test_c_that_goes_on_where_the_record_stops_is_not_called_cut(tmp_path):
+    folder = write(tmp_path / "e", [record(), HELPER], [(0x101000, 240, False), WHOLE[1]])
+    check = export_check.Check(folder)
+    judged = check.cut
+    entries = []
+    check.cut = lambda entry, start, length, gaps, *rest: (entry.update(beyond=list(range(start + 60, start + length, 1))),
+                                                             entries.append(entry), judged(entry, start, length, gaps, *rest))
+    report = check.report()
+    assert entries[0]["grade"] == "good" and one(report, "listings_cut") == 1 and one(report, "functions_partial") == 0
+    assert report["code"]["by_grade"]["good"]["percent_of_code"] == 100.0 and "100" not in report["headline"]
+
+
+def elf(kind=2, sections=(2,), size=60):
+    """The bytes of a small ELF program with one function, work at 101000, in each table of symbols."""
+    names = b"\0work\0"
+    symbols = b"\0" * 24 + struct.pack("<IBBHQQ", 1, 0x12, 0, 1, 0x1000, size)
+    base = 64 + 56
+    rows = [(0,) * 10] + [(0, one_, 0, 0, base, len(symbols), len(sections) + 1, 0, 0, 24) for one_ in sections]
+    rows.append((0, 3, 0, 0, base + len(symbols), len(names), 0, 0, 0, 0))
+    head = b"\x7fELF\x02\x01\x01" + b"\0" * 9 + struct.pack("<HHIQQQIHHHHHH", kind, 62, 1, 0, 64, base + len(symbols) + len(names), 0, 64, 56, 1, 64, len(rows), 0)
+    return head + struct.pack("<IIQQQQQQ", 1, 5, 0, 0, 0, 0x2000, 0x2000, 4096) + symbols + names + b"".join(struct.pack("<IIQQQQIIQQ", *row) for row in rows)
+
+
+def with_program(tmp_path, data, *functions, entries=WHOLE):
+    (tmp_path / "program").write_bytes(data)
+    folder = write(tmp_path / "e", list(functions) or [record(), HELPER], entries)
+    about = json.loads((folder / "manifest.json").read_text())["program"]
+    edited(folder, program=dict(about, sha256=hashlib.sha256(data).hexdigest(), image_base="00100000"))
+    return folder, tmp_path / "program"
+
+
+@pytest.mark.parametrize("data, source, caveat", [
+    (elf(), True, False),
+    (elf(sections=(11,)), True, True),      # Only the names for other programs: most functions are not in it.
+    (elf(kind=1), False, True),             # An object file: its addresses count from its sections.
+    (b"MZ" + b"\0" * 200, False, True),
+])
+def test_the_symbols_of_the_program_count_only_as_far_as_it_has_them(tmp_path, data, source, caveat):
+    report = export_check.check(*with_program(tmp_path, data))
+    assert ("symbol_table" in report["code"]["found_by_table"]["sources"]) == source
+    assert any("Whether Ghidra missed functions" in line for line in report["cannot_know"]) == caveat, report["cannot_know"]
+
+
+def test_another_or_a_broken_program_is_refused_with_a_reason(tmp_path):
+    folder, program = with_program(tmp_path, elf()[:300])
+    with pytest.raises(export_check.CheckError) as caught:
+        export_check.check(folder, program)
+    assert caught.value.code == "PROGRAM_UNREADABLE"
+    program.write_bytes(elf())
+    with pytest.raises(export_check.CheckError) as caught:
+        export_check.check(folder, program)
+    assert caught.value.code == "PROGRAM_DIFFERS"
+    done = subprocess.run([sys.executable, "-m", "commands.ghidra_reader.check_page", str(folder), "--program", str(program)],
+                          cwd=ROOT, capture_output=True, text=True, timeout=60)
+    assert done.returncode == 1 and json.loads(done.stdout)["error"]["code"] == "PROGRAM_DIFFERS" and "Traceback" not in done.stderr
+
+
+@pytest.mark.parametrize("changes", [
+    {"kinds": "function"}, {"kinds": ["function", "new"]}, {"counts": []}, {"counts": {"function": 3}}, {"parts": ["x"]},
+    {"program": []}, {"parts": 5}, {"program": {"memory_blocks": [{"start": 1}]}},
+])
+def test_a_list_of_another_shape_is_refused(tmp_path, changes):
+    with pytest.raises(export_check.CheckError) as caught:
+        export_check.check(edited(write(tmp_path / "e", [record(), HELPER], WHOLE), **changes))
+    assert caught.value.code == "EXPORT_INVALID"
+
+
+def test_only_files_of_the_export_are_read(tmp_path):
+    folder = write(tmp_path / "e", [record(), HELPER], WHOLE)
+    parts = json.loads((folder / "manifest.json").read_text())["parts"]
+    outside = tmp_path / "function-00001.jsonl"
+    (folder / parts[1]["path"]).rename(outside)
+    for path in ("../function-00001.jsonl", str(outside)):
+        report = export_check.check(edited(folder, parts=[parts[0], dict(parts[1], path=path), *parts[2:]]))
+        assert "part_unreadable" in {item["what"] for item in report["damage"]["first"]}
+    (folder / parts[1]["path"]).symlink_to(outside)
+    report = export_check.check(edited(folder, parts=parts))
+    assert "part_unreadable" in {item["what"] for item in report["damage"]["first"]}
+
+
+def test_hostile_text_is_read_in_no_time():
+    started = time.process_time()
+    long = 200_000
+    assert export_check.plain_type("/a" + "[1]" * long + "x") and export_check.plain_type("/t" + " *8[3]" * 3 + "\n") == "/t"
+    assert export_check.plain_type("/t" + "[1]" * 5000) == "/t"
+    trust.check(record(c("  " + " " * long + "x;\n" + "(" * long + "\n")))
+    ranges = export_check.Ranges((2 * number, 2 * number + 1) for number in range(long))
+    assert all(ranges.outside(2 * number, 2 * number + 2) == [(2 * number + 1, 2 * number + 2)] for number in range(long))
+    assert time.process_time() - started < 20
+
+
+def searchable(folder):
+    data = json.loads((folder / "manifest.json").read_text())
+    return edited(folder, created="2026-01-01T00:00:00Z", decompile_errors=[], tools={"ghidra": "12.2"},
+                  program=dict(data["program"], name="sample", compiler="gcc", analysis_timed_out=False))
+
+
+def test_a_search_for_an_address_tells_of_a_function_that_ghidra_has_not(tmp_path):
+    index = tmp_path / "index.sqlite"
+    # 101060 is a part of work, and nothing is known of 103000.
+    search_index.add(index, searchable(write(tmp_path / "e", [record(count=200), HELPER], [
+        (0x101000, 96, False), (0x101060, 64, False), WHOLE[1], (0x103000, 80, False)])))
+    hit, *_ = search_index.search(index, "0x101070")["hits"]
+    assert hit["name"] == "work" and "00101060" in hit["trust"]["text"] and "no record of their own" in hit["trust"]["text"]
+    for place in ("0x103000", "0x103040"):
+        reply = search_index.search(index, place)
+        assert [(row["address"], row["bytes"]) for row in reply["not_found_by_ghidra"]] == [("00103000", 80)]
+    for place in ("0x103050", "0x102000", "helper"):
+        assert "not_found_by_ghidra" not in search_index.search(index, place)
+
+
+def test_a_program_that_was_not_checked_says_so_until_it_is(tmp_path, monkeypatch):
+    index, folder = tmp_path / "index.sqlite", searchable(write(tmp_path / "e", [record(), HELPER], WHOLE))
+
+    def fails(_folder):
+        raise ValueError
+
+    with monkeypatch.context() as patch:
+        patch.setattr(export_check, "for_search", fails)
+        search_index.add(index, folder)
+    hit, = [hit for hit in search_index.search(index, "helper")["hits"] if hit["name"] == "helper"]
+    assert "not checked as a whole" in search_index.evidence(index, hit["evidence"])["not_checked"]
+    assert search_index.collections(index)[0]["check"]["verdict"] == "not_checked"
+    # An index from before this check has no word about it at all.
+    with sqlite3.connect(index) as db:
+        details = json.loads(db.execute("SELECT details FROM program").fetchone()[0])
+        del details["check"]
+        db.execute("UPDATE program SET details = ?", (json.dumps(details),))
+        db.execute("DROP TABLE doubt")
+    assert "not_checked" in search_index.evidence(index, hit["evidence"])
+    search_index.add(index, folder)
+    assert "not_checked" not in search_index.evidence(index, hit["evidence"])
+    assert search_index.collections(index)[0]["check"]["verdict"] == "nothing_found"
+
+
+def test_names_cannot_control_the_terminal(tmp_path, monkeypatch, capsys):
+    folder = write(tmp_path / "e", [record(c("  return;\n"), name="bad\x1b]0;x\x07\x9b31m"), HELPER, dict(LATE, name="late\x1b[2J")], WHOLE)
+    monkeypatch.setattr(check_page.sys.modules["terminal_ui"], "styled", lambda stream=None: False)
+    check_page.page(export_check.check(folder))
+    seen = capsys.readouterr().err
+    assert "bad" in seen and not set(seen) & {"\x1b", "\x07", "\x9b"}

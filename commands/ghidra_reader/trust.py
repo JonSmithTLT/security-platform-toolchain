@@ -48,7 +48,9 @@ _WARNING = re.compile(r"/\*\s*WARNING(?: \(jumptable\))?:\s*(.*?)\s*\*/", re.DOT
 _ADDRESS = re.compile(r"\(?\w+,\s*0x([0-9a-fA-F]+)\)")
 _AT = re.compile(r"0x([0-9a-fA-F]+)")
 _NAME = re.compile(r"[A-Za-z_$][\w$]*")
-_TRIVIAL = re.compile(r"\s*(?:return\b[\s()\w-]*|halt(?:_\w+)?\s*\(\s*\)|)\s*")
+_TRIVIAL = re.compile(r"return\b[\s()\w-]*|halt(?:_\w+)?\s*\(\s*\)|")
+# Ghidra puts what these helpers of the compiler do in the place of the call.
+_REPLACED = re.compile(r"Function: (\S+) replaced with injection")
 _WARNINGS = (
     ("removed_code", ("Removing unreachable block",)),
     ("bad_instructions", ("Bad instruction - Truncating", "Control flow encountered bad instruction")),
@@ -109,10 +111,11 @@ def check(record: dict) -> Trust | None:
     lost = len(dropped) / len(lines) if lines else 0.0
     texts = {line["address"]: line["text"] for line in lines}
     # A call through a pointer has the name of the pointer in the C, so only the others can be looked for.
-    direct = [call for call in record["callees"] if _number(call["target"]) in _numbers(texts.get(call["call_site"], ""))]
+    replaced = {found[1] for warning in warnings if (found := _REPLACED.match(warning))}
+    direct = [call for call in record["callees"] if call["name"] not in replaced and _number(call["target"]) in _numbers(texts.get(call["call_site"], ""))]
     if any(call["name"] and not _named(call["name"], names, code) for call in direct):
         reasons.add("lost_calls")
-    elif len(dropped) < FEW or lost < LITTLE:
+    elif lost < MOST and (len(dropped) < FEW or lost < LITTLE):
         reasons.discard("removed_code")
         lost = 0.0
     if len(lines) >= BLANK_INSTRUCTIONS and not _says_something(code) and (
@@ -161,7 +164,7 @@ def _says_something(code: str) -> bool:
             lines = lines[number + 1:]
             break
     body = "\n".join(lines).replace("\x01", " ")
-    return any(not _TRIVIAL.fullmatch(part) for part in re.split("[;{}]", body))
+    return any(not _TRIVIAL.fullmatch(part.strip()) for part in re.split("[;{}]", body))
 
 
 def _named(name: str, names: set[str], code: str) -> bool:
@@ -252,8 +255,10 @@ def told(record: dict, found: dict | None = None) -> dict | None:
     if found.get("missing_bytes"):
         share += f" {found['missing_bytes']:,} bytes from {found['missing_from']} on are missing."
     start = {NONE: "This function has no C", UNUSABLE: "Don't rely on this C"}.get(found["grade"], "This C is not the whole function")
-    if reasons == ["listing_cut"]:
-        start = "The instructions, calls and strings here are not the whole function"
+    if found["grade"] == GOOD:
+        start = "Nothing speaks against the C, but this record is not what it seems"
+    if held := found.get("holds"):
+        share += f" The functions at {', '.join(held[:10])}{' and others' if len(held) > 10 else ''} have no record of their own."
     usable = [name for name in OTHERS if record.get(name)]
     return {"grade": found["grade"], "reasons": list(found["reasons"]), "text": f"{start}: {said}.{share}", "still_usable": usable,
             "try_again": _again(found, reasons, record["decompiled"].get("tried"))}
@@ -267,6 +272,8 @@ def _again(found: dict, reasons: list[str], tried: list[str] | None) -> str:
         return "The export already tried other ways, and none gave better C. Look at the function in Ghidra."
     if found["grade"] in (NONE, UNUSABLE) and RETRY & set(reasons):
         return _AGAIN
+    if found["grade"] == GOOD:
+        return "Create the missing part in Ghidra, by disassembling at its address, if you need its record."
     return "No other try is known to help with this. Look at the function in Ghidra."
 
 
@@ -277,4 +284,5 @@ WHOLE = {
     "cut_short": "the function goes on after the place where Ghidra ended it",
     "cut_after_call": "Ghidra takes a call for one that never returns, and left out all that follows it",
     "listing_cut": "the C has the whole function, but the instructions, calls and strings of its record stop earlier",
+    "holds_another": "Ghidra made other functions a part of this one",
 }
