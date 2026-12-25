@@ -266,8 +266,17 @@ mistake.
 Each server listens on `127.0.0.1` only, so other machines cannot connect.
 Other users of the same machine can reach the address but not use it without
 the token. The token gives access to all servers in this setup. Treat it as a
-password, and give each person their own setup. The second person on one
-machine needs other ports, such as
+password, and give each person their own setup. A program that runs as you can
+read the token, because your clients do too.
+
+The setup makes the token file private. If you run it again and the file was
+opened to other users in the meantime, it closes the file and tells you. It
+leaves a file of another user, a link, a Windows drive that ignores permissions
+and Docker with `userns-remap` as they are. To replace the token, run the setup
+with all its options and `--new-token`.
+[Clients on Windows](#clients-on-windows) then need the new one too.
+
+The second person on one machine needs other ports, such as
 `--source-port 8811 --search-port 8813 --ghidra-port 8812`.
 
 ## Not checked yet

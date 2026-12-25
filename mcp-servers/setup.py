@@ -9,6 +9,7 @@ import os
 import re
 import secrets
 import shutil
+import stat
 import subprocess
 import sys
 import tomllib
@@ -138,6 +139,30 @@ def owner():
     return (0, 0) if "name=rootless" in options.stdout else (os.getuid(), os.getgid())
 
 
+def close(path):
+    """Take a file with the token away from other users, and return whether they may have read it.
+
+    The setup makes it private, so this is for one that was opened later. It never stops a setup, and leaves alone what a
+    server may need: a file or link of somebody else, and any file when Docker gives containers other user numbers."""
+    try:
+        if os.name != "posix":
+            return False
+        found = path.lstat()
+        if not stat.S_ISREG(found.st_mode) or found.st_uid != os.getuid() or not found.st_mode & 0o077:
+            return False
+        options = subprocess.run(["docker", "info", "--format", "{{.SecurityOptions}}"], capture_output=True, text=True)
+        if options.returncode or "name=userns" in options.stdout:
+            return False
+        # Others also need to get through every folder above it.
+        folders = [folder.stat().st_mode for folder in path.resolve().parents]
+        could = found.st_mode & 0o044 and all(mode & 0o011 for mode in folders)
+        path.chmod(0o600)
+        # A Windows drive in WSL can ignore this. Then there is nothing to report as closed.
+        return bool(could and not path.lstat().st_mode & 0o077)
+    except OSError:
+        return False
+
+
 def configure(home, args):
     """Write the token and the settings. Everything that can be wrong is checked before anything is written."""
     folder = projects_folder(args.projects)
@@ -149,6 +174,11 @@ def configure(home, args):
     # Docker would make a missing folder as root.
     (home / "index").mkdir(mode=0o700, exist_ok=True)
     path = home / "token"
+    if any([close(file) for file in (path, home / "headers.json")]) and not args.new_token:
+        print("Other users of this machine may have been able to read SPT's token until now. The setup closed the file, so a "
+              "program of another user cannot read it any more. The token itself still works. If somebody could have a copy, "
+              "run mcp-servers/setup.py with all the options of this setup and --new-token. Clients on Windows then need the "
+              "new token too.")
     if args.new_token or not path.exists():
         write(path, secrets.token_urlsafe(32) + "\n")
     token = path.read_text(encoding="utf-8").strip()
@@ -418,7 +448,8 @@ def main(argv=None):
             # Only now, when no server reads the folder any more.
             if (plain[0] / "password").is_file():
                 ghidra_login.offer_to_delete(*plain)
-            if plain[1] == ghidra_login.changed(plain[0]) or not (plain[0] / "password").is_file():
+            if (plain[1] == ghidra_login.changed(plain[0]) and not ghidra_login.served_from(plain[0])
+                    or not (plain[0] / "password").is_file()):
                 (home / "old-login.json").unlink(missing_ok=True)
         if args.no_clients:
             print(f"Clients were not changed. They send the header in {home / 'headers.json'}.")
