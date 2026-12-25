@@ -214,12 +214,30 @@ export GRYPE_DB_VALIDATE_AGE=true
 export GRYPE_DB_MAX_ALLOWED_BUILT_AGE="$(( MAX_DAYS * 24 + 24 ))h"
 
 # ── The scan ─────────────────────────────────────────────────────────────────
+# Grype names its steps in the log. The screen gets them now and then, in plain words.
+grype_step() {
+    local packages
+    packages=$(sed -nE 's/.* gathered packages packages=([0-9]+).*/\1/p' "${LOG_FILE}" | tail -n 1)
+    if [[ -n "${packages}" ]]; then
+        printf 'step 4 of 4: comparing %s packages with the database' "${packages}"
+    elif grep -q ' task completed ' "${LOG_FILE}"; then
+        printf 'step 3 of 4: listing the packages, %s searches done' "$(grep -c ' task completed ' "${LOG_FILE}")"
+    elif grep -q ' loaded DB ' "${LOG_FILE}"; then
+        printf 'step 2 of 4: reading the target'
+    else
+        printf 'step 1 of 4: opening the database'
+    fi
+}
+
 set +e
+log_watch_start grype_step
 grype "${IMAGE_SCAN_TARGET}" \
+    -v \
     -o json \
     --file "${RAW_OUT}" \
-    2>&1 | tee -a "${LOG_FILE}"
+    2>&1 | tee -a "${LOG_FILE}" | sed -u '/^\[[0-9]*\] *INFO /d'
 GRYPE_RC=${PIPESTATUS[0]}
+log_watch_stop
 set -e
 
 # Grype creates its report file before it fails, so check the file as well.
@@ -246,6 +264,7 @@ if [[ -n "${REASON}" ]]; then
         /^\[[0-9]+\][[:space:]]+ERROR[[:space:]]/ {
             sub(/^\[[0-9]+\][[:space:]]+ERROR[[:space:]]+/, ""); text = $0; found = 1; next
         }
+        /^\[[0-9]+\][[:space:]]+INFO[[:space:]]/ { next }
         NF { last = $0 }
         END { print (found ? text : last) }' "${LOG_FILE}" 2>/dev/null \
         | tr -d '[:cntrl:]' | tr -s ' ' || true)

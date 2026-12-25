@@ -64,6 +64,35 @@ log_info()  { _spt_emit info  "${_C_CYAN}"   "$@"; }
 log_warn()  { _spt_emit warn  "${_C_YELLOW}" "$@"; }
 log_error() { _spt_emit error "${_C_RED}"    "$@"; }
 
+# ── Progress of a tool that says nothing while it works ───────────────────
+# log_watch_start FUNCTION starts lines on stderr that say how long the tool has been at work, and what FUNCTION
+# prints: the step it is at, and how far it is. They come after 10 seconds, then every 10, and after the first
+# minute every 30. log_watch_stop ends them. They also end when this script does.
+_SPT_WATCH=""
+log_watch_start() {
+    local step="$1" script=$$
+    log_watch_stop
+    (
+        set +eu +o pipefail
+        started=${SECONDS} next=10 me=${BASHPID}
+        # Its parent, and not kill -0: whoever reads this output to the end may not have collected the script yet.
+        while sleep 1 && grep -q "^PPid:[[:space:]]*${script}\$" "/proc/${me}/status"; do
+            passed=$(( SECONDS - started ))
+            (( passed >= next )) || continue
+            next=$(( passed + (passed < 60 ? 10 : 30) ))
+            log_info "  $(( passed / 60 )):$(printf '%02d' $(( passed % 60 )))  $("${step}" 2> /dev/null)"
+        done
+    ) &
+    _SPT_WATCH=$!
+}
+
+log_watch_stop() {
+    [[ -n "${_SPT_WATCH}" ]] || return 0
+    kill "${_SPT_WATCH}" 2> /dev/null || true
+    wait "${_SPT_WATCH}" 2> /dev/null || true
+    _SPT_WATCH=""
+}
+
 # Convenience: log and exit with error
 log_fatal() {
     log_error "$@"

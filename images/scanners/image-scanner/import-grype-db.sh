@@ -12,6 +12,7 @@
 # any problem.
 
 set -euo pipefail
+source /usr/local/lib/spt/logging.sh
 
 BUNDLE="${1:-/in}"
 MANIFEST="${BUNDLE}/grype-db-manifest.json"
@@ -50,7 +51,12 @@ printf '%s  %s\n' "${SHA256}" "${BUNDLE}/${ARCHIVE}" | sha256sum --check --statu
     || fail "${ARCHIVE} does not match archive_sha256 in the manifest"
 
 printf 'Importing into %s (about a minute, and about 4.3 GB)\n' "${GRYPE_DB_CACHE_DIR}"
+import_step() {
+    printf '%s of about 4,300 MB written' "$(du -sm -- "${GRYPE_DB_CACHE_DIR}" | cut -f 1)"
+}
+log_watch_start import_step
 grype db import "${BUNDLE}/${ARCHIVE}" || fail "grype db import failed"
+log_watch_stop
 cp -- "${MANIFEST}" "${GRYPE_DB_CACHE_DIR}/grype-db-manifest.json"
 
 STATUS=$(GRYPE_DB_VALIDATE_AGE=false grype db status -o json 2> /dev/null) || true

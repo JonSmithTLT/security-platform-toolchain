@@ -6,12 +6,14 @@ import shutil
 import signal
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
 from jsonschema import Draft7Validator
 
 from commands import native_ci as runner
+from commands.native_ci import native_tools
 
 
 PASS = '<testsuite tests="1"><testcase name="sample" status="run"/></testsuite>'
@@ -305,3 +307,42 @@ def test_build_reports_a_command_that_cannot_start(tmp_path):
     for command, code in (("no-such-command", 127), ("./plain", 126)):
         run = run_build_mode(tmp_path, command)
         assert run.returncode == code and "cannot run" in run.stderr and len(run.stderr.splitlines()) == 1
+
+
+def test_the_steps_say_how_far_they_are(tmp_path, capfd):
+    log = tmp_path / "tool.log"
+    log.write_text("[9/9] an earlier step\n", encoding="utf-8")
+    with native_tools.Steps() as says:
+        says.begin("Step 1 of 2: build.", log)
+        with log.open("a", encoding="utf-8") as stream:
+            stream.write("[1/32] a.o\n[12/32] b.o\nwarning: [99/99] is not at the start\n")
+        time.sleep(6.5)
+        says.begin("Reading.", log)
+        says.at(3, 1200, "object files")
+    captured = capfd.readouterr()
+    assert captured.err == "Step 1 of 2: build.\n  0:05  12 of 32\nReading.\n" and captured.out == ""
+
+
+@pytest.mark.parametrize("line, count", [
+    (b" 2/14 Test  #2: decode ......   Passed    0.01 sec\n", "2 of 14"),
+    (b"10/14 Test #10: encode ......***Failed    0.01 sec\n", "10 of 14"),
+    (b"37/120 files checked 30% done\n", "37 of 120"),
+    (b"[4/200] Processing file /workspace/a.c.\n", "4 of 200"),
+    (b"Checking a.c ...\n", ""),
+])
+def test_the_count_of_each_tool_is_understood(tmp_path, line, count):
+    output = tmp_path / "output"
+    says = native_tools.Steps()
+    says.begin("Step", output)
+    output.write_bytes(line)
+    assert says._count() == count
+
+
+def test_a_person_gets_the_result_in_words_and_a_program_the_report(project, monkeypatch, capfd):
+    monkeypatch.setattr(runner, "execute", lambda args, raw, log, report, result, says: report.update(
+        status="failure", stage="test", exit_code=8, message="CTest reported failed tests",
+        tests={"passed": 1203, "failed": 2, "skipped": 0, "executed": 1205}))
+    assert runner.run(runner.parse_args(["debug"]), project) == 8
+    said = capfd.readouterr()
+    assert json.loads(said.out)["exit_code"] == 8 and len(said.out.splitlines()) == 1
+    assert "\nFailure after 0:00: CTest reported failed tests\n  Tests: 1,203 passed, 2 failed, 0 skipped\n" in said.err

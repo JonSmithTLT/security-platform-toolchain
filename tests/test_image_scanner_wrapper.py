@@ -106,6 +106,17 @@ def log(scan):
     return (scan.out / "logs/image-scanner.log").read_text(encoding="utf-8")
 
 
+def test_the_steps_of_grype_go_to_the_log_and_its_warnings_to_the_screen(scan):
+    said = ("[0003]  INFO loaded DB status=valid\n[0017]  INFO gathered packages packages=445\n"
+            "[0018]  WARN something odd")
+    proc, _, _, _ = scan(FAKE_STDERR=said)
+    assert proc.returncode == 0 and "WARN something odd" in proc.stdout and "INFO loaded DB" not in proc.stdout + proc.stderr
+    assert said in log(scan)
+    # A step is no reason for a failure.
+    _, job, _, _ = scan(FAKE_RC="1", FAKE_REPORT="", FAKE_STDERR="killed\n[0018]  INFO gathered packages packages=445")
+    assert "killed" in job["reason"] and "INFO" not in job["reason"]
+
+
 def counts(**values):
     base = {"critical": 0, "high": 0, "medium": 0, "low": 0, "negligible": 0, "unknown": 0}
     base.update(values)
@@ -128,7 +139,7 @@ def test_completed_scan(scan, count, code, status):
     # Grype's limit one day past SPT's 90 days.
     status_call, scan_call = calls
     assert status_call == "false||db status -o json"
-    assert scan_call == f"true|2184h|{scan.target} -o json --file {scan.out}/results/image-scanner/raw/grype.json"
+    assert scan_call == f"true|2184h|{scan.target} -v -o json --file {scan.out}/results/image-scanner/raw/grype.json"
 
 
 def test_severities_come_from_grype_and_fixable_rows_are_counted(scan):

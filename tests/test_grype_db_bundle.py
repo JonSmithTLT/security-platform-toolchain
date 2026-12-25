@@ -273,7 +273,7 @@ def offline(tmp_path, installed):
     path = os.pathsep.join((str(fake), str(tmp_path / "runtime"), str(Path(sys.executable).parent), os.defpath))
 
     def run(command, bundle, **env):
-        settings = {"PATH": path, "GRYPE_DB_CACHE_DIR": str(db), "FAKE_LOG": str(calls)}
+        settings = {"PATH": path, "GRYPE_DB_CACHE_DIR": str(db), "FAKE_LOG": str(calls), "SPT_LIB": str(tmp_path / "runtime")}
         settings.update(env)
         proc = installed(command, tmp_path / "out", "grype-db-test", check=False, **settings) \
             if command == "run-image-scanner" else subprocess.run(

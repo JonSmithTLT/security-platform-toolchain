@@ -274,7 +274,15 @@ run_gitleaks() {
     MODE_BYTES=""
     rm -f -- "${out}" "${WORK}/${mode}.log"
     say info "Running gitleaks ${mode}"
+    gitleaks_step() {
+        if [[ "${mode}" == git ]]; then
+            printf 'searching every commit of the git history'
+        else
+            printf 'searching the files'
+        fi
+    }
     set +e
+    log_watch_start gitleaks_step
     (
         cd "${from}" || exit 1
         "${prefix[@]}" gitleaks "${mode/plain/dir}" \
@@ -290,6 +298,7 @@ run_gitleaks() {
             "$@" .
     ) 2>&1 | tee -a "${LOG_FILE}" "${WORK}/${mode}.log" >&2
     rc=${PIPESTATUS[0]}
+    log_watch_stop
     set -e
     if (( rc != 0 && rc != GITLEAKS_FINDINGS )); then
         not_scanned "gitleaks ${mode} failed with exit code ${rc}"
