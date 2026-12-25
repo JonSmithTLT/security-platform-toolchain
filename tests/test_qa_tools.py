@@ -2161,3 +2161,30 @@ def test_the_last_heartbeat_is_written_after_a_failure(tmp_path, monkeypatch):
     beat = json.loads(latest.read_text())
     assert beat["exec_count"] == 4 and beat["finished"] is True
     assert log.getvalue().count("could not be written") == 1 and log.getvalue().count("written again") == 1
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="the images run on Linux")
+def test_nothing_that_a_job_says_waits_for_its_terminal(tmp_path):
+    from test_native_screen import full_terminal
+
+    script = """
+import sys, time; from pathlib import Path
+sys.path.insert(0, sys.argv[1]); import qa_tools
+qa_tools.take_screen()
+qa_tools.say("first"); qa_tools.say("second", sys.stderr)
+(Path(sys.argv[2]) / "a").write_text("a")
+qa_tools.emit_manifest(Path(sys.argv[2]), "job")
+Path(sys.argv[2] + "/after").write_text("x")
+"""
+    ours, theirs = full_terminal()
+    process = subprocess.Popen([sys.executable, "-c", script, str(ROOT / "commands"), str(tmp_path)], stderr=theirs)
+    os.close(theirs)
+    try:
+        end = time.monotonic() + 10
+        while not (tmp_path / "after").is_file() and time.monotonic() < end:
+            time.sleep(0.05)
+        assert (tmp_path / "after").is_file() and (tmp_path / "manifest.json").is_file()
+    finally:
+        os.close(ours)
+        process.kill()
+        process.wait()

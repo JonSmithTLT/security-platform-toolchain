@@ -21,7 +21,6 @@ from __future__ import annotations
 import argparse
 import contextlib
 import hashlib
-import io
 import json
 import os
 import re
@@ -88,9 +87,9 @@ def say(text: str, stream: Any = None) -> None:
     if qa_tools.dashboard is not None and stream is None:
         qa_tools.dashboard.tell(text)
         return
-    stream = stream or sys.stderr
+    stream = stream or qa_tools.screen or sys.stderr
     try:
-        print(text, file=stream, flush=True)
+        print(text + "\n", end="", file=stream, flush=True)  # in one piece: others write there too
     except (OSError, ValueError):
         os.dup2(os.open(os.devnull, os.O_WRONLY), stream.fileno())  # else Python tries again when it exits, and fails
 
@@ -803,7 +802,7 @@ class Runner:
             self.cancelled = True
             if qa_tools.dashboard is not None:
                 qa_tools.dashboard.stopping()
-            if "fuzzer" in self.waits:
+            if "fuzzer" in self.waits and "fuzzer" in self.ids:
                 self._pass_stop()
 
     def _pass_stop(self) -> None:
@@ -900,6 +899,7 @@ class Runner:
         text = said.read_text(encoding="utf-8", errors="replace") if said is not None and said.is_file() else ""
         if not keep:
             shutil.rmtree(self.private)
+        qa_tools.give_screen()
         if text:
             say(text.removesuffix("\n"), sys.stdout)
         for note in notes:
@@ -948,8 +948,7 @@ class Runner:
             **common, "job_id": self.fuzzer.job_id, "timestamp": qa_tools.utc_now(), "exit_code": 1, "error_code": error.code,
             "message": message,
             **({"target_container": {**self.facts, "stop": "not_confirmed" if "target" in self.ids else "confirmed"}} if self.facts else {})})
-        with contextlib.redirect_stderr(io.StringIO()):  # it prints, and nobody may read that
-            qa_tools.emit_manifest(self.artifacts, self.fuzzer.job_id)
+        qa_tools.emit_manifest(self.artifacts, self.fuzzer.job_id, quiet=True)
 
 
 def without_values(line_words: list[str]) -> tuple[list[str], bool]:
@@ -1165,11 +1164,14 @@ def main(argv: list[str] | None = None) -> int:
             parser.error(wrong)
         if args.fuzzer_image.startswith("-"):
             parser.error("--fuzzer-image needs the name of an image")
+        qa_tools.take_screen()
         return run(args, rest, line_words)
     except (ValueError, OSError, subprocess.SubprocessError) as exc:
         code = f"{exc.code}: " if isinstance(exc, qa_tools.QAToolError) else ""
         say(f"qa-protocol: {code}{exc}")
         return 1
+    finally:
+        qa_tools.give_screen()
 
 
 if __name__ == "__main__":
