@@ -386,3 +386,46 @@ def test_the_wrapper_names_a_static_library_without_coverage(tmp_path):
     run = wrapper(tmp_path, "8", "main.o", "plain.a", "covered.a", "-o", "x")
     assert run.returncode == 0 and run.stderr.count("warning") == 1 and "warning: plain.a was not" in run.stderr
     assert not wrapper(tmp_path, "8", "-c", "x.c", "plain.a").stderr
+
+
+def afl_build(build, name, *marks, sanitizer=False):
+    """A package of a program with the marks that AFL++'s compiler leaves. It is not really instrumented."""
+    texts = ["__AFL_SHM_ID", *marks, *(["__asan_init"] if sanitizer else [])]
+    (build / f"{name}.c").write_text("".join(f'__attribute__((used)) static const char m{n}[] = "{text}";\n' for n, text in enumerate(texts))
+                                     + "int parse(const char *);\nint main(int c, char **v) { return parse(v[c - 1]); }\n")
+    gcc(build, f"{name}.c", "libparse.so.1", "-o", name)
+    return build / name
+
+
+def test_a_package_takes_other_builds_along(build, tmp_path, monkeypatch):
+    monkeypatch.setenv("LD_LIBRARY_PATH", str(build))
+    target = afl_build(build, "app", sanitizer=True)
+    gcc(build, "main.c", "libparse.so.1", "-o", "normal")
+    packages = {}
+    for name, program in (("plain", afl_build(build, "app-plain")), ("cmplog", afl_build(build, "app-cmplog", "__cmplog_ins_hook1")),
+                          ("asan", target), ("normal", build / "normal")):
+        packages[name] = tmp_path / name
+        fuzz_package.create(program, packages[name], [])
+    output = tmp_path / "all"
+
+    def refused_with(**variants):
+        with pytest.raises(fuzz_package.PackageError) as error:
+            fuzz_package.create(target, output, [], variants)
+        assert not output.exists()
+        return error.value.code
+
+    assert refused_with(plain=packages["asan"]) == "VARIANT_HAS_SANITIZER"
+    assert refused_with(plain=packages["normal"]) == "VARIANT_NOT_INSTRUMENTED"
+    assert refused_with(cmplog=packages["plain"]) == "VARIANT_NOT_CMPLOG"
+    assert refused_with(plain=build / "app-plain") == "PACKAGE_MISSING"
+
+    fuzz_package.create(target, output, [], {name: packages[name] for name in ("plain", "cmplog")})
+    package = fuzz_package.verify(output)
+    assert package.target == output / "bin/app" and package.variants == {
+        "plain": (output / "bin-plain/app-plain", output / "lib-plain"), "cmplog": (output / "bin-cmplog/app-cmplog", output / "lib-cmplog")}
+    for name, (program, libraries) in package.variants.items():
+        assert program.read_bytes() == (build / f"app-{name}").read_bytes() and (libraries / "libparse.so.1").is_file()
+    # A changed file of another build counts as much as one of the target.
+    with (output / "lib-plain/libparse.so.1").open("ab") as stream:
+        stream.write(b"x")
+    assert refused(output)[0] == "PACKAGE_CHANGED"

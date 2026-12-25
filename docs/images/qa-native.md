@@ -82,7 +82,9 @@ docker run --rm --network none --user "$(id -u):$(id -g)" \
 ```
 
 **2. Fuzz it.** It runs until you press Ctrl+C, and keeps everything.
-Finding bugs takes hours or days. `--timeout SECONDS` sets an end.
+Finding bugs takes hours or days. `--timeout SECONDS` sets an end. It uses half
+of your CPU cores, or all with `--cores all`.
+[Two more builds](../tasks/fuzz-build.md#builds-for-several-cores) make that much faster.
 
 ```bash
 mkdir -p fuzz/job-1 fuzz/state
@@ -94,15 +96,13 @@ docker run --rm --network none --user "$(id -u):$(id -g)" -e JOB_ID=job-1 \
     --state-dir /state > fuzz/job-1.json
 ```
 
-While it runs, a table shows AFL++'s own numbers.
-[What each column means](../tasks/qa-rocky8.md#the-table-of-a-running-campaign).
-To go on later, use a new `JOB_ID` and output folder, leave out `--corpus` and
-add `--resume`. If your program takes options, see
+[The table](../tasks/qa-rocky8.md#the-table-of-a-running-campaign) shows AFL++'s
+own numbers. To go on later, use a new `JOB_ID` and output folder, leave out
+`--corpus` and add `--resume`. If your program takes options, see
 [`--target-arg`](../tasks/qa-rocky8.md#engines-and-expansion).
 
-**3. Replay the crashes.** If there are some, the job ends with the command for
-that, with your folders filled in. It says how many different bugs there are, and
-where. After a fix, pack the new build and replay the same crashes on it:
+**3. Replay the crashes.** The job ends with the command for that. It says how
+many different bugs there are, and where. After a fix, pack the new build and replay the same crashes on it:
 
 ```bash
 mkdir -p fuzz/replay-1
@@ -158,6 +158,7 @@ These are below
 
 - [Compile a fuzz build](../tasks/fuzz-build.md), also with your own libraries
 - [All commands and options](../tasks/qa-rocky8.md), with
+  [several CPU cores](../tasks/qa-rocky8.md#several-cpu-cores) and
   [huge memory requests](../tasks/qa-rocky8.md#huge-memory-requests)
 - [Explain a crash log with `triage-log`, or merge and shrink inputs with `fixtures`](../tasks/qa-rocky8.md#optional-qa-commands-qa-native)
 - [Compare two crashes](../tasks/crash-key.md)

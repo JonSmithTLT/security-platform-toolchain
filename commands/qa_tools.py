@@ -2256,13 +2256,17 @@ def run_fuzz_native(
             # the earlier job was killed ("running" in the state file) before it could report them.
             state_folders = fuzz_cores.folders(afl_run_out)
             earlier_findings = {found for folder in state_folders for found in _afl_current_findings(folder)}
+            reported = {
+                (item.lstat().st_dev, item.lstat().st_ino) for folder in state_folders for sub in ("crashes", "hangs")
+                for item in _afl_finding_files(folder, sub) if item.parent.name != sub
+            }
             report_earlier = prev_state.get("last_stop_reason") == "running"
 
             def _new_findings() -> list[tuple[Path, str]]:
                 return [
                     (item, kind) for worker in workers for kind, sub in (("crash", "crashes"), ("hang", "hangs"))
                     for item in _afl_finding_files(afl_run_out / worker.name, sub)
-                    if item.parent.name == sub and (item.lstat().st_dev, item.lstat().st_ino) not in earlier_findings
+                    if (item.lstat().st_dev, item.lstat().st_ino) not in earlier_findings | reported
                 ]
 
             if many or len(state_folders) > 1:
@@ -2301,7 +2305,9 @@ def run_fuzz_native(
                     heartbeat_interval=heartbeat_interval,
                     grace_seconds=AFL_STOP_GRACE_SECONDS,
                     main_ready=main_mark.exists,
-                    on_end=lambda worker: fuzz_cores.clear_main_mark(afl_run_out / worker.name),
+                    # Days without the process that runs the sanitizer build would miss what only that one finds.
+                    start_again=lambda worker: fuzz_cores.go_on_afl(
+                        worker, afl_run_out / worker.name, fuzzing_started=many and max_runs is None and afl_started_fuzzing(worker.log)),
                 )
             finally:
                 if distinct is not None:
@@ -2337,12 +2343,12 @@ def run_fuzz_native(
                         dst_sub = dst_folder / sub
                         for item in _afl_finding_files(src_folder, sub):
                             st = item.lstat()
+                            if (st.st_dev, st.st_ino) in reported:
+                                continue  # by an earlier job
                             if (st.st_dev, st.st_ino) in earlier_findings:
                                 if not report_earlier:
                                     continue
                                 dest_name = f"{item.name},from-killed-job"
-                            elif item.parent.name != sub:
-                                continue  # a backup of findings an earlier job already reported
                             else:
                                 dest_name = item.name
                             dst_sub.mkdir(parents=True, exist_ok=True)
@@ -2356,7 +2362,7 @@ def run_fuzz_native(
             exec_count = counts["exec_count"]
             saved = [
                 (item, kind) for folder in fuzz_cores.folders(afl_out) for kind, sub in (("crash", "crashes"), ("hang", "hangs"))
-                for item in sorted((folder / sub).glob("id:*")) if "README" not in item.name and item.is_file() and not item.is_symlink()
+                for item in _afl_finding_files(folder, sub)
             ]
             if distinct is not None:
                 saved, duplicate_count = distinct.split(saved)
@@ -2408,6 +2414,10 @@ def run_fuzz_native(
         f"The process {worker.name} " + ("did not end when it was asked to, and was killed" if worker.killed else
         f"ended by itself after {clock_text(worker.seconds)} ({worker.signal or f'exit code {worker.exit_code}'})"
         ", and the others went on") + f". raw/{worker.log.name} is its log." for worker in lost
+    ]
+    core_limits += [
+        f"The process {worker.name} ended by itself and was started again, {len(worker.restarts)} time{'s' * (len(worker.restarts) > 1)} "
+        f"({', '.join(sorted(set(worker.restarts)))}). raw/{worker.log.name} is its log." for worker in workers if worker.restarts
     ]
     killed_after = fuzz_cores.killed_for_memory()
     if killed_after and killed_after > (killed_before or 0):

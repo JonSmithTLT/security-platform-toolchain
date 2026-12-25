@@ -161,20 +161,22 @@ def describe(program: Path) -> dict[str, Any]:
 def create(target: Path, output: Path, extra: list[Path], variants: dict[str, Path] | None = None) -> dict[str, Any]:
     """Pack target, the shared libraries it starts with and the extra ones into the new directory output.
 
-    variants are other builds of the target, by a name of VARIANTS."""
-    programs = {"": target, **(variants or {})}
-    for program in programs.values():
-        if not program.is_file():
-            raise PackageError("TARGET_MISSING", f"No such program: {program}")
-        if not os.access(program, os.X_OK):
-            raise PackageError("TARGET_NOT_EXECUTABLE", f"The target is not executable: {program}")
+    variants are packages of other builds of the target, by a name of VARIANTS. Their files are copied."""
+    if not target.is_file():
+        raise PackageError("TARGET_MISSING", f"No such program: {target}")
+    if not os.access(target, os.X_OK):
+        raise PackageError("TARGET_NOT_EXECUTABLE", f"The target is not executable: {target}")
     if output.exists() or output.is_symlink():
         raise PackageError("OUTPUT_EXISTS", f"{output} exists. Delete it first, or give another --output")
     if not output.parent.is_dir():
         raise PackageError("OUTPUT_MISSING", f"No such directory: {output.parent}")
     build = describe(target)
-    found = {name: collect_libraries(program, [] if name else extra) for name, program in programs.items()}
-    check_variants(build, programs, found)
+    programs, found = {"": target}, {"": collect_libraries(target, extra)}
+    for name, folder in (variants or {}).items():
+        package = verify(folder)
+        programs[name] = package.target
+        found[name] = {path.name: path for path in package.library_dir.iterdir()}
+        check_variant(name, folder, build, package, found[name])
 
     partial = Path(tempfile.mkdtemp(prefix=f".{output.name}-", dir=output.parent))
     try:
@@ -197,7 +199,7 @@ def create(target: Path, output: Path, extra: list[Path], variants: dict[str, Pa
         manifest = {
             "format": FORMAT,
             "target": f"bin/{target.name}",
-            **({"variants": {name: f"bin-{name}/{program.name}" for name, program in variants.items()}} if variants else {}),
+            **({"variants": {name: f"bin-{name}/{programs[name].name}" for name in variants}} if variants else {}),
             **build,
             "afl_commit": AFL_COMMIT.read_text(encoding="ascii").strip() if AFL_COMMIT.is_file() else "",
             "built_on": {
@@ -217,20 +219,20 @@ def create(target: Path, output: Path, extra: list[Path], variants: dict[str, Pa
     return manifest
 
 
-def check_variants(build: dict[str, Any], programs: dict[str, Path], libraries: dict[str, dict[str, Path]]) -> None:
-    """Each other build must be what its name says, or the campaign would do the same work twice."""
-    for name, program in programs.items():
-        if not name:
-            continue
-        variant = describe(program)
-        if build["instrumentation"] != "afl" or variant["instrumentation"] != "afl":
-            raise PackageError("VARIANT_NOT_INSTRUMENTED",
-                               f"--{name} {program} needs a target and a build of it that are both made with afl-gcc-fast")
-        if variant["sanitizers"]:
-            raise PackageError("VARIANT_HAS_SANITIZER", f"--{name} {program} is built with a sanitizer "
-                               f"({', '.join(variant['sanitizers'])}). Only the --target needs one: the others are there for speed")
-        if name == "cmplog" and not any(CMPLOG_MARK in path.read_bytes() for path in (program, *libraries[name].values())):
-            raise PackageError("VARIANT_NOT_CMPLOG", f"--cmplog {program} was not compiled with AFL_LLVM_CMPLOG=1")
+def check_variant(name: str, folder: Path, build: dict[str, Any], package: Package, libraries: dict[str, Path]) -> None:
+    """Another build must be what its name says, or the campaign would do the same work twice."""
+    if build["instrumentation"] != "afl" or package.manifest["instrumentation"] != "afl":
+        raise PackageError("VARIANT_NOT_INSTRUMENTED",
+                           f"--{name} {folder} needs a target and a build of it that are both made with afl-gcc-fast")
+    if AFL_COMMIT.is_file() and package.manifest["afl_commit"] != AFL_COMMIT.read_text(encoding="ascii").strip():
+        raise PackageError("PACKAGE_AFL_MISMATCH", f"--{name} {folder} was packed with another release of SPT. Make it again")
+    parts = [(path, path.read_bytes()) for path in (package.target, *libraries.values())]
+    for path, data in parts:
+        if has := sorted(kind for mark, kind in SANITIZERS.items() if mark in data):
+            raise PackageError("VARIANT_HAS_SANITIZER", f"--{name} {folder} has a sanitizer ({', '.join(has)}) in {path.name}. "
+                               "Only the --target needs one: the others are there for speed")
+    if name == "cmplog" and not any(CMPLOG_MARK in data for _, data in parts):
+        raise PackageError("VARIANT_NOT_CMPLOG", f"--cmplog {folder} was not compiled with AFL_LLVM_CMPLOG=1")
 
 
 def collect_libraries(target: Path, extra: list[Path]) -> dict[str, Path]:
@@ -345,12 +347,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--output", type=Path, required=True, help="new directory for the package")
     parser.add_argument("--library", type=Path, action="append", default=[],
                         help="a shared library that the program opens later (dlopen). Repeat it for more")
-    parser.add_argument("--plain", type=Path, default=None, metavar="PROGRAM",
-                        help="the same program built with afl-gcc-fast and no sanitizer. A campaign on several cores uses "
-                             "it for speed, while one core runs every input in the --target")
-    parser.add_argument("--cmplog", type=Path, default=None, metavar="PROGRAM",
-                        help="the same program built like --plain and with AFL_LLVM_CMPLOG=1. One or two cores use it to get "
-                             "past comparisons with long values")
+    parser.add_argument("--plain", type=Path, default=None, metavar="PACKAGE",
+                        help="a package of the same program, built with afl-gcc-fast and no sanitizer. A campaign on several "
+                             "cores uses it for speed, while one core runs every input that is kept in the --target")
+    parser.add_argument("--cmplog", type=Path, default=None, metavar="PACKAGE",
+                        help="a package of the same program, built like --plain and with AFL_LLVM_CMPLOG=1. One or two cores "
+                             "use it to get past comparisons with long values")
     args = parser.parse_args(argv)
     variants = {name: path for name in VARIANTS if (path := getattr(args, name)) is not None}
     try:

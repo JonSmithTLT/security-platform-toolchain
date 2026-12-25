@@ -8,7 +8,7 @@ first lines.
 |---|---|---|
 | `native_ci.py`, `native_tools.py`, `compile_db.py` | `native-rocky8` | Build C and C++ code, analyze it, measure coverage |
 | `fuzz_package.py` | `native-rocky8`, `qa-native` | Pack a fuzz build in one image, and check it in the other |
-| `qa_native.py`, `crash_report.py`, `replay_command.py` | `qa-native` | Fuzz a program, sort its crashes, replay them |
+| `qa_native.py`, `fuzz_cores.py`, `crash_report.py`, `replay_command.py` | `qa-native` | Fuzz a program, sort its crashes, replay them |
 | `qa_tools.py` | `qa-native`, `qa-protocol` | What both kinds of fuzzing share |
 | `qa_protocol.py` and `qa_protocol_*.py` | `qa-protocol` | Fuzz a server over the network, watch it, replay what was found |
 | `qa_protocol_target.py`, `qa_protocol_target_line.py`, `qa_protocol_signals.py` | none | Run on your machine: start the server under test, and tell the fuzzer how it does |

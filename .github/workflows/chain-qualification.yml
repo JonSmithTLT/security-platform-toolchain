@@ -14,6 +14,7 @@ on:
       - commands/compile_db.py
       - commands/crash_report.py
       - commands/file_jobs/**
+      - commands/fuzz_cores.py
       - commands/fuzz_package.py
       - commands/native_ci.py
       - commands/native_tools.py

@@ -269,7 +269,7 @@ def afl_job(number: int, build: str = "") -> tuple[str, list[str], dict[str, str
     if mode := ("explore", "", "exploit", "explore", "")[at % 5]:
         words.append({"explore": "looks for new code", "exploit": "digs where it has been"}[mode])
         options += ["-P", mode]
-    if kind := ("", "binary", "ascii", "", "binary", "ascii", "", "binary", "ascii", "")[at % 10]:
+    if kind := ("", "binary", "ascii", "", "ascii", "binary", "", "binary", "ascii", "")[at % 10]:
         words.append(f"{'text' if kind == 'ascii' else kind} input")
         options += ["-a", kind]
     if at % 5 in (0, 2, 3):
@@ -305,6 +305,7 @@ class Worker:
     exit_code: int | None = None
     killed: bool = False  # it did not end when it was asked to
     by_itself: bool = False  # it ended before anybody asked
+    restarts: list[str] = field(default_factory=list)  # each time it ended by itself and was started again: how it ended
     cpu_seconds: float = 0.0
     cpu_read: float = 0.0  # when
     cpu_percent: float | None = None
@@ -321,17 +322,19 @@ class Worker:
 
 def _start(worker: Worker) -> None:
     worker.log.parent.mkdir(parents=True, exist_ok=True)
-    worker.log.unlink(missing_ok=True)
+    if not worker.restarts:
+        worker.log.unlink(missing_ok=True)
     with worker.log.open("ab") as log:
         worker.proc = subprocess.Popen(worker.command, cwd=worker.cwd, env=worker.env, stdin=subprocess.DEVNULL,
                                        stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
     worker.began = time.monotonic()
+    worker.exit_code, worker.cpu_seconds, worker.cpu_read = None, 0.0, 0.0
 
 
 def _ended(worker: Worker) -> bool:
     """Note the end of a process. What it left running goes too."""
     if worker.running and worker.proc is not None and worker.proc.poll() is not None:
-        worker.exit_code, worker.seconds = worker.proc.returncode, round(time.monotonic() - worker.began, 3)
+        worker.exit_code, worker.seconds = worker.proc.returncode, round(worker.seconds + time.monotonic() - worker.began, 3)
         with contextlib.suppress(OSError):
             os.killpg(worker.proc.pid, signal.SIGKILL)
         return True
@@ -367,11 +370,11 @@ def run(
     stop_signal: int = signal.SIGTERM,
     main_ready: Callable[[], bool] = lambda: True,
     end_all: Callable[[Worker], bool] = lambda worker: False,
-    on_end: Callable[[Worker], None] = lambda worker: None,
+    start_again: Callable[[Worker], bool] = lambda worker: False,
     trim_logs: bool = False,
 ) -> tuple[bool, bool]:
     """Run the processes until the time is over, somebody asks them to end, or none is left. If one ends by itself, the
-    others go on, unless end_all says otherwise. on_end is told of it.
+    others go on, unless end_all says otherwise, and it is started again if start_again says so.
 
     The first starts alone, and the others when main_ready() is true. The time is measured on the monotonic clock.
     Returns (timed_out, cancelled).
@@ -391,7 +394,10 @@ def run(
             for worker in workers:
                 if _ended(worker):
                     worker.by_itself = True
-                    on_end(worker)
+                    if (cancel_event is None or not cancel_event.is_set()) and start_again(worker):
+                        worker.restarts.append(worker.signal or f"exit code {worker.exit_code}")
+                        worker.by_itself = False
+                        _start(worker)
             if not waiting and not any(worker.running for worker in workers):
                 break
             if any(worker.by_itself and end_all(worker) for worker in workers):
@@ -544,12 +550,13 @@ class AflNumbers:
             details["timeout_count"] = timeouts
             if speed:
                 details["execs_per_second"] = round(speed, 1)
-            # The edges of another build have other numbers. The main process runs every input that any other one keeps.
-            same = next(worker.build for worker in self.workers if worker.name == lead)
-            maps = [_read(self.out / worker.name / "fuzz_bitmap") for worker in self.workers
-                    if worker.name in own and worker.build == same]
-            if any(maps):
-                details["edges_found"] = _edges_seen(maps)
+            # The edges of another build have other numbers, so they can't be put together. The build that got farthest counts.
+            maps: dict[str, list[bytes]] = {}
+            for worker in self.workers:
+                if worker.name in own and (one := _read(self.out / worker.name / "fuzz_bitmap")):
+                    maps.setdefault(worker.build, []).append(one)
+            if maps:
+                details["edges_found"] = max(map(_edges_seen, maps.values()))
             details["corpus_count"] = self.count_corpus(now=last)
             details.pop("seconds_since_new_input", None)  # AFL++ also counts an input that came from another process
             if self.grew is not None:
@@ -588,6 +595,20 @@ def copy_inputs(out: Path, destination: Path) -> int:
             seen.add(digest)
             shutil.copyfile(item, destination / qa_tools.safe_filename(name if first else f"{folder.name}-{name}"))
     return sum(1 for _ in destination.iterdir())
+
+
+RESTARTS = 20
+RESTART_AFTER = 10.0  # seconds. A process that ends sooner would do so again
+
+
+def go_on_afl(worker: Worker, folder: Path, *, fuzzing_started: bool) -> bool:
+    """Prepare an AFL++ process that ended by itself to go on with its own inputs. False if that is of no use."""
+    clear_main_mark(folder)
+    if not fuzzing_started or len(worker.restarts) >= RESTARTS or time.monotonic() - worker.began < RESTART_AFTER:
+        return False
+    worker.command[worker.command.index("-i") + 1] = "-"
+    worker.env["AFL_AUTORESUME"] = "1"
+    return True
 
 
 def clear_main_mark(folder: Path) -> None:
@@ -702,7 +723,7 @@ def worker_records(workers: Sequence[Worker], *, early: Callable[[Worker], bool]
     """The processes for fuzz-campaign.json."""
     return [{
         "name": worker.name, "job": worker.job, "build": worker.build or "target", "exit_code": worker.exit_code, "signal": worker.signal,
-        "seconds": worker.seconds, "ended_early": early(worker),
+        "seconds": worker.seconds, "ended_early": early(worker), "restart_count": len(worker.restarts),
         "exec_count": worker.facts.get("exec_count", 0), "crash_count": worker.facts.get("crash_count", 0),
         "hang_count": worker.facts.get("hang_count", 0), "log": f"raw/{worker.log.name}",
     } for worker in workers]
