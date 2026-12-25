@@ -110,6 +110,45 @@ To fuzz a function instead of the whole program, write a `LLVMFuzzerTestOneInput
 $afl/afl-gcc-fast -g -O1 -fsanitize=address,fuzzer -Iinclude harness.c -Lbuild-fuzz/lib -lparser -o build-fuzz/harness
 ```
 
+### Builds for several cores
+
+A campaign uses [several CPU cores](qa-rocky8.md#several-cpu-cores), with one AFL++ process on each. AddressSanitizer
+makes a program slower, and one process with it is enough: it runs every input that any other one keeps. Give the others
+two more builds of the same program:
+
+- **plain**, without a sanitizer. It is faster.
+- **cmplog**, also without one, and compiled with `AFL_LLVM_CMPLOG=1`. AFL++ then sees what the program compares its input
+  with, so it can get past checks for long values, such as a file's magic number.
+
+With Expat 2.6.4, a parser for XML, on four cores for 40 seconds, the three builds together reached 2,409 branches, against
+1,774 with the sanitizer build on all four and 1,434 on one core. These are the averages of three campaigns.
+
+Pack each build by itself, then name the two others when you pack the one with the sanitizer. For the CMake project above:
+
+```bash
+#!/usr/bin/env bash
+set -euo pipefail
+afl=/opt/spt/afl/gcc16/bin
+build() {  # NAME FLAGS
+    cmake -S . -B "build-$1" -G Ninja \
+        -DCMAKE_C_COMPILER=$afl/afl-gcc-fast -DCMAKE_CXX_COMPILER=$afl/afl-g++-fast \
+        -DCMAKE_C_FLAGS="$2" -DCMAKE_CXX_FLAGS="$2"
+    cmake --build "build-$1"
+}
+build asan "-O1 -fsanitize=address"
+build plain -O2
+AFL_LLVM_CMPLOG=1 build cmplog -O2
+rm -rf package-plain package-cmplog fuzz-package
+spt-fuzz-package --target build-plain/app/parser --output package-plain
+spt-fuzz-package --target build-cmplog/app/parser --output package-cmplog
+spt-fuzz-package --target build-asan/app/parser --output fuzz-package \
+    --plain package-plain --cmplog package-cmplog
+```
+
+`fuzz-package` holds all three, so hand over only that one. A campaign on one core, `replay`, `triage-log` and `fixtures`
+use the sanitizer build in it. `spt-fuzz-package` refuses a package with a sanitizer for `--plain` or `--cmplog`, and one
+without CMPLOG for `--cmplog`. It can't tell whether the builds come from the same source.
+
 ## 4. Fuzz it
 
 Give `qa-native` the package. The build tree and the project image are not needed.
@@ -149,7 +188,7 @@ campaign records the manifest's SHA-256, which `spt-fuzz-package` also prints, s
 ## What is tested
 
 CI compiles a sample with planted bugs with both compilers, as an ordinary program and as a harness, with the bugs in
-a shared library. `qa-native` fuzzes, replays, triages and minimises the packages, and refuses a changed one. CI also
+a shared library, and packs the harness with its two other builds for a campaign on three cores. `qa-native` fuzzes, replays, triages and minimises the packages, and refuses a changed one. CI also
 rebuilds the build image without network access and compiles a fuzz build in it.
 
 By hand, with Docker: Mosquitto 2.0.21 was compiled with each compiler in a project image that adds `openssl-devel`, on
