@@ -350,7 +350,7 @@ def test_a_resumed_session_says_how_far_it_is_on_the_way_to_its_case(tmp_path, m
     # Once a case is open, this is over.
     tracker.open_test_case("", "kv:[kv.key:1]", 2500)
     tracker.write_progress(force=True)
-    assert "resumes_at" not in seen[-1]
+    assert "resumes_at" not in seen[-1] and tracker.passed_over() == 0
 
 
 def test_the_progress_line_names_the_way_to_the_first_case(capsys):
@@ -533,10 +533,11 @@ if behavior == "budget":
         summary(7, True)
         sys.exit(0)
     signal.signal(signal.SIGTERM, stop)
-if behavior == "late":
+if behavior in ("late", "no-answer"):
     # On a resume, boofuzz was still on the way to the first case when the time was up.
     def stop(_s, _f):
-        summary(0, True, failure_count=0, failing_case_ids=[], failing_cases=[], failure_groups=NO_FAILURES)
+        summary(0, True, failure_count=0, failing_case_ids=[], failing_cases=[], failure_groups=NO_FAILURES,
+                passed_over=2 if behavior == "late" else 0)
         sys.exit(0)
     signal.signal(signal.SIGTERM, stop)
 if behavior == "ignore":
@@ -1173,6 +1174,10 @@ def test_a_resume_whose_time_ends_before_its_first_case_says_what_to_do(tmp_path
     assert report["message"] == ("Boofuzz executed zero test cases. It needed all 1s to get to case 4, where the campaign "
                                  "goes on. Pass a longer --timeout, or none")
     assert json.loads((state / "protocol-state.json").read_text(encoding="utf-8"))["last_case_index"] == before == 3
+    # The first case was reached, and the target took no connection. More time does not help then.
+    fake_child.behavior = "no-answer"
+    rc, report, _camp, _beats = _run(tmp_path, monkeypatch, [*flags, "--timeout", "1"])
+    assert rc == 1 and report["message"] == "Boofuzz executed zero test cases"
 
 
 def test_builtin_and_template_scripts_define_the_hook():

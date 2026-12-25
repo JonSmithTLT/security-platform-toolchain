@@ -598,6 +598,11 @@ class _CaseTracker:
         self.write_progress()
         self._stop_for_the_store()
 
+    def passed_over(self) -> int:
+        """How many earlier cases boofuzz has made again, while it is on the way to the first case of a resumed job."""
+        made = int(getattr(self.session, "total_mutant_index", 0) or 0)
+        return made if self.current_index is None and made < self.index_start else 0
+
     def write_progress(self, *, force: bool = False) -> None:
         if self._progress_path is None:
             return
@@ -610,8 +615,7 @@ class _CaseTracker:
             {"test_case_count": self.cases, "failure_count": self.failures, "case_index": self.current_index,
              "last_case_index": max(0, self._done_index),
              "target_unreachable": self.watch is None and self.target_unreachable,
-             **({"passed_over": getattr(self.session, "total_mutant_index", 0) or 0, "resumes_at": self.index_start}
-                if self.current_index is None and self.index_start > 1 and self.session is not None else {}),
+             **({"passed_over": self.passed_over(), "resumes_at": self.index_start} if self.passed_over() else {}),
              "changing": [field[: self.NAME_CHARS] for field in qa_protocol_findings.parse_case_name(self.current_name)[1][:20]],
              **(self.store.progress() if self.store is not None else {}),
              **({"cases_skipped": self.watch.cases_skipped} if self.watch is not None else {})},
@@ -1230,6 +1234,7 @@ def run_session_child(args: argparse.Namespace) -> int:
                 if tracker.watch.hangs is not None:
                     summary["hangs"] = tracker.watch.hangs.export()
             tracker.write_progress(force=True)
+            summary["passed_over"] = tracker.passed_over()
         summary["stopped_early"] = stop["requested"]
         summary["forced_stop"] = stop["forced"]
         # A later resume of an exhausted campaign runs nothing, so judge by the last case boofuzz opened,
@@ -2077,7 +2082,7 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
                 raise qa_tools.QAToolError(
                     "ZERO_TEST_CASES", "Boofuzz executed zero test cases" + (
                         f". It needed all {args.timeout}s to get to case {index_start:,}, where the campaign goes on. Pass a "
-                        "longer --timeout, or none" if resumed and timed_out else ""))
+                        "longer --timeout, or none" if timed_out and summary_data.get("passed_over") else ""))
 
             # Reaching the time budget is the planned end of the campaign, as in qa-native.
             budget_reached = bool(timed_out)
