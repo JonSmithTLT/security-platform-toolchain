@@ -85,7 +85,7 @@
     "same_build_only": true,
     "session_seconds": {
       "min": 1,
-      "default": 3600,
+      "default": 1209600,
       "max": 1209600
     }
   },
