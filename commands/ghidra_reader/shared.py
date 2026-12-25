@@ -5,12 +5,14 @@ a session ends, and the programs are opened again when a client asks about them.
 """
 
 import asyncio
+import contextlib
 import contextvars
 import hashlib
 import hmac
 import itertools
 import json
 import logging
+import re
 import secrets
 import shutil
 import sys
@@ -21,11 +23,11 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from posixpath import basename
 
-from commands import mcp_http
+from commands import mcp_http, server_state
 
-from . import config, research, routes, service, transport
+from . import config, research, routes, runtime, service, transport
 from .config import ReaderError, require
-from .responses import response
+from .responses import MESSAGES, response
 from .session import Reader
 
 
@@ -39,8 +41,17 @@ PAGES = 200
 # How long a call waits for those before it, and how long for Ghidra to start.
 WAIT_SECONDS = 45
 START_SECONDS = 25
-# A call that takes longer than this never ends.
+# A call that has made no step for longer than this never ends. Each step has a time limit of its own.
 STUCK_SECONDS = 600
+# A call that takes longer than this gets an answer that says what it is doing. It goes on, and the same call sent
+# again waits for it. The setup lets Codex wait for 120 seconds. A client that gave up can do the same.
+ANSWER_SECONDS = 100
+# How long an answer that nobody got is kept, if it took longer than SHORT_SECONDS to make, and how many of them.
+KEEP_SECONDS = 300
+SHORT_SECONDS = 20
+KEEP = 50
+# While nobody asks anything, how often to check that the Ghidra Server is still there.
+IDLE_SECONDS = 60
 # The waits before another start after a failure. Too many logins in a row can lock an account.
 RETRY_SECONDS = (2, 10, 60, 300)
 # After these errors the session may be lost. A new one can answer the same call.
@@ -48,7 +59,8 @@ LOST = {"UPSTREAM_FAILED", "INCONSISTENT_RESULT", "SESSION_ENDED"}
 HEAP_MB = 3072
 PORT = 8000
 SHARED = (" This server keeps running and is shared, but only you see and close your programs. After STARTING or BUSY, "
-          "wait some seconds and make the same call again. After REVISION_MISMATCH or PATH_NOT_FOUND, somebody saved a newer "
+          "wait some seconds and make the same call again. After STILL_WORKING, make the same call again at once: it goes on "
+          "and answers when it is done. server_status says what the server is doing. After REVISION_MISMATCH or PATH_NOT_FOUND, somebody saved a newer "
           "revision or moved the program, or the path is wrong: close it, and open what browse shows. After UNKNOWN_PROGRAM or CURSOR_STALE, open the program "
           "again or ask again without the cursor.")
 
@@ -60,6 +72,54 @@ class Client:
         self.programs = {}
         # For each next call: when its programs were opened, as Shared.times has it.
         self.pages = OrderedDict()
+
+
+class Messages:
+    """Ghidra's own messages, line by line in the log of the server, for LOG_LEVEL=debug.
+
+    They can name programs, folders and accounts, so nobody gets them without asking. The password and the token of the
+    bridge are taken out.
+    """
+
+    LONGEST = 65536
+
+    def __init__(self, password):
+        self._hidden = re.compile(rf"{re.escape(password)}|[0-9a-f]{{64}}")
+
+    async def pump(self, source, stream):
+        # To the end, whatever happens: a pipe that nobody reads would block Ghidra.
+        with contextlib.suppress(OSError, ValueError):
+            rest = b""
+            while chunk := await stream.read(self.LONGEST):
+                *lines, rest = (rest + chunk).split(b"\n")
+                rest = rest[:self.LONGEST]
+                for line in lines:
+                    self._write(source, line)
+            self._write(source, rest)
+
+    def _write(self, source, line):
+        text = self._hidden.sub("[hidden]", line.decode("utf-8", "replace").strip())
+        if text:
+            server_state.log("debug", f"Ghidra says: {server_state.printable(text, 500)}", "ghidra", source=source)
+
+
+class Going:
+    """One call that runs or waits, and everybody who waits for its answer."""
+
+    def __init__(self, work):
+        self.work = work
+        # Set when Ghidra begins with it. From then on it cannot be taken back.
+        self.begun = asyncio.Event()
+        # For each request that waits: the event that says that its client has gone, or None.
+        self.waiters = {}
+        # A client was told to ask for this answer again.
+        self.promised = False
+        # A client that is still there got the answer.
+        self.collected = False
+        self.task = self.ended = None
+
+    def wanted(self):
+        return self.promised or any(gone is None or not gone.is_set() for gone in self.waiters.values())
 
 
 class Turns:
@@ -105,7 +165,13 @@ class Shared:
 
     local, research = False, True
 
-    def __init__(self, connect):
+    def __init__(self, connect, state=None):
+        self.state = state or server_state.State("spt-ghidra", "test")
+        self.state.details = self.details
+        # The work of starting Ghidra, or None, and the call that has the turn.
+        self.starting = self.current = None
+        self.sessions, self.retry, self.answered = 0, None, None
+        self.going = {}
         self.connect = connect
         self.tools = Reader(None, None, research=True).tools
         self.reader = None
@@ -120,8 +186,6 @@ class Shared:
         self.count = itertools.count()
         self.secret = secrets.token_bytes(32)
         self.turns = Turns()
-        self.began = None
-        self.work = set()
         self.keeper = None
 
     def is_research(self, tool):
@@ -130,7 +194,25 @@ class Shared:
     def healthy(self):
         """False if the server can never answer again."""
         return (self.keeper is None or not self.keeper.done()) and (
-            self.began is None or time.monotonic() - self.began < STUCK_SECONDS)
+            self.current is None or time.monotonic() - self.current.moved < STUCK_SECONDS)
+
+    async def details(self):
+        """What the health of this server says besides what all servers say."""
+        reader, code, moment = self.reader, self.code, time.monotonic()
+        problem = None if reader or code == "STARTING" else {"code": code, "message": MESSAGES.get(
+            code, "Ghidra cannot be used. This server tries again by itself.")}
+        users = [set(client.programs) for client in self.clients.values()]
+        return {
+            "state": "ready" if reader else "failing" if problem else "starting", "problem": problem,
+            "ghidra_server": {
+                "signed_in": reader is not None,
+                "last_answer_seconds_ago": None if self.answered is None else round(moment - self.answered, 1),
+                "sessions": self.sessions,
+                "next_try_seconds": None if self.retry is None else max(0, round(self.retry - moment, 1))},
+            "clients": len(self.clients),
+            "programs": [{"repository": program["repository"], "program_path": program["program_path"],
+                          "revision": program["revision"], "clients": sum(handle in user for user in users)}
+                         for handle, program in (reader.opened if reader else {}).items()]}
 
     # Ghidra
 
@@ -141,13 +223,19 @@ class Shared:
             self.ended.clear()
             started = False
             try:
-                async with self.connect() as reader:
+                with self.state.working("the start of Ghidra") as self.starting:
+                    self.starting.running()
+                    session = self.connect()
+                    reader = await session.__aenter__()
+                async with _entered(session, reader):
                     reader.limit, reader.handle, reader.outlives_revisions = OPEN, self._handle, True
                     started = True
                     self.reader, self.code, failures = reader, "STARTING", 0
+                    self.sessions, self.answered = self.sessions + 1, time.monotonic()
                     self.known.set()
-                    print("Ghidra is ready.", file=sys.stderr, flush=True)
-                    await self.ended.wait()
+                    server_state.log("info", "Ghidra is ready.", "ghidra_ready")
+                    await self._until_ended()
+                    server_state.log("warn", "The session with the Ghidra Server was lost. A new one starts.", "ghidra_lost")
             except Exception as exc:
                 if asyncio.current_task().cancelling():
                     # The server stops, and closing the session failed.
@@ -162,11 +250,42 @@ class Shared:
                 seconds = RETRY_SECONDS[min(failures, len(RETRY_SECONDS)) - 1]
                 if self.code == "LOGIN_REFUSED":
                     seconds = RETRY_SECONDS[-1]
-                print(f"Cannot use the Ghidra Server: {self.code}. Next try in {seconds} seconds.",
-                      file=sys.stderr, flush=True)
+                server_state.log("error", f"Cannot use the Ghidra Server: {self.code}. Next try in {seconds} seconds.",
+                                 "ghidra_failed", code=self.code, next_try_seconds=seconds)
                 # Until a start succeeds, every call gets the reason at once.
                 self.known.set()
+                self.retry = time.monotonic() + seconds
                 await asyncio.sleep(seconds)
+                self.retry = None
+
+    async def _until_ended(self):
+        """Wait until the session is lost. While nobody asks anything, look whether it still works.
+
+        So a Ghidra Server that went away shows in the health, and the next question does not pay for it.
+        """
+        while True:
+            try:
+                async with asyncio.timeout(IDLE_SECONDS):
+                    await self.ended.wait()
+                    return
+            except TimeoutError:
+                pass
+            if self.turns.taken or time.monotonic() - self.answered < IDLE_SECONDS or (reader := self.reader) is None:
+                continue
+            await self.turns.acquire(None)
+            try:
+                with self.state.working("a check of the Ghidra Server") as self.current:
+                    self.current.running()
+                    if await reader.alive():
+                        self.answered = time.monotonic()
+                    else:
+                        reader.stopped = True
+                        reader.upstream.kill()
+                        self._gone()
+                        self.ended.set()
+            finally:
+                self.current = None
+                self.turns.release()
 
     def _gone(self):
         self.reader = None
@@ -194,46 +313,99 @@ class Shared:
         """Answer one call. If its client goes away it leaves the queue, but what already runs ends as usual."""
         if tool not in self.tools:
             raise ReaderError("UNKNOWN_TOOL")
-        begun = asyncio.Event()
-        task = asyncio.create_task(self._queued(tool, arguments, begun))
-        self.work.add(task)
-        task.add_done_callback(self.work.discard)
+        self._forget()
+        key = CLIENT.get(), tool, json.dumps(arguments, sort_keys=True)
+        # The same question of the same client again is the same call.
+        if (going := self.going.get(key)) is None:
+            going = self.going[key] = Going(server_state.Work(tool, server_state.CLIENT.get()))
+            going.task = asyncio.create_task(self._queued(tool, arguments, going))
+            going.task.add_done_callback(lambda task: self._finished(key, going))
+        me, gone = object(), mcp_http.GONE.get()
+        going.waiters[me] = gone
+        self.state.others.add(going.work)
+        if (request := server_state.REQUEST.get()) is not None:
+            request.work = going.work
         try:
-            return await asyncio.shield(task)
+            await asyncio.wait({going.task}, timeout=ANSWER_SECONDS)
+            if not going.task.done():
+                going.promised = True
+                return self._explain(self._failed(tool, "STILL_WORKING"), going.work)
+            going.collected = going.collected or gone is None or not gone.is_set()
+            return going.task.result()
         except asyncio.CancelledError:
-            if not begun.is_set():
-                task.cancel()
+            if len(going.waiters) == 1 and not going.promised and not going.begun.is_set():
+                going.task.cancel()
+                self.going.pop(key, None)
             raise
+        finally:
+            del going.waiters[me]
+            self._settle(key, going)
+
+    def _finished(self, key, going):
+        self.state.others.discard(going.work)
+        going.ended = time.monotonic()
+        if not going.task.cancelled():
+            going.task.exception()  # Mark it as seen when nobody waits.
+        self._settle(key, going)
+
+    def _settle(self, key, going):
+        """Keep the answer of a finished call only if its client gave up on a long one and can come back for it."""
+        if self.going.get(key) is not going or going.ended is None or going.waiters:
+            return
+        if (going.collected or going.task.cancelled() or going.task.exception()
+                or not going.promised and going.ended - going.work.began < SHORT_SECONDS
+                or (going.task.result()["error"] or {}).get("code") in ("BUSY", "STARTING")):
+            del self.going[key]
+
+    def _forget(self):
+        """Drop the answers that nobody came back for."""
+        kept = [(key, going) for key, going in self.going.items() if going.ended is not None and not going.waiters]
+        for at, (key, going) in enumerate(kept):
+            if at < len(kept) - KEEP or time.monotonic() - going.ended > KEEP_SECONDS:
+                del self.going[key]
 
     def _failed(self, tool, code, **more):
         return (research.failure if self.is_research(tool) else response)(tool, error=code, session="open", **more)
 
-    async def _queued(self, tool, arguments, begun):
+    def _explain(self, result, work):
+        """Say in a refusal what the server is doing meanwhile."""
+        error = result["error"]
+        error["message"] = f"{MESSAGES[error['code']]} {'It is at' if error['code'] == 'STILL_WORKING' else 'Now'}: {work.line()}."
+        return result
+
+    async def _queued(self, tool, arguments, going):
         """Wait for Ghidra and for a turn, and answer. A call whose session was lost is asked once more."""
+        work = going.work
+        server_state.CURRENT.set(work)
         for last in (False, True):
             end = time.monotonic() + WAIT_SECONDS
             while True:
                 # Nobody waits for Ghidra with the turn in hand, so that each call hears why it is not there.
+                if self.reader is None:
+                    work.behind(self.starting)
                 if code := await self._ready():
-                    return self._failed(tool, code)
+                    result = self._failed(tool, code)
+                    return self._explain(result, self.starting) if code == "STARTING" and self.starting else result
+                work.behind(self.current)
                 try:
                     async with asyncio.timeout(end - time.monotonic()):
                         await self.turns.acquire(CLIENT.get())
                 except TimeoutError:
-                    return self._failed(tool, "BUSY")
+                    result = self._failed(tool, "BUSY")
+                    return self._explain(result, self.current) if self.current else result
                 if self.reader is not None:
                     break
                 self.turns.release()
-            begun.set()
-            self.began = time.monotonic()
+            going.begun.set()
+            self.current = work
+            work.running()
             try:
-                gone = mcp_http.GONE.get()
-                if gone is not None and gone.is_set():
+                if not going.wanted():
                     # Nobody waits for the answer any more.
                     return self._failed(tool, "BUSY")
                 result, lost = await self._run(self.reader, tool, arguments)
             finally:
-                self.began = None
+                self.current = None
                 self.turns.release()
             if last or not lost or result["error"] is None or result["error"]["code"] not in LOST:
                 return result
@@ -244,6 +416,8 @@ class Shared:
         if result["error"] is not None and result["error"]["code"] in LOST and not reader.stopped:
             # The error can come from a server that is gone.
             reader.stopped = not await reader.alive()
+        if not reader.stopped:
+            self.answered = time.monotonic()
         if reader.stopped:
             # Such as after a restart of the Ghidra Server. The keeper starts a new session.
             reader.upstream.kill()
@@ -303,7 +477,7 @@ class Shared:
             return self._failed(tool, str(exc), **about)
         except Exception as exc:
             # A mistake in this module. The client still gets an answer that it can read.
-            print(f"{tool} failed: {type(exc).__name__}", file=sys.stderr, flush=True)
+            server_state.log("error", f"{tool} failed: {type(exc).__name__}", "failure", tool=tool)
             return self._failed(tool, "INCONSISTENT_RESULT", reason="validation_failed")
 
     async def _open(self, reader, client, selection):
@@ -326,6 +500,9 @@ class Shared:
 
     async def _close(self, reader, client, handle):
         del client.programs[handle]
+        # An answer that was kept for this client can name the handle.
+        for key in [key for key, going in self.going.items() if key[0] == CLIENT.get() and going.ended is not None]:
+            del self.going[key]
         return response("close_program", [{"program_id": handle}])
 
     async def _bring(self, reader, selections, handles, optional=()):
@@ -374,6 +551,18 @@ class Shared:
             raise _Refused(result["error"])
 
 
+@asynccontextmanager
+async def _entered(session, reader):
+    """Go on in a context manager that was entered already, and leave it as `async with` would."""
+    try:
+        yield reader
+    except BaseException as exc:
+        if not await session.__aexit__(type(exc), exc, exc.__traceback__):
+            raise
+    else:
+        await session.__aexit__(None, None, None)
+
+
 def _programs(arguments):
     """Return the handles that a call names, each once. at_address has them in its modules."""
     if "modules" in arguments:
@@ -409,7 +598,8 @@ def execute(home, args, argv):
         settings = config.load()
         place = Path(tempfile.mkdtemp(prefix="session-", dir=home))
         try:
-            async with transport.connected(settings, place, research=True, heap_mb=args.heap_mb) as client:
+            log = Messages(settings.password) if server_state.logs("debug") else None
+            async with transport.connected(settings, place, research=True, heap_mb=args.heap_mb, log=log) as client:
                 async with Reader(client, server=settings.id, research=True) as reader:
                     yield reader
         finally:
@@ -417,8 +607,9 @@ def execute(home, args, argv):
 
     # As in service.execute(). The server still says why it cannot listen on its port.
     logging.getLogger().addHandler(logging.NullHandler())
-    shared = Shared(connect)
-    server = service.server(shared, service.INSTRUCTIONS + service.RESEARCH + SHARED)
+    state = server_state.State("spt-ghidra", f"{runtime.VERSION} {runtime.build_id()[:12]}")
+    shared = Shared(connect, state)
+    server = service.server(shared, service.INSTRUCTIONS + service.RESEARCH + SHARED, state)
     mcp_http.run(server, token_file=args.token_file, healthy=shared.healthy, port=args.port,
-                 background=shared.keep, client=CLIENT)
+                 background=shared.keep, client=CLIENT, state=state)
     return 0

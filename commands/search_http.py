@@ -7,15 +7,17 @@ the same functions, and start an import, with a JSON POST.
 """
 
 import argparse
+import asyncio
 import json
 import os
+import shutil
 import subprocess
 import sys
 import threading
 import time
 from pathlib import Path
 
-from commands import mcp_http, program_search, search_index, search_jobs
+from commands import mcp_http, program_search, search_index, search_jobs, server_state
 from commands.search_index import FIELDS, GROUPS, MAX_LIMIT, MAX_QUERY, Problem, require
 
 
@@ -126,6 +128,28 @@ class Service:
                           or job["error"] and job["error"]["code"] in search_jobs.REFUSED]
         return dict(result, indexing=self._indexing())
 
+    async def details(self):
+        """What the health of this server says besides what all servers say."""
+        def ask():
+            problem, more = None, {}
+            try:
+                more = search_jobs.overview(self._index)
+                more["collections"] = len(search_index.collections(self._index))
+            except Problem as exc:
+                problem = error(exc.code)["error"]
+            looked = search_jobs.looked(self._index)
+            more["checked_seconds_ago"] = None if looked is None else max(0, int(time.time() - looked))
+            folder = Path(self._index).parent
+            more["index_bytes"] = sum(path.stat().st_size for path in folder.glob("*.sqlite*") if path.is_file())
+            more["free_bytes"] = shutil.disk_usage(folder).free
+            if problem is None and not self._indexing():
+                problem = {"code": "INDEXER_DOWN", "message": (
+                    "The process that fills the index is not running, so new files are not found. It is started again within "
+                    f"{RESTART_SECONDS} seconds. If this stays, see the log.")}
+            state = "failing" if problem else "starting" if looked is None else "ready"
+            return {"state": state, "problem": problem, **more}
+        return await asyncio.to_thread(ask)
+
     async def call(self, name, arguments, agent=False):
         """Answer one question. An agent gets the short form, since it pays for every word. A program gets every field."""
         function, _ = self._calls[name]
@@ -142,7 +166,7 @@ class Service:
             return error("SEARCH_BUSY")
         except Exception as exc:
             # Keep exception text and local paths out of the answer.
-            print(f"{name} failed: {type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
+            server_state.log("error", f"{name} failed: {type(exc).__name__}: {exc}", "failure", tool=name)
             return error("SEARCH_FAILED")
 
     def routes(self):
@@ -164,10 +188,11 @@ class Service:
                 "/v1/search": route(SEARCH), "/v1/evidence": route(EVIDENCE)}
 
 
-def build(service):
+def build(service, state=None):
     from mcp import types
     from mcp.server.lowlevel import Server
 
+    state = state or server_state.State("spt-search")
     server = Server("spt-search", instructions=(
         f"Keyword search in saved Ghidra programs, source repositories and documents, with links between them. It needs no "
         f"running Ghidra. Call {STATUS} first, then {SEARCH}, then {EVIDENCE}. Follow links to get from a decompiled function "
@@ -177,13 +202,18 @@ def build(service):
 
     @server.list_tools()
     async def listed():
-        return [types.Tool(name=name, description=DESCRIPTIONS[name], inputSchema=INPUTS[name], outputSchema=OUTPUT,
-                           annotations=readonly) for name in INPUTS]
+        return [*(types.Tool(name=name, description=DESCRIPTIONS[name], inputSchema=INPUTS[name], outputSchema=OUTPUT,
+                           annotations=readonly) for name in INPUTS), server_state.tool(types)]
 
     @server.call_tool(validate_input=False)
     async def call(name, arguments):
+        if name == server_state.TOOL:
+            return await server_state.told(types, state)
         if name not in INPUTS:
             raise ValueError("Unknown tool.")
+        return await mcp_http.answer(state, server, name, lambda: answer(name, arguments))
+
+    async def answer(name, arguments):
         reply = await service.call(name, arguments, agent=True)
         text = json.dumps(reply, allow_nan=False, separators=(",", ":"), ensure_ascii=False)
         return types.CallToolResult(structuredContent=reply, content=[types.TextContent(type="text", text=text)],
@@ -209,10 +239,10 @@ class Indexer:
             try:
                 self._child = subprocess.Popen(self._command)
                 self._child.wait()
-                print("The indexing process ended. Starting it again.", file=sys.stderr, flush=True)
+                server_state.log("error", "The indexing process ended. Starting it again.", "indexer")
                 search_jobs.crashed(self._index)
             except (OSError, Problem) as exc:   # Such as too little memory for a moment.
-                print(f"The indexing process has a problem: {exc}", file=sys.stderr, flush=True)
+                server_state.log("error", f"The indexing process has a problem: {exc}", "indexer")
             time.sleep(RESTART_SECONDS)
 
     def running(self):
@@ -246,7 +276,8 @@ def main(argv=None):
                 pass
         indexer = Indexer(args.index, exports, args.projects, args.documents)
         service = Service(args.index, exports, indexer.running, args.projects)
-        mcp_http.run(build(service), routes=service.routes(), token_file=args.token_file, port=args.port,
+        state = server_state.State("spt-search", details=service.details)
+        mcp_http.run(build(service, state), state=state, routes=service.routes(), token_file=args.token_file, port=args.port,
                      healthy=service.queue.healthy)
     except (OSError, ValueError, Problem) as exc:
         print(f"The server cannot start: {exc}", file=sys.stderr)

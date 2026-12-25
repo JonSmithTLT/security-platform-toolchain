@@ -29,6 +29,7 @@ SYSTEM = ("artifacts", "bin", "dev", "documents", "etc", "exports", "index", "li
 # The first line in each Codex table that this script writes, so that it never changes a table of yours.
 MARK = "# SPT's setup.py wrote this table and updates url and http_headers."
 TIMEOUT = 120
+LOG_LEVELS, LOG_FORMATS = ("debug", "info", "warn", "error"), ("text", "json")
 # The exit code when the servers run, but a client or its skills are not set up. scripts/first_run.py reads it.
 CLIENTS_FAILED = 3
 
@@ -130,7 +131,8 @@ def configure(home, args):
         "SPT_MCP_IMAGE": args.image, "SPT_SOURCE_PORT": args.source_port,
         "SPT_EXPORTS": exports, "SPT_DOCUMENTS": documents, "SPT_SEARCH_PORT": args.search_port,
         "SPT_GHIDRA_IMAGE": args.ghidra_image or "none", "SPT_GHIDRA_PORT": args.ghidra_port,
-        "SPT_GHIDRA_SETTINGS": ghidra or home, "COMPOSE_PROFILES": "ghidra" if ghidra else ""}
+        "SPT_GHIDRA_SETTINGS": ghidra or home, "COMPOSE_PROFILES": "ghidra" if ghidra else "",
+        "SPT_LOG_LEVEL": args.log_level, "SPT_LOG_FORMAT": args.log_format}
     # Single quotes: Compose takes the value as it is, without looking for variables.
     write(home / ".env", "".join(f"{name}='{value}'\n" for name, value in settings.items()))
     write(home / "compose.yml", compose)
@@ -356,6 +358,11 @@ def main(argv=None):
     parser.add_argument("--ghidra-port", type=int, default=SERVERS["spt-ghidra"][1], help="default: %(default)s")
     parser.add_argument("--home", type=Path, default=Path.home() / ".config" / "spt-mcp",
                         help="folder for the token and settings, default: %(default)s")
+    parser.add_argument("--log-level", choices=LOG_LEVELS, default="info", help="how much the servers write in their logs: "
+                        "info has a line for each call, debug also each step and Ghidra's own messages, which can name programs "
+                        "and accounts; default: %(default)s")
+    parser.add_argument("--log-format", choices=LOG_FORMATS, default="text", help="json is for programs that read the logs; "
+                        "default: %(default)s")
     parser.add_argument("--new-token", action="store_true", help="replace the token")
     parser.add_argument("--no-clients", action="store_true", help="do not change the Codex and Claude Code settings")
     args = parser.parse_args(argv)
@@ -372,6 +379,7 @@ def main(argv=None):
         print("Running, and started again by Docker when needed:")
         for name, url in urls.items():
             print(f"  {name}  {url}")
+        print(f"See what they are doing: python3.12 {HERE / 'status.py'}")
         if args.no_clients:
             print(f"Clients were not changed. They send the header in {home / 'headers.json'}.")
             return 0

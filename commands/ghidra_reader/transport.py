@@ -8,6 +8,8 @@ import socket
 from contextlib import asynccontextmanager, suppress
 from urllib.parse import quote
 
+from commands.server_state import step
+
 from . import checkpoint, diagnostics, profile, research_routes, runtime, wire
 from .config import ReaderError, require
 
@@ -33,6 +35,27 @@ ROUTES = {
 DATA_ROUTES = {
     "find_data_types": {"program", "pattern", "kind", "offset", "limit"},
     "get_struct_layout": {"program", "struct_name"},
+}
+
+
+# What Ghidra does during a call, for the person or agent that waits. No names of programs or functions.
+STEPS = {
+    "server_connect": "Signing in to the Ghidra Server", "server_disconnect": "Signing out of the Ghidra Server",
+    "server_repositories": "Asking the Ghidra Server for its repositories",
+    "server_repository_files": "Listing a folder of the Ghidra Server",
+    "server_repository_file": "Looking for the program on the Ghidra Server",
+    "open_project": "Opening the repository", "list_project_files": "Listing a folder of the open repository",
+    "close_project": "Closing the repository",
+    "open_program": "Ghidra gets the program from the server and opens it", "close_program": "Closing a program",
+    "list_open_programs": "Checking which programs are open", "get_metadata": "Reading the facts about the program",
+    "get_program_options": "Reading the facts about the program", "get_change_token": "Checking that the program is unchanged",
+    "find_functions": "Listing functions", "get_functions": "Reading functions, decompiled where asked",
+    "get_function_pcode": "Decompiling functions to follow their data", "disassemble_function": "Reading instructions",
+    "get_xrefs_to": "Reading references", "get_xrefs_from": "Reading references",
+    "search_strings": "Searching the strings", "search_instructions": "Searching the instructions",
+    "search_byte_patterns": "Searching the bytes", "list_program_items": "Listing imports, segments or data",
+    "find_type_users": "Finding what uses a type", "read_memory": "Reading data", "get_enum_values": "Reading types",
+    "get_type_size": "Reading types", "get_struct_layout": "Reading types", "find_data_types": "Searching the types",
 }
 
 
@@ -199,6 +222,7 @@ class Upstream:
         require(name in self.routes and arguments.keys() == self.routes[name], "BRIDGE_INCOMPATIBLE")
         if self.killed:
             raise ConnectionResetError
+        step(STEPS.get(name, "Asking Ghidra"), again=True)
         with checkpoint.track(name):
             report = diagnostics.current.get()
             if report is not None:
@@ -209,6 +233,7 @@ class Upstream:
     async def read(self, name, /, **arguments):
         """Call one research route in one of its pinned shapes. Return its research_routes.Reply."""
         require(name in self.research and research_routes.allowed(name, arguments), "BRIDGE_INCOMPATIBLE")
+        step(STEPS.get(name, "Asking Ghidra"), again=True)
         result = await asyncio.wait_for(self.client.call_tool(name, arguments=arguments), timeout=CALL_SECONDS)
         return research_routes.decode(name, arguments, result)
 
@@ -347,6 +372,7 @@ async def connected(settings, home, *, research=False, log=None, heap_mb=HEAP_MB
 
     token = secrets.token_hex(32)
     login = LoginWatch()
+    step("Starting Ghidra")
     async with _backend(settings, home, token, log, heap_mb, login) as port:
         env = dict(_environment(home), GHIDRA_MCP_URL=f"http://{LOOPBACK}:{port}",
                    GHIDRA_MCP_PIN_URL="1", GHIDRA_MCP_REQUIRE_PROGRAM_SELECTORS="1",
@@ -355,6 +381,7 @@ async def connected(settings, home, *, research=False, log=None, heap_mb=HEAP_MB
             command="/opt/reader/bin/bridge-mcp-ghidra", args=["--transport", "stdio", "--no-lazy"],
             env=env, cwd=home,
         )
+        step("Starting the bridge to Ghidra and checking its tools")
         async with _bridge_errors(log) as errors:
             async with stdio_client(params, errlog=errors) as (reader, writer):
                 async with ClientSession(reader, writer) as client:

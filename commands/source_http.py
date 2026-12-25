@@ -1,6 +1,8 @@
 """Serve read-only text search and C tracing over HTTP for every Git checkout in one folder."""
 
 import argparse
+import asyncio
+import contextlib
 import json
 import os
 import queue as queues
@@ -12,7 +14,7 @@ import time
 from pathlib import Path
 from types import SimpleNamespace
 
-from commands import mcp_http, source_git, source_mcp, source_search, source_trace
+from commands import mcp_http, server_state, source_git, source_mcp, source_search, source_trace
 
 
 # Codex stops waiting for a tool after 60 seconds by default. Finding the commit can take HEAD_SECONDS and a
@@ -198,7 +200,9 @@ class Tracer:
     hold up every other call. Here it can also be stopped, or run out of memory, without the server.
     """
 
-    def __init__(self, root):
+    def __init__(self, root, state=None):
+        # A trace that takes longer than its caller waited goes on, and the state shows it.
+        self._state, self._work = state or server_state.State("spt-source"), None
         self._command = [sys.executable, "-E", "-s", "-B", "-m", "commands.source_http", "--root", str(root), "--trace"]
         self._changed = threading.Condition()
         self._child = self._reply = None
@@ -218,16 +222,50 @@ class Tracer:
                 break
             with self._changed:
                 if child is self._child:
+                    if "step" in reply:
+                        if self._work is not None:
+                            self._work.at(*reply["step"])
+                        continue
                     self._reply = reply
+                    self._end()
                     self._changed.notify_all()
         child.wait()
         with self._changed:
             if child is self._child:
                 self._child = None
+                self._end()
                 self._changed.notify_all()
+
+    def _begin(self):
+        """Show the work of the process, also when nobody waits for it any more."""
+        request = server_state.REQUEST.get()
+        self._work = server_state.Work(source_mcp.TRACE, server_state.CLIENT.get())
+        self._work.running()
+        self._work.at("Finding the commit")
+        self._state.others.add(self._work)
+        if request is not None:
+            request.work = self._work
+
+    def _end(self):
+        self._state.others.discard(self._work)
+        self._work = None
+
+    def _not_ready(self):
+        reply = _error("TRACE_NOT_READY", source_trace)
+        if (work := self._work) is not None:
+            reply["error"]["message"] += f" It is at: {work.line()}."
+        return reply
+
+    def memory(self):
+        """The bytes that the process holds, or None while there is none."""
+        child = self._child
+        with contextlib.suppress(OSError, ValueError, IndexError, AttributeError):
+            return int(Path(f"/proc/{child.pid}/statm").read_text().split()[1]) * os.sysconf("SC_PAGE_SIZE")
+        return None
 
     def close(self):
         with self._changed:
+            self._end()
             child, self._child, self._asked, self._reply = self._child, None, False, None
             self._changed.notify_all()
         if child is not None:
@@ -251,12 +289,15 @@ class Tracer:
             return _error("INVALID_REQUEST", source_trace)
         with self._changed:
             if self._asked:
+                if self._work is not None and (request := server_state.REQUEST.get()) is not None:
+                    request.work = self._work
                 # An earlier question took longer than its caller waited. Its answer can be about a commit that is not
                 # checked out any more, so ask again. The project is in memory now.
                 if self._wait(end) is None:
                     if time.monotonic() - self._since < TRACE_SECONDS:
-                        return _error("TRACE_NOT_READY", source_trace)
+                        return self._not_ready()
                     self._child.kill()
+                    self._end()
                     self._child, self._asked = None, False
                     return _error("TRACE_LIMIT", source_trace)
             for _ in range(2):
@@ -269,12 +310,34 @@ class Tracer:
                 except OSError:   # It ended since the last question.
                     self._child = None
             self._asked, self._since = True, time.monotonic()
-            return self._wait(end) or _error("TRACE_NOT_READY", source_trace)
+            self._begin()
+            return self._wait(end) or self._not_ready()
+
+
+class _Steps(server_state.Work):
+    """Sends the steps of a trace to the server, a few in a second at most."""
+
+    def __init__(self, write):
+        super().__init__(source_mcp.TRACE)
+        self._write, self._sent = write, (None, 0)
+
+    def at(self, text, done=None, total=None):
+        moment = time.monotonic()
+        if text != self._sent[0] or moment - self._sent[1] > 0.5:
+            self._sent = text, moment
+            self._write({"step": [text, done, total]})
 
 
 def answer_traces(root):
     """Be the process of a Tracer: one question per line in, one answer per line out, until the server ends."""
-    questions = queues.SimpleQueue()
+    questions, writing = queues.SimpleQueue(), threading.Lock()
+
+    def write(message):
+        with writing:
+            sys.stdout.buffer.write(json.dumps(message, allow_nan=False).encode() + b"\n")
+            sys.stdout.buffer.flush()
+
+    server_state.CURRENT.set(_Steps(write))
 
     def read():
         for line in sys.stdin.buffer:
@@ -286,17 +349,30 @@ def answer_traces(root):
         try:
             reply = search(root, json.loads(questions.get()), source_mcp.TRACE)
         except Exception as exc:
-            print(f"A trace failed: {type(exc).__name__}", file=sys.stderr, flush=True)
+            server_state.log("error", f"A trace failed: {type(exc).__name__}", "failure", tool=source_mcp.TRACE)
             reply = _error("SOURCE_READ_FAILED", source_trace)
-        sys.stdout.buffer.write(json.dumps(reply, allow_nan=False).encode() + b"\n")
-        sys.stdout.buffer.flush()
+        write(reply)
 
 
-def build(root, queue, tracing, trace):
+def details(root, tracer):
+    """What the health of this server says besides what all servers say."""
+    async def ask():
+        found = await asyncio.to_thread(names, root)
+        readable = await asyncio.to_thread(os.access, root, os.R_OK | os.X_OK)
+        problem = None if readable else {
+            "code": "PROJECTS_UNAVAILABLE", "message": "The projects folder cannot be read. Check that it is there, then "
+            "run docker compose up -d in the settings folder."}
+        return {"state": "failing" if problem else "ready", "problem": problem, "repositories": len(found),
+                "trace_memory_bytes": tracer.memory()}
+    return ask
+
+
+def build(root, queue, tracing, trace, state=None):
     from jsonschema import Draft7Validator
     from mcp import types
     from mcp.server.lowlevel import Server
 
+    state = state or server_state.State("spt-source")
     server = Server("spt-source", instructions=(
         f"Read-only search in the Git repositories of one folder. "
         f"Find any name or text with {source_mcp.TOOL} first; it works like rg. {source_mcp.TRACE} then answers what rg cannot: "
@@ -323,20 +399,26 @@ def build(root, queue, tracing, trace):
 
     @server.list_tools()
     async def listed():
-        return [tool for _, tool, _ in tools.values()]
+        return [*(tool for _, tool, _ in tools.values()), server_state.tool(types)]
 
     @server.call_tool(validate_input=False)
     async def call(name, arguments):
+        if name == server_state.TOOL:
+            return await server_state.told(types, state)
         if name not in tools:
             raise ValueError("Unknown tool.")
+        return await mcp_http.answer(state, server, name, lambda: answer(name, arguments))
+
+    async def answer(name, arguments):
         function, _, problem = tools[name]
         try:
             # Reading a project for a trace takes a while. It must not hold up the quick searches of other agents.
             reply = await (tracing if name == source_mcp.TRACE else queue).run(function, arguments)
         except mcp_http.Busy:
             reply = problem("SEARCH_BUSY")
-        except Exception:
+        except Exception as exc:
             # Keep exception text and local paths out of the answer.
+            server_state.log("error", f"{name} failed: {type(exc).__name__}", "failure", tool=name)
             reply = problem("SOURCE_READ_FAILED")
         if name == source_mcp.TOOL:
             return source_mcp.printed(types, reply)
@@ -368,9 +450,11 @@ def main(argv=None):
         root = args.root.resolve(strict=True)
         queue = mcp_http.Queue(WORKERS, WAIT, STUCK_SECONDS)
         tracing = mcp_http.Queue(1, WAIT, STUCK_SECONDS)
-        tracer = Tracer(root)
+        state = server_state.State("spt-source")
+        tracer = Tracer(root, state)
+        state.details = details(root, tracer)
         try:
-            mcp_http.run(build(root, queue, tracing, tracer), token_file=args.token_file, port=args.port,
+            mcp_http.run(build(root, queue, tracing, tracer, state), token_file=args.token_file, port=args.port, state=state,
                          healthy=lambda: queue.healthy() and tracing.healthy())
         finally:
             tracer.close()

@@ -258,7 +258,7 @@ def test_several_clients_over_http(projects, tmp_path):
                 "Authorization": f"Bearer {'t' * 43}"}) as (rx, tx, _), ClientSession(rx, tx) as session:
             await session.initialize()
             tools = [tool.name for tool in (await session.list_tools()).tools]
-            assert tools == ["list_repositories", "search_source", "trace_source"]
+            assert tools == ["list_repositories", "search_source", "trace_source", "server_status"]
             listed = await session.call_tool("list_repositories", {})
             assert [row["repository"] for row in listed.structuredContent["repositories"]] == ["meter", "old"]
             traced = await session.call_tool("trace_source", {"repository": "meter", "function": "meter_report@src/meter.c"})
@@ -286,7 +286,12 @@ def test_several_clients_over_http(projects, tmp_path):
     finally:
         process.terminate()
         _, errors = process.communicate(timeout=20)
-    assert errors == ""
+    # One line for each call and nothing about what was asked.
+    first, *calls, last = errors.splitlines()
+    assert "spt-source starts" in first and "spt-source stopped" in last
+    assert calls and all(re.search(r" \[INFO \] call \d+ (?:list_repositories|search_source|trace_source) from "
+                                   r"python-httpx/[\d.]+ [0-9a-f]{6}: ok in ", line) for line in calls), errors
+    assert "meter" not in errors
 
 
 TRACE = {"repository": "meter", "function": "meter_report@src/meter.c"}
@@ -360,6 +365,35 @@ def test_a_trace_that_takes_long_goes_on_and_the_next_call_gets_it(tracer, monke
     assert tracer(TRACE)["error"]["code"] == "TRACE_LIMIT"
     monkeypatch.setattr(source_http, "TRACE_WAIT", 20)
     assert tracer(TRACE)["status"] == "ok" and child.wait(5) == -signal.SIGKILL
+
+
+def test_a_long_trace_says_where_it_is_also_when_nobody_waits(projects, monkeypatch):
+    state = source_http.server_state.State("spt-source", "1")
+    tracer = source_http.Tracer(projects[0], state)
+    state.details = source_http.details(projects[0], tracer)
+    steps = ('import json, sys, time\nfor line in sys.stdin:\n for done in (10, 20):\n'
+             '  print(json.dumps({"step": ["Reading C files", done, 40]}), flush=True)\n'
+             ' time.sleep(0.6)\n print(json.dumps({"status": "ok"}), flush=True)\n')
+    tracer._command = [sys.executable, "-c", steps]
+    monkeypatch.setattr(source_http, "TRACE_WAIT", 0.4)
+    try:
+        reply = tracer(TRACE)
+        assert reply["error"]["message"].endswith("It is at: Reading C files: 20 of 40 (50%).")
+        health = asyncio.run(state.health())
+        assert [(one["tool"], one["state"], one["done"]) for one in health["work"]] == [("trace_source", "running", 20)]
+        assert health["details"]["repositories"] and health["details"]["trace_memory_bytes"] > 1 << 20
+        with tracer._changed:
+            assert tracer._changed.wait_for(lambda: tracer._reply, 10)
+        assert not state.others
+        tracer.close()
+        assert tracer.memory() is None
+        # Its own process names its steps too.
+        sent = []
+        own = source_http._Steps(sent.append)
+        own.at("Reading", 1, 9), own.at("Reading", 2, 9), own.at("Following")
+        assert sent == [{"step": ["Reading", 1, 9]}, {"step": ["Following", None, None]}]
+    finally:
+        tracer.close()
 
 
 def test_a_slow_start_of_a_trace_says_to_ask_again(projects, monkeypatch):

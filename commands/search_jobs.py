@@ -220,6 +220,24 @@ def scan(index, root):
                 db.execute("DELETE FROM job WHERE id = ?", (number,))
 
 
+def looked(index):
+    """When the indexing process last looked at the folders and had nothing left to do, in seconds since 1970, or None."""
+    try:
+        return Path(index).with_name("looked").stat().st_mtime
+    except OSError:
+        return None
+
+
+def overview(index):
+    """How many jobs are in each state, the one that runs, and when something was last added to the index."""
+    with _opened(index) as db:
+        counts = dict(db.execute("SELECT state, count(*) FROM job GROUP BY state").fetchall())
+        running = db.execute("SELECT type, done, total FROM job WHERE state = 'running'").fetchone()
+        added = db.execute("SELECT max(updated) FROM job WHERE state = 'done'").fetchone()[0]
+    return {"queued": counts.get("queued", 0), "failed": counts.get("failed", 0), "last_added": added,
+            "indexing": dict(zip(("type", "done", "total"), running)) if running else None}
+
+
 def crashed(index):
     """Count that the process ended in the middle of an import. A normal stop of the server does not count."""
     with _opened(index) as db:
@@ -354,6 +372,7 @@ def watch(index, root, pause=PAUSE, projects=None, documents=None, parent=None):
             scan(index, root)
             work(index, root, projects, documents)
             settle(index)
+            Path(index).with_name("looked").touch(0o600)
         except Exception:
             traceback.print_exc()
             with contextlib.suppress(Problem, OSError):

@@ -8,8 +8,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from commands import mcp_http
-from commands.ghidra_reader import research, shared, wire
+from commands import mcp_http, server_state
+from commands.ghidra_reader import research, shared, transport, wire
 from commands.ghidra_reader.config import ReaderError
 from commands.ghidra_reader.session import Reader
 from test_reader_research import SAMPLE, Lab
@@ -33,6 +33,7 @@ class Server(Lab):
         return await super().read(route, **kw)
 
     async def _wait(self, name):
+        server_state.step(transport.STEPS[name])
         if name in self.slow:
             await self.slow[name].wait()
         if name in self.lost:
@@ -108,6 +109,12 @@ class Room:
         result = await self.ask(client, "open_program", repository=repository, program_path=path, revision=4)
         assert result["status"] == "ok", result["error"]
         return result["records"][0]["program_id"]
+
+    async def state_of_strings(self, handle):
+        """How often Ghidra searched the strings after one more question."""
+        assert (await self.find("a", handle))["status"] == "ok"
+        events = self.labs[0].events
+        return [events.count(("search_strings", "/v1/a"))]
 
     async def find(self, client, *handles, **more):
         return await self.ask(client, "find_sample", program_ids=list(handles), text="north", **more)
@@ -192,10 +199,11 @@ def test_two_clients_can_use_two_repositories():
 
 def test_a_client_that_goes_away_leaves_the_others_alone():
     async def work(room):
-        mine = await room.open("a", "/v1/a")
+        for name in "abc":
+            mine = await room.open(name, "/v1/a")
         lab = room.labs[0]
         lab.slow["search_strings"] = asyncio.Event()
-        calls = [asyncio.create_task(room.find("a", mine)) for _ in range(3)]
+        calls = [asyncio.create_task(room.find(name, mine)) for name in "abc"]
         await asyncio.sleep(0.05)
         # The first one runs, the second one waits.
         calls[0].cancel()
@@ -322,6 +330,7 @@ def test_it_answers_while_ghidra_starts_and_when_it_is_busy(monkeypatch):
             room.shared.ended.set()
             await asyncio.sleep(0.01)
         for starting in await asyncio.gather(*(room.ask(name, "repositories") for name in "abc")):
+            assert starting["error"].pop("message").endswith("some seconds. Now: Starting.")
             assert starting["error"] == {"code": "STARTING", "session": "open"}
         room.start.set()
         await asyncio.sleep(0.05)
@@ -331,7 +340,9 @@ def test_it_answers_while_ghidra_starts_and_when_it_is_busy(monkeypatch):
         lab.slow["search_strings"] = asyncio.Event()
         first = asyncio.create_task(room.find("a", mine))
         await asyncio.sleep(0.01)
-        assert (await room.find("b", mine))["error"] == {"code": "BUSY", "session": "open"}
+        busy = (await room.find("b", mine))["error"]
+        # It says what the other client's call does, but not on which program.
+        assert busy.pop("message").endswith("Now: Searching the strings.") and busy == {"code": "BUSY", "session": "open"}
         monkeypatch.setattr(shared, "STUCK_SECONDS", 0)
         assert not room.shared.healthy()
         lab.slow["search_strings"].set()
@@ -496,6 +507,95 @@ def test_a_call_whose_client_has_gone_is_not_made():
     running(work)
 
 
+def test_a_long_call_says_what_it_does_and_the_same_call_gets_the_answer(monkeypatch):
+    monkeypatch.setattr(shared, "ANSWER_SECONDS", 0.05)
+
+    async def work(room):
+        mine = await room.open("a", "/v1/a")
+        lab = room.labs[0]
+        lab.slow["search_strings"] = release = asyncio.Event()
+        for _ in range(2):
+            result = await room.find("a", mine)
+            assert result["status"] == "error" and result["error"].pop("message").endswith("It is at: Searching the strings.")
+            assert result["error"] == {"code": "STILL_WORKING", "session": "open"}
+        health = await room.shared.state.health()
+        assert [(one["tool"], one["state"], one["step"]) for one in health["work"]] == [
+            ("find_sample", "running", "Searching the strings")]
+        assert (health["state"], health["running"], health["waiting"]) == ("ready", 1, 0)
+        assert health["details"]["programs"] == [
+            {"repository": "Weather", "program_path": "/v1/a", "revision": 4, "clients": 1}]
+        lab.slow.clear()
+        release.set()
+        await asyncio.sleep(0.05)
+        # It ended while nobody waited. The next call gets that answer, and one more asks Ghidra again.
+        assert (await room.state_of_strings(mine))[0] == 1 and not room.shared.going
+        assert (await room.state_of_strings(mine))[0] == 2
+    running(work)
+
+
+def test_an_answer_is_not_kept_for_long_or_for_a_short_call(monkeypatch):
+    async def work(room):
+        mine = await room.open("a", "/v1/a")
+        lab = room.labs[0]
+        for short, kept in ((20, 0), (0, 1)):
+            monkeypatch.setattr(shared, "SHORT_SECONDS", short)
+            lab.slow["search_strings"] = release = asyncio.Event()
+            call = asyncio.create_task(room.find("a", mine))
+            await asyncio.sleep(0.02)
+            call.cancel()
+            release.set()
+            await asyncio.sleep(0.02)
+            assert len(room.shared.going) == kept
+        lab.slow.clear()
+        monkeypatch.setattr(shared, "KEEP_SECONDS", 0)
+        room.shared._forget()
+        assert not room.shared.going
+        # A program that its client closed does not come back from an old answer.
+        monkeypatch.setattr(shared, "KEEP_SECONDS", 300)
+        monkeypatch.setattr(shared, "ANSWER_SECONDS", 0.02)
+        lab.slow["open_program"] = asyncio.Event()
+        assert code(await room.ask("a", "open_program", repository="Weather", program_path="/v1/b", revision=4)) == "STILL_WORKING"
+        lab.slow.pop("open_program").set()
+        await asyncio.sleep(0.05)
+        monkeypatch.setattr(shared, "ANSWER_SECONDS", 5)
+        assert len(room.shared.going) == 1
+        await room.ask("a", "close_program", program_id=mine)
+        assert not room.shared.going
+    running(work)
+
+
+def test_messages_of_ghidra_hide_secrets_and_cannot_forge_a_line(monkeypatch, capsys):
+    monkeypatch.setenv("LOG_LEVEL", "debug")
+
+    async def work():
+        stream = asyncio.StreamReader()
+        stream.feed_data(b"login of viewer with s3cret! and " + b"ab" * 32 + b"\nfirst\r2026-01-01 forged \x1b[31m\n" + b"x" * 200_000 + b"\nlast")
+        stream.feed_eof()
+        await shared.Messages("s3cret!").pump("backend-out", stream)
+    asyncio.run(work())
+    lines = capsys.readouterr().err.splitlines()
+    assert [line.partition("Ghidra says: ")[2][:60] for line in lines] == [
+        "login of viewer with [hidden] and [hidden]", "first\\u{d}2026-01-01 forged \\u{1b}[31m", "x" * 60, "last"]
+    assert max(map(len, lines)) < 700
+
+
+def test_a_server_that_goes_away_while_nobody_asks_is_noticed(monkeypatch):
+    monkeypatch.setattr(shared, "IDLE_SECONDS", 0.05)
+
+    async def work(room):
+        await room.ask("a", "repositories")
+        first = (await room.shared.state.health())["details"]["ghidra_server"]
+        assert first["signed_in"] and first["sessions"] == 1
+        room.failures.append(ReaderError("CONNECTION_FAILED"))
+        room.labs[0].lost.add("server_repositories")
+        await asyncio.sleep(0.3)
+        monkeypatch.setattr(server_state, "KEEP_SECONDS", 0)
+        health = await room.shared.state.health()
+        assert (health["state"], health["problem"]["code"]) == ("failing", "CONNECTION_FAILED") and room.labs[0].killed
+        assert not health["details"]["ghidra_server"]["signed_in"] and health["details"]["ghidra_server"]["next_try_seconds"] > 0
+    running(work)
+
+
 def test_clients_take_turns():
     async def work(room):
         order, real = [], room.shared._run
@@ -505,7 +605,8 @@ def test_clients_take_turns():
             await asyncio.sleep(0.001)
             return await real(reader, tool, arguments)
         room.shared._run = run
-        await asyncio.gather(*(room.ask(name, "repositories") for name in "aaaaaabbc"))
+        await asyncio.gather(*(room.ask(name, "browse", repository="Weather", path=f"/{at}")
+                                for at, name in enumerate("aaaaaabbc")))
         assert "".join(order) == "aabcabaaa"
         # A turn that was given in the moment of a cancellation goes on to the next one.
         turns = shared.Turns()

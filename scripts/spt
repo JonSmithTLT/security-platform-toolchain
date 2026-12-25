@@ -778,6 +778,9 @@ def first_run(arguments):
 
 
 def main():
+    servers = Path(__file__).resolve().parents[1] / "mcp-servers/status.py"
+    if sys.argv[1:2] == ["servers"] and servers.is_file():
+        os.execv(sys.executable, [sys.executable, "-I", "-B", str(servers), *sys.argv[2:]])
     setup = first_run(sys.argv[1:])
     if setup:
         os.execv(setup[0], setup)
