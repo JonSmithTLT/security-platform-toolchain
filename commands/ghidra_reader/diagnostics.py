@@ -48,6 +48,7 @@ READER_KINDS = {
     "UNSAFE_WORKING_COPY": "unsafe_working_copy",
     "PROGRAM_MISMATCH": "program_mismatch",
     "CONFIG_INVALID": "configuration_invalid",
+    "PASSWORD_EXPOSED": "configuration_invalid",
     "BRIDGE_INCOMPATIBLE": "bridge_incompatible",
     "INCONSISTENT_RESULT": "validation_failed",
     "DISCONNECT_FAILED": "disconnect_failed",

@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import os
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -73,6 +74,40 @@ def test_no_linked_or_multiline_credential(tmp_path):
     path.symlink_to(tmp_path / "ca.crt")
     with pytest.raises(config.ReaderError, match="CONFIG_INVALID"):
         config.load(tmp_path)
+
+
+def test_a_password_that_others_can_read_is_refused(tmp_path):
+    """And settings that others can change, because they could have the password sent to a server of their own."""
+    settings(tmp_path)
+    for folder, name, mode, fine in ((0o755, "password", 0o600, True), (0o755, "password", 0o604, False),
+                                     (0o755, "password", 0o640, False), (0o700, "password", 0o644, True),
+                                     (0o755, "server.json", 0o644, True), (0o755, "server.json", 0o664, False),
+                                     (0o755, "ca.crt", 0o646, False), (0o777, "password", 0o600, False)):
+        for each in config.FILES:
+            (tmp_path / each).chmod(mode if each == name else 0o600)
+        tmp_path.chmod(folder)
+        if fine:
+            assert config.load(tmp_path).username == "viewer", (folder, name, mode)
+        else:
+            with pytest.raises(config.ReaderError, match="^PASSWORD_EXPOSED$"):
+                config.load(tmp_path)
+    tmp_path.chmod(0o700)
+
+
+def test_a_login_is_stored_only_when_it_is_valid(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "LOGIN_GROUP", os.getegid())
+    server = json.dumps(dict(id="example", host="example.invalid", port=13100, username="viewer"))
+    config.store(json.dumps({"server.json": server, "password": "first", "ca.crt": "example"}), tmp_path)
+    assert config.load(tmp_path).password == "first" and config.load(tmp_path).ca
+    assert {(path.name, path.stat().st_mode & 0o777) for path in tmp_path.iterdir()} == {(name, 0o440) for name in config.FILES}
+    for bad in ({"server.json": server, "password": "two\nlines", "ca.crt": None}, {"server.json": "{}", "password": "x", "ca.crt": None},
+                {"server.json": server, "password": None, "ca.crt": None}, {"password": "x"}, []):
+        with pytest.raises(config.ReaderError, match="^CONFIG_INVALID$"):
+            config.store(json.dumps(bad), tmp_path)
+    assert config.load(tmp_path).password == "first"
+    # A login without a certificate leaves none of the old one behind.
+    config.store(json.dumps({"server.json": server, "password": "second", "ca.crt": None}), tmp_path)
+    assert config.load(tmp_path).password == "second" and config.load(tmp_path).ca is None
 
 
 def test_the_certificate_is_optional_but_never_ignored(tmp_path):
