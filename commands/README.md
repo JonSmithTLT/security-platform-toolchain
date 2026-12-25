@@ -9,7 +9,8 @@ first lines.
 | `native_ci.py`, `native_tools.py`, `compile_db.py` | `native-rocky8` | Build C and C++ code, analyze it, measure coverage |
 | `cores.py` | `native-rocky8`, `qa-native` | Finds how many CPU cores and how much memory a job may use |
 | `fuzz_package.py` | `native-rocky8`, `qa-native` | Pack a fuzz build in one image, and check it in the other |
-| `qa_native.py`, `fuzz_cores.py`, `crash_report.py`, `replay_command.py` | `qa-native` | Fuzz a program, sort its crashes, replay them |
+| `qa_native.py`, `fuzz_cores.py`, `crash_report.py` | `qa-native` | Fuzz a program, sort its crashes |
+| `replay_command.py` | `qa-native`, `scanners` | Find what a folder is called on the host, and write the command that replays a crash |
 | `spt_settings.py` | `native-rocky8`, `qa-native`, `qa-protocol`, `ghidra-reader` | Reads times such as `3d`, and the [`spt.toml`](../docs/tasks/settings.md) of a project |
 | `qa_tools.py` | `qa-native`, `qa-protocol` | What both kinds of fuzzing share |
 | `qa_protocol.py` and `qa_protocol_*.py` | `qa-protocol` | Fuzz a server over the network, watch it, replay what was found |

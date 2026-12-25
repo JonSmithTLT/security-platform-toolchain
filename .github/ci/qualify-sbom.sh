@@ -51,6 +51,9 @@ run() {
 run cyclonedx 0 '.component_count >= 1'
 jq -e '[.components[] | select(.name == "requests" and .version == "2.31.0")] | length == 1' \
     "$work/out/cyclonedx/sbom/sbom.cyclonedx.json" > /dev/null || fail "cyclonedx: requests 2.31.0 is not in the list"
+mkdir "$work/out/screen"
+see screen 0 'PACKAGE LIST' 'LISTED' 'Python' 'Results' -- \
+    -v "$work/target:/workspace:ro" -v "$work/out/screen:/artifacts" "$image" run-sbom
 run syft-table 0 'has("component_count") | not' -e SBOM_FORMAT=syft-table
 grep -qE '^requests +2\.31\.0 +python' "$work/out/syft-table/sbom/sbom.syft-table" \
     || fail "syft-table: requests 2.31.0 is not in the table"
