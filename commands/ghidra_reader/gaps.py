@@ -135,6 +135,8 @@ def fill(args) -> dict:
                 watch.beat("stopped")
             raise ve.ExportError("STOPPED", "stopped by a signal; run the same command again to go on") from None
         except (ve.ExportError, OSError) as exc:
+            # A first Ctrl+C can have ended Ghidra or the check. A second one must not end the report on it.
+            _ignore_stops()
             if watch.phase is not None:
                 # A run that is refused at once leaves every file as it was, the heartbeat included.
                 watch.beat("stopped" if getattr(exc, "code", "") in ("STOPPED", "TIME_LIMIT") else "failed")

@@ -548,10 +548,10 @@ Before it changes anything, the reader checks that the checkpoint has
 the same format version, program SHA-256 and size, kinds, analysis mode and
 Ghidra version. For a server program it checks the source instead of the
 SHA-256 and size. If the analysis was cut, its time limit must be the same too.
-If the first run ended before the
-analysis was saved, only the program must be the same, because nothing else is kept.
 Any difference gives `CHECKPOINT_MISMATCH`, so a resume
-never mixes two programs or two format versions. It then checks the
+never mixes two programs or two format versions. Only a run that ended before the
+analysis was saved is less strict: the program must be the same, and nothing else is kept.
+The reader then checks the
 digest of every part up to its checkpointed size. A changed part gives
 `INVALID_CHECKPOINT`.
 

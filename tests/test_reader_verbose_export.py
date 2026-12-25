@@ -1917,7 +1917,8 @@ def test_a_resume_that_only_checks_keeps_the_options_of_the_run_that_wrote_the_r
     assert records(env.tmp / "export")[0]["options"]["function_seconds"] == 120
 
 
-def test_the_progress_of_a_fill_has_two_parts(env, capfd):
+def test_the_progress_of_a_fill_has_two_parts(env, monkeypatch, capfd):
+    monkeypatch.setattr(ve, "SCREEN", None)
     with_gaps(env)
     capfd.readouterr()
     refill(env)
@@ -1968,6 +1969,28 @@ def test_a_stop_between_the_steps_says_so(env, monkeypatch, step):
     assert exc.value.code == "STOPPED" and kept(env.tmp / "export") == before
     shutil.rmtree(env.tmp / "export/logs")
     assert refill(env)["fill_gaps"] is None
+
+
+@pytest.mark.parametrize("step", ["_export", "_make_parts"])
+def test_a_second_stop_right_after_the_first_changes_nothing(env, monkeypatch, step):
+    with_gaps(env)
+    real, before = ve.Watch.beat, signal.getsignal(signal.SIGINT)
+
+    def beat(watch, phase, **more):
+        if phase == "stopped":
+            os.kill(os.getpid(), signal.SIGINT)
+            time.sleep(0.1)
+        return real(watch, phase, **more)
+
+    def stop(*_):
+        # Ghidra's launch has a handler of its own, which ends in this error.
+        raise ve.ExportError("STOPPED", "stopped by a signal; rerun with --resume to continue")
+
+    monkeypatch.setattr(ve.Watch, "beat", beat)
+    monkeypatch.setattr(gaps, step, stop)
+    with pytest.raises(ve.ExportError) as exc:
+        refill(env)
+    assert exc.value.code == "STOPPED" and signal.getsignal(signal.SIGINT) is before
 
 
 @pytest.mark.parametrize("name", ["logs/analyzeHeadless.log", "checkpoint.json.tmp"])
