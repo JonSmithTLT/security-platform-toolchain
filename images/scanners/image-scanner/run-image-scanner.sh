@@ -79,7 +79,8 @@ on_exit() {
 }
 trap on_exit EXIT
 
-if ! mkdir -p "${RAW_DIR}" "${ARTIFACTS_DIR}/logs"; then
+if ! mkdir -p "${RAW_DIR}" "${ARTIFACTS_DIR}/logs" \
+    || ! can_write "${ARTIFACTS_DIR}" "${ARTIFACTS_DIR}/logs" "${RESULTS_DIR}" "${RAW_DIR}"; then
     trap - EXIT
     log_error "Cannot write to ARTIFACTS_DIR=${ARTIFACTS_DIR}"
     exit "${EXIT_NOT_SCANNED}"
@@ -102,7 +103,6 @@ MAX_DAYS=$(( 10#${IMAGE_SCAN_DB_MAX_AGE_DAYS} ))
 log_info "Running Grype"
 log_about "Grype, offline"
 log_plan "Check the vulnerability data" "Read and compare the packages"
-log_step "Check the vulnerability data"
 log_info "  Target : ${IMAGE_SCAN_TARGET}"
 log_info "  Offline: GRYPE_DB_AUTO_UPDATE=${GRYPE_DB_AUTO_UPDATE}, GRYPE_CHECK_FOR_APP_UPDATE=${GRYPE_CHECK_FOR_APP_UPDATE}"
 
@@ -125,6 +125,7 @@ if [[ -d "${FOLDER}" ]]; then
 fi
 
 # ── The database: identity and age ──────────────────────────────────────────
+log_step "Check the vulnerability data"
 # Grype prints the status, with the build date, even when it rejects the
 # database. Turn its own age check off here, so that SPT's limits decide.
 set +e

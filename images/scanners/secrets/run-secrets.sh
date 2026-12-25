@@ -143,7 +143,8 @@ on_exit() {
 }
 trap on_exit EXIT
 
-if ! mkdir -p "${RAW_DIR}" "${ARTIFACTS_DIR}/logs"; then
+if ! mkdir -p "${RAW_DIR}" "${ARTIFACTS_DIR}/logs" \
+    || ! can_write "${ARTIFACTS_DIR}" "${ARTIFACTS_DIR}/logs" "${RESULTS_DIR}" "${RAW_DIR}"; then
     log_error "Cannot write to ARTIFACTS_DIR=${ARTIFACTS_DIR}"
     REPORTED=1
     exit "${EXIT_NOT_SCANNED}"
@@ -296,7 +297,6 @@ run_gitleaks() {
     case "${mode}" in
         dir) log_step "Search the files" ;;
         plain) log_step "Search files named like archives" ;;
-        git) log_step "Search the git history" ;;
     esac
     gitleaks_step() {
         # The screen has the name of the step beside this. Gitleaks doesn't say how far it is.
@@ -421,6 +421,7 @@ if (( ${#REASONS[@]} == 0 )) && [[ -n "${STATE[gitleaks]:-}" ]]; then
         fi
 
         if [[ -e "${TARGET}/.git" ]]; then
+            log_step "Search the git history"
             # Command-scope settings override the checkout's own config, so it cannot
             # run a signature program. --log-opts below also turns off text filters.
             # The ceiling stops git from using a repository above the target.
@@ -447,6 +448,7 @@ if (( ${#REASONS[@]} == 0 )) && [[ -n "${STATE[gitleaks]:-}" ]]; then
                 STATE[gitleaks]=error
             elif [[ -z "${HEADS}" ]]; then
                 say info "The checkout has no commits, so there is no history to scan"
+                log_step_note "no commits"
                 GIT_STATE=skipped
             elif count_commits; run_gitleaks git "${WORK}/git.json" \
                     --log-opts="--full-history --all --diff-filter=tuxdb --no-textconv --no-ext-diff --no-show-signature"; then
@@ -475,9 +477,12 @@ if (( ${#REASONS[@]} == 0 )) && [[ -n "${STATE[gitleaks]:-}" ]]; then
             jq -s 'add | map(.Message = "" | .Author = "" | .Email = "")' "${parts[@]}" > "${REPORT}"
             FINDINGS=$(jq 'length' "${REPORT}")
             if (( FINDINGS > 0 )); then
-                say warn "Secrets found: ${FINDINGS}. Values are redacted. Locations:"
-                jq -r '.[0:200][] | "  \(.File):\(.StartLine) \(.RuleID)" + (if (.Commit // "") != "" then " commit \(.Commit[0:12])" else "" end)' \
-                    "${REPORT}" | while IFS= read -r line; do say warn "${line}"; done
+                (
+                    SPT_STEPS=  # The screen has its own list.
+                    say warn "Secrets found: ${FINDINGS}. Values are redacted. Locations:"
+                    jq -r '.[0:200][] | "  \(.File):\(.StartLine) \(.RuleID)" + (if (.Commit // "") != "" then " commit \(.Commit[0:12])" else "" end)' \
+                        "${REPORT}" | while IFS= read -r line; do say warn "${line}"; done
+                )
             fi
         fi
     fi

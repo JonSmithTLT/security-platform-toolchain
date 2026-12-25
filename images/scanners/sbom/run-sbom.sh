@@ -68,7 +68,8 @@ on_exit() {
 }
 trap on_exit EXIT
 
-if ! mkdir -p "${SBOM_DIR}" "${RAW_DIR}" "${ARTIFACTS_DIR}/logs"; then
+if ! mkdir -p "${SBOM_DIR}" "${RAW_DIR}" "${ARTIFACTS_DIR}/logs" \
+    || ! can_write "${ARTIFACTS_DIR}" "${ARTIFACTS_DIR}/logs" "${SBOM_DIR}" "${RESULTS_DIR}" "${RAW_DIR}"; then
     trap - EXIT
     log_error "Cannot write to ARTIFACTS_DIR=${ARTIFACTS_DIR}"
     exit 20

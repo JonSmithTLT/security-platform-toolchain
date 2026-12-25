@@ -403,3 +403,37 @@ def test_the_window_has_the_name_of_the_scan(screen):
     assert "\x1b]2;SPT · Image Scanner\x07" in shown and shown.endswith("\x1b[23;2t")
     _, shown, _ = screen("run-image-scanner", grype(), columns=0)
     assert "\x1b]" not in shown
+
+
+def test_an_error_before_or_between_the_steps_marks_none(screen):
+    lines, _, _ = screen("run-secrets", EXIT="20", SAYS='log_error "cannot read a file"; log_step "Write it"')
+    has(lines, "✗ Compare them", "✓ Write it")
+    steps = """import sys; sys.path[:0] = sys.argv[1:]
+import scan_screen as s
+steps = s.Steps()
+for line in ("error\\tthe folder is empty", "step\\tCheck the data"): steps.tell(line)
+steps.end(False)"""
+    run = subprocess.run([sys.executable, "-c", steps, *(str(ROOT / folder) for folder in ("images/scanners", "common", "commands"))],
+                         capture_output=True, text=True, check=True, env=os.environ | {"PYTHONIOENCODING": "utf-8"})
+    assert "+ Check the data" in run.stderr
+
+
+def test_what_grype_says_of_itself_comes_before_its_log(screen):
+    says = "for n in {1..9}; do _spt_tell tool \"WARN something $n\"; done; _spt_tell tool '1 packages from EOL distro \"debian 8\"'"
+    lines, _, _ = screen("run-image-scanner", grype(), SAYS=says)
+    has(lines, "! 1 packages from EOL distro", "! WARN something 1", "and 2 more lines in the log")
+
+
+def test_a_version_that_a_record_lists_as_vulnerable_is_not_named(screen):
+    listed = affected("intake", ("0", None), ecosystem="PyPI") | {"versions": ["0.7.0", "2.0.9"]}
+    last = {"package": {"name": "intake", "ecosystem": "PyPI"}, "ranges": [
+        {"type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"last_affected": "2.0.9"}]}]}
+    for other in (listed, last):
+        lines, _, _ = screen("run-osv-scanner", lockfiles(osv({"name": "intake", "version": "0.7.0", "ecosystem": "PyPI"}, ["P", "G"], [other], [
+            affected("intake", ("0", "2.0.9"), ecosystem="PyPI")])), EXIT="10")
+        has(lines, "Update intake 0.7.0 to the newest version a fix exists for the only one")
+
+
+def test_a_very_narrow_window_gets_no_moving_line(screen):
+    _, shown, _ = screen("run-secrets", secrets(), columns=20, SAYS="sleep 0.4")
+    assert "\x1b[J" not in shown

@@ -34,8 +34,6 @@ import terminal_ui as ui
 FINDINGS = 10
 # A line of SPT's own log.
 LINE = re.compile(r"(?:\S+ )?\[(DEBUG|INFO|WARN|ERROR) *\]")
-# These lists are in the result below, in fewer words.
-LISTED = re.compile(r"Secrets found: |Vulnerabilities found: ")
 AMOUNT = re.compile(r"([\d,]+) of (?:about )?([\d,]+)\b")
 LEVELS = ("critical", "high", "medium", "low")
 ROLES = {"critical": "bad", "high": "bad", "medium": "warn", "low": "dim"}
@@ -108,6 +106,7 @@ def fact(name, text, role=None):
 
 def rest(count, what):
     if count > 0:
+        what = re.sub(r"^(\w+)s\b", r"\1", what) if count == 1 else what
         out(f"    {paint(f'and {count:,} more {what}', 'dim')}")
 
 
@@ -180,10 +179,12 @@ def update_to(installed, fixed):
                   for finding in fixed]
         return None if None in wanted else max(wanted, key=numbers), False
     ends = {fix for finding in fixed for _, fix, _ in finding["spans"] if fix and numbers(fix) and numbers(fix) > have}
-    for records, sure in (("every", True), ("spans", False)):
-        for version in sorted(ends, key=numbers):
-            if all(holds(span, numbers(version)) is False for finding in fixed for span in finding[records]) and not any(
-                    version in finding["versions"] for finding in fixed if sure):
+    good = [version for version in sorted(ends, key=numbers) if not any(version in finding["versions"] for finding in fixed)]
+    for sure in (True, False):
+        for version in good:
+            # A record without any end can be one that no one has completed since the fix. All the others count.
+            if all(holds(span, numbers(version)) is False for finding in fixed for span in finding["every"]
+                   if sure or span in finding["spans"] or span[1] or span[2]):
                 return version, sure
     return None, False
 
@@ -467,8 +468,7 @@ class Steps:
 
     def __init__(self):
         self.name, self.text, self.started, self.turn, self.drawn = "", "", 0.0, 0, False
-        # An error in this step, an error in any step, and the lines of a list that follow.
-        self.wrong, self.failed, self.listed = False, False, False
+        self.wrong, self.failed = False, False  # An error in this step, and an error at all.
         self.ready = False  # It has said something, so it is past the start and can be stopped with a report.
         self.plan = []  # The steps to come, by the names that they will have.
         # What the command and its tool warned of, each once.
@@ -483,13 +483,10 @@ class Steps:
             self.plan = text.split("\x1f")
         elif kind in self.said:
             if kind == "error":
-                self.wrong = self.failed = True
-            if LISTED.match(text):
-                self.listed = True
-            elif not (self.listed and text.startswith("  ")):
-                self.listed = False
-                if len(self.said[kind]) < 1000:
-                    self.said[kind].setdefault(text)
+                # Before the first step, or between two, it is about neither.
+                self.wrong, self.failed = bool(self.name), True
+            if len(self.said[kind]) < 1000:
+                self.said[kind].setdefault(text)
         elif kind == "step":
             self.end()
             self.name, self.text, self.started = text, "", time.monotonic()
@@ -498,7 +495,7 @@ class Steps:
             # The numbers of the steps are for lines without this screen.
             text = re.sub(r"^step \d+ of \d+: ", "", text)
             self.text = re.sub(r"(?<![\d.,])1 (commit|day|ecosystem|file|package)s\b", r"1 \1", text)
-            if AMOUNT.search(text):
+            if text.endswith(" MB written"):
                 self.text = re.sub(r"\b\d{4,}\b", lambda number: f"{int(number[0]):,}", text)
 
     def line(self, mark, role, name_role=()):
@@ -519,7 +516,8 @@ class Steps:
 
     def draw(self):
         # `docker run -t` into a file or a program gives a terminal without a size. No one sees a line change there.
-        if self.name and ui.size_known(sys.stderr):
+        # In a very narrow one the line would go on in the next, and not all of it would be drawn over.
+        if self.name and ui.size_known(sys.stderr) and width() >= 30:
             self.turn, self.drawn = self.turn + 1, True
             coming = [paint(f"  {sign('dot')} {cut(name, width() - 5)}", "dim") for name in self.plan]
             if len(coming) + 2 > ui.size(sys.stderr).lines:
@@ -641,7 +639,9 @@ def show(name, command):
     try:
         if good:
             where = result(folder)
-            warnings([*steps.said["warn"], *(steps.said["tool"] if name != "import-grype-db" else ())])
+            # What Grype says of itself, such as a distribution without support, before what it logs as a warning.
+            tool = sorted(steps.said["tool"], key=lambda line: line.startswith("WARN")) if name != "import-grype-db" else []
+            warnings([*steps.said["warn"], *tool])
         else:
             failed(name, text, steps.said, stopped)
             warnings(list(steps.said["warn"]))
@@ -650,7 +650,7 @@ def show(name, command):
         out(cut(f"This screen could not show the result ({type(error).__name__}). The scan itself said:", 200))
         for line in text.splitlines():
             out(cut(line, 2000))
-    if name != "import-grype-db" and folder.is_dir():
+    if name != "import-grype-db" and folder.is_dir() and not any("Cannot write to ARTIFACTS_DIR" in line for line in steps.said["error"]):
         path = host_path(where)
         fact("Results", path or f"{where}, in the folder that you mounted at {folder}", "accent")
     out()

@@ -75,7 +75,8 @@ see() {
         --cap-drop=ALL --security-opt=no-new-privileges "$@") || rc=$?
     # Without the colors, and with one space between words.
     shown=$(sed -E 's/\x1b\[[0-9;?]*[A-Za-z]//g; s/\r//g; s/ +/ /g' <<< "$shown")
-    rest=$shown
+    # A long path can put a sentence on two lines.
+    rest=$(tr -s '\n ' ' ' <<< "$shown")
     for text in "${texts[@]}"; do
         [[ $rest == *"$text"* ]] || { printf 'FAIL %s: "%s" is not on the screen, or not in this order:\n%s\n' "$name" "$text" "$shown" >&2; exit 1; }
         rest=${rest#*"$text"}

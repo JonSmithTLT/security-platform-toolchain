@@ -107,7 +107,7 @@ log_watch_stop() {
 #   log_step NAME         a step starts, and the one before has ended
 #   log_step_note TEXT    how far it is, or what came of it
 #   log_tool_said FILE    what the log of Grype or Syft has besides INFO lines, such as a distribution without support
-# log_warn and log_error reach the screen by themselves.
+# log_warn and log_error reach the screen by themselves, unless SPT_STEPS is empty for that call.
 # LOG_LEVEL=debug gives the plain lines in a terminal too.
 _SPT_SCREEN="${BASH_SOURCE[0]%/*}/scan_screen.py"
 spt_screen() {
@@ -130,7 +130,7 @@ spt_screen() {
 _spt_tell() {
     [[ -n "${SPT_STEPS:-}" ]] || return 0
     local text="${2//[$'\n\t']/ }"
-    printf '%s\t%s\n' "$1" "${text}" 2> /dev/null >&"${SPT_STEPS}" || true
+    { printf '%s\t%s\n' "$1" "${text}" >&"${SPT_STEPS}"; } 2> /dev/null || true
 }
 log_about()     { _spt_tell about "$*"; }
 log_plan()      { local IFS=$'\x1f'; _spt_tell plan "$*"; }
@@ -178,6 +178,12 @@ _spt_end() {
         trap - HUP INT TERM
         while sleep 1 && kill -TERM -- "-$1"; do :; done
     ) > /dev/null 2>&1 &
+}
+
+# Whether every one of these folders can be written. mkdir -p is content with a folder of another user.
+can_write() {
+    local folder
+    for folder in "$@"; do [[ -w "${folder}" ]] || return 1; done
 }
 
 # Convenience: log and exit with error

@@ -157,7 +157,8 @@ trap on_exit EXIT
 # Work from / so that an unreadable working folder cannot upset find or the scanner.
 cd /
 
-if ! mkdir -p "${RAW_DIR}" "${ARTIFACTS_DIR}/logs"; then
+if ! mkdir -p "${RAW_DIR}" "${ARTIFACTS_DIR}/logs" \
+    || ! can_write "${ARTIFACTS_DIR}" "${ARTIFACTS_DIR}/logs" "${RESULTS_DIR}" "${RAW_DIR}"; then
     log_error "Cannot write to ARTIFACTS_DIR=${ARTIFACTS_DIR}"
     REPORTED=1
     exit "${EXIT_NOT_SCANNED}"
@@ -438,10 +439,13 @@ if (( ${#REASONS[@]} == 0 )); then
     elif ! mv -f -- "${WORK}/tool-result.json" "${TOOL_RESULT}"; then
         not_scanned "could not write ${TOOL_RESULT}"
     elif (( VULNS > 0 )); then
-        say warn "Vulnerabilities found: ${VULNS} in ${AFFECTED} packages:"
-        jq -r '.findings[0:200][] | "  \(.raw.package.name) \(.raw.package.version) \(.rule_id) \(.severity)"
-                + (if .location then " (\(.location.file))" else "" end)' \
-            "${TOOL_RESULT}" | while IFS= read -r line; do say warn "${line}"; done
+        (
+            SPT_STEPS=  # The screen has its own list.
+            say warn "Vulnerabilities found: ${VULNS} in ${AFFECTED} packages:"
+            jq -r '.findings[0:200][] | "  \(.raw.package.name) \(.raw.package.version) \(.rule_id) \(.severity)"
+                    + (if .location then " (\(.location.file))" else "" end)' \
+                "${TOOL_RESULT}" | while IFS= read -r line; do say warn "${line}"; done
+        )
     fi
 fi
 

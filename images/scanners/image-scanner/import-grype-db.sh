@@ -81,6 +81,7 @@ log_watch_start import_step
 # Without the terminal: Grype would take Ctrl+C for itself and end with exit code 0.
 { grype db import "${BUNDLE}/${ARCHIVE}" 2>&1 >&3 | while IFS= read -r line; do printf '%s\n' "${line}" >&2; _spt_tell tool "${line}"; done; } 3>&1 || fail "grype db import failed"
 log_watch_stop
+log_step_note "$(du -sm -- "${GRYPE_DB_CACHE_DIR}" 2> /dev/null | cut -f 1) MB written"
 cp -- "${MANIFEST}" "${GRYPE_DB_CACHE_DIR}/grype-db-manifest.json"
 log_step "Try it with Grype"
 
