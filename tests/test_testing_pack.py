@@ -100,10 +100,13 @@ def test_a_load_that_fails_says_why_on_a_line_of_its_own(pack):
         (pack / "images").mkdir()
         (pack / "images/one.tar.gz").write_bytes(b"x")
         failed = shown(pack, "load")
+        (folder / "docker").write_text("#!/bin/sh\n[ $1 != image ] || echo a warning >&2\n")
+        warned = receive(pack, "load").stderr
     finally:
         os.environ["PATH"] = before
     assert code == 1 and lines[-1] == "ERROR: There is no image two. CONTENTS.md lists them."
     assert failed[0] == 1 and failed[2] == ["ERROR: Docker did not load images/one. no space left"]
+    assert warned.startswith("a warning\n")
 
 
 def test_an_archive_can_stay_behind(pack, tmp_path):

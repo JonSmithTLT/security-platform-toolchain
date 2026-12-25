@@ -294,6 +294,7 @@ load() {
         if ! problem=$({ stream "images/$name" | docker image load --quiet > /dev/null; } 2>&1); then
             fail "Docker did not load images/$name. ${problem:-It gave no reason.}"
         fi
+        if [[ $problem ]]; then now ""; printf '%s\n' "$problem" >&2; fi
         actual=$(docker image inspect --format '{{range .RootFS.Layers}}{{println .}}{{end}}' "$tag" |
             sed '/^$/d' | sha256sum | cut -d' ' -f1)
         [[ $actual == "$layers" ]] || fail "$tag is not the image that the sender packed."
