@@ -308,16 +308,19 @@ public class SptVerboseExport extends HeadlessScript {
             clock.awaitTermination(30, TimeUnit.SECONDS);
             counter.awaitTermination(30, TimeUnit.SECONDS);
         }
-        switch (cut.get()) {
+        // In this order, since a cut is noted before it cancels. One can still arrive now.
+        boolean cancelled = watched.isCancelled();
+        String why = cut.get();
+        switch (why) {
             case "memory" -> println("Analysis cut because Java had almost no memory left");
             case "true" -> println("Analysis cut at its time limit");
             default -> {
-                if (watched.isCancelled()) {
+                if (cancelled) {
                     throw new IllegalStateException("Ghidra ended its analysis early");
                 }
             }
         }
-        return cut.get();
+        return why;
     }
 
     /** For run-script, where Ghidra's launcher runs the analysis: say its step. Nobody can ask it for a percentage. */
@@ -365,7 +368,7 @@ public class SptVerboseExport extends HeadlessScript {
             }
             System.gc();
             long end = System.nanoTime();
-            next = end + Math.max(TimeUnit.SECONDS.toNanos(5), 3 * (end - now));
+            next = end + Math.max(TimeUnit.SECONDS.toNanos(5), 2 * (end - now));
             return over(FULL);
         }
 
