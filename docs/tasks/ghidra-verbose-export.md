@@ -31,13 +31,20 @@ cp temperature "$work/sample/temperature"
   "$image" export-verbose /sample/temperature --output /artifacts/temperature
 ```
 
-With `-t` you see what the reader does, a progress line every 5 seconds at
-first and less often later, and a table of what the export has at the end:
+With `-t` you see which of the three parts the reader is at, a progress line
+every 5 seconds at first and less often later, and a table of what the export
+has at the end:
 
 ```text
-Exporting. You can stop with Ctrl+C and go on later with the same command and --resume.
+Part 1 of 3. Ghidra analyzes temperature. A large program can take hours or days, and a stop in this part loses its work. After 14 days (--analysis-seconds) the export goes on with what Ghidra has found by then.
+  1:06  analysis step Decompiler Switch Analysis (62%), 12,345 functions found so far
+Part 2 of 3. Exporting. You can stop with Ctrl+C and go on later with the same command and --resume. After 14 days (--total-seconds) it stops in the same way.
   2:30  1,234 of 5,000 functions (24%)
 ```
+
+The percentage of an analysis step is Ghidra's own. Ghidra decides on the
+way which steps follow, so nobody can say how far the whole analysis is. A
+step can also run more than once, and not every step has a percentage.
 
 **A program, such as a dashboard, starts it without `-t`.** Then stdout has
 the result as one line of JSON and nothing else, and stderr has the
@@ -58,11 +65,11 @@ disk mount for a large binary.
 | `--repository`, `--path`, `--revision` | none | Export this saved program instead of a file. |
 | `--kinds` | `all` | Comma list of `functions`, `data-types`, `strings`, `globals`, `memory`, or `all`. |
 | `--function-seconds` | 120 | Time limit for one item, 1 to 86400. |
-| `--total-seconds` | 172800 (48 hours) | Time limit for the export step of one run, 60 to 1209600 (14 days). Import and analysis are not counted. |
+| `--total-seconds` | 1209600 (14 days) | [Time limit](#time-limits) for the export step of one run, 60 to 31536000 (365 days). Import and analysis are not counted. |
 | `--checkpoint-every` | 100 | Items between checkpoints. |
 | `--heartbeat-seconds` | 30 | Interval of `heartbeat.json` and the JSON progress lines. On a terminal it is 5 at most. |
 | `--part-mib` | 64 | Start a new part file after this size. |
-| `--analysis-seconds` | 21600 (6 hours) | Ghidra auto-analysis limit, 10 to 86400. |
+| `--analysis-seconds` | 1209600 (14 days) | [Time limit](#time-limits) for Ghidra's analysis, 10 to 31536000 (365 days). |
 | `--no-analysis` | off | Export without auto-analysis. |
 | `--heap-mb` | 2048 | Java memory in MiB, 512 to 131072. Raise it for a large program. |
 | `--backend-log` | none | With `--repository`: a new private file for Ghidra's raw output during the copy. It can name the server and the account. A resume that needs no copy makes no file. |
@@ -108,10 +115,10 @@ the copy is killed, for example with `docker kill`, the account's name can
 stay in `project/` until you resume or delete that directory.
 
 The copy needs about the size of the program in the repository, and it
-is removed when the export is complete. It must finish within six hours.
-A server that no longer answers gives no error before that. If the
-progress shows only `copy` for much longer than the size explains, stop
-the export and check the server.
+is removed when the export is complete. It can take as long as it needs,
+and the progress counts the blocks that have arrived. A server that no
+longer answers gives no error. If nothing arrives for an hour, the reader
+stops with `TIME_LIMIT`, and a resume copies again from the start.
 
 ## What the export contains
 
@@ -366,6 +373,20 @@ a function that is also called inside.
 
 ## Time limits
 
+An export can run for days. These limits exist, and only the first two
+end a step of a program that is just large:
+
+| Limit | Default | What is kept |
+|---|---|---|
+| Analysis, `--analysis-seconds` | 14 days | What Ghidra has found by then. The export goes on with it. |
+| Export step, `--total-seconds` | 14 days for each run | Every record. `--resume` goes on from there. |
+| One item, `--function-seconds` | 2 minutes | A record that says `timed_out`. The export goes on. |
+| Copy from a server that sends nothing | 1 hour, fixed | Nothing. `--resume` copies again. |
+
+`--analysis-seconds 259200` is three days. The analysis is the one part
+that cannot be continued: if you stop the reader during it, a resume
+analyzes again from the start.
+
 Each item has its own time limit. When it passes, the reader stops that
 item, writes a record with `status` set to `timed_out`, the `stage` it
 reached and `limit_seconds`, and moves on. An item that fails gets
@@ -377,13 +398,16 @@ When only the decompiler fails, the record stays `complete` with
 `decompiled.c` set to null and the decompiler's message in
 `decompiled.error`. The manifest lists these in `decompile_errors`.
 
-Import and analysis run once per export, in the first run. If
-auto-analysis reaches `--analysis-seconds`, Ghidra stops analyzing and
+Import and analysis run once per export, in the first run. If the
+analysis reaches `--analysis-seconds`, Ghidra stops analyzing and
 the export goes on with what it found. The manifest then has
 `analysis.timed_out` and `program.analysis_timed_out` set to true. Raise
 the limit and start a new export if you need the full analysis. If
 import and analysis together run an hour past `--analysis-seconds`, the
-reader stops them with `TIME_LIMIT`.
+reader stops them with `TIME_LIMIT`, and nothing of the analysis is kept.
+
+Memory can end a long run too. If Ghidra runs out of it, the error says so.
+Then resume with a higher `--heap-mb`.
 
 `--total-seconds` covers the export step of one run. It starts when the
 export step starts, so a long analysis does not use it up. At the limit
@@ -403,6 +427,34 @@ the current item with `elapsed_ms`. A slow item shows a growing
 `progress.checked` counts the records checked so far. If
 `progress.updated` stops changing while `updated` moves on, Ghidra is
 stuck. If `updated` stops too, the reader itself has stopped.
+
+`step` says the same for every phase, so a dashboard needs only this field
+to show what happens:
+
+```json
+{"phase": "analysis", "elapsed_seconds": 66, "progress": null,
+ "step": {"part": 1, "parts": 3, "name": "analyze", "detail": "Decompiler Switch Analysis",
+          "done": 620, "total": 1000, "percent": 62, "functions_found": 12345,
+          "step_seconds": 14, "part_seconds": 66, "part_limit_seconds": 1209600,
+          "text": "analysis step Decompiler Switch Analysis (62%), 12,345 functions found so far"}}
+```
+
+- `text` is the line that a person sees on a terminal. It can hold names
+  from the program, with control characters escaped. A web page must still
+  escape it.
+- `name` is `import`, `analyze` or `save` in `analysis`; `connect`, `copy`
+  or `save` in `copy`; `open`, `list`, `records` or `close` in `export`; and
+  `check`, `global_access` or `pointer_access` in `checking`. New ones can
+  come.
+- `detail` is Ghidra's name of the analysis step, or the kind of record.
+- `done`, `total` and `percent` are of this step and not of the export. They
+  are null where nobody knows them, and can begin again. For `analyze`,
+  Ghidra counts something else in each step, such as functions or bytes, so
+  show only `percent`. It is null too when the count has not moved for 30
+  seconds, because some steps go on after their count has ended.
+- `part_seconds` and `part_limit_seconds` say how much is left before a time
+  limit. The limit is null where there is none.
+- `step` is null in `finished`, `stopped` and `failed`.
 
 ## Stop and resume
 
@@ -492,9 +544,9 @@ refuses a checkpoint from another version.
 | `ALREADY_COMPLETE` | The export has a manifest. Nothing to resume. |
 | `CHECKPOINT_MISMATCH` | Another program, build, format version or option. Start a new export. |
 | `INVALID_CHECKPOINT` | Missing or changed checkpoint, part or saved analysis. Start a new export. |
-| `TIME_LIMIT` | The run reached `--total-seconds`, or import and analysis ran an hour past `--analysis-seconds`. Resume. |
+| `TIME_LIMIT` | The message says which [limit](#time-limits) it was, and whether to resume or to start again. |
 | `STOPPED` | The run got a stop signal. Resume. |
-| `EXPORT_FAILED` | Ghidra ended without finishing. Check `logs/analyzeHeadless.log`, then resume. |
+| `EXPORT_FAILED` | Ghidra ended without finishing. If it ran out of memory, the message says so. Otherwise check `logs/analyzeHeadless.log`. Then resume. |
 | `INVALID_EXPORT` | A part or record failed the final check. This is a reader fault: a resume repeats the same check. Keep the directory and report it. |
 | `EXPORT_BUSY` | Another run is using the directory. |
 

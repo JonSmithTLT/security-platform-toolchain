@@ -37,6 +37,7 @@ LOCAL = ("This server reads its own copy of one local Ghidra project, as it was 
          "analysis of the program, so functions and types can be missing. "
          "Keep program handles in this session. Check status before reading records.")
 RESEARCH_HEAP_MB = 2048
+MAX_EXPORT_SECONDS = 14 * 24 * 3600
 
 
 class _Once(argparse.Action):
@@ -80,7 +81,7 @@ def arguments(commands):
     export.add_argument("--output", "--o", type=Path, required=True)
     export.add_argument("--checkpoint", type=Path, action=_Once, help="private page directory under /artifacts, enables progress")
     export.add_argument("--resume-sha256", action=_Once, help="trusted checkpoint digest from an earlier run")
-    export.add_argument("--timeout-seconds", type=int, action=_Once, help="checkpointed server session budget, default 3600")
+    export.add_argument("--timeout-seconds", type=int, action=_Once, help=f"checkpointed server session budget, 1-{MAX_EXPORT_SECONDS}, default 3600")
     export.add_argument("--diagnostics", type=Path, action=_Once, help="optional private /artifacts/NAME report for --checkpoint")
     export.add_argument("--operation-id", action=_Once, help="opaque 32-digit lowercase hex ID to group diagnostic reports")
     check = commands.add_parser("verify-export", help="verify an existing /artifacts/NAME without a server")
@@ -289,7 +290,7 @@ def execute(home, args):
             config.require(target != directory, "INVALID_DESTINATION")
             snapshot.destination(directory, new=args.resume_sha256 is None)
             seconds = 3600 if args.timeout_seconds is None else args.timeout_seconds
-            config.require(1 <= seconds <= 86400, "INVALID_ARGUMENT")
+            config.require(1 <= seconds <= MAX_EXPORT_SECONDS, "INVALID_ARGUMENT")
             with diagnostics.recording(report_path, operation_id, error_code) as report:
                 selected = collect(home, args, spool, directory, seconds)
                 if report is not None:

@@ -512,7 +512,7 @@ class _Types:
         return text, kind, offset
 
 
-def rows(join: Join, tick=lambda: None) -> list[dict]:
+def rows(join: Join, tick=lambda *_: None) -> list[dict]:
     """Return a row for each use of a struct behind a global pointer, in a fixed order. Call join.rows() before."""
     flow = join.flow
     if flow is None:
@@ -593,8 +593,8 @@ def rows(join: Join, tick=lambda: None) -> list[dict]:
                 if item["instruction"] not in row["instructions"]:
                     row["instructions"].append(item["instruction"])
 
-    for entry, function in join.functions.items():
-        tick()
+    for at, (entry, function) in enumerate(join.functions.items()):
+        tick(at, len(join.functions))
         memory = function["memory"] or {}
         # The rows of its callers say what a library function does with what they pass.
         accesses = memory.get("accesses", ()) if function["name"] not in LIBRARY else ()

@@ -170,7 +170,8 @@ class FakeScript:
             status.write_text(self.copy_outcome + "\n")
             return 0
         if cfg["mode"] == "analysis":
-            assert "-import" in command and "-process" not in command
+            # The script analyzes, so that it can say how far it is. Ghidra's launcher must not do it too.
+            assert "-import" in command and "-process" not in command and "-noanalysis" in command
             assert not any(project.iterdir())
             self.analyses += 1
             if self.analysis_crash:
@@ -377,11 +378,11 @@ def test_kinds_filter_keeps_a_fixed_order():
         assert exc.value.code == "INVALID_ARGUMENT"
 
 
-def test_defaults_allow_an_unattended_run_of_more_than_twelve_hours():
+def test_defaults_allow_an_unattended_run_of_many_days():
     parser = argparse.ArgumentParser()
     ve.arguments(parser.add_subparsers(dest="task"))
     parsed = parser.parse_args(["export-verbose", "/sample/x", "--output", "/artifacts/x"])
-    assert parsed.total_seconds == ve.DEFAULT_TOTAL_SECONDS >= 12 * 3600
+    assert parsed.total_seconds == parsed.analysis_seconds == 14 * 24 * 3600
     assert parsed.kinds == "all" and parsed.function_seconds == 120 and parsed.checkpoint_every == 100
     assert parsed.resume is False and parsed.stall_function is None
     assert ve.check_options(parsed) == ve.ORDER
@@ -390,7 +391,7 @@ def test_defaults_allow_an_unattended_run_of_more_than_twelve_hours():
 @pytest.mark.parametrize("option,value", [
     ("function_seconds", 0.5), ("total_seconds", 59), ("total_seconds", ve.MAX_TOTAL_SECONDS + 1),
     ("checkpoint_every", 0), ("heartbeat_seconds", 0), ("part_mib", 0), ("stall_function", " main"),
-    ("heap_mb", 511), ("heap_mb", ve.MAX_HEAP_MB + 1),
+    ("analysis_seconds", 9), ("analysis_seconds", ve.MAX_ANALYSIS_SECONDS + 1), ("heap_mb", 511), ("heap_mb", ve.MAX_HEAP_MB + 1),
 ])
 def test_out_of_range_options_are_refused(env, option, value):
     with pytest.raises(ve.ExportError) as exc:
@@ -733,23 +734,31 @@ def test_finalize_keeps_the_heartbeat_going_while_it_checks(env, monkeypatch):
     env.script.crash_after = 16
     with pytest.raises(ve.ExportError):
         ve.run(args(env))
-    beats = []
+    beats, steps = [], []
     real = ve.finalize
     monkeypatch.setattr(ve, "finalize", lambda *a, **k: real(*a, **{**k, "beat_seconds": 0}))
-    real_heartbeat = ve.heartbeat
+    real_beat = ve.Watch.beat
 
-    def record_beat(output, phase, *a, **k):
+    def record_beat(self, phase, **k):
+        beat = real_beat(self, phase, **k)
         beats.append((phase, k.get("progress")))
-        return real_heartbeat(output, phase, *a, **k)
+        steps.append(beat["step"])
+        return beat
 
-    monkeypatch.setattr(ve, "heartbeat", record_beat)
+    monkeypatch.setattr(ve.Watch, "beat", record_beat)
     ve.run(args(env, resume=True))
     checking = [progress for phase, progress in beats if phase == "checking"]
     # One beat as checking starts, one per record here, and more while the uses of the globals are joined.
     assert checking[0] == {"checked": 0, "records": None}
     assert [p["checked"] for p in checking[1:21]] == list(range(1, 21))
     assert len(checking) > 21 and {p["checked"] for p in checking[21:]} == {20}
-    assert all(p["records"] == 20 for p in checking[1:]) and beats[-1][0] == "finished"
+    assert all(p["records"] == 20 for p in checking[1:]) and beats[-1][0] == "finished" and steps[-1] is None
+    steps = [step for step in steps if step and step["part"] == 3]
+    assert [s["done"] for s in steps[1:21]] == list(range(1, 21)) and steps[20]["percent"] == 100
+    assert steps[20]["text"] == "20 of 20 records (100%)"
+    # The uses follow, function by function.
+    assert list(dict.fromkeys(step["name"] for step in steps)) == ["check", "global_access", "pointer_access"]
+    assert [(s["done"], s["total"]) for s in steps if s["name"] == "pointer_access" and s["total"]] == [(n, 7) for n in range(7)]
 
 
 PASSWORD = "not a real password"
@@ -1028,6 +1037,7 @@ def test_packaging_and_compatibility_declaration():
         "kinds": ["functions", "data-types", "strings", "globals", "memory"],
         "server_access": True, "same_build_only": True,
         "total_seconds": {"min": 60, "default": ve.DEFAULT_TOTAL_SECONDS, "max": ve.MAX_TOTAL_SECONDS},
+        "analysis_seconds": {"min": 10, "default": ve.DEFAULT_ANALYSIS_SECONDS, "max": ve.MAX_ANALYSIS_SECONDS},
     }
 
 
@@ -1058,9 +1068,11 @@ def watched(monkeypatch, capfd, env, *more, name="export", terminal=True):
 def test_a_person_gets_a_line_for_each_phase_and_a_table(env, monkeypatch, capfd):
     code, out, lines = watched(monkeypatch, capfd, env)
     assert code == 0 and lines == [
-        "Ghidra analyzes sample. A large program can take hours. The limit is 6:00:00.",
-        "Exporting. You can stop with Ctrl+C and go on later with the same command and --resume.",
-        "Checking every record."]
+        "Part 1 of 3. Ghidra analyzes sample. A large program can take hours or days, and a stop in this part loses its "
+        "work. After 14 days (--analysis-seconds) the export goes on with what Ghidra has found by then.",
+        "Part 2 of 3. Exporting. You can stop with Ctrl+C and go on later with the same command and --resume. "
+        "After 14 days (--total-seconds) it stops in the same way.",
+        "Part 3 of 3. Checking every record."]
     manifest = json.loads((env.tmp / "export/manifest.json").read_bytes())
     rows = {line[:line.index("  ")]: line.split()[-3:] for line in out.splitlines()[2:] if "  " in line}
     assert out.startswith("Exported sample. This run took 0:0") and "{" not in out and str(env.tmp / "export") in out
@@ -1091,19 +1103,117 @@ def test_a_person_reads_why_an_export_failed(env, monkeypatch, capfd, terminal):
 
 def test_progress_comes_often_at_first_and_shows_no_control_characters(capfd):
     screen = ve.Screen(args(SimpleNamespace(binary=Path("a\x1b[2Jb"), tmp=Path("/x"))))
+    watch = ve.Watch(Path("/x"))
+
+    def show(phase, elapsed, progress, step=None):
+        screen.show({"phase": phase, "elapsed_seconds": elapsed, "step": watch._step(phase, progress, step)})
+
     progress = {"kind": "function", "done": {"function": 1234}, "totals": {"function": 5000}, "timed_out_this_run": 2,
                 "errors_this_run": 0, "current": {"id": "function:1", "name": "evil\x1b[31m\n", "elapsed_ms": 45000}}
     for elapsed in range(0, 4000):
-        screen.show({"phase": "export" if elapsed else "analysis", "elapsed_seconds": elapsed, "progress": progress})
+        show("export" if elapsed else "analysis", elapsed, progress)
     lines = capfd.readouterr().err.splitlines()
     assert lines[2] == "  0:06  1,234 of 5,000 functions (24%), evil\\u{1b}[31m  takes 0:45 so far, 2 timed out in this run"
     assert lines[3].startswith("  0:11 ") and 130 < len(lines) < 145 and "\x1b" not in "".join(lines)
-    screen.show({"phase": "checking", "elapsed_seconds": 5000, "progress": {"checked": 0, "records": None}})
-    screen.show({"phase": "checking", "elapsed_seconds": 5005, "progress": {"checked": 10, "records": 2000}})
-    screen.show({"phase": "checking", "elapsed_seconds": 5400, "progress": {"checked": 2000, "records": 2000}})
+    show("checking", 5000, None, {"step": "check"})
+    show("checking", 5005, None, {"step": "check", "done": 10, "total": 2000})
+    show("checking", 5400, None, {"step": "global_access", "done": None, "total": None})
+    show("checking", 5900, None, {"step": "pointer_access", "done": 30, "total": 90})
     assert capfd.readouterr().err.splitlines() == [
-        "Checking every record.", "  1:23:25  10 of 2,000 records",
-        "  1:30:00  every record is read, finishing"]
+        "Part 3 of 3. Checking every record.", "  1:23:25  10 of 2,000 records (0%)",
+        "  1:30:00  finding the uses of global fields",
+        "  1:38:20  finding the uses behind global pointers: 30 of 90 functions (33%)"]
+
+
+def test_every_step_of_ghidra_is_told_in_one_form(tmp_path, monkeypatch, capfd):
+    now = [100.0]
+    monkeypatch.setattr(ve.time, "monotonic", lambda: now[0])
+    live = tmp_path / "step.json"
+    watch = ve.Watch(tmp_path, started=100.0, limits={"analysis": 3600})
+    watch.launch(live)
+
+    def step(phase, later=0, **says):
+        now[0] += later
+        if says:
+            live.write_text(json.dumps(says))
+        return watch.beat(phase)["step"]
+
+    assert step("analysis")["text"] == "Ghidra starts and reads the file"
+    first = step("analysis", 5, step="analyze", task="Stack\x1b", done=5, total=20, functions=1234)
+    assert first == {"part": 1, "parts": 3, "name": "analyze", "detail": "Stack\x1b", "done": 5, "total": 20, "percent": 25,
+                     "functions_found": 1234, "step_seconds": 0, "part_seconds": 5, "part_limit_seconds": 3600,
+                     "text": "analysis step Stack\\u{1b} (25%), 1,234 functions found so far"}
+    # Ghidra does not always say how far a step is, so the time shows that it goes on.
+    long = step("analysis", 90, step="analyze", task="Stack\x1b", done=None, total=None, functions=1234)
+    assert (long["percent"], long["step_seconds"], long["part_seconds"]) == (None, 90, 95)
+    assert long["text"] == "analysis step Stack\\u{1b}, for 1:30, 1,234 functions found so far"
+    # Nor does a step always end with its count. Then the percentage goes, and comes back with the next count.
+    says = {"step": "analyze", "task": "Call-Fixup Installer", "functions": None, "total": 100}
+    assert [step("analysis", later, done=done, **says)["percent"] for later, done in ((1, 99), (29, 99), (1, 99), (9, 100))] == [
+        99, 99, None, 100]
+    assert step("analysis", 1, step="save")["text"] == "Ghidra saves the program"
+    copy = step("copy", 1, step="copy", done=300, total=1200)
+    assert (copy["text"], copy["part_limit_seconds"]) == ("copying the program: 300 of 1,200 blocks (25%)", None)
+    listing = step("export", 1, step="list", kind="data_type", done=1, total=6)
+    assert (listing["part"], listing["text"]) == (2, "listing what the program has: types")
+    idle = {"kind": None, "totals": {"function": 5}, "current": None}
+    assert watch._step("export", {**idle, "done": {"function": 0}}, None)["text"] == "writing the records"
+    assert watch._step("export", {**idle, "done": {"function": 5}}, None)["text"] == "closing the program"
+    # A dashboard that reads the older fields finds them as before.
+    assert ve.Watch(tmp_path).beat("analysis")["progress"] is None
+    assert [set(json.loads(line)) for line in capfd.readouterr().err.splitlines()] == [
+        {"format", "phase", "updated", "run_started", "elapsed_seconds", "progress", "step"}] * 11
+
+
+@pytest.mark.parametrize("seconds,text", [(14 * 86400, "14 days"), (86400, "1 day"), (5400, "90 minutes"), (61, "61 seconds")])
+def test_a_limit_is_told_in_words(seconds, text):
+    assert ve.span(seconds) == text
+
+
+def test_only_a_copy_that_stands_still_is_ended(tmp_path, monkeypatch):
+    """The copy can take days. Without news from the server for an hour, it ends."""
+    now, live, killed = [0.0], tmp_path / "step.json", []
+    monkeypatch.setattr(ve.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(ve.os, "killpg", lambda pid, number: killed.append(now[0]))
+
+    class Child:
+        pid = 4321
+        __enter__, __exit__ = (lambda self: self), (lambda self, *_: False)
+
+        def wait(self, timeout=None):
+            if timeout is None:
+                return -9
+            now[0] += 1800
+            # A block every half an hour for two days, then nothing more.
+            live.write_text(json.dumps({"step": "copy", "done": min(int(now[0] / 1800), 96), "total": 200}))
+            raise ve.subprocess.TimeoutExpired("ghidra", timeout)
+
+    monkeypatch.setattr(ve.subprocess, "Popen", lambda *a, **k: Child())
+    watch = ve.Watch(tmp_path)
+    watch.launch(live)
+    with pytest.raises(ve.ExportError, match="late"):
+        ve._run_ghidra(["ghidra"], {}, tmp_path, tmp_path / "log", watch=watch, phase="copy", heartbeat_seconds=30,
+                       stall_seconds=ve.COPY_STALL_SECONDS, late=ve.ExportError("TIME_LIMIT", "late"))
+    assert killed == [99 * 1800]
+
+
+@pytest.mark.parametrize("old,now,says", [(b"", b"java.lang.OutOfMemoryError: Java heap space\n", "--heap-mb"),
+                                          (b"java.lang.OutOfMemoryError\n", b"another fault\n", "logs/")])
+def test_too_little_memory_is_told_only_for_this_run(env, monkeypatch, old, now, says):
+    env.script.analysis_crash = True
+    with pytest.raises(ve.ExportError):
+        ve.run(args(env))
+    log = env.tmp / "export/logs/analyzeHeadless.log"
+    log.write_bytes(old)
+
+    def crash(command):
+        with log.open("ab") as stream:
+            stream.write(now)
+
+    monkeypatch.setattr(ve.subprocess, "Popen", lambda command, **_: FakeChild(command, crash))
+    with pytest.raises(ve.ExportError, match=says) as exc:
+        ve.run(args(env, resume=True))
+    assert exc.value.code == "EXPORT_FAILED"
 
 
 def test_odd_progress_files_do_not_end_an_export(tmp_path, monkeypatch, capfd):
@@ -1111,7 +1221,15 @@ def test_odd_progress_files_do_not_end_an_export(tmp_path, monkeypatch, capfd):
     for content in ("[1]", '{"kind": "function", "totals": {"function": 5}}', '{"kind": [], "totals": {}}', "{", "7"):
         (tmp_path / ".progress.json").write_text(content)
         ve.SCREEN.phase, ve.SCREEN.next = "export", 0
-        assert ve.heartbeat(tmp_path, "export", "", 0.0)["phase"] == "export"
+        beat = ve.Watch(tmp_path).beat("export")
+        assert beat["phase"] == "export" and (beat["step"] is None or beat["step"]["done"] is None)
+    live = tmp_path / "step.json"
+    for content in ("[1]", '{"step": 5}', '{"step": "analyze", "task": 7, "done": "x", "total": 0, "functions": -1}', "{", "7"):
+        live.write_text(content)
+        watch = ve.Watch(tmp_path)
+        watch.launch(live)
+        step = watch.beat("analysis")["step"]
+        assert step["done"] is step["percent"] is step["functions_found"] is step["detail"] is None and step["text"]
 
 
 @pytest.mark.parametrize("number", [signal.SIGINT, signal.SIGTERM])
@@ -1119,7 +1237,7 @@ def test_a_stop_while_it_checks_says_how_to_go_on(env, monkeypatch, capfd, numbe
     finalize = ve.finalize
     monkeypatch.setattr(ve, "finalize", lambda *a, **k: signal.raise_signal(number))
     code, out, lines = watched(monkeypatch, capfd, env)
-    assert code == 1 and beat(env.tmp / "export")["phase"] == "stopped" and lines[-1] == "Checking every record."
+    assert code == 1 and beat(env.tmp / "export")["phase"] == "stopped" and lines[-1] == "Part 3 of 3. Checking every record."
     assert out == "The export did not finish. STOPPED: stopped by a signal; rerun with --resume to continue\n"
     monkeypatch.setattr(ve, "finalize", finalize)
     code, out, _ = watched(monkeypatch, capfd, env, "--resume")
