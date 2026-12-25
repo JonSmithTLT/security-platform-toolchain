@@ -204,8 +204,8 @@ def shares(parts: Sequence[tuple[int, str, str]]) -> None:
 
 
 def outcome(report: dict[str, Any], kind: str, findings: list[dict[str, Any]], rows: list[Problem], runs: int | None = None, early: bool = False) -> None:
-    """The band with what came out. runs are those of this job alone, where the summary says them. early: a campaign was
-    stopped before its time was over."""
+    """The band with what came out. runs are those of this job alone, where the summary says them. early: someone
+    stopped a campaign before its time was over."""
     def said(role: str, text: str, beside: str = "") -> None:
         band(role, text, beside)
         if len(text) + len(beside) + 4 > width() - 4 and beside:  # the band has no room for it
@@ -219,6 +219,7 @@ def outcome(report: dict[str, Any], kind: str, findings: list[dict[str, Any]], r
     # An error after the inputs had run, such as a full disk. With 2, some inputs did not run, which the counts say.
     broke = report["status"] == "error" and report["exit_code"] == 1
     code = f"{report['error_code']}: " if report.get("error_code") else ""
+    early = early or bool(campaign.get("ended_early") or (campaign.get("recording") or {}).get("campaign_stopped"))
     why = qa_tools.shown_text(f"{code}{report.get('message', '')}")
     if kind == "Replay Summary" and replay.get("case_count") and (replay["reproduced_count"] or not broke):
         crashed, total, late = replay["reproduced_count"], replay["case_count"], replay["timeout_count"]
@@ -241,6 +242,8 @@ def outcome(report: dict[str, Any], kind: str, findings: list[dict[str, Any]], r
             note("bad", why)
             out()
     elif report["status"] == "error":
+        # Inputs had run, so this is no stop before the first one, but what came after it.
+        stopped = stopped and not replay.get("case_count")
         # What was found before the error counts too.
         said("warn" if stopped else "bad", "STOPPED" if stopped else "ENDED WITH AN ERROR" if findings else "NO RESULT", after)
         if stopped and kind == "Replay Summary":

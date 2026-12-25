@@ -242,6 +242,8 @@ def test_a_replay_that_broke_off_is_no_success(result, tmp_path, monkeypatch, ca
     assert "NO RESULT" in shown and "No space left" in shown and "NO INPUT CRASHED" not in shown
     shown = plain(result("# Replay Summary\n", [SIGNAL], replay=counts | {"reproduced_count": 1, "not_reproduced_count": 2}, **broken))
     assert "1 OF 3 INPUTS CRASHED" in shown and "No space left" in shown
+    shown = plain(result("# Replay Summary\n", replay=counts, cancelled=True, **broken))
+    assert "NO RESULT" in shown and "No space left" in shown and "STOPPED" not in shown and "before an input" not in shown
     # The step itself, when no one said that the last input had run.
     for ended, mark in ((True, "✓"), (False, "✗")):
         progress = qa_result.ReplayProgress()
@@ -261,6 +263,10 @@ def test_a_campaign_that_was_stopped_early_is_not_green(result, monkeypatch, kin
     for line in ("- **Stopped early:** by Ctrl+C or a stop signal, after 12 of 600 s", "- Stopped by Ctrl+C or a stop signal, after 0:12"):
         result(f"# {kind} Summary\n\n- Target: app\n{line}\n", campaign=campaign, cancelled=True)
     assert bands == ["warn", "good"]
+    # The engine or SPT ended it.
+    for more in ({"ended_early": True}, {"recording": {"campaign_stopped": True}}, {"ended_early": False, "recording": {"campaign_stopped": False}}):
+        result(f"# {kind} Summary\n\n- Target: app\n", campaign=campaign | more)
+    assert bands[2:] == ["warn", "warn", "good"]
 
 
 def test_an_error_does_not_hide_what_was_found_before(result):
