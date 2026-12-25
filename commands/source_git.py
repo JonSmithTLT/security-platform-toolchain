@@ -23,11 +23,12 @@ MAX_PATH = 1024
 
 
 class Limits(NamedTuple):
-    """What one commit may hold: entries, bytes of Git's listing, and bytes of files."""
+    """What one commit may hold: entries, bytes of Git's listing, bytes of files and bytes of one file."""
 
     entries: int = MAX_ENTRIES
     tree: int = MAX_TREE
     bytes: int = MAX_BYTES
+    blob: int = MAX_BLOB
 
 
 # Longest path that a .git file or a file beside it can hold.
@@ -321,7 +322,7 @@ def _manifest(source, scope, coverage, deadline, wanted=None, large=None, limits
     `wanted` tells from a file's name in bytes whether to read it. The others do not count toward the size limits.
     With a list for `large`, a file over the size limit goes there instead of ending the call.
     """
-    limits = limits or Limits(MAX_ENTRIES, MAX_TREE, MAX_BYTES)
+    limits = limits or Limits(MAX_ENTRIES, MAX_TREE, MAX_BYTES, MAX_BLOB)
     with _view(source.store, source.commit, deadline) as (directory, env):
         args = ["ls-tree", "-r", "-l", "-z", "--full-tree", source.commit, "--", *[scope] * (scope is not None)]
         listing = _git(directory, env, args, limits.tree, deadline).getvalue()
@@ -355,11 +356,11 @@ def _manifest(source, scope, coverage, deadline, wanted=None, large=None, limits
             skipped["path_encoding"] += 1
             continue
         count = int(size)
-        if large is not None and count > MAX_BLOB:
+        if large is not None and count > limits.blob:
             large.append(path)
             continue
         coverage["bytes"] += count
-        check(count <= MAX_BLOB and coverage["bytes"] <= limits.bytes, "SEARCH_LIMIT")
+        check(count <= limits.blob and coverage["bytes"] <= limits.bytes, "SEARCH_LIMIT")
         parts.append([(source, path, oid, count)])
     for place, raw, oid in links:
         parts[place] = _submodule(source, raw, oid, None, raw == scope, coverage, deadline, wanted, large, limits)
