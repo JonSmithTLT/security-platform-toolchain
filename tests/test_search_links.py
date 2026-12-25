@@ -450,6 +450,18 @@ def test_shared_names_and_different_strings_are_never_strong(world):
     assert link["certainty"] == "possible" and "2 functions with this name" in link["because"][-1]
 
 
+def test_each_import_looks_only_at_its_own_repository(world, monkeypatch):
+    for number in range(4):
+        shutil.copytree(world.projects / "meter", world.projects / f"more{number}")
+    looked, real = [], search_files.source_http.head
+    monkeypatch.setattr(search_files.source_http, "head", lambda folder, *rest: looked.append(folder.name) or real(folder, *rest))
+    world.look()
+    names = ["meter", *(f"more{number}" for number in range(4))]
+    assert sorted(job["source"] for job in search_jobs.jobs(world.index) if job["type"] == "repository" and job["state"] == "done") == names
+    # Once in the look at all of them, and once when it is its turn.
+    assert [looked.count(name) for name in names[1:]] == [2] * 4
+
+
 def test_a_repository_that_is_too_large_is_a_failed_job(world, monkeypatch):
     monkeypatch.setattr(search_files, "LIMITS", search_files.source_git.Limits(entries=1))
     commit(world.projects / "meter", {"b.md": "text\n"})
