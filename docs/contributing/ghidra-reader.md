@@ -23,7 +23,7 @@ releases. The profile digest changes with the selected inputs.
 | Ghidra | `ghidra.version`, `date` from the public archive name and `sha256` | An extension built for that exact release, the matching bridge and a suitable JDK |
 | Java | `temurin.version` including the build after `+` and `sha256` | Nothing else when the new full JDK meets Ghidra's minimum, compiler and optional maximum requirements and passes the runtime checks |
 | MCP | `mcp.version`, `extension_sha256` and `jar_sha256` | A new `requirements/ghidra/cp311/bridge-<version>.lock` with one exact hash per wheel, including the bridge, and `python.lock_sha256` for the LF file. A package it shares with `.github/ci/requirements.txt` keeps the same version and hash there, and the fast checks enforce it. |
-| Python | `python.version` and the Linux x86-64 `python.image` digest | Retest every native import. Moving away from 3.11 needs a separate ABI migration. |
+| Python | `python.version` and the `python.image` digest, of the [multi-platform index](../dependencies.md#update-the-rocky-base) | Retest every native import. Moving away from 3.11 needs a separate ABI migration. |
 
 The current [resolver](../../commands/ghidra_reader/profile.py) supports
 the public Ghidra archive, the Temurin Linux x64 HotSpot JDK tarball and
