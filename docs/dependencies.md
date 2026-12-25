@@ -12,7 +12,7 @@ Check the files changed by a PR before deciding which verification applies.
 | Frontend npm lock in `requirements/frontend/` | 5 | Check the resolved versions, peer requirements and the offline build. |
 | CI wheels in `.github/ci/` | 1 | [Change the reader and search locks too](#update-the-ci-python-packages). |
 | GitHub Actions | 5 | Verify the release and retain full commit pins. |
-| Rocky base of the seven images that start from it | 1 | [Put the new digest in the other places too](#update-the-rocky-base). |
+| Rocky base of the images that start from it, except `native-rocky8` | 1 | [Put the new digest in the other places too](#update-the-rocky-base). |
 
 The npm and CI Python schedules apply a [seven-day cooldown](https://docs.github.com/en/code-security/reference/supply-chain-security/dependabot-options-reference#cooldown)
 to routine version updates. Security updates remain eligible immediately.
@@ -41,9 +41,10 @@ the one that `docker buildx imagetools inspect docker.io/library/rockylinux:8.10
 prints first. Do not pin the digest of one platform: Dependabot would then offer
 the index as an update every week, although it holds the same image.
 
-`git grep` for the old digest finds every place. Besides the recipes, these are the
+`git grep` for the old digest finds every place. Dependabot does not change
+`images/native-rocky8/Dockerfile`, which names the base in an `ARG`, the
 [reader's profile](../catalog/versions/ghidra-reader.json), a guide, an example and a
-test, which Dependabot does not change. The unit tests fail until the recipes and the test agree.
+test. The unit tests fail until the recipes and the test agree.
 
 ## Update the CI Python packages
 
