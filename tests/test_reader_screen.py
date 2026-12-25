@@ -164,17 +164,73 @@ def test_a_stop_is_not_a_failure(made):
 def test_an_export_with_gaps_is_not_green(made, tmp_path):
     counts = {"function": {"total": 9, "complete": 7, "timed_out": 1, "error": 1}, "string": {"total": 0, "complete": 0, "timed_out": 0, "error": 0}}
     manifest = {"derived": [], "derived_errors": [{"kind": "global_access"}], "timeouts": [{"name": "slow", "id": "1"}],
-                "errors": [{"name": None, "id": "function:2"}], "analysis": {"cut_by": "time"}, "identity": {"analysis_seconds": 60}}
+                "errors": [{"name": None, "id": "function:2"}], "analysis": {"cut_by": "time"}, "identity": {"analysis_seconds": 60}, "runs": [{}]}
     (tmp_path / "manifest.json").write_text(json.dumps(manifest))
-    result = {"output": str(tmp_path), "counts": counts, "timeouts": 1, "errors": 1, "decompile_errors": 2, "analysis_timed_out": True}
+    result = {"output": str(tmp_path), "counts": counts, "timeouts": 1, "errors": 1, "decompile_errors": 2, "analysis_timed_out": True, "fill_gaps": None}
     made("export-verbose").succeeded(result)
     shown = made.read()
     assert "EXPORTED, WITH GAPS 9 records" in shown and "2 without a result" in shown
-    for text in ("took too long: slow", "failed: function:2", "2 functions have no decompiled C", "--analysis-timeout", "uses of global fields"):
+    for text in ("ran out of time: slow", "failed: function:2", "2 functions have no decompiled C", "--analysis-timeout", "uses of global fields"):
         assert text in shown
+    assert "Fill the gaps" not in shown and "Another try" not in shown
+    (tmp_path / "project").mkdir()
+    made("export-verbose").succeeded(result)
+    assert "Another try would not help" in made.read()
     (tmp_path / "manifest.json").unlink()
     made("export-verbose").succeeded(result)
     assert "could not show the result" in made.read()
+
+
+FILL = ["export-verbose", "--output", "/artifacts/a folder", "--fill-gaps", "--function-timeout", "25m", "--heap-mb", "12288"]
+
+
+def export(**more):
+    return {"counts": {"function": {"total": 9, "complete": 9, "timed_out": 0, "error": 0}}, "timeouts": 0, "errors": 0, "decompile_errors": 0,
+            "analysis_timed_out": False, "fill_gaps": None} | more
+
+
+def test_the_command_that_fills_the_gaps_stays_whole(made, tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("COLUMNS", "44")
+    manifest = {"derived": [], "derived_errors": [], "timeouts": [], "errors": [], "runs": [{}]}
+    (tmp_path / "manifest.json").write_text(json.dumps(manifest))
+    shown = made("export-verbose")
+    capsys.readouterr()
+    shown.succeeded(export(output=str(tmp_path), decompile_errors=1, fill_gaps=FILL))
+    text = made.read()
+    # Without its C a function has a gap too.
+    assert "WITH GAPS" in text and "Fill the gaps" in text
+    assert "\nexport-verbose --output '/artifacts/a folder' --fill-gaps --function-timeout 25m --heap-mb 12288\n" in text
+    assert text.index("Results") < text.index("Fill the gaps") and "project/" in text
+
+
+def test_a_run_that_fills_gaps_has_its_own_steps_and_result(made, tmp_path, monkeypatch):
+    again = {"items": 12, "filled": 9, "timed_out": 2, "out_of_memory": 1, "limit_seconds": 60}
+    manifest = {"program": {"file_name": "big\x1b[31m.so"}, "identity": {"analysis": "enabled", "kinds": ["function", "string"]}, "derived": [],
+                "derived_errors": [], "timeouts": [{"name": f"f{n}", "id": str(n)} for n in range(7)], "errors": [], "runs": [{}, {"gaps": again}]}
+    monkeypatch.setattr(screen.gaps, "_read", lambda path: json.loads(path.read_text()))
+    (tmp_path / "manifest.json").write_text(json.dumps(manifest))
+    shown = made("export-verbose", file=None, fill_gaps=True)
+    assert shown.progress.plan[0] == "Look for missed functions" and not any(name.endswith("globals") for name in shown.progress.plan)
+    shown.show(beat("export", "records", {"totals": {"function": 12}}, detail="function", done=1, total=12))
+    assert shown.progress.below[-1] == "Ctrl+C is safe now: the same command goes on from here"
+    shown.succeeded(export(output=str(tmp_path), timeouts=7, fill_gaps=FILL))
+    text = made.read()
+    assert "only what is missing" in text and "big" in text and "Analyze the program" not in text
+    assert "9 OF 12 GAPS FILLED" in text and "2 ran out of time and 1 ran out of memory" in text and "f4 and 2 more" in text
+    (tmp_path / "manifest.json").write_text(json.dumps(manifest | {"timeouts": [], "runs": [{"gaps": again | {"filled": 12}}]}))
+    made("export-verbose", file=None, fill_gaps=True).succeeded(export(output=str(tmp_path)))
+    assert "GAPS FILLED 9 records" in made.read()
+    manifest["identity"]["kinds"] = ["memory", "data_type", "string", "global", "function"]
+    (tmp_path / "manifest.json").write_text(json.dumps(manifest))
+    assert made("export-verbose", file=None, fill_gaps=True).progress.plan[-1] == "Find the uses behind pointers"
+    made("export-verbose", file=None, fill_gaps=True).failed({"code": "ALREADY_COMPLETE", "message": "this export has no gaps to fill"})
+    text = made.read()
+    assert "NO GAPS TO FILL" in text and "NOT FILLED" not in text
+    # What refuses the run says why, and not this screen.
+    (tmp_path / "manifest.json").unlink()
+    made("export-verbose", file=None, fill_gaps=True).failed({"code": "INVALID_CHECKPOINT", "message": "no manifest"})
+    text = made.read()
+    assert "GAPS NOT FILLED" in text and "No manifest." in text
 
 
 def test_only_a_terminal_that_can_draw_gets_it(monkeypatch):

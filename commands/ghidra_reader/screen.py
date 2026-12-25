@@ -64,7 +64,9 @@ class GhidraScreen(Live):
         if self.task == "export-verbose":
             # The export looks for these functions itself.
             steps = [step for step in steps if step != "script"] + list(EXPORT)
-            kinds = kept["identity"]["kinds"] if kept else args.kinds.split(",")
+            kinds = args.kinds.split(",")
+            if kept:  # The records have the singular.
+                kinds = [f"{kind}s" for kind in kept["identity"]["kinds"]]
             if "all" not in kinds and not {"functions", "globals"} <= set(kinds):
                 steps = [step for step in steps if not step.endswith("_access")]
         self.names = dict(STEPS)
@@ -208,6 +210,11 @@ class GhidraScreen(Live):
         stopped = error["code"] in ("STOPPED", "TIME_LIMIT") or "interrupted" in error["message"]
         self.progress.stopped = stopped
         self.leave()
+        if self.fills and error["code"] == "ALREADY_COMPLETE":
+            band("good", "NO GAPS TO FILL")
+            note("dim", "Every item of this export has its record, so there was nothing to do.")
+            out()
+            return
         band("warn" if stopped else "bad", ("TIME LIMIT REACHED" if error["code"] == "TIME_LIMIT" else "STOPPED") if stopped else "GAPS NOT FILLED" if self.fills else FAILED[self.task],
              error["code"] if error["code"] not in ("STOPPED", "TIME_LIMIT", "batch_failed") else "")
         text = verbose_export.shown_text(error["message"])
