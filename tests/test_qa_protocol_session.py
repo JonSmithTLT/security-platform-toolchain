@@ -320,6 +320,17 @@ def test_session_child_stops_while_the_target_is_down(tmp_path, fake_boofuzz):
     assert summary["target_unreachable"] is True and summary["connect_retries"] == 3
 
 
+def test_a_session_ends_when_its_target_does_not_come_back(tmp_path, fake_boofuzz, monkeypatch):
+    monkeypatch.setattr(qa_protocol, "TARGET_WAIT_SECONDS", 0)
+    monkeypatch.setattr(qa_protocol.os, "kill", lambda *_: pytest.fail("the retries did not end by themselves"))
+    FakeSession.plan = ["ok", "ok", "down", "ok"]
+    rc, summary, _ = _child(tmp_path, HOOK_SCRIPT)
+    assert rc == 0 and summary["gave_up_on_target"] is True and summary["target_unreachable"] is True
+    assert summary["stopped_early"] is False
+    # Not the end of the campaign: a resume runs the case that never reached the target.
+    assert summary["exhausted"] is False and summary["last_case_index"] == 2
+
+
 @pytest.mark.parametrize(
     ("step", "cases", "last"),
     [
@@ -644,7 +655,7 @@ def test_a_job_says_what_it_does_and_ends_with_its_summary(tmp_path, monkeypatch
     # It says first what the fuzzer is.
     assert said.err.startswith("The fuzzer is boofuzz ") and "\nFuzzing 127.0.0.1:" in said.err
     assert "starts it again" not in said.err and "- Engine: boofuzz " in summary
-    assert " Ctrl+C or docker stop ends it and keeps the results." in said.err
+    assert " Ctrl+C or docker stop -t 60 ends it and keeps the results." in said.err
     assert said.err.endswith("\n" + summary + "\n") and "| Protocol check failed: no reply | kv      | kv.key        |" in summary
     assert "Stopped early" not in summary and "raw/target" not in summary
     # A program that reads stdout gets the report, as always.
@@ -813,6 +824,24 @@ def test_a_cancelled_run_without_a_summary_takes_its_findings_from_the_db(tmp_pa
     assert len(camp["failing_case_ids"]) == len(camp["failing_cases"]) == qa_protocol.MAX_FAILING_IDS
     assert camp["failing_case_ids_truncated"] is True and camp["failing_cases"][0]["name"] == "kv:[kv.key:1]"
     assert "secret-" not in json.dumps([result, sarif])
+
+
+@pytest.mark.parametrize("progress, cases, last", [
+    (None, 1500, 1500), ("{", 1500, 1500), ('{"test_case_count": 9000, "last_case_index": 9001}', 9000, 9001),
+    ('{"test_case_count": 7, "last_case_index": 7}', 1500, 1500)])
+def test_the_db_alone_does_not_undercount_the_cases(tmp_path, monkeypatch, fake_child, progress, cases, last):
+    # The DB keeps every failing case but only the last passing ones.
+    real = qa_protocol._db_counts
+
+    def counted(db_path, *args):
+        if progress is not None:
+            db_path.with_name(qa_protocol.PROGRESS_NAME).write_text(progress)
+        return real(db_path, *args)
+
+    monkeypatch.setattr(qa_protocol, "_db_counts", counted)
+    fake_child.behavior = "db-no-summary"
+    _rc, _report, camp, _beats = _run(tmp_path, monkeypatch, [], script_text=DB_SCRIPT)
+    assert (camp["test_case_count"], camp["last_case_index"]) == (cases, last)
 
 
 CHECKING_SCRIPT = """
@@ -1013,7 +1042,7 @@ def test_without_options_a_campaign_has_no_end(tmp_path, monkeypatch, fake_child
     rc, _report, camp, beats = _run(tmp_path, monkeypatch, ["--max-cases", "0", "--timeout", "0"])
     said = capsys.readouterr().err
     assert rc == 0 and (camp["planned_seconds"], camp["max_cases"], beats[-1]["planned_seconds"]) == (0, 0, 0)
-    assert "until you stop it or no case is left. Ctrl+C or docker stop ends it and keeps the results. --timeout SECONDS sets an end.\n" in said
+    assert "until you stop it or no case is left. Ctrl+C or docker stop -t 60 ends it and keeps the results. --timeout SECONDS sets an end.\n" in said
     assert "It cannot go on after it ends, because it has no --state-dir.\n" in said and "s of 0s" not in said
 
 

@@ -115,7 +115,7 @@ def test_job_preserves_actual_outcome(project, monkeypatch, capfd, control,
                 }.get(control, PASS))
         return subprocess.CompletedProcess(command, code)
 
-    monkeypatch.setattr(runner.subprocess, "run", tool)
+    monkeypatch.setattr(native_tools, "run_step", lambda command, **kwargs: tool(command, **kwargs).returncode)
     args = runner.parse_args([
         "project default", "--build-preset", "build-only", "--test-preset", "check",
         "--expect-tests", "2" if control == "mismatch" else "1", "--revision", "sample-42",

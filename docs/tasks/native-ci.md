@@ -357,7 +357,8 @@ presets, run [its checks](#check-the-image).
   `clang-tidy` each. At the limit the job exits 1 with `completeness="partial"`, and its message names the
   option. What the tools found until then stays in the outputs. `cppcheck_files`
   and `clang_tidy_files` in `analysis` count the files that they finished.
-- Ctrl+C or `docker stop` ends a job of any kind early. It exits 130 or 143, and
+- Ctrl+C or `docker stop -t 60` ends a job of any kind early, with all that it
+  started. It exits 130 or 143, and
   its message says so. A stopped analysis keeps what it found, as at the limit.
 - `clang-tidy` runs once for each file. A problem in a header that several files
   include is reported once.

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import gzip
 import hashlib
 import json
@@ -9,6 +10,7 @@ import os
 import re
 import shutil
 import stat
+import signal
 import subprocess
 import sys
 import tarfile
@@ -65,6 +67,27 @@ SANITIZER_SMOKE_ENV = {"ASAN_OPTIONS": "detect_leaks=0", "UBSAN_OPTIONS": "halt_
 
 class Stopped(BaseException):
     """Raised in the middle of the work when a signal, such as Ctrl+C or docker stop, asks the job to end."""
+
+
+def run_step(command: list[str], **options) -> int:
+    """Run a step of a build and return its exit code. If this job is stopped, all that the step started ends too.
+
+    A build tool leaves its compilers running when it is killed, and they would go on writing to the log."""
+    with subprocess.Popen(command, start_new_session=True, **options) as child:
+        try:
+            return child.wait()
+        except BaseException:
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(child.pid, signal.SIGKILL)
+            child.wait()
+            until = time.monotonic() + 5
+            with contextlib.suppress(ProcessLookupError):  # raised when nothing of the group is left
+                while time.monotonic() < until:
+                    with contextlib.suppress(ChildProcessError):  # as process 1, this job inherits them
+                        os.waitpid(-child.pid, os.WNOHANG)
+                    os.killpg(child.pid, 0)
+                    time.sleep(0.02)
+            raise
 
 
 class CoverageMissingError(ValueError):
@@ -541,13 +564,15 @@ def run_source_analysis(
                         tidy_out.write(_new_clang_tidy_lines(text, seen, folder))
                         tidy_out.flush()
                         clang_tidy_files += 1
+                        if code != 0:
+                            clang_tidy_exit = code
                         if "Error while trying to load a compilation database" in text:
                             # clang-tidy then goes on without any flags and exits 0.
                             clang_tidy_status = "bad_compile_commands"
                             if require_compile_commands:
                                 break
                         elif code != 0:
-                            clang_tidy_exit, clang_tidy_status = code, f"exit_{code}"
+                            clang_tidy_status = f"exit_{code}"
                 except (subprocess.TimeoutExpired, Stopped) as end:
                     stopped = isinstance(end, Stopped)
                     clang_tidy_status, clang_tidy_exit = "stopped" if stopped else "timeout", None
