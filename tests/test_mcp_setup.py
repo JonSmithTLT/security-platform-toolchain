@@ -118,18 +118,72 @@ def test_the_ghidra_login_is_stored_once_and_asked_for_only_in_a_terminal(home, 
     assert setup.ghidra_storage(chosen) == "spt-ghidra-1234"
 
 
-def test_a_token_that_others_could_read_is_closed_but_still_works(home, capsys):
-    setup.configure(home, options(home))
+@pytest.fixture
+def token(tmp_path, monkeypatch):
+    """A token that other users can get to, and a Docker that gives containers the usual user numbers."""
+    path = tmp_path / "token"
+    path.write_text("example")
+    path.chmod(0o644)
+    status = setup.Path.stat
+    # The folders above, up to the temporary folder of the machine, are private in some places.
+    monkeypatch.setattr(setup.Path, "stat", lambda self, **options: status(self, **options) if self.is_relative_to(tmp_path)
+                        else SimpleNamespace(st_mode=0o755))
+    tmp_path.chmod(0o755)
+    docker_says(monkeypatch, "[name=seccomp,profile=builtin name=cgroupns]")
+    return path
+
+
+def docker_says(monkeypatch, options, code=0):
+    monkeypatch.setattr(setup.subprocess, "run", lambda command, **_: subprocess.CompletedProcess(command, code, options))
+
+
+def mode(path):
+    return stat.S_IMODE(path.lstat().st_mode)
+
+
+@pytest.mark.parametrize("folder, file, told", [
+    (0o755, 0o644, True), (0o750, 0o640, True), (0o700, 0o644, False), (0o710, 0o604, False), (0o755, 0o600, False)])
+def test_a_token_that_was_opened_is_closed(token, folder, file, told):
+    token.parent.chmod(folder)
+    token.chmod(file)
+    assert setup.close(token) == told
+    # The folder can be one that a team shares, so it stays as it was.
+    assert mode(token) == 0o600 and mode(token.parent) == folder and token.read_text() == "example"
+
+
+@pytest.mark.parametrize("options, code", [("[name=userns]", 0), ("", 1)])
+def test_a_token_that_a_container_may_need_open_is_left_alone(token, monkeypatch, options, code):
+    docker_says(monkeypatch, options, code)
+    assert not setup.close(token) and mode(token) == 0o644
+
+
+def test_a_token_of_somebody_else_or_behind_a_link_is_left_alone(token, tmp_path, monkeypatch):
+    (tmp_path / "link").symlink_to(token)
+    assert not setup.close(tmp_path / "link") and not setup.close(tmp_path / "missing")
+    monkeypatch.setattr(setup.os, "getuid", lambda: token.lstat().st_uid + 1)
+    assert not setup.close(token) and mode(token) == 0o644
+
+
+def test_a_folder_that_refuses_or_ignores_permissions_does_not_stop_the_setup(token, monkeypatch):
+    def refuse(self, mode):
+        raise PermissionError
+    for chmod in (refuse, lambda self, mode: None):
+        monkeypatch.setattr(setup.Path, "chmod", chmod)
+        assert not setup.close(token)
+
+
+def test_a_setup_that_closed_the_token_says_so_and_keeps_it(home, monkeypatch, capsys):
+    run = ["--projects", str(home.parent / "code"), "--home", str(home), "--no-clients"]
+    monkeypatch.setattr(setup.shutil, "which", lambda name: name)
+    monkeypatch.setattr(setup, "start", lambda *_: None)
+    assert setup.main(run) == 0 and "--new-token" not in capsys.readouterr().out
     token = (home / "token").read_text()
-    for folder, file, told in ((0o755, 0o644, True), (0o700, 0o644, False), (0o755, 0o600, False)):
-        home.chmod(folder)
-        (home / "token").chmod(file)
-        capsys.readouterr()
-        setup.configure(home, options(home))
-        assert ("--new-token" in capsys.readouterr().out) == told
-        assert stat.S_IMODE(home.stat().st_mode) == 0o700 and stat.S_IMODE((home / "token").stat().st_mode) == 0o600
-        # A client on Windows has a copy, so the setup never changes the token by itself.
-        assert (home / "token").read_text() == token
+    monkeypatch.setattr(setup, "close", lambda path: path == home / "token")
+    assert setup.main(run) == 0 and "--new-token" in capsys.readouterr().out
+    # A client on Windows has a copy, so the setup never changes the token by itself.
+    assert (home / "token").read_text() == token
+    assert setup.main([*run, "--new-token"]) == 0 and "--new-token" not in capsys.readouterr().out
+    assert (home / "token").read_text() != token
 
 
 def test_a_readable_password_is_not_forgotten_when_a_setup_stops(home, tmp_path):

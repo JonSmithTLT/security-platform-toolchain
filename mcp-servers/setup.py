@@ -9,6 +9,7 @@ import os
 import re
 import secrets
 import shutil
+import stat
 import subprocess
 import sys
 import tomllib
@@ -138,32 +139,45 @@ def owner():
     return (0, 0) if "name=rootless" in options.stdout else (os.getuid(), os.getgid())
 
 
-def close(home):
-    """Take away what other users may do with the settings folder and the token. Return whether they could read the token."""
-    if os.name != "posix" or not home.is_dir():
+def close(path):
+    """Take the token away from other users, and return whether they could have read it.
+
+    The setup makes it private, so this is for one that was opened later. It never stops a setup, and leaves alone what a
+    server may need: a file or link of somebody else, and any file when Docker gives containers other user numbers."""
+    try:
+        if os.name != "posix":
+            return False
+        found = path.lstat()
+        if not stat.S_ISREG(found.st_mode) or found.st_uid != os.getuid() or not found.st_mode & 0o077:
+            return False
+        options = subprocess.run(["docker", "info", "--format", "{{.SecurityOptions}}"], capture_output=True, text=True)
+        if options.returncode or "name=userns" in options.stdout:
+            return False
+        # Others also need to get through every folder above it.
+        folders = [folder.stat().st_mode for folder in path.resolve().parents]
+        could = any(found.st_mode & read and all(mode & enter for mode in folders)
+                    for read, enter in ((0o040, 0o010), (0o004, 0o001)))
+        path.chmod(0o600)
+        # A Windows drive in WSL can ignore this. Then there is nothing to report as closed.
+        return could and not path.lstat().st_mode & 0o077
+    except OSError:
         return False
-    others = home.stat().st_mode & 0o011
-    names = [home / name for name in ("token", "headers.json") if (home / name).is_file()]
-    readable = bool(others) and any(path.stat().st_mode & 0o044 for path in names)
-    for path in (home, *names):
-        path.chmod(0o700 if path == home else 0o600)
-    return readable
 
 
 def configure(home, args):
-    """Write the token and the settings. Everything that can be wrong is checked before anything is written."""
+    """Write the token and the settings. Everything that can be wrong is checked before anything is written.
+
+    Return whether other users could have read the token until now."""
     folder = projects_folder(args.projects)
     ghidra = args.ghidra
     uid, gid = owner()
     exports, documents = own_folder(args.exports, "exports"), own_folder(args.documents, "documents")
     compose = (HERE / "compose.yml").read_text(encoding="utf-8")
     home.mkdir(mode=0o700, parents=True, exist_ok=True)
-    if close(home) and not args.new_token:
-        print("Other users of this machine could read SPT's token until now. The setup closed that. Somebody can still have a "
-              "copy, so run this again with --new-token, and then give the new one to your clients on Windows too.")
     # Docker would make a missing folder as root.
     (home / "index").mkdir(mode=0o700, exist_ok=True)
     path = home / "token"
+    opened = close(path) and not args.new_token
     if args.new_token or not path.exists():
         write(path, secrets.token_urlsafe(32) + "\n")
     token = path.read_text(encoding="utf-8").strip()
@@ -181,6 +195,7 @@ def configure(home, args):
     # Single quotes: Compose takes the value as it is, without looking for variables.
     write(home / ".env", "".join(f"{name}='{value}'\n" for name, value in settings.items()))
     write(home / "compose.yml", compose)
+    return opened
 
 
 def start(home, images, ghidra=False):
@@ -424,7 +439,10 @@ def main(argv=None):
             plain = None   # Its password is not the one that SPT uses.
         if args.ghidra:
             urls["spt-ghidra"] = f"http://127.0.0.1:{args.ghidra_port}/mcp"
-        configure(home, args)
+        if configure(home, args):   # Said at once, because the next step can fail and the file is closed by then.
+            print("Other users of this machine may have been able to read SPT's token until now. The file is closed again, and "
+                  "the token still works. If somebody could have a copy, replace it: run this again with the same options and "
+                  "--new-token. Clients on Windows then need the new one too.")
         start(home, {"--image": args.image} | ({"--ghidra-image": args.ghidra_image} if args.ghidra else {}), bool(args.ghidra))
         print("Running, and started again by Docker when needed:")
         for name, url in urls.items():
