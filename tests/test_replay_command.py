@@ -49,9 +49,9 @@ def test_the_command_has_the_folders_of_the_host():
 
 
 def test_a_target_that_the_job_compiled_comes_from_its_output():
-    _made, run = _command(_lines(target=Path("/artifacts/results/fuzzing/evidence/target/app"), target_args=[], max_allocation_mb=64))
+    _made, run = _command(_lines(target=Path("/artifacts/results/fuzzing/evidence/target/app"), target_args=[], max_allocation_mb=64, timeout="2m"))
     assert run[run.index("replay") + 1:] == [
-        "--target", "/fuzzed/results/fuzzing/evidence/target/app", "--max-allocation-mb=64",
+        "--target", "/fuzzed/results/fuzzing/evidence/target/app", "--max-allocation-mb=64", "--timeout=2m",
         "--cases", "/fuzzed/results/fuzzing/evidence/crashes"]
     assert not any(word.endswith(":/workspace:ro") for word in run)
 

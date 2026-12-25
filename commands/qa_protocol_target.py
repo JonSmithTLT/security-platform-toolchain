@@ -1076,12 +1076,14 @@ def main(argv: list[str] | None = None) -> int:
     args = spt_settings.parse(parser, words, {"run": target_settings}, folder=lambda found: found.workspace, read=_read)
     rest = args.rest
     notes = [args.settings_note] if args.settings_note else []
-    if args.command == "run" and args.settings_path is not None:
+    if args.command == "run" and (args.settings_path is not None or str(args.settings) == spt_settings.NO_FILE):
+        more, note = [], ""
         try:
-            more, note = campaign_settings(args.settings_path, args.settings_values, rest)
+            if args.settings_path is not None:
+                more, note = campaign_settings(args.settings_path, args.settings_values, rest)
         except spt_settings.SettingsError as exc:
             parser.exit(2, f"The settings are not right, so nothing was started. {exc}\n")
-        # The file is read here. The fuzzer in its container gets the settings as options.
+        # The file is read here, or left out. The fuzzer in its container gets the settings as options, and must not read it again.
         rest = [f"--settings={spt_settings.NO_FILE}", *more, *rest]
         notes += [note] if note else []
     for note in notes:

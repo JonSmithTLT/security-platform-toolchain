@@ -1475,6 +1475,10 @@ def test_the_settings_of_the_project_reach_the_target_and_the_fuzzer(tmp_path, s
     assert qpt.main([*common, "--port", "9", "--", "docker", "run", "y"]) == 0
     args, words = started.pop()
     assert args.target_ready_seconds == 60 and words == ["--port", "9"]
+    # The fuzzer sees the folder too, and must not take the file from there.
+    assert qpt.main([*common, *workspace, "--settings", "none", "--port", "9", "--", "docker", "run", "y"]) == 0
+    args, words = started.pop()
+    assert args.target_ready_seconds == 60 and words == ["--settings=none", "--port", "9"]
 
 
 def test_a_mistake_in_the_settings_starts_no_target(tmp_path, started, capsys):

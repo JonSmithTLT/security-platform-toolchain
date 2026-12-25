@@ -55,9 +55,12 @@ def host_folder(mount: Mount, mounts: Sequence[Mount]) -> str:
 
 def lines(
     *, job_id: str, artifacts: Path, target: Path, package: Path | None, target_args: Sequence[str],
-    max_allocation_mb: int | None, mounts: Sequence[Mount] | None = None,
+    max_allocation_mb: int | None, timeout: str | int | None = None, mounts: Sequence[Mount] | None = None,
 ) -> list[str]:
-    """The part of a summary that says how to replay the crashes. max_allocation_mb is None for the default limit."""
+    """The part of a summary that says how to replay the crashes. max_allocation_mb is None for the default limit.
+
+    timeout is the one for each input in spt.toml, which the replay itself can't see.
+    """
     if mounts is None:
         try:
             mounts = read_mounts(MOUNTINFO.read_text(encoding="utf-8", errors="surrogateescape"))
@@ -82,6 +85,8 @@ def lines(
     options = [f"--target-arg={arg}" for arg in target_args]
     if max_allocation_mb is not None:
         options.append(f"--max-allocation-mb={max_allocation_mb}")
+    if timeout is not None:
+        options.append(f"--timeout={timeout}")
     command = [
         f"mkdir -p {shlex.quote(replayed)}",
         'docker run --rm -t --network none --user "$(id -u):$(id -g)" \\',

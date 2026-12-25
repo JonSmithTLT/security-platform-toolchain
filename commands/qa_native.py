@@ -360,6 +360,7 @@ def _run_job(args: argparse.Namespace) -> int:
                             package=_resolve_input_path(args.package, workspace),
                             max_allocation_mb=args.max_allocation_mb
                             if args.max_allocation_mb != qa_tools.DEFAULT_MAX_ALLOCATION_MB else None,
+                            timeout=args.settings_values.get("replay", {}).get("timeout"),
                         )
 
                     campaign, status = qa_tools.run_fuzz_native(
