@@ -1,7 +1,8 @@
 # Future Work
 
 What is not built yet, and what is built but does not work or was never shown
-to work. Nothing here is promised or scheduled. What SPT can't do today is in
+to work. Nothing here is promised or scheduled. The [first part](#in-order-of-priority)
+is in order of priority, the rest is not. What SPT can't do today is in
 [Known Limitations](KNOWN_LIMITATIONS.md).
 
 Remove an item only when a test or a real run shows that it works. Code that
@@ -10,6 +11,46 @@ exists is not enough. Git history keeps the record.
 SPT produces evidence: artifacts, normalized results and candidates. Which
 finding is real, which ones are the same, and what each is called belongs to
 the platform that imports them, not here.
+
+## In order of priority
+
+A fault that shows up in real use comes before everything here.
+
+**First**
+
+1. **One response format.** Each server and each kind of job answers in its own
+   way, so a program that uses SPT needs several parsers. `search_source`
+   answers only in text, and the secret scan writes no `tool-result.json`. With
+   it belongs a list of the commands, `/v1` routes and formats that stay stable.
+2. **One way to start, watch and stop any job.** SPT has no service for that. A
+   site that uses it has to run Docker itself.
+3. **One protocol campaign over several copies of the server.** Several jobs can
+   run side by side today, but they repeat the same cases. SPT has to split them.
+4. **QEMU,** to fuzz programs without their source, to test kernel-level code, and
+   to restore a system that is hard to start from a snapshot. These are three
+   separate pieces of work, and none has been tried.
+
+**Next**
+
+5. **Smaller updates:** a [testing pack](docs/tasks/testing-pack.md#move-to-a-newer-pack)
+   with only what changed, shared image layers stored once, and a setup that
+   upgrades in place.
+6. **A skill that finds a project's own build and test commands,** for projects
+   that build through scripts or containers, where calling `cmake` directly fails.
+7. **Fuzzing coverage:** show which code a campaign reached and where it is stuck.
+   `qa-native` gives only a count of edges, and `qa-protocol` measures nothing.
+8. **Ghidra:** open two programs with the same file name at once, export C++
+   virtual tables, and analyze raw firmware, for which `analyze` can't be told
+   the processor or the load address.
+9. **C and C++ libraries copied into a project:** the dependency scan does not see
+   them. It reads only `conan.lock`.
+
+**Later**
+
+10. **Search by meaning,** and search in PDF files and Confluence.
+11. **Windows without WSL.**
+12. **Upkeep:** sign the testing pack, make the GitHub checks faster, and let
+    `replay` and `fixtures --mode minimise` use several cores.
 
 ## Commands that need a fix
 
