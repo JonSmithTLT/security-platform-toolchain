@@ -561,8 +561,9 @@ STOPPING = "\nStopping, and saving the results.\n"
 
 def say_stopping() -> None:
     """For a signal handler, which must not use print(). Set the event of the job first."""
-    if dashboard is not None:
-        dashboard.stopping()
+    board = dashboard  # its own thread can take it away
+    if board is not None:
+        board.stopping()
         return
     with contextlib.suppress(OSError):
         os.write(2, STOPPING.encode())
@@ -574,8 +575,9 @@ dashboard: Any = None
 
 def say(text: str, stream: Any = None) -> None:
     """Print to stderr, or to this stream. Whoever started the job may have stopped reading: that changes nothing."""
-    if dashboard is not None and stream in (None, sys.stderr):
-        dashboard.tell(text)
+    board = dashboard
+    if board is not None and stream in (None, sys.stderr):
+        board.tell(text)
         return
     try:
         print(text, file=stream or sys.stderr, flush=True)
@@ -678,7 +680,7 @@ class Progress:
         elapsed = float(fields.get("elapsed_seconds") or 0)
         if fields.get("state") == "checking_seeds":
             self.line(elapsed, "checking the inputs of the earlier campaign")
-        elif fields.get("state") != "running" or not elapsed:
+        elif fields.get("state") != "running" or not elapsed or fields.get("saving"):
             return
         elif "findings_done" in fields:
             counts = [(fields[name], words) for name, words in self.WORDS.items() if name in fields]
@@ -760,7 +762,7 @@ class HeartbeatWriter:
             self.progress.show(fields)
             # A dashboard gets more heartbeats than the files.
             now, state = time.monotonic(), fields.get("state")
-            if self.progress.live and state == self.written_state == "running" and now - self.written_at < self.interval:
+            if self.progress.live and state == self.written_state == "running" and now - self.written_at < self.interval and not fields.get("saving"):
                 return
             self.written_at, self.written_state = now, state
         payload = {"timestamp": utc_now(), **self.base, **fields, "finished": fields.get("state") not in RUNNING_STATES}

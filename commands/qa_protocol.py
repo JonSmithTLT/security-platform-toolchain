@@ -1983,7 +1983,8 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
                     pass_fds=(state.lock_fd,) if state.lock_fd is not None else (),
                 )
                 heartbeat.progress.saving()
-                hb.emit("running", **last_beat, saving=True)
+                if last_beat:
+                    hb.emit("running", **last_beat, saving=True)
                 qa_tools.echo_bounded(boofuzz_log, log_stream)
                 if container is not None:
                     last_end = container.stop()

@@ -495,3 +495,18 @@ qa_tools.say("The summary")
 def test_without_a_terminal_there_is_only_the_table(capfd):
     assert type(qa_tools.campaign_progress()) is qa_tools.Progress and qa_tools.dashboard is None
     assert not live_screen.usable() and capfd.readouterr().err == ""
+
+
+def test_that_the_job_saves_is_in_the_file_at_once(tmp_path, monkeypatch, capfd):
+    progress = qa_tools.Progress()
+    beats = qa_tools.HeartbeatWriter(None, {}, progress=progress, latest=tmp_path / "heartbeat.json")
+    beats.every(5.0)
+    monkeypatch.setattr(progress, "live", True, raising=False)
+    beats.emit(state="running", elapsed_seconds=8.0, test_case_count=5)
+    beats.emit(state="running", elapsed_seconds=9.0, test_case_count=6)
+    assert json.loads((tmp_path / "heartbeat.json").read_text())["test_case_count"] == 5
+    said = capfd.readouterr().err
+    beats.emit(state="running", elapsed_seconds=90.0, test_case_count=7, saving=True)
+    beat = json.loads((tmp_path / "heartbeat.json").read_text())
+    assert beat["test_case_count"] == 7 and beat["saving"] is True and beat["finished"] is False
+    assert said and capfd.readouterr().err == ""  # it is no line of the table

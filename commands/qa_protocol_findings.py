@@ -287,7 +287,7 @@ def fingerprint(protocol: str, rule_id: str, message_path: str = "", fields: tup
 class FailureGroups:
     """Counts failed checks by kind and place, with bounded memory.
 
-    known holds the keys of single fields that already failed a check in earlier jobs of the campaign.
+    known holds the keys of single fields, and of no field, that already failed a check in earlier jobs of the campaign.
     """
 
     def __init__(self, protocol: str, literals: tuple[str, ...] = (), known: Iterable[str] = ()) -> None:
@@ -394,7 +394,7 @@ class FailureGroups:
 
 
 def checked_known_keys(value: Any) -> list[str]:
-    """The single-field keys that a state file or a file for the session child holds, or ValueError."""
+    """The keys, each of one field or none, that a state file or a file for the session child holds, or ValueError."""
     if not isinstance(value, list) or len(value) > MAX_KNOWN_KEYS:
         raise ValueError(f"the known failures are not a list of at most {MAX_KNOWN_KEYS} keys")
     if not all(isinstance(key, str) and _KEY_RE.fullmatch(key) for key in value):
@@ -403,8 +403,10 @@ def checked_known_keys(value: Any) -> list[str]:
 
 
 def merged_known_keys(known: list[str], groups: dict[str, Any]) -> tuple[list[str], int]:
-    """(the known keys and those of this job's single-field groups, how many the cap left out)."""
-    merged = list(dict.fromkeys([*known, *(g["key"] for g in groups["groups"] if len(g["fields"]) == 1)]))
+    """(the known keys and those of this job's groups with one field or none, how many the cap left out).
+
+    A group without a field is there only so that whoever watches a later job knows it."""
+    merged = list(dict.fromkeys([*known, *(g["key"] for g in groups["groups"] if len(g["fields"]) <= 1)]))
     return merged[:MAX_KNOWN_KEYS], max(0, len(merged) - MAX_KNOWN_KEYS)
 
 

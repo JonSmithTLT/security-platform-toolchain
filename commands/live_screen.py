@@ -31,6 +31,7 @@ DRAW_SECONDS = 0.25
 NEW_SECONDS = 600  # a crash is new for this long, so that somebody who comes back sees it
 STILL_SECONDS = 30  # without a new run or test case, something is wrong
 DOWN_SECONDS = 10  # a target that is replaced is away for less
+USUAL_SECONDS = 5  # between two heartbeats, at most
 SILENT_SECONDS = 60  # without any news of the fuzzer
 SIZE_SECONDS = 1.0  # until a new terminal of Docker has its size
 PAUSE_SECONDS = 2  # without drawing
@@ -231,7 +232,7 @@ class Dashboard:
         # The names of the two counts that matter most in a heartbeat.
         self.work, self.find = ("test_case_count", "failure_count") if protocol else ("exec_count", "crash_count")
         # A fuzzer that sends its numbers less often is not silent for that.
-        self.slack = max(3 * every, 0.0)
+        self.slack = 3 * every if every > USUAL_SECONDS else 0.0
         # libFuzzer says its count of runs when it finds something, and else only each time that it has doubled.
         self.rarely = engine == "libFuzzer"
         self.fields: dict[str, Any] = {}
@@ -637,7 +638,6 @@ class LiveProgress(qa_tools.Progress):
         # After a pause of the job, something else can have written here.
         if size != self.size or now - self.whole_at >= WHOLE_SECONDS or now - self.drawn_at > PAUSE_SECONDS:
             clear, self.cells, self.whole_at = "\x1b[2J", [], now
-        self.drawn_at = now
         # Only what is new: Docker keeps all that a container prints, and a campaign can take weeks.
         cells += [[]] * (len(self.cells) - len(cells))
         news = "".join(
@@ -647,6 +647,7 @@ class LiveProgress(qa_tools.Progress):
         self.size, self.cells = size, cells
         if clear or news:  # all at once, where the terminal can do that
             self._write(f"\x1b[?2026h{clear}{news}\x1b[?2026l")
+        self.drawn_at = time.monotonic()  # not before: a slow line can take seconds for it
 
     def close(self) -> None:
         """Give the terminal back as it was, with the lines that came meanwhile."""
