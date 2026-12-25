@@ -468,10 +468,15 @@ def _absent(db, terms, collection):
     for program, name in db.execute("SELECT id, name FROM program WHERE type = 'program' AND (? IS NULL OR id = ?)", (collection, collection)):
         row = db.execute("SELECT found FROM doubt WHERE program = ? AND key >= 'absent:' AND key <= ? ORDER BY key DESC LIMIT 1",
                          (program, f"absent:{where}")).fetchone()
-        if row and int((row := json.loads(row[0]))["address"], 16) + row["bytes"] > int(where, 16):
+        if row and int((row := json.loads(row[0]))["address"], 16) + max(1, row["bytes"]) > int(where, 16):
             found.append({"collection": name, "address": row["address"], "bytes": row["bytes"], "text":
                           "The program has a function here that Ghidra did not find, so there is no record of it."})
     return found
+
+
+def _unchecked(details):
+    """Whether this is a program that nobody checked as a whole, for example because an older version indexed it."""
+    return details["type"] == "program" and details.get("check", NOT_CHECKED)["verdict"] == "not_checked"
 
 
 def _has_doubts(db):
@@ -825,7 +830,7 @@ def search(path, query, *, collection=None, kind=None, field=None, limit=10, cur
         turns = itertools.zip_longest(*(first[side] + [number for number, where_ in more if where_ == side] for side in range(SIDES)))
         rows = [number for turn in turns for number in turn if number is not None][offset:wanted]
         hits, links = [], search_links.Links(db, load, LINK_SECONDS)
-        late = False
+        late, unchecked = False, set()
         # The hits are there. Nothing after this may take them away again.
         _deadline(db, SEARCH_SECONDS)
         for number in rows[:limit]:
@@ -835,6 +840,8 @@ def search(path, query, *, collection=None, kind=None, field=None, limit=10, cur
             record = load(zlib.decompress(body))
             doubt = _told(db, program, record)
             found, details = None, json.loads(details)
+            if _unchecked(details):
+                unchecked.add(name)
             if not late:
                 try:
                     found = links.of(number)
@@ -855,8 +862,11 @@ def search(path, query, *, collection=None, kind=None, field=None, limit=10, cur
                 "evidence": f"{name}#{digest.hex()[:16]}"})
         following = offset + limit
         more = len(rows) > limit
+        # Without the check of the whole program, a hit without a warning says less.
+        alone = sorted({hit["collection"] for hit in hits if hit["kind"] == "function" and hit["collection"] in unchecked})
         absent = _absent(db, terms, values[0] if collection is not None else None)
         return {"matched": matched, "hits": hits, "links_incomplete": late, **({"not_found_by_ghidra": absent} if absent else {}),
+                **({"not_checked": {"collections": alone, "text": NOT_CHECKED["headline"]}} if alone else {}),
                 "next_cursor": f"{generation}-{matched[:3]}-{following}-{question}" if more and following <= MAX_OFFSET else None,
                 "incomplete": cut or more and following > MAX_OFFSET}
 
@@ -945,7 +955,7 @@ def evidence(path, reference, *, field=None, offset=0, brief=False):
     details = json.loads(row[0])
     # It stands before the record, so that nobody reads the C without it.
     doubt = {"trust": doubt} if doubt else {}
-    if record["kind"] == "function" and details["type"] == "program" and details.get("check", NOT_CHECKED)["verdict"] == "not_checked":
+    if record["kind"] == "function" and _unchecked(details):
         doubt["not_checked"] = NOT_CHECKED["headline"]
     source = {key: details[key] for key in ("collection", "type", "revision", "commit", "source", "file", "sha256", "exported", "ghidra")
               if key in details}

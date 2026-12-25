@@ -50,7 +50,7 @@ def functions(data: bytes, address: int, *, little: bool = True, wide: bool = Tr
             size = 8 if wide_entry else 4
             parent = number(start, size)
             if parent == 0:
-                encodings[at] = _encoding(data[:min(end, start + 4096)], start + size, pointer)
+                encodings[at] = _encoding(data[start:min(end, start + 4096)], size, pointer)
                 with_data[at] = data[start + size + 1:start + size + 2] == b"z"
             else:
                 encoding = encodings.get(start - parent, -1)

@@ -29,26 +29,28 @@ REASONS = {
     "lost_jump": "Ghidra does not know where a jump goes, so the code behind it can be missing",
     "overlapping_code": "instructions overlap, so some of them are read wrongly",
     "stack_unclear": "Ghidra lost track of the stack, so variables can be wrong",
+    "removed_little": "Ghidra left out a few instructions that it takes for code that never runs",
 }
 # Reasons that alone don't make the C worse: a tail call through a pointer looks the same as a lost jump.
-NOTES = frozenset({"lost_jump", "stack_unclear", "overlapping_code"})
+NOTES = frozenset({"lost_jump", "stack_unclear", "overlapping_code", "removed_little"})
 
 # A shorter function can have nothing to say in C.
 BLANK_INSTRUCTIONS = 12
 # From this share of lost instructions on, what is left says little about the function.
 MOST = 0.5
-# Less than this share, or fewer instructions, is a check that the compiler left in. Every program of GCC has such a
-# function, register_tm_clones: it calls something that is not there.
-LITTLE, FEW = 0.01, 8
+# Less than this share, or fewer instructions, is often a check that the compiler left in. More than MUCH never is.
+LITTLE, FEW, MUCH = 0.01, 8, 100
+# Every program of GCC has a function with such a check, register_tm_clones: it calls something that is not there.
+SMALL = 20
 # So many instructions must come to something, whatever they do.
 LONG = 40
 
 _TOKENS = re.compile(r'"(?:\\.|[^"\\\n])*"' r"|'(?:\\.|[^'\\\n])*'" r"|/\*.*?\*/", re.DOTALL)
-_WARNING = re.compile(r"/\*\s*WARNING(?: \(jumptable\))?:\s*(.*?)\s*\*/", re.DOTALL)
+_WARNING = re.compile(r"/\*\s*WARNING(?: \(jumptable\))?:(.*)\*/", re.DOTALL)
 _ADDRESS = re.compile(r"\(?\w+,\s*0x([0-9a-fA-F]+)\)")
 _AT = re.compile(r"0x([0-9a-fA-F]+)")
 _NAME = re.compile(r"[A-Za-z_$][\w$]*")
-_TRIVIAL = re.compile(r"return\b[\s()\w-]*|halt(?:_\w+)?\s*\(\s*\)|")
+_TRIVIAL = re.compile(r"do|while\s*\(\s*true\s*\)|return\b[\s()\w-]*|halt(?:_\w+)?\s*\(\s*\)|")
 # Ghidra puts what these helpers of the compiler do in the place of the call.
 _REPLACED = re.compile(r"Function: (\S+) replaced with injection")
 _WARNINGS = (
@@ -115,9 +117,12 @@ def check(record: dict) -> Trust | None:
     direct = [call for call in record["callees"] if call["name"] not in replaced and _number(call["target"]) in _numbers(texts.get(call["call_site"], ""))]
     if any(call["name"] and not _named(call["name"], names, code) for call in direct):
         reasons.add("lost_calls")
-    elif lost < MOST and (len(dropped) < FEW or lost < LITTLE):
+    elif lost < MOST and len(dropped) <= MUCH and (len(dropped) < FEW or lost < LITTLE):
         reasons.discard("removed_code")
-        lost = 0.0
+        if dropped and len(lines) > SMALL:
+            reasons.add("removed_little")
+        else:
+            lost = 0.0
     if len(lines) >= BLANK_INSTRUCTIONS and not _says_something(code) and (
             # What the code does and the C does not say. Code that only reads can really come to nothing.
             direct or record["strings"] or len(lines) >= LONG or lost >= MOST or reasons & set(_HALTS.values())
@@ -223,8 +228,6 @@ def in_text(text: str | None, size: int, comments: list[dict]) -> str | None:
     return f"Don't rely on this C alone: {'; '.join(REASONS[name] for name in REASONS if name in reasons)}. Read the disassembly too."
 
 
-# Reasons where another try has brought back C on real programs. For the others no way is known that does.
-RETRY = frozenset({"no_c", "blank", "removed_code", "lost_calls"})
 # What a record has besides the C, and what to call it.
 OTHERS = {"disassembly": "instructions", "callees": "calls", "callers": "callers", "strings": "strings", "constants": "constants",
           "data_references": "data references"}
@@ -256,7 +259,7 @@ def told(record: dict, found: dict | None = None) -> dict | None:
         share += f" {found['missing_bytes']:,} bytes from {found['missing_from']} on are missing."
     start = {NONE: "This function has no C", UNUSABLE: "Don't rely on this C"}.get(found["grade"], "This C is not the whole function")
     if found["grade"] == GOOD:
-        start = "Nothing speaks against the C, but this record is not what it seems"
+        start = "The C seems whole, but look out"
     if held := found.get("holds"):
         share += f" The functions at {', '.join(held[:10])}{' and others' if len(held) > 10 else ''} have no record of their own."
     usable = [name for name in OTHERS if record.get(name)]
@@ -270,11 +273,15 @@ def _again(found: dict, reasons: list[str], tried: list[str] | None) -> str:
                 f"{found['missing_from']} on and create this function again.")
     if tried and found["grade"] in (NONE, UNUSABLE):
         return "The export already tried other ways, and none gave better C. Look at the function in Ghidra."
-    if found["grade"] in (NONE, UNUSABLE) and RETRY & set(reasons):
-        return _AGAIN
+    if "no_c" in reasons:
+        return _AGAIN  # --fill-gaps takes these, as it takes what ran out of time or failed.
+    if "holds_another" in reasons and found["grade"] == GOOD:
+        return "Create the other functions at their addresses in Ghidra, if you need a record of their own."
+    if found.get("missing_from"):
+        return f"In Ghidra, disassemble from {found['missing_from']} on and create this function again."
     if found["grade"] == GOOD:
-        return "Create the missing part in Ghidra, by disassembling at its address, if you need its record."
-    return "No other try is known to help with this. Look at the function in Ghidra."
+        return "Compare it with the instructions where it matters."
+    return "Another export gives the same C. Read the instructions, or look at the function in Ghidra."
 
 
 _AGAIN = ("Run export-verbose --output EXPORT --fill-gaps on the export, with a longer --function-timeout if the time ran out. "
@@ -283,6 +290,8 @@ _AGAIN = ("Run export-verbose --output EXPORT --fill-gaps on the export, with a 
 WHOLE = {
     "cut_short": "the function goes on after the place where Ghidra ended it",
     "cut_after_call": "Ghidra takes a call for one that never returns, and left out all that follows it",
-    "listing_cut": "the C has the whole function, but the instructions, calls and strings of its record stop earlier",
+    "listing_cut": "the C seems to have the whole function, but the instructions, calls and strings of its record stop earlier",
+    "part_cut": "a part of the function that the compiler moved away ends too early",
+    "slightly_short": "the function goes on for a few bytes after the place where Ghidra ended it",
     "holds_another": "Ghidra made other functions a part of this one",
 }

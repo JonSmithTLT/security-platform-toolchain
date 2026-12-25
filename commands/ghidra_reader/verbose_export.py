@@ -691,7 +691,7 @@ class Watch:
                     while time.monotonic() < ends and (line := stream.readline()).endswith(b"\n"):
                         self.judged[path] = self.judged.get(path, 0) + len(line)
                         if found := untrusted(json.loads(line)):
-                            self.doubts["unusable" if found["grade"] == trust.UNUSABLE else "partial"] += 1
+                            self.doubts["unusable" if found["grade"] in (trust.UNUSABLE, trust.NONE) else "partial"] += 1
         return dict(self.doubts)
 
     def _step(self, phase: str, progress, given: dict | None) -> dict | None:

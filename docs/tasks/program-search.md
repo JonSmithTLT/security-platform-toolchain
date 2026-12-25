@@ -88,7 +88,7 @@ found nothing against the C, but it can still be wrong.
 A search for an address where the program has a function that Ghidra did not find says so
 in `not_found_by_ghidra`. A program that an older version indexed gets the full check when
 it is imported again. Until then each function is judged alone, so one that ends too early
-is not noticed, and its evidence says that in `not_checked`.
+is not noticed. The search and the evidence say that in `not_checked`.
 
 Decompiled code is Ghidra's reading of the binary, and a name can be a person's
 guess. Cite the program, its revision and the address, or the repository, its

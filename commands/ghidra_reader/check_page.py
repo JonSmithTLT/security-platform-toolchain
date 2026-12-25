@@ -152,7 +152,7 @@ def functions(code: dict) -> None:
             f"{paint(f'{address}, ' + size(entry['bytes']), 'dim')}")
         line(why(entry), 6)
     rest(total - min(SHOWN, len(bad)), "functions")
-    line("Still usable: the instructions, calls and strings that the record of each of them has.",
+    line("Still of use: the instructions, calls and strings that the record of each of them has.",
          4, "dim")
 
 

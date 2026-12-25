@@ -73,9 +73,12 @@ def read(path: Path, state: dict) -> Symbols:
                 name, info, _, home, value, size = struct.unpack_from(order + "IBBHQQ", data, at)
             else:
                 name, value, size, info, _, home = struct.unpack_from(order + "IIIBBH", data, at)
-            if home == 0 or home >= 0xFF00 or not size:
+            if home == 0 or home >= 0xFF00:
                 continue
             kind = info & 0xF
+            # Assembly often has functions without a size. Their start still says that they are there.
+            if not size and kind != FUNCTION:
+                continue
             to = functions if kind in (FUNCTION, INDIRECT) else objects if kind == OBJECT else None
             if to is None:
                 continue

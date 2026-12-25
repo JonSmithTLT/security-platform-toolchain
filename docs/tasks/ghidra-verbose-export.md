@@ -633,7 +633,8 @@ nothing, and works on old and unfinished exports too:
 
 The same check runs without the image, from a checkout, with Python 3.11 or later:
 `python3 -m commands.ghidra_reader.check_page FOLDER`. Without a terminal, stdout has the
-report as one line of JSON, and stderr has the page as plain text.
+report as one line of JSON, and stderr has the page as plain text. The command ends with 0
+whenever it could make a report, also about a damaged export, so a script must read `verdict`.
 
 | `verdict` | Meaning |
 |---|---|
@@ -648,7 +649,7 @@ without C shows:
 
 | Grade | Meaning |
 |---|---|
-| `good` | Nothing speaks against the C. It can still be wrong. |
+| `good` | The C seems whole. It can still be wrong, and `reasons` has what Ghidra had a doubt about. |
 | `partial` | The C leaves something out. `reasons` says what. |
 | `unusable` | The C is blank, or lacks half of the function or more. |
 | `none` | There is no C. |
@@ -661,9 +662,12 @@ without C shows:
   so its symbols are not compared.
 - `missing_from` is the address where Ghidra stopped too early. `cut_after_call` means
   that Ghidra takes the call before it for one that never returns.
-- `listing_cut` means that the C has the whole function, but the instructions, calls and
+- `listing_cut` means that the C seems to have the whole function, but the instructions, calls and
   strings of its record stop earlier. `holds_another` means that the function also contains
   the ones named in `holds`, which have no record.
+- Some code follows a call that never returns, and Ghidra did not read it. If it is short and
+  nothing is known to lead there, it counts as code that never runs, and `cannot_know` says
+  how much of it there is.
 - There is no share of the code in the answer if the size of a failed function is unknown.
 - `fields` counts for every field how many records have it `filled`, `empty`,
   `does_not_apply`, `failed`, `not_exported`, or `null_without_reason`.

@@ -87,7 +87,7 @@ def test_functions_of_other_libraries_are_not_judged():
 
 
 @pytest.mark.parametrize("changes, words", [
-    ({"decompiled": {"c": c("  return;\n"), "signature": "", "error": None}}, ["Don't rely", "blank", "--fill-gaps"]),
+    ({"decompiled": {"c": c("  return;\n"), "signature": "", "error": None}}, ["Don't rely", "blank", "Another export gives the same C"]),
     ({"decompiled": {"c": None, "signature": None, "error": "x"}}, ["no C", "--fill-gaps"]),
     ({"decompiled": {"c": None, "signature": None, "error": "x", "tried": ["no_types"]}}, ["no C", "already tried"]),
     ({"status": "timed_out", "limit_seconds": 120.0}, ["ran out after 120 s", "does not mean that the function is empty", "--fill-gaps"]),
@@ -581,3 +581,222 @@ def test_names_cannot_control_the_terminal(tmp_path, monkeypatch, capsys):
     check_page.page(export_check.check(folder))
     seen = capsys.readouterr().err
     assert "bad" in seen and not set(seen) & {"\x1b", "\x07", "\x9b"}
+
+
+def test_the_advice_names_the_command_only_for_what_it_takes():
+    from commands.ghidra_reader import gaps
+
+    late, none, blank = dict(LATE), record(None), record(c("  return;\n"))
+    manifest = {"timeouts": [late], "errors": [], "decompile_errors": [none]}
+    taken = {key for _, key in gaps.listed(manifest)}
+    assert taken == {late["id"], none["id"]}
+    assert ["--fill-gaps" in trust.told(one_)["try_again"] for one_ in (late, none, blank)] == [True, True, False]
+
+
+DIES = dict(HELPER, no_return=True, decompiled={"c": "\nvoid helper(void)\n\n{\n  abort();\n}\n\n", "signature": "", "error": None})
+
+
+@pytest.mark.parametrize("left, start, jump, excused", [
+    (98, b"\x55", False, True),
+    (98, b"\x55", True, False),      # A jump that Ghidra could not follow can lead there.
+    (98, b"\x90", False, False),     # Filling comes before code with another way in.
+    (200, b"\x55", False, False),    # So much never stands there for nothing.
+])
+def test_code_after_a_call_that_never_returns(tmp_path, left, start, jump, excused):
+    text = WORK.replace("{\n", "{\n  /* WARNING: Could not recover jumptable at 0x00101000. Too many branches */\n", 1) if jump else WORK
+    work = record(text, count=200, calls=())
+    work["disassembly"][199]["text"] = "CALL 0x00102000"
+    work["callees"] = [{"call_site": work["disassembly"][199]["address"], "target": "00102000", "name": "helper", "external": False}]
+    folder = write(tmp_path / "e", [work, DIES], [(0x101000, 200 + left, False), WHOLE[1]])
+    old = b"\x55" * (200 + left)
+    change(folder, "records/memory-00001.jsonl", lambda data: data.replace(old.hex().encode(), (old[:200] + start + old[201:]).hex().encode()))
+    parts = json.loads((folder / "manifest.json").read_text())["parts"]
+    data = (folder / parts[0]["path"]).read_bytes()
+    edited(folder, parts=[dict(parts[0], sha256=hashlib.sha256(data).hexdigest()), *parts[1:]])
+    report = export_check.check(folder)
+    assert report["damage"]["count"] == 0
+    assert report["code"]["reasons"].get("cut_after_call", 0) == (not excused)
+    # Nobody can prove that it never runs, so it is said in any case.
+    assert any("seem never to return" in line for line in report["cannot_know"]) == excused
+
+
+@pytest.mark.parametrize("warning, reason", [
+    ("Could not recover jumptable at 0x00101000. Too many branches", "lost_jump"),
+    ("Instruction at (ram,0x00101010) overlaps instruction at (ram,0x0010100f)", "overlapping_code"),
+    ("Unable to track spacebase fully for stack", "stack_unclear"),
+])
+def test_a_doubt_of_ghidra_itself_is_said(tmp_path, warning, reason):
+    work = record(WORK.replace("{\n", "{\n  /* WARNING: " + warning + " */\n", 1))
+    folder = searchable(write(tmp_path / "e", [work, HELPER]))   # No table of functions.
+    report = export_check.check(folder)
+    assert one(report, "functions_with_a_note") == 1 and report["verdict"] == "doubts"
+    assert report["code"]["reasons"] == {reason: 1} and report["code"]["by_grade"]["good"]["functions"] == 2
+    search_index.add(tmp_path / "i", folder)
+    hit = next(hit for hit in search_index.search(tmp_path / "i", "work")["hits"] if hit["name"] == "work")
+    assert hit["trust"]["grade"] == "good" and trust.REASONS[reason] in hit["trust"]["text"]
+    # The table shows that all of the function is there. Then the jump leads to another function.
+    report = export_check.check(write(tmp_path / "f", [work, HELPER], WHOLE))
+    assert one(report, "functions_with_a_note") == (reason != "lost_jump")
+
+
+def test_a_cut_part_and_a_few_lost_bytes_are_told_for_the_function(tmp_path):
+    work = dict(record(count=60), body=[{"start": "00101000", "end": "0010103b"}, {"start": "00101103", "end": "00101120"}])
+    folder = write(tmp_path / "e", [work, HELPER], [*WHOLE, (0x101103, 50, True)])
+    report = export_check.check(folder)
+    assert one(report, "parts_cut") == 1
+    told = export_check.for_search(folder)[1]["function:00101000"]
+    assert (told["grade"], told["reasons"], told["missing_bytes"], told["missing_from"]) == ("partial", ["part_cut"], 20, "00101121")
+    folder = write(tmp_path / "f", [record(), HELPER], [(0x101000, 72, False), WHOLE[1]])
+    assert export_check.check(folder)["code"]["found_by_table"]["slightly_short"]["first"] == [
+        {"address": "00101000", "name": "work", "missing_bytes": 12, "missing_from": "0010103c"}]
+    assert export_check.for_search(folder)[1]["function:00101000"]["reasons"] == ["slightly_short"]
+
+
+def test_one_place_that_the_c_knows_does_not_stand_for_all(tmp_path):
+    def with_places(folder, places):
+        work = record()
+        work["memory"]["accesses"] = [{"instruction": f"{0x101000 + place:08x}"} for place in places]
+        return export_check.check(write(folder, [work, HELPER], [(0x101000, 1000, False), WHOLE[1]]))["code"]["reasons"]
+
+    assert "cut_short" in with_places(tmp_path / "e", [61])
+    assert "listing_cut" in with_places(tmp_path / "f", range(61, 1000, 100))
+
+
+def test_an_export_without_functions_is_no_good_export(tmp_path):
+    assert one(export_check.check(write(tmp_path / "e", [])), "no_functions") == 1
+
+
+def test_code_whose_bytes_are_not_there_is_said(tmp_path):
+    folder = write(tmp_path / "e", [record(), HELPER])
+    program = json.loads((folder / "manifest.json").read_text())["program"]
+    more = dict(program["memory_blocks"][0], name=".more", start="00300000", end="003000ff")
+    report = export_check.check(edited(folder, program=dict(program, memory_blocks=[*program["memory_blocks"], more])))
+    assert one(report, "code_without_bytes") == 256
+
+
+@pytest.mark.parametrize("count, gone, reasons", [
+    (60, 5, ("removed_little",)), (1000, 9, ("removed_little",)), (20_000, 150, ("removed_code",)), (14, 5, ())])
+def test_what_is_left_out_is_said_also_if_it_is_little(count, gone, reasons):
+    work = record(calls=(), count=count)
+    work["disassembly"][9]["text"] = f"JZ 0x{0x101000 + min(count, 9 + gone):08x}" if count > 14 else "JZ 0x0010100e"
+    work["decompiled"]["c"] = removed(10 if count > 14 else 9, 1) + c("  g_state = 1;\n")
+    found = trust.check(work)
+    assert found.reasons == reasons and found.ok == (reasons != ("removed_code",))
+
+
+def test_an_empty_endless_loop_is_blank():
+    loop = c("  do {\n                    /* WARNING: Do nothing block with infinite loop */\n  } while( true );\n")
+    assert trust.check(record(loop, count=500, calls=())).reasons == ("blank",)
+    assert trust.check(record(loop, count=5, calls=())).ok
+
+
+@pytest.mark.parametrize("change_", [
+    {"id": "function"}, {"id": 5}, {"id": ["function:00103000"]}, {"name": 5}, {"limit_seconds": "long"}, {"limit_seconds": [1]},
+    {"stage": float("nan")}])
+def test_an_odd_record_is_damage_and_no_crash(tmp_path, change_):
+    report = export_check.check(write(tmp_path / "e", [record(), HELPER, dict(LATE, **change_)], WHOLE))
+    assert report["verdict"] == "damaged" and json.dumps(report, allow_nan=False)
+
+
+@pytest.mark.parametrize("changes", [
+    {"program": {"language": 5}}, {"program": {"memory_blocks": 5}}, {"options": [5]}, {"derived_errors": 5}, {"analysis": 5}, {"counts": None}])
+def test_other_odd_lists_are_refused_too(tmp_path, changes):
+    with pytest.raises(export_check.CheckError) as caught:
+        export_check.check(edited(write(tmp_path / "e", [record(), HELPER], WHOLE), **changes))
+    assert caught.value.code == "EXPORT_INVALID"
+
+
+def test_a_table_of_only_groups_is_read_in_no_time():
+    group = (16).to_bytes(4, "little") + b"\0\0\0\0\x01zR\0\x01\x78\x10\x01\x1b\0\0\0"
+    started = time.process_time()
+    assert eh_frame.functions(group * 100_000, 0x200000) == ([], 0)
+    trust.check(record("/* WARNING: " + " " * 200_000 + "x */" + WORK))
+    assert time.process_time() - started < 10
+
+
+def test_an_assembly_function_without_a_size_is_compared_by_its_start(tmp_path):
+    report = export_check.check(*with_program(tmp_path, elf(size=0), HELPER, entries=()))
+    missing, = report["code"]["found_by_table"]["no_record"]["first"]
+    assert missing == {"address": "00101000", "bytes": 0, "from": "symbol_table", "name": "work"}
+    assert one(report, "functions_without_record") == 1
+
+
+def test_loose_code_is_counted_without_the_filling_behind_it(tmp_path):
+    folder = write(tmp_path / "e", [record(), HELPER], WHOLE)
+    code = bytearray(b"\x90" * 0x3000)
+    for start, size in ((0, 60), (0x1000, 16), (0x2000, 200)):
+        code[start:start + size] = b"\x55" * size
+    lines = [json.loads(line) for line in (folder / "records/memory-00001.jsonl").read_text().splitlines()]
+    for line in lines[:3]:
+        at = int(line["address"], 16) - 0x101000
+        line["bytes_hex"] = code[at:at + 4096].hex()
+    data = b"".join(json.dumps(line).encode() + b"\n" for line in lines)
+    (folder / "records/memory-00001.jsonl").write_bytes(data)
+    parts = json.loads((folder / "manifest.json").read_text())["parts"]
+    report = export_check.check(edited(folder, parts=[dict(parts[0], bytes=len(data), sha256=hashlib.sha256(data).hexdigest()), *parts[1:]]))
+    assert report["damage"]["count"] == 0 and one(report, "loose_code") == 200
+    assert report["code"]["loose"]["largest"][0]["bytes"] == 200
+
+
+def use(to, kind="WRITE"):
+    return {"from": "00101001", "to": to, "type": kind}
+
+
+def whole_global(at, **changes):
+    return dict({"format": FORMAT, "kind": "global", "id": f"global:{at}", "name": "g", "status": "complete", "address": at, "data_type": None,
+                 "length": 4, "references": [], "typed": True, "fields_left_out": None}, **changes)
+
+
+STRUCT = {"format": FORMAT, "kind": "data_type", "id": "data_type:/s", "name": "s", "status": "complete", "path": "/a.h/s", "class": "structure",
+          "size": 8, "members": [], "packed": False}
+
+
+def typed(path):
+    return dict(record(), return_type={"path": path})
+
+
+@pytest.mark.parametrize("code, functions, others, state", [
+    ("addresses_without_record", [dict(record(), data_references=[use("00400010")]), HELPER], [], {}),
+    ("string_without_record", [dict(record(), strings=[{"from": "00101001", "address": "00400010", "value": "x"}]), HELPER], [], {}),
+    ("call_to_no_function", [record(calls=("helper", "gone")), HELPER], [], {}),
+    ("types_empty", [typed("/a.h/s *"), HELPER], [STRUCT], {}),
+    ("types_without_record", [typed("/a.h/other"), HELPER], [STRUCT], {}),
+    ("global_failed", [record(), HELPER], [{"format": FORMAT, "kind": "global", "id": "global:00400000", "name": "g", "status": "timed_out",
+                                           "stage": "x", "limit_seconds": 3}], {}),
+    ("global_fields_without_record", [record(), HELPER], [whole_global("00400000", chunk_ids=["global_fields:00400000"])], {}),
+    ("global_fields_without_global", [record(), HELPER], [{"format": FORMAT, "kind": "global_fields", "id": "global_fields:00400000", "name": "g",
+                                                          "status": "complete", "global": "global:00400000"}], {}),
+    ("analysis_cut", [record(), HELPER], [], {"analysis": {"timed_out": True}}),
+    ("not_analyzed", [record(), HELPER], [], {"options": {"analysis": "disabled"}}),
+    ("parts_failed", [record(), HELPER], [], {"derived_errors": [{"kind": "field_uses"}]}),
+])
+def test_each_kind_of_gap_has_its_sentence(tmp_path, code, functions, others, state):
+    folder = write(tmp_path / "e", functions, WHOLE, others=others, state=state)
+    program = json.loads((folder / "manifest.json").read_text())["program"]
+    data = {"name": ".data", "start": "00400000", "end": "004000ff", "initialized": True, "execute": False, "write": True, "read": True, "loaded": True}
+    report = export_check.check(edited(folder, program=dict(program, memory_blocks=[*program["memory_blocks"], data])))
+    assert report["damage"]["count"] == 0, report["damage"]
+    assert one(report, code) == 1, report["findings"]
+    assert report["verdict"] in ("gaps", "doubts")
+
+
+def test_kinds_that_were_left_out_are_a_gap(tmp_path):
+    folder = write(tmp_path / "e", [record(), HELPER], WHOLE)
+    data = json.loads((folder / "manifest.json").read_text())
+    report = export_check.check(edited(folder, kinds=[kind for kind in data["kinds"] if kind != "string"],
+                                       parts=[part for part in data["parts"] if part["kind"] != "string"],
+                                       counts={kind: count for kind, count in data["counts"].items() if kind != "string"}))
+    (folder / "records/string-00001.jsonl").unlink()
+    assert one(report, "kinds_left_out") == 1 and "string" in next(
+        item["text"] for item in report["findings"] if item["code"] == "kinds_left_out")
+
+
+def test_a_search_result_says_too_if_nobody_checked_the_program(tmp_path, monkeypatch):
+    index, folder = tmp_path / "index.sqlite", searchable(write(tmp_path / "e", [record(), HELPER], WHOLE))
+    with monkeypatch.context() as patch:
+        patch.setattr(export_check, "for_search", lambda _folder: 1 / 0)
+        search_index.add(index, folder)
+    name = search_index.collections(index)[0]["collection"]
+    assert search_index.search(index, "helper")["not_checked"]["collections"] == [name]
+    search_index.add(index, folder)
+    assert "not_checked" not in search_index.search(index, "helper")
