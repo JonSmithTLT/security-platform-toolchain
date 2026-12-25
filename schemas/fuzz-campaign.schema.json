@@ -64,6 +64,18 @@
     "exec_count": { "type": "integer", "minimum": 0 },
     "crash_count": { "type": "integer", "minimum": 0 },
     "hang_count": { "type": "integer", "minimum": 0 },
+    "stop_at_crash": { "type": "boolean", "description": "Whether the campaign was to end with its first crash." },
+    "engine_options": {
+      "type": "object",
+      "description": "What the person told the engine beyond SPT's own options.",
+      "required": ["dictionaries", "input_timeout_seconds", "engine_args", "engine_env"],
+      "properties": {
+        "dictionaries": { "type": "array", "items": { "type": "object", "required": ["name", "sha256"], "properties": { "name": { "type": "string" }, "sha256": { "type": "string" } } } },
+        "input_timeout_seconds": { "type": ["number", "null"], "description": "The most time for one input. null for the engine's own limit." },
+        "engine_args": { "type": "array", "items": { "type": "string" } },
+        "engine_env": { "type": "array", "items": { "type": "string" } }
+      }
+    },
     "cores": { "type": "integer", "minimum": 0, "description": "How many engine processes the campaign had, one for each CPU core. 0 if the engine did not start." },
     "cores_asked": { "type": "string", "description": "What --cores asked for: half, all or a number." },
     "cores_usable": { "type": "integer", "minimum": 1, "description": "The CPU cores that the job could use, with the limits of its container." },
@@ -117,7 +129,7 @@
     "planned_seconds": { "type": "integer", "minimum": 0, "description": "The time budget the campaign was given. 0: none, it runs until it is stopped." },
     "engine_seconds": { "type": "number", "minimum": 0, "description": "How long the engine itself ran." },
     "max_allocation_mb": { "type": ["integer", "null"], "description": "The most memory that the target could ask for at once. null without a limit. AFL++ and Honggfuzz have none for a target without AddressSanitizer." },
-    "ended_early": { "type": "boolean", "description": "The engine stopped by itself well before planned_seconds, or at all without one, without a cancellation, a run limit or libFuzzer's stop at its first finding." },
+    "ended_early": { "type": "boolean", "description": "The engine stopped by itself well before planned_seconds, or at all without one, without a cancellation, a run limit or a crash that was to end it (stop_at_crash)." },
     "engine_details": { "type": "object", "additionalProperties": { "type": "number" }, "description": "What the engine said of its work beyond the counts, such as edges_found and execs_per_second. What it did not say is missing. docs/tasks/qa-rocky8.md has the names." },
     "exit_code": { "type": ["integer", "null"], "description": "Null when the engine did not start." },
     "engine_signal": { "type": "string" },

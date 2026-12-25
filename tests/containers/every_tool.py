@@ -8,6 +8,8 @@ are compared with what the samples below really hold: a good status alone proves
 import asyncio
 import json
 
+import httpx
+
 from containers import export_sample, source_sample
 
 GAUGE = """#define SENSOR_SCALE 8000
@@ -142,8 +144,32 @@ class Asked:
         missing = [name for name in offered if name not in self.used]
         missing += [(name, *choice) for name in self.used for choice in sorted(offered[name] - self.used[name], key=str)]
         assert not missing, f"no question here uses {missing}"
+        self.refused.add("server_status")   # It takes no arguments, and its health comes in any case.
         assert self.refused == set(offered), f"no wrong question for {set(offered) - self.refused}"
         return f"every one of the {len(offered)} tools with every argument, {self.count} questions: {', '.join(offered)}"
+
+
+async def check_health(ask, name, url, token, details):
+    """The health of a server, as its tool and as its address give it, against the calls that were made."""
+    before = (await ask.client.call_tool("server_status", {})).structuredContent["calls"]
+    ask.used["server_status"] = set()
+    # One call that is refused must show in the numbers, the codes and the last error.
+    wrong = "get_evidence" if name == "spt-search" else "search_source"
+    code = "INVALID_ARGUMENTS" if name == "spt-search" else "INVALID_REQUEST"
+    await ask.refuses(wrong, code, nothing="s3cret-argument", **({} if name == "spt-search" else {"repository": "gauge"}))
+    async with httpx.AsyncClient(trust_env=False) as web:
+        reply = await web.get(url, headers={"Authorization": f"Bearer {token}"})
+        assert (await web.get(url)).status_code == 401
+        # A call that is no valid MCP. The library would put all of it into the log.
+        await web.post(url.replace("/v1/health", "/mcp"), headers={
+            "Authorization": f"Bearer {token}", "Accept": "application/json, text/event-stream"}, json={
+                "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": wrong, "arguments": "s3cret-argument"}})
+    health = reply.json()
+    assert (health["server"], health["state"], health["problem"]) == (name, "ready", None), health
+    assert health["calls"]["failed"] == before["failed"] + 1 and health["calls"]["ok"] == before["ok"], (before, health)
+    assert (health["calls"]["last_error"]["tool"], health["calls"]["last_error"]["code"]) == (wrong, code), health
+    assert 1 << 20 < health["resources"]["memory_bytes"] < health["resources"]["memory_limit_bytes"], health
+    assert health["image"] and {key: health["details"][key] for key in details} == details, health
 
 
 async def large_trace(ask, commit):
@@ -182,8 +208,9 @@ async def large(find, commit):
         assert [row[:2] for row in rows] == notes[-10:] and note == f"meter at {commit}. 10 lines.", note
 
 
-async def source(client, commits):
+async def source(client, commits, url, token):
     ask = Asked(client)
+    await check_health(ask, "spt-source", url, token, {"repositories": 2})
     listed = await ask("list_repositories")
     assert [row["repository"] for row in listed["repositories"]] == ["gauge", "meter"], listed
     assert listed["repositories"][1]["commit"] == commits[1], listed
@@ -268,9 +295,10 @@ async def source(client, commits):
     return await ask.complete()
 
 
-async def search(client, http):
+async def search(client, http, url, token):
     """`http` sends a JSON body to a path of the server and returns the answer."""
     ask = Asked(client)
+    await check_health(ask, "spt-search", url, token, {"collections": 4, "failed": 0, "queued": 0, "indexing": None})
     status = await ask("collection_status")
     names = {row["type"]: row["collection"] for row in status["collections"]}
     assert len(status["collections"]) == 4 and not status["jobs"], status
