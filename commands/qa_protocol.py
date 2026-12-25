@@ -1280,7 +1280,7 @@ def _session_child_command(
 
 
 def parser_and_settings() -> tuple[argparse.ArgumentParser, dict[str, spt_settings.Section]]:
-    """The parser, and the settings of run, which spt.toml can have too."""
+    """The parser, and the settings of run and of replay, which spt.toml can have too."""
     parser = argparse.ArgumentParser(
         prog="qa_protocol.py",
         description="SPT Rocky Linux 8 protocol QA runtime (Boofuzz + Scapy).",
@@ -1339,13 +1339,14 @@ def parser_and_settings() -> tuple[argparse.ArgumentParser, dict[str, spt_settin
     replay.add_argument("--finding", action="append", default=[], metavar="ID",
                         help="Only the finding with this ID or fingerprint. Can be given more than once (default: all)")
     replay.add_argument("--attempts", type=int, default=3, help="How often a finding is tried, each time with a new target (default 3)")
-    replay.add_argument("--settle-seconds", type=spt_settings.exact_seconds, default=5.0,
-                        help="How long a target gets after the last message to show a late effect (default 5)")
+    replay.add_argument("--settle-seconds", type=spt_settings.exact_seconds, default=5.0, metavar="TIME",
+                        help="How long a target gets after the last message to show a late effect (default 5s)")
     replay.add_argument("--pace", choices=["fast", "recorded"], default="fast",
-                        help="fast: send each message as soon as the last answer came. recorded: keep the campaign's pauses")
-    replay.add_argument("--timeout", type=spt_settings.seconds, default=600, metavar="TIME",
-                        help="Time budget, such as 30m (default 10m, 0: no limit). Findings after it are not_run")
-    replay.add_argument("--heartbeat-interval", type=spt_settings.exact_seconds, default=5.0, help="Heartbeat write interval in seconds")
+                        help="When to send the next message. fast: as soon as the last answer came. recorded: keep the campaign's pauses")
+    replay.add_argument("--timeout", type=spt_settings.seconds, default=qa_tools.NO_LIMIT, metavar="TIME",
+                        help="End the replay after this time (default 0: it tries every finding). Findings after it are not_run")
+    replay.add_argument("--heartbeat-interval", type=spt_settings.exact_seconds, default=5.0, metavar="TIME",
+                        help="How often the progress files are written (default 5s)")
     replay.add_argument("--port", type=int, required=True, help=argparse.SUPPRESS)
     replay.add_argument("--protocol", required=True, help=argparse.SUPPRESS)
     replay.add_argument("--transport", choices=TRANSPORTS, default="tcp", help=argparse.SUPPRESS)
@@ -1388,7 +1389,9 @@ def parser_and_settings() -> tuple[argparse.ArgumentParser, dict[str, spt_settin
 
     return parser, {"run": spt_settings.Section("protocol", run, (
         "timeout", "max-cases", "boundary-first", "record", "record-max-bytes", "record-artifact-max-bytes", "db-pass-cases",
-        "log-max-bytes", "heartbeat-interval"))}
+        "log-max-bytes", "heartbeat-interval")),
+        # Read by qa_protocol_target.py alone, which hands them on as options.
+        "replay": spt_settings.Section("protocol-replay", replay, ("timeout", "attempts", "settle-seconds", "pace", "heartbeat-interval"))}
 
 
 def _workspace(args: argparse.Namespace) -> Path:
@@ -1397,7 +1400,7 @@ def _workspace(args: argparse.Namespace) -> Path:
 
 def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser, sections = parser_and_settings()
-    args = spt_settings.parse(parser, argv, sections, folder=_workspace)
+    args = spt_settings.parse(parser, argv, {"run": sections["run"]}, folder=_workspace)
     args.job_id = os.environ.get("JOB_ID", "").strip()
     if args.command in ("run", "replay") and not args.job_id:
         parser.error("set JOB_ID to a unique job identifier")

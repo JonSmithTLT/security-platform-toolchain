@@ -63,6 +63,8 @@ export has none either, unless you set one.
 | `[fuzz]`, `[replay]`, `[triage-log]` | The commands of [qa-native](../images/qa-native.md) with these names | The folder at `/workspace` |
 | `[protocol]` | `run` of [qa-protocol](../images/qa-protocol.md) | The folder at `/workspace`. With `qa_protocol_target.py`, the folder of `--workspace` |
 | `[protocol-target]` | `qa_protocol_target.py run` | The folder of `--workspace` |
+| `[fixtures]` | `fixtures --mode minimise` of qa-native | The folder at `/workspace` |
+| `[protocol-replay]` | `qa_protocol_target.py replay` | Only the file of `--settings`. The replay command that a campaign prints names it |
 | `[analysis]` | `--with-analysis` and `analyze-source` of [native-rocky8](../images/native-rocky8.md) | The folder at `/workspace` |
 | `[ghidra-export]` | `export-verbose` of the [Ghidra reader](../images/ghidra-reader.md) | Next to the program. For a program on a Ghidra Server, next to the export |
 
