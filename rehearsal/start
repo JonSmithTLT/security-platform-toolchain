@@ -1,5 +1,4 @@
-fuzz 300
+fuzz 290
 checks 60m 60
 export 75 60
-big 80 300 big
-example 6
+big 290 1200 big
