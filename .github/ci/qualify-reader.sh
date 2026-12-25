@@ -190,6 +190,24 @@ done
 [[ $(jq .options.cores "$work/verbose/cores-1/manifest.json") == 1 && $(jq .options.cores "$work/verbose/cores-4/manifest.json") -gt 1 ]]
 diff -r "$work/verbose/cores-1/records" "$work/verbose/cores-4/records"
 diff -r "$work/verbose/cores-1/derived" "$work/verbose/cores-4/derived"
+# Ghidra takes nearly all of `hidden` for code that never runs, and calls the blank rest a success. The export must bring
+# the code back by itself. `broken` has bytes that are no instruction. No way helps there, so the export must say it.
+{
+    echo 'const int enabled = 0; int g[8]; __attribute__((noinline)) void use(int a) { g[a & 7] ^= a; }'
+    echo '__attribute__((noinline)) int hidden(int x) { if (*(volatile const int *)&enabled) {'
+    for n in $(seq 40); do echo "g[$((n % 8))] += x * $((n + 2)); use(g[$((n % 8))]);"; done
+    echo '} return 0; }'
+    echo '__attribute__((noinline)) int broken(int x) { g[1] = x; if (x > 3) { __asm__(".byte 0x06,0x07,0x0e"); } return g[2]; }'
+    echo 'int main(int c, char **v) { return hidden(c) + broken(c); }'
+} > "$work/blank.c"
+cc -O1 -o "$work/input/blank" "$work/blank.c"
+if ! "${verbose_run[@]}" "$image" export-verbose /sample/blank --output /artifacts/blank > "$work/blank.json" 2> "$work/blank.err"; then
+    verbose_failed blank blank
+fi
+jq -es 'map(select(.name == "hidden") | .decompiled) | length == 1 and .[0].way == "keep_unreachable"
+    and (.[0].c | [scan("use\\(")] | length == 40)' "$work/verbose/blank/records/function-00001.jsonl"
+jq -e '.untrusted_c | map([.name, .grade, .reasons]) == [["broken", "partial", ["bad_instructions"]]]' "$work/verbose/blank/manifest.json"
+jq -e '.result.unusable_c == 0 and .result.partial_c == 1' "$work/blank.json"
 # A disk without room for the finished analysis. The export says so and waits. Then the file that fills the disk goes away.
 small=$(docker volume create --driver local --opt type=tmpfs --opt device=tmpfs --opt o=size=40m,mode=1777)
 waiting=spt-verbose-room-$$
