@@ -492,6 +492,7 @@ not analyze again, so all records of one export come from one analysis,
 even a cut one. A stop during import and analysis leaves no records;
 the resume deletes the partial project and analyzes again. The same
 happens if Ghidra cannot open the saved program before the first item.
+If Ghidra is killed or runs out of memory there, the analysis stays.
 Once records exist, a resume without the saved project gives
 `INVALID_CHECKPOINT`.
 As a further check, the script compares the list of items, with each

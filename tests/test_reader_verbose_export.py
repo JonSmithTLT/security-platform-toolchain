@@ -1216,6 +1216,24 @@ def test_too_little_memory_is_told_only_for_this_run(env, monkeypatch, old, now,
     assert exc.value.code == "EXPORT_FAILED"
 
 
+@pytest.mark.parametrize("code,output", [(137, b""), (-9, b""), (0, b"java.lang.OutOfMemoryError: Java heap space\n")])
+def test_a_killed_launch_does_not_throw_the_analysis_away(env, monkeypatch, code, output):
+    log = env.tmp / "export/logs/analyzeHeadless.log"
+
+    def launch(command, **options):
+        def dies(_):
+            log.write_bytes(output)
+            return code
+        return FakeChild(command, dies if "-process" in command else env.script)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(ve.subprocess, "Popen", launch)
+        with pytest.raises(ve.ExportError) as exc:
+            ve.run(args(env))
+    assert exc.value.code == "EXPORT_FAILED" and ("--heap-mb" in exc.value.message) == bool(output)
+    assert ve.run(args(env, resume=True))["state"] == "complete" and env.script.analyses == 1
+
+
 def test_odd_progress_files_do_not_end_an_export(tmp_path, monkeypatch, capfd):
     monkeypatch.setattr(ve, "SCREEN", ve.Screen(args(SimpleNamespace(binary=Path("a"), tmp=Path("/x")))))
     for content in ("[1]", '{"kind": "function", "totals": {"function": 5}}', '{"kind": [], "totals": {}}', "{", "7"):

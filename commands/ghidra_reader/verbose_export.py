@@ -525,11 +525,9 @@ STEPS = {
     "open": "Ghidra opens the saved program and looks for functions that its analysis left out",
     "list": "listing what the program has", "records": "writing the records", "close": "closing the program",
     "check": "checking the records", "global_access": "finding the uses of global fields",
-    "pointer_access": "finding the uses behind global pointers", "manifest": "writing the manifest",
+    "pointer_access": "finding the uses behind global pointers",
 }
 FIRST = {"copy": "connect", "analysis": "import", "export": "open", "checking": "check"}
-
-
 # How long a count of Ghidra's analysis can stand still before it is left out.
 COUNT_SECONDS = 30
 
@@ -555,7 +553,7 @@ class Watch:
         self.live = live
         self.moved, self.last = time.monotonic(), None
 
-    def beat(self, phase: str, *, progress=None, step: dict | None = None, emit: bool = True) -> dict:
+    def beat(self, phase: str, *, progress=None, step: dict | None = None) -> dict:
         """Write one heartbeat. `progress` and `step` replace what the script says."""
         if progress is None and phase not in ("analysis", "copy"):
             progress = _read_json(self.output / ".progress.json")
@@ -572,10 +570,10 @@ class Watch:
         with suppress(AttributeError, KeyError, TypeError, ValueError):
             beat["step"] = self._step(phase, progress, step)
         _replace(self.output / "heartbeat.json", canonical(beat) + b"\n")
-        if emit and SCREEN is not None:
+        if SCREEN is not None:
             with suppress(AttributeError, KeyError, TypeError, ValueError):
                 SCREEN.show(beat)
-        elif emit:
+        else:
             os.write(2, canonical(beat) + b"\n")
         return beat
 
@@ -995,13 +993,18 @@ def run(args) -> dict:
                 raise
 
 
-def _failed(message: str, log: Path, offset: int, heap_mb: int | None) -> ExportError:
-    """Why Ghidra did not finish. Without enough memory, it only says so in its log."""
+def _out_of_memory(log: Path, offset: int) -> bool:
+    """Whether Ghidra ran out of memory in this launch. Only its log says so."""
     with suppress(OSError), log.open("rb") as stream:
         stream.seek(offset)
-        if any(b"java.lang.OutOfMemoryError" in line for line in stream):
-            return ExportError("EXPORT_FAILED", f"Ghidra ran out of its {heap_mb or DEFAULT_HEAP_MB} MiB of memory; rerun "
-                                                "with --resume and a higher --heap-mb")
+        return any(b"java.lang.OutOfMemoryError" in line for line in stream)
+    return False
+
+
+def _failed(message: str, log: Path, offset: int, heap_mb: int | None) -> ExportError:
+    if _out_of_memory(log, offset):
+        return ExportError("EXPORT_FAILED", f"Ghidra ran out of its {heap_mb or DEFAULT_HEAP_MB} MiB of memory; rerun "
+                                            "with --resume and a higher --heap-mb")
     return ExportError("EXPORT_FAILED", message)
 
 
@@ -1046,7 +1049,8 @@ def _copy_from_server(args, settings, *, env: dict, root: Path, project: Path, o
     properties = root / "copy.properties"
     step = root / "copy-step.json"
     properties.write_bytes(_properties({
-        "status": str(status), "step": str(step), "heartbeat_ms": beat_seconds(args) * 1000, "host": settings.host, "port": settings.port, "repository": args.repository,
+        "status": str(status), "step": str(step), "heartbeat_ms": beat_seconds(args) * 1000,
+        "host": settings.host, "port": settings.port, "repository": args.repository,
         "path": args.path, "revision": args.revision}))
     # Java splits this variable at spaces outside of quotes, and has no escape for a quote inside them.
     quoted = [f'"{option}"' for option in ("-Djava.net.preferIPv4Stack=true", *settings.java())]
@@ -1159,10 +1163,11 @@ def _run_locked(args, *, root: Path, target: Path | None, settings, output: Path
     watch.launch(live)
     watch.beat("export")
     offset = _size(log)
-    _run_ghidra(command, env, root, log, watch=watch, phase="export", heartbeat_seconds=beat_seconds(args),
-                hard_deadline=step + args.total_seconds + args.function_seconds + STOP_GRACE_SECONDS,
-                late=ExportError("TIME_LIMIT", "the run passed --total-seconds and did not stop by itself; what it wrote "
-                                               "up to the last checkpoint is kept; rerun with --resume to continue"))
+    code = _run_ghidra(command, env, root, log, watch=watch, phase="export", heartbeat_seconds=beat_seconds(args),
+                       hard_deadline=step + args.total_seconds + args.function_seconds + STOP_GRACE_SECONDS,
+                       late=ExportError("TIME_LIMIT", "the run passed --total-seconds and did not stop by itself; what "
+                                                      "it wrote up to the last checkpoint is kept; rerun with --resume "
+                                                      "to continue"))
     outcome = _outcome(status)
     state = outcome[0] if outcome else None
     if state == "complete":
@@ -1173,7 +1178,10 @@ def _run_locked(args, *, root: Path, target: Path | None, settings, output: Path
     if state == "stopped":
         raise ExportError("TIME_LIMIT", f"the run reached --total-seconds ({span(args.total_seconds)}); every "
                                         "record is kept; rerun with --resume to continue")
-    if state is None and load_checkpoint(output)["state"] == "analyzed":
+    # A killed Ghidra, or one without enough memory, says nothing about the saved program. Its analysis can have
+    # taken days, so keep it.
+    interrupted = code < 0 or code > 128 or _out_of_memory(log, offset)
+    if state is None and not interrupted and load_checkpoint(output)["state"] == "analyzed":
         # The script never started, so the saved program may be missing or unreadable. No record
         # exists yet, so the next resume may safely import and analyze again.
         runs = [{**entry, "analysis": None} for entry in runs]
