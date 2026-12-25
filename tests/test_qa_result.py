@@ -72,7 +72,7 @@ def test_a_replay_shows_its_steps_and_then_what_crashed(tmp_path):
     assert re.search(r"! Did not finish\n    slow\n", re.sub(" +\n", "\n", plain(shown)))
     assert while_it_ran.endswith(" 2 ") and "1 different bug, after" in result
     assert re.search(r"2 crashed .* 1 did not finish .* 3 did not crash", result)
-    assert re.search(r"Heap buffer overflow +packet.c:6  2 times\n +read_name < parse_packet\n +raw/case-000\d.stderr.log", result)
+    assert re.search(r"Heap buffer overflow +packet.c:6  2 times\n +read_name < parse_packet  ·  raw/case-000\d.stderr.log", result)
     # Neither the text for a program nor that of the summary is there too.
     assert "# Replay Summary" not in shown and '"schema_version"' not in shown and "[INFO]" not in shown
     assert f"{tmp_path}/out/results/replay-runner" in result and "Exit     1, because an input still crashes the target" in result
@@ -158,7 +158,7 @@ This runs each crash again:
 ```
 """, [crash("read_name", occurrences=2), crash("run", "SEGV", rule_id="crash-bad-access")], campaign=CAMPAIGN))
     assert re.search(r"2 DIFFERENT BUGS FOUND +604,781 runs in 21 s", shown)
-    assert re.search(r"✗ Heap buffer overflow +read_name.c:7  2 times\n    read_name\n    raw/read_name.log\n  ✗ Bad access +run.c:7\n", shown)
+    assert re.search(r"✗ Heap buffer overflow +read_name.c:7  2 times\n    read_name  ·  raw/read_name.log\n  ✗ Bad access +run.c:7\n", shown)
     assert "! Memory ran out: the system ended 2 programs" in shown and "Runs     604,781 (28,000 per second)" in shown
     assert "Inputs   4 at the start, 24 at the end" in shown and "Something new: that has no short name yet" in shown
     assert "Hangs" not in shown and "Ended" not in shown and "| Times" not in shown

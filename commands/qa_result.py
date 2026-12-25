@@ -102,6 +102,7 @@ def named(raw: dict[str, Any], kind: str) -> str:
     """The name of a problem: that of the sanitizer in words, or of its kind when that is only a signal."""
     exact = str(raw.get("crash_type") or "")
     words = exact.replace("-", " ") if re.fullmatch(r"[a-z]+(-[a-z]+)+", exact) and exact != "deadly-signal" else kind.replace("-", " ")
+    words = {"arithmetic": "arithmetic error"}.get(words, words)
     return words[:1].upper() + words[1:]
 
 
@@ -137,6 +138,8 @@ def show_bugs(findings: list[dict[str, Any]]) -> None:
         name, more = qa_tools.shown_text(name), [qa_tools.shown_text(text) for text in more if text]
         beside = "  ".join(filter(None, (qa_tools.shown_text(place), often)))
         out(f"  {paint(sign('bad' if role == 'bad' else 'warn'), role)} {paint(fit(name, first, 2), 'bold')}{cut(beside, max(width() - first - 5, 1))}")
+        if len(more) > 1 and ui.cells("     ".join(more[:2])) < width() - 6:  # the functions and the log
+            more[:2] = [f"  {sign('dot')}  ".join(more[:2])]
         for text in more:
             lines = textwrap.wrap(ui.cut(text, 2000), max(width() - 6, 20))
             for line in [*lines[:1], *([cut(" ".join(lines[1:]), width() - 6)] if lines[1:] else [])]:
@@ -248,6 +251,8 @@ def show_facts(lines: Sequence[str], explained: bool) -> None:
             facts.append((known, f"{counts[1]} at the start, {counts[2]} at the end"))
         elif known == "Ended" and value in SAID or value in ("none", "0") or known == "Place" and explained:
             continue
+        elif known == "Runs" and " (" not in value:
+            continue  # the band has it
         elif known in ("Image", "Options") and value in ("yes", "no"):
             facts.append((known, "the same as before" if value == "yes" else "not the same as before"))
         elif known in ("Before", "After"):
