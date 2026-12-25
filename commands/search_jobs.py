@@ -332,7 +332,9 @@ def work(index, root, projects=None, documents=None):
                     # The next look finds what is there now.
                     db.execute("DELETE FROM job WHERE id = ?", row[:1])
                     continue
-                note(state="skipped" if exc.code in ("EXPORT_OLDER", *REFUSED) else "failed", error=exc.code, attempts=row[2] + 1)
+                note(state="skipped" if exc.code in ("EXPORT_OLDER", *REFUSED) else "failed", error=exc.code,
+                     # A full disk is not the fault of the export, however long it lasts.
+                     attempts=row[2] + (exc.code != "INDEX_FULL"))
             except Exception:
                 traceback.print_exc()
                 note(state="failed", error="IMPORT_FAILED", attempts=row[2] + 1)

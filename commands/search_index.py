@@ -77,7 +77,9 @@ MESSAGES = {
     "EVIDENCE_UNKNOWN": "The index does not hold this record any more. Search again.",
     "FIELD_UNKNOWN": "This record has no such field. fields and omitted name the ones it has.",
     "SEARCH_TIMEOUT": "The search took too long. Name a collection, a kind or a field, or use rarer words.",
-    "INDEX_UNAVAILABLE": "The index is missing or cannot be read.",
+    "INDEX_UNAVAILABLE": "The index is missing, damaged or cannot be read. A damaged one is built again when you delete the files index.sqlite* in the "
+                         "folder of the index, which is ~/.config/spt-mcp/index unless the setup got another --home.",
+    "INDEX_FULL": "There is no space left for the index. Make room on its disk. The import is tried again every few minutes.",
     "INDEX_UPGRADING": "The index is being brought up to date for this version of the server. Try again in a few minutes. If it says so for more than ten "
                        "minutes, the update failed: see the log of spt-search, or delete the index, and it is built again. Without the "
                        "server, any import brings the index up to date.",
@@ -257,6 +259,8 @@ def opened(path, *, write=False):
             raise Problem("SEARCH_TIMEOUT") from None
         if "locked" in str(exc):
             raise Problem("INDEX_BUSY") from None
+        if "is full" in str(exc):
+            raise Problem("INDEX_FULL") from exc
         raise Problem("INDEX_UNAVAILABLE") from exc
     finally:
         if db is not None:
@@ -289,7 +293,9 @@ def transaction(db):
     try:
         yield
     except BaseException:
-        db.execute("ROLLBACK")
+        # On a full disk SQLite has already rolled back. A second one would hide the reason.
+        if db.in_transaction:
+            db.execute("ROLLBACK")
         raise
     db.execute("COMMIT")
 

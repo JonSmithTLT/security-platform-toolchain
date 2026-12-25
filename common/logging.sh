@@ -93,6 +93,30 @@ log_watch_stop() {
     _SPT_WATCH=""
 }
 
+# ── Ctrl+C and docker stop ────────────────────────────────────────────────
+# Bash waits for the tool that it runs before it acts on a signal, and tools treat Ctrl+C differently. So a scan went on
+# to its end and gave its normal exit code. With spt_stoppable "$@" as its first call, a script runs itself again in a
+# process group of its own. A signal ends all of that group, and then the EXIT trap of the script says what it must.
+# SPT_ENDED tells that trap why.
+SPT_ENDED="stopped unexpectedly"
+spt_stoppable() {
+    if [[ -n "${_SPT_CHILD:-}" ]]; then
+        unset _SPT_CHILD
+        trap 'trap "" HUP INT TERM; SPT_ENDED="was stopped"; log_error "Stopped before the end, with Ctrl+C or docker stop"; exit 143' HUP INT TERM
+        return 0
+    fi
+    local child code signaled
+    _SPT_CHILD=1 setsid bash "$0" "$@" &
+    child=$!
+    trap 'signaled=1; kill -TERM -- "-${child}" 2> /dev/null || kill -TERM "${child}" 2> /dev/null || true' HUP INT TERM
+    while :; do
+        signaled=0 code=0
+        wait "${child}" || code=$?
+        # A signal ends the wait too, but not the script.
+        (( signaled )) || exit "${code}"
+    done
+}
+
 # Convenience: log and exit with error
 log_fatal() {
     log_error "$@"

@@ -490,6 +490,30 @@ def test_a_number_in_a_name_is_no_word(tmp_path):
     assert "7" not in search_index._camel("iVar7 readSensor2Value").split()
 
 
+def test_a_full_disk_is_said_and_tried_again_until_there_is_room(tmp_path, monkeypatch):
+    root, index = tmp_path / "exports", tmp_path / "index.sqlite"
+    export(root / "one", [function(f"motor_{number}", f"{0x100000 + number * 64:08x}", "  x = 1;" * 500) for number in range(300)])
+    monkeypatch.setattr(search_jobs, "RETRY_SECONDS", -1)
+    with search_index.opened(index, write=True) as db:
+        pages = db.execute("PRAGMA page_count").fetchone()[0]
+    connect = search_index.sqlite3.connect
+
+    def small(*arguments, **options):
+        db = connect(*arguments, **options)
+        db.execute(f"PRAGMA max_page_count = {pages + 5}")
+        return db
+
+    monkeypatch.setattr(search_index.sqlite3, "connect", small)
+    for _ in range(search_jobs.ATTEMPTS + 1):
+        search_jobs.scan(index, root)
+        search_jobs.work(index, root)
+        assert [(job["state"], job["error"]["code"]) for job in search_jobs.jobs(index)] == [("failed", "INDEX_FULL")]
+    monkeypatch.setattr(search_index.sqlite3, "connect", connect)
+    search_jobs.scan(index, root)
+    search_jobs.work(index, root)
+    assert search_jobs.jobs(index)[0]["state"] == "done" and names(index, "motor_7")[0] == "motor_7"
+
+
 def test_an_export_made_again_or_closed_takes_its_failure_away(tmp_path):
     root, index = tmp_path / "exports", tmp_path / "index.sqlite"
     for name in ("again", "closed"):

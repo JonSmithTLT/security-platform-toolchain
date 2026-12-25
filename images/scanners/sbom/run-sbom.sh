@@ -6,6 +6,7 @@
 set -euo pipefail
 # shellcheck source=/usr/local/lib/spt/logging.sh
 source /usr/local/lib/spt/logging.sh
+spt_stoppable "$@"
 
 : "${TARGET_REPO:=/workspace}"
 : "${SBOM_FORMAT:=cyclonedx-json}"
@@ -59,12 +60,11 @@ on_exit() {
     local rc=$?
     trap - EXIT
     if (( rc != 0 && rc != 20 )); then
-        not_scanned "the wrapper stopped unexpectedly with exit code ${rc}"
+        not_scanned "the wrapper ${SPT_ENDED} with exit code ${rc}"
     fi
     exit "${rc}"
 }
 trap on_exit EXIT
-trap 'exit 143' HUP INT TERM
 
 mkdir -p "${SBOM_DIR}" "${RAW_DIR}" "${ARTIFACTS_DIR}/logs"
 # Never leave a list from an earlier run in place, in any format.

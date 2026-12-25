@@ -13,6 +13,7 @@
 
 set -euo pipefail
 source /usr/local/lib/spt/logging.sh
+spt_stoppable "$@"
 
 BUNDLE="${1:-/in}"
 MANIFEST="${BUNDLE}/grype-db-manifest.json"
@@ -54,8 +55,17 @@ printf 'Importing into %s (about a minute, and about 4.3 GB)\n' "${GRYPE_DB_CACH
 import_step() {
     printf '%s of about 4,300 MB written' "$(du -sm -- "${GRYPE_DB_CACHE_DIR}" | cut -f 1)"
 }
+# Grype unpacks into a folder of its own there. An import that was stopped would leave gigabytes in it.
+unpacked() { find "${GRYPE_DB_CACHE_DIR}" -mindepth 1 -maxdepth 1 -type d -name 'tmp-*-import*' | sort; }
+BEFORE=$(unpacked)
+clean_up() {
+    comm -13 <(printf '%s\n' "${BEFORE}") <(unpacked) | while IFS= read -r folder; do rm -rf -- "${folder}"; done
+}
+trap clean_up EXIT
+[[ -z "${BEFORE}" ]] || log_warn "An earlier import was cut off and left files. Delete them when no import runs: ${BEFORE//$'\n'/ }"
 log_watch_start import_step
-grype db import "${BUNDLE}/${ARCHIVE}" || fail "grype db import failed"
+# With a terminal, Grype would take Ctrl+C for itself and end with exit code 0.
+grype db import "${BUNDLE}/${ARCHIVE}" 2>&1 | cat || fail "grype db import failed"
 log_watch_stop
 cp -- "${MANIFEST}" "${GRYPE_DB_CACHE_DIR}/grype-db-manifest.json"
 
