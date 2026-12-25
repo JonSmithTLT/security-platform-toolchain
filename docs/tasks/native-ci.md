@@ -367,8 +367,8 @@ presets, run [its checks](#check-the-image).
   toolset's C++ headers. GCC 8.5 builds and `analyze-source` keep Clang's
   configured default, the GCC 15 headers.
 - Both read every C and C++ source file of the project, several at once.
-  `--cores` sets how many, as for the build. There is no
-  time limit. `--analysis-timeout 2h` sets one, for `cppcheck` and for
+  They use all cores that the container may use and its memory allows, or as many as `--cores` or
+  `spt.toml` say. The `jobs` of the preset are only for the build. There is no time limit. `--analysis-timeout 2h` sets one, for `cppcheck` and for
   `clang-tidy` each. At the limit the job exits 1 with `completeness="partial"`, and its message names the
   option. What the tools found until then stays in the outputs. `cppcheck_files`
   and `clang_tidy_files` in `analysis` count the files that they finished.

@@ -296,7 +296,7 @@ def test_a_compile_command_is_written_so_that_cppcheck_reads_it(tmp_path, monkey
         {"directory": "/x", "file": str(tmp_path / "a.c"),
          "command": f"env LANG=C ccache /usr/bin/cc @{tmp_path}/flags -DV='\"1 0\"' -D N=2 -UOFF -DOWN=3 -I 'a b' -isystem /sys -iquote/q -std=c99 --target=x -DE= -o a.o -c a.c"},
         {"directory": ".", "file": "b.cpp", "arguments": ["c++", "-DV=\"1 0\"", "-I/a b", "-Iinc", "-include", "forced.h", "-include", "gone.h", "-Xclang", "-include-pch",
-                                                           "-Xclang", "a.pch", "-mllvm", "-Ino", "-DMAX(a, b)=a", "b.cpp"]},
+                                                           "-Xclang", "a.pch", "-mllvm", "-Ino", "-DMAX(a, b)=a", "-DPATHS=\"a\\\";b\"", "-DEND=';'", "b.cpp"]},
         {"directory": ".", "file": "c.c", "command": "cc -DBROKEN='"}, {"directory": ".", "file": "c.c"},
         {"directory": ".", "file": "c.c", "command": 5}, {"directory": ".", "file": "c.c", "arguments": [1]},
         {"directory": ".", "file": "c\0.c", "command": "cc"},
@@ -308,7 +308,8 @@ def test_a_compile_command_is_written_so_that_cppcheck_reads_it(tmp_path, monkey
     assert first["command"] == ('cc -std=c99 -D__linux__="1" -Dc= -DFROM_FILE="1" -DV="\\"1 0\\"" -DN="2" -UOFF -DOWN="3" -DE= '
                                 '-I"/x/a b" -I"/sys" -I"/q" -c file')
     assert Path(accent["file"]).name == "caf\u00e9.c" and runs[1][2][1:] == [f"--include={tmp_path}/inc/forced.h"]
-    assert '-DV="\\"1 0\\""' in read(runs[1])[0]["command"] and read(runs[1])[0]["command"].endswith(f'-DMAX(a,b)="a" -I"/a b" -I"{tmp_path}/inc" -c file')
+    assert '-DV="\\"1 0\\""' in read(runs[1])[0]["command"] and read(runs[1])[0]["command"].endswith(f' -I"/a b" -I"{tmp_path}/inc" -c file')
+    assert r'''-DPATHS="\"a\\\"\\073b\"" -DEND="'\\073'"''' in read(runs[1])[0]["command"]
     assert sorted(Path(path).name for path in without) == [os.fsdecode(b"bad\xff.c"), "c.c"]
     assert (tmp_path / "scratch/sources.txt").read_bytes().count(b"\n") == 2 and len(runs) == 3
 

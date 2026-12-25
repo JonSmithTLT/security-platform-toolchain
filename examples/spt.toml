@@ -138,8 +138,8 @@
 # --- Builds and code analysis: native-rocky8 with a preset, and analyze-source ---
 [native]
 
-# How many files to build and check at once (default all: the cores that this container may use,
-# if its memory allows). It comes before the jobs of the build preset
+# How many files to build and check at once (default: for the build the jobs of its preset.
+# Otherwise all cores that this container may use, if its memory allows)
 # all, half or a number
 # cores = "all"   # an example: it has no fixed default
 

@@ -211,7 +211,7 @@ add_custom_target(meet ALL DEPENDS ${steps})
 include_directories(SYSTEM "mark s")
 add_executable(known known.c)
 add_executable(own own.c)
-target_compile_definitions(known PRIVATE "TEXT=\\"a b\\"")
+target_compile_definitions(known PRIVATE "TEXT=\\"a b\\;c\\"")
 enable_testing()
 add_test(NAME known COMMAND known)
 """,

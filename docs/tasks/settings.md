@@ -1,7 +1,7 @@
 # Set the limits for your project
 
-**Bottom line:** one file in your project, `spt.toml`, holds how long jobs run
-and how much memory they get. One command writes it with every setting and its
+**Bottom line:** one file in your project, `spt.toml`, holds how long jobs run,
+and how much memory and how many cores they get. One command writes it with every setting and its
 default. You change it once, and the jobs use it.
 
 ## Write the file

@@ -40,8 +40,8 @@ def add_settings(parser, what):
     """The options that a project can keep in the [native] part of its spt.toml."""
     parser.add_argument(
         "--cores", type=spt_settings.cores, metavar="all|half|NUMBER",
-        help=f"how many files to {what} at once (default all: the cores that this container may use, if its memory allows)"
-             + (". It comes before the jobs of the build preset" if "build" in what else ""),
+        help=f"how many files to {what} at once (default: " + ("for the build the jobs of its preset. Otherwise " if "build" in what else "")
+             + "all cores that this container may use, if its memory allows)",
     )
     parser.add_argument(
         "--analysis-timeout", type=spt_settings.seconds, default=0, metavar="TIME",

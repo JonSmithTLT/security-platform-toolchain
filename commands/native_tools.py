@@ -519,6 +519,9 @@ def _own_macros(words: tuple[str, ...], language: str, env: dict[str, str]) -> d
     return {}
 
 
+TEXT_RE = re.compile(r"""(["'])(?:\\.|(?!\1)[^\\])*\1""")   # of C
+
+
 def _words(entry: dict) -> list[str]:
     """The words of a compile command from the compiler on, with those of its response files. None left: not readable."""
     words, command = entry.get("arguments"), entry.get("command")
@@ -613,7 +616,9 @@ def _cppcheck_runs(db_dir: Path | None, sources: list[Path], scratch: Path, env:
             known[key] = _own_macros(tuple(decide), language, env)
         command = ["cc", *(word for word in decide if word.startswith("-std="))]
         for name, value in {**{name: value for name, value in known[key].items() if name not in macros}, **macros}.items():
-            escaped = (value or "").replace("\\", "\\\\").replace('"', '\\"')
+            # cppcheck 2.4 cuts a value at a semicolon. In a text or a character, its number says the same.
+            text = TEXT_RE.sub(lambda found: found[0].replace(";", "\\073"), value or "")
+            escaped = text.replace("\\", "\\\\").replace('"', '\\"')
             command.append(f"-U{name}" if value is None else f'-D{name}="{escaped}"' if escaped else f"-D{name}=")
         command += [f'-I"{include}"' for include in folders]
         entry = {"directory": folder, "file": path, "command": " ".join([*command, "-c", "file"])}
