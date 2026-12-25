@@ -1213,7 +1213,7 @@ def _locked(output: Path):
         try:
             yield
         finally:
-            # A process that another thread is just starting has a copy of fd, which would hold the lock for a moment longer.
+            # A checker process that is still ending has this lock too, and closing only our own copy would leave it.
             fcntl.flock(fd, fcntl.LOCK_UN)
     finally:
         os.close(fd)
