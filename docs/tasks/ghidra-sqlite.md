@@ -129,6 +129,21 @@ No real program of the size in the last row was tried:
 A small program with a very large typed global can need more room than its
 JSON: 3.7 MB instead of 2.5 MB in one test, because its lines with decimal numbers are kept as they are.
 
+The same questions to the export of 44,604 functions, with `sqlite3` and with
+`rg` and `jq` on the JSON. Both gave the same answers. "First" is with nothing
+of the files in memory, "again" is right after that:
+
+| Question | SQL first | SQL again | JSON first | JSON again |
+|---|---|---|---|---|
+| Who calls one function | 27 ms | 3 ms | 652 ms | 90 ms |
+| Who uses the constant 0x80 | 619 ms | 9 ms | 4.3 s | 3.9 s |
+| Which functions have a complexity over 50 | 2.3 s | 26 ms | 5.0 s | 4.9 s |
+| Which functions with over 500 instructions call one function | 300 ms | 7 ms | 1.9 s | 1.3 s |
+| Regular expression in the C | 1.5 s | 82 ms | 676 ms | 172 ms |
+
+`rg` is faster only for a first look through all the text. `REGEXP` works in the
+`sqlite3` program that was used, but SQLite itself does not bring it to other programs.
+
 An update hashes every record and writes the ones that changed. If a row on the use of globals
 changed, all of those rows are written again.
 

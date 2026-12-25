@@ -333,7 +333,8 @@ DERIVED = {
 VIEWS = -1   # The last column of `field`.
 LISTS = {table.table: table for _, lists in KINDS.values() for table in lists}
 INDEXES = ("record (address)", "function (address)", "function (name)", "call (target)", "function_string (address)",
-           "constant (signed)", "global (address)", "field_name (path)", "global_access (global, offset)", "global_access (function)",
+           "constant (signed)", "global (address)", "field_name (path)", "global_access (global, offset)",
+           "global_access (address)", "global_access (function)",
            "pointer_access (address, offset)", "pointer_access (function)")
 
 
