@@ -276,6 +276,11 @@ make testing-pack
 
 It builds every image again, writes the pack to `artifacts/testing-pack/spt-testing-DATE-COMMIT`,
 and prints its sizes and the SHA-256 to send separately. Keep about 45 GB free. It takes about 30 minutes.
+If it fails or you stop it, run the same command again: it goes on with the
+finished parts, which are in `artifacts/testing-pack/.spt-pack-testing-DATE-COMMIT`
+and in Docker. Delete that folder to start from zero, for example to get newer
+packages. Another commit, other options or other data never use those parts.
+
 Options go in `PACK_ARGS`:
 
 | Option | Use it to |

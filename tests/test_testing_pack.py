@@ -280,10 +280,196 @@ def test_a_grype_database_that_cannot_scan_is_refused_before_the_slow_steps(tmp_
     if manifest:
         (folder / "grype-db-manifest.json").write_text(manifest)
     with pytest.raises(testing_pack.Problem, match=message):
-        testing_pack.data_part(tmp_path, tmp_path, tmp_path, ["grype-db"], 1000)
+        testing_pack.check_data(tmp_path, ["grype-db"])
 
 
 def test_a_severity_that_is_not_known_comes_last():
     found = [{"vulnerability": {"id": "CVE-1", "severity": severity, "fix": {"versions": []}},
               "artifact": {"name": "a", "version": "1"}} for severity in ("", "New", "Unknown", "High")]
     assert [row[0] for row in testing_pack.findings(found)] == ["High", "Unknown", "", "New"]
+
+
+@pytest.fixture
+def maker(tmp_path, monkeypatch):
+    """The whole of make(), with small stand-ins for what needs Docker or the internet. `calls` has the slow steps."""
+    calls, images, broken = [], {}, set()
+
+    def slow(name):
+        calls.append(name)
+        if name in broken:
+            raise testing_pack.Problem(f"{name} failed")
+
+    def fake_run(*command, **_):
+        words = [str(word) for word in command]
+        if words[0] == "make":
+            slow("make")
+            images.update({name: f"id-{name}-{len(calls)}" for name, (how, _) in testing_pack.IMAGES.items() if how.startswith("make ")})
+        elif words[:2] == ["docker", "build"]:
+            name = words[words.index("-t") + 1].split("/spt-")[1].split(":")[0]
+            slow(name)
+            images[name] = f"id-{name}-{len(calls)}"
+        elif words[:2] == ["docker", "tag"] and words[2] == testing_pack.argument(testing_pack.IMAGES["native-rocky8"][0], "ROCKY_IMAGE"):
+            images["rockylinux"] = "id-rockylinux"
+
+    def fake_output(*command):
+        if command[:2] == ("git", "status"):
+            return ""
+        if command[0] == "git":
+            return "false" if "--is-shallow-repository" in command else "a" * 40
+        name = command[-1].split("/spt-")[1].split(":")[0]
+        if name not in images:
+            raise testing_pack.Problem("no such image")
+        return images[name] if "--format" in command else json.dumps([{"Id": images[name], "RootFS": {"Layers": [images[name]]}}])
+
+    def reader(version, work, *_):
+        (work / "reader-assets").mkdir()
+        slow("ghidra-reader")
+        images["ghidra-reader"] = f"id-reader-{len(calls)}"
+        shutil.rmtree(work / "reader-assets")
+
+    def prepared(name, scratch=None):
+        def prepare(*given):
+            folder, work = next(p for p in given if isinstance(p, Path)), tmp_path / f"out/.spt-pack-{version}"
+            folder.mkdir()
+            if scratch:
+                (work / scratch).mkdir()  # it refuses a folder that a failed run left
+            slow(name)
+            (folder / "file").write_text(name)
+        return prepare
+
+    def save(command, target, split):
+        slow(f"save-{target.name.split('.')[0]}")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        assert not list(target.parent.glob(f"{target.name}*")), "an old part would get into the pack"
+        (target.parent / f"{target.name}.part-000").write_text(" ".join(map(str, command)))
+
+    def reports(version, pack, work, database):
+        (pack / "reports").mkdir()
+        slow("reports")
+        return "2026-12-24"
+
+    version = "one"
+    monkeypatch.setattr(testing_pack, "run", fake_run)
+    monkeypatch.setattr(testing_pack, "output", fake_output)
+    monkeypatch.setattr(testing_pack, "build_reader", reader)
+    monkeypatch.setattr(testing_pack, "fetch_aflpp", lambda folder: folder.mkdir())
+    monkeypatch.setattr(testing_pack, "tools", prepared("tools", "wheels"))
+    monkeypatch.setattr(testing_pack, "rebuild_inputs", prepared("rebuild", "rebuild-in"))
+    monkeypatch.setattr(testing_pack, "fetch_rpms", lambda kind, folder, work, names: prepared("host-setup", "host-in")(folder))
+    monkeypatch.setattr(testing_pack, "save", save)
+    monkeypatch.setattr(testing_pack, "reports", reports)
+    monkeypatch.setattr(testing_pack.shutil, "which", lambda name: name)
+
+    def make(*more, given=("--version", "one")):
+        calls.clear()
+        monkeypatch.setattr(sys, "argv", ["testing_pack.py", "--output", str(tmp_path / "out"), "--data", *given, *more])
+        return testing_pack.main()
+
+    make.calls, make.images, make.broken, make.out = calls, images, broken, tmp_path / "out"
+    return make
+
+
+def whole(folder):
+    return {str(path.relative_to(folder)) for path in folder.rglob("*") if path.is_file()}
+
+
+def test_a_pack_goes_on_after_a_failure_at_any_step(maker, capsys):
+    assert maker() == 0
+    steps, files = list(maker.calls), whole(maker.out / "spt-one")
+    assert len(steps) == len(set(steps)) and {"make", "ghidra-reader", "save-search", "reports"} <= set(steps)
+    assert [path.name for path in maker.out.iterdir()] == ["spt-one"]
+    for position, step in enumerate(steps):
+        shutil.rmtree(maker.out)
+        maker.images.clear()
+        maker.broken.add(step)
+        assert maker() == 1 and maker.calls == steps[:position + 1]
+        assert "The same command goes on from there" in capsys.readouterr().err
+        assert [path.name for path in maker.out.iterdir()] == [".spt-pack-one"], "nothing may look like a whole pack"
+        maker.broken.clear()
+        # Preparing an archive and writing it are one step.
+        again = position - 1 if step in ("save-tools", "save-rebuild", "save-host-setup") else position
+        assert maker() == 0 and maker.calls == steps[again:], step
+        assert whole(maker.out / "spt-one") == files and [path.name for path in maker.out.iterdir()] == ["spt-one"]
+        listed = (maker.out / "spt-one/SHA256SUMS").read_text().splitlines()
+        assert {line.split("  ", 1)[1] for line in listed} == files - {"SHA256SUMS"}
+
+
+def test_an_image_that_is_gone_is_built_again_with_all_that_is_made_from_it(maker):
+    maker.broken.add("reports")
+    assert maker() == 1
+    maker.broken.clear()
+    del maker.images["qa-native"]
+    assert maker() == 0
+    assert maker.calls == ["qa-native", "tools", "save-tools", "rebuild", "save-rebuild", "host-setup", "save-host-setup", "save-qa-native", "reports"]
+
+
+def test_a_stop_while_the_pack_gets_its_name_never_gives_an_empty_one(maker, monkeypatch):
+    assert maker() == 0
+    files = whole(maker.out / "spt-one")
+    shutil.rmtree(maker.out)
+    real = shutil.rmtree
+
+    def stopped(path, *more, **options):
+        if Path(path).name == ".spt-pack-one":
+            raise KeyboardInterrupt
+        real(path, *more, **options)
+
+    monkeypatch.setattr(testing_pack.shutil, "rmtree", stopped)
+    with pytest.raises(KeyboardInterrupt):
+        maker()
+    monkeypatch.setattr(testing_pack.shutil, "rmtree", real)
+    (maker.out / "spt-one").rename(maker.out / "moved")
+    assert maker() == 0 and whole(maker.out / "spt-one") == whole(maker.out / "moved") == files
+
+
+def test_data_that_was_forgotten_can_be_fetched_and_the_run_repeated(maker, tmp_path, capsys):
+    given = ("--version", "one", "--data-dir", str(tmp_path / "sources"))
+    data = tmp_path / "sources/grype-db"
+    assert maker("--data", "grype-db", given=given) == 1 and "Fetch it first" in capsys.readouterr().err
+    data.mkdir(parents=True)
+    (data / "grype-db-manifest.json").write_text(json.dumps({"built": testing_pack.datetime.now(testing_pack.timezone.utc).isoformat()}))
+    maker.broken.add("reports")
+    assert maker("--data", "grype-db", given=given) == 1 and maker.calls[0] == "save-vulnerability-data"
+    maker.broken.clear()
+    assert maker("--data", "grype-db", given=given) == 0 and maker.calls == ["reports"]
+    # Newer data does not join the finished parts.
+    shutil.rmtree(maker.out)
+    maker.broken.add("reports")
+    assert maker("--data", "grype-db", given=given) == 1
+    (data / "more").write_text("new")
+    assert maker("--data", "grype-db", given=given) == 1 and "(data)" in capsys.readouterr().err and maker.calls == []
+
+
+def test_a_run_without_the_data_has_nothing_of_an_archive_that_failed(maker):
+    assert maker() == 0
+    files = whole(maker.out / "spt-one")
+    shutil.rmtree(maker.out)
+    broken = maker.out / ".spt-pack-one/pack/data/vulnerability-data.tar.gz.part-000"
+    broken.parent.mkdir(parents=True)
+    broken.write_text("half")
+    assert maker() == 0 and whole(maker.out / "spt-one") == files
+
+
+def test_parts_of_different_packs_do_not_come_together(maker, capsys):
+    maker.broken.add("reports")
+    assert maker() == 1
+    maker.broken.clear()
+    assert maker("--split", "5M") == 1 and maker.calls == []
+    assert "begun with other values (split)" in capsys.readouterr().err
+    assert maker("--extra-rpm", "zsh") == 1 and maker() == 0
+
+
+def test_a_pack_that_was_begun_yesterday_keeps_its_version(tmp_path):
+    assert testing_pack.unfinished(tmp_path, "a" * 40) is None
+    for name in ("testing-20261226-aaaaaaa", "testing-20261227-bbbbbbb", "mine"):
+        (tmp_path / f".spt-pack-{name}").mkdir()
+    assert testing_pack.unfinished(tmp_path, "a" * 40) == "testing-20261226-aaaaaaa"
+
+
+def test_two_runs_do_not_make_one_pack_together(maker, capsys):
+    import fcntl
+    work = maker.out / ".spt-pack-one"
+    work.mkdir(parents=True)
+    with (work / "lock").open("w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        assert maker() == 1 and "Another run is making this pack" in capsys.readouterr().err

@@ -253,7 +253,9 @@ check, install Docker, load, test, start the MCP servers, add a package to the
 build image, and rebuild three images. The summary of the run lists the sizes.
 
 With `keep`, a run by request keeps the pack for 5 days. The repository is
-public, so anyone with a GitHub account can then download it.
+public, so anyone with a GitHub account can then download it. If the install
+fails, the run is red and keeps the pack as `spt-testing-pack-INSTALL-FAILED`:
+do not use that one before you know why.
 
 Run the same check on a pack of your own with
 `bash .github/ci/qualify-testing-pack.sh FOLDER`, as a user with access to
