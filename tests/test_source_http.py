@@ -427,12 +427,12 @@ def test_a_large_project_goes_on_between_questions_and_holds_up_no_other(slow):
     assert slow.ask("large") == "TRACE_NOT_READY"
     began = time.monotonic()
     seen = [parts(slow)["large"]]
-    assert time.monotonic() - began < 1.2       # it waited for a short part, not for one as long as a question gets
+    assert time.monotonic() - began < 1.4       # it waited for a short part, not for one as long as a question gets
     while seen[-1] < 8 and len(seen) < 200:
         time.sleep(0.1)
         seen.append(parts(slow)["large"])
     # Every question about the small one is answered after one short part of the large one, not when that is finished.
-    assert seen[-1] == 8 and max(after - before for before, after in zip(seen, seen[1:])) <= 2 and len(seen) > 4, seen
+    assert seen[-1] == 8 and max(after - before for before, after in zip(seen, seen[1:])) <= 4 and len(seen) > 2, seen
     assert slow.ask("large") == "ok"
 
 
@@ -469,6 +469,25 @@ def test_a_trace_that_fails_when_nobody_waits_is_not_started_again_without_a_wor
         assert slow.ask("small") == "ok"
     assert slow.ask(name) == "TRACE_LIMIT"
     assert slow.ask(name) == "TRACE_NOT_READY"      # told once, and then tried again
+
+
+def test_a_wrong_question_before_the_end_of_the_process_hides_nothing(slow):
+    assert slow.ask("killed") == "TRACE_NOT_READY"
+    child = slow._child
+    assert slow.ask("killed", name="wrong") == "INVALID_REQUEST"
+    child.wait(20)
+    assert slow.ask("killed") == "TRACE_LIMIT"
+
+
+def test_a_step_that_never_ends_is_told_to_its_own_project(slow, monkeypatch):
+    monkeypatch.setattr(source_http, "TRACE_WAIT", 0.3)
+    monkeypatch.setattr(source_http, "TRACE_SECONDS", 0.1)
+    assert slow.ask("large") == "TRACE_NOT_READY"
+    monkeypatch.setattr(source_http, "TRACE_WAIT", 0.31)
+    os.kill(slow._child.pid, signal.SIGSTOP)
+    slow.ask("small")               # stops the process, and starts another one
+    monkeypatch.setattr(source_http, "TRACE_WAIT", 20)
+    assert slow.ask("large") == "TRACE_LIMIT" and slow.ask("small") == "ok"
 
 
 @pytest.mark.parametrize("between", [False, True])

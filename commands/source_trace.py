@@ -106,6 +106,7 @@ class Project:
         self.size = 0           # bytes of C
         self.broken = self.dropped = False
         self.used = time.monotonic()
+        self.kept = 0           # until then it keeps its place, because nobody has had an answer from it yet
 
     def load(self):
         """Read the files. This part cannot be continued, so it has its own limit, whatever is left of the call."""
@@ -221,6 +222,7 @@ class Project:
             self.broken = str(exc) != "TRACE_NOT_READY"
             raise
         finally:
+            self.used = time.monotonic()        # one step can take longer than WAITING
             self.lock.release()
             if self.dropped:
                 self.close()
@@ -243,7 +245,7 @@ def _project(repo, commit, path, database, deadline):
                     if other.names is None and not other.broken and time.monotonic() - other.used < WAITING]
             check(stale or len(busy) < MAX_INDEXES, "TRACE_NOT_READY")
             known = _projects[key] = Project(repo, commit, path, database)
-        known.used = time.monotonic()
+        known.used, known.kept = time.monotonic(), 0
         _projects.move_to_end(key)
         while len(_projects) > MAX_INDEXES:
             ready = next((one for one, other in _projects.items() if other.names is not None and other is not known), None)
@@ -260,6 +262,13 @@ def _project(repo, commit, path, database, deadline):
     return known
 
 
+def keep_last(seconds):
+    """Keep the project that was used last for a while. It was read while nobody waited, and somebody will ask again."""
+    with _guard:
+        if _projects:
+            _projects[next(reversed(_projects))].kept = time.monotonic() + seconds
+
+
 def _make_room(new):
     """Drop the projects that were not used for the longest time, until this one fits in memory with the others.
 
@@ -272,7 +281,8 @@ def _make_room(new):
         for key, other in list(_projects.items()):
             if fits():
                 break
-            if other is not new and (other.names is not None or other.broken or time.monotonic() - other.used >= WAITING):
+            now = time.monotonic()
+            if other is not new and now >= other.kept and (other.names is not None or other.broken or now - other.used >= WAITING):
                 _projects.pop(key).close()
         if not fits():
             new.size = 0        # it takes no room yet

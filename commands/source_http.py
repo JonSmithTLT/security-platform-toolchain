@@ -27,6 +27,9 @@ STUCK_SECONDS = 4 * source_git.SECONDS
 TRACE_WAIT = 25
 # A single step of reading a large project can take a minute. After this the process that reads it is stopped.
 TRACE_SECONDS = 3600
+KEEP = 120          # seconds that a project stays after it was read, until somebody asks for it again
+# These say that the question was wrong, and nothing about the project.
+QUESTION = ("INVALID_REQUEST", "INVALID_CURSOR", "BUILD_CHANGED")
 SLICE = 2           # seconds that a new question waits at most for a project that is read between questions
 # Far more than any real question. A longer one could fill the pipe to that process.
 MAX_QUESTION = 32_000
@@ -287,9 +290,10 @@ class Tracer:
         # No answer and no process: it ran out of memory, or somebody stopped it.
         reply, asked = self._reply or _error("TRACE_LIMIT", source_trace), self._asked
         self._reply = self._asked = None
-        if (reply["error"] or {}).get("code") == "TRACE_NOT_READY":
+        code = (reply["error"] or {}).get("code")
+        if code == "TRACE_NOT_READY":
             self._reading.add(asked)
-        else:
+        elif code not in QUESTION:
             self._reading.discard(asked)
         return reply
 
@@ -312,8 +316,7 @@ class Tracer:
                         return _error("TRACE_NOT_READY", source_trace)
                     self._child.kill()
                     self._child = self._asked = None
-                    self._reading.discard(asked)
-                    return _error("TRACE_LIMIT", source_trace)
+                    self._failed.add(asked, _error("TRACE_LIMIT", source_trace))
             if self._child is None:
                 self._ended()
             if reply := self._failed.take(project):
@@ -367,6 +370,7 @@ def answer_traces(root):
             reply = answer(arguments, SLICE) if time.monotonic() - since < TRACE_SECONDS else _error("TRACE_LIMIT", source_trace)
             if reply["status"] != "error":
                 del unread[project]
+                source_trace.keep_last(KEEP)
             elif reply["error"]["code"] != "TRACE_NOT_READY":
                 del unread[project]
                 failed.add(project, reply)
@@ -384,7 +388,7 @@ def answer_traces(root):
             unread[project] = arguments, since
             while len(unread) > source_trace.MAX_INDEXES:
                 unread.popitem(last=False)
-        elif code not in ("INVALID_REQUEST", "INVALID_CURSOR", "BUILD_CHANGED"):
+        elif code not in QUESTION:
             unread.pop(project, None)
         sys.stdout.buffer.write(json.dumps(reply, allow_nan=False).encode() + b"\n")
         sys.stdout.buffer.flush()

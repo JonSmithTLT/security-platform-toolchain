@@ -1028,7 +1028,27 @@ def test_too_much_code_names_the_directories_that_fit(tmp_path, monkeypatch):
         time.sleep(0.01)
         assert trace(where, name="a", path="big/one")["error"]["code"] == "TRACE_NOT_READY"
     assert {item.path: item.index is not None for item in source_trace._projects.values()} == {"big/two": True, "big/one": False}
-    monkeypatch.setattr(source_trace, "WAITING", 0)
+    # Also when one step of it takes longer than such a project may be idle.
+    two, one = source_trace._projects.values()
+    two.used -= 2 * source_trace.WAITING
+    with monkeypatch.context() as patch:
+        patch.setattr(source_trace, "SECONDS", 0)
+        ready = source_trace.Project.ready
+
+        def slow_step(self, deadline):
+            self.used -= 2 * source_trace.WAITING
+            return ready(self, deadline)
+
+        patch.setattr(source_trace.Project, "ready", slow_step)
+        trace(where, name="b", path="big/two")
+        patch.setattr(source_trace.Project, "ready", ready)
+        assert trace(where, name="a", path="big/one")["error"]["code"] == "TRACE_NOT_READY"
+        assert two in source_trace._projects.values()
+    # One that was read while nobody waited stays until somebody asks, or for some time.
+    result(where, name="b", path="big/two")
+    source_trace.keep_last(60)
+    assert trace(where, name="a", path="big/one")["error"]["code"] == "TRACE_NOT_READY"
+    result(where, name="b", path="big/two")
     result(where, name="a", path="big/one")
     assert [item.path for item in source_trace._projects.values()] == ["big/one"]
 
