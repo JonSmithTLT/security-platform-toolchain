@@ -17,7 +17,7 @@ updates:
       interval: weekly
     cooldown:
       default-days: 7
-    # One open PR for each of the five groups below.
+    # The two groups below, and a few new majors, which come one by one.
     open-pull-requests-limit: 5
     versioning-strategy: lockfile-only
     commit-message:
@@ -25,32 +25,11 @@ updates:
     labels:
       - dependencies
     groups:
-      frontend-build:
-        patterns:
-          - vite
-          - "@vitejs/*"
-          - vite-tsconfig-paths
-          - vitest
-          - "@vitest/*"
-        update-types: [minor, patch]
+      # On its own, because it also needs a new BROWSERS_SHA256 in images/frontend-browser/Dockerfile.
       frontend-browser:
         patterns:
           - playwright
           - "@playwright/*"
-        update-types: [minor, patch]
-      frontend-react:
-        patterns:
-          - react
-          - react-dom
-          - react-router-dom
-          - "@types/react*"
-        update-types: [minor, patch]
-      frontend-lint:
-        patterns:
-          - eslint
-          - "@eslint/*"
-          - eslint-*
-          - typescript-eslint
         update-types: [minor, patch]
       # Dependabot assigns a dependency to the first matching group.
       frontend-other:
@@ -73,12 +52,21 @@ updates:
         patterns: ["*"]
         update-types: [minor, patch]
 
+  # One PR for the Rocky base of every image. It does not reach the other places that name the digest:
+  # see "Update the Rocky base" in docs/dependencies.md.
   - package-ecosystem: docker
-    directory: /images/frontend-browser
+    directories:
+      - /images/frontend-browser
+      - /images/frontend-node-toolchain
+      - /images/ghidra-reader
+      - /images/native-rocky8
+      - /images/qa-native
+      - /images/qa-protocol
+      - /images/tools-base
     schedule:
       interval: weekly
     open-pull-requests-limit: 1
-    # Rocky Linux 8 only, as for /images/ghidra-reader.
+    # The images stay on Rocky Linux 8. A new major is a platform move, not a routine update.
     ignore:
       - dependency-name: library/rockylinux
         versions: [">= 9"]
@@ -87,48 +75,7 @@ updates:
     labels:
       - dependencies
       - release-review-required
-
-  - package-ecosystem: docker
-    directory: /images/frontend-node-toolchain
-    schedule:
-      interval: weekly
-    open-pull-requests-limit: 1
-    # Rocky Linux 8 only, as for /images/ghidra-reader.
-    ignore:
-      - dependency-name: library/rockylinux
-        versions: [">= 9"]
-    commit-message:
-      prefix: deps
-    labels:
-      - dependencies
-      - release-review-required
-
-  - package-ecosystem: docker
-    directory: /images/ghidra-reader
-    schedule:
-      interval: weekly
-    open-pull-requests-limit: 5
-    # The Rocky images stay on Rocky Linux 8. A new major is a platform move, not a routine update.
-    ignore:
-      - dependency-name: library/rockylinux
-        versions: [">= 9"]
-    commit-message:
-      prefix: deps
-    labels:
-      - dependencies
-      - release-review-required
-
-  - package-ecosystem: docker
-    directory: /images/tools-base
-    schedule:
-      interval: weekly
-    open-pull-requests-limit: 5
-    # Rocky Linux 8 only, as for /images/ghidra-reader.
-    ignore:
-      - dependency-name: library/rockylinux
-        versions: [">= 9"]
-    commit-message:
-      prefix: deps
-    labels:
-      - dependencies
-      - release-review-required
+    groups:
+      rocky-base:
+        group-by: dependency-name
+        patterns: ["*"]
