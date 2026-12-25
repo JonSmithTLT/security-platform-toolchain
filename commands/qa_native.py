@@ -89,6 +89,11 @@ def _parser() -> tuple[argparse.ArgumentParser, dict[str, spt_settings.Section]]
     fuzz.add_argument("--allow-default-seed", action="store_true", help="Write a default seed when corpus is empty")
     fuzz.add_argument("--timeout", type=spt_settings.seconds, default=qa_tools.NO_LIMIT, metavar="TIME",
                       help="End the campaign after this time (default 0: it runs until you stop it)")
+    fuzz.add_argument(
+        "--cores", type=spt_settings.cores, default="half", metavar="N",
+        help="CPU cores to fuzz on, with one process on each: a number, all, or half of the machine (default: "
+             "%(default)s). If the container has a CPU limit, half is all that it may use. Never more than fit in memory",
+    )
     fuzz.add_argument("--max-runs", type=int, default=None, help="Optional maximum executions cap")
     fuzz.add_argument("--state-dir", type=Path, default=None, help="Writable directory for persistent campaign state")
     fuzz.add_argument("--resume", action="store_true", help="Resume from existing --state-dir checkpoint")
@@ -158,7 +163,7 @@ def _parser() -> tuple[argparse.ArgumentParser, dict[str, spt_settings.Section]]
     for command in (fuzz, triage, replay, fix):
         spt_settings.add_option(command)
     return parser, {
-        "fuzz": spt_settings.Section("fuzz", fuzz, ("timeout", "max-runs", "max-allocation-mb", "heartbeat-interval"),
+        "fuzz": spt_settings.Section("fuzz", fuzz, ("timeout", "cores", "max-runs", "max-allocation-mb", "heartbeat-interval"),
                                      {"max-runs": "1000000"}),
         "replay": spt_settings.Section("replay", replay, ("timeout", "max-allocation-mb")),
         "triage-log": spt_settings.Section("triage-log", triage, ("repro-timeout", "max-allocation-mb")),
@@ -393,6 +398,8 @@ def _run_job(args: argparse.Namespace) -> int:
                         progress=progress,
                         latest_file=latest_file,
                         replay_lines=_replay_lines,
+                        cores=args.cores,
+                        variants=package.variants if package is not None else {},
                     )
                     report["metadata"]["engine"] = campaign["engine"]
                     report["campaign"] = campaign

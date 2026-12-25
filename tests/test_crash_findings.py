@@ -80,7 +80,7 @@ def test_a_campaign_reports_errors_that_did_not_stop_it(tmp_path, job):
     # More output follows than the 64 KiB at the end of the log, and two errors are of one place in the program.
     errors = LOGS["clang-ubsan/o"] + LOGS["clang-ubsan/s"]
     target = _fuzzer(tmp_path, "U", errors + b"#8 pulse corp: 1/1b\n" * 8192)
-    code, out, result = job("fuzz-1", "fuzz", "--engine", "libfuzzer", "--target", target, "--timeout", "5", "--allow-default-seed")
+    code, out, result = job("fuzz-1", "fuzz", "--cores", "1", "--engine", "libfuzzer", "--target", target, "--timeout", "5", "--allow-default-seed")
     campaign = _check("fuzz-campaign.schema.json", _normalized(out, "fuzz-campaign.json"))
     assert (code, campaign["stop_reason"], campaign["crash_count"], campaign["runtime_error_count"]) == (0, "completed", 0, 2)
     assert [error["kind"] for error in campaign["runtime_errors"]] == ["integer-overflow", "bad-shift"]
@@ -95,7 +95,7 @@ def test_a_campaign_reports_errors_that_did_not_stop_it(tmp_path, job):
 def test_a_campaign_lists_so_many_errors_and_counts_them_all(tmp_path, job):
     line = b"/src/app/a.c:%d:2: runtime error: signed integer overflow: 1 + 2 cannot be represented in type 'int'\n"
     target = _fuzzer(tmp_path, "U", b"".join(line % number for number in range(1, 301)))
-    _code, out, result = job("fuzz-1", "fuzz", "--engine", "libfuzzer", "--target", target, "--timeout", "5", "--allow-default-seed")
+    _code, out, result = job("fuzz-1", "fuzz", "--cores", "1", "--engine", "libfuzzer", "--target", target, "--timeout", "5", "--allow-default-seed")
     campaign = _check("fuzz-campaign.schema.json", _normalized(out, "fuzz-campaign.json"))
     assert (campaign["runtime_error_count"], len(campaign["runtime_errors"])) == (300, 50)
     assert sum(finding["occurrences"] for finding in result["findings"]) == 300
@@ -104,7 +104,7 @@ def test_a_campaign_lists_so_many_errors_and_counts_them_all(tmp_path, job):
 def test_a_campaign_reports_its_crash_and_the_errors_before_it(tmp_path, job):
     log = LOGS["clang-ubsan/o"] + LOGS["fuzz/HOF"]
     target = _fuzzer(tmp_path, "H", log, extra='printf HOF > "${prefix}crash-abc"; exit 77')
-    code, out, result = job("fuzz-1", "fuzz", "--engine", "libfuzzer", "--target", target, "--timeout", "5", "--allow-default-seed")
+    code, out, result = job("fuzz-1", "fuzz", "--cores", "1", "--engine", "libfuzzer", "--target", target, "--timeout", "5", "--allow-default-seed")
     campaign = _check("fuzz-campaign.schema.json", _normalized(out, "fuzz-campaign.json"))
     assert (code, campaign["stop_reason"], campaign["crash_count"], campaign["runtime_error_count"]) == (0, "crash_found", 1, 1)
     crash, error = result["findings"]
@@ -124,7 +124,7 @@ def test_a_campaign_reports_its_crash_and_the_errors_before_it(tmp_path, job):
 def test_a_campaign_tells_the_crash_from_the_other_errors(tmp_path, job, log, extra, errors, rules):
     target = _fuzzer(tmp_path, "C", LOGS[log], extra=extra)
     _code, out, result = job(
-        "fuzz-1", "fuzz", "--engine", "libfuzzer", "--target", target, "--timeout", "5", "--allow-default-seed")
+        "fuzz-1", "fuzz", "--cores", "1", "--engine", "libfuzzer", "--target", target, "--timeout", "5", "--allow-default-seed")
     assert _normalized(out, "fuzz-campaign.json")["runtime_error_count"] == errors
     assert [finding["rule_id"] for finding in result["findings"]] == rules
     (entry,) = _normalized(out, "crashes.json")["crashes"]
@@ -133,7 +133,7 @@ def test_a_campaign_tells_the_crash_from_the_other_errors(tmp_path, job, log, ex
 
 def _fuzz(job, target: str) -> tuple[dict, dict, dict]:
     """fuzz-campaign.json, tool-result.json and job-report.json of a campaign."""
-    code, out, result = job("fuzz-1", "fuzz", "--engine", "libfuzzer", "--target", target, "--timeout", "5", "--allow-default-seed")
+    code, out, result = job("fuzz-1", "fuzz", "--cores", "1", "--engine", "libfuzzer", "--target", target, "--timeout", "5", "--allow-default-seed")
     assert code == 0
     campaign = _check("fuzz-campaign.schema.json", _normalized(out, "fuzz-campaign.json"))
     assert len(list(out.glob("results/fuzzing/normalized/fuzzing.sarif"))) == 1
@@ -175,7 +175,7 @@ def test_a_stopped_campaign_searches_its_log_for_a_short_time_only(tmp_path, mon
     _fuzz(job, _fuzzer(tmp_path, "S", b""))
     target = _fuzzer(tmp_path, "T", b"", extra=f"kill -TERM {os.getpid()}; sleep 5")
     _code, out, _result = job(
-        "fuzz-2", "fuzz", "--engine", "libfuzzer", "--target", target, "--timeout", "20", "--allow-default-seed")
+        "fuzz-2", "fuzz", "--cores", "1", "--engine", "libfuzzer", "--target", target, "--timeout", "20", "--allow-default-seed")
     assert _normalized(out, "fuzz-campaign.json")["cancelled"] and stopped == [False, True]
 
 
@@ -231,7 +231,7 @@ def test_an_afl_campaign_has_a_finding_for_each_saved_input_and_no_count_of_erro
 def test_a_job_that_cannot_write_its_findings_does_not_start_the_engine(tmp_path, monkeypatch, job):
     target = _fuzzer(tmp_path, "X", b"", extra=f'touch "{tmp_path}/started"')
     monkeypatch.setattr(qa_native, "SARIF_WRITER", tmp_path / "absent.py")
-    code, out, _result = job("fuzz-1", "fuzz", "--engine", "libfuzzer", "--target", target, "--timeout", "5", "--allow-default-seed")
+    code, out, _result = job("fuzz-1", "fuzz", "--cores", "1", "--engine", "libfuzzer", "--target", target, "--timeout", "5", "--allow-default-seed")
     assert code == 1 and not (tmp_path / "started").exists() and not list(out.rglob("*.sarif"))
     assert json.loads((out / "job-report.json").read_text(encoding="utf-8"))["error_code"] == "SARIF_WRITER_MISSING"
 
@@ -522,7 +522,7 @@ def test_each_job_leaves_a_baseline_for_the_next(tmp_path, monkeypatch, job, kin
     log = LOGS["gcc-replay/HOF"]
     if kind == "crashes.json":
         target = _fuzzer(tmp_path, "H", log, extra=f'cat "{tmp_path}/H.txt" > "${{prefix}}crash-abc"; exit 77')
-        job("first", "fuzz", "--engine", "libfuzzer", "--target", target, "--timeout", "5", "--allow-default-seed")
+        job("first", "fuzz", "--cores", "1", "--engine", "libfuzzer", "--target", target, "--timeout", "5", "--allow-default-seed")
     elif kind == "replay-result.json":
         job("first", "replay", "--target", "app", "--cases", "cases")
     else:
