@@ -720,8 +720,8 @@ class AflNumbers:
         # AFL++ goes on from the counts of the earlier jobs.
         self.earlier = {worker.name: qa_tools._parse_afl_stats(self.stats_file(worker.name)) for worker in workers
                         if self.before[worker.name] is not None and not self.stats_file(worker.name).is_symlink()}
-        self.starts: dict[str, tuple[int, int]] = {}  # when each process started last, and from what count of runs
-        self.last_runs = {name: stats.get("execs_done", 0) for name, stats in self.earlier.items()}
+        # When each process started last, and the time and count of runs that its speed is measured from.
+        self.starts: dict[str, tuple[int, int, int]] = {}
         self.corpus = 0
         self.grew: float | None = None
         self.next_count = 0.0
@@ -749,12 +749,14 @@ class AflNumbers:
         while it tries its many kept inputs again. 0 is not known yet, None that AFL++'s own number is good."""
         if not {"start_time", "last_update", "execs_done"} <= stats.keys():
             return None
-        if self.starts.get(name, (None, 0))[0] != stats["start_time"]:  # new in this job, or started again
-            self.starts[name] = (stats["start_time"], self.last_runs.get(name, 0))
-        self.last_runs[name] = stats["execs_done"]
-        began, runs = self.starts[name]
+        start = stats["start_time"]
+        if name not in self.starts:
+            self.starts[name] = (start, start, self.earlier.get(name, {}).get("execs_done", 0))
+        elif self.starts[name][0] != start:  # started again in this job, from a count that nobody saw
+            self.starts[name] = (start, stats["last_update"], stats["execs_done"])
+        _, began, runs = self.starts[name]
         seconds = stats["last_update"] - began
-        if not runs or stats["execs_done"] < runs or not 0 <= seconds <= 60:  # below: it counts from 0
+        if not runs or stats["execs_done"] < runs or seconds < 0 or stats["last_update"] - start > 60:  # below: it counts from 0
             return None
         return (stats["execs_done"] - runs) / seconds if seconds else 0
 

@@ -295,10 +295,16 @@ def test_a_resumed_job_counts_only_its_own(tmp_path):
     stats(9_100_000, 579, 2100, speed="333.0")  # after a minute its own number is good, also if this is the first look
     assert numbers.read()[1]["execs_per_second"] == late.read(last=True)[1]["execs_per_second"] == 333.0
     stats(9_100_500, 579, 2210, start=2200, speed="4900.0")  # the process died and was started again
-    assert (numbers.read()[1]["execs_per_second"], numbers.job_runs()) == (50.0, 100_500)
-    stats(50, 1, 2310, start=2300, speed="5.0")  # it began anew
-    counts, details = numbers.read()
-    assert (workers[0].facts["crash_count"], numbers.job_runs(), details["execs_per_second"]) == (1, 50, 5.0)
+    assert "execs_per_second" not in numbers.read()[1]  # nobody saw from what count it went on
+    stats(9_101_000, 579, 2220, start=2200, speed="4900.0")
+    assert (numbers.read()[1]["execs_per_second"], numbers.job_runs()) == (50.0, 101_000)
+    # A process without earlier runs has AFL++'s own number.
+    stats(50, 1, 2310, start=2300, speed="5.0")
+    fresh = fuzz_cores.AflNumbers(tmp_path / "other", workers)
+    write(tmp_path, {"other/default/fuzzer_stats": (tmp_path / "out/default/fuzzer_stats").read_text()})
+    assert fresh.read()[1]["execs_per_second"] == 5.0
+    numbers.read()
+    assert (workers[0].facts["crash_count"], numbers.job_runs()) == (1, 50)
 
 
 @pytest.mark.parametrize("value", ["x", None, [1], -5, True])
