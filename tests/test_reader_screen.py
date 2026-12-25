@@ -383,7 +383,8 @@ def test_a_stop_while_the_screen_starts_or_after_the_run(made, monkeypatch, numb
 
     def stopped(real):
         def draw(*args, **more):
-            os.kill(os.getpid(), number)
+            # To this thread. With os.kill, a thread that another test left behind can take it, and then nothing holds it back.
+            signal.raise_signal(number)
             real(*args, **more)
         return draw
     args = made().args
