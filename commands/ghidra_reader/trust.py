@@ -57,7 +57,7 @@ _INNER = re.compile(r"V?PS[LR]LDQ|V?PCLMUL\w*|CMOV\w+|CPUID")
 _IDLE = re.compile(r"_?NOP\w*|ENDBR\w*|PAUSE|PREFETCH\w*|[LMS]FENCE|F?WAIT")
 # The jumps of x86, ARM, MIPS and PowerPC. A call goes on behind it, so it ends no block. A word that is not here ends none
 # either, which can only make too much count as left out: beql is a jump on MIPS and a call on PowerPC.
-_JUMPS = re.compile(r"J(?!AL|IALC)\w*|LOOP\w*|B|BC|CBN?Z|TBN?Z|BDN?Z|BSO|BNS"
+_JUMPS = re.compile(r"J(?!AL|IALC|SR|ARL)\w*|LOOP\w*|B|BC|CBN?Z|TBN?Z|BDN?Z|BSO|BNS"
                     r"|B\.?(?:EQ|NE|CS|CC|HS|LO|MI|PL|VS|VC|HI|LS|GE|LT|GT|LE)(?:U|C|UC|ZL?|ZC)?(?:\.[NW])?[+-]?|B\.(?:AL|N|W)")
 _AT = re.compile(r"0x([0-9a-fA-F]+)")
 _NAME = re.compile(r"[A-Za-z_$][\w$]*")
