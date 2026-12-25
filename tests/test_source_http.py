@@ -16,7 +16,7 @@ import pytest
 from jsonschema import Draft7Validator
 
 from commands import source_http, source_search
-from containers import source_sample as sample
+from containers import every_tool, source_sample as sample
 from containers.every_tool import lines
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -26,6 +26,7 @@ ROOT = Path(__file__).resolve().parents[1]
 def projects(tmp_path_factory):
     root = tmp_path_factory.mktemp("projects")
     commits = sample.history(root)
+    commits.append(sample.large(root / "original"))
     (root / "original").rename(root / "meter")
     shutil.copytree(root / "meter", root / "my project")
     sample.git(root / "meter", "worktree", "add", "-q", "--detach", str(root / "old"), commits[0])
@@ -38,7 +39,7 @@ def projects(tmp_path_factory):
 
 
 def test_list_names_every_checkout_or_says_why_not(projects):
-    root, (first, second) = projects
+    root, (first, second, _) = projects
     reply = source_http.list_repositories(root)
     Draft7Validator.check_schema(source_http.LIST_OUTPUT)
     Draft7Validator(source_http.LIST_OUTPUT).validate(reply)
@@ -52,7 +53,7 @@ def test_list_names_every_checkout_or_says_why_not(projects):
 
 
 def test_slow_and_dangling_checkouts_are_named_and_do_not_hold_up_the_rest(projects, tmp_path, monkeypatch):
-    root, (_, commit) = projects
+    root, (_, commit, _) = projects
     shutil.copytree(root / "meter", tmp_path / "zz")
     (tmp_path / "away").symlink_to("/nowhere/else")
     # A link that cannot be followed at all, like one into a folder of another user.
@@ -112,7 +113,7 @@ def test_a_missing_projects_folder_is_an_error_and_not_an_empty_list(tmp_path):
 
 
 def test_search_uses_the_commit_checked_out_now(projects, tmp_path):
-    root, (first, second) = projects
+    root, (first, second, _) = projects
     shutil.copytree(root / "meter", tmp_path / "meter")
     query = {"repository": "meter", "query": "return scale_reading(x);"}
     nothing = True, f"[meter at {second}. No line matches.]"
@@ -178,7 +179,7 @@ def test_a_trace_needs_a_repository(projects):
 
 
 def test_trace_uses_the_commit_checked_out_now(projects, tmp_path):
-    root, (first, second) = projects
+    root, (first, second, _) = projects
     shutil.copytree(root / "meter", tmp_path / "meter")
     query = {"repository": "meter", "function": "meter_report@src/meter.c"}
     Draft7Validator.check_schema(source_http.TRACE_INPUT)
@@ -242,7 +243,7 @@ def test_several_clients_over_http(projects, tmp_path):
     from mcp import ClientSession
     from mcp.client.streamable_http import streamablehttp_client
 
-    root, (_, commit) = projects
+    root, (_, commit, _) = projects
     token = tmp_path / "token"
     token.write_text("t" * 43)
     with socket.socket() as probe:
@@ -253,7 +254,10 @@ def test_several_clients_over_http(projects, tmp_path):
                                stderr=subprocess.PIPE, text=True)
     query = {"repository": "meter", "query": "meter_report"}
 
-    async def client():
+    async def found(session, arguments):
+        return lines(await session.call_tool("search_source", arguments))
+
+    async def client(whole=False):
         async with streamablehttp_client(f"http://127.0.0.1:{port}/mcp", headers={
                 "Authorization": f"Bearer {'t' * 43}"}) as (rx, tx, _), ClientSession(rx, tx) as session:
             await session.initialize()
@@ -263,12 +267,14 @@ def test_several_clients_over_http(projects, tmp_path):
             assert [row["repository"] for row in listed.structuredContent["repositories"]] == ["meter", "old"]
             traced = await session.call_tool("trace_source", {"repository": "meter", "function": "meter_report@src/meter.c"})
             assert traced.structuredContent["status"] == "ok" and not traced.isError
+            if whole:
+                await every_tool.large(lambda **arguments: found(session, arguments), projects[1][2])
             bad = await session.call_tool("search_source", {"repository": "nope", "query": "x"})
             assert bad.isError and bad.content[0].text.startswith("REPOSITORY_UNAVAILABLE: ")
             return await asyncio.gather(*[session.call_tool("search_source", query) for _ in range(4)])
 
     async def main():
-        return await asyncio.wait_for(asyncio.gather(*[client() for _ in range(3)]), 40)
+        return await asyncio.wait_for(asyncio.gather(client(True), client(), client()), 40)
 
     try:
         end = time.monotonic() + 20
@@ -326,7 +332,7 @@ def test_an_answer_that_is_cut_off_does_not_block_the_next_trace(tracer, monkeyp
 
 
 def test_a_late_answer_is_never_about_an_older_commit(projects, tmp_path, monkeypatch):
-    root, (first, second) = projects
+    root, (first, second, _) = projects
     shutil.copytree(root / "meter", tmp_path / "meter")
     sample.git(tmp_path / "meter", "checkout", "-q", first)
     tracer = source_http.Tracer(tmp_path)

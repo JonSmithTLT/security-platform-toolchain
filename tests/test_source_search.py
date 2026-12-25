@@ -1,7 +1,6 @@
 """Offline source lookup against small local histories. No graph or server needed."""
 
 import hashlib
-import io
 import itertools
 import json
 import os
@@ -166,7 +165,7 @@ def test_same_size_damaged_blob_cannot_give_a_false_miss(meter):
 
 
 def test_bad_requests_never_launch_git(monkeypatch):
-    monkeypatch.setattr(source_git, "blobs", lambda *args: pytest.fail("should reject before reading"))
+    monkeypatch.setattr(source_git, "listing", lambda *args: pytest.fail("should reject before reading"))
     monkeypatch.setattr(source_git, "grep", lambda *args, **kw: pytest.fail("should reject before reading"))
     for key, values in {
         "commit": ("HEAD", "a" * 7, "A" * 40, "--help", None),
@@ -186,30 +185,126 @@ def test_bad_requests_never_launch_git(monkeypatch):
             error(source_search.search_source(**request), "INVALID_CURSOR" if key == "cursor" else "INVALID_REQUEST")
 
 
+def limit(monkeypatch, **changes):
+    monkeypatch.setattr(source_search, "LIMITS", source_search.LIMITS._replace(**changes))
+
+
 def test_budgets_never_publish_a_partial_page(meter, monkeypatch):
     root, first, _ = meter
-    for module, names in [(source_git, ["MAX_TREE", "MAX_BLOB", "MAX_BYTES", "MAX_ENTRIES"]),
-                          (source_search, ["MAX_RESPONSE", "MAX_MATCHES", "MAX_LINE"])]:
-        for name in names:
-            with monkeypatch.context() as limits:
-                limits.setattr(module, name, 1)
-                error(lookup(root, first, limit=1), "SEARCH_LIMIT")
-                error(lookup(root, first, limit=1, mode="regex", query=["meter_report", "x"]), "SEARCH_LIMIT")
-    # Git's output for each query has its own byte budget.
-    blob = sample.git(root, "rev-parse", f"{first}:src/meter.c")
-    with pytest.raises(source_git.SourceError, match="SEARCH_LIMIT"):
-        source_git.grep(root, first, [blob], ["meter"], time.monotonic() + 15, maximum=1)
-    # Lines count once however many queries match them. The cap applies to the merged lines.
+    for change in (dict(entries=1), dict(tree=1), dict(bytes=1)):
+        with monkeypatch.context() as limits:
+            limit(limits, **change)
+            error(lookup(root, first, limit=1), "SEARCH_LIMIT")
+            error(lookup(root, first, limit=1, mode="regex", query=["meter_report", "x"]), "SEARCH_LIMIT")
+    with monkeypatch.context() as limits:
+        limits.setattr(source_search, "MAX_RESPONSE", 1)
+        error(lookup(root, first, limit=1), "SEARCH_LIMIT")
+    # Lines count once however many queries match them.
     several = ["meter_report", "return scale", "int x"]
     for mode in source_search.MODES:
-        with monkeypatch.context() as limits:
-            limits.setattr(source_search, "MAX_MATCHES", 5)
-            assert lookup(root, first, query=several, mode=mode)["result"]["page"]["total"] == 5
-            limits.setattr(source_search, "MAX_MATCHES", 4)
-            error(lookup(root, first, query=several, mode=mode), "SEARCH_LIMIT")
+        assert lookup(root, first, query=several, mode=mode)["result"]["page"]["total"] == 5
     monkeypatch.setattr(source_git, "SECONDS", 0)
     error(lookup(root, first), "SEARCH_TIMEOUT")
     error(lookup(root, first, mode="regex"), "SEARCH_TIMEOUT")
+
+
+@pytest.fixture
+def wide(tmp_path):
+    """Many files in several folders, with lines and files that a small reader would refuse."""
+    root, expected = tmp_path / "wide", []
+    for number in range(60):
+        path = root / f"{'abc'[number // 20]}/{number:02}.txt"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        lines = [f"line {line} {'needle' if line % (number + 2) == 0 else 'hay'}" for line in range(40)]
+        path.write_text("\n".join(lines) + "\n" * (number % 2))
+        expected += [(f"{path.parent.name}/{path.name}", line + 1, None) for line in range(0, 40, number + 2)]
+    sample.git(root, "init", "-q")
+    sample.git(root, "add", "--all")
+    sample.git(root, "commit", "-qm", "wide")
+    return root, sample.git(root, "rev-parse", "HEAD"), expected
+
+
+@pytest.mark.parametrize("mode", source_search.MODES)
+def test_parts_and_pages_give_every_line_once_and_in_order(wide, monkeypatch, mode):
+    root, commit, expected = wide
+    for files, size in ((1000, 1 << 20), (7, 1 << 20), (1, 1), (1000, 1500)):
+        monkeypatch.setattr(source_search, "PART_FILES", files)
+        monkeypatch.setattr(source_search, "PART", size)
+        found, cursor = [], None
+        while True:
+            reply = lookup(root, commit, query="needle", mode=mode, limit=20, cursor=cursor)
+            found += rows(reply)
+            assert reply["result"]["page"]["total"] == len(expected) and reply["result"]["coverage"]["complete"]
+            cursor = reply["result"]["page"]["next_cursor"]
+            if cursor is None:
+                break
+        assert found == expected
+
+
+@pytest.mark.parametrize("mode", source_search.MODES)
+def test_a_search_that_runs_out_of_time_gives_what_it_has_and_names_the_rest(wide, monkeypatch, mode):
+    root, commit, expected = wide
+    monkeypatch.setattr(source_search, "PART_FILES", 10)
+    real = source_git.read
+
+    def slow(part, deadline):
+        # The part from b/30 on has no time left. Later ones may be done already, and must not count.
+        source_git.check(part[0][1] != "b/30.txt", "SEARCH_TIMEOUT")
+        return real(part, deadline)
+
+    monkeypatch.setattr(source_git, "read", slow)
+    reply = lookup(root, commit, query="needle", mode=mode, limit=20)
+    reached = [row for row in expected if row[0] < "b/30"]
+    coverage = reply["result"]["coverage"]
+    assert rows(reply) == expected[:20] and reply["result"]["page"]["total"] == len(reached)
+    assert coverage["complete"] is False and coverage["skipped"]["not_reached"] == 30 and coverage["searched"] == 30
+    assert coverage["not_reached"] == {"files": 30, "start": "b/30.txt"}
+    assert coverage["bytes"] == sum((root / name).stat().st_size for name in sorted({f"{'abc'[n // 20]}/{n:02}.txt" for n in range(30)}))
+    fine, text = source_search.plain_search(root, commit, "needle", repository="wide", mode=mode)
+    assert fine and ("NOT COMPLETE: the time ran out. 30 of 60 files were not searched. To go on, send the same "
+                     "search with start b/30.txt and no offset. In the files searched so far:") in text
+    # A miss must not read like a complete one either.
+    assert lookup(root, commit, query="absent", mode=mode)["status"] == "unknown"
+    assert "NOT COMPLETE" in source_search.plain_search(root, commit, "absent", repository="wide", mode=mode)[1]
+    # A page that a call with more time gave is out of reach, which is no fault of the cursor.
+    offset = 20 * (len(reached) // 20 + 1)
+    request = source_search._request(root, "spt-meter", commit, "needle", None, 20, mode)
+    late = lookup(root, commit, query="needle", mode=mode, limit=20, cursor=source_search._cursor(request, 20, offset))
+    error(late, "SEARCH_TIMEOUT")
+    # Going on from there gives exactly the rest.
+    monkeypatch.setattr(source_git, "read", real)
+    rest = lookup(root, commit, query="needle", mode=mode, limit=20, start="b/30.txt")
+    assert rows(rest) == [row for row in expected if row[0] >= "b/30"][:20]
+    assert rest["result"]["page"]["total"] == len(expected) - len(reached) and rest["result"]["start"] == "b/30.txt"
+    coverage = rest["result"]["coverage"]
+    assert coverage["skipped"]["before_start"] == coverage["searched"] == 30 and coverage["complete"] is False
+    assert coverage["bytes"] == sum(path.stat().st_size for path in root.glob("[abc]/*.txt") if path.stem >= "30")
+    assert "Only from b/30.txt on." in source_search.plain_search(root, commit, "x", repository="wide", start="b/30.txt")[1]
+    error(lookup(root, commit, query="needle", mode=mode, start="b/99.txt"), "PATH_NOT_FOUND")
+    error(lookup(root, commit, query="needle", mode=mode, start="../b"), "INVALID_REQUEST")
+    monkeypatch.setattr(source_git, "read", lambda part, deadline: source_git.check(False, "SEARCH_TIMEOUT"))
+    error(lookup(root, commit, query="needle", mode=mode), "SEARCH_TIMEOUT")
+    monkeypatch.setattr(source_git, "read", lambda part, deadline: source_git.check(False))
+    error(lookup(root, commit, query="needle", mode=mode), "SOURCE_READ_FAILED")
+
+
+@pytest.mark.parametrize("mode", source_search.MODES)
+def test_large_files_and_long_lines_are_searched_or_named(wide, monkeypatch, mode):
+    root, _, _ = wide
+    (root / "big.txt").write_bytes(b"pin\n" + b"x" * (source_git.MAX_BLOB + 1) + b"\npin " + "β".encode() * 2000 + b"\r\n")
+    sample.git(root, "add", "--all")
+    sample.git(root, "commit", "-qm", "large")
+    commit = sample.git(root, "rev-parse", "HEAD")
+    reply = lookup(root, commit, query="pin", mode=mode)
+    one, two = reply["result"]["records"]
+    assert (one["line"], one["text"], two["line"]) == (1, "pin", 3) and "cut" not in one
+    # A cut line says so, and never ends in half a character.
+    assert two["cut"] is True and two["bytes"] == 4004 and two["text"] == "pin " + "β" * 510
+    limit(monkeypatch, blob=source_git.MAX_BLOB)
+    reply = lookup(root, commit, query="needle", mode=mode)
+    assert reply["result"]["coverage"]["too_large"] == ["big.txt"] and reply["result"]["coverage"]["complete"] is False
+    assert reply["result"]["page"]["total"] > 0 and reply["result"]["coverage"]["skipped"]["too_large"] == 1
+    assert "1 over 32 MiB" in source_search.plain_search(root, commit, "needle", repository="wide", mode=mode)[1]
 
 
 def test_transferred_cli_matches_python_and_rejects_invalid_selection(meter, tmp_path):
@@ -421,28 +516,90 @@ def test_regex_reads_sha256_history(tmp_path):
 
 def test_git_answer_that_disagrees_with_the_verified_blob_fails_closed(meter, monkeypatch):
     root, first, _ = meter
-    real = source_git.grep
+    blob = "a" * 40
 
-    def shifted(*args, **kw):
-        return [{(path, line + 1): text for (path, line), text in hits.items()} for hits in real(*args, **kw)]
+    def read(output, raw=b"one\nx\n\nlast"):
+        hits = source_git.Hits({blob: raw})
+        # In blocks of every size, as a pipe gives them.
+        for size in (1, 3, 7, 1000):
+            hits = source_git.Hits({blob: raw})
+            for start in range(0, len(output), size):
+                hits.feed(output[start:start + size])
+            hits.close()
+        return {name: list(lines) for name, lines in hits.close().items()}
 
-    monkeypatch.setattr(source_git, "grep", shifted)
+    def line(number, text, name=blob):
+        return b"%s\0%d\0%s\n" % (name.encode(), number, text)
+
+    assert read(b"") == {} and read(line(2, b"x") + line(3, b"") + line(4, b"last")) == {blob: [2, 3, 4]}
+    # An empty match after the final newline is not a line of the file.
+    assert read(line(1, b"x") + line(2, b""), b"x\n") == {blob: [1]} and read(line(1, b""), b"") == {blob: []}
+    for output in (line(1, b"x"), line(3, b"x"), line(5, b""), line(99, b"x"), line(0, b"one"), line(2, b"x") * 2,
+                   line(2, b"x") + line(1, b"one"), line(2, b"x", "b" * 40), line(2, b"x")[:-1], b"\0" + line(2, b"x"),
+                   blob.encode() + b"\x002x\n", blob.encode() + b"\0\0x\n", blob.encode() + b":f\x002\0x\n"):
+        with pytest.raises(source_git.SourceError, match="SOURCE_READ_FAILED"):
+            read(output)
+    real = source_git.Hits.feed
+    monkeypatch.setattr(source_git.Hits, "feed", lambda self, block: real(self, block.replace(b"int", b"INT")))
     error(lookup(root, first, mode="regex"), "SOURCE_READ_FAILED")
-    blob = sample.git(root, "rev-parse", f"{first}:src/meter.c")
-    monkeypatch.setattr(source_git, "grep", lambda *args, **kw: [{(blob, 99): b"x"}])
-    error(lookup(root, first, mode="regex"), "SOURCE_READ_FAILED")
-    # Two queries must agree on the text of a line.
-    monkeypatch.setattr(source_git, "grep", lambda *args, **kw: [{(blob, 10): b"x"}, {(blob, 10): b"y"}])
-    error(lookup(root, first, query=["a", "b"], mode="regex"), "SOURCE_READ_FAILED")
-    names = {"a" * 40}
-    assert source_git._hits(b"", names, {}) == {}
-    for output in (b"b" * 40 + b"\x001\x00x\n", b"a" * 40 + b"\x00\x00x\n", b"\x001\x00x\n",
-                   b"a" * 40 + b"\x000\x00x\n", b"a" * 40 + b"\x001\x00x", b"a" * 40 + b"\x001x\n",
-                   b"a" * 40 + b":f\x001\x00x\n"):
+
+
+def one_file(tmp_path, *texts):
+    sample.git(tmp_path, "init", "-q")
+    for number, text in enumerate(texts):
+        (tmp_path / f"{number}.txt").write_bytes(text)
+    sample.git(tmp_path, "add", "--all")
+    sample.git(tmp_path, "commit", "-qm", "files")
+    return sample.git(tmp_path, "rev-parse", "HEAD")
+
+
+@pytest.mark.parametrize("options", [dict(query="a", word=True), dict(query="a"), dict(query="a", ignore_case=True), dict(query="^", mode="regex")])
+def test_the_time_of_a_call_also_counts_inside_one_part(tmp_path, monkeypatch, options):
+    # Millions of lines that match, or that only seem to. The next part is quick, but it must not hide the first one.
+    commit = one_file(tmp_path, b"aa\n" * 3_000_000, b"a\n")
+    monkeypatch.setattr(source_git, "SECONDS", 1)
+    begin = time.monotonic()
+    error(lookup(tmp_path, commit, **options), "SEARCH_TIMEOUT")
+    assert time.monotonic() - begin < 4
+
+
+def test_far_lines_are_found_and_counted_right():
+    rng = random.Random(3)
+    raw = b"".join(b"x" * rng.choice((0, 0, 1, 50, 70_000 if rng.random() < 0.01 else 3)) + b"\n" for _ in range(20_000)) + b"end"
+    starts = [0, *(at + 1 for at, byte in enumerate(raw) if byte == 10)]
+    for _ in range(300):
+        first = rng.randrange(len(starts))
+        last = rng.randrange(first, len(starts))
+        assert source_git.next_line(raw, starts[first], last - first) == starts[last]
+    for count in (1, 300, 70_000):
         with pytest.raises(source_git.SourceError):
-            source_git._hits(output, names, {})
-    assert source_git._hits(b"a" * 40 + b"\x0012\x00x\x00y\n" + b"a" * 40 + b"\x003\x00\n", names, {}) == {
-        ("a" * 40, 12): b"x\x00y", ("a" * 40, 3): b""}
+            source_git.next_line(raw, starts[-1], count)
+
+
+def test_git_ends_with_a_call_that_ran_out_of_time(tmp_path, monkeypatch):
+    fake = tmp_path / "git"
+    fake.write_text(f"#!/bin/sh\necho $$ > {tmp_path}/pid\nexec sleep 60\n")
+    fake.chmod(0o755)
+    with pytest.raises(source_git.SourceError, match="SEARCH_TIMEOUT"):
+        source_git._run(tmp_path, dict(PATH=f"{tmp_path}:{os.defpath}"), ["grep"], 1, time.monotonic() + 2, limits=source_git._limits())
+    pid = int((tmp_path / "pid").read_text())
+    for _ in range(100):
+        status = Path(f"/proc/{pid}/stat")
+        if not status.exists() or status.read_text().split()[2] == "Z":
+            return
+        time.sleep(0.05)
+    pytest.fail("Git still runs")
+
+
+def test_a_pattern_on_every_line_keeps_only_their_numbers(tmp_path):
+    commit = one_file(tmp_path, b"\n" * 500_000)
+    script = ("import sys\nfrom commands import source_search, source_git\n"
+              "reply = source_search.search_source(sys.argv[1], sys.argv[2], '^$', repository='ab', mode='regex')\n"
+              "import re\nprint(reply['result']['page']['total'], re.search(r'VmHWM:\\s*(\\d+)', open('/proc/self/status').read())[1])")
+    result = subprocess.run([sys.executable, "-B", "-S", "-c", script, str(tmp_path), commit], check=True, capture_output=True,
+                            cwd=Path(source_search.__file__).resolve().parents[1], env=dict(PATH=os.defpath), timeout=60)
+    total, peak = map(int, result.stdout.split())
+    assert total == 500_000 and peak < 60 * 1024
 
 
 def spy_on_grep(monkeypatch):
@@ -505,7 +662,7 @@ def test_pattern_errors_come_before_any_file_is_read(meter, monkeypatch):
     root, first, _ = meter
     error(lookup(root, first, query="(", mode="regex", path="missing.c"), "INVALID_PATTERN")
     error(lookup(root, first, query="(a)\\1", mode="regex", path="missing.c"), "PATTERN_TOO_COMPLEX")
-    monkeypatch.setattr(source_git, "MAX_ENTRIES", 1)
+    limit(monkeypatch, entries=1)
     error(lookup(root, first, query=["meter", "("], mode="regex"), "INVALID_PATTERN")
     error(lookup(root, first, query="meter", mode="regex"), "SEARCH_LIMIT")
 
@@ -527,11 +684,13 @@ def test_memory_failures_never_look_like_a_bad_pattern_or_a_miss(meter, monkeypa
     outcome = {}
 
     def fake(directory, env, args, maximum, deadline, **kw):
+        changed = args[0] == "grep" and outcome.get("step") in args
+        if changed:
+            kw["sink"] = lambda block: None
         status, data, peak = real(directory, env, args, maximum, deadline, **kw)
-        if args[0] == "grep" and outcome.get("step") in args:
+        if changed:
             status, message, peak = outcome["status"], outcome["message"], outcome["peak"]
             kw["errors"].write(message)
-            data = io.BytesIO()
         return status, data, peak
 
     monkeypatch.setattr(source_git, "_run", fake)
@@ -544,7 +703,6 @@ def test_memory_failures_never_look_like_a_bad_pattern_or_a_miss(meter, monkeypa
         (128, b"fatal: -e option, 'a{1,30000}': Memory exhausted\n", small, "PATTERN_TOO_COMPLEX"),
         (128, b"fatal: -e option, 'x': Regular expression too big\n", small, "PATTERN_TOO_COMPLEX"),
         (128, b"fatal: Out of memory, malloc failed (tried to allocate 9 bytes)\n", small, "PATTERN_TOO_COMPLEX"),
-        (125, b"", small, "SOURCE_READ_FAILED"),
     ]
     blob = sample.git(root, "rev-parse", f"{first}:src/meter.c")
     for step, compiling in ((source_git.EMPTY_TREE[40], True), (blob, False)):
@@ -585,9 +743,12 @@ def test_matcher_out_of_memory_is_never_a_silent_miss(tmp_path):
     # process large, so the reader must measure its own peak correctly.
     ballast = b"x" * (128 * 1024 * 1024)
     error(search("(a|b)*a(a|b){20}$"), "PATTERN_TOO_COMPLEX")
-    # A simple pattern stays well under the same cap. Git finds the line, and
-    # the line is too long to publish.
-    error(search("a{21}$"), "SEARCH_LIMIT")
+    # A server that was large once must not take its own peak for Git's, nor miss Git's behind it.
+    script = script.replace("print(", "big = b'x' * (200 << 20)\ndel big\nprint(")
+    error(search("(a|b)*a(a|b){20}$"), "PATTERN_TOO_COMPLEX")
+    # A simple pattern stays well under the same cap.
+    row, = search("a{21}$")["result"]["records"]
+    assert row["cut"] is True and row["bytes"] == len(line) and row["text"] == line[:source_search.MAX_LINE]
     assert search("c")["status"] == "empty" and len(ballast)
 
 
@@ -755,23 +916,23 @@ def test_a_git_file_cannot_borrow_a_repository_that_does_not_name_the_checkout(p
 def test_limits_cover_the_project_and_its_submodules_together(project, monkeypatch):
     app, pins = project
     entries = lookup(app, pins["app"], query="needle")["result"]["coverage"]
-    for name, total in (("MAX_ENTRIES", entries["entries"]), ("MAX_BYTES", entries["bytes"])):
+    for name, total in (("entries", entries["entries"]), ("bytes", entries["bytes"])):
         with monkeypatch.context() as limits:
-            limits.setattr(source_git, name, total)
+            limit(limits, **{name: total})
             assert lookup(app, pins["app"], query="needle")["status"] == "ok"
             # A submodule that does not fit is named and skipped. The others are searched.
-            limits.setattr(source_git, name, total - 1)
+            limit(limits, **{name: total - 1})
             reply = lookup(app, pins["app"], query="needle")
             assert rows(reply) == ALL[1:] or rows(reply) == ALL[2:]
             coverage = reply["result"]["coverage"]
             assert coverage["complete"] is False and coverage["submodules"][-1]["reason"] == "limit"
             assert coverage["entries"] == coverage["searched"] + coverage["skipped"]["gitlink"]
-            limits.setattr(source_git, name, 1)
+            limit(limits, **{name: 1})
             error(lookup(app, pins["app"], query="needle"), "SEARCH_LIMIT")
             error(lookup(app, pins["app"], query="needle", path="lib/common"), "SEARCH_LIMIT")
 
 
-def test_a_large_submodule_does_not_stop_a_search_of_the_project(project):
+def test_a_large_file_in_a_submodule_does_not_stop_a_search_of_the_project(project, monkeypatch):
     app, pins = project
     common = app / "lib/common"
     (common / "aaa.bin").write_bytes(b"x" * (source_git.MAX_BLOB + 1))
@@ -779,12 +940,29 @@ def test_a_large_submodule_does_not_stop_a_search_of_the_project(project):
     sample.git(common, "commit", "-qm", "large")
     sample.git(app, "commit", "-qam", "pin the large file")
     commit = sample.git(app, "rev-parse", "HEAD")
+    limit(monkeypatch, blob=source_git.MAX_BLOB)
     for mode in source_search.MODES:
         reply = lookup(app, commit, query="needle", mode=mode)
-        assert rows(reply) == ALL[2:]
-        assert reply["result"]["coverage"]["submodules"] == [
-            dict(path="lib/common", commit=sample.git(common, "rev-parse", "HEAD"), searched=False, reason="limit")]
+        assert rows(reply) == ALL
+        assert reply["result"]["coverage"]["too_large"] == ["lib/common/aaa.bin"]
         assert rows(lookup(app, commit, query="needle", path="lib/common/src", mode=mode)) == ALL[1:2]
+
+
+def test_a_submodule_that_is_left_out_leaves_no_large_files_behind(project, monkeypatch):
+    app, _ = project
+    common = app / "lib/common"
+    (common / "aaa.bin").write_bytes(b"x" * 5000)
+    (common / "link").symlink_to("aaa.bin")
+    place = common / ("d" * 200) / ("e" * 200) / ("f" * 200) / ("g" * 200) / ("h" * 200)
+    place.mkdir(parents=True)
+    (place / ("i" * 100)).write_text("x")
+    sample.git(common, "add", "--all")
+    sample.git(common, "commit", "-qm", "a large file and a very long path")
+    sample.git(app, "commit", "-qam", "pin it")
+    limit(monkeypatch, blob=4000)
+    reply = lookup(app, sample.git(app, "rev-parse", "HEAD"), query="needle")
+    assert rows(reply) == ALL[2:] and reply["result"]["coverage"]["submodules"][-1]["reason"] == "limit"
+    assert "too_large" not in reply["result"]["coverage"]
 
 
 def test_skipped_submodules_never_take_the_count_over_its_limit(project, monkeypatch):
@@ -792,9 +970,9 @@ def test_skipped_submodules_never_take_the_count_over_its_limit(project, monkeyp
     sample.git(app, *allow("submodule", "add", "-q", str(app.parent / "base"), "zzz"))
     sample.git(app, "commit", "-qm", "one more")
     commit = sample.git(app, "rev-parse", "HEAD")
-    for limit in range(1, 12):
-        monkeypatch.setattr(source_git, "MAX_ENTRIES", limit)
+    for most in range(1, 12):
+        limit(monkeypatch, entries=most)
         reply = lookup(app, commit, query="needle")
         if reply["error"] is None:
-            assert reply["result"]["coverage"]["entries"] <= limit
+            assert reply["result"]["coverage"]["entries"] <= most
     assert reply["result"]["coverage"]["complete"]
