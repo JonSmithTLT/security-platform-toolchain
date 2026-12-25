@@ -467,7 +467,8 @@ def _versions(world, *, first="meter-1", second="meter-2"):
         body = "".join(f'    log_event("{value}");\n' for value in TEXTS[:None if new else -6])
         return ("/* License. */\n" * (3 if new else 1) + "static void check_all(int level)\n{\n" + body + "    note_level(level);\n}\n"
                 "void start_station(int level)\n{\n    log_event(\"starting the station at level %d\");\n    check_all(level);\n}\n"
-                "void other_place(int level)\n{\n    check_all(level);\n}\n")
+                "void other_place(int level)\n{\n    check_all(level);\n}\n"
+                "int scaled(int level)\n{\n    return level * 7919;\n}\n")
 
     commit(world.projects / first, {"src/station.c": source(False), "NOTES.md": "See `check_all`.\n"})
     commit(world.projects / second, {"src/station.c": source(True)})
@@ -480,6 +481,8 @@ def _versions(world, *, first="meter-1", second="meter-2"):
                  callees=[dict(call, name="FUN_00109000", target="00109000")]),
         # A number that a file of quite another project has too.
         function("FUN_00109200", "00109200", constants=[{"hex": "0x1093", "signed": 4243, "count": 1}]),
+        # And one that is in both versions.
+        function("FUN_00109300", "00109300", constants=[{"hex": "0x1eef", "signed": 7919, "count": 1}]),
         *(text(row["value"], row["address"]) for row in rows),
     ], name="built", sha="e" * 64)
     world.look()
@@ -502,6 +505,12 @@ def test_of_two_versions_the_one_that_fits_the_program_explains_the_link(world, 
     for place, certainty in ((new, "likely"), (names.get("first", "meter-1"), "possible")):
         source = world.open("check_all", collection=place, kind="source_function")
         assert [row["certainty"] for row in source["links"] if row["kind"] == "function"] == [certainty]
+
+
+def test_weak_links_start_with_the_version_that_fits_the_program(world):
+    _versions(world, first="a-old", second="z-new")
+    rows = [row for row in world.open("FUN_00109300", kind="function")["links"] if row["kind"] == "source_function"]
+    assert [(row["collection"], row["certainty"]) for row in rows] == [("z-new", "possible"), ("a-old", "possible")]
 
 
 def test_a_number_alone_is_no_link_to_a_project_that_the_program_is_not_from(world):

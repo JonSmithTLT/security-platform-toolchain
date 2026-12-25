@@ -548,6 +548,19 @@ def test_a_path_starts_at_the_main_of_the_right_program(tmp_path):
     assert {chain[0][1] for chain in chains("read_one")} == {"client/client.c", "src/server.c"}
 
 
+def test_a_path_starts_at_main_and_not_at_what_calls_it(tmp_path):
+    where = project(tmp_path / "app", {"app.c": (
+        "static int run(void) { return 1; }\nint main(void) { return run(); }\n"
+        "#ifdef WIN32\nint WinMain(void) { return main(); }\n#endif\n")})
+
+    def chains(name):
+        path, = result(where, function=name)["paths"]
+        return [[hop["function"] for hop in chain] for chain in path["chains"]]
+
+    assert chains("run") == [["main", "run"]]
+    assert chains("main") == [["WinMain", "main"]]
+
+
 @pytest.mark.parametrize("text", [
     "#define A(x) x x\nvoid f(void) { g = " + "A(" * 40 + "1" + ")" * 40 + "; }\n",
     "#define B0 g\n" + "".join(f"#define B{n} B{n - 1} B{n - 1}\n" for n in range(1, 60)) + "void f(void) { B59; }\n",

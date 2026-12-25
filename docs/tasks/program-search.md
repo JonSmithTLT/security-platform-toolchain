@@ -106,13 +106,12 @@ Links are worked out when you ask, so they always fit what the index holds now.
 They do not prove that a program was built from the commit in the index. If
 the two differ in age, names still match while lines and strings can differ.
 
-How well this works, measured on Redis (450,000 lines) without debug symbols:
-its program has 1,350 functions without a name. 275 of them got a likely source,
-and 263 of those were right. Another 249 have the right function among up to
-three possible ones. The other functions in that program kept their names, which
-helps. In a program without any names only functions with unusual strings or
-numbers get a likely source, about one in eleven on Redis, and 90 of 93 in a
-sample were right.
+How well this works, measured on Redis 7.2.4 without debug symbols: built so that
+it keeps the names of its public functions, 506 functions have no name. 115 of them
+got a likely source, and 98 of those were right. Another 100 have the right function among
+up to three possible ones. In a program without any names, only functions with unusual
+strings or numbers, or next to such a function, get a likely source: 200 of 1,571 on Redis,
+and 181 of those were right. So read a likely source before you rely on it.
 A wrong one is often a function that the compiler built into this one, or one next to it.
 
 ## Use it from a dashboard

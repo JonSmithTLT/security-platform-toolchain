@@ -592,7 +592,8 @@ class Links:
         # A function without a name reaches the documents through its source, and they reach it the same way.
         # The best source goes first, because that is the one that a document is explained through.
         middle = [other for other, match in found.items() if match[0] != "possible" and self.record(other)[2]["kind"] == "source_function"]
-        close = {other: self._close(self.record(number)[0], self.record(other)[0]) or 0 for other in middle} if kind == "function" else {}
+        close = {other: self._close(self.record(number)[0], self.record(other)[0]) or 0 for other in found
+                 if self.record(other)[2]["kind"] == "source_function"} if kind == "function" else {}
         middle.sort(key=lambda other: (CERTAINTY.index(found[other][0]), -close.get(other, 0)))
         if kind == "function" and not named(self.record(number)[2]["name"]):
             for source in middle:
@@ -604,8 +605,10 @@ class Links:
                     if not named(self.record(other)[2]["name"]):
                         self._through(found, other, source, found[source], match)
         order = {"source_function": 0, "function": 0, "source_type": 1, "data_type": 1, "document": 2}
+        # Those of one repository come with the best first.
+        place = {other: at for at, other in enumerate(found)}
         rows = sorted(found.items(), key=lambda row: (
-            CERTAINTY.index(row[1][0]), order.get(self.record(row[0])[2]["kind"], 3), row[1][3] is not None, -close.get(row[0], 0), row[0]))
+            CERTAINTY.index(row[1][0]), order.get(self.record(row[0])[2]["kind"], 3), row[1][3] is not None, -close.get(row[0], 0), place[row[0]] if close else row[0]))
         return [self._shown(other, *match, number) for other, match in rows[:MAX_LINKS]]
 
     def _through(self, found, other, source, first, second):

@@ -1236,6 +1236,9 @@ class Index:
                 cut = True
                 break
             names = {hop[0] for hop in chain}
+            if top[0] == "main" and len(chain) > 1:
+                chains.append(chain)        # what calls main(), such as WinMain(), says nothing more
+                continue
             above = [(caller, call, pointer) for caller, call, pointer in self.edges(top)
                      if caller.name and (caller.name, caller.path) not in names]
             if above:
