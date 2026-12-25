@@ -138,6 +138,18 @@ def owner():
     return (0, 0) if "name=rootless" in options.stdout else (os.getuid(), os.getgid())
 
 
+def close(home):
+    """Take away what other users may do with the settings folder and the token. Return whether they could read the token."""
+    if os.name != "posix" or not home.is_dir():
+        return False
+    others = home.stat().st_mode & 0o011
+    names = [home / name for name in ("token", "headers.json") if (home / name).is_file()]
+    readable = bool(others) and any(path.stat().st_mode & 0o044 for path in names)
+    for path in (home, *names):
+        path.chmod(0o700 if path == home else 0o600)
+    return readable
+
+
 def configure(home, args):
     """Write the token and the settings. Everything that can be wrong is checked before anything is written."""
     folder = projects_folder(args.projects)
@@ -146,6 +158,9 @@ def configure(home, args):
     exports, documents = own_folder(args.exports, "exports"), own_folder(args.documents, "documents")
     compose = (HERE / "compose.yml").read_text(encoding="utf-8")
     home.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if close(home) and not args.new_token:
+        print("Other users of this machine could read SPT's token until now. The setup closed that. Somebody can still have a "
+              "copy, so run this again with --new-token, and then give the new one to your clients on Windows too.")
     # Docker would make a missing folder as root.
     (home / "index").mkdir(mode=0o700, exist_ok=True)
     path = home / "token"

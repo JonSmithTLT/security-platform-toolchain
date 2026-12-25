@@ -118,6 +118,20 @@ def test_the_ghidra_login_is_stored_once_and_asked_for_only_in_a_terminal(home, 
     assert setup.ghidra_storage(chosen) == "spt-ghidra-1234"
 
 
+def test_a_token_that_others_could_read_is_closed_but_still_works(home, capsys):
+    setup.configure(home, options(home))
+    token = (home / "token").read_text()
+    for folder, file, told in ((0o755, 0o644, True), (0o700, 0o644, False), (0o755, 0o600, False)):
+        home.chmod(folder)
+        (home / "token").chmod(file)
+        capsys.readouterr()
+        setup.configure(home, options(home))
+        assert ("--new-token" in capsys.readouterr().out) == told
+        assert stat.S_IMODE(home.stat().st_mode) == 0o700 and stat.S_IMODE((home / "token").stat().st_mode) == 0o600
+        # A client on Windows has a copy, so the setup never changes the token by itself.
+        assert (home / "token").read_text() == token
+
+
 def test_a_readable_password_is_not_forgotten_when_a_setup_stops(home, tmp_path):
     assert setup.old_login(home) is None
     setup.old_login(home, tmp_path / "old", 1234)
