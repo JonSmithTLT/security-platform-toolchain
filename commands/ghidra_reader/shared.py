@@ -47,7 +47,7 @@ STUCK_SECONDS = 600
 # work for hours on what somebody waits for, but a search that never ends does not block the others for good.
 ABANDONED_SECONDS = 600
 ABANDONED = ("Nobody asked for this call for 10 minutes while another call waited, so the work was ended. "
-             "Open the program again, make the call again, and repeat it until its answer comes.")
+             "Make the call again, and repeat it until its answer comes.")
 # A call that takes longer than this gets an answer that says what it is doing. It goes on, and the same call sent
 # again waits for it. The setup lets Codex wait for 120 seconds. A client that gave up can do the same.
 ANSWER_SECONDS = 100
