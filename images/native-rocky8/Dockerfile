@@ -3,7 +3,7 @@
 # Without internet: docs/tasks/offline-image-maintenance.md.
 
 # The Rocky base. A copy in another registry has a digest of its own: pin that one.
-ARG ROCKY_IMAGE=docker.io/library/rockylinux:8.10@sha256:d4eb7e54a7d6ca9b6409975c94fea6f03b351f9da7806808601f548b2a881d5b
+ARG ROCKY_IMAGE=docker.io/library/rockylinux:8.10@sha256:bb506c7fb739275cb4af329f8ff21c558af43b4398bf1bb3d93ae417dac92732
 
 # The site's dnf repository files, given with --build-context site-repos=DIR. Empty by default: dnf then uses the
 # repository files of the base. They are mounted only while dnf runs, so they never become part of the image.

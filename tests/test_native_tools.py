@@ -590,8 +590,10 @@ def test_unit_sanitized_template_ships_in_the_image():
     assert native_tools.TEMPLATE_SANITIZERS.keys() <= native_tools.SUPPORTED_ROCKY8_TEMPLATES
 
 
+# The digest of the multi-platform index, which Dependabot also writes. One for a single platform would look
+# out of date to it for ever.
 ROCKY_BASE = ("docker.io/library/rockylinux:8.10@sha256:"
-              "d4eb7e54a7d6ca9b6409975c94fea6f03b351f9da7806808601f548b2a881d5b")
+              "bb506c7fb739275cb4af329f8ff21c558af43b4398bf1bb3d93ae417dac92732")
 SITE_OPTIONS = ("set -- --setopt=reposdir=/run/site-repos '--setopt=*.gpgcheck=1' \\\n"
                 "            --setopt=cachedir=/run/site-dnf/cache --setopt=logdir=/run/site-dnf/log;")
 
