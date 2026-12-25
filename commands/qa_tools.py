@@ -685,6 +685,8 @@ class Progress:
         elif "findings_done" in fields:
             counts = [(fields[name], words) for name, words in self.WORDS.items() if name in fields]
             self.line(elapsed, ", ".join(f"{count:,} {words[count != 1]}" for count, words in counts))
+        elif not fields.get("test_case_count") and "resumes_at" in fields:
+            self.line(elapsed, f"going to case {fields['resumes_at']:,}, where the campaign goes on. Now at {fields['passed_over']:,}")
         elif not fields.get("exec_count") and not fields.get("test_case_count"):
             self.line(elapsed, "starting, and trying the seeds" if "exec_count" in fields else "starting")
         elif "exec_count" in fields:

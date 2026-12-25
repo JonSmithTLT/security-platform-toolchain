@@ -164,6 +164,7 @@ A site or a script that watches a job reads `heartbeat.json` in the output folde
 | `problem_count`, `problems` | The different problems of a protocol campaign so far, and the last 10 of them: the `check` that failed, the `message` and the `field` that was changed, how many `times`, and whether it is `known` from an earlier job of the campaign. The last heartbeat has only the count |
 | `saving` | True in a protocol campaign once its fuzzer has ended and the job saves the results |
 | `findings_done`, `replay_reproduced`, `replay_flaky`, `replay_changed`, `replay_not_reproduced`, `replay_not_replayable`, `replay_not_run` | How far a `replay` of `qa-protocol` is, and how many findings had each result. `replay_not_run` are those that it did not try, for example because its time was up |
+| `passed_over`, `resumes_at` | Only at the start of a protocol campaign that goes on: how far it is on the way to its next case. This took 50 seconds after 3.4 million cases, and it counts towards `--timeout` |
 | `cores`, `workers` | How many processes `fuzz` has, and a list of them. Each has `name`, `job`, `state` (`starting`, `running` or `ended`) and, once known, its own `execs_per_second`, `crash_count`, `corpus_count`, `seconds_since_new_input` and `cpu_percent` (100 is one core) |
 | `cpu_percent`, `memory_bytes`, `memory_limit_bytes` | What `fuzz` uses: the part of the CPU cores that it may use, the memory of its container, and the limit of that if there is one |
 | `inputs_done`, `inputs_total`, `reproduced_count` | How far a `replay` of `qa-native` is |

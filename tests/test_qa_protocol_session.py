@@ -320,6 +320,45 @@ def test_session_child_stops_while_the_target_is_down(tmp_path, fake_boofuzz):
     assert summary["target_unreachable"] is True and summary["connect_retries"] == 3
 
 
+def test_a_resumed_session_says_how_far_it_is_on_the_way_to_its_case(tmp_path, monkeypatch):
+    monkeypatch.setattr(qa_protocol, "PROGRESS_INTERVAL_SECONDS", 0)
+    seen, ran = [], []
+
+    class Session:
+        total_mutant_index = 0
+
+        def _main_fuzz_loop(self, cases):
+            for case in cases:
+                if case >= 2500:
+                    ran.append(case)
+
+    def cases():
+        for number in range(1, 2503):
+            session.total_mutant_index = number
+            yield number
+
+    session = Session()
+    tracker = qa_protocol._CaseTracker(sys.stdout, tmp_path / "progress.json", 2500,
+                                       qa_protocol.qa_protocol_findings.FailureGroups("kv"))
+    tracker.session = session
+    monkeypatch.setattr(qa_protocol.qa_tools, "write_json_atomic", lambda _path, data: seen.append(data))
+    qa_protocol._say_the_way_to_the_first_case(session, tracker)
+    session._main_fuzz_loop(cases())
+    assert [(item["passed_over"], item["resumes_at"], item["last_case_index"]) for item in seen] == [
+        (1, 2500, 2499), (1001, 2500, 2499), (2001, 2500, 2499)]
+    assert ran == [2500, 2501, 2502]
+    # Once a case is open, this is over.
+    tracker.open_test_case("", "kv:[kv.key:1]", 2500)
+    tracker.write_progress(force=True)
+    assert "resumes_at" not in seen[-1] and tracker.passed_over() == 0
+
+
+def test_the_progress_line_names_the_way_to_the_first_case(capsys):
+    qa_protocol.qa_tools.Progress().show({"state": "running", "elapsed_seconds": 5.0, "test_case_count": 0,
+                                          "passed_over": 1200000, "resumes_at": 3402961})
+    assert capsys.readouterr().err == "  0:05  going to case 3,402,961, where the campaign goes on. Now at 1,200,000\n"
+
+
 def test_a_session_ends_when_its_target_does_not_come_back(tmp_path, fake_boofuzz, monkeypatch):
     monkeypatch.setattr(qa_protocol, "TARGET_WAIT_SECONDS", 0)
     monkeypatch.setattr(qa_protocol.os, "kill", lambda *_: pytest.fail("the retries did not end by themselves"))
@@ -492,6 +531,13 @@ if behavior == "unreachable":
 if behavior == "budget":
     def stop(_s, _f):
         summary(7, True)
+        sys.exit(0)
+    signal.signal(signal.SIGTERM, stop)
+if behavior in ("late", "no-answer"):
+    # On a resume, boofuzz was still on the way to the first case when the time was up.
+    def stop(_s, _f):
+        summary(0, True, failure_count=0, failing_case_ids=[], failing_cases=[], failure_groups=NO_FAILURES,
+                passed_over=2 if behavior == "late" else 0)
         sys.exit(0)
     signal.signal(signal.SIGTERM, stop)
 if behavior == "ignore":
@@ -1095,7 +1141,7 @@ def test_a_resume_of_an_exhausted_campaign_ends_as_completed(tmp_path, monkeypat
         assert saved["exhausted"] is True and saved["run_count"] == run and saved["last_case_index"] == 3
 
 
-def test_a_session_that_finds_no_case_left_on_a_resume_is_not_an_error(tmp_path, monkeypatch, fake_child):
+def test_a_session_that_finds_no_case_left_on_a_resume_is_not_an_error(tmp_path, monkeypatch, fake_child, capsys):
     # A window that ended on the campaign's last case leaves a state that does not say exhausted yet.
     state = tmp_path / "state"
     state.mkdir()
@@ -1103,7 +1149,9 @@ def test_a_session_that_finds_no_case_left_on_a_resume_is_not_an_error(tmp_path,
     rc, _report, camp, _beats = _run(tmp_path, monkeypatch, flags)
     assert rc == 0 and camp["exhausted"] is False
     fake_child.behavior = "empty-exhausted"
+    capsys.readouterr()
     rc, report, camp, beats = _run(tmp_path, monkeypatch, flags)
+    assert "\n- Resumed: at case 4, and no case was left\n" in capsys.readouterr().err
     assert rc == 0 and report["stop_reason"] == "completed" and len(fake_child.calls) == 2
     assert camp["test_case_count"] == 0 and camp["exhausted"] is True and camp["last_case_index"] == 3
     assert beats[-1]["state"] == "completed" and beats[-1]["exhausted"] is True
@@ -1111,6 +1159,25 @@ def test_a_session_that_finds_no_case_left_on_a_resume_is_not_an_error(tmp_path,
     # A fresh campaign with no case at all is still an error.
     rc, report, _camp, _beats = _run(tmp_path, monkeypatch, [])
     assert rc == 1 and report["error_code"] == "ZERO_TEST_CASES"
+
+
+def test_a_resume_whose_time_ends_before_its_first_case_says_what_to_do(tmp_path, monkeypatch, fake_child):
+    state = tmp_path / "state"
+    state.mkdir()
+    flags = ["--state-dir", str(state), "--resume"]
+    rc, _report, _camp, _beats = _run(tmp_path, monkeypatch, flags)
+    assert rc == 0
+    before = json.loads((state / "protocol-state.json").read_text(encoding="utf-8"))["last_case_index"]
+    fake_child.behavior = "late"
+    rc, report, _camp, _beats = _run(tmp_path, monkeypatch, [*flags, "--timeout", "1"])
+    assert rc == 1 and report["error_code"] == "ZERO_TEST_CASES"
+    assert report["message"] == ("Boofuzz executed zero test cases. It needed all 1s to get to case 4, where the campaign "
+                                 "goes on. Pass a longer --timeout, or none")
+    assert json.loads((state / "protocol-state.json").read_text(encoding="utf-8"))["last_case_index"] == before == 3
+    # The first case was reached, and the target took no connection. More time does not help then.
+    fake_child.behavior = "no-answer"
+    rc, report, _camp, _beats = _run(tmp_path, monkeypatch, [*flags, "--timeout", "1"])
+    assert rc == 1 and report["message"] == "Boofuzz executed zero test cases"
 
 
 def test_builtin_and_template_scripts_define_the_hook():
