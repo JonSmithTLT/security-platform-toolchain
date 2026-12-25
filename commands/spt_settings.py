@@ -18,7 +18,7 @@ FILE_NAME = "spt.toml"
 MAX_BYTES = 64 * 1024
 # One file serves all images, and each image reads only its own parts. So a program knows the names of the others too.
 SECTIONS = ("fuzz", "replay", "triage-log", "fixtures", "protocol", "protocol-target", "protocol-replay",
-            "analysis", "ghidra-export")
+            "native", "ghidra-export")
 NO_FILE = "none"  # as --settings none
 CHOICES_LINE, PARTS_LINE = "# One of: ", "# Parts of a second work too, such as 1.5"  # `spt settings` reads them in the example
 CORES_LINE = "# all, half or a number"

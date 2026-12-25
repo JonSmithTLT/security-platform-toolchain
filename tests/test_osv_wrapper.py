@@ -353,3 +353,17 @@ def test_image_pins_a_checked_release():
     assert re.search(r"^ARG OSV_SCANNER_SHA256=[0-9a-f]{64}$", dockerfile, re.M)
     assert "sha256sum --check --strict" in dockerfile and not re.search(r"\| *(ba)?sh\b", dockerfile)
     assert tuple(int(part) for part in version.split(".")) >= (2, 8, 0)
+
+
+def test_a_stop_while_the_report_is_written_leaves_no_clean_report(scan, tmp_path):
+    # The stand-in writes the real report and then stops the wrapper, once.
+    emit, first = tmp_path / "fake-bin/emit-job-report", tmp_path / "first"
+    emit.write_text(f"""#!/bin/bash
+"{tmp_path}/runtime/emit-job-report" "$@" || exit 1
+[[ -e "{first}" ]] || {{ touch "{first}"; kill -TERM $PPID; }}
+""", encoding="utf-8")
+    emit.chmod(0o700)
+    proc, job, _ = scan()
+    assert first.exists() and proc.returncode == 20
+    smoke.expect(job, status="error", reason="the wrapper was stopped")
+    assert not list((scan.out / "results").rglob("tool-result.json"))

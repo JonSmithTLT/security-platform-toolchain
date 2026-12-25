@@ -23,11 +23,11 @@ _spt_current_level() {
 
 # ── ANSI colour helpers ────────────────────────────────────────────────────
 if [[ -z "${NO_COLOR:-}" ]] && [[ -t 2 ]]; then
-    _C_RESET='\033[0m'
-    _C_GRAY='\033[0;90m'
-    _C_CYAN='\033[0;36m'
-    _C_YELLOW='\033[0;33m'
-    _C_RED='\033[0;31m'
+    _C_RESET=$'\033[0m'
+    _C_GRAY=$'\033[0;90m'
+    _C_CYAN=$'\033[0;36m'
+    _C_YELLOW=$'\033[0;33m'
+    _C_RED=$'\033[0;31m'
 else
     _C_RESET=''
     _C_GRAY=''
@@ -91,6 +91,43 @@ log_watch_stop() {
     kill "${_SPT_WATCH}" 2> /dev/null || true
     wait "${_SPT_WATCH}" 2> /dev/null || true
     _SPT_WATCH=""
+}
+
+# ── Ctrl+C and docker stop ────────────────────────────────────────────────
+# Bash waits for the tool that it runs before it acts on a signal, and tools treat Ctrl+C differently. So a scan went on
+# to its end and gave its normal exit code. With spt_stoppable "$@" as its first call, a script runs itself again in a
+# process group of its own. A signal ends all of that group, and then the EXIT trap of the script says what it must.
+# SPT_ENDED tells that trap why.
+SPT_ENDED="stopped unexpectedly"
+spt_stoppable() {
+    if [[ -n "${_SPT_CHILD:-}" ]]; then
+        unset _SPT_CHILD
+        trap 'trap "" HUP INT TERM; SPT_ENDED="was stopped"; log_error "Stopped before the end, with Ctrl+C or docker stop"; exit 143' HUP INT TERM
+        return 0
+    fi
+    local child="" code signaled=0
+    # Before the script starts: a signal in between would end only this shell.
+    trap 'signaled=1; _spt_end "${child}"' HUP INT TERM
+    _SPT_CHILD=1 setsid bash "$0" "$@" <&0 &
+    child=$!
+    if (( signaled )); then _spt_end "${child}"; fi
+    while :; do
+        signaled=0 code=0
+        wait "${child}" || code=$?
+        # A signal ends the wait too, but not the script.
+        (( signaled )) || exit "${code}"
+    done
+}
+
+# End a process group. A program that is just starting can miss the signal, so it comes again every second until the group
+# is gone. The script itself ignores it by then.
+_spt_end() {
+    [[ -n "$1" ]] || return 0
+    kill -TERM -- "-$1" 2> /dev/null || kill -TERM "$1" 2> /dev/null || true
+    (
+        trap - HUP INT TERM
+        while sleep 1 && kill -TERM -- "-$1"; do :; done
+    ) > /dev/null 2>&1 &
 }
 
 # Convenience: log and exit with error
