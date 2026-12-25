@@ -8,6 +8,7 @@ never guesses past code it cannot follow: it records the place as unread and goe
 import bisect
 import posixpath
 import re
+from array import array
 from typing import NamedTuple
 
 
@@ -108,11 +109,12 @@ class Meter:
 
 
 class Macro:
-    __slots__ = ("name", "params", "variadic", "body", "path", "line", "when")
+    __slots__ = ("name", "params", "variadic", "body", "path", "line", "when", "number")
 
     def __init__(self, name, params, variadic, body, path, line, when):
         self.name, self.params, self.variadic, self.body = name, params, variadic, body
         self.path, self.line, self.when = path, line, when
+        self.number = None      # its place among all definitions of the project
 
     def drops(self):
         """Whether this macro leaves out something that it gets."""
@@ -308,6 +310,58 @@ def when_text(when):
 # ---------------------------------------------------------------- lexing
 
 
+class Places:
+    """Where the tokens of a file are, in a few bytes for each."""
+
+    __slots__ = ("text", "lines", "starts", "ends")
+
+    def __init__(self, text):
+        self.text = text
+        self.lines, self.starts, self.ends = array("I"), array("I"), array("I")
+
+    def add(self, tokens):
+        first = len(self.lines)
+        self.lines.extend([token[1] for token in tokens])
+        self.starts.extend([token[2] for token in tokens])
+        self.ends.extend([token[3] for token in tokens])
+        return Tokens(self, first, len(self.lines))
+
+    def __getstate__(self):
+        return self.lines, self.starts, self.ends
+
+    def __setstate__(self, state):
+        self.lines, self.starts, self.ends = state
+
+
+class Tokens:
+    """A list of tokens that is made anew whenever somebody looks at it. As tuples they take ten times the memory."""
+
+    __slots__ = ("places", "first", "last")
+
+    def __init__(self, places, first, last):
+        self.places, self.first, self.last = places, first, last
+
+    def __len__(self):
+        return self.last - self.first
+
+    def __iter__(self):
+        return iter(self[:])
+
+    def __getitem__(self, index):
+        places, text = self.places, self.places.text
+        if type(index) is slice:
+            first, last, step = index.indices(len(self))
+            assert step == 1
+            here = slice(self.first + first, self.first + max(first, last))
+            return [(text[start:end], line, start, end, None)
+                    for line, start, end in zip(places.lines[here], places.starts[here], places.ends[here])]
+        at = (self.last if index < 0 else self.first) + index
+        if not self.first <= at < self.last:
+            raise IndexError(index)
+        start, end = places.starts[at], places.ends[at]
+        return text[start:end], places.lines[at], start, end, None
+
+
 class Source:
     """One file as segments of tokens, each under its #if condition."""
 
@@ -334,6 +388,16 @@ class Source:
             self.items, self.macros, self.includes = [], [], []
         self.starts = [item[3] for item in self.items]
         self.ends = None
+        self.places = Places(text)
+        self.items = [(kind, self.places.add(value) if kind == "text" else value, when, start)
+                      for kind, value, when, start in self.items]
+
+    def __getstate__(self):
+        """Everything but the text. Whoever gets this has it, and gives it to `attach`."""
+        return dict(self.__dict__, text=None)
+
+    def attach(self, text):
+        self.text = self.places.text = text
 
     def _lex(self):
         text, line, fresh, tokens, stack = self.text, 1, True, [], []
@@ -526,6 +590,16 @@ class Source:
                     elif depth == 0 and WORD.match(word):
                         last = word
 
+    def find(self, word):
+        """Every token that is this word: (tokens around it, its place in them, #if condition)."""
+        places, at = self.places, self.text.find(word)
+        while at >= 0 and word:
+            number = bisect.bisect_left(places.starts, at)
+            if number < len(places.starts) and places.starts[number] == at and places.ends[number] == at + len(word):
+                _, tokens, when, _ = self.items[bisect.bisect_right(self.starts, at) - 1]
+                yield tokens, number - tokens.first, when
+            at = self.text.find(word, at + 1)
+
     def when(self, offset):
         """The #if condition at a place in the file."""
         index = bisect.bisect_right(self.starts, offset) - 1
@@ -703,7 +777,7 @@ class Expander:
                     index += 1
                     continue
                 body = macro.body
-            self.used.setdefault(token[2], set()).add(id(macro))
+            self.used.setdefault(token[2], set()).add(macro.number)
             if self.level == 1:
                 self.cost = 0       # each use in the source has its own allowance
             place = (token[1], token[2], max(token[3], tokens[end - 1][3]), token[4] or word)
@@ -1014,7 +1088,7 @@ class Facts:
         self.lost = []          # (first line, last line) of each unread piece
         self.unexpanded = []
         self.named = set()      # (name, line) of everything declared
-        self.used = set()       # id() of every macro definition that was expanded
+        self.used = set()       # number of every macro definition that was expanded
         self.stuck = set()
         self.inlined = set()
         self.replaced = set()
@@ -1720,7 +1794,20 @@ class Parser:
         step = 1
         while self.word(step) == "*" or self.word(step) in QUALIFIERS:
             step += 1
-        return step > 1 and bool(self.name(step)) and self.word(step + 1) in (";", "=", ",", "[")
+        if step > 1:
+            return bool(self.name(step)) and self.word(step + 1) in (";", "=", ",", "[")
+        # A function pointer that returns a type from outside the project: intptr_t (*read)(int);
+        if name in self.source.defined:
+            return False
+        step = 2
+        while self.word(1) == "(" and self.word(step) == "*":
+            step += 1
+        if step == 2 or not self.name(step):
+            return False
+        step += 1
+        while self.word(step) == "[" and self.word(step + 2) == "]":
+            step += 3
+        return self.word(step) == ")" and self.word(step + 1) == "("
 
     def local(self, line):
         type_, flags = self.specifiers()
@@ -2916,6 +3003,16 @@ def read(source, lookup, resolve, typedefs, built=None):
     That set of branches is read first.
     """
     facts = Facts(source.path)
+    packed = source.items
+    # The whole file is gone through several times here, so it is worth making its tokens only once.
+    source.items = [(kind, value[:] if kind == "text" else value, when, start) for kind, value, when, start in packed]
+    try:
+        return _read(source, lookup, resolve, typedefs, built, facts)
+    finally:
+        source.items = packed
+
+
+def _read(source, lookup, resolve, typedefs, built, facts):
     try:
         source.meter.spend(sum(len(item[2]) for item in source.items))
         branches = list(dict.fromkeys(item[2] for item in source.items if item[2]))
@@ -3005,6 +3102,56 @@ def merge(facts, parts):
     for readings in functions.values():
         facts.functions += readings
     return facts
+
+
+def share(facts):
+    """Keep only one of all equal tuples and texts in what a file says. More than half of them are repeated."""
+    known = {}      # text, number, or the parts of a tuple -> the one that stays
+    done = {}       # id of a value -> (what stays instead, the value, so that nothing else gets its id)
+
+    def one(value):
+        kind = type(value)
+        if kind is str or kind is int:
+            return known.setdefault(value, value)
+        if value is None or kind is bool:
+            return value
+        found = done.get(id(value))
+        if found is not None:
+            return found[0]
+        if kind is tuple or kind is Exit or kind is Leaving or kind is frozenset:
+            parts = [one(part) for part in value]
+            # Parts are the same if they are one object. Comparing them would mix up 1 and True, and take longer.
+            key = kind, *map(id, parts)
+            found = known.get(key)
+            if found is None:
+                known[key] = found = (tuple(parts) if kind is tuple else frozenset(parts) if kind is frozenset
+                                      else kind._make(parts))
+            done[id(value)] = found, value
+            return found
+        done[id(value)] = value, value
+        if kind is list:
+            value[:] = [one(part) for part in value]
+        elif kind is dict:
+            items = [(one(key), one(part)) for key, part in value.items()]
+            value.clear()
+            value.update(items)
+        elif kind is set:
+            parts = [one(part) for part in value]
+            value.clear()
+            value.update(parts)
+        elif hasattr(value, "__slots__"):
+            for name in value.__slots__:
+                setattr(value, name, one(getattr(value, name)))
+        elif hasattr(value, "__dict__"):
+            for name, part in list(value.__dict__.items()):
+                setattr(value, name, one(part))
+        return value
+
+    try:
+        return one(facts)
+    finally:
+        known.clear()       # `one` refers to itself, so this would stay in memory for long
+        done.clear()
 
 
 # ---------------------------------------------------------------- includes

@@ -12,6 +12,10 @@ x-server: &server
   restart: unless-stopped
   user: "${SPT_UID:?Run setup.py}:${SPT_GID:?Run setup.py}"
   secrets: [spt_mcp_token]
+  environment: &environment
+    SPT_IMAGE: ${SPT_MCP_IMAGE}
+    LOG_LEVEL: ${SPT_LOG_LEVEL:-info}
+    LOG_FORMAT: ${SPT_LOG_FORMAT:-text}
   labels: {spt.token-id: "${SPT_TOKEN_ID:?Run setup.py}"}   # A new token makes new containers.
   read_only: true
   tmpfs:
@@ -35,7 +39,7 @@ services:
   source:
     <<: *server
     command: [commands.source_http, --root, "${SPT_PROJECTS_TARGET:?Run setup.py}"]
-    mem_limit: ${SPT_SOURCE_MEMORY_MB:-8192}m   # Two searches at once with at most 1 GiB each for Git, and two traced projects of up to 2.5 GiB.
+    mem_limit: ${SPT_SOURCE_MEMORY_MB:-8192}m   # One hundredth of it is how much C code can be traced: 82 MiB. Two searches take 1 GiB each at most.
     ports: ["127.0.0.1:${SPT_SOURCE_PORT:-8801}:8000"]
     volumes:
       - type: bind
@@ -49,6 +53,7 @@ services:
     <<: *server
     profiles: [ghidra]
     image: ${SPT_GHIDRA_IMAGE?Run setup.py}
+    environment: {<<: *environment, SPT_IMAGE: "${SPT_GHIDRA_IMAGE}"}
     init: true
     entrypoint: [/opt/reader/bin/python, -B, -m, commands.ghidra_reader]
     # Only this group may read the login. It also stops your other programs from looking into the process, which has

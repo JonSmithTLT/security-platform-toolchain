@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -351,6 +352,33 @@ def test_a_replay_compares_only_what_ended_in_a_crash(tmp_path, job):
     assert found["quiet"][:2] == ("still_repro", "not_comparable")
     assert [finding["rule_id"] for finding in result["findings"]] == ["crash-out-of-bounds", "crash-unknown", "replay-timeout"]
     assert "The run on quiet counts as a crash" in result["findings"][1]["message"]
+
+
+def test_the_summary_says_where_an_input_hangs(tmp_path, job, monkeypatch, capsys):
+    """AddressSanitizer answers SIGABRT with the stack. A program that does not answer is killed."""
+    monkeypatch.setattr(qa_tools, "has_asan", lambda binary: True)
+    monkeypatch.setattr(qa_tools, "MALLOC_LIMIT_LIBRARY", tmp_path / "none")
+    monkeypatch.setattr(qa_tools, "HANG_REPORT_SECONDS", 1)
+    _cases(tmp_path)
+    for name in ("a1", "a2", "b", "crashed", "deaf"):
+        (tmp_path / "cases" / name).write_bytes(name.encode())
+    _exe(tmp_path / "app", """#!/bin/bash
+says() {
+    echo "==1==ERROR: AddressSanitizer: ${3:-ABRT} on unknown address 0x1 (pc 0x2 bp 0x3 sp 0x4 T0)" >&2
+    echo "    #0 0x2 in $1 /src/p.c:$2:1" >&2; echo "    #1 0x5 in run /src/p.c:9:1" >&2; [ -n "$3" ] || exit 134
+}
+case "$1" in *a1) trap 'says loop_a 5' ABRT;; *a2) trap 'says loop_a 6' ABRT;; *b) trap 'says wait_b 7' ABRT;; *crashed) trap '' ABRT; says bug 8 SEGV;; *) trap '' ABRT;; esac
+while :; do sleep 0.1; done
+""")
+    _code, out, result = job("hangs", "replay", "--target", "app", "--cases", "cases", "--timeout", "1")
+    assert [(f["rule_id"], f["severity"], f.get("location", {}).get("line_start")) for f in result["findings"]] == [
+        ("replay-timeout", "medium", line) for line in (5, 6, 7, None, None)]
+    assert "It was in loop_a < run at p.c:5 then." in result["findings"][0]["message"] and not any("It was in" in f["message"] for f in result["findings"][3:])
+    replay = _check("replay-result.schema.json", _normalized(out, "replay-result.json"))
+    assert (replay["timeout_count"], replay["reproduced_count"]) == (5, 0)
+    said = capsys.readouterr().err
+    assert re.search(r"^\| 2 +\| p.c:5 +\| loop_a < run +\| raw/case-0001.stderr.log +\|$", said, re.MULTILINE)
+    assert re.search(r"^\| 1 +\| p.c:7 +\| wait_b < run ", said, re.MULTILINE)
 
 
 def test_an_input_that_did_not_run_to_its_end_is_a_finding(tmp_path, job):

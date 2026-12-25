@@ -133,7 +133,7 @@ succeeds and the file cannot be written is it 1.
 A build that installs packages needs root, so install them once, in an image of
 your own. The [example](../../examples/native-project-image/Dockerfile) adds Rocky packages, a Python task runner
 and static libraries, and ends with `USER 1001:1001`. It inherits build mode.
-The base image has no `git`, `find`, `which`, `patch`, `perl`, `unzip` or `ccache`, for example.
+The base image has no `git`, `patch`, `perl`, `unzip` or `ccache`, for example.
 
 ```bash
 cd examples/native-project-image

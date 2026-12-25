@@ -9,7 +9,7 @@ first lines.
 | `native_ci.py`, `native_tools.py`, `compile_db.py` | `native-rocky8` | Build C and C++ code, analyze it, measure coverage |
 | `cores.py` | `native-rocky8`, `qa-native` | Finds how many CPU cores and how much memory a job may use |
 | `fuzz_package.py` | `native-rocky8`, `qa-native` | Pack a fuzz build in one image, and check it in the other |
-| `qa_native.py`, `fuzz_cores.py`, `crash_report.py` | `qa-native` | Fuzz a program, sort its crashes |
+| `qa_native.py`, `fuzz_cores.py`, `engine_options.py`, `crash_report.py` | `qa-native` | Fuzz a program, sort its crashes |
 | `replay_command.py` | `qa-native`, `scanners` | Find what a folder is called on the host, and write the command that replays a crash |
 | `spt_settings.py` | `native-rocky8`, `qa-native`, `qa-protocol`, `ghidra-reader` | Reads times such as `3d`, and the [`spt.toml`](../docs/tasks/settings.md) of a project |
 | `qa_tools.py` | `qa-native`, `qa-protocol` | What both kinds of fuzzing share |
@@ -19,6 +19,7 @@ first lines.
 | `source_*.py` | `search` | Search source at a commit, and trace where C code reads and changes a field |
 | `search_*.py`, `program_search.py` | `search` | Search Ghidra exports, source and documents together |
 | `mcp_http.py` | `search`, `ghidra-reader` | Keep a server for agents running |
+| `server_state.py` | `search`, `ghidra-reader` | Log, health and progress of a server for agents |
 | `listing_client.py` | none | Reads a long listing from the Ghidra server, page by page. [Guide](../docs/tasks/ghidra-server.md) |
 | `file_jobs/` | none | The [file jobs](../docs/tasks/file-jobs.md). `scripts/file_jobs.py` starts them |
 
