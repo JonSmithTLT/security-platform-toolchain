@@ -120,7 +120,7 @@ other with `"status": "error"` and a `code` and `message`.
 | `--output already exists` | There is an export with this name | Use a new name. If that export stopped early, add `--resume` to go on with it |
 | `SERVER_WRITE_FORBIDDEN` | A `GHIDRA_SERVER_` setting is passed to a command for local programs | Leave it out |
 | `the export failed` | Often, it can't write to the result folder | Make the folder yourself, and add `--user "$(id -u):$(id -g)"` |
-| `LOGIN_REFUSED` | The Ghidra Server doesn't accept the account | Check the [settings folder](../tasks/ghidra-server.md#interpret-failures-and-coverage) |
+| `LOGIN_REFUSED` | The Ghidra Server doesn't accept the account | Run `python3.12 mcp-servers/ghidra_login.py` again. [More reasons](../tasks/ghidra-server.md#interpret-failures-and-coverage) |
 
 ## Limits
 

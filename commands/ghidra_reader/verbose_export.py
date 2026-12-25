@@ -226,7 +226,10 @@ def server_settings() -> server_config.Settings:
         settings = server_config.load()
         server_config.require('"' not in settings.username, "CONFIG_INVALID")
         return settings
-    except server_config.ReaderError:
+    except server_config.ReaderError as exc:
+        if str(exc) == "PASSWORD_EXPOSED":
+            raise ExportError("PASSWORD_EXPOSED", "other users can read the password in the settings folder or change the "
+                              "settings; give the folder mode 700") from None
         raise ExportError("CONFIG_INVALID", "the server settings in /run/spt are missing or not valid") from None
 
 

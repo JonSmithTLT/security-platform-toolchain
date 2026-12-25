@@ -14,6 +14,7 @@ files with the right arguments. The checks of `scanners`, and most of those of
 | `qualify_chain.py` | A build goes through `native-rocky8`, `qa-native` and the file jobs, and so does a job of `qa-protocol` |
 | `qualify_research_chain.py` | One program goes through build, crash, Ghidra, search and source |
 | `qualify_mcp_servers.py` | The always-running search servers: each tool, several clients, a restart |
+| `check_ghidra_login.py` | The hidden password of a Ghidra Server, and that a program of the same user cannot read it without Docker |
 | `check_shared_reader.py`, `check_stdio_reader.py` | The Ghidra tools, on the always-running server and started by one agent |
 | `qualify_file_jobs.py` | The file jobs, in `spt-search` |
 | `qualify_frontend.py` | A React app is built and opened in a browser, without a network |
