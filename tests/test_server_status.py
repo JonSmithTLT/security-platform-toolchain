@@ -1,12 +1,15 @@
 """The command that shows all always-running servers to a person."""
 
 import http.server
+import importlib.util
 import json
 import socket
 import re
 import subprocess
 import sys
 import threading
+import urllib.error
+import urllib.request
 from pathlib import Path
 
 import pytest
@@ -113,3 +116,16 @@ def test_a_port_that_something_else_has_is_told(servers, tmp_path, banner, code)
         done = subprocess.run([sys.executable, "-I", "-B", str(ROOT / "scripts/spt"), "servers", "--home", str(tmp_path)],
                               capture_output=True, text=True, timeout=60)
     assert done.returncode == 1 and f"{code}: " in done.stdout and "NOT_SPT: " in done.stdout and not done.stderr, done
+
+
+@pytest.mark.parametrize("reason, code", [(ConnectionResetError(), "NO_ANSWER"), (BrokenPipeError(), "NO_ANSWER"),
+                                          (ConnectionRefusedError(), "NOT_RUNNING")])
+def test_a_connection_that_breaks_is_a_server_that_can_still_start(monkeypatch, reason, code):
+    spec = importlib.util.spec_from_file_location("spt_status", ROOT / "mcp-servers/status.py")
+    status = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(status)
+
+    def broken(*_, **__):
+        raise urllib.error.URLError(reason)
+    monkeypatch.setattr(urllib.request.OpenerDirector, "open", broken)
+    assert status.ask(1, TOKEN)["problem"]["code"] == code

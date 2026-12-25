@@ -118,7 +118,7 @@ def failure(exc):
     places = [frame for frame in traceback.extract_tb(exc.__traceback__) if Path(frame.filename).is_relative_to(here)]
     what = type(exc).__name__
     # Some kinds, such as those of TLS, have numbers of their own.
-    if isinstance(exc, OSError) and exc.errno in errno.errorcode and not isinstance(exc, (ssl.SSLError, socket.gaierror, socket.herror)):
+    if isinstance(exc, OSError) and isinstance(exc.errno, int) and exc.errno in errno.errorcode and not isinstance(exc, (ssl.SSLError, socket.gaierror, socket.herror)):
         what += f" ({os.strerror(exc.errno)})"
     return what + (f" at {Path(places[-1].filename).name}:{places[-1].lineno}" if places else "")
 
@@ -302,7 +302,10 @@ class Look:
     def _note(self, task):
         self._task = None
         if not task.cancelled():
-            self.result, self.ended = task.exception() or task.result(), time.monotonic()
+            failed = task.exception()
+            if failed:
+                log("error", f"Cannot look at the folders: {failure(failed)}", "failure")
+            self.result, self.ended = failed or task.result(), time.monotonic()
 
 
 class State:
