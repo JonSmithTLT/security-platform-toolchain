@@ -396,9 +396,9 @@ import time
 r.SCREEN.write("a line\\n"); time.sleep(0.3)
 r.SCREEN.write(""); time.sleep(0.3)
 r.SCREEN.write("another\\n"); time.sleep(0.3)
-print(r.SCREEN.thread.is_alive()); r.SCREEN.finish()"""
+print(r.SCREEN.thread.is_alive(), r.SCREEN.busy()); r.SCREEN.ask("the last"); r.SCREEN.finish()"""
     run = lines_of(code)
-    assert run.stdout == "True\n" and run.stderr == "a line\nanother\n"
+    assert run.stdout == "True False\n" and run.stderr == "a line\nanother\nthe last"
 
 
 def test_a_command_without_stderr_still_works():

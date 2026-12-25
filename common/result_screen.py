@@ -37,6 +37,8 @@ class Terminal:
         self.lock = threading.Lock()
         self.change = threading.Condition(self.lock)
         self.lines, self.newest, self.thread, self.ending = [], "", None, False
+        self.asked = ""  # what a signal handler wants to say
+        self.writing_now = False
 
     def __getattr__(self, name):
         # isatty, fileno and encoding, for terminal_ui
@@ -77,7 +79,7 @@ class Terminal:
             with self.writing:
                 self.thread = None
             # What came after a stop during an earlier finish(), when the thread had already ended.
-            left, self.lines = "".join(self.lines), []
+            left, self.lines, self.asked = "".join(self.lines) + self.asked, [], ""
             if left:
                 with contextlib.suppress(OSError):
                     print(left, end="", file=sys.stderr, flush=True)
@@ -107,6 +109,18 @@ class Terminal:
             self.newest = text
             self.change.notify()
 
+    def ask(self, text):
+        """write() for a signal handler, which must not take the lock: the code that it interrupts can have it."""
+        if self.thread is None:
+            with contextlib.suppress(OSError):
+                os.write(2, text.encode())
+        else:
+            self.asked = text
+
+    def busy(self):
+        """Whether the terminal has not yet taken all of it. A picture that comes often can then wait."""
+        return self.thread is not None and bool(self.lines or self.newest or self.writing_now)
+
     def _write(self, writing, place, encoding, errors):
         try:
             self._write_all(place, encoding, errors)
@@ -117,10 +131,12 @@ class Terminal:
         gone = False
         while True:
             with self.lock:
-                while not (self.lines or self.newest or self.ending):
+                self.writing_now = False
+                while not (self.lines or self.newest or self.asked or self.ending):
                     self.change.wait(1)  # A stop during notify() can lose it, so look again now and then.
-                text = "".join(self.lines) + self.newest
-                self.lines, self.newest = [], ""
+                asked, self.asked = self.asked, ""
+                text = "".join(self.lines) + asked + self.newest
+                self.lines, self.newest, self.writing_now = [], "", True
                 if not text:
                     return
             data = text.encode(encoding, errors)

@@ -35,6 +35,7 @@ on:
       - commands/spt_settings.py
       - commands/replay_command.py
       - common/emit-artifact-manifest.py
+      - common/result_screen.py
       - common/terminal_ui.py
       - docs/images/qa-native.md
       - docs/images/qa-protocol.md
