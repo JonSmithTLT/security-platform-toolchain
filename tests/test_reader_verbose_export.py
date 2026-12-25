@@ -2379,16 +2379,17 @@ def test_the_next_run_deletes_what_a_kill_left_beside_the_export(env, monkeypatc
     env.script.undecompiled = set()
     assert refill(env, scratch_dir=None, output=env.tmp / "link/sub" / name)["decompile_errors"] == 0
     assert not mine.exists() and own.exists() and other.exists()
-    assert len(list(root.glob(".spt-scratch-*"))) == 1
+    assert len(list(root.glob("spt-scratch-*"))) == 1
     java = shlex.split(env.environments[0]["JAVA_TOOL_OPTIONS"])
-    assert java[0].startswith(f"-Duser.home={root}/.spt-scratch-") and java[1].startswith("-Djava.io.tmpdir=")
+    assert java[0].startswith(f"-Duser.home={root}/spt-scratch-") and java[1].startswith("-Djava.io.tmpdir=")
 
 
-def test_no_folder_that_ghidra_cannot_take_is_used(env, monkeypatch):
+@pytest.mark.parametrize("name", ["a b", ".cache"])
+def test_no_folder_that_ghidra_cannot_take_is_used(env, monkeypatch, name):
     monkeypatch.setattr(ve, "TEMPORARY", env.tmp / "scratch")
     monkeypatch.setattr(ve, "free_space", lambda folder: 1 if folder == env.tmp / "scratch" else 1 << 35)
-    (env.tmp / "a b").mkdir()
-    given = args(env, scratch_dir=None, output=env.tmp / "a b" / "export")
+    (env.tmp / name).mkdir()
+    given = args(env, scratch_dir=None, output=env.tmp / name / "export")
     with ve.scratch_folder(given, given.output, 1 << 30) as root:
         assert root.parent == env.tmp / "scratch"
 
