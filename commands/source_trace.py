@@ -42,12 +42,16 @@ MAX_NAME = 256
 MAX_TEXT = 200
 MAX_LIST = 20
 MAX_NAMES = 50
-MAX_INDEXES = 2
+MAX_INDEXES = 2     # projects that are read at the same time
+MAX_PROJECTS = 8    # projects in memory, if they fit
 WAITING = 30        # seconds without a call before a half-read project makes room for another
+# Reading a large project takes minutes, so one that is in use stays for a while, also if another one needs its room.
+STAYS = 120         # seconds after the last question
+TURN = 600          # seconds after it was read, however many questions come
 # Reading a large project takes longer than one call may. Each call goes on where the last one stopped.
 SECONDS = 12
 RECHECK = 60
-WAITS = "Waiting until another project is read"
+WAITS = "Waiting until another project makes room"
 RECURSION = 6_000
 TYPES = ("struct ", "union ")
 ROUTES = 3
@@ -69,7 +73,7 @@ MESSAGES = {
     "PATH_NOT_FOUND": source_search.MESSAGES["PATH_NOT_FOUND"],
     "SOURCE_READ_FAILED": source_search.MESSAGES["SOURCE_READ_FAILED"],
     "TRACE_LIMIT": "The project has more C code than one trace can read, or than fits in memory. Set path to the directory that matters.",
-    "TRACE_NOT_READY": "The project is still being read for the first time. Send the same call again to go on.",
+    "TRACE_NOT_READY": "The project is not read yet. Send the same call again to go on.",
 }
 
 
@@ -95,22 +99,36 @@ class TooLarge(SourceError):
                        + " Uses outside of it are then not seen.")
 
 
+class NotReady(SourceError):
+    """The project is not read yet, and its text says why that takes longer than reading it."""
+
+    def __init__(self, detail):
+        super().__init__("TRACE_NOT_READY")
+        self.detail = detail
+
+
 class Project:
     """The index of one commit, read in parts."""
 
-    def __init__(self, repo, commit, path, database):
+    def __init__(self, repo, commit, path, database, repository=None):
         self.repo, self.commit, self.path, self.database = repo, commit, path, database
+        self.label = (repository or "another project") + (f" ({path})" if path is not None else "")
         self.lock = threading.Lock()
         self.index = self.names = None
         self.coverage, self.modules, self.notes = {}, {}, []
         self.expires, self.problem = None, None
         self.size = 0           # bytes of C
+        self.waits = 0          # the same, while there is no room for them
+        self.home = None        # the repository and the path
+        self.since = 0          # when it was read
         self.broken = self.dropped = False
         self.used = time.monotonic()
         self.kept = 0           # until then it keeps its place, because nobody has had an answer from it yet
 
     def load(self):
         """Read the files. This part cannot be continued, so it has its own limit, whatever is left of the call."""
+        if self.waits:
+            _make_room(self, self.waits)
         deadline = time.monotonic() + LOAD_SECONDS
         skipped = dict(symlink=0, gitlink=0, path_encoding=0)
         coverage = dict(entries=0, bytes=0, skipped=skipped)
@@ -122,10 +140,10 @@ class Project:
 
         server_state.step("Listing the files in Git")
         listed = source_git.listing(self.repo, self.commit, scope, coverage, deadline, wanted, large, LISTED)
-        self.size = sum(size for _, _, _, size in listed)
-        if self.size > MAX_BYTES:
-            raise TooLarge(self.size, listed, self.path)
-        _make_room(self)
+        size = sum(size for _, _, _, size in listed)
+        if size > MAX_BYTES:
+            raise TooLarge(size, listed, self.path)
+        _make_room(self, size)
         with closing(source_git.read(listed, deadline)) as files:
             for number, (source, name, blob, raw) in enumerate(files, 1):
                 server_state.step("Reading the files from Git", number, len(listed))
@@ -185,6 +203,15 @@ class Project:
             finally:
                 self.lock.release()
 
+    def holds(self, new):
+        """Whether it keeps its place now although `new` needs it."""
+        now = time.monotonic()
+        if self.broken or self.waits:
+            return False
+        if self.names is None or self.home == new.home:     # Another commit of the same code is mostly the next one.
+            return now - self.used < WAITING
+        return now - self.since < TURN and (now < self.kept or now - self.used < STAYS)
+
     def _build(self, texts):
         """Read the compile database if there is one. A bad one costs detail, never the answer."""
         if self.database is None:
@@ -221,6 +248,7 @@ class Project:
                     if collecting:
                         gc.enable()
                 self.names = Names(self.index)
+                self.since = time.monotonic()
         except BaseException as exc:
             self.broken = str(exc) != "TRACE_NOT_READY"
             raise
@@ -232,9 +260,10 @@ class Project:
 
 
 _projects, _guard = OrderedDict(), threading.Lock()
+_gone = OrderedDict()       # what made room for another one -> what to say about that while it is read again
 
 
-def _project(repo, commit, path, database, deadline):
+def _project(repo, commit, path, database, deadline, repository=None):
     root = str(source_git.open_store(repo, deadline).objects)
     key = root, commit, path, database and hashlib.sha256(database).hexdigest()
     with _guard:
@@ -245,25 +274,34 @@ def _project(repo, commit, path, database, deadline):
         if known is None:
             # Dropping a project that someone is still reading in would start it again and again.
             busy = [other for other in _projects.values()
-                    if other.names is None and not other.broken and time.monotonic() - other.used < WAITING]
+                    if other.names is None and not other.broken and not other.waits and time.monotonic() - other.used < WAITING]
             if not stale and len(busy) >= MAX_INDEXES:
                 server_state.step(WAITS)
                 check(False, "TRACE_NOT_READY")
-            known = _projects[key] = Project(repo, commit, path, database)
+            known = _projects[key] = Project(repo, commit, path, database, repository)
+            known.home = root, path
         known.used, known.kept = time.monotonic(), 0
         _projects.move_to_end(key)
-        while len(_projects) > MAX_INDEXES:
-            ready = next((one for one, other in _projects.items() if other.names is not None and other is not known), None)
-            _projects.pop(ready if ready is not None else next(iter(_projects))).close()
+        # Also a half-read project that nobody asks about any more has processes.
+        reading = [one for one, other in _projects.items() if other.names is None and not other.waits and other is not known]
+        for one in reading[:max(0, len(reading) + (known.names is None) - MAX_INDEXES)]:
+            if not _projects[one].holds(known):
+                _projects.pop(one).close()
+        while len(_projects) > MAX_PROJECTS:
+            others = [one for one, other in _projects.items() if other is not known]
+            _projects.pop(next((one for one in others if not _projects[one].holds(known)), others[0])).close()
     try:
         known.ready(deadline)
     except SourceError as exc:
         if str(exc) != "TRACE_NOT_READY":
             _forget(key, known)
+        elif key in _gone and not isinstance(exc, NotReady):
+            raise NotReady(_gone[key]) from None
         raise
     except BaseException:
         _forget(key, known)
         raise
+    _gone.pop(key, None)
     server_state.step("Following the code")
     return known
 
@@ -275,25 +313,46 @@ def keep_last(seconds):
             _projects[next(reversed(_projects))].kept = time.monotonic() + seconds
 
 
-def _make_room(new):
+def _both(size):
+    """What to do about projects that do not fit in memory together."""
+    needed, has = (-(-count * ROOM // 2 ** 30) for count in (size, MAX_BYTES))
+    return (f"To keep them together, this server needs about {max(needed, has + 1)} GiB of memory and has {has}. "
+            "The person who set it up can give it more with --source-memory-mb.")
+
+
+def _make_room(new, size):
     """Drop the projects that were not used for the longest time, until this one fits in memory with the others.
 
-    One that is still being read is not dropped while calls come for it. This one has to wait then.
+    One that is being read or in use is not dropped. This one has to wait then.
     """
     with _guard:
-        def fits():
-            return sum(one.size for one in _projects.values() if one is not new) + new.size <= MAX_BYTES
-
-        for key, other in list(_projects.items()):
-            if fits():
+        others = [(key, other) for key, other in _projects.items() if other is not new and other.size]
+        room, drop, held = MAX_BYTES - size - sum(other.size for _, other in others), [], []
+        for key, other in others:
+            if room >= 0:
                 break
-            now = time.monotonic()
-            if other is not new and now >= other.kept and (other.names is not None or other.broken or now - other.used >= WAITING):
-                _projects.pop(key).close()
-        if not fits():
-            new.size = 0        # it takes no room yet
+            if other.holds(new):
+                held.append(other)
+            else:
+                drop.append(key)
+                room += other.size
+        if room < 0:
+            new.waits = size
+            busy = max(held, key=lambda other: other.size)
             server_state.step(WAITS)
-            check(False, "TRACE_NOT_READY")
+            now = time.monotonic()
+            how = ("is being read" if busy.names is None else "was in use a moment ago, at another commit" if busy.home == new.home else
+                   f"is in use. It makes room when nobody has asked about it for {STAYS // 60} minutes, "
+                   f"or in {max(1, round((busy.since + TURN - now) / 60))} minutes at the latest")
+            raise NotReady(f"It waits for room in memory: {busy.label} {how}. " + _both(size + sum(other.size for other in held)))
+        for key in drop:
+            other = _projects.pop(key)
+            if other.home != new.home:
+                _gone[key] = (f"It was read before, but had to make room for {new.label}. " + _both(size + other.size))
+                while len(_gone) > MAX_PROJECTS:
+                    _gone.popitem(last=False)
+            other.close()
+        new.size, new.waits = size, 0
 
 
 def _forget(key, known):
@@ -1292,7 +1351,7 @@ def trace_source(repo, commit, *, repository, name=None, function=None, at=None,
         deadline = time.monotonic() + SECONDS
         if sys.getrecursionlimit() < RECURSION:
             sys.setrecursionlimit(RECURSION)
-        project = _project(repo, commit, path, database, deadline)
+        project = _project(repo, commit, path, database, deadline, repository)
         status, result = _trace(project, request, offset, limit, path)
         response = {"status": status, "result": result, "error": None}
         if len(source_search._json(response)) > MAX_RESPONSE:
@@ -1302,6 +1361,8 @@ def trace_source(repo, commit, *, repository, name=None, function=None, at=None,
     except SourceError as exc:
         if isinstance(exc, TooLarge):
             return _error("TRACE_LIMIT", exc.detail)
+        if isinstance(exc, NotReady):
+            return _error("TRACE_NOT_READY", f"{MESSAGES['TRACE_NOT_READY']} {exc.detail}")
         code = {"SEARCH_LIMIT": "TRACE_LIMIT", "SEARCH_TIMEOUT": "TRACE_LIMIT"}.get(str(exc), str(exc))
         return _error(code if code in MESSAGES else "SOURCE_READ_FAILED")
     except Exception:

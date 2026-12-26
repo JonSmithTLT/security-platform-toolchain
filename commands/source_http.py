@@ -30,7 +30,7 @@ STUCK_SECONDS = 4 * source_git.SECONDS
 TRACE_WAIT = 25
 # A single step of reading a large project can take a minute. After this the process that reads it is stopped.
 TRACE_SECONDS = 3600
-KEEP = 120          # seconds that a project stays after it was read, until somebody asks for it again
+KEEP = 300          # seconds that a project stays after it was read, until somebody asks for it again
 # These say that the question was wrong, and nothing about the project.
 QUESTION = ("INVALID_REQUEST", "INVALID_CURSOR", "BUILD_CHANGED")
 SLICE = 2           # seconds that a new question waits at most for a project that is read between questions
@@ -290,7 +290,7 @@ class Tracer:
                         continue
                     code = (reply.get("error") or {}).get("code")
                     if code == "TRACE_NOT_READY":
-                        reply = self._not_ready()   # The process goes on with this project now.
+                        reply = self._not_ready(reply["error"]["message"])   # The process goes on with this project now.
                     else:
                         if code not in QUESTION:
                             self._works.pop(self._asked, None)
@@ -322,10 +322,16 @@ class Tracer:
         self._state.others.discard(self._work)
         self._work = None
 
-    def _not_ready(self):
+    def _not_ready(self, told=""):
+        """Say what the work is at. What the process told can hold more, such as why it has to wait."""
         reply = _error("TRACE_NOT_READY", source_trace)
-        if (work := self._work) is not None:
-            reply["error"]["message"] += f" It is at: {work.line()}."
+        line = self._work.line() if self._work is not None else ""
+        if told.startswith(reply["error"]["message"] + " "):
+            reply["error"]["message"] = told
+            if line.startswith(source_trace.WAITS):
+                return reply        # It says what it waits for.
+        if line:
+            reply["error"]["message"] += f" It is at: {line}."
         return reply
 
     def memory(self):
@@ -499,7 +505,7 @@ def answer_traces(root):
         if code == "TRACE_NOT_READY":
             _, since = unread.pop(project, (None, time.monotonic()))
             unread[project] = arguments, since
-            while len(unread) > source_trace.MAX_INDEXES:
+            while len(unread) > source_trace.MAX_PROJECTS:
                 unread.popitem(last=False)
         elif code not in QUESTION:
             unread.pop(project, None)

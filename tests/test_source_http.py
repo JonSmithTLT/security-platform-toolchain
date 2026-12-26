@@ -710,6 +710,36 @@ def test_a_late_error_reaches_the_project_it_is_about(slow, monkeypatch, between
     assert slow({"repository": "small"})["result"]["starts"] == {"failed": 1}
 
 
+def test_two_projects_that_do_not_fit_together_take_turns(tmp_path):
+    for name in ("one", "two"):
+        root = tmp_path / name
+        root.mkdir()
+        (root / "a.c").write_text(f"int {name}_x;\nvoid f(void) {{ {name}_x++; }}\n" + " " * 50_000)
+        for command in (("init", "-q"), ("add", "-A"), ("commit", "-qm", "one")):
+            sample.git(root, *command)
+    tracer = source_http.Tracer(tmp_path)
+    tracer._command = [sys.executable, "-c", (
+        "import sys\nfrom commands import source_http, source_trace\n"
+        "source_trace.MAX_BYTES, source_trace.ROOM, source_trace.STAYS, source_trace.SECONDS = 80_000, 100_000, 3, 5\n"
+        "source_http.answer_traces(sys.argv[1])\n"), str(tmp_path)]
+
+    def ask(name):
+        reply = tracer({"repository": name, "name": f"{name}_x"})
+        return "ok" if reply["error"] is None else reply["error"]["message"]
+
+    try:
+        assert ask("one") == "ok"
+        said = ask("two")
+        assert "It waits for room in memory: one is in use." in said and "needs about 10 GiB of memory and has 8. " in said
+        assert said.endswith("--source-memory-mb.") and "It is at" not in said
+        assert ask("one") == "ok"
+        # Nobody asks about either for a while. Then the second one is read, and stays until somebody asks for it.
+        time.sleep(7)
+        assert "two is in use" in ask("one") and ask("two") == "ok"
+    finally:
+        tracer.close()
+
+
 def test_an_old_failure_and_one_about_a_question_are_not_kept(monkeypatch):
     kept, limit = source_http.Failures(), source_http._error("TRACE_LIMIT", source_http.source_trace)
     kept.add("a", limit)

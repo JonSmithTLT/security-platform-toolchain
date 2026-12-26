@@ -1015,7 +1015,8 @@ def test_too_much_code_names_the_directories_that_fit(tmp_path, monkeypatch):
     assert "7 MiB of C code here, and one trace reads at most 4 MiB" in message
     assert "such as big/two (3 MiB), big/one (2 MiB), small (1 MiB). " in message
     assert result(where, name="a", path="big/one")["fields"][0]["name"] == "a"
-    # Two projects that do not fit together: the older one goes.
+    # Two directories that do not fit together: the older one goes, when it is not in use any more.
+    monkeypatch.setattr(source_trace, "STAYS", 0)
     result(where, name="b", path="big/two")
     assert [item.path for item in source_trace._projects.values()] == ["big/two"]
     result(where, name="d", path="small")
@@ -1051,6 +1052,82 @@ def test_too_much_code_names_the_directories_that_fit(tmp_path, monkeypatch):
     result(where, name="b", path="big/two")
     result(where, name="a", path="big/one")
     assert [item.path for item in source_trace._projects.values()] == ["big/one"]
+
+
+@pytest.fixture
+def three(tmp_path, monkeypatch):
+    """Two large projects that do not fit in memory together, and a small one that fits with each. The clock can be set."""
+    size, ahead = 1 << 10, [0]
+    clock = time.monotonic
+    monkeypatch.setattr(source_trace.time, "monotonic", lambda: clock() + ahead[0])
+    monkeypatch.setattr(source_trace, "MAX_BYTES", 80 * size)
+    monkeypatch.setattr(source_trace, "ROOM", 100 << 10)
+    source_trace._gone.clear()
+    where = {name: project(tmp_path / name, {"a.c": f"int {name}_x;\nvoid f(void) {{ {name}_x++; }}\n" + " " * size * large})
+             for name, large in (("one", 50), ("two", 50), ("small", 1))}
+
+    def ask(name):
+        reply = source_trace.trace_source(*where[name], repository=name, name=f"{name}_x")
+        return "ok" if reply["error"] is None else reply["error"]["message"]
+
+    def wait(seconds):
+        ahead[0] += seconds
+
+    return where, ask, wait
+
+
+def test_a_project_in_use_keeps_its_place_for_a_turn(three):
+    _, ask, wait = three
+    assert ask("one") == "ok"
+    said = ask("two")
+    assert "It waits for room in memory: one is in use. It makes room when nobody has asked about it for 2 minutes, or in 10 " in said
+    assert "needs about 10 GiB of memory and has 8. " in said and "--source-memory-mb" in said
+    # A small one finds room next to it, also while another one waits.
+    assert ask("small") == ask("one") == "ok"
+    # Someone who asks again and again keeps it, but not for ever.
+    for _ in range(5):
+        wait(100)
+        assert ask("one") == "ok" and "one is in use" in ask("two")
+    wait(101)
+    assert ask("two") == ask("small") == "ok"
+    said = ask("one")
+    assert "two is in use" in said and "or in 10 minutes" in said
+    # Nobody asks about it: it goes sooner.
+    wait(119)
+    assert "two is in use" in ask("one")
+    wait(121)
+    assert ask("one") == "ok"
+
+
+def test_a_project_that_made_room_says_so_while_it_is_read_again(three, monkeypatch):
+    _, ask, wait = three
+    assert ask("one") == "ok"
+    wait(121)
+    assert ask("two") == "ok"
+    wait(121)
+    with monkeypatch.context() as patch:
+        patch.setattr(source_trace, "SECONDS", 0)
+        said = ask("one")
+        assert "It was read before, but had to make room for two. To keep them together, this server needs about 10 GiB" in said
+        assert "one is being read. To keep" in ask("two")
+    assert ask("one") == "ok" and not [key for key in source_trace._gone if "one" in key[0]]
+
+
+def test_waiting_drops_nothing_and_a_new_commit_does_not_wait_long(three):
+    where, ask, wait = three
+    assert ask("small") == "ok"
+    wait(300)
+    assert ask("one") == "ok" and "one is in use" in ask("two")
+    assert sorted(item.label for item in source_trace._projects.values() if item.names) == ["one", "small"]
+    # The next commit takes the place of the one before after a short time.
+    root, _ = where["one"]
+    (root / "b.c").write_text("int b;\n")
+    sample.git(root, "add", "-A")
+    sample.git(root, "commit", "-qm", "two")
+    where["one"] = root, sample.git(root, "rev-parse", "HEAD")
+    assert "one was in use a moment ago, at another commit. " in ask("one")
+    wait(source_trace.WAITING + 1)
+    assert ask("one") == "ok"
 
 
 def test_a_function_from_outside_the_project_has_callers(tmp_path):
@@ -1317,11 +1394,12 @@ def test_a_long_first_read_goes_on_over_several_calls(port, monkeypatch):
     assert trace(port, name="seen")["status"] == "ok"
 
 
-def test_only_the_newest_projects_stay_in_memory(tmp_path):
+def test_only_the_newest_projects_stay_in_memory(tmp_path, monkeypatch):
+    monkeypatch.setattr(source_trace, "MAX_PROJECTS", 2)
     for name in ("one", "two", "three"):
         where = project(tmp_path / name, {"a.c": f"int {name};\nvoid f(void) {{ {name}++; }}\n"})
         assert places(result(where, name=name)) == ["a.c:2"]
-    assert len(source_trace._projects) == source_trace.MAX_INDEXES
+    assert len(source_trace._projects) == source_trace.MAX_PROJECTS == 2
 
 
 def test_a_path_limits_what_is_read(port):
