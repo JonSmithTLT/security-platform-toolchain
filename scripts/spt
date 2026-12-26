@@ -69,6 +69,14 @@ choose changes for review. To review undoing the last file selection, run
 """
 
 
+# Commands with a program of their own, which a checkout and an SPT pack have. The launcher of a delivery travels without them.
+PROGRAMS = {
+    "settings": ("scripts/project_settings.py", "Write or check the spt.toml of your project"),
+    "replace-ghidra": ("scripts/replace_ghidra.py", "Put your own Ghidra into the reader image"),
+    "servers": ("mcp-servers/status.py", "Show whether the always-running servers are healthy"),
+}
+
+
 class Problem(Exception):
     def __init__(self, code, message):
         super().__init__(message)
@@ -757,8 +765,12 @@ def arguments():
             op.add_argument("--select", nargs="+", action="extend", help="One or more component IDs")
         if command in ("init", "update", "rollback"):
             op.add_argument("--apply", metavar="PLAN_SHA256", help="Confirm an exact preview")
+    for command, (_, help_text) in PROGRAMS.items():
+        if program(command):
+            commands.add_parser(command, help=help_text)  # Only for the list of commands: main starts the program.
     parser.set_defaults(sha256=None, select=None)
     args = parser.parse_args(sys.argv[1:] or ["status"])
+    require(args.command not in PROGRAMS, "USAGE", f"Give {args.command} right after spt.")
     args.select = args.select or []
     args.interactive = (not args.json and getattr(args, "apply", None) is None
                         and sys.stdin.isatty() and sys.stdout.isatty())
@@ -777,13 +789,16 @@ def first_run(arguments):
     return [sys.executable, "-I", "-B", str(setup), *options]
 
 
+def program(command):
+    """The file of a command that has its own program, or None if this copy of the launcher came without it."""
+    path = Path(__file__).resolve().parents[1] / PROGRAMS[command][0] if command in PROGRAMS else None
+    return path if path and path.is_file() else None
+
+
 def main():
-    root = Path(__file__).resolve().parents[1]
-    for command, script in (("settings", "scripts/project_settings.py"), ("replace-ghidra", "scripts/replace_ghidra.py"),
-                            ("servers", "mcp-servers/status.py")):
-        program = root / script
-        if sys.argv[1:2] == [command] and program.is_file():
-            os.execv(sys.executable, [sys.executable, "-I", "-B", str(program), *sys.argv[2:]])
+    own = program(sys.argv[1]) if sys.argv[1:] else None
+    if own:
+        os.execv(sys.executable, [sys.executable, "-I", "-B", str(own), *sys.argv[2:]])
     setup = first_run(sys.argv[1:])
     if setup:
         os.execv(setup[0], setup)
