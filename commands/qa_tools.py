@@ -3900,8 +3900,9 @@ def replay_cases(
                 )
                 if last_line is not None:  # of a very long log, the lines have other numbers here
                     crash["events"] = [
-                        event for event in crash["events"] if event["line"] <= last_line or crash["limitation"] and event["crash_type"] != "ABRT"
-                    ] or crash["events"]
+                        event for event in crash["events"] if event["line"] <= last_line or event["index"] == crash["main_event"]
+                        or crash["limitation"] and event["crash_type"] != "ABRT" and event["kind"] != "deadly-signal"
+                    ]
                 if crash["limitation"]:
                     print(f"WARNING: {rel_name}: {crash['limitation']}", file=log_stream, flush=True)
                 compared = {

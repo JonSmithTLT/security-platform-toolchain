@@ -416,6 +416,23 @@ while :; do sleep 0.1; done
     assert "raw/case-0001.stderr.log" in said["crash-abort", 5]
 
 
+def test_an_abort_in_a_very_long_log_is_not_lost(tmp_path, job, monkeypatch):
+    # Its line has another number in the parts of the log that are read.
+    monkeypatch.setattr(crash_report, "HEAD_BYTES", 4000)
+    monkeypatch.setattr(crash_report, "TAIL_BYTES", 2000)
+    _cases(tmp_path)
+    (tmp_path / "cases/one").write_bytes(b"one")
+    _exe(tmp_path / "app", """#!/bin/bash
+echo "/src/p.c:3:1: runtime error: signed integer overflow: 1 + 2 cannot be represented in type 'int'" >&2
+for n in {1..2000}; do echo "line $n" >&2; done
+printf '==1==ERROR: AddressSanitizer: ABRT on unknown address 0x1 (pc 0x2 bp 0x3 sp 0x4 T0)\\n    #0 0x2 in gives_up /src/p.c:5:1\\n' >&2
+while :; do sleep 0.1; done
+""")
+    _code, _out, result = job("long", "replay", "--target", "app", "--cases", "cases", "--timeout", "2")
+    assert [(f["rule_id"], f["location"]["line_start"], "did not end within" in f["message"]) for f in result["findings"]] == [
+        ("crash-abort", 5, True), ("crash-integer-overflow", 3, False)]
+
+
 def test_an_input_that_did_not_run_to_its_end_is_a_finding(tmp_path, job):
     _cases(tmp_path)
     for name in ("a", "b"):
