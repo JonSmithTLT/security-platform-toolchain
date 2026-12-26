@@ -83,8 +83,8 @@ The scans show how a shell wrapper does it: `spt_screen "$@"` before `spt_stoppa
 `log_step` and `log_step_note` for each step. The
 [screen](../../images/scanners/scan_screen.py) runs the wrapper again without a terminal,
 and draws those steps and the result files. A command in Python draws them itself, with the
-class `Live`, as [`native_screen.py`](../../commands/native_screen.py) and the Ghidra reader's
-[`screen.py`](../../commands/ghidra_reader/screen.py) do.
+class `Live`, as [`native_screen.py`](../../commands/native_screen.py), the Ghidra reader's
+[`screen.py`](../../commands/ghidra_reader/screen.py) and [`qa_result.py`](../../commands/qa_result.py) do.
 
 ## Verify the boundary
 

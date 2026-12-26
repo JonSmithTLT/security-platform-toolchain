@@ -45,6 +45,8 @@ class Terminal:
         return getattr(sys.stderr, name)
 
     def start(self):
+        if self.thread is not None:  # The job has done it already.
+            return
         try:
             place = sys.stderr.fileno()
         except (OSError, ValueError, AttributeError):  # the last one: there is no stderr
@@ -119,7 +121,7 @@ class Terminal:
 
     def busy(self):
         """Whether the terminal has not yet taken all of it. A picture that comes often can then wait."""
-        return self.thread is not None and bool(self.lines or self.newest or self.writing_now)
+        return self.thread is not None and bool(self.lines or self.newest or self.asked or self.writing_now)
 
     def _write(self, writing, place, encoding, errors):
         try:

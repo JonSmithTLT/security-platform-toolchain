@@ -297,16 +297,18 @@ def test_a_gap_that_another_try_left_as_poor_is_not_filled(made, tmp_path, monke
                                        ({"untrusted_c": [], "analysis": {"timed_out": True}}, "analysis was cut"),
                                        ({"untrusted_c": [], "derived_errors": [{"kind": "global_access"}]}, "Missing: uses of global fields"),
                                        ({"untrusted_c": [], "derived_errors": [{"kind": "found_by_reader"}]}, "Missing: the functions that Ghidra leaves out"),
-                                       # An older one, without this list. The rest is still said.
-                                       ({"untrusted_c": [], "errors": [{"kind": "string", "id": "1"}], "derived_errors": None}, "1 item is still a gap")])
+                                       ({"untrusted_c": [], "derived_errors": None}, "manifest.json is damaged"),
+                                       (None, "manifest.json is damaged It is not known"),
+                                       ({"untrusted_c": [], "errors": [{"kind": "string", "id": "1"}], "derived_errors": None}, "1 item is still a gap manifest.json is damaged")])
 def test_a_complete_export_still_says_which_c_is_poor(made, tmp_path, monkeypatch, kept, says):
     bands = []
     monkeypatch.setattr(screen, "band", lambda role, *_: bands.append(role))
-    (tmp_path / "manifest.json").write_text(json.dumps({"timeouts": [], "errors": [], "decompile_errors": [], "derived_errors": [], "analysis": {"timed_out": False}} | kept))
+    (tmp_path / "manifest.json").write_text('{"timeouts": [' if kept is None else json.dumps(
+        {"timeouts": [], "errors": [], "decompile_errors": [], "derived_errors": [], "analysis": {"timed_out": False}} | kept))
     made("export-verbose").failed({"code": "ALREADY_COMPLETE", "message": "this export is already complete"})
     text = made.read()
     assert bands == ["warn" if says else "good"]
-    every = ("The C of 1 function is blank", "It is not known", "is still a gap", "analysis was cut", "Missing: uses of global fields", "Missing: the functions that Ghidra leaves out")
+    every = ("manifest.json is damaged", "The C of 1 function is blank", "It is not known", "is still a gap", "analysis was cut", "Missing: uses of global fields", "Missing: the functions that Ghidra leaves out")
     assert [words for words in every if words in text] == [words for words in every if says and words in says]
 
 
