@@ -320,11 +320,16 @@ def _regular(path: Path, code: str, message: str) -> os.stat_result:
 
 def _replace(path: Path, data: bytes) -> None:
     temporary = path.with_name(path.name + ".tmp")
-    with temporary.open("wb") as stream:
-        stream.write(data)
-        stream.flush()
-        os.fsync(stream.fileno())
-    os.replace(temporary, path)
+    try:
+        with temporary.open("wb") as stream:
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, path)
+    except OSError:  # Most often a full disk, where what is left would take room.
+        with suppress(OSError):
+            temporary.unlink(missing_ok=True)
+        raise
 
 
 def load_checkpoint(output: Path, name: str = "checkpoint.json") -> dict:
@@ -524,7 +529,7 @@ def _read_json(path: Path, limit: int = 1 << 20):
         if path.is_symlink() or not path.is_file() or path.stat().st_size > limit:
             return None
         return json.loads(path.read_bytes())
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         return None
 
 
@@ -851,7 +856,8 @@ def last_headline(output: Path) -> str:
     """What the last check of this export said. A run that was killed in its check, and an older version, left none."""
     report = _read_json(output / REPORT)
     said = report.get("headline") if isinstance(report, dict) else None
-    return said if isinstance(said, str) else UNCHECKED.format("")
+    # Anybody can have written that file, and this goes to a terminal.
+    return shown_text(said)[:500] if isinstance(said, str) else UNCHECKED.format("")
 
 
 def why_kept(result: dict) -> str | None:
@@ -904,7 +910,7 @@ def summary(result: dict) -> str:
     checked = counted(result)
     if result["check"]["state"] == "done":
         if names := worst(result["check"]):
-            lines += ["The functions that lost the most code:", *(f"  {text}" for text in names)]
+            lines += ["The worst functions:", *(f"  {text}" for text in names)]
         lines.append((f"{REPORT} has the whole answer, and check-export" if result["check"]["report"] else "check-export")
                      + " shows it function by function.")
     lines.append("")
@@ -2001,7 +2007,7 @@ def _page(report: dict) -> bytes:
 def _verdict(output: Path, args, watch: Watch, records: int) -> dict:
     # A process of its own: if it needs more memory than there is, only that one ends.
     command = [sys.executable, "-m", "commands.ghidra_reader.check_page", str(output.resolve())]
-    fresh, stopped, told, child = output / f".{REPORT}", False, None, None
+    stopped, told, child = False, None, None
     beat = partial(watch.beat, "checking", progress={"checked": records, "records": records}, step={"step": "verdict"})
 
     def stop(_signum, _frame):
@@ -2014,7 +2020,8 @@ def _verdict(output: Path, args, watch: Watch, records: int) -> dict:
     try:
         (output / REPORT).unlink(missing_ok=True)
         beat()
-        with fresh.open("wb") as answer:
+        # Without a name, so that nothing stays after a kill.
+        with tempfile.TemporaryFile(dir=output) as answer:
             # In a session of its own, so that Ctrl+C comes here only.
             with subprocess.Popen(command, cwd=profile.ROOT, start_new_session=True, stdin=subprocess.DEVNULL, stdout=answer,
                                   stderr=subprocess.DEVNULL) as child:
@@ -2026,17 +2033,15 @@ def _verdict(output: Path, args, watch: Watch, records: int) -> dict:
                         break
                     except subprocess.TimeoutExpired:
                         beat()
-        if not stopped:
-            report = json.loads(fresh.read_bytes())["result"]
+            answer.seek(0)
+            report = None if stopped else json.loads(answer.read())["result"]
+        if report:
             told = _told(report)
             _replace(output / REPORT, _page(report))
             told["report"] = REPORT
     except Exception:  # noqa: BLE001 # An export of days must not end on this. What is known by now is told below.
         pass
     finally:
-        for left in (fresh, output / f"{REPORT}.tmp"):
-            with suppress(OSError):
-                left.unlink(missing_ok=True)
         signal.signal(signal.SIGTERM, previous[0])
         signal.signal(signal.SIGINT, previous[1])
     if told:

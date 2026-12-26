@@ -364,7 +364,8 @@ def test_the_end_of_an_export_has_the_verdict_of_the_check(made, tmp_path, monke
     assert "Nobody knows yet" in made.read() and bands[2] == "warn"
     # The message of the real command has it already.
     made("export-verbose").failed({"code": "ALREADY_COMPLETE", "message": "this export is already complete. " + screen.verbose_export.last_headline(tmp_path)})
-    assert made.read().count("Nobody knows yet") == 1
+    text = made.read()
+    assert text.count("Nobody knows yet") == 1 and "on it.." not in text
 
 
 @pytest.mark.parametrize("verdict, says", [("nothing_found", "GAPS FILLED 9"), ("doubts", "GAPS FILLED 9"), ("gaps", "GAPS FILLED, OTHERS ARE LEFT 9"),
@@ -376,6 +377,9 @@ def test_filled_gaps_do_not_hide_what_the_check_finds(made, tmp_path, verdict, s
     check = CHECKED | {"verdict": verdict, "state": "done" if verdict else "stopped"}
     made("export-verbose", file=None, fill_gaps=True).succeeded(export(output=str(tmp_path), check=check))
     assert says in made.read()
+    # An analysis that was cut has gaps of its own, and hides none of this.
+    made("export-verbose", file=None, fill_gaps=True).succeeded(export(output=str(tmp_path), check=check, analysis_timed_out=True))
+    assert says.replace("GAPS", "1 OF 1 GAP") in made.read()
 
 
 def test_a_file_with_the_name_interrupted_is_not_a_stop(made):

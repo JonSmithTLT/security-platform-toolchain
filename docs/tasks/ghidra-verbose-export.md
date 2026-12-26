@@ -740,8 +740,8 @@ took 2 seconds for an export of 84 MB and 8 for one of 265 MB. `result.check` ha
 | `report` | `check.json`, the file in the export with the whole report, or null. |
 
 If a run is killed during its check, the export is complete but has no `check.json`. The
-next `--resume` or `--fill-gaps` says so in its `ALREADY_COMPLETE` message, and
-`check-export` gives the answer.
+next `--resume` says so in its `ALREADY_COMPLETE` message, and `check-export` gives the
+answer. After a run with `--fill-gaps`, the same command again ends that run, with its check.
 
 A site or an agent should show `headline` and not only `status`. `unusable_c` and
 `partial_c` in the result count what a record shows by itself. The check also compares

@@ -2547,6 +2547,12 @@ def test_an_export_that_was_killed_in_its_check_says_so_when_it_is_started_again
     with pytest.raises(ve.ExportError) as exc:
         ve.run(args(env, resume=True))
     assert exc.value.message.endswith("exports them again. This export has gaps.")
+    # Whatever wrote that file, it neither reaches the terminal as it is nor hides that the export is complete.
+    for text in (json.dumps({"headline": "\x1b[31mred\x07" + "x" * 5000}), "[" * 200000):
+        (root / "check.json").write_text(text)
+        with pytest.raises(ve.ExportError) as exc:
+            ve.run(args(env, resume=True))
+        assert exc.value.code == "ALREADY_COMPLETE" and "\x1b" not in exc.value.message and len(exc.value.message) < 1000
 
 
 def test_the_result_names_the_functions_that_nothing_else_tells(env):
@@ -2571,16 +2577,17 @@ def test_an_answer_of_the_check_that_nobody_expects_does_not_end_the_export(env,
         assert not list((env.tmp / f"e{number}").glob("*check.json*"))
     # No room for the report: the text must not name a file that is not there.
     env.script.check = lambda child: child.answer()
-    real = ve._replace
+    real = os.replace
 
-    def full(path, data):
-        if path.name == "check.json":
+    def full(old, new):
+        if Path(new).name == "check.json":
             raise OSError(28, "No space left on device")
-        real(path, data)
+        real(old, new)
 
-    monkeypatch.setattr(ve, "_replace", full)
+    monkeypatch.setattr(ve.os, "replace", full)
     result = ve.run(args(env, name="full"))
     assert result["check"]["state"] == "done" and result["check"]["report"] is None
+    assert not list((env.tmp / "full").glob("*.tmp"))
     assert "check.json" not in ve.summary(result) and "check-export shows it" in ve.summary(result)
 
 
