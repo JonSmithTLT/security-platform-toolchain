@@ -73,7 +73,8 @@ stream() {
     local files archive
     for archive in "$@"; do
         mapfile -t files < <(files_of "$archive")
-        cat -- "${files[@]}"
+        # Docker can call an image loaded that lacks a layer, so an archive that can't be read must stop this.
+        cat -- "${files[@]}" || return
     done
 }
 

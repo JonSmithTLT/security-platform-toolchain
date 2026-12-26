@@ -437,7 +437,7 @@ def review(chosen, missing, pack, packed, servers, lost, unattended):
     heading("SETUP REVIEW", 3)
     rows = [("Jobs", [JOBS[job][0] for job in chosen])]
     # With a pack nothing is built: the machine can be offline, and nobody asked for it.
-    absent = [name for name in wanted if pack and name not in packed]
+    absent = {name: left_behind(pack, name) or [name] for name in wanted if pack and name not in packed}
     build = [name for name in wanted if name not in packed and name not in absent]
     load = [name for name in wanted if name in packed]
     if load:
@@ -481,9 +481,9 @@ def review(chosen, missing, pack, packed, servers, lost, unattended):
     old = older([name for name in images if name not in wanted], packed)
     if old:
         status("note", f"Older than their files in this repository: {', '.join(old)}. {renewal(old, pack, packed, lost)}")
-    blocks = [f"{testing_pack.listing([f'images/{archive}.tar.gz' for archive in left_behind(pack, name)])}, or the .part files, "
+    blocks = [f"{testing_pack.listing([f'images/{archive}.tar.gz' for archive in archives])}, or the .part files, "
               f"not in the pack. Copy what is missing there, or build {name} as {ROOT / check_docs.PAGES / name}.md says."
-              for name in absent]
+              for name, archives in absent.items()]
     # Without questions nobody sees the review in time, so then a pack that is gone stops a build.
     if lost and build and unattended:
         blocks.append(f"{', '.join(build)} would be built from the internet, because the SPT pack is not at {lost} now. "

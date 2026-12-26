@@ -256,8 +256,11 @@ def packed(target, split):
         gzipped.stdout.close()
         try:
             yield gzipped.stdin
+        except BrokenPipeError as exc:
+            raise Problem(f"Writing {target.name} failed. Is the disk full?") from exc
         finally:
-            gzipped.stdin.close()  # also after an error, or split would wait forever
+            with contextlib.suppress(BrokenPipeError):
+                gzipped.stdin.close()  # also after an error, or split would wait forever
     if gzipped.returncode or parts.returncode:
         raise Problem(f"Writing {target.name} failed.")
     parts = sorted(target.parent.glob(f"{target.name}.part-*"))

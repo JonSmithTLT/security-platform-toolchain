@@ -101,7 +101,9 @@ for item in "$pack"/*; do [[ $item == */images ]] || ln -s "$item" /home/few/; d
 read -r -a needs <<< "$(awk -F'\t' '$1 == "search" { print $4, $1 }' "$pack/images.tsv")"
 [[ ${#needs[@]} -gt 1 ]]
 for name in "${needs[@]}"; do ln -s "$pack/images/$name".tar.gz* /home/few/images/; done
-as_user 'cp -rs /home/few ~/few && bash ~/few/spt-pack.sh check > ~/few.log && bash ~/few/spt-pack.sh load search
+as_user 'cp -rs /home/few ~/few
+    bash ~/few/spt-pack.sh check
+    bash ~/few/spt-pack.sh load search
     rm ~/few/images/shared-1.tar.gz*'
 if said=$(as_user 'bash ~/few/spt-pack.sh load search' 2>&1); then exit 1; fi
 grep -F 'Not here: images/shared-1, for search.' <<< "$said"

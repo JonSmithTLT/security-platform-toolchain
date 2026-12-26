@@ -224,6 +224,12 @@ case "$2" in load) cat > {tmp_path}/loaded.tar.gz ;; inspect) echo layer ;; esac
             contents = [{member.name: member.isfile() and archive.extractfile(member).read() for member in archive}
                         for archive in (loaded, saved)]
             assert contents[0] == contents[1]
+    # Docker can take an image without a layer, so a file that can't be read must be an error by itself.
+    (programs / "cat").write_text(f'#!/bin/sh\ncase "$*" in *shared-1*) echo read error >&2; exit 1 ;; esac\nexec {shutil.which("cat")} "$@"\n')
+    (programs / "cat").chmod(0o755)
+    broken = receive(tmp_path / "pack", "load", "one")
+    assert broken.returncode == 1 and "Docker did not load images/one. " in broken.stderr and "read error" in broken.stderr
+    (programs / "cat").unlink()
     (folder / "shared-2.tar.gz").unlink()
     refused = receive(tmp_path / "pack", "load", "two")
     assert refused.returncode == 1 and "Not here: images/shared-2, for two." in refused.stderr
@@ -242,6 +248,18 @@ def test_an_image_keeps_a_layer_that_was_saved_as_another_file(tmp_path, monkeyp
         with tarfile.open(folder / f"{name}.tar.gz") as own:
             kept = [member.name for member in own if member.name.startswith(f"{prefix}{hashlib.sha256(content).hexdigest()}")]
         assert bool(kept) is (name != "one")
+
+
+def test_a_writer_that_dies_is_a_problem_with_a_message(tmp_path, monkeypatch):
+    programs = tmp_path / "bin"
+    programs.mkdir()
+    (programs / "split").write_text("#!/bin/sh\nexit 1\n")
+    (programs / "split").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{programs}:{os.environ['PATH']}")
+    with pytest.raises(testing_pack.Problem, match="one.tar.gz failed"):
+        with testing_pack.packed(tmp_path / "one.tar.gz", 1000) as stream:
+            for _ in range(200):
+                stream.write(os.urandom(100_000))
 
 
 def test_an_osv_folder_with_a_failed_download_is_refused(tmp_path):
