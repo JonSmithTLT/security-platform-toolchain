@@ -322,6 +322,32 @@ fi
 jq -e '.status == "ok" and .result.code.by_grade.good.functions == .result.code.functions
     and ([.result.code.found_by_table.after_exceptions.first[].name] | contains(["catches", "check", "cleans"]))' "$work/check-caught.json"
 
+echo "Checking that functions that Ghidra ends at a switch are exported whole"
+unlisted=(-fno-asynchronous-unwind-tables -fno-unwind-tables)
+gcc -O2 -w -fstack-protector-strong -o "$work/switches.symbols" "$root/tests/containers/switches.c"
+gcc -O2 -w -fstack-protector-strong "${unlisted[@]}" -o "$work/unlisted.symbols" "$root/tests/containers/switches.c"
+for name in switches unlisted; do
+    strip -o "$work/input/$name" "$work/$name.symbols"
+    nm -S "$work/$name.symbols" > "$work/$name.nm"
+    if ! "${verbose_run[@]}" "$image" export-verbose "/sample/$name" --output "/artifacts/$name" > "$work/verbose-$name.json" 2> /dev/null; then
+        verbose_failed "verbose-$name" "$name"
+    fi
+    # Each must end where the symbols say, and have the texts of its cases. Ghidra puts a program without a base at 0x100000.
+    # by_function must not have more than its own code.
+    python3.12 - "$name" "$work/$name.nm" "$work/verbose/$name/records/function-00001.jsonl" <<'PY'
+import json, sys
+texts = {"by_number": 4, "by_byte": 4, "in_a_loop": 4, "with_default": 4, "two_in_a_row": 8}
+known = {row[3]: (0x100000 + int(row[0], 16), int(row[1], 16)) for row in map(str.split, open(sys.argv[2])) if len(row) == 4}
+found = {int(row["entry"], 16): row for row in map(json.loads, open(sys.argv[3])) if not row["is_external"]}
+for name, (start, size) in known.items():
+    if name in texts and sys.argv[1] == "switches" or name == "by_function":
+        row = found[start]
+        end = max(int(part["end"], 16) for part in row["body"]) + 1
+        if end - start != size or len(row["strings"]) != texts.get(name, 0) or ("switch-repaired" in row["tags"]) != (name in texts):
+            raise SystemExit(f"{name}: {end - start} of {size} bytes, {len(row['strings'])} texts, tags {row['tags']}")
+PY
+done
+
 # Stop once during analysis, then kill while main is held after some checkpointed records. The
 # last resume must give the same records as the clean export and must not analyze again.
 verbose_kill() {

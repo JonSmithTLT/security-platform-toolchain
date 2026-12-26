@@ -75,7 +75,25 @@ def test_the_steps_of_an_export(made):
     assert "Write the records 5,010 records" in text  # and not the count of the last look
     # Between two looks a small program has gone through several steps.
     assert [name for name in dict.fromkeys(shown.names.values()) if re.search(rf"[✓+] {name}", text)] == [
-        "Analyze the program", "Save the analysis", "Look for missed functions", "List what it has", "Write the records"]
+        "Analyze the program", "Save the analysis", "Look for missed functions", "Repair unfinished functions", "List what it has", "Write the records"]
+
+
+def test_what_the_export_adds_is_one_step_that_can_be_stopped(made):
+    shown = made("export-verbose")
+    shown.show(beat("analysis", "save"))
+    for name, more, text in (("duplicate", {}, ""), ("added", {}, ""), ("switches", {"done": 81, "total": 153}, "81 of 153 functions"),
+                             ("analyze", {"detail": "Stack"}, "analyzing it"), ("save", {}, "saving it")):
+        shown.show(beat("analysis", name, **more))
+        assert (shown.progress.name, shown.progress.text) == ("Repair unfinished functions", text)
+        assert shown.progress.below[-1].startswith("Ctrl+C is safe now")
+    shown.show(beat("export", "open"))
+    assert shown.progress.name == "Look for missed functions" and "--timeout" not in "".join(shown.progress.below)
+    assert "failed" not in made.read() and shown.progress.plan[0] == "List what it has"
+    shown = made("export-verbose")
+    shown.show(beat("analysis", "switches", done=1, total=2))
+    shown.missed("switches")
+    shown.show(beat("export", "open"))
+    assert re.search(r"Repair unfinished functions failed", made.read())
 
 
 def test_a_run_that_goes_on_shows_only_its_own_steps(made):

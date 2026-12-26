@@ -104,7 +104,8 @@ def test_analyze_emits_schema_valid_artifacts(tmp_path, fake_headless):
     assert options["env"]["GHIDRA_HEADLESS_MAXMEM"] == f"{local_batch.default_heap_mb()}M"
     assert "-deleteProject" in command
     scripts = [command[index + 1] for index, word in enumerate(command) if word == "-postScript"]
-    assert scripts == ["SptVerboseExport.java", "SptFindFunctions.java", batch.SCRIPT.name, "SptVerboseExport.java"]
+    assert scripts == ["SptVerboseExport.java", "SptFindFunctions.java", "SptRepairSwitches.java", batch.SCRIPT.name,
+                       "SptVerboseExport.java"]
     assert list(fake_headless.configs) == ["analysis", "changes"] and fake_headless.configs["analysis"]["next"] == "script"
     assert fake_headless.configs["analysis"]["limit_ms"] == "300000" and fake_headless.configs["changes"]["limit_ms"] == "0"
     assert command[command.index("-max-cpu") + 1] == "2"

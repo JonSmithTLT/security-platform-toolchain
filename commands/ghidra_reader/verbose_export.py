@@ -51,6 +51,8 @@ FORMAT = "spt.ghidra-verbose/1-draft"
 CHECKPOINT_FORMAT = "spt.ghidra-verbose-checkpoint/1-draft"
 # How many functions SptFindFunctions added.
 FOUND = "logs/functions-added.txt"
+# How many functions SptRepairSwitches found with a jump that nobody knew, repaired, and did not get to.
+REPAIRED = "switches.txt"
 HEARTBEAT_FORMAT = "spt.ghidra-verbose-heartbeat/1-draft"
 SCRIPT = Path(__file__).with_name("SptVerboseExport.java")
 COPY_SCRIPT = Path(__file__).with_name("SptServerCopy.java")
@@ -64,6 +66,10 @@ FILTERS = {"data-types": ("data_type",), "strings": ("string",), "globals": ("gl
 PART = re.compile(r"records/(memory|data_type|string|global|global_fields|function)-[0-9]{5}\.jsonl")
 DIGEST = re.compile(r"[0-9a-f]{64}")
 PROJECT = "project"
+# While the export adds to the saved program: the copy that it changes, and the old one until that has taken its place.
+PROJECT_COPY, PROJECT_OLD = "project-new", "project-old"
+# How often a run may begin to add what the analysis left out. Something that ends the whole container would else do it each time.
+REPAIR_TRIES = 2
 PROJECT_NAME = "spt-verbose"
 # Checkpoint states before the script has written its first checkpoint. They never list parts.
 BEFORE_EXPORT = ("analysis", "analyzed")
@@ -369,6 +375,7 @@ def prepare_resume(output: Path, expected: dict) -> dict:
     The analysis can have taken days, so nothing that it does not depend on makes it useless. A run may have another time limit
     for each item, or another build of the reader. The identity stays the one of the first run, and `runs` has the others.
     """
+    _recover_project(output)
     data = load_checkpoint(output)
     kept = data["identity"]
     require(data["identity_sha256"] == identity_sha256(kept), "INVALID_CHECKPOINT", "the checkpoint is damaged")
@@ -642,6 +649,9 @@ STEPS = {
     "import": "Ghidra starts and reads the file", "analyze": "Ghidra analyzes the program", "save": "Ghidra saves the program",
     "room": "waiting for room on the disk", "script": "Ghidra runs the scripts", "connect": "Ghidra starts and connects to the server", "copy": "copying the program",
     "open": "Ghidra opens the saved program and looks for functions that its analysis left out",
+    "duplicate": "copying the saved program, so that nothing that is added to it can damage it",
+    "added": "Ghidra opens the copy and looks for functions that its analysis left out",
+    "switches": "looking for the cases of switches that the analysis did not follow",
     "list": "listing what the program has", "records": "writing the records", "close": "closing the program",
     "check": "checking the records", "global_access": "finding the uses of global fields",
     "pointer_access": "finding the uses behind global pointers",
@@ -807,6 +817,20 @@ def beat_seconds(args) -> int:
     return args.heartbeat_seconds if SCREEN is None else min(args.heartbeat_seconds, SCREEN.SECONDS)
 
 
+def repair_notes(manifest: dict) -> list[str]:
+    """What a person must know about the step that adds what the analysis left out."""
+    repair, lines = (manifest.get("analysis") or {}).get("repair") or {"state": "done"}, []
+    if repair["state"] != "done" or repair.get("not_looked_at"):
+        lines.append("Not every switch that the analysis did not follow was read, so functions can end at one: "
+                     + {"failed": "that step failed", "timed_out": "that step ran out of time",
+                        "done": f"Ghidra gave no answer in time for {repair.get('not_looked_at', 0):,} functions. "
+                                "Only a new export asks again, best with a longer --function-timeout"}[repair["state"]] + ".")
+    if repair["state"] != "done" or repair.get("changes", "analyzed") != "analyzed":
+        lines.append("What the export added after Ghidra's analysis was not analyzed to the end, so strings and calls can be "
+                     "missing in the functions with the tags found-by-reader and switch-repaired.")
+    return lines
+
+
 def summary(result: dict) -> str:
     """The end of an export for a person. manifest.json has all of it and more."""
     output = Path(result["output"])
@@ -860,6 +884,7 @@ def summary(result: dict) -> str:
             limit = manifest["identity"]["analysis_seconds"]
             lines.append(f"Ghidra's analysis was cut after {span(limit)}, so functions and types can be missing. "
                          "For all of it, start a new export with a higher --analysis-timeout.")
+    lines += repair_notes(manifest)
     for failed in manifest["derived_errors"]:
         lines.append(f"Missing: {NAMES.get(failed['kind'], 'the functions that Ghidra leaves out')}, because that step failed.")
     from . import gaps  # It uses this module.
@@ -875,6 +900,7 @@ def summary(result: dict) -> str:
     elif (output / "project").exists():
         lines.append("Another try would not help: what is missing failed again with raised limits, or has had the most time and "
                      "memory there is. The analyzed program is still in project/. Delete that folder if you don't need it.")
+    lines.append("To see how much of the program's code is really in it, run check-export on it.")
     lines.append(f"The export is in {escape(str(output))}. Its manifest.json has these numbers, every item that failed and the checksums.")
     return "\n".join(lines)
 
@@ -1578,6 +1604,93 @@ def _import_and_analyze(args, target: Path, *, env: dict, root: Path, project: P
     return None if cut == "no" else cut
 
 
+def _repair(args, *, env: dict, root: Path, output: Path, program: str, cut: str | None, log: Path, watch: Watch) -> dict:
+    """Add to the saved program what its analysis left out: functions, the cases of switches, and what these use.
+
+    Once and in a launch of its own, so that every later launch sees the same program. It works on a copy of the project: a
+    kill while Ghidra saves can leave a project that Ghidra no longer opens, and the analysis can have taken days. The copy
+    takes the place of the project only after Ghidra has said that it is saved. Without that the export goes on with the
+    program as it was, and the manifest says so."""
+    limit = min((seconds for seconds in (args.analysis_seconds, args.total_seconds) if seconds), default=0)
+    step, counts, status = root / "repair-step.json", root / REPAIRED, root / "repair-status.txt"
+    for file in (counts, step):
+        file.unlink(missing_ok=True)
+    # After an analysis that ran out of memory, the script leaves out the one of the changes.
+    status.write_text(f"analyzed {'memory' if cut == 'memory' else 'false'}\n", encoding="ascii")
+    step.write_text('{"step":"duplicate"}\n', encoding="ascii")
+    changes = analysis_config(root, mode="changes", status=status, step=step, heartbeat_ms=beat_seconds(args) * 1000,
+                              limit_ms=limit * 500)
+    project, copy = output / PROJECT, output / PROJECT_COPY
+    command = [local_batch.ANALYZE_HEADLESS, str(copy), PROJECT_NAME, "-process", program, "-noanalysis",
+               "-max-cpu", str(args.plan.analysis), "-scriptPath", str(root / "scripts"),
+               "-postScript", local_batch.FIND_SCRIPT.name,
+               "-postScript", local_batch.REPAIR_SCRIPT.name, str(step), str(limit // 2), str(counts),
+               # Each finds the code of a whole function, which --fill-gaps can't add later. So a short limit does not count here.
+               str(int(max(args.function_seconds, DEFAULT_FUNCTION_SECONDS))),
+               "-postScript", SCRIPT.name, str(changes)]
+    watch.launch(step)
+    watch.beat("analysis")
+    offset, began, state = _size(log), time.monotonic(), "failed"
+    # The copy can take minutes too, so it gets the same heartbeats, limit and end by a signal.
+    run = partial(_run_ghidra, env=env, cwd=root, log_path=log, watch=watch, phase="analysis", heartbeat_seconds=beat_seconds(args),
+                  hard_deadline=time.monotonic() + limit + ANALYSIS_GRACE_SECONDS if limit else None,
+                  late=ExportError("REPAIR_LATE", "adding what the analysis left out took too long"))
+    try:
+        shutil.rmtree(copy, ignore_errors=True)
+        # Not the owner: not every disk lets this user set it.
+        if run(["cp", "-R", "-P", "--preserve=mode,timestamps", "--", str(project), str(copy)]):
+            raise OSError("the copy failed")
+        _clear_project_locks(copy)
+        step.write_text('{"step":"added"}\n', encoding="ascii")
+        code = run(command)
+        found = [int(number) for number in _outcome(counts)]
+        # Ghidra exits 0 when a script failed, and also after some failed saves, so only its own words count.
+        if code == 0 and len(found) == 3 and _logged(log, offset, b"REPORT: Save succeeded for processed file: "):
+            _clear_project_locks(copy)
+            # Wait until all of it is on the disk, because the only other copy goes away then.
+            if run(["sync", "-f", str(copy)]):
+                raise OSError("the copy is not on the disk")
+            _swap_project(output)
+            state = "done"
+    except ExportError as exc:
+        if exc.code != "REPAIR_LATE":
+            raise
+        state = "timed_out"
+    except OSError:
+        pass  # Most often no room for the copy.
+    finally:
+        _recover_project(output)
+    ended = {"state": state, "seconds": int(time.monotonic() - began)}
+    if state != "done":
+        return ended
+    if cut == "memory":
+        analyzed = "left_out"
+    elif _logged(log, offset, local_batch.SCRIPT_ERROR):
+        analyzed = "failed"
+    else:
+        analyzed = "analyzed" if _outcome(status)[1:] == ["false"] else "cut"
+    return {**ended, **dict(zip(("open_jumps", "repaired", "not_looked_at"), found)), "changes": analyzed}
+
+
+def _swap_project(output: Path) -> None:
+    """Put the copy in the place of the project. A stop between the two steps is made good by _recover_project."""
+    project, old = output / PROJECT, output / PROJECT_OLD
+    shutil.rmtree(old, ignore_errors=True)
+    project.rename(old)
+    (output / PROJECT_COPY).rename(project)
+    shutil.rmtree(old, ignore_errors=True)
+
+
+def _recover_project(output: Path) -> None:
+    """After a stop in _repair: there is always one whole project, and no other folder stays."""
+    project, old = output / PROJECT, output / PROJECT_OLD
+    if not os.path.lexists(project) and old.is_dir() and not old.is_symlink():
+        old.rename(project)
+    for folder in (old, output / PROJECT_COPY):
+        if folder.is_dir() and not folder.is_symlink():
+            shutil.rmtree(folder, ignore_errors=True)
+
+
 def _copy_from_server(args, settings, *, env: dict, root: Path, project: Path, output: Path,
                       watch: Watch) -> None:
     """Copy the saved revision into the project of this export. Only this launch gets the login."""
@@ -1622,7 +1735,7 @@ def prepare_launch(args, root: Path, *more: Path) -> dict:
     """Put the scripts into the scratch folder, and return the environment of Ghidra."""
     scripts = root / "scripts"
     scripts.mkdir()
-    for script in (SCRIPT, local_batch.FIND_SCRIPT, *more):
+    for script in (SCRIPT, local_batch.FIND_SCRIPT, local_batch.REPAIR_SCRIPT, *more):
         (scripts / script.name).write_bytes(script.read_bytes())
     env = local_batch._child_env(root)
     # Ghidra opens a project only for the user who made it. With one fixed name, any user can resume.
@@ -1728,6 +1841,29 @@ def _run_locked(args, *, root: Path, target: Path | None, settings, output: Path
         write_early_checkpoint(output, expected=expected, kinds=kinds, state="analyzed", sequence=sequence,
                                runs=runs, analysis=analysis)
         data = {**data, "state": "analyzed"}
+
+    # One that failed gets another try as long as there is no record: the disk may have room now.
+    last = (analysis or {}).get("repair") or {"state": "failed"}
+    if (data["state"] == "analyzed" and not settings and not args.no_analysis
+            and last["state"] == "failed" and last.get("tries", 0) < REPAIR_TRIES):
+        # Told before it begins, because a kill of the container leaves no time for it.
+        tries = {"tries": last.get("tries", 0) + 1}
+        early = partial(write_early_checkpoint, output, expected=expected, kinds=kinds, state="analyzed", runs=runs)
+        sequence += 1
+        early(sequence=sequence, analysis={**analysis, "repair": {"state": "failed", "seconds": 0, **tries}})
+        try:
+            repair = _repair(args, env=env, root=root, output=output, program=program["name"], cut=analysis.get("cut_by"), log=log,
+                             watch=watch)
+        except (ExportError, KeyboardInterrupt):
+            # A person stopped it, which is no failure.
+            early(sequence=sequence + 1, analysis=analysis)
+            raise
+        if repair["state"] != "done" and SCREEN is not None:
+            SCREEN.missed("switches")
+        analysis = {**analysis, "repair": {**repair, **tries}}
+        sequence += 1
+        write_early_checkpoint(output, expected=expected, kinds=kinds, state="analyzed", sequence=sequence,
+                               runs=runs, analysis=analysis)
 
     code, offset, state = launch_export(
         args, root=root, env=env, output=output, watch=watch, program=None if settings else program["name"],

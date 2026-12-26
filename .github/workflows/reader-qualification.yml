@@ -36,6 +36,7 @@ on:
       - tests/containers/local_session.py
       - tests/containers/caught.cc
       - tests/containers/misread.c
+      - tests/containers/switches.c
       - examples/ghidra-reader/settings.c
       - examples/ghidra-reader/temperature.c
       - tests/fixtures/global-struct/**

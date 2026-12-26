@@ -283,7 +283,21 @@
         "timed_out": {"description": "The analysis was cut short, by its time limit or for lack of memory.", "type": "boolean"},
         "cut_by": {"$ref": "#/definitions/cut_by"},
         "seconds": {"type": "integer", "minimum": 0},
-        "finished": {"type": "string"}
+        "finished": {"type": "string"},
+        "repair": {
+          "description": "The one time that the export added to the saved program what the analysis had left out. If it did not end, the export has the program without it. Absent for a program of a server, without analysis, and in older exports.",
+          "type": "object",
+          "required": ["state", "seconds"],
+          "properties": {
+            "state": {"enum": ["done", "failed", "timed_out"]},
+            "seconds": {"type": "integer", "minimum": 0},
+            "tries": {"description": "How often a run began this. After two that failed, the export goes on without it.", "type": "integer", "minimum": 1},
+            "open_jumps": {"description": "Functions with a jump of which nobody knew where it goes.", "type": "integer", "minimum": 0},
+            "repaired": {"description": "Of these, the ones that got the cases of a switch.", "type": "integer", "minimum": 0},
+            "not_looked_at": {"description": "Of these, the ones for which there was no answer in time.", "type": "integer", "minimum": 0},
+            "changes": {"description": "Whether Ghidra analyzed what was added. cut: not to the end. failed: with an error. left_out: not at all, because the analysis before it had run out of memory.", "enum": ["analyzed", "cut", "failed", "left_out"]}
+          }
+        }
       }
     },
     "checkpoint": {

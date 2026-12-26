@@ -165,6 +165,8 @@ class FakeScript:
         self.analyses = 0
         self.copy_outcome = "copied"
         self.copies = []
+        self.repair_log = b"INFO  REPORT: Save succeeded for processed file: /sample (HeadlessAnalyzer)\n"
+        self.repairs, self.repair_fails, self.changes_cut, self.switches = [], False, False, "5 2 0"
 
     def __call__(self, command):
         self.launches += 1
@@ -198,6 +200,8 @@ class FakeScript:
                 self.save_fails = False
                 return 1
             return 0
+        if cfg["mode"] == "changes":
+            return self.repair(command, cfg)
         assert cfg["mode"] == "export" and "-import" not in command
         assert {"-process", "-noanalysis", "-readOnly"} <= set(command)
         assert (project / (ve.PROJECT_NAME + ".gpr")).is_file() and not (project / "spt-verbose.lock").exists()
@@ -319,6 +323,27 @@ class FakeScript:
         status.write_text("complete\n")
 
 
+    def repair(self, command, cfg):
+        """The one launch that adds to the saved program what the analysis left out."""
+        assert "-process" in command and "-noanalysis" in command and not {"-readOnly", "-import"} & set(command)
+        scripts = [command[index + 1] for index, word in enumerate(command) if word == "-postScript"]
+        assert scripts == ["SptFindFunctions.java", "SptRepairSwitches.java", "SptVerboseExport.java"]
+        at = command.index("SptRepairSwitches.java")
+        self.repairs.append({"budget": command[at + 2], "each": command[at + 4], "limit_ms": cfg["limit_ms"], "before": Path(cfg["status"]).read_text()})
+        # Nothing of this may hold up or cost an export, so it works on a copy of the saved program.
+        project = Path(command[1])
+        assert "project" not in cfg and project.name == "project-new" and (project.parent / "project").is_dir()
+        (project / "changed").write_bytes(b"")
+        if self.repair_fails:
+            return 1
+        Path(command[at + 3]).write_text(f"{self.switches}\n")
+        with (project.parent / "logs/analyzeHeadless.log").open("ab") as log:
+            log.write(self.repair_log)
+        if self.changes_cut:
+            Path(cfg["status"]).write_text("analyzed true\n")
+        return 0
+
+
 class FakeChild:
     def __init__(self, command, script):
         self.pid = 4321
@@ -343,8 +368,19 @@ def env(tmp_path, monkeypatch):
     script = FakeScript({"memory": 2, "data_type": 3, "string": 4, "function": 7, "global": 2, "global_fields": 2})
     commands, environments = [], []
 
+    popen_, script.no_room = ve.subprocess.Popen, False
+
     def popen(command, **options):
-        commands.append(command)
+        if command[0] == "sync":
+            return popen_(["true"], **{**options, "env": None})
+        if command[0] == "cp":
+            assert command[1:3] == ["-R", "-P"]
+            if script.no_room:
+                command = ["sh", "-c", 'mkdir "$1" && exit 1', "sh", command[-1]]
+            return popen_(command, **{**options, "env": None})
+        # Most tests are about the other launches.
+        if "SptRepairSwitches.java" not in command:
+            commands.append(command)
         environments.append(options["env"])
         assert options["env"]["PATH"].startswith("/opt/jdk/bin") and "GHIDRA_SERVER_HOST" not in options["env"]
         return FakeChild(command, script)
@@ -422,7 +458,7 @@ def test_without_a_limit_nothing_ends_a_long_analysis_or_export(env, monkeypatch
 
     monkeypatch.setattr(ve, "_run_ghidra", run)
     ve.run(args(env, total_seconds=0, analysis_seconds=0))
-    assert deadlines == [None, None]
+    assert deadlines == [None, None, None, None, None]
     beats = [json.loads(line)["step"] for line in capfd.readouterr().err.splitlines()]
     assert all(step["part_limit_seconds"] is None for step in beats if step)
     manifest, _ = records(env.tmp / "export")
@@ -497,7 +533,7 @@ def test_uninterrupted_export_writes_a_valid_manifest(env):
     assert export[export.index("-process") + 1] == "sample"
     for command in env.commands:
         scripts = [command[index + 1] for index, word in enumerate(command) if word == "-postScript"]
-        # The second launch first adds the functions that Ghidra left out.
+        # An export of an older reader has no added functions in its saved program, so the last launch still adds them.
         assert scripts == ["SptFindFunctions.java"] * ("-process" in command) + ["SptVerboseExport.java"]
     assert not (root / "project").exists()
     heartbeat = beat(root)
@@ -1227,9 +1263,136 @@ def test_no_search_for_functions_without_analysis(env):
     assert records(env.tmp / "export")[0]["derived_errors"] == []
 
 
+def test_what_the_analysis_left_out_is_added_once(env):
+    env.script.stop_at = ("function", 3)
+    with pytest.raises(ve.ExportError):
+        ve.run(args(env, analysis_seconds=0))
+    result = ve.run(args(env, resume=True, analysis_seconds=0))
+    manifest = records(env.tmp / "export")[0]
+    assert len(env.script.repairs) == 1 and env.script.repairs[0] == {"budget": "0", "each": "120", "limit_ms": "0", "before": "analyzed false\n"}
+    repair = manifest["analysis"]["repair"]
+    assert {key: repair[key] for key in repair if key != "seconds"} == {
+        "state": "done", "open_jumps": 5, "repaired": 2, "not_looked_at": 0, "changes": "analyzed", "tries": 1}
+    assert "switch" not in ve.summary(result)
+
+
+@pytest.mark.parametrize("change, options, state, says", [
+    ({"repair_fails": True}, {}, "failed", "that step failed"),
+    ({"switches": "5 2 3"}, {"analysis_seconds": 600}, "done", "no answer in time for 3 functions"),
+    ({"changes_cut": True}, {}, "done", "was not analyzed to the end"),
+    ({"cut": "memory"}, {}, "done", "was not analyzed to the end"),
+    # What Ghidra logs when the disk gets full while it saves. It still exits 0.
+    ({"repair_log": b"ERROR /sample Error during analysis: No space left on device (HeadlessAnalyzer)\n"}, {}, "failed", "that step failed"),
+])
+def test_a_repair_that_does_not_end_is_told_and_costs_nothing(env, change, options, state, says):
+    vars(env.script).update(change)
+    result = ve.run(args(env, **options))
+    manifest = records(env.tmp / "export")[0]
+    assert manifest["analysis"]["repair"]["state"] == state and says in " ".join(ve.summary(result).split())
+    assert manifest["counts"]["function"]["complete"] == 7
+    limit = options.get("analysis_seconds", 3600)
+    assert env.script.repairs == [{"budget": str(limit // 2), "each": "120", "limit_ms": str(limit * 500),
+                                   "before": f"analyzed {'memory' if change.get('cut') else 'false'}\n"}]
+
+
+def test_without_room_for_the_copy_the_export_goes_on(env):
+    env.script.no_room = True
+    ve.run(args(env))
+    repair = records(env.tmp / "export")[0]["analysis"]["repair"]
+    assert repair["state"] == "failed" and repair["tries"] == 1 and not env.script.repairs
+    # Not half a copy, which can be large.
+    assert not list((env.tmp / "export").glob("project-*"))
+
+
+def test_a_repair_that_ends_the_container_is_not_begun_without_end(env, monkeypatch):
+    class Killed(BaseException):
+        """Nothing of the program runs after it."""
+
+    def killed(*_args, **_options):
+        raise Killed
+
+    with monkeypatch.context() as patch:
+        patch.setattr(ve, "_repair", killed)
+        for resume in (False, True):
+            with pytest.raises(Killed):
+                ve.run(args(env, resume=resume))
+        assert ve.run(args(env, resume=True))["state"] == "complete"
+    repair = records(env.tmp / "export")[0]["analysis"]["repair"]
+    assert repair == {"state": "failed", "seconds": 0, "tries": 2} and env.script.analyses == 1
+
+
+def test_a_repair_that_a_person_stops_is_begun_again(env, monkeypatch):
+    def stopped(*_args, **_options):
+        raise ve.ExportError("STOPPED", "stopped by a signal")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(ve, "_repair", stopped)
+        for resume in (False, True, True):
+            with pytest.raises(ve.ExportError):
+                ve.run(args(env, resume=resume))
+    ve.run(args(env, resume=True))
+    repair = records(env.tmp / "export")[0]["analysis"]["repair"]
+    assert (repair["state"], repair["tries"], env.script.analyses) == ("done", 1, 1)
+
+
+def test_an_analysis_of_the_changes_that_failed_is_told(env):
+    env.script.repair_log += b"ERROR REPORT SCRIPT ERROR: SptVerboseExport.java : x (HeadlessAnalyzer)\n"
+    result = ve.run(args(env))
+    assert records(env.tmp / "export")[0]["analysis"]["repair"]["changes"] == "failed"
+    assert "was not analyzed to the end" in " ".join(ve.summary(result).split())
+
+
+@pytest.mark.parametrize("stop", ["copy", "old", "new"])
+def test_a_stop_at_any_moment_of_the_repair_keeps_a_whole_program(env, monkeypatch, stop):
+    """While Ghidra writes the copy, between the two steps that put it in place, and before the old one is gone."""
+    output = env.tmp / "export"
+    swap = ve._swap_project
+
+    def stopped(folder):
+        if stop == "copy":
+            (folder / "project-new/spt-verbose.rep").rename(folder / "project-new/broken")
+        elif stop == "old":
+            (folder / "project").rename(folder / "project-old")
+        else:
+            swap(folder)
+            shutil.copytree(folder / "project", folder / "project-old")
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch:
+        patch.setattr(ve, "_swap_project", stopped)
+        patch.setattr(ve, "_recover_project", lambda folder: None)   # A kill leaves no time for it.
+        with pytest.raises(KeyboardInterrupt):
+            ve.run(args(env))
+    assert (output / "project-new").exists() or (output / "project-old").exists()
+    assert ve.run(args(env, resume=True))["state"] == "complete" and env.script.analyses == 1
+    assert len(env.script.repairs) == 2 and not list(output.glob("project*"))
+
+
+def test_a_failed_repair_gets_another_try_before_the_first_record(env):
+    env.script.repair_fails = env.script.program_missing = True
+    with pytest.raises(ve.ExportError):
+        ve.run(args(env))
+    env.script.repair_fails = False
+    ve.run(args(env, resume=True))
+    assert len(env.script.repairs) == 2 and records(env.tmp / "export")[0]["analysis"]["repair"]["state"] == "done"
+
+
+def test_an_export_of_an_older_reader_goes_on_with_its_own_program(env):
+    env.script.stop_at = ("function", 3)
+    with pytest.raises(ve.ExportError):
+        ve.run(args(env))
+    path = env.tmp / "export" / "checkpoint.json"
+    data = json.loads(path.read_text())
+    del data["analysis"]["repair"]
+    path.write_text(json.dumps(data))
+    env.script.repairs.clear()
+    ve.run(args(env, resume=True))
+    assert env.script.repairs == [] and "repair" not in records(env.tmp / "export")[0]["analysis"]
+
+
 def test_packaging_and_compatibility_declaration():
     for name in ("commands/ghidra_reader/SptVerboseExport.java", "commands/ghidra_reader/SptServerCopy.java",
-                 "commands/ghidra_reader/SptFindFunctions.java", "commands/ghidra_reader/pointer_access.py",
+                 "commands/ghidra_reader/SptFindFunctions.java", "commands/ghidra_reader/SptRepairSwitches.java", "commands/ghidra_reader/pointer_access.py",
                  "schemas/ghidra-pointer-access.schema.json",
                  "commands/ghidra_reader/verbose_export.py", "commands/ghidra_reader/global_access.py",
                  "schemas/ghidra-global-access.schema.json",
@@ -1321,7 +1484,7 @@ def test_a_program_gets_json_as_before_and_then_the_table_on_stderr(env, monkeyp
     code, out, lines = watched(monkeypatch, capfd, env, terminal=False)
     assert code == 0 and out.count("\n") == 1 and json.loads(out)["result"]["state"] == "complete"
     end = next(at for at, line in enumerate(lines) if line.startswith("Exported sample."))
-    assert [json.loads(line)["phase"] for line in lines[:end]] == ["analysis", "export", "checking", "checking", "finished"]
+    assert [json.loads(line)["phase"] for line in lines[:end]] == ["analysis", "analysis", "export", "checking", "checking", "finished"]
     assert json.loads((env.tmp / "export/manifest.json").read_bytes())["options"]["heartbeat_seconds"] == 30
 
 
@@ -1389,6 +1552,8 @@ def test_every_step_of_ghidra_is_told_in_one_form(tmp_path, monkeypatch, capfd):
     assert step("analysis", 1, step="save")["text"] == "Ghidra saves the program"
     copy = step("copy", 1, step="copy", done=300, total=1200)
     assert (copy["text"], copy["part_limit_seconds"]) == ("copying the program: 300 of 1,200 blocks (25%)", None)
+    switches = step("export", 1, step="switches", done=81, total=162)
+    assert switches["text"] == "looking for the cases of switches that the analysis did not follow: 81 of 162 functions (50%)"
     listing = step("export", 1, step="list", kind="data_type", done=1, total=6)
     assert (listing["part"], listing["text"]) == (2, "listing what the program has: types")
     idle = {"kind": None, "totals": {"function": 5}, "current": None}
@@ -1397,7 +1562,7 @@ def test_every_step_of_ghidra_is_told_in_one_form(tmp_path, monkeypatch, capfd):
     # A dashboard that reads the older fields finds them as before.
     assert ve.Watch(tmp_path).beat("analysis")["progress"] is None
     assert [set(json.loads(line)) for line in capfd.readouterr().err.splitlines()] == [
-        {"format", "phase", "updated", "run_started", "elapsed_seconds", "progress", "step"}] * 11
+        {"format", "phase", "updated", "run_started", "elapsed_seconds", "progress", "step"}] * 12
 
 
 @pytest.mark.parametrize("seconds,text", [(14 * 86400, "14 days"), (86400, "1 day"), (5400, "90 minutes"), (61, "61 seconds")])
@@ -1507,7 +1672,8 @@ def test_a_killed_launch_does_not_throw_the_analysis_away(env, monkeypatch, code
 
     def launch(command, **options):
         def dies(_):
-            log.write_bytes(output)
+            with log.open("ab") as stream:
+                stream.write(output)
             return code
         return FakeChild(command, dies if "-process" in command else env.script)
 
@@ -1602,7 +1768,8 @@ def test_a_full_disk_is_named_and_does_not_throw_the_analysis_away(env, monkeypa
 
     def launch(command, **options):
         def dies(_):
-            log.write_bytes(says)
+            with log.open("ab") as stream:
+                stream.write(says)
             usage.free = free
         return FakeChild(command, dies if "-process" in command else env.script)
 

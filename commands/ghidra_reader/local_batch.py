@@ -28,6 +28,8 @@ from . import batch, cores, local_mcp, profile, runtime
 PROJECT_NAME_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 # Makes functions of code that Ghidra leaves outside every function, such as main() of a stripped program.
 FIND_SCRIPT = Path(__file__).with_name("SptFindFunctions.java")
+# Gives functions the code of the switches that the analysis did not follow. The script before can have found such ones.
+REPAIR_SCRIPT = Path(__file__).with_name("SptRepairSwitches.java")
 SCRIPT_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*\.(?:java|py)$")
 SCHEMAS_DIR = profile.ROOT / "schemas"
 EMIT_JOB_REPORT = profile.ROOT / "common/emit-job-report.py"
@@ -120,7 +122,7 @@ def _read_and_hash_script(script_dir: Path, post_script: str) -> tuple[bytes, st
         raise batch.BatchError("script directory path must not contain path separator")
     if not SCRIPT_NAME_RE.fullmatch(post_script) or post_script in (".", ".."):
         raise batch.BatchError("post-script must be a leaf .java or .py filename")
-    if post_script in (batch.SCRIPT.name, FIND_SCRIPT.name, "SptVerboseExport.java"):
+    if post_script in (batch.SCRIPT.name, FIND_SCRIPT.name, REPAIR_SCRIPT.name, "SptVerboseExport.java"):
         raise batch.BatchError("post-script name conflicts with internal metadata script")
     candidate = root / post_script
     try:
@@ -454,7 +456,7 @@ def _run_headless(
         scripts_dir.mkdir()
         if os.pathsep in str(scripts_dir):
             raise batch.BatchError("scratch directory path must not contain path separator")
-        for script in (batch.SCRIPT, FIND_SCRIPT, verbose_export.SCRIPT):
+        for script in (batch.SCRIPT, FIND_SCRIPT, REPAIR_SCRIPT, verbose_export.SCRIPT):
             (scripts_dir / script.name).write_bytes(script.read_bytes())
         if is_run_script and script_bytes is not None and post_script is not None:
             staged_script = scripts_dir / post_script
@@ -502,7 +504,11 @@ def _run_headless(
             str(scripts_dir),
             *before,
             *analysis,
-            *([] if no_analysis else ["-postScript", FIND_SCRIPT.name]),
+            *([] if no_analysis else ["-postScript", FIND_SCRIPT.name, "-postScript", REPAIR_SCRIPT.name,
+                                      # With a user's script, another thread tells the progress.
+                                      "-" if is_run_script else str(root / verbose_export.ANALYSIS_STEP),
+                                      # Where the job has a limit, this must leave time to save.
+                                      str(GRACE_SECONDS // 2 if timeout_seconds else 0)]),
             "-postScript",
             batch.SCRIPT.name,
             str(report_file),
