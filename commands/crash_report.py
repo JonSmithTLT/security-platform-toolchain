@@ -1478,6 +1478,11 @@ def parse_log(raw: bytes, *, binary: dict[str, str] | None = None, stopped: bool
 _ACCESS_SIZE_RE = re.compile(r"\b(WRITE|READ) of size \d", re.IGNORECASE)
 _ACCESS_SIGNAL_RE = re.compile(r"caused by a (WRITE|READ) memory access", re.IGNORECASE)
 _NULL_ADDR_RE = re.compile(r"(?:unknown )?address 0x0{6,}\b|points to the zero page|\bzero page\b", re.IGNORECASE)
+# The faulting address and the program counter, from a sanitizer heading such as
+# "SEGV on unknown address 0xADDR (pc 0xPC bp ...)". The address tells a null dereference from a wild
+# access; pc == the address means the program jumped to that address (a corrupted code pointer).
+_FAULT_ADDR_RE = re.compile(r"\bon (?:unknown )?address 0x([0-9a-fA-F]+)")
+_PC_RE = re.compile(r"\(pc 0x([0-9a-fA-F]+)")
 
 
 def _access(text: str) -> str | None:
@@ -1488,6 +1493,11 @@ def _access(text: str) -> str | None:
 
 def _null_deref(text: str) -> bool:
     return bool(_NULL_ADDR_RE.search(text))
+
+
+def _hex_group(pattern: "re.Pattern[str]", text: str) -> int | None:
+    m = pattern.search(text)
+    return int(m.group(1), 16) if m else None
 
 
 def _record(
@@ -1520,6 +1530,8 @@ def _record(
         "requested_bytes": event.asked if key["kind"] == HUGE_ALLOCATION else None,
         "access": event.access or _access(event.text),
         "null_deref": event.null or _null_deref(event.text),
+        "fault_address": _hex_group(_FAULT_ADDR_RE, event.text),
+        "pc": _hex_group(_PC_RE, event.text),
     }
 
 
@@ -1534,7 +1546,7 @@ BEYOND_LIMIT_RULE = "crashes-beyond-finding-limit"
 def listed_report(event: dict[str, Any]) -> dict[str, Any]:
     """What a campaign or a replay keeps of an entry of `events`."""
     names = ("line", "tool", "crash_type", "kind", "fatal", "occurrences", "top_frame", "source_location", "crash_key",
-             "requested_bytes", "access", "null_deref")
+             "requested_bytes", "access", "null_deref", "fault_address", "pc")
     return {name: event[name] for name in (*names, "log") if name in event}
 
 

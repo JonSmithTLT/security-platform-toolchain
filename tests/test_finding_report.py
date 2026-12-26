@@ -110,13 +110,85 @@ def test_memory_safety_read_is_two_and_soon():
     assert record["so_what"]["haste"] == "soon"
 
 
-def test_null_deref_is_one_a_clean_crash():
+def test_null_deref_at_a_small_offset_is_one_a_clean_crash():
+    # A read through a null pointer at a small fixed offset (a field of a null struct) is a reliable crash.
     finding = _memory_safety()
-    finding["raw"] = {"tool": "sample-checker", "kind": "bad-access", "crash_type": "SEGV", "null_deref": True}
+    finding["raw"] = {"tool": "sample-checker", "kind": "bad-access", "crash_type": "SEGV",
+                      "access": "read", "null_deref": True, "fault_address": 0x18}
     record = finding_report.build_record(finding, where="library")
     assert record["what"]["kind"] == "memory-safety"
     assert record["scores"]["bad"]["score"] == 1
+    assert record["scores"]["bad"]["basis"] == "computed"
     assert "null" in record["scores"]["bad"]["why"].lower()
+
+
+def test_exact_zero_address_is_a_guess_never_harmless():
+    # An exactly-zero faulting address is a true null OR a crafted non-canonical address; only si_code
+    # (not recorded) tells them apart, so it is a guess with a gap, never a computed harmless 1. A write
+    # there is worse than a read.
+    for access, want in (("read", 2), ("write", 3)):
+        finding = _memory_safety()
+        finding["raw"] = {"tool": "sample-checker", "kind": "bad-access", "crash_type": "SEGV",
+                          "access": access, "null_deref": True, "fault_address": 0, "pc": 0x400f00}
+        record = finding_report.build_record(finding, where="library")
+        bad = record["scores"]["bad"]
+        assert bad["score"] == want and bad["basis"] == "guess"
+        assert "si_code" in bad["why"]
+        assert any(g["code"] == "BAD_IS_A_GUESS" for g in record["not_known"])
+
+
+def test_a_null_deref_with_no_recorded_address_is_not_assumed_harmless():
+    # Older logs may carry the zero-page hint but no parsed address: fall to the exact-zero guess, not 1.
+    finding = _memory_safety()
+    finding["raw"] = {"tool": "sample-checker", "kind": "bad-access", "crash_type": "SEGV",
+                      "access": "read", "null_deref": True}
+    record = finding_report.build_record(finding, where="library")
+    assert record["scores"]["bad"]["score"] == 2
+    assert record["scores"]["bad"]["basis"] == "guess"
+
+
+def test_use_after_free_is_serious_even_on_a_read():
+    for access in ("read", "write"):
+        finding = _memory_safety()
+        finding["kind"], finding["cwe"] = "use-after-free", []   # a real UAF finding carries no CWE-787
+        finding["raw"] = {"tool": "sample-checker", "kind": "use-after-free",
+                          "crash_type": "heap-use-after-free", "access": access}
+        record = finding_report.build_record(finding, where="library")
+        bad = record["scores"]["bad"]
+        assert bad["score"] == 3 and bad["basis"] == "guess"
+        assert "use-after-free" in bad["why"]
+
+
+def test_stack_exhaustion_is_a_clean_crash_not_memory_safety():
+    finding = _memory_safety()
+    finding["kind"], finding["cwe"] = "stack-exhaustion", []
+    finding["raw"] = {"tool": "sample-checker", "kind": "stack-exhaustion", "crash_type": "stack-overflow"}
+    record = finding_report.build_record(finding, where="library")
+    assert record["what"]["kind"] == "stack-exhaustion"
+    assert record["scores"]["bad"]["score"] == 1
+    assert record["scores"]["bad"]["basis"] == "computed"
+
+
+def test_a_wild_jump_pc_equals_address_is_worst():
+    # pc == the faulting address: the program jumped to a wild location. The sanitizer calls it a read.
+    finding = _memory_safety()
+    finding["raw"] = {"tool": "sample-checker", "kind": "bad-access", "crash_type": "SEGV",
+                      "access": "read", "fault_address": 0x414141410000, "pc": 0x414141410000}
+    record = finding_report.build_record(finding, where="library")
+    bad = record["scores"]["bad"]
+    assert bad["score"] == 3 and bad["basis"] == "guess"
+    assert "jump" in bad["why"]
+
+
+def test_a_shadow_region_fault_direction_is_not_trusted():
+    # A fault inside the sanitizer's shadow region: the read/write label is unreliable, so assume the worst.
+    finding = _memory_safety()
+    finding["raw"] = {"tool": "sample-checker", "kind": "bad-access", "crash_type": "SEGV",
+                      "access": "read", "fault_address": 0x8FFF8000, "pc": 0x400f00}
+    record = finding_report.build_record(finding, where="library")
+    bad = record["scores"]["bad"]
+    assert bad["score"] == 3 and bad["basis"] == "guess"
+    assert "shadow" in bad["why"]
 
 
 def test_unchecked_reachability_never_reassures_a_serious_bug():
@@ -135,7 +207,8 @@ def test_unchecked_reachability_keeps_a_low_bug_normal_but_flags_it():
     # A clean low-impact crash stays "normal" even with reachability unchecked, but the line still says
     # how easy it is is not known - it never hides the missing information.
     finding = _memory_safety()
-    finding["raw"] = {"tool": "sample-checker", "kind": "bad-access", "crash_type": "SEGV", "null_deref": True}
+    finding["raw"] = {"tool": "sample-checker", "kind": "bad-access", "crash_type": "SEGV",
+                      "access": "read", "null_deref": True, "fault_address": 0x18}
     record = finding_report.build_record(finding, where="library")
     assert record["scores"]["bad"]["score"] == 1
     assert record["so_what"]["haste"] == "normal"
@@ -199,6 +272,22 @@ def test_find_fix_does_not_attach_the_wrong_bug_when_absent():
     assert finding_report.versions_from_answer(answer, bug_id="crash-xyz", function="read_entry") is None
 
 
+def test_find_fix_match_by_function_fitting_several_bugs_raises_a_gap():
+    # Two bugs crash in the same function: the function match fits both. Keep the first but flag that the
+    # version block may be the wrong one, as a gap on the record.
+    answer = {"data": {"bugs": [
+        {"id": "bug-0", "verdict": "fixed", "newest": "gone", "commit": None,
+         "functions": ["read_entry"], "affected": [], "releases": [], "not_known": []},
+        {"id": "bug-1", "verdict": "still_there", "newest": "same", "commit": None,
+         "functions": ["read_entry"], "affected": [], "releases": [], "not_known": []}]}}
+    v = finding_report.versions_from_answer(answer, function="read_entry")
+    assert v["fix_match_fits"] == 2
+    finding = _memory_safety()
+    record = finding_report.build_record(finding, where="library", versions=v)
+    codes = {gap["code"] for gap in record["not_known"]}
+    assert "FIX_MATCH_AMBIGUOUS" in codes
+
+
 def test_reachability_does_not_borrow_another_bugs_block():
     # A crash key that is not in the run must not pick up the lone unrelated finding's reachability.
     answer = {"data": {"findings": [
@@ -254,7 +343,8 @@ def test_kind_read_from_raw_event_shape():
     assert record["what"]["kind"] == "memory-safety"
     assert record["scores"]["bad"] == {
         "score": 2,
-        "why": "a wild read past a buffer can crash or leak memory, but it is not a write",
+        "why": "a wild read past a buffer can crash or leak memory, but it is not a write (first error "
+               "only; a later write on the same input would need a recovering replay)",
         "basis": "computed",
     }
     # line_start renders as the line.

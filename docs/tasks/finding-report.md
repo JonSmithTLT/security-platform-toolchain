@@ -16,9 +16,23 @@ something a person set.
 
 Two 0–3 scales, kept apart:
 
-- **How bad** — severity. A memory-safety fault (wild read or write) is 3. A
-  huge allocation is 2 when the memory is really committed (over 512 MB
-  measured), 1 when it is only reserved and the program returns a clean error.
+- **How bad** — severity. A wild write past a buffer is 3; a wild read is 2; a
+  null-pointer dereference at a small fixed offset (a field of a null struct) is
+  a reliable crash, 1 for a read and 2 for a write. A use-after-free is 3 even on
+  a read, because freed memory can be reallocated under attacker control. A stack
+  exhausted by runaway recursion is 1 (the guard page stops it; memory is not
+  corrupted). A huge allocation is 2 when the memory is really committed (over
+  512 MB measured), 1 when it is only reserved and the program returns a clean
+  error.
+
+  The sanitizer's read/write label is not always the whole story, so four cases
+  are scored as a **guess** with a gap rather than a confident number: a
+  use-after-free (3 even on a read, as above); a faulting address of exactly zero
+  (a true null and a crafted non-canonical address look the same without the
+  signal code, which SPT does not record — so it is never read as harmless); a
+  fault inside the sanitizer's shadow region; and a jump to a wild address (the
+  program counter equals the faulting address). In each the worst plausible value
+  is taken, and the gap says why.
 - **How easy** — how easy to abuse, read from reachability. Not in the build is
   0; no path found from untrusted input is 0 (but **not** a proof of safety);
   reached is 2 for "opens a stranger's file". When reachability has not been

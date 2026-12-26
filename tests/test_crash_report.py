@@ -249,6 +249,18 @@ def test_a_null_struct_member_read_is_read_from_the_hint_lines():
     ev = crash_report.parse_log(seg)["events"][0]
     assert ev["access"] == "read"      # the direction is taken from the separate signal line
     assert ev["null_deref"] is True    # the zero-page hint line, not the heading address
+    assert ev["fault_address"] == 0x4  # the heading's address, as an int
+    assert ev["pc"] == 0x1             # the heading's pc
+
+
+def test_the_faulting_address_and_pc_are_read_from_the_heading():
+    # pc == the address means the program jumped to a wild address (a corrupted code pointer). (Invented.)
+    jump = (b"==1==ERROR: AddressSanitizer: SEGV on unknown address 0x414141410000 (pc 0x414141410000 bp 0x2 sp 0x3 T0)\n"
+            b"==1==The signal is caused by a READ memory access.\n"
+            b"    #0 0x414141410000 in ?? \n")
+    ev = crash_report.parse_log(jump)["events"][0]
+    assert ev["fault_address"] == 0x414141410000
+    assert ev["pc"] == 0x414141410000
 
 
 def test_names_of_functions_hold_no_path_and_no_address():
