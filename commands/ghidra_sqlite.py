@@ -1069,9 +1069,7 @@ def _replace(file, new, lock, manifest, build, tell, beside, changed=False):
     _closed(file)
     # Gone before the swap: a kill may leave a file without a checksum, but never one with the checksum of another.
     # If another program changed the old file, its proof stays: the next run must not take that file for one that SPT wrote.
-    if changed:
-        _note_checksum(file, checksum)
-    else:
+    if not (changed and _note_checksum(file, checksum)):
         file.with_name(file.name + CHECKSUM).unlink(missing_ok=True)
     with _another_name(file, tell) if beside and os.path.lexists(file) else contextlib.nullcontext():
         os.replace(new, file)
@@ -1103,16 +1101,20 @@ def _sound(file, manifest, kind, message):
 
 
 def _note_checksum(file, checksum=None):
-    """Write the checksum of the whole file beside it, so that `sha256sum -c` finds damage after a copy. The file is of use without it."""
+    """Write the checksum of the whole file beside it, so that `sha256sum -c` finds damage after a copy. The file is of use without it.
+
+    Return whether this wrote it."""
     place = file.with_name(file.name + CHECKSUM)
     if checksum is None and os.path.lexists(place):
-        return
+        return False
     with contextlib.suppress(OSError):
         new = file.with_name(f"{place.name}.new")
         new.unlink(missing_ok=True)
         with open(os.open(new, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, file.stat().st_mode & 0o777), "w", encoding="utf-8", errors="surrogateescape") as stream:
             stream.write(f"{checksum or export_source.file_sha256(file)}  {file.name}\n")
         os.replace(new, place)
+        return True
+    return False
 
 
 def _closed(file):

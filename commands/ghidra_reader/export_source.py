@@ -41,6 +41,7 @@ class SourceError(ValueError):
 
 class Trouble(OSError):
     """The export cannot be read now: the disk, the memory, or somebody who uses the file. That says nothing about the file."""
+    locked = False      # Somebody uses the file, so that another try works as soon as that ends.
 
 
 class Stuck(Trouble):
@@ -51,11 +52,19 @@ class Partial(SourceError):
     """The file is still being copied, or its copy stopped."""
 
 
-def trouble(name, exc) -> Trouble:
+def trouble(path, exc) -> Trouble:
     """What to say about a file that cannot be read, although nothing may be wrong with what it holds."""
-    if getattr(exc, "sqlite_errorcode", None) in (sqlite3.SQLITE_READONLY_ROLLBACK, sqlite3.SQLITE_READONLY_RECOVERY):
-        return Stuck(f"another program was ended while it wrote to {name}; open the file once in a program that can write it, and close it again")
-    return Trouble(f"{name} cannot be read now: {getattr(exc, 'strerror', None) or exc}")
+    code = getattr(exc, "sqlite_errorcode", None)
+    if code in (sqlite3.SQLITE_READONLY_ROLLBACK, sqlite3.SQLITE_READONLY_RECOVERY):
+        return Stuck(f"another program was ended while it wrote to {path.name}; open the file once in a program that can write it, and close it again")
+    if code == sqlite3.SQLITE_CANTOPEN and not os.access(path.parent, os.W_OK):
+        with contextlib.suppress(OSError):
+            if starts(path, 19)[18:] == b"\2":
+                return Stuck(f"{path.name} is in SQLite's WAL mode, which cannot be read in a folder that may not be written; as a user who may write "
+                             "there, open the file and run PRAGMA journal_mode = DELETE")
+    found = Trouble(f"{path.name} cannot be read now: {getattr(exc, 'strerror', None) or exc}")
+    found.locked = code is not None and code & 0xff in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)
+    return found
 
 
 def broken(exc) -> bool:
@@ -214,10 +223,10 @@ class File:
         except (Trouble, FileNotFoundError, PermissionError):
             raise
         except OSError as exc:
-            raise trouble(self.path.name, exc) from exc
+            raise trouble(self.path, exc) from exc
         except (sqlite3.Error, zlib.error, KeyError, UnicodeError) as exc:
             if isinstance(exc, sqlite3.Error) and not broken(exc):
-                raise trouble(self.path.name, exc) from exc
+                raise trouble(self.path, exc) from exc
             raise SourceError(f"{self.path.name} cannot be read: {exc}") from exc
 
     def whole(self, parts=None) -> bool:
@@ -346,20 +355,23 @@ def find(folder):
     problem = failed = None
     if path.is_file():
         try:
-            if is_file(path) and not in_full(path):
-                problem = CUT
-            else:
-                made = File(path)
+            made = File(path)
+            if not made.whole():
+                made, problem = None, CUT
         except PermissionError:
             problem = "it may not be read"
             failed = PermissionError(f"{SQLITE} may not be read")
         except Trouble as exc:
             problem, failed = str(exc), exc
         except OSError as exc:
-            failed = trouble(SQLITE, exc)
+            failed = trouble(path, exc)
             problem = str(failed)
         except (ValueError, TypeError) as exc:
             problem = str(exc)
+            # Not asked first: SQLite says whether another program is writing the file, which can look the same.
+            with contextlib.suppress(OSError):
+                if is_file(path) and not in_full(path):
+                    problem = CUT
     try:
         written = Json(folder)
     except FileNotFoundError:

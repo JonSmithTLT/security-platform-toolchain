@@ -1,7 +1,9 @@
 """Which export an answer comes from, when it lies in JSON files, in a SQLite file, or in both, and how damage is found."""
 
+import contextlib
 import hashlib
 import json
+import os
 import shutil
 import sqlite3
 import subprocess
@@ -570,6 +572,63 @@ def test_notes_that_could_not_be_read_are_read_later(tmp_path, monkeypatch):
     hit = next(hit for hit in search_index.search(index, "readSensorValue")["hits"] if hit["name"] == "readSensorValue")
     old = search_index.evidence(index, hit["evidence"], field="earlier.c")
     assert "ud800" in json.dumps(old, ensure_ascii=False).encode().decode()      # A client can be sent it.
+
+
+def test_a_file_that_is_being_written_is_not_taken_for_a_copy(tmp_path):
+    folder = only_file(tmp_path / "e")
+    file = folder / "export.sqlite"
+    with open(file, "r+b") as stream:       # The header is written before the file grows.
+        stream.seek(28)
+        stream.write((1 << 20).to_bytes(4, "big"))
+    with contextlib.closing(sqlite3.connect(file, isolation_level=None)) as db:
+        db.execute("PRAGMA locking_mode = EXCLUSIVE")
+        with contextlib.suppress(sqlite3.DatabaseError):
+            db.execute("BEGIN EXCLUSIVE")
+        with pytest.raises(export_source.Trouble) as problem:
+            export_source.find(folder)
+        assert problem.value.locked
+    with pytest.raises(export_source.Partial):
+        export_source.find(folder)
+
+
+def test_wal_mode_in_a_folder_that_may_not_be_written_asks_for_a_person(tmp_path, monkeypatch):
+    file = only_file(tmp_path / "e") / "export.sqlite"
+    with contextlib.closing(sqlite3.connect(file)) as db:
+        db.execute("PRAGMA journal_mode = WAL")
+    failed = sqlite3.OperationalError("unable to open database file")
+    failed.sqlite_errorcode = sqlite3.SQLITE_CANTOPEN
+    assert type(export_source.trouble(file, failed)) is export_source.Trouble
+    monkeypatch.setattr(export_source.os, "access", lambda *_: False)
+    assert isinstance(export_source.trouble(file, failed), export_source.Stuck)
+
+
+def test_too_little_memory_for_the_check_does_not_keep_an_export_out(tmp_path, monkeypatch):
+    def small(*_, **__):
+        failed = sqlite3.OperationalError("out of memory")
+        failed.sqlite_errorcode = sqlite3.SQLITE_NOMEM
+        raise failed
+
+    folder = only_file(tmp_path / "e")
+    monkeypatch.setattr(export_source, "sound", small)
+    assert search_index.add(tmp_path / "index", folder)["state"] == "added"
+    assert search_index.collections(tmp_path / "index")[0]["check"]["verdict"] == "not_checked"
+
+
+def test_no_room_for_the_checksum_leaves_no_wrong_one(tmp_path, monkeypatch):
+    file = both(tmp_path / "e") / "export.sqlite"
+    with sqlite3.connect(file) as db:
+        db.execute("UPDATE function SET name = 'other'")
+    db.close()
+    real = os.open
+
+    def full(path, *rest, **named):
+        if str(path).endswith(".sha256.new"):
+            raise OSError(28, "No space left on device")
+        return real(path, *rest, **named)
+
+    monkeypatch.setattr(ghidra_sqlite.os, "open", full)
+    ghidra_sqlite.save(file, file.parent)
+    assert not wrong(file) and not (file.parent / "export.sqlite.sha256").exists()
 
 
 def locked_notes(_):

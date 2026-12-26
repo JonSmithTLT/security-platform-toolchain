@@ -3768,6 +3768,10 @@ def test_a_sqlite_file_that_this_user_may_not_read_is_no_matter_of_waiting(env, 
     with pytest.raises(ve.ExportError, match="make it readable") as exc:
         refill(env)
     assert exc.value.code == "EXPORT_UNREADABLE"
+    without_json(env.tmp / "export")
+    with pytest.raises(ve.ExportError, match="permissions") as exc:
+        refill(env)
+    assert exc.value.code == "EXPORT_UNREADABLE"
 
 
 def test_a_damaged_line_in_the_sqlite_file_is_said(env):

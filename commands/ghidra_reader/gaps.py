@@ -411,6 +411,8 @@ def _from_file(output: Path) -> None:
                 if (output / name).is_dir():
                     shutil.rmtree(output / name)
                 os.replace(place / name, output / name)
+    except PermissionError:
+        raise ve.ExportError("EXPORT_UNREADABLE", f"{ve.SQLITE} or this folder may not be used by this user; check the owner and the permissions") from None
     except export_source.Stuck as exc:
         raise ve.ExportError("EXPORT_UNREADABLE", ve.shown(str(exc))) from None
     except (export_source.Trouble, ghidra_sqlite.Busy) as exc:

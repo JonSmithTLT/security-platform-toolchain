@@ -528,8 +528,8 @@ def _checked(folder):
     try:
         return export_check.for_search(Path(folder))
     except Exception as exc:
-        # Nothing would ask for the check again later, so the import has to wait.
-        if type(exc) is export_source.Trouble or getattr(exc, "code", None) == "EXPORT_BUSY":
+        # Nothing would ask for the check again later, so the import waits for a lock. Too little memory for the check can last.
+        if getattr(exc.__cause__ if isinstance(exc, export_check.CheckError) else exc, "locked", False):
             raise Problem("EXPORT_BUSY") from None
         # The records are right, so the search is of use without it. Each answer still judges its own record.
         return dict(NOT_CHECKED), {}, []
