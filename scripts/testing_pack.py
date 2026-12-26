@@ -7,6 +7,7 @@ and load script, and archives that can travel alone. docs/tasks/testing-pack.md 
 
 import argparse
 from collections import Counter
+import contextlib
 from datetime import datetime, timezone
 import fcntl
 import gzip
@@ -18,6 +19,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tarfile
 import zipfile
 
 
@@ -26,6 +28,7 @@ REGISTRY = "registry.internal/security-platform"
 GUIDE = "docs/tasks/testing-pack.md"
 RECEIVER = "scripts/testing-pack-receive.sh"
 DATA = "data/vulnerability-data"
+SHARED_BYTES = 1_000_000  # a smaller layer that images share is not worth a file of its own
 UNFINISHED = ".spt-pack-"  # and the version: the folder of a pack that is being made
 SEVERITIES = ["Critical", "High", "Medium", "Low", "Negligible", "Unknown"]
 # Name: (Make target or recipe, what it is for).
@@ -242,21 +245,29 @@ def build_images(version, work, aflpp, steps):
             steps.run(f"build-{name}", lambda name=name, how=how: one(name, how), work / "reader-assets", still_there=there)
 
 
-def save(stream_command, target, split):
-    """Write a command's output as one gzip file, or as .part-NN files of at most `split` bytes."""
+@contextlib.contextmanager
+def packed(target, split):
+    """A stream to write to. It becomes one gzip file, or .part-NNN files of at most `split` bytes."""
     target.parent.mkdir(parents=True, exist_ok=True)
     packer = shutil.which("pigz") or "gzip"
     names = f"{target}.part-"
-    with subprocess.Popen([str(part) for part in stream_command], stdout=subprocess.PIPE, cwd=ROOT) as source, \
-            subprocess.Popen([packer, "-n"], stdin=source.stdout, stdout=subprocess.PIPE) as packed:
-        source.stdout.close()
-        subprocess.run(["split", "-b", str(split), "-d", "-a", "3", "-", names], stdin=packed.stdout, check=True)
-        packed.stdout.close()
-    if source.returncode or packed.returncode:
+    with subprocess.Popen([packer, "-n"], stdin=subprocess.PIPE, stdout=subprocess.PIPE) as gzipped, \
+            subprocess.Popen(["split", "-b", str(split), "-d", "-a", "3", "-", names], stdin=gzipped.stdout) as parts:
+        gzipped.stdout.close()
+        try:
+            yield gzipped.stdin
+        finally:
+            gzipped.stdin.close()  # also after an error, or split would wait forever
+    if gzipped.returncode or parts.returncode:
         raise Problem(f"Writing {target.name} failed.")
     parts = sorted(target.parent.glob(f"{target.name}.part-*"))
     if len(parts) == 1:
         parts[0].rename(target)
+
+
+def save(stream_command, target, split):
+    with packed(target, split) as stream:
+        run(*stream_command, stdout=stream)
 
 
 def save_folder(folder, target, split):
@@ -264,22 +275,105 @@ def save_folder(folder, target, split):
          target, split)
 
 
-def save_images(version, pack, split, steps):
+def add_members(stream, archive, members):
+    """Copy these files of a tar to a stream, without the zeros that end a tar."""
+    for member in members:
+        stream.write(member.tobuf(tarfile.GNU_FORMAT))
+        if member.isfile():
+            shutil.copyfileobj(archive.extractfile(member), stream, 1 << 20)
+            stream.write(bytes(-member.size % tarfile.BLOCKSIZE))
+
+
+def split_image(saved, layers, users, known, images, split):
+    """Write one image from its `docker image save` file: what only it has, and the layers that others have too.
+
+    `layers` is its list of layers, and `users` says which images have each. `known` has the archives of shared layers
+    that earlier images wrote: {archive: {"users": [...], "layers": {layer: its path in the tar}}}. An archive of
+    shared layers has no end mark, so `cat shared-1.tar.gz NAME.tar.gz` is one gzip file with the tar that Docker saved.
+    Returns the archives that this image needs, and those that it wrote.
+    """
+    name = saved.stem
+    with tarfile.open(saved) as archive:
+        members = {member.name: member for member in archive}
+        paths = json.load(archive.extractfile("manifest.json"))[0]["Layers"]
+        if len(paths) != len(layers):
+            raise Problem(f"Docker saved {name} with {len(paths)} layers, and it has {len(layers)}.")
+        groups = {}
+        for layer, path in zip(layers, paths):
+            # Every image of a group has all its layers, because the group is the images that have them. A path that is
+            # not a digest can mean another file in another image.
+            if len(users[layer]) > 1 and path.startswith("blobs/sha256/"):
+                groups.setdefault(tuple(users[layer]), {})[layer] = path
+        needs, wrote, elsewhere = [], {}, set()
+        for group, found in groups.items():
+            same = [title for title, one in known.items() if one["users"] == list(group)]
+            if same:
+                # An engine can compress the same layer twice, to different files. Then this image keeps its own.
+                if known[same[0]]["layers"] != found:
+                    continue
+                title = same[0]
+            else:
+                distinct = dict.fromkeys(found.values())
+                if sum(members[path].size for path in distinct) < SHARED_BYTES:
+                    continue
+                title = f"shared-{len(known) + len(wrote) + 1}"
+                with packed(images / f"{title}.tar.gz", split) as stream:
+                    add_members(stream, archive, [members[path] for path in distinct])
+                wrote[title] = {"users": list(group), "layers": found}
+            needs.append(title)
+            elsewhere.update(found.values())
+        with packed(images / f"{name}.tar.gz", split) as stream:
+            add_members(stream, archive, [member for path, member in members.items() if path not in elsewhere])
+            stream.write(bytes(tarfile.RECORDSIZE))
+    return needs, wrote
+
+
+def save_images(version, pack, work, split, steps):
+    """Write images/NAME.tar.gz for each image, and each layer that several images share only once."""
+    shown = {}
+    for name in IMAGES:
+        shown[name] = json.loads(output("docker", "image", "inspect", tag(name, version)))[0]
+    ids = {name: image["Id"] for name, image in shown.items()}
+    users = {}
+    for name, image in shown.items():
+        for layer in dict.fromkeys(image["RootFS"]["Layers"]):
+            users.setdefault(layer, []).append(name)
+    known, scratch = {}, work / "save"
+
     def one(name):
         say(f"Saving {name}")
         full = tag(name, version)
         latest = tag(name, "latest")
         run("docker", "tag", full, latest)
+        # What a run that stopped here left of the shared archives. The finished ones are in `known`.
+        for path in (pack / "images").glob("shared-*"):
+            if path.name.split(".")[0] not in known:
+                path.unlink()
+        scratch.mkdir()
+        saved = scratch / f"{name}.tar"
+        run("docker", "image", "save", "-o", saved, full, latest)
+        layers = shown[name]["RootFS"]["Layers"]
+        needs, wrote = split_image(saved, layers, users, known, pack / "images", split)
+        shutil.rmtree(scratch)
         # The layer list is the same in every image store. The image ID is not.
-        shown = json.loads(output("docker", "image", "inspect", full))[0]
-        layers = hashlib.sha256("\n".join(shown["RootFS"]["Layers"]).encode() + b"\n").hexdigest()
-        save(["docker", "image", "save", full, latest], pack / f"images/{name}.tar.gz", split)
-        return {"row": f"{name}\t{full}\t{layers}\n", "image": shown["Id"]}
+        listed = hashlib.sha256("\n".join(layers).encode() + b"\n").hexdigest()
+        return {"row": f"{name}\t{full}\t{listed}\t{' '.join(needs)}\n", "images": ids, "wrote": wrote}
 
-    rows = [steps.run(f"save-{name}", lambda name=name: one(name), pack / f"images/{name}.tar.gz*",
-                      still_there=lambda saved, name=name: saved["image"] == image_ids([name], version)[name])["row"]
-            for name in IMAGES]
+    rows = []
+    for name in IMAGES:
+        # Another image can change what is shared, so a saved one is good only with exactly the same others.
+        done = steps.run(f"save-{name}", lambda name=name: one(name), pack / f"images/{name}.tar.gz*", scratch,
+                         still_there=lambda saved: saved["images"] == ids)
+        known.update(done["wrote"])
+        rows.append(done["row"])
     (pack / "images.tsv").write_text("".join(rows), encoding="utf-8")
+
+
+def needed(pack):
+    """The archives in images/ that each image of a pack needs: its own, and those that it shares with others."""
+    rows = [line.split("\t") for line in (pack / "images.tsv").read_text(encoding="utf-8").splitlines()]
+    # A pack of before the shared archives has three columns.
+    return {row[0]: [*(row[3].split() if len(row) > 3 else []), row[0]] for row in rows}
 
 
 def findings(matches):
@@ -461,12 +555,24 @@ def kind(version):
     return f"{'Release candidate' if number[1] else 'Release'} {version}"
 
 
+def listing(names):
+    return " and ".join(filter(None, [", ".join(names[:-1]), names[-1]]))
+
+
 def contents(version, commit, pack, data, scanned):
     """CONTENTS.md: what is in this pack, and how large each archive is."""
     def files(archive):
         return [*pack.glob(f"{archive}.tar.gz"), *pack.glob(f"{archive}.tar.gz.part-*")]
 
-    rows = [(f"images/{name}", purpose) for name, (_, purpose) in IMAGES.items()]
+    needs = needed(pack)
+    shared = {}
+    for name, archives in needs.items():
+        for archive in archives[:-1]:
+            shared.setdefault(archive, []).append(name)
+    rows = [(f"images/{name}", f"{purpose}{f'. Also needs {listing(needs[name][:-1])}' if needs[name][:-1] else ''}")
+            for name, (_, purpose) in IMAGES.items()]
+    rows += [(f"images/{archive}", f"What {'all images' if len(names) == len(needs) else listing(names)} have in common")
+             for archive, names in shared.items()]
     rows += [("other/tools", "The SPT repository with its guides, and the file jobs"),
              ("other/rebuild", "Packages, AFL++ source and wheels to rebuild images without internet"),
              ("other/host-setup", "Docker, Python 3.11 and 3.12, Git, jq and make for a Rocky 8 machine that lacks them")]
@@ -609,7 +715,7 @@ def fill(args, version, commit, work):
 
         steps.run(f"pack-{name}", pack_folder, work / name, pack / f"other/{name}.tar.gz*",
                   *(work / left for left in SCRATCH[name]), still_there=lambda made: made == ids)
-    save_images(version, pack, args.split, steps)
+    save_images(version, pack, work, args.split, steps)
 
     def scan():
         return {"images": ids, "scanned": reports(version, pack, work, grype_database(args))}
