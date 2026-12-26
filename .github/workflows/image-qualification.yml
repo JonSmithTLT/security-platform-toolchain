@@ -24,6 +24,7 @@ on:
       - requirements/py312/**
       - schemas/**
       - scripts/check_smoke_job.py
+      - commands/answer.py
       - commands/mcp_http.py
       - commands/server_state.py
       - commands/ghidra_reader/eh_frame.py

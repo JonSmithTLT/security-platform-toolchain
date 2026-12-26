@@ -1,0 +1,83 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "data of a command that changed the index",
+  "type": "object",
+  "required": [
+    "collections"
+  ],
+  "properties": {
+    "collections": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "collection",
+          "state",
+          "removed"
+        ],
+        "properties": {
+          "collection": {
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "added",
+              "updated",
+              "unchanged",
+              "removed"
+            ]
+          },
+          "revision": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0
+          },
+          "files_read": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "files_kept": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "added": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "updated": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "kept": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "removed": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      }
+    },
+    "not_readable_repositories": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "folder",
+          "reason"
+        ],
+        "properties": {
+          "folder": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  }
+}

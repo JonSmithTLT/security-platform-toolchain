@@ -14,17 +14,20 @@ from pathlib import Path
 
 import pytest
 
+from tests import answers
+
 ROOT = Path(__file__).resolve().parents[1]
 TOKEN = "t" * 43
 
 
 def health(server, **more):
-    return {"schema": "spt.server-health/1", "server": server, "version": "1", "image": None, "state": "ready", "problem": None,
+    return answers.check({"schema": "spt.answer/1", "data_schema": "spt.server-health/2", "status": "ok", "gaps": [], "next": None, "error": None, "data": {
+            "server": server, "version": "1", "image": None, "state": "ready", "problem": None,
             "time": "2026-12-25T00:00:00Z", "started": "2026-12-22T00:00:00Z", "uptime_seconds": 273_600, "running": 0, "waiting": 0,
-            "work": [], "calls": {"ok": 1200, "failed": 3, "codes": {"BUSY": 3}, "refused_requests": 0,
+            "work": [], "calls": {"ok": 1200, "failed": 3, "codes": {"BUSY": 3}, "refused_requests": 0, "library_messages": 0,
                                   "last": "2026-12-25T00:00:00Z", "last_error": None},
             "resources": {"memory_bytes": 1_288_490_189, "memory_limit_bytes": 8_589_934_592, "open_files": 9, "threads": 3},
-            "details": {}, **more}
+            "details": {}, "details_problem": None, **more}})
 
 
 @pytest.fixture
@@ -83,11 +86,12 @@ def test_it_says_what_each_server_does(servers):
     assert "Indexing a program now: 25%. The first look through all folders is not finished, 2 waiting, 1 FAILED" in text
     # The name of a program comes from somebody else.
     assert "Open: Weather/v1/a?[31m?forged, revision 4" in text and "\x1b" not in text
-    assert json.loads(servers(replies, "--json").stdout)["spt-source"] == replies["SOURCE"]
+    reply = answers.check(json.loads(servers(replies, "--json").stdout))
+    assert reply["status"] == "ok" and reply["data"]["servers"]["spt-source"] == replies["SOURCE"]["data"]
 
 
 @pytest.mark.parametrize("reply, code", [
-    (404, "OLDER_SERVER"), (500, "NO_ANSWER"), ({"hello": 1}, "NOT_SPT"), (200, "NOT_RUNNING"),
+    (404, "OLDER_SERVER"), ({"schema": "spt.server-health/1", "state": "ready"}, "OLDER_SERVER"), (500, "NO_ANSWER"), ({"hello": 1}, "NOT_SPT"), (200, "NOT_RUNNING"),
     (health("spt-search", state="failing", problem={"code": "INDEX_FULL", "message": "Make room."}), "INDEX_FULL: Make room.")])
 def test_a_server_that_is_not_well_is_named_with_the_reason(servers, reply, code):
     done = servers({"SOURCE": health("spt-source"), "SEARCH": reply})
@@ -98,13 +102,24 @@ def test_a_wrong_token_and_a_missing_setup_say_what_to_do(servers, tmp_path):
     done = servers({"SOURCE": health("spt-source"), "SEARCH": health("spt-search")}, token="other")
     assert done.returncode == 1 and done.stdout.count("WRONG_TOKEN") == 2
     done = servers({}, "--home", str(tmp_path / "none"))
-    assert done.returncode == 2 and "setup.py sets them up" in done.stderr
+    assert done.returncode == 2 and "setup.py sets them up" in done.stderr and not done.stdout
+    reply = answers.check(json.loads(servers({}, "--home", str(tmp_path / "none"), "--json").stdout))
+    assert (reply["status"], reply["error"]["code"]) == ("error", "NO_SETUP")
+    reply = answers.check(json.loads(servers({"SOURCE": health("spt-source"), "SEARCH": 500}, "--json").stdout))
+    assert (reply["status"], reply["gaps"][0]["at"], reply["data"]["servers"]["spt-search"]["state"]) == ("partial", ["spt-search"], "down")
+    reply = answers.check(json.loads(servers({"SOURCE": 500, "SEARCH": 500}, "--json").stdout))
+    assert reply["status"] == "unknown" and reply["gaps"][0]["count"] == 2
+    late = health("spt-source", details_problem={"code": "DETAILS_LATE", "message": "Too late."})
+    reply = answers.check(json.loads(servers({"SOURCE": late, "SEARCH": health("spt-search")}, "--json").stdout))
+    assert reply["status"] == "partial" and reply["gaps"] == [{"code": "DETAILS_LATE", "message": "Too late.", "at": ["spt-source"]}]
+    reply = answers.check(json.loads(servers({}, "--json", "--wtch").stdout))
+    assert reply["error"]["code"] == "INVALID_ARGUMENTS"
 
 
 @pytest.mark.parametrize("banner, code", [(b"SSH-2.0-other\r\n", "NOT_SPT"), (b"", "NO_ANSWER"),
                                           (b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n{", "NO_ANSWER")])
 def test_a_port_that_something_else_has_is_told(servers, tmp_path, banner, code):
-    servers({"SOURCE": health("spt-source"), "SEARCH": {"schema": "spt.server-health/1", "state": "ready"}})
+    servers({"SOURCE": health("spt-source"), "SEARCH": {"data_schema": "spt.server-health/2", "data": {"state": "ready"}}})
     with socket.create_server(("127.0.0.1", 0)) as other:
         def speak():
             with other.accept()[0] as client:

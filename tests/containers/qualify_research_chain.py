@@ -33,6 +33,7 @@ from mcp.client.streamable_http import streamablehttp_client  # noqa: E402
 
 from containers import every_tool  # noqa: E402
 from containers.source_sample import git  # noqa: E402
+from tests import answers  # noqa: E402
 
 FIXTURE = ROOT / "tests/fixtures/research-chain"
 LABEL = f"spt-research-chain={os.getpid()}"
@@ -180,7 +181,8 @@ class Dashboard:
     def __call__(self, path, http=200, **body):
         reply = self.client.post(f"/v1/{path}", json=body)
         require(reply.status_code == http, f"/v1/{path} {body}: HTTP {reply.status_code} {reply.text[:600]}")
-        return reply.json()["result"] if http == 200 else reply.json()["error"]["code"]
+        self.gaps = {gap["code"] for gap in answers.check(reply.json())["gaps"]}
+        return reply.json()["data"] if http == 200 else reply.json()["error"]["code"]
 
     def load(self, name, state="done"):
         """Import one export, and wait for how it ends."""
@@ -272,7 +274,7 @@ def check_links(ask, project):
     end = time.monotonic() + 120
     while True:
         names = [row["collection"] for row in ask("status")["collections"]]
-        if {"badge", "documents/"} <= set(names) and not ask("search", query="badge")["not_indexed_yet"]:
+        if {"badge", "documents/"} <= set(names) and ask("search", query="badge") and not ask.gaps & {"NOT_INDEXED_YET", "FIRST_LOOK_RUNNING"}:
             break
         require(time.monotonic() < end, f"the source and the document are not indexed: {names}")
         time.sleep(0.5)
