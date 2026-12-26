@@ -106,7 +106,8 @@ def test_memory_safety_read_is_two_and_soon():
                               "library_function": "x", "consumer_stack": [], "tried": [], "not_known": []}
     record = finding_report.score(record)
     assert record["scores"]["bad"]["score"] == 2
-    assert record["scores"]["bad"]["basis"] == "computed"
+    # A read is only the first error (a write may follow on the same input), so it is a guess, not certain.
+    assert record["scores"]["bad"]["basis"] == "guess"
     assert record["so_what"]["haste"] == "soon"
 
 
@@ -137,15 +138,15 @@ def test_a_call_to_a_small_input_controlled_address_is_a_high_guess():
     assert bad["score"] == 3 and bad["basis"] == "guess"
 
 
-def test_a_null_function_pointer_call_is_one_a_clean_crash():
-    # pc == 0 and the faulting address == 0: the program called through a null function pointer. It
-    # transfers control to address 0, which traps reliably; it is a clean crash (1, computed), proven.
+def test_execution_at_address_zero_is_a_low_guess_not_a_certain_null_call():
+    # pc == 0 and the faulting address == 0 is most likely a call through a null function pointer, but a
+    # code pointer overwritten with zero bytes looks identical in the log, so it is a low guess, never a
+    # certain low.
     finding = _memory_safety()
     finding["raw"] = {"tool": "sample-checker", "kind": "bad-access", "crash_type": "SEGV",
                       "access": "read", "null_deref": True, "fault_address": 0, "pc": 0}
     bad = finding_report.build_record(finding, where="library")["scores"]["bad"]
-    assert bad["score"] == 1 and bad["basis"] == "computed"
-    assert "null" in bad["why"].lower()
+    assert bad["score"] == 1 and bad["basis"] == "guess"
 
 
 def test_exact_zero_address_is_a_guess_never_harmless():
@@ -188,16 +189,16 @@ def test_use_after_free_is_serious_even_on_a_read():
         assert "use-after-free" in bad["why"]
 
 
-def test_stack_exhaustion_is_low_only_on_proven_recursion():
-    # Proof of runaway recursion (the same function repeats in the stack) is a clean crash, proven low.
-    # It is read from the frames, not from bp - sp, which a build without frame pointers reuses.
+def test_a_deep_recursion_stack_is_a_low_guess_not_a_certain_low():
+    # A deep repeating stack looks like runaway recursion (1), but one large input-sized frame can also
+    # clear the guard page, so it is a low guess that names the check, never a certain low.
     finding = _memory_safety()
     finding["kind"], finding["cwe"] = "stack-exhaustion", []
     finding["raw"] = {"tool": "sample-checker", "kind": "stack-exhaustion", "crash_type": "stack-overflow",
                       "stack_recursion": True}
     record = finding_report.build_record(finding, where="library")
     assert record["what"]["kind"] == "stack-exhaustion"
-    assert record["scores"]["bad"]["score"] == 1 and record["scores"]["bad"]["basis"] == "computed"
+    assert record["scores"]["bad"]["score"] == 1 and record["scores"]["bad"]["basis"] == "guess"
 
 
 def test_a_big_single_stack_frame_is_a_high_guess():
@@ -270,7 +271,9 @@ def test_unchecked_reachability_keeps_a_low_bug_normal_but_flags_it():
     assert "reachability unchecked" in record["so_what"]["line"]
 
 
-def test_build_reads_a_reachability_answer():
+def test_an_old_v1_reached_is_read_as_unconfirmed_never_a_proven_path():
+    # A spt.reachability/1 answer never compared the product's crash with the original, so its "reached" is
+    # read as crash_unconfirmed: never a proven path, never reassuring.
     answer = {"schema": "spt.answer/1", "data_schema": "spt.reachability/1",
               "gaps": [{"code": "RUNTIME_LOAD_NOT_COVERED", "message": "run-time loading not covered"}],
               "data": {"findings": [
@@ -280,13 +283,57 @@ def test_build_reads_a_reachability_answer():
                                     "paths": [{"chain": [], "proven": True}], "reader_coverage": None,
                                     "tried": [], "not_known": []}}]}}
     block = finding_report.reachability_from_answer(answer, "kv")
-    assert block["verdict"] == "reached"
+    assert block["verdict"] == "crash_unconfirmed"
     assert block["library_function"] == "read_entry"
     assert block["not_known"][0]["code"] == "RUNTIME_LOAD_NOT_COVERED"   # the check's caveat rides along
-    # Wired through build: a reached wild write is now scored, not left unknown.
+    record = finding_report.build_record(_memory_safety(), where="library", reachability=block)
+    assert record["scores"]["easy"]["score"] == 1          # not known, not the reached 2
+    assert record["so_what"]["haste"] != "emergency"       # never reassure, never over-rate on an unconfirmed crash
+    assert any(g["code"] == "REACHABILITY_UNCONFIRMED" for g in record["not_known"])
+
+
+def test_build_reads_a_v2_reachability_answer_matching_the_original_key():
+    # A spt.reachability/2 answer: match on original.crash_key (the record's own key), and a confirmed
+    # reach with a proven path scores how-easy 2.
+    answer = {"schema": "spt.answer/1", "data_schema": "spt.reachability/2",
+              "gaps": [{"code": "RUNTIME_LOAD_NOT_COVERED", "message": "run-time loading not covered"}],
+              "data": {"findings": [
+                  {"input": "a", "input_sha256": "ff",
+                   "original": {"crash_key": {"version": "sptCrashKey/v1", "value": "kv"}, "kind": "out-of-bounds",
+                                "function": "read_entry", "file": "a.c", "line": 6, "source": "a.log"},
+                   "crash_key": {"version": "sptCrashKey/v1", "value": "kv"},
+                   "reachability": {"verdict": "reached", "comparison": {"result": "same", "reason": "same"},
+                                    "consumer_stack": [], "library_function": "read_entry", "stated_function": None,
+                                    "paths": [{"chain": [], "proven": True}], "reader_coverage": None,
+                                    "tried": [], "not_known": []}}]}}
+    block = finding_report.reachability_from_answer(answer, "kv")
+    assert block["verdict"] == "reached"
+    assert block["library_function"] == "read_entry"
     record = finding_report.build_record(_memory_safety(), where="library", reachability=block)
     assert record["scores"]["easy"]["score"] == 2
     assert record["so_what"]["haste"] == "emergency"
+
+
+def test_a_v2_different_crash_is_not_reassuring_and_rides_a_gap():
+    # The product crashed, but not as the original bug: never proof the bug is reachable, never reassuring.
+    answer = {"schema": "spt.answer/1", "data_schema": "spt.reachability/2",
+              "gaps": [{"code": "DIFFERENT_CRASH", "message": "crashed differently", "at": ["a"]}],
+              "data": {"findings": [
+                  {"input": "a", "input_sha256": "ff",
+                   "original": {"crash_key": {"version": "sptCrashKey/v1", "value": "kv"}, "kind": "out-of-bounds",
+                                "function": "copy_labels", "file": "labels.c", "line": 6, "source": "labels.log"},
+                   "crash_key": {"version": "sptCrashKey/v1", "value": "other"},
+                   "reachability": {"verdict": "different_crash",
+                                    "comparison": {"result": "different", "reason": "elsewhere"},
+                                    "consumer_stack": [], "library_function": "read_title", "stated_function": None,
+                                    "paths": [], "reader_coverage": None, "tried": [], "not_known": []}}]}}
+    block = finding_report.reachability_from_answer(answer, "kv")
+    assert block["verdict"] == "different_crash"
+    record = finding_report.build_record(_memory_safety(), where="library", reachability=block)
+    assert record["scores"]["easy"]["score"] == 1          # not known, not reached
+    assert record["so_what"]["haste"] != "emergency"
+    codes = {g["code"] for g in record["not_known"]}
+    assert "REACHABILITY_UNCONFIRMED" in codes and "DIFFERENT_CRASH" in codes
 
 
 def test_build_reads_a_find_fix_answer():
@@ -416,10 +463,10 @@ def test_kind_read_from_raw_event_shape():
     assert record["what"]["kind"] == "memory-safety"
     assert record["scores"]["bad"] == {
         "score": 2,
-        "why": "a read past a buffer (the tool flagged it out of bounds) can crash or leak memory, "
-               "but it is not a write (first error only; a later write on the same input would need a "
-               "recovering replay)",
-        "basis": "computed",
+        "why": "a read past a buffer (the tool flagged it out of bounds); this is only the first error "
+               "\u2014 a read can precede a write on the same input, so confirm with a replay that kept going "
+               "and saw no write, else treat it as a possible write (3)",
+        "basis": "guess",
     }
     # line_start renders as the line.
     assert "lib/a.c:3" in finding_report.render(record)

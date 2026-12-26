@@ -147,34 +147,59 @@ def build_record(
 
 
 def reachability_from_answer(answer: dict[str, Any], crash_key_value: str | None) -> dict[str, Any] | None:
-    """Pull this bug's per-bug reachability block out of a spt.reachability/1 answer. The answer covers a
-    whole run, one entry per replayed input; match the inputs for this bug by crash-key value and keep the
-    strongest verdict (reached > no_path_found > not_in_build), preferring a proven path. The check's own
-    caveats (the answer's gaps, e.g. run-time loading not covered) ride along as not_known. Returns None
-    when nothing in the answer matches, so the caller keeps the record's "unknown"."""
+    """Pull this bug's per-bug reachability block out of a spt.reachability answer (schema /1 or /2). The
+    answer covers a whole run, one entry per replayed input; match the inputs for this bug and keep the
+    strongest verdict, preferring a proven path. The check's own caveats (the answer's gaps, e.g. run-time
+    loading not covered, a different crash, a crash not compared) ride along as not_known. Returns None when
+    nothing in the answer matches, so the caller keeps the record's "unknown".
+
+    In a /2 answer `reached` is given only when the product's crash matched the ORIGINAL report; match on
+    `original.crash_key` (not the observed key, which is absent for no_path_found / not_in_build and differs
+    for a different crash). The new verdicts `different_crash` and `crash_unconfirmed` mean the product
+    crashed but it was NOT confirmed to be this bug: they are never read as proof and never reassure. A /1
+    answer has no `original` and its `reached` was never compared, so it is read as `crash_unconfirmed`."""
     data = (answer or {}).get("data") or {}
     findings = data.get("findings") or []
-    def key_of(f: dict[str, Any]) -> str | None:
+    schema = (answer or {}).get("data_schema") or ""
+    is_v2 = schema.endswith("/2") or any(f.get("original") for f in findings)
+
+    def match_key(f: dict[str, Any]) -> str | None:
+        if is_v2:
+            return ((f.get("original") or {}).get("crash_key") or {}).get("value")
         return (f.get("crash_key") or {}).get("value")
-    matches = [f for f in findings if crash_key_value and key_of(f) == crash_key_value]
+
+    matches = [f for f in findings if crash_key_value and match_key(f) == crash_key_value]
     if not matches and not crash_key_value:
         # Only guess the lone entry when there was nothing to match on. If a crash key was given and did not
         # match, the bug is simply not in this run: keep "unknown", never attach another bug's reachability.
-        values = {key_of(f) for f in findings if key_of(f)}
+        values = {match_key(f) for f in findings if match_key(f)}
         if len(values) <= 1 and findings:
             matches = findings
     if not matches:
         return None
-    rank = {"reached": 2, "no_path_found": 1, "not_in_build": 0}
+
+    def verdict_of(f: dict[str, Any]) -> str | None:
+        v = (f.get("reachability") or {}).get("verdict")
+        if not is_v2 and v == "reached":
+            return "crash_unconfirmed"  # a /1 "reached" was never compared with the original crash
+        return v
+
+    # Prefer a confirmed reach; then a crash that could not be confirmed (it at least ran and crashed);
+    # then the negative verdicts. A proven path breaks ties.
+    rank = {"reached": 3, "different_crash": 2, "crash_unconfirmed": 2, "no_path_found": 1, "not_in_build": 1}
     def strength(f: dict[str, Any]) -> tuple[int, bool]:
         r = f.get("reachability") or {}
-        return rank.get(r.get("verdict"), -1), any(p.get("proven") for p in r.get("paths", []))
-    best = dict(max(matches, key=strength).get("reachability") or {})
-    best.setdefault("verdict", "unknown")
+        return rank.get(verdict_of(f), 0), any(p.get("proven") for p in r.get("paths", []))
+    chosen = max(matches, key=strength)
+    best = dict(chosen.get("reachability") or {})
+    best["verdict"] = verdict_of(chosen) or "unknown"
     for empty in ("consumer_stack", "paths", "tried"):
         best.setdefault(empty, [])
     for none in ("library_function", "reader_coverage"):
         best.setdefault(none, None)
+    # library_function is only what the stack showed; fall back to a typed name for display, not as proof.
+    if not best.get("library_function") and best.get("stated_function"):
+        best["library_function"] = best["stated_function"]
     best["not_known"] = list(answer.get("gaps") or [])
     return best
 
@@ -399,9 +424,10 @@ def _bad_stack(what: dict[str, Any]) -> dict[str, Any]:
     proven, the overflow is not assumed harmless: it is a guess, never a certain low."""
     bp, sp = what.get("bp"), what.get("sp")
     if what.get("stack_recursion") is True:
-        return _scale(1, "the stack is exhausted by runaway recursion (the same function repeats in the stack); "
-                      "the guard page stops it: a reliable crash (denial of service), not memory corruption",
-                      "computed")
+        return _scale(1, "the stack looks exhausted by runaway recursion (a deep repeating stack); the guard page "
+                      "would stop it, a reliable crash \u2014 but confirm the frames do not grow (one large "
+                      "input-sized frame can clear the guard page); the base and stack pointers should be close",
+                      "guess")
     if bp is not None and sp is not None and bp - sp > _STACK_JUMP:
         return _scale(3, f"a single stack frame moves the stack pointer far (about {_mib(bp - sp)} in one frame) "
                       "\u2014 far enough to jump over the guard page into other memory, a possible wild write; "
@@ -431,17 +457,19 @@ def _bad_memory_safety(what: dict[str, Any]) -> dict[str, Any]:
             return _scale(3, "a write past a buffer (the tool flagged it out of bounds) can corrupt memory and "
                           "may be turned into worse", "computed")
         if access == "read":
-            return _scale(2, "a read past a buffer (the tool flagged it out of bounds) can crash or leak memory, "
-                          "but it is not a write (first error only; a later write on the same input would need a "
-                          "recovering replay)", "computed")
+            return _scale(2, "a read past a buffer (the tool flagged it out of bounds); this is only the first "
+                          "error \u2014 a read can precede a write on the same input, so confirm with a replay that "
+                          "kept going and saw no write, else treat it as a possible write (3)", "guess")
         return _scale(3, "a buffer overflow the tool gave no direction for; the worst is assumed", "guess")
     # A fault whose address equals the program counter is a jump that landed where the program is now
     # executing. Only a jump to exactly zero is a reliable null function-pointer call (a crash, not
     # corruption); a jump to any other address, however small, is a control transfer the input may steer.
     if pc is not None and addr is not None and pc == addr:
         if addr == 0:
-            return _scale(1, "a call through a null function pointer (both the faulting address and the program "
-                          "counter are zero): a reliable crash (denial of service), not memory corruption", "computed")
+            return _scale(1, "execution reached address zero (both the faulting address and the program counter "
+                          "are zero): most likely a call through a null function pointer, a reliable crash \u2014 but "
+                          "a code pointer overwritten with zero bytes looks the same; a replay or the signal code "
+                          "would tell them apart", "guess")
         return _scale(3, "the program is executing at the faulting address (the program counter equals it): a jump "
                       "to an address the input may steer, a likely control-flow hijack", "guess")
     # A small non-zero faulting address is NOT proof of a harmless crash: it can be a field of a null struct
@@ -475,16 +503,23 @@ def _bad_memory_safety(what: dict[str, Any]) -> dict[str, Any]:
 def _bad(record: dict[str, Any]) -> dict[str, Any]:
     what = record["what"]
     kind = what["kind"]
-    # Proven-low crashes (certain): a divide-by-zero and the program's own assertion are reliable stops.
+    # Read from a crash log, only two kinds of crash are rated low-and-certain: a divide-by-zero, and the
+    # program's own assertion proven by the libc __assert_fail frame in the stack (crash_report sets
+    # abort_cause="assert" only from that frame, never from a printed "Assertion ... failed" line, which the
+    # input can forge). Every other crash that looks harmless is a low GUESS that names what a person must
+    # check, because each such "certain low" has in turn fallen to a new test set. (A measured huge
+    # allocation is also low-and-certain, but that rests on a measurement, not on reading a crash.)
     if kind == "arithmetic":
         return _scale(1, "a divide-by-zero / floating-point exception: a reliable crash (denial of service), "
                       "not memory corruption", "computed")
     if kind == "assertion-failure":
-        return _scale(1, "an assertion in the program's own code: a deliberate, reliable stop, not memory corruption", "computed")
+        return _scale(1, "an assertion the sanitizer named; a deliberate stop, but confirm __assert_fail is in "
+                      "the stack and no corruption message precedes it", "guess")
     if kind == "abort":
         cause = what.get("abort_cause")
         if cause == "assert":
-            return _scale(1, "the program's own assertion failed: a deliberate, reliable stop, not memory corruption", "computed")
+            return _scale(1, "the program's own assertion failed (__assert_fail in the stack): a deliberate, "
+                          "reliable stop, not memory corruption", "computed")
         if cause in _CORRUPTION_ABORTS:
             return _scale(3, f"{_CORRUPTION_ABORTS[cause]}: a stopped memory corruption, treated as one", "guess")
         return _scale(2, "the program aborted; the log does not show whether it was the program's own check or a "
@@ -514,6 +549,8 @@ def _bad(record: dict[str, Any]) -> dict[str, Any]:
 # see that, so the reachability check flags it. When it does, "not in the build" is a judgement, not
 # a proof, and must not read as a flat "does not apply".
 _RUNTIME_LOAD_NOT_COVERED = "RUNTIME_LOAD_NOT_COVERED"
+# The product crashed but it was not confirmed to be this bug. Never read as proof, never reassuring.
+_UNCONFIRMED_VERDICTS = frozenset({"different_crash", "crash_unconfirmed"})
 
 
 def _runtime_load_caveat(reach: dict[str, Any]) -> bool:
@@ -533,6 +570,11 @@ def _easy(record: dict[str, Any]) -> dict[str, Any]:
         proven = any(path.get("proven") for path in record["reachability"].get("paths", []))
         why = "fires when the program opens a stranger's file" + (" (replay reached it)" if proven else " (static path)")
         return _scale(2, why + "; remote vs local exposure needs your environment", "guess")
+    if verdict in _UNCONFIRMED_VERDICTS:
+        # The product crashed but it was not confirmed to be this bug (a different crash, or one that could
+        # not be compared). That is no proof this bug is reachable, and it must not reassure.
+        return _scale(1, "the product crashed, but it was not confirmed to be this bug, so whether this bug is "
+                      "reachable is not known", "guess")
     return _scale(1, "reachability not yet checked", "guess")
 
 
@@ -556,11 +598,15 @@ def _haste(record: dict[str, Any]) -> dict[str, Any]:
     # Reachability not checked: how easy it is to abuse is unknown. A verdict must never reassure on
     # missing information, so a bug that can corrupt or crash badly (how bad >= 2) errs toward "soon",
     # and the line says plainly that how easy it is has not been worked out rather than showing a score.
-    if reach.get("verdict") in ("unknown", None):
+    if reach.get("verdict") in ("unknown", None) or reach.get("verdict") in _UNCONFIRMED_VERDICTS:
         bad = record["scores"]["bad"]["score"]
         haste = "soon" if bad >= 2 else "normal"
-        line = (f"{_consequence(record)} How bad {bad}/3, how easy not yet known "
-                f"(reachability unchecked) \u2014 {haste.capitalize()}. {HASTE_WORDS[haste]}")
+        if reach.get("verdict") in _UNCONFIRMED_VERDICTS:
+            known = "how easy not known (the product crashed, but not confirmed to be this bug)"
+        else:
+            known = "how easy not yet known (reachability unchecked)"
+        line = (f"{_consequence(record)} How bad {bad}/3, {known} \u2014 "
+                f"{haste.capitalize()}. {HASTE_WORDS[haste]}")
         return {"haste": haste, "line": line, "basis": "guess"}
     bad, easy = record["scores"]["bad"]["score"], record["scores"]["easy"]["score"]
     if bad >= 3 and easy >= 2:
@@ -591,6 +637,8 @@ def _confidence(bad: dict[str, Any], reach: dict[str, Any]) -> str:
                 "assumes the worse case; see Not known.")
     if reach.get("verdict") in ("unknown", None):
         line += " How easy it is to abuse has not been checked yet."
+    elif reach.get("verdict") in _UNCONFIRMED_VERDICTS:
+        line += " The product crashed, but it was not confirmed to be this bug, so how easy it is to abuse is not known."
     return line
 
 
@@ -622,7 +670,7 @@ def _consequence(record: dict[str, Any]) -> str:
     if kind == "stack-exhaustion":
         bp, sp = what.get("bp"), what.get("sp")
         if what.get("stack_recursion") is True:
-            return f"{frm} makes the program recurse until the stack is exhausted and it crashes (a denial of service); memory is not corrupted."
+            return f"{frm} makes the program recurse until the stack is exhausted and it crashes (most likely a denial of service); confirm the frames do not grow, since one large frame could reach past the guard page."
         if bp is not None and sp is not None and bp - sp > _STACK_JUMP:
             return f"{frm} makes the program grab a huge amount of stack in one call, which can jump over the guard page into other memory \u2014 a possible wild write."
         return f"{frm} exhausts the stack, but the log does not show whether it was plain recursion or one frame large enough to jump the guard page into other memory."
@@ -637,11 +685,11 @@ def _consequence(record: dict[str, Any]) -> str:
             if access == "write":
                 return f"{frm} makes the program write outside a buffer, which can corrupt memory and may be turned into worse."
             if access == "read":
-                return f"{frm} makes the program read outside a buffer, which can crash it or leak memory; it is not a write."
+                return f"{frm} makes the program read outside a buffer, which can crash it or leak memory; a read can also be the first step before a write, so a write is not ruled out."
             return f"{frm} makes the program read or write outside a buffer, which can crash it or corrupt memory."
         if pc is not None and addr is not None and pc == addr:
             if addr == 0:
-                return f"{frm} makes the program call through a null function pointer and crash (a denial of service); memory is not corrupted."
+                return f"{frm} makes the program reach address zero and crash: most likely a call through a null function pointer, but a code pointer overwritten with zero bytes would look the same."
             return f"{frm} makes the program jump to the faulting address and execute there, an address the input may steer, which may let an attacker control execution."
         if addr is not None and 0 < addr < _NEAR_NULL:
             if access == "write":
@@ -671,7 +719,11 @@ def _gaps(record: dict[str, Any]) -> list[dict[str, Any]]:
         gaps.append({"code": "REACHABILITY_UNKNOWN", "message": "whether untrusted input can reach this was not checked"})
     if reach["verdict"] == "no_path_found":
         gaps.append({"code": "NO_PATH_FOUND", "message": "no path found from a real consumer; this is not a proof of safety"})
-    # Carry the reachability check's own caveats (e.g. RUNTIME_LOAD_NOT_COVERED) onto the envelope.
+    if reach["verdict"] in _UNCONFIRMED_VERDICTS:
+        gaps.append({"code": "REACHABILITY_UNCONFIRMED",
+                     "message": "the product crashed on replay but it was not confirmed to be this bug; whether this "
+                                "bug is reachable is not known, and the other crash is worth its own look"})
+    # Carry the reachability check's own caveats (e.g. RUNTIME_LOAD_NOT_COVERED, DIFFERENT_CRASH) onto the envelope.
     seen = {gap["code"] for gap in gaps}
     for gap in reach.get("not_known", []):
         if gap.get("code") and gap["code"] not in seen:
@@ -818,6 +870,10 @@ def _where_lines(what: dict[str, Any], reach: dict[str, Any]) -> list[str]:
                      "could still pull it in, and a static or sanitizer check can't see that \u2014 a replay is the real proof.")
         else:
             first = fix + ", but that code is not compiled into this build."
+    elif verdict in _UNCONFIRMED_VERDICTS:
+        first = fix + (". The product crashed on replay, but it was not confirmed to be this bug (a different "
+                       "crash, or one that could not be compared), so whether this bug is reachable is not "
+                       "known \u2014 the other crash is worth its own look.")
     else:
         first = fix + ". Reachability not yet checked."
     lines = [first]

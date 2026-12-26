@@ -284,6 +284,18 @@ def test_a_programs_own_assertion_is_recorded_as_the_abort_cause():
     assert ev["abort_cause"] == "assert"
 
 
+def test_a_printed_assertion_line_is_not_proof_a_corruption_message_wins():
+    # A program can print "Assertion ... failed" from its own input without any assertion firing. The
+    # cause "assert" must come only from the libc __assert_fail frame; when the real cause is a corruption
+    # message, that wins. (Invented symbols only.)
+    forged = (b"widget: lib/a.c:7: do_it: Assertion `safe' failed.\n"
+              b"free(): invalid pointer\n"
+              b"==1==ERROR: AddressSanitizer: ABRT on unknown address 0x0 (pc 0x1 bp 0x2 sp 0x3 T0)\n"
+              b"    #0 0x1 in __libc_message /lib/libc.c:1\n")
+    ev = crash_report.parse_log(forged)["events"][0]
+    assert ev["abort_cause"] == "heap-corruption"
+
+
 def test_runaway_recursion_is_read_only_from_a_deep_saturated_stack():
     # Genuine runaway recursion fills the stack to the sanitizer's cap and never unwinds back to main, so
     # the printed stack is very deep. A few repeated frames above main are NOT recursion: the exhaustion
