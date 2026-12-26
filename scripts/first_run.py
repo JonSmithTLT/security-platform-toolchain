@@ -63,10 +63,29 @@ class Stopped(Exception):
     """The person entered q or pressed Ctrl-C."""
 
 
+SAID = []
+
+
+def kept(function):
+    """What this prints can be printed again, when the window has another size."""
+    @functools.wraps(function)
+    def keep(*args):
+        SAID.append((function, args))
+        return function(*args)
+    return keep
+
+
+def say_again():
+    for function, args in SAID:
+        function(*args)
+
+
+@kept
 def say(text=""):
     print(text, flush=True)
 
 
+@kept
 def heading(text, step=0):
     """Announce a part. `step` is one of the five of the whole visit: machine, jobs, review, set up, workspace."""
     if terminal_ui.styled():
@@ -75,6 +94,7 @@ def heading(text, step=0):
         say(f"\n{text}")
 
 
+@kept
 def status(kind, text):
     """One checked thing: ok, note, missing, MISSING, BLOCKED or PROBLEM. A command to copy goes on a line of its own."""
     if terminal_ui.styled():
@@ -327,7 +347,7 @@ def choose(states):
         say()
         items = [(title, "ready" if states[name] else f"{sum(map(gigabytes, images)):.0f} GB", f"Uses {', '.join(images)}")
                  for name, (title, images, _) in JOBS.items()]
-        picked = terminal_ui.pick(items, "open your workspace" if any(states.values()) else "continue")
+        picked = terminal_ui.pick(items, "open your workspace" if any(states.values()) else "continue", say_again)
         if picked is None:
             raise Stopped
         return [names[place] for place in picked]
@@ -853,7 +873,7 @@ def main(argv=None):
     try:
         about = "It checks this machine, asks what you want to do and sets up only that. Enter q to stop."
         if terminal_ui.styled():
-            terminal_ui.banner("SPT", "Security Platform Toolchain", about)
+            kept(terminal_ui.banner)("SPT", "Security Platform Toolchain", about)
         else:
             say(f"WELCOME TO SPT\n{about}")
         pack = find_pack(args.pack, recall())
