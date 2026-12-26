@@ -16,41 +16,30 @@ something a person set.
 
 Two 0–3 scales, kept apart:
 
-- **How bad** — severity. One rule decides when a bug that looks harmless may be
-  called low **and certain** from reading the crash, so the page is honest rather
-  than clever: a **1, computed** is read from a crash log for only two kinds of
-  crash, and no others —
+- **How bad** — severity. One rule keeps the page honest: **no low rating is
+  certain from a crash log alone.** A low score may still be the right one, but it
+  is always marked a **guess**, because a crash that looks harmless can be the tail
+  end of memory damage inside an object that no log can show. A divide-by-zero and
+  the program's own assertion (proven by the libc `__assert_fail` frame, never by a
+  printed "Assertion … failed" line the input can forge) score **1 — but as a
+  guess**, since an overrun that zeroed a divisor or tripped a guard would look the
+  same. Every other harmless-looking crash is likewise a **low guess that names
+  what a person must check**: a small address off zero is 1 (read) or 2 (write) — a
+  field of a null struct, or a null pointer plus an input-chosen index small this
+  time; execution reaching address zero is 1 — a null call, or a code pointer
+  overwritten with zeros; a deep repeating stack is 1 — likely recursion, but
+  confirm the frames do not grow; a buffer overflow flagged as a **read** is 2 —
+  only the first error, a replay must rule out a later write.
 
-  - a **divide-by-zero** (a floating-point exception), and
-  - the **program's own assertion**, proven by the libc `__assert_fail` frame in
-    the stack (never by a printed "Assertion … failed" line, which the input can
-    forge, and a corruption message in the same abort wins over it).
-
-  (A huge allocation is the one low-and-certain score that does **not** come from
-  reading a crash: it rests on a direct measurement of the memory really used — see
-  below. Everything in this paragraph is about judging a crash from its log.)
-
-  Every other crash that looks harmless is a **low guess that names what a person
-  must check** to settle it — because each cleverer "certain low" tried before
-  this fell to the next test set. So: a small faulting address off zero is 1 (read)
-  or 2 (write) as a **guess** (a field of a null struct, or a null pointer plus an
-  input-chosen index that is small this time — the log cannot tell them apart);
-  execution reaching address zero is 1 as a **guess** (a null function-pointer
-  call, or a code pointer overwritten with zero bytes); a stack overflow with a
-  deep repeating stack is 1 as a **guess** (likely recursion, but confirm the
-  frames do not grow — one large frame can clear the guard page); a buffer
-  overflow the sanitizer flags as a **read** is 2 as a **guess** (only the first
-  error — a replay that kept going and saw no write is needed to rule a write out).
-
-  What stays **high and certain** is unchanged: a buffer overflow the sanitizer
-  names as a **write** is 3, computed. The rest is high or mid as a **guess** with
-  a gap: a use-after-free or bad free (3), a wild write (3), an exactly-zero or
-  no-address or shadow-region fault, a jump where the program counter equals a
-  non-zero address (3). An abort stopped by **FORTIFY_SOURCE, the stack protector,
-  or the allocator's heap-corruption check** is a *stopped overflow* (3, guess); a
-  bare abort is not assumed harmless (2, guess). A huge allocation is scored from a
-  measurement: committed and measured (2 over 512 MB, 1 below) is computed;
-  unmeasured is a 1 guess.
+  What stays **certain (computed)** rests on a measurement, not on reading a crash:
+  a buffer overflow the sanitizer names as a **write** is 3, and a huge allocation
+  whose memory was really committed is 2 (over 512 MB measured) or 1 (below). The
+  high **guesses** are a use-after-free or bad free (3), a wild write (3), an
+  exactly-zero / no-address / shadow-region fault, a jump where the program counter
+  equals a non-zero address (3), and an abort stopped by **FORTIFY_SOURCE, the
+  stack protector, or the allocator's heap-corruption check** — a *stopped
+  overflow* (3). A bare abort is 2, and an unmeasured allocation is 1, both
+  guesses.
 - **How easy** — how easy to abuse, read from reachability. Not in the build is
   0; no path found from untrusted input is 0 (but **not** a proof of safety);
   reached is 2 for "opens a stranger's file" — and in a `spt.reachability/2`

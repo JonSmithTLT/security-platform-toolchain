@@ -400,7 +400,36 @@ def test_reachability_does_not_borrow_another_bugs_block():
     assert finding_report.reachability_from_answer(answer, "mine") is None
 
 
-def test_fpe_and_the_programs_own_assert_are_clean_crashes_not_emergencies():
+def test_no_low_score_read_from_a_crash_log_is_ever_computed():
+    # The invariant the five planted sets converged on: a 1 or 2 read from a crash log is always a guess.
+    # Only a measured allocation and a write past a buffer (a 3) stay computed. Do not re-add a certain low.
+    raws = [
+        {"kind": "arithmetic", "crash_type": "FPE"},
+        {"kind": "abort", "crash_type": "ABRT", "abort_cause": "assert"},
+        {"kind": "abort", "crash_type": "ABRT"},
+        {"kind": "bad-access", "crash_type": "SEGV", "access": "read", "fault_address": 0, "pc": 0},
+        {"kind": "bad-access", "crash_type": "SEGV", "access": "read", "fault_address": 0x18},
+        {"kind": "bad-access", "crash_type": "SEGV", "access": "write", "fault_address": 0x190},
+        {"kind": "out-of-bounds", "crash_type": "SEGV", "access": "read"},
+        {"kind": "stack-exhaustion", "crash_type": "stack-overflow", "stack_recursion": True},
+    ]
+    for raw in raws:
+        finding = _memory_safety()
+        finding["kind"], finding["cwe"] = raw["kind"], []
+        finding["raw"] = {"tool": "sample-checker", **raw}
+        bad = finding_report.build_record(finding, where="library")["scores"]["bad"]
+        if bad["score"] <= 2:
+            assert bad["basis"] == "guess", (raw, bad)
+    # The one write past a buffer stays computed (a 3, not a low rating).
+    w = _memory_safety()  # _memory_safety() is an out-of-bounds write
+    bad = finding_report.build_record(w, where="library")["scores"]["bad"]
+    assert bad["score"] == 3 and bad["basis"] == "computed"
+
+
+def test_fpe_and_the_programs_own_assert_score_low_but_as_a_guess():
+    # A divide-by-zero and the program's own assertion score 1, but no low rating is certain from a log:
+    # earlier damage inside an object (a zeroed divisor, a tripped guard) can lead to either and no log
+    # shows it, so the basis is a guess, and the haste stays low (not an emergency).
     for raw in ({"tool": "asan", "kind": "arithmetic", "crash_type": "FPE"},
                 {"tool": "asan", "kind": "abort", "crash_type": "ABRT", "abort_cause": "assert"}):
         finding = {"id": "crash-x", "title": "Program error", "severity": "high",
@@ -411,7 +440,7 @@ def test_fpe_and_the_programs_own_assert_are_clean_crashes_not_emergencies():
                                   "library_function": "x", "consumer_stack": [], "tried": [], "not_known": []}
         record = finding_report.score(record)
         assert record["scores"]["bad"]["score"] == 1, raw
-        assert record["scores"]["bad"]["basis"] == "computed", raw
+        assert record["scores"]["bad"]["basis"] == "guess", raw
         assert record["so_what"]["haste"] in ("normal", "none"), raw
 
 

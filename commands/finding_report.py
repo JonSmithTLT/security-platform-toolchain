@@ -503,23 +503,23 @@ def _bad_memory_safety(what: dict[str, Any]) -> dict[str, Any]:
 def _bad(record: dict[str, Any]) -> dict[str, Any]:
     what = record["what"]
     kind = what["kind"]
-    # Read from a crash log, only two kinds of crash are rated low-and-certain: a divide-by-zero, and the
-    # program's own assertion proven by the libc __assert_fail frame in the stack (crash_report sets
-    # abort_cause="assert" only from that frame, never from a printed "Assertion ... failed" line, which the
-    # input can forge). Every other crash that looks harmless is a low GUESS that names what a person must
-    # check, because each such "certain low" has in turn fallen to a new test set. (A measured huge
-    # allocation is also low-and-certain, but that rests on a measurement, not on reading a crash.)
+    # No low rating is certain from a crash log alone. A divide-by-zero and the program's own assertion look
+    # like reliable stops, but earlier memory damage INSIDE an object (an overrun that zeroed a divisor, or
+    # tripped a guard the assert then caught) can lead to either, and no log can show that. So the score
+    # stays 1 but the basis is a guess with that reason. What stays computed rests on a measurement, not on
+    # reading a crash: a measured huge allocation, and a write past a buffer (a 3).
     if kind == "arithmetic":
-        return _scale(1, "a divide-by-zero / floating-point exception: a reliable crash (denial of service), "
-                      "not memory corruption", "computed")
+        return _scale(1, "a divide-by-zero / floating-point exception: the crash itself is a reliable stop, not "
+                      "memory corruption \u2014 but whether earlier damage inside an object set the divisor to zero "
+                      "cannot be seen in a log", "guess")
     if kind == "assertion-failure":
-        return _scale(1, "an assertion the sanitizer named; a deliberate stop, but confirm __assert_fail is in "
-                      "the stack and no corruption message precedes it", "guess")
+        return _scale(1, "an assertion the sanitizer named; a deliberate stop, but whether earlier damage inside "
+                      "an object tripped it cannot be seen in a log", "guess")
     if kind == "abort":
         cause = what.get("abort_cause")
         if cause == "assert":
-            return _scale(1, "the program's own assertion failed (__assert_fail in the stack): a deliberate, "
-                          "reliable stop, not memory corruption", "computed")
+            return _scale(1, "the program's own assertion failed (__assert_fail in the stack): a deliberate stop "
+                          "\u2014 but whether earlier damage inside an object tripped it cannot be seen in a log", "guess")
         if cause in _CORRUPTION_ABORTS:
             return _scale(3, f"{_CORRUPTION_ABORTS[cause]}: a stopped memory corruption, treated as one", "guess")
         return _scale(2, "the program aborted; the log does not show whether it was the program's own check or a "
@@ -659,11 +659,11 @@ def _consequence(record: dict[str, Any]) -> str:
                     "program returns a clean error.")
         return f"{frm} makes the program request a very large buffer; whether it really takes that memory was not measured."
     if kind in ("arithmetic", "assertion-failure"):
-        return f"{frm} makes the program crash cleanly (a denial of service); memory is not corrupted."
+        return f"{frm} makes the program crash on a bad value (most likely a denial of service), though earlier damage inside an object could have led to it."
     if kind == "abort":
         cause = what.get("abort_cause")
         if cause == "assert":
-            return f"{frm} trips the program's own assertion and it stops (a denial of service); memory is not corrupted."
+            return f"{frm} trips the program's own assertion and it stops (most likely a denial of service), though earlier damage inside an object could have tripped it."
         if cause in _CORRUPTION_ABORTS:
             return f"{frm} overflows a buffer; a run-time check catches it and halts the program. The overflow is real, only stopped here."
         return f"{frm} makes the program abort; the log does not show whether it was its own check or a stopped corruption."
