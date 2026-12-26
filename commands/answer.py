@@ -66,5 +66,9 @@ class Parser(argparse.ArgumentParser):
 
     def error(self, message):
         self.print_usage(sys.stderr)
-        print(json.dumps(failed(None, "INVALID_ARGUMENTS", f"{self.prog}: {message}")))
+        self.refused("INVALID_ARGUMENTS", f"{self.prog}: {message}")
         self.exit(2)
+
+    def refused(self, code, message):
+        """Say to a program why nothing was started. spt_settings.py calls it too."""
+        print(json.dumps(failed(None, code, message)), flush=True)

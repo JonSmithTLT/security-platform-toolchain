@@ -168,7 +168,7 @@ def export(image, project, exports):
     with ThreadPoolExecutor() as pool:
         replies = list(pool.map(one, names))
     for name, reply in zip(names, replies):
-        same(f"the export of {name}", [reply["status"], reply["result"]["state"], reply["result"]["errors"]], ["ok", "complete", 0])
+        same(f"the export of {name}", [reply["error"], reply["data"]["state"], reply["data"]["errors"]], [None, "complete", 0])
     print("PASS export: the reader exported the program with and without symbols")
 
 

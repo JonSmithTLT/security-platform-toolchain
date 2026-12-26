@@ -508,7 +508,7 @@ def _run_headless(
                                       # With a user's script, another thread tells the progress.
                                       "-" if is_run_script else str(root / verbose_export.ANALYSIS_STEP),
                                       # Where the job has a limit, this must leave time to save.
-                                      str(GRACE_SECONDS // 2 if timeout_seconds else 0)]),
+                                      str(GRACE_SECONDS // 2 if timeout_seconds else 0), str(root / verbose_export.REPAIRED)]),
             "-postScript",
             batch.SCRIPT.name,
             str(report_file),
@@ -534,7 +534,9 @@ def _run_headless(
                 hard_deadline=began + timeout_seconds + GRACE_SECONDS if timeout_seconds else None,
                 late=verbose_export.ExportError("TIME_LIMIT", "Ghidra analysis timed out"))
         except verbose_export.ExportError as exc:
-            raise batch.BatchError("Ghidra analysis interrupted" if exc.code == "STOPPED" else exc.message) from None
+            if exc.code == "STOPPED":
+                raise verbose_export.ExportError("STOPPED", "Ghidra analysis interrupted") from None
+            raise batch.BatchError(exc.message) from None
         folders = (active_project_dir, raw_dir, root)
         if status != 0:
             raise batch.BatchError(verbose_export.why_failed(
@@ -576,6 +578,11 @@ def _run_headless(
         # As in an export, `analysis_timed_out` means cut short, for whatever reason.
         program["analysis_timed_out"] = cut != "no" and not no_analysis
         program["analysis_cut_by"] = cut if program["analysis_timed_out"] else None
+        # The script writes its counts at its end. Whatever stopped it before, Ghidra goes on without a word.
+        repaired = verbose_export._outcome(root / verbose_export.REPAIRED)
+        counts = map(int, repaired) if len(repaired) == 4 else (None,) * 4
+        repair = None if no_analysis else {"state": "done" if len(repaired) == 4 else "failed",
+                                           **dict(zip(("open_jumps", "repaired", "not_looked_at", "still_open"), counts))}
 
     output_files = _write_outputs(
         output_dir,
@@ -595,6 +602,7 @@ def _run_headless(
         "project_state": project_state,
         "post_script": post_script,
         "script_sha256": script_sha256,
+        "repair": repair,
         "output_files": output_files,
     }
 

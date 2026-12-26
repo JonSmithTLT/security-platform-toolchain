@@ -7,6 +7,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
+import answers
 import pytest
 
 from commands.ghidra_reader import __main__ as cli
@@ -177,9 +178,9 @@ def test_cli_reports_guardrail_errors_on_stderr(monkeypatch, capsys):
     assert cli.main() == 1
     out = capsys.readouterr()
     assert out.out == ""
-    payload = json.loads(out.err)
+    payload = answers.check(json.loads(out.err))
     assert payload["status"] == "error"
-    assert payload["result"] is None
+    assert payload["data"] is None
     assert payload["error"]["code"] == "SERVER_WRITE_FORBIDDEN"
 
 
@@ -192,6 +193,6 @@ def test_cli_handles_unexpected_bridge_error_on_stderr(monkeypatch, capsys):
     assert cli.main() == 1
     out = capsys.readouterr()
     assert out.out == ""
-    payload = json.loads(out.err)
+    payload = answers.check(json.loads(out.err))
     assert payload["status"] == "error"
-    assert payload["error"]["code"] == "runtime_failed"
+    assert payload["error"]["code"] == "RUNTIME_FAILED"

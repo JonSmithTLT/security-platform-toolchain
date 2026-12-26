@@ -131,9 +131,9 @@ for revision in 1 2; do
 done
 wait
 for revision in 1 2; do
-    check "$work/r$revision.json" '.status == "ok" and .result.state == "complete" and .result.errors == 0'
+    check "$work/r$revision.json" '.error == null and .data.state == "complete" and .data.errors == 0'
     # The progress says that this is a copy, which has no time limit, and goes on through all three parts.
-    grep '^{' "$work/r$revision.err" | jq -s '[.[] | select(.step != null) | .step + {phase}]' > "$work/steps.json"
+    grep '^{' "$work/r$revision.err" | jq -s '[.[] | .data | select(.progress != null) | .progress + {phase}]' > "$work/steps.json"
     check "$work/steps.json" 'any(.[]; .phase == "copy" and .name == "connect" and .part_limit_seconds == null)
         and (map(.part) | unique) == [1, 2, 3]'
 done
@@ -152,7 +152,7 @@ stored | cmp - "$work/before"
 docker stop "$server" > /dev/null
 "${reader[@]}" export-verbose "${saved[@]}" --revision 2 --output /out/stopped --resume \
     > "$work/resumed.json" 2> /dev/null || true
-check "$work/resumed.json" '.status == "ok" and .result.runs == 2'
+check "$work/resumed.json" '.error == null and .data.runs == 2'
 docker start "$server" > /dev/null
 
 echo "Keeping one server running for two clients, through a crash of each part and a restart of the server"

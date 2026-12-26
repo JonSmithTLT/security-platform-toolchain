@@ -6,6 +6,7 @@ import os
 import sys
 from pathlib import Path
 
+import answers
 import pytest
 
 from commands import answer
@@ -35,7 +36,7 @@ def test_declaration_and_offline_discovery(monkeypatch, capsys):
     # The reason must say what a caller can meet that it did not meet before.
     assert all(text in expected["reason"] for text in (
         "spt.answer/1 in place of spt.tool-result/2", "data.rows", "next has the arguments of the next page", "/v1/TOOL",
-        "All tools keep their arguments"))
+        "All tools and commands keep their arguments"))
     assert expected["contracts"]["answer"] == answer.SCHEMA
     assert expected["platform"] == "linux/amd64"
     assert expected["base_os"] == "rockylinux-8.10"
@@ -59,7 +60,8 @@ def test_declaration_and_offline_discovery(monkeypatch, capsys):
         os.umask(previous)
     output = capsys.readouterr()
     assert not output.err and len(output.out.splitlines()) == 1
-    assert json.loads(output.out) == {"status": "ok", "result": expected, "error": None}
+    told = answers.check(json.loads(output.out))
+    assert (told["status"], told["data_schema"], told["data"]) == ("ok", "spt.reader-version/1", expected)
 
 
 def test_old_tools_and_export_keep_their_contracts(tmp_path, monkeypatch):

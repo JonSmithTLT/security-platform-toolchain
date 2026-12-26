@@ -1,0 +1,13 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "data of store-login",
+  "type": "object",
+  "required": [
+    "stored"
+  ],
+  "properties": {
+    "stored": {
+      "const": true
+    }
+  }
+}

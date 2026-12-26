@@ -1,0 +1,139 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "data of analyze and run-script",
+  "type": "object",
+  "required": [
+    "program",
+    "export_mode",
+    "project_state",
+    "post_script",
+    "script_sha256",
+    "output_files",
+    "repair"
+  ],
+  "properties": {
+    "program": {
+      "type": "object",
+      "required": [
+        "name",
+        "sha256",
+        "processor",
+        "function_count",
+        "analysis",
+        "analysis_timed_out"
+      ],
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "processor": {
+          "type": "string"
+        },
+        "function_count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "analysis": {
+          "type": "string"
+        },
+        "analysis_timed_out": {
+          "type": "boolean",
+          "description": "Whether the analysis was cut short, for whatever reason"
+        },
+        "analysis_cut_by": {
+          "enum": [
+            "time",
+            "memory",
+            null
+          ]
+        }
+      }
+    },
+    "export_mode": {
+      "enum": [
+        "analyze",
+        "run-script"
+      ]
+    },
+    "project_state": {
+      "type": "string"
+    },
+    "post_script": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "script_sha256": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "output_files": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "string"
+      }
+    },
+    "repair": {
+      "description": "The step that adds what Ghidra's analysis left out. Null without an analysis",
+      "type": [
+        "object",
+        "null"
+      ],
+      "required": [
+        "state",
+        "open_jumps",
+        "repaired",
+        "not_looked_at",
+        "still_open"
+      ],
+      "properties": {
+        "state": {
+          "enum": [
+            "done",
+            "failed"
+          ]
+        },
+        "open_jumps": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0,
+          "description": "Functions with a jump that Ghidra's analysis could not follow"
+        },
+        "repaired": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0,
+          "description": "How many of them got code that was missing"
+        },
+        "not_looked_at": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0,
+          "description": "How many of them got no answer, or none in time"
+        },
+        "still_open": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0,
+          "description": "How many of the others have such a jump after the repair too"
+        }
+      }
+    }
+  }
+}
