@@ -1,0 +1,209 @@
+"""Tests of commands/finding_store.py: one versioned record per bug, with history, served in the answer form.
+
+The test compares the answer with a known right one: the store round-trips a record, keeps old verdicts
+in history, treats a crash key as a hint, and merges only when told. Fixtures are made-up findings.
+"""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT / "commands") not in sys.path:
+    sys.path.insert(0, str(ROOT / "commands"))
+
+from jsonschema import Draft7Validator  # noqa: E402
+
+import finding_report  # noqa: E402
+import finding_store  # noqa: E402
+
+SCHEMAS = ROOT / "schemas/answers"
+
+
+def _finding(key: str, title: str = "Huge memory request", crash: str = "k1") -> dict:
+    return {
+        "id": key,
+        "title": title,
+        "kind": "huge-allocation",
+        "severity": "medium",
+        "message": "A reader asked for a large buffer from a tiny input.",
+        "cwe": ["CWE-789"],
+        "location": {"file": "lib/sample_reader.c", "line": 108},
+        "partial_fingerprints": {"spt.crashkey/1": crash},
+    }
+
+
+@pytest.fixture()
+def store(tmp_path):
+    conn = finding_store.connect(str(tmp_path / "s.db"), create=True)
+    yield conn
+    conn.close()
+
+
+def _record(key: str, committed: int | None = None, crash: str = "k1") -> dict:
+    return finding_report.build_record(_finding(key, crash=crash), where="library", committed_bytes=committed)
+
+
+# --- round-trip ---------------------------------------------------------------------------------
+
+def test_put_then_get(store):
+    rec = _record("bug-a")
+    finding_store.put(store, rec, who="tester", crash_keys=[("spt.crashkey/1", "k1")])
+    got = finding_store.get(store, "bug-a")
+    assert got["schema"] == "spt.answer/1"
+    assert got["data_schema"] == "spt.finding/1"
+    assert got["data"]["key"] == "bug-a"
+    # The record's gaps travel as the answer's gaps.
+    assert got["gaps"] == got["data"]["not_known"]
+
+
+def test_get_missing_is_empty(store):
+    got = finding_store.get(store, "nope")
+    assert got["status"] == "empty"
+    assert got["data"] is None
+
+
+def test_list_and_history_validate_against_their_schemas(store):
+    # Each data_schema the store serves must have a schema file a client can validate against.
+    finding_store.put(store, _record("bug-s"), who="t", why="first")
+    finding_store.put(store, _record("bug-s", committed=700_000_000), who="t", why="rescored")
+    for answer_obj in (finding_store.list_findings(store), finding_store.history(store, "bug-s")):
+        schema_path = SCHEMAS / (answer_obj["data_schema"].replace("/", ".") + ".json")
+        assert schema_path.exists(), schema_path
+        import json as _json
+        validator = Draft7Validator(_json.loads(schema_path.read_text()))
+        errors = sorted(validator.iter_errors(answer_obj["data"]), key=str)
+        assert not errors, errors
+
+
+# --- one record per bug, history keeps old verdicts ---------------------------------------------
+
+def test_rescore_keeps_old_verdict_in_history(store):
+    # First low (reserve only), then medium (committed over threshold): the store keeps both.
+    finding_store.put(store, _record("bug-b"), who="tester", why="first")
+    finding_store.put(store, _record("bug-b", committed=700_000_000), who="tester", why="measured memory")
+    hist = finding_store.history(store, "bug-b")["data"]["changes"]
+    assert [c["what"] for c in hist] == ["added", "changed"]
+    assert hist[0]["to"] == "normal" and hist[0]["from"] is None
+    assert hist[1]["from"] == "normal"          # the old verdict is kept
+    assert hist[1]["who"] == "tester" and hist[1]["why"] == "measured memory"
+    # Only one row for the bug, not one per write.
+    assert finding_store.list_findings(store)["data"]["count"] == 1
+
+
+# --- listing sorted by haste --------------------------------------------------------------------
+
+def test_list_is_sorted_most_urgent_first(store):
+    low = _record("bug-low")                                  # normal
+    seg = finding_report.build_record(
+        {"id": "bug-seg", "title": "Out-of-bounds read", "kind": "memory-safety", "severity": "high",
+         "message": "m", "cwe": ["CWE-125"], "location": {"file": "lib/p.c", "line": 1}}, where="library")
+    seg["reachability"] = {"verdict": "reached", "paths": [{"chain": [], "proven": True}],
+                           "library_function": "f", "consumer_stack": [], "tried": []}
+    seg = finding_report.score(seg)                            # emergency
+    finding_store.put(store, low, who="t")
+    finding_store.put(store, seg, who="t")
+    findings = finding_store.list_findings(store)["data"]["findings"]
+    assert [f["haste"] for f in findings] == ["emergency", "normal"]
+
+
+# --- crash key is a hint ------------------------------------------------------------------------
+
+def test_match_always_carries_the_hint_gap(store):
+    finding_store.put(store, _record("bug-c"), who="t", crash_keys=[("spt.crashkey/1", "kc")])
+    hit = finding_store.match(store, "spt.crashkey/1", "kc")
+    assert hit["data"]["finding"] == "bug-c"
+    assert [g["code"] for g in hit["gaps"]] == ["CRASH_KEY_IS_A_HINT"]
+    miss = finding_store.match(store, "spt.crashkey/1", "unknown")
+    assert miss["data"]["finding"] is None
+    assert miss["status"] == "unknown"          # not found, but could not look everywhere -> not "none exists"
+    assert [g["code"] for g in miss["gaps"]] == ["CRASH_KEY_IS_A_HINT"]
+
+
+def test_match_declares_its_own_schema_and_validates(store):
+    # match sends {crash_key, finding}, which is spt.finding-match/1, NOT the spt.finding/1 record form.
+    finding_store.put(store, _record("bug-m"), who="t", crash_keys=[("spt.crashkey/1", "km")])
+    for ans in (finding_store.match(store, "spt.crashkey/1", "km"),
+                finding_store.match(store, "spt.crashkey/1", "none")):
+        assert ans["data_schema"] == "spt.finding-match/1"
+        schema_path = SCHEMAS / (ans["data_schema"].replace("/", ".") + ".json")
+        assert schema_path.exists(), schema_path
+        import json as _json
+        errors = sorted(Draft7Validator(_json.loads(schema_path.read_text())).iter_errors(ans["data"]), key=str)
+        assert not errors, errors
+
+
+def test_put_links_the_records_own_crash_key_without_the_flag(store):
+    # put with no --crash-key must still link the key carried in the record, so match finds it.
+    rec = _record("bug-own", crash="kown")             # record's what.crash_key is ("spt.crashkey/1", "kown")
+    assert rec["what"]["crash_key"] == {"version": "spt.crashkey/1", "value": "kown"}
+    finding_store.put(store, rec, who="t")             # no crash_keys passed
+    assert finding_store.match(store, "spt.crashkey/1", "kown")["data"]["finding"] == "bug-own"
+
+
+# --- merge is person-driven ---------------------------------------------------------------------
+
+def test_merge_moves_crash_keys_and_keeps_the_old_record(store):
+    finding_store.put(store, _record("keep", crash="ka"), who="t", crash_keys=[("spt.crashkey/1", "ka")])
+    finding_store.put(store, _record("dup", crash="kb"), who="t", crash_keys=[("spt.crashkey/1", "kb")])
+    finding_store.merge(store, "dup", "keep", who="t", why="same bug")
+    assert finding_store.list_findings(store)["data"]["count"] == 1
+    assert finding_store.match(store, "spt.crashkey/1", "kb")["data"]["finding"] == "keep"
+    assert finding_store.get(store, "dup")["status"] == "empty"
+    assert [c["what"] for c in finding_store.history(store, "dup")["data"]["changes"]] == ["added", "merged"]
+
+
+def test_merge_records_on_the_surviving_finding(store):
+    finding_store.put(store, _record("keep", crash="ka"), who="t", crash_keys=[("spt.crashkey/1", "ka")])
+    finding_store.put(store, _record("dup", crash="kb"), who="t", crash_keys=[("spt.crashkey/1", "kb")])
+    finding_store.merge(store, "dup", "keep", who="t", why="same bug")
+    # The surviving finding's own history shows the merge, not only the removed one's.
+    kept = [c["what"] for c in finding_store.history(store, "keep")["data"]["changes"]]
+    assert "changed" in kept
+
+
+def test_merge_into_self_is_rejected_not_a_traceback(store):
+    # Merging a finding into itself must not corrupt history or raise a raw IntegrityError.
+    finding_store.put(store, _record("solo", crash="ks"), who="t", crash_keys=[("spt.crashkey/1", "ks")])
+    with pytest.raises(ValueError):
+        finding_store.merge(store, "solo", "solo", who="t", why="oops")
+    # The finding and its mapping are untouched.
+    assert finding_store.get(store, "solo")["status"] != "empty"
+    assert finding_store.match(store, "spt.crashkey/1", "ks")["data"]["finding"] == "solo"
+
+
+def test_put_reports_a_crash_key_already_held(store):
+    finding_store.put(store, _record("bug-x", crash="k1"), who="t", crash_keys=[("spt.crashkey/1", "shared")])
+    key, conflicts = finding_store.put(store, _record("bug-y", crash="k2"), who="t",
+                                       crash_keys=[("spt.crashkey/1", "shared")])
+    assert key == "bug-y"
+    assert conflicts == [{"version": "spt.crashkey/1", "value": "shared", "held_by": "bug-x"}]
+    # The mapping is NOT moved silently: a person must merge.
+    assert finding_store.match(store, "spt.crashkey/1", "shared")["data"]["finding"] == "bug-x"
+
+
+def test_list_recent_first_within_a_haste_band(store):
+    import time
+    finding_store.put(store, _record("old"), who="t")
+    time.sleep(1)                                  # the store stamps whole seconds
+    finding_store.put(store, _record("new"), who="t")
+    keys = [f["key"] for f in finding_store.list_findings(store)["data"]["findings"]]
+    assert keys.index("new") < keys.index("old")   # both "normal"; newest first
+
+
+def test_merge_unknown_key_raises(store):
+    finding_store.put(store, _record("only"), who="t")
+    with pytest.raises(KeyError):
+        finding_store.merge(store, "ghost", "only", who="t")
+    with pytest.raises(KeyError):
+        finding_store.merge(store, "only", "ghost", who="t")
+
+
+# --- open guards --------------------------------------------------------------------------------
+
+def test_connect_missing_without_create_raises(tmp_path):
+    with pytest.raises(FileNotFoundError):
+        finding_store.connect(str(tmp_path / "absent.db"))

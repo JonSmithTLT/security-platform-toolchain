@@ -11,6 +11,7 @@ first lines.
 | `fuzz_package.py` | `native-rocky8`, `qa-native` | Pack a fuzz build in one image, and check it in the other |
 | `qa_native.py`, `fuzz_cores.py`, `engine_options.py`, `crash_report.py` | `qa-native` | Fuzz a program, sort its crashes |
 | `finding_report.py` | `qa-native` | [Judge whether a found bug matters](../docs/tasks/finding-report.md): join it into a verdict and a pasteable report |
+| `finding_store.py`, `finding_store.sql` | `qa-native` | [Keep one versioned record per bug](../docs/tasks/finding-store.md), with its history |
 | `replay_command.py` | `qa-native`, `qa-protocol`, `scanners`, `native-rocky8`, `ghidra-reader` | Find what a folder is called on the host, and write the command that replays a crash |
 | `spt_settings.py` | `native-rocky8`, `qa-native`, `qa-protocol`, `ghidra-reader` | Reads times such as `3d`, and the [`spt.toml`](../docs/tasks/settings.md) of a project |
 | `qa_tools.py` | `qa-native`, `qa-protocol` | What both kinds of fuzzing share |
@@ -23,7 +24,7 @@ first lines.
 | `search_index.py`, `search_links.py`, `search_text.py` | `search`, `ghidra-reader` | The parts of the search that the SQLite file uses too |
 | `search_*.py`, `program_search.py` | `search` | Search Ghidra exports, source and documents together |
 | `ghidra_sqlite.py`, `ghidra_sqlite.sql` | `ghidra-reader` | Experimental. Keeps a full Ghidra export in [one SQLite file](../docs/tasks/ghidra-sqlite.md) |
-| `answer.py` | `search`, `ghidra-reader` | The [one form of every answer](../docs/tasks/answers.md) to a program |
+| `answer.py` | `search`, `ghidra-reader`, `qa-native` | The [one form of every answer](../docs/tasks/answers.md) to a program |
 | `mcp_http.py` | `search`, `ghidra-reader` | Keep a server for agents running |
 | `server_state.py` | `search`, `ghidra-reader` | Log, health and progress of a server for agents |
 | `listing_client.py` | none | Reads a long listing from the Ghidra server, page by page. [Guide](../docs/tasks/ghidra-server.md) |
