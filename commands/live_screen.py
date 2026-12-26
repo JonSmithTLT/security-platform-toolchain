@@ -412,12 +412,12 @@ class Dashboard:
         if not self.rarely and now - self.worked_at > max(STILL_SECONDS, self.slack):
             return "warn", "STUCK", f"No new {'test case' if self.protocol else 'run'} for {clock(now - self.worked_at)}"
         if self.slow_at is not None and now - self.slow_at > max(SLOW_SECONDS, self.slack):
-            return "warn", "VERY SLOW", f"{self.speed()} runs per second. It had {qa_tools.rate_text(self.held)} until {clock(now - self.slow_at)} ago"
+            return "warn", "VERY SLOW", f"{self.speed()} runs per second, less than {SLOW_SHARE:.0%} of the {qa_tools.rate_text(self.held)} that it held earlier"
         quiet = self.quiet()
-        if quiet is None and self.engine == "AFL++":  # it found none in this job
+        if quiet is None and self.engine == "AFL++":  # it found none in this job, or only at once
             quiet = self.elapsed()
             if quiet > 600 and not self.fields.get("resumed"):
-                return "warn", "NOTHING NEW", f"No input reached anything new in {clock(quiet)}. Look if the target reads its input"
+                return "warn", "NOTHING NEW", f"Nothing new for {clock(quiet)}, almost since the start. Check that the target reads its input"
         if quiet is not None and self.elapsed() > 600 and quiet > self.elapsed() / 2:
             return "accent", "PLATEAU", f"Still trying. Nothing new for {clock(quiet)}, which is normal in a long run"
         return "good", "RUNNING", self.finds()
@@ -485,7 +485,7 @@ class Dashboard:
         if "cpu_percent" in self.fields:
             # The field itself is a share of all cores that the job may use, also of those that it leaves free.
             workers = self.fields.get("workers", ())
-            alive = [worker for worker in workers if worker.get("state") != "ended"] or workers
+            alive = [worker for worker in workers if worker.get("state") == "running"] or workers
             used = sum(worker.get("cpu_percent", 0) for worker in alive) / max(len(alive), 1)
             of = f"{used:.0f}% of {len(alive)} core{'s' if len(alive) != 1 else ''}"
             machine.append(("CPU", of if workers else f"{self.fields['cpu_percent']:.0f}%", ""))

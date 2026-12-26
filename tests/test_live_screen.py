@@ -125,7 +125,7 @@ def test_the_band_says_what_matters_most(clock):
     many = board({**AFL, "workers": [{**worker, "crash_count": 130} for worker in WORKERS]})
     assert "130 crashes  " in text(many) and not re.search(r"130 crashes\S", text(many))
     never = {name: value for name, value in AFL.items() if name != "seconds_since_new_input"}
-    assert band(board({**never, "elapsed_seconds": 7200.0})) == ("warn", "NOTHING NEW")  # it may not even read its input
+    assert band(board({**never, "elapsed_seconds": 7200.0})) == ("warn", "NOTHING NEW")  # the target may not read its input
     assert band(board({**never, "elapsed_seconds": 7200.0, "resumed": True})) == ("accent", "PLATEAU")
     assert band(board({**never, "elapsed_seconds": 500.0})) == ("good", "RUNNING")
 
@@ -144,7 +144,7 @@ def test_a_plateau_is_no_warning_but_a_speed_of_almost_nothing_is(clock):
     assert go_on(80, 500.0)[1] == "PLATEAU"  # 5% of 9,400 is 470
     assert go_on(60, 3.0)[1] == "PLATEAU"
     assert go_on(80, None)[1] == "VERY SLOW"  # a heartbeat without the speed changes nothing
-    assert go_on(10, 3.0) == ("warn", "VERY SLOW", "3.0 runs per second. It had 9,400 until 2:20 ago")
+    assert go_on(10, 3.0) == ("warn", "VERY SLOW", "3.0 runs per second, less than 5% of the 9,400 that it held earlier")
     assert go_on(10, 9000.0)[1] == "PLATEAU"
     clock[0] += 300  # no news is another thing, and does not count as slow afterwards
     assert go_on(10, 3.0)[1] == "PLATEAU"

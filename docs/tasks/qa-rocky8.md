@@ -147,7 +147,7 @@ The colored band at the top says how the campaign is:
 | Red, `NEW CRASH` or `NEW PROBLEM` | The last new one is less than 10 minutes old. A problem of a protocol is new if its check or its message field is, also compared with the earlier jobs of a campaign that goes on. Only a problem of several fields changed at once is new in each job |
 | Red, `TARGET DOWN` | The server accepts no connection, or its container has not run for more than 10 seconds since its last start |
 | Blue-green, `PLATEAU` | AFL++ found no new input for more than half of the run, once the run is over 10 minutes. It goes on as before. That is normal: a campaign often finds nothing for hours and then gets further |
-| Yellow, `NOTHING NEW` | AFL++ found no new input at all in more than 10 minutes. The target may not read its input |
+| Yellow, `NOTHING NEW` | For more than 10 minutes, almost since the start, AFL++ has found no new input. The target may not read its input, or it is so small that all was found at once. A job that goes on with `--resume` shows `PLATEAU` instead |
 | Yellow, `VERY SLOW` | For a minute, AFL++ has had less than 5% of a speed that it held before. With a long `--heartbeat-interval`, for three intervals |
 | Yellow, `STUCK` or `NO NEWS` | No new run or test case for 30 seconds, or no word from the fuzzer for a minute. With a long `--heartbeat-interval`, three intervals. libFuzzer has no `STUCK`: an input that takes longer than `--input-timeout`, or 20 minutes without it, is a hang, and the process starts again |
 | Yellow, `PROCESS ENDED` | One of several fuzzing processes ended, and the others go on. [It can be started again](#several-cpu-cores) |
