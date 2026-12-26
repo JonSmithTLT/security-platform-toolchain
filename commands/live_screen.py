@@ -30,7 +30,7 @@ import terminal_ui  # noqa: E402
 DRAW_SECONDS = 0.25
 NEW_SECONDS = 600  # a crash is new for this long, so that somebody who comes back sees it
 STILL_SECONDS = 30  # without a new run or test case, something is wrong
-SLOW_SHARE, SLOW_SECONDS = 0.05, 60  # with less than this part of its best speed for so long, something is wrong
+SLOW_SHARE, SLOW_SECONDS = 0.05, 60  # with less than this part of a speed that it held for as long, something is wrong
 DOWN_SECONDS = 10  # a target that is replaced is away for less
 USUAL_SECONDS = 5  # between two heartbeats, at most
 SILENT_SECONDS = 60  # without any news of the fuzzer
@@ -261,7 +261,8 @@ class Dashboard:
         self.found_at: float | None = None  # when the last find came
         self.new_at: float | None = None  # when the last one came that is not known to be an old problem
         self.worked_at = self.at  # when the last run or test case came
-        self.best, self.fast_at = 0.0, self.at  # the highest speed, and when it last had a good part of that
+        self.paces: list[tuple[float, float]] = []  # the time and the speed of the readings of the last minute
+        self.held, self.slow_at = 0.0, None  # type: float, float | None  # the highest speed that it held, and since when it is slow
         self.down_at: float | None = None  # since when the container of the target does not run
 
     # ---- the numbers ----
@@ -272,10 +273,8 @@ class Dashboard:
         now = time.monotonic()
         if fields.get(self.work) != self.fields.get(self.work) or not self.counted():
             self.worked_at = now
-        speed = fields.get("execs_per_second", self.best)
-        self.best = max(self.best, speed)
-        if speed >= self.best * SLOW_SHARE:
-            self.fast_at = now
+        if self.engine == "AFL++" and "execs_per_second" in fields:  # libFuzzer's own speed falls a lot as its inputs grow
+            self._take_speed(fields["execs_per_second"], now)
         if fields.get("target_state", "running") == "running":
             self.down_at = None
         elif self.down_at is None or fields.get("target_starts") != self.fields.get("target_starts"):
@@ -300,6 +299,18 @@ class Dashboard:
                               (self.find if self.protocol else "edges_found", self.growth)):
             if name in fields:
                 history.add(fields[name])
+
+    def _take_speed(self, speed: float, now: float) -> None:
+        """Only a speed that it held for a minute is one to compare with. The first readings can be far too high."""
+        self.paces.append((now, speed))
+        while len(self.paces) > 2 and now - self.paces[1][0] >= SLOW_SECONDS:
+            del self.paces[0]
+        if now - self.paces[0][0] >= SLOW_SECONDS:
+            self.held = max(self.held, min(pace for _, pace in self.paces))
+        if speed >= self.held * SLOW_SHARE:
+            self.slow_at = None
+        elif self.slow_at is None:
+            self.slow_at = now
 
     def _more(self, name: str, fields: dict[str, Any]) -> tuple[int, int]:
         """How much a count of this job grew, and what it is now."""
@@ -400,11 +411,13 @@ class Dashboard:
             return "warn", "PROCESS ENDED", f"{len(ended)} of {len(self.fields['workers'])}: {', '.join(ended)}. The others go on"
         if not self.rarely and now - self.worked_at > max(STILL_SECONDS, self.slack):
             return "warn", "STUCK", f"No new {'test case' if self.protocol else 'run'} for {clock(now - self.worked_at)}"
-        if now - self.fast_at > max(SLOW_SECONDS, self.slack):
-            return "warn", "VERY SLOW", f"{self.speed()} runs per second for {clock(now - self.fast_at)}. It had {qa_tools.rate_text(self.best)}"
+        if self.slow_at is not None and now - self.slow_at > max(SLOW_SECONDS, self.slack):
+            return "warn", "VERY SLOW", f"{self.speed()} runs per second. It had {qa_tools.rate_text(self.held)} until {clock(now - self.slow_at)} ago"
         quiet = self.quiet()
-        if quiet is None and self.engine == "AFL++":
-            quiet = self.elapsed()  # it found none in this job
+        if quiet is None and self.engine == "AFL++":  # it found none in this job
+            quiet = self.elapsed()
+            if quiet > 600 and not self.fields.get("resumed"):
+                return "warn", "NOTHING NEW", f"No input reached anything new in {clock(quiet)}. Look if the target reads its input"
         if quiet is not None and self.elapsed() > 600 and quiet > self.elapsed() / 2:
             return "accent", "PLATEAU", f"Still trying. Nothing new for {clock(quiet)}, which is normal in a long run"
         return "good", "RUNNING", self.finds()
@@ -472,8 +485,9 @@ class Dashboard:
         if "cpu_percent" in self.fields:
             # The field itself is a share of all cores that the job may use, also of those that it leaves free.
             workers = self.fields.get("workers", ())
-            used = sum(worker.get("cpu_percent", 0) for worker in workers) / max(len(workers), 1)
-            of = f"busy {used:.0f}% of the time, on {len(workers)} core{'s' if len(workers) != 1 else ''}"
+            alive = [worker for worker in workers if worker.get("state") != "ended"] or workers
+            used = sum(worker.get("cpu_percent", 0) for worker in alive) / max(len(alive), 1)
+            of = f"{used:.0f}% of {len(alive)} core{'s' if len(alive) != 1 else ''}"
             machine.append(("CPU", of if workers else f"{self.fields['cpu_percent']:.0f}%", ""))
         if "machine_cpu_percent" in self.fields and self.fields.get("machine_cores"):
             # Also other programs, and what SPT does itself. On Windows, Linux is a virtual machine and can't see the rest.

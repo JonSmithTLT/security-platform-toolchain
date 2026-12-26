@@ -119,30 +119,40 @@ def test_the_band_says_what_matters_most(clock):
     assert band(board({**AFL, "workers": ended})) == ("warn", "PROCESS ENDED")
     none = board({**AFL, "workers": [{**worker, "state": "ended"} for worker in WORKERS], "cpu_percent": 47})
     assert band(none) == ("bad", "NO PROCESS RUNS")
-    assert re.search(r"CPU +busy 0% of the time, on 16 cores", text(none)) and re.search(r"Runs per second +0 ", text(none))
+    assert re.search(r"CPU +0% of 16 cores", text(none)) and re.search(r"Runs per second +0 ", text(none))
     none.update({**AFL, "crash_count": AFL.get("crash_count", 0) + 1})
     assert band(none) == ("bad", "NO PROCESS RUNS")  # it matters more than the new crash
     many = board({**AFL, "workers": [{**worker, "crash_count": 130} for worker in WORKERS]})
     assert "130 crashes  " in text(many) and not re.search(r"130 crashes\S", text(many))
     never = {name: value for name, value in AFL.items() if name != "seconds_since_new_input"}
-    assert band(board({**never, "elapsed_seconds": 7200.0})) == ("accent", "PLATEAU")  # AFL++ found nothing in this job
+    assert band(board({**never, "elapsed_seconds": 7200.0})) == ("warn", "NOTHING NEW")  # it may not even read its input
+    assert band(board({**never, "elapsed_seconds": 7200.0, "resumed": True})) == ("accent", "PLATEAU")
     assert band(board({**never, "elapsed_seconds": 500.0})) == ("good", "RUNNING")
 
 
 def test_a_plateau_is_no_warning_but_a_speed_of_almost_nothing_is(clock):
-    late = {**AFL, "elapsed_seconds": 7200.0, "seconds_since_new_input": 3700}
-    made = board(late)
-    assert made.status() == ("accent", "PLATEAU", "Still trying. Nothing new for 1:01:40, which is normal in a long run")
-    for step in range(1, 8):
-        clock[0] += 10
-        made.update({**late, "exec_count": late["exec_count"] + step, "execs_per_second": 500.0})  # 5% of 9,400 is 470
-    assert made.status()[1] == "PLATEAU"
-    for step in range(8, 15):
-        clock[0] += 10
-        made.update({**late, "exec_count": late["exec_count"] + step, "execs_per_second": 3.0})
-    assert made.status() == ("warn", "VERY SLOW", "3.0 runs per second for 1:10. It had 9,400")
-    made.update({**late, "exec_count": late["exec_count"] + 9000, "execs_per_second": 9000.0})
-    assert made.status()[1] == "PLATEAU"
+    late, runs = {**AFL, "elapsed_seconds": 7200.0, "seconds_since_new_input": 3700}, iter(range(2_000_000, 9_000_000, 10))
+    made = board({**late, "execs_per_second": 500_000.0})  # a first reading like this counts for nothing
+
+    def go_on(seconds, speed, made=made, every=10):
+        for _ in range(seconds // every):
+            clock[0] += every
+            beat = {**late, "exec_count": next(runs), "execs_per_second": speed}
+            made.update({name: value for name, value in beat.items() if value is not None})
+        return made.status()
+    assert go_on(80, 9400.0) == ("accent", "PLATEAU", "Still trying. Nothing new for 1:01:40, which is normal in a long run")
+    assert go_on(80, 500.0)[1] == "PLATEAU"  # 5% of 9,400 is 470
+    assert go_on(60, 3.0)[1] == "PLATEAU"
+    assert go_on(80, None)[1] == "VERY SLOW"  # a heartbeat without the speed changes nothing
+    assert go_on(10, 3.0) == ("warn", "VERY SLOW", "3.0 runs per second. It had 9,400 until 2:20 ago")
+    assert go_on(10, 9000.0)[1] == "PLATEAU"
+    clock[0] += 300  # no news is another thing, and does not count as slow afterwards
+    assert go_on(10, 3.0)[1] == "PLATEAU"
+    # With news only every minute, three of them have to be slow.
+    rare = live_screen.Dashboard("app", "AFL++", None, False, 60.0)
+    assert go_on(180, 9400.0, rare, 60)[1] == "PLATEAU" and go_on(240, 3.0, rare, 60)[1] == "PLATEAU" and go_on(60, 3.0, rare, 60)[1] == "VERY SLOW"
+    libfuzzer = live_screen.Dashboard("app", "libFuzzer", None, False)
+    assert go_on(80, 400_000.0, libfuzzer)[1] == go_on(200, 3.0, libfuzzer)[1] == "PLATEAU"
 
 
 def test_a_target_that_is_replaced_is_not_down(clock):
@@ -310,14 +320,14 @@ def test_the_processes_are_shown_and_the_ended_ones_come_first(clock):
     shown = text(board({**AFL, "workers": workers, "cpu_percent": 93.4, "cores": 17, "memory_bytes": 3 << 30, "memory_limit_bytes": 8 << 30}))
     assert "16 of 17 run" in shown and re.search(r"last +ended", shown) and re.search(r"core2 +1,002/s  2 crashes", shown)
     assert shown.index("last ") < shown.index("core0 ")
-    assert re.search(r"CPU +busy 89% of the time, on 17 cores", shown) and re.search(r"Memory +3\.0 GiB of 8\.0 GiB", shown)
+    assert re.search(r"CPU +95% of 16 cores", shown) and re.search(r"Memory +3\.0 GiB of 8\.0 GiB", shown)
     # All 14 in the window of a normal screen, with a graph and an event. Only the numbers of the crashes have room.
     workers = [{**worker, "name": f"core-{number:02d}", "cpu_percent": 70, "crash_count": 40} for number, worker in enumerate(WORKERS[:14], 1)]
     made = board({**AFL, "workers": workers, "cpu_percent": 61.2, "machine_cpu_percent": 98.4, "machine_cores": 16, "memory_bytes": 670 << 20})
     shown = text(made, 131, 34)
     assert all(re.search(rf"core-{number:02d} +[\d,]+/s +40 ", shown) for number in range(1, 15)) and " more" not in shown
     assert "Processes, their speed and crashes" in shown and "What happened" in shown and "highest" in shown
-    assert re.search(r"CPU +busy 70% of the time, on 14 cores", shown) and re.search(r"All of Linux +98% of 16 cores", shown)
+    assert re.search(r"CPU +70% of 14 cores", shown) and re.search(r"All of Linux +98% of 16 cores", shown)
     many = text(board({**AFL, "workers": WORKERS * 8}))
     assert re.search(r"and \d+ more", many) and "128 of 128 run" in many
 
