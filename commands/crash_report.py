@@ -1567,7 +1567,7 @@ def _plain(text: str, limit: int) -> str:
 
 def size_text(count: int) -> str:
     """A number of bytes for a person: "4.0 GiB", or "300 bytes"."""
-    for unit, size in (("GiB", 1 << 30), ("MiB", 1 << 20)):
+    for unit, size in (("EiB", 1 << 60), ("PiB", 1 << 50), ("TiB", 1 << 40), ("GiB", 1 << 30), ("MiB", 1 << 20)):
         if count >= size:
             return f"{count / size:,.1f} {unit}"
     return f"{count} bytes"
@@ -1607,6 +1607,19 @@ def _place(report: dict[str, Any], event: dict[str, Any]) -> dict[str, Any]:
         if match[3]:
             location["col_start"] = int(match[3])
     return location
+
+
+def huge_request(report: dict[str, Any]) -> dict[str, Any] | None:
+    """The huge memory request that ended the program: how much, and where. None if the report is about something else."""
+    event = next((event for event in report["events"] if event["index"] == report["main_event"]), None)
+    if event is None or event["kind"] != HUGE_ALLOCATION:
+        return None
+    place = _place(report, event)
+    return {
+        "requested_bytes": event["requested_bytes"],
+        "place": _plain(f"{place['file'].rsplit('/', 1)[-1]}:{place.get('line_start', '?')}", 200) if place else "",
+        "functions": [_plain(name, 200) for stack in event["crash_key"]["stacks"][:1] for name in stack],
+    }
 
 
 def log_findings(report: dict[str, Any], source: str, *, log: str = "", saved_input: str = "") -> list[dict[str, Any]]:

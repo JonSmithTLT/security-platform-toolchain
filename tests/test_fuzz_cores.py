@@ -18,6 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "commands"))
 
 import cores  # noqa: E402
+import crash_report  # noqa: E402
 import engine_options  # noqa: E402
 import fuzz_cores  # noqa: E402
 import qa_native  # noqa: E402
@@ -50,7 +51,10 @@ def test_without_a_limit_the_default_is_half_of_the_machine(machine):
     half = fuzz_cores.plan("half", 100 << 20)
     assert (half.cores, half.short) == (4, "")
     assert half.text.startswith("It uses 4 of 8 CPU cores, with one fuzzing process on each. --cores all")
-    assert fuzz_cores.plan("all", 100 << 20).cores == 8
+    advice = "If you also use this machine, --cores half keeps it usable."
+    assert advice not in half.text
+    whole = fuzz_cores.plan("all", 100 << 20)
+    assert whole.cores == 8 and advice in whole.text and advice in fuzz_cores.plan("5", 100 << 20).text
     assert fuzz_cores.plan("3", 100 << 20).cores == 3
     more = fuzz_cores.plan("12", 100 << 20)
     assert (more.cores, more.short) == (8, "12 cores were wanted, and this job may use 8.")
@@ -258,7 +262,23 @@ def test_the_cpu_time_of_a_process_has_that_of_its_targets(tmp_path):
     fuzz_cores.run(workers, timeout=1.4, **{**RUN, "heartbeat_interval": 1.0, "heartbeat": lambda _t: seen.append(
         (meter.read(workers), *(w.cpu_percent for w in workers)))})
     whole, busy, idle = seen[0]
+    # The machine is at least as busy as the job.
+    assert whole["machine_cores"] == os.cpu_count() and 100 >= whole["machine_cpu_percent"] > 80 * busy / 100 / os.cpu_count()
     assert busy > 25 and idle < 10 and whole["cpu_percent"] == pytest.approx((busy + idle) / 2, abs=0.2)
+
+
+def test_the_load_of_the_machine_is_read_from_the_kernel(tmp_path, monkeypatch):
+    monkeypatch.setattr(fuzz_cores, "PROC", tmp_path)
+
+    def write_stat(user, idle, stolen):
+        (tmp_path / "stat").write_text(f"cpu  {user} 0 100 {idle} 50 0 0 {stolen} 7 0\ncpu0 1 2\ncpu1 1 2\nintr 5\n")
+    write_stat(1000, 1000, 0)
+    meter = fuzz_cores.Meter(2)
+    write_stat(1300, 1080, 20)  # 300 busy, 80 idle and 20 taken by another virtual machine
+    fields = meter.read([])
+    assert (fields["machine_cpu_percent"], fields["machine_cores"]) == (75.0, 2)
+    (tmp_path / "stat").write_text("cpu")
+    assert "machine_cpu_percent" not in meter.read([]) and "machine_cpu_percent" not in fuzz_cores.Meter(2).read([])
 
 
 def test_the_edges_of_all_processes_are_counted_once(tmp_path):
@@ -564,6 +584,11 @@ def test_a_hang_that_crashes_the_target_itself_is_a_crash(campaign, tmp_path, mo
         assert "AFL++ saved it as a hang, because it took longer than the time limit (process core-02)." in item["message"]
         assert item["message"].endswith("the target itself crashed.") and "SPT: huge" in (out / item["evidence"]["file"]).read_text()
     assert len(list((out / "raw").glob("hang-that-crashes-*"))) == 2  # none of the repeat
+    # Whoever watches the job knows it while it runs.
+    beats = [json.loads(line) for line in (out / "heartbeats.jsonl").read_text().splitlines()]
+    running = [beat for beat in beats if beat["state"] == "running" and beat.get("huge_request_count") == 2]
+    places = [(item["place"], item["requested_bytes"], item["functions"], item["saved_as"]) for item in beats[-1]["huge_requests"]]
+    assert running and places == [("a.c:5", 1600000000, ["read_size"], "hang"), ("a.c:9", 1700000000, ["read_more"], "hang")]
     summary = (out / "report/fuzz-summary.md").read_text()
     assert "- 3 of the crashes: AFL++ saved a hang in its build, but the target itself crashes\n" in summary and "| Huge memory request, 1." in summary
     # The count was right while it ran, too.
@@ -1149,8 +1174,8 @@ def test_whether_a_process_got_to_fuzzing(tmp_path, log, fuzzed):
 def test_many_repeats_and_hangs_do_not_fill_the_disk(tmp_path):
     def read(log):
         kind = log.read_text()
-        events = [] if kind == "hang" else [{"fatal": True}]
-        return {"log": log.name, "events": events, "crash_key": {"value": None if kind == "hang" else kind}}
+        events = [] if kind == "hang" else [{"index": 1, "kind": "abort", "fatal": True}]
+        return {"log": log.name, "main_event": 1, "events": events, "crash_key": {"value": None if kind == "hang" else kind}}
 
     (tmp_path / "own").mkdir()
     crashes = fuzz_cores.Crashes(tmp_path, tmp_path, read, lambda first, other, stays: False)
@@ -1169,13 +1194,30 @@ def test_many_repeats_and_hangs_do_not_fill_the_disk(tmp_path):
     assert len(crashes.found) == 21 and len(list(tmp_path.glob("*.log"))) == 21
 
 
+def test_the_largest_huge_request_counts_also_when_its_crash_is_a_repeat(tmp_path):
+    (tmp_path / "own").mkdir()
+    reports = [crash_report.parse_log(
+        f"==1==SPT: huge allocation of {size} bytes, the limit is 1073741824 bytes\n    #0 0x1 in ask /src/p.c:6:1\n".encode()) for size in (3 << 29, 1 << 63, 2 << 30)]
+    waiting = iter(reports)
+    crashes = fuzz_cores.Crashes(tmp_path, tmp_path, lambda log: {**next(waiting), "log": log.name}, lambda first, other, stays: False)
+    (worker,) = workers_of(tmp_path, "true")
+    for number in range(3):
+        worker.log.write_text("x")
+        write(tmp_path / "own", {f"crash-{number}": str(number)})
+        crashes.take(worker, [(tmp_path / f"own/crash-{number}", "crash")])
+    # The first process's request is listed. AFL++'s are all given, so the largest of them needs no help.
+    for fields in (qa_tools.huge_request_fields([(crashes.found[0]["report"], "crash")], crashes.most_requested),
+                   qa_tools.huge_request_fields((report, "hang") for report in reports)):
+        assert (fields["huge_request_count"], fields["huge_request_max_bytes"], fields["huge_requests"][0]["requested_bytes"]) == (1, 1 << 63, 3 << 29)
+
+
 def test_a_chatty_target_does_not_fill_the_result(tmp_path):
     """Of the log of another crash only the part that was read stays, and of a repeated one nothing, also in the report."""
     def read(log):
         kind = log.read_text()[0]
         part = log.with_name(f"{log.stem}-read.log")
         part.write_text(f"{kind}, a part")
-        return {"log": part.name, "events": [{"fatal": True}], "crash_key": {"value": kind}, "limitation": f"{log.name} was too long",
+        return {"log": part.name, "main_event": 1, "events": [{"index": 1, "kind": "abort", "fatal": True}], "crash_key": {"value": kind}, "limitation": f"{log.name} was too long",
                 "searched": False, "frames": []}
 
     (tmp_path / "own").mkdir()

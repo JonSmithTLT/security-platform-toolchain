@@ -292,6 +292,13 @@
                   "type": "integer",
                   "minimum": 0
                 },
+                "went_wrong": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "What the target did besides the finding, in words, such as another signal, or that its memory grew."
+                },
                 "answers": {
                   "enum": [
                     "same",
