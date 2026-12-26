@@ -50,16 +50,17 @@ def record(kind, data):
 
 
 # Each input, and what is right for its bug: the kind, how bad, whether that is a guess, the function, the text of the
-# line at fault, and the callers. None: this input must not crash.
+# line at fault, and the callers. None: this input must not crash. A crash log proves only the write past a buffer. For the
+# others the finding report has to say that its score is a guess, because earlier damage can look the same.
 CASES = {
     "sender-long": (record("S", b"A" * 40), ("memory-safety", 3, "computed", "copy_name", "name[at] = (char)text[at];")),
     "receiver-long": (record("R", b"B" * 40), ("memory-safety", 3, "computed", "copy_name", "name[at] = (char)text[at];")),
     "weights-short": (record("G", bytes([200, 1, 2, 3])),
-                      ("memory-safety", 2, "computed", "add_weights", "parcel->grams += weights[at];")),
+                      ("memory-safety", 2, "guess", "add_weights", "parcel->grams += weights[at];")),
     "photo-huge": (record("P", HUGE.to_bytes(4, "big")),
                    ("huge-allocation", 1, "guess", "make_photo_room", "parcel->photo = malloc(")),
-    "route-unknown": (record("Z", b"X"), ("memory-safety", 1, "computed", "set_zone", "find_route(data[0])->zone")),
-    "price-zero": (record("C", bytes([5, 0])), ("arithmetic", 1, "computed", "split_price", "/ data[1];")),
+    "route-unknown": (record("Z", b"X"), ("memory-safety", 1, "guess", "set_zone", "find_route(data[0])->zone")),
+    "price-zero": (record("C", bytes([5, 0])), ("arithmetic", 1, "guess", "split_price", "/ data[1];")),
     "good": (record("S", b"Ann") + record("R", b"Ben") + record("G", bytes([2, 100, 50])) + record("Z", b"E")
              + record("C", bytes([6, 3])), None),
 }
