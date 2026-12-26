@@ -23,6 +23,7 @@ on:
       - docs/releases/**
       - scripts/first_run.py
       - scripts/release_files.py
+      - common/host_pip.py
       - common/terminal_ui.py
       - scripts/spt
       - scripts/testing-pack-receive.sh

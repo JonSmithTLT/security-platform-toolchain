@@ -31,6 +31,7 @@ on:
       - tests/containers/__init__.py
       - tests/containers/every_tool.py
       - tests/containers/export_sample.py
+      - common/host_pip.py
       - scripts/fetch_wheelhouse.py
       - tests/containers/qualify_research_chain.py
       - tests/containers/source_sample.py

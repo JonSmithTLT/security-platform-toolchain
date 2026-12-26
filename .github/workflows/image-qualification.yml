@@ -33,6 +33,7 @@ on:
       - commands/program_search.py
       - commands/search_*.py
       - commands/source_*.py
+      - common/host_pip.py
       - scripts/fetch_wheelhouse.py
       - scripts/file_jobs.py
       - scripts/lock_wheels.py

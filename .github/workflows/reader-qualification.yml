@@ -24,6 +24,7 @@ on:
       - commands/spt_settings.py
       - common/emit-artifact-manifest.py
       - common/emit-job-report.py
+      - common/host_pip.py
       - common/result_screen.py
       - common/spt_export.py
       - common/terminal_ui.py

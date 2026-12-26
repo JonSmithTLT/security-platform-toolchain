@@ -409,7 +409,8 @@ def test_a_missing_program_blocks_only_the_jobs_that_need_it(machine, pack, monk
 
 
 @pytest.mark.parametrize(("job", "python"), [("search", "python3.12"), ("ghidra", "python3.11")])
-def test_a_python_that_cannot_get_a_pip_blocks_the_setup_before_a_build(machine, tmp_path, capfd, job, python):
+def test_a_python_that_cannot_get_a_pip_blocks_the_setup_before_a_build(machine, tmp_path, monkeypatch, capfd, job, python):
+    monkeypatch.setattr(first_run.testing_pack, "search_wheels", lambda: tmp_path / "none")
     (tmp_path / "bin" / python).write_text("#!/bin/sh\nexit 1\n")
     (tmp_path / "home/code/one/.git").mkdir(parents=True)
     assert first_run.main(["--for", job, *(["--projects", str(tmp_path / "home/code")] if job == "search" else [])]) == 1
@@ -441,6 +442,36 @@ def test_the_cause_of_a_docker_failure_is_the_output_of_its_step():
             "ERROR: failed to solve\r\n")
     assert first_run.cause([text.encode()]) == ["0.311 Errors during downloading metadata", "0.312 Error: Failed to download"]
     assert first_run.cause([]) == []
+    # Docker could not get the base image: the block is empty.
+    text = ("------\n > [internal] load metadata for docker.io/library/rockylinux:8.10:\n------\n"
+            "ERROR: failed to solve: lookup registry-1.docker.io: no such host\n")
+    assert first_run.cause([text.encode()])[-1] == "ERROR: failed to solve: lookup registry-1.docker.io: no such host"
+
+
+def test_a_build_does_not_wait_for_ever_when_nobody_reads_its_messages():
+    code = ("import importlib.util, subprocess\n"
+            f"spec = importlib.util.spec_from_file_location('first_run', {str(ROOT / 'scripts/first_run.py')!r})\n"
+            "m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)\n"
+            "with m.errors_kept() as kept:\n"
+            "    subprocess.run(['bash', '-c', 'for i in {1..20000}; do echo line $i >&2; done'])\n"
+            "print(m.cause(kept)[-1])\n")
+    reader, writer = os.pipe()
+    os.close(reader)
+    done = subprocess.run([sys.executable, "-c", code], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=writer, text=True,
+                          timeout=60)
+    os.close(writer)
+    assert done.stdout == "line 20000\n"
+
+
+def test_wheels_that_are_here_need_no_pip(machine, tmp_path, monkeypatch, capfd):
+    (tmp_path / "bin/python3.12").write_text("#!/bin/sh\nexit 1\n")
+    monkeypatch.setattr(first_run.testing_pack, "search_wheels", lambda: tmp_path)
+    first_run.main(["--for", "search"])
+    assert "BUILDING search" in capfd.readouterr().out
+
+
+def test_without_dnf_the_advice_names_the_package_of_debian(machine):
+    assert "python3.12-venv" in first_run.install(["python3.12-pip"], None)
 
 
 def test_a_build_in_a_terminal_still_gets_a_terminal_of_the_same_size(tmp_path):

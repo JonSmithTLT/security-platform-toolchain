@@ -16,6 +16,7 @@ import os
 from pathlib import Path
 import platform
 import re
+import select
 import shlex
 import shutil
 import subprocess
@@ -166,7 +167,10 @@ def install(programs, pack):
     if pack and IN_PACK.issuperset(programs) and list((pack / "other").glob("host-setup.tar.gz*")) and "platform:el8" in release.read_text(encoding="utf-8"):
         return as_root(f"bash {shlex.quote(str(pack / 'spt-pack.sh'))} host")
     names = " ".join(PACKAGES.get(name, name) for name in programs)
-    return as_root(f"dnf install {names}") if shutil.which("dnf") else f"install {names} with your package manager"
+    if shutil.which("dnf"):
+        return as_root(f"dnf install {names}")
+    # Debian and Ubuntu have no pip for one version of Python, but its venv brings one.
+    return f"install {names.replace('-pip', '-venv')} with your package manager"
 
 
 def check_machine(pack):
@@ -490,7 +494,8 @@ def review(chosen, missing, pack, packed, servers, lost, unattended):
     if any(testing_pack.IMAGES[name][0].startswith("make ") for name in build) and not has("make"):
         needs.append("make")
     # The builds of these two download Python packages on this machine, and not in a container.
-    pythons = [python for name, python in (("search", "python3.12"), ("ghidra-reader", "python3.11")) if name in build]
+    pythons = ["python3.12"] if "search" in build and not testing_pack.search_wheels().is_dir() else []
+    pythons += ["python3.11"] if "ghidra-reader" in build else []
     for python in pythons:
         needs += [name for name in (python, f"{python}-pip") if not has(name)]
     if build and not has("docker buildx"):
@@ -541,6 +546,15 @@ def errors_kept():
         reader, writer = os.pipe()
     terminal_here = os.isatty(writer)
 
+    def show(data):
+        while data:
+            try:
+                data = data[os.write(real, data):]
+            except BlockingIOError:
+                select.select([], [real], [])
+        if terminal_here and termios.tcgetwinsize(reader) != (size := termios.tcgetwinsize(real)):
+            termios.tcsetwinsize(reader, size)
+
     def copy():
         # A terminal whose last writer is gone ends with an error.
         with contextlib.suppress(OSError):
@@ -548,10 +562,9 @@ def errors_kept():
                 kept.append(data)
                 while len(kept) > 1 and sum(map(len, kept[1:])) > BLOCK:
                     del kept[0]
-                while data:
-                    data = data[os.write(real, data):]
-                if terminal_here and termios.tcgetwinsize(reader) != (size := termios.tcgetwinsize(real)):
-                    termios.tcsetwinsize(reader, size)
+                # When nobody can see it any more, still read all, or the command would wait for ever.
+                with contextlib.suppress(OSError, termios.error):
+                    show(data)
 
     if terminal_here:
         termios.tcsetwinsize(reader, termios.tcgetwinsize(real))
@@ -567,6 +580,9 @@ def errors_kept():
         os.dup2(real, 2)
         # A program that was left behind can hold it open.
         copier.join(5)
+        if not copier.is_alive():
+            os.close(reader)
+            os.close(real)
 
 
 def cause(kept):
@@ -574,7 +590,8 @@ def cause(kept):
     text = terminal_ui.CODES.sub("", b"".join(kept).decode("utf-8", "replace")).replace("\r\n", "\n").replace("\r", "\n")
     # Docker repeats the output of the step that failed between two lines, and after it the recipe.
     steps = re.findall(r"^-{6}\n > .*\n((?:.*\n)*?)-{6}$", text, re.MULTILINE)
-    lines = [line.strip() for line in (steps[-1] if steps else text).splitlines()]
+    # They are empty when Docker could not get the base image. Then the reason comes after them.
+    lines = [line.strip() for line in (steps[-1] if steps and steps[-1].strip() else text).splitlines()]
     lines = ["".join(character for character in line if character.isprintable())[:300] for line in lines]
     return [line for line in lines if line and not line.startswith("make: ")][-8:]
 
