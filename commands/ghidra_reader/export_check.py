@@ -259,6 +259,8 @@ class Check:
         self.whole: dict[int, bool] = {}
         self.absent: list[dict] = []
         self.no_way_in: dict[int, int] = {}
+        # Code that the program's own table gives to a function, but Ghidra does not.
+        self.owed = Ranges()
         self.globals = 0
 
     # ---- One pass ------------------------------------------------------------------------------
@@ -613,6 +615,7 @@ class Check:
             elif entry is None:
                 lost_bytes += missing
                 unfound += missing
+                self.owe(gaps)
                 item = {"address": f"{start:08x}", "bytes": length, "missing_bytes": missing, "from": source,
                         **({"name": self.symbols.name(start)} if self.symbols and self.symbols.name(start) else {})}
                 absent.add(item)
@@ -620,6 +623,7 @@ class Check:
             elif missing > max(CUT_BYTES, CUT_SHARE * length):
                 lost_bytes += missing
                 self.cut(entry, start, length, gaps, missing, source)
+                self.owe(gaps)
                 cut.append(entry["id"])
             elif missing:
                 self.note(entry, "slightly_short", gaps, missing)
@@ -649,6 +653,10 @@ class Check:
                 "slightly_short": short.report(),
                 "after_exceptions": {**thrown.report(), "bytes": sum(end - begin for begin, end in self.caught.merge())},
                 "after_calls_that_never_return": {**behind.report(), "bytes": sum(self.no_way_in.values())}, "entries_unread": self.reported["eh_frame_unread"], "missing_bytes": lost_bytes}
+
+    def owe(self, gaps: list) -> None:
+        for gap in gaps:
+            self.owed.add(*gap)
 
     def gaps(self, start: int, length: int) -> list[tuple[int, int]]:
         """The code of this function that Ghidra has in no function. Code that seems never to run is counted apart."""
@@ -792,8 +800,9 @@ class Check:
             entry["grade"] = trust.UNUSABLE if share >= trust.MOST or entry["grade"] == trust.UNUSABLE else trust.PARTIAL
 
     def loose_code(self) -> dict:
-        """Bytes of code sections that no function, string or global has."""
+        """Bytes of code sections that no function, string or global has, and that are not counted as missing from one."""
         total, loose, places, unread = 0, 0, [], 0
+        idle = Ranges((begin, begin + size) for begin, size in self.no_way_in.items())  # cannot_know has these.
         for block in self.blocks:
             if not (block["execute"] and block["initialized"] and block.get("loaded")) or STUBS.match(block["name"]):
                 continue
@@ -805,11 +814,11 @@ class Check:
                 unread += end + 1 - start
                 continue
             for low, high in self.bodies.outside(start, end + 1):
-                for begin, stop in (rest for part in self.data.outside(low, high) for rest in self.caught.outside(*part)):
+                for begin, stop in (last for part in self.data.outside(low, high) for rest in self.owed.outside(*part)
+                                    for read in self.caught.outside(*rest) for last in idle.outside(*read)):
                     if not self.only_filling(begin, stop):
                         # Long filling at the end of the code in between is not code either.
                         size = stop - begin - sum(len(run[0]) for run in FILLING.finditer(self.bytes_at(begin, stop)) if len(run[0]) >= 16)
-                        size -= min(size, self.no_way_in.get(begin, 0))  # cannot_know has these.
                         if size:
                             loose += size
                             places.append((size, begin))
@@ -946,8 +955,10 @@ class Check:
         unfound = listed["no_record_bytes"] if listed else 0
         unsized = sum(entry["grade"] in FAILED and not entry["bytes"] for entry in functions)
         # Without the size of all of them, a share would look better than it is.
+        # Nor without the code that belongs to none.
+        stray = self.loose["in_no_function"] if self.loose else 0
         thrown = listed["after_exceptions"]["bytes"] if listed else 0
-        whole = 0 if unsized else sum(size.values()) + unfound + thrown
+        whole = 0 if unsized or self.loose and self.loose["without_their_bytes"] else sum(size.values()) + unfound + thrown + stray
         if listed:
             listed["after_exceptions"]["percent_of_code"] = percent(thrown, whole)
         bad = sorted((entry for entry in functions if self.doubtful(entry)), key=lambda entry: (-unknown(entry), entry["id"]))
@@ -961,7 +972,7 @@ class Check:
             "with_problems": len(bad),
             "largest_with_problems": [self.shown(entry) for entry in bad[:NAMED]],
             "largest_functions": [self.shown(entry) for entry in largest],
-            "found_by_table": listed, "loose": self.loose,
+            "found_by_table": listed, "loose": {**self.loose, "percent_of_code": percent(stray, whole)} if self.loose else None,
             "without_a_name": sum(bool(entry.get("made_up")) for entry in functions),
         } if has_code else None
         report = {
@@ -1045,9 +1056,11 @@ class Check:
         program = self.state.get("program") or {}
         options = self.state.get("options") or (self.state.get("runs") or [{}])[-1].get("options") or {}
         log = self.folder / "logs" / "analyzeHeadless.log"
+        repair = analysis.get("repair") or {"state": "done"}
         return {"mode": options.get("analysis"), "cut_by": analysis.get("cut_by") or ("time" if analysis.get("timed_out") else None),
                 "analyzed": program.get("analyzed"),
                 "failed_parts": [item["kind"] for item in self.state.get("derived_errors", ())],
+                "repair": repair,
                 "complaints": complaints(log)}
 
     def cannot_know(self, listed) -> list[str]:
@@ -1219,6 +1232,16 @@ def findings(report: dict, absent: int) -> list[dict]:
         add("gaps", "analysis_cut", 1, f"Ghidra's analysis was cut short by {analysis['cut_by']}, so anything can be missing.")
     if analysis["mode"] == "disabled" or analysis["analyzed"] is False:
         add("gaps", "not_analyzed", 1, "Ghidra did not analyze this program, so most of it is missing.")
+    repair = analysis["repair"]
+    add("gaps", "not_repaired", int(repair["state"] != "done"), "The step after Ghidra's analysis "
+        + ("ran out of time" if repair["state"] == "timed_out" else "failed") + ", so functions can end at a switch, and strings and calls "
+        "can be missing in functions that the export added.")
+    add("doubts", "changes_not_analyzed", int(repair.get("changes", "analyzed") != "analyzed"), "What was added after Ghidra's analysis was "
+        "not analyzed to the end, so strings and calls can be missing there.")
+    count = repair.get("not_looked_at", 0)
+    add("doubts", "switches_not_looked_at", count, f"{many(count, 'function')} with a jump that Ghidra could not follow got no answer, or none in time, "
+        "when the export asked where it goes. So code can be missing there. Only a new export asks again, best with more --function-timeout, "
+        "and more or no --analysis-timeout and --timeout.")
     add("gaps", "parts_failed", len(analysis["failed_parts"]), f"Not made, because of an error: {', '.join(analysis['failed_parts'])}.")
     return sorted(found, key=lambda item: LEVELS.index(item["level"]))
 

@@ -213,6 +213,35 @@ If the search fails, `derived_errors` in the manifest has `found_by_reader`.
 With `--no-analysis` nothing is added. A saved program of a Ghidra Server
 gets them too, but only in the export: the server is only read.
 
+## Functions that end at a switch
+
+A `switch` often becomes a jump through a table. When Ghidra's analysis does not
+follow that jump, the function ends there, and its record lacks the instructions,
+calls and strings of all cases. The export asks the decompiler where such a jump
+goes, and adds the cases to the function, which gets the tag `switch-repaired`.
+In a build of SQLite without symbols, one function grew from 1,194 to 20,814 bytes that way.
+
+It adds the cases only if all of them are code in the same section that no other
+function has. A call at the end of a function through a table of functions looks
+like a switch. Where nothing rules that out, the function stays as it is, and
+[`check-export`](#see-what-an-export-really-contains) names it if it can tell that
+code is missing. The log in `logs/` has one line for each jump that was left alone
+for this reason, and for each function that was repaired.
+
+The export does this once, after the analysis and before the first record. Ghidra
+also analyzes what was added. All of it happens in a copy of `project/`, which takes
+its place when it is saved, so it needs that much room for a while. If it fails or
+takes too long, the export goes on with the program as the analysis left it. As long
+as no record is written, `--resume` tries again after a failure, once, and always after a stop.
+`analysis.repair` in the manifest, the summary and `check-export` say so. With a
+limit in `--analysis-timeout` or `--timeout`, the repair and the analysis of what was
+added get half of the lower one each. Ghidra gets as long for one look at a function
+as `--function-timeout` says, at least 2 minutes, and less only when that half ends.
+The summary and `check-export` say how many functions got no answer. `--fill-gaps`
+does not look at them again, only a new export does. A saved program of a Ghidra
+Server is not repaired. Neither is one with `--no-analysis`, or an export that an
+older reader began and that has records already.
+
 ## Functions without usable C
 
 Ghidra can report success and still give C that is blank, or that leaves out
@@ -562,7 +591,7 @@ to show what happens:
 - `text` says it in a line for a person. It can hold names
   from the program, with control characters escaped. A web page must still
   escape it.
-- `name` is `import`, `analyze`, `room` or `save` in `analysis`; `connect`, `copy`
+- `name` is `import`, `analyze`, `room`, `open`, `switches` or `save` in `analysis`; `connect`, `copy`
   or `save` in `copy`; `open`, `list`, `records` or `close` in `export`; and
   `check`, `global_access` or `pointer_access` in `checking`. New ones can
   come.
@@ -705,7 +734,9 @@ whenever it could make a report, also about a damaged export, so a script must r
 | `nothing_found` | The check found no gap. It does not say that there is none: `cannot_know` lists what it can't see. |
 
 Each function gets a grade. The shares count bytes of code, so one huge function
-without C shows:
+without C shows. Bytes of the code sections that are in no function count too, so
+the grades can add up to less than all of it. Code that seems never to run doesn't
+count, and `cannot_know` says how much that is. The grades:
 
 | Grade | Meaning |
 |---|---|
@@ -733,7 +764,8 @@ without C shows:
   all that Ghidra did not read of a function is such code, the function is not `partial`.
   `after_exceptions` names it with the number of bytes, and whoever asks about it is told.
   If anything else can lead to the unread code, the function counts as cut.
-- There is no share of the code in the answer if the size of a failed function is unknown.
+- There is no share of the code in the answer if the size of a failed function is
+  unknown, or if the export has no memory records, as with `--kinds functions`.
 - `fields` counts for every field how many records have it `filled`, `empty`,
   `does_not_apply`, `failed`, `not_exported`, or `null_without_reason`.
 - `next` has what to do, with the arguments of the command to
