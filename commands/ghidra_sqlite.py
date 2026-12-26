@@ -396,8 +396,11 @@ class _Builder:
             self.change(run, key, self.old(key, dictionaries), None, moved if moved and moved["status"] == "complete" else None)
 
     def old(self, key, dictionaries):
-        kind, line = self.before.execute("SELECT kind, line FROM record WHERE key = ?", (key,)).fetchone()
-        return _unpack(line, dictionaries[kind])
+        kind, line, digest = self.before.execute("SELECT kind, line, digest FROM record WHERE key = ?", (key,)).fetchone()
+        text = _unpack(line, dictionaries[kind])
+        # Damage most often unpacks to other text, and that must not enter the history.
+        require(hashlib.sha256(text).digest() == digest, "The old file is damaged. Save to a new file.", NotOurs)
+        return text
 
     def change(self, run, key, line, value, moved=None):
         """Keep the old record, and say whether someone set something in it or it only follows from another change."""

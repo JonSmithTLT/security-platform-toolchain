@@ -3682,7 +3682,7 @@ def test_a_link_in_an_export_from_somebody_else_leads_nowhere(env, name, link):
     assert result["sqlite"]["state"] == ("done" if name == "export.sqlite" else "failed")
 
 
-@pytest.mark.parametrize("harm", ["pages", "row", "lines", "manifest"])
+@pytest.mark.parametrize("harm", ["pages", "row", "lines", "digest", "manifest"])
 def test_a_damaged_sqlite_file_makes_room_too(env, harm):
     env.script.slow = {3}
     ve.run(args(env))
@@ -3694,7 +3694,8 @@ def test_a_damaged_sqlite_file_makes_room_too(env, harm):
             stream.write(b"\xff" * (file.stat().st_size - 8192))
     else:
         with contextlib.closing(sqlite3.connect(file)) as db:
-            db.execute({"row": "DELETE FROM program", "lines": "UPDATE record SET line = x'ffff'", "manifest": "UPDATE program SET manifest = '{'"}[harm])
+            db.execute({"row": "DELETE FROM program", "lines": "UPDATE record SET line = x'ffff'",
+                        "digest": "UPDATE record SET digest = x'00'", "manifest": "UPDATE program SET manifest = '{'"}[harm])
             db.commit()
     result = refill(env)
     assert result["sqlite"]["state"] == "done" and ghidra_sqlite.holds(file, root), result["sqlite"]
