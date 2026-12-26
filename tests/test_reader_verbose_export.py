@@ -7,15 +7,18 @@ status word. The reader qualification runs the real script through a kill and a 
 """
 
 import argparse
+import contextlib
 import copy
 import errno
 import hashlib
+import io
 import json
 import os
 import re
 import shlex
 import shutil
 import signal
+import sqlite3
 import sys
 import time
 from contextlib import suppress
@@ -23,13 +26,14 @@ from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
+import answers
 import pytest
 from jsonschema import Draft7Validator
 
-from commands import cores as machine_cores
+from commands import cores as machine_cores, ghidra_sqlite
 from commands.ghidra_reader import __main__ as cli
 from commands.ghidra_reader import config as server_config
-from commands.ghidra_reader import build, export_check, gaps, local_project, runtime, verbose_export as ve
+from commands.ghidra_reader import build, export_check, gaps, job_answers, local_project, runtime, verbose_export as ve
 
 
 BUILD = "b" * 64
@@ -111,6 +115,8 @@ def record(kind, index):
     item["kind"] = kind
     item["id"] = f"{kind}:{index:08x}"
     item["name"] = f"{kind}_{index}"
+    if kind == "data_type":
+        item["path"] = f"/demo/{item['name']}"
     return item
 
 
@@ -173,7 +179,8 @@ class FakeScript:
         self.programs = ["/firmware/sample"]
         self.repair_log = b"INFO  REPORT: Save succeeded for processed file: /sample (HeadlessAnalyzer)\n"
         self.checks, self.killed, self.check = 0, 0, FakeCheck.answer
-        self.repairs, self.repair_fails, self.changes_cut, self.switches = [], False, False, "5 2 0"
+        self.saves, self.save = 0, FakeSave.answer
+        self.repairs, self.repair_fails, self.changes_cut, self.switches = [], False, False, "5 2 0 3"
 
     def __call__(self, command):
         self.launches += 1
@@ -385,9 +392,10 @@ class FakeCheck(FakeChild):
     """check-export on the finished export, in this process because that is faster."""
 
     def __init__(self, command, stdout, script):
-        output = Path(command[-1])
-        beat = json.loads((output / "heartbeat.json").read_bytes())
-        assert beat["phase"] == "checking" and beat["step"]["name"] == "verdict"
+        output = Path(command[-2])
+        assert command[-1] == "--report"
+        told = beat(output, "running")
+        assert told["phase"] == "checking" and told["progress"]["name"] == "verdict"
         assert (output / "manifest.json").exists() and not (output / "check.json").exists()
         self.command, self.stdout, self.script = command, stdout, script
         self.script.checks += 1
@@ -400,12 +408,39 @@ class FakeCheck(FakeChild):
 
     def answer(self):
         try:
-            answer = {"status": "ok", "result": export_check.check(Path(self.command[-1])), "error": None}
-        except export_check.CheckError as exc:
-            answer = {"status": "error", "result": None, "error": {"code": exc.code, "message": exc.message}}
-        self.stdout.write(json.dumps(answer).encode())
+            report = export_check.check(Path(self.command[-2]))
+        except export_check.CheckError:
+            return 1
+        self.stdout.write(json.dumps(report).encode())
         self.stdout.flush()
-        return int(answer["result"] is None)
+        return 0
+
+
+class FakeSave(FakeChild):
+    """The writer of the SQLite file, in this process too."""
+
+    def __init__(self, command, options, script):
+        self.command, self.options, self.script = command, options, script
+        self.output = Path(command[-2])
+        told = answers.check(json.loads((self.output / "heartbeat.json").read_bytes()))
+        assert told["data"]["phase"] == "checking" and told["data"]["progress"]["name"] == "sqlite"
+        assert options["env"]["SQLITE_TMPDIR"] == str(self.output)
+        script.saves += 1
+
+    def wait(self, timeout=None):
+        return self.script.save(self)
+
+    def kill(self):
+        self.script.killed += 1
+
+    def answer(self):
+        said, wrong = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(said), contextlib.redirect_stderr(wrong):
+            code = ghidra_sqlite.main(self.command[self.command.index("save"):])
+        for stream, text in ((self.options["stdout"], said), (self.options["stderr"], wrong)):
+            stream.write(text.getvalue().encode())
+            stream.flush()
+        return code
 
 
 @pytest.fixture
@@ -423,6 +458,8 @@ def env(tmp_path, monkeypatch):
             return popen_(["true"], **{**options, "env": None})
         if "commands.ghidra_reader.check_page" in command:
             return FakeCheck(command, options["stdout"], script)
+        if "commands.ghidra_sqlite" in command:
+            return FakeSave(command, options, script)
         if command[0] == "cp":
             assert command[1:3] == ["-R", "-P"]
             if script.no_room:
@@ -447,7 +484,7 @@ def args(env, name="export", **overrides):
     values = dict(file=env.binary, output=env.tmp / name, resume=False, fill_gaps=False, retry_slow=False, kinds="all", function_seconds=120.0,
                   total_seconds=ve.DEFAULT_TOTAL_SECONDS, checkpoint_every=2, heartbeat_seconds=30, part_mib=64,
                   analysis_seconds=3600, max_file_mib=128, cores="2", no_analysis=False,
-                  scratch_dir=env.tmp / "scratch", stall_function=None, heap_mb=None, backend_log=None, repository=None, path=None,
+                  scratch_dir=env.tmp / "scratch", stall_function=None, heap_mb=None, no_sqlite=False, backend_log=None, repository=None, path=None,
                   revision=None, local_project=None)
     values.update(overrides)
     return SimpleNamespace(**values)
@@ -459,8 +496,13 @@ def expected_identity(kinds=ve.ORDER):
                        ghidra=ve._ghidra_version(), reader_candidate=ve.candidate())
 
 
-def beat(root):
-    return json.loads((root / "heartbeat.json").read_bytes())
+def beat(root, status=None):
+    """What the last heartbeat says. `status` is the one that it must have."""
+    told = answers.check(json.loads((root / "heartbeat.json").read_bytes()))
+    ends = {"finished": ("ok", "partial"), "stopped": ("error",), "failed": ("error",)}
+    assert told["data_schema"] == "spt.program-progress/1" and told["status"] in ends.get(told["data"]["phase"], ("running",))
+    assert status in (None, told["status"])
+    return told["data"]
 
 
 def records(root):
@@ -509,7 +551,7 @@ def test_without_a_limit_nothing_ends_a_long_analysis_or_export(env, monkeypatch
     monkeypatch.setattr(ve, "_run_ghidra", run)
     ve.run(args(env, total_seconds=0, analysis_seconds=0))
     assert deadlines == [None, None, None, None, None]
-    beats = [json.loads(line)["step"] for line in capfd.readouterr().err.splitlines()]
+    beats = [json.loads(line)["data"]["progress"] for line in capfd.readouterr().err.splitlines()]
     assert all(step["part_limit_seconds"] is None for step in beats if step)
     manifest, _ = records(env.tmp / "export")
     assert manifest["analysis"]["cut_by"] is None and manifest["identity"]["analysis_seconds"] == 0
@@ -587,7 +629,7 @@ def test_uninterrupted_export_writes_a_valid_manifest(env):
         assert scripts == ["SptFindFunctions.java"] * ("-process" in command) + ["SptVerboseExport.java"]
     assert not (root / "project").exists()
     heartbeat = beat(root)
-    assert heartbeat["format"] == ve.HEARTBEAT_FORMAT and heartbeat["phase"] == "finished"
+    assert heartbeat["phase"] == "finished" and heartbeat["progress"] is None
 
 
 @pytest.mark.parametrize("crash_after,torn", [(5, False), (9, True), (16, True)])
@@ -997,15 +1039,15 @@ def test_finalize_keeps_the_heartbeat_going_while_it_checks(env, monkeypatch):
     # One beat as checking starts, one per record here, and more while the uses of the globals are joined.
     assert checking[0] == {"checked": 0, "records": None}
     assert [p["checked"] for p in checking[1:21]] == list(range(1, 21))
-    # The comparison with the program's own tables has no count of its own, and a site still finds the same fields.
-    assert checking.pop() == {"checked": 20, "records": 20}
+    # The comparison with the program's own tables and the SQLite file count apart from this, and a site still finds the same fields.
+    assert [checking.pop() for _ in range(2)] == [{"checked": 20, "records": 20}] * 2
     assert len(checking) > 21 and {p["checked"] for p in checking[21:]} == {20}
     assert all(p["records"] == 20 for p in checking[1:]) and beats[-1][0] == "finished" and steps[-1] is None
     steps = [step for step in steps if step and step["part"] == 3]
     assert [s["done"] for s in steps[1:21]] == list(range(1, 21)) and steps[20]["percent"] == 100
     assert steps[20]["text"] == "20 of 20 records (100%)"
     # The uses follow, function by function.
-    assert list(dict.fromkeys(step["name"] for step in steps)) == ["check", "global_access", "pointer_access", "verdict"]
+    assert list(dict.fromkeys(step["name"] for step in steps)) == ["check", "global_access", "pointer_access", "verdict", "sqlite"]
     assert [(s["done"], s["total"]) for s in steps if s["name"] == "pointer_access" and s["total"]] == [(n, 7) for n in range(7)]
 
 
@@ -1178,7 +1220,7 @@ def test_a_program_of_a_local_project_is_exported_as_it_was_saved(local, capfd):
     export = local.commands[-1]
     assert export[export.index("-process") + 1] == "-noanalysis" and "-readOnly" in export
     beats = [json.loads(line) for line in capfd.readouterr().err.splitlines() if line.startswith("{")]
-    assert beats[0]["phase"] == "copy" and beats[0]["step"]["text"] == "reading the project"
+    assert beats[0]["data"]["phase"] == "copy" and beats[0]["data"]["progress"]["text"] == "reading the project"
 
 
 def local_project_digest(folder):
@@ -1347,7 +1389,7 @@ def test_a_long_copy_of_a_project_shows_how_far_it_is(local, monkeypatch, capfd)
         with pytest.raises(ve.ExportError) as exc:
             ve.run(marked(local, resume=resume))
         assert exc.value.code == "EXPORT_FAILED"
-        steps = [json.loads(row)["step"] for row in capfd.readouterr().err.splitlines()]
+        steps = [json.loads(row)["data"]["progress"] for row in capfd.readouterr().err.splitlines()]
         texts = [step["text"] for step in steps if step and step["name"] == "take"]
         assert {"reading the project", "reading the project: 1 of 3 MiB (33%)", "reading the project: 3 of 3 MiB (100%)"} <= set(texts)
     # A run that goes on tells it in the file too. An empty folder stays empty until the export begins.
@@ -1540,7 +1582,6 @@ def test_the_export_is_complete_when_the_uses_cannot_be_joined(env, monkeypatch)
 @pytest.mark.parametrize("signum", [signal.SIGTERM, signal.SIGINT])
 def test_a_stop_in_the_last_part_never_completes_the_export(env, monkeypatch, module, name, signum):
     ve.run(args(env, name="reference"))
-    kept = signal.getsignal(signum)
 
     def stopped(*_args, **_options):
         os.kill(os.getpid(), signum)
@@ -1559,7 +1600,9 @@ def test_a_stop_in_the_last_part_never_completes_the_export(env, monkeypatch, mo
         with pytest.raises(ve.ExportError) as exc:
             ve.run(args(env))
     root = env.tmp / "export"
-    assert exc.value.code == "STOPPED" and beat(root)["phase"] == "stopped" and signal.getsignal(signum) == kept
+    assert exc.value.code == "STOPPED" and beat(root)["phase"] == "stopped"
+    # The process ends now, and a second Ctrl+C must not end its report.
+    assert signal.getsignal(signum) == signal.SIG_IGN
     assert not (root / "manifest.json").exists() and (root / ve.PROJECT).is_dir()
     assert ve.run(args(env, resume=True))["derived_errors"] == 0
     whole = {path: (env.tmp / "reference" / path).read_bytes()
@@ -1611,7 +1654,7 @@ def test_what_the_analysis_left_out_is_added_once(env):
 
 @pytest.mark.parametrize("change, options, state, says", [
     ({"repair_fails": True}, {}, "failed", "that step failed"),
-    ({"switches": "5 2 3"}, {"analysis_seconds": 600}, "done", "3 got no answer, or none in time"),
+    ({"switches": "5 2 3 0"}, {"analysis_seconds": 600}, "done", "3 got no answer, or none in time"),
     ({"changes_cut": True}, {}, "done", "was not analyzed to the end"),
     ({"cut": "memory"}, {}, "done", "was not analyzed to the end"),
     # What Ghidra logs when the disk gets full while it saves. It still exits 0.
@@ -1689,12 +1732,12 @@ def test_a_stop_at_any_moment_of_the_repair_keeps_a_whole_program(env, monkeypat
         else:
             swap(folder)
             shutil.copytree(folder / "project", folder / "project-old")
-        raise KeyboardInterrupt
+        raise Killed
 
     with monkeypatch.context() as patch:
         patch.setattr(ve, "_swap_project", stopped)
         patch.setattr(ve, "_recover_project", lambda folder: None)   # A kill leaves no time for it.
-        with pytest.raises(KeyboardInterrupt):
+        with pytest.raises(Killed):
             ve.run(args(env))
     assert (output / "project-new").exists() or (output / "project-old").exists()
     assert ve.run(args(env, resume=True))["state"] == "complete" and env.script.analyses == 1
@@ -1734,7 +1777,7 @@ def test_packaging_and_compatibility_declaration():
     declared = json.loads(Path(cli.__file__).with_name("compatibility.json").read_bytes())["verbose_export"]
     assert declared == {
         "stability": "experimental", "default": False, "command": "export-verbose",
-        "format": ve.FORMAT, "checkpoint": ve.CHECKPOINT_FORMAT, "heartbeat": ve.HEARTBEAT_FORMAT,
+        "format": ve.FORMAT, "checkpoint": ve.CHECKPOINT_FORMAT, "heartbeat": job_answers.PROGRESS,
         "record_schema": "schemas/ghidra-verbose-record.schema.json",
         "manifest_schema": "schemas/ghidra-verbose-manifest.schema.json",
         "kinds": ["functions", "data-types", "strings", "globals", "memory"],
@@ -1752,8 +1795,9 @@ def test_cli_reports_a_fixed_error(monkeypatch, capsys):
     monkeypatch.setattr("sys.argv", ["reader", "export-verbose", "/sample/x", "--output", "/artifacts/x", "--resume"])
     assert cli.main() == 1
     output = json.loads(capsys.readouterr().out)
-    assert output == {"status": "error", "result": None,
-                      "error": {"code": "CHECKPOINT_MISMATCH", "message": "checkpoint is for a different program"}}
+    assert answers.check(output) == {
+        "schema": "spt.answer/1", "data_schema": "spt.program-export/1", "status": "error", "gaps": [], "next": None, "data": None,
+        "error": {"code": "CHECKPOINT_MISMATCH", "message": "checkpoint is for a different program", "retry": "no"}}
 
 
 def watched(monkeypatch, capfd, env, *more, name="export", terminal=True, term="dumb"):
@@ -1813,11 +1857,13 @@ def test_a_terminal_that_can_draw_gets_steps_and_the_result(env, monkeypatch, ca
     assert (code, out) == (1, "") and "EXPORT NOT FINISHED" in shown and "TARGET_EXISTS" in shown and "\x1b[?25h" in shown
 
 
-def test_a_program_gets_json_as_before_and_then_the_table_on_stderr(env, monkeypatch, capfd):
+def test_a_program_gets_one_answer_and_then_the_table_on_stderr(env, monkeypatch, capfd):
     code, out, lines = watched(monkeypatch, capfd, env, terminal=False)
-    assert code == 0 and out.count("\n") == 1 and json.loads(out)["result"]["state"] == "complete"
+    assert code == 0 and out.count("\n") == 1 and answers.check(json.loads(out))["data"]["state"] == "complete"
     end = next(at for at, line in enumerate(lines) if line.startswith("Exported sample."))
-    assert [json.loads(line)["phase"] for line in lines[:end]] == ["analysis", "analysis", "export", "checking", "checking", "checking", "finished"]
+    beats = [answers.check(json.loads(line)) for line in lines[:end]]
+    assert [told["status"] for told in beats] == ["running"] * 7 + [json.loads(out)["status"]] and beats[-1]["gaps"] == json.loads(out)["gaps"]
+    assert [told["data"]["phase"] for told in beats] == ["analysis", "analysis", "export", "checking", "checking", "checking", "checking", "finished"]
     assert json.loads((env.tmp / "export/manifest.json").read_bytes())["options"]["heartbeat_seconds"] == 30
 
 
@@ -1892,10 +1938,11 @@ def test_every_step_of_ghidra_is_told_in_one_form(tmp_path, monkeypatch, capfd):
     idle = {"kind": None, "totals": {"function": 5}, "current": None}
     assert watch._step("export", {**idle, "done": {"function": 0}}, None)["text"] == "writing the records"
     assert watch._step("export", {**idle, "done": {"function": 5}}, None)["text"] == "closing the program"
-    # A dashboard that reads the older fields finds them as before.
+    # Every line on stderr has all of it, in the form of every answer.
     assert ve.Watch(tmp_path).beat("analysis")["progress"] is None
-    assert [set(json.loads(line)) for line in capfd.readouterr().err.splitlines()] == [
-        {"format", "phase", "updated", "run_started", "elapsed_seconds", "progress", "step"}] * 12
+    lines = [answers.check(json.loads(line)) for line in capfd.readouterr().err.splitlines()]
+    assert len(lines) == 12 and {line["status"] for line in lines} == {"running"}
+    assert lines[1]["data"]["progress"] == first and lines[1]["data"]["records"] is None
 
 
 @pytest.mark.parametrize("seconds,text", [(14 * 86400, "14 days"), (86400, "1 day"), (5400, "90 minutes"), (61, "61 seconds")])
@@ -2353,6 +2400,72 @@ def test_what_fails_again_stays_listed_and_a_better_record_is_not_lost(env):
     assert records(root)[1] == records(env.tmp / "clean")[1]
 
 
+def test_ctrl_c_between_two_launches_is_a_stop(env, monkeypatch):
+    real = ve.write_early_checkpoint
+
+    def interrupted(*given, state, **more):
+        real(*given, state=state, **more)
+        if state == "analyzed":
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(ve, "write_early_checkpoint", interrupted)
+    with pytest.raises(ve.ExportError) as exc:
+        ve.run(args(env))
+    assert exc.value.code == "STOPPED" and beat(env.tmp / "export", "error")["phase"] == "stopped"
+    monkeypatch.setattr(ve, "write_early_checkpoint", real)
+    assert ve.run(args(env, resume=True))["state"] == "complete"
+
+
+def test_a_second_ctrl_c_does_not_cost_the_last_heartbeat(env, monkeypatch):
+    real, beats = ve.write_early_checkpoint, ve.Watch.beat
+
+    def interrupted(*given, state, **more):
+        real(*given, state=state, **more)
+        if state == "analyzed":
+            raise KeyboardInterrupt
+
+    def pressed_again(watch, phase, **more):
+        if phase == "stopped":
+            signal.raise_signal(signal.SIGINT)
+            signal.raise_signal(signal.SIGTERM)
+        return beats(watch, phase, **more)
+
+    monkeypatch.setattr(ve, "write_early_checkpoint", interrupted)
+    monkeypatch.setattr(ve.Watch, "beat", pressed_again)
+    with pytest.raises(ve.ExportError) as exc:
+        ve.run(args(env))
+    assert exc.value.code == "STOPPED" and beat(env.tmp / "export", "error")["phase"] == "stopped"
+
+
+@pytest.mark.parametrize("after,phase", [("_finish", "stopped"), ("conclude", "finished")])
+def test_ctrl_c_at_the_very_end_says_that_the_export_is_complete(env, monkeypatch, capfd, after, phase):
+    real = getattr(ve, after)
+
+    def interrupted(*given, **more):
+        real(*given, **more)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(ve, after, interrupted)
+    with pytest.raises(ve.ExportError) as exc:
+        ve.run(args(env))
+    assert exc.value.code == "STOPPED" and exc.value.message.startswith(gaps.WHOLE_EXPORT) and "--resume" not in exc.value.message
+    phases = [json.loads(row)["data"]["phase"] for row in capfd.readouterr().err.splitlines() if row.startswith("{")]
+    assert beat(env.tmp / "export")["phase"] == phase and sum(name in ("finished", "stopped", "failed") for name in phases) == 1
+
+
+def test_a_fault_of_the_reader_in_a_refill_ends_the_heartbeat(env, monkeypatch):
+    with_gaps(env)
+
+    def broken(args, output, watch, items=None):
+        watch.beat("export")
+        raise ValueError
+
+    monkeypatch.setattr(gaps, "_fill", broken)
+    with pytest.raises(ValueError):
+        refill(env)
+    assert beat(env.tmp / "export", "error")["phase"] == "failed"
+
+
 def test_a_stopped_refill_leaves_the_export_whole_and_goes_on(env):
     with_gaps(env)
     root = env.tmp / "export"
@@ -2536,7 +2649,7 @@ def test_the_progress_of_a_fill_has_two_parts(env, monkeypatch, capfd):
     with_gaps(env)
     capfd.readouterr()
     refill(env)
-    steps = [json.loads(line)["step"] for line in capfd.readouterr().err.splitlines() if line.startswith("{")]
+    steps = [json.loads(line)["data"]["progress"] for line in capfd.readouterr().err.splitlines() if line.startswith("{")]
     assert {(step["part"], step["parts"]) for step in steps if step} == {(1, 2), (2, 2)}
 
 
@@ -2547,7 +2660,7 @@ def test_retry_slow_fills_the_export_in_the_same_run(env, monkeypatch, capfd):
     capfd.readouterr()
     result = ve.run(args(env, retry_slow=True, stall_function="main"))
     root = env.tmp / "export"
-    beats = [json.loads(line) for line in capfd.readouterr().err.splitlines() if line.startswith("{")]
+    beats = [json.loads(line)["data"] for line in capfd.readouterr().err.splitlines() if line.startswith("{")]
     manifest, joined = records(root)
     assert joined == records(env.tmp / "clean")[1] and env.script.asked == {("function", f"function:{n:08x}") for n in (1, 4)}
     assert (env.script.launches, env.script.analyses) == (launches + 4, analyses + 1)
@@ -2558,10 +2671,10 @@ def test_retry_slow_fills_the_export_in_the_same_run(env, monkeypatch, capfd):
     assert "Exported again: 2. Better now: 2." in ve.summary(result)
     # A program that waits for the end must not take the end of the first part for it.
     assert [one["phase"] for one in beats].count("finished") == 1 and beats[-1]["phase"] == "finished"
-    parts = [(one["step"]["part"], one["step"]["parts"]) for one in beats if one["step"]]
+    parts = [(one["progress"]["part"], one["progress"]["parts"]) for one in beats if one["progress"]]
     assert list(dict.fromkeys(parts)) == [(1, 3), (2, 3), (3, 3), (4, 5), (5, 5)]
     # Each end has its check, and only the last one's stays.
-    assert list(dict.fromkeys(one["step"]["part"] for one in beats if one["step"] and one["step"]["name"] == "verdict")) == [3, 5]
+    assert list(dict.fromkeys(one["progress"]["part"] for one in beats if one["progress"] and one["progress"]["name"] == "verdict")) == [3, 5]
     assert result["check"]["state"] == "done" and result["check"]["functions"]["timed_out"] == 0
     assert json.loads((root / "check.json").read_bytes()) == export_check.check(root)
 
@@ -2591,6 +2704,7 @@ def test_a_stop_during_the_check_ends_the_run_before_the_retry(env, fills):
     env.script.needs, before, real = {1: 600}, signal.getsignal(signal.SIGINT), env.script.check
     if fills:
         ve.run(args(env, function_seconds=1.0))
+        signal.signal(signal.SIGINT, before)  # The next run is a new process.
 
     def stopped(child):
         if not env.script.killed:
@@ -2720,6 +2834,9 @@ def test_a_retry_that_fails_leaves_a_finished_export_that_says_so(env):
     assert "--retry-slow did not end: Ghidra did not finish" in ve.summary(result)
     assert result["check"]["functions"]["timed_out"] == 1 and env.script.checks == 1
     assert json.loads((root / "check.json").read_bytes()) == export_check.check(root)
+    env.script.dies = env.script.exports + 2
+    without = ve.run(args(env, "without", retry_slow=True, no_sqlite=True))
+    assert "--fill-gaps --function-timeout 10m --no-sqlite" in without["retry_error"]["message"]
     assert beat(root)["phase"] == "finished" and len(records(root)[0]["runs"]) == 1
     assert refill(env)["fill_gaps"] is None
 
@@ -2786,6 +2903,9 @@ def test_a_retry_that_the_timeout_ends_says_how_far_it_came(env, monkeypatch):
     result = ve.run(args(env, retry_slow=True, total_seconds=3600))
     assert result["timeouts"] == 1 and result["fill_gaps"] and records(env.tmp / "export")[0]["runs"][-1]["gaps"]["items"] == 1
     assert result["retry_error"] == {"code": "TIME_LIMIT", "message": "--timeout (1 hour) was over after 1 of 2 items"}
+    # Whoever reads only the last heartbeat learns it too.
+    last = json.loads((env.tmp / "export/heartbeat.json").read_bytes())
+    assert last["gaps"] == job_answers.done("export-verbose", result)["gaps"] and last["gaps"][-1]["code"] == "RETRY_NOT_DONE"
 
 
 @pytest.mark.parametrize("fills", [False, True])
@@ -2849,7 +2969,7 @@ def test_a_resumed_export_and_a_fill_can_retry_too(env):
         ve.run(args(env, retry_slow=True))
     assert ve.run(args(env, resume=True, retry_slow=True))["timeouts"] == 1
     # The first try of the fill has 10 minutes and the other one 50.
-    result = refill(env, retry_slow=True)
+    result = ve.run(args(env, file=None, fill_gaps=True, retry_slow=True, function_seconds=150.0))
     assert result["timeouts"] == 0 and len(records(env.tmp / "export")[0]["runs"]) == 5
 
 
@@ -3110,7 +3230,7 @@ def test_the_result_of_an_export_says_what_the_check_finds(env, capfd):
     page = ve.summary(result)
     assert report["headline"] in page and "check.json has the whole answer" in page
     assert all(item["text"] in page for item in report["findings"] if item["level"] == "gaps")
-    assert json.loads((env.tmp / "export/heartbeat.json").read_bytes())["phase"] == "finished"
+    assert beat(env.tmp / "export")["phase"] == "finished"
     # What was filled is checked again, and the old answer never stays beside new records.
     env.script.slow = set()
     refill(env)
@@ -3133,7 +3253,9 @@ def test_an_export_is_never_lost_for_its_check_and_says_that_it_has_none(env):
     for name, check, state in (("a", killed, "failed"), ("b", slow, "stopped")):
         env.script.check = check
         result = ve.run(args(env, name=name))
-        assert result["state"] == "complete" and signal.getsignal(signal.SIGINT) is before
+        # Ctrl+C after the last heartbeat, for example while the scratch folder goes away, must not hide this result.
+        assert result["state"] == "complete" and signal.getsignal(signal.SIGINT) is signal.SIG_IGN
+        signal.signal(signal.SIGINT, before)
         told = result["check"]
         assert (told["state"], told["verdict"], told["report"], told["percent_of_code"]) == (state, None, None, None)
         assert "Nobody knows yet" in ve.summary(result) and "Run check-export" in told["headline"]
@@ -3141,15 +3263,15 @@ def test_an_export_is_never_lost_for_its_check_and_says_that_it_has_none(env):
         assert (env.tmp / name / ve.PROJECT).exists() and "in case the check finds" in ve.why_kept(result)
         assert "Another try would not help" not in ve.summary(result)
         assert not list((env.tmp / name).glob("*check.json")) and records(env.tmp / name)[0]["state"] == "complete"
-        assert json.loads((env.tmp / name / "heartbeat.json").read_bytes())["phase"] == "finished"
+        assert beat(env.tmp / name)["phase"] == "finished"
 
 
 def test_an_export_that_was_killed_in_its_check_says_so_when_it_is_started_again(env):
     def dead(child):
-        raise KeyboardInterrupt  # As SIGKILL, this passes everything that handles a failure.
+        raise Killed  # As SIGKILL, this passes everything that handles a failure.
 
     env.script.check = dead
-    with pytest.raises(KeyboardInterrupt):
+    with pytest.raises(Killed):
         ve.run(args(env))
     root = env.tmp / "export"
     assert (root / "manifest.json").exists() and not (root / "check.json").exists()
@@ -3179,7 +3301,7 @@ def test_the_result_names_the_functions_that_nothing_else_tells(env):
 
 
 def test_an_answer_of_the_check_that_nobody_expects_does_not_end_the_export(env, monkeypatch):
-    for number, answer in enumerate((b'{"result": [1]}', b'{"result": {"code": 5}}', b"{}", b"null", b"[" * 200000)):
+    for number, answer in enumerate((b"[1]", b'{"code": 5}', b"{}", b"null", b"[" * 200000)):
         def wait(child, answer=answer):
             child.stdout.write(answer)
             child.stdout.flush()
@@ -3217,7 +3339,9 @@ def test_the_check_of_an_export_is_the_command_check_export(tmp_path, monkeypatc
     ve._verdict(tmp_path / "export", SimpleNamespace(heartbeat_seconds=30), watch, 0)
     (command, folder), = seen
     done = run(command, cwd=folder, stdout=-1, stderr=-1)
-    answer = json.loads(done.communicate()[0])
+    assert done.communicate()[0] == b"" and done.returncode == 1 and command[-1] == "--report"
+    done = run(command[:-1], cwd=folder, stdout=-1, stderr=-1)
+    answer = answers.check(json.loads(done.communicate()[0]))
     assert done.returncode == 1 and answer["error"]["code"] == "EXPORT_UNKNOWN"
 
 
@@ -3458,3 +3582,363 @@ def test_the_next_command_differs_when_another_try_failed(env, monkeypatch, kind
     again = before == "blank" or kind_of_error == "invalid"
     assert "50m" in result["fill_gaps"] if again else result["fill_gaps"] is None
     assert result["unusable_c"] == (before == "blank")
+
+
+def test_an_export_ends_with_a_sqlite_file_that_has_all_of_it(env, capfd):
+    result = ve.run(args(env))
+    root = env.tmp / "export"
+    file = root / "export.sqlite"
+    assert result["sqlite"] == {"state": "done", "file": "export.sqlite", "message": None, "old_file": False, "moved": None}
+    ghidra_sqlite.write_json(file, env.tmp / "back")
+    for part in json.loads((root / "manifest.json").read_bytes())["parts"]:
+        assert (env.tmp / "back" / part["path"]).read_bytes() == (root / part["path"]).read_bytes()
+    assert (env.tmp / "back/manifest.json").read_bytes() == (root / "manifest.json").read_bytes()
+    assert file.stat().st_mode & 0o777 == 0o600 and not list(root.glob("export.sqlite?*"))
+    assert "export.sqlite has all of the export" in ve.summary(result) and beat(root)["phase"] == "finished"
+    # The check has the same answer in both places.
+    with ghidra_sqlite.opened(file) as db:
+        assert db.execute("SELECT headline FROM program").fetchone()[0] == result["check"]["headline"]
+
+
+def test_an_export_without_the_sqlite_file_stays_without_it(env):
+    env.script.slow = {3}
+    result = ve.run(args(env, no_sqlite=True))
+    assert result["sqlite"]["state"] == "off" and not (env.tmp / "export/export.sqlite").exists() and env.script.saves == 0
+    steps = json.loads((env.tmp / "export/check.json").read_text())["next"]
+    assert [step["arguments"] for step in steps if step["code"] == "fill_gaps"] == [result["fill_gaps"]]
+    assert result["fill_gaps"][-1] == "--no-sqlite" and "sqlite" not in ve.summary(result).replace("--no-sqlite", "")
+    env.script.slow = {3}
+    (env.tmp / "export/export.sqlite.new").write_bytes(b"half")     # A run without the option was killed.
+    refill(env, no_sqlite=True)
+    assert not list((env.tmp / "export").glob("*.sqlite*"))
+    env.script.slow = set()
+    refill(env)     # Without the option it comes.
+    assert (env.tmp / "export/export.sqlite").exists()
+
+
+def test_filled_gaps_reach_the_sqlite_file_with_what_was_there_before(env):
+    env.script.slow = {3}
+    ve.run(args(env))
+    file, env.script.slow = env.tmp / "export/export.sqlite", set()
+    old, real = file.read_bytes(), env.script.save
+    env.script.save = lambda child: -9
+    with ghidra_sqlite.opened(file) as db:
+        assert db.execute("SELECT count(*) FROM gap").fetchone()[0] == 1
+    result = refill(env)
+    # The old file stays, and nobody takes it for a new one.
+    assert result["timeouts"] == 0 and result["sqlite"]["state"] == "failed" and result["sqlite"]["old_file"] and file.read_bytes() == old
+    assert "The export.sqlite that is there is older than the export." in ve.summary(result)
+    env.script.save = real
+    assert ghidra_sqlite.save(file, env.tmp / "export")["updated"] == 1
+    with ghidra_sqlite.opened(file) as db:
+        assert db.execute("SELECT count(*) FROM gap").fetchone()[0] == 0 and db.execute("SELECT count(*) FROM export_run").fetchone()[0] == 2
+
+
+@pytest.mark.parametrize(("code", "says", "tells"), [
+    (1, "The new file could not be written. Is the disk full?\n", "was not written: The new file could not be written. Is the disk full?"),
+    (1, "", "was not written: that step failed."), (-9, "", "perhaps because the memory ran out"), (1, "\x1b[31mred", "[31mred")])
+def test_an_export_is_never_lost_for_its_sqlite_file(env, code, says, tells):
+    def fails(child):
+        (child.output / "export.sqlite.new").write_bytes(b"half")
+        child.options["stderr"].write(says.encode())
+        child.options["stderr"].flush()
+        return code
+
+    env.script.save = fails
+    result = ve.run(args(env))
+    root = env.tmp / "export"
+    assert (result["state"], result["check"]["state"], result["sqlite"]["state"]) == ("complete", "done", "failed")
+    page = ve.summary(result)
+    assert tells in page and "\x1b" not in page
+    assert not list(root.glob("export.sqlite*")) and beat(root)["phase"] == "finished"
+
+
+def test_a_stop_skips_only_the_sqlite_file(env):
+    def slow(child):
+        if not env.script.killed:
+            (child.output / "export.sqlite.new").write_bytes(b"half")
+            signal.raise_signal(signal.SIGINT)
+            raise ve.subprocess.TimeoutExpired("save", 1)
+        return -9
+
+    env.script.save = slow
+    result = ve.run(args(env))
+    assert (result["check"]["state"], result["sqlite"]["state"], env.script.killed > 0) == ("done", "stopped", True)
+    # The run has told its end, so there is nothing left to stop.
+    assert signal.getsignal(signal.SIGINT) is signal.SIG_IGN and not list((env.tmp / "export").glob("export.sqlite*"))
+    assert "export.sqlite was not written: you stopped it." in ve.summary(result)
+    # Who stopped the check does not wait for this either.
+    env.script.killed, saves = 0, env.script.saves
+
+    def stopped(child):
+        signal.raise_signal(signal.SIGTERM)
+        return -9
+
+    env.script.check = stopped
+    result = ve.run(args(env, "second"))
+    assert (result["check"]["state"], result["sqlite"]["state"], env.script.saves) == ("stopped", "stopped", saves)
+
+
+def test_the_real_writer_of_the_sqlite_file_says_how_far_it_is(env, monkeypatch, capfd):
+    ve.run(args(env, no_sqlite=True))
+    capfd.readouterr()
+    monkeypatch.undo()
+    output, answers = env.tmp / "export", []
+    monkeypatch.setattr(ve, "beat_seconds", lambda _: 0.01)
+    real = ve._sqlite_step
+    monkeypatch.setattr(ve, "_sqlite_step", lambda answer: answers.append(real(answer)) or answers[-1])
+    watch = ve.Watch(output, started=time.monotonic())
+    result = ve._write_sqlite(output, args(env), watch, 20)
+    assert result["state"] == "done", result
+    assert answers[0] == {"step": "sqlite"} and any(step.get("detail") for step in answers)
+    with ghidra_sqlite.opened(output / "export.sqlite") as db:
+        assert db.execute("SELECT count(*) FROM record").fetchone()[0] == 20
+
+
+def test_how_far_the_sqlite_file_is_comes_from_the_last_whole_line(tmp_path):
+    with (tmp_path / "said").open("w+b") as stream:
+        assert ve._sqlite_step(stream) == {"step": "sqlite"}
+        stream.write(b"x" * 5000 + b'\n{"part":"reading the records","done":5,"total":20}\n{"part":"li')
+        stream.flush()
+        place = stream.tell()
+        assert ve._sqlite_step(stream) == {"step": "sqlite", "detail": "reading the records", "done": 5, "total": 20} and stream.tell() == place
+        stream.write(b"\n[]\n")
+        stream.flush()
+        assert ve._sqlite_step(stream) == {"step": "sqlite"}
+    watch = ve.Watch(None)
+    assert watch.beat("checking", step={"step": "sqlite", "detail": "reading the records", "done": 5, "total": 20})["step"]["text"] == \
+        "writing export.sqlite: reading the records, 5 of 20 (25%)"
+
+
+def test_a_stop_after_the_sqlite_file_is_whole_does_not_call_it_missing(env):
+    def late(child):
+        child.answer()
+        signal.raise_signal(signal.SIGTERM)
+        return -9
+
+    env.script.save = late
+    result = ve.run(args(env))
+    assert result["sqlite"] == {"state": "done", "file": "export.sqlite", "message": None, "old_file": False, "moved": None}
+
+
+def test_a_sqlite_file_of_another_version_makes_room_for_a_new_one(env):
+    env.script.slow = {3}
+    ve.run(args(env))
+    root, env.script.slow = env.tmp / "export", set()
+    (root / "export-old-1.sqlite").write_bytes(b"older still")
+    with contextlib.closing(sqlite3.connect(root / "export.sqlite")) as db:
+        db.execute("PRAGMA user_version = 1")
+    old = (root / "export.sqlite").read_bytes()
+    result = refill(env)
+    assert result["sqlite"]["state"] == "done" and ghidra_sqlite.holds(root / "export.sqlite", root)
+    assert (root / "export-old-2.sqlite").read_bytes() == old and (root / "export-old-1.sqlite").read_bytes() == b"older still"
+    assert "is now export-old-2.sqlite." in ve.summary(result)
+
+
+def test_a_refill_does_not_write_through_a_second_name_of_the_new_sqlite_file(env):
+    env.script.slow = {3}
+    ve.run(args(env))
+    mine = env.tmp / "mine"
+    mine.write_text("precious")
+    os.link(mine, env.tmp / "export/export.sqlite.new")
+    with pytest.raises(ve.ExportError, match="second name"):
+        refill(env)
+    assert mine.read_text() == "precious"
+
+
+def test_a_sqlite_file_that_somebody_uses_or_may_not_read_stays_and_ends_no_export(env, monkeypatch):
+    env.script.slow = {3}
+    ve.run(args(env))
+    root, env.script.slow = env.tmp / "export", set()
+    old, connect = (root / "export.sqlite").read_bytes(), sqlite3.connect
+
+    def locked(*place, **options):
+        failed = sqlite3.OperationalError("database is locked")
+        failed.sqlite_errorcode = sqlite3.SQLITE_BUSY
+        raise failed
+
+    monkeypatch.setattr(ghidra_sqlite.sqlite3, "connect", locked)
+    result = refill(env)
+    monkeypatch.setattr(ghidra_sqlite.sqlite3, "connect", connect)
+    assert (result["timeouts"], result["sqlite"]["state"], result["sqlite"]["old_file"]) == (0, "failed", True)
+    assert "database is locked" in result["sqlite"]["message"] and beat(root)["phase"] == "finished" and not (root / "gaps").exists()
+    assert (root / "export.sqlite").read_bytes() == old and not list(root.glob("export-old*"))
+
+
+@pytest.mark.parametrize("name", ["export.sqlite", "export.sqlite.new"])
+@pytest.mark.parametrize("link", [os.symlink, os.link])
+def test_a_link_in_an_export_from_somebody_else_leads_nowhere(env, name, link):
+    env.script.crash_after = 16
+    with pytest.raises(ve.ExportError):
+        ve.run(args(env))
+    mine = env.tmp / "mine"
+    mine.write_text("precious")
+    link(mine, env.tmp / "export" / name)
+    result = ve.run(args(env, resume=True))
+    assert mine.read_text() == "precious" and result["state"] == "complete"
+    # A link with the name of the file itself makes room. The other one has to be deleted by hand.
+    assert result["sqlite"]["state"] == ("done" if name == "export.sqlite" else "failed")
+
+
+@pytest.mark.parametrize("harm", ["pages", "row", "lines", "digest", "manifest", "text", "path"])
+def test_a_damaged_sqlite_file_makes_room_too(env, harm):
+    env.script.slow = {3}
+    ve.run(args(env))
+    root, env.script.slow = env.tmp / "export", set()
+    file = root / "export.sqlite"
+    if harm == "pages":
+        with file.open("r+b") as stream:
+            stream.seek(8192)
+            stream.write(b"\xff" * (file.stat().st_size - 8192))
+    else:
+        with contextlib.closing(sqlite3.connect(file)) as db:
+            db.execute({"row": "DELETE FROM program", "lines": "UPDATE record SET line = x'ffff'",
+                        "digest": "UPDATE record SET digest = x'00'", "text": "UPDATE record SET key = CAST(x'ff' || key AS TEXT)",
+                        "path": "UPDATE program SET manifest = CAST(x'ff' AS TEXT)", "manifest": "UPDATE program SET manifest = '{'"}[harm])
+            db.commit()
+    result = refill(env)
+    assert result["sqlite"]["state"] == "done" and ghidra_sqlite.holds(file, root), result["sqlite"]
+    assert (root / "export-old-1.sqlite").exists() and result["sqlite"]["moved"] == "export-old-1.sqlite"
+
+
+def test_a_stop_between_the_check_and_the_sqlite_file_is_not_lost(env, monkeypatch):
+    real = shutil.rmtree
+
+    def slow(path, *more, **options):
+        if Path(path) == env.tmp / "export/project":
+            signal.raise_signal(signal.SIGTERM)
+        real(path, *more, **options)
+
+    monkeypatch.setattr(ve.shutil, "rmtree", slow)
+    monkeypatch.setattr(ve, "unusable", lambda _: 0)
+    result = ve.run(args(env))
+    assert (result["state"], result["check"]["state"], result["sqlite"]["state"], env.script.saves) == ("complete", "done", "stopped", 0)
+    assert signal.getsignal(signal.SIGTERM) is signal.SIG_IGN and beat(env.tmp / "export")["phase"] == "finished"
+
+
+def test_a_stop_still_says_where_the_old_sqlite_file_went(env):
+    env.script.slow = {3}
+    ve.run(args(env))
+    root, env.script.slow = env.tmp / "export", set()
+    (root / "export.sqlite").write_bytes(b"no database" * 1000)
+
+    def stopped(child):
+        child.options["stdout"].write(b'{"moved":"export-old-1.sqlite"}\n')
+        child.options["stdout"].flush()
+        os.rename(root / "export.sqlite", root / "export-old-1.sqlite")
+        signal.raise_signal(signal.SIGINT)
+        return -9
+
+    env.script.save = stopped
+    page = ve.summary(refill(env))
+    assert "you stopped it." in page and "is now export-old-1.sqlite." in page
+
+
+def test_what_a_kill_during_the_sqlite_file_left_goes_away_and_the_next_run_says_what_to_do(env):
+    def dead(child):
+        (child.output / "export.sqlite.new").write_bytes(b"half")
+        raise Killed
+
+    env.script.save = dead
+    for name, how in (("a", {"resume": True}), ("b", {"fill_gaps": True, "file": None})):
+        with pytest.raises(Killed):
+            ve.run(args(env, name))
+        with pytest.raises(ve.ExportError, match="ghidra_sqlite save EXPORT") as exc:
+            ve.run(args(env, name, **how))
+        assert exc.value.code == "ALREADY_COMPLETE" and not (env.tmp / name / "export.sqlite.new").exists()
+        with pytest.raises(ve.ExportError) as exc:
+            ve.run(args(env, name, **how))
+        assert "sqlite" not in exc.value.message
+
+
+def test_the_new_name_of_an_old_sqlite_file_survives_the_retry(env):
+    env.script.needs = {1: 600}
+    ve.run(args(env, function_seconds=1.0))
+    (env.tmp / "export/export.sqlite").write_bytes(b"no database" * 1000)
+    result = ve.run(args(env, file=None, fill_gaps=True, retry_slow=True, function_seconds=150.0))
+    assert result["timeouts"] == 0 and env.script.saves == 3
+    assert result["sqlite"] == {"state": "done", "file": "export.sqlite", "message": None, "old_file": False, "moved": "export-old-1.sqlite"}
+
+
+def test_an_old_sqlite_file_that_is_not_the_reason_keeps_its_name(env, monkeypatch):
+    env.script.slow = {3}
+    ve.run(args(env))
+    root, env.script.slow = env.tmp / "export", set()
+    old = (root / "export.sqlite").read_bytes()
+
+    def fails(*_):
+        raise KeyError("of the export")
+
+    monkeypatch.setattr(ghidra_sqlite._Builder, "layouts", fails)
+    result = refill(env)["sqlite"]
+    assert (result["state"], result["old_file"], result["moved"]) == ("failed", True, None) and "cannot read: KeyError" in result["message"]
+    assert (root / "export.sqlite").read_bytes() == old and not list(root.glob("export-old*"))
+
+
+def test_a_read_only_sqlite_file_is_brought_up_to_date_and_stays_read_only(env):
+    env.script.slow = {3}
+    ve.run(args(env))
+    file, env.script.slow = env.tmp / "export/export.sqlite", set()
+    file.chmod(0o444)
+    assert refill(env)["sqlite"]["state"] == "done" and file.stat().st_mode & 0o777 == 0o444
+
+
+@pytest.mark.parametrize("ends", ["done", "off", "stopped", "failed"])
+def test_the_answer_of_an_export_says_what_became_of_its_sqlite_file(env, monkeypatch, capfd, ends):
+    def stopped(child):
+        if not env.script.killed:
+            signal.raise_signal(signal.SIGINT)
+            raise ve.subprocess.TimeoutExpired("save", 1)
+        return -9
+
+    env.script.save = {"stopped": stopped, "failed": lambda _: -9}.get(ends, env.script.save)
+    result = ve.run(args(env, no_sqlite=ends == "off"))
+    told = answers.check(job_answers.exported(result))
+    gaps = [item for item in told["gaps"] if item["code"] == "SQLITE_NOT_WRITTEN"]
+    assert (told["error"], told["data"]["sqlite"]["state"], len(gaps)) == (None, ends, int(ends in ("stopped", "failed")))
+    assert (env.tmp / "export/export.sqlite").exists() == (ends == "done") and (env.tmp / "export/manifest.json").exists()
+    last = answers.check(json.loads((env.tmp / "export/heartbeat.json").read_bytes()))
+    assert last["status"] != "running" and last["gaps"] == told["gaps"]
+
+
+def test_an_older_sqlite_file_is_a_gap_also_if_it_was_left_out(env):
+    env.script.slow = {3}
+    ve.run(args(env))
+    env.script.slow = set()
+    told = answers.check(job_answers.exported(refill(env, no_sqlite=True)))
+    assert (told["data"]["sqlite"]["state"], told["data"]["sqlite"]["old_file"]) == ("off", True)
+    assert [item["message"] for item in told["gaps"] if item["code"] == "SQLITE_NOT_WRITTEN"] == [
+        "The SQLite file was not written: --no-sqlite left it out. The export is complete without it. "
+        "The export.sqlite that is there is older than the export."]
+
+
+def test_a_stop_right_after_the_last_heartbeat_of_the_other_try_hides_nothing(env, monkeypatch):
+    real = ve.Watch.release
+
+    def release(watch):
+        real(watch)
+        if watch.finished:
+            signal.raise_signal(signal.SIGINT)
+
+    monkeypatch.setattr(ve.Watch, "release", release)
+    env.script.needs = {1: 600}
+    result = ve.run(args(env, function_seconds=1.0, retry_slow=True))
+    signal.raise_signal(signal.SIGINT)
+    assert result["state"] == "complete" and beat(env.tmp / "export")["phase"] == "finished"
+
+
+def test_a_stop_as_the_other_try_takes_over_the_signals_is_told(env, monkeypatch):
+    real, sent = signal.signal, []
+
+    def take(number, handler):
+        before = real(number, handler)
+        if getattr(handler, "__qualname__", "").startswith("_guarded.") and not sent:
+            sent.append(number)
+            signal.raise_signal(number)
+        return before
+
+    monkeypatch.setattr(signal, "signal", take)
+    env.script.needs = {1: 600}
+    with pytest.raises(ve.ExportError) as exc:
+        ve.run(args(env, function_seconds=1.0, retry_slow=True))
+    assert sent and exc.value.code == "STOPPED" and beat(env.tmp / "export")["phase"] == "stopped"

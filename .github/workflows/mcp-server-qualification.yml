@@ -24,6 +24,7 @@ on:
       - commands/source_answer.py
       - commands/source_c.py
       - commands/source_git.py
+      - commands/source_history.py
       - commands/source_http.py
       - commands/source_index.py
       - commands/source_mcp.py
@@ -44,6 +45,7 @@ on:
       - tests/containers/__init__.py
       - tests/containers/every_tool.py
       - tests/containers/export_sample.py
+      - common/host_pip.py
       - scripts/fetch_wheelhouse.py
       - scripts/spt
       - tests/containers/qualify_mcp_servers.py

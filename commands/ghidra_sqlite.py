@@ -17,7 +17,9 @@ import json
 import os
 import re
 import sqlite3
+import stat
 import sys
+import time
 import zlib
 from pathlib import Path
 
@@ -53,9 +55,49 @@ class Problem(Exception):
     """Something that the person who started the command can act on."""
 
 
-def require(condition, message):
+class NotOurs(Problem):
+    """The old file is no database, a damaged one, or not one that this export can bring up to date. Without it a save can work."""
+
+
+def require(condition, message, kind=Problem):
     if not condition:
-        raise Problem(message)
+        raise kind(message)
+
+
+class Progress:
+    """Say how far a save is: as JSON lines for the exporter, or in one line of a terminal. Not more often than each second."""
+
+    def __init__(self, stream, *, lines):
+        self.stream, self.lines, self.part, self.next = stream, lines, None, 0.0
+
+    def __call__(self, part, done=None, total=None):
+        now = time.monotonic()
+        if part == self.part and now < self.next:
+            return
+        self.part, self.next = part, now + 1
+        # Whoever reads this may be gone. That is no reason to end.
+        with contextlib.suppress(OSError):
+            if self.lines:
+                self.stream.write(canonical({"part": part, "done": done, "total": total}) + "\n")
+            else:
+                self.stream.write(f"\r\x1b[K{part}" + (f": {done:,} of {total:,} records ({100 * done // total}%)" if total else ""))
+            self.stream.flush()
+
+    def moved(self, name):
+        """Tell the exporter the new name of a file that made room."""
+        self.stream.write(canonical({"moved": name}) + "\n")
+        self.stream.flush()
+
+    def end(self):
+        """Clear the line of a terminal."""
+        if not self.lines and self.part:
+            with contextlib.suppress(OSError):
+                self.stream.write("\r\x1b[K")
+                self.stream.flush()
+
+
+def _silent(part, done=None, total=None):
+    pass
 
 
 def canonical(value):
@@ -285,8 +327,8 @@ class _Objects:
 class _Builder:
     """Fill the tables of a new file from the lines of an export, and keep what differs from the file before."""
 
-    def __init__(self, db, folder, manifest, before=None):
-        self.db, self.folder, self.manifest, self.before = db, folder, manifest, before
+    def __init__(self, db, folder, manifest, before=None, tell=_silent):
+        self.db, self.folder, self.manifest, self.before, self.tell = db, folder, manifest, before, tell
         self.kinds = manifest.get("kinds") or [kind for kind, _ in _lines(folder, manifest, "records")]
         self.types, self.functions, self.names, self.keys, self.thunks = {}, {}, {}, {}, {}
         self.data_types, self.linked, self.held = [], set(), []
@@ -314,13 +356,14 @@ class _Builder:
             number = self.before.execute("SELECT max(id) FROM record").fetchone()[0] or 0
             dictionaries = _dictionaries(self.before)
             run = self.db.execute("SELECT max(id) FROM export_run").fetchone()[0]
-        position, dictionary = 0, {}
+        position, dictionary, total = 0, {}, sum(part["records"] for part in self.manifest["parts"])
         for kind, lines in _lines(self.folder, self.manifest, "records"):
             require(kind in KINDS, "The export has another format.")
             if kind not in dictionary:
                 dictionary[kind] = _dictionary(lines)
                 self.db.execute("INSERT INTO dictionary VALUES (?, ?)", (kind, dictionary[kind]))
             for line in lines:
+                self.tell("reading the records", position, total)
                 value, digest = search_index.load(line), hashlib.sha256(line).digest()
                 require(value["format"] == FORMAT and value["kind"] == kind, "The export has another format.")
                 key = value["id"]
@@ -353,8 +396,11 @@ class _Builder:
             self.change(run, key, self.old(key, dictionaries), None, moved if moved and moved["status"] == "complete" else None)
 
     def old(self, key, dictionaries):
-        kind, line = self.before.execute("SELECT kind, line FROM record WHERE key = ?", (key,)).fetchone()
-        return _unpack(line, dictionaries[kind])
+        kind, line, digest = self.before.execute("SELECT kind, line, digest FROM record WHERE key = ?", (key,)).fetchone()
+        text = _unpack(line, dictionaries[kind])
+        # Damage most often unpacks to other text, and that must not enter the history.
+        require(hashlib.sha256(text).digest() == digest, "The old file is damaged. Save to a new file.", NotOurs)
+        return text
 
     def change(self, run, key, line, value, moved=None):
         """Keep the old record, and say whether someone set something in it or it only follows from another change."""
@@ -504,9 +550,13 @@ class _Builder:
         """Read the records with links again, now that everything they can name has an id."""
         self.objects = _Objects(self.db)
         self.lengths = dict(self.db.execute("SELECT id, size FROM object"))
-        for group, kinds in ((self.object_links, ("string", "global", "global_fields")), (self.function_links, ("function",))):
+        groups = ((self.object_links, ("string", "global", "global_fields")), (self.function_links, ("function",)))
+        done, total = 0, sum(part["records"] for part in self.manifest["parts"] if any(part["kind"] in kinds for _, kinds in groups))
+        for group, kinds in groups:
             for kind, lines in _lines(self.folder, {"parts": [part for part in self.manifest["parts"] if part["kind"] in kinds]}, "records"):
                 for line in lines:
+                    self.tell("linking them with each other", done, total)
+                    done += 1
                     value = search_index.load(line)
                     if value["status"] == "complete":
                         group(self.keys[value["id"]], value)
@@ -826,26 +876,28 @@ def _identity(manifest):
 
 def _allowed(file, old, new, path, moved):
     """Refuse an export that would take something away from the file."""
-    other = f"Save it to a new file instead. {file} stays as it is."
-    require(_identity(old) == _identity(new), f"{file} holds another program or another build of it. {other}")
+    def allow(condition, message):
+        require(condition, f"{message} Save it to a new file instead. {file} stays as it is.", NotOurs)
+
+    allow(_identity(old) == _identity(new), f"{file} holds another program or another build of it.")
     here = _get(new, "project", "program_path")
-    require(moved or None in (path, here) or path == here, f"{file} holds the program at {path} of a Ghidra project, and this export is of "
-            f"the one at {here}. If it was only moved, add --moved. {other}")
+    allow(moved or None in (path, here) or path == here, f"{file} holds the program at {path} of a Ghidra project, and this export is of "
+            f"the one at {here}. If it was only moved, add --moved.")
     digests = {manifest["program"].get("sha256") for manifest in (old, new)} - {None}
-    require(len(digests) < 2, f"{file} holds another build of this program. {other}")
+    allow(len(digests) < 2, f"{file} holds another build of this program.")
     kinds = [{part["kind"] for part in manifest["parts"]} | set(manifest.get("kinds") or ()) for manifest in (old, new)]
-    require(kinds[0] <= kinds[1], f"This export has no {', '.join(sorted(kinds[0] - kinds[1]))}, which {file} has. {other}")
+    allow(kinds[0] <= kinds[1], f"This export has no {', '.join(sorted(kinds[0] - kinds[1]))}, which {file} has.")
     derived = [{part["kind"] for part in manifest.get("derived") or ()} for manifest in (old, new)]
-    require(derived[0] <= derived[1] or not new.get("derived_errors"),
-            f"The rows on the use of globals ({', '.join(sorted(derived[0] - derived[1]))}) failed in this export, but not in the one in {file}. {other}")
+    allow(derived[0] <= derived[1] or not new.get("derived_errors"),
+            f"The rows on the use of globals ({', '.join(sorted(derived[0] - derived[1]))}) failed in this export, but not in the one in {file}.")
     revisions = [_get(manifest, "source", "revision") or 0 for manifest in (old, new)]
-    require(revisions[0] <= revisions[1] and (revisions[0] < revisions[1] or old["created"] <= new["created"]),
-            f"This export is older than the one in {file}. {other}")
+    allow(revisions[0] <= revisions[1] and (revisions[0] < revisions[1] or old["created"] <= new["created"]),
+            f"This export is older than the one in {file}.")
     done = [search_index.analyzed(manifest["program"]) for manifest in (old, new)]
-    require(done[0] <= done[1], f"Ghidra's analysis was {'cut short' if done[1] else 'left out'} in this export, but not in the one in {file}. {other}")
+    allow(done[0] <= done[1], f"Ghidra's analysis was {'cut short' if done[1] else 'left out'} in this export, but not in the one in {file}.")
 
 
-def _build(db, folder, data, manifest, before, label):
+def _build(db, folder, data, manifest, before, label, tell):
     schema, indexes = _schema()
     for statement in schema:
         db.execute(statement)
@@ -859,15 +911,18 @@ def _build(db, folder, data, manifest, before, label):
     if last != (snapshot,):     # The same export again is only checked again.
         db.execute("INSERT INTO export_run (snapshot, created, label, path) VALUES (?, ?, ?, ?)", (
             snapshot, manifest["created"], label, _get(manifest, "project", "program_path")))
-    builder = _Builder(db, folder, manifest, before)
+    builder = _Builder(db, folder, manifest, before, tell)
     _insert(db, "exported", ((kind,) for kind in sorted(set(builder.kinds))))
     builder.records()
     builder.layouts()
     builder.links()
+    tell("making the indexes")
     builder.shared_code()
     for index in indexes:
         db.execute(index)
+    tell("linking the uses of globals")
     builder.derived()
+    tell("checking what the export really has")
     report, program, source = _judge(db, folder), manifest["program"], manifest.get("source") or {}
     db.execute(f"INSERT INTO program VALUES ({', '.join('?' * 21)})", (
         program.get("name"), program.get("file_name"), program.get("language"), program.get("compiler"), program.get("image_base"),
@@ -888,29 +943,40 @@ def _schema():
     return ([item for item in statements if "CREATE INDEX" not in item], [item for item in statements if "CREATE INDEX" in item])
 
 
-def save(file, folder, label=None, moved=False):
-    """Write a finished export to a new file, or bring the file of an earlier export up to date. Say what changed."""
-    file, folder = Path(file).resolve(), Path(folder)       # A link stays a link.
+def save(file, folder, label=None, moved=False, tell=_silent, *, beside=False):
+    """Write a finished export to a new file, or bring the file of an earlier export up to date. Say what changed.
+
+    With `beside`, what has the name of the file is not read. It gets another name when the new file is whole."""
+    file, folder = Path(file).absolute() if beside else Path(file).resolve(), Path(folder)      # A link stays a link.
     data, manifest = _manifest(folder)
     # From here on nobody else replaces the file, so what is checked and copied is what this run replaces.
     with _locked(file) as (new, lock), contextlib.ExitStack() as stack:
         before = None
-        if file.exists():
+        _closed(file)       # Now, because the rest can take minutes.
+        if file.exists() and not beside:
             before = stack.enter_context(opened(file))   # It must be one of ours before anything replaces it.
-            text, verdict, rules = before.execute("SELECT manifest, verdict, rules FROM program").fetchone()
-            if text == data.decode() and verdict != "not_checked" and rules == RULES:
-                return {**dict.fromkeys(COUNTS, 0), "kept": before.execute("SELECT count(*) FROM record").fetchone()[0]}
-            # An export of the plain binary in between has no path.
-            path = before.execute("SELECT path FROM export_run WHERE path IS NOT NULL ORDER BY id DESC LIMIT 1").fetchone()
-            _allowed(file, json.loads(text), manifest, path and path[0], moved)
-        return _replace(file, new, lock, lambda db: _build(db, folder, data, manifest, before, label))
+            try:
+                row = before.execute("SELECT manifest, verdict, rules FROM program").fetchone()
+                require(row, f"{file} holds no export. Save to a new file.", NotOurs)
+                text, verdict, rules = row
+                if text == data.decode() and verdict != "not_checked" and rules == RULES:
+                    return {**dict.fromkeys(COUNTS, 0), "kept": before.execute("SELECT count(*) FROM record").fetchone()[0]}
+                # An export of the plain binary in between has no path.
+                path = before.execute("SELECT path FROM export_run WHERE path IS NOT NULL ORDER BY id DESC LIMIT 1").fetchone()
+                _allowed(file, json.loads(text), manifest, path and path[0], moved)
+            except (KeyError, TypeError, ValueError, AttributeError):
+                raise NotOurs(f"{file} is damaged. Save to a new file.") from None
+        return _replace(file, new, lock, lambda db: _build(db, folder, data, manifest, before, label, tell), tell, beside)
 
 
 @contextlib.contextmanager
 def _locked(file):
     """The new file beside the old one, for this run alone. What is left of it at the end goes away."""
     new = file.with_name(file.name + ".new")
-    with new.open("ab") as lock:
+    # Whoever made this folder can have put a link there. What it leads to must not be overwritten.
+    with open(os.open(new, os.O_RDWR | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600), "ab") as lock:
+        info = os.fstat(lock.fileno())
+        require(stat.S_ISREG(info.st_mode) and info.st_nlink < 2, f"{new} is no ordinary file, or has a second name elsewhere. Delete it first.")
         def mine():
             return new.exists() and os.fstat(lock.fileno()).st_ino == new.stat().st_ino
 
@@ -927,11 +993,14 @@ def _locked(file):
                 new.unlink()
 
 
-def _replace(file, new, lock, build):
+def _replace(file, new, lock, build, tell, beside):
     """Fill the new file and swap it with the old one when it is whole."""
     lock.truncate(0)
     # An export can be private, so nobody else reads it until its owner says so.
-    os.fchmod(lock.fileno(), file.stat().st_mode & 0o777 if file.exists() else 0o600)
+    os.fchmod(lock.fileno(), 0o600)
+    # With an old file, nobody knows whether that or the export is at fault. A save without it shows it.
+    old = file.exists() and not beside
+    kind, which = (NotOurs, f"The export or {file}") if old else (Problem, "The export")
     try:
         with contextlib.closing(sqlite3.connect(new, isolation_level=None)) as db:
             # Nobody reads this file yet, and a broken one is thrown away.
@@ -940,22 +1009,84 @@ def _replace(file, new, lock, build):
             db.execute("BEGIN")
             changes = build(db)
             db.execute("COMMIT")
+            tell("checking the new file")
             broken = db.execute("PRAGMA foreign_key_check").fetchone() or db.execute("PRAGMA integrity_check").fetchone() != ("ok",)
-            require(not broken, f"The new file is not sound, so {file} was not changed. Is the disk damaged? Details: {broken}")
-    except sqlite3.IntegrityError:
-        raise Problem("The export has two records with the same id, or a record without a name.") from None
+            require(not broken, f"The new file is not sound, so {file} was not changed. Is the disk damaged? Details: {broken}", kind)
+    except sqlite3.IntegrityError as exc:
+        raise kind(f"{which} has two records with the same id, or a record without a name. SQLite says: {exc}") from None
+    except zlib.error as exc:       # Only lines of the old file are unpacked here.
+        raise NotOurs(f"{file} is damaged: {exc}") from None
     except sqlite3.Error as exc:
+        if old and _broken(exc):
+            raise NotOurs(f"{file} cannot be read: {exc}") from None
         raise Problem(f"The new file {new} could not be written, so {file} was not changed. Is the disk full? SQLite says: {exc}") from None
     except (KeyError, TypeError, ValueError, AttributeError) as exc:
-        raise Problem(f"The export has a record that this version cannot read: {type(exc).__name__} {exc}") from exc
+        raise kind(f"{which} has a record that this version cannot read: {type(exc).__name__} {exc}") from exc
+    mode = file.stat().st_mode & 0o777 if old else None
     os.fsync(lock.fileno())
-    os.replace(new, file)
-    folder = os.open(file.parent, os.O_RDONLY)
-    try:
-        os.fsync(folder)
-    finally:
-        os.close(folder)
+    _closed(file)
+    with _another_name(file, tell) if beside and os.path.lexists(file) else contextlib.nullcontext():
+        os.replace(new, file)
+    if old:     # Not before: the next run could not open what a kill left of a read-only file.
+        with contextlib.suppress(OSError):
+            os.fchmod(lock.fileno(), mode)
+    # The new file is in its place now. Some network folders can't do this.
+    with contextlib.suppress(OSError):
+        folder = os.open(file.parent, os.O_RDONLY)
+        try:
+            os.fsync(folder)
+        finally:
+            os.close(folder)
     return changes
+
+
+def _closed(file):
+    """Refuse to swap a file that another program has open, where that shows. SQLite would put its changes into the new file, and so break it."""
+    # Whoever has a file in WAL mode open keeps a -wal beside it, also an empty one. A -journal can stay, but then it starts with zeros.
+    side = next((side for end in ("-wal", "-journal") if os.path.lexists(side := file.with_name(file.name + end))
+                 and (end == "-wal" or _starts(side, 4) == b"\xd9\xd5\x05\xf9")), None)
+    require(side is None, f"Another program has {file} open, or was ended while it had: {side and side.name} is there. Close the file in that "
+            "program, or open it once in one that can write it and close it again. Then save again.")
+
+
+def _starts(file, size):
+    with open(os.open(file, os.O_RDONLY | os.O_NONBLOCK), "rb") as stream:
+        return stream.read(size)
+
+
+@contextlib.contextmanager
+def _another_name(file, tell):
+    """Keep an old file under another name while a new one takes its place, or leave it as it was if that fails."""
+    name = next(name for number in range(1, 10_000) if not os.path.lexists(file.with_name(name := f"export-old-{number}.sqlite")))
+    kept = file.with_name(name)
+    try:
+        os.link(file, kept, follow_symlinks=False)      # So a kill never leaves the folder without it.
+    except OSError:
+        os.rename(file, kept)       # Not every disk can give a file two names.
+    try:
+        tell.moved(name)
+        yield
+    except BaseException:
+        os.replace(kept, file)
+        kept.unlink(missing_ok=True)        # Two names of one file stay after a rename.
+        with contextlib.suppress(OSError):
+            tell.moved(None)
+        raise
+
+
+def _broken(exc):
+    """Whether what a file holds is wrong, and not the disk, the memory, or somebody who uses the file."""
+    return getattr(exc, "sqlite_errorcode", sqlite3.SQLITE_ERROR) & 0xff not in (
+        sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED, sqlite3.SQLITE_NOMEM, sqlite3.SQLITE_READONLY, sqlite3.SQLITE_IOERR, sqlite3.SQLITE_FULL,
+        sqlite3.SQLITE_CANTOPEN, sqlite3.SQLITE_PERM, sqlite3.SQLITE_AUTH, sqlite3.SQLITE_INTERRUPT)
+
+
+def _save_beside(file, folder, tell):
+    """For the exporter: like save(), but an old file that can't be used gets another name, because it can have a history."""
+    if not file.is_symlink():       # Writing through it would change a file outside of the export.
+        with contextlib.suppress(NotOurs):
+            return save(file, folder, tell=tell)
+    return save(file, folder, tell=tell, beside=True)
 
 
 # --- Reading ---
@@ -964,22 +1095,39 @@ def _replace(file, new, lock, build):
 def opened(file):
     """Open a file for reading only. It needs no write access to the folder."""
     require(Path(file).is_file(), f"There is no file {file}.")
-    db = sqlite3.connect(f"{Path(file).resolve().as_uri()}?mode=ro", uri=True)
+    db = None
     try:
+        file = Path(file).resolve()
+        # In WAL mode SQLite makes files beside this one, and leaves them there after reading. It needs none if nobody has the file open.
+        try:
+            alone = _starts(file, 20)[18:] == b"\2\2" and not os.path.lexists(f"{file}-wal")
+        except OSError as exc:
+            raise Problem(f"{file} cannot be read: {exc.strerror}") from None
+        db = sqlite3.connect(f"{file.as_uri()}?mode=ro{'&immutable=1' if alone else ''}", uri=True)
         found = [db.execute(f"PRAGMA {name}").fetchone()[0] for name in ("application_id", "user_version")]
-        require(found == [APPLICATION, VERSION], f"{file} is not a Ghidra export in SQLite, or was made by another version of SPT. Save to a new file.")
+        require(found == [APPLICATION, VERSION], f"{file} is not a Ghidra export in SQLite, or was made by another version of SPT. Save to a new file.", NotOurs)
         yield db
     except sqlite3.DatabaseError as exc:
-        raise Problem(f"{file} cannot be read: {exc}") from None
+        raise (NotOurs if _broken(exc) else Problem)(f"{file} cannot be read: {exc}") from None
     finally:
-        db.close()
+        if db:
+            db.close()
+
+
+def holds(file, folder):
+    """Whether the file has exactly this export."""
+    try:
+        with opened(file) as db:
+            return db.execute("SELECT manifest FROM program").fetchone()[0] == (Path(folder) / "manifest.json").read_text()
+    except (Problem, OSError, ValueError, TypeError):
+        return False
 
 
 def write_json(file, folder):
     """Write the JSON export back: the manifest, the records and the derived rows, byte for byte."""
     folder = Path(folder)
-    folder.mkdir(mode=0o700)
     with opened(file) as db:
+        folder.mkdir(mode=0o700)
         text = db.execute("SELECT manifest FROM program").fetchone()[0]
         manifest, dictionaries = json.loads(text), _dictionaries(db)
         records = (_unpack(line, dictionaries[kind]) for kind, line in db.execute("SELECT kind, line FROM record ORDER BY position"))
@@ -1039,6 +1187,7 @@ def main(argv=None):
     command.add_argument("file", type=Path)
     command.add_argument("--label", help="a name for what was done in Ghidra since the last export, such as 'agent pass 1'")
     command.add_argument("--moved", action="store_true", help="the program has another path in its Ghidra project than at the last export")
+    command.add_argument("--progress", action="store_true", help=argparse.SUPPRESS)     # For the exporter: JSON lines, and room for a new file.
     command = commands.add_parser("json", help="write the JSON export back into a new folder", allow_abbrev=False)
     command.add_argument("file", type=Path)
     command.add_argument("folder", type=Path)
@@ -1055,7 +1204,13 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         if args.command == "save":
-            changes = save(args.file, args.export, args.label, args.moved)
+            tell = Progress(sys.stdout, lines=True) if args.progress else Progress(sys.stderr, lines=False) if sys.stderr.isatty() else None
+            try:
+                changes = (_save_beside(args.file, args.export, tell) if args.progress
+                           else save(args.file, args.export, args.label, args.moved, tell or _silent))
+            finally:
+                if tell:
+                    tell.end()
             print(f"{args.file}: " + ", ".join(f"{changes[what]:,} {what}" for what in ("added", "updated", "kept", "removed")))
             with opened(args.file) as db:
                 print(_shown(db.execute("SELECT headline FROM program").fetchone()[0]))

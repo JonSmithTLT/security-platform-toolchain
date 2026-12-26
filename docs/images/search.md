@@ -140,4 +140,5 @@ and the reason.
 - [Everything about the servers](../tasks/mcp-servers.md), and how to [add your Ghidra Server](../tasks/mcp-servers.md#add-your-ghidra-server)
 - [How search and links work](../tasks/program-search.md), also from a script or a dashboard
 - [Trace a field, a condition or a call](../tasks/source-trace.md)
+- [Line history](../tasks/source-history.md)
 - [The recipe](../../images/search/README.md)

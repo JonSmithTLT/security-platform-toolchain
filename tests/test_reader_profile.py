@@ -10,6 +10,7 @@ from zipfile import ZipFile
 import pytest
 
 from commands.ghidra_reader import profile as p
+from common import host_pip
 
 
 def test_default_plan():
@@ -187,3 +188,14 @@ def test_embedded_constraints(candidate, key, wrong):
         p.java_compatibility(config, {**metadata, key: wrong}, release, {"name": "GhidraMCP", "version": "42.0.1"})
     with pytest.raises(p.Incompatible, match="extension targets"):
         p.java_compatibility(config, metadata, release, {"name": "GhidraMCP", "version": "42.0.0"})
+
+
+def test_the_wheels_are_downloaded_with_a_python_that_has_pip(tmp_path, monkeypatch):
+    commands = []
+    monkeypatch.setattr(p.sys, "version_info", (3, 11, 9))
+    monkeypatch.setattr(p, "assets", lambda config: {})
+    monkeypatch.setattr(p, "verify", lambda config, stage: None)
+    monkeypatch.setattr(host_pip, "python", lambda folder: "/a/python/with/pip")
+    monkeypatch.setattr(p.subprocess, "run", lambda command, **_: commands.append(command))
+    p.fetch(p.load(p.DEFAULT), tmp_path / "new")
+    assert [command[:4] for command in commands] == [["/a/python/with/pip", "-I", "-m", "pip"]]
