@@ -602,6 +602,15 @@ def test_a_signature_of_a_person_is_named_when_the_name_changes_too(tmp_path, ca
     assert capsys.readouterr().out.rstrip().endswith("FUN_00101000 -> probe  USER_DEFINED -> AI  REPLACES A PERSON")
 
 
+def test_an_older_export_does_not_make_a_name_look_like_one_of_a_person(tmp_path, capsys):
+    before = {**STATION[0], "name": "readings", "signature_source": "USER_DEFINED"}
+    for n, function in enumerate((before, {**before, "name": "probe", "name_source": "AI"})):
+        assert ghidra_sqlite.main(["save", str(export(tmp_path / str(n), [function], ())), str(tmp_path / "file")]) == 0
+    capsys.readouterr()
+    assert ghidra_sqlite.main(["changes", str(tmp_path / "file")]) == 0
+    assert capsys.readouterr().out.rstrip().endswith("readings -> probe  unknown -> AI")
+
+
 def test_the_history_knows_who_named_a_function(tmp_path, capsys):
     def step(n, **fields):
         assert ghidra_sqlite.main(["save", str(export(tmp_path / str(n), [{**STATION[0], **fields}, STATION[1]], ())), str(tmp_path / "file")]) == 0

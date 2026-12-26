@@ -369,6 +369,7 @@ class _Builder:
                     before = last
                     break
         whole = all(item.get("status") == "complete" for item in (before, new) if item)
+        written = before, new
         if before and new and ("name_source" in before) != ("name_source" in new):
             # An export from before this field. That says nothing about the name.
             before, new = ({name: item[name] for name in item if name != "name_source"} for item in (before, new))
@@ -378,9 +379,9 @@ class _Builder:
         markup = whole and (replaced or bool(moved) or (kind in ("function", "data_type") if what != "changed" else kind == "data_type"
                             or any(before.get(name) != new.get(name) for name in MARKUP.get(kind, ())) or _variables(before) != _variables(new)))
         # First what a person had set, then the name if that changed, and otherwise the signature.
-        named = "name_source" in (before or new) and any(before.get(name) != new.get(name) for name in ("name", "name_source"))
+        named = any("name_source" in item for item in written) and any(before.get(name) != new.get(name) for name in ("name", "name_source"))
         about = next((name for name in ("name_source", "signature_source") if name in gone), "name_source" if named else "signature_source")
-        sources = [item.get(about, item.get("symbol_source")) for item in (before, new)]
+        sources = [item.get(about, item.get("symbol_source")) for item in written]
         self.db.execute("INSERT INTO change VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", (
             run, kind, key, what, markup, replaced, before.get("name"), new.get("name"), *sources, zlib.compress(line) if line else None))
         self.changes["markup"] += markup
@@ -1114,6 +1115,8 @@ def _answer(db, args):
         for created, label, key, what, before, after, old, new, person in db.execute("SELECT created, label, key, what, old_name, new_name, "
                                                                                     "old_source, new_source, replaces_a_person FROM changes ORDER BY run, key"):
             names = " -> ".join(dict.fromkeys(name for name in (before, after) if name))
+            if what == "changed" and (old or new):
+                old, new = old or "unknown", new or "unknown"
             sources = " -> ".join(dict.fromkeys(source for source in (old, new) if source))
             print(_shown(f"{created}  {label or '-'}  {what:7}  {key}  {names}  {sources}{'  REPLACES A PERSON' if person else ''}"))
         return 0
