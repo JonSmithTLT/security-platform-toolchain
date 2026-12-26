@@ -604,11 +604,13 @@ def test_a_signature_of_a_person_is_named_when_the_name_changes_too(tmp_path, ca
 
 def test_an_older_export_does_not_make_a_name_look_like_one_of_a_person(tmp_path, capsys):
     before = {**STATION[0], "name": "readings", "signature_source": "USER_DEFINED"}
-    for n, function in enumerate((before, {**before, "name": "probe", "name_source": "AI"})):
+    for n, function in enumerate((before, {**before, "name": "sample"}, {**before, "name": "probe", "name_source": "AI"})):
         assert ghidra_sqlite.main(["save", str(export(tmp_path / str(n), [function], ())), str(tmp_path / "file")]) == 0
     capsys.readouterr()
     assert ghidra_sqlite.main(["changes", str(tmp_path / "file")]) == 0
-    assert capsys.readouterr().out.rstrip().endswith("readings -> probe  unknown -> AI")
+    told = capsys.readouterr().out.splitlines()
+    assert [row[row.index("  function:"):].split("  ", 2)[2] for row in told] == [
+        "readings -> sample  unknown", "sample -> probe  unknown -> AI"]
 
 
 def test_the_history_knows_who_named_a_function(tmp_path, capsys):
@@ -647,7 +649,7 @@ def test_old_values_stay_and_the_owner_hears_what_changed(tmp_path, capsys):
 
     with ghidra_sqlite.opened(tmp_path / "file") as db:
         assert db.execute("SELECT label, old_name, new_name, old_source, new_source, replaces_a_person FROM changes ORDER BY run").fetchall() == [
-            ("agent pass 1", "readSensorValue", "read_probe", "USER_DEFINED", "AI", 1), ("agent pass 2", "read_probe", "wrong", "AI", "AI", 0)]
+            ("agent pass 1", "readSensorValue", "read_probe", "USER_DEFINED", "AI", 1), ("agent pass 2", "read_probe", "wrong", None, None, 0)]
         found = list(ghidra_sqlite.history(db, "wrong"))
         assert [(row["label"], row["old"]["name"]) for row in found] == [("agent pass 2", "read_probe"), ("agent pass 1", "readSensorValue")]
         assert found[0]["old"]["decompiled"]["c"] == person["decompiled"]["c"] and found[1]["old"]["signature_source"] == "USER_DEFINED"
