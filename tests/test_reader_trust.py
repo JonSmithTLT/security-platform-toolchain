@@ -91,6 +91,11 @@ CALL = {"texts": [(5, "CALL 0x00002000")], "callees": [("helper", 5, "00002000")
             callees=[("emplace<std::string>", 5, "00002000")]), "partial", ("lost_calls",)),
     (record(GOOD.replace("x * 3", "emplace<std::string>(x)"), texts=TWO[:1],
             callees=[("emplace<std::string>", 5, "00002000")]), "good", ()),
+    # A lambda of GCC, one of Clang and a closure of Rust: Ghidra changes some of the characters.
+    *[(record(GOOD.replace("x * 3", f"{inside}(x)"), texts=TWO[:1], callees=[(called, 5, "00002000")]), *result)
+      for called, written in [("apply<main::{lambda(int)#1}>", "apply<main::_lambda(int)_1_>"),
+                              ("apply<main::$_0>", "apply<main::__0>"), ("run<app::{closure#0}>", "run<app::_closure_0_>")]
+      for inside, result in [(written, ("good", ())), (written.replace("0", "2").replace("1", "2"), ("partial", ("lost_calls",)))]],
     (record(GOOD.replace("x * 3", "Base::~Base(x)"), texts=TWO[:1], callees=[("~Base", 5, "00002000")]), "good", ()),
     (record(GOOD.replace("x * 3", "Base::~Base(x)"), texts=TWO[:1], callees=[("~B", 5, "00002000")]), "partial", ("lost_calls",)),
     # Ghidra puts code of its own in place of this one. Every function of 32-bit position-independent code has it.

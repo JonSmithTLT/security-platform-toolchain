@@ -171,10 +171,12 @@ def _says_something(code: str) -> bool:
 
 
 def _named(name: str, names: set[str], body: str) -> bool:
-    """Whether the C has this name. Ghidra writes operator_delete for operator.delete, but keeps ~B and push<std::string>."""
-    if name in names or _NAME.fullmatch(name):
+    """Whether the C has this name. Ghidra writes an underscore for some characters that C allows in no name, and keeps
+    others: operator_delete, ~B, push<std::string>, apply<main::_lambda(int)_1_>."""
+    if name in names or name.replace("_", "a").isalnum():
         return name in names
-    return re.sub(r"[^\w$]", "_", name) in names or bool(re.search(rf"(?<![\w$~]){re.escape(name)}(?![\w$])", body))
+    spelled = "".join(char if char.isalnum() or char == "_" else f"[{re.escape(char)}_]" for char in name)
+    return bool(re.search(rf"(?<![\w$~]){spelled}(?![\w$])", body))
 
 
 def _blocks(lines: list[dict], starts: set[int], entry: str | None = None) -> set[int]:
