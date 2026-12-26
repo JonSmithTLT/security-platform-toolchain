@@ -215,15 +215,16 @@ class GhidraScreen(Live):
         self.leave()
         if error["code"] == "ALREADY_COMPLETE":
             # Not _manifest(): an export of another Ghidra version is complete too.
-            listed, missing, short, steps = None, 0, False, ()
+            listed, missing, short, steps, read, kept = None, 0, False, (), False, None
             with contextlib.suppress(OSError, ValueError, KeyError, TypeError, AttributeError):
                 kept = json.loads((Path(self.args.output) / "manifest.json").read_bytes())
                 missing, listed = len(gaps.listed(kept)), kept.get("untrusted_c")
                 short = kept["analysis"]["timed_out"]
                 steps = [verbose_export.NAMES.get(item["kind"], "the functions that Ghidra leaves out") for item in kept["derived_errors"]]
+                read = True
             poor = sum(item["grade"] == trust.UNUSABLE for item in listed or ())
             known = listed is not None and not any(item["grade"] == "unknown" for item in listed)
-            sure = known and not (poor or missing or short or steps)
+            sure = read and known and not (poor or missing or short or steps)
             band("good" if sure else "warn", "NOTHING TO FILL" if self.fills else "ALREADY COMPLETE")
             text = verbose_export.shown_text(error["message"])
             note("dim", f"{text[:1].upper()}{text[1:]}.")
@@ -235,6 +236,8 @@ class GhidraScreen(Live):
                 note("warn", f"Missing: {step}, because that step failed.")
             if poor:
                 note("warn", f"The C of {many(poor, 'function')} is blank or leaves out most of the code. untrusted_c in manifest.json names them.")
+            if not read and (known or not isinstance(kept, dict)):
+                note("warn", "manifest.json is damaged, so it is not known what else is missing.")
             if not known:
                 note("warn", "It is not known whether the C of all functions can be used. Some of it can be blank or leave out code.")
             out()

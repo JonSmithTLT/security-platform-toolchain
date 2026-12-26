@@ -699,6 +699,17 @@ class Progress:
         self.planned = planned
         say(text)
 
+    def replaying(self, target: str, total: int, limit: float) -> None:
+        self.start(f"Replaying {total} input{'s' if total != 1 else ''} on {target}, "
+                   f"each for at most {limit} s. Ctrl+C ends it early and keeps the results.")
+
+    def replayed(self, elapsed: float, done: int, total: int, crashed: int, hung: int, now: str) -> None:
+        """How far a replay is. now is the input that runs."""
+        self.line(elapsed, f"{done} of {total} inputs, {crashed} crashed again")
+
+    def replay_ended(self, done: int, total: int) -> None:
+        """The last input has run. The summary says what came of them."""
+
     def _time(self, elapsed: float) -> str:
         return clock_text(elapsed) + (f" of {clock_text(self.planned)}" if self.planned else "")
 
@@ -756,6 +767,24 @@ def campaign_progress(every: float = 0.0) -> Progress:
 
         if live_screen.usable():
             return live_screen.LiveProgress(every)
+    return Progress()
+
+
+def drawn() -> bool:
+    """Whether a person sees a drawn result instead of the text of the summary."""
+    if sys.stdout is None or not sys.stdout.isatty():
+        return False
+    import qa_result  # only here, because it needs a terminal
+
+    return qa_result.wanted()
+
+
+def replay_progress() -> Progress:
+    """The same for the replay of saved inputs."""
+    if drawn():
+        import qa_result
+
+        return qa_result.ReplayProgress()
     return Progress()
 
 
@@ -1068,7 +1097,8 @@ def emit_manifest(artifacts_dir: Path, job_id: str, *, quiet: bool = False) -> N
         text=True,
     )
     said = (proc.stdout + proc.stderr).rstrip("\n")
-    if said and not quiet:
+    # A drawn result says where the files are.
+    if said and not quiet and not (said.startswith("[INFO]") and drawn()):
         say(said)
 
 
@@ -1347,8 +1377,10 @@ def print_result(report: dict[str, Any], summary: Path, log: str) -> None:
     """End a job. A person gets the summary, the file that the job wrote. A program that reads stdout gets
     job-report.json there, as one line. If stdout is no terminal, nobody knows who reads it: then the summary goes to
     stderr, after the line, so that it is the last thing on a screen that shows both."""
-    if sys.stdout.isatty():
+    if sys.stdout is not None and sys.stdout.isatty():
         give_screen()
+        if drawn_result(report, summary, log):
+            return
         stream = sys.stdout
     else:
         # What was said before comes first, as long as someone reads it.
@@ -1369,6 +1401,20 @@ def print_result(report: dict[str, Any], summary: Path, log: str) -> None:
     elif report["status"] == "failure":
         because = f", because {report['failure_means']}" if report.get("failure_means") else f": {report.get('message', '')}"
         say(f"The job did all its work. Its exit code is {report['exit_code']}{because}.", stream)
+
+
+def drawn_result(report: dict[str, Any], summary: Path, log: str, *, on_host: bool = False) -> bool:
+    """Show the result to a person, if the terminal can draw it. A fault in that must not cost the summary."""
+    try:
+        if not drawn():
+            return False
+        import qa_result
+
+        qa_result.show(report, summary, log, on_host=on_host)
+    except Exception as exc:  # noqa: BLE001 - whatever it is, the summary follows
+        say(f"This screen could not show the result ({type(exc).__name__}). The job itself says:")
+        return False
+    return True
 
 
 def _runtime_errors(report: dict[str, Any]) -> tuple[int | None, list[dict[str, Any]]]:
@@ -2763,7 +2809,7 @@ def run_fuzz_native(
         f"The process {worker.name} " + ("did not end when it was asked to, and was killed" if worker.killed else
         f"could not start ({worker.failure})" if worker.failure else
         f"ended by itself after {clock_text(worker.seconds)} ({worker.signal or f'exit code {worker.exit_code}'})"
-        ", and the others went on") + f". raw/{worker.log.name} is its log." for worker in lost
+        + (", and the others went on" if len(lost) < len(workers) else "")) + f". raw/{worker.log.name} is its log." for worker in lost
     ]
     core_limits += [
         f"The process {worker.name} ended by itself {_times(len(worker.ends))} ({', '.join(sorted(set(worker.ends)))}) and was started "
@@ -3625,10 +3671,7 @@ def replay_cases(
     says_where = not use_valgrind and has_asan(target_path)
     limit_env = {} if use_valgrind else allocation_limit_env(target_path, max_allocation_mb)
     if progress is not None:
-        progress.start(
-            f"Replaying {len(cases)} input{'s' if len(cases) != 1 else ''} on {target_path.name}, "
-            f"each for at most {timeout_seconds} s. Ctrl+C ends it early and keeps the results."
-        )
+        progress.replaying(target_path.name, len(cases), timeout_seconds)
     started = time.monotonic()
     last_beat = float("-inf")
     results: list[dict[str, Any]] = []
@@ -3638,7 +3681,8 @@ def replay_cases(
         nonlocal last_beat
         elapsed, crashed = time.monotonic() - started, sum(item["status"] == "still_repro" for item in results)
         if progress is not None:
-            progress.line(elapsed, f"{len(results)} of {len(cases)} inputs, {crashed} crashed again")
+            now = cases[min(len(results), len(cases) - 1)].relative_to(cases_dir).as_posix()
+            progress.replayed(elapsed, len(results), len(cases), crashed, sum(item["timeout"] for item in results), now)
         if heartbeat is not None and elapsed - last_beat >= 5:
             last_beat = elapsed
             heartbeat.emit(state="running", elapsed_seconds=round(elapsed, 2), inputs_done=len(results),
@@ -3800,6 +3844,8 @@ def replay_cases(
                 }
             )
 
+    if progress is not None:
+        progress.replay_ended(len(results), len(cases))
     cancelled = len(results) < len(cases)
     if cancelled:
         print(f"replay: stopped after {len(results)} of {len(cases)} cases", file=log_stream, flush=True)
