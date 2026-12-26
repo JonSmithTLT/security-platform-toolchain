@@ -1010,7 +1010,8 @@ def test_code_before_an_exception_is_still_missed(tmp_path):
     # Each of these can be the way into the second piece of code that Ghidra did not read.
     ({"disassembly": "JMP RAX"}, False), ({"warning": "Could not recover jumptable at 0x00101020. Too many branches"}, False),
     ({"warning": "Bad instruction - Truncating control flow here"}, False), ({"call": "helper"}, False), ({"call": "panic"}, False),
-    ({"call": "__stack_chk_fail"}, True), ({"call": "die"}, False), ({"stub": "panic"}, False), ({"stub": "abort"}, True)])
+    ({"call": "__stack_chk_fail"}, True), ({"call": "die"}, False), ({"stub": "panic"}, False), ({"stub": "abort"}, True), ({"stub": "Worker::exit"}, False), ({"stub": "std::terminate"}, True),
+    ({"stub": "abort", "own": True}, False)])
 def test_lost_code_is_never_taken_for_what_an_exception_runs(tmp_path, monkeypatch, change, second):
     # Ghidra read 0 to 59 and 80 to 99. An exception enters at 100. What is from 60 to 79?
     work = dict(record(count=60, calls=()), body=[{"start": "00101000", "end": "0010103b"}, {"start": "00101050", "end": "00101063"}])
@@ -1030,10 +1031,11 @@ def test_lost_code_is_never_taken_for_what_an_exception_runs(tmp_path, monkeypat
         work["disassembly"][59]["text"] = f"CALL 0x{target}"
         work["callees"] = [{"call_site": work["disassembly"][59]["address"], "target": target, "name": name, "external": target == "00105000"}]
         work["decompiled"] = dict(work["decompiled"], c=work["decompiled"]["c"].replace("{\n", f"{{\n  {name}();\n", 1))
-    folder = write(tmp_path / "a", [work, helper], [(0x101000, 150, False), WHOLE[1]], pads={0x101000: [100]})
+    own = [record(HELPER["decompiled"]["c"], name=name, at=0x103000, count=16, calls=())] if change.get("own") else []
+    folder = write(tmp_path / "a", [work, helper, *own], [(0x101000, 150, False), WHOLE[1]], pads={0x101000: [100]})
     report = export_check.check(folder)
     assert report["code"]["found_by_table"]["after_exceptions"]["bytes"] == (70 if second else 0)
-    assert report["code"]["by_grade"]["good"]["functions"] == (2 if second else 1)
+    assert report["code"]["by_grade"]["good"]["functions"] == (2 if second else 1) + len(own)
 
 
 def test_a_switch_beside_exception_code_is_named_as_unknown(tmp_path):

@@ -55,8 +55,8 @@ COMPUTED_JUMP = re.compile(r"(?:NOTRACK )?(?:JMP|BR|JR|BX|BCTR)\b(?!\s+(?:0x)?[0
 # What leaves open where the code goes on.
 STOPS = frozenset({"lost_jump", "lost_switch", "bad_instructions", "unimplemented_instructions", "flow_cut", "overlapping_code", "no_c"})
 # Functions of other libraries that never return, as the compiler knows too.
-NO_WAY_BACK = re.compile(r"__stack_chk_fail(?:_local)?|__(?:fortify|chk)_fail|__cxa_(?:re)?throw|__cxa_bad_\w+|__cxa_call_unexpected|_Unwind_Resume|abort|_?_?exit|"
-                         r"_Exit|quick_exit|pthread_exit|__assert(?:_perror)?(?:_fail)?|(?:_|__|sig|__sig)?longjmp(?:_chk)?|v?errx?|terminate|__throw_\w+")
+NO_WAY_BACK = re.compile(r"(?:std::|__cxxabiv1::)?(?:__stack_chk_fail(?:_local)?|__(?:fortify|chk)_fail|__cxa_(?:re)?throw|__cxa_bad_\w+|__cxa_call_unexpected|_Unwind_Resume|abort|_?_?exit|"
+                         r"_Exit|quick_exit|pthread_exit|__assert(?:_perror)?(?:_fail)?|(?:_|__|sig|__sig)?longjmp(?:_chk)?|v?errx?|terminate|__throw_\w+)")
 # Names that Ghidra makes up when it knows none.
 MADE_UP = re.compile(r"(?:FUN|SUB|LAB|DAT|thunk_FUN|caseD)_[0-9a-fA-F]+")
 PART = re.compile(r"(?:records|derived)/[a-z_]+-[0-9]+\.jsonl")
@@ -250,6 +250,7 @@ class Check:
         # What stands right after each call: the name and the address of the called function.
         self.after_calls: dict[int, tuple] = {}
         self.call_targets: set | None = None
+        self.own_names: set[str] | None = None
         self.untyped = Listed()
         self.pieces: list | None = None
         self.piece_starts: list[int] = []
@@ -704,9 +705,14 @@ class Check:
 
     def surely_ends(self, name: str | None, target: int | None) -> bool:
         """Whether this is a function of another library that never returns. For others, Ghidra can have gone by the name alone, as
-        for a panic() that does return. A function of the program that calls such a one looks as if it never returns either."""
+        for a panic() that does return. A function of the program that calls such a one looks as if it never returns either. A library
+        also calls its own functions as if they were of another one, and its own abort() can return."""
+        if self.own_names is None:
+            self.own_names = {entry["name"] for start, entry in self.functions.items() if entry["grade"] is not None and not self.stub(start)}
+        if name in self.own_names:
+            return False
         called = self.functions.get(target)
-        return (called is None or called["grade"] is None or self.stub(target)) and bool(NO_WAY_BACK.fullmatch((name or "").rsplit("::", 1)[-1]))
+        return (called is None or called["grade"] is None or self.stub(target)) and bool(NO_WAY_BACK.fullmatch(name or ""))
 
     def is_all(self, entry: dict, start: int, length: int) -> bool:
         """Whether the function itself has all the code that the table gives it, and no other."""
