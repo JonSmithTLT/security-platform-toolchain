@@ -132,6 +132,14 @@ def test_a_saved_pack_that_is_away_for_one_visit_is_not_forgotten(machine, pack,
     assert "pack load qa-native" in calls(machine)
 
 
+def test_the_typed_question_and_the_review_set_things_apart(machine, answers, capfd):
+    answers += ["1, 3", "q"]
+    first_run.main([])
+    shown = capfd.readouterr().out
+    assert "Choose numbers or all (for example 1 2): " in shown
+    assert "  Jobs      - Build and test C or C++\n            - Fuzz a network protocol\n" in shown
+
+
 def test_a_mistyped_folder_is_asked_for_again(machine, answers, tmp_path, capfd):
     (tmp_path / "home/code/app/.git").mkdir(parents=True)
     answers += [str(tmp_path / "gone"), str(tmp_path / "home/code/app"), ""]

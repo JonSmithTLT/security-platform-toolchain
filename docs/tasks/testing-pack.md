@@ -42,7 +42,8 @@ load their images from it. If the archive of an image was left behind, the setup
 names that file and changes nothing.
 
 Pick jobs with the arrow keys and Space, or with their numbers, then press
-Enter. `q` stops at any question. `NO_COLOR=1` in front of the command turns the
+Enter. On a job that you moved to and did not pick, Enter picks it first. `q`
+stops at any question. `NO_COLOR=1` in front of the command turns the
 colors off, and output to a file is plain text. Without questions, name the jobs:
 `bash spt-pack.sh init --for build fuzz`. They are `build`, `fuzz`, `protocol`,
 `ghidra`, `search`, `scan`, `web` or `all`. For `search`, add `--projects` with the

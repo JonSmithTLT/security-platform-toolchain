@@ -35,7 +35,7 @@ SHADES = (43, 43, 37, 37, 31, 31)
 UNICODE = {"good": "✓", "warn": "!", "bad": "✗", "dim": "•", "on": "●", "off": "○", "point": "›", "line": "─",
            "box": "╭╮╰╯│", "spin": "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏", "more": "…", "keys": "↑↓", "dot": "·", "next": "·", "branch": "├", "last": "└"}
 ASCII = {"good": "+", "warn": "!", "bad": "x", "dim": "-", "on": "*", "off": ".", "point": ">", "line": "-",
-         "box": "++++|", "spin": "|/-\\", "more": "~", "keys": "Up/Down", "dot": "|", "next": ".", "branch": "|", "last": "`"}
+         "box": "++++|", "spin": "|/-\\", "more": "~", "keys": "Arrows", "dot": "|", "next": ".", "branch": "|", "last": "`"}
 WIDEST = 100
 
 
@@ -146,19 +146,40 @@ def heading(text, step=0, steps=0, stream=None):
 
 
 def box(rows, stream=None):
-    """Labels and their values in a frame. Long values continue on the next line."""
+    """Labels and their values in a frame. A list as a value gets a bullet for each entry, and a row without a label belongs
+    to the one above it. An empty line sets the labels apart."""
     corner, label_room = sign("box", stream), max(len(label) for label, _ in rows) + 2
     room = width(stream) - 6 - label_room
-    if room < 24:
-        for label, value in rows:
-            print(f"  {paint(f'{label:<{label_room}}', 'accent', stream=stream)}{value}", file=stream)
+    # In a narrow window the label is on a line of its own, and there is no frame.
+    framed = room >= 24
+    room = room if framed else max(width(stream) - 4, 10)
+    bullet = f"{sign('dim', stream)} "
+
+    def lines(value):
+        # What continues is further in than what starts, so that the two do not look alike. But a path that just fits
+        # stays whole.
+        for text in [value] if isinstance(value, str) else [bullet + entry for entry in value]:
+            longest = max(map(len, text.split()), default=0)
+            yield from textwrap.wrap(text, room, subsequent_indent="" if room - 2 < longest <= room else "  ",
+                                     break_on_hyphens=False) or [""]
+
+    parts = [(label, [*lines(value)]) for label, value in rows]
+    if not framed:
+        for number, (label, shown) in enumerate(parts):
+            if number and label:
+                print(file=stream)
+            if label:
+                print(f"  {paint(label, 'accent', stream=stream)}", file=stream)
+            print("\n".join(f"    {line}" for line in shown), flush=True, file=stream)
         return
     line, side = sign("line", stream) * (width(stream) - 4), paint(corner[4], "dim", stream=stream)
     print("  " + paint(corner[0] + line + corner[1], "dim", stream=stream), file=stream)
-    for label, value in rows:
-        for number, part in enumerate(textwrap.wrap(value, room, break_on_hyphens=False) or [""]):
-            name = f"{'' if number else label:<{label_room}}"
-            print(f"  {side} {paint(name, 'accent', stream=stream)}{part:<{room}} {side}", file=stream)
+    for number, (label, shown) in enumerate(parts):
+        if number and label:
+            print(f"  {side} {'':<{label_room + room}} {side}", file=stream)
+        for place, text in enumerate(shown):
+            name = f"{'' if place else label:<{label_room}}"
+            print(f"  {side} {paint(name, 'accent', stream=stream)}{text:<{room}} {side}", file=stream)
     print("  " + paint(corner[2] + line + corner[3], "dim", stream=stream), flush=True, file=stream)
 
 
@@ -226,8 +247,10 @@ def can_pick(count):
 def pick(items, enter):
     """Pick from (title, note, detail) with the arrow keys or numbers. `enter` says what Enter does with none picked.
 
-    Return the picked places, or None to stop.
+    Many people expect Enter to pick the line that they moved to, so it does that first. After a pick it goes on, also when
+    the pointer is still on a line that somebody unpicked. Return the picked places, or None to stop.
     """
+    moved = False
     here, picked, drawn, notice, unknown = 0, set(), 0, "", ""
     # While numbers are typed, as in "1, 4": "number" right after one, "gap" after what separates it from the next.
     typing = ""
@@ -243,10 +266,20 @@ def pick(items, enter):
                          f"{paint(sign('on' if on else 'off'), 'accent' if on else 'dim')} {number + 1} "
                          + paint(f"{cut(title, title_room):<{title_room}}", *(["bold"] if mark or on else []))
                          + "  " + paint(note, "good" if note == "ready" else "dim"))
-        help_line = f" {sign('dot')} ".join((f"{sign('keys')} move", "Space pick", "a all", f"Enter {'continue' if picked else enter}",
-                                             "q stop"))
+        if unknown:
+            does = "check first"
+        elif moved and here not in picked:
+            does = "pick this"
+        else:
+            does = "continue" if picked else "needs a pick" if enter == "continue" else enter
+        hints = [(f"{sign('keys')} move", []), ("Space pick", ["accent", "bold"]), ("a all", []), (f"Enter {does}", ["bold"]),
+                 ("q stop", [])]
+        between = f" {sign('dot')} "
+        help_line = between.join(hint for hint, _ in hints)
+        help_line = (between.join(paint(hint, *roles) if roles else hint for hint, roles in hints)
+                     if cells(help_line) <= room - 2 else cut(help_line, room - 2))
         lines += ["", "  " + paint(cut(items[here][2], room - 2), "dim"),
-                  "  " + (paint(cut(notice, room - 2), "warn") if notice else cut(help_line, room - 2))]
+                  "  " + (paint(cut(notice, room - 2), "warn") if notice else help_line)]
         back = f"\x1b[{drawn}A\r\x1b[J" if drawn else ""
         print(back + "\n".join(lines), flush=True)
         drawn = len(lines)
@@ -260,6 +293,8 @@ def pick(items, enter):
             if pressed == "enter":
                 if unknown:
                     notice = f"Not understood: {unknown}  Check the list, then press Enter again."
+                elif moved and here not in picked:
+                    picked, moved = picked | {here}, False
                 elif picked or enter != "continue":
                     return sorted(picked)
                 else:
@@ -267,19 +302,19 @@ def pick(items, enter):
                 typing = unknown = ""
             elif pressed in ("up", "down", "k", "j"):
                 here = (here + (1 if pressed in ("down", "j") else -1)) % len(items)
-                typing = ""
+                typing, moved = "", True
             elif pressed == "a":
                 picked = set() if len(picked) == len(items) and not typing else set(range(len(items)))
-                typing = typing and "gap"
+                typing, moved = typing and "gap", False
             elif pressed.isdecimal() and 1 <= int(pressed) <= len(items):
                 here = int(pressed) - 1
                 # A number alone picks or unpicks. One in a row of numbers never unpicks.
                 picked = picked | {here} if typing == "gap" else picked ^ {here}
-                typing = "number"
+                typing, moved = "number", False
             elif typing and pressed in (" ", ",", ";", "\t"):
                 typing = "gap"
             elif pressed == " ":
-                picked ^= {here}
+                picked, moved = picked ^ {here}, False
             elif pressed in ("\x7f", "\b"):
                 # Backspace takes back the number that was just typed.
                 picked -= {here} if typing else set()
