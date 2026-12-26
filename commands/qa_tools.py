@@ -43,7 +43,7 @@ AFL_LOG_THINNED = b"[SPT: AFL++ repeats its status line several times a second. 
 # A status line, such as "[*] Fuzzing test case #7 (9 total, ..., run_time=0:01:02:03, ...", with the time without its
 # seconds; or the line that SPT writes when a process starts again.
 AFL_STATUS_RE = re.compile(
-    rb"^(?:\x1b\[[\d;]*m)*\[\*\] (?:\x1b\[[\d;]*m)*Fuzzing test case #[^\n]*\brun_time=(\d+:\d+:\d+):\d+[^\n]*\n"
+    rb"^(?:\x1b\[[\d;]*m){0,4}\[\*\] (?:\x1b\[[\d;]*m){0,4}Fuzzing test case #[^\n]*\brun_time=(\d+:\d+:\d+):\d+[^\n]*\n"
     rb"|^SPT: this process ended, and starts again\n", re.MULTILINE)
 SCHEMA_VERSION = "1.0.0"
 

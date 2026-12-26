@@ -442,8 +442,9 @@ def run(
                 next_trim = now + 1
                 found = found or enough()
                 for worker in workers:
-                    # A log with little to leave out is read again only after it has doubled.
-                    if thin_log is not None and _log_size(worker) >= worker.log_size + max(worker.log_size, THIN_LOG_BYTES):
+                    # A log with little to leave out is read again only after it has doubled, but always before it is cut.
+                    if thin_log is not None and _log_size(worker) >= min(
+                            log_bytes, worker.log_size + max(worker.log_size, THIN_LOG_BYTES)):
                         thin_log(worker.log)
                         worker.log_size = _log_size(worker)
                     qa_tools.trim_log(worker.log, log_bytes)
