@@ -433,7 +433,8 @@ def test_an_address_kept_in_a_table_is_a_gap_and_a_symbolic_link_elsewhere_is_no
     # A link whose file was read hides nothing. One that leads out of the project can.
     (where[0] / "here").symlink_to(".")
     for name, target, status, complete in (("o.c", "a.c", "empty", True), ("o.c", "here/a.c", "empty", True), ("o.c", "../../out/o.c", "unknown", False),
-                                           ("notes.txt", "../notes.txt", "empty", True), ("lib", "../../out", "unknown", False)):
+                                           ("notes.txt", "../notes.txt", "empty", True), ("text", "gone", "empty", True),
+                                           ("lib-1.1", "../../out", "unknown", False)):
         for old in ("o.c", "notes.txt"):
             (where[0] / old).unlink(missing_ok=True)
         (where[0] / name).symlink_to(target)
@@ -442,6 +443,11 @@ def test_an_address_kept_in_a_table_is_a_gap_and_a_symbolic_link_elsewhere_is_no
         where = where[0], sample.git(where[0], "rev-parse", "HEAD")
         assert trace(where, name="g.idle")["status"] == status
         assert trace(where, function="zero")["result"]["paths"][0]["complete"] is complete
+    # Nor does a folder that nobody could look at count as harmless.
+    blob = sample.git(where[0], "rev-parse", "HEAD:lib-1.1")
+    (where[0] / ".git/objects" / blob[:2] / blob[2:]).unlink()
+    source_trace._projects.clear()
+    assert trace(where, name="g.idle")["status"] == "unknown"
 
 
 def test_a_failed_read_is_an_error_and_does_not_stick(port, monkeypatch):

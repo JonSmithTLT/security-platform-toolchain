@@ -612,10 +612,14 @@ def lost(links, listed, large, modules, scope, deadline, wanted=None):
 
     The file behind any other link counts by its own name. `links` and `large` are from listing(), and `modules` are the
     submodules in its coverage. `scope` is the path that was listed, or None for all. If only the files that are `wanted`
-    were listed, a link with another name counts only if it leads out of the project and can be a folder.
+    were listed, a link with another name counts only if it can be a folder, and leads out of the project or could not be
+    followed. A name with a suffix, such as notes.txt, is no folder. lib-1.1 and conf.d can be one.
     """
     # Links are small, and must not take the time of the work itself.
     deadline = min(deadline, time.monotonic() + LINK_SECONDS)
+    if wanted is not None:
+        # They matter most if the time runs out.
+        links = sorted(links, key=lambda link: not wanted(link[1]))
     names = {link[1] for link in links if len(link[1]) <= MAX_PATH}
     targets = _targets([link for link in links if link[1] in names and link[3] is not None and link[3] <= LINK_LENGTH], deadline)
     # Sorted, so that a folder is found by the first name below it. A list of all folders could be far larger.
@@ -630,7 +634,7 @@ def lost(links, listed, large, modules, scope, deadline, wanted=None):
         return False
 
     def follow(name):
-        """Follow one link part by part. Return whether its end was listed, and whether it leads out of the project."""
+        """Follow one link part by part. Return whether its end was listed, and whether that can hide a folder."""
         *place, last = name.split(b"/")
         left, hops = [last], 0
         while left:
@@ -643,9 +647,7 @@ def lost(links, listed, large, modules, scope, deadline, wanted=None):
                 path = b"/".join([*place, part])
                 if path in names:
                     target, hops = targets.get(path), hops + 1
-                    if not target or hops > LINK_HOPS:
-                        return False, False
-                    if target.startswith(b"/"):
+                    if not target or hops > LINK_HOPS or target.startswith(b"/"):
                         return False, True
                     left += reversed(target.split(b"/"))
                 elif known(path):
@@ -656,6 +658,6 @@ def lost(links, listed, large, modules, scope, deadline, wanted=None):
 
     count = 0
     for _, name, _, _ in links:
-        fine, out = follow(name) if name in names and time.monotonic() < deadline else (False, False)
-        count += not fine and (wanted is None or wanted(name) or out and b"." not in name.rpartition(b"/")[2])
+        fine, hides = follow(name) if name in names and time.monotonic() < deadline else (False, True)
+        count += not fine and (wanted is None or wanted(name) or hides and not re.search(rb"[^/]\.(?!d$)[A-Za-z]\w*$", name))
     return count
