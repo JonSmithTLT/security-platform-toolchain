@@ -586,6 +586,9 @@ def huge_request(chain: Chain, native: str, image: str, project: Path, stage: Pa
                 item["raw"]["requested_bytes"] == 3 << 29 and "saved it as a hang" in item["message"]
                 and item["location"]["file"].endswith("huge.c") for item in findings)
             and all(item["run_again"] == "crash" and item["engine_report"]["build"] == "plain" for item in listed), f"the finding of a huge memory request: {findings} {listed}")
+    asked = read_json(fz / "heartbeat.json")["huge_requests"]
+    require([(item["requested_bytes"], item["place"].split(":")[0], item["saved_as"]) for item in asked] == [(3 << 29, "huge.c", "hang")],
+            f"the huge memory request in heartbeat.json: {asked}")
     crashes = [item.read_bytes()[:1] for item in (results / "evidence/crashes").iterdir()]
     require(camp["hang_count"] == 0 and crashes and set(crashes) == {b"H"} and len(crashes) == camp["crash_count"],
             f"a huge memory request is listed as a hang: {crashes} {sorted(item.name for item in were_hangs)}; " + qa._campaign_facts(fz, camp))

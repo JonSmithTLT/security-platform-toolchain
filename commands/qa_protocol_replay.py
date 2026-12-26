@@ -685,6 +685,9 @@ class Replay:
                 said["reason"] = f"the target had closed the connection before {unsent} of the messages were sent, so a part of the cause can be missing"
             elif not plan.whole or plan.sequence != "complete" or plan.gaps:
                 said["reason"] = "not all that led to the case is in the records, so a part of the cause can be missing"
+        for words in dict.fromkeys(words for item in done for words in item["went_wrong"]):
+            times = sum(words in item["went_wrong"] for item in done)
+            said["reason"] = "; ".join(filter(None, (said["reason"], f"in {times} of {len(done)} attempts {words}")))
         return said
 
     def _same_log_options(self, plan: Plan) -> None:
@@ -814,7 +817,7 @@ class Replay:
             with (self._raw / "answers.jsonl").open("a", encoding="ascii") as lines:
                 lines.write(json.dumps({"start": seen["start"], "campaign": [before.facts() for before, _ in player.sides],
                                         "replay": [now.facts() for _, now in player.sides]}) + "\n")
-        return {"scope": scope, "outcome": self._outcome(plan, scope, player, seen, silent, state), "messages_sent": player.sent, "messages_not_sent": player.unsent,
+        return {"scope": scope, "went_wrong": self._went_wrong(plan, player, seen, state), "outcome": self._outcome(plan, scope, player, seen, silent, state), "messages_sent": player.sent, "messages_not_sent": player.unsent,
                 "answers": player.compared(), "seconds": seconds, **seen}
 
     def _prepared(self, plan: Plan) -> state_of.Answer:
@@ -911,6 +914,24 @@ class Replay:
             finally:
                 probe.close()
         return False
+
+    def _went_wrong(self, plan: Plan, player: Player, seen: dict[str, Any], state: str) -> list[str]:
+        """What the target did besides the finding, in words. Messages that were not sent are counted elsewhere."""
+        early = "" if player.cause_sent else ", before the failing case was sent"
+        said = []
+        if seen["ended"] and (early or seen["ended"] != plan.rule):
+            said.append(findings_of.end_words(seen["ended"]) + early)
+        if player.unreachable and plan.rule != findings_of.UNREACHABLE_RULE:
+            said.append("the target accepted no connection" + early)
+        if state and plan.state is not None and state + plan.state.name != plan.rule:
+            said.append("the target accepted no connection for the state check" if state == "unreachable" else findings_of.end_words(state + plan.state.name))
+        if plan.is_check and player.compared() == "different":
+            said.append("the target gave another answer than in the campaign")
+        if self._jumps and not plan.by_memory:
+            most = max(self._jumps, key=lambda jump: max(jump.used, jump.reserved))
+            taken = most.used * memory_of.USED_SHARE >= self._limit
+            said.append(f"the target {'took' if taken else 'asked for'} {(most.used if taken else most.reserved) >> 10} MiB more memory at once")
+        return said
 
     def _outcome(self, plan: Plan, scope: str, player: Player, seen: dict[str, Any], silent: bool, state: str) -> str:
         """Whether the finding came back. changed: something else went wrong, or a check's case had another answer."""

@@ -24,7 +24,7 @@ import sys
 import tempfile
 import threading
 import time
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -663,6 +663,32 @@ def changing_text(fields: Sequence[str]) -> str:
     return (name if len(name) <= 40 else f"...{name[-37:]}") + (f" and {len(fields) - 1} more" if len(fields) > 1 else "")
 
 
+MAX_HUGE_REQUESTS = 10  # in a heartbeat
+
+
+def huge_request_fields(found: Iterable[tuple[dict[str, Any], str]]) -> dict[str, Any]:
+    """The different huge memory requests of a campaign so far, for a heartbeat. found has the report of each crash whose
+    cause is known, and what the engine saved it as."""
+    import crash_report
+
+    different: dict[Any, dict[str, Any]] = {}
+    for number, (report, saved_as) in enumerate(found):
+        if (asked := crash_report.huge_request(report)) is not None:
+            different.setdefault(report["crash_key"]["value"] or number, {**asked, "saved_as": saved_as})
+    return {"huge_request_count": len(different), "huge_requests": list(different.values())[-MAX_HUGE_REQUESTS:]}
+
+
+def huge_request_text(asked: dict[str, Any]) -> str:
+    """One entry of huge_requests in words."""
+    import crash_report
+
+    size = asked.get("requested_bytes")
+    text = "An input is slow because of memory: it asks for " if asked.get("saved_as") == "hang" else "An input asks for "
+    text += f"{crash_report.size_text(size)} at once" if size else "more memory at once than it can get"
+    text += f" in {' < '.join(asked['functions'])}" if asked.get("functions") else ""
+    return shown_text(text + (f" at {asked['place']}" if asked.get("place") else ""))
+
+
 class Progress:
     """Tells the person who waits for a long job that it runs, on stderr: what starts, then a line now and then.
 
@@ -689,6 +715,7 @@ class Progress:
         self.next = 4.5
         self.last = 0.0
         self.rows = 0
+        self.huge: set[str] = set()  # the huge memory requests that it told
 
     def about(self, title: str, engine: str, *, protocol: bool = False) -> None:
         """What is fuzzed, and with what. The table does not say it again."""
@@ -749,6 +776,10 @@ class Progress:
     def show(self, fields: dict[str, Any]) -> None:
         """The fields of a heartbeat as such a line."""
         elapsed = float(fields.get("elapsed_seconds") or 0)
+        for asked in fields.get("huge_requests", ()):
+            if (text := huge_request_text(asked)) not in self.huge:
+                self.huge.add(text)
+                say(f"  {self._time(elapsed)}  {text}")
         if fields.get("state") == "checking_seeds":
             self.line(elapsed, "checking the inputs of the earlier campaign")
         elif fields.get("state") != "running" or not elapsed or fields.get("saving"):
@@ -1385,8 +1416,8 @@ def _hang_place(log: Path) -> dict[str, Any]:
     return {name: found[name] for name in ("location", "logical_locations") if name in found}
 
 
-def _crash_before_limit(log: Path, size: int) -> int | None:
-    """The line of the last report that a program which ran out of time had written by then, if it had crashed. Else None.
+def _report_before_limit(log: Path, size: int, program: dict[str, str]) -> dict[str, Any]:
+    """What a program that ran out of time had reported by then.
 
     size is how much of its log was there. What follows can be the answer to SIGABRT, which is no crash of its own and
     can make an earlier report look like the end of the program, so it is not read."""
@@ -1397,8 +1428,7 @@ def _crash_before_limit(log: Path, size: int) -> int | None:
         if size > len(text):
             stream.seek(max(len(text), size - crash_report.TAIL_BYTES))
             text += stream.read(size - stream.tell())
-    events = crash_report.parse_log(text.replace(b"\x00", b"?"))["events"]
-    return max(event["line"] for event in events) if any(event["fatal"] for event in events) else None
+    return crash_report.parse_log(text.replace(b"\x00", b"?"), binary=program)
 
 
 def _stack_text(finding: dict[str, Any]) -> tuple[str, str]:
@@ -2279,6 +2309,7 @@ def run_fuzz_native(
         engine_seconds = 0.0
         details: dict[str, int | float] = {}  # what the engine says of its work, beyond the counts
         distinct: fuzz_cores.Distinct | None = None
+        crashes_found: fuzz_cores.Crashes | None = None
         hang_reports: dict[str, dict[str, Any]] = {}
         crash_reports: list[tuple[dict[str, Any], int | None]] = []  # those of the other processes that crashed
         speaker_position: int | None = None  # which saved input the engine's report is about
@@ -2327,6 +2358,12 @@ def run_fuzz_native(
 
         def worker_log(number: int) -> Path:
             return engine_log if number == 0 else raw_dir / f"{spec.name}-{fuzz_cores.name_of(number)}.log"
+
+        def huge_known() -> dict[str, Any]:
+            """AFL++ does not say why an input crashes, so only its hangs that were run again have a report."""
+            if crashes_found is not None:
+                return huge_request_fields((item["report"], item["kind"]) for item in crashes_found.found)
+            return huge_request_fields((report, "hang") for report in list(distinct.reports.values())) if distinct is not None else {}
 
         def core_fields() -> dict[str, Any]:
             return {"cores": cores_plan.cores, **meter.read(workers), "workers": fuzz_cores.worker_fields(workers)}
@@ -2521,7 +2558,7 @@ def run_fuzz_native(
 
             def _lf_hb(elapsed: float) -> None:
                 cur_execs, found = _lf_numbers()
-                emit_hb("running", elapsed, execs=cur_execs, crashes=crashes_found.count("crash"), hangs=crashes_found.count("hang"), **found, **core_fields())
+                emit_hb("running", elapsed, execs=cur_execs, crashes=crashes_found.count("crash"), hangs=crashes_found.count("hang"), **found, **huge_known(), **core_fields())
 
             print(f"--- run libFuzzer ({target_label}, resumed={resumed}) ---", file=log_stream, flush=True)
             engine_started = time.monotonic()
@@ -2743,7 +2780,7 @@ def run_fuzz_native(
             def _afl_hb(elapsed: float) -> None:
                 counts, found = numbers.read()
                 emit_hb("running", elapsed, execs=counts["exec_count"], crashes=counts["crash_count"],
-                        hangs=counts["hang_count"], **found, **core_fields())
+                        hangs=counts["hang_count"], **found, **huge_known(), **core_fields())
 
             print(f"--- run AFL++ ({target_label}, resumed={resumed}) ---", file=log_stream, flush=True)
             engine_started = time.monotonic()
@@ -2964,7 +3001,7 @@ def run_fuzz_native(
         findings.extend(_fuzz_findings(spec.name, crashes, engine_report, speaker_position, crash_reports, hang_reports))
     emit_hb(
         stop_reason, duration, execs=exec_count, crashes=crash_count, hangs=hang_count,
-        engine_seconds=engine_seconds, ended_early=ended_early, **details,
+        engine_seconds=engine_seconds, ended_early=ended_early, **details, **huge_known(),
         cores=cores_plan.cores, workers=fuzz_cores.worker_fields(workers),
     )
     earlier_execs = int(prev_state.get("total_exec_count", 0))
@@ -3864,8 +3901,8 @@ def replay_cases(
             combined = stdout_text + "\n" + stderr_text
 
             # Whether it had crashed before its time was up, and only did not end after that.
-            last_line = _crash_before_limit(err_log, sizes[0]) if timed_out and not use_valgrind else None
-            unended = last_line is not None
+            before = _report_before_limit(err_log, sizes[0], program) if timed_out and not use_valgrind else {"events": []}
+            unended = any(event["fatal"] for event in before["events"])
             if unended:
                 case_status = "still_repro"
                 reason = "crash_marker"
@@ -3883,6 +3920,11 @@ def replay_cases(
                 reason = "clean_exit" if rc == 0 else f"nonzero_exit:{rc}"
 
             compared: dict[str, Any] = {}
+            if timed_out and not unended and before["events"]:
+                compared = {
+                    "reports": [crash_report.listed_report(event) for event in before["events"] if event["same_place_as"] is None],
+                    "reports_omitted": before["events_omitted"],
+                }
             if timed_out and not unended and findings is not None:
                 place = _hang_place(err_log) if says_where else {}
                 where, functions = _stack_text(place)
@@ -3892,13 +3934,20 @@ def replay_cases(
                     + (f"It was in {functions}{f' at {where}' if where else ''} then. " if functions else "")
                     + f"Its output is in raw/{out_log.name} and raw/{err_log.name}.",
                 ), **place, **({"evidence": {"file": f"raw/{err_log.name}"}} if place else {})})
+                # Errors that did not end it, such as those of UBSan. One can be the reason why it hangs.
+                whole = sizes[0] <= crash_report.HEAD_BYTES + crash_report.TAIL_BYTES  # else its lines have other numbers here
+                for finding in crash_report.log_findings(before, rel_name, log=f"raw/{err_log.name}" if whole else ""):
+                    finding["message"] += f" The run on the input {rel_name} did not finish in {timeout_seconds} seconds after that."
+                    findings.append(finding)
             if case_status == "still_repro":
                 shutil.copyfile(case, evidence_dir / f"{idx:04d}-{safe_filename(case.name)}")
                 crash, explained, frames = _replayed_crash(
                     target_path, case, sig, program, out_log, err_log, timeout=timeout_seconds, target_args=target_args,
                     library_dir=library_dir, max_allocation_mb=max_allocation_mb, cancel_event=cancel_event,
                 )
-                if last_line is not None:  # of a very long log, the lines have other numbers here
+                if unended:
+                    last_line = max(event["line"] for event in before["events"])
+                    # Of a very long log, the lines have other numbers here.
                     crash["events"] = [
                         event for event in crash["events"] if event["line"] <= last_line or event["index"] == crash["main_event"]
                         or crash["limitation"] and event["crash_type"] != "ABRT" and event["kind"] != "deadly-signal"

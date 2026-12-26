@@ -1609,6 +1609,19 @@ def _place(report: dict[str, Any], event: dict[str, Any]) -> dict[str, Any]:
     return location
 
 
+def huge_request(report: dict[str, Any]) -> dict[str, Any] | None:
+    """The huge memory request that ended the program: how much, and where. None if the report is about something else."""
+    event = next((event for event in report["events"] if event["index"] == report["main_event"]), None)
+    if event is None or event["kind"] != HUGE_ALLOCATION:
+        return None
+    place = _place(report, event)
+    return {
+        "requested_bytes": event["requested_bytes"],
+        "place": _plain(f"{place['file'].rsplit('/', 1)[-1]}:{place.get('line_start', '?')}", 200) if place else "",
+        "functions": [_plain(name, 200) for stack in event["crash_key"]["stacks"][:1] for name in stack],
+    }
+
+
 def log_findings(report: dict[str, Any], source: str, *, log: str = "", saved_input: str = "") -> list[dict[str, Any]]:
     """A finding for each report of a log. A UBSan report about the line of the fatal one is part of that crash.
 

@@ -775,6 +775,12 @@ def test_a_replay_brings_the_jump_back_and_names_its_case(world, replayed):  # n
     assert "the memory grew after case 3" in text["message"] and text["confidence"] == "high" and text["cwe"] == ["CWE-789"]
 
 
+def test_a_replay_of_another_finding_says_that_the_memory_grew(world, replayed):  # noqa: F811
+    world.job.part((b"PING\n", b"OK\r\n"), (b"HUGE\n", None)).finding("target-died-sigabrt", 2)
+    (said,) = replayed(lambda server, line: 3000 if line == "HUGE" else 0, attempts=1)
+    assert (said["verdict"], said["reason"]) == ("not_reproduced", "in 2 of 2 attempts the target asked for 3000 MiB more memory at once")
+
+
 def test_a_jump_that_needs_an_earlier_message_needs_the_sequence(world, replayed):  # noqa: F811
     world.job.part((b"ARM\n", b"OK\r\n"), (b"FIRE\n", b"OK\r\n"))
     _found(world, 2)

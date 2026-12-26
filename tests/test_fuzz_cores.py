@@ -564,6 +564,11 @@ def test_a_hang_that_crashes_the_target_itself_is_a_crash(campaign, tmp_path, mo
         assert "AFL++ saved it as a hang, because it took longer than the time limit (process core-02)." in item["message"]
         assert item["message"].endswith("the target itself crashed.") and "SPT: huge" in (out / item["evidence"]["file"]).read_text()
     assert len(list((out / "raw").glob("hang-that-crashes-*"))) == 2  # none of the repeat
+    # Whoever watches the job knows it while it runs.
+    beats = [json.loads(line) for line in (out / "heartbeats.jsonl").read_text().splitlines()]
+    running = [beat for beat in beats if beat["state"] == "running" and beat.get("huge_request_count") == 2]
+    places = [(item["place"], item["requested_bytes"], item["functions"], item["saved_as"]) for item in beats[-1]["huge_requests"]]
+    assert running and places == [("a.c:5", 1600000000, ["read_size"], "hang"), ("a.c:9", 1700000000, ["read_more"], "hang")]
     summary = (out / "report/fuzz-summary.md").read_text()
     assert "- 3 of the crashes: AFL++ saved a hang in its build, but the target itself crashes\n" in summary and "| Huge memory request, 1." in summary
     # The count was right while it ran, too.

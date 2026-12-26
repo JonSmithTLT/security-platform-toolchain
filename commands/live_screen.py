@@ -99,7 +99,11 @@ def checked(fields: dict[str, Any]) -> dict[str, Any]:
         elif name == "problems" and isinstance(value, list):
             kept[name] = [{**{key: plain(problem.get(key) or "") for key in ("check", "message", "field")}, "known": problem.get("known") is True}
                           for problem in value[:MAX_FIELDS] if isinstance(problem, dict)]
-        elif name in ("state", "target_state", "resumed", "saving", "changing", "workers", "problems"):
+        elif name == "huge_requests" and isinstance(value, list):
+            kept[name] = [{**checked({"requested_bytes": asked.get("requested_bytes")}), "saved_as": plain(asked.get("saved_as") or ""), "place": plain(asked.get("place") or ""),
+                           "functions": [plain(function) for function in asked["functions"][:4]] if isinstance(asked.get("functions"), list) else []}
+                          for asked in value[:MAX_FIELDS] if isinstance(asked, dict)]
+        elif name in ("state", "target_state", "resumed", "saving", "changing", "workers", "problems", "huge_requests"):
             continue
         elif isinstance(value, (int, float)) and not isinstance(value, bool) and 0 <= value < 1e15:  # so no NaN
             kept[name] = value
@@ -246,6 +250,7 @@ class Dashboard:
         self.events: list[tuple[float, str, str]] = []  # when, a role, and a text
         self.seen: dict[str, float] = {}
         self.problems: set[tuple[str, ...]] = set()  # the different ones of a protocol, by their places
+        self.huge: set[str] = set()  # the huge memory requests that it told
         self.found_at: float | None = None  # when the last find came
         self.new_at: float | None = None  # when the last one came that is not known to be an old problem
         self.worked_at = self.at  # when the last run or test case came
@@ -275,6 +280,10 @@ class Dashboard:
                     self.tell(f"{new:,} new {one if new == 1 else many}" + (f" ({count:,} in total)" if count > new else ""), role)
                     if name == self.find:
                         self.found_at = self.new_at = now
+            for asked in fields.get("huge_requests", ()):
+                if (text := qa_tools.huge_request_text(asked)) not in self.huge:
+                    self.huge.add(text)
+                    self.tell(text, "bad")
         for name, history in (("cases_per_second" if self.protocol else "execs_per_second", self.speeds),
                               (self.find if self.protocol else "edges_found", self.growth)):
             if name in fields:
@@ -440,6 +449,10 @@ class Dashboard:
                   ("Hangs", self.count("hang_count"), "warn" if self.fields.get("hang_count") else ""),
                   ("Edges reached", self.count("edges_found"), "")]
         machine = []
+        huge = []
+        if self.fields.get("huge_request_count"):
+            most = max((asked.get("requested_bytes", 0) for asked in self.fields.get("huge_requests", ())), default=0)
+            huge = [("Huge requests", self.count("huge_request_count") + (f", up to {gib(most)} at once" if most else ""), "bad")]
         if "cpu_percent" in self.fields:
             # The field itself is a share of all cores that the job may use, also of those that it leaves free.
             workers = self.fields.get("workers", ())
@@ -449,7 +462,7 @@ class Dashboard:
         if "memory_bytes" in self.fields:
             limit = f" of {gib(self.fields['memory_limit_bytes'])}" if self.fields.get("memory_limit_bytes") else ""
             machine.append(("Memory", f"{gib(self.fields['memory_bytes'])}{limit}", ""))
-        return [*([] if with_tiles else counts), ("Runs", ("at least " if self.rarely and self.counted() else "") + self.count("exec_count"), ""), ("Runs per second", self.speed(), ""),
+        return [*([] if with_tiles else counts), *huge, ("Runs", ("at least " if self.rarely and self.counted() else "") + self.count("exec_count"), ""), ("Runs per second", self.speed(), ""),
                 ("Last crash", last, ""), ("Last new input", f"{clock(quiet)} ago" if quiet is not None else "-", ""),
                 ("Inputs kept", self.count("corpus_count") + waiting, ""), *machine]
 

@@ -207,6 +207,25 @@ def test_new_finds_are_told_once_and_those_of_an_earlier_job_are_not_new(clock):
     assert first.status()[1] == "NEW CRASH" and first.events[0][2] == "2 new crashes"
 
 
+def test_a_huge_memory_request_is_told_once_with_its_size_and_place(clock, capsys):
+    asked = [{"requested_bytes": 3 << 29, "place": "huge.c:8", "functions": ["ask", "main"], "saved_as": "hang"},
+             {"requested_bytes": None, "place": "", "functions": [], "saved_as": "crash"}]
+    beats = [{**AFL, "huge_request_count": 0, "huge_requests": []}, {**AFL, "crash_count": 1, "huge_request_count": 1, "huge_requests": asked[:1]},
+             {**AFL, "crash_count": 2, "huge_request_count": 2, "huge_requests": asked}]
+    told = ["An input is slow because of memory: it asks for 1.5 GiB at once in ask < main at huge.c:8", "An input asks for more memory at once than it can get"]
+    assert "Huge requests" not in text(board(beats[0]))
+    made = board(*beats, beats[-1], clock=clock)
+    assert [event[2] for event in made.events if "asks for" in event[2]] == told
+    assert re.search(r"Huge requests +2, up to 1\.5 GiB at once ", text(made))
+    table = qa_tools.Progress()
+    for beat in (*beats, beats[-1]):
+        table.show(beat)
+    lines = capsys.readouterr().err.splitlines()
+    assert [line.split("  ")[-1] for line in lines if "asks for" in line] == told
+    bad = board({**AFL, "huge_request_count": 1, "huge_requests": [5, {"requested_bytes": "x", "place": 3, "functions": [None, "a\x1b[2J"]}]})
+    assert "\x1b" not in text(bad) and "asks for more memory" in text(bad)
+
+
 def test_a_failure_of_a_known_problem_is_not_new(clock):
     died = {"check": "died: SIGABRT", "message": "publish", "field": "publish.topic", "times": 1}
     reply = {"check": "no reply", "message": "", "field": "", "times": 1}

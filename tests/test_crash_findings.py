@@ -409,7 +409,11 @@ while :; do sleep 0.1; done
     _code, out, result = job("ends", "replay", "--target", "app", "--cases", "cases", "--timeout", "1")
     said = {(f["rule_id"], f.get("location", {}).get("line_start")): f["message"] for f in result["findings"]}
     # What the output of a run repeats, and the answer to the signal at the time limit, are no crash.
-    assert set(said) == {("crash-abort", 5), ("crash-bad-access", 8), ("crash-integer-overflow", 3), ("crash-huge-allocation", 6), ("replay-timeout", 9), ("replay-timeout", None)}
+    assert set(said) == {("crash-abort", 5), ("crash-bad-access", 8), ("crash-integer-overflow", 3), ("crash-integer-overflow", 4), ("crash-huge-allocation", 6), ("replay-timeout", 9), ("replay-timeout", None)}
+    assert said["crash-integer-overflow", 4].endswith("The run on the input loops did not finish in 1 seconds after that.")
+    replay = _check("replay-result.schema.json", _normalized(out, "replay-result.json"))
+    row = next(row for row in replay["results"] if row["input"] == "loops")
+    assert (row["status"], row["crash_key"], [report["kind"] for report in row["reports"]]) == ("environment_error", None, ["integer-overflow"])
     assert result["summary"]["high"] == 3  # an error that the program survived does not become the reason of its end
     assert [place for place, text in said.items() if "The program did not end within 1 seconds" in text] == [
         ("crash-abort", 5), ("crash-bad-access", 8), ("crash-huge-allocation", 6)]
