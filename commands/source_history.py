@@ -185,21 +185,22 @@ class _History:
         try:
             check(self.for_moves > 0 or not about["parents"], "SEARCH_TIMEOUT")
             # Without a limit Git compares every new file with every old one. With one it takes a moved file for a new one, and says nothing.
-            listing = self.run(*ask, moves, "--numstat", "-z", base, about["commit"], 
+            listing = self.run(*ask, moves, "--numstat", "-z", base, about["commit"],
                                deadline=min(self.deadline, began + self.for_moves) if about["parents"] else None)
         except SourceError as exc:
             if str(exc) == "SOURCE_READ_FAILED":
                 raise
-            # With -l1 only a file that moved without a change is known as moved.
-            moves, more = "-l1", {"moves_unknown": True}
+            # Git's usual limit. Above it, only a file that moved without a change is known as moved.
+            moves, more = "-l1000", {"moves_unknown": True}
             try:
                 listing = self.run(*ask, moves, "--numstat", "-z", base, about["commit"])
             except SourceError as again:
                 if str(again) != "SEARCH_LIMIT":
                     raise
                 return {"files": [], "hunks": [], "too_large": True}
-        # Twice, because the lines are asked for next, and then Git compares again.
-        self.for_moves -= 2 * (time.monotonic() - began)
+        finally:
+            # Twice, because the lines are asked for next, and then Git compares again.
+            self.for_moves -= 2 * (time.monotonic() - began)
         listing = listing.split("\0")
         files, rows = [], iter(listing[:-1])
         for row in rows:
@@ -378,18 +379,16 @@ class _History:
         """Commits with the same author, author's date and title, such as the same fix for an older release."""
         self.references()
         what = "%an%x00%aI%x00%s"
-        # As bytes, because an old project can have titles that are not UTF-8. A copy that Git made has them in UTF-8, so only a part in ASCII
-        # is sure to be in both.
+        # As bytes, because an old project can have titles that are not UTF-8. Git writes them in UTF-8 when it copies such a commit.
         mine, first = self.read("log", "-1", "--no-show-signature", f"--format={what}%x00%B", about["commit"]).read().rsplit(b"\0", 1)
         # The search compares line by line, and a title can go over several.
         first = first.lstrip().split(b"\n", 1)[0].strip()
-        same = max(re.findall(rb"[\x20-\x7e]+", first), key=len, default=b"")
-        # Without such a part, the title as it is, in UTF-8 and in Latin-1.
-        parts = [same[:200]] if same else sorted({first, _decoded(first).encode(), _decoded(first).encode("latin-1", "ignore")} - {b""})
+        plain = _decoded(first)
+        titles = {first, plain.encode(), *([plain.encode("latin-1")] if all(ord(letter) < 256 for letter in plain) else [])}
         mine = _decoded(mine)
         if not first:
             return {}
-        rows = self.read("rev-list", "--all", about["commit"], "--no-merges", "--fixed-strings", *(b"--grep=" + part for part in parts),
+        rows = self.read("rev-list", "--all", about["commit"], "--no-merges", "--fixed-strings", *(b"--grep=" + title[:200] for title in sorted(titles)),
                          f"--format=%P%x00%H%x00{what}").read().split(b"\n")
         found = [row.decode("ascii", "replace").split("\0", 2)[:2] for row in rows if row.count(b"\0") >= 2 and _decoded(row.split(b"\0", 2)[2]) == mine]
         found = [(parents.split(), commit) for parents, commit in found if commit != about["commit"]]
@@ -514,7 +513,12 @@ def _read(history, commit, result, at, change, text, path, line, limit, skip):
     try:
         if text is None:
             for about in result["changes"]:
-                about.update(history.copies(about))
+                try:
+                    about.update(history.copies(about))
+                except SourceError as exc:
+                    if str(exc) != "SEARCH_LIMIT":
+                        raise
+                    gaps.append({"why": "tags"})        # The tags of this commit can still be read.
         known = [one for about in result["changes"] for one in (about, *about.get("copies", ()))]
         for one, tags in zip(known, history.tags([one["commit"] for one in known])):
             one.update(tags)

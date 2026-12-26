@@ -611,3 +611,34 @@ def test_the_time_for_moves_is_for_all_commits_together(project, monkeypatch):
     monkeypatch.setattr(source_history, "SECONDS_FOR_MOVES", 0.5)
     reply = ask(project, commit=commits[-1], text="needle")
     assert len(reply["data"]["changes"]) == 3 and len(tried) == 1 and gaps(reply) == ["MOVES_NOT_KNOWN"]
+
+
+def test_a_search_for_copies_that_gives_too_much_does_not_cost_the_tags(project, monkeypatch):
+    title = "修复 错误"
+    fix = raw_commit(project, title.encode() + b"\n", project.git("rev-parse", f"{project.fix}^{{tree}}"), project.start)
+    project.git("checkout", "-q", "-b", "older", project.start)
+    project.git("cherry-pick", fix)
+    project.git("tag", "here")
+    read, searched = source_history._History.read, []
+
+    def small(self, *args, **more):
+        if args[:2] == ("rev-list", "--all"):
+            searched.extend(one for one in args if type(one) is bytes)
+            if len(searched) > 1:
+                raise source_git.SourceError("SEARCH_LIMIT")
+        return read(self, *args, **more)
+    monkeypatch.setattr(source_history._History, "read", small)
+    copy, = ask(project, change=fix)["data"]["changes"][0]["copies"]
+    # For the whole title. A part of it, such as the space, is in nearly every commit of a large project.
+    assert copy["tags"] == ["here"] and searched == [b"--grep=" + title.encode()]
+    reply = ask(project, change=project.fix)
+    assert reply["data"]["changes"][0]["tags"] == ["v2", "v3"] and gaps(reply) == ["TAGS_NOT_KNOWN"]
+
+
+def test_a_small_move_after_the_time_for_moves_is_over(project, monkeypatch):
+    project.commit("Add", long_c=LONG)
+    project.git("mv", "long.c", "moved.c")
+    both = project.commit("Move and change", moved_c=LONG.replace("v3;", "v3x;"))
+    monkeypatch.setattr(source_history, "SECONDS_FOR_MOVES", 0)
+    change, = ask(project, change=both)["data"]["changes"]
+    assert change["files"] == [{"old_path": "long.c", "path": "moved.c", "added": 1, "removed": 1}]

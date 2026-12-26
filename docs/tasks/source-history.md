@@ -47,7 +47,7 @@ The answer has [the form of all answers](answers.md). Each of the `changes` has:
   was before.
 - With `text`, a merge is listed if it has the text in a file more or less often than each of its parents. One that only takes the version
   of one side is not. `has_text` beside `changes` says whether a file has the text now.
-- `MOVES_NOT_KNOWN` in `gaps` means that a commit changed too many files to look in time for those that moved. One that it moved and changed is then shown as a new file.
+- `MOVES_NOT_KNOWN` in `gaps` means that there was too little time to look for all files that moved. One that a commit moved and changed can then be shown as a new file.
 - `HISTORY_CUT` in `gaps` means a shallow checkout. The commit named for an old line can then be wrong.
 - `TAGS_NOT_KNOWN` means that not all tags could be read, or the time ran out before. Ask for that commit with `change`.
 

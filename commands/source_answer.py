@@ -118,7 +118,7 @@ UNTOLD = {
     "unknown_state": ("TEXT_STATE_NOT_KNOWN", "It is not known whether the commit that was asked has the text: a file could not be read, or the time ran out."),
     "large": ("CHANGE_NOT_SHOWN", "A commit changed too much to show its lines in one answer. Without files, it was too much to list them too. "
                                   "Ask for it with change and path, or run git show."),
-    "moves": ("MOVES_NOT_KNOWN", "A commit changed too many files to look in time for those that moved. A file that it moved and also changed is shown as a new file."),
+    "moves": ("MOVES_NOT_KNOWN", "There was too little time to look for all files that moved. A file that a commit moved and also changed can be shown as a new file."),
     "submodules": ("SUBMODULES_NOT_READ", "This project has submodules, and each has a history of its own. The text was not searched for there."),
 }
 
