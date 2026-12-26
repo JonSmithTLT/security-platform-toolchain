@@ -96,11 +96,7 @@ built yet is in [Future Work](FUTURE_WORK.md).
 
 ## Rocky 8 Build Images
 
-- The Rocky 8 recipes (`images/ghidra-reader`, `images/native-rocky8`, `images/qa-native`
-  and `images/qa-protocol`), the
-  [base for tool images](images/tools-base/README.md), the
-  [frontend image](images/frontend-node-toolchain/README.md), the
-  [browser image](images/frontend-browser/README.md) and the
+- The recipes of [the images](images/README.md) and the
   [project image template](examples/native-project-image/Dockerfile) need
   BuildKit (Docker 23 or later) or `podman build`. The legacy builder
   (`DOCKER_BUILDKIT=0`) cannot read their `RUN --mount` lines, which take the

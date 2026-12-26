@@ -9,7 +9,7 @@ line, and keeps the inputs.
 | **Image** | `registry.internal/security-platform/spt-qa-native:latest` |
 | **Needs** | Docker on Linux x86-64, or in WSL on Windows. Access to Docker for your own user. [native-rocky8](native-rocky8.md) to compile your own program |
 | **Network** | None to run it. Building the image needs internet |
-| **Size** | 1.4 GB, or 520 MB to transfer |
+| **Size** | 1.4 GB, or 500 MB to transfer |
 
 ## Use it for
 
@@ -30,8 +30,7 @@ bash spt-pack.sh load native-rocky8 qa-native
 Or build it, which takes 5 to 15 minutes and needs internet:
 
 ```bash
-docker build -f images/qa-native/Dockerfile \
-    -t registry.internal/security-platform/spt-qa-native:latest .
+make qa-native
 ```
 
 `docker image ls | grep qa-native` shows it when it is there.

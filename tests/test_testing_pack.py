@@ -2,6 +2,7 @@ import contextlib
 import gzip
 import hashlib
 import io
+import itertools
 import json
 import os
 import pty
@@ -282,11 +283,7 @@ def test_every_image_has_a_recipe_and_a_test():
     makefile = (ROOT / "Makefile").read_text(encoding="utf-8")
     receiver = (ROOT / testing_pack.RECEIVER).read_text(encoding="utf-8")
     for name, (how, _) in testing_pack.IMAGES.items():
-        if how.startswith("make "):
-            assert f"\n{how.removeprefix('make ')}: " in makefile
-            assert f"$(REGISTRY)/spt-{name}:$(TAG)" in makefile or f"$({'FRONTEND_NODE_IMAGE'})" in makefile
-        elif how.startswith("images/"):
-            assert (ROOT / how).is_file()
+        assert how == "reader" or f"\n{how.removeprefix('make ')}: " in makefile
         assert f" {name})" in receiver or f" {name} |" in receiver or f"| {name})" in receiver
 
 
@@ -385,7 +382,7 @@ def test_a_severity_that_is_not_known_comes_last():
 @pytest.fixture
 def maker(tmp_path, monkeypatch):
     """The whole of make(), with small stand-ins for what needs Docker or the internet. `calls` has the slow steps."""
-    calls, images, broken = [], {}, set()
+    calls, images, broken, serial = [], {}, set(), itertools.count()
 
     def slow(name):
         calls.append(name)
@@ -395,16 +392,16 @@ def maker(tmp_path, monkeypatch):
     def fake_run(*command, **_):
         words = [str(word) for word in command]
         if words[0] == "make":
-            slow("make")
-            images.update({name: f"id-{name}-{len(calls)}" for name, (how, _) in testing_pack.IMAGES.items() if how.startswith("make ")})
-        elif words[:2] == ["docker", "build"]:
-            name = words[words.index("-t") + 1].split("/spt-")[1].split(":")[0]
-            slow(name)
-            images[name] = f"id-{name}-{len(calls)}"
+            kept = {after for before, after in zip(words, words[1:]) if before == "-o"}
+            targets = [word for word in words[2:] if "=" not in word and word != "-o" and word not in kept]
+            if targets == ["frontend-npm-cache"]:
+                assert "bases" not in calls, "it can name other bases"
+                return
+            assert "NO_CACHE=1" in words and kept == (set() if targets == list(testing_pack.BASES) else set(testing_pack.BASES))
+            slow("bases" if len(targets) > 1 else targets[0])
+            images.update({name: f"id-{name}-{next(serial)}" for name in targets})
         elif words[:3] == ["docker", "image", "save"]:
             Path(words[4]).write_text("saved")
-        elif words[:2] == ["docker", "tag"] and words[2] == testing_pack.argument(testing_pack.IMAGES["native-rocky8"][0], "ROCKY_IMAGE"):
-            images["rockylinux"] = "id-rockylinux"
 
     def fake_output(*command):
         if command[:2] == ("git", "status"):
@@ -419,7 +416,7 @@ def maker(tmp_path, monkeypatch):
     def reader(version, work, *_):
         (work / "reader-assets").mkdir()
         slow("ghidra-reader")
-        images["ghidra-reader"] = f"id-reader-{len(calls)}"
+        images["ghidra-reader"] = f"id-reader-{next(serial)}"
         shutil.rmtree(work / "reader-assets")
 
     def prepared(name, scratch=None):
@@ -482,7 +479,7 @@ def whole(folder):
 def test_a_pack_goes_on_after_a_failure_at_any_step(maker, capsys):
     assert maker() == 0
     steps, files = list(maker.calls), whole(maker.out / "spt-one")
-    assert len(steps) == len(set(steps)) and {"make", "ghidra-reader", "save-search", "reports"} <= set(steps)
+    assert len(steps) == len(set(steps)) and {"bases", "search", "ghidra-reader", "save-search", "reports"} <= set(steps)
     assert [path.name for path in maker.out.iterdir()] == ["spt-one"]
     for position, step in enumerate(steps):
         shutil.rmtree(maker.out)
@@ -508,6 +505,17 @@ def test_an_image_that_is_gone_is_built_again_with_all_that_is_made_from_it(make
     assert maker() == 0
     assert maker.calls == ["qa-native", "tools", "save-tools", "rebuild", "save-rebuild", "host-setup", "save-host-setup",
                            *(f"save-{name}" for name in testing_pack.IMAGES), "reports"]
+
+
+def test_another_base_builds_every_image_again(maker):
+    """Images on two builds of the base would share no layer."""
+    maker.broken.add("reports")
+    assert maker() == 1
+    maker.broken.clear()
+    del maker.images["compilers"]
+    assert maker() == 0
+    built = maker.calls[:maker.calls.index("tools")]
+    assert built == ["bases", *(name for name in testing_pack.IMAGES if name not in testing_pack.BASES)]
 
 
 def test_a_stop_while_the_pack_gets_its_name_never_gives_an_empty_one(maker, monkeypatch):

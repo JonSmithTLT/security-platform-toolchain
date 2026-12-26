@@ -1,0 +1,30 @@
+# The compilers that native-rocky8 and qa-native share: Clang, and Rocky's GCC 8.5, with their sanitizers and Valgrind.
+# Both images start from this one, so its layer is stored and downloaded once. `make` builds it as spt-compilers.
+# Build with the repository root as context. Needs BuildKit (Docker 23 or later) or podman build.
+
+ARG BASE_IMAGE=registry.internal/security-platform/spt-tools-base:latest
+
+# The site's dnf repository files, given with --build-context site-repos=DIR. Empty by default: dnf then uses the
+# repository files of the base. They are mounted only while dnf runs, so they never become part of the image.
+FROM scratch AS site-repos
+
+FROM ${BASE_IMAGE}
+
+LABEL org.opencontainers.image.description="SPT compilers for native-rocky8 and qa-native, on Rocky Linux 8"
+
+USER root
+
+# clang brings gcc-toolset-15 and keeps using its headers, whatever other toolsets are installed.
+RUN --mount=type=bind,from=site-repos,target=/run/site-repos --mount=type=tmpfs,target=/run/site-dnf \
+    spt-packages install compilers --enablerepo=powertools \
+        clang \
+        compiler-rt \
+        file \
+        gcc \
+        gcc-c++ \
+        libasan \
+        libubsan \
+        lld \
+        valgrind
+
+USER spt

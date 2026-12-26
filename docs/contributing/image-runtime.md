@@ -110,7 +110,8 @@ For an offline batch task on the shared base:
 
 1. Add a new image directory under `images/<name>/`.
 2. Include a `Dockerfile` that accepts `ARG BASE_IMAGE` and inherits
-   `FROM ${BASE_IMAGE}`. Use [`tools-base`](../../images/tools-base/README.md).
+   `FROM ${BASE_IMAGE}`. Use [`tools-base`](../../images/tools-base/README.md), and install
+   Rocky packages with [`spt-packages`](../../images/tools-base/README.md#install-packages-in-a-recipe).
 3. Add a `run-<name>.sh` wrapper that sources `/usr/local/lib/spt/logging.sh`
    and calls `emit-job-report` at the end.
 4. Ensure the wrapper can run with Docker `--network none`.

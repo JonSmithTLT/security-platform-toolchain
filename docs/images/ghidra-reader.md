@@ -9,7 +9,7 @@ the programs on your Ghidra Server without being able to change them.
 | **Image** | `registry.internal/security-platform/spt-ghidra-reader:latest` |
 | **Needs** | Docker on Linux x86-64, or in WSL on Windows. Access to Docker for your own user. About 2 GB of free memory, more for a large program |
 | **Network** | None for a program on disk. A Ghidra Server only if you use one |
-| **Size** | 1.8 GB, or 890 MB to transfer |
+| **Size** | 1.7 GB, or 850 MB to transfer |
 
 ## Use it for
 
@@ -31,7 +31,7 @@ From the [SPT pack](../tasks/testing-pack.md), in the pack's folder:
 bash spt-pack.sh load ghidra-reader
 ```
 
-Or build it from the repository, with internet and Python 3.11:
+Or build it from the repository, with internet and Python 3.12:
 
 ```bash
 make ghidra-reader

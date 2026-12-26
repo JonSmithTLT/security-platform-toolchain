@@ -9,7 +9,7 @@ To start, use the image pages: [qa-native](../images/qa-native.md) fuzzes a prog
 
 ## Building
 
-Build both images with the repository root as context. Each first upgrades the packages of the pinned Rocky base, so it gets Rocky's current fixes, and lists what it installed in `/opt/spt/qa-native-rpms.txt` or `/opt/spt/qa-protocol-rpms.txt`. Compare two builds with `diff`. The upgraded files sit in a layer above the base's own copies, so in December 2026 the upgrade added about 160 MB to each of them, and to the Rocky base image (`images/ghidra-reader/Dockerfile.base`). Like the [build image](offline-image-maintenance.md), each takes the site's dnf repository files with `--build-context site-repos=DIR` and names the repositories it used in `/opt/spt/qa-native-repos.txt` or `/opt/spt/qa-protocol-repos.txt`. Only dnf reads them. `qa-native` takes the AFL++ source from `--build-context aflpp-source=DIR`, as the [build image](offline-image-maintenance.md#get-the-afl-source) does, and otherwise downloads it from GitHub. `qa-protocol` installs Boofuzz and Scapy from PyPI. The recipes need BuildKit (Docker 23 or later) or `podman build`.
+`make qa-native` and `make qa-protocol` build them. `qa-native` starts from [`spt-compilers`, and `qa-protocol` from `spt-tools-base`](../../images/tools-base/README.md), which Make builds first. Each build installs Rocky's current fixes and lists all packages in `/opt/spt/qa-native-rpms.txt` or `/opt/spt/qa-protocol-rpms.txt`. Compare two builds with `diff`. Like the [build image](offline-image-maintenance.md), each takes the site's dnf repository files with `SITE_REPOS=DIR` and names the repositories it used in `/opt/spt/qa-native-repos.txt` or `/opt/spt/qa-protocol-repos.txt`. Only dnf reads them. `make qa-native AFLPP_SOURCE=DIR` takes the AFL++ source from a folder, as the [build image](offline-image-maintenance.md#get-the-afl-source) does, and otherwise downloads it from GitHub. `qa-protocol` installs Boofuzz and Scapy from PyPI. The recipes need BuildKit (Docker 23 or later) or `podman build`.
 
 `qa-native` takes gdb 17 from `gcc-toolset-16-gdb`. It installs under `/opt/rh/gcc-toolset-16`, off `PATH`, so the image links it to `/usr/local/bin/gdb`. Rocky's own gdb 8.2 is not installed.
 
@@ -307,7 +307,7 @@ Gaps in the older hashes that the script records but does not assert:
 `triage-log` and `fixtures --mode deduplicate|merge` use only the Python 3.11 standard library and can also run directly on a host without a container. In host mode, `--log` and `--input` accept explicit caller paths directly (container deployments rely on read-only `/workspace` mounts to bound access):
 
 ```bash
-JOB_ID=host-triage python3.11 commands/qa_native.py triage-log \
+JOB_ID=host-triage python3.12 commands/qa_native.py triage-log \
   --log ./crash.log --artifacts-dir ./out-triage
 ```
 
@@ -450,7 +450,7 @@ One job at a time can use a state directory. A second one is refused (`STATE_BUS
 `commands/qa_protocol_target.py` runs a campaign against a target in its own Docker container. It starts the target, notices when it ends, keeps the evidence and starts a new one, so a campaign goes on by itself after a crash. It is a host command: an orchestrator or a person starts it instead of the `qa-protocol` container, and reads the same job directory afterwards. After `--` comes the line that starts the target today:
 
 ```bash
-JOB_ID=app-0007 python3.11 commands/qa_protocol_target.py run \
+JOB_ID=app-0007 python3.12 commands/qa_protocol_target.py run \
   --fuzzer-image spt/qa-protocol:1.2 --artifacts-dir /srv/jobs/app-0007 --state-dir /srv/campaigns/app --resume \
   --workspace /srv/campaigns/scripts --campaign app_campaign.py --port 9000 --max-cases 0 --timeout 28800 \
   -- docker run -d --name app --restart always -p 9000:9000 -e MODE=prod \
@@ -591,7 +591,7 @@ A message that makes the target ask for gigabytes is a serious finding, also whe
 `qa_protocol_target.py replay` takes the findings of a finished job and tries to bring each one back. Every attempt gets a new target. SPT sends the recorded bytes again and compares what the target does with what the finding says.
 
 ```bash
-JOB_ID=app-0008 python3.11 commands/qa_protocol_target.py replay \
+JOB_ID=app-0008 python3.12 commands/qa_protocol_target.py replay \
   --from-job /srv/jobs/app-0007 --from-state-dir /srv/campaigns/app \
   --fuzzer-image spt/qa-protocol:1.2 --artifacts-dir /srv/jobs/app-0008 \
   -- docker run -d --name app -p 9000:9000 -v /srv/app/conf:/etc/app:ro example/app:1.4 --listen 0.0.0.0:9000

@@ -267,9 +267,8 @@ docker build --build-context site-repos="$HOME/spt-site-repos" -t my-build:1 .
 ```bash
 in="$HOME/spt-pack/rebuild"
 spt=registry.internal/security-platform
-rocky=$(sed -n 's/^ARG ROCKY_IMAGE=//p' images/native-rocky8/Dockerfile)
 offline=(--network=none --build-context site-repos="$in/site-repos" --build-context aflpp-source="$in/aflpp-source"
-         --build-context "$rocky=docker-image://$spt/spt-rockylinux:latest")
+         --build-arg COMPILERS_IMAGE="$spt/spt-compilers:latest")
 
 docker build "${offline[@]}" -f images/native-rocky8/Dockerfile -t "$spt/spt-native-rocky8:mine" .
 docker build "${offline[@]}" -f images/qa-native/Dockerfile -t "$spt/spt-qa-native:mine" .
@@ -292,7 +291,7 @@ docker build --network=none --build-arg BASE_IMAGE="$spt/spt-tools-base:latest" 
 ## Make a pack
 
 Every release has a pack on [its page](https://github.com/JonSmithTLT/security-platform-toolchain/releases).
-To make one of another commit, use a connected Linux x86-64 machine with Docker, Python 3.11 and 3.12, from a
+To make one of another commit, use a connected Linux x86-64 machine with Docker and Python 3.12, from a
 clean checkout of the commit that you want to pack:
 
 ```bash
