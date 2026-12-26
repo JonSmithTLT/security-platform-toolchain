@@ -869,6 +869,46 @@ def test_loose_code_is_counted_without_the_filling_behind_it(tmp_path):
     assert code["loose"]["percent_of_code"] > 0 and "%" in report["headline"]
 
 
+def test_constants_in_the_segment_of_the_code_are_no_missing_code(tmp_path):
+    """As the linker of Rocky 8 makes them. Only names of sections that are not meant for code count."""
+    def loose(name, function=HELPER, kind="ELF", memory=True, language="x86:LE:64:default"):
+        folder = write(tmp_path / f"{kind}{memory}{language[:3]}{name}{function['name']}", [record(), function], WHOLE)
+        manifest = json.loads((folder / "manifest.json").read_text())
+        program, parts, counts = manifest["program"], manifest["parts"], manifest["counts"]
+        program["memory_blocks"].append(dict(program["memory_blocks"][0], name=name, start="00300000", end="00300fff"))
+        program.update(format=kind, language=language)
+        if memory:
+            file = folder / "records/memory-00001.jsonl"
+            line = dict(json.loads(file.read_text().splitlines()[0]), id="memory:00300000", name=name, block=name, address="00300000",
+                        bytes_hex="55" * 4096, length=4096)
+            file.write_text(file.read_text() + json.dumps(line) + "\n")
+            data = file.read_bytes()
+            parts[0].update(records=parts[0]["records"] + 1, bytes=len(data), sha256=hashlib.sha256(data).hexdigest())
+            counts["memory"] = {name: count + (name != "error" and name != "timed_out") for name, count in counts["memory"].items()}
+        report = export_check.check(edited(folder, program=program, parts=parts, counts=counts))
+        assert report["damage"]["count"] == 0
+        found = report["code"]["loose"]
+        # Never without a word.
+        assert found["in_constants"] == 0 or any(line.startswith("Whether 4,096 bytes of sections for constants") for line in report["cannot_know"])
+        assert one(report, "loose_code") == found["in_no_function"]
+        return [found[key] for key in ("code_bytes", "in_no_function", "in_constants", "without_their_bytes")]
+
+    for name in (".rodata", ".rodata.str1.1", ".eh_frame_hdr", ".gnu.version_r", ".rela.dyn", ".dynstr", ".note.ABI-tag"):
+        assert loose(name) == [0x3000, 0, 0x1000, 0], name
+    # Code that Ghidra did not find stays missing: under a name for code, one that nobody knows, or with no sections at all.
+    for name in (".text.unlikely", ".gnu.linkonce.t.step", ".rodatax", ".rela", "segment_2.1", "ram", "CODE"):
+        assert loose(name) == [0x4000, 0x1000, 0, 0], name
+    # So does what has a function, what some code calls or jumps to, what is no ELF file, and what has no bytes in the export.
+    inside = record("\nint helper(int a)\n\n{\n  return a * 2;\n}\n\n", name="inside", at=0x300100, count=16, calls=())
+    assert loose(".rodata", inside) == [0x4000, 0x1000 - inside["body_size"], 0, 0]
+    calls = dict(HELPER, name="calls", callees=[{"call_site": "00102004", "target": "00300100", "name": "hidden"}])
+    jumps = dict(HELPER, name="jumps", disassembly=[*HELPER["disassembly"][:-1], dict(HELPER["disassembly"][-1], text="JMP 0x00300100")])
+    for function, kind in ((calls, "ELF"), (jumps, "ELF"), (HELPER, "PE")):
+        assert loose(".rodata", function, kind) == [0x4000, 0x1000, 0, 0], function["name"]
+    assert loose(".rodata", language="AARCH64:LE:64:v8A") == [0x4000, 0x1000, 0, 0]
+    assert loose(".rodata", memory=False) == [0x4000, 0, 0, 0x1000]
+
+
 def use(to, kind="WRITE"):
     return {"from": "00101001", "to": to, "type": kind}
 
