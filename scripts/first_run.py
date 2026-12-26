@@ -16,11 +16,14 @@ import os
 from pathlib import Path
 import platform
 import re
+import select
 import shlex
 import shutil
 import subprocess
 import sys
 import tempfile
+import termios
+import threading
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "scripts"), str(ROOT / "common")]
@@ -33,6 +36,7 @@ SAVED = Path.home() / ".config/spt/setup.json"
 UNPACKED = Path.home() / "spt-pack"
 GRYPE = Path.home() / "grype-db"
 DATA_GB = 5
+BLOCK = 64 * 1024
 SERVERS = Path.home() / ".config/spt-mcp"
 # Name: (what you want to do, its images in the order of their examples, the programs that it needs here).
 # The example of a job, and what to do next, come from the page of each image.
@@ -48,7 +52,7 @@ JOBS = {
 }
 # What `spt-pack.sh host` can install.
 IN_PACK = {"docker compose", "git", "jq", "make", "python3.11"}
-PACKAGES = {"docker compose": "docker-compose-plugin", "python3.11": "python3.11"}
+PACKAGES = {"docker compose": "docker-compose-plugin", "docker buildx": "docker-buildx-plugin"}
 
 
 class Problem(Exception):
@@ -150,8 +154,10 @@ def docker_problem():
 
 
 def has(program):
-    if program == "docker compose":
-        return output("docker", "compose", "version") is not None
+    if program in ("docker compose", "docker buildx"):
+        return output(*program.split(), "version") is not None
+    if program.endswith("-pip"):
+        return output(program.removesuffix("-pip"), "-I", "-B", ROOT / "common/host_pip.py") is not None
     return shutil.which(program) is not None
 
 
@@ -161,7 +167,10 @@ def install(programs, pack):
     if pack and IN_PACK.issuperset(programs) and list((pack / "other").glob("host-setup.tar.gz*")) and "platform:el8" in release.read_text(encoding="utf-8"):
         return as_root(f"bash {shlex.quote(str(pack / 'spt-pack.sh'))} host")
     names = " ".join(PACKAGES.get(name, name) for name in programs)
-    return as_root(f"dnf install {names}") if shutil.which("dnf") else f"install {names} with your package manager"
+    if shutil.which("dnf"):
+        return as_root(f"dnf install {names}")
+    # Debian and Ubuntu have no pip for one version of Python, but its venv brings one.
+    return f"install {names.replace('-pip', '-venv')} with your package manager"
 
 
 def check_machine(pack):
@@ -485,8 +494,13 @@ def review(chosen, missing, pack, packed, servers, lost, unattended):
     needs = [name for name in dict.fromkeys(sum((JOBS[job][2] for job in chosen), [])) if name in missing]
     if any(testing_pack.IMAGES[name][0].startswith("make ") for name in build) and not has("make"):
         needs.append("make")
-    if "ghidra-reader" in build and not has("python3.11"):
-        needs.append("python3.11")
+    # The builds of these two download Python packages on this machine, and not in a container.
+    pythons = ["python3.12"] if "search" in build and not testing_pack.search_wheels().is_dir() else []
+    pythons += ["python3.11"] if "ghidra-reader" in build else []
+    for python in pythons:
+        needs += [name for name in (python, f"{python}-pip") if not has(name)]
+    if build and not has("docker buildx"):
+        needs.append("docker buildx")
     if needs:
         blocks.append(f"{', '.join(needs)} missing. To add:\n    {install(needs, pack)}")
     home = Path.home()
@@ -515,6 +529,74 @@ def run(*command, **options):
         problem = Problem(f"This command failed with exit code {done.returncode}:\n    {' '.join(map(str, command))}")
         problem.code = done.returncode
         raise problem
+
+
+@contextlib.contextmanager
+def errors_kept():
+    """Show what the commands inside write to stderr as before, and keep it: gives a list with its bytes.
+
+    In a terminal they get a terminal of the same size, so that Docker still draws its progress.
+    """
+    kept, real = [], os.dup(2)
+    if os.isatty(real):
+        reader, writer = os.openpty()
+        settings = termios.tcgetattr(writer)
+        settings[1] &= ~termios.OPOST
+        termios.tcsetattr(writer, termios.TCSANOW, settings)
+    else:
+        reader, writer = os.pipe()
+    terminal_here = os.isatty(writer)
+
+    def show(data):
+        while data:
+            try:
+                data = data[os.write(real, data):]
+            except BlockingIOError:
+                select.select([], [real], [])
+        if terminal_here and termios.tcgetwinsize(reader) != (size := termios.tcgetwinsize(real)):
+            termios.tcsetwinsize(reader, size)
+
+    def copy():
+        # A terminal whose last writer is gone ends with an error.
+        with contextlib.suppress(OSError):
+            while data := os.read(reader, BLOCK):
+                kept.append(data)
+                while len(kept) > 1 and sum(map(len, kept[1:])) > BLOCK:
+                    del kept[0]
+                # When nobody can see it any more, still read all, or the command would wait for ever.
+                with contextlib.suppress(OSError, termios.error):
+                    show(data)
+
+    if terminal_here:
+        termios.tcsetwinsize(reader, termios.tcgetwinsize(real))
+    copier = threading.Thread(target=copy, daemon=True)
+    sys.stderr.flush()
+    os.dup2(writer, 2)
+    os.close(writer)
+    copier.start()
+    try:
+        yield kept
+    finally:
+        sys.stderr.flush()
+        os.dup2(real, 2)
+        # A program that was left behind can hold it open.
+        copier.join(5)
+        if not copier.is_alive():
+            os.close(reader)
+            os.close(real)
+
+
+def cause(kept):
+    """The last lines that name a reason, from the output of a failed build."""
+    text = terminal_ui.CODES.sub("", b"".join(kept).decode("utf-8", "replace")).replace("\r\n", "\n").replace("\r", "\n")
+    # Docker repeats the output of the step that failed between two lines, and after it the recipe.
+    steps = re.findall(r"^-{6}\n > .*\n((?:.*\n)*?)-{6}$", text, re.MULTILINE)
+    if steps:
+        # A step without output, or a base image that Docker could not get: the reason is only in the line after the recipe.
+        text = steps[-1] if steps[-1].strip() else "\n".join(re.findall(r"^ERROR: .*", text, re.MULTILINE)[-1:])
+    lines = [line.strip() for line in text.splitlines()]
+    lines = ["".join(character for character in line if character.isprintable())[:300] for line in lines]
+    return [line for line in lines if line and not line.startswith("make: ")][-8:]
 
 
 def build_image(name):
@@ -620,10 +702,13 @@ def set_up(chosen, pack, packed, lost, load, build, data, servers):
             load_image(name, pack)
     for name in build:
         heading(f"BUILDING {name}", 4)
+        kept = []
         try:
-            build_image(name)
+            with errors_kept() as kept:
+                build_image(name)
         except (Problem, testing_pack.Problem) as exc:
-            problems.append(f"{name} was not built. {exc}")
+            lines = "".join(f"\n  {line}" for line in cause(kept))
+            problems.append(f"{name} was not built. {exc}{f'{chr(10)}Its last messages:{lines}' if lines else ''}")
     if data:
         heading("ADDING the vulnerability data, a few minutes", 4)
         try:

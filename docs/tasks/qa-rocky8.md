@@ -86,7 +86,7 @@ One case needs care: each input is compared in the build with the sanitizer. If 
 
 **When a process ends by itself** without a finding, for example because memory ran out, the others go on. If it had begun to fuzz, it is started again with its inputs. After short runs the wait before that grows, up to ten minutes. The campaign ends only when no process runs and each of them ended six times in a row within a minute. The summary names it, and `workers` has its exit code and its log.
 
-**Go on with another number.** `--resume` works with any `--cores`, also for a campaign that began on one core. All inputs found so far are used.
+**Go on with another number.** `--resume` works with any `--cores`, also for a campaign that began on one core. All inputs found so far are used, also after a job that was killed while AFL++ moved them to go on. If they can't be brought back at the start of a job, it ends with `STATE_NOT_RECOVERED` and starts nothing. If the state directory has none and the campaign begins again with the seeds, `limitations` says so.
 
 - `--max-runs` is the limit of all processes together. Each gets the same share.
 - Each process and its targets have a working directory of their own. A target that writes to a fixed path or listens on a fixed port is started several times at once, so use `--cores 1` for it.
@@ -133,7 +133,7 @@ A program can read `job-report.json` from stdout, as one line. If stdout is no t
 
 The summary of a campaign does not repeat what an engine can never tell:
 
-- AFL++ keeps nothing that the target prints. So its campaigns cannot say how many different bugs the crashes are, or which errors the target reported and survived. Replay the crashes to see that.
+- AFL++ keeps nothing that the target prints. So its campaigns cannot say how many different bugs the crashes are, or which errors the target reported and survived. The summary knows the cause only of the crashes that AFL++ saved as hangs. If there are other crashes too, it says "maybe more" after the number of bugs, and how many are not listed. Replay the crashes to see all.
 
 ### The dashboard
 
@@ -360,7 +360,7 @@ Almost every field should try its extremes — a huge negative value, 0, a huge 
   - A UDP server that ties its socket to its first client. Its port then looks closed to everybody else.
   - UDP over IPv6.
   - A UDP target without a target container that ends while the script reuses its connection (`reuse_target_connection`). The rest of the cases go nowhere, and only the end of the job says that the target is unreachable.
-  - The last case before you stop a job yourself. SPT then reports a UDP target as gone only when it refused a message, because Ctrl-C can have ended it too.
+  - The last case before you stop a job yourself. SPT then reports a UDP target as gone only when it refused a message, because Ctrl-C can have ended a target that you started yourself in the same terminal.
   - A UDP target on another host (`--allow-non-loopback`) or behind a forwarded port: SPT cannot see whether it reads. It notices the end only when that host refuses a datagram, so the last case named can be one too late. Before the first case and after a refusal, SPT asks with an empty datagram whether the target is there, and sends no case until it no longer refuses. That datagram is not in the traffic records; the job's log names the first one. SPT also asks this way when a datagram is refused although a socket is open here, for example one that takes only IPv6.
   - A second datagram in answer to the same message is only received when the script asks for it with another `target.recv(...)`.
 
