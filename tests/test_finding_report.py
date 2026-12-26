@@ -45,14 +45,14 @@ def _memory_safety() -> dict:
     return {
         "id": "oob-sample",
         "title": "Out-of-bounds write",
-        "kind": "memory-safety",
+        "kind": "out-of-bounds",
         "severity": "high",
         "message": "A sample parser wrote past the end of a buffer.",
         "cwe": ["CWE-787"],
         "location": {"file": "lib/sample_parser.c", "line": 619},
         "evidence": {"file": "findings/crashes/sample2.txt"},
         "partial_fingerprints": {"spt.crashkey/1": "sample-oob-key"},
-        "raw": {"tool": "sample-checker", "access": "write"},
+        "raw": {"tool": "sample-checker", "kind": "out-of-bounds", "access": "write"},
     }
 
 
@@ -122,28 +122,42 @@ def test_null_deref_at_a_small_offset_is_one_a_clean_crash():
     assert "null" in record["scores"]["bad"]["why"].lower()
 
 
+def test_a_null_function_pointer_call_is_one_a_clean_crash():
+    # pc == 0 and the faulting address == 0: the program called through a null function pointer. It
+    # transfers control to address 0, which traps reliably; it is a clean crash (1, computed), proven.
+    finding = _memory_safety()
+    finding["raw"] = {"tool": "sample-checker", "kind": "bad-access", "crash_type": "SEGV",
+                      "access": "read", "null_deref": True, "fault_address": 0, "pc": 0}
+    bad = finding_report.build_record(finding, where="library")["scores"]["bad"]
+    assert bad["score"] == 1 and bad["basis"] == "computed"
+    assert "null" in bad["why"].lower()
+
+
 def test_exact_zero_address_is_a_guess_never_harmless():
-    # An exactly-zero faulting address is a true null OR a crafted non-canonical address; only si_code
-    # (not recorded) tells them apart, so it is a guess with a gap, never a computed harmless 1. A write
-    # there is worse than a read.
-    for access, want in (("read", 2), ("write", 3)):
-        finding = _memory_safety()
-        finding["raw"] = {"tool": "sample-checker", "kind": "bad-access", "crash_type": "SEGV",
-                          "access": access, "null_deref": True, "fault_address": 0, "pc": 0x400f00}
-        record = finding_report.build_record(finding, where="library")
-        bad = record["scores"]["bad"]
-        assert bad["score"] == want and bad["basis"] == "guess"
-        assert "si_code" in bad["why"]
-        assert any(g["code"] == "BAD_IS_A_GUESS" for g in record["not_known"])
+    # An exactly-zero faulting READ is a true null OR a crafted non-canonical address; only si_code (not
+    # recorded) tells them apart, so it is a guess with a gap, never a computed harmless 1. A WRITE is
+    # never low: it takes the wild-write path (3, guess).
+    finding = _memory_safety()
+    finding["raw"] = {"tool": "sample-checker", "kind": "bad-access", "crash_type": "SEGV",
+                      "access": "read", "null_deref": True, "fault_address": 0, "pc": 0x400f00}
+    record = finding_report.build_record(finding, where="library")
+    bad = record["scores"]["bad"]
+    assert bad["score"] == 2 and bad["basis"] == "guess"
+    assert "si_code" in bad["why"]
+    assert any(g["code"] == "BAD_IS_A_GUESS" for g in record["not_known"])
+    finding["raw"]["access"] = "write"
+    bad = finding_report.build_record(finding, where="library")["scores"]["bad"]
+    assert bad["score"] == 3 and bad["basis"] == "guess"
 
 
 def test_a_null_deref_with_no_recorded_address_is_not_assumed_harmless():
-    # Older logs may carry the zero-page hint but no parsed address: fall to the exact-zero guess, not 1.
+    # Without a parsed address the sanitizer did not pin the fault down, so it is not assumed harmless:
+    # the worst is taken, as a guess with a gap.
     finding = _memory_safety()
     finding["raw"] = {"tool": "sample-checker", "kind": "bad-access", "crash_type": "SEGV",
                       "access": "read", "null_deref": True}
     record = finding_report.build_record(finding, where="library")
-    assert record["scores"]["bad"]["score"] == 2
+    assert record["scores"]["bad"]["score"] == 3
     assert record["scores"]["bad"]["basis"] == "guess"
 
 
@@ -159,14 +173,40 @@ def test_use_after_free_is_serious_even_on_a_read():
         assert "use-after-free" in bad["why"]
 
 
-def test_stack_exhaustion_is_a_clean_crash_not_memory_safety():
+def test_stack_exhaustion_is_low_only_on_proven_recursion():
+    # Proof of runaway recursion (the same function repeats in the stack) is a clean crash, proven low.
+    # It is read from the frames, not from bp - sp, which a build without frame pointers reuses.
     finding = _memory_safety()
     finding["kind"], finding["cwe"] = "stack-exhaustion", []
-    finding["raw"] = {"tool": "sample-checker", "kind": "stack-exhaustion", "crash_type": "stack-overflow"}
+    finding["raw"] = {"tool": "sample-checker", "kind": "stack-exhaustion", "crash_type": "stack-overflow",
+                      "stack_recursion": True}
     record = finding_report.build_record(finding, where="library")
     assert record["what"]["kind"] == "stack-exhaustion"
-    assert record["scores"]["bad"]["score"] == 1
-    assert record["scores"]["bad"]["basis"] == "computed"
+    assert record["scores"]["bad"]["score"] == 1 and record["scores"]["bad"]["basis"] == "computed"
+
+
+def test_a_big_single_stack_frame_is_a_high_guess():
+    # No repeating frame and bp - sp far past the guard page: a single huge frame (an input-sized local
+    # array) that can jump the guard page into other memory. High, as a guess.
+    finding = _memory_safety()
+    finding["kind"], finding["cwe"] = "stack-exhaustion", []
+    finding["raw"] = {"tool": "sample-checker", "kind": "stack-exhaustion", "crash_type": "stack-overflow",
+                      "stack_recursion": False, "bp": 0x7ffffffff000, "sp": 0x7fff7ffff000}  # ~2 GiB
+    bad = finding_report.build_record(finding, where="library")["scores"]["bad"]
+    assert bad["score"] == 3 and bad["basis"] == "guess"
+
+
+def test_a_stack_overflow_with_no_recursion_proof_is_never_a_certain_low():
+    # No repeating frame; a small or absent bp - sp (a frame-pointer-less build reuses bp) must not be
+    # read as recursion. It stays a guess, never a computed 1.
+    for raw in ({"stack_recursion": False},  # no bp/sp at all
+                {"stack_recursion": False, "bp": 0x7ffffffff020, "sp": 0x7ffffffff000}):  # small by chance
+        finding = _memory_safety()
+        finding["kind"], finding["cwe"] = "stack-exhaustion", []
+        finding["raw"] = {"tool": "sample-checker", "kind": "stack-exhaustion",
+                          "crash_type": "stack-overflow", **raw}
+        bad = finding_report.build_record(finding, where="library")["scores"]["bad"]
+        assert bad["basis"] == "guess" and bad["score"] != 1, raw
 
 
 def test_a_wild_jump_pc_equals_address_is_worst():
@@ -298,18 +338,36 @@ def test_reachability_does_not_borrow_another_bugs_block():
     assert finding_report.reachability_from_answer(answer, "mine") is None
 
 
-def test_fpe_and_abort_are_clean_crashes_not_emergencies():
-    for kind, ctype in [("arithmetic", "FPE"), ("abort", "ABRT")]:
-        finding = {"id": f"crash-{kind}", "title": f"Program error: {kind}", "severity": "high",
+def test_fpe_and_the_programs_own_assert_are_clean_crashes_not_emergencies():
+    for raw in ({"tool": "asan", "kind": "arithmetic", "crash_type": "FPE"},
+                {"tool": "asan", "kind": "abort", "crash_type": "ABRT", "abort_cause": "assert"}):
+        finding = {"id": "crash-x", "title": "Program error", "severity": "high",
                    "message": "A checker reported a crash in a function.",
-                   "location": {"file": "lib/widget.c", "line_start": 7},
-                   "raw": {"tool": "asan", "kind": kind, "crash_type": ctype}}
+                   "location": {"file": "lib/widget.c", "line_start": 7}, "raw": raw}
         record = finding_report.build_record(finding, where="library")
         record["reachability"] = {"verdict": "reached", "paths": [{"chain": [], "proven": True}],
                                   "library_function": "x", "consumer_stack": [], "tried": [], "not_known": []}
         record = finding_report.score(record)
-        assert record["scores"]["bad"]["score"] == 1, kind
-        assert record["so_what"]["haste"] in ("normal", "none"), kind
+        assert record["scores"]["bad"]["score"] == 1, raw
+        assert record["scores"]["bad"]["basis"] == "computed", raw
+        assert record["so_what"]["haste"] in ("normal", "none"), raw
+
+
+def test_a_fortify_or_stack_protector_abort_is_a_stopped_overflow_not_clean():
+    for cause in ("fortify", "stack-protector", "heap-corruption"):
+        finding = {"id": "crash-f", "title": "Program error", "severity": "high",
+                   "message": "The program aborted.", "location": {"file": "lib/a.c", "line_start": 3},
+                   "raw": {"tool": "asan", "kind": "abort", "crash_type": "ABRT", "abort_cause": cause}}
+        bad = finding_report.build_record(finding, where="library")["scores"]["bad"]
+        assert bad["score"] == 3 and bad["basis"] == "guess", cause
+
+
+def test_a_bare_abort_is_not_assumed_clean():
+    finding = {"id": "crash-a", "title": "Program error", "severity": "high",
+               "message": "The program aborted.", "location": {"file": "lib/a.c", "line_start": 3},
+               "raw": {"tool": "asan", "kind": "abort", "crash_type": "ABRT"}}
+    bad = finding_report.build_record(finding, where="library")["scores"]["bad"]
+    assert bad["score"] == 2 and bad["basis"] == "guess"
 
 
 def test_unknown_and_bare_signal_are_not_assumed_clean():
@@ -343,8 +401,9 @@ def test_kind_read_from_raw_event_shape():
     assert record["what"]["kind"] == "memory-safety"
     assert record["scores"]["bad"] == {
         "score": 2,
-        "why": "a wild read past a buffer can crash or leak memory, but it is not a write (first error "
-               "only; a later write on the same input would need a recovering replay)",
+        "why": "a read past a buffer (the tool flagged it out of bounds) can crash or leak memory, "
+               "but it is not a write (first error only; a later write on the same input would need a "
+               "recovering replay)",
         "basis": "computed",
     }
     # line_start renders as the line.
@@ -693,8 +752,9 @@ A crafted input makes the program write outside a buffer, which can corrupt memo
 - How it was found: fuzzing
 
 ## How bad and how easy
-- How bad: 3/3 \u2014 a wild write past a buffer can corrupt memory and may be turned into worse
+- How bad: 3/3 \u2014 a write past a buffer (the tool flagged it out of bounds) can corrupt memory and may be turned into worse
 - How easy: 2/3 \u2014 fires when the program opens a stranger's file (replay reached it); remote vs local exposure needs your environment [guess]
+- How sure: The severity is measured from the sanitizer's report, not guessed.
 
 ## What
 A sample parser wrote past the end of a buffer.
