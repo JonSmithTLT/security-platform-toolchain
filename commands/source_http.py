@@ -30,7 +30,8 @@ STUCK_SECONDS = 4 * source_git.SECONDS
 TRACE_WAIT = 25
 # A single step of reading a large project can take a minute. After this the process that reads it is stopped.
 TRACE_SECONDS = 3600
-KEEP = 120          # seconds that a project stays after it was read, until somebody asks for it again
+GIVEN_UP = 900      # seconds without a question after which a project does not wait for room any more
+KEEP = 300          # seconds that a project stays after it was read, until somebody asks for it again
 # These say that the question was wrong, and nothing about the project.
 QUESTION = ("INVALID_REQUEST", "INVALID_CURSOR", "BUILD_CHANGED")
 SLICE = 2           # seconds that a new question waits at most for a project that is read between questions
@@ -254,8 +255,9 @@ class Tracer:
         """The process is gone, also from the projects that it read between the questions."""
         self._child = None
         self._end()
+        waiting = {project for project, work in self._works.items() if work.shown()["step"] == source_trace.WAITS}
         self._works.clear()
-        for project in self._reading:
+        for project in self._reading - waiting:     # That one was not the reason, and has nothing to lose.
             self._failed.add(project, _error("TRACE_LIMIT", source_trace))
         self._reading.clear()
 
@@ -290,7 +292,7 @@ class Tracer:
                         continue
                     code = (reply.get("error") or {}).get("code")
                     if code == "TRACE_NOT_READY":
-                        reply = self._not_ready()   # The process goes on with this project now.
+                        reply = self._not_ready(reply["error"]["message"])   # The process goes on with this project now.
                     else:
                         if code not in QUESTION:
                             self._works.pop(self._asked, None)
@@ -322,10 +324,16 @@ class Tracer:
         self._state.others.discard(self._work)
         self._work = None
 
-    def _not_ready(self):
+    def _not_ready(self, told=""):
+        """Say what the work is at. What the process told can hold more, such as why it has to wait."""
         reply = _error("TRACE_NOT_READY", source_trace)
-        if (work := self._work) is not None:
-            reply["error"]["message"] += f" It is at: {work.line()}."
+        line = self._work.line() if self._work is not None else ""
+        if told.startswith(reply["error"]["message"] + " "):
+            reply["error"]["message"] = told
+            if line.startswith(source_trace.WAITS):
+                return reply        # It says what it waits for.
+        if line:
+            reply["error"]["message"] += f" It is at: {line}."
         return reply
 
     def memory(self):
@@ -426,6 +434,9 @@ class _Steps(server_state.Work):
         if project in self._last:
             self.at(*self._last[project])
 
+    def waits(self, project):
+        return self._last.get(project, (None,))[0] == source_trace.WAITS
+
     def only(self, projects):
         self._last = {project: step for project, step in self._last.items() if project in projects}
 
@@ -445,7 +456,8 @@ def answer_traces(root):
     the work is at, and which projects are left.
     """
     questions = queues.SimpleQueue()
-    unread, failed = OrderedDict(), Failures()      # project -> (question, when it was asked first)
+    unread, failed = OrderedDict(), Failures()      # project -> (question, when it was asked first, and last)
+    waiting = set()     # those of them that could not go on when they were tried last
     whole, pause = source_trace.SECONDS, 0
 
     def write(message):
@@ -476,7 +488,7 @@ def answer_traces(root):
         try:
             arguments = json.loads(questions.get(timeout=pause if unread else None))
         except queues.Empty:
-            project, (arguments, since) = next(reversed(unread.items()))    # the one that was asked for last
+            project, (arguments, since, asked) = next(reversed(unread.items()))
             began = time.monotonic()
             reply = answer(arguments, SLICE) if time.monotonic() - since < TRACE_SECONDS else _error("TRACE_LIMIT", source_trace)
             if reply["status"] != "error":
@@ -485,11 +497,17 @@ def answer_traces(root):
             elif reply["error"]["code"] != "TRACE_NOT_READY":
                 del unread[project]
                 failed.add(project, reply)
-            pause = 0
-            if project in unread and time.monotonic() - began < SLICE / 2:
-                # It waits for another one to be finished.
+            elif steps.waits(project):
+                unread[project] = arguments, time.monotonic(), asked    # Its own time starts when there is room for it.
+                if time.monotonic() - asked > GIVEN_UP:
+                    del unread[project]
+            waiting = (waiting & set(unread)) - {project}
+            if project in unread:
+                # One after the other, because one that does not go on for a while loses its place.
                 unread.move_to_end(project, last=False)
-                pause = 1
+                if time.monotonic() - began < SLICE / 2:
+                    waiting.add(project)
+            pause = 1 if len(waiting) == len(unread) else 0
             if project not in unread:
                 write({"left": list(unread)})
             continue
@@ -497,10 +515,12 @@ def answer_traces(root):
         reply = failed.take(project) or answer(arguments, whole)
         code = reply["error"]["code"] if reply["status"] == "error" else None
         if code == "TRACE_NOT_READY":
-            _, since = unread.pop(project, (None, time.monotonic()))
-            unread[project] = arguments, since
-            while len(unread) > source_trace.MAX_INDEXES:
-                unread.popitem(last=False)
+            now = time.monotonic()
+            _, since, _ = unread.pop(project, (None, now, now))
+            unread[project] = arguments, now if steps.waits(project) else since, now
+            while len(unread) > source_trace.MAX_PROJECTS:
+                # One that is being read would lose what was read of it.
+                del unread[next((one for one in unread if steps.waits(one) and one != project), next(iter(unread)))]
         elif code not in QUESTION:
             unread.pop(project, None)
         write(reply)
