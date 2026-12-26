@@ -51,20 +51,98 @@ folder that contains your Git checkouts.
 
 ## Move to a newer pack
 
-The setup does not upgrade in place. Move the old copies away first, with your
-own changes in them, and then run `init` in the new pack:
+The new version comes in beside the old one. You can go back until you
+[free the space](#free-the-space-of-the-old-version). It takes about as long as the first setup.
 
-```bash
-mv ~/spt ~/spt-old
-mv ~/spt-pack ~/spt-pack-old
-```
+**What stays as it is:** your projects with their `spt.toml`, your fuzzing and scan results, the exports and
+documents that agents search, and the servers' token, ports, memory limits and entries in Claude Code and Codex.
+Read what changed for scripts and sites of your own in [the migration notes](../../MIGRATING-1.0.md).
 
-If you scan images, also move `~/grype-db` away. Otherwise `init` keeps the
-vulnerability database of the old pack.
+1. **Let running jobs end**, or stop fuzzing with Ctrl+C. A campaign with a `--state-dir` goes on
+   later with `--resume`. AFL++ and libFuzzer do that only while the program and the system libraries that it
+   loads are the same. If the new image has newer ones, `--resume` says so, and
+   [`--from-campaign`](qa-rocky8.md#engines-and-expansion) takes the inputs along to a new campaign.
+
+2. **Move the old copies away.** Your own changes to SPT's files stay in them:
+
+   ```bash
+   mv ~/spt ~/spt-old
+   mv ~/spt-pack ~/spt-pack-old
+   ```
+
+   If you scan images, also move `~/grype-db` away. Otherwise `init` keeps the
+   vulnerability database of the old pack.
+
+3. **Run the setup in the folder of the new pack**, and pick every job that you use:
+
+   ```bash
+   bash spt-pack.sh init
+   ```
+
+   It loads the new images under the same names, so the commands of the guides use them from now on. If you
+   pick `search`, the servers start again with the new version.
+
+4. **Do your own things again:** build your project images again, because each one still has the old version in it,
+   and use a new build folder. If you put [your own Ghidra](ghidra-replace.md) into the image, do that again too.
+   For clients on Windows, copy the [skills and agents](mcp-servers.md#skills-and-agents-that-come-with-it) again.
 
 If the new pack was made on the same day and from the same commit as the old
 one, nothing has to move, but run `bash spt-pack.sh load` first. Its images have
 the same versions, so `init` would keep the ones that are loaded.
+
+### Go back to the old version
+
+You need the folder of the old pack. Move the new copies away, bring the old ones back, and run
+the setup of the old pack. Pick every job again, because only those get the old images back:
+
+```bash
+mv ~/spt ~/spt-new
+mv ~/spt-pack ~/spt-pack-new
+mv ~/spt-old ~/spt
+mv ~/spt-pack-old ~/spt-pack
+bash MY_OLD_PACK/spt-pack.sh init
+```
+
+If you moved `~/grype-db`, bring that back too, before the setup.
+
+A protocol fuzzing campaign that began in 1.0.0-rc.2 does not go on in 1.0.0-rc.1. Keep its state folder for
+later, and begin a new one.
+
+### Free the space of the old version
+
+Until now both versions take space. For all images of 1.0.0-rc.1 that is about 7 GB. When you are sure that you
+stay, run this in the folder of the new pack. It shows which versions are here:
+
+```bash
+bash spt-pack.sh remove
+```
+
+Then name the old one, such as `1.0.0-rc.1`:
+
+```bash
+bash spt-pack.sh remove OLD_VERSION
+```
+
+It removes only SPT's own images of that version. Images that you built from SPT's recipes, images of other programs, your project images and all data stay.
+It keeps an SPT image that is still needed, and says why:
+
+| It says | Do this |
+|---|---|
+| `no newer one is loaded` | Load the new one, such as `bash spt-pack.sh load scanners`, and run `remove` again. If you don't need that image at all, remove its two names with `docker image rm` |
+| `used by the container` | Look at it with `docker ps --all`. If it is one of SPT's servers, run `init` and pick `search`. If it is a job of yours, let it end. One that has ended goes away with `docker rm NAME`. Then run `remove` again |
+
+A project image that was built on the old version still holds its layers. The space comes back when you build
+it again and remove the old one.
+
+The rest is ordinary folders. First look for changes of yours in the old repository:
+
+```bash
+git -C ~/spt-old status --short
+git -C ~/spt-old stash list
+git -C ~/spt-old log --oneline --branches --not --remotes
+```
+
+They list changed files, changes that you put aside, and your own commits. Then delete `~/spt-old`, `~/spt-pack-old`, the folder of the old pack and the files that you downloaded for it.
 
 ## Load it
 

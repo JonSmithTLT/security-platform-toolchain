@@ -995,11 +995,12 @@ def test_an_error_before_the_job_log_opens_is_the_one_that_is_shown(tmp_path, mo
     assert "No space left on device" in capsys.readouterr().err
 
 
-def test_a_new_patch_level_of_python_does_not_refuse_a_resume(tmp_path, monkeypatch, fake_child):
+def test_only_a_python_that_can_make_other_cases_refuses_a_resume(tmp_path, monkeypatch, fake_child):
     state = tmp_path / "state"
     state.mkdir()
     flags = ["--state-dir", str(state), "--resume"]
-    for version, rc in ((("3", "11", "4"), 0), (("3", "11", "9"), 0), (("3", "12", "0"), 1)):
+    for version, rc in ((("3", "11", "4"), 0), (("3", "11", "9"), 0), (("3", "12", "0"), 0), (("3", "13", "0"), 1),
+                        (("3", "11", "4"), 0)):
         monkeypatch.setattr(qa_protocol.platform, "python_version_tuple", lambda version=version: version)
         assert _run(tmp_path, monkeypatch, flags)[0] == rc
 
