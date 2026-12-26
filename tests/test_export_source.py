@@ -601,10 +601,11 @@ def test_wal_mode_in_a_folder_that_may_not_be_written_asks_for_a_person(tmp_path
     assert isinstance(export_source.trouble(file, failed), export_source.Stuck)
 
 
-def test_too_little_memory_for_the_check_does_not_keep_an_export_out(tmp_path, monkeypatch):
+@pytest.mark.parametrize("code", (sqlite3.SQLITE_NOMEM, sqlite3.SQLITE_IOERR_GETTEMPPATH, None))
+def test_too_little_room_for_the_check_does_not_keep_an_export_out(tmp_path, monkeypatch, code):
     def small(*_, **__):
-        failed = sqlite3.OperationalError("out of memory")
-        failed.sqlite_errorcode = sqlite3.SQLITE_NOMEM
+        failed = sqlite3.OperationalError("no room") if code else OSError(28, "No space left on device")
+        failed.sqlite_errorcode = code
         raise failed
 
     folder = only_file(tmp_path / "e")

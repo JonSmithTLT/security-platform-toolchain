@@ -8,6 +8,7 @@ under the name of another, so whatever reads a folder asks find() first. It need
 from __future__ import annotations
 
 import contextlib
+import errno
 import hashlib
 import json
 import os
@@ -63,7 +64,8 @@ def trouble(path, exc) -> Trouble:
                 return Stuck(f"{path.name} is in SQLite's WAL mode, which cannot be read in a folder that may not be written; as a user who may write "
                              "there, open the file and run PRAGMA journal_mode = DELETE")
     found = Trouble(f"{path.name} cannot be read now: {getattr(exc, 'strerror', None) or exc}")
-    found.lacks_room = code is not None and code & 0xff in (sqlite3.SQLITE_NOMEM, sqlite3.SQLITE_FULL)
+    found.lacks_room = (code in (sqlite3.SQLITE_NOMEM, sqlite3.SQLITE_FULL, sqlite3.SQLITE_IOERR_NOMEM, sqlite3.SQLITE_IOERR_GETTEMPPATH)
+                        or getattr(exc, "errno", None) in (errno.ENOMEM, errno.ENOSPC, errno.EDQUOT))
     return found
 
 
