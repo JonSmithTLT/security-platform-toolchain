@@ -32,3 +32,4 @@ ones for you. Checks that run in the real images are in
 | `check_agent_text.py` | Finds [hidden characters](../docs/architecture/repository.md#hidden-text) in the files |
 | **Look at your code** | |
 | `source_census.py` | Counts how C code writes to its struct fields. [Guide](../docs/tasks/source-census.md) |
+| `reachability.py` | Asks whether a saved crash is reachable in your real program: `spt reachability`. [Guide](../docs/tasks/reachability.md) |

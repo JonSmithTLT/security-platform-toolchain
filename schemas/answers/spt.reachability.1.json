@@ -1,0 +1,141 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://security-platform-toolchain/schemas/answers/spt.reachability.1.json",
+  "title": "Whether saved crashes are reachable in a real program",
+  "description": "The data of an spt.answer/1 whose data_schema is spt.reachability/1. One record per saved input. Honest limits, such as a function pointer the static trace cannot follow, are gaps on the answer, not fields here.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["program", "function", "counts", "static_shortlist", "findings"],
+  "properties": {
+    "program": {
+      "type": ["object", "null"],
+      "description": "The identity of the program the inputs were replayed through (name, sha256, build_id, build), or null when none was given."
+    },
+    "function": {
+      "type": ["string", "null"],
+      "description": "The crashing function that the static trace was asked about, or null."
+    },
+    "static_shortlist": {
+      "type": "array",
+      "description": "Static candidate paths from main to the crashing function, the same for every input, each proven=false (possible, not proof). Empty when no repository was traced. Shown even when no input reached the crash.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["chain", "proven"],
+        "properties": {
+          "proven": {"type": "boolean"},
+          "chain": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["function", "file", "call_site", "through_pointer"],
+              "properties": {
+                "function": {"type": ["string", "null"]},
+                "file": {"type": ["string", "null"]},
+                "call_site": {"type": ["integer", "string", "null"]},
+                "through_pointer": {"type": ["string", "null"]}
+              }
+            }
+          }
+        }
+      }
+    },
+    "counts": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["reached", "no_path_found", "not_in_build"],
+      "properties": {
+        "reached": {"type": "integer", "minimum": 0},
+        "no_path_found": {"type": "integer", "minimum": 0},
+        "not_in_build": {"type": "integer", "minimum": 0}
+      }
+    },
+    "findings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["input", "crash_key", "crash_type", "exit_code", "timed_out", "log", "reachability"],
+        "properties": {
+          "input": {"type": "string", "description": "The name of the crash input file."},
+          "crash_key": {
+            "type": ["object", "null"],
+            "description": "The crash key of what fired, a hint that two crashes may be the same bug, never proof. Null when nothing fired."
+          },
+          "crash_type": {"type": ["string", "null"]},
+          "exit_code": {"type": "integer"},
+          "timed_out": {"type": "boolean"},
+          "log": {"type": "string", "description": "The path, under the output folder, of the program's output for this input."},
+          "reachability": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["verdict", "consumer_stack", "library_function", "paths", "reader_coverage", "tried"],
+            "properties": {
+              "verdict": {
+                "enum": ["reached", "no_path_found", "not_in_build"],
+                "description": "reached: the input reached the crash through this program. no_path_found: it did not, which is NOT proof it is safe. not_in_build: the code is not linked into this program."
+              },
+              "consumer_stack": {
+                "type": "array",
+                "description": "The program's own call stack where it crashed, the failure first. Empty unless the verdict is reached.",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["function", "file", "line"],
+                  "properties": {
+                    "function": {"type": ["string", "null"]},
+                    "file": {"type": ["string", "null"]},
+                    "line": {"type": ["integer", "null"]}
+                  }
+                }
+              },
+              "library_function": {
+                "type": ["string", "null"],
+                "description": "The library function the crash reached, or null."
+              },
+              "paths": {
+                "type": "array",
+                "description": "Call paths to the crashing function. proven=true is a path the replay really took; proven=false is a static-trace candidate (possible, not proof).",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["chain", "proven"],
+                  "properties": {
+                    "proven": {"type": "boolean"},
+                    "chain": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": ["function", "file", "call_site", "through_pointer"],
+                        "properties": {
+                          "function": {"type": ["string", "null"]},
+                          "file": {"type": ["string", "null"]},
+                          "call_site": {"type": ["integer", "string", "null"]},
+                          "through_pointer": {
+                            "type": ["string", "null"],
+                            "description": "The pointer or macro the call goes through, or null for a direct call."
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              "reader_coverage": {
+                "type": ["object", "null"],
+                "description": "Coverage of the reached code, when measured, or null."
+              },
+              "tried": {
+                "type": "array",
+                "items": {"type": "string"},
+                "description": "For no_path_found and not_in_build: what was attempted, so the honest open question is visible."
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
