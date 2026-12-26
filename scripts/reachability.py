@@ -51,6 +51,7 @@ PLACEHOLDER = "{input}"
 DIR_PLACEHOLDER = "{dir}"
 # The allocator limit so that a huge request is a caught error, not a kill by the kernel out of memory.
 DEFAULT_MAX_ALLOCATION_MB = 1024
+MALLOC_LIMIT_SOURCE = ROOT / "images/qa-native/malloc-limit.c"
 DEFAULT_TIMEOUT = "30"
 MAX_RESULT_BYTES = 256 << 20
 MAX_REASON = 1000
@@ -502,7 +503,7 @@ def _difference(before, after):
     left_out = harness[number] in steps[number: number + 3] or steps[number] in harness[number: number + 3]
     return (f"the program came there in another way: through {text(steps[number])}, and the harness through {text(harness[number])}"
             + (". An optimizing compiler can also have left out a call. To rule that out, build both with "
-               "-fno-optimize-sibling-calls" if left_out else ""))
+               "-fno-optimize-sibling-calls, and with -fno-partial-inlining if it is GCC" if left_out else ""))
 
 
 def compare(original, seen):
@@ -879,10 +880,83 @@ def missed(input_path, timed_out, exit_code, program, symbol, built_symbol, trie
     }, gap
 
 
+# The limit for one memory request
+
+
+# Built into the library too: a file that shows that it was loaded into a program with AddressSanitizer. A recipe can clear the
+# environment, and the loader leaves out a library that does not fit, so having asked for it says nothing.
+LIMIT_MARK = """
+#define _GNU_SOURCE
+#include <dlfcn.h>
+#include <fcntl.h>
+#include <stdlib.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+__attribute__((constructor)) static void mark(void) {
+    const char *path = getenv("SPT_LIMIT_MARK");
+    if (path != NULL && dlsym(RTLD_DEFAULT, "__asan_init") != NULL) {
+        syscall(SYS_close, (int)syscall(SYS_openat, AT_FDCWD, path, O_CREAT | O_WRONLY | O_CLOEXEC, 0600));
+    }
+}
+"""
+# AddressSanitizer of GCC ends the program with this if the library is in front of it and the recipe has its own ASAN_OPTIONS.
+NOT_FIRST = b"ASan runtime does not come first in initial library list"
+
+
+def allocation_limit(program, recipe, max_mb, folder):
+    """What makes a program stop at a huge memory request: (its environment, why there is no limit or "").
+
+    AddressSanitizer has a limit of its own, but not that of GCC 8, which passes the request on to the system. The input then
+    looks like a good one. For such a program the library that qa-native uses is built here, and loaded into it.
+    """
+    if not max_mb:
+        return {}, "--max-allocation-mb 0 takes it away"
+    if program is None:
+        return {}, "without --program, SPT does not know whether its AddressSanitizer has a limit"
+    try:
+        files = [Path(path).read_bytes() for path in (program, *_shared_libraries(program)[0])]
+    except OSError as exc:
+        return {}, f"{clean(program.name)} can't be read: {exc.strerror}"
+    if not any(b"__asan_init" in data for data in files):
+        return {}, f"{clean(program.name)} has no AddressSanitizer that SPT can find"
+    if any(b"\0max_allocation_size_mb\0" in data for data in files):
+        return {}, "the recipe sets ASAN_OPTIONS itself, which can take the limit away" if "ASAN_OPTIONS" in recipe else ""
+    old = "its AddressSanitizer is too old to have a limit, and "
+    if folder is None:
+        return {}, f"{old}there is no folder for temporary files to build one in. TMPDIR can name one"
+    # crash_report.py knows this name. LD_PRELOAD splits at spaces and colons.
+    library, source, mark = folder / "spt-malloc-limit.so", folder / "mark.c", folder / "loaded"
+    if re.search(r"[\s:]", str(library)):
+        return {}, f"{old}the folder for temporary files has a space or a colon in its name"
+    compiler = next(filter(None, map(_which, ("cc", "gcc", "clang"))), "")
+    if not compiler or not MALLOC_LIMIT_SOURCE.is_file():
+        return {}, f"{old}there is no C compiler to build one"
+    try:
+        source.write_text(LIMIT_MARK, encoding="utf-8")
+        done = subprocess.run([compiler, "-O2", "-shared", "-fPIC", "-s", "-o", str(library), str(MALLOC_LIMIT_SOURCE), str(source), "-ldl"],
+                              capture_output=True, text=True, timeout=120, env=_tool_env())
+    except (OSError, subprocess.TimeoutExpired):
+        done = None
+    if done is None or done.returncode:
+        return {}, f"{old}the library for one could not be built"
+    before = os.environ.get("LD_PRELOAD")
+    return {"LD_PRELOAD": f"{library}:{before}" if before else str(library), "SPT_MAX_ALLOCATION_BYTES": str(max_mb << 20),
+            "SPT_LIMIT_MARK": str(mark)}, ""
+
+
 # The whole run
 
 
 def check(args):
+    try:
+        scratch = tempfile.TemporaryDirectory(prefix="spt-", ignore_cleanup_errors=True)
+    except OSError:  # a container can be read-only but for the output folder
+        return _check(args, None)
+    with scratch as folder:
+        return _check(args, Path(folder))
+
+
+def _check(args, scratch):
     inputs = saved_inputs(args.cases)
     source = Original(args.original, len(inputs)) if args.original else None
     output = args.output
@@ -895,7 +969,8 @@ def check(args):
     env = {key: value for key, value in os.environ.items()}
     asan = (f"max_allocation_size_mb={args.max_allocation_mb}:allocator_may_return_null=0:detect_leaks=0:"
             "abort_on_error=1:handle_abort=1:exitcode=99")
-    env.update(ASAN_OPTIONS=asan, UBSAN_OPTIONS="print_stacktrace=1:halt_on_error=1",
+    limit, no_limit = allocation_limit(args.program, args.run, args.max_allocation_mb, scratch)
+    env.update(UBSAN_OPTIONS="print_stacktrace=1:halt_on_error=1",
                ASAN_SYMBOLIZER_PATH=sym, LLVM_SYMBOLIZER_PATH=sym)
     timeout = seconds(args.timeout)
 
@@ -929,12 +1004,26 @@ def check(args):
             raw = raw.replace(b"\x00", b"?")
             return code, timed_out, raw, crash_report.parse_log(raw, binary=binary or None, stopped=False)
 
-        code, timed_out, raw, report = run(log_path, env)
+        def limited_run(log, options=asan, run=run):
+            """What run() gives, and why there was no limit for a memory request or ""."""
+            if not limit:
+                return run(log, {**env, "ASAN_OPTIONS": options}), no_limit
+            mark = Path(limit["SPT_LIMIT_MARK"])
+            mark.unlink(missing_ok=True)
+            # The library comes before AddressSanitizer's own.
+            result = run(log, {**env, **limit, "ASAN_OPTIONS": f"{options}:verify_asan_link_order=0"})
+            if NOT_FIRST in result[2]:
+                return run(log, {**env, "ASAN_OPTIONS": options}), (
+                    "its AddressSanitizer is too old to have a limit, and the recipe sets ASAN_OPTIONS itself. Add "
+                    "verify_asan_link_order=0 to them, so that SPT can load a library with a limit")
+            return result, "" if mark.exists() else "the library with the limit was not loaded into the program"
+
+        (code, timed_out, raw, report), unlimited = limited_run(log_path)
         if source and _cut_short(report, raw.decode("utf-8", "replace")):
             again_log = output / "logs" / f"{number:04d}-whole-stack.log"
-            again = run(again_log, {**env, "ASAN_OPTIONS": f"{asan}:fast_unwind_on_malloc=0"})
+            again, why_not = limited_run(again_log, f"{asan}:fast_unwind_on_malloc=0")
             if fired(again[3]):
-                (code, timed_out, raw, report), log_path = again, again_log
+                (code, timed_out, raw, report), log_path, unlimited = again, again_log, why_not
         sha256 = file_sha256(input_path)
         original, why = source.crash(sha256) if source else (None, "no original report was given (--original)")
         event = None
@@ -945,6 +1034,9 @@ def check(args):
         counts[verdict] += 1
         if gap:
             gaps.append(gap)
+        if verdict in (NO_PATH, DIFFERENT, UNCONFIRMED) and unlimited and original and original.key["kind"] == crash_report.HUGE_ALLOCATION:
+            gaps.append(answer.gap("ALLOCATION_NOT_LIMITED", f"{input_path.name}: the original crash is a huge memory request, and the "
+                                   f"program may have got the memory without a report: {unlimited}.", at=[input_path.name]))
         findings.append({
             "input": input_path.name,
             "input_sha256": sha256,
@@ -1021,7 +1113,8 @@ def build_parser():
     parser.add_argument("--run", required=True, metavar="RECIPE",
                         help="a shell command that feeds one input to your real program. {input} is the file, {dir} a scratch folder")
     parser.add_argument("--program", type=Path, metavar="FILE",
-                        help="your program's binary, for its identity and to tell not_in_build from no_path_found")
+                        help="your program's binary, for its identity, to tell not_in_build from no_path_found, and to limit its "
+                             "memory requests")
     parser.add_argument("--original", type=Path, metavar="FILE",
                         help="the report of the original crash, to see whether your program has the same one: its log, or the "
                              "replay-result.json of a replay. Without it no crash is `reached`")

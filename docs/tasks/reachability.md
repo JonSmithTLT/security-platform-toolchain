@@ -101,9 +101,14 @@ The `crashes.json` of a fuzzing job is too little, because it has no whole
 stacks. Replay the crashes first.
 
 Build the harness and your program from the same version of the library, with the
-same compiler, and with `-g -fno-optimize-sibling-calls`. Without `-g` there are no
-lines to compare. Without the second option an optimizing compiler leaves
-functions out of the stack, and the answer often stays `crash_unconfirmed`.
+same compiler, with the same options, and with `-g`: without it there are no lines
+to compare. If the options must differ, such as `-O1` for the harness and `-O2` for
+the program, add these to both, or many answers stay `crash_unconfirmed`:
+
+| Option | Without it |
+|---|---|
+| `-fno-optimize-sibling-calls` | The compiler can leave functions out of the stack |
+| `-fno-partial-inlining`, for GCC only | GCC can show one function twice |
 
 ### 3. Run the check
 
@@ -198,6 +203,22 @@ For the harness, do that with `ASAN_OPTIONS=fast_unwind_on_malloc=0`.
 
 If your program reports several errors, each is compared. One match is enough.
 
+### Huge memory requests with an older GCC
+
+The AddressSanitizer of GCC 8 has no limit for one memory request, so a program can
+get gigabytes and go on as if nothing had happened. If `--program` is such a
+program, the check builds a small library with your C compiler and loads it into the
+program, which then stops at the limit. `--program` must be the file that the recipe
+runs.
+
+If the original crash is a huge request and there was no limit, the answer has the
+gap `ALLOCATION_NOT_LIMITED` with the reason. If your recipe sets `ASAN_OPTIONS`
+itself, add `verify_asan_link_order=0` to them, or the library can't be loaded.
+
+The check can't see it if a start script or `env -i` takes the limit away from a
+program with a newer AddressSanitizer, or if a recipe runs several programs with
+AddressSanitizer and only one of them has the limit.
+
 ### Tell `not_in_build` from `no_path_found`
 
 A function's own name is not a reliable build marker: a `static` or inlined
@@ -239,14 +260,14 @@ one path marked `proven: true`.
 | `--cases PATH` | A crash input, or a folder of them. |
 | `--run RECIPE` | The command that feeds one input to your program. `{input}`, `{dir}`. |
 | `--original FILE` | The report of the original crash. Without it, no crash is `reached`. |
-| `--program FILE` | Your program's binary, for its identity and the build check. |
+| `--program FILE` | Your program's binary, for its identity, the build check and the limit for one memory request. |
 | `--built-symbol NAME` | A global symbol present only when the vulnerable code is built in. |
 | `--symbol NAME` | The crashing function as you know it, noted as `stated_function`. |
 | `--repo DIR` `--function NAME` | List the static paths from `main` (no build needed). |
 | `--repository NAME` | The name to record for the repository (default: the `--repo` folder name). |
 | `--commit VERSION` | The commit to trace (default: what is checked out). |
 | `--timeout TIME` | Time for one input, such as `30` or `2m` (default: 30 seconds). |
-| `--max-allocation-mb MB` | The sanitizer's limit for one memory request (default: 1024). |
+| `--max-allocation-mb MB` | The limit for one memory request (default: 1024). A program that asks for more has crashed. |
 | `--output FOLDER` | Where the logs and the full answer go (default: `./reachability-out`). |
 | `--json` | Print the answer as JSON only, with no progress lines. |
 

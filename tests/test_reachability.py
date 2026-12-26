@@ -5,6 +5,8 @@ from __future__ import annotations
 import hashlib
 import importlib.util
 import json
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -822,6 +824,103 @@ def test_a_cut_stack_of_a_free_is_read_again_too():
             f"    #{number} 0x9 in {frame}" for number, frame in enumerate(freed, 1)))
         return rc._cut_short(parse(log), log.decode())
     assert cut("drop_sheet /s/labels.c:70:1") and not cut("drop_sheet /s/labels.c:70:1", *RUN)
+
+
+def test_why_a_program_has_no_limit_is_said(monkeypatch, tmp_path):
+    program, runtime, folder = tmp_path / "office", tmp_path / "libasan.so.5", tmp_path / "scratch"
+    folder.mkdir()
+    # The program can name the option too. Only the runtime has it as a word of its own.
+    program.write_bytes(b"\x7fELF __asan_init max_allocation_size_mb=1024")
+    runtime.write_bytes(b"\x7fELF allocator_may_return_null")
+    monkeypatch.setattr(rc, "_shared_libraries", lambda path: ([str(runtime)], "ok"))
+    monkeypatch.setattr(rc, "_which", lambda name: "")
+
+    def why(recipe="./office {input}", program=program, folder=folder):
+        environment, reason = rc.allocation_limit(program, recipe, 256, folder)
+        assert environment == {}
+        return reason
+    assert "no C compiler" in why()
+    monkeypatch.setattr(rc, "_which", lambda name: "/bin/false")
+    assert "could not be built" in why()
+    assert "TMPDIR" in why(folder=None)
+    for name in ("my scratch", "my:scratch"):  # LD_PRELOAD splits there
+        assert "a space or a colon" in why(folder=tmp_path / name)
+    # A newer runtime has a limit, and needs no compiler.
+    runtime.write_bytes(b"\x7fELF\0max_allocation_size_mb\0")
+    assert why() == ""
+    assert "sets ASAN_OPTIONS itself" in why("ASAN_OPTIONS=detect_leaks=0 ./office {input}")
+    program.write_bytes(b"\x7fELF")
+    assert "no AddressSanitizer" in why()
+    assert "can't be read" in why(program=tmp_path / "absent")
+    assert "without --program" in why(program=None)
+    assert "takes it away" in rc.allocation_limit(program, "", 0, folder)[1]
+
+
+def test_no_folder_for_temporary_files_is_no_reason_to_stop(monkeypatch, tmp_path, capsys):
+    def none(**_):
+        raise FileNotFoundError(2, "No usable temporary directory found")
+    monkeypatch.setattr(rc.tempfile, "TemporaryDirectory", none)
+    (tmp_path / "case").write_text("x")
+    assert rc.main(["--cases", str(tmp_path / "case"), "--run", "cat {input}", "--output", str(tmp_path / "out"), "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["data"]["counts"]["no_path_found"] == 1
+
+
+BIG = """#include <stdio.h>
+#include <stdlib.h>
+static char *make_room(size_t rows) { return malloc(rows << 20); }
+static char *lay_out_page(size_t rows) { char *page = make_room(rows); return page ? page + 1 : 0; }
+int main(void) { char *page = lay_out_page(600); puts(page ? "done" : "refused"); return 0; }
+"""
+
+
+@pytest.mark.skipif(not shutil.which("gcc"), reason="needs gcc")
+def test_an_old_runtime_gets_a_limit_in_every_kind_of_recipe(monkeypatch, tmp_path, capsys):
+    (tmp_path / "page.c").write_text(BIG)
+    program = tmp_path / "page"
+    subprocess.run(["gcc", "-g", "-O0", "-fsanitize=address", "-o", str(program), str(tmp_path / "page.c")], check=True)
+    monkeypatch.setattr(rc, "_shared_libraries", lambda path: ([], "ok"))  # so the runtime counts as one without a limit
+    case = tmp_path / "case.bin"
+    case.write_bytes(b"x")
+    log = tmp_path / "original.log"
+
+    def answer_for(recipe):
+        arguments = ["--cases", str(case), "--run", f"test -e {{input}}; {recipe}", "--program", str(program),
+                     "--max-allocation-mb", "512", "--output", str(tmp_path / "my out"), "--json"]
+        assert rc.main([*arguments, *(["--original", str(log)] if log.exists() else [])]) == 0
+        given = json.loads(capsys.readouterr().out)
+        answers.check(given)
+        return given["data"]["findings"][0]["reachability"]["verdict"], [gap["code"] for gap in given["gaps"]], given["gaps"]
+    assert answer_for(program)[0] == "crash_unconfirmed"
+    log.write_bytes((tmp_path / "my out/logs/0001.log").read_bytes())
+    assert b"SPT: huge allocation of 629145600 bytes" in log.read_bytes()
+    for recipe in (program, f"echo x | {program} | cat", f"{program} & wait",
+                   f"ASAN_OPTIONS=detect_leaks=0:verify_asan_link_order=0 {program}"):
+        assert answer_for(recipe)[:2] == ("reached", [])
+    # The program must still run if it can't have the library, and the answer says so.
+    for recipe, why in ((f"ASAN_OPTIONS=detect_leaks=0 {program}", "Add verify_asan_link_order=0"),
+                        (f"env -i ASAN_OPTIONS=detect_leaks=0 {program}", "was not loaded"), (f"LD_PRELOAD= ASAN_OPTIONS=detect_leaks=0 {program}", "was not loaded")):
+        verdict, codes, gaps = answer_for(recipe)
+        assert (verdict, codes) == ("no_path_found", ["NO_PATH_FOUND", "ALLOCATION_NOT_LIMITED"]) and why in gaps[1]["message"]
+        assert "done" in (tmp_path / "my out/logs/0001.log").read_text()
+
+
+def test_a_missed_huge_request_is_no_quiet_miss_without_a_limit(tmp_path, capsys):
+    case = tmp_path / "case.bin"
+    case.write_bytes(b"x")
+    huge, other = request(GIB, PAGE, *RUN), asan(OVER, *HARNESS)
+    (tmp_path / "now").write_bytes(other)
+    for name, log, recipe, codes in (
+            ("huge", huge, "test -e {input}", ["NO_PATH_FOUND", "ALLOCATION_NOT_LIMITED"]),
+            ("other", other, "test -e {input}", ["NO_PATH_FOUND"]),
+            # It got the memory, went on, and crashed elsewhere.
+            ("later", huge, f"test -e {{input}}; cat {tmp_path}/now; exit 1", ["DIFFERENT_CRASH", "ALLOCATION_NOT_LIMITED"]),
+            ("same", other, f"test -e {{input}}; cat {tmp_path}/now; exit 1", [])):
+        (tmp_path / name).write_bytes(log)
+        assert rc.main(["--cases", str(case), "--run", recipe, "--original", str(tmp_path / name),
+                        "--output", str(tmp_path / "out"), "--json"]) == 0
+        given = json.loads(capsys.readouterr().out)
+        answers.check(given)
+        assert [gap["code"] for gap in given["gaps"]] == codes
 
 
 def test_an_output_folder_that_cannot_be_made_is_an_answer(tmp_path, capsys):
