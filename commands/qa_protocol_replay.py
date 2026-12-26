@@ -375,6 +375,9 @@ class Plan:
         return kept if answered and size <= KNOWN_GOOD_BYTES else []
 
 
+MEMORY_JUMPED = "the target's memory jumped: "
+
+
 class Side:
     """What came back on one connection, in the campaign or in the replay."""
 
@@ -686,9 +689,13 @@ class Replay:
             elif not plan.whole or plan.sequence != "complete" or plan.gaps:
                 said["reason"] = "not all that led to the case is in the records, so a part of the cause can be missing"
         counted = [words for item in done if item["scope"] == scope for words in item["went_wrong"]]
-        told = [f"in {counted.count(words)} of {len(outcomes)} attempts {words}" for words in dict.fromkeys(counted)]
+        same: dict[str, list[str]] = {}
+        for words in counted:  # the size of a jump can differ a little each time
+            same.setdefault(MEMORY_JUMPED if words.startswith(MEMORY_JUMPED) else words, []).append(words)
+        told = [f"in {len(each)} of {len(outcomes)} attempts {each[0]}" + (" (the first time)" if len(set(each)) > 1 else "") for each in same.values()]
         # The one look at the case alone is not among these attempts.
-        told += [f"with the failing case alone, {words}" for item in done if item["scope"] != scope for words in item["went_wrong"] if words not in counted]
+        told += [f"with the failing case alone, {words}" for item in done if item["scope"] != scope for words in item["went_wrong"]
+                 if words not in counted and not (words.startswith(MEMORY_JUMPED) and MEMORY_JUMPED in same)]
         said["reason"] = "; ".join(filter(None, (said["reason"], *told)))
         return said
 
@@ -932,7 +939,7 @@ class Replay:
             said.append("the target did not answer as it did in the campaign" if silent else "the target gave another answer than in the campaign")
         if self._jumps and not plan.by_memory:
             most = max(self._jumps, key=lambda jump: max(jump.used, jump.reserved))
-            said.append(f"the target's memory jumped: {memory_of.words(most.used, most.reserved).replace('It', 'it', 1)}")
+            said.append(f"{MEMORY_JUMPED}{memory_of.words(most.used, most.reserved).replace('It', 'it', 1)}")
         return said
 
     def _outcome(self, plan: Plan, scope: str, player: Player, seen: dict[str, Any], silent: bool, state: str) -> str:

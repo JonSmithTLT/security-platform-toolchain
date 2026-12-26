@@ -666,18 +666,19 @@ def changing_text(fields: Sequence[str]) -> str:
 MAX_HUGE_REQUESTS = 10  # in a heartbeat
 
 
-def huge_request_fields(found: Iterable[tuple[dict[str, Any], str]]) -> dict[str, Any]:
+def huge_request_fields(found: Iterable[tuple[dict[str, Any], str]], most: int = 0) -> dict[str, Any]:
     """The different huge memory requests of a campaign so far, for a heartbeat. found has the report of each crash whose
-    cause is known, and what the engine saved it as."""
+    cause is known, and what the engine saved it as. most: the largest request, if a report that is not in found has it."""
     import crash_report
 
     different: dict[Any, dict[str, Any]] = {}
     for number, (report, saved_as) in enumerate(found):
         if (asked := crash_report.huge_request(report)) is not None:
+            most = max(most, asked["requested_bytes"] or 0)
             different.setdefault(report["crash_key"]["value"] or number, {**asked, "saved_as": saved_as})
     return {
         "huge_request_count": len(different),
-        "huge_request_max_bytes": max((asked["requested_bytes"] or 0 for asked in different.values()), default=0),
+        "huge_request_max_bytes": most,
         "huge_requests": list(different.values())[-MAX_HUGE_REQUESTS:],
     }
 
@@ -2366,7 +2367,7 @@ def run_fuzz_native(
         def huge_known() -> dict[str, Any]:
             """AFL++ does not say why an input crashes, so only its hangs that were run again have a report."""
             if crashes_found is not None:
-                return huge_request_fields((item["report"], item["kind"]) for item in crashes_found.found)
+                return huge_request_fields(((item["report"], item["kind"]) for item in crashes_found.found), crashes_found.most_requested)
             return huge_request_fields((report, "hang") for report in list(distinct.reports.values())) if distinct is not None else {}
 
         def core_fields() -> dict[str, Any]:

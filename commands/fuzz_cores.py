@@ -454,15 +454,19 @@ class Crashes:
         self.repeats: dict[tuple[str, str], int] = {}
         self.duplicate_count = 0
         self.unkeyed = 0  # left out only because there were so many
+        self.most_requested = 0  # bytes of the largest huge memory request, also of a crash that is left out as a repeat
 
     def take(self, worker: Worker, saved: Sequence[tuple[Path, str]]) -> None:
         """Note the crash that ended this process, with its log, and leave its folder and its log ready for the next one."""
+        import crash_report
+
         log = self.logs / f"libfuzzer-crash-{len(self.found) + 1}.log"
         worker.log.rename(log)
         report = self.read(log)
         if self.found and report["log"] != log.name:  # of a very long log, a copy of the parts that were read. It is enough
             log.with_name(report["log"]).replace(log)
             report["log"] = log.name
+        self.most_requested = max(self.most_requested, (crash_report.huge_request(report) or {}).get("requested_bytes") or 0)
         key = report["crash_key"] if any(event["fatal"] for event in report["events"]) else None
         value = key["value"] if key is not None else None
         item, kind = saved[0] if saved else (None, "crash")

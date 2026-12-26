@@ -18,6 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "commands"))
 
 import cores  # noqa: E402
+import crash_report  # noqa: E402
 import engine_options  # noqa: E402
 import fuzz_cores  # noqa: E402
 import qa_native  # noqa: E402
@@ -1154,8 +1155,8 @@ def test_whether_a_process_got_to_fuzzing(tmp_path, log, fuzzed):
 def test_many_repeats_and_hangs_do_not_fill_the_disk(tmp_path):
     def read(log):
         kind = log.read_text()
-        events = [] if kind == "hang" else [{"fatal": True}]
-        return {"log": log.name, "events": events, "crash_key": {"value": None if kind == "hang" else kind}}
+        events = [] if kind == "hang" else [{"index": 1, "kind": "abort", "fatal": True}]
+        return {"log": log.name, "main_event": 1, "events": events, "crash_key": {"value": None if kind == "hang" else kind}}
 
     (tmp_path / "own").mkdir()
     crashes = fuzz_cores.Crashes(tmp_path, tmp_path, read, lambda first, other, stays: False)
@@ -1174,13 +1175,30 @@ def test_many_repeats_and_hangs_do_not_fill_the_disk(tmp_path):
     assert len(crashes.found) == 21 and len(list(tmp_path.glob("*.log"))) == 21
 
 
+def test_the_largest_huge_request_counts_also_when_its_crash_is_a_repeat(tmp_path):
+    (tmp_path / "own").mkdir()
+    reports = [crash_report.parse_log(
+        f"==1==SPT: huge allocation of {size} bytes, the limit is 1073741824 bytes\n    #0 0x1 in ask /src/p.c:6:1\n".encode()) for size in (3 << 29, 1 << 63, 2 << 30)]
+    waiting = iter(reports)
+    crashes = fuzz_cores.Crashes(tmp_path, tmp_path, lambda log: {**next(waiting), "log": log.name}, lambda first, other, stays: False)
+    (worker,) = workers_of(tmp_path, "true")
+    for number in range(3):
+        worker.log.write_text("x")
+        write(tmp_path / "own", {f"crash-{number}": str(number)})
+        crashes.take(worker, [(tmp_path / f"own/crash-{number}", "crash")])
+    # The first process's request is listed. AFL++'s are all given, so the largest of them needs no help.
+    for fields in (qa_tools.huge_request_fields([(crashes.found[0]["report"], "crash")], crashes.most_requested),
+                   qa_tools.huge_request_fields((report, "hang") for report in reports)):
+        assert (fields["huge_request_count"], fields["huge_request_max_bytes"], fields["huge_requests"][0]["requested_bytes"]) == (1, 1 << 63, 3 << 29)
+
+
 def test_a_chatty_target_does_not_fill_the_result(tmp_path):
     """Of the log of another crash only the part that was read stays, and of a repeated one nothing, also in the report."""
     def read(log):
         kind = log.read_text()[0]
         part = log.with_name(f"{log.stem}-read.log")
         part.write_text(f"{kind}, a part")
-        return {"log": part.name, "events": [{"fatal": True}], "crash_key": {"value": kind}, "limitation": f"{log.name} was too long",
+        return {"log": part.name, "main_event": 1, "events": [{"index": 1, "kind": "abort", "fatal": True}], "crash_key": {"value": kind}, "limitation": f"{log.name} was too long",
                 "searched": False, "frames": []}
 
     (tmp_path / "own").mkdir()

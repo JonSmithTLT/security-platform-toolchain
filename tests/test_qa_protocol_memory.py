@@ -781,6 +781,14 @@ def test_a_replay_of_another_finding_says_that_the_memory_grew(world, replayed):
     assert (said["verdict"], said["reason"]) == ("not_reproduced", "in 1 of 1 attempts the target's memory jumped: it asked for 3000 MiB more and used none of that")
 
 
+def test_jumps_of_different_sizes_are_counted_as_one_thing(world, replayed):  # noqa: F811
+    world.job.part((b"PING\n", b"OK\r\n"), (b"HUGE\n", None)).finding("target-died-sigabrt", 2)
+    sizes = iter(range(3000, 4000))
+    (said,) = replayed(lambda server, line: next(sizes) if line == "HUGE" else 0, attempts=3)
+    # The first one of 3000 MiB is the look at the case alone.
+    assert said["reason"] == "in 3 of 3 attempts the target's memory jumped: it asked for 3001 MiB more and used none of that (the first time)"
+
+
 def test_a_jump_that_needs_an_earlier_message_needs_the_sequence(world, replayed):  # noqa: F811
     world.job.part((b"ARM\n", b"OK\r\n"), (b"FIRE\n", b"OK\r\n"))
     _found(world, 2)
