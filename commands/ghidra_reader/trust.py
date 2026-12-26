@@ -90,7 +90,8 @@ _WARNINGS = (
 _JUMP = re.compile(r"(?:NOTRACK )?(?:JMP|BR|JR)\s+(?!0x)", re.IGNORECASE)
 # A jump of x86 to a place that is not in its text, and a register that only x86 has.
 _ANYWHERE = re.compile(r"(?:NOTRACK )?J\w*\s+(?!0x)")
-_X86 = re.compile(r"\b[ER]?(?:AX|BX|CX|DX|SI|DI|SP|BP)\b")
+_PUSHED = re.compile(r"PUSH\b|MOV \w+ ptr \[[ER]SP\]")
+_X86 = re.compile(r"\b[ER](?:AX|BX|CX|DX|SI|DI|SP|BP)\b")
 _INDEXED = re.compile(r"\*(?:0x)?[48]\b")
 _TABLE = re.compile(r"MOVSXD?\b.*\*(?:0x)?4\b", re.IGNORECASE)
 _HALTS = {"halt_baddata": "bad_instructions", "halt_unimplemented": "unimplemented_instructions", "halt_missing": "flow_cut"}
@@ -140,14 +141,24 @@ def check(record: dict) -> Trust | None:
     # A call through a pointer has the name of the pointer in the C, so only the others can be looked for.
     direct = [call for call in record["callees"]
               if call["name"] not in replaced and _number(call["target"]) in _numbers(texts.get(call["call_site"], ""))]
-    missing = {call["name"] for call in direct if call["name"] and not _named(call["name"], names, body)}
+    called = [call["name"] for call in direct if call["name"]]
+    lost_calls = any(not _named(name, names, body) for name in called)
     # Ghidra gives no warning for this. A few instructions are most often what follows a call that never returns.
-    unreached = _unreached(record, {_number(call["call_site"]): call["name"] in missing for call in direct}) - dropped
-    if len(unreached) > MUCH or len(unreached) >= FEW and len(unreached) >= LITTLE * len(lines):
-        reasons.add("unreached_code")
-    else:
+    unreached, leaves = _unreached(record)
+    unreached -= dropped
+    if len(unreached) <= MUCH and (len(unreached) < FEW or len(unreached) < LITTLE * len(lines)):
         unreached = set()
-    if missing:
+    silent = False
+    if unreached and leaves:
+        # The way can go through code outside of the function and come back. So only calls that the C lacks count.
+        has = {name: _named(name, names, body) for name in set(called)}
+        if any(call["name"] and not has[call["name"]] and _number(call["call_site"]) in unreached for call in direct):
+            reasons.add("unreached_code")
+            silent = sum(not has[name] for name in called) >= MOST * len(called)
+        unreached = set()
+    elif unreached:
+        reasons.add("unreached_code")
+    if lost_calls:
         reasons.add("lost_calls")
     elif removed and len(lines) <= SMALL and any(_JUMP.match(texts[line["address"]]) for line in lines
                                                  if _number(line["address"]) in dropped):
@@ -175,8 +186,6 @@ def check(record: dict) -> Trust | None:
 
     if lines:
         lost += len(unreached) / len(lines)
-    # Of code that nothing leads to, `lost` has only what is sure. The calls tell more.
-    silent = unreached and sum(call["name"] in missing for call in direct) >= MOST * len(direct) > 0
     if "blank" in reasons or lost >= MOST or silent:
         grade = UNUSABLE
     else:
@@ -289,18 +298,18 @@ def _blocks(lines: list[dict], starts: set[int], entry: str | None = None) -> se
     return found
 
 
-def _unreached(record: dict, calls: dict[int, bool]) -> set[int]:
-    """The instructions that no way from the start of the function comes to, for x86.
+def _unreached(record: dict) -> tuple[set[int], bool]:
+    """The instructions that no way from the start of the function comes to, for x86, and whether a way leaves the function.
 
-    Ghidra can make code a part of a function that only others jump to. Its C begins at the start, and has none of that.
-    `calls` says for the place of each call whether the C lacks it. Any address in an instruction counts as a way there, and
-    after a jump through a register nobody can say. So this finds too little rather than too much."""
+    Ghidra can make code a part of a function that only others jump to. Its C begins at the start, and has none of that. Any
+    address in an instruction counts as a way there, and after a jump through a register nobody can say. So this finds too
+    little rather than too much."""
     lines, start = record["disassembly"], record.get("entry") or ""
     numbers = [_number(line["address"]) for line in lines]
     places = {place: number for number, place in enumerate(numbers)}
     # With segments, the number in a jump is not the address. Other processors have jumps and returns that this can't tell apart.
     if _number(start) not in places or ":" in start or not any(_X86.search(line["text"]) for line in lines):
-        return set()
+        return set(), False
     sites = {_number(call["call_site"]) for call in record["callees"]}
     todo, seen, leaves = [places[_number(start)]], set(), False
     while todo:
@@ -309,9 +318,10 @@ def _unreached(record: dict, calls: dict[int, bool]) -> set[int]:
             continue
         seen.add(number)
         text, place = lines[number]["text"], numbers[number]
-        if _ANYWHERE.match(text):
-            return set()
         word, targets = text.split(" ", 1)[0], _numbers(text)
+        # A return can be a jump too, to what was put on the stack before it.
+        if _ANYWHERE.match(text) or word.startswith("RET") and number and _PUSHED.match(lines[number - 1]["text"]):
+            return set(), False
         todo += [places[at] for at in targets if at in places]
         # Of two jumps to the same function, Ghidra can take one for a call and follow the other.
         leaves |= word.startswith(("J", "LOOP")) and place not in sites and any(at not in places for at in targets)
@@ -320,30 +330,9 @@ def _unreached(record: dict, calls: dict[int, bool]) -> set[int]:
         if word not in _ENDS and not word.startswith("CALL"):
             # Without its next instruction the function goes on in code that is not a part of it. A call may never return.
             leaves |= place + len(lines[number].get("bytes", "")) // 2 not in places
-    rest = [number for number in range(len(lines)) if number not in seen]
-    if not leaves:
-        return {numbers[number] for number in rest}
-    # The way can go through code outside of the function and come back. So take only the pieces with a call that the C lacks,
-    # and those that lead to one: if they ran, the C would have the call. None of them may have a call that the C has.
-    pieces = []
-    for number in rest:
-        before = lines[number - 1]
-        joined = pieces and pieces[-1][-1] == number - 1 and numbers[number - 1] + len(before.get("bytes", "")) // 2 == numbers[number]
-        pieces[-1].append(number) if joined else pieces.append([number])
-    home = {number: at for at, piece in enumerate(pieces) for number in piece}
-    known = [[calls[numbers[number]] for number in piece if numbers[number] in calls] for piece in pieces]
-    sources = [set() for _ in pieces]
-    for number in rest:
-        for target in _numbers(lines[number]["text"]):
-            if places.get(target) in home and lines[number]["text"].startswith(("J", "LOOP")):
-                sources[home[places[target]]].add(home[number])
-    found, todo = set(), [at for at, lacks in enumerate(known) if lacks and all(lacks)]
-    while todo:
-        at = todo.pop()
-        if at not in found and all(known[at]):
-            found.add(at)
-            todo += sources[at]
-    return {numbers[number] for at in found for number in pieces[at]}
+    # What only fills a gap is no code.
+    return {numbers[number] for number, line in enumerate(lines) if number not in seen and line["text"] != "INT3"
+            and not _IDLE.fullmatch(line["text"].split(" ", 1)[0])}, leaves
 
 
 def _numbers(text: str) -> list[int]:
