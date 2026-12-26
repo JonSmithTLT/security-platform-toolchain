@@ -37,6 +37,12 @@ cat "$W"/exports/ffmpeg/records/* 2>/dev/null | head -c 3000 > "$OUT/records-sam
 for part in "$W"/exports/ffmpeg/records/*; do
     if [[ $part == *.gz ]]; then zcat "$part"; else cat "$part"; fi
 done | jq -rc 'select(.kind == "function") | [.address, .name, .status, (.size // .body_size)] | @tsv' 2>> "$OUT/functions.err" | gzip > "$OUT/functions.tsv.gz" || true
+sha256sum "$W/sample/ffmpeg" | tee -a "$OUT/diary.txt"
+# The records of the functions, so that the check of the C can be run on them again elsewhere.
+for part in "$W"/exports/ffmpeg/records/function-*; do
+    if [[ $part == *.gz ]]; then zcat "$part"; else cat "$part"; fi
+done | zstd -q -T0 -10 > "$OUT/functions.jsonl.zst" || true
+ls -l "$OUT/functions.jsonl.zst" | tee -a "$OUT/diary.txt"
 say "servers"
 timed servers-setup python3.12 mcp-servers/setup.py --projects "$W/projects" --exports "$W/exports" --no-clients --search-memory-mb 4096 < /dev/null || true
 rm -f "$W/stop-ask"; python3.12 rehearsal/ask.py ~/.config/spt-mcp "$W/stop-ask" "$OUT/answers.jsonl" "$W/projects/FFmpeg" 2> "$OUT/ask.err" &
