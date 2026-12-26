@@ -12,6 +12,7 @@ import sys
 import tempfile
 import time
 from array import array
+from bisect import bisect_left
 from contextlib import contextmanager
 from itertools import groupby
 from pathlib import Path
@@ -23,6 +24,8 @@ MAX_TREE = 4 * 1024 * 1024
 MAX_BLOB = 4 * 1024 * 1024
 MAX_BYTES = 32 * 1024 * 1024
 MAX_PATH = 1024
+# The longest target of a symbolic link on Linux, how many links it follows for one path, and how long to read links.
+LINK_LENGTH, LINK_HOPS, LINK_SECONDS = 4096, 40, 2
 
 
 class Limits(NamedTuple):
@@ -323,7 +326,9 @@ def _manifest(source, scope, coverage, deadline, wanted=None, large=None, limits
     """List the regular files of one commit and of its submodules as (source, path, blob ID, size).
 
     `wanted` tells from a file's name in bytes whether to read it. The others do not count toward the size limits.
-    With a list for `large`, a file over the size limit goes there instead of ending the call.
+    With a list for `large`, a file over the size limit goes there instead of ending the call. With a list for
+    `links` in `coverage`, each symbolic link goes there in the same form. Its path is in bytes, and its size is None
+    if its blob is missing.
     """
     limits = limits or Limits(MAX_ENTRIES, MAX_TREE, MAX_BYTES, MAX_BLOB)
     with _view(source.store, source.commit, deadline) as (directory, env):
@@ -346,6 +351,9 @@ def _manifest(source, scope, coverage, deadline, wanted=None, large=None, limits
             coverage["entries"] += 1
             continue
         coverage["entries"] += 1
+        if mode == b"120000" and "links" in coverage:
+            name = os.fsencode(source.path) + b"/" + raw if source.path else raw
+            coverage["links"].append((source, name, oid, int(size) if size.isdigit() else None))
         if wanted is not None and not wanted(raw):
             skipped["unwanted"] = skipped.get("unwanted", 0) + 1
             continue
@@ -391,7 +399,7 @@ def _submodule(source, raw, oid, scope, asked, coverage, deadline, wanted, large
     commit = oid.decode("ascii")
     # Work on a copy, because a submodule that is over a limit must leave no counts behind.
     trial = {**coverage, "skipped": dict(coverage["skipped"]), "submodules": list(coverage.get("submodules", [])),
-             "entries": coverage["entries"] - 1}
+             "entries": coverage["entries"] - 1, **({"links": list(coverage["links"])} if "links" in coverage else {})}
     record = dict(path=path, commit=commit, searched=True)
     trial["submodules"].append(record)
     reason = "unavailable"
@@ -583,3 +591,73 @@ def read(listed, deadline):
                 check(digest.hexdigest().encode("ascii") == oid)
                 yield source, name, oid.decode("ascii"), raw
             check(stream.read(1) == b"")
+
+
+def _targets(links, deadline):
+    """Read where these links lead, as {path: target}. One that cannot be read is left out, and so are all after the time limit."""
+    targets, parts = {}, [links[at:at + 1000] for at in range(0, len(links), 1000)][::-1]
+    while parts and time.monotonic() < deadline:
+        part = parts.pop()
+        try:
+            targets.update((name, raw) for _, name, _, raw in read(part, deadline))
+        except SourceError:
+            # One damaged link fails its whole part.
+            half = len(part) // 2
+            parts += [part[half:], part[:half]] if half else []
+    return targets
+
+
+def lost(links, listed, large, modules, scope, deadline, wanted=None):
+    """How many of these links lead to something that is not in the part that was listed, or could not be followed.
+
+    The file behind any other link counts by its own name. `links` and `large` are from listing(), and `modules` are the
+    submodules in its coverage. `scope` is the path that was listed, or None for all. If only the files that are `wanted`
+    were listed, a link with another name counts only if it can be a folder, and leads out of the project or could not be
+    followed. A name with a suffix, such as notes.txt, is no folder. lib-1.1 and conf.d can be one.
+    """
+    # Links are small, and must not take the time of the work itself.
+    deadline = min(deadline, time.monotonic() + LINK_SECONDS)
+    if wanted is not None:
+        # They matter most if the time runs out.
+        links = sorted(links, key=lambda link: not wanted(link[1]))
+    names = {link[1] for link in links if len(link[1]) <= MAX_PATH}
+    targets = _targets([link for link in links if link[1] in names and link[3] is not None and link[3] <= LINK_LENGTH], deadline)
+    # Sorted, so that a folder is found by the first name below it. A list of all folders could be far larger.
+    there = sorted({*names, *(name.encode() for name in [*(item[1] for item in listed), *large, *(module["path"] for module in modules)])})
+    scope = tuple(scope.encode().split(b"/")) if scope is not None else ()
+
+    def known(path):
+        for start in (path, path + b"/"):
+            at = bisect_left(there, start)
+            if at < len(there) and (there[at] == path or there[at].startswith(path + b"/")):
+                return True
+        return False
+
+    def follow(name):
+        """Follow one link part by part. Return whether its end was listed, and whether that can hide a folder."""
+        *place, last = name.split(b"/")
+        left, hops = [last], 0
+        while left:
+            part = left.pop()
+            if part == b"..":
+                if not place:
+                    return False, True
+                place.pop()
+            elif part not in (b"", b"."):
+                path = b"/".join([*place, part])
+                if path in names:
+                    target, hops = targets.get(path), hops + 1
+                    if not target or hops > LINK_HOPS or target.startswith(b"/"):
+                        return False, True
+                    left += reversed(target.split(b"/"))
+                elif known(path):
+                    place.append(part)
+                else:
+                    return False, False
+        return tuple(place[:len(scope)]) == scope, False
+
+    count = 0
+    for _, name, _, _ in links:
+        fine, hides = follow(name) if name in names and time.monotonic() < deadline else (False, True)
+        count += not fine and (wanted is None or wanted(name) or hides and not re.search(rb"[^/]\.(?!d$)[A-Za-z]\w*$", name))
+    return count

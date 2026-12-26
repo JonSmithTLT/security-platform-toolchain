@@ -7,7 +7,7 @@ import logging
 import os
 import sys
 
-from commands import source_git, source_search, source_trace
+from commands import answer, source_answer, source_git, source_search, source_trace
 
 
 TOOL = "search_source"
@@ -25,9 +25,9 @@ TRACE_DESCRIPTION = (
     "may_exit lists earlier code that can leave from inside a statement, so that the place is not always reached. "
     "at (path:line): every condition around one line, and where the values in each condition come from. "
     "function: its callers, calls, returns and field uses. "
-    "Only `ambiguous` needs another name from candidates. `empty` means that everything was read and no use was "
-    "found. It lists what changes a counter, not what should have counted and did not. `unknown` means that gaps could hide one. sure=false is a possible use, with the reason in why. A list that was cut has its "
-    "full size in the same key plus _total. For more sites, repeat the same arguments with page.next_cursor. "
+    "NAME_AMBIGUOUS needs another name from data.candidates. `empty` means that everything was read and no use was "
+    "found. It lists what changes a counter, not what should have counted and did not. With `partial` and `unknown`, gaps says what could hide one; LISTS_CUT names lists here that end early. sure=false is a possible use, with the reason in why. A list that was cut has its "
+    "full size in the same key plus _total. For more sites, send the arguments in next. "
     "On TRACE_NOT_READY send the same call again. Conditions come from the text and do not prove that code ran."
 )
 BUSY = {"code": "SEARCH_BUSY", "message": "Finish the current search before sending another."}
@@ -41,7 +41,7 @@ PATH = {"type": "string", "minLength": 1, "maxLength": source_git.MAX_PATH,
         "pattern": r"^(?!(?:[^/]+/)*\.{1,2}(?:/|(?![\s\S])))[^/\u0000]+(?:/[^/\u0000]+)*(?![\s\S])",
         "description": "Only this file or directory."}
 CURSOR = {"type": "string", "pattern": r"^[1-9][0-9]{0,2}\.[0-9a-f]{64}(?![\s\S])",
-          "description": "Copy next_cursor unchanged. Omit on the first page."}
+          "description": "Copy it unchanged from next. Omit on the first page."}
 LIMIT = {"type": "integer", "minimum": 1, "maximum": 20, "default": 5}
 MODE = {"enum": list(source_search.MODES), "default": "literal"}
 INPUT = {"type": "object", "additionalProperties": False, "required": ["query"],
@@ -149,6 +149,12 @@ TRACE_INPUT = {
 TRACE_OUTPUT = _trace_output()
 
 
+def is_trace(reply):
+    """Whether a trace has the form that source_answer reads."""
+    from jsonschema import Draft7Validator
+    return Draft7Validator(TRACE_OUTPUT).is_valid(reply)
+
+
 def selection(argv):
     parser = source_search.Parser(description=__doc__, allow_abbrev=False, argument_default=argparse.SUPPRESS)
     for flag in ("--repo", "--repository", "--commit"):
@@ -160,7 +166,8 @@ def selection(argv):
     return args
 
 
-def dispatch(target, name, arguments):
+def dispatch(target, name, arguments, plain=True):
+    """Answer one call. An agent gets the text of a search `plain`, a program gets every field."""
     # Do not pass through arbitrary keywords. An explicit null cursor must never
     # silently restart a completed search at the first page.
     known = {TOOL: INPUT, TRACE: TRACE_INPUT}.get(name, INPUT)["properties"].keys()
@@ -170,8 +177,10 @@ def dispatch(target, name, arguments):
             return source_trace._error("INVALID_REQUEST")
         return source_trace.trace_source(target.repo, target.commit, repository=target.repository, **arguments)
     if name != TOOL or not fine or "query" not in arguments:
-        return failed("INVALID_REQUEST")
-    return source_search.plain_search(target.repo, target.commit, repository=target.repository, **arguments)
+        return failed("INVALID_REQUEST") if plain else {
+            "status": "error", "result": None, "error": {"code": "INVALID_REQUEST", "message": source_search.PLAIN_MESSAGES["INVALID_REQUEST"]}}
+    search = source_search.plain_search if plain else source_search.search_page
+    return search(target.repo, target.commit, repository=target.repository, **arguments)
 
 
 def failed(code, message=None):
@@ -184,10 +193,14 @@ def printed(types, reply):
     return types.CallToolResult(content=[types.TextContent(type="text", text=text)], isError=not fine)
 
 
-def register(server, types, target):
-    from jsonschema import Draft7Validator
+def structured(types, reply):
+    """An answer as JSON, also in the text for clients that read only that."""
+    text = json.dumps(reply, allow_nan=False, separators=(",", ":"))
+    return types.CallToolResult(structuredContent=reply, content=[types.TextContent(type="text", text=text)],
+                                isError=reply["status"] == "error")
 
-    valid = Draft7Validator(TRACE_OUTPUT).is_valid
+
+def register(server, types, target):
     active = None
 
     @server.list_tools()
@@ -196,7 +209,7 @@ def register(server, types, target):
                                          openWorldHint=False)
         return [types.Tool(name=TOOL, description=DESCRIPTION, inputSchema=INPUT, annotations=readonly),
                 types.Tool(name=TRACE, description=TRACE_DESCRIPTION, inputSchema=TRACE_INPUT,
-                           outputSchema=TRACE_OUTPUT, annotations=readonly)]
+                           outputSchema=answer.OUTPUT, annotations=readonly)]
 
     @server.call_tool(validate_input=False)
     async def call(name, arguments):
@@ -215,11 +228,9 @@ def register(server, types, target):
                 reply = None
         if not traced:
             return printed(types, reply or failed("SOURCE_READ_FAILED"))
-        if not valid(reply):
+        if not is_trace(reply):
             reply = source_trace._error("SOURCE_READ_FAILED")
-        text = json.dumps(reply, allow_nan=False, separators=(",", ":"))
-        return types.CallToolResult(structuredContent=reply, content=[types.TextContent(type="text", text=text)],
-                                    isError=reply["status"] == "error")
+        return structured(types, source_answer.traced(reply, arguments))
 
 
 async def serve(target):

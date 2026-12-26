@@ -246,8 +246,8 @@ mkdir -m 700 scratch
 # In place of --tmpfs: -v "$PWD/scratch:/tmp:rw,Z"
 ```
 
-When `/tmp` fills up during a session, the research tools answer `unknown`
-with the reason `upstream_error`, and `functions` fails with
+When `/tmp` fills up during a session, the research tools say so with the gap
+`UPSTREAM_ERROR`, and `functions` fails with
 `UPSTREAM_FAILED`. Start the session again with a larger `/tmp`.
 
 The copy is deleted when the client ends the session, and also when you

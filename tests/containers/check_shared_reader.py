@@ -42,10 +42,20 @@ class Client:
     def __call__(self, tool, **arguments):
         return self.request("tools/call", {"name": tool, "arguments": arguments})["structuredContent"]
 
+    def path(self, tool, **arguments):
+        """Ask the same as a program that does not speak MCP. The name of the client counts there too."""
+        request = urllib.request.Request(f"{self.url.removesuffix('/mcp')}/v1/{tool}", json.dumps(arguments).encode(),
+                                         {**self.headers, "Mcp-Session-Id": self.name})
+        try:
+            with self.opener.open(request, timeout=150) as reply:
+                return reply.status, json.load(reply)
+        except urllib.error.HTTPError as reply:
+            return reply.status, json.load(reply)
+
     def open(self, repository, path, revision):
         result = self("open_program", repository=repository, program_path=path, revision=revision)
         assert result["status"] == "ok", result
-        return result["records"][0]["program_id"]
+        return result["data"]["rows"][0]["program_id"]
 
 
 class Binary:
@@ -90,33 +100,37 @@ def every_tool(connect, repository, paths, revisions, binaries):
     one, two, both = {"program_id": first}, {"program_id": second}, {"program_ids": [first, second]}
     called = set()
 
-    def ask(tool, **arguments):
+    def answer(tool, **arguments):
         called.add(tool)
         result = client(tool, **arguments)
-        assert result["status"] == "ok", (tool, arguments, result)
-        record = result["records"][0] if result["records"] else {}
-        if result["source"] is not None:
-            same(result["source"]["program_path"], paths[handles.index(arguments["program_id"])])
-        # A research tool repeats the question that it understood.
-        assert record.get("query", arguments) == arguments, (tool, arguments, record["query"])
-        return result["records"]
+        # Some tools always say what their method cannot see.
+        assert result["status"] in ("ok", "partial") + ("empty", "unknown") * (not result["data"]["rows"]), (tool, arguments, result)
+        assert result["data_schema"] == f"spt.ghidra-{tool.replace('_', '-')}/1", result
+        if hasattr(client, "path") and tool != "close_program":
+            same(client.path(tool, **arguments), (200, result))
+        data = result["data"]
+        asked = arguments.get("program_ids") or [arguments[key] for key in ("program_id",) if key in arguments]
+        # Every program that was asked about is named, and a research tool names others only if it went there.
+        named = [data["source"]] if data.get("source") else data.get("programs", [])
+        assert {paths[handles.index(handle)] for handle in asked} <= {one["program_path"] for one in named} or not named, (tool, named)
+        return result
+
+    def ask(tool, **arguments):
+        return answer(tool, **arguments)["data"]["rows"]
 
     def rows(tool, *keys, **arguments):
-        return [tuple(row.get(key) for key in keys) for row in ask(tool, **arguments)[0]["rows"]]
+        return [tuple(row.get(key) for key in keys) for row in ask(tool, **arguments)]
 
     def same(found, expected):
         assert found == expected, f"found    {found}\nexpected {expected}"
 
     def listed(tool, **arguments):
-        found, at = [], 0
-        while at is not None:
-            result = client(tool, **arguments, offset=at, limit=20)
-            called.add(tool)
-            assert result["status"] == "ok" and result["page"]["offset"] == at, result
-            found, following = found + result["records"], result["page"]["next_offset"]
-            assert following is None or at < following == len(found), (tool, at, result["page"])
-            at = following
-        same(len(found), result["page"]["total"])
+        found, following = [], {**arguments, "offset": 0, "limit": 20}
+        while following is not None:
+            result = answer(tool, **following)
+            found, following = found + result["data"]["rows"], result["next"]
+            assert following in (None, {**arguments, "offset": len(found), "limit": 20}), (tool, len(found), following)
+        same(len(found), result["data"]["total"])
         return found
 
     folder = paths[0].rpartition("/")[0]
@@ -138,7 +152,7 @@ def every_tool(connect, repository, paths, revisions, binaries):
          [(0, 16, "name"), (16, 4, "channel"), (20, 4, "retries")])
 
     for handle, binary, name, base in ((one, station, "station", 0x400000), (two, library, "libsensor.so", 0x100000)):
-        row, = ask("program_info", **handle)[0]["rows"]
+        row, = ask("program_info", **handle)
         size, start = binary.sections[".text"][:2]
         text, = (part for part in row["segments"] if part["name"] == ".text")
         same((row["program"], row["image_base"], text["start"], text["size"]),
@@ -161,12 +175,12 @@ def every_tool(connect, repository, paths, revisions, binaries):
           (2, "libsensor.so", library.function("sensor_read"), offset),
           (3, "station", station.function("_init"), "0x0")])
 
-    row, = ask("read_function", **one, functions=["poll_sensor"])[0]["rows"]
+    row, = ask("read_function", **one, functions=["poll_sensor"])
     same((row["id"], row["size"], row["comment"], [caller["name"] for caller in row["callers"]]),
          (station.function("poll_sensor"), station.symbols["main"] - station.symbols["poll_sensor"],
           "Reviewed on the server", ["main"]))
     assert "sensor_read(config,&celsius)" in row["c"]["text"], row
-    assert "0x2a7" in ask("read_function", **two, functions=["sensor_read"])[0]["rows"][0]["c"]["text"]
+    assert "0x2a7" in ask("read_function", **two, functions=["sensor_read"])[0]["c"]["text"]
     poll = station.lines("main", "<poll_sensor>")
     same(rows("calls", "caller_id", "callee_id", "site_count", **one, function="main", direction="callees"),
          [(station.function("main"), station.function("poll_sensor"), len(poll))])
@@ -181,7 +195,7 @@ def every_tool(connect, repository, paths, revisions, binaries):
          [("read", None, "main"), ("address", 4, "main"), ("address", 28, "main")])
     same(used[0][0], magic)
     message = "station: %s sensor gave no reading (code %d)\n"
-    row, = ask("find_string", **both, query="station: outdoor sensor gave no reading (code 679)", mode="line")[0]["rows"]
+    row, = ask("find_string", **both, query="station: outdoor sensor gave no reading (code 679)", mode="line")
     same((row["program"], row["id"], row["text"], [user["name"] for user in row["users"]]),
          ("station", "string:" + station.text(message), message, ["report_failure"]))
     same(rows("find_global", "program", "id", "type", "size", **both, query="g_station"),
@@ -212,7 +226,7 @@ def every_tool(connect, repository, paths, revisions, binaries):
             ("close_program", {}, lambda handle: {"program_id": handle})):
         for handle, code in (("nothing", "UNKNOWN_PROGRAM"), (second, "UNKNOWN_PROGRAM"), (7, "INVALID_ARGUMENT")):
             result = alone(tool, **more, **name(handle))
-            assert result["status"] == "error" and result["error"]["code"] == code and not result["records"], (tool, handle, result)
+            assert result["status"] == "error" and result["error"]["code"] == code and result["data"] is None, (tool, handle, result)
     for change, code in (({"revision": 1}, "REVISION_MISMATCH"), ({"revision": 99}, "REVISION_MISMATCH"), ({"program_path": folder + "/none"}, "PATH_NOT_FOUND"),
                          ({"program_path": "/none/station"}, "PATH_NOT_FOUND"), ({"program_path": folder}, "NOT_A_PROGRAM"),
                          ({"repository": "None"}, "REPOSITORY_NOT_FOUND"), ({"revision": "2"}, "INVALID_ARGUMENT")):
@@ -252,12 +266,16 @@ def main():
     assert clients[0].name != clients[1].name and re.fullmatch("[0-9a-f]{32}", clients[0].name)
     handles = [client.open(args.repository, *selection) for client, selection in zip(clients, selections)]
     with ThreadPoolExecutor(8) as pool:
-        for result in pool.map(ask, clients * 6, handles * 6):
-            assert result["status"] == "ok", result
+        for number, result in enumerate(pool.map(ask, clients * 6, handles * 6)):
+            # Only the first program has a main.
+            assert result["status"] == ("empty" if number % 2 else "ok"), result
     foreign = ask(clients[0], handles[1])
     assert "open_program" in foreign["error"].pop("message"), foreign
-    assert foreign["error"] == {"code": "UNKNOWN_PROGRAM", "session": "open"}, foreign
+    assert foreign["error"] == {"code": "UNKNOWN_PROGRAM", "session": "open", "retry": "restart"}, foreign
     print("PASS two clients at once, each with its own program")
+    status, foreign = clients[0].path("find_function", program_ids=[handles[1]], query="main")
+    assert (status, foreign["error"]["code"]) == (404, "UNKNOWN_PROGRAM"), foreign
+    assert clients[1].path("programs")[1]["data"]["rows"][0]["program_id"] == handles[1]
     names = every_tool(lambda: Client(args.url, token), args.repository, *zip(*selections), args.binaries)
     assert "server_status" in names
     print(f"PASS the content of each of the {len(names)} tools: {', '.join(names)}")
@@ -280,7 +298,7 @@ def main():
         while time.monotonic() - begin < 150:
             try:
                 last = ask(clients[0], clients[0].open(args.repository, *selections[0]) if reopen else handles[0])
-                if last["status"] == "ok":
+                if last["error"] is None:
                     return f"{time.monotonic() - begin:.0f} seconds"
             except (OSError, urllib.error.URLError, AssertionError) as exc:
                 last = repr(exc)

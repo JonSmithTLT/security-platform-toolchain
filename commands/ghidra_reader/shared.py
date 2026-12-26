@@ -25,7 +25,7 @@ from urllib.parse import quote, quote_plus
 
 from commands import mcp_http, server_state
 
-from . import config, cores, research, routes, runtime, service, transport
+from . import answers, config, cores, research, routes, runtime, service, transport
 from .config import ReaderError, require
 from .responses import MESSAGES, response
 from .session import Reader
@@ -621,6 +621,27 @@ async def _entered(session, reader):
         await session.__aexit__(None, None, None)
 
 
+# The HTTP status of the errors that are not a wrong question.
+HTTP = {**dict.fromkeys(("STARTING", "BUSY", "STILL_WORKING", "CONFIG_INVALID", "LOGIN_REFUSED", "CERTIFICATE_NOT_TRUSTED", "SERVER_NOT_FOUND",
+                         "SERVER_VERSION_UNSUPPORTED", "CONNECTION_FAILED", "BACKEND_FAILED", "BRIDGE_INCOMPATIBLE", "PASSWORD_EXPOSED",
+                         "SESSION_FAILED", "SESSION_ENDED", "UNEXPECTED_SESSION", "PROJECT_NOT_OPENED", "CLOSE_FAILED",
+                         "DISCONNECT_FAILED"), 503),
+        **dict.fromkeys(("UNKNOWN_PROGRAM", "REPOSITORY_NOT_FOUND", "PATH_NOT_FOUND", "REVISION_NOT_FOUND"), 404),
+        **dict.fromkeys(("UPSTREAM_FAILED", "INCONSISTENT_RESULT", "UNSAFE_WORKING_COPY"), 500),
+        **dict.fromkeys(("TIMEOUT", "BRIDGE_GAVE_UP"), 504)}
+
+
+def http_paths(shared):
+    """Every tool as an HTTP path too, for programs that do not speak MCP."""
+    def path(tool):
+        async def call(arguments):
+            if type(arguments) is not dict:
+                return answers.failed(tool, {"code": "INVALID_ARGUMENT", "session": "open"})
+            return answers.told(tool, arguments, await shared.dispatch(tool, arguments))
+        return mcp_http.route(call, HTTP)
+    return {f"/v1/{tool}": path(tool) for tool in shared.tools}
+
+
 def _programs(arguments):
     """Return the handles that a call names, each once. at_address has them in its modules."""
     if "modules" in arguments:
@@ -668,6 +689,6 @@ def execute(home, args, argv):
     state = server_state.State("spt-ghidra", f"{runtime.VERSION} {runtime.build_id()[:12]}")
     shared = Shared(connect, state)
     server = service.server(shared, service.INSTRUCTIONS + service.RESEARCH + SHARED, state)
-    mcp_http.run(server, token_file=args.token_file, healthy=shared.healthy, port=args.port,
+    mcp_http.run(server, token_file=args.token_file, healthy=shared.healthy, port=args.port, routes=http_paths(shared),
                  background=shared.keep, client=CLIENT, state=state)
     return 0

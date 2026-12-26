@@ -545,7 +545,7 @@ TOOLS = {
             matches=_NUMBER, left_out=_COUNTS), {}, _find_function),
     "at_address": Tool(
         "Find the functions of a crash or stack trace. Copy each frame from the trace, innermost first: module, "
-        "offset and address, as far as it has them. Frames count from 0. One that cannot be placed is in unknown "
+        "offset and address, as far as it has them. Frames count from 0. One that cannot be placed is in gaps "
         "with its reason. brief gives function and offset, standard adds signature and the call before each return "
         "address.",
         "frame", {

@@ -148,7 +148,7 @@ def find_crash(image, project, work, frames):
     same("the reader's answers", [reply["status"] for reply in replies], ["ok", "ok"])
     program = project / "build/badge-asan"
     names, sites = symbols(program), calls(program)
-    answer = replies[1]["records"][0]
+    answer = replies[1]["data"]
     same("the functions of the crash", [(row["frame"], row["id"]) for row in answer["rows"]],
          [(number, f"function:{BASE + names[name]:08x}") for number, name in enumerate(STACK)])
     same("the places in those functions", [(row["address"], row["function_offset"]) for row in answer["rows"]],
@@ -320,8 +320,8 @@ async def check_source(url, token, commit):
         async def ask(tool, **arguments):
             reply = (await client.call_tool(tool, dict(arguments, repository="badge"))).structuredContent
             require(reply["status"] == "ok", f"{tool} {arguments}: {json.dumps(reply)[:800]}")
-            same(f"the source of {tool}", reply["result"]["source"], {"repository": "badge", "commit": commit})
-            return reply["result"]
+            same(f"the source of {tool}", reply["data"]["source"], {"repository": "badge", "commit": commit})
+            return reply["data"]
 
         found, note = every_tool.lines(await client.call_tool("search_source", {"repository": "badge", "query": "copy_owner("}))
         same("the source of search_source", note, f"badge at {commit}. 2 lines.")
