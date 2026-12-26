@@ -2333,7 +2333,13 @@ def _write_sqlite(output: Path, args, watch: Watch, records: int) -> dict:
 
     file = output.resolve() / SQLITE
     state, why, moved = "off" if args.no_sqlite else "stopped" if watch.stopped else "failed", None, None
-    if state == "failed":
+    if state != "failed":
+        # A run before this one can have been killed here.
+        with suppress(OSError, ghidra_sqlite.Problem):
+            if os.path.lexists(f"{file}.new"):
+                with ghidra_sqlite._locked(file):
+                    pass
+    else:
         try:
             # What SQLite sorts can be larger than /tmp.
             env = {**os.environ, "SQLITE_TMPDIR": str(file.parent)}

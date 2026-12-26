@@ -1011,7 +1011,7 @@ def _replace(file, new, lock, build, tell, beside):
             db.execute("COMMIT")
             tell("checking the new file")
             broken = db.execute("PRAGMA foreign_key_check").fetchone() or db.execute("PRAGMA integrity_check").fetchone() != ("ok",)
-            require(not broken, f"The new file is not sound, so {file} was not changed. Is the disk damaged? Details: {broken}")
+            require(not broken, f"The new file is not sound, so {file} was not changed. Is the disk damaged? Details: {broken}", kind)
     except sqlite3.IntegrityError as exc:
         raise kind(f"{which} has two records with the same id, or a record without a name. SQLite says: {exc}") from None
     except zlib.error as exc:       # Only lines of the old file are unpacked here.

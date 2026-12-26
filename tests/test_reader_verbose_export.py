@@ -3521,6 +3521,10 @@ def test_an_export_without_the_sqlite_file_stays_without_it(env):
     steps = json.loads((env.tmp / "export/check.json").read_text())["next"]
     assert [step["arguments"] for step in steps if step["code"] == "fill_gaps"] == [result["fill_gaps"]]
     assert result["fill_gaps"][-1] == "--no-sqlite" and "sqlite" not in ve.summary(result).replace("--no-sqlite", "")
+    env.script.slow = {3}
+    (env.tmp / "export/export.sqlite.new").write_bytes(b"half")     # A run without the option was killed.
+    refill(env, no_sqlite=True)
+    assert not list((env.tmp / "export").glob("*.sqlite*"))
     env.script.slow = set()
     refill(env)     # Without the option it comes.
     assert (env.tmp / "export/export.sqlite").exists()

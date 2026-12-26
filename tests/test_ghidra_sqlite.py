@@ -1109,3 +1109,17 @@ def test_a_file_that_another_program_only_has_open_stays_too(tmp_path):
     assert not ghidra_sqlite.holds(file, folder) and not list(folder.glob("export.sqlite?*"))
     ghidra_sqlite._save_beside(file, folder, ghidra_sqlite.Progress(io.StringIO(), lines=True))
     assert ghidra_sqlite.holds(file, folder) and not list(folder.glob("export*?.sqlite?*")) and not list(folder.glob("export-old*"))
+
+
+def test_a_file_that_lost_a_part_of_its_history_makes_room(tmp_path):
+    folder, file = export(tmp_path / "export"), tmp_path / "export/export.sqlite"
+    ghidra_sqlite.save(file, folder)
+    export(folder, [*RECORDS, function("another", "00101900")])
+    ghidra_sqlite.save(file, folder)
+    with sqlite3.connect(file) as db:
+        assert db.execute("SELECT count(*) FROM change").fetchone()[0]
+        db.execute("DELETE FROM export_run")
+    db.close()
+    export(folder, [*RECORDS, function("a_third", "00101900")])
+    ghidra_sqlite._save_beside(file, folder, ghidra_sqlite.Progress(io.StringIO(), lines=True))
+    assert ghidra_sqlite.holds(file, folder) and (folder / "export-old-1.sqlite").exists()
