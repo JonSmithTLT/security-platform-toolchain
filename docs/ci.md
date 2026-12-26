@@ -260,6 +260,7 @@ do not use that one before you know why.
 Run the same check on a pack of your own with
 `bash .github/ci/qualify-testing-pack.sh FOLDER`, as a user with access to
 Docker, on a machine that allows privileged containers.
+A pack without the vulnerability data also needs the folder with the fetched data, as a second argument.
 
 ### Make a release
 

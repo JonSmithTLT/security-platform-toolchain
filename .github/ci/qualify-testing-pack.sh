@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Install an SPT pack on a clean Rocky Linux 8 machine without a network, as its guide says.
-# Usage: qualify-testing-pack.sh FOLDER [DATA]. FOLDER is a pack, or the files of a release page. Those have no
-# vulnerability data: DATA is the folder that the two fetch commands wrote.
+# Usage: qualify-testing-pack.sh FOLDER [DATA]. FOLDER is a pack, or the files of a release page. One without
+# vulnerability data needs DATA, the folder that the two fetch commands wrote.
 # The machine is a privileged container with no Docker, no Python 3.12 and only a loopback interface.
 set -euo pipefail
 
@@ -9,6 +9,10 @@ if [[ ${1:-} != inside ]]; then
     pack=$(cd "${1:?Give the pack folder}" && pwd)
     data=()
     if [[ ${2:-} ]]; then data=(-v "$(cd "$2" && pwd):/media/data:ro"); fi
+    if [[ ! -d $pack/data && ! ( -d ${2:-}/grype-db && -d ${2:-}/osv ) ]]; then
+        echo "This pack has no vulnerability data. Give the folder with grype-db and osv after it." >&2
+        exit 1
+    fi
     here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
     rocky=$(sed -n 's/^ARG ROCKY_IMAGE=//p' "$here/../../images/native-rocky8/Dockerfile")
     store=$(docker volume create)
@@ -41,7 +45,6 @@ if [[ -f /media/whole/RELEASE-NOTES.md ]]; then
     [[ -s /home/unpack.sh ]]
     runuser -u newcomer -- env -C /home/downloads bash -euo pipefail -c '. /home/unpack.sh; pwd > ~newcomer/unpacked'
     ln -s "$(< /home/newcomer/unpacked)" "$pack"
-    [[ -d /media/data/grype-db && -d /media/data/osv ]] || { echo "Give the folder with the data." >&2; exit 1; }
 else
     # The vulnerability data can stay behind and come later. So the machine first gets a pack without it.
     mkdir "$pack"
