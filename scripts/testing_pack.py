@@ -518,7 +518,7 @@ def tools(version, folder, work):
 
 
 def check_osv(folder):
-    """The fetch script only warns about a download that failed."""
+    """The data can be from an older fetch script, which only warned about a download that failed."""
     lists = [folder / name for name in ("ecosystems.selected.txt", "ecosystems.txt") if (folder / name).is_file()]
     if not lists:
         raise Problem(f"{folder} has no list of ecosystems. Fetch it again.")

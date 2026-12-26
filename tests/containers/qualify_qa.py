@@ -25,6 +25,9 @@ import zlib
 from collections.abc import Callable
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import jobs as job_files  # noqa: E402  (checks each report and heartbeat against the promised form)
+
 ROOT = Path(__file__).resolve().parents[2]
 EXAMPLES_NATIVE = ROOT / "examples/qa/native"
 
@@ -334,7 +337,7 @@ IMAGE_PROTOCOL_EXAMPLES = "/opt/spt/examples/qa/protocol"
 def _heartbeats(path: Path) -> list[dict]:
     if not path.is_file():
         return []
-    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    return job_files.beats(path)
 
 
 def _protocol_findings(out: Path, record: dict) -> list[dict]:
@@ -533,10 +536,10 @@ def _job_evidence(out: Path) -> str:
     report_path = out / "job-report.json"
     if report_path.is_file():
         try:
-            report = json.loads(report_path.read_bytes())
+            report = job_files.report(report_path)
             parts.append(f"report: status={report.get('status')} message={report.get('message')!r}")
-        except ValueError:
-            parts.append("report: unreadable job-report.json")
+        except Exception as exc:  # noqa: BLE001 - a wrong report must not hide what failed
+            parts.append(f"report: unreadable job-report.json ({str(exc)[:300]})")
     campaign_path = out / "results/fuzzing/normalized/fuzz-campaign.json"
     if campaign_path.is_file():
         try:
@@ -573,7 +576,7 @@ def _run_case(
         f"{name} exited {proc.returncode}, expected {expect_exit}; stderr={proc.stderr.decode('utf-8', 'replace')[:400]}"
         + _job_evidence(out),
     )
-    report = json.loads((out / "job-report.json").read_bytes())
+    report = job_files.report(out / "job-report.json")
     require(report["job_id"] == job_id, f"{name} job_id mismatch")
     require(report["exit_code"] == expect_exit, f"{name} report exit_code mismatch")
     verify_artifacts(out, job_id)
@@ -581,7 +584,7 @@ def _run_case(
 
 
 def _last_heartbeat(out: Path) -> dict:
-    return json.loads((out / "heartbeat.json").read_bytes())
+    return job_files.beat(out / "heartbeat.json")
 
 
 def screen(shown: str) -> str:
@@ -664,10 +667,10 @@ def _drawn_replay(engine: str, image: str, out_root: Path, ws: Path, args: list[
         os.close(ours)
         os.close(theirs)
     text = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", shown.decode("utf-8", "replace")).replace("\r", "")
-    counts = json.loads((out / "job-report.json").read_bytes())["replay"]
+    counts = job_files.report(out / "job-report.json")["replay"]
     crashed, total = counts["reproduced_count"], counts["case_count"]
     require(crashed > 0 and f"{crashed} OF {total} INPUT{'S' * (total != 1)} CRASHED" in text and "What went wrong" in text
-            and "# Replay Summary" not in text and '"schema_version"' not in text, f"the result is not {counts}: {text[-1500:]}")
+            and "# Replay Summary" not in text and '"data_schema"' not in text, f"the result is not {counts}: {text[-1500:]}")
     verify_artifacts(out, job_id)
     return counts
 
@@ -738,7 +741,7 @@ def _run_printed_replay(engine: str, image: str, out: Path, said: str) -> dict:
     require(proc.returncode == 1, f"the printed replay exited {proc.returncode}: {command}\n{proc.stderr[-800:]}")
     replayed = out.with_name(out.name + "-replay")
     require(_last_heartbeat(replayed)["finished"] is True, "the replay left no last heartbeat")
-    counts = json.loads((replayed / "job-report.json").read_bytes())["replay"]
+    counts = job_files.report(replayed / "job-report.json")["replay"]
     require("| libfuzzer_target.c:17 |" in proc.stderr and "- Crashed again: 1\n" in proc.stderr, f"another replay result: {proc.stderr[-800:]}")
     return {"host_folders_known": known, "replay": counts}
 
@@ -753,7 +756,7 @@ def qualify_native(engine: str, image: str, work: Path, summary: dict) -> None:
         timeout=30,
         check=True,
     )
-    doc_data = json.loads(doc.stdout)
+    doc_data = job_files.told(doc.stdout.decode())["data"]
     require(doc_data["os"].startswith("Rocky Linux 8."), "qa-native not Rocky Linux 8")
     require(doc_data["engines"]["libfuzzer"]["status"] == "first-class", "libfuzzer missing")
     require(doc_data["engines"]["afl"]["status"] == "first-class", "afl missing")
@@ -1075,7 +1078,7 @@ def qualify_native(engine: str, image: str, work: Path, summary: dict) -> None:
     )
     state_meta = json.loads((afl_state / "campaign-state.json").read_bytes())
     require(state_meta["run_count"] == 2, f"expected run_count=2, got {state_meta['run_count']}")
-    hb_lines = [json.loads(line) for line in hb_path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    hb_lines = job_files.beats(hb_path)
     require(len(hb_lines) >= 2, f"expected >=2 heartbeat lines, got {len(hb_lines)}")
     # The table of a run, and heartbeat.json for a program that watches it, have AFL++'s own numbers.
     last = _last_heartbeat(r2_out)
@@ -1154,7 +1157,7 @@ def qualify_native(engine: str, image: str, work: Path, summary: dict) -> None:
     subprocess.run([engine, "kill", "--signal", "TERM", cname], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     _stdout, stderr = proc.communicate(timeout=20)
     require(proc.returncode == 0, f"fuzz-afl-sigterm exited {proc.returncode}; stderr={stderr.decode('utf-8', 'replace')[:400]}")
-    sig_report = json.loads((sig_out / "job-report.json").read_bytes())
+    sig_report = job_files.report(sig_out / "job-report.json")
     sig_camp = json.loads((sig_out / "results/fuzzing/normalized/fuzz-campaign.json").read_bytes())
     # A finding saved before the stop keeps its own stop reason; "cancelled" still records the early stop.
     require(
@@ -1227,6 +1230,11 @@ def require_cores(out: Path, campaign: dict, builds: list[str], name: str) -> No
     # Nothing that a process found is lost: each planted bug of any process is in the result.
     kept = _finding_keys(out)
     require(all({data[:3] for data in saved[kind]} == set(kept[kind]) for kind in saved), f"{name}: kept {kept} of {saved}")
+    # AFL++ never says why an input crashes. Those that SPT could not explain by running them again are a gap, and only they.
+    unknown = [item for item in json.loads((out / "results/fuzzing/tool-result.json").read_text(encoding="utf-8"))["findings"] if item["rule_id"] == "afl-crash"]
+    gaps = {gap["code"]: gap.get("count") for gap in job_files.told(out / "job-report.json")["gaps"]}
+    require(gaps.get("CRASHES_NOT_EXPLAINED", 0) == len(unknown) == campaign["crashes_without_cause"],
+            f"{name}: {len(unknown)} crashes without a cause, but the gaps {gaps}")
 
 
 def _queue_digests(out: Path) -> dict[str, str]:
@@ -1879,7 +1887,7 @@ def qualify_protocol(engine: str, image: str, work: Path, summary: dict) -> None
         timeout=30,
         check=True,
     )
-    doc_data = json.loads(doc.stdout)
+    doc_data = job_files.told(doc.stdout.decode())["data"]
     require(doc_data["os"].startswith("Rocky Linux 8."), "qa-protocol not Rocky Linux 8")
     require(doc_data["boofuzz_version"] == "0.4.2", f"unexpected boofuzz version {doc_data['boofuzz_version']}")
     summary["protocol_doctor"] = {
@@ -1981,7 +1989,7 @@ def qualify_protocol(engine: str, image: str, work: Path, summary: dict) -> None
     require(p2_camp["test_case_count"] == 2, f"expected 2 cases in run2, got {p2_camp['test_case_count']}")
     pstate_meta = json.loads((proto_state / "protocol-state.json").read_bytes())
     require(pstate_meta["run_count"] == 2, f"expected protocol run_count=2, got {pstate_meta['run_count']}")
-    phb_lines = [json.loads(line) for line in proto_hb.read_text(encoding="utf-8").splitlines() if line.strip()]
+    phb_lines = job_files.beats(proto_hb)
     require(len(phb_lines) >= 2, f"expected >=2 protocol heartbeat lines, got {len(phb_lines)}")
     last = _last_heartbeat(p2_out)
     require(last["finished"] is True and last["test_case_count"] == 2 and last["state"] == phb_lines[-1]["state"], f"heartbeat.json {last}")
@@ -2042,13 +2050,13 @@ def qualify_protocol(engine: str, image: str, work: Path, summary: dict) -> None
         if slow_hb.is_file():
             for line in slow_hb.read_text(encoding="utf-8").splitlines():
                 if line.strip():
-                    started_cases = max(started_cases, int(json.loads(line).get("test_case_count", 0)))
+                    started_cases = max(started_cases, int(job_files.beat(line).get("test_case_count", 0)))
         time.sleep(0.25)
     require(started_cases >= 1, "protocol SIGTERM case never observed a running test case")
     subprocess.run([engine, "kill", "--signal", "TERM", pcname], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     _pout, perr = pproc.communicate(timeout=30)
     require(pproc.returncode == 0, f"protocol-boofuzz-sigterm exited {pproc.returncode}; stderr={perr.decode('utf-8', 'replace')[:400]}")
-    psig_report = json.loads((psig_out / "job-report.json").read_bytes())
+    psig_report = job_files.report(psig_out / "job-report.json")
     psig_camp = json.loads((psig_out / "results/protocol-fuzzing/normalized/protocol-campaign.json").read_bytes())
     require(psig_report["cancelled"] is True and psig_camp["stop_reason"] == "cancelled", f"expected cancelled, got {psig_camp['stop_reason']}")
     require(0 < psig_camp["test_case_count"] < 500, f"expected a partial campaign, got {psig_camp['test_case_count']} cases")
@@ -2523,7 +2531,7 @@ def define_campaign(session, ctx):
         proc, out = started
         said = proc.communicate(timeout=240)[0].decode("utf-8", "replace")
         require(proc.returncode == expect_exit, f"{out.name} exited {proc.returncode}, expected {expect_exit}: {said[-600:]}" + _job_evidence(out))
-        report = json.loads((out / "job-report.json").read_bytes())
+        report = job_files.report(out / "job-report.json")
         verify_artifacts(out, report["job_id"])
         require(_last_heartbeat(out)["finished"] is True, f"{out.name}: heartbeat.json does not end")
         # A run with findings, and only that, ends with the command that replays them.
@@ -2983,7 +2991,7 @@ def define_campaign(session, ctx):
     left = _docker("ps", "-a", "--filter", f"label={TARGET_LABEL}={jobs.ids[-2]}", "--format", "{{.Names}} {{.State}}")
     require(left == f"qa-copy-{own} running", f"left of the killed command: {left}")
     _docker("rm", "-f", "-v", f"qa-copy-{own}")
-    report = json.loads((second[1] / "job-report.json").read_bytes())
+    report = job_files.report(second[1] / "job-report.json")
     findings = json.loads((second[1] / "results/protocol-fuzzing/tool-result.json").read_bytes())["findings"]
     require(report["target_container"]["stop"] == "not_confirmed" and [f["rule_id"] for f in findings] == ["target-died-sigabrt"],
             f"killed command: {report['message']}, {findings}")

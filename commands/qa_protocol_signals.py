@@ -22,6 +22,7 @@ from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
+import job_answers
 import qa_protocol_findings
 import qa_protocol_handshake as handshake
 
@@ -329,10 +330,10 @@ class Signals:
             self.sources["output"] = _source()
             self._go(self._follow)
             if self.plan.log_file is not None:
-                self.sources["file"] = {**_source(), "unread": "it was not read yet"}
+                self.sources["file"] = {**_source(), "unread": job_answers.NOT_YET}
                 self._file_thread = self._go(self._watch_file)
         if self.plan.threads:
-            self.threads_unread = "the target ended first"
+            self.threads_unread = job_answers.NOT_YET
             self._go(self._sample)
 
     def _go(self, work: Callable[[], None]) -> threading.Thread:
@@ -562,7 +563,11 @@ class Signals:
     def _sample(self) -> None:
         found = subprocess.run(["docker", "container", "inspect", "--format", "{{.State.Pid}}", self._container], stdin=subprocess.DEVNULL,
                                capture_output=True, text=True, timeout=30, start_new_session=True, check=False).stdout.strip()
-        if not found.isdigit() or found == "0":
+        if not found.isdigit():
+            self.threads_unread = "docker inspect failed"
+            return
+        if found == "0":
+            self.threads_unread = job_answers.ENDED_FIRST
             return
         place = thread_file(int(found))
         self.threads_unread = ""

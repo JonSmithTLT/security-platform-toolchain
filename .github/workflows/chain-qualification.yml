@@ -19,6 +19,7 @@ on:
       - commands/engine_options.py
       - commands/fuzz_cores.py
       - commands/fuzz_package.py
+      - commands/job_answers.py
       - commands/live_screen.py
       - commands/native_ci.py
       - commands/native_screen.py
@@ -63,7 +64,9 @@ on:
       - scripts/find_fix.py
       - tests/containers/qualify_chain.py
       - tests/containers/qualify_find_fix.py
+      - tests/answers.py
       - tests/containers/qualify_qa.py
+      - tests/jobs.py
       - scripts/spt
 
 permissions: {}

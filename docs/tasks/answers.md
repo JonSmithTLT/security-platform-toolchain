@@ -10,13 +10,16 @@ These answer in this form now:
 | `spt-search` | Its tools, its [HTTP paths](program-search.md#use-it-from-a-dashboard) and `program_search` on the command line |
 | `spt-source` | Its tools and its [HTTP paths](source-agent.md#ask-from-a-program), and `source_search`, `source_trace` and `source_history` on the command line. Only `search_source` gives an agent plain text, because JSON around it costs tokens |
 | `spt-ghidra` | Its [tools](ghidra-research.md) and [HTTP paths](ghidra-server.md#ask-from-a-program), and every command of the reader image, such as [`export-verbose`](ghidra-verbose-export.md) |
+| `qa-native` and `qa-protocol` | Fuzzing, replays, triage and inputs: [`job-report.json`](qa-rocky8.md#read-the-result-in-a-program), and the same as one line on standard output. Also `doctor` |
+| `native-rocky8` | A preset, `analyze-source`, `collect-coverage` and `package-fixture`: [`job-report.json`](native-ci.md#read-the-evidence-and-recover) and the same line. `build --` runs your own command, whose output is its own |
 | The progress of an export or analysis | The [heartbeat](ghidra-verbose-export.md#heartbeat): `heartbeat.json`, and the lines on standard error |
+| The progress of fuzzing, replays and triage | [`heartbeat.json`](qa-rocky8.md#progress-for-a-program), and the lines of `--heartbeat-file` |
 | [`spt find-fix --json`](find-fix.md) | Which commit fixed a crash, and which releases have it |
 | [`spt reachability --json`](reachability.md) | Whether a saved crash can be reached in a real program |
 | The health of every server | `/v1/health`, the tool `server_status` and [`spt servers --json`](server-status.md) |
 | A request that a server refuses | Every address, such as one without the right token |
 
-The other jobs, such as fuzzing, builds and scans, still have forms of their own. Their guides show them.
+The scans and the file jobs still have forms of their own. Their guides show them.
 
 ## The seven keys
 
@@ -57,6 +60,14 @@ Only an export is different: what the program has and the export lacks is a gap,
 and for `check-export`, so that nobody takes an export with holes for a whole one.
 `ok` can also have a `next`: this page is whole, and there are more. The gaps of a page
 are about that page. Keep those of every page, not only of the last one.
+
+A job that ran is an answer too, and `data.job` says how it ended:
+
+- What a job finds, such as a crash, is no error and no gap. Read the counts in `data`.
+- What it could not do is a gap, such as inputs that did not run, or a crash whose cause it could not say.
+- `error` says that the job failed, or that the tests of your project did. `data` keeps what was done until then.
+- Standard output and `job-report.json` are the same. Only if something fails after the report was written, such as removing a container, the line alone has that `error`. And with a protocol fuzzing image from before this form, `job-report.json` keeps the old form.
+- `data.job.exit_code` is the exit code of the command. A replay whose inputs still crash ends with 1 and has no `error`.
 
 If `data.unfinished` is true and `next` has no `cursor`, `next` goes on with the work and gives
 **all** rows again, from the first one. Put them in place of those that you have. Only the
@@ -112,6 +123,11 @@ the seven keys. The tests check the real answers against them.
 | `spt.program-analysis/1`, `spt.program-description/1` | `analyze` and `run-script`, `describe` |
 | `spt.function-export/1` | `export` and `verify-export` |
 | `spt.reader-doctor/1`, `spt.reader-version/1`, `spt.stored-login/1` | `doctor`, `version`, `store-login` |
+| `spt.fuzzing/1`, `spt.crash-replay/1`, `spt.crash-triage/1`, `spt.corpus-files/1` | `fuzz`, `replay`, `triage-log` and `fixtures` of `qa-native` |
+| `spt.protocol-fuzzing/1`, `spt.protocol-replay/1` | `run` and `replay` of `qa-protocol` |
+| `spt.native-build/1`, `spt.source-analysis/1`, `spt.coverage/1`, `spt.fuzz-fixture/1` | A preset, `analyze-source`, `collect-coverage` and `package-fixture` of `native-rocky8` |
+| `spt.job-progress/1` | `heartbeat.json` and `--heartbeat-file` of the jobs of `qa-native` and `qa-protocol` |
+| `spt.installed-tools/1` | `doctor` of `qa-native` and `qa-protocol` |
 | `spt.server-health/2` | `/v1/health`, `server_status` |
 | `spt.servers/1` | `spt servers --json` |
 | `spt.find-fix/1` | `spt find-fix --json`, and its `result.json` |
