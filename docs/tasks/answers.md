@@ -11,6 +11,7 @@ These answer in this form now:
 | `spt-source` | Its tools and its [HTTP paths](source-agent.md#ask-from-a-program), and `source_search` and `source_trace` on the command line. Only `search_source` gives an agent plain text, because JSON around it costs tokens |
 | `spt-ghidra` | Its [tools](ghidra-research.md) and [HTTP paths](ghidra-server.md#ask-from-a-program), and every command of the reader image, such as [`export-verbose`](ghidra-verbose-export.md) |
 | The progress of an export or analysis | The [heartbeat](ghidra-verbose-export.md#heartbeat): `heartbeat.json`, and the lines on standard error |
+| [`spt find-fix --json`](find-fix.md) | Which commit fixed a crash, and which releases have it |
 | The health of every server | `/v1/health`, the tool `server_status` and [`spt servers --json`](server-status.md) |
 | A request that a server refuses | Every address, such as one without the right token |
 
@@ -111,6 +112,7 @@ the seven keys. The tests check the real answers against them.
 | `spt.reader-doctor/1`, `spt.reader-version/1`, `spt.stored-login/1` | `doctor`, `version`, `store-login` |
 | `spt.server-health/2` | `/v1/health`, `server_status` |
 | `spt.servers/1` | `spt servers --json` |
+| `spt.find-fix/1` | `spt find-fix --json`, and its `result.json` |
 
 ## What stays the same
 

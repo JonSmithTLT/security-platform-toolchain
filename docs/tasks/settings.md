@@ -75,7 +75,7 @@ read the file.
 
 Give `[replay]` the `max-allocation-mb` of `[fuzz]`, or a crash can come back
 differently. If you change a limit of `[ghidra-export]` other than `timeout`,
-`cores`, `heap-mb`, `retry-slow` or the intervals, start a new export: `--resume` refuses one with other
+`cores`, `heap-mb`, `retry-slow`, `no-sqlite` or the intervals, start a new export: `--resume` refuses one with other
 limits for the analysis or for one function.
 
 ## What is not in the file

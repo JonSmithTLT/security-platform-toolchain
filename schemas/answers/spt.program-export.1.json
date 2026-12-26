@@ -20,7 +20,8 @@
     "parts",
     "runs",
     "format",
-    "check"
+    "check",
+    "sqlite"
   ],
   "properties": {
     "state": {
@@ -165,6 +166,53 @@
             "null"
           ],
           "description": "check.json in the export has the whole report. Null if there is none"
+        }
+      }
+    },
+    "sqlite": {
+      "type": "object",
+      "description": "The SQLite file with all of the export, which is experimental",
+      "required": [
+        "state",
+        "file",
+        "message",
+        "old_file",
+        "moved"
+      ],
+      "properties": {
+        "state": {
+          "enum": [
+            "done",
+            "failed",
+            "stopped",
+            "off"
+          ],
+          "description": "off with --no-sqlite"
+        },
+        "file": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Its name in the export, or null if this run did not write it"
+        },
+        "message": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "What went wrong"
+        },
+        "old_file": {
+          "type": "boolean",
+          "description": "Whether a file is there that lacks what this run changed"
+        },
+        "moved": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The new name of an older file that could not be brought up to date"
         }
       }
     }

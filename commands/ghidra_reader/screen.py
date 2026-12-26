@@ -28,8 +28,8 @@ STEPS = {"connect": "Connect to the server", "take": "Read the project", "copy":
          "duplicate": "Repair unfinished functions", "added": "Repair unfinished functions", "switches": "Repair unfinished functions",
          "list": "List what it has", "records": "Write the records", "check": "Check the records",
          "global_access": "Find the uses of globals", "pointer_access": "Find the uses behind pointers",
-         "verdict": "Compare with the program"}
-EXPORT = ("open", "list", "records", "check", "global_access", "pointer_access", "verdict")
+         "verdict": "Compare with the program", "sqlite": "Write the SQLite file"}
+EXPORT = ("open", "list", "records", "check", "global_access", "pointer_access", "verdict", "sqlite")
 # What the end of an export says if nothing else is wrong, by the verdict of the check.
 VERDICTS = {"damaged": "EXPORTED, BUT DAMAGED", "unfinished": "EXPORTED, WITH GAPS", "gaps": "EXPORTED, WITH GAPS", "doubts": "EXPORTED, WITH DOUBTS",
             "nothing_found": "EXPORTED", None: "EXPORTED, NOT CHECKED"}
@@ -77,6 +77,8 @@ class GhidraScreen(Live):
                 kinds = [f"{kind}s" for kind in kept["identity"]["kinds"]]
             if "all" not in kinds and not {"functions", "globals"} <= set(kinds):
                 steps = [step for step in steps if not step.endswith("_access")]
+            if args.no_sqlite:
+                steps.remove("sqlite")
         self.names = dict(STEPS)
         if self.task != "export-verbose" and not args.project_dir:
             # Ghidra's script says this step anyway, but nothing is saved.
@@ -182,6 +184,8 @@ class GhidraScreen(Live):
             # Ghidra decides on the way which of these follow, so nobody knows how far the whole analysis is.
             share = "" if step["percent"] is None else f", {step['percent']} % of this part"
             return f"{verbose_export.shown(detail)}{share}" + (f", for {took(step['step_seconds'])}" if step["step_seconds"] >= 60 else "")
+        if name == "sqlite":
+            return (detail or "")[:1].upper() + (detail or "")[1:]
         if name in ("room", "records"):
             text = step["text"]
             return text[:1].upper() + text[1:] if name == "room" else text.partition(", ")[2] if isinstance(progress, dict) else ""
@@ -190,9 +194,9 @@ class GhidraScreen(Live):
     def _stop(self, phase: str, step: str) -> list[str]:
         """What Ctrl+C does now, and when the run ends by itself."""
         args, export = self.args, self.task == "export-verbose"
-        if step == "verdict":
-            return ["The export is complete. Ctrl+C skips this check"
-                    + (" and --retry-slow" if self.pending else "")]
+        if step in ("verdict", "sqlite"):
+            rest = ["this check"] * (step == "verdict") + ["the SQLite file"] * (not args.no_sqlite) + ["--retry-slow"] * self.pending
+            return ["The export is complete. Ctrl+C skips " + " and ".join(filter(None, (", ".join(rest[:-1]), rest[-1])))]
         if phase in ("export", "checking"):
             limit = args.total_seconds if phase == "export" else 0
             if self.retries:
@@ -472,6 +476,8 @@ class GhidraScreen(Live):
         fact("Files", "manifest.json has these numbers and the checksums. The records are JSON lines, in the folder records.")
         if check["report"]:
             fact("More", f"{check['report']} has the whole answer of the check, and check-export shows it function by function.")
+        if text := verbose_export.sqlite_note(result):
+            fact("SQLite" if result["sqlite"]["state"] == "done" else "Note", text)
         fact("Next", "Agents can ask about it through the search server, which reads ~/spt-exports.")
 
 

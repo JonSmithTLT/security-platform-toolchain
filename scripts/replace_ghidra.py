@@ -230,8 +230,8 @@ def show(result, tried, why_without):
     ui.box([("Package", f"the official release {official}" if official else
              "not an official release that SPT knows, which is normal for one that somebody packed again"),
             ("Before", f"Ghidra {replaced['was']}"),
-            ("Plugins", ", ".join(f"{plugin['name']} (for Ghidra {plugin['made_for'] or 'unknown'})"
-                                  for plugin in replaced["plugins"]) or "none")])
+            ("Plugins", [f"{plugin['name']} (for Ghidra {plugin['made_for'] or 'unknown'})"
+                         for plugin in replaced["plugins"]] or "none")])
     print()
     for part in tried["parts"]:
         ui.note("good" if part["works"] else "bad", part["text"] + ("" if part["works"] else f": {part['problem']}"))

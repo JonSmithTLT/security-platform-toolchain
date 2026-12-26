@@ -109,6 +109,11 @@ def exported(result: dict) -> dict:
         gaps.insert(0, _gap("EXPORT_NOT_CHECKED", check["headline"], level="gaps"))
     if result["retry_error"]:
         gaps.append(_gap("RETRY_NOT_DONE", f"The other try of --retry-slow did not end: {result['retry_error']['message']}.", level="gaps"))
+    file = result["sqlite"]
+    if file["state"] in ("failed", "stopped") or file["old_file"]:  # --no-sqlite alone is no gap
+        why = file["message"] or {"stopped": "that step was stopped", "off": "--no-sqlite left it out"}.get(file["state"], "that step failed")
+        old = " The export.sqlite that is there is older than the export." if file["old_file"] else ""
+        gaps.append(_gap("SQLITE_NOT_WRITTEN", f"The SQLite file was not written: {why.rstrip('.')}. The export is complete without it.{old}"))
     return answer.found(SCHEMAS["export-verbose"], {**result, "check": check}, gaps=gaps)
 
 

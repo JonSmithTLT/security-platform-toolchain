@@ -204,7 +204,9 @@ def retry(args, result: dict, watch) -> dict:
             if ve.SCREEN is not None:
                 ve.SCREEN.retry(len(items), seconds)
             try:
+                moved = result["sqlite"]["moved"]
                 result = _guarded(again, output, watch, items)
+                result["sqlite"]["moved"] = result["sqlite"]["moved"] or moved      # The first part of the run did it.
                 tried = _plain(output)["runs"][-1]["gaps"]["items"]
                 if tried < len(items):
                     result["retry_error"] = {"code": "TIME_LIMIT", "message": f"{over} after {tried:,} of {len(items):,} items"}
@@ -219,6 +221,8 @@ def retry(args, result: dict, watch) -> dict:
                      spt_settings.time_text(max(1, round(seconds)))]
             if args.heap_mb > local_batch.default_heap_mb():
                 words += ["--heap-mb", str(args.heap_mb)]
+            if args.no_sqlite:
+                words.append("--no-sqlite")
             message = re.sub("run the same command again|rerun with --fill-gaps", lambda _: f"run {ve.escape(shlex.join(words))}",
                              failed.message)
             whole = (output / "manifest.json").exists()
@@ -235,9 +239,11 @@ def retry(args, result: dict, watch) -> dict:
         watch.beat("finished", result=result)
         return result
     finally:
-        watch.release()
+        # Not first release and then ignore: a stop in between would hide the result that the last heartbeat has told.
         if watch.finished:
             ve.ignore_stops()
+        else:
+            watch.release()
 
 
 def _plain(output: Path) -> dict:
@@ -258,8 +264,10 @@ def _guarded(args, output: Path, watch, items: set | None = None) -> dict:
         raise ve._Stop
 
     with ve._locked(output):
-        previous = signal.signal(signal.SIGTERM, stop), signal.signal(signal.SIGINT, stop)
+        previous = signal.getsignal(signal.SIGTERM), signal.getsignal(signal.SIGINT)
         try:
+            signal.signal(signal.SIGTERM, stop)
+            signal.signal(signal.SIGINT, stop)
             if watch.stopped:
                 raise ve._Stop
             _only_files(output)
@@ -297,7 +305,7 @@ def _only_files(output: Path) -> None:
         for name in folders + files:
             info = os.lstat(os.path.join(folder, name))
             # Of the files with a second name elsewhere, only the ones that a run writes into can do harm there.
-            shared = info.st_nlink > 1 and (name.endswith(".tmp") or Path(folder).name == "logs")
+            shared = info.st_nlink > 1 and (name.endswith(".tmp") or name == f"{ve.SQLITE}.new" or Path(folder).name == "logs")
             ve.require(stat.S_ISDIR(info.st_mode) or stat.S_ISREG(info.st_mode) and not shared, "INVALID_CHECKPOINT",
                        f"{ve.shown(name)} in the export directory is a link, has a second name elsewhere or is no ordinary file. "
                        "Copy the export without links (cp -r), and fill that copy")
@@ -318,7 +326,8 @@ def _fill(args, output: Path, watch, only: set | None = None) -> dict:
     manifest = _read(output / "manifest.json")
     data = _checked(output, manifest)
     items = [key for key in listed(manifest) if only is None or key in only]
-    ve.require(items, "ALREADY_COMPLETE", "nothing is left that another try could fill. " + ve.last_headline(output))
+    if not items:
+        raise ve.ExportError("ALREADY_COMPLETE", f"nothing is left that another try could fill. {ve.last_headline(output)}{ve.half_sqlite(output)}")
     ve.require(ve._project_saved(output), "INVALID_CHECKPOINT",
                "the saved analysis is not in the export directory any more; start a new export")
     if ve.SCREEN is not None and only is None:

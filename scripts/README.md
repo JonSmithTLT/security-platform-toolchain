@@ -9,6 +9,7 @@ ones for you. Checks that run in the real images are in
 | **Set SPT up** | |
 | `first_run.py` | The guided setup behind `spt init`. It asks what you want to do, then loads or builds only that |
 | `replace_ghidra.py` | Puts your own Ghidra into the reader image, without internet: `spt replace-ghidra PACKAGE`. [Guide](../docs/tasks/ghidra-replace.md) |
+| `find_fix.py` | Finds the version and the commit that fixed a crash: `spt find-fix`. [Guide](../docs/tasks/find-fix.md) |
 | `project_settings.py` | Writes or checks the `spt.toml` of your project: `spt settings FOLDER`. [Guide](../docs/tasks/settings.md) |
 | **Move SPT to another machine** | |
 | `testing_pack.py` | Packs the images, tools and rebuild inputs into one folder: `make testing-pack`. [Guide](../docs/tasks/testing-pack.md) |
@@ -16,7 +17,7 @@ ones for you. Checks that run in the real images are in
 | `release_files.py` | Turns a pack into the files and the text of a release page. [How a release is made](../docs/ci.md#make-a-release) |
 | `image_config_id.py` | Reads the ID of an image from its saved file, so that both sides can compare it |
 | **File jobs without an image** | |
-| `spt` | `spt init` starts the guided setup, `spt settings` writes a settings file, and `spt replace-ghidra` changes the Ghidra of the image. The other commands install and start file job components. [Guide](../docs/tasks/component-setup.md) |
+| `spt` | `spt init` starts the guided setup, `spt settings` writes a settings file, `spt replace-ghidra` changes the Ghidra of the image, and `spt find-fix` finds what fixed a crash. The other commands install and start file job components. [Guide](../docs/tasks/component-setup.md) |
 | `file_jobs.py` | Runs one file job: convert, compare, validate or list files. [Guide](../docs/tasks/file-jobs.md) |
 | `file_job_pack.py` | Makes the file job components that `spt` installs |
 | `wheel_profile.py` | Makes and checks the folder of Python packages that the reporting jobs need |
@@ -32,3 +33,4 @@ ones for you. Checks that run in the real images are in
 | `check_agent_text.py` | Finds [hidden characters](../docs/architecture/repository.md#hidden-text) in the files |
 | **Look at your code** | |
 | `source_census.py` | Counts how C code writes to its struct fields. [Guide](../docs/tasks/source-census.md) |
+| `reachability.py` | Asks whether a saved crash is reachable in your real program: `spt reachability`. [Guide](../docs/tasks/reachability.md) |

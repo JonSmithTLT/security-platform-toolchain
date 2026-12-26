@@ -272,6 +272,7 @@ def test_another_end_is_a_change_and_no_reproduction(world):
     world.job.part((b"ABORT\n", None)).finding("target-died-sigabrt", 1)
     (said,) = world.replay(lambda server, line: server.die(139))
     assert said["verdict"] == "changed" and said["attempts"][0]["ended"] == "target-died-sigsegv" and said["reproduced"] == 0
+    assert said["reason"] == "in 3 of 3 attempts the target died: SIGSEGV"
 
 
 def test_a_crash_that_comes_only_sometimes_is_flaky(world):
@@ -365,6 +366,7 @@ def test_a_failed_check_is_judged_by_its_answers(world, tmp_path):
     assert (said["verdict"], said["attempts"][0]["answers"]) == ("reproduced", "same") and not (tmp_path / "raw/answers.jsonl").exists()
     (said,) = world.replay(lambda server, line: b"ERR secret-2\r\n")
     assert (said["verdict"], said["attempts"][0]["answers"]) == ("changed", "different")
+    assert said["reason"] == "in 3 of 3 attempts the target gave another answer than in the campaign"
     # The answers are in raw/, and nowhere else.
     kept = json.loads((tmp_path / "raw/answers.jsonl").read_text().splitlines()[0])
     assert [bytes.fromhex(kept[side][0]["hex"]) for side in ("campaign", "replay")] == [b"ERR secret-1\r\n", b"ERR secret-2\r\n"]
@@ -829,10 +831,17 @@ def test_a_long_control_says_nothing_of_a_quick_crash(world, order):
     assert [item["verdict"] for item in said][::order] == ["not_replayable", "reproduced"]
 
 
+def test_a_check_that_now_gets_no_answer_is_not_said_to_get_another_one(world):
+    world.job.part((b"GET\n", b"ERR\r\n")).finding("check-x", 1)
+    (said,) = world.replay(lambda server, line: b"", attempts=1)
+    assert (said["verdict"], said["reason"]) == ("changed", "in 1 of 1 attempts the target did not answer as it did in the campaign")
+
+
 def test_a_flaky_check_claims_no_control(world):
     world.job.part((b"GET\n", b"ERR\r\n")).finding("check-x", 1)
     (said,) = world.replay(lambda server, line: b"ERR\r\n" if world.client.starts != 2 else None)
-    assert (said["verdict"], said["reason"], world.client.starts) == ("flaky", "", 3)
+    assert (said["verdict"], said["reason"], world.client.starts) == (
+        "flaky", "in 1 of 3 attempts the target gave another answer than in the campaign", 3)
 
 
 def test_one_control_with_an_unreadable_log_is_made_again(world):
@@ -915,6 +924,8 @@ def test_a_check_needs_its_case_to_be_played_to_the_end(world):
     (said,) = world.replay(_crash)
     # The case alone has another answer, and in the sequence the target is gone before it.
     assert said["verdict"] == "changed" and [item["answers"] for item in said["attempts"]] == ["different"] + ["not_compared"] * 3
+    assert "in 3 of 3 attempts the target died: SIGSEGV" in said["reason"]
+    assert said["reason"].endswith("; with the failing case alone, the target gave another answer than in the campaign")
 
 
 def test_a_check_against_a_closed_port_is_no_reproduction(world):

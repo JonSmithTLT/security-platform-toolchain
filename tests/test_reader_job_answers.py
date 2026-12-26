@@ -29,7 +29,8 @@ def result(state="done", findings=(), functions=None, **more):
              "findings": list(findings), "worst": [], "report": None}
     return {"state": "complete", "output": "/out/x", "manifest_sha256": "a" * 64, "counts": {}, "timeouts": 0, "errors": 0,
             "decompile_errors": 0, "unusable_c": 0, "partial_c": 0, "unchecked_c": 0, "derived_errors": 0, "analysis_timed_out": False,
-            "fill_gaps": None, "retry_error": None, "parts": 1, "runs": 1, "format": verbose_export.FORMAT, "check": check, **more}
+            "fill_gaps": None, "retry_error": None, "parts": 1, "runs": 1, "format": verbose_export.FORMAT, "check": check,
+            "sqlite": {"state": "done", "file": "export.sqlite", "message": None, "old_file": False, "moved": None}, **more}
 
 
 def codes(answer):
