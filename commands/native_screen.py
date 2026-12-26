@@ -226,10 +226,6 @@ def show_analysis(checked: dict, findings: list[dict], output: Path, explained: 
         most = ", ".join(f"{kind} ({count:,})" for kind, count in kinds.most_common(3))
         fact("Also", many(checked["clang_tidy_diagnostics"], "warning") + " of clang-tidy"
              + (f", {'most of them' if len(kinds) > 3 else 'all of them'} {most}." if most else "."))
-        unread = [in_project(path).removeprefix("/workspace/") for path in re.findall(r"^Error while processing (.+?)\.$", text, re.MULTILINE)]
-        if unread:
-            fact("Note", f"clang-tidy could not read {many(len(unread), 'file')} as the compiler does: {', '.join(unread[:3])}"
-                         + (f" and {len(unread) - 3:,} more" if len(unread) > 3 else "") + ".")
     if checked["cppcheck_files_without_flags"] and checked["compile_commands"] == "present" and checked["cppcheck"] == "ran":
         fact("Note", f"cppcheck read {many(checked['cppcheck_files_without_flags'], 'file')} without compile flags, and so with less certainty.")
     if gaps := native_tools.not_in_full(checked):

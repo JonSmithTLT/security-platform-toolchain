@@ -424,6 +424,42 @@ def test_a_stopped_step_leaves_nothing_running(tmp_path, tool):
     assert native_tools.run_step(["bash", "-c", "exit 7"]) == 7
 
 
+@pytest.mark.parametrize("name, says, status", [
+    ("mips.c", "error", "ran"), ("mips.c", "strict", "exit_1"), ("mips.c", "crash", "exit_-11"), ("own.c", "error", "exit_1"),
+])
+def test_only_code_that_the_build_leaves_out_may_be_unreadable_for_clang(tmp_path, monkeypatch, name, says, status):
+    """Code for another system does not fail the job, but it is named. A file of the build, a rule of the project and a crash do."""
+    for file in ("own.c", "mips.c", "port.c"):
+        (tmp_path / file).write_text("int a;\n")
+    (tmp_path / "compile_commands.json").write_text(json.dumps([{"directory": ".", "file": "own.c", "command": "cc -c own.c"}]))
+    texts = {"error": f"1 warning and 2 errors generated.\nError while processing {name}.\n{name}:1:2: warning: w [bugprone-a]\n"
+                      f"{name}:3:4: fatal error: 'asm/sgidefs.h' file not found [clang-diagnostic-error]\nFound compiler error(s).\n",
+             "strict": f"{name}:1:2: error: w [bugprone-a,-warnings-as-errors]\n1 warning treated as error\n", "crash": "Stack dump:\n"}
+
+    def fake_run(cmd, **kwargs):
+        if cmd[0] == "cppcheck":
+            path = next(arg for arg in cmd if arg.startswith("--output-file=")).partition("=")[2]
+            Path(path).write_text('<results version="2"><errors/></results>')
+        elif cmd[-1].endswith(f"/{name}"):
+            kwargs["stdout"].write(texts[says])
+            return subprocess.CompletedProcess(cmd, -11 if says == "crash" else 1)
+        return subprocess.CompletedProcess(cmd, 0)
+
+    _fake_tools(monkeypatch, fake_run)
+    found = [{"file": name, "reason": "'asm/sgidefs.h' file not found" if says == "error" else ""}]
+    if status == "ran":
+        summary, _ = native_tools.run_source_analysis(tmp_path, None, tmp_path / "raw", io.StringIO())
+        assert (summary["clang_tidy_not_in_full"], summary["clang_tidy_failed"]) == (found, [])
+        assert native_tools.not_in_full(summary) == (
+            "clang-tidy could not read 1 file outside compile_commands.json: mips.c")
+    else:
+        with pytest.raises(native_tools.AnalysisFailedError, match=rf"clang-tidy failed with exit code -?\d+ in 1 file: {name}$") as caught:
+            native_tools.run_source_analysis(tmp_path, None, tmp_path / "raw", io.StringIO())
+        summary = caught.value.summary
+        assert (summary["clang_tidy_failed"], summary["clang_tidy_not_in_full"]) == (found, [])
+    assert (summary["clang_tidy"], summary["completeness"], summary["clang_tidy_files"]) == (status, "partial", 3)
+
+
 def test_a_compile_database_that_clang_tidy_cannot_read_fails(tmp_path, monkeypatch):
     (tmp_path / "a.c").write_text("int a;\n")
     (tmp_path / "compile_commands.json").write_text("<<<<<<< HEAD\n[]\n")

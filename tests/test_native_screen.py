@@ -208,15 +208,14 @@ FINDINGS = [{"severity": "low", "message": "Slow", "location": {"file": "a.c", "
 
 
 def test_findings_of_the_analysis(show):
-    tidy = (f"{COPY}a.c:1:2: warning: one [cert-err33-c]\n{COPY}a.c:2:2: warning: two [cert-err33-c,x-y]\n"
-            f"Error while processing {COPY}bad.c.\n")
+    tidy = f"{COPY}a.c:1:2: warning: one [cert-err33-c]\n{COPY}a.c:2:2: warning: two [cert-err33-c,x-y]\n"
     shown = show("success", "analysis", mode="analyze-source", files={"clang-tidy.txt": tidy}, details={"findings": FINDINGS},
-                 analysis=ANALYSIS | {"clang_tidy_diagnostics": 2})
+                 analysis=ANALYSIS | {"clang_tidy_diagnostics": 2, "clang_tidy_not_in_full": [{"file": "bad.c", "reason": "no"}]})
     assert "5 FINDINGS 13 files checked" in shown
     assert re.search(r"High 1 █+\n +Low 1 █+\n +Info 1 █+\n", shown)
     assert shown.index("src/session.c:5 Memory leak: n") < shown.index("a.c:1 Slow") < shown.index("No place")
     assert "Also 2 warnings of clang-tidy, all of them cert-err33-c (2)." in shown
-    assert "clang-tidy could not read 1 file as the compiler does: bad.c." in shown
+    assert "clang-tidy could not read 1 file outside compile_commands.json: bad.c." in shown
     shown = show("success", "analysis", mode="analyze-source", analysis=ANALYSIS | {"clang_tidy": "skipped_missing_compile_commands"})
     assert "NO FINDINGS 13 files checked by cppcheck only" in shown and "clang-tidy did not run" in shown
 

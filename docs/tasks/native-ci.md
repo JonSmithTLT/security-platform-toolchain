@@ -391,9 +391,14 @@ presets, run [its checks](#check-the-image).
   find: add the file to the build, or to `compile_commands.json`.
 - `clang-tidy` runs once for each file. A problem in a header that several files
   include is reported once.
+- A file that Clang cannot read fails the job if `compile_commands.json` names
+  it. The message has the first files, and `clang_tidy_failed` has all of them
+  with the reason. Other files can be code for another system, or parts of another
+  file. The message counts those that Clang cannot read, `clang_tidy_not_in_full`
+  lists each with the reason, and `completeness` is `partial`. The job still exits 0.
 - `analyze-source` reads the project in place, so that each file gets its own
   flags from `compile_commands.json`. It exits 1 when cppcheck or clang-tidy
-  fails, for example on a file that Clang cannot parse, or when it may not read
+  fails, for example on a file of the build that Clang cannot parse, or when it may not read
   a folder. A `compile_commands.json` that is empty, or that names no file in
   the project because it was made at another path, does not count.
   `compile_commands` in the report then says `empty` or `other_paths`.
