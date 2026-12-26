@@ -94,6 +94,9 @@ CRASH_SIGNALS = {"SIGSEGV", "SIGABRT", "SIGILL", "SIGFPE", "SIGBUS", "SIGTRAP", 
 # Headings of the stacks inside a report. A stack under any other heading, such as "allocated by thread T0
 # here:" or "Thread T1 created by main thread at:", does not say where the program failed.
 ACCESS_RE = re.compile(r"\s+(?:Previous )?(?:[Aa]tomic )?(?:[Rr]ead|[Ww]rite) of size ")
+# Captures the direction too, and matches the sanitizer's all-caps "WRITE of size"/"READ of size" line
+# (which has no leading indent), without changing what ACCESS_RE labels as an access stack.
+_ACCESS_DIR_RE = re.compile(r"\s*(?:Previous )?(?:atomic )?(write|read) of size ", re.IGNORECASE)
 LOCK_RE = re.compile(r"\s+Mutex \S+ acquired here while holding mutex ")
 LEAK_RE = re.compile(r"Direct leak of ")
 OTHER_RE = re.compile(r"allocated by|freed by|created by|was created|was stored|is located in stack|Indirect leak of")
@@ -688,6 +691,7 @@ class Event:
     frame_count: int = 0
     thread: str = ""  # gdb: the thread that got the signal
     asked: int | None = None  # of a huge allocation: how many bytes
+    access: str | None = None  # "write" or "read": the memory access the sanitizer named
     stacks: list[tuple[str, list[str]]] = field(default_factory=list)
 
     def crash_stacks(self) -> list[list[str]]:
@@ -998,6 +1002,9 @@ class _Reader:
         """A heading inside a report: what the next stack is."""
         event = self._open
         assert event is not None
+        direction = _ACCESS_DIR_RE.match(line)
+        if direction and event.access is None:  # keep the primary access (the crash's own, before any "Previous")
+            event.access = direction.group(1).lower()
         if ACCESS_RE.match(line):
             self._label = "access"
         elif LOCK_RE.match(line):
@@ -1460,6 +1467,23 @@ def parse_log(raw: bytes, *, binary: dict[str, str] | None = None, stopped: bool
     }
 
 
+# Whether a memory fault was a write or a read, and whether it hit a null or near-null (zero page) address.
+# A write past a buffer is worse than a read; a null dereference is a reliable crash, not a wild access.
+_ACCESS_SIZE_RE = re.compile(r"\b(WRITE|READ) of size \d", re.IGNORECASE)
+_ACCESS_SIGNAL_RE = re.compile(r"caused by a (WRITE|READ) memory access", re.IGNORECASE)
+_NULL_ADDR_RE = re.compile(r"(?:unknown )?address 0x0{6,}\b|points to the zero page|\bzero page\b", re.IGNORECASE)
+
+
+def _access(text: str) -> str | None:
+    """`write` or `read` when the sanitizer or signal report names the memory access, else None."""
+    m = _ACCESS_SIZE_RE.search(text) or _ACCESS_SIGNAL_RE.search(text)
+    return m.group(1).lower() if m else None
+
+
+def _null_deref(text: str) -> bool:
+    return bool(_NULL_ADDR_RE.search(text))
+
+
 def _record(
     event: Event, binary: dict[str, str], use_valgrind: bool, main: Event | None, crashed: Frame | None
 ) -> dict[str, Any]:
@@ -1488,6 +1512,8 @@ def _record(
         "crash_key": key,
         "same_place_as": same_place,
         "requested_bytes": event.asked if key["kind"] == HUGE_ALLOCATION else None,
+        "access": event.access or _access(event.text),
+        "null_deref": _null_deref(event.text),
     }
 
 
@@ -1502,7 +1528,7 @@ BEYOND_LIMIT_RULE = "crashes-beyond-finding-limit"
 def listed_report(event: dict[str, Any]) -> dict[str, Any]:
     """What a campaign or a replay keeps of an entry of `events`."""
     names = ("line", "tool", "crash_type", "kind", "fatal", "occurrences", "top_frame", "source_location", "crash_key",
-             "requested_bytes")
+             "requested_bytes", "access", "null_deref")
     return {name: event[name] for name in (*names, "log") if name in event}
 
 
