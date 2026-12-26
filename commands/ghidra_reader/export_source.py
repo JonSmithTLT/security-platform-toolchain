@@ -32,12 +32,30 @@ PART = re.compile(r"(records|derived)/[a-z_]+-[0-9]+\.jsonl")
 MOST = 1 << 30
 
 
+CUT = "it is not there in full"
+
+
 class SourceError(ValueError):
     """The export cannot be read from here."""
 
 
 class Trouble(OSError):
     """The export cannot be read now: the disk, the memory, or somebody who uses the file. That says nothing about the file."""
+
+
+class Stuck(Trouble):
+    """The same, but it stays like this until somebody does something."""
+
+
+class Partial(SourceError):
+    """The file is still being copied, or its copy stopped."""
+
+
+def trouble(name, exc) -> Trouble:
+    """What to say about a file that cannot be read, although nothing may be wrong with what it holds."""
+    if getattr(exc, "sqlite_errorcode", None) in (sqlite3.SQLITE_READONLY_ROLLBACK, sqlite3.SQLITE_READONLY_RECOVERY):
+        return Stuck(f"another program was ended while it wrote to {name}; open the file once in a program that can write it, and close it again")
+    return Trouble(f"{name} cannot be read now: {getattr(exc, 'strerror', None) or exc}")
 
 
 def broken(exc) -> bool:
@@ -100,6 +118,13 @@ def is_file(path) -> bool:
     except OSError:
         return False
     return head[:16] == b"SQLite format 3\0" and head[68:72] == APPLICATION.to_bytes(4, "big")
+
+
+def in_full(path) -> bool:
+    """Whether a SQLite file has the length that its header says. One that is still being copied has not."""
+    head = starts(path, 32)
+    page = int.from_bytes(head[16:18], "big")
+    return Path(path).stat().st_size >= (65536 if page == 1 else page) * int.from_bytes(head[28:32], "big") > 0
 
 
 def file_sha256(path) -> str:
@@ -189,17 +214,14 @@ class File:
         except (Trouble, FileNotFoundError, PermissionError):
             raise
         except OSError as exc:
-            raise Trouble(f"{self.path.name} cannot be read now: {exc.strerror or exc}") from exc
+            raise trouble(self.path.name, exc) from exc
         except (sqlite3.Error, zlib.error, KeyError, UnicodeError) as exc:
             if isinstance(exc, sqlite3.Error) and not broken(exc):
-                raise Trouble(f"{self.path.name} cannot be read now: {exc}") from exc
+                raise trouble(self.path.name, exc) from exc
             raise SourceError(f"{self.path.name} cannot be read: {exc}") from exc
 
     def whole(self, parts=None) -> bool:
-        """Whether the file has the length that its header says. One that is still being copied has not."""
-        head = starts(self.path, 32)
-        page = int.from_bytes(head[16:18], "big")
-        return self.path.stat().st_size >= (65536 if page == 1 else page) * int.from_bytes(head[28:32], "big") > 0
+        return in_full(self.path)
 
     def _before(self, part: dict) -> tuple[int, int]:
         """How many lines come before a part: of all records, or of this kind of derived rows."""
@@ -314,43 +336,46 @@ def find(folder):
     """The export that an answer about this folder comes from, or about a SQLite file alone.
 
     It is the newest one. `other` is None, or says what else the folder has: an older export, a form of this one that cannot be
-    used, a file that could not be read this time (`not_read`), so that it can have a newer export, JSON whose manifest is damaged,
+    used, a file that could not be read (`not_read`, and `again` says whether another try can help), so that it can have a newer export, JSON whose manifest is damaged,
     so that nobody can say which export it is (`unclear`), or a run that did not end. `copy` is the SQLite file if it has the same export. FileNotFoundError: there is no
     finished export."""
     folder = Path(folder)
     if folder.is_file():
         return File(folder)
     path, made = folder / SQLITE, None
-    problem = trouble = None
+    problem = failed = None
     if path.is_file():
         try:
-            made = File(path)
-            if not made.whole():
-                made, problem = None, "it is not there in full"
+            if is_file(path) and not in_full(path):
+                problem = CUT
+            else:
+                made = File(path)
         except PermissionError:
             problem = "it may not be read"
-            trouble = PermissionError(f"{SQLITE} may not be read")
+            failed = PermissionError(f"{SQLITE} may not be read")
         except Trouble as exc:
-            problem, trouble = str(exc), exc
+            problem, failed = str(exc), exc
         except OSError as exc:
-            problem = f"{SQLITE} cannot be read now: {exc.strerror or exc}"
-            trouble = Trouble(problem)
+            failed = trouble(SQLITE, exc)
+            problem = str(failed)
         except (ValueError, TypeError) as exc:
             problem = str(exc)
     try:
         written = Json(folder)
     except FileNotFoundError:
         if made is None:
-            if trouble:
-                raise trouble from None
+            if failed:
+                raise failed from None
             if problem:
-                raise SourceError(f"{SQLITE}: {problem}") from None
+                raise (Partial if problem == CUT else SourceError)(f"{SQLITE}: {problem}") from None
             raise
         if (folder / "checkpoint.json").exists() or (folder / "gaps").exists():
             made.other = {"state": "unfinished"}
         return made
     if problem:
-        written.other = {"state": "not_read" if trouble else "unreadable", "form": "sqlite", "message": problem}
+        written.other = {"state": "not_read" if failed else "unreadable", "form": "sqlite", "message": problem}
+        if failed:
+            written.other["again"] = type(failed) is Trouble
     if made is None:
         return written
     if made.snapshot == written.snapshot:

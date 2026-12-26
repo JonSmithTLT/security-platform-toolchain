@@ -91,8 +91,9 @@ MESSAGES = {
                        "server, any import brings the index up to date.",
     "INDEX_BUSY": "Another import is writing to the index. Try again when it has finished.",
     "EXPORT_INCOMPLETE": "The export is not finished, or not copied in full.",
-    "EXPORT_UNREADABLE": "The server can't read this export now. Check the owner and the permissions of its files. If they are right, "
-                         "another program uses export.sqlite, or the disk had an error, so try again.",
+    "EXPORT_UNREADABLE": "The server may not read this export. Check the owner and the permissions of its files. If export.sqlite-journal "
+                         "is there, open export.sqlite once in a program that can write it.",
+    "EXPORT_BUSY": "Another program uses export.sqlite, or the disk had an error. Try again.",
     "EXPORT_INVALID": "The export differs from its manifest, or it has another format. Export the program again.",
     "EXPORT_UNKNOWN": "There is no such folder in the exports folder.",
     "JOB_UNKNOWN": "There is no such import job.",
@@ -334,6 +335,10 @@ def local_name(program, project=None):
     return f"{program['name']}@{digest[:12]}"
 
 
+def _unread(exc):
+    return Problem("EXPORT_BUSY" if type(exc) is export_source.Trouble else "EXPORT_UNREADABLE")
+
+
 def read_manifest(folder, source=None):
     """Return the manifest of a finished export, its digest, and the program that it describes."""
     try:
@@ -379,10 +384,10 @@ def read_manifest(folder, source=None):
         }
         json.dumps(details, allow_nan=False)   # A client could not read NaN.
         return manifest, hashlib.sha256(data).hexdigest(), details
-    except FileNotFoundError:
+    except (FileNotFoundError, export_source.Partial):
         raise Problem("EXPORT_INCOMPLETE") from None
-    except (PermissionError, export_source.Trouble):
-        raise Problem("EXPORT_UNREADABLE") from None
+    except (PermissionError, export_source.Trouble) as exc:
+        raise _unread(exc) from None
     except (OSError, ValueError, OverflowError, KeyError, TypeError, AttributeError, RecursionError):
         raise Problem("EXPORT_INVALID") from None
 
@@ -391,8 +396,8 @@ def complete(folder, manifest):
     """Whether every part is there in full. A folder that is still being copied can already have its manifest."""
     try:
         return export_source.find(folder).whole(manifest["parts"])
-    except (PermissionError, export_source.Trouble):
-        raise Problem("EXPORT_UNREADABLE") from None
+    except (PermissionError, export_source.Trouble) as exc:
+        raise _unread(exc) from None
     except export_source.SourceError:
         return False
     except OSError:
@@ -522,7 +527,10 @@ def _checked(folder):
     """What the check of the whole export says: its summary, the functions whose C can't be trusted, and those that are not there."""
     try:
         return export_check.for_search(Path(folder))
-    except Exception:
+    except Exception as exc:
+        # Nothing would ask for the check again later, so the import has to wait.
+        if type(exc) is export_source.Trouble or getattr(exc, "code", None) == "EXPORT_BUSY":
+            raise Problem("EXPORT_BUSY") from None
         # The records are right, so the search is of use without it. Each answer still judges its own record.
         return dict(NOT_CHECKED), {}, []
 
@@ -586,8 +594,8 @@ def add(path, folder, progress=lambda done: None):
     require(complete(folder, manifest), "EXPORT_INVALID")
     try:
         source = export_source.find(folder)
-    except (PermissionError, export_source.Trouble):
-        raise Problem("EXPORT_UNREADABLE") from None
+    except (PermissionError, export_source.Trouble) as exc:
+        raise _unread(exc) from None
     except (OSError, ValueError):
         raise Problem("EXPORT_INVALID") from None
     # Another run can put a newer export into the folder at any moment.
@@ -640,8 +648,8 @@ def add(path, folder, progress=lambda done: None):
                     _forget(db, db.execute("SELECT id, body FROM record WHERE id = ?", before[:1]).fetchall())
                 _add(db, program, record, line, sha)
                 changes["updated" if before else "added"] += 1
-        except (PermissionError, export_source.Trouble):
-            raise Problem("EXPORT_UNREADABLE") from None
+        except (PermissionError, export_source.Trouble) as exc:
+            raise _unread(exc) from None
         except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError, sqlite3.IntegrityError):
             raise Problem("EXPORT_INVALID") from None
         for number, _ in known.values():

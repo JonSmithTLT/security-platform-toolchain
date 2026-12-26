@@ -209,6 +209,12 @@ def read_state(folder: Path, source=None) -> tuple[dict, bool]:
                                        f"{export_source.SQLITE}")
 
 
+def _trouble(exc) -> CheckError:
+    if isinstance(exc, export_source.Stuck):
+        return CheckError("EXPORT_UNREADABLE", str(exc))
+    return CheckError("EXPORT_BUSY", f"{exc}. Try again")
+
+
 def find_source(folder: Path, json_only: bool = False):
     """Where the finished export is, or None if there is only an unfinished one."""
     try:
@@ -220,7 +226,7 @@ def find_source(folder: Path, json_only: bool = False):
             return None
         raise CheckError("EXPORT_INVALID", str(exc)) from None
     except export_source.Trouble as exc:
-        raise CheckError("EXPORT_BUSY", f"{exc}. Try again") from None
+        raise _trouble(exc) from None
     except OSError:
         raise CheckError("EXPORT_INVALID", "the export cannot be read") from None
 
@@ -964,7 +970,7 @@ class Check:
         try:
             bad = made.damage() or [export_source.verify(made, self.state)]
         except OSError as exc:      # The JSON is whole, so its report must not be lost for this.
-            return {"state": "not_read", "form": made.form, "message": str(exc)}
+            return {"state": "not_read", "form": made.form, "message": str(exc), "again": type(exc) is export_source.Trouble}
         except (ValueError, TypeError, KeyError, AttributeError) as exc:
             return {"state": "damaged", "form": made.form, "message": type(exc).__name__}
         return {"state": "damaged", "form": made.form, "message": bad[0]} if bad[0] else None
@@ -1350,7 +1356,7 @@ def check(folder: Path, program: Path | None = None, *, json_only: bool = False)
     try:
         return Check(folder, program, json_only=json_only).report()
     except export_source.Trouble as exc:
-        raise CheckError("EXPORT_BUSY", f"{exc}. Try again") from None
+        raise _trouble(exc) from None
     except (AttributeError, IndexError, KeyError, OverflowError, RecursionError, TypeError, ValueError) as exc:
         # Whatever a damaged or foreign export has where this check expects something else.
         raise CheckError("EXPORT_INVALID", f"the export has something that this check does not understand ({type(exc).__name__})") from exc

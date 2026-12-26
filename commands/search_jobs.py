@@ -194,8 +194,8 @@ def problems(root, cut=None):
             folder.encode("utf-8")
             if not search_index.complete(folder, _describe(folder)[0]):
                 waiting.append(folder)
-        except Exception:   # Whatever is wrong with one export, the others count.
-            broken.append(folder)
+        except Exception as exc:   # Whatever is wrong with one export, the others count.
+            (waiting if getattr(exc, "code", None) == "EXPORT_INCOMPLETE" else broken).append(folder)
     return tuple([os.path.relpath(folder, root).encode("utf-8", "replace").decode() for folder in folders]
                  for folders in (waiting, broken))
 

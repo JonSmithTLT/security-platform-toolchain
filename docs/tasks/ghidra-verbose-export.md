@@ -970,6 +970,7 @@ refuses a checkpoint from another version.
 | `EXPORT_FAILED` | Ghidra ended without finishing. If it ran out of memory, the message says so. Otherwise check `logs/analyzeHeadless.log`. Then resume. |
 | `INVALID_EXPORT` | A part failed the final check, or a line that is no record of any item. This is a reader fault: a resume repeats the same check. Keep the directory and report it. |
 | `EXPORT_BUSY` | Another run is using the directory, or `export.sqlite` could not be read, for example because another program locks it. Its `retry` is `same`. |
+| `EXPORT_UNREADABLE` | `export.sqlite` may not be read, or a program was ended while it wrote to it. The message says what to do. |
 
 ## Limits
 

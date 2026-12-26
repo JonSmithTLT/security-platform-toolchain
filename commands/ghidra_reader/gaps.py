@@ -376,9 +376,12 @@ def _from_file(output: Path) -> None:
     ve.require(other.get("state") != "older", "INVALID_CHECKPOINT",
                f"the JSON files here are of an older export than {ve.SQLITE}, and filling them would undo the newer one; to fill the newer one, "
                "move manifest.json, checkpoint.json, records and derived to another folder first")
-    ve.require(not counts or (counts.other or {}).get("state") != "not_read", "EXPORT_BUSY",
-               f"{ve.SQLITE} could not be read, so nobody can say whether it has a newer export than the JSON files; close the program that "
-               "uses it and try again, or move it to another folder")
+    if counts and (counts.other or {}).get("state") == "not_read":
+        again = counts.other["again"]
+        raise ve.ExportError("EXPORT_BUSY" if again else "EXPORT_UNREADABLE",
+                             f"nobody can say whether {ve.SQLITE} has a newer export than the JSON files, because {ve.shown(counts.other['message'])}; "
+                             + ("close the program that uses it and try again" if again else "make it readable for this user, or repair it")
+                             + ", or move it to another folder")
     ve.require(other.get("state") != "unclear", "INVALID_CHECKPOINT",
                f"manifest.json is damaged, so nobody can say whether the JSON files are newer than {ve.SQLITE}; to fill the export in {ve.SQLITE}, "
                "move manifest.json, checkpoint.json, records and derived to another folder first")
@@ -408,7 +411,9 @@ def _from_file(output: Path) -> None:
                 if (output / name).is_dir():
                     shutil.rmtree(output / name)
                 os.replace(place / name, output / name)
-    except export_source.Trouble as exc:
+    except export_source.Stuck as exc:
+        raise ve.ExportError("EXPORT_UNREADABLE", ve.shown(str(exc))) from None
+    except (export_source.Trouble, ghidra_sqlite.Busy) as exc:
         raise ve.ExportError("EXPORT_BUSY", f"{ve.shown(str(exc))}; try again") from None
     except (ghidra_sqlite.Problem, export_source.SourceError) as exc:
         raise ve.ExportError("INVALID_CHECKPOINT", f"{ve.SQLITE} cannot be used: {ve.shown(str(exc))}; start a new export") from None

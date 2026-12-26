@@ -54,6 +54,10 @@ class Problem(Exception):
     """Something that the person who started the command can act on."""
 
 
+class Busy(Problem):
+    """The disk, the memory or somebody who uses the file is in the way. Another try can work."""
+
+
 class NotOurs(Problem):
     """The old file is no database, a damaged one, or not one that this export can bring up to date. Without it a save can work."""
 
@@ -1002,7 +1006,7 @@ def save(file, folder, label=None, moved=False, tell=_silent, *, beside=False):
                 _allowed(file, json.loads(text), manifest, path and path[0], moved)
             except (KeyError, TypeError, ValueError, AttributeError):
                 raise NotOurs(f"{file} is damaged. Save to a new file.") from None
-        return _replace(file, new, lock, manifest, lambda db: _build(db, folder, data, manifest, before, label, tell, changed), tell, beside)
+        return _replace(file, new, lock, manifest, lambda db: _build(db, folder, data, manifest, before, label, tell, changed), tell, beside, changed)
 
 
 @contextlib.contextmanager
@@ -1029,7 +1033,7 @@ def _locked(file):
                 new.unlink()
 
 
-def _replace(file, new, lock, manifest, build, tell, beside):
+def _replace(file, new, lock, manifest, build, tell, beside, changed=False):
     """Fill the new file and swap it with the old one when it is whole."""
     lock.truncate(0)
     # An export can be private, so nobody else reads it until its owner says so.
@@ -1064,7 +1068,11 @@ def _replace(file, new, lock, manifest, build, tell, beside):
     checksum = export_source.file_sha256(new)
     _closed(file)
     # Gone before the swap: a kill may leave a file without a checksum, but never one with the checksum of another.
-    file.with_name(file.name + CHECKSUM).unlink(missing_ok=True)
+    # If another program changed the old file, its proof stays: the next run must not take that file for one that SPT wrote.
+    if changed:
+        _note_checksum(file, checksum)
+    else:
+        file.with_name(file.name + CHECKSUM).unlink(missing_ok=True)
     with _another_name(file, tell) if beside and os.path.lexists(file) else contextlib.nullcontext():
         os.replace(new, file)
     if old:     # Not before: the next run could not open what a kill left of a read-only file.
@@ -1088,7 +1096,7 @@ def _sound(file, manifest, kind, message):
         # Not the checksum of the whole file: a program that only opened it for writing changes that.
         found = source.damage(checksum=False) or [export_source.verify(source, manifest)]
     except export_source.Trouble as exc:
-        raise Problem(f"{exc}. Nothing was changed. Try again.") from None
+        raise Busy(f"{exc}. Nothing was changed. Try again.") from None
     except SourceError as exc:
         found = [str(exc)]
     require(not found[0], f"{message} Details: {found[0]}", kind)
@@ -1156,13 +1164,13 @@ def opened(file, versions=(VERSION,)):
         try:
             db = export_source.connect(file)
         except OSError as exc:
-            raise Problem(f"{file} cannot be read: {exc.strerror}") from None
+            raise Busy(f"{file} cannot be read: {exc.strerror}") from None
         application, version = (db.execute(f"PRAGMA {name}").fetchone()[0] for name in ("application_id", "user_version"))
         require(application == APPLICATION and version in versions,
                 f"{file} is not a Ghidra export in SQLite, or was made by another version of SPT. Save to a new file.", NotOurs)
         yield db
     except sqlite3.DatabaseError as exc:
-        raise (NotOurs if export_source.broken(exc) else Problem)(f"{file} cannot be read: {exc}") from None
+        raise (NotOurs if export_source.broken(exc) else Busy)(f"{file} cannot be read: {exc}") from None
     finally:
         if db:
             db.close()

@@ -82,6 +82,10 @@
                 "not_read",
                 "unclear"
               ]
+            },
+            "again": {
+              "type": "boolean",
+              "description": "With not_read: whether another try can help"
             }
           }
         },

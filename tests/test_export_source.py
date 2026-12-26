@@ -13,7 +13,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from commands import ghidra_sqlite, search_index, search_jobs  # noqa: E402
+from commands import ghidra_sqlite, program_search, search_index, search_jobs  # noqa: E402
 from commands.ghidra_reader import export_check, export_source  # noqa: E402
 from containers.export_sample import STATION, export  # noqa: E402
 
@@ -122,9 +122,10 @@ def test_a_file_that_is_still_being_copied_waits(tmp_path):
     folder = only_file(tmp_path / "exports/station")
     data = (folder / "export.sqlite").read_bytes()
     (folder / "export.sqlite").write_bytes(data[:len(data) // 2])
-    assert search_jobs.problems(tmp_path / "exports") != ([], [])
-    with pytest.raises(search_index.Problem):
+    assert search_jobs.problems(tmp_path / "exports") == (["station"], [])
+    with pytest.raises(search_index.Problem) as problem:
         search_index.add(tmp_path / "index", folder)
+    assert problem.value.code == "EXPORT_INCOMPLETE"
     assert not (tmp_path / "index").exists() or search_index.collections(tmp_path / "index") == []
 
 
@@ -251,6 +252,7 @@ def test_usable_c_that_a_later_export_lost_is_named(tmp_path, capsys):
         assert found["earlier_c"]["field"] == "earlier.c" and not found["record"].get("decompiled.c")
         old = search_index.evidence(path, hit["evidence"], field="earlier.c")
         assert old["record"]["earlier.c"] == STATION[0]["decompiled"]["c"].splitlines()
+        assert "C_FROM_EARLIER_EXPORT" in {gap["code"] for gap in program_search.opened(old, {"field": "earlier.c"})["gaps"]}
         # The export that had it, not the one that lost it.
         assert found["earlier_c"]["exported"] == "2026-01-01T00:00:00Z"
 
@@ -370,7 +372,7 @@ def test_an_error_of_the_disk_is_not_the_fault_of_the_file(tmp_path, monkeypatch
         export_check.check(alone)
     with pytest.raises(search_index.Problem) as problem:
         search_index.add(tmp_path / "index", alone)
-    assert problem.value.code == "EXPORT_UNREADABLE" and "try again" in search_index.MESSAGES["EXPORT_UNREADABLE"]
+    assert problem.value.code == "EXPORT_BUSY" and program_search.failed("x", "EXPORT_BUSY", "x")["error"]["retry"] == "same"
 
 
 def test_the_search_looks_again_after_a_lock(tmp_path, monkeypatch):
@@ -478,6 +480,49 @@ def test_c_that_was_cut_is_no_earlier_c_in_the_file(tmp_path, monkeypatch):
         ghidra_sqlite.save(file, folder)
         with ghidra_sqlite.opened(file) as db:
             assert db.execute("SELECT old_grade FROM change").fetchall() == [("unusable",)] and not db.execute("SELECT 1 FROM kept_c").fetchall()
+
+
+def test_a_write_that_was_killed_asks_for_a_person(tmp_path):
+    folder = only_file(tmp_path / "e")
+    program = ("import os, sqlite3, sys; db = sqlite3.connect(sys.argv[1], isolation_level=None); db.execute('PRAGMA cache_size = 1'); "
+               "db.execute('BEGIN'); db.execute('UPDATE record SET line = zeroblob(100000)'); os._exit(1)")
+    subprocess.run([sys.executable, "-c", program, folder / "export.sqlite"])
+    assert (folder / "export.sqlite-journal").stat().st_size
+    with pytest.raises(export_check.CheckError, match="open the file once") as problem:
+        export_check.check(folder)
+    assert problem.value.code == "EXPORT_UNREADABLE"
+
+
+def test_a_check_that_could_not_read_is_not_kept(tmp_path, monkeypatch):
+    folder = only_file(tmp_path / "e")
+    with monkeypatch.context() as patch:
+        patch.setattr(export_source, "sound", locked)
+        with pytest.raises(search_index.Problem) as problem:
+            search_index.add(tmp_path / "index", folder)
+        assert problem.value.code == "EXPORT_BUSY"
+    assert search_index.add(tmp_path / "index", folder)["state"] == "added"
+    assert search_index.collections(tmp_path / "index")[0]["check"]["verdict"] != "not_checked"
+
+
+def test_a_kill_before_the_swap_keeps_the_proof_of_a_change(tmp_path, monkeypatch):
+    file = both(tmp_path / "e") / "export.sqlite"
+    with sqlite3.connect(file) as db:
+        db.execute("UPDATE function SET name = 'other'")
+    db.close()
+    replace = ghidra_sqlite.os.replace
+
+    def killed(source, target):
+        if Path(target) == file:
+            raise KeyboardInterrupt
+        replace(source, target)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(ghidra_sqlite.os, "replace", killed)
+        with pytest.raises(KeyboardInterrupt):
+            ghidra_sqlite.save(file, file.parent)
+    assert not export_source.checksum_holds(file)
+    ghidra_sqlite.save(file, file.parent)
+    assert not wrong(file) and export_source.File(file).unproven()
 
 
 def test_a_checksum_that_nobody_may_read_stops_nothing(tmp_path, monkeypatch):

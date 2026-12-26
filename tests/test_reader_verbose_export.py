@@ -3743,6 +3743,33 @@ def test_a_refill_says_that_the_history_is_not_proven(env):
     assert "history_unproven" in {item["code"] for item in export_check.check(root / "export.sqlite")["findings"]}
 
 
+def test_a_lock_while_the_json_is_written_back_is_no_reason_to_start_again(env, monkeypatch):
+    with_gaps(env)
+    root = env.tmp / "export"
+    without_json(root)
+
+    def locked(*_):
+        raise ghidra_sqlite.Busy("export.sqlite cannot be read: database is locked")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(ghidra_sqlite, "write_json", locked)
+        with pytest.raises(ve.ExportError) as exc:
+            refill(env)
+    assert exc.value.code == "EXPORT_BUSY" and refill(env)["timeouts"] == 0
+
+
+def test_a_sqlite_file_that_this_user_may_not_read_is_no_matter_of_waiting(env, monkeypatch):
+    with_gaps(env)
+
+    def refused(*_):
+        raise PermissionError
+
+    monkeypatch.setattr(gaps.export_source, "File", refused)
+    with pytest.raises(ve.ExportError, match="make it readable") as exc:
+        refill(env)
+    assert exc.value.code == "EXPORT_UNREADABLE"
+
+
 def test_a_damaged_line_in_the_sqlite_file_is_said(env):
     with_gaps(env)
     root = env.tmp / "export"
@@ -3913,8 +3940,9 @@ def test_a_sqlite_file_that_somebody_uses_or_may_not_read_stays_and_ends_no_expo
 
     monkeypatch.setattr(ghidra_sqlite.sqlite3, "connect", locked)
     # Nobody knows whether it has a newer export than the JSON, so nothing is filled yet.
-    with pytest.raises(ve.ExportError, match="could not be read, so nobody can say"):
+    with pytest.raises(ve.ExportError, match="nobody can say whether export.sqlite has a newer export") as busy:
         refill(env)
+    assert busy.value.code == "EXPORT_BUSY"
     looked = gaps._from_file
 
     def opened(output):
