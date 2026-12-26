@@ -1700,6 +1700,21 @@ def test_an_error_in_the_same_line_probably_follows():
     assert _follows(events) == {"scan": None, "scan_all": ("scan", "same_line")}
 
 
+@pytest.mark.parametrize("text, follows", [
+    # Both sanitizers report one access.
+    ("load of address 0x1 with insufficient space for an object of type 'char'", None),
+    ("index 9 out of bounds for type 'char [8]'", None),
+    # The index was wrong before the access.
+    ("signed integer overflow: 2147483647 + 1 cannot be represented in type 'int'", "same_line"),
+])
+def test_two_sanitizers_that_report_one_access(text, follows):
+    ubsan = f"/src/shelf.c:10:4: runtime error: {text}\n    #0 0x1 in scan /src/shelf.c:10\n    #1 0x2 in main /src/shelf.c:90\n\n"
+    report = crash_report.parse_log((ubsan + _error(7, "scan", 10)).encode())
+    first, second = report["events"]
+    assert (first["tool"], second["tool"], first["probably_follows"], first["after_another_error"]) == ("ubsan", "asan", None, False)
+    assert ((second["probably_follows"] or {}).get("why"), second["after_another_error"]) == (follows, follows is not None)
+
+
 def test_a_broken_pointer_after_a_bad_write_probably_follows():
     write = _error(7, "fill", 10, access="WRITE")
     assert _follows(_by_function(write + _segv(7, "walk", 40)))["walk"] == ("fill", "after_bad_write")

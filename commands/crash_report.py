@@ -701,6 +701,8 @@ _HEAP_CHECK_RE = re.compile(r"\b(?:malloc_printerr|__libc_message)\b")
 MAX_SEEN = 20
 MAX_EARLIER = 200
 # Why one error probably follows from another.
+# What UBSan calls a value that is wrong before anything is accessed with it.
+WRONG_VALUES = ("integer-overflow", "bad-shift", "pointer-overflow", "float-cast")
 FOLLOWS = {
     "same_block": "it is in the same block of memory",
     "same_line": "it is in the same line of the program",
@@ -984,7 +986,8 @@ class _Reader:
             return
         self.placed.add(here)
         earlier = self.earlier.setdefault(event.run, [])
-        others = [old for old in earlier if old.error != event.error and (old.pid == event.pid or None in (old.pid, event.pid))]
+        others = [old for old in earlier if old.error != event.error and (old.pid == event.pid or None in (old.pid, event.pid))
+                  and not _same_access(old, event)]
         first.after = first.after and bool(others)
         cause = next(((old, why) for old in others for why in (_why_after(old, event),) if why), None)
         if cause is None:
@@ -1219,6 +1222,13 @@ def _site(event: Event) -> str:
     kind = kind_of(event.text)
     frame = next((frame for stack in event.crash_stacks()[:1] for frame in _program_frames(stack, kind)), None)
     return ":".join(_source_line(frame.place)) if frame is not None and frame.place else ""
+
+
+def _same_access(old: Event, event: Event) -> bool:
+    """Whether two sanitizers reported one access, so that neither report follows from the other.
+
+    A wrong value, such as an overflowed index, is an error of its own, and an access in its line can follow from it."""
+    return bool(event.site) and old.site == event.site and old.tool != event.tool and kind_of(old.text) not in WRONG_VALUES
 
 
 def _why_after(old: Event, event: Event) -> str:
