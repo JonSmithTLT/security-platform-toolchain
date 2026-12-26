@@ -137,7 +137,9 @@ def plan(asked: str, each_bytes: int, others_bytes: int | None = None) -> Plan:
         short = f"{wanted} cores were wanted, and this job may use {usable}."
     if short:
         lines.append(short)
-    elif cores < usable:
+    if not limited and cores > max(1, machine // 2):
+        lines.append("If you also use this machine, --cores half keeps it usable.")
+    elif not short and cores < usable:
         lines.append("--cores all uses them all, and --cores NUMBER as many as you say.")
     lines.append(f"Of memory, {needs}, and {size(free)} is free." if free and not by_memory else "")
     return Plan(cores, asked, usable, machine, each_bytes, free, " ".join(filter(None, lines)), short)
@@ -653,6 +655,18 @@ class Meter:
     def __init__(self, usable: int) -> None:
         self.usable = usable
         self.tick = os.sysconf("SC_CLK_TCK") if hasattr(os, "sysconf") else 100
+        self.machine = self._machine()
+
+    def _machine(self) -> tuple[int, int, int]:
+        """The busy time and all the time of the machine's CPUs so far, in ticks, and how many there are. With a virtual
+        machine, such as WSL, it is that of the virtual one."""
+        try:
+            lines = (PROC / "stat").read_text(encoding="utf-8", errors="replace").splitlines()
+            ticks = [int(word) for word in lines[0].split()[1:9]]
+        except (OSError, ValueError, IndexError):
+            return 0, 0, 0
+        # user, nice, system, idle, waiting for a disk, two kinds of interrupts, and what another virtual machine took
+        return sum(ticks) - sum(ticks[3:5]) - sum(ticks[7:]), sum(ticks), sum(line[:3] == "cpu" and line[3:4].isdigit() for line in lines)
 
     def read(self, workers: Sequence[Worker]) -> dict[str, Any]:
         """The CPU and memory fields of a heartbeat, for the time since the last one."""
@@ -684,6 +698,10 @@ class Meter:
         fields: dict[str, Any] = {}
         if any(worker.cpu_percent is not None for worker in workers):
             fields["cpu_percent"] = round(min(100.0, whole / self.usable), 1)
+        before, self.machine = self.machine, self._machine()
+        if before[1] and (passed := self.machine[1] - before[1]) > 0 and self.machine[2]:
+            busy = 100 * (self.machine[0] - before[0]) / passed
+            fields |= {"machine_cpu_percent": round(min(100.0, max(0.0, busy)), 1), "machine_cores": self.machine[2]}
         state = memory()
         if "used" in state:
             fields["memory_bytes"] = state["used"]

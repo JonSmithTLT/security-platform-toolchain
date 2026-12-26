@@ -70,6 +70,8 @@ A campaign never gets more processes than there are cores, or than fit in the fr
 It uses 4 of 8 CPU cores, with one fuzzing process on each. --cores all uses them all, and --cores NUMBER as many as you say. Of memory, each needs about 160 MB, and 11.8 GB is free.
 ```
 
+**On a computer that you also use**, leave the default. Fuzzing keeps its cores fully busy for as long as it runs, so the machine gets warm and loud, and one with weak cooling, such as a laptop, slows itself down. More cores are for a machine that has nothing else to do. The dashboard shows how busy the fuzzing processes are (`CPU`) and how busy everything on that Linux is (`All of Linux`). On Windows, that is only the WSL part, so Windows itself can show more.
+
 To measure the memory, the job runs the target on up to five inputs. An input that makes the target take much more later is not foreseen. If memory runs out, the system ends programs in the container, and the summary says how many.
 
 **What each process does.** With AFL++, the first is the main one. It takes every input that another one kept, and each of the others takes what the main one has, once a minute. They differ in the way they choose and change inputs, as AFL++'s own guide for many cores says. `workers` in `fuzz-campaign.json` has the job of each. With a [package that has more builds](fuzz-build.md#builds-for-several-cores), the main one runs the build with the sanitizer, the second and the ninth the one with CMPLOG, and the others the plain one. An input of the last minute before the end may not have reached the main one yet: it does when the campaign goes on with `--resume`.
@@ -144,7 +146,8 @@ The colored band at the top says how the campaign is:
 | Green, `RUNNING` | It works, and found nothing new in the last 10 minutes |
 | Red, `NEW CRASH` or `NEW PROBLEM` | The last new one is less than 10 minutes old. A problem of a protocol is new if its check or its message field is, also compared with the earlier jobs of a campaign that goes on. Only a problem of several fields changed at once is new in each job |
 | Red, `TARGET DOWN` | The server accepts no connection, or its container has not run for more than 10 seconds since its last start |
-| Yellow, `STALLED` | AFL++ found no new input for more than half of the run, once the run is over 10 minutes |
+| Blue-green, `PLATEAU` | AFL++ found no new input for more than half of the run, once the run is over 10 minutes. It goes on as before. That is normal: a campaign often finds nothing for hours and then gets further |
+| Yellow, `VERY SLOW` | For a minute it has had less than 5% of its highest speed |
 | Yellow, `STUCK` or `NO NEWS` | No new run or test case for 30 seconds, or no word from the fuzzer for a minute. With a long `--heartbeat-interval`, three intervals. libFuzzer has no `STUCK`: an input that takes longer than `--input-timeout`, or 20 minutes without it, is a hang, and the process starts again |
 | Yellow, `PROCESS ENDED` | One of several fuzzing processes ended, and the others go on. [It can be started again](#several-cpu-cores) |
 | Red, `NO PROCESS RUNS` | All of them ended |
@@ -198,6 +201,7 @@ A site or a script that watches a job reads `heartbeat.json` in the output folde
 | `passed_over`, `resumes_at` | Only at the start of a protocol campaign that goes on: how far it is on the way to its next case. This took 50 seconds after 3.4 million cases, and it counts towards `--timeout` |
 | `cores`, `workers` | How many processes `fuzz` has, and a list of them. Each has `name`, `job`, `state` (`starting`, `running` or `ended`) and, once known, its own `execs_per_second`, `crash_count`, `corpus_count`, `seconds_since_new_input` and `cpu_percent` (100 is one core) |
 | `cpu_percent`, `memory_bytes`, `memory_limit_bytes` | What `fuzz` uses: the part of the CPU cores that it may use, the memory of its container, and the limit of that if there is one |
+| `machine_cpu_percent`, `machine_cores` | How busy all CPUs of the machine are with everything that runs on it, and how many there are. In a virtual machine, such as WSL, it is that of the virtual one |
 | `inputs_done`, `inputs_total`, `reproduced_count` | How far a `replay` of `qa-native` is |
 
 A field that is not known yet is missing. If the file cannot be written, for example because the disk is full, the next heartbeat tries again. A `--heartbeat-file` with this same path gets its lines, as before, and there is no such object then. If there is no file, the job stopped before it could use the output folder, and its last lines say why. To keep every heartbeat and not only the last, add `--heartbeat-file`: see [the lifecycle](#campaign-lifecycle-orchestrator--site-supervision).

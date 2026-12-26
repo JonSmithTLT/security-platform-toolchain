@@ -51,7 +51,10 @@ def test_without_a_limit_the_default_is_half_of_the_machine(machine):
     half = fuzz_cores.plan("half", 100 << 20)
     assert (half.cores, half.short) == (4, "")
     assert half.text.startswith("It uses 4 of 8 CPU cores, with one fuzzing process on each. --cores all")
-    assert fuzz_cores.plan("all", 100 << 20).cores == 8
+    advice = "If you also use this machine, --cores half keeps it usable."
+    assert advice not in half.text
+    whole = fuzz_cores.plan("all", 100 << 20)
+    assert whole.cores == 8 and advice in whole.text and advice in fuzz_cores.plan("5", 100 << 20).text
     assert fuzz_cores.plan("3", 100 << 20).cores == 3
     more = fuzz_cores.plan("12", 100 << 20)
     assert (more.cores, more.short) == (8, "12 cores were wanted, and this job may use 8.")
@@ -259,7 +262,23 @@ def test_the_cpu_time_of_a_process_has_that_of_its_targets(tmp_path):
     fuzz_cores.run(workers, timeout=1.4, **{**RUN, "heartbeat_interval": 1.0, "heartbeat": lambda _t: seen.append(
         (meter.read(workers), *(w.cpu_percent for w in workers)))})
     whole, busy, idle = seen[0]
+    # The machine is at least as busy as the job.
+    assert whole["machine_cores"] == os.cpu_count() and 100 >= whole["machine_cpu_percent"] > 80 * busy / 100 / os.cpu_count()
     assert busy > 25 and idle < 10 and whole["cpu_percent"] == pytest.approx((busy + idle) / 2, abs=0.2)
+
+
+def test_the_load_of_the_machine_is_read_from_the_kernel(tmp_path, monkeypatch):
+    monkeypatch.setattr(fuzz_cores, "PROC", tmp_path)
+
+    def write_stat(user, idle, stolen):
+        (tmp_path / "stat").write_text(f"cpu  {user} 0 100 {idle} 50 0 0 {stolen} 7 0\ncpu0 1 2\ncpu1 1 2\nintr 5\n")
+    write_stat(1000, 1000, 0)
+    meter = fuzz_cores.Meter(2)
+    write_stat(1300, 1080, 20)  # 300 busy, 80 idle and 20 taken by another virtual machine
+    fields = meter.read([])
+    assert (fields["machine_cpu_percent"], fields["machine_cores"]) == (75.0, 2)
+    (tmp_path / "stat").write_text("cpu")
+    assert "machine_cpu_percent" not in meter.read([]) and "machine_cpu_percent" not in fuzz_cores.Meter(2).read([])
 
 
 def test_the_edges_of_all_processes_are_counted_once(tmp_path):
