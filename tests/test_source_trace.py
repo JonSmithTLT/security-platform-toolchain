@@ -1180,6 +1180,52 @@ def test_a_large_project_gets_its_turn_among_smaller_ones(three, tmp_path, bisec
     assert said.count("ok") > len(said) / 3
 
 
+def test_who_waited_longest_is_known_across_commits_and_forgotten_after_a_while(three):
+    where, ask, wait = three
+    assert ask("one") == "ok" and "one is in use" in ask("two")
+    root, _ = where["two"]
+    for number in range(6):
+        (root / "b.c").write_text(f"int b{number};\n")
+        sample.git(root, "add", "-A")
+        sample.git(root, "commit", "-qm", "next")
+        where["two"] = root, sample.git(root, "rev-parse", "HEAD")
+        wait(100)
+        ask("one")
+        if number < 5:
+            assert "one is in use" in ask("two")
+    began = [item.began for item in source_trace._projects.values() if item.waits]
+    assert len(set(began)) == 1
+    # Asked again after a long time, it is not the first any more.
+    source_trace._projects.clear()
+    assert ask("one") == "ok" and "one is in use" in ask("two")
+    wait(source_trace.TURN * 2)
+    assert ask("one") == "ok" and ask("small") == "ok"
+    project_two, = [item for item in source_trace._projects.values() if item.waits]
+    before = project_two.began
+    source_trace._projects[next(key for key, item in source_trace._projects.items() if item.label == "one")].since = source_trace.time.monotonic()
+    assert "one is in use" in ask("two") and project_two.began > before
+
+
+def test_a_long_step_of_one_project_does_not_make_the_others_look_unused(three, monkeypatch):
+    _, ask, wait = three
+    monkeypatch.setattr(source_trace, "MAX_BYTES", 1 << 30)
+    monkeypatch.setattr(source_trace, "SECONDS", 0)
+    ask("one"), ask("two")
+    one, two = source_trace._projects.values()
+    load = source_trace.Project.load
+    one.index = None
+
+    def slow(self):
+        wait(45)
+        load(self)
+
+    monkeypatch.setattr(source_trace.Project, "load", slow)
+    assert ask("one") != "ok"
+    assert two.until(one) > source_trace.time.monotonic()
+    monkeypatch.setattr(source_trace.Project, "load", load)
+    assert "until other projects are read" in ask("small")
+
+
 def test_the_time_in_the_message_counts_all_that_have_to_go(three, tmp_path):
     where, ask, wait = three
     for name, large in (("m", 25), ("large", 75)):

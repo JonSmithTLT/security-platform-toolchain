@@ -232,6 +232,7 @@ class Project:
 
     def ready(self, deadline):
         """Go on reading until the index is complete or the time is up."""
+        began = time.monotonic()
         check(self.lock.acquire(timeout=max(0, deadline - time.monotonic())), "TRACE_NOT_READY")
         try:
             # Someone else's call may have failed while this one waited. A half-read index answers nothing.
@@ -258,6 +259,11 @@ class Project:
             raise
         finally:
             self.used = time.monotonic()        # one step can take longer than WAITING
+            if self.used - began > WAITING / 2:
+                with _guard:            # Meanwhile nobody could go on with the others.
+                    for other in _projects.values():
+                        if other is not self and other.names is None:
+                            other.used = min(self.used, other.used + self.used - began)
             self.lock.release()
             if self.dropped:
                 self.close()
@@ -278,7 +284,10 @@ def _project(repo, commit, path, database, deadline, repository=None):
         if known is None:
             known = _projects[key] = Project(repo, commit, path, database, repository)
             known.home = root, path
-        known.used, known.kept = time.monotonic(), 0
+        now = time.monotonic()
+        if now - known.used > STAYS:
+            known.began = now           # It was given up, and waits anew.
+        known.used, known.kept = now, 0
         _projects.move_to_end(key)
         # Only questions that wait. The others count in _make_room.
         idle = [one for one, other in _projects.items() if not other.size and other is not known]
@@ -340,7 +349,9 @@ def _make_room(new, size):
         elif first := _first(new, size, others.values(), now):
             why = f"It waits until {first.label} is read, which has waited for a long time. {_both(size + first.waits)}"
         if why:
-            new.began = new.began if new.waits else now
+            if not new.waits:       # The next commit goes on in the place of the one before.
+                same = [one.began for one in _projects.values() if one.waits and one.home == new.home and now - one.used < STAYS]
+                new.began = min(same, default=now)
             new.size, new.waits = 0, size
             server_state.step(WAITS)
             raise NotReady(why)

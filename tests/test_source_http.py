@@ -751,6 +751,35 @@ def test_projects_that_are_read_at_the_same_time_all_go_on(slow):
     assert all(after[name] > seen[name] or after[name] == 8 for name in names), (seen, after)
 
 
+def test_many_projects_that_wait_do_not_stop_the_one_that_is_read(tmp_path):
+    script = """
+import time
+from commands import source_http, source_trace
+source_http.SLICE = 0.1
+parts = []
+def search(root, arguments, tool):
+    name = arguments["repository"]
+    if name == "small" or name == "reads" and len(parts) >= 25:
+        return {"status": "ok", "result": {"parts": len(parts)}, "error": None}
+    source_http.server_state.step("Reading" if name == "reads" else source_trace.WAITS)
+    if name == "reads":
+        time.sleep(0.1)
+        parts.append(1)
+    return source_http._error("TRACE_NOT_READY", source_trace)
+source_http.search = search
+source_http.answer_traces(None)
+"""
+    tracer = source_http.Tracer(tmp_path)
+    tracer._command = [sys.executable, "-c", script]
+    try:
+        for name in ("reads", *(f"waits{number}" for number in range(source_http.source_trace.MAX_PROJECTS + 3))):
+            assert tracer({"repository": name})["error"]["code"] == "TRACE_NOT_READY"
+        time.sleep(6)
+        assert tracer({"repository": "small"})["result"]["parts"] == 25
+    finally:
+        tracer.close()
+
+
 def test_a_project_that_only_waits_is_not_blamed_for_the_end_of_the_process(projects):
     first, second = (source_http._project(dict(TRACE, repository=name)) for name in ("meter", "old"))
     script = f"""

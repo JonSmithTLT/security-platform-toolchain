@@ -519,7 +519,8 @@ def answer_traces(root):
             _, since, _ = unread.pop(project, (None, now, now))
             unread[project] = arguments, now if steps.waits(project) else since, now
             while len(unread) > source_trace.MAX_PROJECTS:
-                unread.popitem(last=False)
+                # One that is being read would lose what was read of it.
+                del unread[next((one for one in unread if steps.waits(one) and one != project), next(iter(unread)))]
         elif code not in QUESTION:
             unread.pop(project, None)
         write(reply)
