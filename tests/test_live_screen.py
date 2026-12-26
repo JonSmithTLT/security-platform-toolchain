@@ -126,6 +126,7 @@ def test_the_band_says_what_matters_most(clock):
     assert "130 crashes  " in text(many) and not re.search(r"130 crashes\S", text(many))
     never = {name: value for name, value in AFL.items() if name != "seconds_since_new_input"}
     assert band(board({**never, "elapsed_seconds": 7200.0})) == ("warn", "NOTHING NEW")  # the target may not read its input
+    assert "Does the target read its input?" in text(board({**never, "elapsed_seconds": 7200.0}), 80, 24)
     assert band(board({**never, "elapsed_seconds": 7200.0, "resumed": True})) == ("accent", "PLATEAU")
     assert band(board({**never, "elapsed_seconds": 500.0})) == ("good", "RUNNING")
 
@@ -321,6 +322,9 @@ def test_the_processes_are_shown_and_the_ended_ones_come_first(clock):
     assert "16 of 17 run" in shown and re.search(r"last +ended", shown) and re.search(r"core2 +1,002/s  2 crashes", shown)
     assert shown.index("last ") < shown.index("core0 ")
     assert re.search(r"CPU +95% of 16 cores", shown) and re.search(r"Memory +3\.0 GiB of 8\.0 GiB", shown)
+    # One that tries the seeds works too, and one that has no number yet is not counted.
+    mixed = [{**WORKERS[0], "cpu_percent": 90}, {**WORKERS[1], "state": "starting", "cpu_percent": 70}, {**WORKERS[2], "state": "starting"}]
+    assert re.search(r"CPU +80% of 2 cores", text(board({**AFL, "workers": mixed, "cpu_percent": 40})))
     # All 14 in the window of a normal screen, with a graph and an event. Only the numbers of the crashes have room.
     workers = [{**worker, "name": f"core-{number:02d}", "cpu_percent": 70, "crash_count": 40} for number, worker in enumerate(WORKERS[:14], 1)]
     made = board({**AFL, "workers": workers, "cpu_percent": 61.2, "machine_cpu_percent": 98.4, "machine_cores": 16, "memory_bytes": 670 << 20})
