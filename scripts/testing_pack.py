@@ -232,7 +232,7 @@ def build_images(version, work, aflpp, steps):
     def make_image(*targets, old=()):
         # -o: make does not build the bases again, so that all images start from the same ones.
         run("make", "--no-print-directory", *(word for name in old for word in ("-o", name)), *targets,
-            f"REGISTRY={REGISTRY}", f"TAG={version}", f"AFLPP_SOURCE={aflpp}", "NO_CACHE=1")
+            f"REGISTRY={REGISTRY}", f"TAG={version}", f"AFLPP_SOURCE={aflpp}", "FRONTEND_ENGINE=docker", "NO_CACHE=1")
 
     def bases():
         say(f"Building {', '.join(BASES)}")
