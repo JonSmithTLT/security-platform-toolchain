@@ -178,6 +178,37 @@ def test_through_the_server_and_on_the_command_line(project):
     assert done.returncode == 0 and answers.check(json.loads(done.stdout))["data"]["changes"][0]["commit"] == project.fix
 
 
+def command(*options, code=0):
+    done = subprocess.run([sys.executable, "-m", "commands.source_history", *map(str, options)], cwd=ROOT, capture_output=True, text=True)
+    assert done.returncode == code and not done.stderr, done
+    return answers.check(json.loads(done.stdout))
+
+
+def test_the_command_goes_on_with_next_as_it_is(project):
+    # The history moves on between the two calls. The second page is still about the commit of the first.
+    page = command("--repo", project.folder, "--commit", project.moved, "--text", "table[n]", "--path", "read.c", "--limit", 1)
+    assert [change["commit"] for change in page["data"]["changes"]] == [project.moved]
+    project.commit("Later", parse_c="int table[n];\n")
+    seen = []
+    while page["next"]:
+        options = [part for name, value in page["next"].items() for part in (f"--{name}", value)]
+        page = command("--repo", project.folder, *options)
+        assert page["data"]["source"]["commit"] == project.moved
+        seen += [change["commit"] for change in page["data"]["changes"]]
+    assert seen == [project.start]
+
+
+@pytest.mark.parametrize("wrong", [["--limit", "many"], ["--skip", "x"], ["--nothing", "1"], ["--limit", "1", "--limit", "2"], ["--text"], ["--limit", "0"]])
+def test_wrong_options_of_the_command_give_one_answer(project, wrong):
+    reply = command("--repo", project.folder, "--commit", project.moved, "--text", "table", *wrong, code=1)
+    assert (reply["status"], reply["error"]["code"], reply["data"], reply["next"]) == ("error", "INVALID_REQUEST", None, None)
+
+
+def test_the_command_says_that_it_needs_a_commit(project):
+    reply = command("--repo", project.folder, "--text", "table", code=1)
+    assert reply["error"]["code"] == "INVALID_REQUEST" and "--commit" in reply["error"]["message"]
+
+
 LONG = "".join(f"int v{n};\n" for n in range(30))
 
 

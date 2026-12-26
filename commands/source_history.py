@@ -559,18 +559,27 @@ def source_history(repo, commit, *, repository="local", at=None, change=None, te
 
 def main(argv=None):
     from commands import source_answer
-    parser = source_search.Parser(description=__doc__, allow_abbrev=False)
-    parser.add_argument("--repo", type=Path, required=True)
-    parser.add_argument("--repository", default="local")
-    parser.add_argument("--commit", required=True)
-    for name in ("--at", "--change", "--text", "--path"):
-        parser.add_argument(name)
-    parser.add_argument("--limit", type=int, default=5)
-    parser.add_argument("--skip", type=int, default=0)
-    args = vars(parser.parse_args(argv))
-    reply = source_history(args.pop("repo"), args.pop("commit"), **args)
-    print(json.dumps(source_answer.history(reply, {key: value for key, value in args.items() if value is not None})))
-    return 0 if reply["status"] in ("ok", "empty") else 1
+    once = source_search.Once
+    parser = source_search.Parser(description=__doc__, allow_abbrev=False, argument_default=argparse.SUPPRESS)
+    parser.add_argument("--repo", required=True, action=once, help="root of the selected local checkout")
+    parser.add_argument("--repository", action=once, help="stable repository ID, default local")
+    parser.add_argument("--commit", required=True, action=once, help="full lowercase commit object ID, whose history is read")
+    parser.add_argument("--at", action=once, help="path:line, for the commit that last changed this line")
+    parser.add_argument("--change", action=once, help="a commit ID, 7 digits or more, for what it changed")
+    parser.add_argument("--text", action=once, help="one line of text, for the commits that added or removed it")
+    parser.add_argument("--path", action=once, help="with --change or --text: only this file or directory")
+    parser.add_argument("--limit", type=int, action=once, help=f"with --text: 1 to {MAX_CHANGES} commits, default 5")
+    parser.add_argument("--skip", type=int, action=once, help="skip in next of the page before")
+    try:
+        args = vars(parser.parse_args(argv))
+        # The servers know the commit themselves. Here the next call has to name it again.
+        asked = {key: value for key, value in args.items() if key != "repo"}
+        reply = source_history(**args)
+    except SourceError as exc:
+        asked, reply = {}, _error(str(exc))
+        reply["error"]["message"] += " The command also needs --repo and --commit, the full ID."
+    print(json.dumps(source_answer.history(reply, asked)))
+    return int(reply["status"] == "error")
 
 
 if __name__ == "__main__":
