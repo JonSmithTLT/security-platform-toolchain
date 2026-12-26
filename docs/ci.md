@@ -265,11 +265,11 @@ A pack without the vulnerability data also needs the folder with the fetched dat
 ### Make a release
 
 1. Write its notes in `docs/releases/vVERSION.md`, and merge them. In
-   [the first ones](releases/v1.0.0-rc.1.md), the first block of commands checks and unpacks the
+   [the latest ones](releases/v1.0.0-rc.2.md), the first block of commands checks and unpacks the
    files, because the check below runs it.
 2. Run all [qualification workflows](#nightly-qualification) on `main`. They must be green.
 3. Run the Testing pack workflow on `main` with `version`, such as `1.0.0-rc.1`. It
-   packs without the vulnerability data and splits the pack into files below
+   packs without the vulnerability data and makes each archive of the pack a file of its own, below
    GitHub's limit of 2 GiB, with `scripts/release_files.py`. Then it unpacks and installs those files, as
    the notes say. Last, it makes a draft of the release with the notes, the checksums and
    the contents of the pack.
