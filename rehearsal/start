@@ -1,1 +1,2 @@
-checks 60m 4
+servers8 8192 60
+servers13 13312 60
