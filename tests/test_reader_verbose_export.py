@@ -2203,8 +2203,9 @@ def test_no_fault_of_the_retry_fails_a_complete_export(env, monkeypatch, fault):
         raise fault
 
     monkeypatch.setattr(gaps, "_new_records", broken)
-    result = ve.run(args(env, retry_slow=True))
-    assert result["state"] == "complete" and result["retry_error"]["code"] == "EXPORT_FAILED" and result["fill_gaps"]
+    result = ve.run(args(env, retry_slow=True, heap_mb=100000))
+    assert result["state"] == "complete" and result["retry_error"]["code"] == "EXPORT_FAILED"
+    assert " ".join(result["fill_gaps"]) in result["retry_error"]["message"] and "--heap-mb 100000" in result["retry_error"]["message"]
     assert beat(env.tmp / "export")["phase"] == "finished"
 
 

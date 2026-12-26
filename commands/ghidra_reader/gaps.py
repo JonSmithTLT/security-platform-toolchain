@@ -212,10 +212,14 @@ def retry(args, result: dict, watch) -> dict:
             except ve.ExportError as exc:
                 failed = exc
             except Exception:  # Whatever it is, it must not turn a complete export of days into a failed one.
-                failed = ve.ExportError("EXPORT_FAILED", "check the output directory, the scratch space and the memory")
-            words = shlex.join(["export-verbose", "--output", str(output), "--fill-gaps", "--function-timeout",
-                                spt_settings.time_text(max(1, round(seconds)))])
-            message = re.sub("run the same command again|rerun with --fill-gaps", lambda _: f"run {ve.escape(words)}", failed.message)
+                failed = ve.ExportError("EXPORT_FAILED", "check the output directory, the scratch space and the memory, "
+                                                         "then rerun with --fill-gaps")
+            words = ["export-verbose", "--output", str(output), "--fill-gaps", "--function-timeout",
+                     spt_settings.time_text(max(1, round(seconds)))]
+            if args.heap_mb > local_batch.default_heap_mb():
+                words += ["--heap-mb", str(args.heap_mb)]
+            message = re.sub("run the same command again|rerun with --fill-gaps", lambda _: f"run {ve.escape(shlex.join(words))}",
+                             failed.message)
             whole = (output / "manifest.json").exists()
             if failed.code == "STOPPED" or not whole:
                 watch.beat("stopped" if failed.code == "STOPPED" else "failed")
@@ -566,7 +570,8 @@ def _put_in_place(args, output: Path, watch) -> dict:
         watch.hold()
     else:
         _ignore_stops()
-    os.replace(folder, output / OLD_FOLDER)
-    ve.remove_strays(output)
+    with suppress(OSError):  # The next run with --fill-gaps does this too.
+        os.replace(folder, output / OLD_FOLDER)
+        ve.remove_strays(output)
     shutil.rmtree(output / OLD_FOLDER, ignore_errors=True)
     return result

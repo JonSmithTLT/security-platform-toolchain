@@ -293,10 +293,20 @@ def test_retry_slow_has_steps_and_a_line_of_its_own(made, tmp_path):
     shown.retry(3, 600.0)
     shown.show(beat("export", "open"))
     shown.retry_failed()
+    assert shown.progress.name == "Open the saved analysis"
     shown.succeeded(export(output=str(tmp_path), counts=counts, timeouts=1, retry_error={"code": "EXPORT_FAILED", "message": "Ghidra did not finish"}))
     text = " ".join(made.read().split())
     assert "Open the saved analysis failed" in text and "slow item" not in text.rpartition("Open the saved analysis failed")[2]
     assert "The other try of --retry-slow did not end: Ghidra did not finish." in text and "came out better" not in text
+
+
+def test_a_retry_that_fails_before_its_first_step_blames_no_step_that_was_good(made, tmp_path):
+    shown = made("export-verbose")
+    shown.show(beat("checking", "pointer_access"))
+    shown.retry(3, 600.0)
+    shown.retry_failed()
+    assert shown.progress.name == "Open the saved analysis" and shown.progress.wrong
+    assert "Find the uses behind pointers failed" not in made.read()
 
 
 def test_a_gap_that_another_try_left_as_poor_is_not_filled(made, tmp_path, monkeypatch):

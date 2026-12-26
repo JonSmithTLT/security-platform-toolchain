@@ -111,6 +111,8 @@ class GhidraScreen(Live):
     def retry_failed(self) -> None:
         """The rest of these steps does not come."""
         with self.lock:
+            if self.step not in (self.names["open"], self.names["records"], *(self.names[step] for step in EXPORT)):
+                self._begin(self.names["open"])
             self.progress.plan = []
             self.progress.wrong, self.whole = True, "failed"
 
