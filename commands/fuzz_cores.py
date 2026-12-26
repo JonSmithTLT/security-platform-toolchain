@@ -907,12 +907,17 @@ class Distinct:
     a huge memory request can look like a hang there. A hang that crashes the target here is a crash.
     """
 
-    def __init__(self, command: Callable[[str], list[str]], env: dict[str, str], work_dir: Path, input_ms: int = 0) -> None:
-        self.command, self.env, self.work_dir = command, env, work_dir
+    def __init__(self, command: Callable[[str], list[str]], env: dict[str, str], work_dir: Path, input_ms: int = 0,
+                 explain: Callable[[Path, str], dict[str, Any] | None] | None = None) -> None:
+        """explain runs an input of this hash on the target once more and gives the report of the crash, if there is one."""
+        self.command, self.env, self.work_dir, self.explain = command, env, work_dir, explain
         self.limit_ms = {kind: max(limit, input_ms) for kind, limit in SHOWMAP_MS.items()}
-        self.edges: dict[str, set[int]] = {"crash": set(), "hang": set()}
+        self.edges: dict[str, set[int]] = {"crash": set(), "hang": set(), "hang that crashes": set()}
         # What each input is and whether to keep it, by its hash and the kind that AFL++ saved it as.
         self.verdicts: dict[tuple[str, str], tuple[str, bool]] = {}
+        self.run_again: dict[tuple[str, str], str] = {}  # what the run here showed: crash, hang, ended, failed or not_run
+        self.reports: dict[str, dict[str, Any]] = {}  # of the hangs that crash here, by their hash
+        self.places: set[str] = set()  # their crash keys
         self.not_compared = 0
         self.hangs_not_run = 0
         self.lock = threading.Lock()
@@ -944,24 +949,40 @@ class Distinct:
                 kill_left_over([str(self.work_dir)])
             return "failed", None
 
-    def look_at(self, item: Path, kind: str, *, compare: bool = True) -> tuple[str, bool]:
-        """What this input is, and whether to keep it. The answer for the same bytes stays the same."""
-        key = qa_tools.hash_regular_file(item), kind
+    def look_at(self, item: Path, kind: str, *, compare: bool = True, hurry: bool = False) -> tuple[str, bool]:
+        """What this input is, and whether to keep it. The answer for the same bytes stays the same.
+
+        A hang gets longer here than it had, because the sanitizer makes the target slower. With hurry it does not."""
+        digest = qa_tools.hash_regular_file(item)
+        key, other = (digest, kind), (digest, "hang" if kind == "crash" else "crash")
         with self.lock:
-            if key not in self.verdicts:
-                ended, reached = self._run(item, self.limit_ms[kind]) if compare else ("", None)
-                self.not_compared += not compare
-                self.hangs_not_run += kind == "hang" and (not compare or ended == "failed")
-                if kind == ended == "hang" and not reached <= self.edges["hang"] and self.limit_ms["crash"] > self.limit_ms["hang"]:
-                    # The sanitizer makes the target slower, so a crash can come after the time of a hang.
-                    later, further = self._run(item, self.limit_ms["crash"])
-                    if later == "crash":
-                        ended, reached = later, further
-                real = "crash" if ended == "crash" else kind
-                if ended != real:
-                    reached = None
-                self.verdicts[key] = real, reached is None or not reached <= self.edges[real]
-                self.edges[real] |= reached or set()
+            if key in self.verdicts:
+                return self.verdicts[key]
+            if self.verdicts.get(other) == ("crash", True):  # a process saved it as a hang, and one as a crash
+                self.verdicts[key], self.run_again[key] = ("crash", False), "crash"
+                return self.verdicts[key]
+            began = time.monotonic()
+            hang_ms = self.limit_ms["hang"]
+            limit_ms = self.limit_ms["crash"] if kind == "crash" else hang_ms if hurry else max(self.limit_ms["crash"], 2 * hang_ms)
+            ended, reached = self._run(item, limit_ms) if compare else ("", None)
+            if kind == "hang" and not ended and time.monotonic() - began >= hang_ms / 1000:
+                ended = "hang"  # it ended, but too late
+            self.not_compared += not compare
+            self.hangs_not_run += kind == "hang" and (not compare or ended == "failed" or hurry and ended == "hang")
+            real = "crash" if ended == "crash" else kind
+            # AFL++ compares only the ways. A huge request can take a part of the way of another crash, so one that was
+            # taken for a hang is left out only for another one of its sort.
+            edges = self.edges["hang that crashes" if real != kind else real]
+            if ended != real:
+                reached = None
+            new = reached is None or not reached <= edges
+            edges |= reached or set()
+            if real != kind and self.explain is not None and (report := self.explain(item, digest)) is not None:
+                self.reports[digest] = report
+                if place := report["crash_key"]["value"]:  # better than the way: two ways can lead to one place
+                    new = place not in self.places
+                    self.places.add(place)
+            self.verdicts[key], self.run_again[key] = (real, new), (ended or "ended") if compare else "not_run"
             return self.verdicts[key]
 
     def watch(self, found: Callable[[], Iterable[tuple[Path, str]]]) -> None:
@@ -988,14 +1009,15 @@ class Distinct:
 
     def split(self, items: Sequence[tuple[Path, str]]) -> tuple[list[tuple[Path, str]], int]:
         """The inputs to keep of these with what they are, the earliest first, and how many took the way of one of them."""
-        until = time.monotonic() + DISTINCT_SECONDS
+        began = time.monotonic()
         kept, seen = [], set()
         for item, kind in sorted(items, key=lambda entry: (entry[1], entry[0].stat().st_mtime_ns, str(entry[0]))):
             digest = qa_tools.hash_regular_file(item)
-            real, new = self.look_at(item, kind, compare=time.monotonic() < until)
+            taken = time.monotonic() - began
+            real, new = self.look_at(item, kind, compare=taken < DISTINCT_SECONDS, hurry=taken > DISTINCT_SECONDS / 2)
             if new and (real, digest) not in seen:
                 kept.append((item, real))
-            seen.add((real, digest))
+                seen.add((real, digest))
         return sorted(kept, key=lambda entry: entry[1]), len(items) - len(kept)
 
 

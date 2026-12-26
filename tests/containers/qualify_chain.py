@@ -578,6 +578,12 @@ def huge_request(chain: Chain, native: str, image: str, project: Path, stage: Pa
     were_hangs = [item for item in (results / "raw/afl-out").glob("*/*/id:*") if item.parent.name != "queue" and ",sig:" not in item.name]
     require([worker["build"] for worker in camp["workers"]].count("plain") >= 1 and were_hangs,
             "no build without the sanitizer saved a hang: " + qa._campaign_facts(fz, camp))
+    # Both views: the cause and its size from the target itself, and what AFL++ said.
+    findings = [item for item in read_json(results / "tool-result.json")["findings"] if item["rule_id"] == "crash-huge-allocation"]
+    listed = [item for item in read_json(results / "normalized/crashes.json")["crashes"] if item["engine_report"]["kind"] == "hang"]
+    require(len(findings) == len(listed) == 1 and findings[0]["raw"]["requested_bytes"] == 3 << 29 and "saved it as a hang" in findings[0]["message"]
+            and findings[0]["location"]["file"].endswith("huge.c") and listed[0]["run_again"] == "crash"
+            and listed[0]["engine_report"]["build"] == "plain", f"the finding of a huge memory request: {findings} {listed}")
     crashes = [item.read_bytes()[:1] for item in (results / "evidence/crashes").iterdir()]
     require(camp["hang_count"] == 0 and crashes and set(crashes) == {b"H"} and len(crashes) == camp["crash_count"],
             f"a huge memory request is listed as a hang: {crashes} {sorted(item.name for item in were_hangs)}; " + qa._campaign_facts(fz, camp))

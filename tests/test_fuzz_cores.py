@@ -365,7 +365,7 @@ case "$(cat "$prev")" in
     bug-core-03) printf '2:7\\n' > "$map";;
     bug-default) printf '1:1\\n3:1\\n' > "$map";;
     huge*) printf '5:1\\n' > "$map";;
-    late*) [ "$*" != "${*/-t 1000 /}" ] && { printf '6:1\\n' > "$map"; exit 1; }; printf '6:1\\n7:1\\n' > "$map";;
+    late*) [[ "$*" = *"-t 1000 "* ]] && { printf '6:1\\n' > "$map"; exit 1; }; printf '6:1\\n7:1\\n' > "$map";;
     slow*) printf '8:1\\n' > "$map"; exit 1;;
     *) printf '4:1\\n' > "$map"; exit 0;;
 esac
@@ -522,6 +522,13 @@ def test_other_builds_get_the_other_cores(campaign, tmp_path):
     assert error.value.code == "RESUME_MISMATCH" and "its plain build" in str(error.value)
 
 
+HUGE_TARGET = """#!/bin/bash
+ask() {
+    printf '==1==SPT: huge allocation of %s bytes, the limit is 1073741824 bytes\\n    #0 0x1 in %s /src/a.c:%s:1\\n    #1 0x2 in main /src/a.c:20:1\\n' "$@" >&2
+    kill -ABRT $$
+}
+case "$(cat "$1")" in huge*) ask 1600000000 read_size 5;; late*) ask 1700000000 read_more 9;; esac
+"""
 HANGS = {"id:000000,src:1": "huge-1", "id:000001,src:1": "late-1", "id:000002,src:1": "slow-1", "id:000003,src:1": "huge-2", "id:000004,src:1": "slow-2"}
 
 
@@ -530,22 +537,47 @@ def test_a_hang_that_crashes_the_target_itself_is_a_crash(campaign, tmp_path, mo
     # A build without the sanitizer has no memory limit, so a huge request took as long as a hang there.
     saves = "".join(f"printf '{text}' > \"$d/hangs/{name}\"\n" for name, text in HANGS.items())
     (tmp_path / "bin/afl-fuzz").write_text(FAKE_AFL.replace("end\ncase", f'[ "$name" = core-02 ] && {{ {saves} }}\nend\ncase', 1))
+    (tmp_path / "bin/target").write_text(HUGE_TARGET)
     state = tmp_path / "state"
     state.mkdir()
-    found, crashes, out = campaign("job", "2", seconds=6, **({"state_dir": state, "resume": True} if keeps_state else {}))
+    findings = []
+    found, crashes, out = campaign("job", "2", seconds=6, findings=findings, **({"state_dir": state, "resume": True} if keeps_state else {}))
     hangs = sorted(path.read_text() for path in (out / "evidence/hangs").iterdir())
-    # One of the two huge ones, because they reach the same, and the one that crashes only after the time of a hang.
+    # One of the two huge ones, because they crash in the same place, and the one that crashes only after the time of a hang.
     assert [text for text in crashes if "-1" in text or "-2" in text] == ["huge-1", "late-1"] and hangs == ["slow-1"]
     assert (found["crash_count"], found["hang_count"]) == (len(crashes), 1)
     listed = json.loads((out / "normalized/crashes.json").read_text())["crashes"]
     assert sorted(Path(item["path"]).name.split("-")[0] for item in listed) == ["crash"] * len(crashes) + ["hang"]
-    assert {item["found_by"] for item in listed if "from-hangs" in item["path"]} == {"core-02"}
-    raw = out / "raw/afl-out/core-02"
-    assert {"huge-1", "late-1"} <= {path.read_text() for path in (raw / "crashes").iterdir()}
-    assert [path.read_text() for path in (raw / "hangs").iterdir()] == ["slow-1"]
+    # What AFL++ said stays beside what the target does, and its files stay where they are.
+    engine = {"kind": "hang", "process": "core-02", "build": "target"}
+    views = {Path(item["path"]).read_text(): item for item in listed}
+    assert {text: (views[text]["kind"], views[text]["engine_report"], views[text]["run_again"]) for text in ("huge-1", "late-1", "slow-1")} == {
+        "huge-1": ("crash", engine, "crash"), "late-1": ("crash", engine, "crash"), "slow-1": ("hang", engine, "hang")}
+    assert views["common"]["engine_report"]["kind"] == views["common"]["run_again"] == "crash"
+    assert views["huge-1"]["crash_key"]["kind"] == "huge-allocation" and views["common"]["crash_key"] is None
+    assert sorted(path.read_text() for path in (out / "raw/afl-out/core-02/hangs").iterdir()) == ["huge-1", "late-1", "slow-1"]
+    huge = [item for item in findings if item["rule_id"] == "crash-huge-allocation"]
+    assert sorted((item["location"]["line_start"], item["raw"]["requested_bytes"]) for item in huge) == [(5, 1600000000), (9, 1700000000)]
+    for item in huge:
+        assert "AFL++ saved it as a hang, because it took longer than the time limit (process core-02)." in item["message"]
+        assert item["message"].endswith("the target itself crashed.") and "SPT: huge" in (out / item["evidence"]["file"]).read_text()
+    assert len(list((out / "raw").glob("hang-that-crashes-*"))) == 2  # none of the repeat
+    summary = (out / "report/fuzz-summary.md").read_text()
+    assert "- 2 of the crashes: AFL++ saved a hang in its build, but the target itself crashes\n" in summary and "| Huge memory request, 1." in summary
     # The count was right while it ran, too.
     beats = [json.loads(line) for line in (out / "heartbeats.jsonl").read_text().splitlines()]
     assert {beat["hang_count"] for beat in beats if "hang_count" in beat} <= {0, 1}
+
+
+def test_a_crash_that_the_target_does_not_repeat_stays_one_and_is_said(campaign):
+    findings = []
+    _, crashes, out = campaign("job", "2", findings=findings)
+    listed = {Path(item["path"]).read_text(): item for item in json.loads((out / "normalized/crashes.json").read_text())["crashes"]}
+    assert crashes == ["bug-core-02", "bug-default", "common"]
+    assert {text: (item["kind"], item["run_again"]) for text, item in listed.items()} == {
+        "bug-core-02": ("crash", "ended"), "bug-default": ("crash", "crash"), "common": ("crash", "crash")}
+    assert [item["message"].endswith("the target itself ended in time and did not crash.") for item in findings].count(True) == 1
+    assert "- 1 of the crashes: the target itself did not crash when SPT ran it again\n" in (out / "report/fuzz-summary.md").read_text()
 
 
 def test_a_hang_that_is_a_crash_ends_the_campaign_if_asked(campaign, tmp_path):
@@ -554,6 +586,59 @@ def test_a_hang_that_is_a_crash_ends_the_campaign_if_asked(campaign, tmp_path):
         .replace('"$d/xes/', '"$d/'))
     found, crashes, _ = campaign("job", "2", seconds=30, stop_at_crash=True)
     assert crashes == ["huge"] and found["engine_seconds"] < 20 and found["stop_reason"] == "crash_found"
+
+
+def looked_at(tmp_path, monkeypatch, cases, **more):
+    """What Distinct says of inputs, with a target whose answer is in the input: a limit from which it crashes, and its edges."""
+    (tmp_path / "afl-showmap").write_text("""#!/bin/bash
+while [ $# -gt 0 ]; do case "$1" in -t) limit=$2;; -o) map=$2;; esac; last=$1; shift; done
+read -r crashes ends edges < "$last"
+for edge in $edges; do echo "$edge:1"; done > "$map"
+[ "$limit" -ge "$crashes" ] && exit 2
+[ "$limit" -ge "$ends" ] && { sleep "$(( ends / 1000 ))"; exit 0; }
+exit 1
+""")
+    (tmp_path / "afl-showmap").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path}:/usr/bin:/bin")
+    distinct = fuzz_cores.Distinct(lambda name: [name], {"PATH": os.environ["PATH"]}, tmp_path / "work", **more)
+    items = []
+    for number, (kind, text) in enumerate(cases):
+        items.append((tmp_path / f"{number}", kind))
+        items[-1][0].write_text(text + "\n")
+        os.utime(items[-1][0], (number, number))
+    return distinct, items
+
+
+NEVER = "99999999"
+
+
+def test_no_crash_is_lost_when_processes_take_the_same_input_for_different_things(tmp_path, monkeypatch):
+    distinct, items = looked_at(tmp_path, monkeypatch, [("hang", f"100 {NEVER} 5"), ("crash", f"100 {NEVER} 5"), ("hang", f"100 {NEVER} 5")])
+    for order in (items, items[::-1]):
+        distinct.verdicts.clear()
+        for edges in distinct.edges.values():
+            edges.clear()
+        for item, kind in order:  # as the campaign sees them, one after the other
+            distinct.look_at(item, kind)
+        assert distinct.counts() == {"crash_count": 1, "hang_count": 0}
+        kept, left_out = distinct.split(items)
+        assert [kind for _, kind in kept] == ["crash"] and left_out == 2
+
+
+def test_a_hang_is_left_out_only_after_it_had_time_to_crash(tmp_path, monkeypatch):
+    # The second one hangs in the same place as the first after a second. After five it crashes. The third is only slow.
+    distinct, items = looked_at(tmp_path, monkeypatch, [
+        ("hang", f"{NEVER} {NEVER} 6 8"), ("hang", f"4000 {NEVER} 6"), ("hang", f"{NEVER} 2000 6"), ("crash", f"100 {NEVER} 5 9"),
+        ("hang", f"100 {NEVER} 5")])
+    kept, left_out = distinct.split(items)
+    # The last one crashes on a part of the way of another crash. It can be a huge request, so it is not taken for a copy.
+    assert [(int(item.name), kind) for item, kind in kept] == [(3, "crash"), (1, "crash"), (4, "crash"), (0, "hang")]
+    assert (left_out, distinct.hangs_not_run) == (1, 0)
+    # At the end of a job there is less time. What still hangs then is said.
+    monkeypatch.setattr(fuzz_cores, "DISTINCT_SECONDS", 0.5)
+    hurried, _ = looked_at(tmp_path, monkeypatch, [])
+    assert hurried.look_at(items[1][0], "hang", hurry=True) == ("hang", True) and hurried.hangs_not_run == 1
+    assert hurried.look_at(items[4][0], "hang", hurry=True) == ("crash", True) and hurried.hangs_not_run == 1
 
 
 def test_a_hang_that_could_not_be_run_again_is_said(tmp_path, monkeypatch):
