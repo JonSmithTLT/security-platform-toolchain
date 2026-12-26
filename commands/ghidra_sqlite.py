@@ -1039,14 +1039,17 @@ def _replace(file, new, lock, build, tell, beside):
 
 
 def _closed(file):
-    """Refuse to swap a file with changes of another program beside it. SQLite would put those into the new file, and so break it."""
-    for end, starts in (("-wal", (b"\x37\x7f\x06\x82", b"\x37\x7f\x06\x83")), ("-journal", (b"\xd9\xd5\x05\xf9",))):
-        with contextlib.suppress(FileNotFoundError):
-            side = file.with_name(file.name + end)
-            with open(os.open(side, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
-                require(stream.read(4) not in starts, f"Another program has {file} open, or was ended while it changed it: {side.name} has "
-                        "changes that are not in the file yet. Close the file there, or open it once in a program that can write it and "
-                        "close it again. Then save again.")
+    """Refuse to swap a file that another program has open, where that shows. SQLite would put its changes into the new file, and so break it."""
+    # Whoever has a file in WAL mode open keeps a -wal beside it, also an empty one. A -journal can stay, but then it starts with zeros.
+    side = next((side for end in ("-wal", "-journal") if os.path.lexists(side := file.with_name(file.name + end))
+                 and (end == "-wal" or _starts(side, 4) == b"\xd9\xd5\x05\xf9")), None)
+    require(side is None, f"Another program has {file} open, or was ended while it had: {side and side.name} is there. Close the file in that "
+            "program, or open it once in one that can write it and close it again. Then save again.")
+
+
+def _starts(file, size):
+    with open(os.open(file, os.O_RDONLY | os.O_NONBLOCK), "rb") as stream:
+        return stream.read(size)
 
 
 @contextlib.contextmanager
@@ -1092,7 +1095,13 @@ def opened(file):
     require(Path(file).is_file(), f"There is no file {file}.")
     db = None
     try:
-        db = sqlite3.connect(f"{Path(file).resolve().as_uri()}?mode=ro", uri=True)
+        file = Path(file).resolve()
+        # In WAL mode SQLite makes files beside this one, and leaves them there after reading. It needs none if nobody has the file open.
+        try:
+            alone = _starts(file, 20)[18:] == b"\2\2" and not os.path.lexists(f"{file}-wal")
+        except OSError as exc:
+            raise Problem(f"{file} cannot be read: {exc.strerror}") from None
+        db = sqlite3.connect(f"{file.as_uri()}?mode=ro{'&immutable=1' if alone else ''}", uri=True)
         found = [db.execute(f"PRAGMA {name}").fetchone()[0] for name in ("application_id", "user_version")]
         require(found == [APPLICATION, VERSION], f"{file} is not a Ghidra export in SQLite, or was made by another version of SPT. Save to a new file.", NotOurs)
         yield db

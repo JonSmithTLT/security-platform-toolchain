@@ -1091,3 +1091,21 @@ def test_a_file_with_changes_of_another_program_beside_it_stays(tmp_path, mode):
     with sqlite3.connect(file) as db:
         assert db.execute("PRAGMA integrity_check").fetchone() == ("ok",)
     db.close()
+
+
+def test_a_file_that_another_program_only_has_open_stays_too(tmp_path):
+    """Its next change would go into the new file. Without that program, a file in WAL mode is like any other."""
+    folder, file = export(tmp_path / "export"), tmp_path / "export/export.sqlite"
+    ghidra_sqlite.save(file, folder)
+    other = sqlite3.connect(file, isolation_level=None)
+    other.execute("PRAGMA journal_mode = WAL")
+    other.execute("SELECT count(*) FROM record").fetchone()
+    manifest = json.loads((folder / "manifest.json").read_text())
+    (folder / "manifest.json").write_bytes(line({**manifest, "created": "2026-01-02T00:00:00Z"}))
+    with pytest.raises(ghidra_sqlite.Problem, match="Another program has"):
+        ghidra_sqlite.save(file, folder)
+    other.execute("CREATE TABLE extra (x)")
+    other.close()
+    assert not ghidra_sqlite.holds(file, folder) and not list(folder.glob("export.sqlite?*"))
+    ghidra_sqlite._save_beside(file, folder, ghidra_sqlite.Progress(io.StringIO(), lines=True))
+    assert ghidra_sqlite.holds(file, folder) and not list(folder.glob("export*?.sqlite?*")) and not list(folder.glob("export-old*"))
