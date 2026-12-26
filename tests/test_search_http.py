@@ -76,7 +76,7 @@ def gaps(reply):
 
 
 # The samples are not whole exports, and the check of an export says so.
-CUT = {"COLLECTION_NOT_WHOLE": (1, [PROGRAM])}
+NOT_WHOLE = {"COLLECTION_NOT_WHOLE": (1, [PROGRAM])}
 
 
 def test_only_a_search_that_looked_at_everything_says_empty(tmp_path):
@@ -139,7 +139,7 @@ def test_only_a_search_that_looked_at_everything_says_empty(tmp_path):
 
 
 def test_an_answer_says_what_it_could_not_look_at(service, tmp_path, monkeypatch, capsys):
-    assert gaps(call(service, "search", {"query": "sensor"})) == CUT
+    assert gaps(call(service, "search", {"query": "sensor"})) == NOT_WHOLE
     export(tmp_path / "exports/next", sha="b" * 64)
     damage(export(tmp_path / "exports/bad", sha="c" * 64), "part")
     search_jobs.scan(tmp_path / "index.sqlite", tmp_path / "exports")
@@ -154,9 +154,9 @@ def test_an_answer_says_what_it_could_not_look_at(service, tmp_path, monkeypatch
     assert call(service, "search", {"query": "nothing"})["status"] == "unknown"
     # What the command finds in the index of a server lacks the same.
     assert program_search.main(["--index", str(tmp_path / "index.sqlite"), "search", "nothing"]) == 0
-    assert counts(answers.check(json.loads(capsys.readouterr().out))) == waits
+    assert counts(answers.check(json.loads(capsys.readouterr().out))) == waits | {"FOLDERS_NOT_CHECKED": None}
     # What waits is another program than the one that was asked for.
-    assert gaps(call(service, "search", {"query": "nothing", "collection": "A" * 12})) == CUT
+    assert gaps(call(service, "search", {"query": "nothing", "collection": "A" * 12})) == NOT_WHOLE
     # A program that waits is not unknown for ever.
     reply = call(service, "search", {"query": "nothing", "collection": "b" * 12})
     assert (reply["error"]["code"], reply["error"]["retry"], counts(reply)) == ("COLLECTION_UNKNOWN", "same", {"NOT_INDEXED_YET": 1})
@@ -178,6 +178,67 @@ def test_an_answer_says_what_it_could_not_look_at(service, tmp_path, monkeypatch
     (tmp_path / "jobs.sqlite").write_bytes(b"no database" * 1000)
     reply = call(service, "search", {"query": "sensor"})
     assert "JOBS_UNAVAILABLE" in gaps(reply) and reply["data"]["hits"]
+    reply = call(service, "collection_status", {})
+    assert "JOBS_UNAVAILABLE" in gaps(reply) and len(reply["data"]["collections"]) == 2 and reply["data"]["jobs"] == []
+
+
+def test_what_health_knows_about_new_files_is_in_the_answers_too(service, tmp_path, monkeypatch):
+    def codes(**asked):
+        reply = call(service, "search", {"query": "nothing", **asked})
+        if not asked:
+            assert gaps(call(service, "collection_status", {})).keys() == gaps(reply).keys()
+        return gaps(reply).keys() - NOT_WHOLE.keys()
+
+    assert codes() == set()
+    service._frozen = lambda: True
+    assert codes() == codes(collection=PROGRAM) == {"INDEXER_STUCK"}
+    service._frozen = lambda: False
+    os.utime(tmp_path / "looked", (1, 1))
+    assert codes() == {"LAST_LOOK_OLD"}
+    (tmp_path / "looked").touch()
+    monkeypatch.setattr(search_http, "FOLDERS_KEEP", 0)
+    service._look._function = lambda: ["documents"]
+    assert codes() == {"FOLDER_MISSING"}
+    # Only where the folder counts.
+    assert codes(kind="function") == codes(collection=PROGRAM) == set()
+    monkeypatch.setattr(search_http, "FOLDERS_WAIT", 0.05)
+    service._look._function = lambda: time.sleep(0.5)
+    assert codes(collection=PROGRAM) == {"FOLDER_SILENT"}
+
+
+def test_a_gap_is_about_what_was_asked(service, tmp_path):
+    index, exports = tmp_path / "index.sqlite", tmp_path / "exports"
+    (exports / "half/records").mkdir(parents=True)
+    (exports / "half/checkpoint.json").write_text("{}")
+    damage(export(exports / "bad", name="other", sha="c" * 64), "part")
+    search_jobs.scan(index, exports)
+    search_jobs.work(index, exports)
+
+    def codes(**asked):
+        return gaps(call(service, "search", {"query": "nothing", **asked})).keys()
+
+    assert codes(kind="function") == {"EXPORT_UNFINISHED", "IMPORT_FAILED", "COLLECTION_NOT_WHOLE"}
+    assert codes(kind="document") == set()
+    # A program that is not there because its import failed.
+    reply = call(service, "search", {"query": "nothing", "collection": "other"})
+    assert (reply["error"]["code"], reply["error"]["retry"], gaps(reply)) == ("COLLECTION_UNKNOWN", "no", {"IMPORT_FAILED": (1, ["bad"])})
+
+
+def test_an_export_that_was_imported_by_name_does_not_lie_too_deep(service, tmp_path):
+    export(tmp_path / "exports/a/b/c/d/deep", sha="b" * 64)
+    assert gaps(call(service, "collection_status", {}))["EXPORT_TOO_DEEP"] == (1, ["a/b/c/d/deep"])
+    call(service, "import", {"export": "a/b/c/d/deep"})
+    search_jobs.work(tmp_path / "index.sqlite", tmp_path / "exports")
+    assert "EXPORT_TOO_DEEP" not in gaps(call(service, "collection_status", {}))
+
+
+def test_a_look_at_too_many_folders_is_said(service, tmp_path, monkeypatch):
+    for number in range(8):
+        (tmp_path / f"exports/x{number}/y").mkdir(parents=True)
+    assert "TOO_MANY_FOLDERS" not in gaps(call(service, "collection_status", {}))
+    monkeypatch.setattr(search_jobs, "MAX_FOLDERS", 3)
+    reply = call(service, "collection_status", {})
+    assert "TOO_MANY_FOLDERS" in gaps(reply) and "cut" not in reply["data"]
 
 
 def test_a_count_covers_more_than_the_names(service, tmp_path):
@@ -232,7 +293,8 @@ def test_code_that_cannot_be_trusted_is_a_gap_of_its_evidence(service, tmp_path)
 
 @pytest.mark.parametrize("trust, code", [
     ({"grade": "good", "reasons": ["listing_cut"]}, "RECORD_CUT"), ({"grade": "partial", "reasons": ["cut_short"]}, "RECORD_CUT"),
-    ({"grade": "timed_out", "reasons": ["timed_out"]}, "FUNCTION_NOT_EXPORTED"), ({"grade": "partial", "reasons": ["lost_calls"]}, None)])
+    ({"grade": "timed_out", "reasons": ["timed_out"]}, "FUNCTION_NOT_EXPORTED"), ({"grade": "partial", "reasons": ["lost_calls"]}, None),
+    ({"grade": "good", "reasons": ["after_exception"]}, "RECORD_CUT"), ({"grade": "good", "reasons": ["lost_jump"]}, "RECORD_CUT")])
 def test_a_field_that_stops_early_is_a_gap_too(trust, code):
     reply = program_search.opened({"source": {}, "trust": trust, "record": {"strings": []}, "omitted": {}, "offset": 0, "next_offset": None},
                                   {"evidence": "x", "field": "strings"})

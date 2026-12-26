@@ -871,7 +871,7 @@ def search(path, query, *, collection=None, kind=None, field=None, limit=10, cur
         more = len(rows) > limit
         # Without the check of the whole program, a hit without a warning says less.
         alone = sorted({hit["collection"] for hit in hits if hit["kind"] == "function" and hit["collection"] in unchecked})
-        absent = _absent(db, terms, values[0] if collection is not None else None)
+        absent = _absent(db, terms, values[0] if collection is not None else None) if kind in (None, "function", "program") else []
         return {"matched": matched, "hits": hits, "links_incomplete": late, **({"not_found_by_ghidra": absent} if absent else {}),
                 **({"not_checked": {"collections": alone, "text": NOT_CHECKED["headline"]}} if alone else {}),
                 "next_cursor": f"{generation}-{matched[:3]}-{following}-{question}" if more and following <= MAX_OFFSET else None,

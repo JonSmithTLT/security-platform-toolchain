@@ -93,26 +93,35 @@ def _shown(row):
     return job
 
 
-def too_deep(root):
-    """The exports that are never indexed, because they lie more than MAX_DEPTH folders below root."""
+def too_deep(root, cut=None):
+    """The exports that are never indexed, because they lie more than MAX_DEPTH folders below root.
+
+    `cut` is a list that gets an entry if there were too many folders to look at them all."""
+    cut = [] if cut is None else cut
     found, seen, all_ = [], 0, 0
     for folder, names, files in os.walk(root):
         depth = len(Path(folder).relative_to(root).parts)
         seen, all_ = seen + (depth > MAX_DEPTH), all_ + 1
         if all_ > MAX_FOLDERS + DEEP_FOLDERS:
+            cut.append(folder)
             break
         if "manifest.json" in files and "records" in names or "checkpoint.json" in files:
             if depth > MAX_DEPTH:
                 found.append(folder)
             names.clear()
-        elif "manifest.json" in files and depth <= MAX_DEPTH or seen > DEEP_FOLDERS or len(found) >= 100:
+        elif "manifest.json" in files and depth <= MAX_DEPTH:
+            names.clear()
+        elif seen > DEEP_FOLDERS or len(found) >= 100:
+            cut += names[:1]
             names.clear()
         names.sort()
     return [os.path.relpath(folder, root).encode("utf-8", "replace").decode() for folder in found]
 
 
-def exports(root):
-    """Return the folders below root with a finished export, with one that is not finished, and those it cannot read."""
+def exports(root, cut=None):
+    """Return the folders below root with a finished export, with one that is not finished, and those it cannot read.
+
+    `cut` is a list that gets an entry if there were too many folders to look at them all."""
     finished, waiting, closed, seen = [], [], [], 0
     for folder, names, files in os.walk(root, onerror=lambda exc: closed.append(exc.filename)):
         seen += 1
@@ -120,16 +129,19 @@ def exports(root):
             finished.append(folder)
         elif "checkpoint.json" in files:
             waiting.append(folder)
-        if "manifest.json" in files or "checkpoint.json" in files or seen > MAX_FOLDERS or (
-                len(Path(folder).relative_to(root).parts) >= MAX_DEPTH):
+        if "manifest.json" in files or "checkpoint.json" in files or len(Path(folder).relative_to(root).parts) >= MAX_DEPTH:
+            names.clear()
+        elif seen > MAX_FOLDERS:
+            if cut is not None:
+                cut += names[:1]
             names.clear()
         names.sort()
     return finished, waiting, closed
 
 
-def problems(root):
+def problems(root, cut=None):
     """Name the exports that cannot be indexed: not finished or not copied in full, and not readable."""
-    finished, waiting, broken = exports(root)
+    finished, waiting, broken = exports(root, cut)
     for folder in finished:
         try:
             folder.encode("utf-8")
@@ -224,20 +236,30 @@ def jobs(index):
             (*REFUSED, MAX_JOBS))]
 
 
-def pending(index, collection=None):
+def pending(index, collection=None, types=None):
     """The exports, repositories and folders that a search does not cover: those that wait for the index, those that could not
-    be read, and those of which the index kept something else. `collection` is a part of a name and leaves out the others."""
-    found = {"waiting": [], "broken": [], "refused": []}
+    be read, and those of which the index kept something older. `imported` has the exports that went in.
+
+    `collection` is a name or a part of one, and `types` are those of the collections in question. Others are left out."""
+    rows = search_index.collections(index) if Path(index).exists() else []
+    held = {row["collection"]: row["revision"] or 0 for row in rows if row["type"] == "program"}
+    found = {"waiting": [], "broken": [], "refused": [], "imported": []}
     with _opened(index) as db:
-        rows = db.execute("SELECT source, collection, state, error FROM job WHERE state != 'done' ORDER BY updated DESC, id").fetchall()
-    for source, name, state, code in rows:
-        if collection is not None and name is not None and collection.lower() not in name.lower():
+        rows = db.execute("SELECT source, type, collection, revision, state, error FROM job ORDER BY updated DESC, id").fetchall()
+    exact = collection is not None and any(name == collection for _, _, name, *_ in rows)
+    for source, type_, name, revision, state, code in rows:
+        if types is not None and type_ not in types:
+            continue
+        if collection is not None and name is not None and (name != collection if exact else collection.lower() not in name.lower()):
             continue
         if state in ("queued", "running"):
             found["waiting"].append(source)
         elif state == "failed":
             found["broken"].append(source)
-        elif code in REFUSED:
+        elif state == "done" and type_ == "program":
+            found["imported"].append(source)
+        # The index lacks nothing if it has more of the same revision.
+        elif code == "EXPORT_NOTHING" or code in REFUSED and (revision or 0) > held.get(name, -1):
             found["refused"].append(source)
     return found
 

@@ -83,22 +83,24 @@ be read with `field`, a long one in parts. For the next page, send the arguments
 
 | Code in `gaps` | Meaning |
 |---|---|
-| `NOT_INDEXED_YET`, `FIRST_LOOK_RUNNING`, `FOLDERS_NOT_CHECKED` | The server still reads something, so ask again later |
+| `NOT_INDEXED_YET`, `FIRST_LOOK_RUNNING` | The server still reads something, so ask again later |
+| `FOLDERS_NOT_CHECKED` | Whether the folders hold something that cannot be indexed is not known. A drive can be slow, or the command line looked at the index of a server |
 | `IMPORT_FAILED`, `EXPORT_REFUSED` | An export was not used, because it is damaged, has nothing to search, or the index has more of that program |
-| `EXPORT_UNFINISHED`, `EXPORT_UNREADABLE`, `EXPORT_TOO_DEEP`, `REPOSITORY_NOT_READABLE`, `PROJECTS_UNAVAILABLE` | Something in the folders cannot be indexed |
+| `EXPORT_UNFINISHED`, `EXPORT_UNREADABLE`, `EXPORT_TOO_DEEP`, `REPOSITORY_NOT_READABLE`, `PROJECTS_UNAVAILABLE`, `TOO_MANY_FOLDERS` | Something in the folders cannot be indexed |
 | `COLLECTION_NOT_WHOLE` | Something of a collection is missing, such as functions that Ghidra did not finish or a file that is too large |
 | `COLLECTION_IN_DOUBT` | A collection has files of kinds that search does not read, such as PDF, or code that can't be trusted in full |
-| `FOLDER_MISSING`, `INDEXER_DOWN`, `JOBS_UNAVAILABLE` | The server has a problem. The index can be old |
+| `FOLDER_MISSING`, `FOLDER_SILENT`, `INDEXER_DOWN`, `INDEXER_STUCK`, `LAST_LOOK_OLD`, `JOBS_UNAVAILABLE` | The server has a problem. The index can be old |
 | `TOO_MANY_HITS` | More records match than the pages can list, so narrow the search |
 | `FUNCTION_NOT_DETECTED` | The program has a function at this address that Ghidra did not find |
 | `NOT_CHECKED` | Nobody checked the whole export of this program, see below |
 | `LINKS_LEFT_OUT` | The links took too long |
-| `C_MISSING`, `C_UNUSABLE`, `C_PARTIAL`, `RECORD_CUT`, `FUNCTION_NOT_EXPORTED` | Only in the evidence: this function can't be relied on in full, and `trust` says why |
+| `C_MISSING`, `C_UNUSABLE`, `C_PARTIAL`, `C_IN_DOUBT`, `RECORD_CUT`, `FUNCTION_NOT_EXPORTED` | Only in the evidence: this function can't be relied on in full, and `trust` says why |
 | `NOT_JUDGED` | Only in the evidence: the record lacks what is needed to judge its C |
 
 A search that finds nothing is `empty` only if none of these stands in the way, and `unknown`
 otherwise. With a repository that has pictures, or a large program, `unknown` is
-the usual answer. Search in one `collection` or `kind`, and only what belongs to it counts.
+the usual answer. Search in one `collection` or `kind`, and only what belongs to it counts. With `collection`, the question
+is about that collection as it is in the index: an export that is not finished could be a newer one of the same program, and is not named then.
 `collection_status` says for each one what is missing.
 
 A function whose C is blank, cut, missing or in doubt has `trust`, in the search and in the

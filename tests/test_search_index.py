@@ -760,7 +760,8 @@ def test_a_later_revision_with_fewer_kinds_waits_until_you_ask_for_it(tmp_path):
     search_jobs.scan(index, root)
     search_jobs.work(index, root)
     refused = [job for job in search_jobs.jobs(index) if (job["error"] or {}).get("code") in search_jobs.REFUSED]
-    assert [job["source"] for job in refused] == ["r4"]
+    assert [job["source"] for job in refused] == search_jobs.pending(index)["refused"] == ["r4"]
+    assert search_jobs.pending(index, types={"repository"})["refused"] == []
     # It is named until the export is gone.
     shutil.rmtree(root / "r4")
     search_jobs.scan(index, root)
@@ -805,6 +806,8 @@ def test_an_analysis_that_was_cut_short_does_not_take_functions_away(tmp_path, l
     else:
         code = "EXPORT_OLDER" if created < "2026" else "EXPORT_LESS_ANALYZED"
         assert (jobs["less"]["state"], jobs["less"]["error"]["code"]) == ("skipped", code)
+        # The index has more of this very revision, so it lacks nothing.
+        assert search_jobs.pending(index)["refused"] == []
 
 
 def test_an_export_that_was_cut_short_is_used_where_it_is_the_best(tmp_path):

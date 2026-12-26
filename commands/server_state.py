@@ -314,13 +314,18 @@ class Look:
             await asyncio.sleep(0)
         return 0 if self._task is None else time.monotonic() - self._began
 
+    def waits(self, seconds):
+        """Whether a look runs for longer than this."""
+        return self._task is not None and time.monotonic() - self._began >= seconds
+
     def _note(self, task):
         self._task = None
         if not task.cancelled():
             failed = task.exception()
             if failed:
                 log("error", f"Cannot look at the folders: {failure(failed)}", "failure")
-            self.result, self.ended = failed or task.result(), time.monotonic()
+            self.ended = time.monotonic()   # First, so that another thread never sees a result without it.
+            self.result = failed or task.result()
 
 
 class State:

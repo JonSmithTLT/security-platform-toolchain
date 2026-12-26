@@ -123,16 +123,22 @@ class Service:
         found = self._folders.result
         if not isinstance(found, dict) or time.monotonic() - self._folders.ended > FOLDERS_OLD:
             found = {"folders_unknown": True}
-        return program_search.search(self._index, asked, brief=brief, folders=found, indexing=self._indexing(),
-                                     looked=search_jobs.looked(self._index) is not None)
+        return program_search.search(self._index, asked, brief=brief, folders=found, **self._problems())
+
+    def _problems(self):
+        """What keeps new files out of the index now, for program_search.lacks()."""
+        gone = self._look.result if isinstance(self._look.result, list) else []
+        silent = self._look.waits(FOLDERS_WAIT)
+        lost = search_jobs.missing(self._index)
+        return {"indexing": self._indexing(), "frozen": self._indexing() and self._frozen(), "looked": search_jobs.looked(self._index) is not None,
+                "silent": silent, "missing_folders": lost + [name for name in gone if name not in lost and not silent]}
 
     def _status(self):
         result = program_search.status(self._index, self._exports, self._projects)
         # Finished work is what collections already says.
         result["jobs"] = [job for job in result["jobs"] if job["state"] in ("queued", "running", "failed")
                           or job["error"] and job["error"]["code"] in search_jobs.REFUSED]
-        return program_search.listed(self._index, dict(result, indexing=self._indexing()), indexing=self._indexing(),
-                                     looked=search_jobs.looked(self._index) is not None)
+        return program_search.listed(self._index, dict(result, indexing=self._indexing()), **self._problems())
 
     def _in_folders(self):
         """What is in the folders and cannot be indexed."""
@@ -200,9 +206,10 @@ class Service:
             arguments = {key: int(value) if isinstance(value, float) else value for key, value in arguments.items()}
             if agent and name in (SEARCH, EVIDENCE):
                 arguments["brief"] = True
-            if name == SEARCH and "collection" not in arguments:
-                # A search does not wait for a slow drive. Its answer says that this is not known then.
-                await self._folders.ask(FOLDERS_WAIT, keep=FOLDERS_KEEP)
+            if name in (SEARCH, STATUS):
+                # An answer does not wait for a slow drive. It says that this is not known then.
+                looks = [self._look, self._folders] if name == SEARCH and "collection" not in arguments else [self._look]
+                await asyncio.gather(*(look.ask(FOLDERS_WAIT, keep=FOLDERS_KEEP) for look in looks))
             return await self.queue.run(lambda: function(**arguments))
         except Problem as exc:
             return error(exc.code, **exc.details)
