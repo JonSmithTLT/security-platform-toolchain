@@ -180,6 +180,7 @@ SEED_CHECK_SECONDS = {"afl": 1, "libfuzzer": 10}
 MAX_REJECTED_FINDINGS = 50
 
 ENGINE_NAMES = {"afl": "AFL++", "libfuzzer": "libFuzzer"}
+UNEXPLAINED_CRASHES = ("afl-crash", "libfuzzer-crash")  # findings about a saved input whose cause is not known
 # A summary lists this many different bugs. tool-result.json has them all.
 MAX_SUMMARY_BUGS = 20
 # How long a hang that crashes the target itself gets to do it once more, for its report.
@@ -1377,10 +1378,17 @@ def markdown_table(header: Sequence[str], rows: Sequence[Sequence[str]]) -> list
     return [lines[0], "| " + " | ".join("-" * width for width in widths) + " |", *lines[1:]]
 
 
+def _crashes_without_cause(findings: list[dict[str, Any]]) -> int:
+    """How many saved crashes no log explains. AFL++ never says why an input crashes, and a log of libFuzzer can lack it."""
+    return sum(item["rule_id"] in UNEXPLAINED_CRASHES for item in findings)
+
+
 def _bug_table(findings: list[dict[str, Any]]) -> list[str]:
     """The different bugs that the logs of a job name, for its summary. A crash that no log explains is not one."""
     import crash_report
 
+    unknown = _crashes_without_cause(findings)  # in no row, and the heading must not look as if they were
+    findings = [item for item in findings if item["rule_id"] not in UNEXPLAINED_CRASHES]
     crashes = [item for item in crash_report.job_findings(findings) if item["rule_id"].startswith("crash-")]
     bugs = [item for item in crashes if "raw" in item]
     unexplained = sum(item["occurrences"] for item in crashes if "raw" not in item)
@@ -1399,7 +1407,9 @@ def _bug_table(findings: list[dict[str, Any]]) -> list[str]:
             place or "not known", names or "not known", (item.get("evidence") or {}).get("file", ""),
         ))
         places.append(place)
-    lines = ["", f"## Different bugs: {len(bugs)}", "",
+    lines = ["", f"## Different bugs: {len(bugs)}{', maybe more' if unknown else ''}", "",
+             *([f"Not listed here: {unknown:,} of the saved crashes, because no log says why they crash. "
+                "They can be other bugs. Replay the crashes to see all of them.", ""] if unknown else []),
              *markdown_table(("Times", "Problem", "Place", "Function < its callers", "Full report"), rows)]
     if len(bugs) > len(rows):
         lines += ["", f"{len(bugs) - len(rows)} more are in tool-result.json."]
@@ -3078,7 +3088,8 @@ def run_fuzz_native(
     bugs = _bug_table(findings or [])
     # Last, so that the command is what a terminal still shows.
     replay_text = replay_lines(built_target or binary, replay_args) if replay_lines is not None and crash_count else []
-    if crash_count and not bugs and not replay_text:
+    crash_unknown = _crashes_without_cause(findings or [])
+    if crash_count and (not bugs or crash_unknown) and not replay_text:
         replay_text = ["", "To see how many different bugs these crashes are, and where, run `replay` with `--cases` on the "
                        "crashes folder."]
     summary_md = "\n".join(
@@ -3095,7 +3106,7 @@ def run_fuzz_native(
             *(f"- **{text}**" for text in core_limits),
             f"- Executions: {job_execs:,}"
             + (f" ({rate_text(job_execs / engine_seconds)} per second)" if job_execs and engine_seconds else ""),
-            f"- Crashes: {crash_count}" + (" saved inputs" if crash_count and not bugs else ""),
+            f"- Crashes: {crash_count}" + (" saved inputs" if crash_count and (not bugs or crash_unknown) else ""),
             f"- Hangs: {hang_count}",
             *_views_lines(normalized_dir / "crashes.json"),
             *([f"- Earlier jobs of this campaign: {earlier_execs:,} executions"
