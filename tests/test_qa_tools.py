@@ -2041,7 +2041,7 @@ def afl_status(number: int, second: int) -> bytes:
     """A status line as AFL++ prints it, with its colors."""
     days, minutes = second // 86400, second // 60
     return (b"\x1b[1;94m[*] \x1b[0mFuzzing test case #%d (9 total, \x1b[0;31m2 crashes saved\x1b[0m, state: in progress, mode=explore, "
-            b"map=71, ascii=0, run_time=%d:%02d:%02d:%02d, cvg=8.24%%)...\x1b[0m\n"
+            b"map=5, ascii=0, run_time=%d:%02d:%02d:%02d, cvg=1.00%%)...\x1b[0m\n"
             % (number, days, minutes // 60 % 24, minutes % 60, second % 60))
 
 
@@ -2066,6 +2066,19 @@ def test_an_afl_log_keeps_one_status_line_a_minute_and_all_others(tmp_path):
     qa_tools.thin_afl_log(log)
     assert log.read_bytes() == after and qa_tools.afl_started_fuzzing(log) and not qa_tools.log_was_trimmed(log)
     qa_tools.thin_afl_log(tmp_path / "none")
+
+
+def test_an_afl_log_keeps_what_the_target_printed_and_how_each_start_ended(tmp_path):
+    log = tmp_path / "afl.log"
+    import fuzz_cores
+
+    again = f"{fuzz_cores.AGAIN}\n".encode()
+    # With AFL_DEBUG_CHILD the target's output is in the log, and can end without a new line.
+    mixed = afl_status(1, 1) + b"n=5" + afl_status(2, 2) + b"n=6" + afl_status(3, 3)
+    log.write_bytes(mixed + afl_status(4, 4) + afl_status(5, 5) + again + afl_status(6, 6) + afl_status(7, 7) + afl_status(8, 8))
+    qa_tools.thin_afl_log(log)
+    assert log.read_bytes() == (
+        qa_tools.AFL_LOG_THINNED + b"\n" + mixed + afl_status(5, 5) + again + afl_status(6, 6) + afl_status(8, 8))
 
 
 def test_a_stopped_minimise_ends(tmp_path, monkeypatch):

@@ -377,7 +377,7 @@ def run(
     """Run the processes until the time is over, somebody asks them to end, or none is left. If one ends by itself, the
     others go on, unless end_all says otherwise, and it is started again if start_again says so. With goes_on, which
     end_all can set, it starts again at once. All end when enough() is true, which is asked once a second. thin_log
-    leaves out what a log repeats, each time that it has grown by THIN_LOG_BYTES. Of very long logs only the end is kept.
+    leaves out what a log repeats, each time that it has grown by THIN_LOG_BYTES and has doubled. Of very long logs only the end is kept.
 
     The first starts alone, and the others when main_ready() is true. The time is measured on the monotonic clock.
     Returns (timed_out, cancelled).
@@ -442,10 +442,12 @@ def run(
                 next_trim = now + 1
                 found = found or enough()
                 for worker in workers:
-                    if thin_log is not None and _log_size(worker) >= worker.log_size + THIN_LOG_BYTES:
+                    # A log with little to leave out is read again only after it has doubled.
+                    if thin_log is not None and _log_size(worker) >= worker.log_size + max(worker.log_size, THIN_LOG_BYTES):
                         thin_log(worker.log)
                         worker.log_size = _log_size(worker)
                     qa_tools.trim_log(worker.log, log_bytes)
+                    worker.log_size = min(worker.log_size, _log_size(worker))
             time.sleep(0.02 if waiting else 0.2)
     finally:
         _stop(workers, grace_seconds, stop_signal)

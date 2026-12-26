@@ -40,8 +40,11 @@ MAX_TARGET_LOG_BYTES = 512 * 1024 * 1024
 KEPT_LOG_BYTES = 16 * 1024 * 1024
 LOG_TRIMMED = b"[SPT: the start of this log was left out, because the log grew too large]"
 AFL_LOG_THINNED = b"[SPT: AFL++ repeats its status line several times a second. This log has one for each minute, and all other lines]"
-# The time without its seconds, at the end of a line such as "Fuzzing test case #7 (9 total, ..., run_time=0:01:02:03, ...".
-AFL_STATUS_RE = re.compile(rb"Fuzzing test case #.*\brun_time=(\d+:\d+:\d+):\d+")
+# A status line, such as "[*] Fuzzing test case #7 (9 total, ..., run_time=0:01:02:03, ...", with the time without its
+# seconds; or the line that SPT writes when a process starts again.
+AFL_STATUS_RE = re.compile(
+    rb"^(?:\x1b\[[\d;]*m)*\[\*\] (?:\x1b\[[\d;]*m)*Fuzzing test case #[^\n]*\brun_time=(\d+:\d+:\d+):\d+[^\n]*\n"
+    rb"|^SPT: this process ended, and starts again\n", re.MULTILINE)
 SCHEMA_VERSION = "1.0.0"
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -1017,34 +1020,35 @@ def trim_log(path: Path, max_bytes: int = MAX_TARGET_LOG_BYTES) -> None:
 
 
 def thin_afl_log(path: Path) -> None:
-    """Keep one of AFL++'s status lines for each minute, and the last one. No other line is left out.
+    """Keep one of AFL++'s status lines for each minute, and the last one before the end or a new start. No other line is
+    left out, nor a status line that follows a target's output in the same line.
 
     Like trim_log, for a log that is open for appending, and what is written in this moment can be lost."""
     try:
         with path.open("r+b") as log:
+            text = log.read()
             kept: list[bytes] = []
-            minute = b""
-            spare = None  # where in kept a status line of a known minute is, which goes if a later one follows
-            thinned = False
-            *lines, rest = log.read().split(b"\n")  # the last line can be unfinished
-            for line in lines:
-                if status := AFL_STATUS_RE.search(line):
-                    if spare is not None:
-                        del kept[spare]
-                        thinned = True
-                    spare = len(kept) if status[1] == minute else None
-                    minute = status[1]
-                kept.append(line)
-            if not thinned:
+            done = 0  # up to where text is in kept
+            minute = None
+            spare = None  # a status line of a known minute, which goes if a later one follows
+            for line in AFL_STATUS_RE.finditer(text):
+                if line[1] is None:
+                    minute = spare = None
+                    continue
+                if spare is not None:
+                    kept.append(text[done:spare.start()])
+                    done = spare.end()
+                spare = line if line[1] == minute else None
+                minute = line[1]
+            if not kept:
                 return
-            if kept[0] != AFL_LOG_THINNED:
-                kept.insert(0, AFL_LOG_THINNED)
-            text = b"\n".join([*kept, rest])
-            text += log.read()  # written meanwhile
+            if not text.startswith(AFL_LOG_THINNED):
+                kept.insert(0, AFL_LOG_THINNED + b"\n")
+            text = b"".join([*kept, text[done:], log.read()])  # the last is what was written meanwhile
             log.truncate(0)
             log.seek(0)
             log.write(text)
-    except OSError:
+    except (OSError, MemoryError):
         pass  # the campaign goes on
 
 

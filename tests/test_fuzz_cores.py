@@ -193,6 +193,17 @@ def test_a_log_is_made_shorter_each_time_that_it_has_grown(tmp_path, monkeypatch
     assert seen == [("0.log", 150), ("0.log", 120)]
 
 
+def test_a_log_that_lost_its_start_is_made_shorter_again(tmp_path, monkeypatch):
+    monkeypatch.setattr(fuzz_cores, "THIN_LOG_BYTES", 100)
+    monkeypatch.setattr(qa_tools, "KEPT_LOG_BYTES", 50)
+    monkeypatch.setattr(qa_tools, "MAX_TARGET_LOG_BYTES", 1000)
+    seen = []
+    workers = workers_of(tmp_path, "head -c 1200 /dev/zero; sleep 1.5; head -c 400 /dev/zero; sleep 9")
+    fuzz_cores.run(workers, timeout=3.5, thin_log=lambda log: seen.append(log.stat().st_size), **RUN)
+    kept = 50 + len(qa_tools.LOG_TRIMMED) + 1
+    assert seen == [1200, kept + 400]
+
+
 def test_a_process_that_ended_is_started_again_if_that_helps(tmp_path):
     mark = tmp_path / "mark"
     workers = workers_of(tmp_path, f"echo run; [ -e {mark} ] || {{ touch {mark}; exit 3; }}; {FOREVER}", "exit 4")
