@@ -59,7 +59,8 @@ def test_stdio_round_trip_lists_the_tool_and_cites_a_committed_line(tmp_path):
     # A passing exchange must not hide a traceback or warning from the server.
     assert (tmp_path / "server.err").read_text(encoding="utf-8") == ""
 
-    tool, tracer = tools
+    tool, tracer, history = tools
+    assert history.name == "source_history"
     assert tool.name == "search_source" and tool.description == source_mcp.DESCRIPTION
     assert tool.annotations.readOnlyHint and not tool.annotations.destructiveHint
     assert tool.inputSchema == source_mcp.INPUT

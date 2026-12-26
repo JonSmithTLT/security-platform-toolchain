@@ -1,9 +1,9 @@
-"""Give the answers about source code the one form of every SPT answer: the search, the trace and the list of repositories."""
+"""Give the answers about source code the one form of every SPT answer: the search, the trace, the history and the list of repositories."""
 
 from commands import answer, source_search
 
 
-SEARCH, TRACE, REPOSITORIES = "spt.source-search/1", "spt.source-trace/1", "spt.repositories/1"
+SEARCH, TRACE, HISTORY, REPOSITORIES = "spt.source-search/1", "spt.source-trace/1", "spt.source-history/1", "spt.repositories/1"
 # What helps after an error. Everything else needs another question or a person.
 SAME = {"SEARCH_BUSY", "TRACE_NOT_READY"}
 RESTART = {"INVALID_CURSOR", "BUILD_CHANGED"}
@@ -105,6 +105,32 @@ def traced(reply, asked):
         gaps.append(answer.gap("PATHS_NOT_COMPLETE", "More calls can lead to these functions than paths shows.", count=len(routes), at=routes))
     following = {**asked, "cursor": page["next_cursor"]} if page and page["next_cursor"] else None
     return answer.found(TRACE, data, gaps=gaps, following=following, anything=status == "ok")
+
+
+UNTOLD = {
+    "shallow": ("HISTORY_CUT", "This checkout has only the newest part of its history. The oldest commit that it has can be named for older changes. "
+                               "Run git fetch --unshallow --tags in it."),
+    "tags": ("TAGS_NOT_KNOWN", "Not all tags and copies could be read, or the time ran out before. Ask for one commit with change."),
+    "older": ("HISTORY_NOT_READ_TO_THE_END", "The time ran out before the whole history was searched. Older commits can have added or removed the text too. "
+                                             "Give the path of a file or a smaller directory."),
+    "state": ("TEXT_STATE_DIFFERS", "has_text says whether the commit that was asked has the text, and after the newest commit in this list it is the other way "
+                                    "round. That one can be from another branch, or a merge took the version of one side. Such a merge is not listed."),
+    "unknown_state": ("TEXT_STATE_NOT_KNOWN", "It is not known whether the commit that was asked has the text: a file could not be read, or the time ran out."),
+    "large": ("CHANGE_NOT_SHOWN", "A commit changed too much to show its lines in one answer. Ask for it with change and path."),
+    "submodules": ("SUBMODULES_NOT_READ", "This project has submodules, and each has a history of its own. The text was not searched for there."),
+}
+
+
+def history(reply, asked):
+    """The answer about the change of a line or a text, from source_history."""
+    if reply["status"] == "error":
+        return failed(HISTORY, **reply["error"])
+    data = dict(reply["result"])
+    gaps = [answer.gap(*UNTOLD[why]) for why in dict.fromkeys(row["why"] for row in data.pop("gaps"))]
+    following = {**asked, "skip": data.pop("skip")} if "skip" in data else None
+    if short := sorted(set(_cut(data["changes"]))):
+        gaps.append(answer.gap("LISTS_CUT", "These lists end early. The key with _total beside each has its full size.", at=short))
+    return answer.found(HISTORY, data, gaps=gaps, following=following, anything=bool(data["changes"]))
 
 
 def listed(reply):

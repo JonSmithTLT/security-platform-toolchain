@@ -33,7 +33,7 @@ None of them shows what happened in a run. That needs a log, a debugger or a tes
 | What does this line depend on? | `trace_source` with `at` |
 | What does the program do here? | `get_evidence` for the decompiled C. A long function is long to read, so search for the line first. For more, the skill `spt-reverse-engineer-binary` |
 | Which nameless global is this setting? | The function that prints or reads the settings: it has the name as text next to the global |
-| When did this change? | `git log -L` or `git log -S` in the checkout |
+| When and why did this change, and which releases have it? | `source_history` with `at` or `text` |
 
 6. **If the question is what a counter misses, go beyond its own function.** `trace_source` with `name` lists only the code that changes it. For cases that are not counted: read `may_exit` at each site. Then take each function in `paths`, and each one that handles the same message or object before or after it, and ask `trace_source` with `function`. Look at every return, `goto` and `free` there: too large, expired, not allowed, no memory, duplicate. Search for the words of the event too, such as `drop`, `discard`, `expire` and `reject`. List the functions that you read and those that you did not. Never write "these are all cases" if you read only the function with the counter.
 7. **Look once for the opposite.** Search for what would prove you wrong: a second definition, an `#if`, a later document, a test that expects something else.
