@@ -105,7 +105,7 @@ Your repository is not changed: the builds use a copy in the output folder. Subm
 | Fixed by | `fixed` | This commit is the reason |
 | The crash is gone from ... on | `stopped` | From this commit on it is gone, but a check failed. It can hide the crash without a fix |
 | It still crashes, but in another way | `changed` | The input now fails at another place. The first mistake can be fixed, with a second behind it |
-| The crash ends between | `between` | The versions between these two don't build |
+| The crash ends between | `between` | The versions between these two don't build, or the input runs there until the time limit |
 | Not fixed | `still_there` | It crashes at every version that was tried |
 | No longer crashes | `gone` | With `--only-versions` |
 | No commit can be named | `not_found` | For example, the bug came into an old release line after it split off |
@@ -131,6 +131,7 @@ right where it is, and the same mistake can look different elsewhere.
 
 ## Limits
 
+- An input that runs until the time limit at a version says nothing about it: "not known", never "gone".
 - It needs the whole history. A shallow clone is refused.
 - It follows the main line of merges, and goes into a merge that brought the fix.
 - Crashes of `qa-native` only, not findings of [`qa-protocol`](../images/qa-protocol.md).

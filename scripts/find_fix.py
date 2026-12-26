@@ -9,6 +9,7 @@ docs/tasks/find-fix.md is the guide.
 import argparse
 import contextlib
 import fnmatch
+import functools
 import hashlib
 import json
 import os
@@ -79,15 +80,24 @@ class Repository:
     def lines(self, *command, **more):
         return (self.run(*command, **more) or "").splitlines()
 
+    # A run asks the same about hundreds of tags again and again, and the answers stay true.
+    @functools.cache
     def commit(self, name):
         found = self.run("rev-parse", "--verify", "--quiet", "--end-of-options", f"{name}^{{commit}}", missing=None)
         if not found:
             raise Problem("NO_VERSION", f"The repository has no version {name}. Is it a tag that you still have to fetch?")
         return found
 
+    @functools.cache
     def parents(self, commit):
         return self.run("rev-list", "--parents", "-n", "1", commit).split()[1:]
 
+    @functools.cache
+    def tags(self, option, commit):
+        """The tags that are `merged` into a commit, which it contains, or those that `contains` it."""
+        return frozenset(self.lines("tag", "--list", f"--{option}", commit))
+
+    @functools.cache
     def contains(self, commit, older):
         return self.run("merge-base", "--is-ancestor", older, commit, missing=None) is not None
 
@@ -502,12 +512,13 @@ class Hunt:
 
     def _later(self, tags):
         """The releases after the bad version, by their numbers. An older line can have newer dates."""
+        before = self.repository.tags("merged", self.bad)
         near = self.bad_name if self.bad_name in tags else None
         if near is None:
-            older = [tag for tag in tags if self.repository.contains(self.bad, self.repository.commit(tag))]
+            older = [tag for tag in tags if tag in before]
             near = older[-1] if older else None
         later = tags[tags.index(near) + 1:] if near else tags
-        return [tag for tag in later if not self.repository.contains(self.bad, self.repository.commit(tag))]
+        return [tag for tag in later if tag not in before]
 
     def name(self, commit):
         return self.names.get(commit) or commit[:10]
@@ -719,11 +730,11 @@ class Hunt:
         """Where else the fix went, and replay the release that has it first and the one before that."""
         tags = self.releases
         for copy in self.repository.copies(bug["commit"]):
-            holds = [tag for tag in self.repository.lines("tag", "--sort=v:refname", "--contains", copy) if tag in tags]
+            holds = [tag for tag in tags if tag in self.repository.tags("contains", copy)]
             row = {**self.repository.about(copy), "first_release": holds[0] if holds else None, "before": None, "seen": None}
             if holds:
                 parent = self.repository.parents(copy)[0]
-                older = [tag for tag in tags if tag != holds[0] and self.repository.contains(parent, self.repository.commit(tag))]
+                older = [tag for tag in tags if tag != holds[0] and tag in self.repository.tags("merged", parent)]
                 row["before"] = older[-1] if older else None
                 states = [None if name is None else state_of(self.look(self.repository.commit(name), name), bug["inputs"]) for name in (row["before"], holds[0])]
                 row["seen"] = states[1] == GONE and states[0] in (None, SAME, OTHER)
@@ -731,19 +742,19 @@ class Hunt:
 
     def affected(self, bug):
         """The releases that have the crash: those where it was seen, and those where the history says so."""
-        def has_it(commit):
-            if copies:
-                return not any(self.repository.contains(commit, one) for one in copies)
-            # Nothing is known to have fixed it, and a later version of the same line still has it.
-            return bug["verdict"] == "still_there" and any(state in (SAME, OTHER) and self.repository.contains(later, commit) for later, state in seen.items())
-
         copies = [row["commit"] for row in bug["releases"]]
         seen = {commit: state_of(result, bug["inputs"]) for commit, result in self.versions.items()}
+        if copies:
+            told = set(self.releases).difference(*(self.repository.tags("contains", one) for one in copies))
+        elif bug["verdict"] == "still_there":
+            # Nothing is known to have fixed it, and a later version of the same line still has it.
+            told = set().union(*(self.repository.tags("merged", later) for later, state in seen.items() if state in (SAME, OTHER)))
+        else:
+            told = set()
         found = []
         for tag in self.releases:
-            commit = self.repository.commit(tag)
-            state = seen.get(commit, UNKNOWN)
-            if state in (SAME, OTHER) or state == UNKNOWN and has_it(commit):
+            state = seen.get(self.repository.commit(tag), UNKNOWN)
+            if state in (SAME, OTHER) or state == UNKNOWN and tag in told:
                 found.append({"release": tag, "replayed": state != UNKNOWN})
         return found
 

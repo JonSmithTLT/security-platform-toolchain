@@ -14,7 +14,8 @@ import time
 from pathlib import Path
 
 import pytest
-from jsonschema import Draft202012Validator
+
+from tests import answers
 
 ROOT = Path(__file__).resolve().parents[1]
 COMMAND = [sys.executable, "-I", "-B", str(ROOT / "scripts/find_fix.py")]
@@ -150,10 +151,8 @@ class Lab:
         done = subprocess.run(self.command(*more, **options), env=self.env, capture_output=True, text=True, timeout=120)
         assert done.returncode == code, done.stdout + done.stderr
         self.screen = done.stderr
-        found = json.loads(done.stdout)
-        Draft202012Validator(json.loads((ROOT / "schemas/answers/spt.answer.1.json").read_text())).validate(found)
+        found = answers.check(json.loads(done.stdout))
         if found["data"]:
-            Draft202012Validator(json.loads((ROOT / "schemas/answers/spt.find-fix.1.json").read_text())).validate(found["data"])
             assert json.loads((self.folder / "out/result.json").read_text()) == found
         return found
 
