@@ -439,11 +439,13 @@ def run_bounded(
     waiting: Callable[[], None] | None = None,
     own_group: bool = False,
     says_where: bool = False,
+    time_up: Callable[[], None] | None = None,
 ) -> tuple[int, bool, str]:
     """Run a command without a shell, streaming output to disk with a timeout.
 
     With own_group, what the command started ends with it when it is stopped or runs out of time. With says_where, a
-    command that runs out of time gets SIGABRT first, to which AddressSanitizer answers with the stack."""
+    command that runs out of time gets SIGABRT first, to which AddressSanitizer answers with the stack. time_up is called
+    before that."""
     stdout_path.parent.mkdir(parents=True, exist_ok=True)
     if stderr_path is not None:
         stderr_path.parent.mkdir(parents=True, exist_ok=True)
@@ -461,6 +463,8 @@ def run_bounded(
         try:
             rc = _wait_for_end(proc, timeout, waiting)
         except subprocess.TimeoutExpired:
+            if time_up is not None:
+                time_up()
             if says_where:
                 proc.send_signal(signal.SIGABRT)
                 with contextlib.suppress(subprocess.TimeoutExpired):
@@ -1379,6 +1383,22 @@ def _hang_place(log: Path) -> dict[str, Any]:
         return {}
     (found, *_) = crash_report.log_findings({**report, "events": aborts[-1:]}, log.name)
     return {name: found[name] for name in ("location", "logical_locations") if name in found}
+
+
+def _crash_before_limit(log: Path, size: int) -> int | None:
+    """The line of the last report that a program which ran out of time had written by then, if it had crashed. Else None.
+
+    size is how much of its log was there. What follows can be the answer to SIGABRT, which is no crash of its own and
+    can make an earlier report look like the end of the program, so it is not read."""
+    import crash_report
+
+    with log.open("rb") as stream:
+        text = stream.read(min(size, crash_report.HEAD_BYTES))
+        if size > len(text):
+            stream.seek(max(len(text), size - crash_report.TAIL_BYTES))
+            text += stream.read(size - stream.tell())
+    events = crash_report.parse_log(text.replace(b"\x00", b"?"))["events"]
+    return max(event["line"] for event in events) if any(event["fatal"] for event in events) else None
 
 
 def _stack_text(finding: dict[str, Any]) -> tuple[str, str]:
@@ -3757,7 +3777,7 @@ def replay_cases(
         elapsed, crashed = time.monotonic() - started, sum(item["status"] == "still_repro" for item in results)
         if progress is not None:
             now = cases[min(len(results), len(cases) - 1)].relative_to(cases_dir).as_posix()
-            progress.replayed(elapsed, len(results), len(cases), crashed, sum(item["timeout"] for item in results), now)
+            progress.replayed(elapsed, len(results), len(cases), crashed, sum(item["timeout"] and item["status"] != "still_repro" for item in results), now)
         if heartbeat is not None and elapsed - last_beat >= 5:
             last_beat = elapsed
             heartbeat.emit(state="running", elapsed_seconds=round(elapsed, 2), inputs_done=len(results),
@@ -3793,6 +3813,11 @@ def replay_cases(
 
             out_log = raw_dir / f"case-{idx:04d}.stdout.log"
             err_log = raw_dir / f"case-{idx:04d}.stderr.log"
+            sizes = [0]
+
+            def _time_up(log: Path = err_log, sizes: list[int] = sizes) -> None:
+                sizes[0] = log.stat().st_size
+
             try:
                 rc, timed_out, sig = run_bounded(
                     cmd,
@@ -3803,6 +3828,7 @@ def replay_cases(
                     stderr_path=err_log,
                     waiting=_while_it_runs,
                     says_where=says_where,
+                    time_up=_time_up,
                 )
             except RunStopped:
                 break
@@ -3837,7 +3863,13 @@ def replay_cases(
             stderr_text = read_bounded_text(err_log)
             combined = stdout_text + "\n" + stderr_text
 
-            if timed_out:
+            # Whether it had crashed before its time was up, and only did not end after that.
+            last_line = _crash_before_limit(err_log, sizes[0]) if timed_out and not use_valgrind else None
+            unended = last_line is not None
+            if unended:
+                case_status = "still_repro"
+                reason = "crash_marker"
+            elif timed_out:
                 case_status = "environment_error"
                 reason = "timeout"
             elif use_valgrind and rc == 99:
@@ -3851,7 +3883,7 @@ def replay_cases(
                 reason = "clean_exit" if rc == 0 else f"nonzero_exit:{rc}"
 
             compared: dict[str, Any] = {}
-            if timed_out and findings is not None:
+            if timed_out and not unended and findings is not None:
                 place = _hang_place(err_log) if says_where else {}
                 where, functions = _stack_text(place)
                 findings.append({**_case_not_finished(
@@ -3866,6 +3898,10 @@ def replay_cases(
                     target_path, case, sig, program, out_log, err_log, timeout=timeout_seconds, target_args=target_args,
                     library_dir=library_dir, max_allocation_mb=max_allocation_mb, cancel_event=cancel_event,
                 )
+                if last_line is not None:  # of a very long log, the lines have other numbers here
+                    crash["events"] = [
+                        event for event in crash["events"] if event["line"] <= last_line or crash["limitation"] and event["crash_type"] != "ABRT"
+                    ] or crash["events"]
                 if crash["limitation"]:
                     print(f"WARNING: {rel_name}: {crash['limitation']}", file=log_stream, flush=True)
                 compared = {
@@ -3874,7 +3910,11 @@ def replay_cases(
                     "reports_omitted": crash["events_omitted"],
                 }
                 if findings is not None:
-                    findings.extend(crash_report.log_findings(crash, rel_name, log=f"raw/{crash['log']}", saved_input=rel_name))
+                    listed = crash_report.log_findings(crash, rel_name, log=f"raw/{crash['log']}", saved_input=rel_name)
+                    if unended and listed:
+                        shown = [event["index"] for event in crash["events"] if event["same_place_as"] is None]
+                        listed[shown.index(crash["main_event"]) if crash["main_event"] in shown else 0]["message"] += f" The program did not end within {timeout_seconds} seconds."
+                    findings.extend(listed)
                     if not explained and sig:
                         findings.append(_signal_finding(rel_name, sig, frames))
                     elif not crash["events"]:
@@ -3941,7 +3981,7 @@ def replay_cases(
         job_status = "failure"  # the inputs that did not run can still crash
 
     reproduced_count = sum(1 for item in results if item["status"] == "still_repro")
-    timeout_count = sum(1 for item in results if item["timeout"])
+    timeout_count = sum(1 for item in results if item["timeout"] and item["status"] != "still_repro")
     not_reproduced_count = sum(1 for item in results if item["status"] == "not_reproduced")
     env_error_count = sum(1 for item in results if item["status"] == "environment_error")
     comparison_counts = {name: sum(1 for item in results if item["comparison"] == name) for name in COMPARISONS}
