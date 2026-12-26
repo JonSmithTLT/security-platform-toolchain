@@ -1567,7 +1567,7 @@ def _plain(text: str, limit: int) -> str:
 
 def size_text(count: int) -> str:
     """A number of bytes for a person: "4.0 GiB", or "300 bytes"."""
-    for unit, size in (("GiB", 1 << 30), ("MiB", 1 << 20)):
+    for unit, size in (("EiB", 1 << 60), ("PiB", 1 << 50), ("TiB", 1 << 40), ("GiB", 1 << 30), ("MiB", 1 << 20)):
         if count >= size:
             return f"{count / size:,.1f} {unit}"
     return f"{count} bytes"

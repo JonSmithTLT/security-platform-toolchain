@@ -675,7 +675,11 @@ def huge_request_fields(found: Iterable[tuple[dict[str, Any], str]]) -> dict[str
     for number, (report, saved_as) in enumerate(found):
         if (asked := crash_report.huge_request(report)) is not None:
             different.setdefault(report["crash_key"]["value"] or number, {**asked, "saved_as": saved_as})
-    return {"huge_request_count": len(different), "huge_requests": list(different.values())[-MAX_HUGE_REQUESTS:]}
+    return {
+        "huge_request_count": len(different),
+        "huge_request_max_bytes": max((asked["requested_bytes"] or 0 for asked in different.values()), default=0),
+        "huge_requests": list(different.values())[-MAX_HUGE_REQUESTS:],
+    }
 
 
 def huge_request_text(asked: dict[str, Any]) -> str:
@@ -3901,7 +3905,7 @@ def replay_cases(
             combined = stdout_text + "\n" + stderr_text
 
             # Whether it had crashed before its time was up, and only did not end after that.
-            before = _report_before_limit(err_log, sizes[0], program) if timed_out and not use_valgrind else {"events": []}
+            before = _report_before_limit(err_log, sizes[0], program) if timed_out and not use_valgrind else {"events": [], "events_omitted": 0}
             unended = any(event["fatal"] for event in before["events"])
             if unended:
                 case_status = "still_repro"
@@ -3973,7 +3977,8 @@ def replay_cases(
                         )
                         # With exit code 0 only a word in the output looked like a crash.
                         findings.append(finding if rc else {**finding, "severity": "medium"})
-            comparison = _compare_case(earlier.get(input_sha, []), case_status, reason, compared)
+            # Without a crash, the reports are of errors that did not end the program.
+            comparison = _compare_case(earlier.get(input_sha, []), case_status, reason, compared if case_status == "still_repro" else {})
 
             print(
                 f"replay [{idx}/{len(cases)}] {rel_name}: status={case_status} exit={rc} "

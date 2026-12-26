@@ -831,6 +831,12 @@ def test_a_long_control_says_nothing_of_a_quick_crash(world, order):
     assert [item["verdict"] for item in said][::order] == ["not_replayable", "reproduced"]
 
 
+def test_a_check_that_now_gets_no_answer_is_not_said_to_get_another_one(world):
+    world.job.part((b"GET\n", b"ERR\r\n")).finding("check-x", 1)
+    (said,) = world.replay(lambda server, line: b"", attempts=1)
+    assert (said["verdict"], said["reason"]) == ("changed", "in 1 of 1 attempts the target did not answer as it did in the campaign")
+
+
 def test_a_flaky_check_claims_no_control(world):
     world.job.part((b"GET\n", b"ERR\r\n")).finding("check-x", 1)
     (said,) = world.replay(lambda server, line: b"ERR\r\n" if world.client.starts != 2 else None)
@@ -918,6 +924,8 @@ def test_a_check_needs_its_case_to_be_played_to_the_end(world):
     (said,) = world.replay(_crash)
     # The case alone has another answer, and in the sequence the target is gone before it.
     assert said["verdict"] == "changed" and [item["answers"] for item in said["attempts"]] == ["different"] + ["not_compared"] * 3
+    assert "in 3 of 3 attempts the target died: SIGSEGV" in said["reason"]
+    assert said["reason"].endswith("; with the failing case alone, the target gave another answer than in the campaign")
 
 
 def test_a_check_against_a_closed_port_is_no_reproduction(world):

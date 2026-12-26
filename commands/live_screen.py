@@ -86,6 +86,11 @@ def usable() -> bool:
         return False
 
 
+def requested(size: Any) -> int:
+    """The bytes that a program asked for, 0 if they are not known. It can ask for all that a 64-bit number holds."""
+    return size if isinstance(size, int) and not isinstance(size, bool) and 0 < size < 1 << 64 else 0
+
+
 def checked(fields: dict[str, Any]) -> dict[str, Any]:
     """A heartbeat without what is not of the right type. With a target in a container, it comes from a file."""
     kept: dict[str, Any] = {}
@@ -100,9 +105,11 @@ def checked(fields: dict[str, Any]) -> dict[str, Any]:
             kept[name] = [{**{key: plain(problem.get(key) or "") for key in ("check", "message", "field")}, "known": problem.get("known") is True}
                           for problem in value[:MAX_FIELDS] if isinstance(problem, dict)]
         elif name == "huge_requests" and isinstance(value, list):
-            kept[name] = [{**checked({"requested_bytes": asked.get("requested_bytes")}), "saved_as": plain(asked.get("saved_as") or ""), "place": plain(asked.get("place") or ""),
+            kept[name] = [{"requested_bytes": requested(asked.get("requested_bytes")), "saved_as": plain(asked.get("saved_as") or ""), "place": plain(asked.get("place") or ""),
                            "functions": [plain(function) for function in asked["functions"][:4]] if isinstance(asked.get("functions"), list) else []}
                           for asked in value[:MAX_FIELDS] if isinstance(asked, dict)]
+        elif name == "huge_request_max_bytes":
+            kept[name] = requested(value)
         elif name in ("state", "target_state", "resumed", "saving", "changing", "workers", "problems", "huge_requests"):
             continue
         elif isinstance(value, (int, float)) and not isinstance(value, bool) and 0 <= value < 1e15:  # so no NaN
@@ -451,8 +458,10 @@ class Dashboard:
         machine = []
         huge = []
         if self.fields.get("huge_request_count"):
-            most = max((asked.get("requested_bytes", 0) for asked in self.fields.get("huge_requests", ())), default=0)
-            huge = [("Huge requests", self.count("huge_request_count") + (f", up to {gib(most)} at once" if most else ""), "bad")]
+            import crash_report
+
+            most = self.fields.get("huge_request_max_bytes")
+            huge = [("Huge requests", self.count("huge_request_count") + (f", up to {crash_report.size_text(most)} at once" if most else ""), "bad")]
         if "cpu_percent" in self.fields:
             # The field itself is a share of all cores that the job may use, also of those that it leaves free.
             workers = self.fields.get("workers", ())

@@ -420,6 +420,28 @@ while :; do sleep 0.1; done
     assert "raw/case-0001.stderr.log" in said["crash-abort", 5]
 
 
+@pytest.mark.parametrize("option", ["--baseline", "--valgrind"])
+def test_an_input_that_now_hangs_is_reported_in_each_mode(tmp_path, job, monkeypatch, option):
+    _cases(tmp_path)
+    (tmp_path / "cases/one").write_bytes(b"one")
+    _exe(tmp_path / "app", """#!/bin/bash
+echo "/src/p.c:4:1: runtime error: signed integer overflow: 1 + 2 cannot be represented in type 'int'" >&2
+exec sleep 30
+""")
+    if option == "--valgrind":
+        (tmp_path / "bin").mkdir()
+        _exe(tmp_path / "bin/valgrind", '#!/bin/bash\nwhile [[ $1 == -* ]]; do shift; done\nexec "$@"\n')
+        monkeypatch.setenv("PATH", f"{tmp_path / 'bin'}:{os.environ['PATH']}")
+    else:
+        _baseline(tmp_path, {"one": "fuzz/HOF"})
+    given = [option, "crashes.json"] if option == "--baseline" else [option]
+    _code, out, result = job("now-hangs", "replay", "--target", "app", "--cases", "cases", "--timeout", "1", *given)
+    (row,) = _normalized(out, "replay-result.json")["results"]
+    # An error that the program survived is not the crash of the earlier job, and not another one either.
+    assert (row["status"], row["comparison"]) == ("environment_error", "not_comparable" if option == "--baseline" else "no_baseline")
+    assert "replay-timeout" in {finding["rule_id"] for finding in result["findings"]}
+
+
 def test_an_abort_in_a_very_long_log_is_not_lost(tmp_path, job, monkeypatch):
     # Its line has another number in the parts of the log that are read.
     monkeypatch.setattr(crash_report, "HEAD_BYTES", 4000)
