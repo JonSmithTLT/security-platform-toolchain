@@ -204,7 +204,9 @@ def retry(args, result: dict, watch) -> dict:
             if ve.SCREEN is not None:
                 ve.SCREEN.retry(len(items), seconds)
             try:
+                moved = result["sqlite"]["moved"]
                 result = _guarded(again, output, watch, items)
+                result["sqlite"]["moved"] = result["sqlite"]["moved"] or moved      # The first part of the run did it.
                 tried = _plain(output)["runs"][-1]["gaps"]["items"]
                 if tried < len(items):
                     result["retry_error"] = {"code": "TIME_LIMIT", "message": f"{over} after {tried:,} of {len(items):,} items"}

@@ -954,7 +954,11 @@ def save(file, folder, label=None, moved=False, tell=_silent):
                 return {**dict.fromkeys(COUNTS, 0), "kept": before.execute("SELECT count(*) FROM record").fetchone()[0]}
             # An export of the plain binary in between has no path.
             path = before.execute("SELECT path FROM export_run WHERE path IS NOT NULL ORDER BY id DESC LIMIT 1").fetchone()
-            _allowed(file, json.loads(text), manifest, path and path[0], moved)
+            try:
+                kept = json.loads(text)
+            except ValueError:
+                raise NotOurs(f"{file} is damaged. Save to a new file.") from None
+            _allowed(file, kept, manifest, path and path[0], moved)
         return _replace(file, new, lock, lambda db: _build(db, folder, data, manifest, before, label, tell), tell)
 
 
@@ -1000,6 +1004,8 @@ def _replace(file, new, lock, build, tell):
             require(not broken, f"The new file is not sound, so {file} was not changed. Is the disk damaged? Details: {broken}")
     except sqlite3.IntegrityError as exc:
         raise Problem(f"The export has two records with the same id, or a record without a name. SQLite says: {exc}") from None
+    except zlib.error as exc:       # Only lines of the old file are unpacked here.
+        raise NotOurs(f"{file} is damaged: {exc}") from None
     except sqlite3.Error as exc:
         if _broken(exc):    # The old one, because the new one has just been made.
             raise NotOurs(f"{file} cannot be read: {exc}") from None

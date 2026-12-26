@@ -2884,7 +2884,7 @@ def test_a_resumed_export_and_a_fill_can_retry_too(env):
         ve.run(args(env, retry_slow=True))
     assert ve.run(args(env, resume=True, retry_slow=True))["timeouts"] == 1
     # The first try of the fill has 10 minutes and the other one 50.
-    result = refill(env, retry_slow=True)
+    result = ve.run(args(env, file=None, fill_gaps=True, retry_slow=True, function_seconds=150.0))
     assert result["timeouts"] == 0 and len(records(env.tmp / "export")[0]["runs"]) == 5
 
 
@@ -3682,7 +3682,7 @@ def test_a_link_in_an_export_from_somebody_else_leads_nowhere(env, name, link):
     assert result["sqlite"]["state"] == ("done" if name == "export.sqlite" else "failed")
 
 
-@pytest.mark.parametrize("harm", ["pages", "row"])
+@pytest.mark.parametrize("harm", ["pages", "row", "lines", "manifest"])
 def test_a_damaged_sqlite_file_makes_room_too(env, harm):
     env.script.slow = {3}
     ve.run(args(env))
@@ -3694,7 +3694,7 @@ def test_a_damaged_sqlite_file_makes_room_too(env, harm):
             stream.write(b"\xff" * (file.stat().st_size - 8192))
     else:
         with contextlib.closing(sqlite3.connect(file)) as db:
-            db.execute("DELETE FROM program")
+            db.execute({"row": "DELETE FROM program", "lines": "UPDATE record SET line = x'ffff'", "manifest": "UPDATE program SET manifest = '{'"}[harm])
             db.commit()
     result = refill(env)
     assert result["sqlite"]["state"] == "done" and ghidra_sqlite.holds(file, root), result["sqlite"]
@@ -3749,3 +3749,12 @@ def test_what_a_kill_during_the_sqlite_file_left_goes_away_and_the_next_run_says
         with pytest.raises(ve.ExportError) as exc:
             ve.run(args(env, name, **how))
         assert "sqlite" not in exc.value.message
+
+
+def test_the_new_name_of_an_old_sqlite_file_survives_the_retry(env):
+    env.script.needs = {1: 600}
+    ve.run(args(env, function_seconds=1.0))
+    (env.tmp / "export/export.sqlite").write_bytes(b"no database" * 1000)
+    result = ve.run(args(env, file=None, fill_gaps=True, retry_slow=True, function_seconds=150.0))
+    assert result["timeouts"] == 0 and env.script.saves == 3
+    assert result["sqlite"] == {"state": "done", "file": "export.sqlite", "message": None, "old_file": False, "moved": "export-old-1.sqlite"}
