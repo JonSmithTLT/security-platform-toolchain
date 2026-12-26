@@ -1,6 +1,6 @@
 # Pull request checks
 
-[SPT CI](../.github/workflows/ci.yml) runs on pull requests, pushes to `main`, merge groups and manual dispatches. The proposed merge is checked on a GitHub-hosted Ubuntu runner. The jobs have read-only access to the repository. They do not use registry credentials, build images, publish artifacts or contact a running SPT service.
+[SPT CI](../.github/workflows/ci.yml) runs on pull requests, pushes to `main` and to `rc.*` branches, merge groups and manual dispatches. The proposed merge is checked on a GitHub-hosted Ubuntu runner. The jobs have read-only access to the repository. They do not use registry credentials, build images, publish artifacts or contact a running SPT service.
 
 | Check | What makes it fail |
 |---|---|
