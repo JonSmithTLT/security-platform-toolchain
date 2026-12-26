@@ -50,6 +50,9 @@ FIRST_CUT_RE = re.compile(rb"\n\.\.\. \[\d+ bytes left out\] \.\.\.\n")
 MAX_LINE = 64 * 1024
 MAX_EVENTS = 200
 MAX_FRAMES = 256
+# A stack is read as runaway recursion only when this many program frames of a repeating cycle precede
+# any entry frame: a saturated stack, not a few nested calls above main.
+RECURSION_DEPTH = 100
 MAX_STACKS = 512
 KEY_FUNCTIONS = 3
 KEY_CYCLE_FUNCTIONS = 8
@@ -1539,14 +1542,17 @@ def _record(
     stacks = event.crash_stacks()
     top_frame = stacks[0][0] if stacks else ""
     key = event.key(binary)
-    # For a stack overflow: runaway recursion (a benign guard-page crash) shows the same function more
-    # than once in the crash stack. A single huge frame (an input-sized local array) does not repeat. The
-    # repetition is read straight from the frames, so it does not depend on bp/sp, which a build without
+    # For a stack overflow: genuine runaway recursion fills the stack until the guard page stops it, so
+    # the sanitizer prints a very deep stack of the repeating cycle and never reaches an entry frame
+    # (_program_frames stops at main/_start). A few repeated frames above main are NOT proof: a shallow
+    # stack means the exhaustion came from one big frame (an input-sized local array) that can jump the
+    # guard page. The depth is read from the frames, so it does not depend on bp/sp, which a build without
     # frame pointers reuses for other values.
     stack_recursion = None
     if key["kind"] == "stack-exhaustion" and stacks:
         names = [frame.name for frame in _program_frames(stacks[0], key["kind"]) if frame.name]
-        stack_recursion = any(count > 1 for count in Counter(names).values())
+        repeats = any(count > 1 for count in Counter(names).values())
+        stack_recursion = repeats and len(names) >= RECURSION_DEPTH
     in_frames = event.tool != "valgrind" or use_valgrind
     same_place = None
     if main is not None and main is not event and crashed is not None and event.tool == "ubsan" and event.place:

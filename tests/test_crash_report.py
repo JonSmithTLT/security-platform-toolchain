@@ -284,6 +284,21 @@ def test_a_programs_own_assertion_is_recorded_as_the_abort_cause():
     assert ev["abort_cause"] == "assert"
 
 
+def test_runaway_recursion_is_read_only_from_a_deep_saturated_stack():
+    # Genuine runaway recursion fills the stack to the sanitizer's cap and never unwinds back to main, so
+    # the printed stack is very deep. A few repeated frames above main are NOT recursion: the exhaustion
+    # came from one big frame. (Invented symbols only.)
+    def log(frames):
+        head = b"==1==ERROR: AddressSanitizer: stack-overflow on address 0x7ffe00001000 (pc 0x1 bp 0x2 sp 0x3 T0)\n"
+        return head + b"".join(f"    #{i} 0x1 in {f} /src/app/a.c:10\n".encode() for i, f in enumerate(frames))
+
+    deep = crash_report.parse_log(log(["walk"] * 150))["events"][0]
+    assert deep["kind"] == "stack-exhaustion" and deep["stack_recursion"] is True
+
+    shallow = crash_report.parse_log(log(["item", "item", "item", "main"]))["events"][0]
+    assert shallow["kind"] == "stack-exhaustion" and shallow["stack_recursion"] is False
+
+
 def test_names_of_functions_hold_no_path_and_no_address():
     names = {name for report in REPORTS.values() for stack in report["crash_key"]["stacks"] for name in stack
              if report["crash_key"]["basis"] == "functions"}
