@@ -17,6 +17,7 @@ import threading
 import time
 from pathlib import Path
 
+import jobs
 import pytest
 from jsonschema import Draft7Validator
 
@@ -27,6 +28,7 @@ import cores  # noqa: E402
 import crash_report  # noqa: E402
 import engine_options  # noqa: E402
 import fuzz_cores  # noqa: E402
+import job_answers  # noqa: E402
 import qa_native  # noqa: E402
 import qa_tools  # noqa: E402
 
@@ -489,7 +491,7 @@ def test_several_processes_give_one_result(campaign):
     listed = json.loads((out / "normalized/crashes.json").read_text())["crashes"]
     assert {item["found_by"] for item in listed} <= {"default", "core-02", "core-03"} and len(listed) == 3
 
-    beats = [json.loads(line) for line in (out / "heartbeats.jsonl").read_text().splitlines()]
+    beats = jobs.beats(out / "heartbeats.jsonl")
     assert (beats[-1]["cores"], beats[-1]["exec_count"], beats[-1]["crash_count"]) == (3, 3000, 3)
     running = next(beat for beat in beats if beat.get("exec_count"))
     assert running["memory_limit_bytes"] == 8 * GB and running["memory_bytes"] == GB
@@ -710,10 +712,16 @@ def test_a_killed_job_leaves_its_crashes_to_the_next(campaign, tmp_path):
     write(folder, {"crashes.2026-12-25-01:02:03/id:000009,sig:11,x": "bug-before-restart", "crashes/id:000010,sig:11,x": "bug-after"})
     saved = json.loads((state / "campaign-state.json").read_text())
     (state / "campaign-state.json").write_text(json.dumps({**saved, "last_stop_reason": "running"}))
-    _, crashes, _ = campaign("c", "1", seconds=3, state_dir=state, resume=True)
+    found, crashes, out = campaign("c", "1", seconds=3, state_dir=state, resume=True)
     assert {"bug-before-restart", "bug-after"} <= set(crashes)
-    _, crashes, _ = campaign("d", "2", seconds=3, state_dir=state, resume=True)
+    before, summary = saved["total_crash_count"], (out / "report/fuzz-summary.md").read_text()
+    assert (f" executions, {before} crashes and 0 hangs reported. Killed jobs saved 2 crashes and 0 hangs more. They are part "
+            "of this job's result\n") in summary
+    now = json.loads((state / "campaign-state.json").read_text())["total_crash_count"]
+    assert now == before + found["crash_count"]  # each one is counted once
+    _, crashes, out = campaign("d", "2", seconds=3, state_dir=state, resume=True)
     assert not {"bug-before-restart", "bug-after"} & set(crashes)
+    assert f" executions, {now} crashes and 0 hangs\n" in (out / "report/fuzz-summary.md").read_text()
 
 
 def test_other_builds_get_the_other_cores(campaign, tmp_path):
@@ -896,7 +904,7 @@ def test_a_huge_request_that_crashes_is_said_while_the_campaign_runs(campaign, t
     target = tmp_path / "bin/target"
     target.write_text(HUGE_TARGET.replace("huge*)", "common) ask 1600000000 read_size 5; ;; huge*)").replace("ask() {", "ask() {\n    sleep 98.76 &"))
     _, _, out = campaign("job", "3", seconds=6, findings=[])
-    beats = [json.loads(line) for line in (out / "heartbeats.jsonl").read_text().splitlines()]
+    beats = [json.loads(line)["data"] for line in (out / "heartbeats.jsonl").read_text().splitlines()]
     asked = [(beat["elapsed_seconds"], beat["huge_requests"]) for beat in beats if beat.get("huge_requests")]
     assert asked and asked[0][0] < 5.5 and [(one["saved_as"], one["requested_bytes"]) for one in asked[-1][1]] == [("crash", 1600000000)]
     assert subprocess.run(["pgrep", "-x", "-f", "sleep 98.76"], stdout=subprocess.PIPE, check=False).stdout == b""  # none is left running
@@ -965,14 +973,13 @@ def test_a_hang_that_crashes_the_target_itself_is_a_crash(campaign, tmp_path, mo
         assert item["message"].endswith("the target itself crashed.") and "SPT: huge" in (out / item["evidence"]["file"]).read_text()
     assert len(list((out / "raw").glob("hang-that-crashes-*"))) == 2  # none of the repeat
     # Whoever watches the job knows it while it runs.
-    beats = [json.loads(line) for line in (out / "heartbeats.jsonl").read_text().splitlines()]
+    beats = jobs.beats(out / "heartbeats.jsonl")
     running = [beat for beat in beats if beat["state"] == "running" and beat.get("huge_request_count") == 2]
     places = [(item["place"], item["requested_bytes"], item["functions"], item["saved_as"]) for item in beats[-1]["huge_requests"]]
     assert running and places == [("a.c:5", 1600000000, ["read_size"], "hang"), ("a.c:9", 1700000000, ["read_more"], "hang")]
     summary = (out / "report/fuzz-summary.md").read_text()
     assert "- 3 of the crashes: AFL++ saved a hang, because the input took longer than the time limit of AFL++. The target itself crashes with it\n" in summary and "| Huge memory request, 1." in summary
     # The count was right while it ran, too.
-    beats = [json.loads(line) for line in (out / "heartbeats.jsonl").read_text().splitlines()]
     assert {beat["hang_count"] for beat in beats if "hang_count" in beat} <= {0, 1}
 
 
@@ -1241,7 +1248,7 @@ while :; do sleep 0.05; done
     assert [w["exec_count"] for w in found["workers"]] == [500, 80] and found["exec_count"] == 580
     assert [w["restart_count"] for w in found["workers"]] == [0, 1]
     assert "ended by itself 2 times (SIGKILL) and was started again 1 time." in "".join(found["limitations"])
-    beats = [json.loads(line)["exec_count"] for line in (out / "heartbeats.jsonl").read_text().splitlines()]
+    beats = [beat["exec_count"] for beat in jobs.beats(out / "heartbeats.jsonl")]
     assert max(beats) == 580
 
 
@@ -1256,8 +1263,8 @@ while :; do sleep 0.05; done
 """)
     target.chmod(0o755)
     _, _, out = campaign("job", "2", engine="libfuzzer", target=target, seconds=3)
-    speeds = {tuple(worker["state"] for worker in beat["workers"]): beat["execs_per_second"] for beat in map(json.loads, (
-        out / "heartbeats.jsonl").read_text().splitlines()) if beat["state"] == "running" and "execs_per_second" in beat}
+    speeds = {tuple(worker["state"] for worker in beat["workers"]): beat["execs_per_second"] for beat in jobs.beats(
+        out / "heartbeats.jsonl") if beat["state"] == "running" and "execs_per_second" in beat}
     assert speeds["running", "running"] == 200
     assert speeds["running" if left else "ended", "ended"] == left
 
@@ -1741,6 +1748,28 @@ def test_the_engine_gets_what_the_person_says(campaign, tmp_path):
     assert options.record() == before and options.longest == 9
     assert options.libfuzzer() == [f"-dict={folder}/dictionary", "-timeout=2", "-max_len=9"]
     assert (folder / "dictionary").read_text() == 'a="<a>"\nb="<b>"\n\n'
+
+
+def test_a_limit_of_runs_is_for_this_job_alone(campaign, tmp_path):
+    state = tmp_path / "state"
+    state.mkdir()
+    campaign("a", "1", state_dir=state, resume=True)
+    found, _, out = campaign("b", "1", state_dir=state, resume=True, max_runs=1500)
+    beats = [json.loads(line)["data"] for line in (out / "heartbeats.jsonl").read_text().splitlines()]
+    counted = [beat for beat in beats if beat.get("job_exec_count") and beat["progress"]]
+    assert found["planned_runs"] == 1500 and counted and beats[-1]["job_exec_count"]
+    for beat in counted:
+        assert beat["job_exec_count"] < beat["exec_count"]
+        assert (beat["progress"]["done"], beat["progress"]["total"]) == (min(beat["job_exec_count"], 1500), 1500)
+
+
+def test_a_stopped_campaign_with_only_a_limit_of_runs_was_stopped_early(campaign):
+    cancel = threading.Event()
+    timer = threading.Timer(1.5, cancel.set)
+    timer.start()
+    found, _, _ = campaign("job", "1", seconds=0, max_runs=10**9, cancel_event=cancel)
+    timer.join()
+    assert found["cancelled"] and [gap["code"] for gap in job_answers.fuzzing_gaps(found)][:1] == ["STOPPED_EARLY"]
 
 
 def queues(out):

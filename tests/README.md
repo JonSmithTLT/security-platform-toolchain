@@ -13,4 +13,5 @@ shows. It takes several minutes. One file runs alone with
 | `normalizer_fixtures.py` | Compares converted scanner reports with saved ones: `make test-normalizers` |
 | `conftest.py` | What several tests share |
 | `answers.py` | Compares an answer with [the form that it promises](../schemas/answers/) |
+| `jobs.py` | Reads the reports and heartbeats of jobs, and compares them with that form |
 | `version_currency_responses.json` | Saved answers of the package sites, for `test_version_currency.py` |

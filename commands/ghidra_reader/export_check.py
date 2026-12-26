@@ -799,9 +799,20 @@ class Check:
             share = max(unseen / length, entry.get("lost", 0))
             entry["grade"] = trust.UNUSABLE if share >= trust.MOST or entry["grade"] == trust.UNUSABLE else trust.PARTIAL
 
+    def only_constants(self, name: str, start: int, end: int) -> bool:
+        """Whether an ELF section is meant for constants, and nothing in the export or in the program's own tables says that it has code."""
+        # Only for x86 does see_function collect the jumps that lead out of a function.
+        if not self.language.startswith("x86:") or "ELF" not in self.state["program"].get("format", "") or not elf_symbols.CONSTANTS.fullmatch(name):
+            return False
+        ways_in = (*self.listed, *self.jumps_out, *(number(target) for _, target, _ in self.calls), *(self.symbols.names if self.symbols else ()))
+        return not any(at is not None and start <= at < end for at in ways_in) and all(
+            known.outside(start, end) == [(start, end)] for known in (self.bodies, self.owed, self.caught))
+
     def loose_code(self) -> dict:
-        """Bytes of code sections that no function, string or global has, and that are not counted as missing from one."""
-        total, loose, places, unread = 0, 0, [], 0
+        """Bytes of code sections that no function, string or global has, and that are not counted as missing from one.
+
+        Sections for constants count on their own. They can hold code, but hardly ever do."""
+        total, loose, places, unread, constants = 0, 0, [], 0, 0
         idle = Ranges((begin, begin + size) for begin, size in self.no_way_in.items())  # cannot_know has these.
         for block in self.blocks:
             if not (block["execute"] and block["initialized"] and block.get("loaded")) or STUBS.match(block["name"]):
@@ -809,7 +820,9 @@ class Check:
             start, end = number(block["start"]), number(block["end"])
             if start is None:
                 continue
-            total += end + 1 - start
+            aside = block["name"] in self.memory and self.only_constants(block["name"], start, end + 1)
+            if not aside:
+                total += end + 1 - start
             if block["name"] not in self.memory:
                 unread += end + 1 - start
                 continue
@@ -819,11 +832,13 @@ class Check:
                     if not self.only_filling(begin, stop):
                         # Long filling at the end of the code in between is not code either.
                         size = stop - begin - sum(len(run[0]) for run in FILLING.finditer(self.bytes_at(begin, stop)) if len(run[0]) >= 16)
-                        if size:
+                        if size and aside:
+                            constants += size
+                        elif size:
                             loose += size
                             places.append((size, begin))
         places.sort(reverse=True)
-        return {"code_bytes": total, "without_their_bytes": unread, "in_no_function": loose, "places": len(places),
+        return {"code_bytes": total, "without_their_bytes": unread, "in_no_function": loose, "in_constants": constants, "places": len(places),
                 "largest": [{"address": f"{at:08x}", "bytes": size} for size, at in places[:NAMED]]}
 
     def compare_data(self) -> dict:
@@ -1087,6 +1102,9 @@ class Check:
                            "Ghidra did not read them.")
         if self.finished and "function" in self.state["kinds"] and 0 < (loose := self.loose["in_no_function"]) <= self.loose["code_bytes"] / 100:
             unknown.append(f"What {loose:,} bytes in the code sections are that belong to no function.")
+        if self.finished and "function" in self.state["kinds"] and self.loose["in_constants"]:
+            unknown.append(f"Whether {self.loose['in_constants']:,} bytes of sections for constants, such as .rodata, hold code. They can be "
+                           "executed, and Ghidra has neither a function nor data there.")
         if self.symbols is not None and not self.symbols.functions and not self.symbols.objects:
             unknown.append("The names and sizes that the source had: the program has no symbol table that this check can use.")
         if "data_type" in self.state["kinds"] and not any(path.startswith("/DWARF/") for path in self.types):
@@ -1199,7 +1217,7 @@ def findings(report: dict, absent: int) -> list[dict]:
         add("doubts", "parts_cut", count, f"{many(count, 'part')} of functions, moved away by the compiler, that end too early.")
         loose = code["loose"]["in_no_function"] if code["loose"] else 0
         if code["loose"]:
-            if not code["functions"] and code["loose"]["code_bytes"]:
+            if not code["functions"] and (code["loose"]["code_bytes"] or code["loose"]["in_constants"]):
                 add("gaps", "no_functions", 1, "There is no function with code, but the program has code.")
             count = code["loose"]["without_their_bytes"] if "memory" in report["records"] else 0
             add("doubts", "code_without_bytes", count, f"{count:,} bytes of code sections are not in the export, so nobody can say what "
@@ -1263,7 +1281,10 @@ def headline(report: dict) -> str:
         "doubts": "Nothing is plainly missing, but some of it can't be trusted in full.",
         "nothing_found": "No gap found in what this check can see.",
     }[report["verdict"]]
-    return f"{start} {usable}".strip()
+    # Whoever reads only this line must see what the share leaves out.
+    aside = code["loose"]["in_constants"] if code and code["loose"] else 0
+    left_out = f"Not counted: {aside:,} bytes in sections for constants, such as .rodata. If they hold code, Ghidra missed it." if aside else ""
+    return " ".join(filter(None, (start, usable, left_out)))
 
 
 def check(folder: Path, program: Path | None = None) -> dict:

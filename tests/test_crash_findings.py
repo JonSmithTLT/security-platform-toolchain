@@ -8,6 +8,7 @@ import re
 import sys
 from pathlib import Path
 
+import jobs
 import pytest
 from jsonschema import Draft7Validator
 
@@ -39,7 +40,7 @@ def job(tmp_path, monkeypatch):
         out.mkdir()
         monkeypatch.setenv("JOB_ID", name)
         code = qa_native.main([*args, "--workspace", str(tmp_path), "--artifacts-dir", str(out)])
-        _check("job-report.schema.json", json.loads((out / "job-report.json").read_text(encoding="utf-8")))
+        jobs.told(out / "job-report.json")
         (path,) = out.glob("results/*/tool-result.json")
         result = _check("tool-result.schema.json", json.loads(path.read_text(encoding="utf-8")))
         assert result["summary"]["total"] == len(result["findings"])
@@ -88,7 +89,7 @@ def test_a_campaign_reports_errors_that_did_not_stop_it(tmp_path, job):
     assert campaign["runtime_errors"][0]["crash_key"] == REPORTS["clang-ubsan/o"]["crash_key"]
     assert [(f["rule_id"], f["severity"]) for f in result["findings"]] == [
         ("crash-integer-overflow", "medium"), ("crash-bad-shift", "medium")]
-    assert "; runtime errors that did not stop it: 2" in json.loads((out / "job-report.json").read_text(encoding="utf-8"))["message"]
+    assert "; runtime errors that did not stop it: 2" in jobs.report(out / "job-report.json")["message"]
     assert "Runtime errors that did not stop the campaign: 2\n" in (
         out / "results/fuzzing/reports/fuzz-summary.md").read_text(encoding="utf-8")
 
@@ -138,7 +139,7 @@ def _fuzz(job, target: str) -> tuple[dict, dict, dict]:
     assert code == 0
     campaign = _check("fuzz-campaign.schema.json", _normalized(out, "fuzz-campaign.json"))
     assert len(list(out.glob("results/fuzzing/normalized/fuzzing.sarif"))) == 1
-    return campaign, result, json.loads((out / "job-report.json").read_text(encoding="utf-8"))
+    return campaign, result, jobs.report(out / "job-report.json")
 
 
 def test_a_campaign_lists_the_errors_between_the_ends_of_a_very_long_log(tmp_path, monkeypatch, job):
@@ -250,7 +251,7 @@ def test_a_job_that_cannot_write_its_findings_does_not_start_the_engine(tmp_path
     monkeypatch.setattr(qa_native, "SARIF_WRITER", tmp_path / "absent.py")
     code, out, _result = job("fuzz-1", "fuzz", "--cores", "1", "--engine", "libfuzzer", "--target", target, "--timeout", "5", "--allow-default-seed")
     assert code == 1 and not (tmp_path / "started").exists() and not list(out.rglob("*.sarif"))
-    assert json.loads((out / "job-report.json").read_text(encoding="utf-8"))["error_code"] == "SARIF_WRITER_MISSING"
+    assert jobs.report(out / "job-report.json")["error_code"] == "SARIF_WRITER_MISSING"
 
 
 # ---------------------------------------------------------------------------
@@ -284,7 +285,7 @@ def test_a_fault_in_the_program_does_not_cost_a_job_its_report(tmp_path, monkeyp
     (tmp_path / "crash.txt").write_bytes(LOGS["fuzz/HOF"])
     monkeypatch.setattr(crash_report, "parse_log", lambda *_args, **_kwargs: {}["fault"])
     code, out, _result = job("triage-1", "triage-log", "--log", "crash.txt")
-    report = json.loads((out / "job-report.json").read_text(encoding="utf-8"))
+    report = jobs.report(out / "job-report.json")
     assert (code, report["status"], report["error_code"], report["message"]) == (1, "error", "INTERNAL_ERROR", "KeyError: 'fault'")
     assert "Traceback" in "".join(path.read_text(encoding="utf-8") for path in out.glob("logs/*")) and not list(out.rglob("*.sarif"))
 
@@ -342,7 +343,7 @@ def test_a_replay_compares_each_crash_with_the_earlier_one(tmp_path, job):
         "same": 1, "changed": 1, "not_comparable": 2, "not_reproduced": 1, "no_baseline": 2}
     assert (replay["baseline"]["file"], replay["baseline"]["input_count"]) == ("crashes.json", 5)
     assert len(result["findings"]) == 6
-    report = json.loads((out / "job-report.json").read_text(encoding="utf-8"))
+    report = jobs.report(out / "job-report.json")
     assert "against the baseline: 1 same, 1 changed" in report["message"]
     assert report["replay"]["comparison_counts"] == replay["comparison_counts"]
 
@@ -422,7 +423,7 @@ def test_a_build_that_cannot_keep_going_is_named(tmp_path, job, monkeypatch, cap
 def test_only_a_target_with_address_sanitizer_can_keep_going(tmp_path, job):
     _cases(tmp_path, "gcc-replay/HOF")
     code, out, _result = job("on", "replay", "--target", "app", "--cases", "cases", "--keep-going")
-    assert code == 1 and json.loads((out / "job-report.json").read_text(encoding="utf-8"))["error_code"] == "KEEP_GOING_NOT_POSSIBLE"
+    assert code == 1 and jobs.report(out / "job-report.json")["error_code"] == "KEEP_GOING_NOT_POSSIBLE"
 
 
 def test_the_summary_says_where_an_input_hangs(tmp_path, job, monkeypatch, capsys):
@@ -694,7 +695,7 @@ kill -ABRT $$
         (tmp_path / control).write_bytes(b"good\n")
         options = (*options, "--control", control)
     code, out, _result = job("replay-1", "replay", "--target", "app", "--cases", "cases", "--baseline", "crashes.json", *options)
-    report = _check("job-report.schema.json", json.loads((out / "job-report.json").read_text(encoding="utf-8")))
+    report = jobs.report(out / "job-report.json")
     paths = list(out.glob("results/*/normalized/replay-result.json"))
     summary = out / "results/replay-runner/reports/replay-summary.md"
     return code, report, _check("replay-result.schema.json", json.loads(paths[0].read_text(encoding="utf-8"))) if paths else {}, (
@@ -770,7 +771,7 @@ def test_a_change_that_cannot_be_watched_is_refused(tmp_path, job, text, options
     _exe(tmp_path / "app", "#!/bin/sh\nexit 0\n")
     (tmp_path / "crashes.json").write_text(json.dumps({"schema_version": "1.0.0", "crashes": []}), encoding="utf-8")
     _code, out, _result = job("refused", "replay", "--target", "app", "--cases", "cases", "--change", "fix.diff", *options)
-    assert json.loads((out / "job-report.json").read_text(encoding="utf-8"))["error_code"] == code
+    assert jobs.report(out / "job-report.json")["error_code"] == code
 
 
 def test_a_program_that_refuses_the_good_input_proves_nothing(tmp_path, job):
@@ -928,7 +929,7 @@ def test_an_unreadable_baseline_stops_the_replay(tmp_path, job, content, code):
     if content is not None:
         (tmp_path / "old.json").write_text(content, encoding="utf-8")
     exit_code, out, _result = job("replay-1", "replay", "--target", "app", "--cases", "cases", "--baseline", "old.json")
-    report = json.loads((out / "job-report.json").read_text(encoding="utf-8"))
+    report = jobs.report(out / "job-report.json")
     assert (exit_code, report["status"], report["error_code"]) == (1, "error", code)
     assert not list(out.rglob("*.sarif")) and not list(out.glob("results/*/raw/*.log"))
 

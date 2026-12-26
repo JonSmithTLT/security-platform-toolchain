@@ -193,7 +193,7 @@ Functions in an anonymous namespace are named without it, because GCC 8 does not
 - Each error of a log is a finding. Errors with the same crash key are one finding, and `occurrences` counts their
   reports. `raw_sources` names their logs or inputs, if there are several.
 - `summary` counts findings, not crashes. Ten inputs that show one bug are one finding, and a crash can come with
-  findings for harmless errors. `crash_count` in `fuzz-campaign.json` and `reproduced_count` in `job-report.json` count
+  findings for harmless errors. `crash_count` in `fuzz-campaign.json` and `data.replay.reproduced_count` in `job-report.json` count
   crashes.
 - An error without a key is its own finding in each log. A suggestion is only in the message. Its `id` is made from the
   name of the log or input, the number of the report, the kind, the place and the tool's words. It is no fingerprint.
@@ -214,7 +214,7 @@ Functions in an anonymous namespace are named without it, because GCC 8 does not
 - If the log of a libFuzzer campaign cannot be read, the finding `engine-log-not-read` says so. All other results of the
   job stay.
 - One job lists at most 200 findings, the crashes first. One more finding then counts the rest.
-- A job that ended with status `error` writes no SARIF file. Nor does `triage-log` for a log without a report. An empty
+- A job that ended with an `error` writes no SARIF file. Nor does `triage-log` for a log without a report. An empty
   SARIF file would say that nothing is wrong.
 
 ## Errors that did not stop a campaign
@@ -232,7 +232,7 @@ can then end without a crash while its log is full of errors. `fuzz-campaign.jso
   that the job can write its report before the container is killed. The job then still reads the whole log once for the
   SHA-256 in `manifest.json`. If a log can have many GB, allow more time, such as `podman stop -t 60`.
 - `crash_count`, `stop_reason` and the exit code do not change: a campaign that ran its time is `completed` and exits 0.
-  The message of `job-report.json` gives the number of errors.
+  `data.job.message` in `job-report.json` gives the number of errors.
 - With AFL++ the count is `null`, which means "not known": AFL++ does not keep what the program prints. Replay its
   corpus against a build with UBSan, or fuzz the same code with libFuzzer. The count is also `null` if the log could not
   be read. `limitations` then says why.

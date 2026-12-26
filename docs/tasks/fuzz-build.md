@@ -171,9 +171,9 @@ compiler.
 
 `fuzz-package.json` lists each file with its SHA-256, and the compiler, options and sanitizers. These come from the
 program itself, not from what the build script claims. The options need debug information, which `afl-gcc-fast` always
-adds. Before it runs anything, `qa-native` stops with exit code 1 and one of these codes in `job-report.json`:
+adds. Before it runs anything, `qa-native` stops with exit code 1 and one of these codes in `error` of `job-report.json`:
 
-| `error_code` | Meaning |
+| `code` | Meaning |
 |---|---|
 | `PACKAGE_MISSING`, `PACKAGE_INVALID` | There is no manifest, or it cannot be used |
 | `PACKAGE_CHANGED` | A file is missing, was added or differs from the manifest |

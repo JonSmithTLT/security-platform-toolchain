@@ -1,0 +1,160 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "data of a replay of saved inputs",
+  "type": "object",
+  "required": [
+    "job"
+  ],
+  "properties": {
+    "job": {
+      "type": "object",
+      "additionalProperties": true,
+      "description": "The job itself",
+      "required": [
+        "id",
+        "tool",
+        "stage",
+        "state",
+        "started_at",
+        "seconds",
+        "exit_code",
+        "message"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "The name that the job got with --job-id"
+        },
+        "tool": {
+          "const": "replay-runner"
+        },
+        "stage": {
+          "type": "string",
+          "description": "What the job did, or how far it came"
+        },
+        "state": {
+          "const": "finished"
+        },
+        "started_at": {
+          "type": "string",
+          "description": "UTC"
+        },
+        "seconds": {
+          "type": "number",
+          "minimum": 0
+        },
+        "exit_code": {
+          "type": "integer",
+          "description": "The exit code of the command"
+        },
+        "message": {
+          "type": "string",
+          "description": "How it ended, for a person"
+        }
+      }
+    },
+    "metadata": {
+      "type": "object",
+      "description": "The system, the user and the options of the job",
+      "additionalProperties": {
+        "type": "string"
+      }
+    },
+    "cancelled": {
+      "type": "boolean",
+      "description": "Whether a stop signal ended it"
+    },
+    "package": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "description": "The fuzz package that it used"
+    },
+    "failure_means": {
+      "type": "string",
+      "description": "What the exit code 1 of a replay that did its work means"
+    },
+    "replay": {
+      "type": "object",
+      "additionalProperties": true,
+      "description": "The counts, as in replay-result.json",
+      "required": [
+        "status",
+        "case_count",
+        "reproduced_count",
+        "not_reproduced_count",
+        "timeout_count",
+        "environment_error_count",
+        "baseline",
+        "comparison_counts"
+      ],
+      "properties": {
+        "status": {
+          "enum": [
+            "not_reproduced",
+            "still_repro",
+            "environment_error",
+            "mixed"
+          ]
+        },
+        "case_count": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Inputs that ran"
+        },
+        "reproduced_count": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Inputs that crash the target"
+        },
+        "not_reproduced_count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "timeout_count": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "environment_error_count": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Inputs that did not run to their end"
+        },
+        "baseline": {
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "comparison_counts": {
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "not_run_count": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Inputs that did not run because the job was asked to end"
+        },
+        "fix_check": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "description": "With a baseline: what became of each of its bugs, as in replay-result.json"
+        },
+        "past_first_error": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "description": "With --keep-going: how many inputs showed another error after the first one"
+        }
+      }
+    }
+  }
+}
