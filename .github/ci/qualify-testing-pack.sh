@@ -85,7 +85,9 @@ as_user "bash $pack/spt-pack.sh unpack ~/spt-pack
     git -C ~/spt log --oneline -1"
 
 step "The guided setup finds secrets and lists packages without the vulnerability data"
-as_newcomer "bash $pack/spt-pack.sh init --for scan"
+said=$(as_newcomer "bash $pack/spt-pack.sh init --for scan" 2>&1) || { echo "$said"; exit 1; }
+echo "$said"
+grep -F 'known vulnerabilities do not' <<< "$said"
 
 step "The vulnerability data comes later"
 [[ ! -e /home/tester/spt-pack/vulnerability-data ]]

@@ -452,6 +452,8 @@ def review(chosen, missing, pack, packed, servers, lost, unattended):
     if data:
         rows.append(("Data", f"vulnerability data, {DATA_GB} GB in {UNPACKED} and {GRYPE}"))
         rows.append(("", "Its advisories can quote exploit code, which some antivirus programs report"))
+    elif "scan" in chosen and pack and not (GRYPE / "grype-db-manifest.json").is_file():
+        rows.append(("Not here", "vulnerability data. Secrets and package lists work without it, known vulnerabilities do not"))
     if "search" in chosen:
         if servers["projects"]:
             rows.append(("Servers", f"spt-source and spt-search{', spt-ghidra' if servers['ghidra'] else ''}, always running, "
