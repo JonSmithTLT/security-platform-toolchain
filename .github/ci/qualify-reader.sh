@@ -230,7 +230,10 @@ diff -r "$work/verbose/cores-1/derived" "$work/verbose/cores-4/derived"
     echo '"xor %eax,%eax\n test %eax,%eax\n cmovne %edi,%eax\n"'
     for n in $(seq 4 15); do echo "\"movl \$$n,$((n * 4))(%rdi)\\n\""; done
     echo '"ret\n.size shifted,.-shifted\n"); void marked(int *); void shifted(int *);'
-    echo 'int main(int c, char **v) { int a[16] = {c}; marked(a); shifted(a); return hidden(c) + broken(c) + a[c & 15]; }'
+    # A name as GCC makes them. The C has split_part_0 for it, so main's call of it is not missing.
+    echo '__attribute__((noinline)) int split(int) __asm__("split.part.0"); int split(int x) { g[3] += x; return g[4]; }'
+    echo 'int main(int c, char **v) {'
+    echo '    int a[16] = {c}; marked(a); shifted(a); return hidden(c) + broken(c) + split(c) + a[c & 15]; }'
 } > "$work/blank.c"
 cc -O1 -o "$work/input/blank" "$work/blank.c"
 if ! "${verbose_run[@]}" "$image" export-verbose /sample/blank --output /artifacts/blank > "$work/blank.json" 2> "$work/blank.err"; then
