@@ -919,6 +919,6 @@ def test_a_commit_that_does_not_do_the_same_in_every_run_is_not_named(lab):
     key = None
 """, 1))
     lab.commit("Seems to fix it", "v2", late_c="int late;\n", parser_c=SOURCE.replace(HEADER, "return 0;"))
-    bug = lab.run(code=3)["data"]["bugs"][0]
-    assert (bug["verdict"], bug["commit"], bug["newest"], bug["checks"]) == ("not_found", None, "same", [])
+    bug = lab.run()["data"]["bugs"][0]
+    assert (bug["verdict"], bug["commit"], bug["newest"], bug["checks"]) == ("still_there", None, "same", [])
     assert "do not crash" not in lab.screen and "gone from" not in lab.screen

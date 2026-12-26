@@ -290,7 +290,7 @@ class Lab:
         self.baseline = self.bad = None
         self.control_crashes = False
         self.tried, self.packages = set(), []
-        self.seconds, self.built = [], 0
+        self.seconds, self.built, self.replays = [], 0, 0
 
     @property
     def key(self):
@@ -493,6 +493,7 @@ class Lab:
             ready.touch()
         while len(result["turns"]) < times:
             tell("replay")
+            self.replays += 1
             turn, result["problem"] = self._replay(package, folder, len(result["turns"]) + 1)
             result["turns"].append(turn)
             _write(kept, result)
@@ -614,7 +615,7 @@ class Hunt:
         self.asked, self.every = list(dict.fromkeys(versions)), every
         self.hint = hint
         self.tell, self.say, self.step = tell or (lambda *_: Quiet()), say, ""
-        self.names, self.shown = {}, set()
+        self.names, self.shown, self.said = {}, set(), set()
         self.versions, self.bugs, self.unsteady, self.gaps = {}, [], [], []
 
     def _later(self, tags):
@@ -710,7 +711,9 @@ class Hunt:
         if self.only_versions:
             bug["verdict"] = "gone" if states[end] == GONE else "changed"
             return
-        self.say(bug)
+        if bug["id"] not in self.said:
+            self.said.add(bug["id"])
+            self.say(bug)
         # Where this crash was seen last before that. A version in between can crash in another way, and that alone does not
         # say whether this mistake is still there: another one that comes first hides it.
         seen = [commit for commit, result in self.versions.items() if state_of(result, bug["inputs"]) == SAME and self.repository.contains(end, commit)]
@@ -734,6 +737,9 @@ class Hunt:
             bug.update(verdict="between", count=len(self.repository.between(low, high)))
             return
         bug["commit"] = high
+        fork = self.repository.run("merge-base", self.bad, end, missing=None)
+        arrived = next((one for one in self.repository.way(fork, end) if self.repository.contains(one, high)), high) if fork else high
+        bug["merge"] = arrived if arrived != high else None
         self._check(bug, low, high, end, bug["then"])
 
     def _narrow(self, bug, low, high):
@@ -784,7 +790,6 @@ class Hunt:
             if self.repository.parents(high)[:1] != [low]:
                 low, high = start, merge
                 break
-            bug["merge"] = merge
         return low, high
 
     def _check(self, bug, before, commit, end, then):
@@ -800,7 +805,7 @@ class Hunt:
         if not self._holds(bug, before, commit, then):
             return
         add("switch", steady, f"The version just before it has this crash. This one {'does not crash' if then == GONE else 'crashes in another way'}, in {TIMES} runs of {TIMES}" if steady else
-            "Built again from nothing, the two versions did not give the same answer every time")
+            f"In {TIMES} runs, this one did not do the same every time")
         moved = False
         if then == GONE:
             state = state_of(self.look(self.bad, change=("cherry-pick", commit)), bug["inputs"])
@@ -832,7 +837,7 @@ class Hunt:
             if state_of(self.versions[commit], bug["inputs"]) != wanted:
                 problem = self.versions[commit]["problem"]
                 why = f"{self.name(commit)} could not be built and run again: {problem}" if problem else f"the inputs do not do the same in every run at {self.name(commit)}"
-                bug.update(verdict="not_found", reason=why, commit=None, merge=None, changes=[], checks=[], releases=[], alike=[])
+                bug.update(verdict="not_found", reason=why, commit=None, merge=None, changes=[], checks=[])
                 return False
         return True
 
@@ -943,24 +948,30 @@ class Hunt:
     def run(self):
         self.begin()
         self.table()
-        for bug in self.bugs:
-            self.find(bug)
-            if bug["commit"]:
-                if self.releases:
-                    self.spread(bug)
-                bug["alike"] = self.alike(bug)
-        # The runs for one bug have the inputs of all, so what was said about an earlier one can have changed.
-        for bug in self.bugs:
-            if bug["verdict"] in ("fixed", "stopped", "changed", "between") and not self.only_versions:
-                self._holds(bug, bug["after"], bug["until"], bug["then"])
-            bug["newest"] = state_of(self.versions[self.newest], bug["inputs"])
-            bug["affected"], bug["not_known"], bug["with_fix"], bug["other_crash"] = self.affected(bug)
+        fresh, before = [dict(bug) for bug in self.bugs], None
+        # The runs for one bug replay the inputs of all, so they can change what was said about another. So go on until a
+        # round adds nothing. A second round is quick, because it knows all versions of the first.
+        def known():
+            return self.lab.replays, len(self.versions)
+
+        while before != known():
+            before = known()
+            for number, bug in enumerate(self.bugs):
+                bug.clear()
+                bug.update(fresh[number], checks=[], changes=[], releases=[])
+                self.find(bug)
+                if bug["commit"]:
+                    if self.releases:
+                        self.spread(bug)
+                    bug["alike"] = self.alike(bug)
+                bug["newest"] = state_of(self.versions[self.newest], bug["inputs"])
+                bug["affected"], bug["not_known"], bug["with_fix"], bug["other_crash"] = self.affected(bug)
 
 
 # What came of it
 
 def ranges(tags, order):
-    """The releases as ranges of neighbors: "n4.4 to n4.4.8, n5.0 to n5.0.3"."""
+    """The releases as ranges of neighbors: "v1.0 to v1.3, v2.0 to v2.1"."""
     found, places = [], sorted(order.index(tag) for tag in tags)
     for place in places:
         if found and place == found[-1][1] + 1:
