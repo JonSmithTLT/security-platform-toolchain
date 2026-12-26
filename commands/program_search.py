@@ -58,6 +58,8 @@ def lacks(known, collections):
         gaps.append(answer.gap("INDEXER_STUCK", "The process that fills the index does nothing, so new files are not found. server_status says more."))
     elif known.get("old"):
         gaps.append(answer.gap("LAST_LOOK_OLD", f"Nobody looked for new files for over {OLD_SECONDS} seconds. The server can be busy or stopped."))
+    if known.get("look_failed"):
+        gaps.append(answer.gap("LOOK_FAILED", "The last look at the projects and documents failed, so new files there can be missing."))
     if known.get("indexing") is False:
         gaps.append(answer.gap("INDEXER_DOWN", "The process that fills the index is not running, so new files are not found. It is started again by itself."))
     if known.get("no_jobs"):
@@ -72,9 +74,9 @@ def lacks(known, collections):
     add("EXPORT_REFUSED", "These exports were not used, because the index has more of the program or they have nothing to search. "
                           "collection_status and program_search status say why.", known.get("refused"))
     add("EXPORT_UNFINISHED", "These exports are not finished, or not copied in full.", known.get("unfinished"), listed=True)
-    add("EXPORT_UNREADABLE", "These exports cannot be read.", known.get("unreadable"), listed=True)
+    add("EXPORT_UNREADABLE", "These exports cannot be read, or lie in the folder for exports itself (.) and not in one of their own.", known.get("unreadable"), listed=True)
     add("EXPORT_TOO_DEEP", "These exports lie too deep in the folders to be found. Import them by name.",
-        [name for name in known.get("too_deep", ()) if name not in known.get("imported", ())], listed=True)
+        [name for name, number in known.get("too_deep", {}).items() if number not in known.get("imported", ())], listed=True)
     if known.get("no_projects"):
         gaps.append(answer.gap("PROJECTS_UNAVAILABLE", "The projects folder cannot be read or holds too many checkouts."))
     add("REPOSITORY_NOT_READABLE", "These folders cannot be read as repositories. collection_status says why.", known.get("skipped"))
@@ -94,7 +96,7 @@ def is_known(index, collection=None, types=None):
         return {}
     looked = search_jobs.looked(index)
     known = {"looked": looked is not None, "old": looked is not None and time.time() - looked > OLD_SECONDS,
-             "missing_folders": search_jobs.missing(index)}
+             "missing_folders": search_jobs.missing(index), "look_failed": search_jobs.look_failed(index)}
     try:
         return known | search_jobs.pending(index, collection, types)
     except search_index.Problem:
@@ -104,51 +106,64 @@ def is_known(index, collection=None, types=None):
 def in_folders(result):
     """What status() found in the folders themselves, for lacks()."""
     skipped = result.get("not_readable_repositories", ())
-    return {"unfinished": result["unfinished"], "unreadable": result["unreadable"], "too_deep": result["too_deep"],
-            "no_projects": skipped is None, "skipped": [row["folder"] for row in skipped or ()], "cut": result.get("cut", False)}
+    return {"unfinished": result["unfinished"], "unreadable": result["unreadable"], "too_deep": result["deep"],
+            "no_projects": skipped is None, "skipped": [row["folder"] for row in skipped or ()], "cut": result["cut"]}
 
 
-def _about(known, types):
-    """What of this is about collections of these types."""
-    drop = set() if "program" in types else {"unfinished", "unreadable", "too_deep", "cut"}
-    drop |= set() if "repository" in types else {"no_projects", "skipped"}
-    kept = {key: value for key, value in known.items() if key not in drop}
+def _about(known, types, collection=None, exact=False):
+    """What of this is about collections of these types, and about the one that was asked for by its name or a part of it.
+
+    An export is known only by its folder until it is read, so with a full name no export in the folders counts."""
+    kept = dict(known)
+    if "program" not in types:
+        kept |= {"unfinished": [], "unreadable": [], "too_deep": {}, "cut": False}
+    if "repository" not in types:
+        kept |= {"no_projects": False, "skipped": []}
+        if "documents" not in types:
+            kept["look_failed"] = False
+    if collection is not None:
+        for key in ("unfinished", "unreadable", "skipped"):
+            kept[key] = [name for name in kept.get(key, ()) if (name == collection if exact else collection.lower() in name.lower())]
+        kept["too_deep"] = {} if exact else {
+            name: number for name, number in kept.get("too_deep", {}).items() if collection.lower() in name.lower()}
+        if exact and "repository" not in types:
+            kept |= {"folders_unknown": False, "cut": False}
     return kept | {"missing_folders": [name for name in known.get("missing_folders", ()) if name in {FROM[type_] for type_ in types}]}
 
 
 def _asked_for(index, collection, kind):
-    """The collections that a search looks at, and the types that they can have."""
-    rows = search_index.collections(index)
+    """The collections that a search looks at, the types that they can have, and whether one has exactly this name."""
+    rows, exact = search_index.collections(index), False
     if collection is not None:
         named = [row for row in rows if row["collection"] == collection]
-        rows = named or [row for row in rows if collection.lower() in row["collection"].lower()]
+        rows, exact = named or [row for row in rows if collection.lower() in row["collection"].lower()], bool(named)
     # A document can also lie in a repository, and a piece of source in the folder with documents.
     types = set(FROM) if kind is None else {"program"} if kind in ("program", *search_index.GROUPS["program"]) else {"repository", "documents"}
     rows = [row for row in rows if row["type"] in types]
-    if collection is not None and rows:
-        types = {row["type"] for row in rows}
-    return rows, types
+    # With a part of a name, a collection of another type can be the one that is meant.
+    return rows, {row["type"] for row in rows} if exact and rows else types, exact
 
 
 def search(index, asked, *, brief=False, folders=None, **more):
     """The answer to a search. `asked` has its arguments, `folders` what in_folders() found, and `more` what else is known."""
     collection = asked.get("collection")
     # Before the search: what is imported while it runs can be missing from it.
-    rows, types = _asked_for(index, collection, asked.get("kind"))
+    rows, types, exact = _asked_for(index, collection, asked.get("kind"))
     known = is_known(index, collection, types)
-    if known and collection is None:
-        # Without a server, nobody looked.
-        known |= {"folders_unknown": True} if folders is None else folders
-    known = _about(known | more, types)
+    if folders is not None:
+        known |= folders
+    elif known:   # Without a server, nobody looked.
+        known["folders_unknown"] = True
+    known = _about(known | more, types, collection, exact)
     try:
         gaps = lacks(known, rows)
         result = search_index.search(index, **asked)
     except search_index.Problem as exc:
         waits = known.get("waiting") or known.get("looked") is False
-        if exc.code == "COLLECTION_UNKNOWN" and (waits or known.get("broken") or known.get("refused")):
+        if exc.code == "COLLECTION_UNKNOWN" and (gaps := lacks(known, ())):
             return answer.failed(SEARCH, exc.code, "No indexed collection matches, but " + (
-                "something still waits for the index. Ask again in a while." if waits else "an import of one that matches failed: see gaps."),
-                                 retry=answer.SAME if waits else answer.NO, gaps=lacks(known, ()))
+                "something still waits for the index. Ask again in a while." if waits else "not everything could be looked at: see gaps."),
+                                 retry=answer.SAME if waits else answer.NO, gaps=gaps)
         raise
     if brief:
         result = search_index.brief_hits(result)
@@ -179,6 +194,8 @@ def opened(result, asked):
         gaps.append(answer.gap(code, "The C of this function is missing or can't be relied on in full. trust says why and what to do."))
     elif doubt and CUT & set(doubt["reasons"]):
         gaps.append(answer.gap("RECORD_CUT", "The instructions, calls and strings of this record can stop before the function does. trust says why."))
+    if (state := result.pop("unfinished", None)) and not gaps:
+        gaps.append(answer.gap("RECORD_NOT_EXPORTED", f"Ghidra did not finish this record ({state}), so most of it is missing."))
     if text := result.pop("not_judged", None):
         gaps.append(answer.gap("NOT_JUDGED", text))
     if (text := result.pop("not_checked", None)):
@@ -189,20 +206,19 @@ def opened(result, asked):
     return answer.found(EVIDENCE, result, gaps=gaps, following=None if offset is None else {**asked, "offset": offset})
 
 
-def listed(index, result, **more):
-    """The answer to what is indexed, from status(). The gaps are what the index lacks."""
-    known = is_known(index)
-    if known and not more:   # The command does not know which folders the server has.
-        known["folders_unknown"] = True
-    gaps = lacks(known | in_folders(result) | more, result["collections"])
-    result = {key: value for key, value in result.items() if key != "cut"}
+def listed(result, known):
+    """The answer to what is indexed, from status(). The gaps are what the index lacks.
+
+    `known` comes from is_known() before status(), or else an import that ends in between is nowhere."""
+    gaps = lacks(known | in_folders(result), result["collections"])
+    result = {key: value for key, value in result.items() if key not in ("cut", "deep")}
     if "not_readable_repositories" in result:
         result = dict(result, not_readable_repositories=result["not_readable_repositories"] or [])
     return answer.found(COLLECTIONS, result, gaps=gaps, anything=bool(result["collections"]))
 
 
-def told(job):
-    """The answer about one import."""
+def told(job, index):
+    """The answer about one import. Its gaps are what the collection lacks now."""
     job = dict(job)
     problem, done, total = job.pop("error"), job.pop("done"), job.pop("total")
     if job["state"] in ("queued", "running"):
@@ -210,7 +226,8 @@ def told(job):
         return answer.running(JOB, job, "Waiting for its turn" if waits else "Indexing", None if waits else done, total)
     if problem:
         return failed(JOB, problem["code"], problem["message"], data=job)
-    return answer.found(JOB, job)
+    gaps = lacks({}, [row for row in search_index.collections(index) if row["collection"] == job["collection"]])
+    return answer.found(JOB, job, gaps=gaps)
 
 
 def changed(index, rows, skipped=(), folders=()):
@@ -224,11 +241,12 @@ def changed(index, rows, skipped=(), folders=()):
 
 def folders(root=None, projects=None):
     """What lies in the folders and cannot be indexed."""
-    result, cut = {"unfinished": [], "unreadable": [], "too_deep": []}, []
+    result, cut, deep = {"unfinished": [], "unreadable": []}, [], {}
     if root is not None:
         result["unfinished"], result["unreadable"] = search_jobs.problems(root, cut)
-        result["too_deep"] = search_jobs.too_deep(root, cut)
-    result["cut"] = bool(cut)
+        deep = search_jobs.too_deep(root, cut)
+    # The last two are for lacks(), and not in an answer.
+    result |= {"too_deep": list(deep), "deep": deep, "cut": bool(cut)}
     if projects is not None:
         reply = source_http.list_repositories(projects)
         # None: the folder itself cannot be read.
@@ -270,7 +288,9 @@ def run(args):
         search_index.require(index.is_file(), "INDEX_UNAVAILABLE")
         return changed(index, [search_index.remove(index, args.collection)])
     if args.command == "status":
-        return listed(index, status(index))
+        known = is_known(index)
+        # The command does not know which folders the server has.
+        return listed(status(index), known | ({"folders_unknown": True} if known else {}))
     if args.command == "search":
         asked = {key: getattr(args, key) for key in ("query", "collection", "kind", "field", "limit", "cursor") if getattr(args, key) is not None}
         return search(index, asked)

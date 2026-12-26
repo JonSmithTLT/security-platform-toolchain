@@ -110,8 +110,8 @@ class Service:
             STATUS: (self._status, INPUTS[STATUS]),
             SEARCH: (self._search, INPUTS[SEARCH]),
             EVIDENCE: (self._evidence, INPUTS[EVIDENCE]),
-            "import": (lambda export: program_search.told(search_jobs.submit(index, exports, export)), IMPORT_INPUT),
-            "job": (lambda job: program_search.told(search_jobs.job(index, job)), JOB_INPUT),
+            "import": (lambda export: program_search.told(search_jobs.submit(index, exports, export), index), IMPORT_INPUT),
+            "job": (lambda job: program_search.told(search_jobs.job(index, job), index), JOB_INPUT),
         }
         self._validators = {name: Draft7Validator(schema) for name, (_, schema) in self._calls.items()}
 
@@ -130,15 +130,18 @@ class Service:
         gone = self._look.result if isinstance(self._look.result, list) else []
         silent = self._look.waits(FOLDERS_WAIT)
         lost = search_jobs.missing(self._index)
-        return {"indexing": self._indexing(), "frozen": self._indexing() and self._frozen(), "looked": search_jobs.looked(self._index) is not None,
+        # The list of imports is made again by itself, but it says nothing until then.
+        lost_jobs = {} if Path(self._index).with_name("jobs.sqlite").exists() else {"no_jobs": True}
+        return {**lost_jobs, "indexing": self._indexing(), "frozen": self._indexing() and self._frozen(), "looked": search_jobs.looked(self._index) is not None,
                 "silent": silent, "missing_folders": lost + [name for name in gone if name not in lost and not silent]}
 
     def _status(self):
+        known = program_search.is_known(self._index) | self._problems()
         result = program_search.status(self._index, self._exports, self._projects)
         # Finished work is what collections already says.
         result["jobs"] = [job for job in result["jobs"] if job["state"] in ("queued", "running", "failed")
                           or job["error"] and job["error"]["code"] in search_jobs.REFUSED]
-        return program_search.listed(self._index, dict(result, indexing=self._indexing()), **self._problems())
+        return program_search.listed(dict(result, indexing=self._indexing()), known)
 
     def _in_folders(self):
         """What is in the folders and cannot be indexed."""
@@ -158,11 +161,12 @@ class Service:
 
         def ask():
             problem, more = None, {}
-            try:
-                more = search_jobs.overview(self._index)
-                more["collections"] = len(search_index.collections(self._index))
-            except Problem as exc:
-                problem = {"code": exc.code, "message": message(exc.code)}
+            for read in (search_jobs.overview, lambda index: {"collections": len(search_index.collections(index))}):
+                try:
+                    more |= read(self._index)
+                except Problem as exc:
+                    # Some of the details are missing then.
+                    problem = more["details_problem"] = {"code": exc.code, "message": message(exc.code)}
             looked = search_jobs.looked(self._index)
             more["checked_seconds_ago"] = None if looked is None else max(0, int(time.time() - looked))
             folder = Path(self._index).parent
@@ -178,6 +182,10 @@ class Service:
                 problem = {"code": "FOLDER_MISSING", "message": (
                     f"Missing, empty or not readable: the folder for {' and for '.join(lost)}. The index keeps what it had from "
                     "there, which can be old. Bring the folder back, then run docker compose restart search in the settings folder.")}
+            if problem is None and search_jobs.look_failed(self._index):
+                problem = {"code": "LOOK_FAILED", "message": (
+                    "The last look at the projects and documents failed, so new files there are not found. The log has the reason. The "
+                    "server tries again every few seconds.")}
             if problem is None and silent:
                 problem = {"code": "FOLDER_SILENT", "message": (
                     "One of the folders for projects, documents and exports does not answer. If it is on another machine or an "
@@ -208,7 +216,7 @@ class Service:
                 arguments["brief"] = True
             if name in (SEARCH, STATUS):
                 # An answer does not wait for a slow drive. It says that this is not known then.
-                looks = [self._look, self._folders] if name == SEARCH and "collection" not in arguments else [self._look]
+                looks = [self._look, self._folders] if name == SEARCH else [self._look]
                 await asyncio.gather(*(look.ask(FOLDERS_WAIT, keep=FOLDERS_KEEP) for look in looks))
             return await self.queue.run(lambda: function(**arguments))
         except Problem as exc:

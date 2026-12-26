@@ -25,6 +25,8 @@ MAX_FOLDERS = 10_000
 # How many folders below MAX_DEPTH it looks into, only to name the exports that lie too deep.
 DEEP_FOLDERS = 2_000
 MAX_JOBS = 200
+# In the file about missing folders, this says that nobody knows what is new in the projects and documents.
+LOOK_FAILED = "look failed"
 PAUSE = 15
 # A failure can have a cause that goes away, such as a full disk. An export that takes the process down must not
 # keep the others waiting.
@@ -93,8 +95,22 @@ def _shown(row):
     return job
 
 
+def _is_export(folder, names, files):
+    """Whether a folder has an export, finished or not. Other programs also call a file manifest.json."""
+    if "checkpoint.json" in files or "manifest.json" in files and "records" in names:
+        return True
+    if "manifest.json" not in files:
+        return False
+    try:
+        with open(Path(folder) / "manifest.json", "rb") as file:
+            return b'"spt.ghidra-verbose/' in file.read(65536)
+    except OSError:
+        return True   # Nobody can say that it is something else.
+
+
 def too_deep(root, cut=None):
-    """The exports that are never indexed, because they lie more than MAX_DEPTH folders below root.
+    """The exports that are not indexed by themselves, because they lie more than MAX_DEPTH folders below root, each with
+    the number that a job for it has, or None.
 
     `cut` is a list that gets an entry if there were too many folders to look at them all."""
     cut = [] if cut is None else cut
@@ -105,31 +121,36 @@ def too_deep(root, cut=None):
         if all_ > MAX_FOLDERS + DEEP_FOLDERS:
             cut.append(folder)
             break
-        if "manifest.json" in files and "records" in names or "checkpoint.json" in files:
+        if depth and _is_export(folder, names, files):
             if depth > MAX_DEPTH:
                 found.append(folder)
-            names.clear()
-        elif "manifest.json" in files and depth <= MAX_DEPTH:
             names.clear()
         elif seen > DEEP_FOLDERS or len(found) >= 100:
             cut += names[:1]
             names.clear()
         names.sort()
-    return [os.path.relpath(folder, root).encode("utf-8", "replace").decode() for folder in found]
+    result = {}
+    for folder in found:
+        number = None
+        with contextlib.suppress(Exception):   # Whatever is wrong with it, it is not in the index.
+            number = _describe(folder)[1]
+        result[os.path.relpath(folder, root).encode("utf-8", "replace").decode()] = number
+    return result
 
 
 def exports(root, cut=None):
     """Return the folders below root with a finished export, with one that is not finished, and those it cannot read.
 
-    `cut` is a list that gets an entry if there were too many folders to look at them all."""
+    An export in root itself has no name to index it by. `cut` is a list that gets an entry if there were too many folders
+    to look at them all."""
     finished, waiting, closed, seen = [], [], [], 0
     for folder, names, files in os.walk(root, onerror=lambda exc: closed.append(exc.filename)):
         seen += 1
-        if "manifest.json" in files and "records" in names:
-            finished.append(folder)
-        elif "checkpoint.json" in files:
-            waiting.append(folder)
-        if "manifest.json" in files or "checkpoint.json" in files or len(Path(folder).relative_to(root).parts) >= MAX_DEPTH:
+        depth = len(Path(folder).relative_to(root).parts)
+        found = _is_export(folder, names, files)
+        if found:
+            (closed if not depth else finished if "manifest.json" in files and "records" in names else waiting).append(folder)
+        if found and depth or depth >= MAX_DEPTH:
             names.clear()
         elif seen > MAX_FOLDERS:
             if cut is not None:
@@ -238,16 +259,17 @@ def jobs(index):
 
 def pending(index, collection=None, types=None):
     """The exports, repositories and folders that a search does not cover: those that wait for the index, those that could not
-    be read, and those of which the index kept something older. `imported` has the exports that went in.
+    be read, and those of which the index kept something older. `imported` has the numbers of the exports that went in.
 
     `collection` is a name or a part of one, and `types` are those of the collections in question. Others are left out."""
     rows = search_index.collections(index) if Path(index).exists() else []
+    # A search looks only at the collection with exactly this name, if there is one.
+    exact = any(row["collection"] == collection for row in rows)
     held = {row["collection"]: row["revision"] or 0 for row in rows if row["type"] == "program"}
     found = {"waiting": [], "broken": [], "refused": [], "imported": []}
     with _opened(index) as db:
-        rows = db.execute("SELECT source, type, collection, revision, state, error FROM job ORDER BY updated DESC, id").fetchall()
-    exact = collection is not None and any(name == collection for _, _, name, *_ in rows)
-    for source, type_, name, revision, state, code in rows:
+        rows = db.execute("SELECT id, source, type, collection, revision, state, error FROM job ORDER BY updated DESC, id").fetchall()
+    for number, source, type_, name, revision, state, code in rows:
         if types is not None and type_ not in types:
             continue
         if collection is not None and name is not None and (name != collection if exact else collection.lower() not in name.lower()):
@@ -257,7 +279,7 @@ def pending(index, collection=None, types=None):
         elif state == "failed":
             found["broken"].append(source)
         elif state == "done" and type_ == "program":
-            found["imported"].append(source)
+            found["imported"].append(number)
         # The index lacks nothing if it has more of the same revision.
         elif code == "EXPORT_NOTHING" or code in REFUSED and (revision or 0) > held.get(name, -1):
             found["refused"].append(source)
@@ -297,6 +319,14 @@ def missing(index):
     return [name for name in ("projects", "documents", "exports") if name in found]
 
 
+def look_failed(index):
+    """Whether the indexing process could not look at the projects and the documents the last time."""
+    try:
+        return LOOK_FAILED in json.loads(Path(index).with_name("missing").read_text(encoding="ascii") or "[]")
+    except (OSError, ValueError):
+        return False
+
+
 def overview(index):
     """How many jobs are in each state, the one that runs, and when something was last added to the index."""
     with _opened(index) as db:
@@ -326,15 +356,16 @@ def look(index, projects=None, documents=None):
         _offer(index, source)
     kept = {type_: {source.name for source in sources if source.type == type_} for type_ in ("repository", "documents")}
     kept["repository"] |= {row["folder"] for row in skipped or ()}
-    # An empty projects folder is more likely a drive that is missing.
+    # An empty folder is more likely a drive that is missing.
     known = {"repository": projects is not None and skipped is not None and kept["repository"],
-             "documents": documents is not None and Path(documents).is_dir()}
+             "documents": documents is not None and Path(documents).is_dir() and kept["documents"]}
     collections = search_index.collections(index)
     lost = []
     if projects is not None and (skipped is None or not kept["repository"] and any(
             row["type"] == "repository" for row in collections)):
         lost.append("projects")
-    if documents is not None and not known["documents"]:
+    if documents is not None and (not Path(documents).is_dir() or not known["documents"] and any(
+            row["type"] == "documents" for row in collections)):
         lost.append("documents")
     for row in collections:
         if known.get(row["type"]) and row["collection"] not in kept[row["type"]]:
@@ -369,6 +400,8 @@ def settle(index):
         before = jobs_.execute("SELECT identity, generation FROM belongs").fetchone()
         if before == (identity, generation):
             return
+        # The list says nothing until the next look.
+        Path(index).with_name("looked").unlink(missing_ok=True)
         with search_index.transaction(jobs_):
             if not before or before[0] != identity or before[1] > generation:
                 jobs_.execute("DELETE FROM job")
@@ -455,8 +488,11 @@ def watch(index, root, pause=PAUSE, projects=None, documents=None, parent=None):
         try:
             settle(index)
             lost = []
-            with contextlib.suppress(Problem):   # The exports go on when the documents cannot be read.
+            try:
                 lost += look(index, projects, documents)
+            except Problem as exc:   # The exports go on when the documents cannot be read.
+                server_state.log("error", f"A look at the projects and documents failed: {exc.code}", "failure")
+                lost.append(LOOK_FAILED)
             if not os.access(root, os.R_OK | os.X_OK):
                 lost.append("exports")
             Path(index).with_name("missing").write_text(json.dumps(lost), encoding="ascii")

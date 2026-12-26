@@ -468,7 +468,7 @@ class State:
         """Everything about this server that a person or a site needs to see how it is."""
         more = dict(await self._detailed())
         state, problem = more.pop("state"), more.pop("problem")
-        unsure = problem if (problem or {}).get("code") in UNSURE else None
+        unsure = more.pop("details_problem", None) or (problem if (problem or {}).get("code") in UNSURE else None)
         if "seconds_old" in more:
             unsure = {"code": "DETAILS_OLD", "message": f"The server is busy, so its details are {more['seconds_old']} seconds old."}
         if not self.healthy():

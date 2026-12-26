@@ -3,6 +3,7 @@
 import asyncio
 import json
 import os
+import shutil
 import signal
 import socket
 import subprocess
@@ -16,6 +17,7 @@ import pytest
 from jsonschema import Draft7Validator
 
 from commands import answer, program_search, search_http, search_index, search_jobs, server_state
+from containers import source_sample
 from containers.export_sample import export, function
 from tests import answers
 from tests.test_search_index import damage
@@ -232,6 +234,146 @@ def test_an_export_that_was_imported_by_name_does_not_lie_too_deep(service, tmp_
     assert "EXPORT_TOO_DEEP" not in gaps(call(service, "collection_status", {}))
 
 
+def whole(monkeypatch):
+    """The samples are not whole exports. Let the check find nothing, so that nothing hides behind that."""
+    monkeypatch.setattr(search_index.export_check, "for_search", lambda folder: ({"verdict": "nothing_found", "headline": "", "findings": []}, {}, []))
+
+
+@pytest.fixture
+def clean(tmp_path, monkeypatch):
+    """A service, a function that indexes what is in its folders, and one that returns the status and codes of a search."""
+    whole(monkeypatch)
+    monkeypatch.setattr(search_http, "FOLDERS_KEEP", 0)
+    index, exports, projects, documents = (tmp_path / name for name in ("index.sqlite", "exports", "projects", "documents"))
+    for folder in (exports, projects, documents):
+        folder.mkdir()
+    service = search_http.Service(index, exports, projects=projects, documents=documents)
+
+    def update(work=True):
+        search_jobs.settle(index)
+        lost = search_jobs.look(index, projects, documents)
+        (tmp_path / "missing").write_text(json.dumps(lost))
+        search_jobs.scan(index, exports)
+        if work:
+            search_jobs.work(index, exports, projects, documents)
+        (tmp_path / "looked").touch()
+
+    def ask(query="nothing", **more):
+        reply = call(service, "search", {"query": query, **more})
+        return reply["status"], *sorted(gaps(reply))
+    return service, update, ask
+
+
+def test_a_part_of_a_name_can_mean_something_that_is_not_indexed(clean, tmp_path):
+    _, update, ask = clean
+    export(tmp_path / "exports/fw")
+    update()
+    assert ask() == ask(collection="station") == ("empty",)
+    source_sample.history(tmp_path / "projects")
+    (tmp_path / "projects/original").rename(tmp_path / "projects/station")
+    update(work=False)
+    assert ask(collection="station") == ("unknown", "NOT_INDEXED_YET")
+    # The full name leaves no doubt.
+    assert ask(collection=PROGRAM) == ("empty",)
+    update()
+    # The sample repository has files that are not read.
+    assert ask(collection="station") == ("unknown", "COLLECTION_IN_DOUBT")
+    (tmp_path / "projects/other").mkdir()
+    (tmp_path / "projects/other/.git").write_text("damaged")
+    update()
+    assert ask(collection="station") == ("unknown", "COLLECTION_IN_DOUBT") and ask(collection="othe") == ("error", "REPOSITORY_NOT_READABLE")
+    assert ask() == ("unknown", "COLLECTION_IN_DOUBT", "REPOSITORY_NOT_READABLE") and ask(kind="function") == ("empty",)
+
+
+def test_an_import_that_ends_during_a_status_is_somewhere(clean, tmp_path, monkeypatch):
+    service, update, _ = clean
+    export(tmp_path / "exports/fw")
+    update(work=False)
+    folders = program_search.folders
+    monkeypatch.setattr(program_search, "folders", lambda *args: (update(), folders(*args))[1])
+    reply = call(service, "collection_status", {})
+    assert (reply["status"], *gaps(reply)) == ("unknown", "NOT_INDEXED_YET") and reply["data"]["collections"] == []
+
+
+def test_a_manifest_of_another_program_hides_no_export(clean, tmp_path):
+    service, update, ask = clean
+    export(tmp_path / "exports/web/fw")
+    (tmp_path / "exports/web/manifest.json").write_text('{"name": "site"}')
+    update()
+    assert ask("sensor") == ("ok",)
+    # An export without a folder of its own has no name, and others still count.
+    export(tmp_path / "exports")
+    export(tmp_path / "exports/second", sha="b" * 64)
+    export(tmp_path / "exports/third", sha="c" * 64)
+    (tmp_path / "exports/third/records").rename(tmp_path / "records")
+    update()
+    reply = call(service, "collection_status", {})
+    assert len(reply["data"]["collections"]) == 2
+    assert gaps(reply) == {"EXPORT_UNREADABLE": (1, ["."]), "EXPORT_UNFINISHED": (1, ["third"])}
+    assert ask() == ("unknown", "EXPORT_UNFINISHED", "EXPORT_UNREADABLE")
+
+
+def test_a_new_export_that_lies_too_deep_is_named_again(clean, tmp_path):
+    service, update, ask = clean
+    update()
+    deep = export(tmp_path / "exports/a/b/c/d/deep")
+    call(service, "import", {"export": "a/b/c/d/deep"})
+    update()
+    assert ask() == ("empty",)
+    shutil.rmtree(deep)
+    export(deep, [function("brand_new", "00100000", "void brand_new(void)\n{\n}")], created="2027-01-01T00:00:00Z")
+    update()
+    assert ask("brand_new") == ("unknown", "EXPORT_TOO_DEEP")
+
+
+def test_a_record_that_ghidra_did_not_finish_is_a_gap(clean, tmp_path):
+    service, update, _ = clean
+    export(tmp_path / "exports/fw", [{"format": search_index.FORMAT, "kind": "data_type", "id": "data_type:/late", "name": "late_type",
+                                      "status": "timed_out"}])
+    update()
+    hit, = call(service, "search", {"query": "late_type"})["data"]["hits"]
+    for field in ({}, {"field": "name"}):
+        reply = call(service, "get_evidence", {"evidence": hit["evidence"], **field})
+        assert (reply["status"], *gaps(reply)) == ("partial", "RECORD_NOT_EXPORTED")
+
+
+def test_a_lost_list_of_imports_and_a_failed_look_are_said(clean, tmp_path):
+    service, update, ask = clean
+    (tmp_path / "exports/half/records").mkdir(parents=True)
+    (tmp_path / "exports/half/checkpoint.json").write_text("{}")
+    export(tmp_path / "exports/fw")
+    (tmp_path / "documents/a.md").write_text("# Notes\n")
+    update()
+    assert ask() == ("unknown", "EXPORT_UNFINISHED")
+    (tmp_path / "jobs.sqlite").write_bytes(b"no database" * 1000)
+    details = asyncio.run(service.details())
+    assert details["collections"] == 2 and details["problem"]["code"] == details["details_problem"]["code"] == "JOBS_UNAVAILABLE"
+    (tmp_path / "jobs.sqlite").unlink()
+    assert ask() == ("unknown", "EXPORT_UNFINISHED", "JOBS_UNAVAILABLE")
+    # A new list says nothing until the folders were looked at.
+    search_jobs.settle(tmp_path / "index.sqlite")
+    assert ask() == ("unknown", "EXPORT_UNFINISHED", "FIRST_LOOK_RUNNING")
+    update()
+    (tmp_path / "missing").write_text(json.dumps([search_jobs.LOOK_FAILED]))
+    assert ask(kind="document") == ("unknown", "LOOK_FAILED") and ask(collection=PROGRAM) == ("empty",)
+    assert asyncio.run(service.details())["problem"]["code"] == "LOOK_FAILED"
+    # A drive that is not there leaves an empty folder.
+    (tmp_path / "documents/a.md").unlink()
+    update()
+    assert ask("notes", kind="document") == ("partial", "FOLDER_MISSING")
+
+
+def test_a_word_is_no_address(clean, tmp_path, monkeypatch):
+    _, update, ask = clean
+    absent = [{"address": "00000a00", "bytes": 0x100000}]
+    monkeypatch.setattr(search_index.export_check, "for_search",
+                        lambda folder: ({"verdict": "nothing_found", "headline": "", "findings": []}, {}, absent))
+    export(tmp_path / "exports/fw")
+    update()
+    assert ask("add") == ask("decade") == ask("3000") == ask("0xadd", field="code") == ("empty",)
+    assert ask("0xadd") == ask("00000add") == ("unknown", "FUNCTION_NOT_DETECTED")
+
+
 def test_a_look_at_too_many_folders_is_said(service, tmp_path, monkeypatch):
     for number in range(8):
         (tmp_path / f"exports/x{number}/y").mkdir(parents=True)
@@ -328,7 +470,7 @@ def test_an_import_says_how_far_it_is_and_why_it_failed(service, tmp_path):
         search_jobs.work(tmp_path / "index.sqlite", tmp_path / "exports")
     assert {(reply["status"], reply["data"]["state"], reply["data"]["progress"]["total"]) for reply in seen} == {("running", "running", 5)}
     reply = call(service, "job", wanted)
-    assert reply["status"] == "ok" and reply["data"]["result"]["added"] == 5 and "progress" not in reply["data"]
+    assert gaps(reply) == {"COLLECTION_NOT_WHOLE": (1, ["station@" + "b" * 12])} and reply["data"]["result"]["added"] == 5 and "progress" not in reply["data"]
     damage(export(tmp_path / "exports/bad", sha="c" * 64), "part")
     wanted = {"job": call(service, "import", {"export": "bad"})["data"]["job"]}
     search_jobs.work(tmp_path / "index.sqlite", tmp_path / "exports")

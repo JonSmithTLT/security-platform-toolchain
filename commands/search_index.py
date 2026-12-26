@@ -461,7 +461,10 @@ def _doubts(db, program, folder, details):
 
 def _absent(db, terms, collection):
     """The functions around an address that somebody looks for, of which Ghidra found nothing."""
-    where = address(terms[0][0]) if len(terms) == 1 else None
+    text = terms[0][0].lower() if len(terms) == 1 else ""
+    # Words such as add and decade are hardly ever meant as an address, and neither is a short decimal number.
+    meant = text.startswith("0x") or len(text) >= 8 or len(text) >= 5 and any(map(str.isdigit, text))
+    where = address(text) if meant else None
     if where is None or not _has_doubts(db):
         return []
     found = []
@@ -871,7 +874,7 @@ def search(path, query, *, collection=None, kind=None, field=None, limit=10, cur
         more = len(rows) > limit
         # Without the check of the whole program, a hit without a warning says less.
         alone = sorted({hit["collection"] for hit in hits if hit["kind"] == "function" and hit["collection"] in unchecked})
-        absent = _absent(db, terms, values[0] if collection is not None else None) if kind in (None, "function", "program") else []
+        absent = _absent(db, terms, values[0] if collection is not None else None) if kind in (None, "function", "program") and field in (None, "name") else []
         return {"matched": matched, "hits": hits, "links_incomplete": late, **({"not_found_by_ghidra": absent} if absent else {}),
                 **({"not_checked": {"collections": alone, "text": NOT_CHECKED["headline"]}} if alone else {}),
                 "next_cursor": f"{generation}-{matched[:3]}-{following}-{question}" if more and following <= MAX_OFFSET else None,
@@ -964,6 +967,8 @@ def evidence(path, reference, *, field=None, offset=0, brief=False):
     doubt = dict(doubt) if doubt is NOT_JUDGED else {"trust": doubt} if doubt else {}
     if record["kind"] == "function" and _unchecked(details):
         doubt["not_checked"] = NOT_CHECKED["headline"]
+    if record.get("status", "complete") != "complete":
+        doubt["unfinished"] = record["status"]
     source = {key: details[key] for key in ("collection", "type", "revision", "commit", "source", "file", "sha256", "exported", "ghidra")
               if key in details}
     source["record_sha256"] = row[2].hex()

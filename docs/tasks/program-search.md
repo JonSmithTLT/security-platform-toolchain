@@ -38,6 +38,7 @@ it, and only the export has the memory, the fields of the globals and the
 | Only memory | Skips it with `EXPORT_NOTHING`. |
 | A local binary that was built again | Adds another program. Its name ends with the first 12 digits of the binary's SHA-256. |
 | A damaged export | Changes nothing and reports the job as failed. It tries again twice, five minutes apart. An export with a part that is missing or too short stays under `unfinished`. |
+| An export in the exports folder itself | Not used, and named `.` under `unreadable`. Give each export a folder of its own. |
 
 ## Add source and documents
 
@@ -48,7 +49,8 @@ it, and only the export has the memory, the fields of the globals and the
 
 The server looks every 15 seconds. After a new commit or an edited document it
 reads only the files that changed. A repository or document that you delete
-leaves the index too. PDF and Word files are not read, and `collection_status`
+leaves the index too. An empty folder looks like a drive that is not there, so the last ones stay, with a warning, until you
+take them out with `remove`. PDF and Word files are not read, and `collection_status`
 counts what it leaves out, by the ending of the name. A file that takes longer than 20 seconds to read, or
 that has more than 20,000 parts, is left out and named there. So is a file without text for a
 person, such as a saved web page that only a script fills. No build or header is
@@ -89,18 +91,20 @@ be read with `field`, a long one in parts. For the next page, send the arguments
 | `EXPORT_UNFINISHED`, `EXPORT_UNREADABLE`, `EXPORT_TOO_DEEP`, `REPOSITORY_NOT_READABLE`, `PROJECTS_UNAVAILABLE`, `TOO_MANY_FOLDERS` | Something in the folders cannot be indexed |
 | `COLLECTION_NOT_WHOLE` | Something of a collection is missing, such as functions that Ghidra did not finish or a file that is too large |
 | `COLLECTION_IN_DOUBT` | A collection has files of kinds that search does not read, such as PDF, or code that can't be trusted in full |
-| `FOLDER_MISSING`, `FOLDER_SILENT`, `INDEXER_DOWN`, `INDEXER_STUCK`, `LAST_LOOK_OLD`, `JOBS_UNAVAILABLE` | The server has a problem. The index can be old |
+| `FOLDER_MISSING`, `FOLDER_SILENT`, `LOOK_FAILED`, `INDEXER_DOWN`, `INDEXER_STUCK`, `LAST_LOOK_OLD`, `JOBS_UNAVAILABLE` | The server has a problem. The index can be old |
 | `TOO_MANY_HITS` | More records match than the pages can list, so narrow the search |
 | `FUNCTION_NOT_DETECTED` | The program has a function at this address that Ghidra did not find |
 | `NOT_CHECKED` | Nobody checked the whole export of this program, see below |
 | `LINKS_LEFT_OUT` | The links took too long |
 | `C_MISSING`, `C_UNUSABLE`, `C_PARTIAL`, `C_IN_DOUBT`, `RECORD_CUT`, `FUNCTION_NOT_EXPORTED` | Only in the evidence: this function can't be relied on in full, and `trust` says why |
+| `RECORD_NOT_EXPORTED` | Only in the evidence: Ghidra did not finish this data type, string or global |
 | `NOT_JUDGED` | Only in the evidence: the record lacks what is needed to judge its C |
 
 A search that finds nothing is `empty` only if none of these stands in the way, and `unknown`
 otherwise. With a repository that has pictures, or a large program, `unknown` is
-the usual answer. Search in one `collection` or `kind`, and only what belongs to it counts. With `collection`, the question
-is about that collection as it is in the index: an export that is not finished could be a newer one of the same program, and is not named then.
+the usual answer. Search in one `collection` or `kind`, and only what belongs to it counts. With the full name of a
+collection, the question is about it as it is in the index: an export that is not finished could be a newer one of the same
+program, and is not named then. With a part of a name, everything counts that has this part in its name or folder.
 `collection_status` says for each one what is missing.
 
 A function whose C is blank, cut, missing or in doubt has `trust`, in the search and in the
@@ -174,7 +178,7 @@ curl --noproxy '*' -H "$header" -H 'Content-Type: application/json' \
 | Path | Body | `data` |
 |---|---|---|
 | `/v1/import` | `{"export": "folder"}`, below the exports folder | A job. The same export always has the same job, so a repeated request does no work twice. A failed one is tried again. |
-| `/v1/job` | `{"job": "..."}` | `state` is `queued`, `running`, `done`, `skipped` or `failed`. While it waits or runs, `status` is `running` and `progress` counts the records. If it failed or was skipped, `status` is `error` and `error` says why. |
+| `/v1/job` | `{"job": "..."}` | `state` is `queued`, `running`, `done`, `skipped` or `failed`. While it waits or runs, `status` is `running` and `progress` counts the records. If it failed or was skipped, `status` is `error` and `error` says why. After a finished import, `gaps` says what the collection lacks |
 | `/v1/status` | `{}` | The same as `collection_status` |
 | `/v1/search` | `query`, and optional `collection`, `kind`, `field`, `limit`, `cursor` | The same hits as `search`, with the reasons of each link |
 | `/v1/evidence` | `evidence`, and optional `field`, `offset` | One record with every field and all links. Only what is too long is left out and named in `omitted` |

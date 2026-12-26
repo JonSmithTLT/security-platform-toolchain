@@ -316,7 +316,7 @@ def test_an_export_that_lies_too_deep_is_named(tmp_path):
     export(root / "a/b/c/d/e/deep")
     search_jobs.scan(index, root)
     assert [job["source"] for job in search_jobs.jobs(index)] == ["a/b/c/reachable"]
-    assert search_jobs.too_deep(root) == ["a/b/c/d/e/deep"] == program_search.status(index, root)["too_deep"]
+    assert list(search_jobs.too_deep(root)) == ["a/b/c/d/e/deep"] == program_search.status(index, root)["too_deep"]
 
 
 def test_a_missing_folder_is_told_and_its_old_records_stay(tmp_path):
