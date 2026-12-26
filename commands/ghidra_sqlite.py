@@ -349,7 +349,8 @@ class _Builder:
             # A text that gets another type becomes a global at the same address, and the other way around.
             kind, _, address = key.partition(":")
             moved = {"string": "global", "global": "string"}.get(kind)
-            self.change(run, key, self.old(key, dictionaries), None, moved and record(self.db, f"{moved}:{address}"))
+            moved = moved and record(self.db, f"{moved}:{address}")
+            self.change(run, key, self.old(key, dictionaries), None, moved if moved and moved["status"] == "complete" else None)
 
     def old(self, key, dictionaries):
         kind, line = self.before.execute("SELECT kind, line FROM record WHERE key = ?", (key,)).fetchone()
@@ -458,7 +459,9 @@ class _Builder:
         """The offset in a struct, with every place in an array of structs moved into its first element, whose members `layout` has."""
         size = self.sizes.get(struct)
         # What comes after a struct with an array of no fixed length is that array, not the next struct.
-        open_end = any(at is not None and at >= (size or 0) and not length for at, length, _, _ in self.structs.get(struct, ()))
+        placed = [(at, length or 0) for at, length, _, _ in self.structs.get(struct, ()) if at is not None]
+        end = max((at + length for at, length in placed if length), default=0)     # The size of the struct can have unused bytes after that.
+        open_end = any(at >= end and not length for at, length in placed)
         if size and (stride or not open_end and any(step and step % size == 0 for step in steps)):
             offset %= size
         start, seen = 0, 0

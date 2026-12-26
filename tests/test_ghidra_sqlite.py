@@ -695,22 +695,24 @@ def test_variables_of_one_register_and_new_sizes_are_told_apart(tmp_path, capsys
     assert "2 replace or drop" in step(6, variable("other", "00105000", None, 4))                                     # The function had failed before it went, and the global went too.
 
 
-def test_a_text_that_becomes_a_global_is_not_lost(tmp_path):
+@pytest.mark.parametrize("status, expected", [("complete", (1, 0, 1)), ("error", (1, 1, 1))])
+def test_a_text_that_becomes_a_global_is_lost_only_if_that_failed(tmp_path, status, expected):
     named = {**text("80", "00104000"), "name": "g_table", "symbol_source": "USER_DEFINED"}
     others = [text("x", "00105000"), variable("other", "00106000", None, 4)]
     ghidra_sqlite.save(tmp_path / "file", export(tmp_path / "1", [named, *others], ()))
-    changes = ghidra_sqlite.save(tmp_path / "file", export(tmp_path / "2", [*others, {**named, "kind": "global", "id": "global:00104000"}], ()))
-    assert (changes["markup"], changes["replaced"], changes["removed"]) == (1, 0, 1)
+    changes = ghidra_sqlite.save(tmp_path / "file", export(tmp_path / "2", [*others, {**named, "kind": "global", "id": "global:00104000", "status": status}], ()))
+    assert (changes["markup"], changes["replaced"], changes["removed"]) == expected
     with ghidra_sqlite.opened(tmp_path / "file") as db:
-        assert db.execute("SELECT key, old_name, new_name, replaces_a_person FROM changes").fetchall() == [("string:00104000", "g_table", "g_table", 0)]
+        assert db.execute("SELECT key, old_name, new_name, replaces_a_person FROM changes").fetchall() == [
+            ("string:00104000", "g_table", "g_table" if status == "complete" else None, expected[1])]
 
 
 def test_an_array_without_a_length_is_not_the_next_struct(tmp_path):
     # Only without such an array at the end, 16 bytes further is the next struct.
-    for n, at in enumerate((16, 8)):
-        node = {**NODE, "members": [*NODE["members"], {**NODE["members"][0], "ordinal": 4, "name": "open", "offset": at, "size": 0}]}
-        ghidra_sqlite.save(tmp_path / str(n), export(tmp_path / f"x{n}", [node, coded("fill", 0x1000, ["NOP"], [use("00001000", "write", 20, steps=[16])])], ()))
-        with ghidra_sqlite.opened(tmp_path / str(n)) as db:
+    for at, last, n in ((16, 4, 0), (13, 1, 0), (8, 4, 1)):
+        node = {**NODE, "members": [*NODE["members"][:3], {**NODE["members"][3], "size": last}, {**NODE["members"][0], "ordinal": 4, "name": "open", "offset": at, "size": 0}]}
+        ghidra_sqlite.save(tmp_path / str(at), export(tmp_path / f"x{at}", [node, coded("fill", 0x1000, ["NOP"], [use("00001000", "write", 20, steps=[16])])], ()))
+        with ghidra_sqlite.opened(tmp_path / str(at)) as db:
             assert [row[0] for row in db.execute("SELECT member FROM member_uses")] == ["n"] * n
 
 
