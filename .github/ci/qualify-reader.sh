@@ -312,6 +312,11 @@ jq -e '.status == "ok" and .result.verdict == "gaps" and .result.damage.count ==
     and ([.result.code.largest_with_problems[].name] | sort) == ["bad_at_end", "bad_at_start", "cut_by_name", "lost_jump", "patched_off"]' \
     "$work/check-misread.json"
 grep -q 'HAS GAPS' "$work/check-misread.txt"
+# The export says it by itself too, in its result and in check.json. Without --program both checks see the same.
+"${verbose_run[@]}" "$image" check-export /artifacts/misread > "$work/check-alone.json" 2> /dev/null
+jq -e --slurpfile alone "$work/check-alone.json" --slurpfile kept "$work/verbose/misread/check.json" \
+    '.result.check | .state == "done" and .verdict == "gaps" and .headline == $alone[0].result.headline and .report == "check.json"
+     and .functions.unusable == $alone[0].result.code.by_grade.unusable.functions and $kept[0] == $alone[0].result' "$work/verbose-misread.json"
 
 echo "Checking that check-export tells what runs after an exception from a function that was cut"
 g++ -O1 -o "$work/input/caught" "$root/tests/containers/caught.cc"
