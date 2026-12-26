@@ -1,6 +1,7 @@
 """The always-running source search server: its tools over real checkouts, then over real HTTP."""
 
 import asyncio
+import json
 import os
 import re
 import shutil
@@ -15,9 +16,10 @@ from pathlib import Path
 import pytest
 from jsonschema import Draft7Validator
 
-from commands import source_http, source_search
+from commands import answer, source_answer, source_http, source_search
 from containers import every_tool, source_sample as sample
 from containers.every_tool import lines
+from tests import answers
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -41,8 +43,7 @@ def projects(tmp_path_factory):
 def test_list_names_every_checkout_or_says_why_not(projects):
     root, (first, second, _) = projects
     reply = source_http.list_repositories(root)
-    Draft7Validator.check_schema(source_http.LIST_OUTPUT)
-    Draft7Validator(source_http.LIST_OUTPUT).validate(reply)
+    answers.check(source_answer.listed(reply))
     assert reply["repositories"] == [
         {"repository": "meter", "commit": second, "branch": "main"},
         {"repository": "old", "commit": first, "branch": None}]
@@ -72,7 +73,7 @@ def test_slow_and_dangling_checkouts_are_named_and_do_not_hold_up_the_rest(proje
     begin = time.monotonic()
     reply = source_http.list_repositories(tmp_path)
     assert time.monotonic() - begin < 3
-    Draft7Validator(source_http.LIST_OUTPUT).validate(reply)
+    answers.check(source_answer.listed(reply))
     reasons = {row["folder"]: row["reason"] for row in reply["skipped"]}
     assert "cannot be read" in reasons.pop("away") and "cannot be read" in reasons.pop("loop")
     assert "too long" in reasons["slow0"]
@@ -107,7 +108,7 @@ def test_a_link_into_a_closed_folder_does_not_hide_the_others(projects, tmp_path
 
 def test_a_missing_projects_folder_is_an_error_and_not_an_empty_list(tmp_path):
     reply = source_http.list_repositories(tmp_path / "gone")
-    Draft7Validator(source_http.LIST_OUTPUT).validate(reply)
+    answers.check(source_answer.listed(reply))
     assert reply["status"] == "error" and str(tmp_path) not in str(reply)
     assert source_http.list_repositories(tmp_path)["status"] == "empty"
 
@@ -192,7 +193,7 @@ def test_trace_uses_the_commit_checked_out_now(projects, tmp_path):
     # Only the person who runs the server may name a compile database.
     reply = source_http.search(tmp_path, dict(query, compile_commands="/etc/passwd"), "trace_source")
     assert reply["error"]["code"] == "INVALID_REQUEST"
-    assert "commit checked out now" in source_http.TRACE_DESCRIPTION and "commit from result" in source_http.TRACE_DESCRIPTION
+    assert "commit checked out now" in source_http.TRACE_DESCRIPTION
 
 
 def test_the_schema_accepts_any_repository_and_commit():
@@ -267,9 +268,10 @@ def test_several_clients_over_http(projects, tmp_path):
             tools = [tool.name for tool in (await session.list_tools()).tools]
             assert tools == ["list_repositories", "search_source", "trace_source", "server_status"]
             listed = await session.call_tool("list_repositories", {})
-            assert [row["repository"] for row in listed.structuredContent["repositories"]] == ["meter", "old"]
+            assert [row["repository"] for row in listed.structuredContent["data"]["repositories"]] == ["meter", "old"]
             traced = await session.call_tool("trace_source", {"repository": "meter", "function": "meter_report@src/meter.c"})
-            assert traced.structuredContent["status"] == "ok" and not traced.isError
+            # The checkout has a file that is no text, so that the trace is not whole.
+            assert answers.check(traced.structuredContent)["data"]["function"]["name"] == "meter_report" and not traced.isError
             if whole:
                 await every_tool.large(lambda **arguments: found(session, arguments), projects[1][2])
             bad = await session.call_tool("search_source", {"repository": "nope", "query": "x"})
@@ -301,6 +303,231 @@ def test_several_clients_over_http(projects, tmp_path):
     assert calls and all(re.search(r" \[INFO \] call \d+ (?:list_repositories|search_source|trace_source) from "
                                    r"python-httpx/[\d.]+ [0-9a-f]{6}: [A-Za-z_]+ in ", line) for line in calls), errors
     assert "meter" not in errors
+
+
+def ask(root, name, arguments, trace=None):
+    """One call of a program, checked against the promised form."""
+    async def main():
+        queues = [source_http.mcp_http.Queue(1, 5, 60) for _ in range(2)]
+        service = source_http.Service(root, *queues, trace or (lambda given: source_http.search(root, given, "trace_source")))
+        status, reply = await service.routes()[f"/v1/{name}"](arguments if isinstance(arguments, bytes) else json.dumps(arguments).encode())
+        return status, answers.check(reply)
+    try:
+        return asyncio.run(main())
+    finally:
+        # Other tests count what was read.
+        source_http.source_trace._projects.clear()
+
+
+def codes(reply):
+    return [gap["code"] for gap in reply["gaps"]]
+
+
+def test_a_program_gets_the_lines_that_an_agent_gets_as_text(projects, tmp_path):
+    root, (first, second, _) = projects
+    shutil.copytree(root / "meter", tmp_path / "meter")
+    status, reply = ask(tmp_path, "search_source", {"query": "meter_report", "limit": 1})
+    assert (status, reply["status"], reply["data"]["total"]) == (200, "partial" if reply["gaps"] else "ok", 2)
+    row, = reply["data"]["records"]
+    assert (row["path"], row["line"]) == ("src/decoy.c", 2) and source_http.search(tmp_path, {"query": "meter_report"})[1].startswith(
+        f"{row['path']}:{row['line']}:{row['text']}")
+    # The next page is of the same commit, whatever is checked out now.
+    assert reply["next"] == {"query": "meter_report", "limit": 1, "offset": 1, "repository": "meter", "commit": second}
+    sample.git(tmp_path / "meter", "checkout", "-q", first)
+    _, reply = ask(tmp_path, "search_source", reply["next"])
+    assert [(row["path"], row["line"], row["commit"]) for row in reply["data"]["records"]] == [("src/meter.c", 10, second)]
+    assert reply["next"] is None
+    assert Draft7Validator(source_http.SEARCH_INPUT).is_valid({"query": "x", "repository": "meter", "commit": second, "offset": 1})
+
+
+def test_a_search_says_what_it_did_not_read(tmp_path, monkeypatch):
+    repo = tmp_path / "odd"
+    repo.mkdir()
+    (repo / "a.c").write_text("hit\n")
+    (repo / "link.c").symlink_to("a.c")
+    sample.git(repo, "init", "-q")
+
+    def commit():
+        sample.git(repo, "add", "--all")
+        sample.git(repo, "commit", "-qm", "odd")
+    commit()
+    # A link hides nothing: its file is there by its own name.
+    assert [ask(tmp_path, "search_source", {"query": text})[1]["status"] for text in ("hit", "none")] == ["ok", "empty"]
+    # But not if only the link was asked about.
+    _, reply = ask(tmp_path, "search_source", {"query": "hit", "path": "link.c"})
+    assert (reply["status"], codes(reply), reply["gaps"][0]["count"]) == ("unknown", ["LINKS_NOT_FOLLOWED"], 1)
+    (repo / "raw.bin").write_bytes(b"hit\0")
+    (repo / "long.c").write_text(f"hit {'x' * 5000}\n")
+    commit()
+    _, reply = ask(tmp_path, "search_source", {"query": "hit"})
+    assert reply["status"] == "partial" and codes(reply) == ["FILES_NOT_READ", "LINES_CUT"]
+    assert reply["gaps"][0]["count"] == 1 and "1 binary" in reply["gaps"][0]["message"]
+    # Nor does a link hide anything whose file is in the part that was searched.
+    (repo / "in").mkdir()
+    (repo / "in/a.c").write_text("hit\n")
+    (repo / "in/b.c").symlink_to("a.c")
+    commit()
+    assert ask(tmp_path, "search_source", {"query": "none", "path": "in"})[1]["status"] == "empty"
+    (repo / "in/c.c").symlink_to("../a.c")
+    (repo / "in/d").symlink_to("..")
+    commit()
+    _, reply = ask(tmp_path, "search_source", {"query": "none", "path": "in"})
+    assert reply["status"] == "unknown" and [(gap["code"], gap["count"]) for gap in reply["gaps"]] == [("LINKS_NOT_FOLLOWED", 2)]
+    assert codes(ask(tmp_path, "search_source", {"query": "none"})[1]) == ["FILES_NOT_READ"]
+    # Whoever keeps only the last answer of a chain must not read "there is none" for the whole project.
+    _, reply = ask(tmp_path, "search_source", {"query": "none", "path": "long.c"})
+    assert reply["status"] == "empty"
+    _, reply = ask(tmp_path, "search_source", {"query": "none", "start": "long.c"})
+    assert reply["status"] == "unknown" and reply["gaps"][0]["code"] == "BEFORE_START" and reply["gaps"][0]["count"] == 2
+    assert ask(tmp_path, "search_source", {"query": "none"})[1]["status"] == "unknown"
+    in_order = source_search._in_order
+    monkeypatch.setattr(source_search, "PART_FILES", 1)
+    monkeypatch.setattr(source_search, "_in_order", lambda *args: [next(iter(in_order(*args))), (1, None)])
+    _, reply = ask(tmp_path, "search_source", {"query": "hit"})
+    assert codes(reply)[0] == "NOT_REACHED" and reply["next"]["start"] == reply["data"]["coverage"]["not_reached"]["start"] == "in/a.c"
+    assert "offset" not in reply["next"]
+
+
+def test_a_page_with_less_time_than_the_one_before_gives_no_line_twice(tmp_path, monkeypatch):
+    repo = tmp_path / "slow"
+    repo.mkdir()
+    for number in range(6):
+        (repo / f"{number}.c").write_text("hit\n" * 3)
+    sample.git(repo, "init", "-q")
+    sample.git(repo, "add", "--all")
+    sample.git(repo, "commit", "-qm", "slow")
+    monkeypatch.setattr(source_search, "PART_FILES", 1)
+    _, reply = ask(tmp_path, "search_source", {"query": "hit", "limit": 4})
+    assert reply["next"]["offset"] == 4
+    in_order = source_search._in_order
+    with monkeypatch.context() as slow:
+        slow.setattr(source_search, "_in_order", lambda *args: [next(iter(in_order(*args))), (1, None)])
+        status, late = ask(tmp_path, "search_source", reply["next"])
+        assert (status, late["error"]["code"], late["error"]["retry"]) == (504, "SEARCH_TIMEOUT", "same")
+    assert ask(tmp_path, "search_source", {"query": "hit", "offset": 99})[1]["error"]["code"] == "INVALID_CURSOR"
+
+
+def test_a_submodule_that_is_not_here_is_a_gap_of_every_question(tmp_path):
+    root = tmp_path / "root"
+    root.mkdir()
+    (root / "m.c").write_text("struct s { int n; } g;\nint target(int x) {\n    if (x) return g.n;\n    return 1;\n}\n")
+    (root / "sub").mkdir()
+    (root / "sub/n.c").write_text("int in_sub(void) { return 1; }\n")
+    sample.git(root, "init", "-q")
+    sample.git(root, "add", "--all")
+    # Links without any objects: one with a name, and one whose name is no UTF-8.
+    for name in (b"vendor", b"ven\xff"):
+        sample.git(root, "update-index", "--add", "--cacheinfo", b"160000," + b"1" * 40 + b"," + name)
+    sample.git(root, "commit", "-qm", "links")
+    for question in ({"function": "target"}, {"at": "m.c:3"}, {"name": "g.n", "kinds": "reads"}, {"function": "nope"}, {"name": "nope"}):
+        _, reply = ask(tmp_path, "trace_source", {"repository": "root", **question})
+        assert reply["status"] in ("partial", "unknown"), question
+        assert any(gap["code"] == "NOT_FOLLOWED" and gap.get("at") == ["vendor"] for gap in reply["gaps"]), question
+        assert all(not route["complete"] for route in reply["data"].get("paths", ()))
+    # A question about one directory says so too.
+    _, reply = ask(tmp_path, "trace_source", {"repository": "root", "at": "sub/n.c:1", "path": "sub"})
+    assert reply["data"]["paths"][0]["complete"] is False and any("only this directory" in gap["message"].lower() for gap in reply["gaps"])
+    _, reply = ask(tmp_path, "search_source", {"query": "none"})
+    assert reply["status"] == "unknown" and reply["gaps"] == [answer.gap(
+        "SUBMODULES_NOT_READ", "These submodules were not searched. Run git submodule update --init in the checkout.", count=2, at=["vendor"])]
+
+
+def test_a_question_that_finds_nothing_says_what_was_not_there(tmp_path):
+    repo = tmp_path / "small"
+    repo.mkdir()
+    (repo / "a.c").write_text("int g;\nvoid f(void)\n{\n    g = 1;\n\n}\n")
+    (repo / "compile_commands.json").write_text("[]")
+    sample.git(repo, "init", "-q")
+    sample.git(repo, "add", "a.c")
+    sample.git(repo, "commit", "-qm", "small")
+    for question, code in (({"name": "nope"}, "NAME_NOT_FOUND"), ({"function": "nope"}, "NAME_NOT_FOUND"), ({"name": "f"}, "NAME_IS_FUNCTION"),
+                           ({"at": "a.c:5"}, "NOTHING_ON_LINE"), ({"at": "b.c:1"}, "FILE_NOT_FOUND"), ({"name": "g"}, None)):
+        _, reply = ask(tmp_path, "trace_source", {"repository": "small", **question})
+        assert reply["status"] == ("unknown" if code else "partial"), question
+        assert codes(reply) == [*([code] if code else []), "BUILD_NOT_USED"], question
+
+
+def test_a_page_ends_where_the_answer_is_full(tmp_path, monkeypatch):
+    repo = tmp_path / "wide"
+    repo.mkdir()
+    (repo / "a.txt").write_text("".join(f"hit {number}\n" for number in range(30)))
+    sample.git(repo, "init", "-q")
+    sample.git(repo, "add", "--all")
+    sample.git(repo, "commit", "-qm", "wide")
+    monkeypatch.setattr(source_search, "MAX_RESPONSE", 1500)
+    found, asked = [], {"query": "hit"}
+    while asked:
+        _, reply = ask(tmp_path, "search_source", asked)
+        assert reply["data"]["total"] == 30 and 0 < len(reply["data"]["records"]) < 10
+        found += [row["text"] for row in reply["data"]["records"]]
+        asked = reply["next"]
+    assert found == [f"hit {number}" for number in range(30)]
+
+
+@pytest.mark.parametrize("name, arguments, status, code, retry", [
+    ("search_source", b"{", 400, "INVALID_REQUEST", "no"), ("search_source", {"repository": "meter"}, 400, "INVALID_REQUEST", "no"),
+    ("search_source", {"repository": "nope", "query": "x"}, 404, "REPOSITORY_UNAVAILABLE", "no"),
+    ("search_source", {"repository": "meter", "query": "(", "mode": "regex"}, 400, "INVALID_PATTERN", "no"),
+    ("search_source", {"repository": "meter", "query": "x", "path": "none.c"}, 404, "PATH_NOT_FOUND", "no"),
+    ("trace_source", {"repository": "meter"}, 400, "INVALID_REQUEST", "no"),
+    ("trace_source", {"repository": "meter", "name": "x", "cursor": "10." + "0" * 64}, 400, "INVALID_CURSOR", "restart"),
+    *(("trace_source", body, 400, "INVALID_REQUEST", "no") for body in (b"[]", b"{", b"null", b'"x"')),
+    *(("list_repositories", body, 400, "INVALID_REQUEST", "no") for body in (b"[]", b"{", b"null")),
+    ("list_repositories", {"x": 1}, 400, "INVALID_REQUEST", "no")])
+def test_a_program_gets_a_code_for_a_wrong_question(projects, name, arguments, status, code, retry):
+    # As on the server, where a trace runs in a process of its own.
+    tracer = source_http.Tracer(projects[0])
+    try:
+        got, reply = ask(projects[0], name, arguments, tracer)
+    finally:
+        tracer.close()
+    assert (got, reply["error"]["code"], reply["error"]["retry"], reply["data"]) == (status, code, retry, None)
+    assert str(projects[0]) not in str(reply)
+
+
+def test_a_program_gets_a_list_and_a_trace(projects, tmp_path):
+    root, (_, second, _) = projects
+    status, reply = ask(root, "list_repositories", {})
+    assert (status, reply["status"], codes(reply), reply["gaps"][0]["count"]) == (200, "partial", ["REPOSITORY_NOT_READABLE"], 3)
+    assert ask(tmp_path, "list_repositories", {})[1]["status"] == "empty"
+    assert ask(tmp_path / "gone", "list_repositories", {})[0] == 503
+    status, reply = ask(root, "trace_source", {"repository": "meter", "function": "meter_report"})
+    # Two files have it. That is an answer with choices, and no failure of the server.
+    assert (status, reply["error"]["code"], len(reply["data"]["candidates"])) == (200, "NAME_AMBIGUOUS", 2)
+    _, reply = ask(root, "trace_source", {"repository": "meter", "function": "meter_report@src/meter.c"})
+    assert reply["data"]["source"] == {"repository": "meter", "commit": second} and reply["data"]["calls"]
+    _, reply = ask(root, "trace_source", {"repository": "meter", "name": "nothing_here"})
+    assert reply["status"] == "unknown" and reply["gaps"]
+    status, reply = ask(root, "trace_source", {"repository": "meter", "name": "x"}, lambda _: {"status": "ok", "result": str(root), "error": None})
+    assert (status, reply["error"]["code"]) == (500, "SOURCE_READ_FAILED") and str(root) not in str(reply)
+
+
+def test_a_long_trace_goes_on_in_next(tmp_path):
+    repo = tmp_path / "count"
+    repo.mkdir()
+    (repo / "a.c").write_text("struct s { int drops; } g;\n" + "".join(f"void f{n}(void) {{ g.drops++; }}\n" for n in range(5)))
+    sample.git(repo, "init", "-q")
+    sample.git(repo, "add", "--all")
+    sample.git(repo, "commit", "-qm", "count")
+    found, asked = [], {"repository": "count", "name": "g.drops", "limit": 2}
+    while asked:
+        _, reply = ask(tmp_path, "trace_source", asked)
+        assert reply["status"] == "ok" and reply["data"]["total"] == 5
+        found += [site["at"] for site in reply["data"]["sites"]]
+        asked = reply["next"]
+    assert found == [f"a.c:{line}" for line in range(2, 7)]
+
+
+def test_what_a_trace_leaves_out_is_a_gap():
+    result = {"source": {"repository": "a", "commit": "b" * 40}, "name": "x", "kinds": "changes", "coverage": {"files": 1, "lines": 1, "build": "not used"},
+              "sites": [{"kind": "rmw", "also_changes": ["y"], "also_changes_total": 9}], "paths": [{"function": "f", "file": "a.c", "complete": False, "chains": []}],
+              "gaps": [{"why": "these lines were not understood", "at": ["a.c:1"], "at_total": 30}, {"why": "2 symbolic links were not followed"}]}
+    reply = answers.check(source_answer.traced({"status": "ok", "result": result, "error": None}, {}))
+    assert reply["status"] == "partial" and reply["gaps"] == [
+        answer.gap("NOT_FOLLOWED", "These lines were not understood.", count=30, at=["a.c:1"]),
+        answer.gap("NOT_FOLLOWED", "2 symbolic links were not followed."),
+        answer.gap("LISTS_CUT", "These lists end early. The key with _total beside each has its full size.", at=["also_changes"]),
+        answer.gap("PATHS_NOT_COMPLETE", "More calls can lead to these functions than paths shows.", count=1, at=["f"])]
 
 
 TRACE = {"repository": "meter", "function": "meter_report@src/meter.c"}
@@ -751,7 +978,7 @@ def test_a_long_trace_does_not_hold_up_searches(projects):
         release.wait(20)
         return source_http.search(projects[0], arguments, "trace_source")
 
-    server = source_http.build(projects[0], source_http.mcp_http.Queue(1, 5, 60), source_http.mcp_http.Queue(1, 5, 60), slow)
+    server = source_http.build(source_http.Service(projects[0], source_http.mcp_http.Queue(1, 5, 60), source_http.mcp_http.Queue(1, 5, 60), slow))
 
     def call(name, **arguments):
         request = types.CallToolRequest(method="tools/call", params=types.CallToolRequestParams(

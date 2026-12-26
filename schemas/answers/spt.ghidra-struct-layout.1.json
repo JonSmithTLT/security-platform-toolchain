@@ -1,0 +1,523 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "data of struct_layout, from a Ghidra Server or a local project",
+  "anyOf": [
+    {
+      "type": "object",
+      "required": [
+        "source",
+        "rows"
+      ],
+      "properties": {
+        "source": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "object",
+              "properties": {
+                "server": {
+                  "type": "string",
+                  "pattern": "\\S"
+                },
+                "repository": {
+                  "type": "string",
+                  "pattern": "\\S"
+                },
+                "program_path": {
+                  "type": "string",
+                  "pattern": "\\S"
+                },
+                "revision": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              },
+              "required": [
+                "server",
+                "repository",
+                "program_path",
+                "revision"
+              ]
+            }
+          ]
+        },
+        "rows": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string",
+                "pattern": "^[A-Za-z_][A-Za-z_0-9]*(?![\\s\\S])",
+                "maxLength": 128
+              },
+              "type_path": {
+                "type": "string",
+                "pattern": "\\S",
+                "maxLength": 4096
+              },
+              "size": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "alignment": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "minimum": 1
+              },
+              "fields": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "name": {
+                      "type": "string",
+                      "pattern": "\\S",
+                      "maxLength": 1024
+                    },
+                    "offset": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "type": {
+                      "type": "string",
+                      "pattern": "\\S",
+                      "maxLength": 1024
+                    },
+                    "size": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "unnamed": {
+                      "const": true
+                    },
+                    "view": {
+                      "type": "object",
+                      "properties": {
+                        "offset": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "size": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "members": {
+                          "type": "integer",
+                          "minimum": 2
+                        }
+                      },
+                      "required": [
+                        "offset",
+                        "size",
+                        "members"
+                      ]
+                    },
+                    "bit_offset": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ],
+                      "minimum": 0
+                    },
+                    "bit_size": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ],
+                      "minimum": 0
+                    },
+                    "nested": {
+                      "type": "object",
+                      "properties": {
+                        "kind": {
+                          "enum": [
+                            "struct",
+                            "union",
+                            "ambiguous",
+                            "typedef",
+                            "unknown"
+                          ]
+                        },
+                        "type_path": {
+                          "anyOf": [
+                            {
+                              "type": "null"
+                            },
+                            {
+                              "type": "string",
+                              "pattern": "\\S",
+                              "maxLength": 4096
+                            }
+                          ]
+                        },
+                        "children": {
+                          "type": [
+                            "integer",
+                            "null"
+                          ],
+                          "minimum": 0
+                        },
+                        "next": {
+                          "anyOf": [
+                            {
+                              "type": "null"
+                            },
+                            {
+                              "type": "object",
+                              "properties": {
+                                "tool": {
+                                  "const": "struct_layout"
+                                },
+                                "arguments": {
+                                  "type": "object",
+                                  "properties": {
+                                    "program_id": {
+                                      "type": "string",
+                                      "pattern": "\\S"
+                                    },
+                                    "name": {
+                                      "type": "string",
+                                      "pattern": "^[A-Za-z_][A-Za-z_0-9]*(?![\\s\\S])",
+                                      "maxLength": 128
+                                    }
+                                  },
+                                  "required": [
+                                    "program_id",
+                                    "name"
+                                  ]
+                                }
+                              },
+                              "required": [
+                                "tool",
+                                "arguments"
+                              ]
+                            }
+                          ]
+                        },
+                        "reason": {
+                          "enum": [
+                            "lookup_budget",
+                            "lookup_failed",
+                            "match_limit",
+                            "target_not_reported"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "kind",
+                        "type_path",
+                        "children",
+                        "next"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "name",
+                    "offset",
+                    "type",
+                    "size"
+                  ]
+                },
+                "maxItems": 256
+              },
+              "field_total": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "minimum": 0
+              },
+              "fields_complete": {
+                "type": "boolean"
+              },
+              "type_kind": {
+                "const": "union"
+              }
+            },
+            "required": [
+              "name",
+              "type_path",
+              "size",
+              "alignment",
+              "fields",
+              "field_total",
+              "fields_complete"
+            ]
+          },
+          "maxItems": 1
+        },
+        "total": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    {
+      "type": "object",
+      "required": [
+        "source",
+        "rows"
+      ],
+      "properties": {
+        "source": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "object",
+              "properties": {
+                "project": {
+                  "type": "string",
+                  "pattern": "\\S"
+                },
+                "program_path": {
+                  "type": "string",
+                  "pattern": "\\S"
+                },
+                "project_sha256": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{64}(?![\\s\\S])"
+                },
+                "binary_sha256": {
+                  "anyOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "type": "string",
+                      "pattern": "^[0-9a-f]{64}(?![\\s\\S])"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "project",
+                "program_path",
+                "project_sha256",
+                "binary_sha256"
+              ]
+            }
+          ]
+        },
+        "rows": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string",
+                "pattern": "^[A-Za-z_][A-Za-z_0-9]*(?![\\s\\S])",
+                "maxLength": 128
+              },
+              "type_path": {
+                "type": "string",
+                "pattern": "\\S",
+                "maxLength": 4096
+              },
+              "size": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "alignment": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "minimum": 1
+              },
+              "fields": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "name": {
+                      "type": "string",
+                      "pattern": "\\S",
+                      "maxLength": 1024
+                    },
+                    "offset": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "type": {
+                      "type": "string",
+                      "pattern": "\\S",
+                      "maxLength": 1024
+                    },
+                    "size": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "unnamed": {
+                      "const": true
+                    },
+                    "view": {
+                      "type": "object",
+                      "properties": {
+                        "offset": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "size": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "members": {
+                          "type": "integer",
+                          "minimum": 2
+                        }
+                      },
+                      "required": [
+                        "offset",
+                        "size",
+                        "members"
+                      ]
+                    },
+                    "bit_offset": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ],
+                      "minimum": 0
+                    },
+                    "bit_size": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ],
+                      "minimum": 0
+                    },
+                    "nested": {
+                      "type": "object",
+                      "properties": {
+                        "kind": {
+                          "enum": [
+                            "struct",
+                            "union",
+                            "ambiguous",
+                            "typedef",
+                            "unknown"
+                          ]
+                        },
+                        "type_path": {
+                          "anyOf": [
+                            {
+                              "type": "null"
+                            },
+                            {
+                              "type": "string",
+                              "pattern": "\\S",
+                              "maxLength": 4096
+                            }
+                          ]
+                        },
+                        "children": {
+                          "type": [
+                            "integer",
+                            "null"
+                          ],
+                          "minimum": 0
+                        },
+                        "next": {
+                          "anyOf": [
+                            {
+                              "type": "null"
+                            },
+                            {
+                              "type": "object",
+                              "properties": {
+                                "tool": {
+                                  "const": "struct_layout"
+                                },
+                                "arguments": {
+                                  "type": "object",
+                                  "properties": {
+                                    "program_id": {
+                                      "type": "string",
+                                      "pattern": "\\S"
+                                    },
+                                    "name": {
+                                      "type": "string",
+                                      "pattern": "^[A-Za-z_][A-Za-z_0-9]*(?![\\s\\S])",
+                                      "maxLength": 128
+                                    }
+                                  },
+                                  "required": [
+                                    "program_id",
+                                    "name"
+                                  ]
+                                }
+                              },
+                              "required": [
+                                "tool",
+                                "arguments"
+                              ]
+                            }
+                          ]
+                        },
+                        "reason": {
+                          "enum": [
+                            "lookup_budget",
+                            "lookup_failed",
+                            "match_limit",
+                            "target_not_reported"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "kind",
+                        "type_path",
+                        "children",
+                        "next"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "name",
+                    "offset",
+                    "type",
+                    "size"
+                  ]
+                },
+                "maxItems": 256
+              },
+              "field_total": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "minimum": 0
+              },
+              "fields_complete": {
+                "type": "boolean"
+              },
+              "type_kind": {
+                "const": "union"
+              }
+            },
+            "required": [
+              "name",
+              "type_path",
+              "size",
+              "alignment",
+              "fields",
+              "field_total",
+              "fields_complete"
+            ]
+          },
+          "maxItems": 1
+        },
+        "total": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    }
+  ]
+}

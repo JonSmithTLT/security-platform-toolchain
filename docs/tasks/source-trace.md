@@ -31,8 +31,8 @@ If the code only has the key as a text, and it is
 not clear which value goes with it, `note` says where the text is and `similar`
 begins with what is read just before it. Capitals do not matter. A name of a whole structure or array covers everything
 in it, and a field also gets the lines that change all of its structure at
-once. If several fields fit, `status` is `ambiguous`, and
-each of the `candidates` works as the next `name`. A candidate such as
+once. If several fields fit, the answer is the error `NAME_AMBIGUOUS`, and
+each of the `candidates` in `data` works as the next `name`. A candidate such as
 `struct conn.state` stands for objects with no name of their own: on the heap,
 on the stack or behind a pointer. A question about one global also lists these
 uses, with `sure: false`, if the pointer can be that global. If two programs
@@ -87,16 +87,29 @@ function: a library that got its address, assembler, C++, or a lookup by name.
 
 ## Read the status and the gaps
 
+The answer has [the form of all answers](answers.md), with what was found in `data`.
+
 | `status` | Meaning |
 |---|---|
-| `ok` | At least one use, or the function or line that you asked for. |
+| `ok` | At least one use, or the function or line that you asked for, and nothing that could hide another. |
+| `partial` | The same, but `gaps` says what could hide another use. |
 | `empty` | The field is there, everything was read, and no use of this kind was found. First values are only under `initializers`. |
-| `unknown` | Nothing was found, but `gaps` or `note` says what could hide a use. |
-| `ambiguous` | Pick one of the `candidates` and ask again. |
-| `error` | No answer. `error.message` says what to do. |
+| `unknown` | Nothing was found, but `gaps` says what could hide a use, or that no such name was read. |
+| `error` | No answer. `error.message` says what to do. For `NAME_AMBIGUOUS`, pick one of the `candidates` in `data` and ask again. |
 
-`gaps` can also stand beside an `ok` answer. Each one says what could hide
-another use, with the lines or files:
+A gap with the code `LISTS_CUT` names lists that end early, and `PATHS_NOT_COMPLETE` functions that more calls lead to.
+After `LISTS_CUT`, ask with `at` for one line to see
+its lists in full. If `callers` is cut, `search_source` finds the other callers. `BUILD_NOT_USED` means that the
+compile database could not be used. When nothing was found, a gap says what was not there:
+
+| Code | Meaning |
+|---|---|
+| `NAME_NOT_FOUND` | No such name was read |
+| `NAME_IS_FUNCTION` | The name is a function. Ask with `function` |
+| `FILE_NOT_FOUND` | No C file with the path in `at` was read, here or in the `path` that you gave |
+| `NOTHING_ON_LINE` | The line uses no field, call or condition |
+
+Each `NOT_FOLLOWED` says what could hide another use, with the lines or files:
 
 - Lines that mention the field, but its owner or what they do is not known.
 - Fields with the name of the variable that you asked for. The answer is only about the variable,
@@ -117,7 +130,7 @@ another use, with the lines or files:
 Check those lines with `search_source`.
 
 A list that was cut has its full size in the same key plus `_total`. For more
-sites, repeat the same request with `page.next_cursor`.
+sites, send the arguments in `next`.
 
 ## How large a project can be
 

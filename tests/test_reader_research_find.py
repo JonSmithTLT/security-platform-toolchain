@@ -14,7 +14,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from commands.ghidra_reader import research, research_find, research_routes, responses, service
+from commands.ghidra_reader import research, research_find, research_routes, service
 from commands.ghidra_reader.session import Reader
 from test_reader_research import refused, running
 from test_reader_research_limits import Bench, block, elsewhere, function, no_endless_call, reasons  # noqa: F401
@@ -168,8 +168,6 @@ async def opened(reader, lab):
 async def ask(reader, tool, **arguments):
     result = await reader.dispatch(tool, arguments)
     assert result["status"] == "ok", (tool, result["error"])
-    # The strict schema was checked before. The small one that tools/list shows must hold too.
-    assert responses._Validator(research.output_schema()).is_valid(result)
     return result["records"][0]
 
 

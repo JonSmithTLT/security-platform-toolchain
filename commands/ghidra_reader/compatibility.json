@@ -1,16 +1,16 @@
 {
   "schema": "spt.reader-compatibility/1",
   "component": "ghidra-reader",
-  "candidate": "0.12.0-dev.1",
-  "previous": "0.11.0-dev.1",
+  "candidate": "0.13.0-dev.1",
+  "previous": "0.12.0-dev.1",
   "change": "minor",
   "legacy_impact": "breaking",
-  "reason": "mcp is now the one research server. It always offers every tool, four open programs and 2048 MB of Java memory, and its options --research and --with-data are gone, so a client that still gives one gets a usage error. It advertises one short output schema for all tools. The result schema stays spt.tool-result/2, and all tools keep their arguments and replies. The other commands do not change.",
+  "reason": "Every tool, and the commands repositories, browse and read, answer in spt.answer/1 in place of spt.tool-result/2: rows are in data.rows, next has the arguments of the next page, gaps says what is not known, and error has a message and retry. The always-running server also has each tool at /v1/TOOL. All tools keep their arguments. The other commands do not change.",
   "platform": "linux/amd64",
   "base_os": "rockylinux-8.10",
   "contracts": {
     "mcp_server_version": "1.0.0",
-    "tool_result": "spt.tool-result/2",
+    "answer": "spt.answer/1",
     "default_tools": [
       "repositories",
       "browse",
@@ -22,7 +22,7 @@
     "functions": {
       "max_limit": 20,
       "offset": "requested_start",
-      "continue_with": "next_offset",
+      "continue_with": "next",
       "stop_on": null
     },
     "export": "spt.export/1-draft",
@@ -31,6 +31,8 @@
     "errors": {
       "fields": [
         "code",
+        "message",
+        "retry",
         "reason",
         "session"
       ],
@@ -57,7 +59,7 @@
         "ended"
       ]
     },
-    "truncated_status": [
+    "partial_lists": [
       "repositories",
       "browse"
     ]
@@ -183,7 +185,7 @@
     ],
     "struct_layout": {
       "max_fields": 256,
-      "continue_with": "next_cursor",
+      "continue_with": "next",
       "stop_on": null,
       "record_keys": [
         "field_total",

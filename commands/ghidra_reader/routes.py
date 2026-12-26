@@ -19,7 +19,7 @@ TOOLS = {
                      {"repository": TEXT, "program_path": TEXT, "revision": {**COUNT, "minimum": 1}}),
     "programs": ("List the open programs and their session handles.", {}),
     "functions": ("Read 1–20 functions per page in address order. Start at offset 0. "
-                  "page.offset echoes the start. Follow page.next_offset until null.",
+                  "Go on with next until it is null.",
                   {"program_id": HANDLE, "offset": COUNT,
                    "limit": {"type": "integer", "minimum": 1, "maximum": 20}}),
     "close_program": ("Release one handle without saving. The other open programs remain available.",
@@ -29,13 +29,13 @@ TOOLS = {
 
 DATA_TOOLS = {
     "defined_data": ("Read 1–20 saved data definitions in listing order, including generated labels. "
-                     "Cite source, block and address together. Start at 0 and follow page.next_offset until null.",
+                     "Cite source, block and address together. Start at 0 and go on with next until it is null.",
                      {"program_id": HANDLE, "offset": COUNT,
                       "limit": {"type": "integer", "minimum": 1, "maximum": 20}}),
     "struct_layout": ("Look up one exact C structure or union name on this handle. Check the type path and "
                       "byte offsets. Missing names return empty. Ambiguous names are refused. The fields are the "
-                      "whole layout only when fields_complete is true. Over 256 fields, an ok reply is one page "
-                      "of field_total: pass page.next_cursor back as cursor until it is null. Members "
+                      "whole layout only when fields_complete is true. Over 256 fields, a reply is one page "
+                      "of field_total: go on with next until it is null. Members "
                       "marked view share bytes. Set nested to true to see the member count of nested structures "
                       "and the call that opens each one. Repeat the call while a member is marked lookup_budget.",
                       {"program_id": HANDLE, "name": {"type": "string", "maxLength": 128,

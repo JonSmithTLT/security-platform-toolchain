@@ -34,9 +34,9 @@ client. The server also has tools that [find functions](ghidra-research.md).
 
 ## Requests and evidence
 
-Both operations use the [same typed result](ghidra-server.md#keep-a-session-open-for-an-agent)
-as the default tools. Read `structuredContent`. The single text block
-encodes the same object for text-only clients. Replace `HANDLE_A` with
+Both tools give [the same seven keys](answers.md)
+as every other. Read `structuredContent`. The single text block
+encodes the same object for text-only clients. The rows are in `data.rows`. Replace `HANDLE_A` with
 the returned ID. Supply only the arguments shown for each operation.
 `struct_layout` also takes the optional `cursor` and `nested` described
 below.
@@ -49,24 +49,16 @@ below.
 
 A successful `defined_data` result reports the saved listing in provider
 order. Each row has `block`, `address` (hex string), `label`, `type` and
-`size` in bytes. Cite the entire `source` (server ID, repository, program
+`size` in bytes. Cite the entire `data.source` (server ID, repository, program
 path and revision), block and address together. Different blocks can
 share the same numeric address. Source plus numeric address alone can
 lose rows. The session handle expires on close.
 
-Use `limit` from 1 to 20. A request with offset 20 and limit 20 for a
-23-row listing yields the following page metadata.
-
-```json
-{"offset":20,"limit":20,"returned":3,"total":23,"next_offset":null}
-```
-
-Start at zero and follow **only** `next_offset`. Stop on JSON null, even
-after a full page. Never advance by the echoed `offset`. For a complete
+Use `limit` from 1 to 20. Start at offset zero and go on with the arguments in
+`next` until it is null, even after a full page. For a complete
 scan, keep one chain of requests per handle. Check the expected source,
-the same total, `page.returned == len(records)` and an advancing next
-position equal to `offset + returned`. Bound the number of requests by
-the first total and chosen page size. Stop if any check fails. Verify
+the same `data.total`, and that the offset in `next` is the last one plus
+the number of rows. Stop if any check fails. Verify
 the final row count against the total, including an empty first page.
 
 The reader checks repeated or decreasing numeric addresses separately
@@ -113,14 +105,14 @@ where they apply:
 | Bitfield | Ghidra labels a bitfield's type `<base>:<bits>`, such as `uint:3`. `bit_size` is that width when it fits in the member's bytes, otherwise `null`. A bitfield that shares no byte with another member also has these keys, without `view`. `bit_offset` is always `null`: the bridge reports bytes, not bit positions. Other members of a view have `bit_size: null`. |
 | Zero-size member, such as `char data[]` | `size` is 0. |
 | Structure with no defined members | `fields` is empty, `field_total` is 0 and `fields_complete` is `true`. |
-| Union | `type_kind` is `"union"`, `alignment` is `null` and `fields` is empty. `unknown` lists `members` with the reason `not_reported_by_bridge`: the bridge lays out structures only. It also lists `alignment` with the reason `not_read`: the bridge can report it, but this reader does not ask. The member count is unknown too, so `field_total` is `null` and `fields_complete` is `false`. |
+| Union | `type_kind` is `"union"`, `alignment` is `null` and `fields` is empty. The answer is `partial`. The gap `NOT_REPORTED_BY_BRIDGE` is about the members: the bridge lays out structures only. `NOT_READ` is about the alignment: the bridge can report it, but this reader does not ask. The member count is unknown too, so `field_total` is `null` and `fields_complete` is `false`. |
 
 #### More than 256 fields
 
-The reply then has a `page` object and the first 256 fields:
+The reply then has the first 256 fields, their number in `data.total`, and the arguments of the next page:
 
 ```json
-{"offset":0,"returned":256,"total":3301,"next_cursor":"256.5f0c2d81a9e4b730"}
+{"program_id":"HANDLE_A","name":"Big","cursor":"256.5f0c2d81a9e4b730"}
 ```
 
 The status is still `ok`. Each page's row has `field_total` 3301 and
@@ -128,8 +120,7 @@ The status is still `ok`. Each page's row has `field_total` 3301 and
 holds every field. Earlier readers refused such a structure with
 `UNSUPPORTED_LAYOUT`.
 
-Call again with the same handle and name, plus `"cursor"` set to
-`page.next_cursor`. Stop when it is null. Join the `fields` arrays in
+Call again with `next`. Stop when it is null. Join the `fields` arrays in
 order, and check that the joined count equals `field_total`. A page can
 end inside a view, so its members can span two pages.
 The cursor is bound to the layout it came from. A cursor from another
@@ -170,7 +161,7 @@ Only an exact structure or union name gets the search of every kind and
 a layout read. One reply spends at most 64 provider calls on these
 lookups. The members it did not reach are `unknown` with
 `lookup_budget`. Repeat the same call until none are left; the results
-already found are kept, so each repeat gets further. Because of this
+already found are kept, so each repeat gets further. The answer also has these in `gaps`. Because of this
 budget, a nested reply that was cut short is not asked again in smaller
 pieces. A direct call on the type name does ask its type search again,
 so it can succeed while the member stays `lookup_failed`. The type

@@ -11,8 +11,9 @@ from pathlib import Path
 import pytest
 from jsonschema import Draft7Validator
 
-from commands import source_c, source_index, source_mcp, source_read, source_trace
+from commands import source_answer, source_c, source_index, source_mcp, source_read, source_trace
 from containers import source_sample as sample
+from tests import answers
 from tests.test_source_graph_fixture import KEY, builder, compile_db, evaluate
 
 
@@ -1335,9 +1336,10 @@ def test_the_command_line_prints_one_answer(port):
                "--repository", "app", "--commit", commit]
     done = subprocess.run([*command, "--name", "drops"], cwd=ROOT, capture_output=True, text=True, timeout=60)
     assert done.returncode == 0 and done.stderr == ""
-    assert json.loads(done.stdout) == source_trace.trace_source(root, commit, repository="app", name="drops")
+    asked = {"repository": "app", "commit": commit, "name": "drops"}
+    assert answers.check(json.loads(done.stdout)) == source_answer.traced(source_trace.trace_source(root, **asked), asked)
     done = subprocess.run([*command, "--name", "a", "--name", "b"], cwd=ROOT, capture_output=True, text=True, timeout=60)
-    assert done.returncode == 1 and json.loads(done.stdout) == source_trace._error("INVALID_REQUEST")
+    assert done.returncode == 1 and json.loads(done.stdout) == source_answer.traced(source_trace._error("INVALID_REQUEST"), {})
 
 
 # ---------------------------------------------------------------- what a build says about #if

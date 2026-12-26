@@ -1,0 +1,845 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "data of read_function, from a Ghidra Server or a local project",
+  "anyOf": [
+    {
+      "type": "object",
+      "properties": {
+        "unfinished": {
+          "const": true
+        },
+        "programs": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "program": {
+                "type": "string",
+                "pattern": "\\S"
+              },
+              "program_id": {
+                "type": "string",
+                "pattern": "\\S"
+              },
+              "server": {
+                "type": "string",
+                "pattern": "\\S"
+              },
+              "repository": {
+                "type": "string",
+                "pattern": "\\S"
+              },
+              "program_path": {
+                "type": "string",
+                "pattern": "\\S"
+              },
+              "revision": {
+                "type": "integer",
+                "minimum": 1
+              }
+            },
+            "required": [
+              "program",
+              "program_id",
+              "server",
+              "repository",
+              "program_path",
+              "revision"
+            ]
+          },
+          "minItems": 1
+        },
+        "rows": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "program": {
+                "type": "string",
+                "pattern": "\\S"
+              },
+              "untrusted_text": {
+                "const": true
+              },
+              "id": {
+                "type": "string",
+                "pattern": "\\S"
+              },
+              "name": {
+                "type": "string",
+                "pattern": "\\S"
+              },
+              "signature": {
+                "type": "string",
+                "pattern": "\\S"
+              },
+              "size": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "comment": {
+                "type": "string"
+              },
+              "is_thunk": {
+                "const": true
+              },
+              "body_sha256": {
+                "type": "string",
+                "pattern": "\\S"
+              },
+              "caller_total": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "callee_total": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "c_matches": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "disassembly_matches": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "c": {
+                "type": "object",
+                "properties": {
+                  "first": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "last": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "total": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "text": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "first",
+                  "last",
+                  "total",
+                  "text"
+                ]
+              },
+              "disassembly": {
+                "type": "object",
+                "properties": {
+                  "first": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "last": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "total": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "text": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "first",
+                  "last",
+                  "total",
+                  "text"
+                ]
+              },
+              "callers": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "pattern": "\\S"
+                    },
+                    "name": {
+                      "type": "string",
+                      "pattern": "\\S"
+                    },
+                    "in_program": {
+                      "type": "string",
+                      "pattern": "\\S"
+                    },
+                    "is_import": {
+                      "const": true
+                    },
+                    "count": {
+                      "type": "integer",
+                      "minimum": 1
+                    }
+                  },
+                  "required": [
+                    "name"
+                  ]
+                }
+              },
+              "callees": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "pattern": "\\S"
+                    },
+                    "name": {
+                      "type": "string",
+                      "pattern": "\\S"
+                    },
+                    "in_program": {
+                      "type": "string",
+                      "pattern": "\\S"
+                    },
+                    "is_import": {
+                      "const": true
+                    },
+                    "count": {
+                      "type": "integer",
+                      "minimum": 1
+                    }
+                  },
+                  "required": [
+                    "name"
+                  ]
+                }
+              },
+              "comments": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "address": {
+                      "type": "string",
+                      "pattern": "\\S"
+                    },
+                    "kind": {
+                      "type": "string",
+                      "pattern": "\\S"
+                    },
+                    "text": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "address",
+                    "kind",
+                    "text"
+                  ]
+                }
+              },
+              "variables": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "name": {
+                      "type": "string",
+                      "pattern": "\\S"
+                    },
+                    "type": {
+                      "type": "string",
+                      "pattern": "\\S"
+                    },
+                    "storage": {
+                      "type": "string",
+                      "pattern": "\\S"
+                    }
+                  },
+                  "required": []
+                }
+              }
+            },
+            "required": [
+              "program",
+              "name"
+            ]
+          }
+        },
+        "searched": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "program": {
+                "type": "string",
+                "pattern": "\\S"
+              },
+              "untrusted_text": {
+                "const": true
+              },
+              "functions": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "not_found": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "pattern": "\\S"
+                }
+              }
+            },
+            "required": [
+              "program"
+            ]
+          }
+        },
+        "unknown": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "fact": {
+                "type": "string",
+                "pattern": "\\S"
+              },
+              "reason": {
+                "enum": [
+                  "timed_out",
+                  "time_budget",
+                  "lookup_budget",
+                  "bridge_gave_up",
+                  "backend_busy",
+                  "upstream_cap",
+                  "upstream_error",
+                  "response_too_large",
+                  "match_limit",
+                  "block_too_large",
+                  "split_body",
+                  "decompile_failed",
+                  "lookup_failed",
+                  "short_scan",
+                  "indirect_target",
+                  "not_reported_by_bridge",
+                  "target_not_reported",
+                  "not_read",
+                  "not_searched",
+                  "thunk_callers_not_resolved",
+                  "pointer_accesses_not_complete",
+                  "helper_accesses_not_included",
+                  "base_type_unclear",
+                  "upstream_may_skip_functions",
+                  "undefined_addresses_not_listed",
+                  "layout_incomplete",
+                  "uninitialized",
+                  "untyped",
+                  "several_names_one_value",
+                  "outside_program",
+                  "no_function_at_address",
+                  "needs_load_base",
+                  "ambiguous_name",
+                  "ambiguous_space",
+                  "library_not_open",
+                  "external_library",
+                  "newer_revision"
+                ]
+              },
+              "program": {
+                "type": "string",
+                "pattern": "\\S"
+              },
+              "subject": {
+                "type": "string",
+                "pattern": "\\S"
+              },
+              "address": {
+                "type": "string",
+                "pattern": "^0x[0-9a-f]{1,16}(?![\\s\\S])"
+              },
+              "untrusted_text": {
+                "const": true
+              }
+            },
+            "required": [
+              "fact",
+              "reason"
+            ]
+          }
+        },
+        "candidates": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "program": {
+                "type": "string",
+                "pattern": "\\S"
+              },
+              "untrusted_text": {
+                "const": true
+              },
+              "id": {
+                "type": "string",
+                "pattern": "\\S"
+              },
+              "address": {
+                "type": "string",
+                "pattern": "\\S"
+              },
+              "name": {
+                "type": "string",
+                "pattern": "\\S"
+              }
+            },
+            "required": [
+              "program",
+              "name"
+            ]
+          }
+        },
+        "total": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1
+        },
+        "returned": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "programs",
+        "rows",
+        "searched",
+        "candidates"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "unfinished": {
+          "const": true
+        },
+        "programs": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "program": {
+                "type": "string",
+                "pattern": "\\S"
+              },
+              "program_id": {
+                "type": "string",
+                "pattern": "\\S"
+              },
+              "project": {
+                "type": "string",
+                "pattern": "\\S"
+              },
+              "program_path": {
+                "type": "string",
+                "pattern": "\\S"
+              },
+              "project_sha256": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}(?![\\s\\S])"
+              },
+              "binary_sha256": {
+                "anyOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{64}(?![\\s\\S])"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "program",
+              "program_id",
+              "project",
+              "program_path",
+              "project_sha256",
+              "binary_sha256"
+            ]
+          },
+          "minItems": 1
+        },
+        "rows": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "program": {
+                "type": "string",
+                "pattern": "\\S"
+              },
+              "untrusted_text": {
+                "const": true
+              },
+              "id": {
+                "type": "string",
+                "pattern": "\\S"
+              },
+              "name": {
+                "type": "string",
+                "pattern": "\\S"
+              },
+              "signature": {
+                "type": "string",
+                "pattern": "\\S"
+              },
+              "size": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "comment": {
+                "type": "string"
+              },
+              "is_thunk": {
+                "const": true
+              },
+              "body_sha256": {
+                "type": "string",
+                "pattern": "\\S"
+              },
+              "caller_total": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "callee_total": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "c_matches": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "disassembly_matches": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "c": {
+                "type": "object",
+                "properties": {
+                  "first": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "last": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "total": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "text": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "first",
+                  "last",
+                  "total",
+                  "text"
+                ]
+              },
+              "disassembly": {
+                "type": "object",
+                "properties": {
+                  "first": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "last": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "total": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "text": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "first",
+                  "last",
+                  "total",
+                  "text"
+                ]
+              },
+              "callers": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "pattern": "\\S"
+                    },
+                    "name": {
+                      "type": "string",
+                      "pattern": "\\S"
+                    },
+                    "in_program": {
+                      "type": "string",
+                      "pattern": "\\S"
+                    },
+                    "is_import": {
+                      "const": true
+                    },
+                    "count": {
+                      "type": "integer",
+                      "minimum": 1
+                    }
+                  },
+                  "required": [
+                    "name"
+                  ]
+                }
+              },
+              "callees": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "pattern": "\\S"
+                    },
+                    "name": {
+                      "type": "string",
+                      "pattern": "\\S"
+                    },
+                    "in_program": {
+                      "type": "string",
+                      "pattern": "\\S"
+                    },
+                    "is_import": {
+                      "const": true
+                    },
+                    "count": {
+                      "type": "integer",
+                      "minimum": 1
+                    }
+                  },
+                  "required": [
+                    "name"
+                  ]
+                }
+              },
+              "comments": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "address": {
+                      "type": "string",
+                      "pattern": "\\S"
+                    },
+                    "kind": {
+                      "type": "string",
+                      "pattern": "\\S"
+                    },
+                    "text": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "address",
+                    "kind",
+                    "text"
+                  ]
+                }
+              },
+              "variables": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "name": {
+                      "type": "string",
+                      "pattern": "\\S"
+                    },
+                    "type": {
+                      "type": "string",
+                      "pattern": "\\S"
+                    },
+                    "storage": {
+                      "type": "string",
+                      "pattern": "\\S"
+                    }
+                  },
+                  "required": []
+                }
+              }
+            },
+            "required": [
+              "program",
+              "name"
+            ]
+          }
+        },
+        "searched": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "program": {
+                "type": "string",
+                "pattern": "\\S"
+              },
+              "untrusted_text": {
+                "const": true
+              },
+              "functions": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "not_found": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "pattern": "\\S"
+                }
+              }
+            },
+            "required": [
+              "program"
+            ]
+          }
+        },
+        "unknown": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "fact": {
+                "type": "string",
+                "pattern": "\\S"
+              },
+              "reason": {
+                "enum": [
+                  "timed_out",
+                  "time_budget",
+                  "lookup_budget",
+                  "bridge_gave_up",
+                  "backend_busy",
+                  "upstream_cap",
+                  "upstream_error",
+                  "response_too_large",
+                  "match_limit",
+                  "block_too_large",
+                  "split_body",
+                  "decompile_failed",
+                  "lookup_failed",
+                  "short_scan",
+                  "indirect_target",
+                  "not_reported_by_bridge",
+                  "target_not_reported",
+                  "not_read",
+                  "not_searched",
+                  "thunk_callers_not_resolved",
+                  "pointer_accesses_not_complete",
+                  "helper_accesses_not_included",
+                  "base_type_unclear",
+                  "upstream_may_skip_functions",
+                  "undefined_addresses_not_listed",
+                  "layout_incomplete",
+                  "uninitialized",
+                  "untyped",
+                  "several_names_one_value",
+                  "outside_program",
+                  "no_function_at_address",
+                  "needs_load_base",
+                  "ambiguous_name",
+                  "ambiguous_space",
+                  "library_not_open",
+                  "external_library",
+                  "newer_revision"
+                ]
+              },
+              "program": {
+                "type": "string",
+                "pattern": "\\S"
+              },
+              "subject": {
+                "type": "string",
+                "pattern": "\\S"
+              },
+              "address": {
+                "type": "string",
+                "pattern": "^0x[0-9a-f]{1,16}(?![\\s\\S])"
+              },
+              "untrusted_text": {
+                "const": true
+              }
+            },
+            "required": [
+              "fact",
+              "reason"
+            ]
+          }
+        },
+        "candidates": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "program": {
+                "type": "string",
+                "pattern": "\\S"
+              },
+              "untrusted_text": {
+                "const": true
+              },
+              "id": {
+                "type": "string",
+                "pattern": "\\S"
+              },
+              "address": {
+                "type": "string",
+                "pattern": "\\S"
+              },
+              "name": {
+                "type": "string",
+                "pattern": "\\S"
+              }
+            },
+            "required": [
+              "program",
+              "name"
+            ]
+          }
+        },
+        "total": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1
+        },
+        "returned": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "programs",
+        "rows",
+        "searched",
+        "candidates"
+      ]
+    }
+  ]
+}

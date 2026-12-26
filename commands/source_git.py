@@ -323,7 +323,8 @@ def _manifest(source, scope, coverage, deadline, wanted=None, large=None, limits
     """List the regular files of one commit and of its submodules as (source, path, blob ID, size).
 
     `wanted` tells from a file's name in bytes whether to read it. The others do not count toward the size limits.
-    With a list for `large`, a file over the size limit goes there instead of ending the call.
+    With a list for `large`, a file over the size limit goes there instead of ending the call. With a list for
+    `links` in `coverage`, each symbolic link goes there in the same form, or as None if its name is not UTF-8.
     """
     limits = limits or Limits(MAX_ENTRIES, MAX_TREE, MAX_BYTES, MAX_BLOB)
     with _view(source.store, source.commit, deadline) as (directory, env):
@@ -351,6 +352,11 @@ def _manifest(source, scope, coverage, deadline, wanted=None, large=None, limits
             continue
         if mode == b"120000":
             skipped["symlink"] += 1
+            if "links" in coverage:
+                try:
+                    coverage["links"].append((source, _join(source, raw), oid, int(size)))
+                except UnicodeDecodeError:
+                    coverage["links"].append(None)
             continue
         check(mode in (b"100644", b"100755") and kind == b"blob" and size.isdigit())
         try:
@@ -391,7 +397,7 @@ def _submodule(source, raw, oid, scope, asked, coverage, deadline, wanted, large
     commit = oid.decode("ascii")
     # Work on a copy, because a submodule that is over a limit must leave no counts behind.
     trial = {**coverage, "skipped": dict(coverage["skipped"]), "submodules": list(coverage.get("submodules", [])),
-             "entries": coverage["entries"] - 1}
+             "entries": coverage["entries"] - 1, **({"links": list(coverage["links"])} if "links" in coverage else {})}
     record = dict(path=path, commit=commit, searched=True)
     trial["submodules"].append(record)
     reason = "unavailable"

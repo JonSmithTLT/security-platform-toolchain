@@ -62,7 +62,7 @@ operator="$(id -u):$(id -g)"
 "${runner[@]}" --user "$operator" "$image" version > "$work/version.json"
 jq -es '.[0] == {"status":"ok","result":.[1],"error":null}
     and .[1].diagnostics.default == false and .[1].diagnostics.report == "spt.capture-diagnostic/1"
-    and .[1].recovery.default == false and .[1].contracts.functions.continue_with == "next_offset"' \
+    and .[1].recovery.default == false and .[1].contracts.functions.continue_with == "next"' \
     "$work/version.json" "$root/commands/ghidra_reader/compatibility.json"
 
 echo "Checking a private diagnostic from the installed image without server settings"
@@ -414,11 +414,13 @@ def require(condition, label):
 
 
 replies = json.loads((work / "local-replies.json").read_bytes())
-failed = [(reply["tool"], reply["error"]) for reply in replies if reply["status"] != "ok"]
+# The program takes printf from the C library, which is not open.
+failed = [(reply["tool"], reply["gaps"], reply["error"]) for reply in replies
+          if reply["status"] not in ("ok", "partial") or {gap["code"] for gap in reply["gaps"]} - {"LIBRARY_NOT_OPEN"}]
 require(not failed, f"status: {failed}")
 replies = {reply["tool"]: reply for reply in replies}
-require([row["path"] for row in replies["browse"]["records"]] == ["/temperature"], "browse")
-source, project = replies["open_program"]["source"], work / "local"
+require([row["path"] for row in replies["browse"]["data"]["rows"]] == ["/temperature"], "browse")
+source, project = replies["open_program"]["data"]["source"], work / "local"
 files = sorted(path for part in ("sample.gpr", "sample.rep/**/*") for path in project.glob(part)
                if path.is_file() and path != project / "sample.rep/projectState")
 lines = [f"{hashlib.sha256(path.read_bytes()).hexdigest()}  {path.relative_to(project)}\n" for path in files]
@@ -427,9 +429,9 @@ require(source == {
     "project_sha256": hashlib.sha256("".join(lines).encode()).hexdigest(),
     "binary_sha256": hashlib.sha256((work / "input/temperature").read_bytes()).hexdigest(),
 }, "source")
-require(replies["open_program"]["records"][0]["analyzed"] is True, "analysis")
-info, found, trace = (replies[tool]["records"][0] for tool in ("program_info", "find_function", "at_address"))
-require(all(replies[tool]["source"] == source for tool in ("program_info", "find_function", "at_address")), "sources")
+require(replies["open_program"]["data"]["rows"][0]["analyzed"] is True, "analysis")
+info, found, trace = (replies[tool]["data"] for tool in ("program_info", "find_function", "at_address"))
+require(all([{key: one[key] for key in source} for one in answer["programs"]] == [source] for answer in (info, found, trace)), "sources")
 
 base = int(info["rows"][0]["image_base"], 16)
 loaded = {row["name"]: (int(row["start"], 16) - base, row["size"]) for row in info["rows"][0]["segments"]}
@@ -452,7 +454,7 @@ records = [json.loads(line) for part in sorted((work / "verbose/functions/record
 functions = [row for row in records if row["is_external"] or row["instruction_count"]]
 counts = info["rows"][0]
 require((len(records), len(functions)) == (counts["function_count"], counts["listed_function_count"])
-        and "more" not in found and not found["unknown"]
+        and replies["find_function"]["next"] is None
         and sorted((row["id"], row["name"]) for row in found["rows"])
         == sorted((row["id"], row["name"]) for row in functions), "function ids")
 
@@ -500,10 +502,11 @@ from pathlib import Path
 
 work = Path(sys.argv[1])
 replies = json.loads((work / "replies.json").read_bytes())
-failed = [(reply["tool"], reply["error"]) for reply in replies if reply["status"] != "ok"]
+# Some of these tools always say what their method cannot see, so an answer can be partial.
+failed = [(reply["tool"], reply["gaps"], reply["error"]) for reply in replies if reply["status"] not in ("ok", "partial")]
 if failed:
     raise SystemExit(f"Tracing check failed for status: {failed}")
-found = {reply["tool"]: reply["records"][0] for reply in replies}
+found, more = ({reply["tool"]: reply[key] for reply in replies} for key in ("data", "next"))
 symbols = [line.split() for line in (work / "nm.txt").read_text().splitlines()]
 symbols = {row[2]: int(row[0], 16) for row in symbols if len(row) == 3}
 
@@ -513,7 +516,7 @@ def rows(tool, *keys):
 
 
 def require(tool, seen, wanted):
-    if seen != wanted or "more" in found[tool]:
+    if seen != wanted or more[tool]:
         raise SystemExit(f"Tracing check failed for {tool}: {seen} is not {wanted}. {json.dumps(found[tool])}")
 
 

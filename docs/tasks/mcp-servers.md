@@ -242,6 +242,8 @@ In `spt-source`:
   large project takes several calls, because the server reads the project then.
   The [tracing guide](source-trace.md) explains the answers.
 
+A site or a script can [ask the same without MCP](source-agent.md#ask-from-a-program).
+
 The three tools of `spt-search` have [their own guide](program-search.md). Every
 server also has `server_status`, which says [what it does now](server-status.md).
 

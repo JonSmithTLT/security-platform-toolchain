@@ -104,6 +104,8 @@ class Project:
         self.index = self.names = None
         self.coverage, self.modules, self.notes = {}, {}, []
         self.expires, self.problem = None, None
+        # Whether all of the project was read, and not only one directory or without some submodule.
+        self.whole = True
         self.size = 0           # bytes of C
         self.broken = self.dropped = False
         self.used = time.monotonic()
@@ -158,6 +160,10 @@ class Project:
         links = skipped["symlink"] + skipped["path_encoding"]
         if links:
             self.notes.append({"why": f"{links} symbolic links or unreadable names were not followed"})
+        missing = sum(not module["searched"] for module in modules)
+        if skipped["gitlink"] > missing:
+            self.notes.append({"why": f"{skipped['gitlink'] - missing} submodules whose name is not UTF-8 were not read"})
+        self.whole = self.path is None and not skipped["gitlink"]
         self.index = source_index.Index(texts, build, wait=False)
 
     def stale(self, deadline):
@@ -195,7 +201,7 @@ class Project:
             self.problem = "compile_commands.json could not be read"
             return None
         if not build.units:
-            self.problem = "compile_commands.json names no file of this commit"
+            self.problem = "compile_commands.json names no C file that was read"
             return None
         return build
 
@@ -875,7 +881,7 @@ class Answer:
         last = tidy(name).split(".")[-1]
         found = self.printed_at(name.strip())
         if last in self.index.functions and not any(found.values()):
-            return "unknown", {"note": "This is a function. Ask again with function instead of name."}, []
+            return "unknown", {"function": last, "note": "This is a function. Ask again with function instead of name."}, []
         out = {"note": "No global, field or printed key has this name in the C code that was read."}
         similar = self.names.similar(name)
         if found:
@@ -931,14 +937,16 @@ class Answer:
             for path, facts in self.index.facts.items():
                 if facts.missed_branches and word.search(self.index.texts[path]):
                     gaps.append({"why": "some combinations of #if branches in this file were not read", "at": [path]})
-        for module in self.project.coverage.get("submodules", ()):
-            if not module["searched"]:
-                gaps.append({"why": "this submodule could not be read" if module["reason"] == "unavailable"
-                             else "this submodule is over the size limit", "at": [module["path"]]})
         gaps += self.unread(names) + self.scope()
         if self.index.truncated:
             gaps.append({"why": "the project has more fields than one trace can list"})
         return gaps
+
+    def absent(self):
+        """The submodules that were not read. They could hold another use or caller of anything."""
+        return [{"why": "this submodule could not be read" if module["reason"] == "unavailable"
+                 else "this submodule is over the size limit", "at": [module["path"]]}
+                for module in self.project.coverage.get("submodules", ()) if not module["searched"]]
 
     def foreign(self, name):
         """The lines of C++ and other files that mention a name."""
@@ -967,7 +975,8 @@ class Answer:
         out = []
         for name, path in functions:
             chains, complete = self.index.routes((name, path), ROUTES, skip=source_index.TESTS.search, homes=homes, strict=True)
-            entry = {"function": name, "file": path, "complete": complete, "chains": []}
+            # A caller can also be in what was not read.
+            entry = {"function": name, "file": path, "complete": complete and self.project.whole, "chains": []}
             if not chains:
                 chains, _ = self.index.routes((name, path), ROUTES, strict=True)
                 if any(source_index.TESTS.search(hop[0][1]) for chain in chains for hop in chain):
@@ -998,6 +1007,7 @@ class Answer:
         if not found:
             out = {"note": "No C function with this name has a body in the code that was read."}
             cut(out, "similar", difflib.get_close_matches(wanted, self.index.functions, n=5))
+            out["gaps"] = (self.unread([wanted]) + self.foreign(wanted) if wanted else []) + self.scope()
             return "unknown", out, []
         if len(found) > 1:
             out = {"note": "Several functions have this name. Ask again with one of these names."}
@@ -1092,9 +1102,10 @@ class Answer:
             out = {"note": "Several files end with this path. Ask again with one of these."
                    if paths else "No C file with this path was read."}
             cut(out, "candidates", ({"name": place(known, line)} for known in paths), MAX_NAMES)
+            out["gaps"] = self.scope()
             return "ambiguous" if paths else "unknown", out, []
         path, = paths
-        out = {"line": {"at": place(path, line), "code": self.code(path, line)}, "gaps": []}
+        out = {"line": {"at": place(path, line), "code": self.code(path, line)}, "gaps": self.scope()}
         facts = self.index.facts[path]
         readings = [f for f in facts.functions if f.line <= line <= f.end]
         if not readings:
@@ -1269,7 +1280,7 @@ def _trace(project, request, offset, limit, path):
                     "*" in field.get("type", "") for field in out.get("fields", ())):
                 result.setdefault("note", COUNTED)
     result["coverage"] = project.coverage
-    result["gaps"] = [*out.get("gaps", ()), *project.notes]
+    result["gaps"] = [*out.get("gaps", ()), *answer.absent(), *project.notes]
     if status is None:
         status = "ok" if groups or "name" not in request else "unknown" if result["gaps"] else "empty"
     return status, result
@@ -1310,6 +1321,8 @@ def trace_source(repo, commit, *, repository, name=None, function=None, at=None,
 
 
 def main():
+    from commands import source_answer   # Only the command line and the servers need this form.
+
     once = source_search.Once
     parser = source_search.Parser(description=__doc__, allow_abbrev=False, argument_default=argparse.SUPPRESS)
     parser.add_argument("--repo", required=True, action=once, help="root of the selected local checkout")
@@ -1321,7 +1334,7 @@ def main():
     parser.add_argument("--kinds", action=once, help="with --name: changes (default), reads or all")
     parser.add_argument("--path", action=once, help="read only the C code in this directory")
     parser.add_argument("--limit", type=int, action=once, help="1 to 20 places, default 10")
-    parser.add_argument("--cursor", action=once, help="next_cursor from the previous page")
+    parser.add_argument("--cursor", action=once, help="cursor in next of the page before")
     parser.add_argument("--compile-commands", action=once,
                         help="a compile_commands.json; one in the checkout or its build folder is found without this")
     try:
@@ -1330,8 +1343,9 @@ def main():
         while reply["status"] == "error" and reply["error"]["code"] == "TRACE_NOT_READY":
             # One process answers one question here, so read on instead of asking for another call.
             reply = trace_source(**args)
+        reply = source_answer.traced(reply, {key: value for key, value in args.items() if key not in ("repo", "compile_commands")})
     except SourceError as exc:
-        reply = _error(str(exc))
+        reply = source_answer.traced(_error(str(exc)), {})
     print(source_search._json(reply))
     return int(reply["status"] == "error")
 

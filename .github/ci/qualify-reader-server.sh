@@ -117,13 +117,13 @@ python3 -B "$root/tests/containers/check_ghidra_login.py" ask --image "$image" -
     --network "$network" --host "$server" --ca "$work/settings/ca.crt" --password "$initial"
 stored_reader=(docker run --rm -i "${limits[@]}" --user "$(id -u):60999" -v "$login:/run/spt:ro" -v "$work/out:/out:rw,z" "$image")
 "${stored_reader[@]}" repositories > "$work/stored.json" || true
-check "$work/stored.json" '[.records[].repository] == ["Weather"]'
+check "$work/stored.json" '[.data.rows[].repository] == ["Weather"]'
 
 echo "Reading and exporting as an account that may only read"
 "${reader[@]}" repositories > "$work/repositories.json" || true
-check "$work/repositories.json" '[.records[].repository] == ["Weather"]'
+check "$work/repositories.json" '[.data.rows[].repository] == ["Weather"]'
 "${reader[@]}" browse --repository Weather --path /products/v1 > "$work/browse.json" || true
-check "$work/browse.json" '[.records[] | [.name, .revision]] == [["libsensor.so", 1], ["station", 2]]'
+check "$work/browse.json" '[.data.rows[] | [.name, .revision]] == [["libsensor.so", 1], ["station", 2]]'
 saved=(--repository Weather --path /products/v1/station)
 for revision in 1 2; do
     "${stored_reader[@]}" export-verbose "${saved[@]}" --revision "$revision" --output "/out/r$revision" \

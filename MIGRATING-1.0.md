@@ -783,7 +783,8 @@ preview builds from `main`. Candidate `0.5.0-dev.1` steps the MCP result
 schema from `spt.tool-result/1` to `spt.tool-result/2`. Candidate
 `0.6.0-dev.1` changes `struct_layout` and keeps `/2`. Both can break a caller of an earlier candidate.
 Candidate `0.12.0-dev.1` puts all tools in plain `mcp` and removes the
-options `--research` and `--with-data`.
+options `--research` and `--with-data`. Candidate `0.13.0-dev.1` answers in
+[the one form of all SPT answers](docs/tasks/answers.md).
 See [structured results](docs/contributing/ghidra-results.md).
 
 | Change | From candidate | Earlier candidates | Now |
@@ -805,35 +806,38 @@ See [structured results](docs/contributing/ghidra-results.md).
 | `read_function`, `calls`, `references`, `find_string` | `0.12.0-dev.1` | Not available | Experimental. They [read and follow code](docs/tasks/ghidra-research.md#read-and-follow-code) |
 | `find_global`, `find_field`, `find_type`, `find_number`, `read_data`, `field_accesses` | `0.12.0-dev.1` | Not available | Experimental. They [find data and follow a field of a global](docs/tasks/ghidra-globals.md) |
 | Local project | `0.10.0-dev.1` | Not available | Experimental, with `mcp --local-project`. It [reads a project on disk](docs/tasks/ghidra-local.md#read-a-local-project-with-an-agent) without a server. `source` then has other keys |
+| Form of every answer | `0.13.0-dev.1` | `spt.tool-result/2` | [`spt.answer/1`](docs/tasks/answers.md), for the tools and for `repositories`, `browse` and `read`. `records` is `data.rows`, and `source` is `data.source`. In a research tool, `records[0].rows` is `data.rows`, and the other keys are in `data` too. `query`, `basis`, `tool` and `kind` are gone |
+| The next page | `0.13.0-dev.1` | `page.next_offset`, `page.next_cursor` or `more.next.arguments` | `next` has all arguments. The totals are in `data.total` |
+| What is not known | `0.13.0-dev.1` | `unknown` with a `fact` and a `reason`, and `answer` | `gaps` with a `code`, which is the reason in capitals, and `status`: `empty` for `none`, and `unknown` or `partial` with gaps |
+| A list that Ghidra cut short | `0.13.0-dev.1` | `truncated` | `partial` with the gap `UPSTREAM_CAP` |
+| `error` | `0.13.0-dev.1` | A `message` on some | Always a `message` and `retry` |
+| A tool that does not exist | `0.13.0-dev.1` | Only the text `UNKNOWN_TOOL` | An answer with this code |
+| Tools without MCP | `0.13.0-dev.1` | Not available | [`/v1/TOOL`](docs/tasks/ghidra-server.md#ask-from-a-program) on the always-running server |
 
 What a caller must do:
 
-- **Accept `/2`.** A caller that only accepts `spt.tool-result/1` stops
-  working.
-- **Check `status`, not only `isError`.** A `truncated` list is not
+- **Read [the one form of all answers](docs/tasks/answers.md)** in place of
+  `spt.tool-result/2`.
+- **Check `status`, not only `isError`.** A `partial` list is not
   complete. Never treat it as complete.
-- **Read `session`.** Reopen programs only when it is `ended`.
-- **Take `outputSchema` from `tools/list` in every session.** A kept copy
-  of an older schema rejects the new keys and status. That includes
-  every `struct_layout` record.
+- **Read `error.session`.** Reopen programs only when it is `ended`, or when
+  `retry` is `restart`.
 - **Check `fields_complete` on `struct_layout`.** On a large structure,
   an `ok` reply holds one page of fields. To read it all, follow
-  `page.next_cursor` until it is null. See
+  `next` until it is null. See
   [compare data in two saved programs](docs/tasks/ghidra-data.md#more-than-256-fields).
 
 To roll back, go back to an earlier reader delivery. Candidate
-`0.9.0-dev.1` has the same results, but cannot read a local project.
-`0.8.0-dev.1` has the same results too, but its research mode adds only
-`struct_layout`. In `0.7.0-dev.1` that mode adds no tool.
-`0.6.0-dev.1` has the same results without research mode.
+`0.12.0-dev.1` returns `spt.tool-result/2` and has the same tools.
+`0.9.0-dev.1` cannot read a local project.
 `0.5.0-dev.1` returns `/2` without the `struct_layout` changes. Earlier
 ones return `/1`.
 
 ## From 1.0.0-rc.1 to rc.2: one form for all answers
 
 A site or a script that reads these answers has to change its reader once. rc.2 gives them in
-[one form with seven keys](docs/tasks/answers.md), and no longer in the old one. Other answers of SPT, such as
-those of the source and Ghidra tools and of the jobs, are as before.
+[one form with seven keys](docs/tasks/answers.md), and no longer in the old one. The answers of the
+jobs, such as exports, fuzzing and scans, are as before.
 
 | What | rc.1 | rc.2 |
 |---|---|---|
@@ -843,6 +847,15 @@ those of the source and Ghidra tools and of the jobs, are as before.
 | `incomplete`, `links_incomplete`, `not_indexed_yet`, `not_checked` | In `result` | Gone. `gaps` has `TOO_MANY_HITS`, `LINKS_LEFT_OUT`, `NOT_INDEXED_YET` and `NOT_CHECKED` |
 | `done`, `total` and `error` of `/v1/import` and `/v1/job` | In `result` | `data.progress` while the import waits or runs, and `error` of the answer |
 | Result of `program_search import` and `remove` | One collection | `data.collections`, a list with one, as with `import-files` |
+| Answers of `trace_source`, `source_trace` and `source_search` | `status`, `result`, `error` | The seven keys. What was in `result` is in `data`, and `result.gaps` in `gaps` |
+| `result.page` there | `offset`, `returned`, `total`, `next_cursor` | `data.total`, and `next` with all arguments of the next page |
+| Status `ambiguous` of a trace | A status | The error `NAME_AMBIGUOUS`, with the `candidates` in `data` |
+| Status `ok` of a trace with gaps, or of a search that left files out | `ok` | `partial` |
+| Status `empty` of a search that left files out, such as binary ones | `empty` | `unknown`. `empty` now means that everything was searched |
+| `list_repositories` | `repositories` and `skipped` at the top | In `data` |
+| Questions to `spt-source` from a program | Only MCP | Also `/v1/search_source`, `/v1/trace_source` and `/v1/list_repositories` |
+| Answers of `spt-ghidra`, and of `repositories`, `browse` and `read` | `spt.tool-result/2`: `records`, `page`, `unknown`, `more` | The seven keys. [What went where](#ghidra-reader-results) |
+| Questions to `spt-ghidra` from a program | Only MCP | Also each tool at `/v1/TOOL` |
 | `/v1/health` and `server_status` | `spt.server-health/1`, the fields at the top | `spt.server-health/2`, the same fields in `data`, and `details_problem` |
 | `spt servers --json` | The servers by name | The servers by name in `data.servers` |
 | A request that a server refuses, such as one without the token | `{"error": "text"}` | The seven keys, with a code such as `WRONG_TOKEN` |

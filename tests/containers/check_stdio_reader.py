@@ -47,7 +47,7 @@ class Client:
     def open(self, repository, path, revision):
         result = self("open_program", repository=repository, program_path=path, revision=revision)
         assert result["status"] == "ok", result
-        return result["records"][0]["program_id"]
+        return result["data"]["rows"][0]["program_id"]
 
     def close(self):
         """An agent that ends closes the input, and its reader must end by itself."""
