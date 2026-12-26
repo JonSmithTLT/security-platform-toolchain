@@ -10,7 +10,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [big]
+        part: [checks]
     runs-on: ubuntu-24.04
     timeout-minutes: 358
     permissions:
