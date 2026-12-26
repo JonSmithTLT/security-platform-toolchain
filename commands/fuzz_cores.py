@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import array
 import contextlib
+import fcntl
 import hashlib
 import math
 import mmap
@@ -855,10 +856,67 @@ def copy_inputs(out: Path, destination: Path) -> int:
     return sum(1 for _ in destination.iterdir())
 
 
+def bring_back_inputs(folder: Path) -> bool:
+    """Undo the start of an AFL++ process that was killed while it moved its inputs. True if there was something to undo.
+
+    To go on, AFL++ renames queue to _resume, links each input back into a new queue, and then deletes _resume. If it is
+    killed on the way, the next one reads only _resume and deletes queue, although one of them can be incomplete. This puts
+    all that either has into queue, one file at a time, so it can be killed and begun again too."""
+    old, queue = folder / "_resume", folder / "queue"
+    if old.is_symlink() or queue.is_symlink():
+        raise qa_tools.QAToolError("SYMLINK_REJECTED", f"Refusing symlink in the campaign: {old if old.is_symlink() else queue}")
+    if not old.is_dir():
+        return False
+
+    def stop(error: OSError) -> None:
+        raise error
+
+    lock = os.open(folder, os.O_RDONLY)
+    try:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)  # as AFL++ does, which can still run in another job
+        except OSError as exc:
+            if isinstance(exc, BlockingIOError):
+                raise
+            # AFL++ goes on too where files can't be locked.
+        # It holds what AFL++ knew of each input, by its place in the queue, and that can change.
+        (folder / "fastresume.bin").unlink(missing_ok=True)
+        for place, _, names in os.walk(old, onerror=stop):
+            target = queue / Path(place).relative_to(old)
+            target.mkdir(mode=0o700, parents=True, exist_ok=True)
+            for name in names:
+                _bring_back(Path(place) / name, target / name)
+        shutil.rmtree(old)
+    finally:
+        os.close(lock)
+    return True
+
+
+def _bring_back(item: Path, kept: Path) -> None:
+    """Move an input to where it was, unless the same one is there."""
+    if not os.path.lexists(kept):
+        item.rename(kept)
+        return
+    if item.is_symlink() or kept.is_symlink():
+        return  # not an input of AFL++
+    if item.samefile(kept) or item.read_bytes() == kept.read_bytes():
+        return
+    # Without hard links AFL++ copies, and the kill can have cut the copy short. Which one is whole is not known for sure.
+    number = 1
+    while os.path.lexists(other := kept.with_name(f"{kept.name[:200]},other-{number}")):  # a name has at most 255 bytes
+        number += 1
+    item.rename(other)
+
+
 def go_on_afl(worker: Worker, folder: Path, *, fuzzing_started: bool) -> bool:
     """Prepare an AFL++ process that ended by itself to go on with its own inputs. False if it never got to fuzz."""
     clear_main_mark(folder)
     if not fuzzing_started:
+        return False
+    try:
+        bring_back_inputs(folder)
+    except (OSError, qa_tools.QAToolError) as exc:
+        worker.failure = f"its inputs in {folder / '_resume'} could not be brought back: {exc}"
         return False
     worker.command[worker.command.index("-i") + 1] = "-"
     worker.env["AFL_AUTORESUME"] = "1"
