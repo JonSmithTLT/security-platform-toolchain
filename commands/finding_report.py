@@ -220,7 +220,11 @@ def versions_from_answer(answer: dict[str, Any], *, bug_id: str | None = None,
     fits = 0
     bug = next((b for b in bugs if bug_id is not None and b.get("id") == bug_id), None)
     if bug is None and function is not None:
-        by_function = [b for b in bugs if function in (b.get("functions") or [])]
+        # Match by name, tolerant of C++: the crash frame carries a signature/template
+        # ("Shop::put_item(int, int)") while find-fix may hold a bare or normalized name. _same_function
+        # compares exact / whole-name-without-arguments, and the bare name only when one side is unqualified.
+        by_function = [b for b in bugs
+                       if any(_same_function(function, name) for name in (b.get("functions") or []))]
         if by_function:
             bug, fits = by_function[0], len(by_function)
     if bug is None and bug_id is None and function is None and len(bugs) == 1:
@@ -310,6 +314,19 @@ def _short(name: str) -> str:
     """The bare function name for display: the whole name without arguments or templates, then the part
     after the last namespace "::". So "shop::put_item(char*, std::string)" becomes "put_item"."""
     return _strip_signature(name).rsplit("::", 1)[-1]
+
+
+def _same_function(a: str, b: str) -> bool:
+    """Whether two function names name the same function, tolerant of a C++ signature/template on one side.
+    Exact or whole-name-without-arguments (namespace kept, so gui::put_item != shop::put_item) always count.
+    The bare name after "::" matches ONLY when at least one side carries no namespace at all (find-fix held
+    an unqualified "put_item"); two different namespaces never collide on the bare name."""
+    na, nb = _norm(a), _norm(b)
+    if a == b or na == nb:
+        return True
+    if "::" in na and "::" in nb:
+        return False
+    return _short(a) == _short(b)
 
 
 def _primary_funcs(finding: dict[str, Any]) -> list[str]:
@@ -956,9 +973,13 @@ def _versions_line(versions: dict[str, Any]) -> str:
 def _proof_lines(proof: dict[str, Any]) -> list[str]:
     lines: list[str] = []
     for item in proof.get("inputs", []):
-        lines.append(f"- Input: {item['file']}" + (f" ({_mib(item['bytes'])})" if item.get("bytes") else ""))
+        where = item.get("file")
+        if where:
+            lines.append(f"- Input: {where}" + (f" ({_mib(item['bytes'])})" if item.get("bytes") else ""))
     for item in proof.get("logs", []):
-        lines.append(f"- {item.get('tool', 'log')} report: {item['file']}")
+        where = item.get("file")
+        if where:
+            lines.append(f"- {item.get('tool', 'log')} report: {where}")
     replay = proof.get("replay") or {}
     command = replay.get("spt_command")
     if command:

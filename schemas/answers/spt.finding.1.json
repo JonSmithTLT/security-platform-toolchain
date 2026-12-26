@@ -96,9 +96,9 @@
       "type": "object",
       "additionalProperties": true,
       "required": ["verdict"],
-      "description": "Owned by the reachability-check thread; written into these fields. no_path_found is NOT safe.",
+      "description": "Owned by the reachability-check thread; written into these fields. no_path_found is NOT safe. different_crash and crash_unconfirmed mean the product crashed but it was not confirmed to be this bug: not known whether reachable, never reassuring. A spt.reachability/1 'reached' is read as crash_unconfirmed.",
       "properties": {
-        "verdict": {"enum": ["reached", "no_path_found", "not_in_build", "unknown"]},
+        "verdict": {"enum": ["reached", "different_crash", "crash_unconfirmed", "no_path_found", "not_in_build", "unknown"]},
         "consumer_stack": {"type": "array", "items": {"type": "object"}},
         "library_function": {"type": ["string", "null"]},
         "paths": {"type": "array", "items": {

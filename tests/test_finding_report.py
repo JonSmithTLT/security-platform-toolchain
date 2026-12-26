@@ -65,6 +65,17 @@ def test_record_matches_schema(finding):
     assert not errors, errors
 
 
+@pytest.mark.parametrize("verdict", ["different_crash", "crash_unconfirmed", "no_path_found", "not_in_build"])
+def test_a_record_with_a_v2_reachability_verdict_validates(verdict):
+    # The schema's reachability.verdict enum must accept every verdict the reader can write, or a genuine
+    # "crashed but not this bug" record would be rejected downstream.
+    reach = {"verdict": verdict, "consumer_stack": [], "library_function": None, "paths": [],
+             "reader_coverage": None, "tried": [], "not_known": []}
+    record = finding_report.build_record(_memory_safety(), where="library", reachability=reach)
+    errors = sorted(VALIDATOR.iter_errors(record), key=str)
+    assert not errors, errors
+
+
 # --- scoring and haste --------------------------------------------------------------------------
 
 def test_huge_alloc_reserve_only_is_low_and_normal():
@@ -364,6 +375,27 @@ def test_find_fix_matches_by_function_when_ids_differ():
          "functions": ["read_entry"], "affected": [], "releases": [], "not_known": []}]}}
     v = finding_report.versions_from_answer(answer, bug_id="crash-abc123", function="read_entry")
     assert v["verdict"] == "fixed"                             # matched the right bug by function, not id
+
+
+def test_find_fix_matches_a_cpp_signature_against_a_bare_name():
+    # The crash frame carries a C++ signature/template; find-fix holds the bare name. They must still match.
+    answer = {"data": {"bugs": [
+        {"id": "bug-1", "verdict": "fixed", "newest": "gone",
+         "commit": {"commit": "a" * 40, "author": "x", "date": "2020", "title": "fix"},
+         "functions": ["shop::put_item"], "affected": [], "releases": [], "not_known": []}]}}
+    v = finding_report.versions_from_answer(answer, function="shop::put_item(int, int)")
+    assert v is not None and v["verdict"] == "fixed"
+
+
+def test_find_fix_does_not_collide_two_classes_sharing_a_method_name():
+    # gui::put_item and shop::put_item share a bare name but are different functions: the crash in
+    # shop::put_item must NOT borrow gui::put_item's "fixed".
+    answer = {"data": {"bugs": [
+        {"id": "bug-1", "verdict": "fixed", "newest": "gone",
+         "commit": {"commit": "a" * 40, "author": "x", "date": "2020", "title": "fix"},
+         "functions": ["gui::put_item"], "affected": [], "releases": [], "not_known": []}]}}
+    v = finding_report.versions_from_answer(answer, function="shop::put_item(int, int)")
+    assert v is None                                           # no bare-name collision across namespaces
 
 
 def test_find_fix_does_not_attach_the_wrong_bug_when_absent():
