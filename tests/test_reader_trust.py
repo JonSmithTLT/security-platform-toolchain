@@ -75,27 +75,6 @@ CALL = {"texts": [(5, "CALL 0x00002000")], "callees": [("helper", 5, "00002000")
     (record(REMOVED % 0x100a + GOOD, texts=[(9, "bxeq lr")]), "unusable", ("removed_code",)),
     # A removed block ends with its return. The cases of a switch behind it stay.
     (record(REMOVED % 0x1005 + GOOD, texts=[(4, "JZ 0x00001014"), (7, "RET"), (30, "JZ 0x00001008")]), "good", ("removed_little",)),
-    # Code that only other functions jump to: from 3 and from 26 of the 40 instructions on. Then a few after a call that never returns.
-    (record(GOOD, texts=[(2, "RET")]), "unusable", ("unreached_code",)),
-    (record(GOOD, texts=[(25, "RET")]), "partial", ("unreached_code",)),
-    (record(GOOD, texts=[(33, "UD2")]), "good", ()),
-    # Something leads there after all, or can: a table, the address in a register, or a jump on MIPS with the instruction behind it.
-    (record(GOOD, texts=[(1, "JZ 0x00001003"), (2, "RET")]), "good", ()),
-    (record(GOOD, texts=[(1, "LEA RAX,[0x1003]"), (2, "RET")]), "good", ()),
-    *[(record(GOOD, texts=[(1, jump), (2, "JMP 0x00001001")]), "good", ()) for jump in (
-        "JMP RAX", "NOTRACK JMP RAX", "br x8", "bctr", "ldrls pc,[pc,r3,lsl #0x2]", "tbb [pc,r0]", "add pc,pc,r3", "bx r3", "jr t9")],
-    (record(GOOD, texts=[(1, "b 0x00001003"), (2, "_nop")]), "good", ()),
-    (record(GOOD, entry="00001020", texts=[(39, "RET")]), "unusable", ("unreached_code",)),
-    # The way goes on behind the last instruction, in code that is not a part of the function.
-    (record(GOOD, entry="00001020"), "good", ()),
-    # A jump to code outside, which can come back. Only calls that are nowhere in the C tell that it does not.
-    (record(GOOD, texts=[(2, "JMP 0x00009000")]), "good", ()),
-    (record(GOOD, texts=[(2, "JMP 0x00009000")], callees=[("other", 2, "00009000")]), "unusable", ("unreached_code", "lost_calls")),
-    (record(GOOD.replace("x * 3", "other(x)"), texts=[(2, "JMP 0x00009000")], callees=[("other", 2, "00009000")]), "unusable", ("unreached_code",)),
-    (record(GOOD, texts=[(2, "JMP 0x00009000"), *TWO], callees=[("one", 5, "00002000"), ("two", 6, "00003000")]), "unusable",
-     ("unreached_code", "lost_calls")),
-    (record(GOOD.replace("x * 3", "one(x)"), texts=[(2, "JMP 0x00009000"), *TWO], callees=[("one", 5, "00002000"), ("two", 6, "00003000")]),
-     "partial", ("lost_calls",)),
     # A comment or a text of the program is no warning of Ghidra.
     (record("/* WARNING: Bad instruction - Truncating control flow here */" + GOOD,
             listing=["WARNING: Bad instruction - Truncating control flow here"]), "good", ()),
@@ -151,3 +130,72 @@ def test_a_function_of_another_library_has_no_c_to_judge():
 ])
 def test_only_a_jump_ends_a_block(words, jumps):
     assert [word for word in words.split() if bool(trust._JUMPS.fullmatch(word)) != jumps] == []
+
+
+def x86(*texts, count=40, lengths=(), callees=(), c=GOOD, entry="00001000"):
+    """A function of x86. Each text is (number, text), and the rest are moves."""
+    made = record(c, instructions=count, texts=texts, callees=callees, entry=entry)
+    for number, size in lengths:
+        made["disassembly"][number]["bytes"] = "90" * size
+    return made
+
+
+ONE, OTHER = ("one", 5, "00002000"), ("two", 6, "00003000")
+
+
+@pytest.mark.parametrize("given, grade, reasons, lost", [
+    # Code that only other functions jump to, behind the 3rd and the 26th of 40 instructions. A few are what follows a dead end.
+    (x86((2, "RET")), "unusable", ("unreached_code",), 0.925),
+    (x86((25, "RET")), "partial", ("unreached_code",), 0.35),
+    (x86((33, "UD2")), "good", (), 0),
+    (x86((989, "RET"), count=1000), "partial", ("unreached_code",), 0.01),
+    (x86((989, "RET"), count=998), "good", (), 0),
+    (x86((39, "RET"), entry="00001020"), "unusable", ("unreached_code",), 0.8),
+    # Something leads there after all, or can.
+    (x86((1, "JZ 0x00001003"), (2, "RET")), "good", (), 0),
+    (x86((1, "LEA RAX,[0x1003]"), (2, "RET")), "good", (), 0),
+    (x86((2, "JMP RAX")), "good", (), 0),
+    (x86((2, "NOTRACK JMP RAX")), "good", (), 0),
+    (x86((2, "JMPF dword ptr [0x4000]")), "good", (), 0),
+    # A call that does not return is an end, but nobody knows of which call that is true.
+    (x86((2, "CALL 0x00002000")), "good", (), 0),
+    # The function goes on, or jumps, into code that is not a part of it, which can come back.
+    (x86(entry="00001020"), "good", (), 0),
+    (x86((2, "JMP 0x00009000")), "good", (), 0),
+    (x86((1, "JZ 0x00009000"), (2, "RET")), "good", (), 0),
+    # Not where the jump is a call. Another one to the same place can still be followed.
+    (x86((2, "JMP 0x00009000"), callees=[("other", 2, "00009000")], c=GOOD.replace("x * 3", "other(x)")), "unusable", ("unreached_code",), 0.925),
+    (x86((1, "JZ 0x00009000"), (2, "JMP 0x00009000"), callees=[("other", 2, "00009000")], c=GOOD.replace("x * 3", "other(x)")), "good", (), 0),
+    # Then only calls that the C lacks tell that nothing comes back, and only for the piece that they are in.
+    (x86((2, "JMP 0x00009000"), *TWO, callees=[ONE, OTHER]), "unusable", ("unreached_code", "lost_calls"), 0.925),
+    (x86((2, "JMP 0x00009000"), *TWO, callees=[ONE, OTHER], c=GOOD.replace("x * 3", "one(x)")), "partial", ("lost_calls",), 0),
+    (x86((2, "JMP 0x00009000"), *TWO, callees=[ONE, OTHER], lengths=[(19, 0)]), "unusable", ("unreached_code", "lost_calls"), 0.425),
+    (x86((1, "CALL 0x00004000"), (2, "JMP 0x00009000"), *TWO[:1], (0, "CALL 0x00004000"), callees=[("have", 1, "00004000"), ("have", 0, "00004000"), ONE],
+         c=GOOD.replace("x * 3", "have(x)"), lengths=[(19, 0)]), "partial", ("unreached_code", "lost_calls"), 0.425),
+    # The piece behind the gap leads to the one with the calls, so it is missing too.
+    (x86((2, "JMP 0x00009000"), *TWO, (30, "JZ 0x00001004"), callees=[ONE, OTHER], lengths=[(19, 0)]), "unusable",
+     ("unreached_code", "lost_calls"), 0.925),
+    # Together with code that Ghidra says it removed. The little of that stays little.
+    (x86((9, "JZ 0x0000101e"), (12, "RET"), (39, "RET"), c=REMOVED % 0x101e + GOOD), "unusable", ("removed_code", "unreached_code"), 0.675),
+    (x86((3, "JZ 0x00001025"), (20, "RET"), (36, "RET"), (39, "RET"), c=REMOVED % 0x1025 + GOOD), "partial",
+     ("unreached_code", "removed_little"), 0.475),
+])
+def test_code_that_nothing_in_the_function_leads_to(given, grade, reasons, lost):
+    found = trust.check(given)
+    assert (found.grade, found.reasons) == (grade, reasons) and found.lost == pytest.approx(lost, abs=1e-3)
+
+
+@pytest.mark.parametrize("texts", [["c.jr a5"], ["hlt 0xf000"], ["ldrls pc,[pc,r3,lsl #0x2]"], ["bx lr"], ["ret"], ["b 0x00001001"]])
+def test_only_the_jumps_of_x86_are_followed(texts):
+    made = record(GOOD, texts=list(enumerate(texts, 2)) + [(9, "ret")])
+    for one in made["disassembly"]:
+        one["text"] = one["text"].replace("MOV EAX,0x1", "li a0,0x1")
+    assert trust.check(made).ok
+
+
+def test_an_address_with_a_segment_is_not_followed():
+    made = x86((1, "JZ 0x1000:1020"), (2, "RET"))
+    made["entry"] = "1000:1000"
+    for one in made["disassembly"]:
+        one["address"] = "1000:" + one["address"][4:]
+    assert trust.check(made).ok
