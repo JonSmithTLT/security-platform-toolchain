@@ -208,6 +208,7 @@ def retry(args, result: dict, watch) -> dict:
                 tried = _plain(output)["runs"][-1]["gaps"]["items"]
                 if tried < len(items):
                     result["retry_error"] = {"code": "TIME_LIMIT", "message": f"{over} after {tried:,} of {len(items):,} items"}
+                watch.beat("finished", result=result)
                 return result
             except ve.ExportError as exc:
                 failed = exc
@@ -222,15 +223,17 @@ def retry(args, result: dict, watch) -> dict:
                              failed.message)
             whole = (output / "manifest.json").exists()
             if failed.code == "STOPPED" or not whole:
-                watch.beat("stopped" if failed.code == "STOPPED" else "failed")
-                raise ve.ExportError(failed.code, (WHOLE_EXPORT + "--retry-slow did not end: " if whole else
+                failed = ve.ExportError(failed.code, (WHOLE_EXPORT + "--retry-slow did not end: " if whole else
                                                    "--retry-slow did not end while it put the new records in place: ") + message
                                      + (f". {ve.last_headline(output)}" if whole else ""))
+                watch.beat("stopped" if failed.code == "STOPPED" else "failed", error=failed)
+                raise failed
             failed = ve.ExportError(failed.code, message)
             if ve.SCREEN is not None:
                 ve.SCREEN.retry_failed()
-        watch.beat("finished")
-        return {**result, "retry_error": {"code": failed.code, "message": failed.message}}
+        result = {**result, "retry_error": {"code": failed.code, "message": failed.message}}
+        watch.beat("finished", result=result)
+        return result
     finally:
         watch.release()
 
@@ -242,10 +245,11 @@ def _plain(output: Path) -> dict:
 
 def _guarded(args, output: Path, watch, items: set | None = None) -> dict:
     """Fill the gaps, or only `items`, for --retry-slow. A stop or a full disk at any moment becomes an ExportError."""
-    def tell(phase: str) -> None:
+    def tell(failed: ve.ExportError) -> ve.ExportError:
         # A run that is refused at once leaves every file as it was, the heartbeat included. And retry() goes on after a failure.
         if watch.phase is not None and items is None:
-            watch.beat(phase)
+            watch.beat("stopped" if failed.code in ("STOPPED", "TIME_LIMIT") else "failed", error=failed)
+        return failed
 
     def stop(_signum, _frame):
         _ignore_stops()
@@ -259,19 +263,18 @@ def _guarded(args, output: Path, watch, items: set | None = None) -> dict:
             _only_files(output)
             return _fill(args, output, watch, items)
         except ve._Stop:
-            tell("stopped")
-            raise ve.ExportError("STOPPED", "stopped by a signal; run the same command again to go on") from None
+            raise tell(ve.ExportError("STOPPED", "stopped by a signal; run the same command again to go on")) from None
         except (ve.ExportError, OSError) as exc:
             # A first Ctrl+C can have ended Ghidra or the check. A second one must not end the report on it.
             _ignore_stops()
-            tell("stopped" if getattr(exc, "code", "") in ("STOPPED", "TIME_LIMIT") else "failed")
             if isinstance(exc, ve.ExportError):
                 message = exc.message.replace("rerun with --resume", "rerun with --fill-gaps")
-                raise ve.ExportError(exc.code, message.replace("then resume", "then rerun with --fill-gaps")) from None
+                raise tell(ve.ExportError(exc.code, message.replace("then resume", "then rerun with --fill-gaps"))) from None
             if exc.errno in (errno.ENOSPC, errno.EDQUOT):
-                raise ve.ExportError("EXPORT_FAILED", f"the disk is full, at {ve.escape(str(output))} or at the scratch directory "
-                                                      f"{ve.escape(str(args.scratch_dir or ve.TEMPORARY))}; make room, then run the same command "
-                                                      "again") from None
+                raise tell(ve.ExportError("EXPORT_FAILED", f"the disk is full, at {ve.escape(str(output))} or at the scratch directory "
+                                                           f"{ve.escape(str(args.scratch_dir or ve.TEMPORARY))}; make room, then run the "
+                                                           "same command again")) from None
+            tell(ve.ExportError("EXPORT_FAILED", ve.FAILED))
             raise
         finally:
             signal.signal(signal.SIGTERM, previous[0])

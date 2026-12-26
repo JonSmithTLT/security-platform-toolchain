@@ -168,7 +168,7 @@ def test_what_a_script_printed(made):
 def test_why_a_script_failed(made, log, lines):
     shown = made("run-script", log)
     shown.show(beat("analysis", "import"))
-    shown.failed({"code": "batch_failed", "message": "a Ghidra script failed; see the log"})
+    shown.failed({"code": "BATCH_FAILED", "message": "a Ghidra script failed; see the log"})
     text = made.read()
     assert "SCRIPT FAILED" in text and "A Ghidra script failed; see the log." in text and "raw/analyzeHeadless.log" in text
     assert re.findall(r"^ [│|] (.*)$", text, re.MULTILINE) == lines
@@ -177,7 +177,7 @@ def test_why_a_script_failed(made, log, lines):
 
 def test_a_stop_is_not_a_failure(made):
     for code, message, band in (("STOPPED", "stopped by a signal", "STOPPED"), ("TIME_LIMIT", "late", "TIME LIMIT REACHED"),
-                                ("batch_failed", "Ghidra analysis interrupted", "STOPPED")):
+                                ("BATCH_FAILED", "Ghidra analysis interrupted", "STOPPED")):
         made("export-verbose").failed({"code": code, "message": message})
         shown = made.read()
         assert f"\n {band} " in shown and "NOT FINISHED" not in shown
@@ -434,9 +434,9 @@ def test_filled_gaps_do_not_hide_what_the_check_finds(made, tmp_path, verdict, s
 
 
 def test_a_file_with_the_name_interrupted_is_not_a_stop(made):
-    made().failed({"code": "batch_failed", "message": "the project already has a program interrupted.bin"})
+    made().failed({"code": "BATCH_FAILED", "message": "the project already has a program interrupted.bin"})
     assert "ANALYSIS FAILED" in made.read()
-    made().failed({"code": "batch_failed", "message": "Ghidra analysis interrupted"})
+    made().failed({"code": "BATCH_FAILED", "message": "Ghidra analysis interrupted"})
     assert "STOPPED" in made.read()
 
 

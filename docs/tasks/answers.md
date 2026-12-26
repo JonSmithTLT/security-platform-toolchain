@@ -9,11 +9,12 @@ These answer in this form now:
 |---|---|
 | `spt-search` | Its tools, its [HTTP paths](program-search.md#use-it-from-a-dashboard) and `program_search` on the command line |
 | `spt-source` | Its tools and its [HTTP paths](source-agent.md#ask-from-a-program), and `source_search` and `source_trace` on the command line. Only `search_source` gives an agent plain text, because JSON around it costs tokens |
-| `spt-ghidra` | Its [tools](ghidra-research.md) and [HTTP paths](ghidra-server.md#ask-from-a-program), and the commands `repositories`, `browse` and `read` of the reader image |
+| `spt-ghidra` | Its [tools](ghidra-research.md) and [HTTP paths](ghidra-server.md#ask-from-a-program), and every command of the reader image, such as [`export-verbose`](ghidra-verbose-export.md) |
+| The progress of an export or analysis | The [heartbeat](ghidra-verbose-export.md#heartbeat): `heartbeat.json`, and the lines on standard error |
 | The health of every server | `/v1/health`, the tool `server_status` and [`spt servers --json`](server-status.md) |
 | A request that a server refuses | Every address, such as one without the right token |
 
-The jobs, such as exports, fuzzing and scans, still have forms of their own. Their guides show them.
+The other jobs, such as fuzzing, builds and scans, still have forms of their own. Their guides show them.
 
 ## The seven keys
 
@@ -50,6 +51,8 @@ The jobs, such as exports, fuzzing and scans, still have forms of their own. The
 
 `ok` is about the answer, not about the thing that you asked for. The health of a
 server that is failing is an `ok` answer, and `data.state` says `failing`.
+Only an export is different: what the program has and the export lacks is a gap, for the export
+and for `check-export`, so that nobody takes an export with holes for a whole one.
 `ok` can also have a `next`: this page is whole, and there are more. The gaps of a page
 are about that page. Keep those of every page, not only of the last one.
 
@@ -101,6 +104,11 @@ the seven keys. The tests check the real answers against them.
 | `spt.source-trace/1` | `trace_source`, `/v1/trace_source`, `source_trace` |
 | `spt.repositories/1` | `list_repositories`, `/v1/list_repositories` |
 | `spt.ghidra-TOOL/1`, such as `spt.ghidra-find-function/1` | Each tool of `spt-ghidra` and `/v1/TOOL` |
+| `spt.program-export/1`, `spt.export-check/1` | `export-verbose`, `check-export` |
+| `spt.program-progress/1` | `heartbeat.json` of an export, and the lines on standard error of `export-verbose`, `analyze` and `run-script` |
+| `spt.program-analysis/1`, `spt.program-description/1` | `analyze` and `run-script`, `describe` |
+| `spt.function-export/1` | `export` and `verify-export` |
+| `spt.reader-doctor/1`, `spt.reader-version/1`, `spt.stored-login/1` | `doctor`, `version`, `store-login` |
 | `spt.server-health/2` | `/v1/health`, `server_status` |
 | `spt.servers/1` | `spt servers --json` |
 

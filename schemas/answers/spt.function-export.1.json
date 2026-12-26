@@ -1,0 +1,28 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "data of export and verify-export",
+  "type": "object",
+  "required": [
+    "contract",
+    "manifest_sha256",
+    "record_count",
+    "part_count"
+  ],
+  "properties": {
+    "contract": {
+      "type": "string"
+    },
+    "manifest_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "record_count": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "part_count": {
+      "type": "integer",
+      "minimum": 0
+    }
+  }
+}

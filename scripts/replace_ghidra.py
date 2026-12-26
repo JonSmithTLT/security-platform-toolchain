@@ -201,7 +201,7 @@ def doctor(name):
         raise Problem(f"The new image does not start:\n{last(done.stderr)}") from None
     if reply["status"] != "ok":
         raise Problem(f"The new image does not start: {(reply['error'] or {}).get('message', 'it gives no reason')}")
-    return reply["result"]
+    return reply["data"]
 
 
 def works(parts):

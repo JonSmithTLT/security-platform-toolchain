@@ -72,7 +72,8 @@ found so far, and at the end the outcome with what to do about it. `run-script` 
 the last lines that your script printed, or why it failed.
 Without `-t`, stderr has the same as JSON lines, in the form of the
 [heartbeat](ghidra-verbose-export.md#heartbeat) of an export, and stdout has
-only the result.
+only [the answer](answers.md). Its `status` is `partial`, with a gap such as `ANALYSIS_CUT`, if the
+analysis left something out, also because of `--no-analysis`.
 
 With a `--timeout`, the scripts and saving get an hour more, and then the job
 stops with an error. A wait for room on a full disk does not count.
@@ -116,7 +117,7 @@ accepted. The script SHA-256 is recorded in `normalized/ghidra-export.json`.
 Pass each argument of the script with `--script-arg`.
 
 - **A script that fails ends the command with exit status 1** and
-  `batch_failed`: one that throws, does not compile or cannot be loaded.
+  `BATCH_FAILED`: one that throws, does not compile or cannot be loaded.
   The reason is in `raw/analyzeHeadless.log`.
   If the message says that the analyzed program is kept in `kept-project` of
   the output folder, you don't have to

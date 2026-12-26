@@ -23,13 +23,14 @@ from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
+import answers
 import pytest
 from jsonschema import Draft7Validator
 
 from commands import cores as machine_cores
 from commands.ghidra_reader import __main__ as cli
 from commands.ghidra_reader import config as server_config
-from commands.ghidra_reader import build, export_check, gaps, runtime, verbose_export as ve
+from commands.ghidra_reader import build, export_check, gaps, job_answers, runtime, verbose_export as ve
 
 
 BUILD = "b" * 64
@@ -374,9 +375,10 @@ class FakeCheck(FakeChild):
     """check-export on the finished export, in this process because that is faster."""
 
     def __init__(self, command, stdout, script):
-        output = Path(command[-1])
-        beat = json.loads((output / "heartbeat.json").read_bytes())
-        assert beat["phase"] == "checking" and beat["step"]["name"] == "verdict"
+        output = Path(command[-2])
+        assert command[-1] == "--report"
+        told = beat(output, "running")
+        assert told["phase"] == "checking" and told["progress"]["name"] == "verdict"
         assert (output / "manifest.json").exists() and not (output / "check.json").exists()
         self.command, self.stdout, self.script = command, stdout, script
         self.script.checks += 1
@@ -389,12 +391,12 @@ class FakeCheck(FakeChild):
 
     def answer(self):
         try:
-            answer = {"status": "ok", "result": export_check.check(Path(self.command[-1])), "error": None}
-        except export_check.CheckError as exc:
-            answer = {"status": "error", "result": None, "error": {"code": exc.code, "message": exc.message}}
-        self.stdout.write(json.dumps(answer).encode())
+            report = export_check.check(Path(self.command[-2]))
+        except export_check.CheckError:
+            return 1
+        self.stdout.write(json.dumps(report).encode())
         self.stdout.flush()
-        return int(answer["result"] is None)
+        return 0
 
 
 @pytest.fixture
@@ -448,8 +450,13 @@ def expected_identity(kinds=ve.ORDER):
                        ghidra=ve._ghidra_version(), reader_candidate=ve.candidate())
 
 
-def beat(root):
-    return json.loads((root / "heartbeat.json").read_bytes())
+def beat(root, status=None):
+    """What the last heartbeat says. `status` is the one that it must have."""
+    told = answers.check(json.loads((root / "heartbeat.json").read_bytes()))
+    ends = {"finished": ("ok", "partial"), "stopped": ("error",), "failed": ("error",)}
+    assert told["data_schema"] == "spt.program-progress/1" and told["status"] in ends.get(told["data"]["phase"], ("running",))
+    assert status in (None, told["status"])
+    return told["data"]
 
 
 def records(root):
@@ -498,7 +505,7 @@ def test_without_a_limit_nothing_ends_a_long_analysis_or_export(env, monkeypatch
     monkeypatch.setattr(ve, "_run_ghidra", run)
     ve.run(args(env, total_seconds=0, analysis_seconds=0))
     assert deadlines == [None, None, None, None, None]
-    beats = [json.loads(line)["step"] for line in capfd.readouterr().err.splitlines()]
+    beats = [json.loads(line)["data"]["progress"] for line in capfd.readouterr().err.splitlines()]
     assert all(step["part_limit_seconds"] is None for step in beats if step)
     manifest, _ = records(env.tmp / "export")
     assert manifest["analysis"]["cut_by"] is None and manifest["identity"]["analysis_seconds"] == 0
@@ -576,7 +583,7 @@ def test_uninterrupted_export_writes_a_valid_manifest(env):
         assert scripts == ["SptFindFunctions.java"] * ("-process" in command) + ["SptVerboseExport.java"]
     assert not (root / "project").exists()
     heartbeat = beat(root)
-    assert heartbeat["format"] == ve.HEARTBEAT_FORMAT and heartbeat["phase"] == "finished"
+    assert heartbeat["phase"] == "finished" and heartbeat["progress"] is None
 
 
 @pytest.mark.parametrize("crash_after,torn", [(5, False), (9, True), (16, True)])
@@ -1442,7 +1449,7 @@ def test_packaging_and_compatibility_declaration():
     declared = json.loads(Path(cli.__file__).with_name("compatibility.json").read_bytes())["verbose_export"]
     assert declared == {
         "stability": "experimental", "default": False, "command": "export-verbose",
-        "format": ve.FORMAT, "checkpoint": ve.CHECKPOINT_FORMAT, "heartbeat": ve.HEARTBEAT_FORMAT,
+        "format": ve.FORMAT, "checkpoint": ve.CHECKPOINT_FORMAT, "heartbeat": job_answers.PROGRESS,
         "record_schema": "schemas/ghidra-verbose-record.schema.json",
         "manifest_schema": "schemas/ghidra-verbose-manifest.schema.json",
         "kinds": ["functions", "data-types", "strings", "globals", "memory"],
@@ -1460,8 +1467,9 @@ def test_cli_reports_a_fixed_error(monkeypatch, capsys):
     monkeypatch.setattr("sys.argv", ["reader", "export-verbose", "/sample/x", "--output", "/artifacts/x", "--resume"])
     assert cli.main() == 1
     output = json.loads(capsys.readouterr().out)
-    assert output == {"status": "error", "result": None,
-                      "error": {"code": "CHECKPOINT_MISMATCH", "message": "checkpoint is for a different program"}}
+    assert answers.check(output) == {
+        "schema": "spt.answer/1", "data_schema": "spt.program-export/1", "status": "error", "gaps": [], "next": None, "data": None,
+        "error": {"code": "CHECKPOINT_MISMATCH", "message": "checkpoint is for a different program", "retry": "no"}}
 
 
 def watched(monkeypatch, capfd, env, *more, name="export", terminal=True, term="dumb"):
@@ -1521,11 +1529,13 @@ def test_a_terminal_that_can_draw_gets_steps_and_the_result(env, monkeypatch, ca
     assert (code, out) == (1, "") and "EXPORT NOT FINISHED" in shown and "TARGET_EXISTS" in shown and "\x1b[?25h" in shown
 
 
-def test_a_program_gets_json_as_before_and_then_the_table_on_stderr(env, monkeypatch, capfd):
+def test_a_program_gets_one_answer_and_then_the_table_on_stderr(env, monkeypatch, capfd):
     code, out, lines = watched(monkeypatch, capfd, env, terminal=False)
-    assert code == 0 and out.count("\n") == 1 and json.loads(out)["result"]["state"] == "complete"
+    assert code == 0 and out.count("\n") == 1 and answers.check(json.loads(out))["data"]["state"] == "complete"
     end = next(at for at, line in enumerate(lines) if line.startswith("Exported sample."))
-    assert [json.loads(line)["phase"] for line in lines[:end]] == ["analysis", "analysis", "export", "checking", "checking", "checking", "finished"]
+    beats = [answers.check(json.loads(line)) for line in lines[:end]]
+    assert [told["status"] for told in beats] == ["running"] * 6 + [json.loads(out)["status"]] and beats[-1]["gaps"] == json.loads(out)["gaps"]
+    assert [told["data"]["phase"] for told in beats] == ["analysis", "analysis", "export", "checking", "checking", "checking", "finished"]
     assert json.loads((env.tmp / "export/manifest.json").read_bytes())["options"]["heartbeat_seconds"] == 30
 
 
@@ -1600,10 +1610,11 @@ def test_every_step_of_ghidra_is_told_in_one_form(tmp_path, monkeypatch, capfd):
     idle = {"kind": None, "totals": {"function": 5}, "current": None}
     assert watch._step("export", {**idle, "done": {"function": 0}}, None)["text"] == "writing the records"
     assert watch._step("export", {**idle, "done": {"function": 5}}, None)["text"] == "closing the program"
-    # A dashboard that reads the older fields finds them as before.
+    # Every line on stderr has all of it, in the form of every answer.
     assert ve.Watch(tmp_path).beat("analysis")["progress"] is None
-    assert [set(json.loads(line)) for line in capfd.readouterr().err.splitlines()] == [
-        {"format", "phase", "updated", "run_started", "elapsed_seconds", "progress", "step"}] * 12
+    lines = [answers.check(json.loads(line)) for line in capfd.readouterr().err.splitlines()]
+    assert len(lines) == 12 and {line["status"] for line in lines} == {"running"}
+    assert lines[1]["data"]["progress"] == first and lines[1]["data"]["records"] is None
 
 
 @pytest.mark.parametrize("seconds,text", [(14 * 86400, "14 days"), (86400, "1 day"), (5400, "90 minutes"), (61, "61 seconds")])
@@ -2244,7 +2255,7 @@ def test_the_progress_of_a_fill_has_two_parts(env, monkeypatch, capfd):
     with_gaps(env)
     capfd.readouterr()
     refill(env)
-    steps = [json.loads(line)["step"] for line in capfd.readouterr().err.splitlines() if line.startswith("{")]
+    steps = [json.loads(line)["data"]["progress"] for line in capfd.readouterr().err.splitlines() if line.startswith("{")]
     assert {(step["part"], step["parts"]) for step in steps if step} == {(1, 2), (2, 2)}
 
 
@@ -2255,7 +2266,7 @@ def test_retry_slow_fills_the_export_in_the_same_run(env, monkeypatch, capfd):
     capfd.readouterr()
     result = ve.run(args(env, retry_slow=True, stall_function="main"))
     root = env.tmp / "export"
-    beats = [json.loads(line) for line in capfd.readouterr().err.splitlines() if line.startswith("{")]
+    beats = [json.loads(line)["data"] for line in capfd.readouterr().err.splitlines() if line.startswith("{")]
     manifest, joined = records(root)
     assert joined == records(env.tmp / "clean")[1] and env.script.asked == {("function", f"function:{n:08x}") for n in (1, 4)}
     assert (env.script.launches, env.script.analyses) == (launches + 4, analyses + 1)
@@ -2266,10 +2277,10 @@ def test_retry_slow_fills_the_export_in_the_same_run(env, monkeypatch, capfd):
     assert "Exported again: 2. Better now: 2." in ve.summary(result)
     # A program that waits for the end must not take the end of the first part for it.
     assert [one["phase"] for one in beats].count("finished") == 1 and beats[-1]["phase"] == "finished"
-    parts = [(one["step"]["part"], one["step"]["parts"]) for one in beats if one["step"]]
+    parts = [(one["progress"]["part"], one["progress"]["parts"]) for one in beats if one["progress"]]
     assert list(dict.fromkeys(parts)) == [(1, 3), (2, 3), (3, 3), (4, 5), (5, 5)]
     # Each end has its check, and only the last one's stays.
-    assert list(dict.fromkeys(one["step"]["part"] for one in beats if one["step"] and one["step"]["name"] == "verdict")) == [3, 5]
+    assert list(dict.fromkeys(one["progress"]["part"] for one in beats if one["progress"] and one["progress"]["name"] == "verdict")) == [3, 5]
     assert result["check"]["state"] == "done" and result["check"]["functions"]["timed_out"] == 0
     assert json.loads((root / "check.json").read_bytes()) == export_check.check(root)
 
@@ -2494,6 +2505,9 @@ def test_a_retry_that_the_timeout_ends_says_how_far_it_came(env, monkeypatch):
     result = ve.run(args(env, retry_slow=True, total_seconds=3600))
     assert result["timeouts"] == 1 and result["fill_gaps"] and records(env.tmp / "export")[0]["runs"][-1]["gaps"]["items"] == 1
     assert result["retry_error"] == {"code": "TIME_LIMIT", "message": "--timeout (1 hour) was over after 1 of 2 items"}
+    # Whoever reads only the last heartbeat learns it too.
+    last = json.loads((env.tmp / "export/heartbeat.json").read_bytes())
+    assert last["gaps"] == job_answers.done("export-verbose", result)["gaps"] and last["gaps"][-1]["code"] == "RETRY_NOT_DONE"
 
 
 @pytest.mark.parametrize("fills", [False, True])
@@ -2818,7 +2832,7 @@ def test_the_result_of_an_export_says_what_the_check_finds(env, capfd):
     page = ve.summary(result)
     assert report["headline"] in page and "check.json has the whole answer" in page
     assert all(item["text"] in page for item in report["findings"] if item["level"] == "gaps")
-    assert json.loads((env.tmp / "export/heartbeat.json").read_bytes())["phase"] == "finished"
+    assert beat(env.tmp / "export")["phase"] == "finished"
     # What was filled is checked again, and the old answer never stays beside new records.
     env.script.slow = set()
     refill(env)
@@ -2849,7 +2863,7 @@ def test_an_export_is_never_lost_for_its_check_and_says_that_it_has_none(env):
         assert (env.tmp / name / ve.PROJECT).exists() and "in case the check finds" in ve.why_kept(result)
         assert "Another try would not help" not in ve.summary(result)
         assert not list((env.tmp / name).glob("*check.json")) and records(env.tmp / name)[0]["state"] == "complete"
-        assert json.loads((env.tmp / name / "heartbeat.json").read_bytes())["phase"] == "finished"
+        assert beat(env.tmp / name)["phase"] == "finished"
 
 
 def test_an_export_that_was_killed_in_its_check_says_so_when_it_is_started_again(env):
@@ -2887,7 +2901,7 @@ def test_the_result_names_the_functions_that_nothing_else_tells(env):
 
 
 def test_an_answer_of_the_check_that_nobody_expects_does_not_end_the_export(env, monkeypatch):
-    for number, answer in enumerate((b'{"result": [1]}', b'{"result": {"code": 5}}', b"{}", b"null", b"[" * 200000)):
+    for number, answer in enumerate((b"[1]", b'{"code": 5}', b"{}", b"null", b"[" * 200000)):
         def wait(child, answer=answer):
             child.stdout.write(answer)
             child.stdout.flush()
@@ -2925,7 +2939,9 @@ def test_the_check_of_an_export_is_the_command_check_export(tmp_path, monkeypatc
     ve._verdict(tmp_path / "export", SimpleNamespace(heartbeat_seconds=30), watch, 0)
     (command, folder), = seen
     done = run(command, cwd=folder, stdout=-1, stderr=-1)
-    answer = json.loads(done.communicate()[0])
+    assert done.communicate()[0] == b"" and done.returncode == 1 and command[-1] == "--report"
+    done = run(command[:-1], cwd=folder, stdout=-1, stderr=-1)
+    answer = answers.check(json.loads(done.communicate()[0]))
     assert done.returncode == 1 and answer["error"]["code"] == "EXPORT_UNKNOWN"
 
 

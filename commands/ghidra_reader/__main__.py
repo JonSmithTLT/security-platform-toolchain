@@ -1,6 +1,5 @@
 """Check the image, import local metadata, analyze or export locally or read saved programs from an authorized server."""
 
-import argparse
 import asyncio
 import json
 import os
@@ -11,17 +10,17 @@ from pathlib import Path
 
 from commands import spt_settings
 
-from . import batch, check_page, config, gaps, local_batch, local_mcp, runtime, service, shared, verbose_export
+from . import batch, check_page, config, gaps, job_answers, local_batch, local_mcp, runtime, service, shared, verbose_export
 
 
 def report(args, error, stream=None):
-    """Print why a command failed, as JSON. A full export says it to a person too."""
+    """Print why a command failed, as an answer for a program. A full export says it to a person too."""
     if drawn():
         verbose_export.SCREEN.failed(error)
         return
     export = args.task == "export-verbose"
     if not export or not sys.stdout.isatty():
-        print(json.dumps({"status": "error", "result": None, "error": error}), file=stream)
+        print(json.dumps(job_answers.failed(args.task, error["code"], error["message"])), file=stream)
     if export:
         # Without a terminal, stderr has only JSON lines until here.
         if args.settings_note and not sys.stdout.isatty():
@@ -47,7 +46,7 @@ def tell(text):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = job_answers.Parser(prog="ghidra-reader", description=__doc__)
     commands = parser.add_subparsers(dest="task", required=True)
     commands.add_parser("version", help="print the component candidate and supported contracts offline")
     commands.add_parser("doctor", help="verify local versions, compiler and bridge CLI availability")
@@ -78,7 +77,7 @@ def main():
                 except config.ReaderError as exc:
                     report(args, {"code": str(exc), "message": "The login was not stored, because it is not valid."})
                     return 1
-                result = "stored"
+                result = {"stored": True}
             elif args.task == "describe":
                 result = batch.describe(args.file)
             elif args.task in ("analyze", "run-script"):
@@ -95,26 +94,27 @@ def main():
                 result = service.execute(Path(home), args)
     except local_mcp.LocalMcpError as exc:
         error = {"code": exc.code, "message": exc.message}
-        report(args, error, sys.stderr)
+        # Only these two leave standard output to a protocol. A job gives its answer there.
+        report(args, error, sys.stderr if args.task in ("headless", "bridge") else None)
         return 1
     except verbose_export.ExportError as exc:
         error = {"code": exc.code, "message": exc.message}
         report(args, error)
         return 1
     except batch.BatchError as exc:
-        code = "import_failed" if args.task == "describe" else "batch_failed"
+        code = "IMPORT_FAILED" if args.task == "describe" else "BATCH_FAILED"
         error = {"code": code, "message": str(exc)}
         report(args, error)
         return 1
     except (Exception, asyncio.CancelledError, KeyboardInterrupt) as exc:
         # Child process output can include local paths. Keep it off the wire.
         if args.task in ("headless", "bridge"):
-            error = {"code": "runtime_failed", "message": "Check the selected image and writable scratch space."}
+            error = {"code": "RUNTIME_FAILED", "message": "Check the selected image and writable scratch space."}
             report(args, error, sys.stderr)
             return 1
         if args.task not in ("version", "doctor", "describe", "analyze", "run-script", "export-verbose", "check-export"):
             return service.report_failure(args.task, service.error_code(exc))
-        error = {"code": "runtime_failed", "message": "Check the selected image and writable scratch space."}
+        error = {"code": "RUNTIME_FAILED", "message": "Check the selected image and writable scratch space."}
         if drawn() and isinstance(exc, KeyboardInterrupt):
             error = {"code": "STOPPED", "message": "stopped by a signal"}
         report(args, error)
@@ -129,7 +129,7 @@ def main():
         verbose_export.SCREEN.succeeded(result)
         return 0
     if args.task != "export-verbose" or not sys.stdout.isatty():
-        print(json.dumps({"status": "ok", "result": result, "error": None}))
+        print(json.dumps(job_answers.done(args.task, result)))
     if args.task == "export-verbose":
         if args.settings_note and not sys.stdout.isatty():
             tell(args.settings_note)

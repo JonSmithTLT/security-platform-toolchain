@@ -508,7 +508,7 @@ def _run_headless(
                                       # With a user's script, another thread tells the progress.
                                       "-" if is_run_script else str(root / verbose_export.ANALYSIS_STEP),
                                       # Where the job has a limit, this must leave time to save.
-                                      str(GRACE_SECONDS // 2 if timeout_seconds else 0)]),
+                                      str(GRACE_SECONDS // 2 if timeout_seconds else 0), str(root / verbose_export.REPAIRED)]),
             "-postScript",
             batch.SCRIPT.name,
             str(report_file),
@@ -576,6 +576,10 @@ def _run_headless(
         # As in an export, `analysis_timed_out` means cut short, for whatever reason.
         program["analysis_timed_out"] = cut != "no" and not no_analysis
         program["analysis_cut_by"] = cut if program["analysis_timed_out"] else None
+        # The script writes its counts at its end. Whatever stopped it before, Ghidra goes on without a word.
+        repaired = verbose_export._outcome(root / verbose_export.REPAIRED)
+        repair = None if no_analysis else {"state": "done", "not_looked_at": int(repaired[2])} if len(repaired) == 3 else {
+            "state": "failed", "not_looked_at": None}
 
     output_files = _write_outputs(
         output_dir,
@@ -595,6 +599,7 @@ def _run_headless(
         "project_state": project_state,
         "post_script": post_script,
         "script_sha256": script_sha256,
+        "repair": repair,
         "output_files": output_files,
     }
 

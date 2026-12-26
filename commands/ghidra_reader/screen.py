@@ -295,7 +295,7 @@ class GhidraScreen(Live):
             out()
             return
         band("warn" if stopped else "bad", ("TIME LIMIT REACHED" if error["code"] == "TIME_LIMIT" else "STOPPED") if stopped else "GAPS NOT FILLED" if self.fills else FAILED[self.task],
-             error["code"] if error["code"] not in ("STOPPED", "TIME_LIMIT", "batch_failed") else "")
+             error["code"] if error["code"] not in ("STOPPED", "TIME_LIMIT", "BATCH_FAILED") else "")
         text = verbose_export.shown_text(error["message"])
         note("warn" if stopped else "bad", text[:1].upper() + text[1:] + ("" if text.endswith(".") else "."))
         out()

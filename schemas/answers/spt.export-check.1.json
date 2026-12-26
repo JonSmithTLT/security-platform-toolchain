@@ -1,0 +1,108 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "data of check-export. check.json in an export is the same, with findings in place of the gaps",
+  "type": "object",
+  "required": [
+    "format",
+    "folder",
+    "program",
+    "finished",
+    "not_written",
+    "records",
+    "not_exported_kinds",
+    "code",
+    "data",
+    "types",
+    "references",
+    "damage",
+    "fields",
+    "analysis",
+    "cannot_know",
+    "verdict",
+    "headline",
+    "next"
+  ],
+  "properties": {
+    "format": {
+      "type": "string"
+    },
+    "folder": {
+      "type": "string"
+    },
+    "program": {
+      "type": "object"
+    },
+    "finished": {
+      "type": "boolean"
+    },
+    "not_written": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "records": {
+      "type": "object"
+    },
+    "not_exported_kinds": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "code": {
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "data": {
+      "type": "object"
+    },
+    "types": {
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "references": {
+      "type": "object"
+    },
+    "damage": {
+      "type": "object"
+    },
+    "fields": {
+      "type": "object"
+    },
+    "analysis": {
+      "type": "object"
+    },
+    "cannot_know": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "What this check has no way to see"
+    },
+    "verdict": {
+      "enum": [
+        "damaged",
+        "unfinished",
+        "gaps",
+        "doubts",
+        "nothing_found",
+        null
+      ],
+      "description": "The worst that it found. Null without a check"
+    },
+    "headline": {
+      "type": "string",
+      "description": "The one sentence to show to a person"
+    },
+    "next": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      },
+      "description": "What helps, with the arguments for the reader"
+    }
+  }
+}

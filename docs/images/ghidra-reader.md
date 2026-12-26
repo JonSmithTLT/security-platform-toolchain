@@ -60,10 +60,10 @@ jq -r 'select(any(.strings[]?; tostring | contains("write error"))) | .decompile
     $try/export/rev/records/function-*.jsonl
 ```
 
-A good run ends the export with `ok`, and then prints that function in C:
+A good run ends the export with `ok`, or with `partial` and what is missing, and then prints that function in C:
 
 ```text
-{"status": "ok", "result": {"state": "complete"
+{"schema": "spt.answer/1", "data_schema": "spt.program-export/1", "status": "ok"
 ...
 "write error"
 ```
@@ -100,8 +100,8 @@ docker run -t --rm --network none --user "$(id -u):$(id -g)" \
 ## Read the result
 
 With `-t`, the end shows what was exported and what is missing. Without it, the last line
-is the outcome as JSON. Exit code 0 comes with `"status": "ok"`, and any
-other with `"status": "error"` and a `code` and `message`.
+is [the answer](../tasks/answers.md) as JSON. Exit code 0 comes with `"status": "ok"`, or with
+`"partial"` and the `gaps` of the export. Any other comes with `"status": "error"` and a `code` and `message`.
 
 | In the export's folder | What it has |
 |---|---|

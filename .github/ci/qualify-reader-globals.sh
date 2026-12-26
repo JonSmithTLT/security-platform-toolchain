@@ -54,7 +54,7 @@ for name in gsfix-o0 gsfix-o2 gsfix-o2.sym plain behind behind-stripped saved tr
 done
 for name in "${!running[@]}"; do
     wait "${running[$name]}" || { echo "The export of $name failed" >&2; cat "$work/$name.json" "$work/$name.log" >&2; exit 1; }
-    jq -e '.status == "ok" and .result.errors == 0 and .result.derived_errors == 0' "$work/$name.json" > /dev/null
+    jq -e '.error == null and .data.errors == 0 and .data.derived_errors == 0' "$work/$name.json" > /dev/null
 done
 
 # main and gs_fill hand the address of a field to puts and memset. The answers list only what the source shows.

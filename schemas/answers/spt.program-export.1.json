@@ -1,0 +1,172 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "data of export-verbose",
+  "type": "object",
+  "required": [
+    "state",
+    "output",
+    "manifest_sha256",
+    "counts",
+    "timeouts",
+    "errors",
+    "decompile_errors",
+    "unusable_c",
+    "partial_c",
+    "unchecked_c",
+    "derived_errors",
+    "analysis_timed_out",
+    "fill_gaps",
+    "retry_error",
+    "parts",
+    "runs",
+    "format",
+    "check"
+  ],
+  "properties": {
+    "state": {
+      "const": "complete"
+    },
+    "output": {
+      "type": "string"
+    },
+    "manifest_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "counts": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object"
+      },
+      "description": "For each kind of record: total, complete, timed_out and error"
+    },
+    "timeouts": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "errors": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "decompile_errors": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "unusable_c": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "partial_c": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "unchecked_c": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "derived_errors": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "analysis_timed_out": {
+      "type": "boolean"
+    },
+    "fill_gaps": {
+      "description": "The arguments that export only the missing items again, or null"
+    },
+    "retry_error": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "required": [
+        "code",
+        "message"
+      ],
+      "properties": {
+        "code": {
+          "type": "string"
+        },
+        "message": {
+          "type": "string"
+        }
+      },
+      "description": "Why --retry-slow did not end"
+    },
+    "parts": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "runs": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "format": {
+      "type": "string"
+    },
+    "check": {
+      "type": "object",
+      "required": [
+        "state",
+        "verdict",
+        "headline",
+        "percent_of_code",
+        "functions",
+        "worst",
+        "report"
+      ],
+      "properties": {
+        "state": {
+          "enum": [
+            "done",
+            "stopped",
+            "failed"
+          ],
+          "description": "Whether the check of the export came to its end"
+        },
+        "verdict": {
+          "enum": [
+            "damaged",
+            "unfinished",
+            "gaps",
+            "doubts",
+            "nothing_found",
+            null
+          ],
+          "description": "The worst that it found. Null without a check"
+        },
+        "headline": {
+          "type": "string",
+          "description": "The one sentence to show to a person"
+        },
+        "percent_of_code": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "The share of the code whose C seems whole"
+        },
+        "functions": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "description": "How many functions have which grade"
+        },
+        "worst": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "report": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "check.json in the export has the whole report. Null if there is none"
+        }
+      }
+    }
+  }
+}
