@@ -1,16 +1,16 @@
 # Keep a Ghidra export in one SQLite file (experimental)
 
 **Bottom line:** you get one file per program that holds everything the
-[full export](ghidra-verbose-export.md) says, in plain tables. Ask it questions
-in SQL, let a site attach it to its own database, and update it in seconds
-after a newer export. It can write the JSON export back byte for byte.
+[full export](ghidra-verbose-export.md) says. Ask it in SQL who calls what, where
+a member of a struct is filled, cleared or counted up, and what changed since the
+last export. It can write the JSON export back byte for byte.
 
 This is an **experiment beside the JSON export**, which stays as it is. The tables
 can still change. Do not build on them yet.
 
 ## Make the file
 
-Run this in a checkout, with Python 3.12 and a finished export:
+Run this in a checkout, with Python 3.11 or later and a finished export:
 
 ```bash
 python3.12 -m commands.ghidra_sqlite save ~/spt-exports/temperature ~/temperature.sqlite
@@ -24,9 +24,6 @@ Nothing is plainly missing, but some of it can't be trusted in full. 16 of 16 fu
 The second line is what [the check of the export](ghidra-verbose-export.md#see-what-an-export-really-contains)
 says. The file keeps [the whole answer](#see-what-is-missing-and-what-you-can-trust).
 
-Run the same command with a newer export of the program to update the file. Only
-the records that differ are written again.
-
 ## Look something up
 
 ```bash
@@ -35,20 +32,83 @@ python3.12 -m commands.ghidra_sqlite show ~/temperature.sqlite main
 ```
 
 `search` finds words in names, comments, strings and C, best first. `show` prints
-the C of a function, or any other record as JSON. It warns if the check found that the C is not whole. Any program that opens SQLite
-works too, such as `sqlite3` or a database browser.
+the C of a function, or any other record as JSON. It warns if the check found that the C is not whole.
+Any program that opens SQLite works too, such as `sqlite3` or a database browser.
 
 ## Ask in SQL
 
 | Question | Query |
 |---|---|
 | The C of a function | `SELECT c FROM function WHERE name = 'main'` |
-| Who calls it | `SELECT DISTINCT f.name FROM call c JOIN function f ON f.id = c.record WHERE c.target = '00101000'` |
-| Who uses the constant 0x80 | `SELECT DISTINCT f.name FROM constant c JOIN function f ON f.id = c.record WHERE c.signed = 128` |
-| Who writes a field of a global | `SELECT DISTINCT function_name FROM global_access WHERE path = 'net.port' AND access_kind IN ('write', 'rmw')` |
-| Who writes at offset 112 of a struct that comes as a parameter | `SELECT f.name, m.instruction FROM memory_access m JOIN function f ON f.id = m.record WHERE m.kind = 'write' AND m.base_kind = 'parameter' AND m.offset = 112` |
-| Which functions are the most complex | `SELECT name, cyclomatic_complexity FROM function ORDER BY 2 DESC LIMIT 20` |
-| What timed out or failed, and why | `SELECT * FROM gap` |
+| Who calls it | `SELECT caller, site FROM calls WHERE callee = 'sensor_read'` |
+| Which tables hold it, so that it can be called without its name | `SELECT held_by, path FROM held_functions WHERE function = 'sensor_read'` |
+| Where a message is, and which function gets it | `SELECT message, function, handed_to, site FROM messages WHERE message LIKE '%no reading%'` |
+| Where a counter in a struct goes up or down | `SELECT function, site, delta, sure FROM member_answers WHERE struct = 'lua_State' AND member = 'nCcalls' AND operation = 'add'` |
+| Where a struct is filled | `SELECT DISTINCT member, function, sure FROM member_answers WHERE struct = 'CallInfo' AND writes` |
+| Where a member is cleared | `SELECT function, site, whole, sure FROM member_answers WHERE struct = 'CallInfo' AND member = 'nresults' AND operation = 'clear'` |
+| Who hands a struct to a helper that uses the member | `SELECT function, used_in, site FROM member_uses_through WHERE struct = 'sensor_config' AND member = 'retries'` |
+| What a global holds | `SELECT f.path, f.value FROM field f JOIN object o ON o.id = f.object WHERE o.name = 'g_station'` |
+| Who uses the constant 0x80 | `SELECT f.name FROM constant c JOIN function f ON f.id = c.function WHERE c.value = 0x80` |
+
+`lua_State` and `CallInfo` are structs of the Lua interpreter. The other names are
+from the [sample program](../../examples/ghidra-reader/temperature.c).
+
+### Read an answer about a struct
+
+`sure` says why a row is there. Always show it with the answer:
+
+| `sure` | Meaning |
+|---|---|
+| `typed` | Ghidra gives this pointer the struct |
+| `fits` | Ghidra gives no struct, but every use of the pointer is the start and width of a member. Another struct can fit too, above all if `places` is small |
+| `offset` | Only this one place agrees. Most of these rows are wrong. Use them as a place to start |
+
+- **`delta`** is NULL if the code adds a value that is not a fixed number.
+- **`whole` is 0** if only some bytes of the member are touched.
+- **`certain` is 0** if the pointer has several possible targets. Each of them has a row
+  with the same `site`.
+- **An empty answer is no proof.** Ghidra does not know every pointer. This lists the
+  functions with gaps: `SELECT f.name FROM memory_cover m JOIN function f ON f.id = m.function WHERE m.status <> 'complete' OR m.unknown_places`.
+- **`add` is found for x86 only.** For another processor, `operations` in `program` is `not_collected`.
+- `possible_uses` has uses that may touch a global through a pointer, and `unplaced_uses` has uses of a
+  struct where it has no member.
+
+In a test with half of the types of Lua hidden, 22 of 22 `typed` rows were right, 32 of 49 `fits` rows
+and none of 49 `offset` rows.
+
+## See what changed
+
+A newer export of the same program updates the file and keeps the old values. `--label` names
+what was done in Ghidra in between:
+
+```bash
+python3.12 -m commands.ghidra_sqlite save ~/spt-exports/newer ~/temperature.sqlite --label "agent pass 1"
+python3.12 -m commands.ghidra_sqlite changes ~/temperature.sqlite
+python3.12 -m commands.ghidra_sqlite changes ~/temperature.sqlite sensor_read
+```
+
+The first command ends like this. The numbers are from Lua without symbols, where a script renamed and
+typed 211 functions:
+
+```text
+243 of these have a new name, type, signature or comment. 534 only follow from that or from the program.
+Look at these: 2 replace what a person had set.
+```
+
+`changes` lists each of the 243 with its old and new name and who set the signature, such as
+`USER_DEFINED -> AI`. With a name or address, it prints every old value of that record as JSON.
+
+> [!WARNING]
+> Copy the Ghidra project before a person or an agent makes many changes in it. SPT keeps the old values
+> but does not write them into Ghidra. A mistake must be corrected there, or the next export brings it back.
+
+- SPT says what changed. It can't tell a wrong name that sounds right.
+- Some agent tools save their names as `USER_DEFINED`, as a person does. Only the label tells them apart then.
+- The newer export comes from a new revision on a [Ghidra Server](ghidra-verbose-export.md#export-a-saved-program-from-a-ghidra-server).
+  `export-verbose` can't read a changed local project yet.
+
+`save` refuses an export that would take something away: another program or build, fewer kinds of
+record, an older export, or one whose analysis was cut short. Save that one to a file of its own.
 
 ## See what is missing and what you can trust
 
@@ -57,48 +117,32 @@ works too, such as `sqlite3` or a database browser.
 
 | Question | Query |
 |---|---|
-| Is anything missing | `SELECT verdict, headline FROM export` |
-| Which functions have C that is not whole, largest first | `SELECT f.name, t.grade, t.size, t.reasons, t.details FROM trust t JOIN function f USING (id) WHERE t.grade <> 'good' ORDER BY t.size DESC` |
-| Which functions Ghidra did not find | `SELECT address, size FROM not_found` |
-| Which fields are filled, empty or failed, and how often | `SELECT json_extract(report, '$.fields') FROM export` |
+| Is anything missing | `SELECT verdict, headline FROM program` |
+| What the check found, and how often | `SELECT level, count, text FROM finding` |
+| Which functions have C that is not whole, largest first | `SELECT f.name, t.grade, t.size, t.reasons FROM trust t JOIN function f ON f.id = t.function WHERE t.grade <> 'good' ORDER BY t.size DESC` |
+| What timed out or failed, and why | `SELECT * FROM gap` |
+| Which functions Ghidra did not find | `SELECT printf('%08x', address), size FROM not_found` |
+| Which fields are filled, empty or failed | `SELECT * FROM field_fill` |
 
-- A function without a row in `trust` was not judged, such as one of another library. That does not mean
-  that it is good. `good` means that the check found nothing missing. It can still have `reasons`.
-- `size` counts bytes of code. `lost` is the share that the C leaves out, and is
-  NULL if it is not known.
+- A function without a row in `trust` was not judged, such as one of another library. `good` means that
+  the check found nothing missing.
 - If the check itself fails, `verdict` is `not_checked` and `trust` is empty. The next `save` tries again.
 - A `save` of the same export keeps the answer that is there. To check it again with a
-  newer SPT, delete the file and make it again.
+  newer SPT, delete the file and make it again. That also deletes its history.
 
 ## The tables
 
-| Table | One row for each |
-|---|---|
-| `export` | The file has one: program, digest, Ghidra version, `manifest` with the whole manifest, and `verdict`, `headline` and `report` of the check |
-| `record` | Record of any kind: `kind`, `key`, `name`, `address`, `status`, `digest` |
-| `function`, `data_type`, `string`, `global`, `global_fields`, `memory` | Record of that kind, with a column for each field. `id` is the `id` in `record` |
-| `instruction`, `call`, `caller`, `imported_call`, `variable`, `constant`, `comment`, `function_range`, `function_string`, `data_reference` | Item of a function |
-| `memory_access`, `memory_address` | Read or write of a function through a pointer or global, and address that it hands on |
-| `member`, `enum_value` | Member of a struct, value of an enum |
-| `field`, `field_name` | Field of a global, and each of its names. A union gives a field several |
-| `reference` | Use of a string or a global |
-| `global_access`, `pointer_access` | Row of the [derived files](ghidra-verbose-export.md#fields-of-global-structs) |
-| `gap` | Record that timed out or failed, and function without C |
-| `trust` | Function that the check judged: `grade`, `reasons`, `lost`, `size`, `details` |
-| `not_found` | Function that the program has by its own tables, but Ghidra did not find |
-| `words` | Text for a word search with `MATCH`. `rowid` is the `id` |
+[`ghidra_sqlite.sql`](../../commands/ghidra_sqlite.sql) has every table and view with its columns and
+what they mean. The rules that matter most:
 
-- In a table of items, `record` is the `id` of the function or other record, and
-  `n` is the place in the list.
-- `key` is the `id` that the export gives, such as `function:00101000`. It is the same
-  in every export of the same binary. In a new build, addresses move, and so do the keys.
-- `bytes` columns hold the bytes, not hex text. Lists inside of a row are JSON.
-- A whole number of 2^63 or more is text, because SQLite has no such number.
-- NULL means that the export says null, or that it does not have the field. In the
-  few columns where the export can do both, an empty text is the null. An empty
-  list, such as no `tags`, is NULL.
-- `rest` holds, as JSON, what a column cannot: a field of a later version of the
-  export, or a line with a number that Java writes in another way, such as `1.0E-5`.
+- **`record` holds each line of the export as it was written**, compressed. All other tables are made from it, so a
+  field that no table knows is not lost. `show` prints it.
+- **Use the views**, such as `calls` and `member_answers`. The tables below them change first.
+- `id` is only good within one file. `key`, such as `function:00101196`, is the same in every export of the same
+  binary. To cite a record, keep the row of `citation`: it also names the export.
+- An address is a whole number: write `0x101196`. From 2^63 up it is negative. `space` is empty for the
+  memory of the program.
+- `target` says why a link is empty: `not_exported`, `no_record`, or `unknown` to Ghidra.
 
 ## Use it from another database
 
@@ -114,8 +158,8 @@ SELECT r.key FROM export.record r JOIN export.function f USING (id)
   WHERE m.digest IS NOT r.digest AND m.c IS NOT f.c;
 ```
 
-SQLite 3.26 of Rocky Linux 8, 3.45 and 3.55 read the file. Older ones were not tried. `gap`
-needs the JSON functions of SQLite, and `words` needs FTS5.
+Check `PRAGMA user_version` first. It is 2 for the tables of this page. SQLite 3.26 of Rocky Linux 8 and
+3.45 read the file. `words`, the table of the word search, needs FTS5.
 
 ## Get the JSON back
 
@@ -124,57 +168,29 @@ python3.12 -m commands.ghidra_sqlite json ~/temperature.sqlite ~/temperature-jso
 ```
 
 The folder has the manifest, the records and the derived files. The command
-compares each file with the checksum in the manifest. Logs, the checkpoint and the
-heartbeat are not in it.
+compares each file with the checksum in the manifest. Logs, the checkpoint, the
+heartbeat and the history are not in it.
 
 ## Updates and stops
 
-An update writes a copy, `temperature.sqlite.new`, and then puts it in the place of
-the file. A stop or a kill at any moment leaves the old file or the new one, whole, and a program
-that reads the old one is not disturbed. This needs room for a second copy. A
-program that has the file open keeps the old one until it opens it again.
+An update writes a new file, `temperature.sqlite.new`, and then puts it in the place of
+the old one. A stop or a kill at any moment leaves the old file or the new one, whole. This
+needs room for a second file. A program that has the file open keeps the old one until it opens it again.
 
 ## What it costs
 
-Measured on exports of three programs without debug data. The work uses one core.
-No real program of the size in the last row was tried:
+The work uses one core. No real program of the size in the last row was tried:
 
 | Program | Functions | JSON export | SQLite file | Time to make it | Memory |
 |---|---|---|---|---|---|
-| libjq | 916 | 18 MB | 12 MB | 3 s | 50 MB |
-| Bash | 3,015 | 124 MB | 76 MB | 15 s | 141 MB |
-| libcrypto | 11,256 | 265 MB | 171 MB | 36 s | 334 MB |
-| Made from four copies of libcrypto | 44,604 | 1,059 MB | 680 MB | 153 s | 643 MB |
+| libjq | 916 | 18 MB | 12 MB | 3 s | 73 MB |
+| Bash | 3,015 | 124 MB | 59 MB | 15 s | 203 MB |
+| libcrypto | 11,256 | 265 MB | 152 MB | 34 s | 403 MB |
+| Made from four copies of libcrypto | 44,604 | 1,059 MB | 592 MB | 149 s | 813 MB |
 
-| Update of the libcrypto file | Time |
-|---|---|
-| The same export again | 1 s |
-| Another export with the same records | 8 s |
-| 1,125 functions changed | 11 s |
-| 6 functions changed, and the rows on the use of globals | 14 s |
-
-Every other export is checked as a whole, which takes about 6 s of each of these.
-
-A small program with a very large typed global can need more room than its
-JSON: 3.7 MB instead of 2.5 MB in one test, because its lines with decimal numbers are kept as they are.
-
-The same questions to the export of 44,604 functions, with `sqlite3` and with
-`rg` and `jq` on the JSON. Both gave the same answers. "First" is with nothing
-of the files in memory, "again" is right after that:
-
-| Question | SQL first | SQL again | JSON first | JSON again |
-|---|---|---|---|---|
-| Who calls one function | 27 ms | 3 ms | 652 ms | 90 ms |
-| Who uses the constant 0x80 | 619 ms | 9 ms | 4.3 s | 3.9 s |
-| Which functions have a complexity over 50 | 2.3 s | 26 ms | 5.0 s | 4.9 s |
-| Which functions with over 500 instructions call one function | 300 ms | 7 ms | 1.9 s | 1.3 s |
-| Regular expression in the C | 1.5 s | 82 ms | 676 ms | 172 ms |
-
-`rg` is faster only for a first look through all the text. `REGEXP` works in the
-`sqlite3` program that was used, but SQLite itself does not bring it to other programs.
-
-An update hashes every record and writes the ones that changed. If a row on the use of globals
-changed, all of those rows are written again.
+An update takes as long as a new file, because every table is made again. The history of the update
+above took 1.6 MB. In the file of 44,604 functions, the questions above about calls, messages, constants and gaps took
+less than 0.2 s each.
 
 ## Limits
 
@@ -183,3 +199,4 @@ changed, all of those rows are written again.
   exported again from the Ghidra project.
 - The [search server](program-search.md) does not read it yet.
 - One file holds one program.
+- "Can this input reach that function" has no answer here. `calls` shows only the calls that Ghidra knows.

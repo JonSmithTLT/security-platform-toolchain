@@ -1,37 +1,49 @@
 """Keep a full Ghidra export in one SQLite file, and write the JSON export back from it (experimental).
 
-The file has plain tables, so that a site or a person can ask it questions in SQL. It holds all that
-the records and the derived rows of `export-verbose` say. A field that no column can hold exactly stays
-as JSON in `rest`, so nothing is lost when the export gets new fields. A line that Python would write in
-another way, such as one with the number 1.0E-5, stays there as it is.
+The file answers questions in SQL: who calls what, where a member of a struct is written, cleared or added to, where a text is
+used, what is missing. `ghidra_sqlite.sql` has its tables. It also holds every line of the export, compressed, and all other
+tables are made from those lines. So nothing is lost, also of a later export with fields that no table knows.
 
-An update writes a new copy of the file beside the old one and then swaps them. A kill at any moment
-leaves the old file or the new one, whole, and no second file that belongs to it.
+A newer export makes a new file beside the old one, which then takes its place. What it changes stays in the file with its old
+value. A kill at any moment leaves the old file or the new one, whole, and no second file that belongs to it.
 """
 
 import argparse
+import bisect
 import contextlib
 import fcntl
 import hashlib
 import json
 import os
-import shutil
+import re
 import sqlite3
 import sys
+import zlib
 from pathlib import Path
 
 from commands import search_index
 from commands.ghidra_reader import export_check
+from commands.ghidra_reader.global_access import LIBRARY
 
 
 FORMAT = search_index.FORMAT
-VERSION = 1
+VERSION = 2     # 100 * major + minor. Below 100 the tables can change without notice.
+RULES = 1       # Version of the rules that say what a use of memory means.
 # "SPTg" in the header of the file, so that other programs can tell what it is.
 APPLICATION = 0x53505467
+TABLES = Path(__file__).with_suffix(".sql")
 PARTS = {"records": "parts", "derived": "derived"}
-ALWAYS = ("base", "comments", "decompiled", "memory", "range", "stack_frame")
-BASE = ("format", "id", "kind", "name", "status")
-MISSING = object()
+KINDS = ("memory", "data_type", "string", "global", "global_fields", "function")
+DERIVED = ("global_access", "pointer_access")
+STRUCTS = ("structure", "union")
+DEPTH = 7           # How deep a struct in a struct in a struct is followed.
+# What someone sets in Ghidra. Every other field follows from the program, or from the names of other records.
+MARKUP = {
+    "function": ("name", "namespace", "signature_source", "parameters", "return_type", "calling_convention", "comments", "no_return",
+                 "has_varargs", "tags"),
+    "global": ("name", "namespace", "symbol_source", "data_type", "comments"),
+    "string": ("name", "namespace", "symbol_source", "data_type", "comments"),
+}
 
 
 class Problem(Exception):
@@ -44,486 +56,539 @@ def require(condition, message):
 
 
 def canonical(value):
-    """The one way in which an export writes a value, as text without its line end."""
     return json.dumps(value, sort_keys=True, separators=(",", ":"))
 
 
-# --- Columns ---
+# --- Lines ---
 
-# How each type of column writes a value and reads it back. A value of another type becomes NULL. The record then
-# differs from what the columns give back, and the field is kept in `rest` too.
-
-def _text(value):
-    if type(value) is not str:
-        return None
-    try:
-        value.encode()
-        return value
-    except UnicodeEncodeError:   # Half of a surrogate pair is no text for SQLite.
-        return value.encode("utf-8", "backslashreplace").decode()
+def _path(part, group):
+    path = Path(part["path"])
+    require(len(path.parts) == 2 and path.parts[0] == group and ".." not in path.parts, "The manifest names a file outside the export.")
+    return path
 
 
-def _hex(value):
-    try:
-        return bytes.fromhex(value)
-    except (TypeError, ValueError):
-        return None
+def _lines(folder, manifest, group):
+    """Yield the lines of each part with its kind. Every part must have the digest that the manifest names."""
+    for part in manifest.get(PARTS[group]) or ():
+        path = _path(part, group)
+        data = (Path(folder) / path).read_bytes()
+        lines = data.splitlines(keepends=True) if b"\r" not in data else [line + b"\n" for line in data.split(b"\n")[:-1]]
+        require(hashlib.sha256(data).hexdigest() == part["sha256"] and len(lines) == part["records"], f"{path} differs from the manifest.")
+        yield part["kind"], lines
 
 
-def _unsigned(value):
-    # SQLite has no whole number of 2**63 and more. As text it stays exact.
-    return None if type(value) is not int or not -1 << 63 <= value < 1 << 64 else value if value < 1 << 63 else str(value)
+def _dictionary(lines):
+    """Text that many records of a kind share. A small record compresses to a seventh with it."""
+    return b"".join(line[-2500:] if len(line) > 4000 else line[:600] for line in lines[::max(1, len(lines) // 60)])[-32000:]
 
 
-TYPES = {
-    "text": ("TEXT", _text, lambda value: value),
-    "integer": ("INTEGER", lambda value: value if type(value) is int and -1 << 63 <= value < 1 << 63 else None, lambda value: value),
-    "unsigned": ("", _unsigned, lambda value: None if value is None else int(value)),
-    "boolean": ("INTEGER", lambda value: int(value) if type(value) is bool else None, lambda value: None if value is None else bool(value)),
-    "bytes": ("BLOB", _hex, lambda value: None if value is None else value.hex()),
-    "json": ("TEXT", lambda value: None if value is None else canonical(value), lambda value: None if value is None else json.loads(value)),
-    # Empty lists and objects are common, and NULL takes no room.
-    "list": ("TEXT", lambda value: canonical(value) if value else None, lambda value: [] if value is None else json.loads(value)),
-    "object": ("TEXT", lambda value: canonical(value) if value else None, lambda value: {} if value is None else json.loads(value)),
-}
+def _pack(line, dictionary):
+    packer = zlib.compressobj(6, zlib.DEFLATED, -15, zdict=dictionary)
+    return packer.compress(line) + packer.flush()
 
 
-class Columns:
-    """Columns of one table, written as `name type path`. Without a path, the name is the field. `?` marks a field that can be
-    absent, which is NULL. In such a column, an empty text stands for a null in the export."""
-
-    def __init__(self, text):
-        self.names, self.sql, self._plan = [], [], []
-        for line in text.strip().splitlines():
-            name, kind, *path = line.split()
-            optional = kind.endswith("?")
-            sql, write, read = TYPES[kind.rstrip("?")]
-            group, _, field = (path[0] if path else name).rpartition(".")
-            self.names.append(name)
-            self.sql.append(f"{name} {sql}".rstrip())
-            self._plan.append((group, field, optional, write, read))
-        self._groups = {group for group, *_ in self._plan if group}
-
-    def write(self, value):
-        row = []
-        for group, field, optional, write, _ in self._plan:
-            place = value.get(group) if group else value
-            cell = place.get(field, MISSING) if isinstance(place, dict) else MISSING
-            row.append(None if cell is MISSING else "" if optional and cell is None else write(cell))
-        return row
-
-    def read(self, row):
-        value = {group: {} for group in self._groups}
-        known = {group for group in self._groups if group in ALWAYS}
-        for (group, field, optional, _, read), cell in zip(self._plan, row):
-            if cell is None and optional:
-                continue
-            (value[group] if group else value)[field] = None if optional and cell == "" else read(cell)
-            if group and cell is not None:
-                known.add(group)
-        for group in self._groups - known:
-            value[group] = None
-        return value
+def _unpack(data, dictionary):
+    unpacker = zlib.decompressobj(-15, zdict=dictionary)
+    return unpacker.decompress(data) + unpacker.flush()
 
 
-class List:
-    """A list in a record that has a table of its own, with one row for each item."""
-
-    def __init__(self, path, table, columns, *, optional=False, role=None):
-        self.path, self.table, self.optional, self.role = path.split("."), table, optional, role
-        self.columns = Columns(columns)
-        fixed = ("record", "role", "n") if role else ("record", "n")
-        self.fixed = ("record", "role") if role else ("record",)
-        self.create = (f"CREATE TABLE IF NOT EXISTS {table} (record INTEGER NOT NULL, " + ("role TEXT NOT NULL, " if role else "")
-                       + f"n INTEGER NOT NULL, {', '.join(self.columns.sql)}, PRIMARY KEY ({', '.join(fixed)})) WITHOUT ROWID")
-        self.insert = f"INSERT INTO {table} ({', '.join((*fixed, *self.columns.names))}) VALUES ({', '.join('?' * (len(fixed) + len(self.columns.names)))})"
-        self.select = (f"SELECT {', '.join(self.columns.names)} FROM {table} WHERE "
-                       + " AND ".join(f"{name} = ?" for name in self.fixed) + " ORDER BY n")
-
-    def key(self, number):
-        return (number, self.role) if self.role else (number,)
-
-    def items(self, record):
-        for name in self.path:
-            record = record.get(name) if isinstance(record, dict) else None
-        return record if isinstance(record, list) and all(isinstance(item, dict) for item in record) else []
-
-
-REFERENCE = "from_address text from\ntype text\nfunction text\nfunction_name text"
-VARIABLE = """name text\ntype text type.name\ntype_path text type.path\ntype_size integer type.size
-storage text\nstack_offset integer\nsource text\ncomment text\nordinal integer?\nfirst_use_offset integer?"""
-# Where a pointer starts, and how far the code goes from there.
-PLACE = """instruction text\nbase_kind text base.kind\nbase_index integer? base.index\nbase_function text? base.function
-base_call text? base.call\nbase_start integer? base.start\nbase_from json? base.from\nbase_type text? base.type
-base_type_offset integer? base.type_offset\nbase_next json? base.next\noffset unsigned\nsteps list\nanchor unsigned?\nloop boolean?
-exact boolean?\ncertain boolean\nothers boolean
-"""
-DATA = """label text\nsymbol_source text\ntype text data_type.name\ntype_path text data_type.path\ntype_size integer data_type.size
-length integer\nvalue text\ncomments object"""
-
-# The tables of each kind of record. Every table in here also has the record's number, name, address and status.
-KINDS = {
-    "function": (Columns("""
-        qualified_name text
-        namespace text
-        signature text
-        c text decompiled.c
-        c_signature text decompiled.signature
-        c_error text decompiled.error
-        entry text
-        body_size integer
-        instruction_count integer
-        cyclomatic_complexity integer
-        is_external boolean
-        is_thunk boolean
-        is_inline boolean
-        no_return boolean
-        has_varargs boolean
-        custom_storage boolean
-        signature_source text
-        calling_convention text
-        return_type text return_type.name
-        return_type_path text return_type.path
-        return_type_size integer return_type.size
-        comment text comments.function
-        repeatable_comment text comments.repeatable
-        frame_size integer stack_frame.frame_size
-        local_size integer stack_frame.local_size
-        parameter_size integer stack_frame.parameter_size
-        parameter_offset integer stack_frame.parameter_offset
-        return_address_offset integer stack_frame.return_address_offset
-        thunk_target text thunk_target.address
-        thunk_target_name text thunk_target.name
-        thunk_target_external boolean thunk_target.is_external
-        thunk_final_target text thunk_final_target.address
-        thunk_final_target_name text thunk_final_target.name
-        thunk_final_target_external boolean thunk_final_target.is_external
-        external_library text external.library
-        external_label text external.label
-        external_original_name text external.original_name
-        external_address text external.address
-        tags list
-        memory_status text memory.status
-        unknown_bases integer? memory.unknown_bases
-        open_arguments json? memory.open_arguments
-        open_result boolean? memory.open_result
-        tables json? memory.tables
-        """), (
-        List("body", "function_range", "first text start\nlast text end"),
-        List("parameters", "variable", VARIABLE, role="parameter"),
-        List("locals", "variable", VARIABLE, role="local"),
-        List("comments.listing", "comment", "address text\ntype text\ntext text"),
-        List("disassembly", "instruction", "address text\nbytes bytes\ntext text"),
-        List("callees", "call", "call_site text\ntarget text\nname text\nis_thunk boolean\nis_external boolean"),
-        List("callers", "caller", "call_site text\nfunction text\nname text"),
-        List("imported_calls", "imported_call", "call_site text\nname text\nlibrary text external.library\nlabel text external.label\n"
-             "original_name text external.original_name\naddress text external.address"),
-        List("strings", "function_string", "from_address text from\naddress text\nvalue text"),
-        List("data_references", "data_reference", "from_address text from\nto_address text to\ntype text\nsymbol text"),
-        List("constants", "constant", "hex text\nsigned integer\ncount integer"),
-        List("memory.accesses", "memory_access", PLACE + "kind text\nwidth integer\nbits text?\nstored_value unsigned?"),
-        List("memory.addresses", "memory_address", PLACE + "use text\ncallee text?\nargument integer?\npoints_to text points_to.name\n"
-             "points_to_path text points_to.path\npoints_to_size integer points_to.size\nconstant_arguments json?\nto_places json? to"),
-    )),
-    "data_type": (Columns("""
-        path text
-        category text
-        class text
-        size integer
-        alignment integer
-        description text
-        source_archive text
-        packed boolean?
-        base_type json?
-        prototype text?
-        return_type json?
-        arguments json?
-        calling_convention text?
-        has_varargs boolean?
-        """), (
-        List("members", "member", "offset integer\nordinal integer\nname text\ntype text type.name\ntype_path text type.path\n"
-             "type_size integer type.size\nsize integer\nbitfield boolean\ncomment text", optional=True),
-        List("values", "enum_value", "name text\nvalue integer\ncomment text", optional=True),
-    )),
-    "string": (Columns(DATA + "\nnamespace text?"), (List("references", "reference", REFERENCE + "\noffset integer?"),)),
-    "global": (Columns(DATA + """
-        namespace text
-        block text block.name
-        block_write boolean block.write
-        block_execute boolean block.execute
-        block_initialized boolean block.initialized
-        typed boolean
-        inside text
-        symbol_length integer
-        length_from text
-        leaf_count integer
-        fields_left_out text
-        bytes_sha256 text
-        chunk_ids list
-        structs list
-        long_arrays list
-        """), (List("references", "reference", REFERENCE + "\noffset integer?"),)),
-    "global_fields": (Columns("""
-        global text
-        first integer range.start
-        last integer range.end
-        typed boolean
-        bytes bytes? bytes_hex
-        pointers json?
-        """), (
-        List("rows", "field", "key text\noffset integer\nlength integer\nbit_offset integer\nbit_size integer\nviews list"),
-        List("references", "reference", REFERENCE + "\noffset integer?"),
-    )),
-    "memory": (Columns("block text\nlength integer\nbytes bytes bytes_hex"), ()),
-}
-# The names of a field, one row for each. `field.views` has them only if these columns cannot hold them exactly.
-FIELD_NAME = Columns("path text\ntype text\ntype_class text\nvalue json?\narray json?")
-DERIVED = {
-    "global_access": Columns("""
-        function text
-        function_name text
-        global text
-        global_name text
-        address text
-        path text
-        paths json?
-        overlaps json?
-        keys list
-        offset integer
-        width integer
-        access_kind text
-        method text
-        indexed boolean
-        steps list
-        possible boolean
-        others boolean
-        instructions list
-        use text?
-        passed_to text?
-        note text?
-        could_be_count integer?
-        struct text?
-        struct_offset integer?
-        could_be json?
-        stored_value unsigned?
-        """),
-    "pointer_access": Columns("""
-        function text
-        function_name text
-        global text pointer.global
-        global_name text pointer.global_name
-        address text pointer.address
-        pointer_offset integer pointer.offset
-        pointer_steps list pointer.steps
-        pointer_path text pointer.path
-        way list
-        offset integer
-        width integer
-        steps list
-        access_kind text
-        struct text
-        path text
-        name text
-        passed_to text?
-        note text?
-        possible boolean
-        others boolean
-        instructions list
-        """),
-}
-VIEWS = -1   # The last column of `field`.
-LISTS = {table.table: table for _, lists in KINDS.values() for table in lists}
-INDEXES = ("record (address)", "function (address)", "function (name)", "call (target)", "function_string (address)",
-           "constant (signed)", "global (address)", "field_name (path)", "global_access (global, offset)",
-           "global_access (address)", "global_access (function)",
-           "pointer_access (address, offset)", "pointer_access (function)")
-
-
-def _tables():
-    yield ("CREATE TABLE export (name TEXT, file_name TEXT, sha256 TEXT, size INTEGER, language TEXT, compiler TEXT, image_base TEXT, "
-           "function_count INTEGER, analysis_timed_out INTEGER, server TEXT, repository TEXT, program_path TEXT, revision INTEGER, "
-           "created TEXT, ghidra TEXT, manifest TEXT NOT NULL, verdict TEXT, headline TEXT, report TEXT)")
-    yield ("CREATE TABLE record (id INTEGER PRIMARY KEY, kind TEXT NOT NULL, key TEXT NOT NULL, name TEXT NOT NULL, address TEXT, "
-           "status TEXT NOT NULL, position INTEGER NOT NULL, digest BLOB NOT NULL, rest TEXT, UNIQUE (kind, key))")
-    for kind, (columns, lists) in KINDS.items():
-        yield (f"CREATE TABLE {kind} (id INTEGER PRIMARY KEY REFERENCES record, name TEXT NOT NULL, address TEXT, status TEXT NOT NULL, "
-               f"{', '.join(columns.sql)})")
-        for table in lists:
-            yield table.create
-    yield (f"CREATE TABLE field_name (record INTEGER NOT NULL, n INTEGER NOT NULL, view INTEGER NOT NULL, {', '.join(FIELD_NAME.sql)}, "
-           "PRIMARY KEY (record, n, view)) WITHOUT ROWID")
-    for kind, columns in DERIVED.items():
-        yield f"CREATE TABLE {kind} (id INTEGER PRIMARY KEY, {', '.join(columns.sql)}, rest TEXT)"
-    # What the check of the export says. It is not a part of the JSON export.
-    yield ("CREATE TABLE trust (id INTEGER PRIMARY KEY REFERENCES record, grade TEXT NOT NULL, reasons TEXT, lost REAL, size INTEGER, "
-           "details TEXT)")
-    yield "CREATE TABLE not_found (address TEXT PRIMARY KEY, size INTEGER, missing_bytes INTEGER, details TEXT NOT NULL)"
-    for index in INDEXES:
-        yield f"CREATE INDEX {index.replace(' (', '_').replace(', ', '_').rstrip(')')} ON {index}"
-    yield ("CREATE VIEW gap AS SELECT kind, key, name, address, status, json_extract(rest, '$.fields.stage') AS stage, "
-           "json_extract(rest, '$.fields.error.type') AS error, json_extract(rest, '$.fields.error.message') AS message FROM record "
-           "WHERE status <> 'complete' UNION ALL SELECT 'function', r.key, f.name, f.address, 'not_decompiled', 'decompile', NULL, f.c_error "
-           "FROM function f JOIN record r ON r.id = f.id WHERE f.status = 'complete' AND f.c IS NULL AND NOT f.is_external")
-    yield f"CREATE VIRTUAL TABLE words USING fts5({', '.join(search_index.FIELDS)}, content='', tokenize='unicode61')"
-
-
-# --- One record ---
-
-def _rows(record):
-    """The cells of a record: its own row, and the rows of each of its lists."""
-    columns, lists = KINDS[record["kind"]]
-    return columns.write(record), [[table.columns.write(item) for item in table.items(record)] for table in lists]
-
-
-def _join(kind, row, listed):
-    """Make the fields of a complete record from its cells."""
-    columns, lists = KINDS[kind]
-    record = columns.read(row)
-    for table, rows in zip(lists, listed):
-        place = record
-        for name in table.path[:-1]:
-            place = place[name]
-        if rows or not table.optional:
-            place[table.path[-1]] = [table.columns.read(item) for item in rows]
-    return record
-
-
-def _views(names):
-    return canonical([FIELD_NAME.read(cells) for cells in names]) if names else None
-
-
-def _rest(record, joined):
-    """What the cells do not give back: fields that differ, and fields that the record does not have."""
-    fields = {name: value for name, value in record.items() if name not in BASE and joined.get(name, MISSING) != value}
-    absent = sorted(name for name in joined if name not in record)
-    return canonical({**({"fields": fields} if fields else {}), **({"absent": absent} if absent else {})}) if fields or absent else None
-
-
-def _spelled(value, line):
-    """The line itself, if the usual way to write JSON does not give it back byte for byte."""
-    text = line.decode().rstrip("\n")
-    return {} if canonical(value) == text else {"line": text}
-
-
-def _address(record):
-    if record["kind"] == "data_type":
-        return None
-    return _text(record.get("address")) or _text(record["id"].partition(":")[2])
-
-
-def _insert(db, number, position, record, line, digest):
-    kind, complete = record["kind"], record["status"] == "complete"
-    row, listed = _rows(record)
-    joined = {"address": _address(record)} if kind != "data_type" else {}
-    if complete:
-        joined.update(_join(kind, row, listed))
-    name, address = _text(record["name"]), _address(record)
-    rest = _rest(record, joined if complete else {})
-    more = {**({"name": record["name"]} if name != record["name"] else {}), **_spelled(record, line)}
-    if more:
-        rest = canonical({**json.loads(rest or "{}"), **more})
-    db.execute("INSERT INTO record VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-               (number, kind, record["id"], name, address, record["status"], position, digest, rest))
-    db.execute(f"INSERT INTO {kind} VALUES ({', '.join('?' * (len(row) + 4))})", (number, name, address, record["status"], *row))
-    if kind == "global_fields":
-        names = [[FIELD_NAME.write(item) for item in field.get("views") or ()] for field in LISTS["field"].items(record)]
-        db.executemany(f"INSERT INTO field_name VALUES ({', '.join('?' * (len(FIELD_NAME.names) + 3))})", (
-            (number, n, view, *cells) for n, field in enumerate(names) for view, cells in enumerate(field)))
-        for field, cells in zip(listed[0], names):
-            if _views(cells) == field[VIEWS]:
-                field[VIEWS] = None
-    for table, rows in zip(KINDS[kind][1], listed):
-        db.executemany(table.insert, ((*table.key(number), n, *item) for n, item in enumerate(rows)))
-    if kind in search_index.KINDS:
-        db.execute(f"INSERT INTO words (rowid, {', '.join(search_index.FIELDS)}) VALUES (?, ?, ?, ?, ?, ?, ?)", (number, *_words(record)))
-
-
-def _words(record):
-    # Cleaning takes long, and only half of a surrogate pair needs it.
-    return search_index._row(search_index._clean(record) if "\\ud" in canonical(record) else record)
-
-
-def _read(db, number, kind, key, name, address, status, rest):
-    """Make one record as the export wrote it."""
-    rest = json.loads(rest) if rest else {}
-    record = {}
-    if status == "complete":
-        columns, lists = KINDS[kind]
-        row = db.execute(f"SELECT {', '.join(columns.names)} FROM {kind} WHERE id = ?", (number,)).fetchone()
-        listed = [db.execute(table.select, table.key(number)).fetchall() for table in lists]
-        if kind == "global_fields":
-            names = {}
-            for n, *cells in db.execute(f"SELECT n, {', '.join(FIELD_NAME.names)} FROM field_name WHERE record = ? ORDER BY n, view", (number,)):
-                names.setdefault(n, []).append(cells)
-            listed[0] = [(*field[:VIEWS], field[VIEWS] or _views(names.get(n, ()))) for n, field in enumerate(listed[0])]
-        record = _join(kind, row, listed)
-        if kind != "data_type":
-            record["address"] = address
-    record.update(rest.get("fields", {}))
-    for field in rest.get("absent", ()):
-        del record[field]
-    return {**record, "format": FORMAT, "id": key, "kind": kind, "name": rest.get("name", name), "status": status}
-
-
-COLUMNS = "id, kind, key, name, address, status, rest"
+def _dictionaries(db):
+    return dict(db.execute("SELECT kind, bytes FROM dictionary"))
 
 
 def record(db, key):
     """One record, by the id that the export gave it, or None."""
-    row = db.execute(f"SELECT {COLUMNS} FROM record WHERE key = ? AND kind = ?", (key, key.partition(":")[0])).fetchone()
-    return row and _read(db, *row)
+    row = db.execute("SELECT r.line, d.bytes FROM record r JOIN dictionary d USING (kind) WHERE r.key = ?", (key,)).fetchone()
+    return row and json.loads(_unpack(*row))
 
 
-def records(db):
-    """Every record as the line that the export has, in the order of the export."""
-    for row in db.execute(f"SELECT {COLUMNS} FROM record ORDER BY position"):
-        yield _line(row[-1]) or canonical(_read(db, *row))
+# --- Values ---
+
+def _number(value):
+    """A whole number as SQLite can hold it. One from 2**63 to 2**64 becomes the negative number with the same bits."""
+    if type(value) is not int or not -1 << 63 <= value < 1 << 64:
+        return None
+    return value - (1 << 64) if value >> 63 > 0 else value
 
 
-def _line(rest):
-    return json.loads(rest).get("line") if rest else None
+def _place(address):
+    """The space and the number of an address. The program's own memory has the space ''. None is no place in memory."""
+    space, _, digits = address.rpartition(":") if isinstance(address, str) else ("", "", "")
+    try:
+        return space.rstrip(":"), _number(int(digits, 16))
+    except ValueError:
+        return None
 
 
-def _forget(db, row):
-    number, kind = row[0], row[1]
-    if kind in search_index.KINDS:
-        # The word index needs the old text to take it out.
-        db.execute(f"INSERT INTO words (words, rowid, {', '.join(search_index.FIELDS)}) VALUES ('delete', ?, ?, ?, ?, ?, ?, ?)",
-                   (number, *_words(_read(db, *row))))
-    tables = {table.table for table in KINDS[kind][1]}
-    if kind == "global_fields":
-        tables.add("field_name")
-    for table in tables:
-        db.execute(f"DELETE FROM {table} WHERE record = ?", (number,))
-    db.execute(f"DELETE FROM {kind} WHERE id = ?", (number,))
-    db.execute("DELETE FROM record WHERE id = ?", (number,))
+def _at(address):
+    return (_place(address) or ("", None))[1]
 
 
-# --- From JSON ---
-
-def _lines(folder, manifest, group):
-    """Yield each line of the parts with its kind. Every part must have the digest that the manifest names."""
-    for part in manifest.get(PARTS[group]) or ():
-        path = Path(part["path"])
-        require(len(path.parts) == 2 and path.parts[0] == group and ".." not in path.parts, "The manifest names a file outside the export.")
-        digest, count = hashlib.sha256(), 0
-        with (Path(folder) / path).open("rb") as stream:
-            for line in stream:
-                digest.update(line)
-                count += 1
-                yield part["kind"], line
-        require(digest.hexdigest() == part["sha256"] and count == part["records"], f"{path} differs from the manifest.")
+def _get(value, *names):
+    for name in names:
+        value = value.get(name) if isinstance(value, dict) else None
+    return value
 
 
-def _derived(line, kind):
-    row = json.loads(line)
-    cells = DERIVED[kind].write(row)
-    joined = DERIVED[kind].read(cells)
-    fields = {name: value for name, value in row.items() if name not in ("kind", "format") and joined.get(name, MISSING) != value}
-    absent = sorted(name for name in joined if name not in row)
-    rest = {**({"fields": fields} if fields else {}), **({"absent": absent} if absent else {}), **_spelled(row, line)}
-    return (*cells, canonical(rest) if rest else None)
+def _insert(db, table, rows, *, ignore=False):
+    rows = iter(rows)
+    if first := next(rows, None):
+        command = f"INSERT {'OR IGNORE ' if ignore else ''}INTO {table} VALUES ({', '.join('?' * len(first))})"
+        db.execute(command, first)
+        db.executemany(command, rows)
 
+
+# --- Additions, as x86 writes them ---
+
+_IMMEDIATE = re.compile(r"(-?)0x([0-9a-f]+)")
+_IN_MEMORY = re.compile(r"(ADD|SUB|INC|DEC|XADD)(?:\.\w+)? .*\](?:,(.*))?")
+_TO_REGISTER = re.compile(r"(\w+) (\w+)(?:,(.*))?")
+
+
+def _constant(text):
+    found = _IMMEDIATE.fullmatch(text or "")
+    if not found:
+        return None
+    value = int(found[2], 16)
+    # The compiler writes minus one as the largest number of the register.
+    value -= 1 << 64 if value >> 63 else 1 << 32 if 0xffff0000 <= value < 1 << 32 else 0
+    return -value if found[1] else value
+
+
+def _register(name):
+    """The same name for each width of a register."""
+    return re.sub(r"^[ER](?=[A-Z])|(?<=\d)[DWB]$", "", name)
+
+
+def _addition(code, at):
+    """If the instruction writes an old value plus or minus something: where the old value was read, and the number, or None for one
+    that is not known. `code` is a list of (address, text)."""
+    text = code[at][1].replace("LOCK ", "")
+    if found := _IN_MEMORY.fullmatch(text):
+        number = 1 if found[1] in ("INC", "DEC") else _constant(found[2])
+        return code[at][0], -number if number is not None and found[1] in ("SUB", "DEC") else number
+    if not (found := re.fullmatch(r"MOV [^,]*\],(\w+)", text)):
+        return None
+    register, total, changed = _register(found[1]), 0, False
+    for site, text in reversed(code[max(0, at - 8):at]):
+        if text.startswith(("J", "CALL", "RET")):
+            return None
+        found = _TO_REGISTER.fullmatch(text)
+        if not found or _register(found[2]) != register or found[1] in ("CMP", "TEST", "PUSH"):
+            continue
+        name, source = found[1], found[3] or ""
+        if name in ("ADD", "SUB", "INC", "DEC"):
+            if "[" in source:
+                return (site, None) if name == "ADD" else None
+            number, changed = 1 if name in ("INC", "DEC") else _constant(source), True
+            total = None if number is None or total is None else total + (-number if name in ("SUB", "DEC") else number)
+        elif name == "LEA":
+            moved = re.fullmatch(r"\[(\w+) ([+-]) (-?0x[0-9a-f]+)\]", source)
+            if not moved:
+                return None
+            register, changed, number = _register(moved[1]), True, _constant(moved[3])
+            total = None if total is None else total + (-number if moved[2] == "-" else number)
+        elif name == "MOV" and "[" in source:
+            return (site, total) if changed else None
+        elif name == "MOV" and re.fullmatch(r"[A-Z]\w*", source):
+            register = _register(source)
+        else:
+            return None
+    return None
+
+
+# --- From JSON to tables ---
+
+class _Objects:
+    """Which global or text holds an address."""
+
+    def __init__(self, db):
+        self.spaces = {}
+        for space, address, size, number, struct in db.execute(
+                "SELECT o.space, o.address, max(coalesce(o.size, 1), 1), o.id, o.type FROM object o WHERE o.address IS NOT NULL "
+                "ORDER BY o.space, o.address, 3 DESC, o.id"):
+            starts, items = self.spaces.setdefault(space, ([], []))
+            # A name can stand inside of a larger variable. Each item knows the one around it.
+            around = len(items) - 1
+            while around >= 0 and items[around][0] + items[around][1] <= address:
+                around = items[around][4]
+            starts.append(address)
+            items.append((address, size, number, struct, around))
+
+    def find(self, space, address, structs=()):
+        """The id, the distance from its start and the type, if it is a struct. The struct around a name goes first."""
+        starts, items = self.spaces.get(space, ((), ()))
+        at, best = bisect.bisect_right(starts, address) - 1 if address is not None else -1, None
+        while at >= 0:
+            start, size, number, struct, at = items[at]
+            if address < start + size:
+                if struct in structs:
+                    return number, address - start, struct
+                best = best or (number, address - start, None)
+        return best or (None, None, None)
+
+
+class _Builder:
+    """Fill the tables of a new file from the lines of an export, and keep what differs from the file before."""
+
+    def __init__(self, db, folder, manifest, before=None):
+        self.db, self.folder, self.manifest, self.before = db, folder, manifest, before
+        self.kinds = manifest.get("kinds") or [kind for kind, _ in _lines(folder, manifest, "records")]
+        self.types, self.functions, self.names, self.keys = {}, {}, {}, {}
+        self.data_types, self.linked, self.held = [], set(), []
+        self.x86 = str(_get(manifest, "program", "language") or "").startswith("x86")
+        self.changes = dict.fromkeys(("added", "updated", "kept", "removed", "markup", "replaced", "lost"), 0)
+
+    def type(self, value):
+        """The id of a type by its path. A type without a record of its own gets a row too."""
+        path = _get(value, "path")
+        if not isinstance(path, str):
+            return None
+        if path not in self.types:
+            self.types[path] = len(self.types) + 1
+            self.db.execute("INSERT INTO type (id, path, name, size) VALUES (?, ?, ?, ?)",
+                            (self.types[path], path, _get(value, "name"), _number(_get(value, "size"))))
+        return self.types[path]
+
+    # --- Records ---
+
+    def records(self):
+        old, dictionaries = {}, {}
+        number = run = 0
+        if self.before:
+            old = {key: (known, digest) for key, known, digest in self.before.execute("SELECT key, id, digest FROM record")}
+            number = self.before.execute("SELECT max(id) FROM record").fetchone()[0] or 0
+            dictionaries = _dictionaries(self.before)
+            run = self.db.execute("SELECT max(id) FROM export_run").fetchone()[0]
+        position, dictionary = 0, {}
+        for kind, lines in _lines(self.folder, self.manifest, "records"):
+            require(kind in KINDS, "The export has another format.")
+            if kind not in dictionary:
+                dictionary[kind] = _dictionary(lines)
+                self.db.execute("INSERT INTO dictionary VALUES (?, ?)", (kind, dictionary[kind]))
+            for line in lines:
+                value, digest = search_index.load(line), hashlib.sha256(line).digest()
+                require(value["format"] == FORMAT and value["kind"] == kind, "The export has another format.")
+                key = value["id"]
+                known, same = old.pop(key, (None, None))
+                if known is None:
+                    number += 1
+                address = None if kind == "data_type" else value.get("address") or key.partition(":")[2]
+                error = value.get("error") if isinstance(value.get("error"), dict) else {}
+                self.db.execute("INSERT INTO record VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", (
+                    known or number, kind, key, value["name"], address, value["status"], position, digest, value.get("stage"),
+                    error.get("type"), error.get("message"), _pack(line, dictionary[kind])))
+                position += 1
+                self.keys[key] = known or number
+                self.add(known or number, value, address)
+                if known is None:
+                    self.changes["added"] += 1
+                    if run:
+                        self.change(run, key, None, value)
+                elif same == digest:
+                    self.changes["kept"] += 1
+                else:
+                    self.changes["updated"] += 1
+                    self.change(run, key, self.old(key, dictionaries), value)
+        for key in old:
+            self.changes["removed"] += 1
+            self.change(run, key, self.old(key, dictionaries), None)
+
+    def old(self, key, dictionaries):
+        kind, line = self.before.execute("SELECT kind, line FROM record WHERE key = ?", (key,)).fetchone()
+        return _unpack(line, dictionaries[kind])
+
+    def change(self, run, key, line, value):
+        """Keep the old record, and say whether someone set something in it or it only follows from another change."""
+        old = search_index.load(line) if line else {}
+        new, kind = value or {}, (value or old)["kind"]
+        what = "added" if not old else "changed" if new else "removed"
+        markup = (kind in ("function", "data_type") if what != "changed" else kind == "data_type"
+                  or any(old.get(name) != new.get(name) for name in MARKUP.get(kind, ())))
+        sources = [item.get("signature_source", item.get("symbol_source")) for item in (old, new)]
+        self.db.execute("INSERT INTO change VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", (
+            run, kind, key, what, markup, old.get("name"), new.get("name"), *sources, zlib.compress(line) if line else None))
+        self.changes["markup"] += markup
+        self.changes["replaced"] += markup and what == "changed" and sources[0] == "USER_DEFINED" != sources[1]
+        self.changes["lost"] += what != "added" and bool(_get(old, "decompiled", "c")) and not _get(new, "decompiled", "c")
+
+    def add(self, number, value, address):
+        """What a record says about itself. Links to others wait until all records are there."""
+        kind, whole = value["kind"], value["status"] == "complete"
+        space, at = _place(address) or (address, None)
+        if kind == "function":
+            self.functions[space, at] = number
+            self.names[address] = (_get(value, "thunk_final_target", "name") or value["name"])
+            external, c = value.get("external"), value.get("decompiled")
+            self.db.execute(f"INSERT INTO function VALUES ({', '.join('?' * 18)})", (
+                number, at, space, value["name"], value.get("namespace"), value.get("signature"), value.get("signature_source"),
+                _get(value, "comments", "function"), _get(c, "c"), _get(c, "error"), _number(value.get("body_size")),
+                _number(value.get("instruction_count")), _number(value.get("cyclomatic_complexity")),
+                _number(_get(value, "stack_frame", "frame_size")), bool(value.get("is_external")), _get(external, "library"),
+                _get(value, "thunk_final_target", "name"), self.type(value.get("return_type"))))
+        elif kind in ("global", "string"):
+            text = value.get("value")
+            self.db.execute("INSERT INTO object VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", (
+                number, kind, at, space, value["name"], _get(value, "block", "name"), self.type(value.get("data_type")),
+                _number(value.get("length")), text if text is None or isinstance(text, str) else canonical(text)))
+        elif kind == "data_type" and whole:
+            self.data_types.append(value)
+        if kind in search_index.KINDS:
+            self.db.execute("INSERT INTO words (rowid, name, signature, comment, string, number, code) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                            (number, *search_index._row(value)))
+
+    # --- Types ---
+
+    def layouts(self):
+        members, bases = {}, {}
+        for value in self.data_types:
+            own = self.type({"path": value["path"], "name": value["name"]})
+            base = _get(value, "base_type")
+            self.db.execute("UPDATE type SET name = ?, class = ?, size = ?, base = ? WHERE id = ?", (
+                value["name"], value.get("class"), _number(value.get("size")), self.type(base), own))
+            rows = value.get("members") or []
+            _insert(self.db, "member", ((own, n, _number(row["offset"]), _number(row["size"]), row["name"], self.type(row["type"]), row["comment"])
+                                        for n, row in enumerate(rows)))
+            _insert(self.db, "enum_value", ((own, row["name"], _number(row["value"]), row["comment"]) for row in value.get("values") or ()),
+                    ignore=True)
+            if value.get("class") in STRUCTS:
+                members[own] = [(_number(row["offset"]), _number(row["size"]), row["name"], self.type(row["type"])) for row in rows]
+            elif base:
+                bases[own] = self.type(base)
+        self.bases, self.structs = bases, members
+
+        def flat(top, own, start, prefix, depth):
+            for offset, size, name, kind in members[own]:
+                if offset is None or size is None:
+                    continue
+                path = prefix + (name or f"field_{offset:x}")
+                yield top, start + offset, size, path, own, name
+                inner = self.struct(kind)
+                if inner in members and depth < DEPTH:
+                    yield from flat(top, inner, start + offset, path + ".", depth + 1)
+
+        for own in members:
+            _insert(self.db, "layout", flat(own, own, 0, "", 1), ignore=True)
+        self.data_types = None
+
+    def struct(self, kind):
+        """The struct behind a typedef, an array or a pointer, or the type itself."""
+        seen = set()
+        while kind in self.bases and kind not in seen:
+            seen.add(kind)
+            kind = self.bases[kind]
+        return kind
+
+    # --- Links ---
+
+    def links(self):
+        """Read the records with links again, now that everything they can name has an id."""
+        self.objects = _Objects(self.db)
+        for group, kinds in ((self.object_links, ("string", "global", "global_fields")), (self.function_links, ("function",))):
+            for kind, lines in _lines(self.folder, {"parts": [part for part in self.manifest["parts"] if part["kind"] in kinds]}, "records"):
+                for line in lines:
+                    value = search_index.load(line)
+                    if value["status"] == "complete":
+                        group(self.keys[value["id"]], value)
+
+    def object_links(self, number, value):
+        if value["kind"] == "global_fields":
+            number, space = self.keys.get(value["global"]), (_place(value["address"]) or ("",))[0]
+            if number is None:
+                return
+            fields, pointers = [], []
+            for row in value.get("rows") or ():
+                for view in row.get("views") or ():
+                    found = view.get("value")
+                    text = found if found is None or isinstance(found, str) else _get(found, "address") or canonical(found)
+                    fields.append((number, _number(row["offset"]), view.get("path") or "", view.get("type"), _number(row["length"]), text))
+                    for path, address in _pointers(found, view.get("path") or ""):
+                        target = _place(address)
+                        function = self.functions.get(target)
+                        held = None if function or not target else self.objects.find(*target)[0]
+                        if function or held:
+                            pointers.append((number, path, function, held))
+            _insert(self.db, "field", (row for row in fields if row[1] is not None), ignore=True)
+            _insert(self.db, "pointer", pointers, ignore=True)
+            return
+        space, address = _place(value.get("address")) or (None, None)
+        rows = []
+        for row in value.get("references") or ():
+            site = _at(row["from"])
+            rows.append((site, self.functions.get(_place(row["function"])), row["type"], number, address, space, _number(row.get("offset")), "linked"))
+            self.linked.add((site, space, address + (_number(row.get("offset")) or 0) if address is not None else None))
+            self.linked.add((site, space, address))
+        _insert(self.db, "reference", rows)
+
+    def function_links(self, number, value):
+        code = [(row["address"], row["text"]) for row in value.get("disassembly") or ()]
+        self.code(number, value, code)
+        self.calls(number, value, code)
+        rows = []
+        reason = "no_record" if {"global", "string"} <= set(self.kinds) else "not_exported"
+        for row in value.get("data_references") or ():
+            space, address = _place(row["to"]) or ("", None)
+            if address is not None and not row["to"].startswith("Stack") and (_at(row["from"]), space, address) not in self.linked:
+                rows.append((_at(row["from"]), number, row["type"], None, address, space, None, reason))
+        _insert(self.db, "reference", rows)
+        for role, items in (("parameter", value.get("parameters")), ("local", value.get("locals"))):
+            _insert(self.db, "variable", ((number, role, n, row["name"], self.type(row["type"]), row.get("storage"), row.get("source"),
+                                           row.get("comment")) for n, row in enumerate(items or ())))
+        _insert(self.db, "constant", ((number, _number(row["signed"]), row["count"]) for row in value.get("constants") or ()), ignore=True)
+        _insert(self.db, "comment", ((number, _at(row["address"]), row["type"], row["text"]) for row in _get(value, "comments", "listing") or ()))
+        if value.get("memory"):
+            self.memory(number, value["memory"], code)
+
+    def code(self, number, value, code):
+        _insert(self.db, "function_range", ((number, (_place(row["start"]) or ("",))[0], _at(row["start"]), _at(row["end"]))
+                                            for row in value.get("body") or () if _at(row["start"]) is not None), ignore=True)
+        _insert(self.db, "instruction_text (mnemonic, text)", ((text.partition(" ")[0], text) for _, text in code), ignore=True)
+        self.db.executemany("INSERT OR IGNORE INTO instruction SELECT ?, ?, ?, ?, id FROM instruction_text WHERE text = ?", (
+            (_at(row["address"]), (_place(row["address"]) or ("",))[0], number, len(row["bytes"] or "") // 2, row["text"])
+            for row in value.get("disassembly") or () if _at(row["address"]) is not None))
+
+    def calls(self, number, value, code):
+        rows, sites = {}, set()
+        for row in value.get("callees") or ():
+            target, site = _place(row["target"]) or (row["target"], None), _at(row["call_site"])
+            callee = self.functions.get(target)
+            rows[site, target] = (site, callee, *target, None if callee else row["name"], "linked" if callee else "no_record")
+            sites.add(site)
+        for row in value.get("imported_calls") or ():
+            if (site := _at(row["call_site"])) not in sites:
+                rows[site, row["name"]] = (site, None, None, None, row["name"], "no_record")
+        sites.update(site for site, _ in rows)
+        for address, text in code:
+            if text.startswith("CALL") and _at(address) not in sites:
+                rows[address] = (_at(address), None, None, None, None, "unknown")
+        _insert(self.db, "call", ((number, n, *row) for n, row in enumerate(rows.values())))
+
+    # --- What the code does with memory ---
+
+    def memory(self, function, memory, code):
+        self.db.execute("INSERT INTO memory_cover VALUES (?, ?, ?)", (
+            function, memory.get("status") or "not_collected", _number(memory.get("unknown_bases")) or 0))
+        at = {address: n for n, (address, _) in enumerate(code)}
+        pointers, reads, seen = {}, set(), {}
+
+        def place(item):
+            """Where a use is: the base, a number for the pointer, and the struct or variable with the offset in it."""
+            base, offset = item["base"], _number(item.get("offset"))
+            kind, start = base.get("kind"), _number(base.get("type_offset")) or 0
+            if kind == "global":
+                number, inside, struct = self.objects.find("", offset, self.structs)
+                return kind, None, None, struct, number, offset, inside
+            pointer = pointers.setdefault(canonical([kind, base.get("index"), base.get("call"), base.get("from")]), (function << 20) + len(pointers))
+            struct = self.struct(self.types.get(base.get("type")))
+            return (kind, pointer, base.get("index") if kind == "parameter" else None, struct, None, None,
+                    None if offset is None else offset + start)
+
+        for item in memory.get("accesses") or ():
+            if _get(item, "base", "kind") in ("stack", None):
+                continue        # A local variable. Its struct would need more than the base says.
+            where = (item["instruction"], *place(item), _number(item["width"]))
+            use = seen.setdefault(where, {"reads": 0, "writes": 0, "value": None, "certain": 1, "others": 0, "indexed": 0})
+            use["reads" if item["kind"] == "read" else "writes"] = 1
+            if item["kind"] == "read":
+                reads.add(where)
+            else:
+                use["value"] = _number(item.get("stored_value"))
+            use["certain"] &= bool(item["certain"])
+            use["others"] |= bool(item["others"])
+            use["indexed"] |= bool(item.get("steps") or item.get("loop"))
+        rows = []
+        for where, use in seen.items():
+            site, kind, pointer, parameter, struct, number, address, offset, width = where
+            operation = delta = None
+            if use["writes"] and use["value"] == 0:
+                operation = "clear"
+            elif use["writes"] and use["value"] is None and use["certain"] and self.x86 and site in at:
+                # Only the same place read before makes it an addition. `to->n = from->n + 1` is none.
+                if (found := _addition(code, at[site])) and (found[0], *where[1:]) in reads:
+                    operation, delta = "add", found[1]
+            rows.append((None, function, _at(site), kind, pointer, parameter, struct, number, address, offset, width, use["indexed"],
+                         use["reads"], use["writes"], None, operation, delta, use["value"], None, None, use["certain"], use["others"]))
+        for item in memory.get("addresses") or ():
+            if _get(item, "base", "kind") in ("stack", None) or item["use"] not in ("passed", "stored", "returned"):
+                continue
+            where, argument, given = place(item), item.get("argument"), item["use"]
+            callee = self.functions.get(_place(item.get("callee")))
+            common = (_at(item["instruction"]), *where)
+            tail = (callee, argument, bool(item["certain"]), bool(item["others"]))
+            indexed = bool(item.get("steps") or item.get("loop"))
+            rows.append((None, function, *common, None, indexed, 0, 0, given, None, None, None, *tail))
+            if given == "passed" and (known := _library(self.names.get(item.get("callee")), argument, item.get("constant_arguments") or {})):
+                width, read, operation = known
+                rows.append((None, function, *common, width, indexed, read, not read, None, operation, None, None, *tail))
+        _insert(self.db, "memory_use", (row for row in rows if row[2] is not None))
+
+    def shared_code(self):
+        """A function can jump into the code of another one, whose instructions it does not list. What is an addition there is one here."""
+        self.db.execute("CREATE TEMP TABLE addition AS SELECT DISTINCT site, offset, width, delta FROM memory_use WHERE operation = 'add'")
+        self.db.execute("CREATE INDEX temp.addition_site ON addition (site)")
+        same = "FROM addition a WHERE a.site = memory_use.site AND a.offset IS memory_use.offset AND a.width IS memory_use.width"
+        self.db.execute(f"UPDATE memory_use SET delta = (SELECT a.delta {same}), operation = 'add' "
+                        f"WHERE operation IS NULL AND writes AND certain AND value IS NULL AND EXISTS (SELECT 1 {same}) "
+                        "AND EXISTS (SELECT 1 FROM memory_use r WHERE r.function = memory_use.function AND r.reads AND r.base = memory_use.base "
+                        "AND r.pointer IS memory_use.pointer AND r.offset IS memory_use.offset AND r.width IS memory_use.width)")
+        self.db.execute("DROP TABLE addition")
+
+    def derived(self):
+        """Keep the rows on the use of globals, and link each use through a pointer with the globals it can touch."""
+        counts, waiting = dict.fromkeys(DERIVED, 0), {kind: [] for kind in DERIVED}
+        self.db.execute("CREATE TEMP TABLE possible (function INTEGER, site INTEGER, object INTEGER, how TEXT)")
+
+        def flush(kind):
+            if waiting[kind]:
+                self.db.execute("INSERT INTO derived VALUES (?, ?, ?)", (kind, counts[kind], zlib.compress(b"".join(waiting[kind]))))
+                counts[kind] += 1
+                waiting[kind] = []
+
+        for kind, lines in _lines(self.folder, self.manifest, "derived"):
+            require(kind in DERIVED, "The export has another format.")
+            rows = []
+            for line in lines:
+                waiting[kind].append(line)
+                if len(waiting[kind]) == 200:
+                    flush(kind)
+                value = json.loads(line)
+                number = self.keys.get(value.get("global") or _get(value, "pointer", "global"))
+                if value.get("possible") and number:
+                    rows += ((self.keys.get(value["function"]), _at(site), number, kind) for site in value["instructions"])
+            _insert(self.db, "possible", rows)
+        for kind in DERIVED:
+            flush(kind)
+        self.db.execute("INSERT OR IGNORE INTO possible_object SELECT u.id, p.object, p.how FROM possible p JOIN memory_use u "
+                        "ON u.function = p.function AND u.site = p.site AND u.given IS NULL AND u.base <> 'global'")
+        self.db.execute("DROP TABLE possible")
+
+
+def _pointers(value, path):
+    """Each address in the value of a field, with the path to it."""
+    if isinstance(value, dict):
+        if "address" in value:
+            yield path, value["address"]
+        else:
+            for name, item in value.items():
+                yield from _pointers(item, f"{path}.{name}")
+    elif isinstance(value, list):
+        for n, item in enumerate(value):
+            yield from _pointers(item, f"{path}[{n}]")
+
+
+def _library(name, argument, constants):
+    """What a function of the C library does with an argument: how many bytes, whether it reads, and the operation."""
+    kinds, length = LIBRARY.get(name, ((), None))
+    if argument is None or argument >= len(kinds) or not kinds[argument]:
+        return None
+    width = _number(constants.get(str(length)))
+    if kinds[argument] == "read":
+        return width, True, None
+    clears = name == "bzero" or "memclr" in name or "memset" in name and constants.get("2" if "aeabi" in name else "1") == 0
+    return width, False, "clear" if clears else None if "memset" in name else "copy"
+
+
+# --- What the check says ---
 
 # What the check says about a function besides its grade, as `export_check.for_search` names it.
 DETAILS = ("missing_bytes", "missing_from", "after_call_of", "holds", "goes_to", "behind_calls", "behind_from", "caught_bytes", "caught_from")
@@ -544,78 +609,111 @@ def _check(folder):
 
 def _judge(db, folder):
     report, functions, absent = _check(folder)
-    for table in ("trust", "not_found"):
-        db.execute(f"DELETE FROM {table}")
     for entry in functions:
         more = {name: entry[name] for name in DETAILS if name in entry}
         reasons = entry["reasons"] or ["after_exception"] * ("caught_bytes" in entry) or ["after_no_return"] * ("behind_calls" in entry)
         db.execute("INSERT INTO trust SELECT id, ?, ?, ?, ?, ? FROM record WHERE kind = 'function' AND key = ?", (
             entry["grade"], canonical(reasons) if reasons else None, entry.get("lost"), entry.get("bytes"),
             canonical(more) if more else None, entry["id"]))
-    db.executemany("INSERT INTO not_found VALUES (?, ?, ?, ?)", (
-        (entry["address"], entry.get("bytes"), entry.get("missing_bytes"), canonical(entry)) for entry in absent))
-    return report["verdict"], report["headline"], canonical(report)
+    _insert(db, "not_found", ((_at(entry["address"]), entry.get("bytes"), entry.get("missing_bytes"), canonical(entry)) for entry in absent))
+    db.executemany("INSERT OR REPLACE INTO finding VALUES (:code, :level, :count, :text)", report.get("findings") or ())
+    _insert(db, "field_fill", ((kind, name, *(fill.get(state) for state in (
+        "filled", "empty", "does_not_apply", "failed", "not_exported", "null_without_reason")))
+        for kind, fields in (report.get("fields") or {}).items() for name, fill in fields.items()))
+    return report
 
 
-def _fill(db, folder, manifest, data):
-    known = {(row[1], row[2]): row for row in db.execute(f"SELECT {COLUMNS}, position, digest FROM record")}
-    old = db.execute("SELECT manifest, verdict, headline, report FROM export").fetchone()
-    number = db.execute("SELECT coalesce(max(id), 0) FROM record").fetchone()[0]
-    changes = dict.fromkeys(("added", "updated", "kept", "removed"), 0)
-    same = {row[-1]: row for row in known.values()}
-    for position, (kind, line) in enumerate(_lines(folder, manifest, "records")):
-        digest = hashlib.sha256(line).digest()
-        # Most records of an update are the same. They need no reading.
-        if (before := same.pop(digest, None)) and before[1] == kind:
-            del known[kind, before[2]]
-            changes["kept"] += 1
-            if before[-2] != position:
-                db.execute("UPDATE record SET position = ? WHERE id = ?", (position, before[0]))
-            continue
-        value = json.loads(line)
-        require(value["format"] == FORMAT and value["kind"] == kind and kind in KINDS, "The export has another format.")
-        before = known.pop((kind, value["id"]), None)
-        if before:
-            _forget(db, before[:-2])
-        else:
-            number += 1
-        _insert(db, before[0] if before else number, position, value, line, digest)
-        changes["updated" if before else "added"] += 1
-    for row in known.values():
-        _forget(db, row[:-2])
-        changes["removed"] += 1
-    parts = manifest.get("derived") or []
-    # The rows on globals follow from all functions together, so they are written again as a whole if they changed.
-    if not old or [part["sha256"] for part in json.loads(old[0]).get("derived") or ()] != [part["sha256"] for part in parts]:
-        for kind in DERIVED:
-            db.execute(f"DELETE FROM {kind}")
-        for kind, line in _lines(folder, manifest, "derived"):
-            require(kind in DERIVED, "The export has another format.")
-            row = _derived(line, kind)
-            db.execute(f"INSERT INTO {kind} VALUES ({', '.join('?' * (len(row) + 1))})", (None, *row))
-    program, source = manifest["program"], manifest.get("source") or {}
-    row = (*(program.get(name) for name in ("name", "file_name", "sha256", "size", "language", "compiler", "image_base", "function_count",
-                                            "analysis_timed_out")),
-           *(source.get(name) for name in ("server", "repository", "program_path", "revision")),
-           manifest["created"], manifest["tools"]["ghidra"], data.decode(),
-           *(old[1:] if old and old[0] == data.decode() and old[1] != "not_checked" else _judge(db, folder)))
-    db.execute("DELETE FROM export")
-    db.execute(f"INSERT INTO export VALUES ({', '.join('?' * len(row))})", row)
-    return changes
+# --- Save ---
 
-
-def save(file, folder):
-    """Write a finished export to a new file, or bring the file of an earlier export up to date. Say what changed."""
-    file, folder = Path(file), Path(folder)
+def _manifest(folder):
     try:
         data = (folder / "manifest.json").read_bytes()
         manifest = json.loads(data)
         require(manifest["format"] == FORMAT and manifest["state"] == "complete", "The export has another format.")
+        return data, manifest
     except (OSError, ValueError, KeyError, TypeError) as exc:
         raise Problem(f"{folder} is not a finished export: {type(exc).__name__}") from None
-    if file.exists():
-        with opened(file):
-            pass   # It must be one of ours before anything replaces it.
+
+
+def _identity(manifest):
+    """What makes two exports ones of the same program. A Ghidra Server may not know the digest of the binary."""
+    source = manifest.get("source")
+    return tuple(source[name] for name in ("server", "repository", "program_path")) if source else manifest["program"]["sha256"]
+
+
+def _allowed(file, old, new):
+    """Refuse an export that would take something away from the file."""
+    other = f"Save it to a new file instead. {file} stays as it is."
+    require(_identity(old) == _identity(new), f"{file} holds another program or another build of it. {other}")
+    kinds = [{part["kind"] for part in manifest["parts"]} | set(manifest.get("kinds") or ()) for manifest in (old, new)]
+    require(kinds[0] <= kinds[1], f"This export has no {', '.join(sorted(kinds[0] - kinds[1]))}, which {file} has. {other}")
+    revisions = [_get(manifest, "source", "revision") or 0 for manifest in (old, new)]
+    require(revisions[0] <= revisions[1] and (revisions[0] < revisions[1] or old["created"] <= new["created"]),
+            f"This export is older than the one in {file}. {other}")
+    cut = [bool(manifest["program"].get("analysis_timed_out")) for manifest in (old, new)]
+    require(not cut[1] or cut[0], f"Ghidra's analysis was cut short in this export, but not in the one in {file}. {other}")
+
+
+def _build(db, folder, data, manifest, before, label):
+    schema, indexes = _schema()
+    for statement in schema:
+        db.execute(statement)
+    db.execute(f"PRAGMA user_version = {VERSION}")
+    db.execute(f"PRAGMA application_id = {APPLICATION}")
+    snapshot = hashlib.sha256(data).hexdigest()
+    if before:
+        _insert(db, "export_run", before.execute("SELECT * FROM export_run ORDER BY id"))
+        _insert(db, "change", before.execute("SELECT * FROM change ORDER BY run, key"))
+    last = db.execute("SELECT snapshot FROM export_run ORDER BY id DESC LIMIT 1").fetchone()
+    if last != (snapshot,):     # The same export again is only checked again.
+        db.execute("INSERT INTO export_run (snapshot, created, label) VALUES (?, ?, ?)", (snapshot, manifest["created"], label))
+    builder = _Builder(db, folder, manifest, before)
+    _insert(db, "exported", ((kind,) for kind in sorted(set(builder.kinds))))
+    builder.records()
+    builder.layouts()
+    builder.links()
+    builder.shared_code()
+    for index in indexes:
+        db.execute(index)
+    builder.derived()
+    report, program, source = _judge(db, folder), manifest["program"], manifest.get("source") or {}
+    db.execute(f"INSERT INTO program VALUES ({', '.join('?' * 21)})", (
+        program.get("name"), program.get("file_name"), program.get("language"), program.get("compiler"), program.get("image_base"),
+        manifest["created"], manifest["tools"]["ghidra"], data.decode(), snapshot, program.get("sha256"), program.get("size"),
+        source.get("server"), source.get("repository"), source.get("program_path"), source.get("revision"), program.get("analysis_timed_out"),
+        "collected" if builder.x86 else "not_collected", RULES, report["verdict"], report["headline"], canonical(report)))
+    return builder.changes
+
+
+def _schema():
+    """The statements that make the tables and views, and those that make the indexes, which go faster with all rows there."""
+    statements, text = [], ""
+    for line in TABLES.read_text().splitlines(keepends=True):
+        text += line
+        while part := next((text[:n + 1] for n, char in enumerate(text) if char == ";" and sqlite3.complete_statement(text[:n + 1])), None):
+            statements.append(part.strip())
+            text = text[len(part):]
+    return ([item for item in statements if "CREATE INDEX" not in item], [item for item in statements if "CREATE INDEX" in item])
+
+
+def save(file, folder, label=None):
+    """Write a finished export to a new file, or bring the file of an earlier export up to date. Say what changed."""
+    file, folder = Path(file), Path(folder)
+    data, manifest = _manifest(folder)
+    with contextlib.ExitStack() as stack:
+        before = None
+        if file.exists():
+            before = stack.enter_context(opened(file))   # It must be one of ours before anything replaces it.
+            text, verdict = before.execute("SELECT manifest, verdict FROM program").fetchone()
+            if text == data.decode() and verdict != "not_checked":
+                return {**dict.fromkeys(("added", "updated", "removed", "markup", "replaced", "lost"), 0),
+                        "kept": before.execute("SELECT count(*) FROM record").fetchone()[0]}
+            _allowed(file, json.loads(text), manifest)
+        return _replace(file, lambda db: _build(db, folder, data, manifest, before, label))
+
+
+def _replace(file, build):
+    """Make a new file beside the old one and swap them when it is whole."""
     new = file.with_name(file.name + ".new")
     with new.open("ab") as lock:
         try:
@@ -628,32 +726,28 @@ def save(file, folder):
             lock.truncate(0)
             # An export can be private, so nobody else reads it until its owner says so.
             os.fchmod(lock.fileno(), file.stat().st_mode & 0o777 if file.exists() else 0o600)
-            if file.exists():
-                shutil.copyfile(file, new)
-            db = sqlite3.connect(new, isolation_level=None)
-            with contextlib.closing(db):
-                # Nobody reads this copy yet, and a broken one is thrown away.
+            with contextlib.closing(sqlite3.connect(new, isolation_level=None)) as db:
+                # Nobody reads this file yet, and a broken one is thrown away.
                 for pragma in ("journal_mode = OFF", "synchronous = OFF", "cache_size = -200000"):
                     db.execute(f"PRAGMA {pragma}")
                 db.execute("BEGIN")
-                if not db.execute("PRAGMA user_version").fetchone()[0]:
-                    for statement in _tables():
-                        db.execute(statement)
-                    db.execute(f"PRAGMA user_version = {VERSION}")
-                    db.execute(f"PRAGMA application_id = {APPLICATION}")
-                changes = _fill(db, folder, manifest, data)
+                changes = build(db)
                 db.execute("COMMIT")
+                broken = db.execute("PRAGMA foreign_key_check").fetchone() or db.execute("PRAGMA integrity_check").fetchone() != ("ok",)
+                require(not broken, f"The new file is not sound, so {file} was not changed. Is the disk damaged? Details: {broken}")
             os.fsync(lock.fileno())
             os.replace(new, file)
-            folder_fd = os.open(file.parent, os.O_RDONLY)
+            folder = os.open(file.parent, os.O_RDONLY)
             try:
-                os.fsync(folder_fd)
+                os.fsync(folder)
             finally:
-                os.close(folder_fd)
+                os.close(folder)
         except BaseException as exc:
             new.unlink(missing_ok=True)
             if isinstance(exc, sqlite3.IntegrityError):
                 raise Problem("The export has two records with the same id, or a record without a name.") from None
+            if isinstance(exc, (KeyError, TypeError, ValueError, AttributeError)):
+                raise Problem(f"The export has a record that this version cannot read: {type(exc).__name__} {exc}") from exc
             raise
     return changes
 
@@ -680,18 +774,19 @@ def write_json(file, folder):
     folder = Path(folder)
     folder.mkdir(mode=0o700)
     with opened(file) as db:
-        text = db.execute("SELECT manifest FROM export").fetchone()[0]
-        manifest = json.loads(text)
+        text = db.execute("SELECT manifest FROM program").fetchone()[0]
+        manifest, dictionaries = json.loads(text), _dictionaries(db)
+        records = (_unpack(line, dictionaries[kind]) for kind, line in db.execute("SELECT kind, line FROM record ORDER BY position"))
         # The rows of each derived kind have an order of their own, whatever the order of the parts.
-        lines = {"records": records(db), **{kind: _derived_lines(db, kind) for kind in DERIVED}}
+        lines = {"records": records, **{kind: _derived_lines(db, kind) for kind in DERIVED}}
         for group, field in PARTS.items():
             for part in manifest.get(field) or ():
-                path = folder / part["path"]
+                path = folder / _path(part, group)
                 path.parent.mkdir(mode=0o700, exist_ok=True)
                 digest = hashlib.sha256()
                 with path.open("xb") as stream:
                     for _ in range(part["records"]):
-                        line = next(lines.get(part["kind"], lines["records"]), "").encode() + b"\n"
+                        line = next(lines.get(part["kind"], records), b"")
                         digest.update(line)
                         stream.write(line)
                 require(digest.hexdigest() == part["sha256"], f"{part['path']} differs from what the export had.")
@@ -702,25 +797,31 @@ def write_json(file, folder):
 
 
 def _derived_lines(db, kind):
-    columns = DERIVED[kind]
-    for *cells, rest in db.execute(f"SELECT {', '.join(columns.names)}, rest FROM {kind} ORDER BY id"):
-        if line := _line(rest):
-            yield line
-            continue
-        rest = json.loads(rest) if rest else {}
-        row = {**columns.read(cells), "format": f"spt.ghidra-{kind.replace('_', '-')}/1-draft", "kind": kind, **rest.get("fields", {})}
-        for field in rest.get("absent", ()):
-            del row[field]
-        yield canonical(row)
+    for lines, in db.execute("SELECT lines FROM derived WHERE kind = ? ORDER BY n", (kind,)):
+        yield from (line + b"\n" for line in zlib.decompress(lines).split(b"\n")[:-1])
 
 
 def search(db, words, limit=20):
     """Find records by words, best first: kind, address, name, and the signature or the text."""
     return db.execute(
-        "SELECT r.kind, r.address, r.name, coalesce(f.signature, s.value) FROM words JOIN record r ON r.id = words.rowid "
-        "LEFT JOIN function f ON f.id = r.id LEFT JOIN string s ON s.id = r.id "
+        "SELECT r.kind, r.address, r.name, coalesce(f.signature, o.value) FROM words JOIN record r ON r.id = words.rowid "
+        "LEFT JOIN function f ON f.id = r.id LEFT JOIN object o ON o.id = r.id AND o.kind = 'string' "
         f"WHERE words MATCH ? ORDER BY bm25(words, {', '.join(map(str, search_index.WEIGHTS))}) * ({search_index.IMPORTANCE}), r.id LIMIT ?",
         (words, limit)).fetchall()
+
+
+def history(db, name):
+    """Every old value of the records with this name or address, newest first: when, the label, the record, and the fields that changed."""
+    keys = [key for key, in db.execute("SELECT key FROM record WHERE name = :name OR address = :name OR key = :name "
+                                       "UNION SELECT key FROM change WHERE old_name = :name OR key = :name", {"name": name})]
+    for key in keys:
+        newer = record(db, key)
+        for created, label, what, old in db.execute(
+                "SELECT r.created, r.label, c.what, c.old FROM change c JOIN export_run r ON r.id = c.run WHERE c.key = ? ORDER BY c.run DESC", (key,)):
+            value = json.loads(zlib.decompress(old)) if old else {}
+            yield {"key": key, "until": created, "label": label, "what": what,
+                   "old": {field: cell for field, cell in value.items() if field not in (newer or {}) or newer[field] != cell}}
+            newer = value
 
 
 def main(argv=None):
@@ -729,6 +830,7 @@ def main(argv=None):
     command = commands.add_parser("save", help="write an export to a file, or update the file with a newer export", allow_abbrev=False)
     command.add_argument("export", type=Path, help="folder that export-verbose wrote")
     command.add_argument("file", type=Path)
+    command.add_argument("--label", help="a name for what was done in Ghidra since the last export, such as 'agent pass 1'")
     command = commands.add_parser("json", help="write the JSON export back into a new folder", allow_abbrev=False)
     command.add_argument("file", type=Path)
     command.add_argument("folder", type=Path)
@@ -739,13 +841,18 @@ def main(argv=None):
     command = commands.add_parser("show", help="print the decompiled C of a function, or another record as JSON", allow_abbrev=False)
     command.add_argument("file", type=Path)
     command.add_argument("name", help="a name or an address")
+    command = commands.add_parser("changes", help="list what the exports changed, or the old values of one record", allow_abbrev=False)
+    command.add_argument("file", type=Path)
+    command.add_argument("name", nargs="?", help="a name or an address, for its old values as JSON")
     args = parser.parse_args(argv)
     try:
         if args.command == "save":
-            changes = save(args.file, args.export)
-            print(f"{args.file}: " + ", ".join(f"{count:,} {what}" for what, count in changes.items()))
+            changes = save(args.file, args.export, args.label)
+            print(f"{args.file}: " + ", ".join(f"{changes[what]:,} {what}" for what in ("added", "updated", "kept", "removed")))
             with opened(args.file) as db:
-                print(_shown(db.execute("SELECT headline FROM export").fetchone()[0]))
+                print(_shown(db.execute("SELECT headline FROM program").fetchone()[0]))
+                first = db.execute("SELECT count(*) FROM export_run").fetchone()[0] == 1
+            print("".join(f"{line}\n" for line in _news(args.file, changes, first)), end="")
         elif args.command == "json":
             write_json(args.file, args.folder)
             print(f"{args.folder}: every file has the checksum of the first export.")
@@ -761,6 +868,20 @@ def main(argv=None):
     return 0
 
 
+def _news(file, changes, first):
+    """What the owner must hear about an update."""
+    if first or not changes["added"] + changes["updated"] + changes["removed"]:
+        return
+    follow = changes["added"] + changes["updated"] + changes["removed"] - changes["markup"]
+    yield f"{changes['markup']:,} of these have a new name, type, signature or comment. {follow:,} only follow from that or from the program."
+    if changes["replaced"]:
+        yield f"Look at these: {changes['replaced']:,} replace what a person had set."
+    if changes["lost"]:
+        yield f"Look at these: {changes['lost']:,} had C before and have none now."
+    yield (f"The old values are kept. `changes {file}` lists them. A mistake must be corrected in Ghidra, or the next export brings it back.\n"
+           "Copy the Ghidra project before a person or an agent makes many changes in it.")
+
+
 def _answer(db, args):
     if args.command == "search":
         try:
@@ -771,13 +892,25 @@ def _answer(db, args):
             print(_shown(f"{kind:9}  {address or '':16}  {signature or name}"))
         require(rows, "No record has all of these words.")
         return 0
+    if args.command == "changes":
+        if args.name:
+            rows = list(history(db, args.name))
+            require(rows, f"Nothing with the name or address {args.name} has changed.")
+            print(json.dumps(rows, indent=2))
+            return 0
+        for created, label, key, what, before, after, old, new, person in db.execute("SELECT created, label, key, what, old_name, new_name, "
+                                                                                    "old_source, new_source, replaces_a_person FROM changes ORDER BY run, key"):
+            names = " -> ".join(dict.fromkeys(name for name in (before, after) if name))
+            sources = " -> ".join(dict.fromkeys(source for source in (old, new) if source))
+            print(_shown(f"{created}  {label or '-'}  {what:7}  {key}  {names}  {sources}{'  REPLACES A PERSON' if person else ''}"))
+        return 0
     rows = db.execute("SELECT key FROM record WHERE name = ? OR address = ? ORDER BY kind <> 'function', position LIMIT 20",
                       (args.name, args.name)).fetchall()
     require(rows, f"Nothing has the name or address {args.name}.")
     first = record(db, rows[0][0])
     text = first["kind"] == "function" and (first.get("decompiled") or {}).get("c")
     print(_shown(text) if text else json.dumps(first, indent=2))
-    doubt = db.execute("SELECT t.grade, t.reasons FROM trust t JOIN record r USING (id) WHERE r.key = ? AND t.grade <> 'good'", (rows[0][0],)).fetchone()
+    doubt = db.execute("SELECT t.grade, t.reasons FROM trust t JOIN record r ON r.id = t.function WHERE r.key = ? AND t.grade <> 'good'", (rows[0][0],)).fetchone()
     if text and doubt:
         print(f"Do not rely on this C alone. It is {doubt[0]}: {', '.join(json.loads(doubt[1] or '[]'))}", file=sys.stderr)
     if len(rows) > 1:
