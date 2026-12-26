@@ -34,6 +34,9 @@ on:
       - docs/tasks/ghidra-*.md
       - docs/tasks/linux-container-access.md
       - tests/containers/local_session.py
+      - tests/containers/caught.cc
+      - tests/containers/misread.c
+      - tests/containers/switches.c
       - examples/ghidra-reader/settings.c
       - examples/ghidra-reader/temperature.c
       - tests/fixtures/global-struct/**

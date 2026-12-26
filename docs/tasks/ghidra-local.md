@@ -43,7 +43,8 @@ Put the program at `sample/program` in your current folder. The results go to
 
 After its analysis, `analyze` and `run-script` add the [functions that Ghidra
 leaves out](ghidra-verbose-export.md#functions-that-ghidra-leaves-out) of a program
-without symbols, such as `main`. They have the tag `found-by-reader`, and a
+without symbols, such as `main`, and the [cases of switches](ghidra-verbose-export.md#functions-that-end-at-a-switch)
+that it did not follow. These functions have the tags `found-by-reader` and `switch-repaired`, and a
 project that you keep has them too. `--no-analysis` adds none.
 
 ```bash

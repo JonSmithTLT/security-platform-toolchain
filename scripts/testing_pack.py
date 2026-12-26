@@ -373,7 +373,7 @@ def rebuild_inputs(version, folder, work, aflpp, extra):
     fetch_rpms("rebuild", folder / "site-repos", work, [*BUILD_RPMS, *EXTRA_RPMS, *extra], exact)
     # The recipes mount this folder at /run/site-repos.
     (folder / "site-repos/spt.repo").write_text(
-        "[spt-pack]\nname=Packages of the SPT testing pack\nbaseurl=file:///run/site-repos/packages\n"
+        "[spt-pack]\nname=Packages of the SPT pack\nbaseurl=file:///run/site-repos/packages\n"
         "gpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-rockyofficial\n", encoding="utf-8")
 
 
@@ -453,6 +453,14 @@ def size(paths):
     return f"{total / 1e9:.2f} GB" if total >= 1e9 else f"{total / 1e6:.0f} MB"
 
 
+def kind(version):
+    """What a version is, in words. One like 1.0.0-rc.1 belongs to a page on GitHub."""
+    number = re.fullmatch(r"\d+\.\d+\.\d+(-rc\.\d+)?", version)
+    if not number:
+        return "Testing build. This is not a release"
+    return f"{'Release candidate' if number[1] else 'Release'} {version}"
+
+
 def contents(version, commit, pack, data, scanned):
     """CONTENTS.md: what is in this pack, and how large each archive is."""
     def files(archive):
@@ -464,7 +472,7 @@ def contents(version, commit, pack, data, scanned):
              ("other/host-setup", "Docker, Python 3.11 and 3.12, Git, jq and make for a Rocky 8 machine that lacks them")]
     if data:
         rows.append((DATA, "Vulnerability data: " + ", ".join(data)))
-    text = [f"# Contents of {version}\n", "First testing build. This is not a release.\n",
+    text = [f"# Contents of {version}\n", f"{kind(version)}.\n",
             f"SPT commit `{commit}`, packed {datetime.now(timezone.utc):%Y-%m-%d %H:%M} UTC.\n",
             "| Archive | Size | Files | What it is for |", "|---|---:|---:|---|"]
     for archive, purpose in rows:
@@ -523,6 +531,8 @@ def make(args):
             raise Problem(f"Another run is making this pack in {work}.") from exc
         # First of all, because a folder is easily forgotten, and fetching it again changes the inputs.
         check_data(args.data_dir.resolve(), args.data)
+        if grype_database(args):
+            check_grype(grype_database(args))
         check_inputs(work, args, commit)
         try:
             total = fill(args, version, commit, work)
@@ -544,12 +554,19 @@ def unfinished(parent, commit):
     return found[-1].name.removeprefix(UNFINISHED) if found else None
 
 
+def grype_database(args):
+    """The database that scans the images. It is used when it was fetched, also when it does not go into the pack."""
+    database = args.data_dir.resolve() / "grype-db"
+    return database if database.is_dir() else None
+
+
 def check_inputs(work, args, commit):
     """Parts of different commits, options or data must not come together in one pack."""
     data = args.data_dir.resolve()
     inputs = {"commit": commit, "split": args.split, "extra_rpm": args.extra_rpm, "data": {
         name: [[str(path.relative_to(data)), path.stat().st_size, path.stat().st_mtime_ns]
-               for path in sorted((data / name).rglob("*")) if path.is_file()] for name in args.data}}
+               for path in sorted((data / name).rglob("*")) if path.is_file()]
+        for name in dict.fromkeys([*args.data, *(["grype-db"] if grype_database(args) else [])])}}
     noted = work / "inputs.json"
     if not noted.is_file() or not list((work / "done").glob("*.json")):
         # Nothing of a step that failed may stay, because this run may leave that step out.
@@ -595,8 +612,7 @@ def fill(args, version, commit, work):
     save_images(version, pack, args.split, steps)
 
     def scan():
-        database = args.data_dir.resolve() / "grype-db" if "grype-db" in args.data else None
-        return {"images": ids, "scanned": reports(version, pack, work, database)}
+        return {"images": ids, "scanned": reports(version, pack, work, grype_database(args))}
 
     scanned = steps.run("reports", scan, pack / "reports", work / "scan",
                         still_there=lambda made: made["images"] == ids)["scanned"]
@@ -610,7 +626,7 @@ def fill(args, version, commit, work):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--output", type=Path, default=ROOT / "artifacts/testing-pack", help="folder for the pack")
-    parser.add_argument("--version", help="default: testing-DATE-COMMIT")
+    parser.add_argument("--version", help="default: testing-DATE-COMMIT. A release is a number, such as 1.0.0-rc.1")
     parser.add_argument("--split", type=bytes_of, default="1900M", metavar="SIZE", help="largest file (default 1900M)")
     parser.add_argument("--data-dir", type=Path, default=ROOT / "data-bundles/sources")
     parser.add_argument("--data", nargs="*", default=["grype-db", "osv"], metavar="NAME",

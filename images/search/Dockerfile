@@ -39,6 +39,8 @@ COPY commands/mcp_http.py commands/program_search.py commands/search_files.py co
      commands/search_index.py commands/search_jobs.py commands/search_links.py commands/search_text.py commands/server_state.py commands/source_c.py commands/source_git.py commands/source_http.py \
      commands/source_index.py commands/source_mcp.py commands/source_read.py commands/source_search.py commands/source_trace.py \
      /opt/spt/app/commands/
+COPY commands/ghidra_reader/eh_frame.py commands/ghidra_reader/elf_symbols.py commands/ghidra_reader/export_check.py \
+     commands/ghidra_reader/trust.py /opt/spt/app/commands/ghidra_reader/
 RUN chmod -R u=rwX,go=rX /opt/spt/app /usr/local/share/spt/search
 
 USER spt

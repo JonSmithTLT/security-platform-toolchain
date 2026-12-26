@@ -22,7 +22,7 @@ To export a program first, or to let agents read your Ghidra Server, add
 
 ## Get it
 
-From the [testing pack](../tasks/testing-pack.md), in the pack's folder:
+From the [SPT pack](../tasks/testing-pack.md), in the pack's folder:
 
 ```bash
 bash spt-pack.sh load search
@@ -41,7 +41,7 @@ make search
 This starts the servers for a small sample, asks where a function is, and removes
 them again, in about 20 seconds. It needs `git` and `jq`, and leaves a setup that
 you already have alone. Paste it in the repository folder, which is
-`~/spt` if you used the [testing pack](../tasks/testing-pack.md#load-it).
+`~/spt` if you used the [SPT pack](../tasks/testing-pack.md#load-it).
 
 ```bash
 try=~/spt-try/search

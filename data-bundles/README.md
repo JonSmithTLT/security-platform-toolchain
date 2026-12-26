@@ -23,7 +23,7 @@ make data-fetch-osv OSV_ECOSYSTEMS="Rocky Linux,PyPI,npm"
 
 `make data-fetch` does both, with every OSV ecosystem. The data goes to
 `data-bundles/sources/`, which Git ignores. `DATA_DIR` names another folder. A
-[testing pack](../docs/tasks/testing-pack.md#make-a-pack) carries both to an
+[SPT pack](../docs/tasks/testing-pack.md#make-a-pack) carries both to an
 offline machine, apart from the rest because they can alarm antivirus programs.
 See the [security notes](../SECURITY_NOTES.md).
 

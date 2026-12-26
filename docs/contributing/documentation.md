@@ -13,7 +13,7 @@ the parts that a machine can check.
 | Task guide | `docs/tasks/` | How do I do this one job, from start to result? | None. Aim for 1,500 words |
 | Contributor page | `docs/contributing/`, `docs/architecture/`, `docs/ci.md` | How do I change or check SPT? | None |
 | Recipe note | `images/FOLDER/README.md` | What is in this recipe, and how do I update it? | None. Link to the image page for use |
-| Release file | `MIGRATING-*`, `KNOWN_LIMITATIONS.md`, `SECURITY_NOTES.md` | What changed, and what must I know before I move? | None |
+| Release file | `docs/releases/`, `MIGRATING-*`, `KNOWN_LIMITATIONS.md`, `SECURITY_NOTES.md` | What changed, and what must I know before I move? | None |
 
 A reader goes from the front page to an image page to a task guide, and never
 needs a page further down to finish the one above.
@@ -103,7 +103,7 @@ python3.12 scripts/check_docs.py
 CI runs this for every pull request. It fails when:
 
 - a link in any page leads to a file or heading that does not exist;
-- an image in the testing pack or the Makefile has no page;
+- an image in the SPT pack or the Makefile has no page;
 - an image page lacks the bottom line, a fact or a part, has an empty one, or has
   the parts in another order;
 - the [list of image pages](../images/README.md) misses a page;

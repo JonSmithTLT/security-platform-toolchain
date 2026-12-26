@@ -21,7 +21,9 @@ built yet is in [Future Work](FUTURE_WORK.md).
   of a function, the calls that lead to a line and the uses of a field. It
   names the lines that it could not follow. It reads the text of one commit, so
   it does not prove that a call ran. The first question about a project like FFmpeg takes
-  about 5 minutes, and the Linux kernel only works one directory at a time:
+  about 5 minutes, and the Linux kernel only works one directory at a time. Two projects as large as
+  FFmpeg and PostgreSQL need 13 GB together. With the usual 8 GB they take turns of about 10 minutes, and each is
+  read again for its turn:
   [how large a project can be](docs/tasks/source-trace.md#how-large-a-project-can-be).
 - There is no tracing for other languages, C++ included. Search names with the `search_source` agent tool, follow a
   function with `git log -L`, and compare two commits with the `diff` command
@@ -127,7 +129,7 @@ built yet is in [Future Work](FUTURE_WORK.md).
 ## The vulnerability databases can alarm antivirus programs
 
 - Public advisories can contain proof-of-concept strings and exploit commands.
-  The testing pack keeps the databases in a folder of their own. See the
+  The SPT pack keeps the databases in a folder of their own. See the
   [security notes](SECURITY_NOTES.md).
 
 ## Crash keys
@@ -147,11 +149,11 @@ built yet is in [Future Work](FUTURE_WORK.md).
 - CI builds all nine images and runs jobs in each, on Docker. A merge to `main`
   needs only the tests without an image. The image checks run on a pull request
   that changes their files, and every night. See [what CI checks](docs/ci.md).
-- The testing pack is installed on a bare Rocky Linux 8 container without a
+- CI installs the SPT pack on a bare Rocky Linux 8 container without a
   network. Podman, SELinux in enforcing mode and a real transfer were not tried.
 - Images are not signed.
 
-## A newer testing pack
+## A newer SPT pack
 
 - The setup does not upgrade in place. It stops until you move `~/spt` and
   `~/spt-pack` away. It does not notice an old vulnerability database in

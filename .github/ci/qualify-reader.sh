@@ -301,6 +301,53 @@ jq -e '.runs[-1].gaps == {items: 1, filled: 1, timed_out: 0, out_of_memory: 0, l
 [[ ! -e $work/verbose/slow/project && ! -e $work/verbose/slow/gaps ]]
 diff -r "$work/verbose/functions/records" "$work/verbose/slow/records"
 
+echo "Checking that check-export names the functions that Ghidra misread without an error, and no other"
+gcc -O2 -w -o "$work/input/misread" "$root/tests/containers/misread.c"
+if ! "${verbose_run[@]}" "$image" export-verbose /sample/misread --output /artifacts/misread > "$work/verbose-misread.json" 2> /dev/null; then
+    verbose_failed verbose-misread misread
+fi
+jq -e '.result.errors == 0 and .result.timeouts == 0 and .result.decompile_errors == 0' "$work/verbose-misread.json"
+"${verbose_run[@]}" "$image" check-export /artifacts/misread --program /sample/misread > "$work/check-misread.json" 2> "$work/check-misread.txt"
+jq -e '.status == "ok" and .result.verdict == "gaps" and .result.damage.count == 0
+    and ([.result.code.largest_with_problems[].name] | sort) == ["bad_at_end", "bad_at_start", "cut_by_name", "lost_jump", "patched_off"]' \
+    "$work/check-misread.json"
+grep -q 'HAS GAPS' "$work/check-misread.txt"
+
+echo "Checking that check-export tells what runs after an exception from a function that was cut"
+g++ -O1 -o "$work/input/caught" "$root/tests/containers/caught.cc"
+if ! "${verbose_run[@]}" "$image" export-verbose /sample/caught --output /artifacts/caught > "$work/verbose-caught.json" 2> /dev/null; then
+    verbose_failed verbose-caught caught
+fi
+"${verbose_run[@]}" "$image" check-export /artifacts/caught > "$work/check-caught.json" 2> /dev/null
+jq -e '.status == "ok" and .result.code.by_grade.good.functions == .result.code.functions
+    and ([.result.code.found_by_table.after_exceptions.first[].name] | contains(["catches", "check", "cleans"]))' "$work/check-caught.json"
+
+echo "Checking that functions that Ghidra ends at a switch are exported whole"
+unlisted=(-fno-asynchronous-unwind-tables -fno-unwind-tables)
+gcc -O2 -w -fstack-protector-strong -o "$work/switches.symbols" "$root/tests/containers/switches.c"
+gcc -O2 -w -fstack-protector-strong "${unlisted[@]}" -o "$work/unlisted.symbols" "$root/tests/containers/switches.c"
+for name in switches unlisted; do
+    strip -o "$work/input/$name" "$work/$name.symbols"
+    nm -S "$work/$name.symbols" > "$work/$name.nm"
+    if ! "${verbose_run[@]}" "$image" export-verbose "/sample/$name" --output "/artifacts/$name" > "$work/verbose-$name.json" 2> /dev/null; then
+        verbose_failed "verbose-$name" "$name"
+    fi
+    # Each must end where the symbols say, and have the texts of its cases. Ghidra puts a program without a base at 0x100000.
+    # by_function must not have more than its own code.
+    python3.12 - "$name" "$work/$name.nm" "$work/verbose/$name/records/function-00001.jsonl" <<'PY'
+import json, sys
+texts = {"by_number": 4, "by_byte": 4, "in_a_loop": 4, "with_default": 4, "two_in_a_row": 8}
+known = {row[3]: (0x100000 + int(row[0], 16), int(row[1], 16)) for row in map(str.split, open(sys.argv[2])) if len(row) == 4}
+found = {int(row["entry"], 16): row for row in map(json.loads, open(sys.argv[3])) if not row["is_external"]}
+for name, (start, size) in known.items():
+    if name in texts and sys.argv[1] == "switches" or name == "by_function":
+        row = found[start]
+        end = max(int(part["end"], 16) for part in row["body"]) + 1
+        if end - start != size or len(row["strings"]) != texts.get(name, 0) or ("switch-repaired" in row["tags"]) != (name in texts):
+            raise SystemExit(f"{name}: {end - start} of {size} bytes, {len(row['strings'])} texts, tags {row['tags']}")
+PY
+done
+
 # Stop once during analysis, then kill while main is held after some checkpointed records. The
 # last resume must give the same records as the clean export and must not analyze again.
 verbose_kill() {

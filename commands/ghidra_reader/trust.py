@@ -27,25 +27,34 @@ REASONS = {
     "kept_code": "the C only has all code because the export told Ghidra to keep what it takes for code that never runs, so a "
                  "condition such as if (true) can be wrong",
     "lost_calls": "calls that the instructions have are missing in the C",
+    "lost_switch": "Ghidra could not follow a switch, so the code of its cases is missing",
     "lost_jump": "Ghidra does not know where a jump goes, so the code behind it can be missing",
     "overlapping_code": "instructions overlap, so some of them are read wrongly",
     "stack_unclear": "Ghidra lost track of the stack, so variables can be wrong",
+    "system_call": "the C shows a system call without its arguments and its result",
+    "removed_little": "Ghidra left out a little code that it takes for code that never runs",
+    "no_memory_uses": "its reads and writes of memory could not be found",
 }
+# The C can have everything, but the record lacks what it reads and writes.
+NO_USES = "no_memory_uses"
 # Reasons that alone don't make the C worse: a tail call through a pointer looks the same as a lost jump.
-NOTES = frozenset({"lost_jump", "stack_unclear", "overlapping_code"})
+NOTES = frozenset({"lost_jump", "stack_unclear", "overlapping_code", "system_call", "removed_little"})
 
 # A shorter function can have nothing to say in C.
 BLANK_INSTRUCTIONS = 12
 # From this share of lost instructions on, what is left says little about the function.
 MOST = 0.5
-# Less than this share, or fewer instructions, is a check that the compiler left in. Every program of GCC has such a
-# function, register_tm_clones: it calls something that is not there.
-LITTLE, FEW = 0.01, 8
+# Less than the first share, or fewer than FEW instructions and less than the second share, is only a note. More than MUCH
+# instructions never are.
+LITTLE, SOME, FEW, MUCH = 0.01, 0.1, 8, 100
+# Every program of GCC has two functions of this size that can jump to something that is not there, such as
+# register_tm_clones. Ghidra is right to leave that jump out.
+SMALL = 16
 # So many instructions must come to something, whatever they do.
 LONG = 40
 
 _TOKENS = re.compile(r'"(?:\\.|[^"\\\n])*"' r"|'(?:\\.|[^'\\\n])*'" r"|/\*.*?\*/", re.DOTALL)
-_WARNING = re.compile(r"/\*\s*WARNING(?: \(jumptable\))?:\s*(.*?)\s*\*/", re.DOTALL)
+_WARNING = re.compile(r"/\*\s*WARNING(?: \(jumptable\))?:(.*)\*/", re.DOTALL)
 _ADDRESS = re.compile(r"\(?\w+,\s*0x([0-9a-fA-F]+)\)")
 # What never goes on with the next instruction, on x86 and ARM. Every jump of x86 starts with a J.
 _ENDS = frozenset({"RET", "RETF", "RETN", "JMP", "HLT", "UD2", "B", "BR", "BX"})
@@ -61,7 +70,7 @@ _JUMPS = re.compile(r"J(?!AL|IALC|SR|ARL)\w*|LOOP\w*|B|BC|CBN?Z|TBN?Z|BDN?Z|BSO|
                     r"|B\.?(?:EQ|NE|CS|CC|HS|LO|MI|PL|VS|VC|HI|LS|GE|LT|GT|LE)(?:U|C|UC|ZL?|ZC)?(?:\.[NW])?[+-]?|B\.(?:AL|N|W)")
 _AT = re.compile(r"0x([0-9a-fA-F]+)")
 _NAME = re.compile(r"[A-Za-z_$][\w$]*")
-_TRIVIAL = re.compile(r"\s*(?:return\b[\s()\w-]*|halt(?:_\w+)?\s*\(\s*\)|)\s*")
+_TRIVIAL = re.compile(r"do|while\s*\(\s*true\s*\)|return\b[\s()\w-]*|halt(?:_\w+)?\s*\(\s*\)|")
 _WARNINGS = (
     ("removed_code", ("Removing unreachable block",)),
     ("bad_instructions", ("Bad instruction - Truncating", "Control flow encountered bad instruction")),
@@ -76,6 +85,10 @@ _WARNINGS = (
     ("stack_unclear", ("Unable to track spacebase", "Stack frame is not setup normally",
                        "This function may have set the stack pointer")),
 )
+# A jump to a place that is in a register or in memory, and how compilers get that place from the table of a switch.
+_JUMP = re.compile(r"(?:NOTRACK )?(?:JMP|BR|JR)\s+(?!0x)", re.IGNORECASE)
+_INDEXED = re.compile(r"\*(?:0x)?[48]\b")
+_TABLE = re.compile(r"MOVSXD?\b.*\*(?:0x)?4\b", re.IGNORECASE)
 _HALTS = {"halt_baddata": "bad_instructions", "halt_unimplemented": "unimplemented_instructions", "halt_missing": "flow_cut"}
 
 
@@ -100,7 +113,7 @@ def check(record: dict) -> Trust | None:
         return Trust(NONE, ("no_c",), 1.0)
     if not record["disassembly"]:
         return Trust(UNUSABLE, ("no_instructions",), 1.0)
-    code, warnings = _split(text, record)
+    code, warnings = _split(text, record["comments"]["listing"])
     reasons, removed = set(), set()
     if record["decompiled"].get("way") == "keep_unreachable":
         reasons.add("kept_code")
@@ -121,12 +134,28 @@ def check(record: dict) -> Trust | None:
     lost = len(dropped) / len(lines) if lines else 0.0
     texts = {line["address"]: line["text"] for line in lines}
     # A call through a pointer has the name of the pointer in the C, so only the others can be looked for.
-    direct = [call for call in record["callees"] if _number(call["target"]) in _numbers(texts.get(call["call_site"], ""))]
-    if any(call["name"] and call["name"] not in replaced and not _named(call["name"], names, body) for call in direct):
+    direct = [call for call in record["callees"]
+              if call["name"] not in replaced and _number(call["target"]) in _numbers(texts.get(call["call_site"], ""))]
+    if any(call["name"] and not _named(call["name"], names, body) for call in direct):
         reasons.add("lost_calls")
-    elif len(dropped) < FEW or lost < LITTLE:
+    elif removed and len(lines) <= SMALL and any(_JUMP.match(texts[line["address"]]) for line in lines
+                                                 if _number(line["address"]) in dropped):
         reasons.discard("removed_code")
         lost = 0.0
+    elif removed and len(dropped) <= MUCH and (lost < LITTLE or len(dropped) < FEW and lost < SOME):
+        # Also where the code is not in the listing, so that nobody can say how much it is.
+        reasons.discard("removed_code")
+        # Where _blocks found only a part of what one instruction does, such as a shift, the C has everything. But a
+        # conditional move that Ghidra left out is a value that the C does not have.
+        inner = {_number(line["address"]) for line in lines if not line["text"].upper().startswith("CMOV")}
+        if dropped or not removed <= inner:
+            reasons.add("removed_little")
+    if "lost_jump" in reasons and any(_is_switch(lines, set(_numbers(warning))) for warning in warnings):
+        reasons.add("lost_switch")
+    if record.get("memory", {}).get("status") in ("error", "no_syntax_tree"):
+        reasons.add(NO_USES)
+    if "syscall" in names and any(line["text"] == "SYSCALL" for line in lines):
+        reasons.add("system_call")
     if len(lines) >= BLANK_INSTRUCTIONS and not _says_something(code) and (
             # What the code does and the C does not say. Code that only reads can really come to nothing.
             direct or record["strings"] or len(lines) >= LONG or lost >= MOST or reasons & set(_HALTS.values())
@@ -140,9 +169,15 @@ def check(record: dict) -> Trust | None:
     return Trust(grade, tuple(reason for reason in REASONS if reason in reasons), round(lost, 4))
 
 
-def _split(text: str, record: dict) -> tuple[str, list[str]]:
-    """The C without comments and texts, and Ghidra's warnings in it. A text of the program can look like a warning."""
-    own = {" ".join(comment["text"].split()) for comment in record["comments"]["listing"]}
+def returns(record: dict) -> bool | None:
+    """Whether the C has a way back to the caller. None without C."""
+    text = record["decompiled"]["c"]
+    return None if text is None else bool(re.search(r"\breturn\b", _split(text, record["comments"]["listing"])[0]))
+
+
+def _split(text: str, comments: list[dict]) -> tuple[str, list[str]]:
+    """The C without comments and texts, and Ghidra's warnings in it. A comment that a person wrote can look like a warning."""
+    own = {" ".join(comment["text"].split()) for comment in comments}
     warnings = []
 
     def token(match):
@@ -167,7 +202,27 @@ def _says_something(code: str) -> bool:
             lines = lines[number + 1:]
             break
     body = "\n".join(lines).replace("\x01", " ")
-    return any(not _TRIVIAL.fullmatch(part) for part in re.split("[;{}]", body))
+    return any(not _TRIVIAL.fullmatch(part.strip()) for part in re.split("[;{}]", body))
+
+
+def _is_switch(lines: list[dict], places: set[int]) -> bool:
+    """Whether one of the jumps at these places reads a table of distances, which only a switch has."""
+    return any(_JUMP.match(line["text"]) and _number(line["address"]) in places
+               and any(_TABLE.match(before["text"]) for before in lines[max(0, number - 7):number]) for number, line in enumerate(lines))
+
+
+def has_table_jump(record: dict) -> bool:
+    """Whether a jump that Ghidra could not follow can come from a table, of a switch or of functions.
+
+    Nobody can tell which, so it stays a doubt, as does a warning that names no place. "Treating indirect jump as call" only
+    follows another one.
+    """
+    lines, starts = record["disassembly"], next(starts for reason, starts in _WARNINGS if reason == "lost_jump")
+    places = [_numbers(warning) for warning in _split(record["decompiled"]["c"], record["comments"]["listing"])[1]
+              if warning.startswith(starts) and not warning.startswith("Treating indirect jump")]
+    named = {place for found in places for place in found}
+    return not all(places) or any(_number(line["address"]) in named and _JUMP.match(line["text"]) and any(_INDEXED.search(near["text"]) for near in lines[max(0, number - 7):number + 1])
+               for number, line in enumerate(lines))
 
 
 def _named(name: str, names: set[str], body: str) -> bool:
@@ -229,3 +284,116 @@ def _number(address: str) -> int:
         return int(address.rsplit(":", 1)[-1], 16)
     except ValueError:
         return -1
+
+
+# With fewer bytes than this, a function can have nothing to say in C. GCC's register_tm_clones has 57.
+BLANK_BYTES = 64
+
+
+def in_text(text: str | None, size: int, comments: list[dict]) -> str | None:
+    """What the C alone shows, for whoever reads one function from Ghidra without a record: one sentence, or None."""
+    if not (text or "").strip():
+        return "Ghidra gave no C for this function. That does not mean that it is empty: read its disassembly."
+    code, warnings = _split(text, comments)
+    names = set(_NAME.findall(code))
+    reasons = {reason for halt, reason in _HALTS.items() if halt in names}
+    reasons.update(reason for warning in warnings for reason, starts in _WARNINGS if reason in ("bad_instructions", "flow_cut")
+                   and warning.startswith(starts))
+    if size >= BLANK_BYTES and not _says_something(code):
+        reasons.add("blank")
+    if not reasons:
+        return None
+    return f"Don't rely on this C alone: {'; '.join(REASONS[name] for name in REASONS if name in reasons)}. Read the disassembly too."
+
+
+# What a record has besides the C, and what to call it.
+OTHERS = {"disassembly": "instructions", "callees": "calls", "callers": "callers", "strings": "strings", "constants": "constants",
+          "data_references": "data references"}
+
+
+def told(record: dict, found: dict | None = None, *, notes: bool = False) -> dict | None:
+    """What to tell whoever asks about this function: why its C can't be trusted, what is still of use, and what to do.
+
+    found is what a check of the whole export said about it, {grade, reasons, ...}. None if nothing speaks against the C.
+    notes asks for what Ghidra only had a doubt about too, where no such check looked whether that means something.
+    """
+    if record["kind"] != "function":
+        return None
+    if record["status"] != "complete":
+        late = record["status"] == "timed_out"
+        limit = f" after {record['limit_seconds']:g} s" if late and record.get("limit_seconds") else ""
+        return {"grade": record["status"], "reasons": [record["status"]], "still_usable": [],
+                "text": ("Ghidra's time for this function ran out" + limit if late else "The export of this function failed")
+                + ", so nothing of it is here but its name. This does not mean that the function is empty.",
+                "try_again": _AGAIN}
+    if found is None:
+        judged = check(record)
+        if judged is None or judged.ok and not (notes and judged.reasons):
+            return None
+        found = {"grade": judged.grade, "reasons": list(judged.reasons), "lost": judged.lost}
+    reasons = sorted(found["reasons"], key=NOTES.__contains__)
+    said = "; ".join({**REASONS, **WHOLE}.get(reason, reason) for reason in reasons)
+    share = f" About {found['lost']:.0%} of its instructions are not in the C." if 0.01 <= (found.get("lost") or 0) < 1 else ""
+    if found.get("missing_bytes"):
+        share += f" {found['missing_bytes']:,} bytes from {found['missing_from']} on are missing."
+    start = {NONE: "This function has no C", UNUSABLE: "Don't rely on this C"}.get(found["grade"], "This C is not the whole function")
+    if found["grade"] == GOOD:
+        start = "The C seems whole, but look out"
+    elif found["grade"] == PARTIAL and set(reasons) - NOTES <= {"kept_code", NO_USES}:
+        start = "Check the conditions in this C" if "kept_code" in reasons else "The C is here, but not all that belongs to it"
+    if held := found.get("holds"):
+        share += f" The functions at {', '.join(held[:10])}{' and others' if len(held) > 10 else ''} have no record of their own."
+    if found.get("behind_calls"):
+        share += (f" Ghidra did not read {found['behind_calls']:,} bytes after calls that seem never to return"
+                  + (f", the first at {found['behind_from']}" if found.get("behind_from") else "") + ". "
+                  "They probably never run, but nobody can prove it.")
+    if found.get("caught_bytes"):
+        share += (f" Ghidra did not read {found['caught_bytes']:,} bytes that seem to run only after an exception, such as a catch, the first at "
+                  f"{found['caught_from']}.")
+    usable = [name for name in OTHERS if record.get(name)]
+    return {"grade": found["grade"], "reasons": list(found["reasons"]), "text": f"{start}: {said}.{share}", "still_usable": usable,
+            "try_again": _again(found, reasons, record)}
+
+
+def _again(found: dict, reasons: list[str], record: dict) -> str:
+    # --fill-gaps goes by the record alone, so what only a check of the whole export finds does not count here.
+    own, decompiled = check(record), record["decompiled"]
+    poor = own is not None and (own.grade in (NONE, UNUSABLE) or NO_USES in own.reasons)
+    if poor and ("limit_seconds" in decompiled or "out_of_memory" in decompiled) or decompiled["c"] is None and "tried" not in decompiled:
+        return _AGAIN
+    if found.get("after_call_of"):
+        return (f"In Ghidra, take No Return off the function {found['after_call_of']} if it can return, disassemble from "
+                f"{found['missing_from']} on and create this function again.")
+    if "holds_another" in reasons and found["grade"] == GOOD:
+        return "Create the other functions at their addresses in Ghidra, if you need a record of their own."
+    if "goes_on_elsewhere" in reasons and found["grade"] == GOOD:
+        return f"In Ghidra, disassemble and create a function at {found['goes_to']}."
+    if reasons == ["after_exception"]:
+        return f"If it matters, disassemble what runs after an exception in Ghidra, the first at {found['caught_from']}."
+    if reasons == ["after_no_return"]:
+        return f"If it matters, disassemble what follows such calls in Ghidra, the first at {found['behind_from']}."
+    if found.get("missing_from"):
+        return f"In Ghidra, disassemble from {found['missing_from']} on and create this function again."
+    if poor and "tried" in decompiled:
+        return "The export already tried other ways, and none gave better C. Look at the function in Ghidra."
+    if own is not None and "removed_code" in own.reasons and own.lost >= MOST and own.lost * len(record["disassembly"]) >= FEW:
+        return "This export did not try to keep the code that Ghidra left out, as a newer SPT does. Export the program again."
+    if found["grade"] == GOOD:
+        return "Compare it with the instructions where it matters."
+    return "Another export gives the same C. Read the instructions, or look at the function in Ghidra."
+
+
+_AGAIN = ("Run export-verbose --output EXPORT --fill-gaps on the export, with a longer --function-timeout if the time ran out, or "
+          "a larger --heap-mb if the memory did. It needs the project folder that the export kept.")
+# What only a look at the whole export shows. export_check.py finds these.
+WHOLE = {
+    "cut_short": "the function goes on after the place where Ghidra ended it",
+    "cut_after_call": "Ghidra takes a call for one that never returns, and left out all that follows it",
+    "listing_cut": "the C seems to have the whole function, but the instructions, calls and strings of its record stop earlier",
+    "part_cut": "a part of the function that the compiler moved away ends too early",
+    "goes_on_elsewhere": "it jumps to code that is in no function, so its record lacks the instructions, calls and strings there",
+    "after_exception": "what runs after an exception is not in it",
+    "after_no_return": "some code after calls was not read",
+    "slightly_short": "the function goes on for a few bytes after the place where Ghidra ended it",
+    "holds_another": "Ghidra made other functions a part of this one",
+}

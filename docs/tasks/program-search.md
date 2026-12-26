@@ -49,15 +49,16 @@ it, and only the export has the memory, the fields of the globals and the
 The server looks every 15 seconds. After a new commit or an edited document it
 reads only the files that changed. A repository or document that you delete
 leaves the index too. PDF and Word files are not read, and `collection_status`
-counts what it leaves out. A file that takes longer than 20 seconds to read, or
-that has more than 20,000 parts, is left out and named there. No build or header is
+counts what it leaves out, by the ending of the name. A file that takes longer than 20 seconds to read, or
+that has more than 20,000 parts, is left out and named there. So is a file without text for a
+person, such as a saved web page that only a script fills. No build or header is
 needed to read C.
 
 ## What agents see
 
 | Tool | Answer |
 |---|---|
-| `collection_status` | The programs, repositories and documents with their revision, digest or commit, what is missing from each, and imports that run or failed |
+| `collection_status` | The programs, repositories and documents with their revision, digest or commit, what is missing from each, and imports that run or failed. `check` says in one headline how much of each can be relied on |
 | `search` | The best records from each side in turn, with where they are, up to three lines that match, and up to three links |
 | `get_evidence` | One record: the decompiled C with its strings, the names of its callers and callees with how often they call and up to five links, or the lines of the file. `omitted` names every other field, such as constants, parameters and instructions, and `field` reads one of them, or every call site in `callers` |
 
@@ -78,6 +79,18 @@ come back, and `matched` says `any_word`. `collection`, `kind` and `field` narro
 search. A field that is not in the answer is named in `omitted` and can
 be read with `field`, a long one in parts. `incomplete` says that more records match than the pages can
 list, so narrow the search.
+
+A function whose C is blank, cut, missing or in doubt has `trust`, in the search and in the
+evidence. It says why the C can't be relied on, what of the record is `still_usable`,
+such as the instructions, and what to do to `try_again`. Without `trust`, the check
+found nothing against the C, but it can still be wrong. With the grade `good`, the C seems
+whole and `text` says what to look out for. Code that Ghidra did not read after a call that
+seems never to return is only named in the evidence.
+[What the grades mean](ghidra-verbose-export.md#see-what-an-export-really-contains).
+A search for an address where the program has a function that Ghidra did not find says so
+in `not_found_by_ghidra`. A program that an older version indexed gets the full check when
+it is imported again. Until then each function is judged alone, so one that ends too early
+is not noticed. The search and the evidence say that in `not_checked`.
 
 Decompiled code is Ghidra's reading of the binary, and a name can be a person's
 guess. Cite the program, its revision and the address, or the repository, its

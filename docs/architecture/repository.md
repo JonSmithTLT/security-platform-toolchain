@@ -17,7 +17,7 @@ its longer guides are in `docs/tasks/`.
 | [`data-bundles/`](../../data-bundles/README.md) | Scripts that fetch the vulnerability databases and the npm packages |
 | [`requirements/`](../../requirements/) | Pinned Python and npm packages |
 | [`catalog/`](../../catalog/) | The file jobs with their versions, and the versions in the Ghidra reader |
-| [`scripts/`](../../scripts/README.md) | Tools that people start: make a testing pack, install file jobs, pin packages, check the documentation |
+| [`scripts/`](../../scripts/README.md) | Tools that people start: make an SPT pack, install file jobs, pin packages, check the documentation |
 | [`examples/`](../../examples/README.md) | Small samples that the guides use, to try or to copy |
 | [`tests/`](../../tests/README.md) | Tests that need no image, their inputs in `fixtures/`, and the checks in the real images in `containers/` |
 | [`docs/`](../) | A page for each image in `images/`, guides in `tasks/`, rules for contributors in `contributing/` |
@@ -32,7 +32,7 @@ and pack, and `make test` runs the tests that need no image.
 | Question | Source |
 |---|---|
 | Which file jobs are there, and in which version? | The [file job catalog](../../catalog/file-jobs.json) |
-| Which guide fits my delivery or session? | [Find the guide for what you have](../tasks/README.md) covers the testing pack, code, programs, reports and file job components |
+| Which guide fits my delivery or session? | [Find the guide for what you have](../tasks/README.md) covers the SPT pack, code, programs, reports and file job components |
 | How do I select files and their prerequisites? | [Component setup](../tasks/component-setup.md) and the [launcher](../../scripts/spt) read a delivery catalog. Activation selects verified files. Loading and testing a runtime are separate steps. |
 | Where do I see commands, expected results and recovery steps? | [Task guides](../tasks/) and [sample input](../../examples/) |
 | Which versions should move together? | The [reader profile](../../catalog/versions/ghidra-reader.json) and [how to change it](../contributing/ghidra-reader.md) |

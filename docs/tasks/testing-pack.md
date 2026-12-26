@@ -1,16 +1,16 @@
-# Load the SPT testing pack
+# Load the SPT pack
 
-A testing pack is one folder that brings SPT to a machine without internet: the images, the
+An SPT pack is one folder that brings SPT to a machine without internet: the images, the
 repository with its guides, and what you need to rebuild the build images
-there. It is a first testing build, not a release.
-
-`CONTENTS.md` lists every archive with its size. You need Rocky Linux 8 on
+there. `CONTENTS.md` says at its top whether it is a release or a testing build
+that somebody made in between, and lists every archive with its size. You need Rocky Linux 8 on
 x86-64 (another Linux with Docker works too), about three times the size of the
 pack as free space, and access to Docker for your own user.
 
 ## Start here
 
-Work in the pack's folder. In WSL, copy it to your Linux home folder first,
+If you have the files of a release page, check and unpack them as that page says, and go on
+with `init` below. Work in the pack's folder. In WSL, copy it to your Linux home folder first,
 because files under `/mnt/c` are slow. First compare what this prints with the
 SHA-256 that you got separately from the pack. If it differs, run nothing from the pack:
 
@@ -142,14 +142,15 @@ The check in step 1 covers that receipt.
 ## The vulnerability data
 
 `data/` has the two databases that the vulnerability scanners read, from Grype
-and OSV. They hold public advisories. Some of those quote exploit code and
+and OSV. A pack can come without them, and a release always does. They hold
+public advisories. Some of those quote exploit code and
 proofs of concept (PoCs), and both list known malicious packages. Antivirus
 programs and other security filters can therefore warn about these files or
 block them, which is why they have a folder of their own. The databases are
 only read, never run. `data/FILES.sha256` lists every file in the archive.
 
-You can leave the whole folder behind. To add it later, copy it into the pack
-and run `check` and `unpack ~/spt-pack` again. Without it:
+If your pack has the folder, you can leave it behind as a whole, and copy it into the
+pack later. Then run `check` and `unpack ~/spt-pack` again. Without it:
 
 - `run-image-scanner` (known vulnerabilities in an image) does not work. It
   needs `grype-db`.
@@ -159,6 +160,27 @@ and run `check` and `unpack ~/spt-pack` again. Without it:
 
 After `unpack`, the data is in `~/spt-pack/vulnerability-data`. Import `grype-db`
 once, as `docs/tasks/vulnerability-check.md` shows, and mount `osv` at `/osv-db`.
+
+### Add the data later
+
+When the pack came without `data/`, or when you want newer data, fetch it on a connected Linux
+machine, in a checkout of the same version of SPT:
+
+```bash
+make data-fetch-grype-db
+OSV_ECOSYSTEMS="Rocky Linux,PyPI,npm,OSS-Fuzz" bash data-bundles/fetch/fetch-osv-db.sh data-bundles/sources
+```
+
+Carry `data-bundles/sources/grype-db` and `data-bundles/sources/osv` to the offline machine, and put
+both in the folder `~/spt-pack/vulnerability-data`. Not in the pack itself: `check`
+accepts only the files that it was made with. Then this imports the
+Grype database and tries a scan:
+
+```bash
+~/spt/scripts/spt init --for scan
+```
+
+It keeps a database that is already in `~/grype-db`, so move an old one away first.
 
 ## What is in the images
 
@@ -265,7 +287,8 @@ docker build --network=none --build-arg BASE_IMAGE="$spt/spt-tools-base:latest" 
 
 ## Make a pack
 
-On a connected Linux x86-64 machine with Docker, Python 3.11 and 3.12, from a
+Every release has a pack on [its page](https://github.com/JonSmithTLT/security-platform-toolchain/releases).
+To make one of another commit, use a connected Linux x86-64 machine with Docker, Python 3.11 and 3.12, from a
 clean checkout of the commit that you want to pack:
 
 ```bash
@@ -286,6 +309,7 @@ Options go in `PACK_ARGS`:
 | Option | Use it to |
 |---|---|
 | `--split 650M` | Make no file larger than this, for a transfer with a size limit |
-| `--data` | Leave out the vulnerability data. Name folders to choose others |
+| `--data` | Leave out the vulnerability data. Name folders to choose others. The images are scanned with the Grype database either way, if you fetched it |
+| `--version 1.0.0-rc.1` | Give the images and the folder this version instead of the date and the commit |
 | `--extra-rpm NAME...` | Add Rocky packages, with what they need, for your project images |
 | `--output FOLDER` | Write the pack somewhere else |
