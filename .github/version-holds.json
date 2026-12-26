@@ -27,7 +27,7 @@
     {
       "id": "mcp-1",
       "pin": "mcp 1.x for the Ghidra reader",
-      "where": "requirements/ghidra/cp311/bridge-7.1.0.lock",
+      "where": "requirements/ghidra/cp312/bridge-7.1.0.lock",
       "below": "2",
       "reason": "The GhidraMCP 7.1.0 bridge requires mcp below 2.0.0: it imports mcp.server.fastmcp, which mcp 2 removed. Lift it with a GhidraMCP release whose bridge supports mcp 2.",
       "review_by": "2027-01-31"

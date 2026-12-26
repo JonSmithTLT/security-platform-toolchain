@@ -67,7 +67,7 @@ def load(path):
     fields(config["temurin"], {"version": r"[1-9][0-9](?:\.[0-9]+){0,3}\+[0-9]+", "sha256": DIGEST})
     fields(config["mcp"], {"version": RELEASE, "extension_sha256": DIGEST, "jar_sha256": DIGEST})
     fields(config["python"], {
-        "version": r"3\.11(?:\.[0-9]+)?",
+        "version": r"3\.12(?:\.[0-9]+)?",
         "image": r"docker\.io/library/(?:rockylinux:8\.10|python)@sha256:" + DIGEST,
         "lock_sha256": DIGEST,
     })
@@ -75,8 +75,8 @@ def load(path):
 
 
 def python_matches(actual: str, expected: str) -> bool:
-    if expected == "3.11":
-        return bool(re.fullmatch(r"3\.11\.[0-9]+", actual))
+    if expected == "3.12":
+        return bool(re.fullmatch(r"3\.12\.[0-9]+", actual))
     return actual == expected
 
 
@@ -90,7 +90,7 @@ def profile_id(config):
 
 
 def lock_path(config):
-    return ROOT / "requirements/ghidra/cp311" / f"bridge-{config['mcp']['version']}.lock"
+    return ROOT / "requirements/ghidra/cp312" / f"bridge-{config['mcp']['version']}.lock"
 
 
 def pins(config):
@@ -199,8 +199,8 @@ def verify(config, directory):
 
 def fetch(config, directory):
     """Acquire only the selected files. Leave existing input sets untouched."""
-    require(sys.version_info[:2] == (3, 11) and sys.platform == "linux" and os.uname().machine == "x86_64",
-            "fetch requires Linux x86-64 CPython 3.11")
+    require(sys.version_info[:2] == (3, 12) and sys.platform == "linux" and os.uname().machine == "x86_64",
+            "fetch requires Linux x86-64 CPython 3.12")
     from common import host_pip  # Not at the top: the image has this file without `common`.
     require(not directory.exists() and not directory.is_symlink(), "choose a new directory")
     with tempfile.TemporaryDirectory(dir=directory.parent) as work:
