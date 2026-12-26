@@ -19,7 +19,7 @@ for folder in ("common", "commands"):
 
 from result_screen import band, cut, fact, note, out, paint, rest, sign, title, width  # noqa: E402
 
-from . import export_check, trust  # noqa: E402
+from . import export_check, job_answers, trust  # noqa: E402
 
 BANDS = {"damaged": ("bad", "DAMAGED"), "unfinished": ("warn", "NOT FINISHED"), "gaps": ("bad", "HAS GAPS"),
          "doubts": ("warn", "PARTS CAN'T BE TRUSTED"), "nothing_found": ("good", "NO GAP FOUND")}
@@ -187,9 +187,17 @@ def fields(report: dict) -> None:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(prog="check-export", description=__doc__.splitlines()[0])
+    parser = job_answers.Parser(prog="check-export", description=__doc__.splitlines()[0])
     options(parser)
-    return run(parser.parse_args())
+    parser.add_argument("--report", action="store_true", help=argparse.SUPPRESS)  # For the export, which keeps it as check.json.
+    args = parser.parse_args()
+    if args.report:
+        try:
+            print(json.dumps(execute(args), allow_nan=False), flush=True)
+        except (export_check.CheckError, OSError, KeyboardInterrupt):
+            return 1
+        return 0
+    return run(args)
 
 
 def run(args) -> int:
@@ -203,12 +211,17 @@ def run(args) -> int:
         if sys.stdout.isatty():
             note("bad", f"{message} ({code})")
         else:
-            print(json.dumps({"status": "error", "result": None, "error": {"code": code, "message": message}}))
+            print(json.dumps(job_answers.failed("check-export", code, message)))
         return 1
     if not sys.stdout.isatty():
         with suppress(BrokenPipeError):
-            print(json.dumps({"status": "ok", "result": report, "error": None}, allow_nan=False), flush=True)
-    page(report)
+            print(json.dumps(job_answers.checked(report), allow_nan=False), flush=True)
+    try:
+        page(report)
+    except (Exception, KeyboardInterrupt):
+        # A program has its answer already. A second one would only confuse it.
+        if sys.stdout.isatty():
+            raise
     return 0
 
 

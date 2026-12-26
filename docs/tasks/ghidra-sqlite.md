@@ -11,7 +11,7 @@ program search read either one. The tables can still change. Do not build on the
 ## Make the file
 
 [`export-verbose`](ghidra-verbose-export.md#the-sqlite-file) writes the file at its end, as `export.sqlite` in the folder of the export.
-`sqlite` in its result says whether that worked.
+`data.sqlite` in its answer says whether that worked.
 
 For an older export, or to keep one file for [all exports of a program](#see-what-changed), make it yourself.
 Run this in a checkout, with Python 3.11 or later and a finished export:

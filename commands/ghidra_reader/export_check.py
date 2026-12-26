@@ -220,7 +220,7 @@ def find_source(folder: Path, json_only: bool = False):
             return None
         raise CheckError("EXPORT_INVALID", str(exc)) from None
     except export_source.Trouble as exc:
-        raise CheckError("EXPORT_INVALID", f"{exc}. Try again") from None
+        raise CheckError("EXPORT_BUSY", f"{exc}. Try again") from None
     except OSError:
         raise CheckError("EXPORT_INVALID", "the export cannot be read") from None
 
@@ -1350,7 +1350,7 @@ def check(folder: Path, program: Path | None = None, *, json_only: bool = False)
     try:
         return Check(folder, program, json_only=json_only).report()
     except export_source.Trouble as exc:
-        raise CheckError("EXPORT_INVALID", f"{exc}. Try again") from None
+        raise CheckError("EXPORT_BUSY", f"{exc}. Try again") from None
     except (AttributeError, IndexError, KeyError, OverflowError, RecursionError, TypeError, ValueError) as exc:
         # Whatever a damaged or foreign export has where this check expects something else.
         raise CheckError("EXPORT_INVALID", f"the export has something that this check does not understand ({type(exc).__name__})") from exc

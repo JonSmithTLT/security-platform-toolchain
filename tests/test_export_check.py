@@ -9,6 +9,7 @@ import sys
 import time
 from pathlib import Path
 
+import answers
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -300,12 +301,15 @@ def test_eh_frame_gives_starts_lengths_and_moved_parts():
 def test_the_command_prints_json_for_programs_and_a_page_for_people(tmp_path):
     folder = write(tmp_path / "e", [record(c("  return;\n")), HELPER], WHOLE)
     done = subprocess.run([sys.executable, "-m", "commands.ghidra_reader.check_page", str(folder)], cwd=ROOT, capture_output=True, text=True, timeout=60)
-    reply = json.loads(done.stdout)
-    assert done.returncode == 0 and reply["status"] == "ok" and reply["result"]["verdict"] == "gaps"
+    reply = answers.check(json.loads(done.stdout))
+    assert done.returncode == 0 and reply["status"] == "partial" and reply["data"]["verdict"] == "gaps" and "findings" not in reply["data"]
+    found = export_check.check(folder)["findings"]
+    assert [(gap["code"].lower(), gap["level"], gap["count"], gap["message"]) for gap in reply["gaps"]] == [
+        (item["code"], item["level"], item["count"], item["text"]) for item in found]
     for words in ("HAS GAPS", "blank", "work", "What this check can't see"):
         assert words in done.stderr
     done = subprocess.run([sys.executable, "-m", "commands.ghidra_reader.check_page", str(tmp_path)], cwd=ROOT, capture_output=True, text=True, timeout=60)
-    assert done.returncode == 1 and json.loads(done.stdout)["error"]["code"] == "EXPORT_UNKNOWN"
+    assert done.returncode == 1 and answers.check(json.loads(done.stdout))["error"]["code"] == "EXPORT_UNKNOWN"
 
 
 def test_a_search_tells_whoever_finds_the_function(tmp_path):

@@ -29,8 +29,8 @@ jobs=$(mktemp -d)
 cat "$jobs/result.json"
 ```
 
-Check the exit status and the single JSON result. On success `status`
-is `ok` and `result` includes the manifest SHA-256, record count and part
+Check the exit status and the single JSON [answer](answers.md). On success `status`
+is `ok` and `data` includes the manifest SHA-256, record count and part
 count. Retain the approved manifest digest independently for transfers.
 Only the new `reading-001` directory forms the snapshot. A failure returns
 a nonzero status. Discard an incomplete attempt and keep the last verified
@@ -39,7 +39,7 @@ snapshot. After an interruption, inspect existing output before retrying.
 Verify the files offline, without mounting settings or starting Java.
 
 ```bash
-digest=$(python3.12 -c 'import json,sys; print(json.load(open(sys.argv[1]))["result"]["manifest_sha256"])' "$jobs/result.json")
+digest=$(python3.12 -c 'import json,sys; print(json.load(open(sys.argv[1]))["data"]["manifest_sha256"])' "$jobs/result.json")
 "${local_run[@]}" -v "$jobs:/artifacts:ro,Z" "$image" verify-export \
   /artifacts/reading-001 --manifest-sha256 "$digest"
 ```
@@ -102,7 +102,7 @@ for temporary copies. A larger program ends with `EXPORT_LIMIT`, before
 any function is read if it has too many of them. The message names
 `export-verbose`, which has no such limits. `INVALID_EXPORT` can also mean
 that the finished snapshot would be larger than 256 MiB. `TARGET_EXISTS` requires a new output
-name. `OUTPUT_UNWRITABLE` means the initial check for a writable output mount
+name. `EXPORT_UNREADABLE` means that `verify-export` found no export there that it can read. `OUTPUT_UNWRITABLE` means the initial check for a writable output mount
 failed before connecting. Confirm the host user's access and the container
 UID mapping, then retry with a dedicated writable directory.
 Use a direct child of `/artifacts` with a simple alphanumeric name

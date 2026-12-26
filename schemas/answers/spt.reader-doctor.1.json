@@ -1,0 +1,59 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "data of doctor",
+  "type": "object",
+  "required": [
+    "profile_sha256",
+    "build_sha256",
+    "ghidra",
+    "temurin",
+    "java_major",
+    "python",
+    "mcp",
+    "wheel_count",
+    "uid",
+    "gid"
+  ],
+  "properties": {
+    "profile_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "build_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "ghidra": {
+      "type": "string"
+    },
+    "temurin": {
+      "type": "string"
+    },
+    "java_major": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "python": {
+      "type": "string"
+    },
+    "mcp": {
+      "type": "string"
+    },
+    "wheel_count": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "uid": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "gid": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "replaced": {
+      "type": "object",
+      "description": "The Ghidra that was put in place of the one of the image"
+    }
+  }
+}

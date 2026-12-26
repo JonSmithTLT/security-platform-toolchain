@@ -5,8 +5,8 @@
 // are code that no other function has, and if it can't be a call at the end through a table of functions.
 //
 // Arguments, all optional: a file for how far it is, as SptVerboseExport.java writes it, or -; after how many seconds to look at no
-// further function (0: no limit); a file for the numbers of functions with such a jump, repaired, and without an answer, which
-// is only there if the script came to its end; and how many seconds the decompiler gets for one function. A fault never ends the job, which would cost the analysis.
+// further function (0: no limit); a file for the numbers of functions with such a jump, repaired, without an answer,
+// and of the others that still have such a jump, which is only there if the script came to its end; and how many seconds the decompiler gets for one function. A fault never ends the job, which would cost the analysis.
 //@category SPT
 
 import ghidra.app.cmd.disassemble.DisassembleCommand;
@@ -68,13 +68,14 @@ public class SptRepairSwitches extends GhidraScript {
 
     void repairAll() throws Exception {
         List<Function> open = new ArrayList<>();
+        Set<Function> unanswered = new LinkedHashSet<>();
         for (Function function : currentProgram.getFunctionManager().getFunctions(true)) {
             monitor.checkCancelled();
             if (!function.isThunk() && !jumps(function).isEmpty()) {
                 open.add(function);
             }
         }
-        int repaired = 0, done = 0, late = 0;
+        int repaired = 0, done = 0;
         if (getScriptArgs().length > 3) {
             limit = Integer.parseInt(getScriptArgs()[3]);
         }
@@ -94,7 +95,7 @@ public class SptRepairSwitches extends GhidraScript {
             for (Function function : open) {
                 step(done++, open.size());
                 if (seconds() < 1) {
-                    late++;
+                    unanswered.add(function);
                     continue;
                 }
                 long before = function.getBody().getNumAddresses();
@@ -113,7 +114,7 @@ public class SptRepairSwitches extends GhidraScript {
                     answered = false;
                 }
                 if (!answered) {
-                    late++;
+                    unanswered.add(function);
                 }
                 long after = function.getBody().getNumAddresses();
                 if (after > before) {
@@ -126,10 +127,17 @@ public class SptRepairSwitches extends GhidraScript {
         finally {
             decompiler.dispose();
         }
+        int late = unanswered.size(), left = 0;
+        for (Function function : open) {
+            // A repaired one can have a second jump that nobody knows.
+            if (!unanswered.contains(function) && !jumps(function).isEmpty()) {
+                left++;
+            }
+        }
         println("Functions with a repaired switch: " + repaired + " of " + open.size() + " with an open jump"
                 + (late > 0 ? ", no answer for " + late : ""));
         if (getScriptArgs().length > 2) {
-            Files.writeString(Path.of(getScriptArgs()[2]), (open.size() + whole.size()) + " " + tagged().size() + " " + late + "\n");
+            Files.writeString(Path.of(getScriptArgs()[2]), (open.size() + whole.size()) + " " + tagged().size() + " " + late + " " + left + "\n");
         }
     }
 

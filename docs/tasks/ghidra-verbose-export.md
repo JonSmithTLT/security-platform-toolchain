@@ -54,13 +54,18 @@ way which steps follow, so nobody can say how far the whole analysis is. A
 step can also run more than once, and not every step has a percentage.
 
 **A program, such as a dashboard, starts it without `-t`.** Then stdout has
-the result as one line of JSON and nothing else, and stderr has the
-[heartbeat](#heartbeat) as JSON lines. After the result, stderr also gets the
-table, or why the export failed, as text. On success `status` is `ok` and
-`result.state` is `complete`, with the manifest SHA-256 and the counts. That says only
-that the export ran to its end. What it got is in [`result.check`](#the-check-at-the-end-of-an-export). On an
-error `error.code` has one of the [codes](#errors) below. The exit code is 0
-only for a complete export, with or without `-t`.
+one line of JSON in [the form of all answers](answers.md) and nothing else, and stderr has the
+[heartbeat](#heartbeat) as JSON lines. After the answer, stderr also gets the
+table, or why the export failed, as text. The exit code is 0 only for a
+complete export, with or without `-t`.
+
+| `status` | Meaning |
+|---|---|
+| `ok` | The export is complete, and [its check](#the-check-at-the-end-of-an-export) found nothing that is missing |
+| `partial` | The export is complete, but the program is not all in it. `gaps` says what is missing or can't be trusted, the worst first. Or only [the SQLite file](#the-sqlite-file) is missing |
+| `error` | The command did not do what it was asked. `error.code` has one of the [codes](#errors) below. A complete export has a `manifest.json`, also if a later try to fill its gaps was stopped |
+
+`data.state` is `complete` for the first two, with the manifest SHA-256 and the counts.
 
 Analysis and decompilation of a
 large program need memory and disk space. The analyzed program is kept in
@@ -614,27 +619,30 @@ set `--heap-mb` for each.
 ## Heartbeat
 
 Every `--heartbeat-interval` the reader rewrites `heartbeat.json` and
-prints the same JSON line to stderr. On a terminal it rewrites the file every
+prints the same JSON line to stderr, in [the form of all answers](answers.md). On a terminal it rewrites the file every
 second and shows the steps instead of JSON. With `TERM=dumb` it is at least every 5 seconds,
-with a readable line now and then. `phase` is `analysis` during import
+with a readable line now and then. `status` is `running` until the end. The last
+one has the `status`, `gaps` and `error` of the whole export.
+
+`data.phase` is `analysis` during import
 and analysis, or `copy` during the copy from a server, then `export`, then `checking` while the reader checks
 every record, and finally `finished`, `stopped` or `failed`. During
-`export`, `progress` gives the items done and the totals per kind, and
+`export`, `data.records` gives the items done and the totals per kind, and
 the current item with `elapsed_ms`. A slow item shows a growing
 `elapsed_ms` that stays under the item limit. During `checking`,
-`progress.checked` counts the records checked so far. If
-`progress.updated` stops changing while `updated` moves on, Ghidra is
-stuck. If `updated` stops too, the reader itself has stopped.
+`records.checked` counts the records checked so far. If
+`records.updated` stops changing while `data.updated` moves on, Ghidra is
+stuck. If `data.updated` stops too, the reader itself has stopped.
 
-`step` says the same for every phase, so a dashboard needs only this field
-to show what happens:
+`data.progress` says the same for every phase, so a dashboard needs only this field
+to show what happens. This is `data`:
 
 ```json
-{"phase": "analysis", "elapsed_seconds": 66, "progress": null,
- "step": {"part": 1, "parts": 3, "name": "analyze", "detail": "Decompiler Switch Analysis",
-          "done": 620, "total": 1000, "percent": 62, "functions_found": 12345,
-          "step_seconds": 14, "part_seconds": 66, "part_limit_seconds": null,
-          "text": "analysis step Decompiler Switch Analysis (62%), 12,345 functions found so far"}}
+{"phase": "analysis", "elapsed_seconds": 66, "records": null,
+ "progress": {"part": 1, "parts": 3, "name": "analyze", "detail": "Decompiler Switch Analysis",
+              "done": 620, "total": 1000, "percent": 62, "functions_found": 12345,
+              "step_seconds": 14, "part_seconds": 66, "part_limit_seconds": null,
+              "text": "analysis step Decompiler Switch Analysis (62%), 12,345 functions found so far"}}
 ```
 
 - `text` says it in a line for a person. It can hold names
@@ -658,7 +666,7 @@ to show what happens:
 - `part` and `parts` count the parts of the run. With `--retry-slow`, `parts` grows by two when the other
   try begins, and `phase` is `export` and `checking` once more. `finished` comes only
   after that.
-- `step` is null in `finished`, `stopped` and `failed`.
+- `data.progress` is null in `finished`, `stopped` and `failed`.
 
 ## Stop and resume
 
@@ -757,7 +765,7 @@ into the export. It needs neither the program nor the server:
 `project/` goes away when nothing is left to fill, the
 [check](#the-check-at-the-end-of-an-export) ran and no function is `unusable`. Otherwise
 delete it yourself when you don't need it. A program finds the arguments of the command in
-`result.fill_gaps`, which is null if there is nothing to fill or another try is of no use.
+`data.fill_gaps`, which is null if there is nothing to fill or another try is of no use.
 The image can be a newer one with the same Ghidra. After it, [index the export](program-search.md) again if you search it.
 
 ### Try slow functions again by itself
@@ -776,13 +784,13 @@ so that nobody has to come back for them:
 - **It can take long.** 100 functions that run out of time again need up to 1,000
   minutes, divided by the [cores](#cpu-cores) that write the export. `--timeout` holds for both tries together. When it is
   over, what is done goes into the export and the rest stays listed.
-  `result.retry_error` then has the code `TIME_LIMIT`.
+  `data.retry_error` then has the code `TIME_LIMIT`.
 - The export is complete before the other try begins, with its manifest and its
   [check](#the-check-at-the-end-of-an-export). The check comes again after the other try, and
-  `result.check` and `check.json` are from the last one. A stop
-  or a failure from there on loses no record. A stop during the first check also skips the other try. After a stop the message has the
+  `data.check` and `check.json` are from the last one. A stop
+  or a failure from there on loses no record. A stop during the first check or the first SQLite file also skips the other try. After a stop the message has the
   `--fill-gaps` command that goes on, without the `docker run` part. If the other try fails, the run still succeeds, and
-  `result.retry_error` has a `code` and a `message`. Otherwise that is null.
+  `data.retry_error` has a `code` and a `message`. Otherwise that is null.
 - The manifest's `runs` has an entry of its own for the other try. Its `gaps` has `retry` set to true.
 - Items that failed for another reason, or ran out of memory, are not tried. The command at the
   end is for them, and for what ran out of time twice.
@@ -805,7 +813,7 @@ nothing, and works on old and unfinished exports too:
 ### The check at the end of an export
 
 Every export runs this check when its files are complete, also after `--fill-gaps`. It
-took 2 seconds for an export of 84 MB and 8 for one of 265 MB. `result.check` has:
+took 2 seconds for an export of 84 MB and 8 for one of 265 MB. `data.check` has:
 
 | Field | Meaning |
 |---|---|
@@ -814,16 +822,19 @@ took 2 seconds for an export of 84 MB and 8 for one of 265 MB. `result.check` ha
 | `headline` | The answer in one or two sentences. If there was no check, it says so. |
 | `percent_of_code` | The share of the code whose C seems whole. Null if it is not known. |
 | `functions` | How many functions have each grade. |
-| `findings` | What the check found, each with `level`, `code`, `count` and `text`. |
 | `worst` | Up to 5 functions whose C has problems, the largest loss first, with the reasons. The ones that ran out of time or failed are in `manifest.json`. |
 | `report` | `check.json`, the file in the export with the whole report, or null. |
+
+What the check found is in the `gaps` of the answer, each with a `code`, a `message`, a `count` and
+a `level`, which is one of the verdicts below. If the check was stopped or failed, the first gap is
+`EXPORT_NOT_CHECKED`, and the others are only what the records show by themselves.
 
 If a run is killed during its check, the export is complete but has no `check.json`. The
 next `--resume` says so in its `ALREADY_COMPLETE` message, and `check-export` gives the
 answer. After a run with `--fill-gaps`, the same command again ends that run, with its check.
 
 A site or an agent should show `headline` and not only `status`. `unusable_c` and
-`partial_c` in the result count what a record shows by itself. The check also compares
+`partial_c` in `data` count what a record shows by itself. The check also compares
 the functions with the program's own table, so it can find more.
 
 ### The SQLite file
@@ -835,8 +846,10 @@ After the check, every export writes `export.sqlite`: all of its records in
 
 - The file takes about half as much room as the JSON, and for libcrypto, with 11,256 functions, 38 seconds. `--no-sqlite`
   leaves it out, also as `no-sqlite = true` in [`spt.toml`](settings.md).
-- An export never fails because of it. `result.sqlite` has a `state`: `done`, `failed`,
+- An export never fails because of it. `data.sqlite` has a `state`: `done`, `failed`,
   `stopped` or `off`. `file` is its name, or null if this run did not write it, and `message` says what went wrong.
+  After `failed` or `stopped`, or if `old_file` is true, the answer has the gap `SQLITE_NOT_WRITTEN`. It has no `level`, because
+  the export itself lacks nothing.
 - `--fill-gaps` and `--retry-slow` bring the file up to date. If that fails, `old_file` is true, because the file that is there
   lacks what was filled.
 - A file that can't be brought up to date, such as a damaged one or one with older tables, becomes `export-old-1.sqlite`, and a new one is made. `moved` has its new name.
@@ -846,9 +859,10 @@ After the check, every export writes `export.sqlite`: all of its records in
 ### The report
 
 The same check runs without the image, from a checkout, with Python 3.11 or later:
-`python3 -m commands.ghidra_reader.check_page FOLDER`. Without a terminal, stdout has the
-report as one line of JSON, and stderr has the page as plain text. The command ends with 0
-whenever it could make a report, also about a damaged export, so a script must read `verdict`.
+`python3 -m commands.ghidra_reader.check_page FOLDER`. Without a terminal, stdout has
+[an answer](answers.md) as one line of JSON, and stderr has the page as plain text. `data` is the
+report, and `gaps` is what the check found. The command ends with 0
+whenever it could make a report, also about a damaged export, so a script must read `data.verdict`.
 
 | `verdict` | Meaning |
 |---|---|
@@ -952,10 +966,10 @@ refuses a checkpoint from another version.
 | `CHECKPOINT_MISMATCH` | Another program, Ghidra, format version or option. The message names it. Resume with the same one, or start a new export. |
 | `INVALID_CHECKPOINT` | Missing or changed checkpoint, part or saved analysis. Start a new export. |
 | `TIME_LIMIT` | The message says which [limit](#time-limits) it was, and whether to resume or to start again. |
-| `STOPPED` | The run got a stop signal. Resume. |
+| `STOPPED` | The run got a stop signal. Resume, or run the command that the message names: an export that is complete goes on with `--fill-gaps`. |
 | `EXPORT_FAILED` | Ghidra ended without finishing. If it ran out of memory, the message says so. Otherwise check `logs/analyzeHeadless.log`. Then resume. |
 | `INVALID_EXPORT` | A part failed the final check, or a line that is no record of any item. This is a reader fault: a resume repeats the same check. Keep the directory and report it. |
-| `EXPORT_BUSY` | Another run is using the directory. |
+| `EXPORT_BUSY` | Another run is using the directory, or `export.sqlite` could not be read, for example because another program locks it. Its `retry` is `same`. |
 
 ## Limits
 

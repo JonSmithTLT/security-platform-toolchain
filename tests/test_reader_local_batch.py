@@ -8,6 +8,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
+import answers
 import pytest
 
 from commands.ghidra_reader import batch, local_batch, verbose_export
@@ -411,7 +412,7 @@ def test_analyze_says_what_it_does_while_it_works(tmp_path, fake_headless, monke
                             "take hours or days. There is no time limit. To stop, press Ctrl+C. That loses the work.")
         assert lines[1] == "  0:00  analysis step Stack (30%), 7 functions found so far"
     else:
-        steps = [json.loads(line)["step"] for line in lines]
+        steps = [answers.check(json.loads(line))["data"]["progress"] for line in lines]
         assert [step["percent"] for step in steps] == [None, 30, 60, 90]
         assert {(step["part"], step["parts"], step["part_limit_seconds"]) for step in steps} == {(1, 1, None)}
 

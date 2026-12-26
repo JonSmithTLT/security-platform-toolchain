@@ -1,0 +1,123 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "data of heartbeat.json and of the JSON lines on stderr of export-verbose, analyze and run-script",
+  "type": "object",
+  "required": [
+    "phase",
+    "updated",
+    "run_started",
+    "elapsed_seconds",
+    "records",
+    "progress"
+  ],
+  "properties": {
+    "phase": {
+      "enum": [
+        "copy",
+        "analysis",
+        "export",
+        "checking",
+        "finished",
+        "stopped",
+        "failed"
+      ],
+      "description": "New ones can come"
+    },
+    "updated": {
+      "type": "string"
+    },
+    "run_started": {
+      "type": "string"
+    },
+    "elapsed_seconds": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "records": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "description": "The counts that Ghidra's script keeps: done and totals for each kind, and the current item. In checking: checked and records"
+    },
+    "progress": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "required": [
+        "text",
+        "done",
+        "total",
+        "percent"
+      ],
+      "properties": {
+        "text": {
+          "type": "string"
+        },
+        "done": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "total": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "percent": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 100
+        },
+        "name": {
+          "type": "string"
+        },
+        "detail": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "part": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "parts": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "functions_found": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "step_seconds": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "part_seconds": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "part_limit_seconds": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        }
+      },
+      "description": "The step. Null when the run has ended"
+    }
+  }
+}

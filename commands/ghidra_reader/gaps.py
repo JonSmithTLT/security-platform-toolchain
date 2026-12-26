@@ -210,6 +210,7 @@ def retry(args, result: dict, watch) -> dict:
                 tried = _plain(output)["runs"][-1]["gaps"]["items"]
                 if tried < len(items):
                     result["retry_error"] = {"code": "TIME_LIMIT", "message": f"{over} after {tried:,} of {len(items):,} items"}
+                watch.beat("finished", result=result)
                 return result
             except ve.ExportError as exc:
                 failed = exc
@@ -226,17 +227,23 @@ def retry(args, result: dict, watch) -> dict:
                              failed.message)
             whole = (output / "manifest.json").exists()
             if failed.code == "STOPPED" or not whole:
-                watch.beat("stopped" if failed.code == "STOPPED" else "failed")
-                raise ve.ExportError(failed.code, (WHOLE_EXPORT + "--retry-slow did not end: " if whole else
+                failed = ve.ExportError(failed.code, (WHOLE_EXPORT + "--retry-slow did not end: " if whole else
                                                    "--retry-slow did not end while it put the new records in place: ") + message
                                      + (f". {ve.last_headline(output)}" if whole else ""))
+                watch.beat("stopped" if failed.code == "STOPPED" else "failed", error=failed)
+                raise failed
             failed = ve.ExportError(failed.code, message)
             if ve.SCREEN is not None:
                 ve.SCREEN.retry_failed()
-        watch.beat("finished")
-        return {**result, "retry_error": {"code": failed.code, "message": failed.message}}
+        result = {**result, "retry_error": {"code": failed.code, "message": failed.message}}
+        watch.beat("finished", result=result)
+        return result
     finally:
-        watch.release()
+        # Not first release and then ignore: a stop in between would hide the result that the last heartbeat has told.
+        if watch.finished:
+            ve.ignore_stops()
+        else:
+            watch.release()
 
 
 def _plain(output: Path) -> dict:
@@ -246,45 +253,47 @@ def _plain(output: Path) -> dict:
 
 def _guarded(args, output: Path, watch, items: set | None = None) -> dict:
     """Fill the gaps, or only `items`, for --retry-slow. A stop or a full disk at any moment becomes an ExportError."""
-    def tell(phase: str) -> None:
+    def tell(failed: ve.ExportError) -> ve.ExportError:
         # A run that is refused at once leaves every file as it was, the heartbeat included. And retry() goes on after a failure.
         if watch.phase is not None and items is None:
-            watch.beat(phase)
+            watch.beat("stopped" if failed.code in ("STOPPED", "TIME_LIMIT") else "failed", error=failed)
+        return failed
 
     def stop(_signum, _frame):
-        _ignore_stops()
+        ve.ignore_stops()
         raise ve._Stop
 
     with ve._locked(output):
-        previous = signal.signal(signal.SIGTERM, stop), signal.signal(signal.SIGINT, stop)
+        previous = signal.getsignal(signal.SIGTERM), signal.getsignal(signal.SIGINT)
         try:
+            signal.signal(signal.SIGTERM, stop)
+            signal.signal(signal.SIGINT, stop)
             if watch.stopped:
                 raise ve._Stop
             _only_files(output)
             return _fill(args, output, watch, items)
         except ve._Stop:
-            tell("stopped")
-            raise ve.ExportError("STOPPED", "stopped by a signal; run the same command again to go on") from None
+            raise tell(ve.ExportError("STOPPED", "stopped by a signal; run the same command again to go on")) from None
         except (ve.ExportError, OSError) as exc:
             # A first Ctrl+C can have ended Ghidra or the check. A second one must not end the report on it.
-            _ignore_stops()
-            tell("stopped" if getattr(exc, "code", "") in ("STOPPED", "TIME_LIMIT") else "failed")
+            ve.ignore_stops()
             if isinstance(exc, ve.ExportError):
                 message = exc.message.replace("rerun with --resume", "rerun with --fill-gaps")
-                raise ve.ExportError(exc.code, message.replace("then resume", "then rerun with --fill-gaps")) from None
+                raise tell(ve.ExportError(exc.code, message.replace("then resume", "then rerun with --fill-gaps"))) from None
             if exc.errno in (errno.ENOSPC, errno.EDQUOT):
-                raise ve.ExportError("EXPORT_FAILED", f"the disk is full, at {ve.escape(str(output))} or at the scratch directory "
-                                                      f"{ve.escape(str(args.scratch_dir or ve.TEMPORARY))}; make room, then run the same command "
-                                                      "again") from None
+                raise tell(ve.ExportError("EXPORT_FAILED", f"the disk is full, at {ve.escape(str(output))} or at the scratch directory "
+                                                           f"{ve.escape(str(args.scratch_dir or ve.TEMPORARY))}; make room, then run the "
+                                                           "same command again")) from None
+            tell(ve.ExportError("EXPORT_FAILED", ve.FAILED))
+            raise
+        except Exception:
+            ve.ignore_stops()
+            tell(ve.ExportError("EXPORT_FAILED", ve.FAILED))
             raise
         finally:
-            signal.signal(signal.SIGTERM, previous[0])
-            signal.signal(signal.SIGINT, previous[1])
-
-
-def _ignore_stops() -> None:
-    for signum in (signal.SIGTERM, signal.SIGINT):
-        signal.signal(signum, signal.SIG_IGN)
+            if not watch.finished:
+                signal.signal(signal.SIGTERM, previous[0])
+                signal.signal(signal.SIGINT, previous[1])
 
 
 def _only_files(output: Path) -> None:
@@ -367,7 +376,7 @@ def _from_file(output: Path) -> None:
     ve.require(other.get("state") != "older", "INVALID_CHECKPOINT",
                f"the JSON files here are of an older export than {ve.SQLITE}, and filling them would undo the newer one; to fill the newer one, "
                "move manifest.json, checkpoint.json, records and derived to another folder first")
-    ve.require(not counts or (counts.other or {}).get("state") != "not_read", "INVALID_CHECKPOINT",
+    ve.require(not counts or (counts.other or {}).get("state") != "not_read", "EXPORT_BUSY",
                f"{ve.SQLITE} could not be read, so nobody can say whether it has a newer export than the JSON files; close the program that "
                "uses it and try again, or move it to another folder")
     ve.require(other.get("state") != "unclear", "INVALID_CHECKPOINT",
@@ -400,7 +409,7 @@ def _from_file(output: Path) -> None:
                     shutil.rmtree(output / name)
                 os.replace(place / name, output / name)
     except export_source.Trouble as exc:
-        raise ve.ExportError("INVALID_CHECKPOINT", f"{ve.shown(str(exc))}; try again") from None
+        raise ve.ExportError("EXPORT_BUSY", f"{ve.shown(str(exc))}; try again") from None
     except (ghidra_sqlite.Problem, export_source.SourceError) as exc:
         raise ve.ExportError("INVALID_CHECKPOINT", f"{ve.SQLITE} cannot be used: {ve.shown(str(exc))}; start a new export") from None
     finally:
@@ -642,7 +651,7 @@ def _put_in_place(args, output: Path, watch) -> dict:
     if watch.pending:
         watch.hold()
     else:
-        _ignore_stops()
+        ve.ignore_stops()
     with suppress(OSError):  # The next run with --fill-gaps does this too.
         ve.remove_strays(output)
     # While gaps/ is there, a run after a kill does this again.

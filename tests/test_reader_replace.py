@@ -260,7 +260,7 @@ image = next(images[word] for word in words if word in images); plugins = [{"nam
 if words[-1] == "doctor":
     if "doctor" in plan: end(1, json.dumps({"status": "error", "error": {"message": plan["doctor"]}}))
     kept = plugins if plan.get("plugins") and image[0] == "a" else []
-    end(0, json.dumps({"status": "ok", "result": {"ghidra": "12.1.4", "replaced": {"was": "12.2", "sha256": "c" * 64,
+    end(0, json.dumps({"status": "ok", "data": {"ghidra": "12.1.4", "replaced": {"was": "12.2", "sha256": "c" * 64,
         "official_release": None, "plugins": kept, "left_out": [] if kept else plugins, "warnings": []}}}))
 print("1 of 1: Try", file=sys.stderr, flush=True); (home / "asked").touch(); time.sleep(plan.get("sleep", 0))
 good = image[0] not in plan.get("broken", "")

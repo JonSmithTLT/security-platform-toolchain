@@ -806,7 +806,7 @@ See [structured results](docs/contributing/ghidra-results.md).
 | `read_function`, `calls`, `references`, `find_string` | `0.12.0-dev.1` | Not available | Experimental. They [read and follow code](docs/tasks/ghidra-research.md#read-and-follow-code) |
 | `find_global`, `find_field`, `find_type`, `find_number`, `read_data`, `field_accesses` | `0.12.0-dev.1` | Not available | Experimental. They [find data and follow a field of a global](docs/tasks/ghidra-globals.md) |
 | Local project | `0.10.0-dev.1` | Not available | Experimental, with `mcp --local-project`. It [reads a project on disk](docs/tasks/ghidra-local.md#read-a-local-project-with-an-agent) without a server. `source` then has other keys |
-| Form of every answer | `0.13.0-dev.1` | `spt.tool-result/2` | [`spt.answer/1`](docs/tasks/answers.md), for the tools and for `repositories`, `browse` and `read`. `records` is `data.rows`, and `source` is `data.source`. In a research tool, `records[0].rows` is `data.rows`, and the other keys are in `data` too. `query`, `basis`, `tool` and `kind` are gone |
+| Form of every answer | `0.13.0-dev.1` | `spt.tool-result/2`, and `result` for the other commands | [`spt.answer/1`](docs/tasks/answers.md), for the tools and for every command. `records` is `data.rows`, and `source` is `data.source`. In a research tool, `records[0].rows` is `data.rows`, and the other keys are in `data` too. `query`, `basis`, `tool` and `kind` are gone |
 | The next page | `0.13.0-dev.1` | `page.next_offset`, `page.next_cursor` or `more.next.arguments` | `next` has all arguments. The totals are in `data.total` |
 | What is not known | `0.13.0-dev.1` | `unknown` with a `fact` and a `reason`, and `answer` | `gaps` with a `code`, which is the reason in capitals, and `status`: `empty` for `none`, and `unknown` or `partial` with gaps |
 | A list that Ghidra cut short | `0.13.0-dev.1` | `truncated` | `partial` with the gap `UPSTREAM_CAP` |
@@ -836,8 +836,8 @@ ones return `/1`.
 ## From 1.0.0-rc.1 to rc.2: one form for all answers
 
 A site or a script that reads these answers has to change its reader once. rc.2 gives them in
-[one form with seven keys](docs/tasks/answers.md), and no longer in the old one. The answers of the
-jobs, such as exports, fuzzing and scans, are as before.
+[one form with seven keys](docs/tasks/answers.md), and no longer in the old one. The answers of
+fuzzing, builds and scans are as before.
 
 | What | rc.1 | rc.2 |
 |---|---|---|
@@ -856,6 +856,12 @@ jobs, such as exports, fuzzing and scans, are as before.
 | Questions to `spt-source` from a program | Only MCP | Also `/v1/search_source`, `/v1/trace_source` and `/v1/list_repositories` |
 | Answers of `spt-ghidra`, and of `repositories`, `browse` and `read` | `spt.tool-result/2`: `records`, `page`, `unknown`, `more` | The seven keys. [What went where](#ghidra-reader-results) |
 | Questions to `spt-ghidra` from a program | Only MCP | Also each tool at `/v1/TOOL` |
+| Answers of the other commands of the reader image, such as `export-verbose`, `analyze` and `doctor` | `status`, `result`, `error` | The seven keys. What was in `result` is in `data` |
+| `status` of an export that lacks something, or of an `analyze` that left something out | `ok` | `partial`. An export that ran to its end has `error` null and exit code 0 |
+| `result.check.findings` of an export, and `result.findings` of `check-export` | `level`, `code`, `count`, `text` | In `gaps`, with the code in capitals and `text` as `message`. `check.json` in the export is as before |
+| `heartbeat.json` of an export, and its lines on standard error | `spt.ghidra-verbose-heartbeat/1-draft`: `phase`, `step` and `progress` at the top | The seven keys with `status` `running`. `phase` is in `data`, `step` is `data.progress`, and `progress` is `data.records`. The last one has the end of the export |
+| Codes `import_failed`, `batch_failed` and `runtime_failed` of the reader | Small letters | Capitals |
+| Wrong options of the reader | Only a usage text | Also an answer with `INVALID_ARGUMENTS`, if standard output is no terminal |
 | `/v1/health` and `server_status` | `spt.server-health/1`, the fields at the top | `spt.server-health/2`, the same fields in `data`, and `details_problem` |
 | `spt servers --json` | The servers by name | The servers by name in `data.servers` |
 | A request that a server refuses, such as one without the token | `{"error": "text"}` | The seven keys, with a code such as `WRONG_TOKEN` |

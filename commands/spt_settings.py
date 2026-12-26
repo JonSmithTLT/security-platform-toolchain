@@ -261,7 +261,10 @@ def parse(
             return args
         section.apply(values, str(path))
     except SettingsError as exc:
-        parser.exit(2, f"The settings are not right, so nothing was started. {exc}\n")
+        message = f"The settings are not right, so nothing was started. {exc}"
+        if hasattr(parser, "refused"):  # answer.Parser, whose answers a program reads.
+            parser.refused("INVALID_SETTINGS", message)
+        parser.exit(2, f"{message}\n")
     given = read(argv)
     given.settings_path, given.settings_values = path, data
     over = [option for option in values if getattr(given, section.actions[option].dest) != section.actions[option].default]
