@@ -6,6 +6,7 @@ import os
 import sys
 import tempfile
 import time
+from contextlib import suppress
 from pathlib import Path
 
 from commands import spt_settings
@@ -41,7 +42,9 @@ def tell(text):
         return
     sys.stdout.flush()
     # Docker copies stdout and stderr separately. Without a pause the text can appear first.
-    time.sleep(0.2)
+    # The answer is out, so Ctrl+C has nothing left to stop.
+    with suppress(KeyboardInterrupt):
+        time.sleep(0.2)
     verbose_export.say(text)
 
 

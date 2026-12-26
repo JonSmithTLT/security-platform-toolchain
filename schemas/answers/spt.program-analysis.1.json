@@ -89,6 +89,8 @@
       ],
       "required": [
         "state",
+        "open_jumps",
+        "repaired",
         "not_looked_at"
       ],
       "properties": {
@@ -98,13 +100,29 @@
             "failed"
           ]
         },
+        "open_jumps": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0,
+          "description": "Functions with a jump that Ghidra's analysis could not follow"
+        },
+        "repaired": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0,
+          "description": "How many of them got their missing code"
+        },
         "not_looked_at": {
           "type": [
             "integer",
             "null"
           ],
           "minimum": 0,
-          "description": "Functions with a jump that got no answer in time"
+          "description": "How many of them got no answer, or none in time"
         }
       }
     }

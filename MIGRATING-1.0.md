@@ -857,7 +857,7 @@ fuzzing, builds and scans are as before.
 | Answers of `spt-ghidra`, and of `repositories`, `browse` and `read` | `spt.tool-result/2`: `records`, `page`, `unknown`, `more` | The seven keys. [What went where](#ghidra-reader-results) |
 | Questions to `spt-ghidra` from a program | Only MCP | Also each tool at `/v1/TOOL` |
 | Answers of the other commands of the reader image, such as `export-verbose`, `analyze` and `doctor` | `status`, `result`, `error` | The seven keys. What was in `result` is in `data` |
-| `status` of an export that lacks something, or of an `analyze` that left something out | `ok` | `partial`. An export has `error` null and exit code 0 whenever it is complete |
+| `status` of an export that lacks something, or of an `analyze` that left something out | `ok` | `partial`. An export that ran to its end has `error` null and exit code 0 |
 | `result.check.findings` of an export, and `result.findings` of `check-export` | `level`, `code`, `count`, `text` | In `gaps`, with the code in capitals and `text` as `message`. `check.json` in the export is as before |
 | `heartbeat.json` of an export, and its lines on standard error | `spt.ghidra-verbose-heartbeat/1-draft`: `phase`, `step` and `progress` at the top | The seven keys with `status` `running`. `phase` is in `data`, `step` is `data.progress`, and `progress` is `data.records`. The last one has the end of the export |
 | Codes `import_failed`, `batch_failed` and `runtime_failed` of the reader | Small letters | Capitals |

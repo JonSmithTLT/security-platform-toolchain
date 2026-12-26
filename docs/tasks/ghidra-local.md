@@ -74,6 +74,8 @@ Without `-t`, stderr has the same as JSON lines, in the form of the
 [heartbeat](ghidra-verbose-export.md#heartbeat) of an export, and stdout has
 only [the answer](answers.md). Its `status` is `partial`, with a gap such as `ANALYSIS_CUT`, if the
 analysis left something out, also because of `--no-analysis`.
+`SWITCHES_STILL_OPEN` counts functions with a jump that Ghidra could not follow. That can be a switch
+without its cases, or a call through a table, which is fine.
 
 With a `--timeout`, the scripts and saving get an hour more, and then the job
 stops with an error. A wait for room on a full disk does not count.

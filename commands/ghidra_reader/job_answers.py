@@ -137,9 +137,14 @@ def _unanalyzed(result: dict) -> list[dict]:
         gaps.append(answer.gap("ANALYSIS_CUT", f"Ghidra's analysis was cut short, because {cut}. So functions and types can be missing."))
     if repair["state"] != "done":
         gaps.append(answer.gap("NOT_REPAIRED", "The step after Ghidra's analysis failed, so functions can end at a switch."))
-    elif repair["not_looked_at"]:
-        gaps.append(answer.gap("SWITCHES_NOT_LOOKED_AT", "Functions with a jump that Ghidra could not follow got no answer in time, so code "
-                               "can be missing there.", count=repair["not_looked_at"]))
+    else:
+        late = repair["not_looked_at"]
+        if late:
+            gaps.append(answer.gap("SWITCHES_NOT_LOOKED_AT", "Functions with a jump that Ghidra could not follow got no answer, or none in "
+                                   "time, so code can be missing there.", count=late))
+        if (left := repair["open_jumps"] - repair["repaired"] - late) > 0:
+            gaps.append(answer.gap("SWITCHES_STILL_OPEN", "Functions still have a jump that Ghidra could not follow. If it is a switch, "
+                                   "code is missing there. It can also be a call through a table, which is fine.", count=left))
     return gaps
 
 

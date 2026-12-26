@@ -25,9 +25,8 @@ A fault that shows up in real use comes before everything here.
    formats that stay stable.
    A Ghidra export in [one SQLite file](docs/tasks/ghidra-sqlite.md) instead of a
    folder of JSON belongs to this decision, because sites will build on its tables. The
-   file is made from a finished export. Still to do: let `export-verbose` read a local project
-   that somebody changed, record who set each name, let the exporter write the file, and let
-   the search server read it instead of keeping a copy.
+   file is made from a finished export. Still to do: let the exporter write the file, and let the search
+   server read it instead of keeping a copy.
 2. **One way to start, watch and stop any job.** SPT has no service for that. A
    site that uses it has to run Docker itself.
 3. **One protocol campaign over several copies of the server.** Several jobs can

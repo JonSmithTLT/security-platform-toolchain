@@ -60,10 +60,11 @@ jq -r 'select(any(.strings[]?; tostring | contains("write error"))) | .decompile
     $try/export/rev/records/function-*.jsonl
 ```
 
-A good run ends the export with `ok`, or with `partial` and what is missing, and then prints that function in C:
+A good run ends the export with `ok`, or with `partial` and what is missing. Here that is the members
+of one struct, which `rev` doesn't tell. Then it prints that function in C:
 
 ```text
-{"schema": "spt.answer/1", "data_schema": "spt.program-export/1", "status": "ok"
+{"schema": "spt.answer/1", "data_schema": "spt.program-export/1", "status": "partial", "gaps": [{"code": "TYPES_EMPTY"
 ...
 "write error"
 ```

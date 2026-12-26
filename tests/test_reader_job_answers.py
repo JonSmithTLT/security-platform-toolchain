@@ -1,6 +1,7 @@
 """The answers of the reader's commands that do one job. An answer must never say more than the job got."""
 
 import json
+import logging
 import subprocess
 import sys
 from pathlib import Path
@@ -13,6 +14,14 @@ from commands.ghidra_reader import batch, check_page, export_check, job_answers,
 
 
 HEADLINE = "This export has gaps."
+
+
+@pytest.fixture(autouse=True)
+def logging_as_before():
+    """`serve` turns off all logging, for the whole process."""
+    before = logging.root.manager.disable
+    yield
+    logging.disable(before)
 
 
 def result(state="done", findings=(), functions=None, **more):
@@ -69,13 +78,14 @@ def test_an_analysis_that_was_cut_short_is_not_ok(cut, says):
     program = {"name": "x", "sha256": "a" * 64, "processor": "x86", "function_count": 3, "analysis": "enabled",
                "analysis_timed_out": True, "analysis_cut_by": cut}
     done = {"program": program, "export_mode": "analyze", "project_state": "temporary", "post_script": None, "script_sha256": None,
-            "output_files": {"log": "raw/analyzeHeadless.log"}, "repair": {"state": "done", "not_looked_at": 0}}
+            "output_files": {"log": "raw/analyzeHeadless.log"}, "repair": {"state": "done", "open_jumps": 3, "repaired": 3, "not_looked_at": 0}}
     told = job_answers.done("analyze", done)
     assert codes(told) == [("ANALYSIS_CUT", None)] and says in told["gaps"][0]["message"]
     whole = {**done, "program": {**program, "analysis_timed_out": False, "analysis_cut_by": None}}
     assert answers.check(job_answers.done("run-script", whole))["status"] == "ok"
-    assert codes(job_answers.done("analyze", {**whole, "repair": {"state": "failed", "not_looked_at": None}})) == [("NOT_REPAIRED", None)]
-    assert codes(job_answers.done("analyze", {**whole, "repair": {"state": "done", "not_looked_at": 2}})) == [("SWITCHES_NOT_LOOKED_AT", 2)]
+    assert codes(job_answers.done("analyze", {**whole, "repair": {"state": "failed", "open_jumps": None, "repaired": None, "not_looked_at": None}})) == [("NOT_REPAIRED", None)]
+    assert codes(job_answers.done("analyze", {**whole, "repair": {"state": "done", "open_jumps": 9, "repaired": 3, "not_looked_at": 2}})) == [
+        ("SWITCHES_NOT_LOOKED_AT", 2), ("SWITCHES_STILL_OPEN", 4)]
     bare = {**whole, "repair": None, "program": {**program, "analysis": "disabled", "analysis_timed_out": False, "analysis_cut_by": None}}
     assert codes(job_answers.done("analyze", bare)) == [("NOT_ANALYZED", None)]
 

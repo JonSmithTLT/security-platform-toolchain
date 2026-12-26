@@ -533,6 +533,64 @@ int main(int argc, char **argv) {
 """
 PACKAGE_SECONDS = 20
 
+# A program that asks for 1.5 GiB and then takes long. The build without the sanitizer has no memory limit, so AFL++
+# takes that for a hang there. The build with it ends at the request.
+HUGE_MAIN = """#include <stdint.h>
+#include <stdlib.h>
+#include <time.h>
+static void *volatile kept;
+int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
+    if (size > 0 && data[0] == 'H') {
+        struct timespec now, start;
+        kept = malloc((size_t)3 << 29);
+        clock_gettime(CLOCK_MONOTONIC, &start);
+        do clock_gettime(CLOCK_MONOTONIC, &now); while (now.tv_sec - start.tv_sec < 4);
+        free(kept);
+    }
+    return size > 1 && data[1] == 'x';
+}
+"""
+HUGE_BUILD = """
+set -euo pipefail
+compiler=/opt/spt/afl/$1/bin/afl-gcc-fast
+mkdir huge-fast huge-fuzz
+"$compiler" -g -O1 -fsanitize=fuzzer huge.c -o huge-fast/harness
+spt-fuzz-package --target huge-fast/harness --output other-huge
+"$compiler" -g -O1 -fsanitize=address,fuzzer huge.c -o huge-fuzz/harness
+spt-fuzz-package --target huge-fuzz/harness --output package-huge --plain other-huge
+"""
+
+
+def huge_request(chain: Chain, native: str, image: str, project: Path, stage: Path, version: str) -> dict:
+    """A huge memory request that a build without the sanitizer saved as a hang is in the result as a crash."""
+    (project / "huge.c").write_text(HUGE_MAIN, encoding="utf-8")
+    command = qa._base_cmd(chain.engine, native, ["-v", f"{project}:{project}:rw,Z", "-w", str(project)])
+    built = subprocess.run([*command, "build", "--", "bash", "-c", HUGE_BUILD, "build", version],
+                           stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace", timeout=240)
+    require(built.returncode == 0, f"the build with a huge request: {built.stdout[-600:]}{built.stderr[-1200:]}")
+    (project / "package-huge").rename(stage / "huge")
+    fz, _ = chain.run("fuzz-package-huge", image, ["-v", f"{stage}:/workspace:ro,Z"],
+                      ["fuzz", "--engine", "afl", "--package", "huge", "--corpus", "seeds", "--cores", "3", "--timeout", "25"],
+                      tool="fuzzing", timeout=150)
+    results = fz / "results/fuzzing"
+    camp = read_json(results / "normalized/fuzz-campaign.json")
+    # AFL++'s names of crashes have a signal, those of hangs have none.
+    were_hangs = [item for item in (results / "raw/afl-out").glob("*/*/id:*") if item.parent.name != "queue" and ",sig:" not in item.name]
+    require([worker["build"] for worker in camp["workers"]].count("plain") >= 1 and were_hangs,
+            "no build without the sanitizer saved a hang: " + qa._campaign_facts(fz, camp))
+    # Both views: the cause and its size from the target itself, and what AFL++ said.
+    findings = [item for item in read_json(results / "tool-result.json")["findings"] if item["rule_id"] == "crash-huge-allocation"]
+    listed = [item for item in read_json(results / "normalized/crashes.json")["crashes"] if item["engine_report"]["kind"] == "hang"]
+    # Mostly one of each. It can be more if another process saved the same input as a crash.
+    require(findings and len(findings) == len(listed) and all(
+                item["raw"]["requested_bytes"] == 3 << 29 and "saved it as a hang" in item["message"]
+                and item["location"]["file"].endswith("huge.c") for item in findings)
+            and all(item["run_again"] == "crash" and item["engine_report"]["build"] == "plain" for item in listed), f"the finding of a huge memory request: {findings} {listed}")
+    crashes = [item.read_bytes()[:1] for item in (results / "evidence/crashes").iterdir()]
+    require(camp["hang_count"] == 0 and crashes and set(crashes) == {b"H"} and len(crashes) == camp["crash_count"],
+            f"a huge memory request is listed as a hang: {crashes} {sorted(item.name for item in were_hangs)}; " + qa._campaign_facts(fz, camp))
+    return {"crash_count": camp["crash_count"], "taken_for_hangs": len(were_hangs)}
+
 
 def stage_package(chain: Chain, native: str, image: str, work: Path, per_key: dict[bytes, dict], summary: dict) -> None:
     """S5b. A fuzz build compiled by native-rocky8 with each of its GCCs, handed to qa-native as a package. AFL++ finds
@@ -586,6 +644,8 @@ def stage_package(chain: Chain, native: str, image: str, work: Path, per_key: di
         require(set(cores_found) <= set(ASAN_KEYS) and set(cores_found) & qa.SANITIZER_ONLY_KEYS
                 and len(set(cores_found)) >= qa.PLANTED_GCC_MIN_CRASH_KEYS and cores_camp["duplicate_count"] > 0,
                 f"AFL++ on the {version} package with three cores found {cores_found}; " + qa._campaign_facts(cores_fz, cores_camp))
+        if version == "gcc8":
+            report["huge_request"] = huge_request(chain, native, image, project, stage, version)
         # afl-fuzz must start an ordinary program too: it takes some texts in a target for a driver like the one above.
         plain_fz, _ = chain.run(f"fuzz-package-{version}-file", image, mounts,
                                 ["fuzz", "--engine", "afl", "--package", "file", "--corpus", "seeds", "--timeout", "8"],

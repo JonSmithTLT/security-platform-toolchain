@@ -3,7 +3,7 @@
 `export-verbose` writes one JSON Lines record per function, data type,
 string and global of a program. It also lists which functions read and
 write [each field of a global struct](#fields-of-global-structs). The program is a local binary, or one
-saved on a Ghidra Server. Each function record holds what
+that is saved in a Ghidra project on your disk or on a Ghidra Server. Each function record holds what
 Ghidra knows about it: decompiled C, disassembly, callers, callees,
 strings, constants, types and comments. Use it to keep a full copy of
 a program's analysis that other tools can read later without Ghidra.
@@ -63,7 +63,7 @@ complete export, with or without `-t`.
 |---|---|
 | `ok` | The export is complete, and [its check](#the-check-at-the-end-of-an-export) found nothing that is missing |
 | `partial` | The export is complete, but the program is not all in it. `gaps` says what is missing or can't be trusted, the worst first |
-| `error` | There is no complete export. `error.code` has one of the [codes](#errors) below |
+| `error` | The command did not do what it was asked. `error.code` has one of the [codes](#errors) below. A complete export has a `manifest.json`, also if a later try to fill its gaps was stopped |
 
 `data.state` is `complete` for the first two, with the manifest SHA-256 and the counts.
 
@@ -80,10 +80,13 @@ program. They go to `/tmp`. If less than 32 times the size of the program is
 free there, and the disk of `--output` has more room, they go to a folder
 `spt-scratch-…` beside `--output` instead. It is deleted at the end, or by the next
 run of the same export after a kill. `--scratch-dir` names another folder.
+Several exports can share that one, so after a kill, delete the `spt-verbose-…` folder in it yourself.
 
 | Option | Default | Meaning |
 |---|---|---|
-| `--repository`, `--path`, `--revision` | none | Export this saved program instead of a file. |
+| `--local-project` | none | Instead of a file, export a program of [the Ghidra project in this folder](#export-a-program-that-you-or-an-agent-marked-up). |
+| `--repository`, `--revision` | none | Instead of a file, export this program of [a Ghidra Server](#export-a-saved-program-from-a-ghidra-server). |
+| `--path` | none | The path of the program on the server or in the project. A project with one program needs none. |
 | `--kinds` | `all` | Comma list of `functions`, `data-types`, `strings`, `globals`, `memory`, or `all`. |
 | `--function-timeout` | 2m | Time limit for one item, 1s to 1d. |
 | `--timeout` | 0 | [Time limit](#time-limits) for the export step of one run, 1m to 365d, or 0 for no limit. Import and analysis are not counted. |
@@ -102,6 +105,41 @@ run of the same export after a kill. `--scratch-dir` names another folder.
 
 There is no limit on the number of functions or records. Records go to
 part files of about `--part-mib` each, so no single file holds the export.
+
+## Export a program that you or an agent marked up
+
+Names, types and comments that were set in Ghidra are in the project, not in
+the binary. Save the program, close the project, and name its folder in place of the file:
+
+```bash
+out=$(mktemp -d)
+"${local_run[@]}" -t -v "$PWD/project:/project:ro,Z" -v "$out:/artifacts:rw,Z" \
+  "$image" export-verbose --local-project /project --path /temperature --output /artifacts/temperature
+```
+
+The folder must hold one project: the file `NAME.gpr` and the folder `NAME.rep`.
+[Another guide](ghidra-local.md#make-the-project) says how to make one. Without
+`--path`, the export takes the only program, or stops and lists what the project has.
+
+- **Your project is only read.** Ghidra opens a copy, which is deleted once the
+  program is out of it. The scratch folder needs room for twice the project.
+- The export has what was saved last, also in a program that is checked out.
+  Changes that nobody saved are not in it. Nothing is analyzed again.
+- `name_source` of a function says who set its name, by Ghidra's own mark:
+  `USER_DEFINED`, `AI`, `ANALYSIS`, `IMPORTED` or `DEFAULT`. `signature_source` says the same
+  of its signature. A script or an agent chooses the mark by itself, so
+  `USER_DEFINED` does not prove that it was a person. Ghidra has no mark for a comment.
+- Go on with your work in Ghidra while the export runs. `--resume` uses the copy
+  of the program from the start of the export, not what you saved since.
+- `project` in the manifest has the `name`, the `program_path` and the `sha256` of
+  the project, [the same hash](ghidra-local.md#open-a-program) as in a session with an agent.
+- [Program search](program-search.md) keeps one export for each binary, the newest. So the export of a
+  marked-up program replaces the one of the plain file, and two copies in one project replace each other.
+- A project that is connected to a Ghidra Server is refused, also with changes
+  that are not checked in yet. Check them in, and export that revision.
+
+To see what a later export changes, and who had set the old values, keep the exports in
+[one SQLite file](ghidra-sqlite.md#see-what-changed).
 
 ## Export a saved program from a Ghidra Server
 
@@ -170,7 +208,7 @@ external functions last. Every record has `format`, `kind`, `id`,
 `name` and `status`. The [record schema](../../schemas/ghidra-verbose-record.schema.json)
 lists every field. A complete function record has:
 
-- name, qualified name, namespace, entry address and body ranges
+- name, who set it, qualified name, namespace, entry address and body ranges
 - signature, signature source, calling convention, return type,
   parameters and locals with types and storage, stack frame sizes
 - thunk, external, inline, no-return and varargs flags, thunk target,
@@ -896,13 +934,17 @@ refuses a checkpoint from another version.
 | Code | Meaning |
 |---|---|
 | `CONFIG_INVALID`, `PASSWORD_EXPOSED`, `LOGIN_REFUSED`, `CERTIFICATE_NOT_TRUSTED`, `SERVER_NOT_FOUND`, `SERVER_VERSION_UNSUPPORTED`, `CONNECTION_FAILED` | The server cannot be reached with these settings. See the [server guide](ghidra-server.md#interpret-failures-and-coverage), then resume. |
-| `REPOSITORY_NOT_FOUND`, `PATH_NOT_FOUND`, `NOT_A_PROGRAM`, `REVISION_NOT_FOUND` | The server has no such program for this account. `browse` shows the exact names. |
+| `REPOSITORY_NOT_FOUND`, `PATH_NOT_FOUND`, `NOT_A_PROGRAM`, `REVISION_NOT_FOUND` | The server has no such program for this account. `browse` shows the exact names. For a local project, the message lists its programs. |
+| `PROJECT_OPEN`, `PROJECT_CHANGED` | The project is open in Ghidra. Save the program and close the project. |
+| `PROJECT_NOT_FOUND`, `PROJECT_UNREADABLE`, `PROJECT_INVALID`, `PROJECT_HAS_LINKS` | The folder of `--local-project` can't be used as it is. The message says why. |
+| `PROJECT_ON_SERVER` | The project is connected to a Ghidra Server. Export a saved revision from there. |
+| `NO_ROOM_FOR_COPY`, `COPY_FAILED` | The scratch folder has no room for the copy of the project. Name another one with `--scratch-dir`. |
 | `TARGET_EXISTS` | `--output` exists: use `--resume` or a new name. Or `--backend-log` exists: use a new name. |
 | `ALREADY_COMPLETE` | The export has a manifest, so there is nothing to resume. Or it has no gaps to fill. |
 | `CHECKPOINT_MISMATCH` | Another program, Ghidra, format version or option. The message names it. Resume with the same one, or start a new export. |
 | `INVALID_CHECKPOINT` | Missing or changed checkpoint, part or saved analysis. Start a new export. |
 | `TIME_LIMIT` | The message says which [limit](#time-limits) it was, and whether to resume or to start again. |
-| `STOPPED` | The run got a stop signal. Resume. |
+| `STOPPED` | The run got a stop signal. Resume, or run the command that the message names: an export that is complete goes on with `--fill-gaps`. |
 | `EXPORT_FAILED` | Ghidra ended without finishing. If it ran out of memory, the message says so. Otherwise check `logs/analyzeHeadless.log`. Then resume. |
 | `INVALID_EXPORT` | A part failed the final check, or a line that is no record of any item. This is a reader fault: a resume repeats the same check. Keep the directory and report it. |
 | `EXPORT_BUSY` | Another run is using the directory. Its `retry` is `same`. |
