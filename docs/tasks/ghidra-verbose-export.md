@@ -773,8 +773,8 @@ the grades can add up to less than all of it. Code that seems never to run doesn
 count, and `cannot_know` says how much that is. Nor does a section for constants, such as
 `.rodata`, that the linker put among the code of an x86 ELF file, unless a function, a
 direct call or jump, or the program's own table of functions leads into it. Code there that is
-reached only through a pointer is therefore not counted as missing: `cannot_know` gives the
-bytes. Look at them in a packed or hand-made program. The grades:
+reached only through a pointer is therefore not counted as missing: the headline
+and `cannot_know` say how many bytes that can be. Look at them in a packed or hand-made program. The grades:
 
 | Grade | Meaning |
 |---|---|

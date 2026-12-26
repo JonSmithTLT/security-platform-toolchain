@@ -1281,7 +1281,10 @@ def headline(report: dict) -> str:
         "doubts": "Nothing is plainly missing, but some of it can't be trusted in full.",
         "nothing_found": "No gap found in what this check can see.",
     }[report["verdict"]]
-    return f"{start} {usable}".strip()
+    # Whoever reads only this line must see what the share leaves out.
+    aside = code["loose"]["in_constants"] if code and code["loose"] else 0
+    left_out = f"Not counted: {aside:,} bytes in sections for constants, such as .rodata. If they hold code, Ghidra missed it." if aside else ""
+    return " ".join(filter(None, (start, usable, left_out)))
 
 
 def check(folder: Path, program: Path | None = None) -> dict:
