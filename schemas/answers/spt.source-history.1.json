@@ -204,7 +204,6 @@
               "type": "object",
               "required": [
                 "commit",
-                "same_lines",
                 "tags"
               ],
               "properties": {
@@ -223,7 +222,7 @@
                 },
                 "same_lines": {
                   "type": "boolean",
-                  "description": "Whether it takes out and puts in exactly the same lines. false also if a file is binary"
+                  "description": "Whether it takes out and puts in exactly the same lines. false also if a file is binary. Not there if it was too much to compare"
                 }
               }
             },

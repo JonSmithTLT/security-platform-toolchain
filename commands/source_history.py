@@ -117,6 +117,11 @@ def _references(git, deadline):
     return good, whole and len(good) == len(found)
 
 
+def _decoded(text):
+    """Text of a commit as Git gives it to a copy: a byte that is not UTF-8 is taken as Latin-1."""
+    return re.sub("[\udc80-\udcff]", lambda found: chr(ord(found[0]) - 0xDC00), text.decode("utf-8", "surrogateescape"))
+
+
 class _Enough(Exception):
     """Git has said all that is needed."""
 
@@ -127,6 +132,7 @@ class _History:
     def __init__(self, store, directory, env, deadline):
         self.store, self.directory, self.env, self.deadline = store, directory, env, deadline
         self.has_references, self.missing, self.versions = False, False, {}
+        self.for_moves = SECONDS_FOR_MOVES      # For all commits of one answer.
         # The commit graph of the project is a copy of who the parents are. Nobody checks it against the commits.
         with (directory / "config").open("a") as settings:
             settings.write("[core]\ncommitGraph = false\n")
@@ -138,7 +144,7 @@ class _History:
                                               limits=source_git._limits())
             if status:
                 errors.seek(0)
-                check(status > 0 and not re.search(b"[Oo]ut of memory|Cannot allocate memory", errors.read(65536)), "SEARCH_LIMIT")
+                check(b"fatal: Out of memory" not in errors.read(65536), "SEARCH_LIMIT")
         check(status == 0, failure)
         return data
 
@@ -175,9 +181,12 @@ class _History:
         base = about["parents"][0] if about["parents"] else source_git.EMPTY_TREE[len(about["commit"])]
         # Of the whole commit, because a file that moved has its other name in another place.
         ask, moves, more = ["diff", "--no-ext-diff", "--no-textconv", "-M"], "-l0", {}
+        began = time.monotonic()
         try:
+            check(self.for_moves > 0 or not about["parents"], "SEARCH_TIMEOUT")
             # Without a limit Git compares every new file with every old one. With one it takes a moved file for a new one, and says nothing.
-            listing = self.run(*ask, moves, "--numstat", "-z", base, about["commit"], deadline=min(self.deadline, time.monotonic() + SECONDS_FOR_MOVES))
+            listing = self.run(*ask, moves, "--numstat", "-z", base, about["commit"], 
+                               deadline=min(self.deadline, began + self.for_moves) if about["parents"] else None)
         except SourceError as exc:
             if str(exc) == "SOURCE_READ_FAILED":
                 raise
@@ -189,6 +198,8 @@ class _History:
                 if str(again) != "SEARCH_LIMIT":
                     raise
                 return {"files": [], "hunks": [], "too_large": True}
+        # Twice, because the lines are asked for next, and then Git compares again.
+        self.for_moves -= 2 * (time.monotonic() - began)
         listing = listing.split("\0")
         files, rows = [], iter(listing[:-1])
         for row in rows:
@@ -346,10 +357,15 @@ class _History:
         return found[:count], whole
 
     def lines(self, commit, parents):
-        """What a commit takes out and puts in, without the places. None if that is not only lines."""
+        """What a commit takes out and puts in, without the places. None if that is not only lines, and "" if it is too much to compare."""
         if len(parents) != 1:
             return None
-        rows = self.read("diff", "--no-ext-diff", "--no-textconv", "--no-renames", "-U0", parents[0], commit)
+        try:
+            rows = self.read("diff", "--no-ext-diff", "--no-textconv", "--no-renames", "-U0", parents[0], commit)
+        except SourceError as exc:
+            if str(exc) != "SEARCH_LIMIT":
+                raise
+            return ""
         same = hashlib.sha256()
         for row in rows:
             if row.startswith(b"Binary files "):
@@ -362,18 +378,26 @@ class _History:
         """Commits with the same author, author's date and title, such as the same fix for an older release."""
         self.references()
         what = "%an%x00%aI%x00%s"
-        # As bytes, because an old project can have titles that are not UTF-8.
+        # As bytes, because an old project can have titles that are not UTF-8. A copy that Git made has them in UTF-8, so only a part in ASCII
+        # is sure to be in both.
         mine, first = self.read("log", "-1", "--no-show-signature", f"--format={what}%x00%B", about["commit"]).read().rsplit(b"\0", 1)
         # The search compares line by line, and a title can go over several.
-        first = first.lstrip().split(b"\n", 1)[0].strip()[:200]
+        first = first.lstrip().split(b"\n", 1)[0].strip()
+        same = max(re.findall(rb"[\x20-\x7e]+", first), key=len, default=b"")
+        # Without such a part, the title as it is, in UTF-8 and in Latin-1.
+        parts = [same[:200]] if same else sorted({first, _decoded(first).encode(), _decoded(first).encode("latin-1", "ignore")} - {b""})
+        mine = _decoded(mine)
         if not first:
             return {}
-        rows = self.read("rev-list", "--all", about["commit"], "--no-merges", "--fixed-strings", b"--grep=" + first, f"--format=%P%x00%H%x00{what}").read().split(b"\n")
-        found = [row.decode("ascii", "replace").split("\0", 2)[:2] for row in rows if row.count(b"\0") >= 2 and row.split(b"\0", 2)[2] == mine]
+        rows = self.read("rev-list", "--all", about["commit"], "--no-merges", "--fixed-strings", *(b"--grep=" + part for part in parts),
+                         f"--format=%P%x00%H%x00{what}").read().split(b"\n")
+        found = [row.decode("ascii", "replace").split("\0", 2)[:2] for row in rows if row.count(b"\0") >= 2 and _decoded(row.split(b"\0", 2)[2]) == mine]
         found = [(parents.split(), commit) for parents, commit in found if commit != about["commit"]]
         same = self.lines(about["commit"], about["parents"]) if found else None
-        copies = [{"commit": commit, "same_lines": same is not None and self.lines(commit, parents) == same}
-                  for parents, commit in found[:MAX_COPIES]]
+        copies = []
+        for parents, commit in found[:MAX_COPIES]:
+            other = self.lines(commit, parents) if same else same
+            copies.append({"commit": commit, **({} if "" in (same, other) else {"same_lines": same is not None and other == same})})
         return {**({"copies": copies} if copies else {}), **({"copies_total": len(found)} if len(found) > MAX_COPIES else {})}
 
 
@@ -457,9 +481,15 @@ def _read(history, commit, result, at, change, text, path, line, limit, skip):
                 row.startswith("160000 ") for row in history.run("ls-tree", "-r", "-z", commit, *(["--", path] if path else [])).split("\0")):
             gaps.append({"why": "submodules"})
     result["changes"] = []
-    for one in commits:
-        about = history.about(one)
-        about.update(history.hunks(about, name, number, text, MAX_CODE // len(commits)))
+    for place, one in enumerate(commits):
+        try:
+            about = history.about(one)
+            about.update(history.hunks(about, name, number, text, MAX_CODE // len(commits)))
+        except SourceError as exc:
+            if not place or str(exc) != "SEARCH_TIMEOUT":
+                raise
+            result["skip"] = skip + place       # The next call starts with this one.
+            break
         if at is not None:
             if earlier := _earlier(about, name, number):
                 about["earlier"] = earlier

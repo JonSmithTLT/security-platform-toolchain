@@ -432,6 +432,18 @@ def test_a_copy_with_a_title_that_is_not_utf8(project):
     assert ask(project, change=fix)["data"]["changes"][0]["copies"] == [{"commit": copy, "same_lines": True, "tags": ["old-release"]}]
 
 
+@pytest.mark.parametrize("title", ["Größe prüfen", "üß"])
+def test_a_copy_whose_title_git_changed_to_utf8(project, title):
+    fix = raw_commit(project, title.encode("latin-1") + b"\n", project.git("rev-parse", f"{project.fix}^{{tree}}"), project.start)
+    project.git("checkout", "-q", "-b", "older", project.start)
+    project.git("cherry-pick", fix)
+    copy = project.git("rev-parse", "HEAD")
+    assert project.git("log", "-1", "--format=%s") == title
+    for one, other in ((fix, copy), (copy, fix)):
+        project.git("tag", "-f", "here", other)
+        assert ask(project, change=one)["data"]["changes"][0]["copies"] == [{"commit": other, "same_lines": True, "tags": ["here"]}]
+
+
 def test_very_many_files_that_moved_and_changed(project, monkeypatch):
     (project.folder / "old").mkdir()
     (project.folder / "new").mkdir()
@@ -446,7 +458,11 @@ def test_very_many_files_that_moved_and_changed(project, monkeypatch):
     change, = reply["data"]["changes"]
     assert change["files"] == [{"old_path": "old/7.c", "path": "new/q7x.c", "added": 1, "removed": 1}] and gaps(reply) == []
     assert change["earlier"] == {"commit": before, "at": "old/7.c:5"}
+    whole, = ask(project, change=end)["data"]["changes"]
+    assert whole["hunks"][0]["removed"] == ["int v3;"] and whole["files"][0]["removed"] == 1
     monkeypatch.setattr(source_history, "SECONDS_FOR_MOVES", 0)
+    # Nothing can have moved in the first commit.
+    assert "MOVES_NOT_KNOWN" not in gaps(ask(project, commit=end, change=project.start))
     reply = ask(project, commit=end, at="new/q7x.c:5")
     assert reply["data"]["changes"][0]["files"] == [{"path": "new/q7x.c", "added": 31, "removed": 0}] and "MOVES_NOT_KNOWN" in gaps(reply)
 
@@ -491,6 +507,8 @@ def test_the_time_before_a_folder_was_a_submodule(project, tmp_path):
     head = project.commit("Use it")
     assert [file["path"] for file in ask(project, commit=head, change=before, path="sub")["data"]["changes"][0]["files"]] == ["sub/x.c"]
     reply = ask(project, commit=head, text="needle", path="sub")
+    assert [change["commit"] for change in reply["data"]["changes"]] == [gone, before] and gaps(reply) == ["SUBMODULES_NOT_READ"]
+    reply = ask(project, commit=head, text="needle", path="sub/x.c")
     assert [change["commit"] for change in reply["data"]["changes"]] == [gone, before] and gaps(reply) == ["SUBMODULES_NOT_READ"]
     assert ask(project, commit=head, change=head, path="sub/y.c")["error"]["code"] == "IN_SUBMODULE"
 
@@ -548,3 +566,48 @@ def test_a_history_too_long_for_one_walk_still_gives_the_tags(project, monkeypat
     monkeypatch.setattr(source_history._History, "read", small)
     reply = ask(project, at="parse.c:3")
     assert reply["data"]["changes"][0]["tags"] == ["v2", "v3"] and reply["data"]["changes"][0]["copies"][0]["tags"] == ["v1.2"] and gaps(reply) == []
+
+
+def test_a_commit_that_needs_too_much_memory_is_still_named_with_its_tags(project, monkeypatch):
+    tree = {}
+    for name, text in (("before", "int x;\n"), ("after", "\n" * 3_000_000)):
+        tree[name] = project.git("rev-parse", f"{project.commit(name, big_c=text)}^{{tree}}")
+    old = raw_commit(project, b"Old\n", tree["before"], project.start)
+    big, copy = (raw_commit(project, b"Big\n", tree["after"], parent) for parent in (old, raw_commit(project, b"Older\n", tree["before"], old)))
+    project.git("tag", "big", big)
+    project.git("tag", "copy", copy)
+    monkeypatch.setattr(source_git, "MAX_MEMORY", 60 << 20)
+    reply = ask(project, change=big)
+    change, = reply["data"]["changes"]
+    assert (change["title"], change["tags"], change["copies"]) == ("Big", ["big"], [{"commit": copy, "tags": ["copy"]}]) and gaps(reply) == ["CHANGE_NOT_SHOWN"]
+
+
+def test_commits_that_were_not_shown_in_time_come_next(project, monkeypatch):
+    end = project.commit("Take it out", parse_c="int nothing;\n")
+    whole = [change["commit"] for change in ask(project, commit=end, text="table[n]")["data"]["changes"]]
+    hunks, seen = source_history._History.hunks, []
+
+    def late(self, *args):
+        seen.append(1)
+        if len(seen) == 2:
+            raise source_git.SourceError("SEARCH_TIMEOUT")
+        return hunks(self, *args)
+    monkeypatch.setattr(source_history._History, "hunks", late)
+    first = ask(project, commit=end, text="table[n]")
+    assert [change["commit"] for change in first["data"]["changes"]] == whole[:1] and first["next"] == {"text": "table[n]", "skip": 1}
+    assert [change["commit"] for change in ask(project, commit=end, **first["next"])["data"]["changes"]] == whole[1:]
+
+
+def test_the_time_for_moves_is_for_all_commits_together(project, monkeypatch):
+    commits = [project.commit(str(number), **{f"n{number}_c": "int needle;\n"}) for number in range(3)]
+    run, tried = source_history._History.run, []
+
+    def slow(self, *args, **more):
+        if "-l0" in args and "--numstat" in args:
+            tried.append(1)
+            time.sleep(0.3)
+        return run(self, *args, **more)
+    monkeypatch.setattr(source_history._History, "run", slow)
+    monkeypatch.setattr(source_history, "SECONDS_FOR_MOVES", 0.5)
+    reply = ask(project, commit=commits[-1], text="needle")
+    assert len(reply["data"]["changes"]) == 3 and len(tried) == 1 and gaps(reply) == ["MOVES_NOT_KNOWN"]
