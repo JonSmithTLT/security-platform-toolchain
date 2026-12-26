@@ -116,6 +116,12 @@ def build_record(
             "severity": finding.get("severity", "medium"),
             "access": (finding.get("raw") or {}).get("access"),
             "null_deref": bool((finding.get("raw") or {}).get("null_deref")),
+            # The crash_report kind before _kind() folds the memory-safety family into one label, so the
+            # score can tell a use-after-free from an out-of-bounds; and the faulting address and pc, which
+            # separate a null dereference, a wild access, a shadow-region fault and a jump to a wild address.
+            "detail_kind": (finding.get("kind") or (finding.get("raw") or {}).get("kind") or "").strip().lower(),
+            "fault_address": (finding.get("raw") or {}).get("fault_address"),
+            "pc": (finding.get("raw") or {}).get("pc"),
             "source": snippet,
         },
         "scores": {},  # filled by score()
@@ -179,15 +185,20 @@ def versions_from_answer(answer: dict[str, Any], *, bug_id: str | None = None,
     read as a false "already fixed". Returns None when nothing matches."""
     data = (answer or {}).get("data") or {}
     bugs = data.get("bugs") or []
-    def hit(b: dict[str, Any]) -> bool:
-        return (bug_id is not None and b.get("id") == bug_id) or \
-               (function is not None and function in (b.get("functions") or []))
-    bug = next((b for b in bugs if hit(b)), None)
+    # An id match is exact; prefer it. Otherwise match on the crashing function, which can fit more than one
+    # bug in the run (two bugs in the same function): keep the first but record how many it fit, so the
+    # uncertainty travels as a gap. Only guess the lone bug when there was nothing to match on at all.
+    fits = 0
+    bug = next((b for b in bugs if bug_id is not None and b.get("id") == bug_id), None)
+    if bug is None and function is not None:
+        by_function = [b for b in bugs if function in (b.get("functions") or [])]
+        if by_function:
+            bug, fits = by_function[0], len(by_function)
     if bug is None and bug_id is None and function is None and len(bugs) == 1:
         bug = bugs[0]
     if bug is None:
         return None
-    return {
+    block = {
         "verdict": bug.get("verdict", "unknown"),
         "newest": bug.get("newest", "unknown"),
         "commit": bug.get("commit"),
@@ -196,6 +207,9 @@ def versions_from_answer(answer: dict[str, Any], *, bug_id: str | None = None,
         "not_known": bug.get("not_known", []),
         "source": None,   # find-fix's answer has no repository field; the record keeps this slot for later
     }
+    if fits > 1:
+        block["fix_match_fits"] = fits
+    return block
 
 
 def _kind(finding: dict[str, Any], cwe: list[str]) -> str:
@@ -358,20 +372,63 @@ def score(record: dict[str, Any]) -> dict[str, Any]:
 # assumed clean: it falls through to a guessed score so the uncertainty travels as a gap.
 CLEAN_CRASH_KINDS = {"arithmetic", "abort", "assertion-failure"}
 
+# The zero page: a fault below this is a null-pointer dereference (a field of a null struct), not a wild
+# address a program could be steered to. AddressSanitizer's shadow region on x86-64; a fault inside it is
+# the sanitizer's own shadow lookup for a wild pointer, so the read/write it prints is not reliable.
+_NEAR_NULL = 0x10000
+_SHADOW_LOW = 0x7FFF8000
+_SHADOW_HIGH = 0x10007FFF8000
+
+
+def _bad_memory_safety(what: dict[str, Any]) -> dict[str, Any]:
+    """How bad a memory-safety fault is. A wild write past a buffer is worst; a wild read is below it; a
+    null-pointer dereference is a reliable crash, not corruption. Four signals the sanitizer's read/write
+    label misses, each kept honest with a gap (basis "guess") where the log cannot settle it:
+      - a use-after-free is dangerous even on a read (freed memory can be reallocated under attacker control);
+      - the program jumped to a wild address (pc == the faulting address): a likely control-flow hijack;
+      - a fault inside the sanitizer's shadow region, where the read/write label is not reliable;
+      - a faulting address of exactly zero, which a true null and a crafted non-canonical address share \u2014
+        only the signal code (si_code), which SPT does not record, tells them apart.
+    A small fixed offset from zero is trusted as a real null dereference; a write there is still above a read."""
+    access = (what.get("access") or "").lower()
+    addr = what.get("fault_address")
+    pc = what.get("pc")
+    if what.get("detail_kind") == "use-after-free":
+        return _scale(3, "a use-after-free; freed memory can be reallocated under attacker control, so even a "
+                      "read can be turned into worse", "guess")
+    if addr is not None and pc is not None and addr == pc and addr >= _NEAR_NULL:
+        return _scale(3, "the program jumped to a wild address (a corrupted code pointer): a likely control-flow "
+                      "hijack; the sanitizer reports it as a read", "guess")
+    if addr is not None and _SHADOW_LOW <= addr < _SHADOW_HIGH:
+        return _scale(3, "the fault is in the sanitizer's shadow region, so the read/write it names is not "
+                      "reliable; the worst is assumed", "guess")
+    if what.get("null_deref") or (addr is not None and addr < _NEAR_NULL):
+        if addr is None or addr == 0:
+            worst = 3 if access == "write" else 2
+            return _scale(worst, "the faulting address is exactly zero: a null-pointer dereference, or a crafted "
+                          "address the sanitizer reported as the zero page \u2014 only the signal code (si_code), "
+                          "which was not recorded, tells them apart", "guess")
+        if access == "write":
+            return _scale(2, "a write through a null pointer at a small fixed offset: a reliable crash, worse than "
+                          "a read, but not a freely chosen address", "computed")
+        return _scale(1, "a null-pointer dereference at a small fixed offset: a reliable crash (denial of service), "
+                      "not memory corruption", "computed")
+    if access == "write":
+        return _scale(3, "a wild write past a buffer can corrupt memory and may be turned into worse", "computed")
+    if access == "read":
+        return _scale(2, "a wild read past a buffer can crash or leak memory, but it is not a write (first error "
+                      "only; a later write on the same input would need a recovering replay)", "computed")
+    return _scale(3, "a memory-safety fault; the sanitizer did not say read or write, so the worst is assumed", "guess")
+
 
 def _bad(record: dict[str, Any]) -> dict[str, Any]:
     what = record["what"]
     kind = what["kind"]
+    if kind == "stack-exhaustion":
+        return _scale(1, "the stack is exhausted (runaway recursion); the guard page stops it \u2014 a reliable crash "
+                      "(denial of service), not memory corruption", "computed")
     if kind == "memory-safety":
-        access = (what.get("access") or "").lower()
-        # A null dereference is a reliable crash, below a wild access; a wild write is worse than a wild read.
-        if what.get("null_deref"):
-            return _scale(1, "a null-pointer dereference: a reliable crash (denial of service), not memory corruption", "computed")
-        if access == "write":
-            return _scale(3, "a wild write past a buffer can corrupt memory and may be turned into worse", "computed")
-        if access == "read":
-            return _scale(2, "a wild read past a buffer can crash or leak memory, but it is not a write", "computed")
-        return _scale(3, "a memory-safety fault; the sanitizer did not say read or write, so the worst is assumed", "guess")
+        return _bad_memory_safety(what)
     if kind in CLEAN_CRASH_KINDS:
         return _scale(1, "a clean crash (denial of service): the program aborts, memory is not corrupted", "computed")
     if kind == "huge-allocation":
@@ -479,10 +536,24 @@ def _consequence(record: dict[str, Any]) -> str:
             return (f"{frm} makes the program ask for a large buffer, but it is only reserved, not touched, so the "
                     "program returns a clean error.")
         return f"{frm} makes the program request a very large buffer; whether it really takes that memory was not measured."
+    if kind == "stack-exhaustion":
+        return f"{frm} makes the program recurse until the stack is exhausted and it crashes (a denial of service); memory is not corrupted."
     if kind == "memory-safety":
-        if what.get("null_deref"):
-            return f"{frm} makes the program follow a null pointer and crash (a denial of service), but it does not corrupt memory."
         access = (what.get("access") or "").lower()
+        addr = what.get("fault_address")
+        pc = what.get("pc")
+        if what.get("detail_kind") == "use-after-free":
+            return f"{frm} makes the program use memory after it was freed, which can be turned into worse once that memory is reallocated."
+        if addr is not None and pc is not None and addr == pc and addr >= _NEAR_NULL:
+            return f"{frm} makes the program jump to a wild address (a corrupted code pointer), which may let an attacker steer execution."
+        if addr is not None and _SHADOW_LOW <= addr < _SHADOW_HIGH:
+            return f"{frm} makes the program fault on a wild pointer; the sanitizer cannot say reliably whether it was a read or a write, so the worst is assumed."
+        if what.get("null_deref") or (addr is not None and addr < _NEAR_NULL):
+            if addr is None or addr == 0:
+                return f"{frm} makes the program fault at address zero: a null-pointer dereference, or a crafted address the sanitizer reported as the zero page \u2014 the two cannot be told apart from this log alone."
+            if access == "write":
+                return f"{frm} makes the program write through a null pointer and crash (a denial of service); the address is near zero, not freely chosen."
+            return f"{frm} makes the program follow a null pointer and crash (a denial of service), but it does not corrupt memory."
         if access == "write":
             return (f"{frm} makes the program write outside a buffer, which can corrupt memory and may be turned into worse.")
         if access == "read":
@@ -521,6 +592,9 @@ def _gaps(record: dict[str, Any]) -> list[dict[str, Any]]:
         gaps.append({"code": "FIXED_NEWEST_UNCHECKED", "message": "fixed on an old line, but whether the newest version is clear was not determined"})
     if versions.get("verdict") == "gone":
         gaps.append({"code": "GONE_WITHOUT_COMMIT", "message": "no longer reproduces in the versions tested, but no fixing commit was found; the real fix is unknown"})
+    if (versions.get("fix_match_fits") or 0) > 1:
+        gaps.append({"code": "FIX_MATCH_AMBIGUOUS",
+                     "message": f"the fix was matched to the crashing function, which fits {versions['fix_match_fits']} bugs in this find-fix run; this version block may belong to another of them"})
     for item in versions.get("not_known", []):
         rel = item.get("release", "a release") if isinstance(item, dict) else str(item)
         gaps.append({"code": "VERSION_NOT_KNOWN", "message": f"version not checked: {rel} (a missing release is not 'not affected')"})
