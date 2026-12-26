@@ -301,6 +301,27 @@ jq -e '.runs[-1].gaps == {items: 1, filled: 1, timed_out: 0, out_of_memory: 0, l
 [[ ! -e $work/verbose/slow/project && ! -e $work/verbose/slow/gaps ]]
 diff -r "$work/verbose/functions/records" "$work/verbose/slow/records"
 
+echo "Checking that check-export names the functions that Ghidra misread without an error, and no other"
+gcc -O2 -w -o "$work/input/misread" "$root/tests/containers/misread.c"
+if ! "${verbose_run[@]}" "$image" export-verbose /sample/misread --output /artifacts/misread > "$work/verbose-misread.json" 2> /dev/null; then
+    verbose_failed verbose-misread misread
+fi
+jq -e '.result.errors == 0 and .result.timeouts == 0 and .result.decompile_errors == 0' "$work/verbose-misread.json"
+"${verbose_run[@]}" "$image" check-export /artifacts/misread --program /sample/misread > "$work/check-misread.json" 2> "$work/check-misread.txt"
+jq -e '.status == "ok" and .result.verdict == "gaps" and .result.damage.count == 0
+    and ([.result.code.largest_with_problems[].name] | sort) == ["bad_at_end", "bad_at_start", "cut_by_name", "lost_jump", "patched_off"]' \
+    "$work/check-misread.json"
+grep -q 'HAS GAPS' "$work/check-misread.txt"
+
+echo "Checking that check-export tells what runs after an exception from a function that was cut"
+g++ -O1 -o "$work/input/caught" "$root/tests/containers/caught.cc"
+if ! "${verbose_run[@]}" "$image" export-verbose /sample/caught --output /artifacts/caught > "$work/verbose-caught.json" 2> /dev/null; then
+    verbose_failed verbose-caught caught
+fi
+"${verbose_run[@]}" "$image" check-export /artifacts/caught > "$work/check-caught.json" 2> /dev/null
+jq -e '.status == "ok" and .result.code.by_grade.good.functions == .result.code.functions
+    and ([.result.code.found_by_table.after_exceptions.first[].name] | contains(["catches", "check", "cleans"]))' "$work/check-caught.json"
+
 # Stop once during analysis, then kill while main is held after some checkpointed records. The
 # last resume must give the same records as the clean export and must not analyze again.
 verbose_kill() {

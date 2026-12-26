@@ -213,7 +213,7 @@ def test_the_image_has_every_module_the_server_needs():
     recipe = (ROOT / "images/search/Dockerfile").read_text(encoding="utf-8")
     # A syntax line makes BuildKit fetch a frontend image, which an offline builder cannot.
     assert not any(line.replace(" ", "").lower().startswith("#syntax=") for line in recipe.splitlines())
-    copied = set(re.findall(r"commands/(\w+)\.py", recipe))
+    copied = set(re.findall(r"commands/((?:ghidra_reader/)?\w+)\.py", recipe))
     needed, new = set(), {"source_http", "search_http"}
     while new:
         name = new.pop()
@@ -221,7 +221,10 @@ def test_the_image_has_every_module_the_server_needs():
         text = (ROOT / f"commands/{name}.py").read_text(encoding="utf-8")
         for line in re.findall(r"^from commands import (.+)$", text, re.MULTILINE):
             new |= {item.strip() for item in line.split(",")} - needed
-        new |= set(re.findall(r"^from commands\.(\w+) import", text, re.MULTILINE)) - needed
+        new |= set(re.findall(r"^from commands\.(\w+) import", text, re.MULTILINE)) - needed - {"ghidra_reader"}
+        # An import inside a function is for what the image can do without.
+        for line in re.findall(r"^from (?:commands\.ghidra_reader|\.) import (.+)$", text, re.MULTILINE):
+            new |= {f"ghidra_reader/{item.strip()}" for item in line.split(",")} - needed
     assert copied == needed
 
 

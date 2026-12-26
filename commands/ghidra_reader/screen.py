@@ -366,7 +366,7 @@ class GhidraScreen(Live):
             fact("Unusable", f"The C of {many(unusable, 'function')} is blank or leaves out most of the code. The instructions are in the export.")
             worst = [item for item in manifest["untrusted_c"] if item["grade"] == trust.UNUSABLE]
             for item in worst[:5]:
-                why = "; ".join(verbose_export.REASONS.get(reason, reason) for reason in item["reasons"])
+                why = "; ".join(trust.REASONS.get(reason, reason) for reason in item["reasons"])
                 note("warn", f"{verbose_export.shown(item['name'])}: {why}.")
             if len(worst) > 5:
                 note("dim", f"And {len(worst) - 5:,} more.")

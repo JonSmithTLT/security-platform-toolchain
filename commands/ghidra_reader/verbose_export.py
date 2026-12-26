@@ -842,7 +842,7 @@ def summary(result: dict) -> str:
         names = [item for item in manifest["untrusted_c"] if item["grade"] == trust.UNUSABLE]
         lines.append(f"Functions whose C can't be used: {result['unusable_c']:,}. Ghidra gave C for them that is blank or leaves "
                      "out most of the code. Their instructions are in the export.")
-        lines += [f"  {shown(item['name'])}: {'; '.join(REASONS.get(reason, reason) for reason in item['reasons'])}."
+        lines += [f"  {shown(item['name'])}: {'; '.join(trust.REASONS.get(reason, reason) for reason in item['reasons'])}."
                   for item in names[:5]]
         if len(names) > 5:
             lines.append(f"  And {len(names) - 5:,} more.")
@@ -918,11 +918,6 @@ def _helpers(width: int, size: int):
         return None
 
 
-# The reason in `untrusted_c` of a function with C whose reads and writes could not be found.
-NO_USES = "no_memory_uses"
-REASONS = {**trust.REASONS, NO_USES: "its reads and writes of memory could not be found"}
-
-
 def untrusted(record: dict) -> dict | None:
     """What is wrong with the C of a function record, or None if nothing is. Ghidra itself reports no error for it."""
     if record["status"] != "complete" or record["is_external"] or record["decompiled"]["c"] is None:
@@ -933,9 +928,6 @@ def untrusted(record: dict) -> dict | None:
         return {"grade": "unknown", "reasons": [type(failed).__name__], "lost": None}
     grade, reasons, lost = found or (trust.GOOD, (), 0.0)
     missing = {key: record["decompiled"][key] for key in ("limit_seconds", "out_of_memory") if key in record["decompiled"]}
-    if record.get("memory", {}).get("status") in ("error", "no_syntax_tree"):
-        # The C is there, but not what it reads and writes.
-        grade, reasons = trust.PARTIAL if grade == trust.GOOD else grade, (*reasons, NO_USES)
     if grade == trust.GOOD:
         return None
     # Text without a single word is no more use than C with an empty body.

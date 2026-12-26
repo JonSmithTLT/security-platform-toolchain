@@ -41,10 +41,13 @@ CALL = {"texts": [(5, "CALL 0x00002000")], "callees": [("helper", 5, "00002000")
             "  halt_baddata();\n}\n\n"), "unusable", ("blank", "bad_instructions")),
     (record(GOOD.replace("return a;", "/* WARNING: Bad instruction - Truncating control flow here */\n  halt_baddata();")),
      "partial", ("bad_instructions",)),
-    # 30 of 40 instructions behind the first jump are gone, then 10 of 40, then the 4 that GCC leaves in every program.
+    # 30 of 40 instructions behind the first jump are gone, then 10 of 40, then 4, then 3, which is only worth a note.
     (record(REMOVED % 0x100a + GOOD, texts=[(9, "JMP 0x00001001")]), "unusable", ("removed_code",)),
     (record(REMOVED % 0x101e + GOOD, texts=[(29, "JMP 0x00001001"), (9, "JZ 0x0000101e")]), "partial", ("removed_code",)),
-    (record(REMOVED % 0x1024 + GOOD, texts=[(35, "JZ 0x00001001")]), "good", ()),
+    (record(REMOVED % 0x1024 + GOOD, texts=[(35, "JZ 0x00001001")]), "partial", ("removed_code",)),
+    (record(REMOVED % 0x1025 + GOOD, texts=[(36, "JZ 0x00001001")]), "good", ("removed_little",)),
+    # The jump that GCC leaves in two small functions of every program, to something that is not there.
+    (record(REMOVED % 0x1009 + GOOD, instructions=14, texts=[(8, "JZ 0x0000100d"), (12, "JMP RAX")]), "good", ()),
     # What PSLLDQ does in a case that the program can't have. The C has all of it.
     (record(REMOVED % 0x1005 + REMOVED % 0x1014 + GOOD, texts=[(5, "PSLLDQ XMM7,0x4"), (20, "PSLLDQ XMM7,0x8")]), "good", ()),
     (record(REMOVED % 0x1000 + GOOD, texts=[(0, "PSLLDQ XMM7,0x4")]), "good", ()),
@@ -71,7 +74,7 @@ CALL = {"texts": [(5, "CALL 0x00002000")], "callees": [("helper", 5, "00002000")
     (record(REMOVED % 0x100b + GOOD, texts=[(9, "beq v0,zero,0x00001001"), (10, "_li a0,0x1")]), "unusable", ("removed_code",)),
     (record(REMOVED % 0x100a + GOOD, texts=[(9, "bxeq lr")]), "unusable", ("removed_code",)),
     # A removed block ends with its return. The cases of a switch behind it stay.
-    (record(REMOVED % 0x1005 + GOOD, texts=[(4, "JZ 0x00001014"), (9, "RET")]), "good", ()),
+    (record(REMOVED % 0x1005 + GOOD, texts=[(4, "JZ 0x00001014"), (7, "RET")]), "good", ("removed_little",)),
     # A comment or a text of the program is no warning of Ghidra.
     (record("/* WARNING: Bad instruction - Truncating control flow here */" + GOOD,
             listing=["WARNING: Bad instruction - Truncating control flow here"]), "good", ()),

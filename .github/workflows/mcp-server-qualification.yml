@@ -13,6 +13,10 @@ on:
       - .github/workflows/mcp-server-qualification.yml
       - Makefile
       - commands/mcp_http.py
+      - commands/ghidra_reader/eh_frame.py
+      - commands/ghidra_reader/elf_symbols.py
+      - commands/ghidra_reader/export_check.py
+      - commands/ghidra_reader/trust.py
       - commands/program_search.py
       - commands/search_*.py
       - commands/server_state.py

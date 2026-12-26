@@ -678,7 +678,73 @@ delete it yourself. A program finds the arguments of the command in
 `result.fill_gaps`, which is null if there is nothing to fill or another try is of no use.
 The image can be a newer one with the same Ghidra. After it, [index the export](program-search.md) again if you search it.
 
-## Check a finished export
+## See what an export really contains
+
+An export without an error can still lack what matters most: Ghidra can give C
+that is blank, or that ends in the middle of a function, and call it a success.
+`check-export` reads the records again and says what is missing, how much of the
+code that is, and which C can't be trusted. It takes a few seconds, changes
+nothing, and works on old and unfinished exports too:
+
+```bash
+"${local_run[@]}" -t -v "$work/out:/artifacts:ro,Z" \
+  "$image" check-export /artifacts/temperature
+```
+
+The same check runs without the image, from a checkout, with Python 3.11 or later:
+`python3 -m commands.ghidra_reader.check_page FOLDER`. Without a terminal, stdout has the
+report as one line of JSON, and stderr has the page as plain text. The command ends with 0
+whenever it could make a report, also about a damaged export, so a script must read `verdict`.
+
+| `verdict` | Meaning |
+|---|---|
+| `damaged` | Files or counts differ from what the export wrote. Don't use it. |
+| `unfinished` | The export can go on with `--resume`. |
+| `gaps` | Something is missing: functions without usable C, functions that Ghidra did not find or made a part of another one, failed items, or kinds that were not exported. |
+| `doubts` | Nothing is plainly missing, but some of it can't be trusted in full. |
+| `nothing_found` | The check found no gap. It does not say that there is none: `cannot_know` lists what it can't see. |
+
+Each function gets a grade. The shares count bytes of code, so one huge function
+without C shows:
+
+| Grade | Meaning |
+|---|---|
+| `good` | The C seems whole. It can still be wrong, and `reasons` has what Ghidra had a doubt about. |
+| `partial` | The C leaves something out, or can be wrong in a place. `reasons` says what. |
+| `unusable` | The C is blank, or lacks half of the function or more. |
+| `none` | There is no C. |
+| `timed_out`, `error` | There is no record of its content. |
+
+- **What Ghidra did not find** comes from two sources that are not Ghidra: the table of
+  functions that compilers put into a program (`.eh_frame`), and with `--program FILE`
+  the symbol table of the program. A copy of the program with symbols is another file
+  with another SHA-256, so it is refused. A `.o` or `.ko` file has no addresses of its own,
+  so its symbols are not compared.
+- `missing_from` is the address where Ghidra stopped too early. `cut_after_call` means
+  that Ghidra takes the call before it for one that never returns.
+- `listing_cut` means that the C seems to have the whole function, but the instructions, calls and
+  strings of its record stop earlier. `holds_another` means that the function also contains
+  the ones named in `holds`, which have no record.
+- Some code follows a call that never returns, and Ghidra did not read it. If it is short and
+  nothing is known to lead there, it counts as code that never runs, and `cannot_know` says
+  how much of it there is.
+- In C++ and Rust, Ghidra's C mostly leaves out what runs after an exception, such as a
+  `catch`. The program's own table (`.gcc_except_table`) says where that code begins. If
+  all that Ghidra did not read of a function is such code, the function is not `partial`.
+  `after_exceptions` names it with the number of bytes, and whoever asks about it is told.
+  If anything else can lead to the unread code, the function counts as cut.
+- There is no share of the code in the answer if the size of a failed function is unknown.
+- `fields` counts for every field how many records have it `filled`, `empty`,
+  `does_not_apply`, `failed`, `not_exported`, or `null_without_reason`.
+- `next` has what to do, with the arguments of the command to
+  [fill the gaps](#fill-the-gaps-of-an-export) where that is possible.
+
+Tried on exports of SQLite, Bash, libc and libcrypto, and with 18 kinds of damage made on
+purpose in two exports. That shows what the check can find, not that it finds everything:
+a function that Ghidra misreads without a trace, for example, looks good here. Against SQLite's own symbols, the check named all 16 functions that Ghidra
+had made a part of another one, and named none wrongly.
+
+## Check the files of a finished export
 
 `manifest.json` follows the [manifest schema](../../schemas/ghidra-verbose-manifest.schema.json).
 It records the program identity, tool versions with the reader

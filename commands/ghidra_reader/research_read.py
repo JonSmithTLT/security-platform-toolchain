@@ -10,6 +10,7 @@ import re
 from bisect import bisect_right
 from collections import Counter, defaultdict
 
+from . import trust
 from .config import require
 from .research import CURSOR, LATER, PROGRAMS, Tool, page, place, row
 from .research_find import _asked, _block, _detail, _exports, _ground, _left_out, _listed, _look_up, _named, _text
@@ -620,6 +621,9 @@ async def _read_function(call, *, program_id, functions, sections=None, match=No
             lines += [[number, "comments", {key: one[key] for key in ("address", "kind", "text")}]
                       for one in facts["comments"]]
         code = facts.get("decompiled_code", "").strip("\n").split("\n") if facts.get("decompiled_code") else []
+        # Ghidra also gives C for what it did not understand, and says nothing about it.
+        if "c" in sections and not item["is_thunk"] and (doubt := trust.in_text("\n".join(code), facts["size"], facts["comments"])):
+            about["c_warning"] = doubt
         listed = await _instructions(call, program_id, facts) if "disassembly" in sections else None
         unread = unread or listed is None and "disassembly" in sections
         for section, texts in (("c", code if "c" in sections else []),
@@ -992,7 +996,8 @@ TOOLS = {
     "read_function": Tool(
         "Read functions: decompiled C, callers and callees. sections picks other parts. match returns only the "
         "lines with that text and those around them, which is much shorter for a long function. around returns the "
-        "instructions at one address. C is Ghidra's reconstruction: check a surprising line in the disassembly.",
+        "instructions at one address. C is Ghidra's reconstruction: check a surprising line in the disassembly. c_warning "
+        "says that the C is blank, cut or missing: tell the person, and use the disassembly.",
         "function", {
             "program_id": HANDLE,
             "functions": {"type": "array", "items": _text(_ONE), "minItems": 1, "maxItems": 8, "uniqueItems": True},

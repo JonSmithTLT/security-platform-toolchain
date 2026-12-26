@@ -110,6 +110,9 @@ other with `"status": "error"` and a `code` and `message`.
 | `records/data_type-*`, `global-*`, `string-*`, `memory-*` | The same for types, globals, strings and the program's bytes |
 | `logs/` | What Ghidra said |
 
+Before you rely on it, run `check-export /artifacts/MY_PROGRAM`: it says which functions have
+[no C that can be trusted](../tasks/ghidra-verbose-export.md#see-what-an-export-really-contains).
+
 [All fields](../tasks/ghidra-verbose-export.md#what-the-export-contains) are in the guide.
 
 ## When it goes wrong
