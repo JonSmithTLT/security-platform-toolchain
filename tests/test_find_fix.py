@@ -1,6 +1,6 @@
 """Tests of `spt find-fix` with small Git repositories in which the fix is known.
 
-Docker is a stand-in here: a crash is there as long as its line is in the source. .github/ci/qualify-find-fix.sh builds
+Docker is a stand-in here: a crash is there as long as its line is in the source. tests/containers/qualify_find_fix.py builds
 and replays with the real images.
 """
 
@@ -575,17 +575,6 @@ def test_a_file_that_starts_with_empty_lines_and_odd_settings_of_the_user(lab):
     assert bug["verdict"] == "fixed" and (bug["changes"][0]["before"]["line"], bug["changes"][0]["before"]["text"]) == (6, HEADER)
 
 
-def test_a_clean_build_that_fails_after_a_kept_one(lab):
-    lab.case("header", HEADER)
-    lab.commit("Beside it", x_c="int x;\n")
-    lab.change("Fix it", HEADER, "return 0;", "v2")
-    build = lab.folder / "build.sh"
-    # It works only on top of an earlier build, apart from the bad version.
-    build.write_text(build.read_text().replace("set -e\n", 'set -e\n[ "$SPT_VERSION" = v1 ] || [ -e "$SPT_BUILD/before" ] || { touch "$SPT_BUILD/before"; exit 3; }\n', 1))
-    found = lab.run("--keep-build", code=3)
-    assert found["data"]["bugs"][0]["verdict"] in ("stopped", "between", "unknown")
-
-
 def test_two_runs_do_not_share_a_folder(lab):
     lab.case("header", HEADER)
     lab.change("Fix it", HEADER, "return 0;", "v2")
@@ -901,3 +890,35 @@ def test_a_release_in_the_middle_that_was_replayed_ends_the_range(lab):
     lab.commit("Mend again", "v2")
     bug = lab.run("--every-release", code=3)["data"]["bugs"][0]
     assert (bug["verdict"], bug["range"]["until"]) == ("between", middle)
+
+
+def test_more_runs_for_one_bug_can_take_back_what_was_said_about_another(lab):
+    lab.case("a1", HEADER)
+    lab.case("a2", HEADER, second=True)
+    lab.case("body", BODY)
+    docker = lab.folder / "bin/docker"
+    # At v2 the first bug is there again, but only from the second run on.
+    docker.write_text(docker.read_text().replace("    key = None\n", """    if want["line"] == "return table[n];" and (package / "late.c").exists() and not out.name.endswith("-1"):
+        frames = [("read_header", "/build/parser.c:3:5")]
+    key = None
+""", 1))
+    lab.change("Fix the header", HEADER, "return 0;", "v1.5")
+    lab.commit("Beside it", x_c="int x;\n")
+    lab.commit("Fix the body", "v2", late_c="int late;\n", parser_c=(lab.repo / "parser.c").read_text().replace(BODY, "return 0;"))
+    found = lab.run(code=3)
+    header = next(bug for bug in found["data"]["bugs"] if "a1" in bug["inputs"])
+    assert header["newest"] == "same" and {"release": "v2", "replayed": True} in header["affected"]
+    assert "NEWEST_NOT_FIXED" in {gap["code"] for gap in found["gaps"]}
+
+
+def test_a_commit_that_does_not_do_the_same_in_every_run_is_not_named(lab):
+    lab.case("header", HEADER)
+    docker = lab.folder / "bin/docker"
+    docker.write_text(docker.read_text().replace("    key = None\n", """    if want["line"] and (package / "late.c").exists() and not out.name.endswith("-1"):
+        frames = [("read_header", "/build/parser.c:3:5")]
+    key = None
+""", 1))
+    lab.commit("Seems to fix it", "v2", late_c="int late;\n", parser_c=SOURCE.replace(HEADER, "return 0;"))
+    bug = lab.run(code=3)["data"]["bugs"][0]
+    assert (bug["verdict"], bug["commit"], bug["newest"], bug["checks"]) == ("not_found", None, "same", [])
+    assert "do not crash" not in lab.screen and "gone from" not in lab.screen

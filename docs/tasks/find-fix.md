@@ -58,7 +58,8 @@ spt-fuzz-package --target "$SPT_BUILD/parser" --output "$SPT_PACKAGE"
 - **Use the options of the build that crashed**, and `-g`, so that the lines are known.
 - **Let the script stand alone.** A copy of it is run, so it finds no files beside it. A change of the script builds all
   versions again.
-- **Build only what the crash needs.** This runs for 10 to 30 versions.
+- **Build only what the crash needs.** This runs for 10 to 30 versions, each from nothing. A compiler cache in your script
+  can make that faster.
 - A crash that depends on memory which nobody set can stay away by luck. `-ftrivial-auto-var-init=pattern` makes it
   steady. GCC 16 and Clang know it, GCC 8 doesn't.
 - With `--build-image` the script runs in that image, without a network. Without it, it runs on your machine, so it can
@@ -83,7 +84,6 @@ same [crash key](crash-key.md) are one bug. A few inputs of each bug are enough,
 | `--control FILE` | Name an input that your program reads without an error. The default is an empty file. If the program ends with an error for that and for every crash, SPT can't know whether it read them, and says so |
 | `--newest origin/main` | Look up to there, instead of what is checked out |
 | `--only-versions` | See which versions crash, without a search for the commit |
-| `--keep-build` | Build on top of the version before, if your build system handles that. The versions that decide are still built from nothing |
 | `--keep-packages` | Keep the built programs, so that other inputs need no new build |
 | `--retry` | Build again what failed to build in an earlier run |
 | `--target-arg`, `--timeout`, `--max-allocation-mb` | Replay as your campaign ran. They are the options of [`qa-native`](qa-rocky8.md) |
@@ -110,7 +110,7 @@ Your repository is not changed: the builds use a copy in the output folder. Subm
 | This crash gives way to another one | `changed` | With this commit the input fails at another place. Either it fixed the first mistake, with a second behind it, or it brought one that comes first. Read the commit. |
 | The crash ends between | `between` | The versions between these two don't build, or the input runs there until the time limit |
 | Not fixed | `still_there` | It crashes at the newest version, and no fix was seen in the others |
-| No longer crashes | `gone` | With `--only-versions` |
+| The inputs do not crash at | `gone` | With `--only-versions` |
 | No commit can be named | `not_found` | For example, the crash was not seen where the old release line split off |
 | Not known | `unknown` | No other version could be built and run |
 

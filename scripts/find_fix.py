@@ -283,7 +283,7 @@ class Lab:
         self.output, self.work = args.output, args.output / "work"
         self.script = args.output / "build-script"
         self.images = {name: self._image(name) for name in {args.qa_image, args.build_image} - {None}}
-        shared = [self.script.read_bytes(), self.images.get(args.build_image, ""), args.keep_build]
+        shared = [self.script.read_bytes(), self.images.get(args.build_image, "")]
         self.build_key = _digest(shared)
         control = (self.output / "cases" / CONTROL).read_bytes()
         self.key_parts = [self.build_key, self.images[args.qa_image], args.target_arg, args.timeout, args.max_allocation_mb, control, sorted(cases)]
@@ -338,7 +338,7 @@ class Lab:
                               capture_output=True, encoding="utf-8", errors="replace", env=_environment(LC_ALL="C", GIT_CEILING_DIRECTORIES=str(self.work)))
         return done.returncode == 0, (done.stdout + done.stderr).strip()
 
-    def _source(self, commit, change, clean):
+    def _source(self, commit, change):
         """Check the version out into a folder of its own. Return None, or why that is not possible."""
         source = self.work / "source"
         if not (source / ".git").is_dir() or not (source / ".git/HEAD").is_file():
@@ -351,12 +351,12 @@ class Lab:
                 raise Problem("GIT_FAILED", f"The repository cannot be copied: {text[-500:]}")
         self._git(source, "reset", "--quiet", "--hard")
         good, text = self._git(source, "checkout", "--quiet", "--force", "--detach", commit)
-        if good and clean:
+        if good:
             good, text = self._git(source, "clean", "-ffdxq")
         if not good:
             return f"git could not check it out: {text[-300:]}"
         folders = [Path(self.repository.run("rev-parse", "--path-format=absolute", what)) for what in ("--git-dir", "--git-common-dir")]
-        if problem := self._submodules(source, folders, clean):
+        if problem := self._submodules(source, folders):
             return problem
         if change:
             what, other = change
@@ -365,10 +365,10 @@ class Lab:
             if not good:
                 self._git(source, "reset", "--quiet", "--hard")
                 return "CONFLICT"
-            return self._submodules(source, folders, clean)     # The change can be a new version of one.
+            return self._submodules(source, folders)     # The change can be a new version of one.
         return None
 
-    def _submodules(self, source, folders, clean):
+    def _submodules(self, source, folders):
         """Take submodules from what the user's repository has of them, never from the network."""
         good, text = self._git(source, "config", "--file", ".gitmodules", "-z", "--get-regexp", r"^submodule\..*\.path$")
         for row in text.split("\0") if good else []:
@@ -386,25 +386,23 @@ class Lab:
             good, text = self._git(source, "submodule", "--quiet", "update", "--init", "--force", "--", path)
             if not good:
                 return f"your copy of the submodule {path} does not have the commit that this version needs. Run git fetch in it"
-            if clean:
-                self._git(source / path, "clean", "-ffdxq")
-            if problem := self._submodules(source / path, [theirs], clean):
+            self._git(source / path, "clean", "-ffdxq")
+            if problem := self._submodules(source / path, [theirs]):
                 return problem
         return None
 
     # One version
 
-    def _build(self, name, commit, folder, change, clean):
+    def _build(self, name, commit, folder, change):
         """Return the package, or None and the reason."""
         package, log = folder / "package", folder / "build.log"
-        problem = self._source(commit, change, clean)
+        problem = self._source(commit, change)
         if problem:
             return None, problem
         build = self.work / "build"
-        if clean:
-            _remove(build)
+        _remove(build)
         _remove(package)
-        build.mkdir(parents=True, exist_ok=True)
+        build.mkdir(parents=True)
         log.unlink(missing_ok=True)
         # The script must never write into the user's folders, and a container must see the same paths.
         made = self.work / "package"
@@ -463,15 +461,12 @@ class Lab:
             problem = "the program crashes there with the control input too, so nothing is known about the others"
         return found, problem
 
-    def version(self, name, commit, *, change=None, times=1, decides=False, tell=lambda text: None):
+    def version(self, name, commit, *, change=None, times=1, tell=lambda text: None):
         """What each crash does at this version, from an earlier run if there is one.
 
-        `change` is ("cherry-pick" or "revert", commit). `decides` asks for a build that shares nothing with others.
+        `change` is ("cherry-pick" or "revert", commit).
         """
-        clean = decides or not self.args.keep_build
-        label = commit[:12] + (f"-{change[0]}-{change[1][:12]}" if change else "") + ("" if clean else "-kept")
-        if not clean and (self.output / "versions" / commit[:12] / f"result-{self.key}.json").is_file():
-            label, clean = commit[:12], True
+        label = commit[:12] + (f"-{change[0]}-{change[1][:12]}" if change else "")
         folder = self.output / "versions" / label
         folder.mkdir(parents=True, exist_ok=True)
         kept = folder / f"result-{self.key}.json"
@@ -479,7 +474,7 @@ class Lab:
         if result and result["problem"] and (self.args.retry or commit == self.bad) and str(kept) not in self.tried:
             result = None
         self.tried.add(str(kept))
-        result = result or {"name": name, "commit": commit, "folder": str(folder.relative_to(self.output)), "clean": clean, "turns": [], "problem": None}
+        result = result or {"name": name, "commit": commit, "folder": str(folder.relative_to(self.output)), "turns": [], "problem": None}
         if result["problem"] or len(result["turns"]) >= times:
             return result
         package, ready = folder / "package", folder / f"built-{self.build_key}"
@@ -488,7 +483,7 @@ class Lab:
             began = time.monotonic()
             for old in folder.glob("built-*"):
                 old.unlink()
-            made, problem = self._build(name, commit, folder, change, clean)
+            made, problem = self._build(name, commit, folder, change)
             self.built += 1
             self.seconds.append(time.monotonic() - began)
             if made is None:
@@ -645,14 +640,14 @@ class Hunt:
         self.shown.add((commit, more.get("change")))
         if not more.get("change"):
             known = self.versions.get(commit)
-            if known is None or not known["clean"] or len(result["turns"]) >= len(known["turns"]):
+            if known is None or len(result["turns"]) >= len(known["turns"]):
                 self.versions[commit] = result
         return result
 
     def begin(self):
         """Replay on the bad version first. What crashes there is what all others are compared with."""
         self.lab.bad = self.bad
-        first = self.look(self.bad, self.bad_name, times=TIMES, decides=True)
+        first = self.look(self.bad, self.bad_name, times=TIMES)
         if first["problem"]:
             raise Problem("BAD_VERSION_NOT_BUILT", f"{self.bad_name} could not be built and run, so there is nothing to compare with: {first['problem']}.")
         folder = self.lab.output / first["folder"]
@@ -733,9 +728,10 @@ class Hunt:
             }.get(state, f"the inputs crash {split}, but it is not known to be the same crash"))
             return
         low, high = self._narrow(bug, start, end)
+        bug["after"], bug["until"] = low, high
         bug["then"] = state_of(self.versions[high], bug["inputs"])
         if self.repository.parents(high)[:1] != [low]:
-            bug.update(verdict="between", after=low, until=high, count=len(self.repository.between(low, high)))
+            bug.update(verdict="between", count=len(self.repository.between(low, high)))
             return
         bug["commit"] = high
         self._check(bug, low, high, end, bug["then"])
@@ -799,22 +795,21 @@ class Hunt:
             checks.append({"check": name, "passed": good, "text": text})
             return good
 
-        steady = self.there(bug, before, (SAME,), decides=True) is True and all(
-            state_of({"problem": None, "turns": [turn]}, bug["inputs"]) == then for turn in self.look(commit, decides=True, times=TIMES)["turns"])
-        if state_of(self.versions[commit], bug["inputs"]) != then or state_of(self.versions[before], bug["inputs"]) != SAME:
-            bug.update(verdict="not_found", commit=None, reason=f"the inputs do not do the same in every run at {self.name(before)} or {self.name(commit)}")
+        steady = self.there(bug, before, (SAME,)) is True and all(
+            state_of({"problem": None, "turns": [turn]}, bug["inputs"]) == then for turn in self.look(commit, times=TIMES)["turns"])
+        if not self._holds(bug, before, commit, then):
             return
         add("switch", steady, f"The version just before it has this crash. This one {'does not crash' if then == GONE else 'crashes in another way'}, in {TIMES} runs of {TIMES}" if steady else
             "Built again from nothing, the two versions did not give the same answer every time")
         moved = False
         if then == GONE:
-            state = state_of(self.look(self.bad, change=("cherry-pick", commit), decides=True), bug["inputs"])
+            state = state_of(self.look(self.bad, change=("cherry-pick", commit)), bug["inputs"])
             moved = add("added", {GONE: True, SAME: False}.get(state), {
                 GONE: f"Added to {self.bad_name}, it stops the crash", SAME: f"Added to {self.bad_name}, it does not stop the crash alone",
                 UNKNOWN: f"It cannot be added to {self.bad_name}: the code around it differs, or that does not build or gives no answer",
             }.get(state, f"Added to {self.bad_name}, the inputs crash in another way, or that is not clear"))
             if not moved and end != commit:
-                state = state_of(self.look(end, change=("revert", commit), decides=True), bug["inputs"])
+                state = state_of(self.look(end, change=("revert", commit)), bug["inputs"])
                 moved = add("removed", {SAME: True, GONE: False}.get(state), {
                     SAME: f"Taken out of {self.name(end)}, the crash is back", GONE: f"Taken out of {self.name(end)}, the crash stays away",
                     UNKNOWN: f"It cannot be taken out of {self.name(end)}: later changes build on it, or that does not build or gives no answer",
@@ -830,6 +825,16 @@ class Hunt:
             bug["verdict"] = "changed"
         else:
             bug["verdict"] = "fixed" if passed["switch"] and passed["place"] and moved else "stopped"
+
+    def _holds(self, bug, before, after, then):
+        """Whether the versions around the end still say what they said. Each run more can change that."""
+        for commit, wanted in ((before, SAME), (after, then)):
+            if state_of(self.versions[commit], bug["inputs"]) != wanted:
+                problem = self.versions[commit]["problem"]
+                why = f"{self.name(commit)} could not be built and run again: {problem}" if problem else f"the inputs do not do the same in every run at {self.name(commit)}"
+                bug.update(verdict="not_found", reason=why, commit=None, merge=None, changes=[], checks=[], releases=[], alike=[])
+                return False
+        return True
 
     def _touched(self, bug, before, commit):
         """How near the change is to the crash, and which lines it changes there."""
@@ -944,7 +949,11 @@ class Hunt:
                 if self.releases:
                     self.spread(bug)
                 bug["alike"] = self.alike(bug)
-            bug["newest"] = state_of(self.versions[self.newest], bug["inputs"])     # More runs can have changed it.
+        # The runs for one bug have the inputs of all, so what was said about an earlier one can have changed.
+        for bug in self.bugs:
+            if bug["verdict"] in ("fixed", "stopped", "changed", "between") and not self.only_versions:
+                self._holds(bug, bug["after"], bug["until"], bug["then"])
+            bug["newest"] = state_of(self.versions[self.newest], bug["inputs"])
             bug["affected"], bug["not_known"], bug["with_fix"], bug["other_crash"] = self.affected(bug)
 
 
@@ -996,7 +1005,7 @@ def sentences(hunt, bug):
         elif bug["commit"] and bug["newest"] == OTHER:
             rows.append(("dim", f"At {name(hunt.newest)} they crash in another way too."))
     elif verdict == "gone":
-        rows.append(("good", f"It no longer crashes at {name(bug['gone_at'])}. The commit was not searched for."))
+        rows.append(("good", f"The inputs do not crash at {name(bug['gone_at'])}. The commit was not searched for."))
     elif verdict == "between":
         rows.append(("warn", f"{'The crash ends' if bug['then'] == GONE else 'This crash gives way to another one'} between {name(bug['after'])} and {name(bug['until'])}. Which of these {many(bug['count'], 'commit')} did it is not known. "
                      + ("Of the versions between them that were tried, none gave a clear answer." if bug["count"] > 1 else "It is a merge, and what it brought together did it.")))
@@ -1007,7 +1016,8 @@ def sentences(hunt, bug):
         if hunt.releases:
             rows.append(("dim", f"None of the releases after {hunt.bad_name} that were tried is known to be without it."))
     elif verdict == "not_found":
-        rows.append(("warn", f"It {'crashes in another way' if state_of(hunt.versions[bug['gone_at']], bug['inputs']) == OTHER else 'is gone'} at {name(bug['gone_at'])}, but no commit can be named: {bug['reason']}."))
+        at_end = {GONE: f"The inputs do not crash at {name(bug['gone_at'])}. ", OTHER: f"The inputs crash in another way at {name(bug['gone_at'])}. "}
+        rows.append(("warn", f"{at_end.get(state_of(hunt.versions[bug['gone_at']], bug['inputs']), '')}No commit can be named: {bug['reason']}."))
     else:
         rows.append(("warn", f"Not known: no version after {hunt.bad_name} was tried and gave an answer."))
     for change in bug["changes"][:3]:
@@ -1185,7 +1195,6 @@ def arguments(argv=None):
     parser.add_argument("--every-release", action="store_true", help="try every release, not only the last of each line. That takes longer and leaves nothing to the history")
     parser.add_argument("--newest", default="HEAD", metavar="VERSION", help="the newest code to look at (default: what is checked out)")
     parser.add_argument("--only-versions", action="store_true", help="only say at which versions it crashes, and do not search for the commit")
-    parser.add_argument("--keep-build", action="store_true", help="build each version on top of the one before, which can be much faster. The versions that decide are built from nothing")
     parser.add_argument("--keep-packages", action="store_true", help="keep the built programs, so that other inputs need no new build")
     parser.add_argument("--retry", action="store_true", help="build the versions again whose build failed in an earlier run")
     parser.add_argument("--control", type=Path, metavar="FILE", help="an input that your program reads without an error (default: an empty file). It shows that the program runs")
