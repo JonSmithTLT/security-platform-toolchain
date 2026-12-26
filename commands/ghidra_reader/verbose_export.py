@@ -2341,6 +2341,9 @@ def _write_sqlite(output: Path, args, watch: Watch, records: int) -> dict:
             if state == "failed":
                 said = errors.decode("utf-8", "replace").strip().splitlines()
                 why = ("it was ended from outside, perhaps because the memory ran out" if code < 0 else shown_text(said[-1])[:500] if said else None)
+                room = free_space(output)
+                if why is None and room is not None and room < 1 << 20:
+                    why = "the disk is full"    # Then what the writer says has no room either.
             if state != "done":
                 # A process that was killed leaves half a file.
                 with ghidra_sqlite._locked(file):

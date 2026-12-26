@@ -1041,13 +1041,14 @@ def _save_beside(file, folder, tell):
     def anew():
         name = next(name for number in range(1, 10_000) if not os.path.lexists(file.with_name(name := f"export-old-{number}.sqlite")))
         os.rename(file, file.with_name(name))
-        tell.moved(name)
         try:
+            tell.moved(name)
             return save(file, folder, tell=tell)
         except Exception:
             # It was not the reason, or there is no room.
             os.rename(file.with_name(name), file)
-            tell.moved(None)
+            with contextlib.suppress(OSError):
+                tell.moved(None)
             raise
 
     if file.is_symlink():       # Writing through it would change a file outside of the export.

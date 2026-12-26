@@ -985,3 +985,10 @@ def test_a_save_says_how_far_it_is():
     tell("reading", 4500, 9000)
     tell.end()
     assert terminal.getvalue() == "\r\x1b[Kreading: 4,500 of 9,000 records (50%)\r\x1b[K"
+
+
+def test_a_full_disk_leaves_an_unusable_file_under_its_name(tmp_path):
+    (tmp_path / "x.sqlite").symlink_to("elsewhere")
+    with open("/dev/full", "w") as full, pytest.raises(OSError):
+        ghidra_sqlite._save_beside(tmp_path / "x.sqlite", tmp_path, ghidra_sqlite.Progress(full, lines=True))
+    assert [path.name for path in tmp_path.iterdir()] == ["x.sqlite"]
