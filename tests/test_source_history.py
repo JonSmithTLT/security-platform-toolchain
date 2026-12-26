@@ -415,3 +415,136 @@ def test_a_long_text_in_a_long_line_is_whole(project):
     end = project.commit("Long", l_c="x" * 900 + text + "y" * 900 + "\n")
     match = ask(project, commit=end, text=text)["data"]["changes"][0]["hunks"][0]["match"]
     assert text in match["code"] and match["code"].startswith("…") and match["code"].endswith("…")
+
+
+def raw_commit(project, message, tree, parent, when=1_700_000_000):
+    """A commit whose message Git does not change to UTF-8."""
+    data = f"tree {tree}\nparent {parent}\nauthor Ada <nobody@localhost> {when} +0000\ncommitter Bo <nobody@localhost> {when} +0000\n\n".encode() + message
+    return subprocess.run(["git", "-C", str(project.folder), "hash-object", "-t", "commit", "-w", "--stdin"], input=data, check=True,
+                          capture_output=True).stdout.decode().strip()
+
+
+def test_a_copy_with_a_title_that_is_not_utf8(project):
+    title = "Größe prüfen\n".encode("latin-1")
+    fix = raw_commit(project, title, project.git("rev-parse", f"{project.fix}^{{tree}}"), project.start)
+    copy = raw_commit(project, title, project.git("rev-parse", f"{project.copy}^{{tree}}"), project.git("rev-parse", f"{project.copy}^"))
+    project.git("tag", "old-release", copy)
+    assert ask(project, change=fix)["data"]["changes"][0]["copies"] == [{"commit": copy, "same_lines": True, "tags": ["old-release"]}]
+
+
+def test_very_many_files_that_moved_and_changed(project, monkeypatch):
+    (project.folder / "old").mkdir()
+    (project.folder / "new").mkdir()
+    for number in range(1100):
+        (project.folder / f"old/{number}.c").write_text(f"int first{number};\n" + LONG)
+    before = project.commit("Many")
+    for number in range(1100):
+        (project.folder / f"old/{number}.c").unlink()
+        (project.folder / f"new/q{number}x.c").write_text(f"int first{number};\n" + LONG.replace("v3;", "v3x;"))
+    end = project.commit("Move and change all")
+    reply = ask(project, commit=end, at="new/q7x.c:5")
+    change, = reply["data"]["changes"]
+    assert change["files"] == [{"old_path": "old/7.c", "path": "new/q7x.c", "added": 1, "removed": 1}] and gaps(reply) == []
+    assert change["earlier"] == {"commit": before, "at": "old/7.c:5"}
+    monkeypatch.setattr(source_history, "SECONDS_FOR_MOVES", 0)
+    reply = ask(project, commit=end, at="new/q7x.c:5")
+    assert reply["data"]["changes"][0]["files"] == [{"path": "new/q7x.c", "added": 31, "removed": 0}] and "MOVES_NOT_KNOWN" in gaps(reply)
+
+
+def test_a_commit_graph_with_a_false_parent_is_not_used(project):
+    alone = project.start
+    for _ in range(3):      # Later and longer than the fix, or Git does not look.
+        alone = raw_commit(project, b"Alone\n", project.git("rev-parse", f"{project.start}^{{tree}}"), alone, 1_800_000_000)
+    project.git("tag", "alone", alone)
+    project.git("commit-graph", "write", "--reachable")
+    path = project.folder / ".git/objects/info/commit-graph"
+    data = bytearray(path.read_bytes())
+    chunks = {}
+    for place in range(8, 8 + 12 * data[6], 12):
+        chunks[bytes(data[place:place + 4])] = int.from_bytes(data[place + 4:place + 12], "big")
+    names = [bytes(data[at:at + 20]).hex() for at in range(chunks[b"OIDL"], chunks[b"CDAT"], 20)]
+    place = chunks[b"CDAT"] + 36 * names.index(alone) + 20
+    data[place:place + 4] = names.index(project.fix).to_bytes(4, "big")
+    path.chmod(0o644)
+    path.write_bytes(data)
+    # Git itself believes it.
+    assert project.fix in project.git("rev-list", "alone").split()
+    assert ask(project, change=project.fix)["data"]["changes"][0]["tags"] == ["v2", "v3"]
+
+
+def test_a_text_that_no_shown_place_has(project):
+    (project.folder / "b.bin").write_bytes(b"\0needle")
+    end = project.commit("Binary", u_c="int u;\n")
+    change, = ask(project, commit=end, text="needle")["data"]["changes"]
+    assert change["hunks"] == [] and change["hunks_without_text"] == 1
+
+
+def test_the_time_before_a_folder_was_a_submodule(project, tmp_path):
+    (project.folder / "sub").mkdir()
+    (project.folder / "sub/x.c").write_text("int needle;\n")
+    before = project.commit("In the project")
+    project.git("rm", "-q", "-r", "sub")
+    gone = project.commit("Out")
+    inner = Repository(tmp_path / "inner")
+    inner.commit("Inner", y_c="int y;\n")
+    project.git("-c", "protocol.file.allow=always", "submodule", "add", "-q", str(inner.folder), "sub")
+    head = project.commit("Use it")
+    assert [file["path"] for file in ask(project, commit=head, change=before, path="sub")["data"]["changes"][0]["files"]] == ["sub/x.c"]
+    reply = ask(project, commit=head, text="needle", path="sub")
+    assert [change["commit"] for change in reply["data"]["changes"]] == [gone, before] and gaps(reply) == ["SUBMODULES_NOT_READ"]
+    assert ask(project, commit=head, change=head, path="sub/y.c")["error"]["code"] == "IN_SUBMODULE"
+
+
+def test_a_path_that_the_commit_does_not_have(project):
+    assert ask(project, change=project.fix, path="raed.c")["error"]["code"] == "PATH_NOT_FOUND"
+    # This one is there, and the commit did not change it.
+    reply = ask(project, change=project.git("rev-parse", "v1.2"), path="old.c")
+    assert reply["status"] == "ok" and reply["data"]["changes"][0]["files"] == []
+
+
+def test_files_that_are_too_large(project, monkeypatch):
+    big = project.commit("Big", big_c="int x;\n" * 3000)
+    read = source_history._History.read
+
+    def small(self, *args, **more):
+        if "--numstat" in args:
+            raise source_git.SourceError("SEARCH_LIMIT")
+        return read(self, *args, **more)
+    monkeypatch.setattr(source_history._History, "read", small)
+    reply = ask(project, change=big)
+    assert reply["data"]["changes"][0]["title"] == "Big" and reply["data"]["changes"][0]["files"] == [] and gaps(reply) == ["CHANGE_NOT_SHOWN"]
+    monkeypatch.setattr(source_history, "MAX_OUTPUT", 20_000)
+    assert ask(project, commit=big, at="big.c:2")["error"]["code"] == "FILE_TOO_LARGE"
+
+
+def test_a_side_branch_whose_change_a_merge_threw_away(project):
+    project.git("checkout", "-q", "-b", "side")
+    side = project.commit("On the side", parse_c="int needle;\n")
+    project.git("checkout", "-q", "main")
+    project.commit("On main", m_c="int m;\n")
+    project.git("merge", "-q", "--no-ff", "-s", "ours", "-m", "Merge", "side")
+    reply = ask(project, commit=project.git("rev-parse", "HEAD"), text="needle", path="parse.c")
+    assert [change["commit"] for change in reply["data"]["changes"]] == [side] and gaps(reply) == ["TEXT_STATE_DIFFERS"]
+
+
+def test_many_copies_are_cut_and_said(project):
+    tree = project.git("rev-parse", f"{project.start}^{{tree}}")
+    parent = project.start
+    for _ in range(source_history.MAX_COPIES + 3):
+        parent = raw_commit(project, b"Again\n", tree, parent)
+    project.git("tag", "again", parent)
+    reply = ask(project, change=parent)
+    change, = reply["data"]["changes"]
+    assert (len(change["copies"]), change["copies_total"]) == (source_history.MAX_COPIES, source_history.MAX_COPIES + 2) and "LISTS_CUT" in gaps(reply)
+
+
+def test_a_history_too_long_for_one_walk_still_gives_the_tags(project, monkeypatch):
+    read = source_history._History.read
+
+    def small(self, *args, **more):
+        if args[:2] == ("rev-list", "--tags"):
+            raise source_git.SourceError("SEARCH_LIMIT")
+        return read(self, *args, **more)
+    monkeypatch.setattr(source_history._History, "read", small)
+    reply = ask(project, at="parse.c:3")
+    assert reply["data"]["changes"][0]["tags"] == ["v2", "v3"] and reply["data"]["changes"][0]["copies"][0]["tags"] == ["v1.2"] and gaps(reply) == []

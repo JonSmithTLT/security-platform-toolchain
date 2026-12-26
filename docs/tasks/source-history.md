@@ -34,7 +34,7 @@ The answer has [the form of all answers](answers.md). Each of the `changes` has:
 | Key | Meaning |
 |---|---|
 | `commit`, `author`, `date`, `title`, `message` | The commit. `date` is when the author made the change |
-| `files`, `hunks` | What it changed, against its first parent: for each place the line numbers before and after, and the lines `removed` and `added`. With `text`, only the places that have it, and `match` is the first line with it |
+| `files`, `hunks` | What it changed, against its first parent: for each place the line numbers before and after, and the lines `removed` and `added`. With `text`, only the places that have it, and `match` is the first line with it. `hunks_without_text` counts the others |
 | `tags` | The tags that have this commit, the oldest first |
 | `copies` | Other commits with the same author, date and title, such as a fix for an older release, with their own `tags`. `same_lines` says whether they change exactly the same lines. With `at` and `change` only |
 | `earlier` | With `at`: the `commit` and `at` to ask with next, for the code that this change replaced there |
@@ -47,6 +47,7 @@ The answer has [the form of all answers](answers.md). Each of the `changes` has:
   was before.
 - With `text`, a merge is listed if it has the text in a file more or less often than each of its parents. One that only takes the version
   of one side is not. `has_text` beside `changes` says whether a file has the text now.
+- `MOVES_NOT_KNOWN` in `gaps` means that a commit moved very many files. One that it also changed is then shown as a new file.
 - `HISTORY_CUT` in `gaps` means a shallow checkout. The commit named for an old line can then be wrong.
 - `TAGS_NOT_KNOWN` means that not all tags could be read, or the time ran out before. Ask for that commit with `change`.
 

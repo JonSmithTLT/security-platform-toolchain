@@ -37,7 +37,7 @@ HISTORY_DESCRIPTION = (
     "change (a commit ID): what this commit changed. "
     "text: the commits that added or removed this text, the newest first; give path with it, or it can take too long. "
     "Each change has its author, date, title, message and lines, the tags that have it, and copies: commits with the same author, date and title. "
-    "If gaps does not name the tags, a tag of this checkout that is not listed does not have this commit. It can still have the same change written by hand."
+    "A tag of this checkout that is not listed does not have this commit, if gaps has neither TAGS_NOT_KNOWN nor HISTORY_CUT. It can still have the same change written by hand."
 )
 BUSY = {"code": "SEARCH_BUSY", "message": "Finish the current search before sending another."}
 NULL = {"type": "null"}

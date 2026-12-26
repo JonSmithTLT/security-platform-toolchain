@@ -19,7 +19,7 @@ MAX_MESSAGE, MAX_LINE, MAX_LINES, MAX_HUNKS, MAX_FILES, MAX_TAGS, MAX_COPIES = 2
 MAX_OUTPUT = 32 << 20
 # The code of all changes in one answer, in characters, and what is read of the tags and branches.
 MAX_CODE, MAX_REFS, MAX_REF_BYTES = 200_000, 100_000, 16 << 20
-MAX_CHANGES, SECONDS_TO_SHOW = 20, 5
+MAX_CHANGES, SECONDS_TO_SHOW, SECONDS_FOR_MOVES = 20, 5, 3
 HUNK = re.compile(r"@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@ ?(.*)")
 CHANGE = r"[0-9a-f]{7,64}"
 REF = re.compile(rb"refs/(?:tags|heads|remotes)/[^\x00-\x20\x7f~^:?*\[\\]+")
@@ -31,6 +31,7 @@ MESSAGES = {
     "CHANGE_NOT_FOUND": "The repository has no such commit, or several that start like this. Give more of its ID.",
     "IN_SUBMODULE": "This path is in a submodule, which has a history of its own. Ask in the repository of that submodule.",
     "LINE_NOT_FOUND": "The file has fewer lines at this commit.",
+    "FILE_TOO_LARGE": f"The file is larger than {MAX_OUTPUT >> 20} MiB, which is too large to look for a line in it. Ask for a text of it with its path.",
     "HISTORY_TIMEOUT": "The history is too long to read in the time of one call. With text or change, give the path of a file or a smaller directory.",
 }
 
@@ -126,10 +127,18 @@ class _History:
     def __init__(self, store, directory, env, deadline):
         self.store, self.directory, self.env, self.deadline = store, directory, env, deadline
         self.has_references, self.missing, self.versions = False, False, {}
+        # The commit graph of the project is a copy of who the parents are. Nobody checks it against the commits.
+        with (directory / "config").open("a") as settings:
+            settings.write("[core]\ncommitGraph = false\n")
 
-    def read(self, *args, failure="SOURCE_READ_FAILED", requests=None):
+    def read(self, *args, failure="SOURCE_READ_FAILED", requests=None, deadline=None):
         """The output of one Git command, with a limit on its memory too."""
-        status, data, _ = source_git._run(self.directory, self.env, args, MAX_OUTPUT, self.deadline, requests=requests, limits=source_git._limits())
+        with tempfile.TemporaryFile(dir=self.directory) as errors:
+            status, data, _ = source_git._run(self.directory, self.env, args, MAX_OUTPUT, deadline or self.deadline, requests=requests, errors=errors,
+                                              limits=source_git._limits())
+            if status:
+                errors.seek(0)
+                check(status > 0 and not re.search(b"[Oo]ut of memory|Cannot allocate memory", errors.read(65536)), "SEARCH_LIMIT")
         check(status == 0, failure)
         return data
 
@@ -165,7 +174,22 @@ class _History:
         """
         base = about["parents"][0] if about["parents"] else source_git.EMPTY_TREE[len(about["commit"])]
         # Of the whole commit, because a file that moved has its other name in another place.
-        listing = self.run("diff", "--no-ext-diff", "--no-textconv", "-M", "--numstat", "-z", base, about["commit"]).split("\0")
+        ask, moves, more = ["diff", "--no-ext-diff", "--no-textconv", "-M"], "-l0", {}
+        try:
+            # Without a limit Git compares every new file with every old one. With one it takes a moved file for a new one, and says nothing.
+            listing = self.run(*ask, moves, "--numstat", "-z", base, about["commit"], deadline=min(self.deadline, time.monotonic() + SECONDS_FOR_MOVES))
+        except SourceError as exc:
+            if str(exc) == "SOURCE_READ_FAILED":
+                raise
+            # With -l1 only a file that moved without a change is known as moved.
+            moves, more = "-l1", {"moves_unknown": True}
+            try:
+                listing = self.run(*ask, moves, "--numstat", "-z", base, about["commit"])
+            except SourceError as again:
+                if str(again) != "SEARCH_LIMIT":
+                    raise
+                return {"files": [], "hunks": [], "too_large": True}
+        listing = listing.split("\0")
         files, rows = [], iter(listing[:-1])
         for row in rows:
             added, removed, name = row.split("\t", 2)
@@ -181,11 +205,11 @@ class _History:
             moved = [file[key] for file in files if "old_path" in file for key in ("old_path", "path")]
             # So many names are too long for one command. Then Git gives the whole commit.
             only = ["--", *dict.fromkeys([path, *moved])] if len(moved) <= 400 else []
-        change = {"files": files[:MAX_FILES], "hunks": []}
+        change = {"files": files[:MAX_FILES], "hunks": [], **more}
         if len(files) > MAX_FILES:
             change["files_total"] = len(files)
         try:
-            data = self.read("-c", "core.quotePath=false", "diff", "--no-ext-diff", "--no-textconv", "-M", "-U0", base, about["commit"], *only)
+            data = self.read("-c", "core.quotePath=false", *ask, moves, "-U0", base, about["commit"], *only)
         except SourceError as exc:
             if str(exc) != "SEARCH_LIMIT":
                 raise
@@ -242,7 +266,7 @@ class _History:
                         line is not None and int(now) <= line < int(now) + added]
         close()
         # With a text, the places without it are only counted. That is what was asked, not a gap.
-        kept = first if text is not None and first else sorted([*first, *others][:MAX_HUNKS], key=lambda one: one[0])
+        kept = first if text is not None else sorted([*first, *others][:MAX_HUNKS], key=lambda one: one[0])
         change["hunks"] = [place for _, place in kept]
         for place in change["hunks"]:
             for side in ("removed", "added"):
@@ -252,7 +276,7 @@ class _History:
                         place.setdefault(f"{side}_total", len(place[side]))
                         del place[side][number:]
                         break
-        if text is not None and first:
+        if text is not None:
             if total > matching:
                 change["hunks_without_text"] = total - matching
             total = matching
@@ -326,22 +350,26 @@ class _History:
         if len(parents) != 1:
             return None
         rows = self.read("diff", "--no-ext-diff", "--no-textconv", "--no-renames", "-U0", parents[0], commit)
-        rows = list(rows)
-        if any(row.startswith(b"Binary files ") for row in rows):
-            return None
-        return hashlib.sha256(b"".join(row for row in rows if not row.startswith((b"index ", b"@@ ")))).digest()
+        same = hashlib.sha256()
+        for row in rows:
+            if row.startswith(b"Binary files "):
+                return None
+            if not row.startswith((b"index ", b"@@ ")):
+                same.update(row)
+        return same.digest()
 
     def copies(self, about):
         """Commits with the same author, author's date and title, such as the same fix for an older release."""
         self.references()
         what = "%an%x00%aI%x00%s"
-        mine, first = self.run("log", "-1", "--no-show-signature", f"--format={what}%x00%B", about["commit"]).rsplit("\0", 1)
+        # As bytes, because an old project can have titles that are not UTF-8.
+        mine, first = self.read("log", "-1", "--no-show-signature", f"--format={what}%x00%B", about["commit"]).read().rsplit(b"\0", 1)
         # The search compares line by line, and a title can go over several.
-        first = first.lstrip().split("\n", 1)[0].strip()[:200]
+        first = first.lstrip().split(b"\n", 1)[0].strip()[:200]
         if not first:
             return {}
-        rows = self.run("rev-list", "--all", about["commit"], "--no-merges", "--fixed-strings", f"--grep={first}", f"--format=%P%x00%H%x00{what}").split("\n")
-        found = [row.split("\0", 2)[:2] for row in rows if row.count("\0") >= 2 and row.split("\0", 2)[2] == mine]
+        rows = self.read("rev-list", "--all", about["commit"], "--no-merges", "--fixed-strings", b"--grep=" + first, f"--format=%P%x00%H%x00{what}").read().split(b"\n")
+        found = [row.decode("ascii", "replace").split("\0", 2)[:2] for row in rows if row.count(b"\0") >= 2 and row.split(b"\0", 2)[2] == mine]
         found = [(parents.split(), commit) for parents, commit in found if commit != about["commit"]]
         same = self.lines(about["commit"], about["parents"]) if found else None
         copies = [{"commit": commit, "same_lines": same is not None and self.lines(commit, parents) == same}
@@ -368,17 +396,20 @@ def _request(at, change, text, path, limit, skip):
 
 
 def _outside(history, commit, path):
-    """Fail with the right code for a path that is in a submodule."""
+    """Whether a path is in a submodule."""
     parts = path.split("/")
     rows = history.run("ls-tree", "-z", commit, "--", *("/".join(parts[:end]) for end in range(1, len(parts) + 1))).split("\0")
-    check(not any(row.startswith("160000 ") for row in rows), "IN_SUBMODULE")
+    return any(row.startswith("160000 ") for row in rows)
 
 
 def _blame(history, commit, path, line):
     """The commit that last changed this line, and where the line was in that commit. White space does not count."""
     kind = history.run("ls-tree", "-z", commit, "--", path).rstrip("\0")
     check(kind.startswith("100") and kind.split("\t", 1)[1] == path, "PATH_NOT_FOUND")
-    text = history.read("cat-file", "blob", kind.split()[2]).getvalue()
+    try:
+        text = history.read("cat-file", "blob", kind.split()[2]).getvalue()
+    except SourceError as exc:
+        raise SourceError("FILE_TOO_LARGE" if str(exc) == "SEARCH_LIMIT" else str(exc)) from None
     check(line <= text.count(b"\n") + (not text.endswith(b"\n") and text != b""), "LINE_NOT_FOUND")
     rows = history.run("-c", "core.quotePath=false", "blame", "-w", "--porcelain", "-L", f"{line},{line}", commit, "--", path).split("\n")
     found, number = rows[0].split()[:2]
@@ -400,9 +431,8 @@ def _earlier(change, path, number):
 
 def _read(history, commit, result, at, change, text, path, line, limit, skip):
     gaps, number = [], None
-    if path is not None:
-        _outside(history, commit, path)
     if at is not None:
+        check(not _outside(history, commit, path), "IN_SUBMODULE")
         found, number, name, code = _blame(history, commit, path, line)
         result["line"] = {"at": at, "code": _cut(code)}
         commits = [found]
@@ -419,9 +449,11 @@ def _read(history, commit, result, at, change, text, path, line, limit, skip):
         commits = rows[:limit]
         if len(rows) > limit:
             result["skip"] = skip + limit
+        outside = path is not None and _outside(history, commit, path)
+        check(rows or not outside, "IN_SUBMODULE")
         if not rows and path is not None:       # A path that is gone today can still have a history.
             check(history.run("log", "--max-count=1", "--format=%H", commit, "--", path).strip(), "PATH_NOT_FOUND")
-        if history.run("ls-tree", "--name-only", commit, "--", ".gitmodules") and any(
+        if outside or history.run("ls-tree", "--name-only", commit, "--", ".gitmodules") and any(
                 row.startswith("160000 ") for row in history.run("ls-tree", "-r", "-z", commit, *(["--", path] if path else [])).split("\0")):
             gaps.append({"why": "submodules"})
     result["changes"] = []
@@ -433,6 +465,11 @@ def _read(history, commit, result, at, change, text, path, line, limit, skip):
                 about["earlier"] = earlier
         if about.pop("too_large", False):
             gaps.append({"why": "large"})
+        elif change is not None and path is not None and not about["files"]:
+            check(not _outside(history, one, path), "IN_SUBMODULE")
+            check(history.run("ls-tree", "-z", one, "--", path), "PATH_NOT_FOUND")
+        if about.pop("moves_unknown", False):
+            gaps.append({"why": "moves"})
         result["changes"].append(about)
     if text is not None and result["changes"]:
         try:

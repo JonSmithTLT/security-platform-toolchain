@@ -116,7 +116,9 @@ UNTOLD = {
     "state": ("TEXT_STATE_DIFFERS", "has_text says whether the commit that was asked has the text, and after the newest commit in this list it is the other way "
                                     "round. That one can be from another branch, or a merge took the version of one side. Such a merge is not listed."),
     "unknown_state": ("TEXT_STATE_NOT_KNOWN", "It is not known whether the commit that was asked has the text: a file could not be read, or the time ran out."),
-    "large": ("CHANGE_NOT_SHOWN", "A commit changed too much to show its lines in one answer. Ask for it with change and path."),
+    "large": ("CHANGE_NOT_SHOWN", "A commit changed too much to show its lines in one answer. Without files, it was too much to list them too. "
+                                  "Ask for it with change and path, or run git show."),
+    "moves": ("MOVES_NOT_KNOWN", "A commit moved too many files to compare them all. A file that it moved and changed is shown as a new file."),
     "submodules": ("SUBMODULES_NOT_READ", "This project has submodules, and each has a history of its own. The text was not searched for there."),
 }
 
