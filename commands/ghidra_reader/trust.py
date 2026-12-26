@@ -26,6 +26,7 @@ REASONS = {
     "removed_code": "Ghidra left out code that it takes for code that never runs",
     "kept_code": "the C only has all code because the export told Ghidra to keep what it takes for code that never runs, so a "
                  "condition such as if (true) can be wrong",
+    "unreached_code": "the start of the function never leads to some of its code, so the C leaves that out",
     "lost_calls": "calls that the instructions have are missing in the C",
     "lost_switch": "Ghidra could not follow a switch, so the code of its cases is missing",
     "lost_jump": "Ghidra does not know where a jump goes, so the code behind it can be missing",
@@ -87,6 +88,8 @@ _WARNINGS = (
 )
 # A jump to a place that is in a register or in memory, and how compilers get that place from the table of a switch.
 _JUMP = re.compile(r"(?:NOTRACK )?(?:JMP|BR|JR)\s+(?!0x)", re.IGNORECASE)
+# The same on other processors, and whatever uses the program counter, which can be the target too.
+_ANYWHERE = re.compile(r"(?:NOTRACK )?(?:JMP|BR|JR|BRA[AB]Z?|JMPL|JIRL)\s+(?!0x)|BC?CTR|BX|TB[BH]|.*\bPC\b", re.IGNORECASE)
 _INDEXED = re.compile(r"\*(?:0x)?[48]\b")
 _TABLE = re.compile(r"MOVSXD?\b.*\*(?:0x)?4\b", re.IGNORECASE)
 _HALTS = {"halt_baddata": "bad_instructions", "halt_unimplemented": "unimplemented_instructions", "halt_missing": "flow_cut"}
@@ -136,7 +139,19 @@ def check(record: dict) -> Trust | None:
     # A call through a pointer has the name of the pointer in the C, so only the others can be looked for.
     direct = [call for call in record["callees"]
               if call["name"] not in replaced and _number(call["target"]) in _numbers(texts.get(call["call_site"], ""))]
-    if any(call["name"] and not _named(call["name"], names, body) for call in direct):
+    missing = {call["name"] for call in direct if call["name"] and not _named(call["name"], names, body)}
+    # Ghidra gives no warning for this. A few instructions are most often what follows a call that never returns.
+    unreached, leaves = _unreached(record, {_number(call["target"]) for call in record["callees"]})
+    if leaves:
+        # The way can go through code outside of the function and come back. So all that only this part calls must be missing.
+        own = [_number(call["call_site"]) in unreached for call in direct]
+        only = {call["name"] for call, there in zip(direct, own) if there} - {call["name"] for call, there in zip(direct, own) if not there}
+        unreached = unreached if only and only <= missing else set()
+    unreached -= dropped
+    if len(unreached) >= FEW:
+        reasons.add("unreached_code")
+        lost = (len(dropped) + len(unreached)) / len(lines)
+    if missing:
         reasons.add("lost_calls")
     elif removed and len(lines) <= SMALL and any(_JUMP.match(texts[line["address"]]) for line in lines
                                                  if _number(line["address"]) in dropped):
@@ -272,6 +287,35 @@ def _blocks(lines: list[dict], starts: set[int], entry: str | None = None) -> se
         if inside:
             found.add(place)
     return found
+
+
+def _unreached(record: dict, functions: set[int]) -> tuple[set[int], bool]:
+    """The instructions that no way from the start of the function comes to, inside of the function.
+
+    Ghidra can make code a part of a function that only others jump to. Its C begins at the start, and has none of that. Any
+    address in an instruction counts as a way there, and after a jump through a register nobody can say, so this finds too
+    little rather than too much. The second answer says whether a way leaves the function other than to one that it calls."""
+    lines, entry, leaves = record["disassembly"], record.get("entry"), False
+    places = {_number(line["address"]): number for number, line in enumerate(lines)}
+    todo, seen = [places.get(_number(entry), 0) if entry else 0], set()
+    while todo:
+        number = todo.pop()
+        if number in seen or number >= len(lines):
+            continue
+        seen.add(number)
+        text = lines[number]["text"]
+        if _ANYWHERE.match(text):
+            return set(), False
+        numbers, word = _numbers(text), text.split(" ", 1)[0].upper()
+        todo += [places[at] for at in numbers if at in places]
+        leaves |= bool(_JUMPS.fullmatch(word)) and any(at not in places and at not in functions for at in numbers)
+        # On MIPS the instruction behind a jump, which begins with an underscore, still belongs to it.
+        if word not in _ENDS or number + 1 < len(lines) and lines[number + 1]["text"].startswith("_"):
+            todo.append(number + 1)
+            # What follows a call that is not a part of the function: the call never returns. After all else the way goes on there.
+            follows = _number(lines[number]["address"]) + len(lines[number].get("bytes", "")) // 2
+            leaves |= follows not in places and not word.startswith("CALL")
+    return {place for place, number in places.items() if number not in seen}, leaves
 
 
 def _numbers(text: str) -> list[int]:

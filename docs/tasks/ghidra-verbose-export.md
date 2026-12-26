@@ -258,6 +258,10 @@ instructions. It never counts such a function as done without saying so:
   so that you can open the program in Ghidra and look for yourself. The
   instructions are in the record anyway.
 
+The reason `unreached_code` has no warning of Ghidra: the instructions of the function
+have a part that nothing in it leads to, because only other functions jump there. The C
+begins at the start of the function, so it has none of that part.
+
 A function whose C is there, but not its reads and writes of memory, is
 `partial` with the reason `no_memory_uses`.
 

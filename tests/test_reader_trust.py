@@ -63,7 +63,7 @@ CALL = {"texts": [(5, "CALL 0x00002000")], "callees": [("helper", 5, "00002000")
     (record(REMOVED % 0x100b + GOOD, texts=[(9, "CALL RAX"), (10, "NOP"), (11, "CMOVZ EAX,EDX")]), "unusable", ("removed_code",)),
     # The function does not start at its lowest address, which is left out here.
     (record(REMOVED % 0x1000 + GOOD, entry="00001020", texts=[(31, "RET"), (32, "JZ 0x00001000")]), "unusable", ("removed_code",)),
-    (record(REMOVED % 0x1020 + GOOD, entry="00001020", texts=[(31, "RET"), (32, "PSLLDQ XMM7,0x4")]), "good", ()),
+    (record(REMOVED % 0x1020 + GOOD, entry="00001020", texts=[(31, "RET"), (32, "PSLLDQ XMM7,0x4"), (39, "JMP 0x00001000")]), "good", ()),
     # A call of the function itself in what is left out.
     (record(REMOVED % 0x100a + GOOD, texts=[(9, "JMP 0x00001001"), (11, "CALL 0x00001000")]), "unusable", ("removed_code",)),
     *[(record(REMOVED % 0x100b + GOOD, texts=[(9, "b 0x00001001"), (10, "_nop"), (13, call), (14, "_nop")]), "unusable",
@@ -74,7 +74,28 @@ CALL = {"texts": [(5, "CALL 0x00002000")], "callees": [("helper", 5, "00002000")
     (record(REMOVED % 0x100b + GOOD, texts=[(9, "beq v0,zero,0x00001001"), (10, "_li a0,0x1")]), "unusable", ("removed_code",)),
     (record(REMOVED % 0x100a + GOOD, texts=[(9, "bxeq lr")]), "unusable", ("removed_code",)),
     # A removed block ends with its return. The cases of a switch behind it stay.
-    (record(REMOVED % 0x1005 + GOOD, texts=[(4, "JZ 0x00001014"), (7, "RET")]), "good", ("removed_little",)),
+    (record(REMOVED % 0x1005 + GOOD, texts=[(4, "JZ 0x00001014"), (7, "RET"), (30, "JZ 0x00001008")]), "good", ("removed_little",)),
+    # Code that only other functions jump to: from 3 and from 26 of the 40 instructions on. Then a few after a call that never returns.
+    (record(GOOD, texts=[(2, "RET")]), "unusable", ("unreached_code",)),
+    (record(GOOD, texts=[(25, "RET")]), "partial", ("unreached_code",)),
+    (record(GOOD, texts=[(33, "UD2")]), "good", ()),
+    # Something leads there after all, or can: a table, the address in a register, or a jump on MIPS with the instruction behind it.
+    (record(GOOD, texts=[(1, "JZ 0x00001003"), (2, "RET")]), "good", ()),
+    (record(GOOD, texts=[(1, "LEA RAX,[0x1003]"), (2, "RET")]), "good", ()),
+    *[(record(GOOD, texts=[(1, jump), (2, "JMP 0x00001001")]), "good", ()) for jump in (
+        "JMP RAX", "NOTRACK JMP RAX", "br x8", "bctr", "ldrls pc,[pc,r3,lsl #0x2]", "tbb [pc,r0]", "add pc,pc,r3", "bx r3", "jr t9")],
+    (record(GOOD, texts=[(1, "b 0x00001003"), (2, "_nop")]), "good", ()),
+    (record(GOOD, entry="00001020", texts=[(39, "RET")]), "unusable", ("unreached_code",)),
+    # The way goes on behind the last instruction, in code that is not a part of the function.
+    (record(GOOD, entry="00001020"), "good", ()),
+    # A jump to code outside, which can come back. Only calls that are nowhere in the C tell that it does not.
+    (record(GOOD, texts=[(2, "JMP 0x00009000")]), "good", ()),
+    (record(GOOD, texts=[(2, "JMP 0x00009000")], callees=[("other", 2, "00009000")]), "unusable", ("unreached_code", "lost_calls")),
+    (record(GOOD.replace("x * 3", "other(x)"), texts=[(2, "JMP 0x00009000")], callees=[("other", 2, "00009000")]), "unusable", ("unreached_code",)),
+    (record(GOOD, texts=[(2, "JMP 0x00009000"), *TWO], callees=[("one", 5, "00002000"), ("two", 6, "00003000")]), "unusable",
+     ("unreached_code", "lost_calls")),
+    (record(GOOD.replace("x * 3", "one(x)"), texts=[(2, "JMP 0x00009000"), *TWO], callees=[("one", 5, "00002000"), ("two", 6, "00003000")]),
+     "partial", ("lost_calls",)),
     # A comment or a text of the program is no warning of Ghidra.
     (record("/* WARNING: Bad instruction - Truncating control flow here */" + GOOD,
             listing=["WARNING: Bad instruction - Truncating control flow here"]), "good", ()),
