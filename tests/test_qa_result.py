@@ -324,3 +324,9 @@ def test_each_line_of_a_summary_has_a_place():
         names |= set(re.findall(r'f?"- ([A-Z][^:{}"*]+?)(?: \([^"]*?\))?: ', (ROOT / "commands" / name).read_text(encoding="utf-8")))
     known = [name for name in names if not any(name.startswith(start) for start in qa_result.FACTS)]
     assert len(names) > 30 and set(known) <= {"Status", "Total inputs", "Of these, from job"}, known
+
+
+def test_a_crash_that_afl_took_for_a_hang_says_both():
+    finding = {"id": "x", "rule_id": "crash-huge-allocation", "title": "Huge memory request", "severity": "high", "message": "m", "occurrences": 1,
+               "evidence": {"file": "raw/a.log"}, "raw": {"requested_bytes": 1610612736, "engine_report": {"kind": "hang", "process": "core-02", "build": "plain"}}}
+    assert qa_result.problem(finding).more[-2:] == ["It asked for 1,610,612,736 bytes", "AFL++ saved it as a hang in the plain build"]

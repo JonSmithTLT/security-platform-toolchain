@@ -372,13 +372,91 @@ while :; do sleep 0.1; done
 """)
     _code, out, result = job("hangs", "replay", "--target", "app", "--cases", "cases", "--timeout", "1")
     assert [(f["rule_id"], f["severity"], f.get("location", {}).get("line_start")) for f in result["findings"]] == [
-        ("replay-timeout", "medium", line) for line in (5, 6, 7, None, None)]
-    assert "It was in loop_a < run at p.c:5 then." in result["findings"][0]["message"] and not any("It was in" in f["message"] for f in result["findings"][3:])
+        ("crash-bad-access", "high", 8), *(("replay-timeout", "medium", line) for line in (5, 6, 7, None))]
+    assert "It was in loop_a < run at p.c:5 then." in result["findings"][1]["message"] and "It was in" not in result["findings"][4]["message"]
+    # It had crashed before its time was up, and only did not end.
+    assert result["findings"][0]["message"].endswith("The input is crashed. The program did not end within 1 seconds.")
     replay = _check("replay-result.schema.json", _normalized(out, "replay-result.json"))
-    assert (replay["timeout_count"], replay["reproduced_count"]) == (5, 0)
+    assert (replay["timeout_count"], replay["reproduced_count"]) == (4, 1)
+    row = next(row for row in replay["results"] if row["input"] == "crashed")
+    assert (row["status"], row["timeout"], row["crash_key"]["value"] is not None) == ("still_repro", True, True)
     said = capsys.readouterr().err
     assert re.search(r"^\| 2 +\| p.c:5 +\| loop_a < run +\| raw/case-0001.stderr.log +\|$", said, re.MULTILINE)
     assert re.search(r"^\| 1 +\| p.c:7 +\| wait_b < run ", said, re.MULTILINE)
+
+
+def test_a_crash_counts_if_the_program_does_not_end_after_it(tmp_path, job, monkeypatch):
+    monkeypatch.setattr(qa_tools, "has_asan", lambda binary: True)
+    monkeypatch.setattr(qa_tools, "MALLOC_LIMIT_LIBRARY", tmp_path / "none")
+    monkeypatch.setattr(qa_tools, "HANG_REPORT_SECONDS", 1)
+    _cases(tmp_path)
+    for name in ("aborted", "both", "echoes", "huge", "loops", "started"):
+        (tmp_path / "cases" / name).write_bytes(name.encode())
+    _exe(tmp_path / "app", """#!/bin/bash
+says() { printf '==1==ERROR: AddressSanitizer: %s on unknown address 0x1 (pc 0x2 bp 0x3 sp 0x4 T0)\\n    #0 0x2 in %s /src/p.c:%s:1\\n' "$@"; }
+trap 'says ABRT waits 9 >&2; exit 134' ABRT
+case "$1" in
+    *aborted) says ABRT gives_up 5 >&2;;
+    *both) echo "/src/p.c:3:1: runtime error: signed integer overflow: 1 + 2 cannot be represented in type 'int'" >&2; says SEGV bug 8 >&2;;
+    *huge) printf '==1==SPT: huge allocation of 1600000000 bytes, the limit is 1073741824 bytes\\n    #0 0x1 in ask /src/p.c:6:1\\n' >&2;;
+    *loops) echo "/src/p.c:4:1: runtime error: signed integer overflow: 1 + 2 cannot be represented in type 'int'" >&2
+        trap 'says ABRT waits 7 | sed "s,/src/p.c:7:1,(/lib64/libubsan.so.1+0x5)," >&2; exit 134' ABRT;;
+    *echoes) says SEGV of_another_run 4;;
+    *started) trap 'echo AddressSanitizer:DEADLYSIGNAL >&2; exit 134' ABRT;;
+esac
+while :; do sleep 0.1; done
+""")
+    _code, out, result = job("ends", "replay", "--target", "app", "--cases", "cases", "--timeout", "1")
+    said = {(f["rule_id"], f.get("location", {}).get("line_start")): f["message"] for f in result["findings"]}
+    # What the output of a run repeats, and the answer to the signal at the time limit, are no crash.
+    assert set(said) == {("crash-abort", 5), ("crash-bad-access", 8), ("crash-integer-overflow", 3), ("crash-integer-overflow", 4), ("crash-huge-allocation", 6), ("replay-timeout", 9), ("replay-timeout", None)}
+    assert said["crash-integer-overflow", 4].endswith("The run on the input loops did not finish in 1 seconds after that.")
+    replay = _check("replay-result.schema.json", _normalized(out, "replay-result.json"))
+    row = next(row for row in replay["results"] if row["input"] == "loops")
+    assert (row["status"], row["crash_key"], [report["kind"] for report in row["reports"]]) == ("environment_error", None, ["integer-overflow"])
+    assert result["summary"]["high"] == 3  # an error that the program survived does not become the reason of its end
+    assert [place for place, text in said.items() if "The program did not end within 1 seconds" in text] == [
+        ("crash-abort", 5), ("crash-bad-access", 8), ("crash-huge-allocation", 6)]
+    assert "raw/case-0001.stderr.log" in said["crash-abort", 5]
+
+
+@pytest.mark.parametrize("option", ["--baseline", "--valgrind"])
+def test_an_input_that_now_hangs_is_reported_in_each_mode(tmp_path, job, monkeypatch, option):
+    _cases(tmp_path)
+    (tmp_path / "cases/one").write_bytes(b"one")
+    _exe(tmp_path / "app", """#!/bin/bash
+echo "/src/p.c:4:1: runtime error: signed integer overflow: 1 + 2 cannot be represented in type 'int'" >&2
+exec sleep 30
+""")
+    if option == "--valgrind":
+        (tmp_path / "bin").mkdir()
+        _exe(tmp_path / "bin/valgrind", '#!/bin/bash\nwhile [[ $1 == -* ]]; do shift; done\nexec "$@"\n')
+        monkeypatch.setenv("PATH", f"{tmp_path / 'bin'}:{os.environ['PATH']}")
+    else:
+        _baseline(tmp_path, {"one": "fuzz/HOF"})
+    given = [option, "crashes.json"] if option == "--baseline" else [option]
+    _code, out, result = job("now-hangs", "replay", "--target", "app", "--cases", "cases", "--timeout", "1", *given)
+    (row,) = _normalized(out, "replay-result.json")["results"]
+    # An error that the program survived is not the crash of the earlier job, and not another one either.
+    assert (row["status"], row["comparison"]) == ("environment_error", "not_comparable" if option == "--baseline" else "no_baseline")
+    assert "replay-timeout" in {finding["rule_id"] for finding in result["findings"]}
+
+
+def test_an_abort_in_a_very_long_log_is_not_lost(tmp_path, job, monkeypatch):
+    # Its line has another number in the parts of the log that are read.
+    monkeypatch.setattr(crash_report, "HEAD_BYTES", 4000)
+    monkeypatch.setattr(crash_report, "TAIL_BYTES", 2000)
+    _cases(tmp_path)
+    (tmp_path / "cases/one").write_bytes(b"one")
+    _exe(tmp_path / "app", """#!/bin/bash
+echo "/src/p.c:3:1: runtime error: signed integer overflow: 1 + 2 cannot be represented in type 'int'" >&2
+for n in {1..2000}; do echo "line $n" >&2; done
+printf '==1==ERROR: AddressSanitizer: ABRT on unknown address 0x1 (pc 0x2 bp 0x3 sp 0x4 T0)\\n    #0 0x2 in gives_up /src/p.c:5:1\\n' >&2
+while :; do sleep 0.1; done
+""")
+    _code, _out, result = job("long", "replay", "--target", "app", "--cases", "cases", "--timeout", "2")
+    assert [(f["rule_id"], f["location"]["line_start"], "did not end within" in f["message"]) for f in result["findings"]] == [
+        ("crash-abort", 5, True), ("crash-integer-overflow", 3, False)]
 
 
 def test_an_input_that_did_not_run_to_its_end_is_a_finding(tmp_path, job):

@@ -149,7 +149,7 @@ def fill(args) -> dict:
     """Export the listed items again and return the new result of the whole export."""
     local_mcp.ensure_no_server_env()
     ve.check_options(args)
-    ve.require(args.file is None and args.repository is None and args.path is None and args.revision is None
+    ve.require(args.file is None and args.local_project is None and args.repository is None and args.path is None and args.revision is None
                and args.backend_log is None and not args.resume and not args.no_analysis and args.kinds == "all",
                "INVALID_ARGUMENT", "--fill-gaps reads the saved analysis in --output, so give it no program, and no "
                                    "--kinds, --resume or --no-analysis")
@@ -347,12 +347,12 @@ def _fill(args, output: Path, watch, only: set | None = None) -> dict:
 def _export(args, output: Path, place: Path, manifest: dict, data: dict, todo: list, large: list, run: dict, watch) -> None:
     """Let the script write the records of the items into the folder of this run."""
     (output / "logs").mkdir(mode=0o700, exist_ok=True)
+    ve.remove_old_scratch(output)       # This run has the lock already.
     with ve.scratch_folder(args, output, manifest["program"]["size"]) as root:
-        ve.remove_old_scratch(output, root)
         env = ve.prepare_launch(args, root)
         code, offset, state = ve.launch_export(
             args, root=root, env=env, output=output, watch=watch, records=place, only=todo, large=large,
-            fingerprint=data["fingerprint"], program=None if manifest.get("source") else manifest["program"]["file_name"],
+            fingerprint=data["fingerprint"], program=None if manifest["identity"]["analysis"] == "saved" else manifest["program"]["file_name"],
             find=manifest["identity"]["analysis"] != "disabled", expected=manifest["identity"], kinds=data["kinds"],
             runs=[run], analysis=data["analysis"], sequence=1, resume=None)
         if state == "mismatch":
@@ -572,7 +572,7 @@ def _put_in_place(args, output: Path, watch) -> dict:
             os.replace(folder / "new" / part["path"], output / part["path"])
     ve._replace(output / "checkpoint.json", ve.canonical(ready) + b"\n")
     program = {"name": old["program"]["file_name"], "size": old["program"]["size"], "sha256": old["program"]["sha256"],
-               "source": old.get("source")}
+               "source": old.get("source"), "project": old.get("project")}
     result = ve._finish(output, args, expected=old["identity"], options=ready["runs"][-1]["options"], program=program, watch=watch,
                         tidy=False)
     # The export is complete. What is left takes a moment. A stop is noted if --retry-slow comes after it.

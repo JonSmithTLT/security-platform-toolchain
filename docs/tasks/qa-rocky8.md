@@ -70,13 +70,17 @@ A campaign never gets more processes than there are cores, or than fit in the fr
 It uses 4 of 8 CPU cores, with one fuzzing process on each. --cores all uses them all, and --cores NUMBER as many as you say. Of memory, each needs about 160 MB, and 11.8 GB is free.
 ```
 
+**On a computer that you also use**, leave the default. Fuzzing keeps its cores fully busy for as long as it runs, so the machine gets warm and loud, and one with weak cooling, such as a laptop, slows itself down. More cores are for a machine that has nothing else to do. The dashboard shows how busy the fuzzing processes are (`CPU`) and how busy everything on that Linux is (`All of Linux`). On Windows, that is only the WSL part, so Windows itself can show more.
+
 To measure the memory, the job runs the target on up to five inputs. An input that makes the target take much more later is not foreseen. If memory runs out, the system ends programs in the container, and the summary says how many.
 
 **What each process does.** With AFL++, the first is the main one. It takes every input that another one kept, and each of the others takes what the main one has, once a minute. They differ in the way they choose and change inputs, as AFL++'s own guide for many cores says. `workers` in `fuzz-campaign.json` has the job of each. With a [package that has more builds](fuzz-build.md#builds-for-several-cores), the main one runs the build with the sanitizer, the second and the ninth the one with CMPLOG, and the others the plain one. An input of the last minute before the end may not have reached the main one yet: it does when the campaign goes on with `--resume`.
 
 libFuzzer processes share one folder of inputs.
 
-**One result.** The runs, the speed and the crashes are those of all processes together. With different builds, `Edges` is the number of the build that reached the most. Each AFL++ process saves its own crashes, so the same one is often there several times. The job runs each saved input once more and leaves out those that reach only code that another one reaches, which is AFL++'s own rule within a process. `duplicate_count` says how many, and they are in `left-out-crashes` and `left-out-hangs` in the folders of `raw/afl-out/`. For libFuzzer, see [Go on after a crash](#go-on-after-a-crash).
+**One result.** The runs, the speed and the crashes are those of all processes together. With different builds, `Edges` is the number of the build that reached the most. Each AFL++ process saves its own crashes, so the same one is often there several times. The job runs each saved input once more and leaves out those that reach only code that another one reaches, which is AFL++'s own rule within a process. `duplicate_count` says how many, and they are in `left-out-crashes` and `left-out-hangs` in the folders of `raw/afl-out/`. These runs use the target itself, with its sanitizer and its memory limit, and give a hang at least five seconds. `limitations` says how many hangs had no such run, or none that is longer than the time limit of AFL++: at the end of the job, or with an `--input-timeout` of five seconds or more. For libFuzzer, see [Go on after a crash](#go-on-after-a-crash).
+
+**When AFL++ and the target do not agree.** A faster build has no sanitizer and no memory limit, so a huge memory request can only take long there, and AFL++ rightly saves a hang. If the target itself crashes with that input, the result counts a crash, with its cause, its place and a full report in `raw/hang-that-crashes-*.log`. What AFL++ said stays beside it: `engine_report` in `crashes.json` has the kind, the process and the build, `run_again` has what the target did, and the summary and the finding say both. The file stays in `raw/afl-out/*/hangs`. The other way round, a saved crash that the target does not repeat stays a crash, and the same two fields say so.
 
 One case needs care: each input is compared in the build with the sanitizer. If that build stops at a known bug before it gets to another one that only the plain build reached, the input counts as a copy. After you fix a bug, run the left out inputs on the new build with `replay` too.
 
@@ -142,7 +146,9 @@ The colored band at the top says how the campaign is:
 | Green, `RUNNING` | It works, and found nothing new in the last 10 minutes |
 | Red, `NEW CRASH` or `NEW PROBLEM` | The last new one is less than 10 minutes old. A problem of a protocol is new if its check or its message field is, also compared with the earlier jobs of a campaign that goes on. Only a problem of several fields changed at once is new in each job |
 | Red, `TARGET DOWN` | The server accepts no connection, or its container has not run for more than 10 seconds since its last start |
-| Yellow, `STALLED` | AFL++ found no new input for more than half of the run, once the run is over 10 minutes |
+| Blue-green, `PLATEAU` | AFL++ found no new input for more than half of the run, once the run is over 10 minutes. It goes on as before. That is normal: a campaign often finds nothing for hours and then gets further |
+| Yellow, `NOTHING NEW` | For more than 10 minutes, almost since the start, AFL++ has found no new input. The target may not read its input, or it is so small that all was found at once. A job that goes on with `--resume` shows `PLATEAU` instead |
+| Yellow, `VERY SLOW` | For a minute, AFL++ has had less than 5% of a speed that it held before. With a long `--heartbeat-interval`, for three intervals |
 | Yellow, `STUCK` or `NO NEWS` | No new run or test case for 30 seconds, or no word from the fuzzer for a minute. With a long `--heartbeat-interval`, three intervals. libFuzzer has no `STUCK`: an input that takes longer than `--input-timeout`, or 20 minutes without it, is a hang, and the process starts again |
 | Yellow, `PROCESS ENDED` | One of several fuzzing processes ended, and the others go on. [It can be started again](#several-cpu-cores) |
 | Red, `NO PROCESS RUNS` | All of them ended |
@@ -167,7 +173,7 @@ Below it are the numbers of [the table](#the-table-of-a-running-campaign), the s
 | `Hangs` | Saved inputs that did not finish in time |
 | `Edges` | How many branches of the program's code the inputs reached so far. As long as it grows, the campaign still learns |
 | `Inputs` | The inputs kept because each reached something new. AFL++ calls them the corpus |
-| `New input` | How long ago the last of these was found. If this is most of the run, more time helps little, and better seeds may help more |
+| `New input` | How long ago the last of these was found. Hours without one are normal in a long run. If it stays so, better seeds may help |
 
 A `-` means that the engine did not say it yet, or, as with libFuzzer and `New input`, that it never does. The summary has the last values, and with AFL++ also the full rounds through the inputs and the stability. A stability well below 100% means that the same input does not always take the same way through the target, for example because of threads or random numbers, and AFL++ then works worse.
 
@@ -187,6 +193,7 @@ A site or a script that watches a job reads `heartbeat.json` in the output folde
 | `elapsed_seconds`, `planned_seconds` | How far the job is. `planned_seconds` is 0 for a campaign that runs until it is stopped. `planned_runs` or `planned_cases` are there if the job has such a limit |
 | `exec_count`, `crash_count`, `hang_count` | The counts of `fuzz`. In a resumed AFL++ job, `exec_count` goes on from the earlier jobs |
 | `execs_per_second`, `edges_found`, `corpus_count`, `seconds_since_new_input` | The other columns of its table |
+| `huge_request_count`, `huge_request_max_bytes`, `huge_requests` | The number of different [huge memory requests](#huge-memory-requests) so far, the largest one, and the last 10 of them: `requested_bytes`, `place` (file and line), `functions`, and `saved_as`. That is `hang` if the engine took the input for a slow one. They are there with libFuzzer, and with AFL++ on several cores. AFL++ does not say why an input crashes, so there only hangs are in it |
 | `corpus_waiting`, `rounds_done`, `timeout_count`, `stability_percent` | More from AFL++: the inputs that wait for their first turn, the full rounds, the runs that took too long, and the stability |
 | `test_case_count`, `failure_count`, `cases_per_second`, `changing`, `target_deaths` | The columns of a protocol campaign. `changing` is a list |
 | `problem_count`, `problems` | The different problems of a protocol campaign so far, and the last 10 of them: the `check` that failed, the `message` and the `field` that was changed, how many `times`, and whether it is `known` from an earlier job of the campaign. The last heartbeat has only the count |
@@ -195,6 +202,7 @@ A site or a script that watches a job reads `heartbeat.json` in the output folde
 | `passed_over`, `resumes_at` | Only at the start of a protocol campaign that goes on: how far it is on the way to its next case. This took 50 seconds after 3.4 million cases, and it counts towards `--timeout` |
 | `cores`, `workers` | How many processes `fuzz` has, and a list of them. Each has `name`, `job`, `state` (`starting`, `running` or `ended`) and, once known, its own `execs_per_second`, `crash_count`, `corpus_count`, `seconds_since_new_input` and `cpu_percent` (100 is one core) |
 | `cpu_percent`, `memory_bytes`, `memory_limit_bytes` | What `fuzz` uses: the part of the CPU cores that it may use, the memory of its container, and the limit of that if there is one |
+| `machine_cpu_percent`, `machine_cores` | How busy all CPUs of the machine are with everything that runs on it, and how many there are. In a virtual machine, such as WSL, it is that of the virtual one |
 | `inputs_done`, `inputs_total`, `reproduced_count` | How far a `replay` of `qa-native` is |
 
 A field that is not known yet is missing. If the file cannot be written, for example because the disk is full, the next heartbeat tries again. A `--heartbeat-file` with this same path gets its lines, as before, and there is no such object then. If there is no file, the job stopped before it could use the output folder, and its last lines say why. To keep every heartbeat and not only the last, add `--heartbeat-file`: see [the lifecycle](#campaign-lifecycle-orchestrator--site-supervision).
@@ -205,8 +213,10 @@ An input that makes a program ask for a huge amount of memory is a security prob
 
 So `fuzz`, `replay` and `triage-log` end a target when it asks for more than 1024 MiB at once. That is a crash on every machine, with a finding of its own: rule `crash-huge-allocation`, severity `high`, `CWE-789`. It names the size and the place in the code that asked.
 
+With libFuzzer, and with AFL++ on several cores, the job says so while it runs, in the dashboard and in the lines: `An input is slow because of memory: it asks for 1.5 GiB at once in read_header at parse.c:88`. A program reads the same in [`huge_requests`](#progress-for-a-program). AFL++ itself only says that an input crashes or is slow. SPT knows the reason for a slow one, because it runs it again on the target itself. For a crash, `replay` gives it.
+
 - `--max-allocation-mb MB` changes the limit, for example for a program that takes one large pool when it starts. `0` turns it off. Give a replay the limit of its campaign.
-- The target must be built with AddressSanitizer. `max_allocation_mb` in `fuzz-campaign.json` and `replay-result.json` is `null` if there was no limit. Under `--valgrind` there is none.
+- The target must be built with AddressSanitizer. Without it, a huge request can be listed as a hang, or not at all: replay the hangs against a build that has it. `max_allocation_mb` in `fuzz-campaign.json` and `replay-result.json` is `null` if there was no limit. Under `--valgrind` there is none.
 - It is the size of one request that counts. A program that takes much memory in small pieces is not noticed. If AddressSanitizer itself reports that memory ran out at a request under 16 MiB, the kind is `out-of-memory`.
 - A target of clang holds its own AddressSanitizer. The limit then acts only after the memory was taken, so the machine can still refuse it first. The finding is the same, but the size can be missing.
 - libFuzzer has limits of its own. `qa-native` sets them to match: `-malloc_limit_mb` to the same value, and `-rss_limit_mb`, for all memory in use, to twice that and at least 2048. They also hold for a target without AddressSanitizer. A replay of such a target has no limit, so a huge request found there may not come back.
@@ -570,7 +580,7 @@ JOB_ID=app-0008 python3.11 commands/qa_protocol_target.py replay \
 ```
 
 - **What is sent.** First the failing case alone, once. If that brings the failure back, the other attempts use the case alone too, and `needs` is `case`. If not, each attempt sends all that the target had got since its start, and then the case (`needs: sequence`). The bytes come from the traffic records, not from the campaign script, so the script is not needed.
-- **Verdicts.** `reproduced`: in each attempt. `flaky`: in some. `changed`: it did not come back, but something else happened, such as another signal, or the target had closed the connection before a message of the failing case was sent. `not_reproduced`: nothing of this. `not_replayable` and `not_run` give the `reason`. Fewer attempts than wanted, because the time was up or the job was stopped, never give `not_reproduced`. **`not_reproduced` is no proof that a bug is gone:** it can need another timing, or data that the records do not have.
+- **Verdicts.** `reproduced`: in each attempt. `flaky`: in some. `changed`: it did not come back, but something else happened, such as another signal (the `reason` says what), or the target had closed the connection before a message of the failing case was sent. `not_reproduced`: nothing of this. `not_replayable` and `not_run` give the `reason`. Fewer attempts than wanted, because the time was up or the job was stopped, never give `not_reproduced`. **`not_reproduced` is no proof that a bug is gone:** it can need another timing, or data that the records do not have.
 - **Does the target do it by itself?** Something that a target also does without this traffic is no reproduction. So before SPT says that a crash or a line of the log came back, it starts one more target, sends it nothing and watches it a little longer than the longest attempt took. Before it says that a hang or a silence came back, it leaves a new target alone for as long, and then asks it for an answer that the campaign got. For a state check it asks a new target before and after that time. If that fails too, the finding is `not_replayable`, with the reason. For a `flaky` finding there are as many such targets as attempts. That is still no proof: a target that crashes by itself now and then can look `flaky`, and the `reason` says so. `control_count` counts these extra targets. A `--timeout` has to be long enough for them too.
 - **What counts as the same failure.**
 

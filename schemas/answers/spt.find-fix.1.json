@@ -1,0 +1,466 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "spt.find-fix/1: which version and commit fixed a crash",
+  "description": "The data of an answer of spt find-fix. The answer around it is spt.answer/1.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "bad",
+    "newest",
+    "bugs",
+    "versions"
+  ],
+  "properties": {
+    "bad": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "commit"
+      ],
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "commit": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{40,64}$"
+        }
+      }
+    },
+    "newest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "commit"
+      ],
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "commit": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{40,64}$"
+        }
+      }
+    },
+    "bugs": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "verdict",
+          "kind",
+          "functions",
+          "inputs",
+          "commit",
+          "merge",
+          "changes",
+          "range",
+          "reason",
+          "checks",
+          "affected",
+          "releases",
+          "alike",
+          "newest",
+          "not_known",
+          "with_fix",
+          "other_crash"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "verdict": {
+            "enum": [
+              "fixed",
+              "stopped",
+              "changed",
+              "between",
+              "still_there",
+              "gone",
+              "not_found",
+              "unknown"
+            ],
+            "description": "Only `fixed` says that this commit is the reason. docs/tasks/find-fix.md says what each means."
+          },
+          "kind": {
+            "type": "string"
+          },
+          "functions": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "inputs": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "commit": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "commit",
+                  "author",
+                  "date",
+                  "title"
+                ],
+                "properties": {
+                  "commit": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{40,64}$"
+                  },
+                  "author": {
+                    "type": "string"
+                  },
+                  "date": {
+                    "type": "string"
+                  },
+                  "title": {
+                    "type": "string"
+                  }
+                }
+              }
+            ]
+          },
+          "merge": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The merge that brought the commit in."
+          },
+          "changes": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "near",
+                "before",
+                "after"
+              ],
+              "properties": {
+                "near": {
+                  "enum": [
+                    "line",
+                    "function",
+                    "caller",
+                    "file"
+                  ]
+                },
+                "before": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "path",
+                    "line",
+                    "lines",
+                    "text"
+                  ],
+                  "properties": {
+                    "path": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "line": {
+                      "type": "integer"
+                    },
+                    "lines": {
+                      "type": "integer"
+                    },
+                    "text": {
+                      "type": "string"
+                    }
+                  }
+                },
+                "after": {
+                  "oneOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "path",
+                        "line",
+                        "lines",
+                        "text"
+                      ],
+                      "properties": {
+                        "path": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "line": {
+                          "type": "integer"
+                        },
+                        "lines": {
+                          "type": "integer"
+                        },
+                        "text": {
+                          "type": "string"
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "range": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "after",
+                  "until",
+                  "commits"
+                ],
+                "properties": {
+                  "after": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{40,64}$"
+                  },
+                  "until": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{40,64}$"
+                  },
+                  "commits": {
+                    "type": "integer"
+                  }
+                }
+              }
+            ]
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "checks": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "check",
+                "passed",
+                "text"
+              ],
+              "properties": {
+                "check": {
+                  "enum": [
+                    "switch",
+                    "added",
+                    "removed",
+                    "place"
+                  ]
+                },
+                "passed": {
+                  "type": [
+                    "boolean",
+                    "null"
+                  ],
+                  "description": "null: it could not be tried."
+                },
+                "text": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "affected": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "release",
+                "replayed"
+              ],
+              "properties": {
+                "release": {
+                  "type": "string"
+                },
+                "replayed": {
+                  "type": "boolean",
+                  "description": "false: nobody ran it. By the history it probably has the crash"
+                }
+              }
+            }
+          },
+          "releases": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "commit",
+                "author",
+                "date",
+                "title",
+                "first_release",
+                "before",
+                "seen"
+              ],
+              "properties": {
+                "commit": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{40,64}$"
+                },
+                "author": {
+                  "type": "string"
+                },
+                "date": {
+                  "type": "string"
+                },
+                "title": {
+                  "type": "string"
+                },
+                "first_release": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "before": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "seen": {
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                }
+              }
+            }
+          },
+          "alike": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "commit",
+                "path",
+                "line",
+                "text"
+              ],
+              "properties": {
+                "commit": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{40,64}$"
+                },
+                "path": {
+                  "type": "string"
+                },
+                "line": {
+                  "type": "integer"
+                },
+                "text": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "newest": {
+            "enum": [
+              "same",
+              "unclear",
+              "other",
+              "gone",
+              "unknown"
+            ],
+            "description": "What it does at the newest version, whatever the verdict says"
+          },
+          "not_known": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Releases that nobody ran and about which the history says nothing"
+          },
+          "with_fix": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Releases that nobody ran and that have the fix or a copy of it"
+          },
+          "other_crash": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Releases where the inputs were seen to crash in another way, or where it is not known to be the same crash"
+          }
+        }
+      }
+    },
+    "versions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "name",
+          "commit",
+          "problem",
+          "bugs"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "commit": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{40,64}$"
+          },
+          "problem": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "bugs": {
+            "type": "object",
+            "additionalProperties": {
+              "enum": [
+                "same",
+                "unclear",
+                "other",
+                "gone",
+                "unknown"
+              ]
+            }
+          }
+        }
+      }
+    }
+  }
+}

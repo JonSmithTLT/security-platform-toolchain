@@ -206,7 +206,7 @@ def test_an_update_writes_only_what_changed_and_equals_a_new_file(saved, tmp_pat
     changes = ghidra_sqlite.save(saved, export(tmp_path / "next", newer(), (POINTER,)))
     assert saved.stat().st_mode & 0o777 == 0o640                              # What its owner chose stays.
     # Two functions got another name or C, one is new and one is gone. The string that is gone is not a change by hand.
-    assert changes == {"added": 1, "updated": 2, "kept": len(RECORDS) - 4, "removed": 2, "markup": 3, "replaced": 0, "renamed": 0, "failed": 0, "lost": 1}
+    assert changes == {"added": 1, "updated": 2, "kept": len(RECORDS) - 4, "removed": 2, "markup": 3, "replaced": 0, "renamed": 0, "unsourced": 0, "failed": 0, "lost": 1}
     ghidra_sqlite.save(tmp_path / "fresh.sqlite", tmp_path / "next")
     assert content(saved) == content(tmp_path / "fresh.sqlite")
     ghidra_sqlite.write_json(saved, tmp_path / "back")
@@ -218,7 +218,7 @@ def test_an_update_writes_only_what_changed_and_equals_a_new_file(saved, tmp_pat
         assert ghidra_sqlite.search(db, "adc") == []                          # The words of a function that is gone.
         assert db.execute("SELECT count(*) FROM gap WHERE name = 'huge_parser'").fetchone() == (0,)
     assert ghidra_sqlite.save(saved, tmp_path / "next") == {
-        "added": 0, "updated": 0, "kept": len(RECORDS) - 1, "removed": 0, "markup": 0, "replaced": 0, "renamed": 0, "failed": 0, "lost": 0}
+        "added": 0, "updated": 0, "kept": len(RECORDS) - 1, "removed": 0, "markup": 0, "replaced": 0, "renamed": 0, "unsourced": 0, "failed": 0, "lost": 0}
     with ghidra_sqlite.opened(saved) as db:
         assert db.execute("SELECT count(*) FROM export_run").fetchone() == (2,)   # The same export again is no news.
 
@@ -573,6 +573,65 @@ def test_addresses_of_a_kernel_and_of_other_spaces_do_not_mix(tmp_path):
 
 # --- History ---
 
+@pytest.mark.parametrize("digest", [None, "a" * 64])
+def test_two_programs_of_a_project_do_not_replace_each_other(tmp_path, capsys, digest):
+    def step(name, *options, project="work", path=None):
+        manifest = json.loads((export(tmp_path / name) / "manifest.json").read_bytes())
+        manifest["project"] = path and {"name": project, "program_path": path, "sha256": "b" * 64}
+        manifest["program"]["sha256"] = digest
+        manifest["created"] = f"2026-01-01T00:00:0{len(list(tmp_path.iterdir()))}Z"
+        (tmp_path / name / "manifest.json").write_bytes(line(manifest))
+        return ghidra_sqlite.main(["save", str(tmp_path / name), str(tmp_path / "file"), *options]), capsys.readouterr().err
+
+    assert step("1", path="/a")[0] == step("2", path="/a")[0] == 0
+    if digest:
+        assert step("3")[0] == 0        # The plain binary. It does not make the file forget the path.
+    code, said = step("4", path="/b")
+    assert code == 1 and "the program at /a of a Ghidra project" in said and "the one at /b" in said and "--moved" in said
+    assert step("5", "--moved", path="/b")[0] == step("6", path="/b")[0] == 0 != step("7", path="/a")[0]
+    # Without a digest, only the name of the project says which program it is.
+    assert step("8", project="other", path="/b")[0] == (digest is None)
+
+
+def test_a_signature_of_a_person_is_named_when_the_name_changes_too(tmp_path, capsys):
+    before = {**STATION[0], "name": "FUN_00101000", "name_source": "DEFAULT", "signature_source": "USER_DEFINED"}
+    for n, function in enumerate((before, {**before, "name": "probe", "name_source": "AI", "signature_source": "AI"})):
+        assert ghidra_sqlite.main(["save", str(export(tmp_path / str(n), [function], ())), str(tmp_path / "file")]) == 0
+    capsys.readouterr()
+    assert ghidra_sqlite.main(["changes", str(tmp_path / "file")]) == 0
+    assert capsys.readouterr().out.rstrip().endswith("FUN_00101000 -> probe  USER_DEFINED -> AI  REPLACES A PERSON")
+
+
+def test_an_older_export_does_not_make_a_name_look_like_one_of_a_person(tmp_path, capsys):
+    before = {**STATION[0], "name": "readings", "signature_source": "USER_DEFINED"}
+    for n, function in enumerate((before, {**before, "name": "sample"}, {**before, "name": "probe", "name_source": "AI"})):
+        assert ghidra_sqlite.main(["save", str(export(tmp_path / str(n), [function], ())), str(tmp_path / "file")]) == 0
+    capsys.readouterr()
+    assert ghidra_sqlite.main(["changes", str(tmp_path / "file")]) == 0
+    told = capsys.readouterr().out.splitlines()
+    assert [row[row.index("  function:"):].split("  ", 2)[2] for row in told] == [
+        "readings -> sample  unknown", "sample -> probe  unknown -> AI"]
+
+
+def test_the_history_knows_who_named_a_function(tmp_path, capsys):
+    def step(n, **fields):
+        assert ghidra_sqlite.main(["save", str(export(tmp_path / str(n), [{**STATION[0], **fields}, STATION[1]], ())), str(tmp_path / "file")]) == 0
+        return capsys.readouterr().out
+
+    step(1, name="readings")
+    # The first export with this field says nothing new about the name.
+    assert "0 of these have a new name" in step(2, name="readings", name_source="USER_DEFINED")
+    said = step(3, name="probe", name_source="AI")
+    assert "1 replace or drop what a person had set" in said and "have another one now: 1." in said and "does not say who" not in said
+    assert "replace or drop" not in step(4, name="probe", name_source="AI", signature_source="AI")
+    assert "1 replace" not in step(5, name="probe") and "the older export does not say who" in step(6, name="other")
+    with ghidra_sqlite.opened(tmp_path / "file") as db:
+        assert db.execute("SELECT run, old_name, new_name, old_source, new_source, replaces_a_person FROM changes ORDER BY run").fetchall() == [
+            (3, "readings", "probe", "USER_DEFINED", "AI", 1), (4, "probe", "probe", None, "AI", 0),
+            (5, "probe", "probe", "AI", None, 0), (6, "probe", "other", None, None, 0)]
+        assert db.execute("SELECT name_source FROM function WHERE name = 'other'").fetchall() == [(None,)]
+
+
 def test_old_values_stay_and_the_owner_hears_what_changed(tmp_path, capsys):
     def step(name, records, *options):
         assert ghidra_sqlite.main(["save", str(export(tmp_path / name, records, ())), str(tmp_path / "file"), *options]) == 0
@@ -590,7 +649,7 @@ def test_old_values_stay_and_the_owner_hears_what_changed(tmp_path, capsys):
 
     with ghidra_sqlite.opened(tmp_path / "file") as db:
         assert db.execute("SELECT label, old_name, new_name, old_source, new_source, replaces_a_person FROM changes ORDER BY run").fetchall() == [
-            ("agent pass 1", "readSensorValue", "read_probe", "USER_DEFINED", "AI", 1), ("agent pass 2", "read_probe", "wrong", "AI", "AI", 0)]
+            ("agent pass 1", "readSensorValue", "read_probe", "USER_DEFINED", "AI", 1), ("agent pass 2", "read_probe", "wrong", None, None, 0)]
         found = list(ghidra_sqlite.history(db, "wrong"))
         assert [(row["label"], row["old"]["name"]) for row in found] == [("agent pass 2", "read_probe"), ("agent pass 1", "readSensorValue")]
         assert found[0]["old"]["decompiled"]["c"] == person["decompiled"]["c"] and found[1]["old"]["signature_source"] == "USER_DEFINED"

@@ -20,8 +20,14 @@
           "engine": { "type": "string" },
           "kind": { "type": "string", "enum": ["crash", "hang", "failure", "unknown"] },
           "file_time": { "type": "string", "format": "date-time", "description": "When the engine wrote the crash file. Not when the bug was found first." },
-          "crash_key": { "type": ["object", "null"], "required": ["version", "value", "basis", "kind"], "description": "The crash key of the report that libFuzzer printed about this input, or null. See crash_key in crash-triage.schema.json." },
-          "replay_command": { "type": "string" }
+          "crash_key": { "type": ["object", "null"], "required": ["version", "value", "basis", "kind"], "description": "The crash key of the report about this input, or null: from libFuzzer, or from one more run of a hang of AFL++ that crashes the target itself. See crash_key in crash-triage.schema.json." },
+          "replay_command": { "type": "string" },
+          "engine_report": {
+            "type": "object", "required": ["kind", "process", "build"],
+            "properties": { "kind": { "type": "string", "enum": ["crash", "hang"] }, "process": { "type": "string" }, "build": { "type": "string" } },
+            "description": "What AFL++ saved the input as, and which process with which build of the target. kind of the item is what the target itself does. Only from a campaign that compares the inputs of several processes."
+          },
+          "run_again": { "type": "string", "enum": ["crash", "hang", "ended", "failed", "not_run"], "description": "What the target itself did when SPT ran the input again: it crashed, did not end in time, or ended without either. failed or not_run: nothing is known, so kind is that of AFL++." }
         }
       }
     }

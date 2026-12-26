@@ -2,8 +2,9 @@
 
 Ghidra runs twice. For a local binary, the first launch imports and analyzes it and saves it in a
 Ghidra project inside the export directory. For a program of a Ghidra Server, the first launch
-copies one saved revision into that project instead, with SptServerCopy.java. It analyzes nothing,
-and it is the only launch that gets the login. The second launch runs SptVerboseExport.java. It
+copies one saved revision into that project instead, with SptCopyProgram.java. It analyzes nothing,
+and it is the only launch that gets the login. For a program of a local project, it does the same
+from the reader's own copy of that project. The second launch runs SptVerboseExport.java. It
 opens the program of that project read-only and writes records in parts, a checkpoint after every
 N items and a progress file. A resume skips the first launch once the project is saved, so every
 run of one export reads the same program. This module owns the identity check, resume
@@ -32,7 +33,7 @@ import time
 from collections import Counter, deque
 from concurrent.futures import ProcessPoolExecutor
 from concurrent.futures.process import BrokenProcessPool
-from contextlib import contextmanager, suppress
+from contextlib import contextmanager, nullcontext, suppress
 from datetime import datetime, timezone
 from functools import partial
 from pathlib import Path
@@ -55,7 +56,7 @@ FOUND = "logs/functions-added.txt"
 REPAIRED = "switches.txt"
 HEARTBEAT_FORMAT = "spt.ghidra-verbose-heartbeat/1-draft"
 SCRIPT = Path(__file__).with_name("SptVerboseExport.java")
-COPY_SCRIPT = Path(__file__).with_name("SptServerCopy.java")
+COPY_SCRIPT = Path(__file__).with_name("SptCopyProgram.java")
 COMPATIBILITY = Path(__file__).with_name("compatibility.json")
 RECORD_SCHEMA = profile.ROOT / "schemas/ghidra-verbose-record.schema.json"
 MANIFEST_SCHEMA = profile.ROOT / "schemas/ghidra-verbose-manifest.schema.json"
@@ -89,7 +90,7 @@ ANALYSIS_GRACE_SECONDS = 3600
 # A copy from a server can take as long as it needs, but Ghidra gives no error when the server stops answering.
 COPY_STALL_SECONDS = 3600
 MIN_HEAP_MB, MAX_HEAP_MB = local_batch.MIN_HEAP_MB, local_batch.MAX_HEAP_MB
-# What SptServerCopy.java can refuse, and what to tell the caller.
+# What SptCopyProgram.java can refuse, and what to tell the caller.
 REFUSED = {
     "CERTIFICATE_NOT_TRUSTED": "the server's certificate is not trusted, or it is not for this host name; "
                                "check ca.crt and the host in server.json",
@@ -135,11 +136,15 @@ def arguments(commands) -> spt_settings.Section:
     """Add the command. Return its settings, which spt.toml can have too."""
     export = commands.add_parser(
         "export-verbose",
-        help="experimental: verbose, resumable JSON Lines export of one local binary or saved server program",
+        help="experimental: verbose, resumable JSON Lines export of one local binary, or of one saved program of a Ghidra "
+             "project or server",
     )
     export.add_argument("file", type=Path, nargs="?", help="local binary file to analyze and export")
     export.add_argument("--repository", help="instead of a file: export a saved program of this server repository")
-    export.add_argument("--path", help="with --repository: the program's path in the repository")
+    export.add_argument("--local-project", type=Path, metavar="DIR",
+                        help="instead of a file: export a program of the Ghidra project in this folder as it was saved, with "
+                             "its names, types and comments; the project is only read")
+    export.add_argument("--path", help="the program's path in the repository, or in the local project if that has several")
     export.add_argument("--revision", type=int, help="with --repository: the saved revision to export")
     export.add_argument("--output", type=Path, required=True,
                         help="new export directory, or an existing one with --resume")
@@ -189,7 +194,7 @@ def arguments(commands) -> spt_settings.Section:
 
 
 def settings_folder(args) -> Path:
-    """Where spt.toml is: next to the program, or for a saved program next to the export."""
+    """Where spt.toml is: next to the program, or for a program of a server or project next to the export."""
     return (args.file if args.file is not None else args.output).parent
 
 
@@ -227,10 +232,18 @@ def check_options(args) -> tuple[str, ...]:
 
 
 def server_selection(args) -> dict | None:
-    """Return the repository, path and revision to export, or None for a local file."""
+    """Return the repository, path and revision to export, or None for a local file or project."""
+    if args.local_project is not None:
+        require(args.file is None and args.repository is None and args.revision is None and args.backend_log is None,
+                "INVALID_ARGUMENT", "give --local-project only with --path, not with a file, --repository, --revision or --backend-log")
+        require(not args.no_analysis, "INVALID_ARGUMENT", "a saved program is never analyzed; leave out --no-analysis")
+        require(args.path is None or routes.file_path(args.path), "INVALID_ARGUMENT",
+                "--path is not valid; it starts with /, such as /folder/program")
+        return None
     chosen = {"repository": args.repository, "program_path": args.path, "revision": args.revision}
     if all(value is None for value in chosen.values()):
-        require(args.file is not None, "INVALID_ARGUMENT", "give a file, or --repository, --path and --revision")
+        require(args.file is not None, "INVALID_ARGUMENT",
+                "give a file, or --local-project, or --repository, --path and --revision")
         require(args.backend_log is None, "INVALID_ARGUMENT", "--backend-log needs --repository")
         return None
     require(args.file is None and None not in chosen.values(), "INVALID_ARGUMENT",
@@ -272,16 +285,16 @@ def identity(*, program: dict, kinds, function_seconds: float, analysis: bool, a
              build_sha256: str, ghidra: str, reader_candidate: str) -> dict:
     """Everything that changes record content. The run budget and the checkpoint interval do not.
 
-    A program of a server is known by its source, which names one saved revision.
+    A program of a server is known by its source, which names one saved revision, and one of a local project by that project.
     """
-    source = program.get("source")
+    saved = {key: program[key] for key in ("source", "project") if program.get(key)}
     return {
         "format": FORMAT,
-        "program": {"source": source} if source else {"sha256": program["sha256"], "size": program["size"]},
+        "program": saved or {"sha256": program["sha256"], "size": program["size"]},
         "kinds": list(kinds),
         "function_seconds": float(function_seconds),
-        "analysis": "saved" if source else "enabled" if analysis else "disabled",
-        "analysis_seconds": None if source else int(analysis_seconds),
+        "analysis": "saved" if saved else "enabled" if analysis else "disabled",
+        "analysis_seconds": None if saved else int(analysis_seconds),
         "reader": {"version": runtime.VERSION, "candidate": reader_candidate, "build_sha256": build_sha256},
         "ghidra": ghidra,
     }
@@ -378,6 +391,13 @@ def _project_saved(output: Path) -> bool:
             and (project / (PROJECT_NAME + ".rep")).is_dir())
 
 
+def _same_program(kept: dict, made: dict) -> bool:
+    """Whether a run that starts again reads the program of the first run. A project is copied anew, so it can have changed. Its
+    path does not count: nobody has looked for it yet, and it can have been the wrong one."""
+    old, new = kept.get("project"), made.get("project")
+    return old["name"] == new["name"] if old and new else kept == made
+
+
 def prepare_resume(output: Path, expected: dict) -> dict:
     """Refuse a different program or analysis, then cut every part back to the checkpoint.
 
@@ -390,7 +410,7 @@ def prepare_resume(output: Path, expected: dict) -> dict:
     require(data["identity_sha256"] == identity_sha256(kept), "INVALID_CHECKPOINT", "the checkpoint is damaged")
     if data["state"] == "analysis":
         # Nothing is kept from the first run, so every choice of this one counts.
-        require(kept["program"] == expected["program"], "CHECKPOINT_MISMATCH", "the checkpoint is for another program")
+        require(_same_program(kept["program"], expected["program"]), "CHECKPOINT_MISMATCH", "the checkpoint is for another program")
         data = {**data, "identity": expected}
     else:
         cut = data["analysis"] is not None and data["analysis"]["timed_out"]
@@ -597,7 +617,8 @@ class Screen:
     def __init__(self, args):
         what = shown(args.path or (args.file.name if args.file else "the program"))
         self.starts = {
-            "copy": f"Copying revision {args.revision} of {what} from the Ghidra Server.",
+            "copy": f"Copying {what} out of the project, which stays as it is." if args.local_project else
+                    f"Copying revision {args.revision} of {what} from the Ghidra Server.",
             "analysis": f"Ghidra reads {what}." if args.no_analysis else
                         f"Ghidra analyzes {what} with up to {args.heap_mb or local_batch.default_heap_mb()} MiB of "
                         "memory (--heap-mb). A large program can take hours or days, and a stop "
@@ -666,6 +687,7 @@ PARTS = {"copy": 1, "analysis": 1, "export": 2, "checking": 3}
 STEPS = {
     "import": "Ghidra starts and reads the file", "analyze": "Ghidra analyzes the program", "save": "Ghidra saves the program",
     "room": "waiting for room on the disk", "script": "Ghidra runs the scripts", "connect": "Ghidra starts and connects to the server", "copy": "copying the program",
+    "take": "reading the project",
     "open": "Ghidra opens the saved program and looks for functions that its analysis left out",
     "duplicate": "copying the saved program, so that nothing that is added to it can damage it",
     "added": "Ghidra opens the copy and looks for functions that its analysis left out",
@@ -676,6 +698,8 @@ STEPS = {
     "pointer_access": "finding the uses behind global pointers",
 }
 FIRST = {"copy": "connect", "analysis": "import", "export": "open", "checking": "check"}
+# What a step counts, if not functions.
+UNITS = {"take": "MiB", "copy": "blocks"}
 # How long a count of Ghidra's analysis can stand still before it is left out.
 COUNT_SECONDS = 30
 
@@ -783,6 +807,12 @@ class Watch:
                             self.doubts[found["grade"]] = self.doubts.get(found["grade"], 0) + 1
         return dict(self.doubts)
 
+    def tell(self, phase: str, step: dict) -> None:
+        """Say what goes on before the export directory exists, or before this run may write to it."""
+        self.output, output = None, self.output
+        self.beat(phase, step=step)
+        self.output = output
+
     def _step(self, phase: str, progress, given: dict | None) -> dict | None:
         """What the run does now, in the same form for every phase."""
         if phase not in PARTS:
@@ -857,7 +887,7 @@ class Watch:
         if name == "check" and total:
             return f"{done:,} of {total:,} records{share}"
         if total and name != "list":
-            return f"{text}: {done:,} of {total:,} {'blocks' if name == 'copy' else 'functions'}{share}"
+            return f"{text}: {done:,} of {total:,} {UNITS.get(name, 'functions')}{share}"
         return text + (f", for {clock(seconds)}" if seconds >= 60 else "")
 
 
@@ -1292,6 +1322,7 @@ def finalize(output: Path, *, expected: dict, options: dict, program: dict, beat
                     # Of a server program, only what Ghidra noted about its binary when it was imported.
                     "sha256": program["sha256"] or data["program"]["sha256"]},
         "source": program.get("source"),
+        "project": program.get("project"),
         "tools": {
             "reader": runtime.VERSION,
             "reader_candidate": expected["reader"]["candidate"],
@@ -1402,8 +1433,8 @@ def _clear_project_locks(project: Path) -> None:
 
 
 def _run_ghidra(command, env, cwd, log_path: Path, *, watch: Watch, phase: str, heartbeat_seconds: int,
-                late: ExportError, hard_deadline: float | None = None, stall_seconds: int | None = None) -> int:
-    """Run one launch of Ghidra. It ends at the deadline, or when its count stands still for `stall_seconds`, if given."""
+                late: ExportError | None = None, hard_deadline: float | None = None, stall_seconds: int | None = None) -> int:
+    """Run one launch of Ghidra. It ends with `late` at the deadline, or when its count stands still for `stall_seconds`, if given."""
     with log_path.open("ab") as log:
         with subprocess.Popen(command, cwd=cwd, env=env, start_new_session=True,
                               stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT) as child:
@@ -1459,7 +1490,7 @@ def run(args) -> dict:
     args.plan = cores.plan(args.cores, local_batch.memory_mb(), args.heap_mb)
     if SCREEN is not None:
         SCREEN.add(args.plan.says())
-    selection = server_selection(args)
+    selection, local = server_selection(args), args.local_project
     settings = server_settings() if selection else None
     output = args.output
     _check_output(output, args.resume)
@@ -1476,16 +1507,28 @@ def run(args) -> dict:
         "checkpoint_every": args.checkpoint_every,
         "heartbeat_seconds": args.heartbeat_seconds,
         "part_mib": args.part_mib,
-        "analysis": "saved" if selection else "disabled" if args.no_analysis else "enabled",
-        "analysis_seconds": None if selection else args.analysis_seconds,
+        "analysis": "saved" if selection or local else "disabled" if args.no_analysis else "enabled",
+        "analysis_seconds": None if selection or local else args.analysis_seconds,
         "heap_mb": args.heap_mb,
         "cores": args.plan.cores,
         "stall_function": args.stall_function,
     }
     size, scratch_dir = _size(args.file) if args.file is not None else None, args.scratch_dir
+    kept = taken = None
+    if local:
+        kept = kept_project(args) if args.resume else None
+        # Room for the copy of the project, and for what Ghidra writes beside it.
+        size = None if kept else local_project.size(local) // 8
     with scratch_folder(args, output, size) as root:
-        if selection:
-            target = None
+        target = None
+        if local:
+            if kept is None:
+                # A new export has no folder yet. One that goes on must be held, because this writes its heartbeat.
+                with _locked(output) if args.resume else nullcontext():
+                    taken = take_project(args, root, watch)
+            kept = kept or {"name": taken.project, "program_path": args.path, "sha256": taken.sha256}
+            program = {"name": (kept["program_path"] or "/").rsplit("/", 1)[1], "sha256": None, "size": None, "project": kept}
+        elif selection:
             program = {"name": args.path.rsplit("/", 1)[1], "sha256": None, "size": None,
                        "source": {"server": settings.id, **selection}}
         else:
@@ -1509,7 +1552,6 @@ def run(args) -> dict:
             except FileExistsError:
                 raise ExportError("TARGET_EXISTS", "--output already exists; use --resume or a new name") from None
         with _locked(output):
-            remove_old_scratch(output, root)
             # An empty directory means a stop before the first checkpoint: start from the beginning.
             fresh = not args.resume or not any(output.iterdir())
             if fresh:
@@ -1517,13 +1559,17 @@ def run(args) -> dict:
                 write_early_checkpoint(output, expected=expected, kinds=kinds, state="analysis", sequence=1,
                                        runs=runs, analysis=None)
             # A refused resume leaves every file as it was, the heartbeat included.
-            context = {"started": fresh}
+            # Only one that has copied a project has told of that in the file, and must say how it ended.
+            context = {"started": fresh or taken is not None}
             try:
-                result = _run_locked(args, root=root, target=target, settings=settings, output=output, kinds=kinds,
+                result = _run_locked(args, root=root, target=target, taken=taken, settings=settings, output=output, kinds=kinds,
                                      expected=expected, options=options, program=program, watch=watch, fresh=fresh,
                                      context=context)
             except Exception as exc:
-                if context["started"]:
+                if taken and not args.resume and isinstance(exc, ExportError) and exc.code in ("INVALID_ARGUMENT", "PATH_NOT_FOUND"):
+                    # The project was the first to know that --path is wrong. As with other bad input, nothing stays.
+                    shutil.rmtree(output, ignore_errors=True)
+                elif context["started"]:
                     stopped = isinstance(exc, ExportError) and exc.code in ("STOPPED", "TIME_LIMIT")
                     with suppress(OSError):
                         watch.beat("stopped" if stopped else "failed")
@@ -1544,6 +1590,9 @@ TEMPORARY_TIMES, TEMPORARY_LEAST = 32, 256 << 20
 @contextmanager
 def scratch_folder(args, output: Path, size: int | None):
     """A folder for Ghidra's temporary files. A container's /tmp is often small, and it is full after hours of analysis."""
+    # First, because it can make the room that decides about the place. A run that is at work has the lock of its export.
+    with suppress(ExportError), _locked(output) if output.is_dir() else nullcontext():
+        remove_old_scratch(output)
     base, prefix = args.scratch_dir, SCRATCH
     if base is None:
         base, beside = TEMPORARY, output.parent.resolve()
@@ -1561,7 +1610,22 @@ def scratch_folder(args, output: Path, size: int | None):
     args.scratch_dir = local_batch._require_dir(base, "scratch directory")
     with tempfile.TemporaryDirectory(prefix=prefix, dir=args.scratch_dir) as scratch:
         os.chmod(scratch, 0o700)
-        yield Path(scratch)
+        # Another run of the same export deletes only the folders that nobody holds.
+        fd = os.open(scratch, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                taken = not os.path.isdir(scratch)
+            except BlockingIOError:
+                taken = True
+            except OSError:
+                taken = False       # This disk has no locks, so nobody deletes the folder either.
+            require(not taken, "EXPORT_BUSY", "another run of this export started at the same time")
+            yield Path(scratch)
+        finally:
+            with suppress(OSError):
+                fcntl.flock(fd, fcntl.LOCK_UN)
+            os.close(fd)
 
 
 def _beside(output: Path) -> str:
@@ -1570,11 +1634,20 @@ def _beside(output: Path) -> str:
     return f"spt-scratch-{hashlib.sha256(os.fsencode(output.name)).hexdigest()[:16]}-"
 
 
-def remove_old_scratch(output: Path, root: Path) -> None:
-    """Delete what a killed run of this export left beside it. Only for the holder of the lock."""
+def remove_old_scratch(output: Path) -> None:
+    """Delete what a killed run of this export left beside it. A run that is still there holds its folder.
+
+    Not in --scratch-dir: other exports can use that too, even from another machine, where a lock may not be seen."""
     for path in output.parent.resolve().glob(f"{_beside(output)}*"):
-        if path.name != root.name and re.fullmatch(r"[a-z0-9_]{8}", path.name[-8:]) and not path.is_symlink():
-            shutil.rmtree(path, ignore_errors=True)
+        if not re.fullmatch(r"[a-z0-9_]{8}", path.name[-8:]):
+            continue
+        with suppress(OSError):
+            fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                shutil.rmtree(path, ignore_errors=True)
+            finally:
+                os.close(fd)
 
 
 def _logged(log: Path, offset: int, text: bytes) -> bool:
@@ -1833,6 +1906,86 @@ def _copy_from_server(args, settings, *, env: dict, root: Path, project: Path, o
     _replace(project / (PROJECT_NAME + ".rep") / "project.prp", local_project.PROPERTIES)
 
 
+def kept_project(args) -> dict | None:
+    """The project that an export was started from, if it has its own copy of the program. Then the project itself is not read
+    again: it can have changed, or be open in Ghidra."""
+    if not any(args.output.iterdir()):
+        return None
+    data = load_checkpoint(args.output)
+    copied = data["state"] != "analysis"
+    kept = data["identity"]["program"].get("project")
+    names = {path.stem for path in args.local_project.glob("*.gpr")}
+    require(kept and (not copied or args.path in (None, kept["program_path"])) and (not names or kept["name"] in names),
+            "CHECKPOINT_MISMATCH", "the export was started with another program. Resume it with the same, or start a new export")
+    return kept if copied else None
+
+
+def take_project(args, root: Path, watch: Watch) -> local_project.Project:
+    """Copy the project into the scratch folder. Ghidra never opens the original."""
+    require(not any(part.startswith(".") for part in Path(os.path.abspath(root)).parts), "INVALID_ARGUMENT",
+            f"Ghidra opens no project below a folder whose name starts with a dot, such as {escape(str(args.scratch_dir))}; "
+            "name another folder with --scratch-dir")
+    # An export that has not begun yet has no heartbeat.json. In an empty folder, that file would look like a damaged export.
+    begun, following, told = (args.output / "checkpoint.json").exists(), 0.0, False
+
+    def progress(done: int, total: int) -> None:
+        nonlocal following, told
+        if (now := time.monotonic()) >= following:
+            following = now + beat_seconds(args)
+            told = begun
+            (watch.beat if begun else watch.tell)("copy", step={"step": "take", "done": done >> 20, "total": total >> 20})
+
+    # Not in the file yet: a project that is refused leaves that as it was.
+    watch.tell("copy", {"step": "take"})
+    try:
+        return local_project.prepare(args.local_project, root, progress)
+    except local_mcp.LocalMcpError as exc:
+        if told:
+            watch.beat("failed")
+        if exc.code == "PROJECT_ON_SERVER":
+            raise ExportError(exc.code, "the project is connected to a Ghidra Server; export a saved revision from there with "
+                                        "--repository, --path and --revision") from None
+        if exc.code not in ("NO_ROOM_FOR_COPY", "COPY_FAILED"):
+            # What is wrong with the project. Here the answer goes to stdout, as for every other export.
+            raise ExportError(exc.code, exc.message) from None
+        raise ExportError(exc.code, f"the project could not be copied to {escape(str(args.scratch_dir))}, which needs room for "
+                                    "twice the project; make room there, or name another folder with --scratch-dir") from None
+    except KeyboardInterrupt:
+        if told:
+            watch.beat("stopped")
+        raise ExportError("STOPPED", "stopped by a signal, before anything was exported" if not args.resume else
+                          "stopped by a signal; rerun with --resume to continue") from None
+
+
+def _copy_from_project(args, taken: local_project.Project, *, env: dict, root: Path, project: Path, output: Path, log: Path,
+                       watch: Watch) -> str:
+    """Copy the program out of the reader's copy of the project, into the project of this export. Return its path."""
+    status, properties, step, found = (root / name for name in ("copy-status.txt", "copy.properties", "copy-step.json", "programs.json"))
+    properties.write_bytes(_properties({
+        "status": str(status), "step": str(step), "heartbeat_ms": beat_seconds(args) * 1000, "programs": str(found),
+        "folder": str(taken.folder), "project": taken.project, "path": args.path or ""}))
+    command = [local_batch.ANALYZE_HEADLESS, str(project), PROJECT_NAME, "-scriptPath", str(root / "scripts"),
+               "-preScript", COPY_SCRIPT.name, str(properties)]
+    step.write_text('{"step":"take"}\n')
+    watch.launch(step)
+    watch.beat("copy")
+    offset = _size(log)
+    code = _run_ghidra(command, env, root, log, watch=watch, phase="copy", heartbeat_seconds=beat_seconds(args))
+    outcome, programs = _outcome(status), _read_json(found, 1 << 24) or {}
+    if outcome in (["refused", "NO_PATH"], ["refused", "PATH_NOT_FOUND"]) and programs:
+        names = [shown_text(name) for name in programs["first"]]
+        more = programs["count"] - len(names)
+        has = f"it has {', '.join(names)}{f' and {more:,} more' if more else ''}" if names else "it has none"
+        if outcome[1] == "NO_PATH":
+            raise ExportError("INVALID_ARGUMENT", f"name the program of the project with --path; {has}")
+        raise ExportError("PATH_NOT_FOUND", f"the project has no program at --path; {has}")
+    if not (code == 0 and outcome == ["copied"] and programs and _project_saved(output)) or save_failed(log, offset):
+        raise _failed("Ghidra did not finish the copy of the program; see logs/analyzeHeadless.log, then resume", code, log, offset,
+                      args.heap_mb, (output, root))
+    local_project.discard(root)
+    return programs["path"]
+
+
 def prepare_launch(args, root: Path, *more: Path) -> dict:
     """Put the scripts into the scratch folder, and return the environment of Ghidra."""
     scripts = root / "scripts"
@@ -1889,11 +2042,12 @@ def launch_export(args, *, root: Path, env: dict, output: Path, watch: Watch, pr
     return code, offset, outcome[0] if outcome else None
 
 
-def _run_locked(args, *, root: Path, target: Path | None, settings, output: Path, kinds, expected: dict,
+def _run_locked(args, *, root: Path, target: Path | None, taken, settings, output: Path, kinds, expected: dict,
                 options: dict, program: dict, watch: Watch, fresh: bool, context: dict) -> dict:
     data = load_checkpoint(output) if fresh else prepare_resume(output, expected)
     context["started"] = True
     made, expected = expected["reader"], data["identity"]
+    saved = expected["analysis"] == "saved"
     if data["state"] == "complete":
         # Stopped after the last checkpoint but before the manifest: only finish.
         # The options are those of the run that wrote the records.
@@ -1910,7 +2064,7 @@ def _run_locked(args, *, root: Path, target: Path | None, settings, output: Path
         (output / ".progress.json").unlink()
     (output / "logs").mkdir(mode=0o700, exist_ok=True)
     log = output / "logs" / "analyzeHeadless.log"
-    env = prepare_launch(args, root, *((COPY_SCRIPT,) if settings else ()))
+    env = prepare_launch(args, root, *((COPY_SCRIPT,) if saved else ()))
     project = output / PROJECT
 
     if data["state"] == "analysis":
@@ -1933,6 +2087,12 @@ def _run_locked(args, *, root: Path, target: Path | None, settings, output: Path
                 shutil.rmtree(project, ignore_errors=True)
                 raise
             cut = None
+        elif taken:
+            path = _copy_from_project(args, taken, env=env, root=root, project=project, output=output, log=log, watch=watch)
+            found = {**expected["program"]["project"], "program_path": path}
+            expected = {**expected, "program": {"project": found}}
+            program = {**program, "name": path.rsplit("/", 1)[1], "project": found}
+            cut = None
         else:
             cut = _import_and_analyze(args, target, env=env, root=root, project=project, output=output,
                                             log=log, watch=watch)
@@ -1948,7 +2108,7 @@ def _run_locked(args, *, root: Path, target: Path | None, settings, output: Path
 
     # One that failed gets another try as long as there is no record: the disk may have room now.
     last = (analysis or {}).get("repair") or {"state": "failed"}
-    if (data["state"] == "analyzed" and not settings and not args.no_analysis
+    if (data["state"] == "analyzed" and not saved and not args.no_analysis
             and last["state"] == "failed" and last.get("tries", 0) < REPAIR_TRIES):
         # Told before it begins, because a kill of the container leaves no time for it.
         tries = {"tries": last.get("tries", 0) + 1}
@@ -1970,7 +2130,7 @@ def _run_locked(args, *, root: Path, target: Path | None, settings, output: Path
                                runs=runs, analysis=analysis)
 
     code, offset, state = launch_export(
-        args, root=root, env=env, output=output, watch=watch, program=None if settings else program["name"],
+        args, root=root, env=env, output=output, watch=watch, program=None if saved else program["name"],
         find=not args.no_analysis, expected=expected, kinds=kinds, runs=runs, analysis=analysis, sequence=sequence,
         resume=data if data["state"] in ("running", "stopped") else None)
     if state == "complete":

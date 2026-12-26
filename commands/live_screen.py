@@ -30,6 +30,7 @@ import terminal_ui  # noqa: E402
 DRAW_SECONDS = 0.25
 NEW_SECONDS = 600  # a crash is new for this long, so that somebody who comes back sees it
 STILL_SECONDS = 30  # without a new run or test case, something is wrong
+SLOW_SHARE, SLOW_SECONDS = 0.05, 60  # with less than this part of a speed that it held for as long, something is wrong
 DOWN_SECONDS = 10  # a target that is replaced is away for less
 USUAL_SECONDS = 5  # between two heartbeats, at most
 SILENT_SECONDS = 60  # without any news of the fuzzer
@@ -38,7 +39,6 @@ PAUSE_SECONDS = 2  # without drawing
 WHOLE_SECONDS = 600  # the window is drawn new this often, for a person who attached to it later
 SAMPLES = 240  # of a graph. When it is full, each two become one, so that it always covers the whole run
 MAX_EVENTS, MAX_FIELDS, MAX_WORKERS = 200, 100, 1024
-WORKER_COLUMNS = 37  # for one process in its panel
 WIDE = 72  # columns for two panels side by side
 
 Span = tuple[str, str]  # a text and its roles in terminal_ui.COLORS, with spaces between them
@@ -86,6 +86,11 @@ def usable() -> bool:
         return False
 
 
+def requested(size: Any) -> int:
+    """The bytes that a program asked for, 0 if they are not known. It can ask for all that a 64-bit number holds."""
+    return size if isinstance(size, int) and not isinstance(size, bool) and 0 < size < 1 << 64 else 0
+
+
 def checked(fields: dict[str, Any]) -> dict[str, Any]:
     """A heartbeat without what is not of the right type. With a target in a container, it comes from a file."""
     kept: dict[str, Any] = {}
@@ -99,7 +104,13 @@ def checked(fields: dict[str, Any]) -> dict[str, Any]:
         elif name == "problems" and isinstance(value, list):
             kept[name] = [{**{key: plain(problem.get(key) or "") for key in ("check", "message", "field")}, "known": problem.get("known") is True}
                           for problem in value[:MAX_FIELDS] if isinstance(problem, dict)]
-        elif name in ("state", "target_state", "resumed", "saving", "changing", "workers", "problems"):
+        elif name == "huge_requests" and isinstance(value, list):
+            kept[name] = [{"requested_bytes": requested(asked.get("requested_bytes")), "saved_as": plain(asked.get("saved_as") or ""), "place": plain(asked.get("place") or ""),
+                           "functions": [plain(function) for function in asked["functions"][:4]] if isinstance(asked.get("functions"), list) else []}
+                          for asked in value[:MAX_FIELDS] if isinstance(asked, dict)]
+        elif name == "huge_request_max_bytes":
+            kept[name] = requested(value)
+        elif name in ("state", "target_state", "resumed", "saving", "changing", "workers", "problems", "huge_requests"):
             continue
         elif isinstance(value, (int, float)) and not isinstance(value, bool) and 0 <= value < 1e15:  # so no NaN
             kept[name] = value
@@ -246,9 +257,12 @@ class Dashboard:
         self.events: list[tuple[float, str, str]] = []  # when, a role, and a text
         self.seen: dict[str, float] = {}
         self.problems: set[tuple[str, ...]] = set()  # the different ones of a protocol, by their places
+        self.huge: set[str] = set()  # the huge memory requests that it told
         self.found_at: float | None = None  # when the last find came
         self.new_at: float | None = None  # when the last one came that is not known to be an old problem
         self.worked_at = self.at  # when the last run or test case came
+        self.paces: list[tuple[float, float]] = []  # the time and the speed of the readings of the last minute
+        self.held, self.slow_at = 0.0, None  # type: float, float | None  # the highest speed that it held, and since when it is slow
         self.down_at: float | None = None  # since when the container of the target does not run
 
     # ---- the numbers ----
@@ -259,6 +273,8 @@ class Dashboard:
         now = time.monotonic()
         if fields.get(self.work) != self.fields.get(self.work) or not self.counted():
             self.worked_at = now
+        if self.engine == "AFL++" and "execs_per_second" in fields:  # libFuzzer's own speed falls a lot as its inputs grow
+            self._take_speed(fields["execs_per_second"], now)
         if fields.get("target_state", "running") == "running":
             self.down_at = None
         elif self.down_at is None or fields.get("target_starts") != self.fields.get("target_starts"):
@@ -275,10 +291,26 @@ class Dashboard:
                     self.tell(f"{new:,} new {one if new == 1 else many}" + (f" ({count:,} in total)" if count > new else ""), role)
                     if name == self.find:
                         self.found_at = self.new_at = now
+            for asked in fields.get("huge_requests", ()):
+                if (text := qa_tools.huge_request_text(asked)) not in self.huge:
+                    self.huge.add(text)
+                    self.tell(text, "bad")
         for name, history in (("cases_per_second" if self.protocol else "execs_per_second", self.speeds),
                               (self.find if self.protocol else "edges_found", self.growth)):
             if name in fields:
                 history.add(fields[name])
+
+    def _take_speed(self, speed: float, now: float) -> None:
+        """Only a speed that it held for a minute is one to compare with. The first readings can be far too high."""
+        self.paces.append((now, speed))
+        while len(self.paces) > 2 and now - self.paces[1][0] >= SLOW_SECONDS:
+            del self.paces[0]
+        if now - self.paces[0][0] >= SLOW_SECONDS:
+            self.held = max(self.held, min(pace for _, pace in self.paces))
+        if speed >= self.held * SLOW_SHARE:
+            self.slow_at = None
+        elif self.slow_at is None:
+            self.slow_at = now
 
     def _more(self, name: str, fields: dict[str, Any]) -> tuple[int, int]:
         """How much a count of this job grew, and what it is now."""
@@ -379,11 +411,15 @@ class Dashboard:
             return "warn", "PROCESS ENDED", f"{len(ended)} of {len(self.fields['workers'])}: {', '.join(ended)}. The others go on"
         if not self.rarely and now - self.worked_at > max(STILL_SECONDS, self.slack):
             return "warn", "STUCK", f"No new {'test case' if self.protocol else 'run'} for {clock(now - self.worked_at)}"
+        if self.slow_at is not None and now - self.slow_at > max(SLOW_SECONDS, self.slack):
+            return "warn", "VERY SLOW", f"{self.speed()} runs per second, less than {SLOW_SHARE:.0%} of the {qa_tools.rate_text(self.held)} that it held earlier"
         quiet = self.quiet()
-        if quiet is None and self.engine == "AFL++":
-            quiet = self.elapsed()  # it found none in this job
+        if quiet is None and self.engine == "AFL++":  # it found none in this job, or only at once
+            quiet = self.elapsed()
+            if quiet > 600 and not self.fields.get("resumed"):
+                return "warn", "NOTHING NEW", f"Nothing new for {clock(quiet)}. Does the target read its input?"
         if quiet is not None and self.elapsed() > 600 and quiet > self.elapsed() / 2:
-            return "warn", "STALLED", f"Nothing new for {clock(quiet)}. Better seeds may help more than more time"
+            return "accent", "PLATEAU", f"Still trying. Nothing new for {clock(quiet)}, which is normal in a long run"
         return "good", "RUNNING", self.finds()
 
     # ---- its parts ----
@@ -440,37 +476,57 @@ class Dashboard:
                   ("Hangs", self.count("hang_count"), "warn" if self.fields.get("hang_count") else ""),
                   ("Edges reached", self.count("edges_found"), "")]
         machine = []
+        huge = []
+        if self.fields.get("huge_request_count"):
+            import crash_report
+
+            most = self.fields.get("huge_request_max_bytes")
+            huge = [("Huge requests", self.count("huge_request_count") + (f", up to {crash_report.size_text(most)} at once" if most else ""), "bad")]
         if "cpu_percent" in self.fields:
             # The field itself is a share of all cores that the job may use, also of those that it leaves free.
             workers = self.fields.get("workers", ())
-            used = sum(worker.get("cpu_percent", 0) for worker in workers) / 100
-            of = f"{used:.1f} of {len(workers)} core{'s' if len(workers) != 1 else ''}"
+            alive = [worker for worker in workers if worker.get("state") != "ended" and "cpu_percent" in worker] or workers
+            used = sum(worker.get("cpu_percent", 0) for worker in alive) / max(len(alive), 1)
+            of = f"{used:.0f}% of {len(alive)} core{'s' if len(alive) != 1 else ''}"
             machine.append(("CPU", of if workers else f"{self.fields['cpu_percent']:.0f}%", ""))
+        if "machine_cpu_percent" in self.fields and self.fields.get("machine_cores"):
+            # Also other programs, and what SPT does itself. On Windows, Linux is a virtual machine and can't see the rest.
+            machine.append(("All of Linux", f"{self.fields['machine_cpu_percent']:.0f}% of {self.fields['machine_cores']:.0f} cores", ""))
         if "memory_bytes" in self.fields:
             limit = f" of {gib(self.fields['memory_limit_bytes'])}" if self.fields.get("memory_limit_bytes") else ""
             machine.append(("Memory", f"{gib(self.fields['memory_bytes'])}{limit}", ""))
-        return [*([] if with_tiles else counts), ("Runs", ("at least " if self.rarely and self.counted() else "") + self.count("exec_count"), ""), ("Runs per second", self.speed(), ""),
+        return [*([] if with_tiles else counts), *huge, ("Runs", ("at least " if self.rarely and self.counted() else "") + self.count("exec_count"), ""), ("Runs per second", self.speed(), ""),
                 ("Last crash", last, ""), ("Last new input", f"{clock(quiet)} ago" if quiet is not None else "-", ""),
                 ("Inputs kept", self.count("corpus_count") + waiting, ""), *machine]
 
     def processes(self, wide: int, rows: int) -> list[Line]:
         """The state of each fuzzing process, for a campaign that has several. Those that ended come first."""
         workers = sorted(self.fields.get("workers", ()), key=lambda worker: worker.get("state") != "ended")
-        across = (wide - 4) // WORKER_COLUMNS
-        shown = workers if len(workers) <= across * rows else workers[:across * rows - 1]
+        names = [terminal_ui.cut(worker["name"], 10, sys.stderr) for worker in workers]
+        speeds = [f"{qa_tools.rate_text(worker['execs_per_second'])}/s" if worker.get("state") == "running" and "execs_per_second" in worker
+                  else worker.get("state") or "-" for worker in workers]
+        named, fast = max(map(len, names), default=0) + 1, max(map(len, speeds), default=0)
+        crashes = [int(worker.get("crash_count", 0)) for worker in workers]
+        # With many processes only the number of crashes, and the title says what it is.
+        words = True
+        for words in (True, False):
+            column = 2 + named + fast + 2 + (14 if words else 6)
+            across = max((wide - 4) // column, 1)
+            if len(workers) <= across * rows:
+                break
+        shown = len(workers) if len(workers) <= across * rows else across * rows - 1
         cells: list[Line] = []
-        for worker in shown:
-            state, crashes = worker.get("state"), int(worker.get("crash_count", 0))
+        for worker, name, speed, count in list(zip(workers, names, speeds, crashes))[:shown]:
+            state = worker.get("state")
             role = {"running": "good", "ended": "bad"}.get(state, "warn")
-            speed = f"{qa_tools.rate_text(worker['execs_per_second'])}/s" if state == "running" and "execs_per_second" in worker else state or "-"
-            found = f"{short(crashes)} crash{'es' if crashes != 1 else ''}" if crashes else ""
-            cells.append(fitted([(terminal_ui.sign("on", sys.stderr) + " ", role), (terminal_ui.cut(worker["name"], 10, sys.stderr).ljust(11), ""),
-                                 (f"{speed:>8}  ", "bold" if state == "running" else role), (found, "bad")], WORKER_COLUMNS))
-        if len(shown) < len(workers):
-            cells.append(fitted([(f"  and {len(workers) - len(shown)} more", "dim")], WORKER_COLUMNS))
+            found = short(count) + ((" crash" if count == 1 else " crashes") if words else "") if count else ""
+            cells.append(fitted([(terminal_ui.sign("on", sys.stderr) + " ", role), (name.ljust(named), ""),
+                                 (speed.rjust(fast) + "  ", "bold" if state == "running" else role), (found, "bad")], column))
+        if shown < len(workers):
+            cells.append(fitted([(f"  and {len(workers) - shown} more", "dim")], column))
         lines = [[span for cell in cells[start:start + across] for span in cell] for start in range(0, len(cells), across)]
         runs = sum(worker.get("state") == "running" for worker in workers)
-        return panel("Processes", lines, wide, f"{runs} of {len(workers)} run")
+        return panel("Processes" if words or not any(crashes) else "Processes, their speed and crashes", lines, wide, f"{runs} of {len(workers)} run")
 
     def graphs(self, wide: int, rows: int) -> list[Line]:
         shapes = BARS[terminal_ui.rich(sys.stderr)]
@@ -521,13 +577,14 @@ class Dashboard:
         rest -= len(numbers)
         processes: list[Line] = []
         if two and len(self.fields.get("workers", ())) > 1 and rest >= 3:
-            processes = self.processes(wide, max(rest // 3 - 2, 1))
+            # As many rows as they need, if the smallest graphs and one event still fit.
+            processes = self.processes(wide, max(rest // 3 - 2, rest - 2 - 9, 1))
             rest -= len(processes)
         events: list[Line] = []
         graphs: list[Line] = []
         if two and rest >= 6:
             # The graphs get the larger half, but no more than can be read well.
-            high = min(max(rest * 3 // 5, 6), 14) if rest >= 10 else rest
+            high = min(max(rest * 3 // 5, 6), 14) if rest >= 9 else rest
             graphs = self.graphs(wide, high)
             rest -= high
         if rest >= 3 and wide >= 20:
