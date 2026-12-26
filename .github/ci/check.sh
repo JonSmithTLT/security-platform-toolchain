@@ -156,8 +156,8 @@ try:
         pull = json.load(file)["pull_request"]
     with open(sys.argv[2], "w", encoding="utf-8", newline="") as file:
         file.write(f"{pull['title']}\n\n{pull['body'] or ''}\n")
-except (OSError, ValueError, KeyError, TypeError) as error:
-    sys.exit(f"check_agent_text: no pull request text in GITHUB_EVENT_PATH ({type(error).__name__})")
+except (OSError, ValueError, KeyError, TypeError, RecursionError) as error:
+    sys.exit(f"check_agent_text: no readable pull request text in GITHUB_EVENT_PATH ({type(error).__name__})")
 PYTHON
         if (( rc )); then
             record 2

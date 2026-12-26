@@ -241,12 +241,26 @@ def test_version_currency_workflow_writes_only_the_issue():
 
 def test_no_workflow_step_gets_the_text_of_a_pull_request_or_commit():
     # Actions prints the variables and the script of a step. The log keeps a text that was replaced later.
-    said = re.compile(r"\$\{\{[^}]*(?:\.(?:title|body|message)\b|toJSON\(\s*github\b|github\.event\s*[)}]|event\.commits)", re.IGNORECASE)
-    assert said.search("${{ github.event.pull_request.body }}") and said.search("${{ toJSON(github.event) }}")
+    # A command that fetches such a text and prints it is not found here.
+    whole = r"github|github\.event|github\.event\.(?:pull_request|head_commit|commits|merge_group)"
+    said = re.compile(rf"\bgithub\.event\b[\w.*\[\]]*\.(?:title|body|message)\b|\btoJSON\(\s*(?:{whole})\s*\)|\bgithub\.event\.commits\b", re.IGNORECASE)
+
+    def spoken(text):
+        """Expressions that give the text, written as Actions reads them: x['y'] is x.y."""
+        for expression in re.findall(r"\$\{\{(.*?)\}\}", re.sub(r"\{\d+\}", "", text), re.DOTALL):
+            if said.search(re.sub(r"\[\s*'(\w+)'\s*\]", r".\1", expression)):
+                yield " ".join(expression.split())
+
+    for bad in ("${{ github.event.pull_request.body }}", "${{ toJSON(github.event) }}", "${{ toJSON(github['event']) }}",
+                "${{ format('{0} {1}', github.event.number, github.event.pull_request.title) }}", "${{ github['event']['pull_request']['title'] }}",
+                "${{ github.event.head_commit.message }}", "${{ format('{0}',\n  github.event.issue.body) }}",
+                "${{ join(github.event.commits.*.message) }}"):
+        assert list(spoken(bad)), bad
+    for good in ("${{ steps.notes.outputs.title }}", "${{ github.event.pull_request.number }}", "${{ toJSON(github.event.pull_request.number) }}"):
+        assert not list(spoken(good)), good
     files = [*(ROOT / ".github/workflows").glob("*.y*ml"), *(ROOT / ".github/actions").rglob("action.y*ml")]
     assert files
-    assert [(path.name, line.strip()) for path in files
-            for line in path.read_text(encoding="utf-8").splitlines() if said.search(line)] == []
+    assert [(path.name, found) for path in files for found in spoken(path.read_text(encoding="utf-8"))] == []
 
 
 def test_dependabot_ignores_only_the_planned_platform_moves():

@@ -360,7 +360,7 @@ def test_ci_without_the_pull_request_text_is_an_error(ci_repo, tmp_path):
     for variables in ({}, {"GITHUB_EVENT_PATH": str(tmp_path / "missing")}, {"GITHUB_EVENT_PATH": str(broken)}):
         proc = ci_text(ci_repo, **event, **variables)
         assert proc.returncode == 2
-        assert "no pull request text in GITHUB_EVENT_PATH" in proc.stderr and "Bump lib" not in proc.stderr
+        assert "no readable pull request text in GITHUB_EVENT_PATH" in proc.stderr and "Bump lib" not in proc.stderr
 
 
 @pytest.mark.parametrize("event", ["pull_request", "merge_group"])
