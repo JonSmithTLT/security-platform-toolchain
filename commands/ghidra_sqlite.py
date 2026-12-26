@@ -824,6 +824,8 @@ def _allowed(file, old, new):
     """Refuse an export that would take something away from the file."""
     other = f"Save it to a new file instead. {file} stays as it is."
     require(_identity(old) == _identity(new), f"{file} holds another program or another build of it. {other}")
+    paths = {_get(manifest, "project", "program_path") for manifest in (old, new)} - {None}
+    require(len(paths) < 2, f"{file} holds another copy of this program: {' and '.join(sorted(paths))} are in the project. {other}")
     digests = {manifest["program"].get("sha256") for manifest in (old, new)} - {None}
     require(len(digests) < 2, f"{file} holds another build of this program. {other}")
     kinds = [{part["kind"] for part in manifest["parts"]} | set(manifest.get("kinds") or ()) for manifest in (old, new)]

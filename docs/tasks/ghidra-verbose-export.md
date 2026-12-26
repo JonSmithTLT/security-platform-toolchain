@@ -127,6 +127,8 @@ The folder must hold one project: the file `NAME.gpr` and the folder `NAME.rep`.
   of the program from the start of the export, not what you saved since.
 - `project` in the manifest has the `name`, the `program_path` and the `sha256` of
   the project, [the same hash](ghidra-local.md#open-a-program) as in a session with an agent.
+- [Program search](program-search.md) keeps one export for each binary, the newest. So the export of a
+  marked-up program replaces the one of the plain file, and two copies in one project replace each other.
 - A project that is connected to a Ghidra Server is refused, also with changes
   that are not checked in yet. Check them in, and export that revision.
 

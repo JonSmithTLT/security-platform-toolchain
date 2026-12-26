@@ -1589,8 +1589,9 @@ TEMPORARY_TIMES, TEMPORARY_LEAST = 32, 256 << 20
 @contextmanager
 def scratch_folder(args, output: Path, size: int | None):
     """A folder for Ghidra's temporary files. A container's /tmp is often small, and it is full after hours of analysis."""
-    # First, because it can make the room that decides about the place.
-    remove_old_scratch(output)
+    # First, because it can make the room that decides about the place. A run that is at work has the lock of its export.
+    with suppress(ExportError), _locked(output) if output.is_dir() else nullcontext():
+        remove_old_scratch(output)
     base, prefix = args.scratch_dir, SCRATCH
     if base is None:
         base, beside = TEMPORARY, output.parent.resolve()
@@ -1611,8 +1612,14 @@ def scratch_folder(args, output: Path, size: int | None):
         # Another run of the same export deletes only the folders that nobody holds.
         fd = os.open(scratch, os.O_RDONLY | os.O_DIRECTORY)
         try:
-            with suppress(OSError):
+            try:
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                taken = not os.path.isdir(scratch)
+            except BlockingIOError:
+                taken = True
+            except OSError:
+                taken = False       # This disk has no locks, so nobody deletes the folder either.
+            require(not taken, "EXPORT_BUSY", "another run of this export started at the same time")
             yield Path(scratch)
         finally:
             with suppress(OSError):
@@ -1916,19 +1923,22 @@ def take_project(args, root: Path, watch: Watch) -> local_project.Project:
             f"Ghidra opens no project below a folder whose name starts with a dot, such as {escape(str(args.scratch_dir))}; "
             "name another folder with --scratch-dir")
     # An export that has not begun yet has no heartbeat.json. In an empty folder, that file would look like a damaged export.
-    tell = watch.beat if (args.output / "checkpoint.json").exists() else watch.tell
-    following = 0.0
+    begun, following, told = (args.output / "checkpoint.json").exists(), 0.0, False
 
     def progress(done: int, total: int) -> None:
-        nonlocal following
+        nonlocal following, told
         if (now := time.monotonic()) >= following:
             following = now + beat_seconds(args)
-            tell("copy", step={"step": "take", "done": done >> 20, "total": total >> 20})
+            told = begun
+            (watch.beat if begun else watch.tell)("copy", step={"step": "take", "done": done >> 20, "total": total >> 20})
 
-    progress(0, 0)
+    # Not in the file yet: a project that is refused leaves that as it was.
+    watch.tell("copy", {"step": "take"})
     try:
         return local_project.prepare(args.local_project, root, progress)
     except local_mcp.LocalMcpError as exc:
+        if told:
+            watch.beat("failed")
         if exc.code == "PROJECT_ON_SERVER":
             raise ExportError(exc.code, "the project is connected to a Ghidra Server; export a saved revision from there with "
                                         "--repository, --path and --revision") from None
@@ -1938,6 +1948,8 @@ def take_project(args, root: Path, watch: Watch) -> local_project.Project:
         raise ExportError(exc.code, f"the project could not be copied to {escape(str(args.scratch_dir))}, which needs room for "
                                     "twice the project; make room there, or name another folder with --scratch-dir") from None
     except KeyboardInterrupt:
+        if told:
+            watch.beat("stopped")
         raise ExportError("STOPPED", "stopped by a signal, before anything was exported" if not args.resume else
                           "stopped by a signal; rerun with --resume to continue") from None
 

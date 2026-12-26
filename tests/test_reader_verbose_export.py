@@ -1356,6 +1356,41 @@ def test_a_long_copy_of_a_project_shows_how_far_it_is(local, monkeypatch, capfd)
     assert ve.run(marked(local, "empty", resume=True))["state"] == "complete"
 
 
+def test_no_status_of_a_run_that_ended_says_that_it_copies(local, monkeypatch):
+    local.script.copy_outcome = "failed java.io.IOException"
+    with pytest.raises(ve.ExportError):
+        ve.run(marked(local))
+    before = snapshot(local.tmp / "export")
+    (local.project / "work.lock").write_bytes(b"")
+    with pytest.raises(ve.ExportError, match="lock file"):
+        ve.run(marked(local, resume=True))
+    assert snapshot(local.tmp / "export") == before
+    (local.project / "work.lock").unlink()
+    real = local_project._copy
+    for error, phase in ((PermissionError, "failed"), (KeyboardInterrupt, "stopped")):
+        def copy(source, target, properties, tell):
+            real(source, target, properties, tell)
+            if source.name == "program":
+                assert beat(local.tmp / "export")["phase"] == "copy"
+                raise error
+
+        monkeypatch.setattr(local_project, "_copy", copy)
+        with pytest.raises(ve.ExportError):
+            ve.run(marked(local, resume=True))
+        assert beat(local.tmp / "export")["phase"] == phase
+
+
+def test_a_run_of_an_older_reader_keeps_its_scratch_folder(local):
+    output = local.tmp / "export"
+    output.mkdir()
+    theirs = local.tmp / f"{ve._beside(output)}abcdefgh"
+    theirs.mkdir()
+    # It holds the lock of the export, but none on its scratch folder.
+    with ve._locked(output), pytest.raises(ve.ExportError) as exc:
+        ve.run(marked(local, resume=True))
+    assert exc.value.code == "EXPORT_BUSY" and theirs.exists()
+
+
 def test_a_scratch_folder_that_ghidra_refuses_is_named_before_the_copy(local):
     (local.tmp / ".cache").mkdir()
     with pytest.raises(ve.ExportError) as exc:
