@@ -8,7 +8,7 @@ CREATE TABLE program (name TEXT, file_name TEXT, language TEXT, compiler TEXT, i
   snapshot TEXT NOT NULL,                   -- SHA-256 of the manifest: names exactly this export in a citation
   sha256 TEXT, size INTEGER,                -- of the binary. A Ghidra Server may not know them
   server TEXT, repository TEXT, program_path TEXT, revision INTEGER, analysis_timed_out INTEGER,
-  operations TEXT NOT NULL CHECK (operations IN ('collected', 'not_collected')),       -- whether `operation` = 'add' can be found for this processor
+  operations TEXT NOT NULL CHECK (operations IN ('collected', 'not_collected')),       -- whether `operation` = 'add' and calls to an unknown target can be found for this processor
   rules INTEGER NOT NULL,                   -- version of the rules that give `operation` and `sure`
   verdict TEXT NOT NULL, headline TEXT NOT NULL, report TEXT NOT NULL);                 -- one row
 CREATE TABLE exported (kind TEXT PRIMARY KEY) WITHOUT ROWID;                           -- the kinds that were asked for
@@ -41,7 +41,8 @@ CREATE TABLE type (id INTEGER PRIMARY KEY, path TEXT NOT NULL UNIQUE, name TEXT,
 CREATE TABLE member (type INTEGER NOT NULL REFERENCES type, n INTEGER NOT NULL, offset INTEGER, size INTEGER, name TEXT, member_type INTEGER REFERENCES type, comment TEXT,
   PRIMARY KEY (type, n)) WITHOUT ROWID;
 CREATE TABLE layout (type INTEGER NOT NULL REFERENCES type, offset INTEGER NOT NULL, size INTEGER NOT NULL, path TEXT NOT NULL,
-  owner INTEGER NOT NULL REFERENCES type, member TEXT, PRIMARY KEY (type, path)) WITHOUT ROWID;   -- members of members, with offsets from the outermost
+  owner INTEGER NOT NULL REFERENCES type, member TEXT, PRIMARY KEY (type, path)) WITHOUT ROWID;   -- members of members, with offsets from the outermost.
+                                            -- Of an array of structs, only the first element is here, and `[]` stands for all of them
 -- `source` is who set the signature: USER_DEFINED, AI, IMPORTED, ANALYSIS or DEFAULT.
 CREATE TABLE function (id INTEGER PRIMARY KEY REFERENCES record, address INTEGER, space TEXT, name TEXT NOT NULL, namespace TEXT, signature TEXT, source TEXT,
   comment TEXT, c TEXT, c_error TEXT, size INTEGER, instructions INTEGER, complexity INTEGER, stack INTEGER, external INTEGER NOT NULL, library TEXT,
@@ -50,7 +51,8 @@ CREATE TABLE object (id INTEGER PRIMARY KEY REFERENCES record, kind TEXT NOT NUL
   section TEXT, type INTEGER REFERENCES type, size INTEGER, value TEXT);
 CREATE TABLE variable (function INTEGER NOT NULL REFERENCES function, role TEXT NOT NULL CHECK (role IN ('parameter', 'local')), n INTEGER NOT NULL, name TEXT,
   type INTEGER REFERENCES type, storage TEXT, source TEXT, comment TEXT, PRIMARY KEY (function, role, n)) WITHOUT ROWID;
-CREATE TABLE constant (function INTEGER NOT NULL REFERENCES function, value INTEGER NOT NULL, count INTEGER NOT NULL, PRIMARY KEY (function, value)) WITHOUT ROWID;
+CREATE TABLE constant (function INTEGER NOT NULL REFERENCES function, value INTEGER NOT NULL, unsigned INTEGER NOT NULL,
+  count INTEGER NOT NULL, PRIMARY KEY (function, value, unsigned)) WITHOUT ROWID;       -- 0x80 in one byte is -128 as value and 128 as unsigned
 CREATE TABLE comment (function INTEGER NOT NULL REFERENCES function, site INTEGER, type TEXT, text TEXT NOT NULL);
 CREATE TABLE enum_value (type INTEGER NOT NULL REFERENCES type, name TEXT NOT NULL, value INTEGER, comment TEXT, PRIMARY KEY (type, name)) WITHOUT ROWID;
 CREATE TABLE field (object INTEGER NOT NULL REFERENCES object, offset INTEGER NOT NULL, path TEXT NOT NULL, type TEXT, size INTEGER, value TEXT,
@@ -72,15 +74,17 @@ CREATE TABLE pointer (object INTEGER NOT NULL REFERENCES object, path TEXT NOT N
   PRIMARY KEY (object, path)) WITHOUT ROWID;                                           -- a table of functions or messages
 CREATE TABLE memory_use (id INTEGER PRIMARY KEY, function INTEGER NOT NULL REFERENCES function, site INTEGER NOT NULL,
   base TEXT NOT NULL,                       -- parameter, global, result (of a call), loaded (from memory)
-  pointer INTEGER,                          -- the same number for each use of the same pointer in a function
+  pointer INTEGER,                          -- the same number for each use of the same pointer in a function. NULL: which one is not known
   parameter INTEGER, type INTEGER REFERENCES type,
   object INTEGER REFERENCES object, address INTEGER,       -- of a global: the variable or text, and the place itself
-  offset INTEGER, width INTEGER,            -- from the start of the struct or variable
+  offset INTEGER,                           -- from the start of the struct or variable. In an array of structs, the place in the first element
+  place INTEGER,                            -- from the pointer itself. The struct can start before or after that
+  width INTEGER,
   indexed INTEGER NOT NULL,                 -- 1: with an index or in a loop, so it also touches places after this one
   -- What was seen. Both can be 1 at one site.
   reads INTEGER NOT NULL, writes INTEGER NOT NULL, given TEXT CHECK (given IN ('passed', 'stored', 'returned')),
   -- What it means, or NULL. add: the old value of the same place plus or minus something is written. clear: zeros. copy: a library function fills it.
-  operation TEXT CHECK (operation IN ('add', 'clear', 'copy')), delta INTEGER,         -- delta: only if it is a known number
+  operation TEXT CHECK (operation IN ('add', 'clear', 'copy')), delta INTEGER,         -- delta: only if it is a known number, with the sign that it has in this width
   value, callee INTEGER REFERENCES function, argument INTEGER,
   certain INTEGER NOT NULL,                 -- 0: the pointer has several possible targets, each has a row. Count accesses by site
   others INTEGER NOT NULL);                 -- 1: it can also point at places that are not known
@@ -104,12 +108,14 @@ CREATE INDEX memory_use_object ON memory_use (object);  CREATE INDEX memory_use_
 CREATE INDEX memory_use_pointer ON memory_use (pointer);  CREATE INDEX memory_use_offset ON memory_use (offset, width) WHERE type IS NULL;
 CREATE INDEX instruction_function ON instruction (function);
 CREATE INDEX record_address ON record (address);         CREATE INDEX record_name ON record (name);
-CREATE INDEX constant_value ON constant (value);         CREATE INDEX field_path ON field (path);
+CREATE INDEX constant_value ON constant (value);         CREATE INDEX constant_unsigned ON constant (unsigned);
+CREATE INDEX field_path ON field (path);
 CREATE INDEX variable_type ON variable (type);
 
 -- Views: the promised part. Tables can change under them ---------------------------------------------------------
 CREATE VIEW calls AS SELECT c.caller AS caller_id, c.callee AS callee_id, a.name AS caller, coalesce(b.name, c.name) AS callee,
-  printf('%08x', c.site) AS site, printf('%08x', c.address) AS address, c.target FROM call c
+  CASE WHEN c.site IS NOT NULL THEN printf('%08x', c.site) END AS site, CASE WHEN c.address IS NOT NULL THEN printf('%08x', c.address) END AS address,
+  c.target FROM call c
   JOIN function a ON a.id = c.caller LEFT JOIN function b ON b.id = c.callee;
 -- A function that a table or variable holds can be called without any call that names it.
 CREATE VIEW held_functions AS SELECT f.id AS function_id, f.name AS function, o.name AS held_by, p.path FROM pointer p
@@ -131,13 +137,13 @@ CREATE VIEW messages AS SELECT substr(s.value, u.offset + 1) AS message, f.name 
 -- The argument decides which struct it is.
 CREATE VIEW member_uses_through AS WITH RECURSIVE handed(first, first_site, type, function, parameter, base, depth) AS (
   SELECT function, site, type, callee, argument, offset, 1 FROM memory_use WHERE given = 'passed' AND type IS NOT NULL AND callee IS NOT NULL
-  UNION SELECT h.first, h.first_site, h.type, u.callee, u.argument, h.base + u.offset, h.depth + 1 FROM handed h
+  UNION SELECT h.first, h.first_site, h.type, u.callee, u.argument, h.base + u.place, h.depth + 1 FROM handed h
     JOIN memory_use u ON u.function = h.function AND u.parameter = h.parameter AND u.given = 'passed' AND u.callee IS NOT NULL WHERE h.depth < 4)
 SELECT t.name AS struct, l.member, l.path, u.id AS use, u.reads, u.writes, u.operation, u.delta, f.name AS function, printf('%08x', h.first_site) AS handed_at,
   h.parameter AS argument, g.name AS used_in, printf('%08x', u.site) AS site, h.depth
   FROM layout l JOIN type t ON t.id = l.owner JOIN handed h ON h.type = l.type
   JOIN memory_use u ON u.function = h.function AND u.parameter = h.parameter AND u.given IS NULL
-    AND h.base + u.offset < l.offset + max(l.size, 1) AND h.base + u.offset + max(coalesce(u.width, 1), 1) > l.offset
+    AND h.base + u.place < l.offset + max(l.size, 1) AND h.base + u.place + max(coalesce(u.width, 1), 1) > l.offset
   JOIN function f ON f.id = h.first JOIN function g ON g.id = u.function;
 -- One answer where some structs are known and some are not. `sure` is not a promise that a row is right:
 --   typed: Ghidra gives this pointer the struct. fits: no struct is given, but every use of the same pointer is the start and width of one of its members.
@@ -145,10 +151,10 @@ SELECT t.name AS struct, l.member, l.path, u.id AS use, u.reads, u.writes, u.ope
 CREATE VIEW member_answers AS
   SELECT m.use, m.struct, m.member, m.path, m.of, m.reads, m.writes, m.operation, m.delta, m.whole, m.certain, m.function, m.site, 'typed' AS sure, NULL AS places
     FROM member_uses m WHERE m.given IS NULL
-  UNION ALL SELECT u.id, t.name, l.member, l.path, x.name, u.reads, u.writes, u.operation, u.delta, 1, u.certain, f.name, printf('%08x', u.site), CASE WHEN EXISTS (
+  UNION ALL SELECT u.id, t.name, l.member, l.path, x.name, u.reads, u.writes, u.operation, u.delta, 1, u.certain, f.name, printf('%08x', u.site), CASE WHEN u.pointer IS NULL OR EXISTS (
       SELECT 1 FROM memory_use o WHERE o.pointer = u.pointer AND o.given IS NULL AND NOT EXISTS (
         SELECT 1 FROM layout m WHERE m.type = l.type AND m.offset = o.offset AND m.size = o.width)) THEN 'offset' ELSE 'fits' END,
-      (SELECT count(DISTINCT o.offset) FROM memory_use o WHERE o.pointer = u.pointer AND o.given IS NULL)
+      (SELECT max(1, count(DISTINCT o.offset)) FROM memory_use o WHERE o.pointer = u.pointer AND o.given IS NULL)
     FROM layout l JOIN type t ON t.id = l.owner JOIN type x ON x.id = l.type
     JOIN memory_use u ON u.type IS NULL AND u.offset = l.offset AND u.width = l.size AND u.given IS NULL AND u.base IN ('parameter', 'loaded', 'result')
     JOIN function f ON f.id = u.function;

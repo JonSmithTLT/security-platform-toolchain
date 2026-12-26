@@ -206,7 +206,7 @@ def test_an_update_writes_only_what_changed_and_equals_a_new_file(saved, tmp_pat
     changes = ghidra_sqlite.save(saved, export(tmp_path / "next", newer(), (POINTER,)))
     assert saved.stat().st_mode & 0o777 == 0o640                              # What its owner chose stays.
     # Two functions got another name or C, one is new and one is gone. The string that is gone is not a change by hand.
-    assert changes == {"added": 1, "updated": 2, "kept": len(RECORDS) - 4, "removed": 2, "markup": 4, "replaced": 0, "lost": 1}
+    assert changes == {"added": 1, "updated": 2, "kept": len(RECORDS) - 4, "removed": 2, "markup": 3, "replaced": 0, "failed": 0, "lost": 1}
     ghidra_sqlite.save(tmp_path / "fresh.sqlite", tmp_path / "next")
     assert content(saved) == content(tmp_path / "fresh.sqlite")
     ghidra_sqlite.write_json(saved, tmp_path / "back")
@@ -218,7 +218,7 @@ def test_an_update_writes_only_what_changed_and_equals_a_new_file(saved, tmp_pat
         assert ghidra_sqlite.search(db, "adc") == []                          # The words of a function that is gone.
         assert db.execute("SELECT count(*) FROM gap WHERE name = 'huge_parser'").fetchone() == (0,)
     assert ghidra_sqlite.save(saved, tmp_path / "next") == {
-        "added": 0, "updated": 0, "kept": len(RECORDS) - 1, "removed": 0, "markup": 0, "replaced": 0, "lost": 0}
+        "added": 0, "updated": 0, "kept": len(RECORDS) - 1, "removed": 0, "markup": 0, "replaced": 0, "failed": 0, "lost": 0}
     with ghidra_sqlite.opened(saved) as db:
         assert db.execute("SELECT count(*) FROM export_run").fetchone() == (2,)   # The same export again is no news.
 
@@ -398,7 +398,7 @@ N = "struct = 'node' AND member = 'n' AND given IS NULL"
      "ORDER BY function", [("something_else", "offset", 2), ("untyped", "fits", 2)]),
     ("SELECT function, struct, offset FROM unplaced_uses", [("beyond", "node", 64)]),
     ("SELECT message, function, handed_to, argument FROM messages", [("is broken", "says", "helper", 1)]),
-    ("SELECT caller, target FROM calls WHERE target = 'unknown'", [("says", "unknown")]),
+    ("SELECT caller, target, address FROM calls WHERE target = 'unknown'", [("says", "unknown", None)]),
     ("SELECT operations FROM program", [("collected",)]),
     ("SELECT DISTINCT f.name FROM function_range r JOIN function f ON f.id = r.function WHERE r.first <= 0x1704 AND r.last >= 0x1704", [("helper",)]),
 ])
@@ -418,19 +418,103 @@ def test_additions_are_only_claimed_for_a_processor_whose_code_is_understood(tmp
         assert db.execute("SELECT count(*) FROM memory_use WHERE operation = 'clear'").fetchone() == (3,)
 
 
-@pytest.mark.parametrize("code, expected", [
-    (["ADD dword ptr [RDI],0x5"], (0, 5)), (["INC qword ptr [RDI]"], (0, 1)), (["ADD dword ptr [RDI],0xffffffff"], (0, -1)),
-    (["ADD.LOCK dword ptr [RDI],0x1"], (0, 1)), (["SUB dword ptr [RDI],EAX"], (0, None)),
-    (["MOV EAX,dword ptr [RDI]", "LEA EDX,[RAX + 0x1]", "MOV dword ptr [RDI],EDX"], (0, 1)),
-    (["MOV EAX,dword ptr [RDI]", "LEA EDX,[RAX + -0x2]", "MOV dword ptr [RDI],EDX"], (0, -2)),
-    (["MOV R8D,dword ptr [RDI]", "ADD R8,0x3", "MOV dword ptr [RDI],R8D"], (0, 3)),
-    (["MOV EAX,ESI", "ADD EAX,dword ptr [RDI]", "MOV dword ptr [RDI],EAX"], (1, None)),
-    (["MOV EAX,dword ptr [RDI]", "MOV dword ptr [RSI],EAX"], None),                             # Only a copy.
-    (["MOV EAX,dword ptr [RDI]", "ADD EAX,0x1", "CALL 0x00001000", "MOV dword ptr [RDI],EAX"], None),
-    (["MOV EAX,dword ptr [RDI]", "IMUL EAX,0x3", "MOV dword ptr [RDI],EAX"], None),
-    (["MOV EAX,0x1", "SUB EAX,dword ptr [RDI]", "MOV dword ptr [RDI],EAX"], None), (["MOV dword ptr [RDI],0x7"], None)])
-def test_an_addition_is_told_from_other_writes(code, expected):
-    assert ghidra_sqlite._addition(list(enumerate(code)), len(code) - 1) == expected
+@pytest.mark.parametrize("code, width, expected", [
+    (["ADD dword ptr [RDI],0x5"], 4, (0, 5)), (["INC qword ptr [RDI]"], 8, (0, 1)), (["ADD dword ptr [RDI],0xffffffff"], 4, (0, -1)),
+    (["ADD byte ptr [RDI],0xff"], 1, (0, -1)), (["SUB word ptr [RDI],-0x80"], 2, (0, 128)),
+    (["ADD.LOCK dword ptr [RDI],0x1"], 4, (0, 1)), (["SUB dword ptr [RDI],EAX"], 4, (0, None)),
+    (["MOV EAX,dword ptr [RDI]", "LEA EDX,[RAX + 0x1]", "MOV dword ptr [RDI],EDX"], 4, (0, 1)),
+    (["MOV EAX,dword ptr [RDI]", "LEA EDX,[RAX + -0x2]", "MOV dword ptr [RDI],EDX"], 4, (0, -2)),
+    (["MOV R8D,dword ptr [RDI]", "ADD R8,0x3", "MOV dword ptr [RDI],R8D"], 4, (0, 3)),
+    (["MOVZX EAX,byte ptr [RDI]", "SUB EAX,0x1", "MOV byte ptr [RDI],AL"], 1, (0, -1)),
+    (["MOV EAX,ESI", "ADD EAX,dword ptr [RDI]", "MOV dword ptr [RDI],EAX"], 4, (1, None)),
+    (["MOV EAX,dword ptr [RDI]", "MOV dword ptr [RSI],EAX"], 4, None),                          # Only a copy.
+    (["MOV EAX,dword ptr [RDI]", "ADD EAX,0x1", "CALL 0x00001000", "MOV dword ptr [RDI],EAX"], 4, None),
+    (["MOV EAX,dword ptr [RDI]", "IMUL EAX,0x3", "MOV dword ptr [RDI],EAX"], 4, None),
+    # These change EAX or EDX without a word about it.
+    (["MOV EAX,dword ptr [RDI]", "ADD EAX,0x1", "XOR EDX,EDX", "DIV ECX", "MOV dword ptr [RDI],EAX"], 4, None),
+    (["MOV EAX,dword ptr [RDI]", "ADD EAX,0x1", "IMUL ECX", "MOV dword ptr [RDI],EAX"], 4, None),
+    (["MOV EDX,dword ptr [RDI]", "ADD EDX,0x1", "CDQ", "MOV dword ptr [RDI],EDX"], 4, None),
+    (["MOV EAX,dword ptr [RDI]", "ADD EAX,0x1", "XCHG ECX,EAX", "MOV dword ptr [RDI],EAX"], 4, None),
+    (["MOV ESI,dword ptr [RDI]", "ADD ESI,0x1", "DIV ECX", "MOV dword ptr [RDI],ESI"], 4, (0, 1)),
+    (["MOV EAX,0x1", "SUB EAX,dword ptr [RDI]", "MOV dword ptr [RDI],EAX"], 4, None), (["MOV dword ptr [RDI],0x7"], 4, None)])
+def test_an_addition_is_told_from_other_writes(code, width, expected):
+    assert ghidra_sqlite._addition(list(enumerate(code)), len(code) - 1, width) == expected
+
+
+def held(global_, rows=(), pointers=(), references=(), end=16):
+    """The record on what a global holds, as the exporter writes it."""
+    at = global_["address"]
+    return {"format": FORMAT, "kind": "global_fields", "id": f"global_fields:{at}+0-{end}", "global": global_["id"], "name": global_["name"],
+            "status": "complete", "address": at, "range": {"start": 0, "end": end}, "typed": bool(rows), "bytes_hex": None,
+            "rows": list(rows), "pointers": list(pointers), "references": list(references)}
+
+
+def variable(name, at, kind, length):
+    return {**text("80", at), "kind": "global", "id": f"global:{at}", "name": name, "length": length, "data_type": kind and {
+        "name": kind[1:], "path": kind, "size": length}}
+
+
+NODE_T = {**{name: cell for name, cell in NODE.items() if name != "members"}, "id": "data_type:/node_t", "name": "node_t", "path": "/node_t", "class": "typedef",
+          "base_type": {"name": "node", "path": "/node", "size": 16}}
+ROOM = {**NODE, "id": "data_type:/room", "name": "room", "path": "/room", "size": 56, "members": [
+    {"offset": 8, "ordinal": 0, "name": "nodes", "type": {"name": "node_t[3]", "path": "/node_t[3]", "size": 48}, "size": 48, "comment": None}]}
+TABLE, BLOB, OTHER = variable("table", "00104000", "/node[4]", 64), variable("blob", "00105000", None, 16), variable("other", "00103f70", None, 0x90)
+ALIAS = variable("alias", "00106000", "/node_t", 16)
+SITE = {"from": "00002000", "function": "00002000", "function_name": "h"}
+HARD = [
+    NODE, NODE_T, ROOM, TABLE, BLOB, OTHER, ALIAS, held(ALIAS, references=[
+        {**SITE, "offset": 0, "type": "READ"}, {**SITE, "from": "00002008", "offset": 4, "type": "WRITE"}]),
+    held(BLOB, pointers=[{"address": "00002000", "function": "h", "offset": 8}, {"address": "00001000", "offset": 0, "block": ".text"}]),
+    held(TABLE, rows=[{"key": "k", "offset": 0, "length": 8, "bit_offset": None, "bit_size": None, "views": [
+        {"path": "[0].call", "type": "/pointer", "type_class": "ptr", "value": {"address": "00002001", "function_address": "00002000"}}]}]),
+    coded("h", 0x2000, ["TEST AL,0x80", "NOP", "MOV dword ptr [0x00106004],0x1"], [use("00002008", "write", 0x106004, base={"kind": "global"})],
+          constants=[{"hex": "0x80", "signed": -128, "count": 1}, {"hex": "0xff", "signed": -1, "count": 2}, {"hex": "0xffffffff", "signed": -1, "count": 5}],
+          data_references=[{"from": "00002008", "to": "00106004", "type": "WRITE", "symbol": None}]),
+    # The struct starts 8 bytes after the pointer.
+    coded("middle", 0x2100, ["MOV dword ptr [RDI + 0xc],0x1"], [use("00002100", "write", 12, base={**parameter(0), "type_offset": 8})]),
+    coded("to_middle", 0x2140, ["CALL 0x00002100"], (), [hand("00002140", 0, "00002100")], [("00002140", "00002100")]),
+    # table[i - 1].n: the sum lies in the variable before.
+    coded("indexed", 0x2200, ["MOV dword ptr [RAX + 0x103ff4],0x1"], [
+        use("00002200", "write", 0x103ff4, base={"kind": "global"}, steps=[16], anchor=0x104000)]),
+    coded("one_to_other", 0x2300, ["MOV EAX,dword ptr [RDI + RCX*0x1 + 0x4]", "ADD EAX,0x1", "MOV dword ptr [RDI + RDX*0x1 + 0x4],EAX"],
+          [use("00002300", "read", 4, steps=[16]), use("00002308", "write", 4, steps=[16])]),
+    coded("same_element", 0x2400, ["MOV EAX,dword ptr [RDI + RCX*0x1 + 0x4]", "ADD EAX,0x1", "MOV dword ptr [RDI + RCX*0x1 + 0x4],EAX"],
+          [use("00002400", "read", 4, steps=[16]), use("00002408", "write", 4, steps=[16])]),
+    coded("moved_on", 0x2500, ["MOV EAX,dword ptr [RDI + RCX*0x1 + 0x4]", "ADD EAX,0x1", "ADD RCX,0x10", "MOV dword ptr [RDI + RCX*0x1 + 0x4],EAX"],
+          [use("00002500", "read", 4, steps=[16]), use("0000250c", "write", 4, steps=[16])]),
+    coded("two_unknown", 0x2600, ["MOV EAX,dword ptr [RSI + 0x4]", "ADD EAX,0x1", "MOV dword ptr [RDI + 0x4],EAX"],
+          [use(site, kind, 4, base={"kind": "computed", "type": "/node", "type_offset": 0}) for site, kind in (("00002600", "read"), ("00002608", "write"))]),
+    coded("unknown_loads", 0x2700, ["MOV EAX,dword ptr [RSI + 0x4]"], [use("00002700", "read", 4, base={"kind": "loaded"})]),
+    # room.nodes[2].n and p[3].n with a fixed index
+    coded("third", 0x2800, ["MOV dword ptr [RDI + 0x2c],0x1"], [use("00002800", "write", 8 + 2 * 16 + 4, base=parameter(0, "/room"))]),
+]
+
+
+@pytest.fixture(scope="module")
+def hard(tmp_path_factory):
+    folder = tmp_path_factory.mktemp("hard")
+    ghidra_sqlite.save(folder / "hard.sqlite", export(folder / "export", HARD, ()))
+    with ghidra_sqlite.opened(folder / "hard.sqlite") as db:
+        yield db
+
+
+@pytest.mark.parametrize("sql, expected", [
+    (f"SELECT DISTINCT function, member FROM member_uses WHERE {N} AND writes ORDER BY function", [(name, "n") for name in (
+        "h", "indexed", "middle", "moved_on", "one_to_other", "same_element", "third", "two_unknown")]),
+    (f"SELECT function, delta FROM member_uses WHERE {N} AND operation = 'add'", [("same_element", 1)]),
+    ("SELECT function, object FROM member_uses WHERE object IS NOT NULL ORDER BY 1", [("h", "alias"), ("indexed", "table")]),
+    # The caller hands on the start of its struct, and the helper writes 12 bytes after that.
+    ("SELECT function, member, used_in FROM member_uses_through", [("to_middle", "left", "middle")]),
+    ("SELECT * FROM unplaced_uses", []),
+    ("SELECT DISTINCT path FROM member_uses WHERE function = 'third' AND struct = 'node'", [("nodes[].n",)]),
+    ("SELECT sure, places FROM member_answers WHERE function = 'unknown_loads' AND member = 'n' AND struct = 'node'", [("offset", 1)]),
+    ("SELECT held_by, path FROM held_functions WHERE function = 'h' ORDER BY 1", [("blob", "+0x8"), ("table", "[0].call")]),
+    ("SELECT o.name, r.type, r.offset, r.target FROM reference r JOIN object o ON o.id = r.object ORDER BY 3", [("alias", "WRITE", 4, "linked")]),
+    ("SELECT count(*) FROM reference WHERE target <> 'linked'", [(0,)]),
+    ("SELECT value, unsigned, count FROM constant ORDER BY unsigned", [(-128, 128, 1), (-1, 255, 2), (-1, 0xffffffff, 5)]),
+])
+def test_pointers_and_variables_that_are_easy_to_get_wrong(hard, sql, expected):
+    assert hard.execute(sql).fetchall() == expected
 
 
 def test_an_export_of_only_the_functions_keeps_what_it_can_and_says_what_is_missing(tmp_path):
@@ -520,10 +604,68 @@ def test_two_revisions_of_a_server_without_a_digest_are_told_apart(tmp_path):
         ghidra_sqlite.save(file, tmp_path / "3")
 
 
+def test_another_build_at_the_same_place_on_a_server_is_refused(tmp_path):
+    ghidra_sqlite.save(tmp_path / "file", server(export(tmp_path / "1"), 1, digest="a" * 64))
+    with pytest.raises(ghidra_sqlite.Problem, match="another build"):
+        ghidra_sqlite.save(tmp_path / "file", server(export(tmp_path / "2"), 2, digest="b" * 64))
+    ghidra_sqlite.save(tmp_path / "file", server(tmp_path / "2", 2))            # Not known is not another one.
+
+
+def test_a_function_that_only_failed_is_no_lost_work_of_a_person(tmp_path, capsys):
+    file = tmp_path / "file"
+    person = {**STATION[0], "signature_source": "USER_DEFINED"}
+    failed = {key: person[key] for key in ("format", "kind", "id", "name", "address", "entry")} | {
+        "status": "timed_out", "stage": "decompile", "error": {"type": "Timeout", "message": "60 s"}}
+    for n, first in enumerate((person, failed, {**person, "name": "x", "signature_source": "AI"})):
+        assert ghidra_sqlite.main(["save", str(export(tmp_path / str(n), [first, STATION[1]], ())), str(file)]) == 0
+        said = capsys.readouterr().out
+        assert ("replace what a person" in said) == (n == 2)            # The failed export in between does not hide it.
+        assert ("1 were whole before and failed" in said) == (n == 1)
+    with ghidra_sqlite.opened(file) as db:
+        assert db.execute("SELECT run, old_name, new_name, replaces_a_person FROM changes").fetchall() == [(3, "readSensorValue", "x", 1)]
+
+
+def test_the_old_values_of_a_record_that_is_gone_are_found_by_its_address(tmp_path):
+    ghidra_sqlite.save(tmp_path / "file", export(tmp_path / "1", STATION, ()))
+    ghidra_sqlite.save(tmp_path / "file", export(tmp_path / "2", STATION[1:], ()))
+    with ghidra_sqlite.opened(tmp_path / "file") as db:
+        for name in ("readSensorValue", "00101000", "function:00101000"):
+            assert [(row["what"], row["old"]["name"]) for row in ghidra_sqlite.history(db, name)] == [("removed", "readSensorValue")]
+
+
+def test_a_second_run_waits_for_nothing_and_changes_nothing(saved, tmp_path, monkeypatch):
+    """The check of the old file happens under the lock, so nobody can put a newer one there in between."""
+    allowed, seen = ghidra_sqlite._allowed, []
+
+    def meanwhile(*arguments):
+        with pytest.raises(ghidra_sqlite.Problem, match="Another run"):
+            ghidra_sqlite.save(saved, tmp_path / "next")
+        seen.append(allowed(*arguments))
+
+    export(tmp_path / "next", newer())
+    monkeypatch.setattr(ghidra_sqlite, "_allowed", meanwhile)
+    ghidra_sqlite.save(saved, tmp_path / "next")
+    assert seen == [None] and not list(tmp_path.glob("*.new"))
+
+
+@pytest.mark.parametrize("first", [True, False])
+def test_a_full_disk_is_named_and_leaves_the_old_file(saved, tmp_path, first):
+    export(tmp_path / "next", newer())
+    file = tmp_path / "first.sqlite" if first else saved
+    before = saved.read_bytes()
+    limited = ("import resource, signal, sys; signal.signal(signal.SIGXFSZ, signal.SIG_IGN); "
+               "resource.setrlimit(resource.RLIMIT_FSIZE, (40960, 40960)); "
+               "from commands import ghidra_sqlite; sys.exit(ghidra_sqlite.main(sys.argv[1:]))")
+    done = subprocess.run([sys.executable, "-c", limited, "save", str(tmp_path / "next"), str(file)], cwd=ROOT, text=True, capture_output=True)
+    assert done.returncode == 1 and "Is the disk full?" in done.stderr and "Traceback" not in done.stderr
+    assert saved.read_bytes() == before and not list(tmp_path.glob("*.new")) and file.exists() is not first
+
+
 @pytest.mark.parametrize("change, reason", [
     (lambda m: m["program"].update(sha256="b" * 64), "another program"),
     (lambda m: m.update(created="2025-01-01T00:00:00Z"), "is older"),
     (lambda m: m["program"].update(analysis_timed_out=True), "cut short"),
+    (lambda m: m["program"].update(analyzed=False), "left out"),
     (lambda m: m.update(parts=[part for part in m["parts"] if part["kind"] != "global"]), "has no global,"),
 ])
 def test_an_export_that_would_take_something_away_is_refused(saved, tmp_path, change, reason):

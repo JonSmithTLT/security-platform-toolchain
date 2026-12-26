@@ -143,40 +143,62 @@ def _insert(db, table, rows, *, ignore=False):
 _IMMEDIATE = re.compile(r"(-?)0x([0-9a-f]+)")
 _IN_MEMORY = re.compile(r"(ADD|SUB|INC|DEC|XADD)(?:\.\w+)? .*\](?:,(.*))?")
 _TO_REGISTER = re.compile(r"(\w+) (\w+)(?:,(.*))?")
+_NAME = re.compile(r"[A-Z][A-Z0-9]*")
+# These write a register that their text does not name, or two at once.
+_HIDDEN = {"MUL": "AX DX", "DIV": "AX DX", "IDIV": "AX DX", "CWD": "DX", "CDQ": "DX", "CQO": "DX", "CPUID": "AX BX CX DX", "RDTSC": "AX DX",
+           "RDTSCP": "AX CX DX", "CMPXCHG": "AX", "CMPXCHG8B": "AX DX", "CMPXCHG16B": "AX DX", "XLAT": "AX", "LAHF": "AX", "XGETBV": "AX DX"}
+_COPIES = ("MOV", "MOVZX", "MOVSX", "MOVSXD")
 
 
 def _constant(text):
     found = _IMMEDIATE.fullmatch(text or "")
-    if not found:
+    return found and int(found[2], 16) * (-1 if found[1] else 1)
+
+
+def _signed(number, width):
+    """An addition of 0xff to one byte takes one away."""
+    if number is None:
         return None
-    value = int(found[2], 16)
-    # The compiler writes minus one as the largest number of the register.
-    value -= 1 << 64 if value >> 63 else 1 << 32 if 0xffff0000 <= value < 1 << 32 else 0
-    return -value if found[1] else value
+    bits = 8 * (width or 8)
+    number &= (1 << bits) - 1
+    return number - (1 << bits) if number >> (bits - 1) else number
 
 
 def _register(name):
     """The same name for each width of a register."""
-    return re.sub(r"^[ER](?=[A-Z])|(?<=\d)[DWB]$", "", name)
+    if found := re.fullmatch(r"([A-D])[HLX]|[ER]([A-D]X)", name):
+        return found[2] or f"{found[1]}X"
+    if found := re.fullmatch(r"[ER]?(SI|DI|BP|SP)L?|(R\d+)[DWB]?", name):
+        return found[1] or found[2]
+    return name
 
 
-def _addition(code, at):
+def _registers(text):
+    return {_register(name) for name in _NAME.findall(text)}
+
+
+def _addition(code, at, width=None):
     """If the instruction writes an old value plus or minus something: where the old value was read, and the number, or None for one
     that is not known. `code` is a list of (address, text)."""
     text = code[at][1].replace("LOCK ", "")
     if found := _IN_MEMORY.fullmatch(text):
         number = 1 if found[1] in ("INC", "DEC") else _constant(found[2])
-        return code[at][0], -number if number is not None and found[1] in ("SUB", "DEC") else number
+        return code[at][0], _signed(-number if number is not None and found[1] in ("SUB", "DEC") else number, width)
     if not (found := re.fullmatch(r"MOV [^,]*\],(\w+)", text)):
         return None
     register, total, changed = _register(found[1]), 0, False
     for site, text in reversed(code[max(0, at - 8):at]):
-        if text.startswith(("J", "CALL", "RET")):
+        name, _, operands = text.partition(" ")
+        name = name.partition(".")[0]
+        if name.startswith(("J", "CALL", "RET", "LODS")) or register in _HIDDEN.get(name, "").split() or (
+                name in ("XCHG", "XADD") and register in _registers(operands)):
+            return None
+        if name == "IMUL" and "," not in operands and register in ("AX", "DX"):
             return None
         found = _TO_REGISTER.fullmatch(text)
-        if not found or _register(found[2]) != register or found[1] in ("CMP", "TEST", "PUSH"):
+        if not found or _register(found[2]) != register or name in ("CMP", "TEST", "PUSH", *_HIDDEN):
             continue
-        name, source = found[1], found[3] or ""
+        source = found[3] or ""
         if name in ("ADD", "SUB", "INC", "DEC"):
             if "[" in source:
                 return (site, None) if name == "ADD" else None
@@ -188,13 +210,27 @@ def _addition(code, at):
                 return None
             register, changed, number = _register(moved[1]), True, _constant(moved[3])
             total = None if total is None else total + (-number if moved[2] == "-" else number)
-        elif name == "MOV" and "[" in source:
-            return (site, total) if changed else None
-        elif name == "MOV" and re.fullmatch(r"[A-Z]\w*", source):
+        elif name in _COPIES and "[" in source:
+            return (site, _signed(total, width)) if changed else None
+        elif name in _COPIES and _NAME.fullmatch(source):
             register = _register(source)
         else:
             return None
     return None
+
+
+def _same_text(code, first, last):
+    """Whether two instructions name the same address, with nothing between them that changes one of its registers."""
+    places = [re.search(r"\[.*\]", code[n][1]) for n in (first, last)]
+    if not all(places) or places[0][0] != places[1][0]:
+        return False
+    used = _registers(places[0][0])
+    for _, text in code[first:last]:
+        name, _, operands = text.partition(" ")
+        written = _registers(operands) if name.startswith(("XCHG", "XADD")) else {_register(operands.partition(",")[0])}
+        if name not in ("CMP", "TEST", "PUSH") and written & used or used & set(_HIDDEN.get(name, "").split()):
+            return False
+    return True
 
 
 # --- From JSON to tables ---
@@ -215,15 +251,15 @@ class _Objects:
             starts.append(address)
             items.append((address, size, number, struct, around))
 
-    def find(self, space, address, structs=()):
-        """The id, the distance from its start and the type, if it is a struct. The struct around a name goes first."""
+    def find(self, space, address, struct=lambda kind: None):
+        """The id, the distance from its start and the struct that it holds, if any. The struct around a name goes first."""
         starts, items = self.spaces.get(space, ((), ()))
         at, best = bisect.bisect_right(starts, address) - 1 if address is not None else -1, None
         while at >= 0:
-            start, size, number, struct, at = items[at]
+            start, size, number, kind, at = items[at]
             if address < start + size:
-                if struct in structs:
-                    return number, address - start, struct
+                if found := struct(kind):
+                    return number, address - start, found
                 best = best or (number, address - start, None)
         return best or (None, None, None)
 
@@ -237,7 +273,7 @@ class _Builder:
         self.types, self.functions, self.names, self.keys = {}, {}, {}, {}
         self.data_types, self.linked, self.held = [], set(), []
         self.x86 = str(_get(manifest, "program", "language") or "").startswith("x86")
-        self.changes = dict.fromkeys(("added", "updated", "kept", "removed", "markup", "replaced", "lost"), 0)
+        self.changes = dict.fromkeys(("added", "updated", "kept", "removed", "markup", "replaced", "failed", "lost"), 0)
 
     def type(self, value):
         """The id of a type by its path. A type without a record of its own gets a row too."""
@@ -301,15 +337,23 @@ class _Builder:
     def change(self, run, key, line, value):
         """Keep the old record, and say whether someone set something in it or it only follows from another change."""
         old = search_index.load(line) if line else {}
-        new, kind = value or {}, (value or old)["kind"]
+        new, kind, before = value or {}, (value or old)["kind"], old
         what = "added" if not old else "changed" if new else "removed"
-        markup = (kind in ("function", "data_type") if what != "changed" else kind == "data_type"
-                  or any(old.get(name) != new.get(name) for name in MARKUP.get(kind, ())))
-        sources = [item.get("signature_source", item.get("symbol_source")) for item in (old, new)]
+        if what == "changed" and old["status"] != "complete":
+            # It failed in between. The last whole one says what somebody had set.
+            for text, in self.db.execute("SELECT old FROM change WHERE key = ? AND old IS NOT NULL ORDER BY run DESC", (key,)):
+                if (last := search_index.load(zlib.decompress(text)))["status"] == "complete":
+                    before = last
+                    break
+        whole = all(item.get("status") == "complete" for item in (before, new) if item)
+        markup = whole and (kind in ("function", "data_type") if what != "changed" else kind == "data_type"
+                            or any(before.get(name) != new.get(name) for name in MARKUP.get(kind, ())))
+        sources = [item.get("signature_source", item.get("symbol_source")) for item in (before, new)]
         self.db.execute("INSERT INTO change VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", (
-            run, kind, key, what, markup, old.get("name"), new.get("name"), *sources, zlib.compress(line) if line else None))
+            run, kind, key, what, markup, before.get("name"), new.get("name"), *sources, zlib.compress(line) if line else None))
         self.changes["markup"] += markup
         self.changes["replaced"] += markup and what == "changed" and sources[0] == "USER_DEFINED" != sources[1]
+        self.changes["failed"] += what == "changed" and old["status"] == "complete" != new["status"]
         self.changes["lost"] += what != "added" and bool(_get(old, "decompiled", "c")) and not _get(new, "decompiled", "c")
 
     def add(self, number, value, address):
@@ -356,6 +400,8 @@ class _Builder:
             elif base:
                 bases[own] = self.type(base)
         self.bases, self.structs = bases, members
+        self.paths = {number: path for path, number in self.types.items()}
+        self.sizes = {self.type(value): _number(value.get("size")) for value in self.data_types}
 
         def flat(top, own, start, prefix, depth):
             for offset, size, name, kind in members[own]:
@@ -363,27 +409,50 @@ class _Builder:
                     continue
                 path = prefix + (name or f"field_{offset:x}")
                 yield top, start + offset, size, path, own, name
-                inner = self.struct(kind)
-                if inner in members and depth < DEPTH:
-                    yield from flat(top, inner, start + offset, path + ".", depth + 1)
+                inner, stride = self.element(kind)
+                if inner and depth < DEPTH:
+                    yield from flat(top, inner, start + offset, path + ("[]." if stride else "."), depth + 1)
 
         for own in members:
             _insert(self.db, "layout", flat(own, own, 0, "", 1), ignore=True)
         self.data_types = None
 
-    def struct(self, kind):
-        """The struct behind a typedef, an array or a pointer, or the type itself."""
-        seen = set()
-        while kind in self.bases and kind not in seen:
+    def element(self, kind):
+        """The struct that a type stands for, through typedefs and arrays, and the size of one if it is an array. An array has no record
+        of its own, but its path names what it holds: `/node[4]`."""
+        seen, stride = set(), None
+        while kind is not None and kind not in self.structs and kind not in seen:
             seen.add(kind)
-            kind = self.bases[kind]
-        return kind
+            array = re.fullmatch(r"(.*?)(?:\[\d+\])+", self.paths.get(kind, ""))
+            kind, stride = (self.types.get(array[1]), 1) if array else (self.bases.get(kind), stride)
+        return (kind, stride and self.sizes.get(kind)) if kind in self.structs else (None, None)
+
+    def inside(self, struct, offset, steps, stride=None):
+        """The offset in a struct, with every place in an array of structs moved into its first element, whose members `layout` has."""
+        size = self.sizes.get(struct)
+        if size and (stride or any(step and step % size == 0 for step in steps)):
+            offset %= size
+        start, seen = 0, 0
+        while struct and seen < DEPTH:
+            seen += 1
+            for at, length, _, kind in self.structs[struct]:
+                if at is None or not length or not start + at <= offset < start + at + length:
+                    continue
+                struct, stride = self.element(kind)
+                if struct:
+                    start += at
+                    offset = start + (offset - start) % stride if stride else offset
+                    break
+            else:
+                break
+        return offset
 
     # --- Links ---
 
     def links(self):
         """Read the records with links again, now that everything they can name has an id."""
         self.objects = _Objects(self.db)
+        self.lengths = dict(self.db.execute("SELECT id, size FROM object"))
         for group, kinds in ((self.object_links, ("string", "global", "global_fields")), (self.function_links, ("function",))):
             for kind, lines in _lines(self.folder, {"parts": [part for part in self.manifest["parts"] if part["kind"] in kinds]}, "records"):
                 for line in lines:
@@ -405,11 +474,22 @@ class _Builder:
                     for path, address in _pointers(found, view.get("path") or ""):
                         target = _place(address)
                         function = self.functions.get(target)
-                        held = None if function or not target else self.objects.find(*target)[0]
-                        if function or held:
-                            pointers.append((number, path, function, held))
+                        pointers.append((number, path, function, None if function or not target else self.objects.find(*target)[0]))
             _insert(self.db, "field", (row for row in fields if row[1] is not None), ignore=True)
-            _insert(self.db, "pointer", pointers, ignore=True)
+            # Data without a type has no rows, only the addresses that were found in it.
+            for item in value.get("pointers") or ():
+                target = _place(item.get("function_address") or item["address"])
+                function = self.functions.get(target)
+                pointers.append((number, f"+0x{item['offset']:x}", function, None if function or not target else self.objects.find(*target)[0]))
+            _insert(self.db, "pointer", (row for row in pointers if row[2] or row[3]), ignore=True)
+            # The global itself lists only the references to its first byte.
+            rows = []
+            for row in value.get("references") or ():
+                offset, site, (_, address) = _number(row.get("offset")), _at(row["from"]), _place(value["address"]) or ("", None)
+                if offset and address is not None and (site, space, address + offset) not in self.linked:
+                    rows.append((site, self.functions.get(_place(row["function"])), row["type"], number, address + offset, space, offset, "linked"))
+                    self.linked.add((site, space, address + offset))
+            _insert(self.db, "reference", rows)
             return
         space, address = _place(value.get("address")) or (None, None)
         rows = []
@@ -434,7 +514,7 @@ class _Builder:
         for role, items in (("parameter", value.get("parameters")), ("local", value.get("locals"))):
             _insert(self.db, "variable", ((number, role, n, row["name"], self.type(row["type"]), row.get("storage"), row.get("source"),
                                            row.get("comment")) for n, row in enumerate(items or ())))
-        _insert(self.db, "constant", ((number, _number(row["signed"]), row["count"]) for row in value.get("constants") or ()), ignore=True)
+        _insert(self.db, "constant", ((number, _number(row["signed"]), _number(int(row["hex"], 16)), row["count"]) for row in value.get("constants") or ()), ignore=True)
         _insert(self.db, "comment", ((number, _at(row["address"]), row["type"], row["text"]) for row in _get(value, "comments", "listing") or ()))
         if value.get("memory"):
             self.memory(number, value["memory"], code)
@@ -459,7 +539,7 @@ class _Builder:
                 rows[site, row["name"]] = (site, None, None, None, row["name"], "no_record")
         sites.update(site for site, _ in rows)
         for address, text in code:
-            if text.startswith("CALL") and _at(address) not in sites:
+            if self.x86 and text.startswith("CALL") and _at(address) not in sites:
                 rows[address] = (_at(address), None, None, None, None, "unknown")
         _insert(self.db, "call", ((number, n, *row) for n, row in enumerate(rows.values())))
 
@@ -469,19 +549,39 @@ class _Builder:
         self.db.execute("INSERT INTO memory_cover VALUES (?, ?, ?)", (
             function, memory.get("status") or "not_collected", _number(memory.get("unknown_bases")) or 0))
         at = {address: n for n, (address, _) in enumerate(code)}
-        pointers, reads, seen = {}, set(), {}
+        pointers, reads, seen = {}, {}, {}
 
         def place(item):
             """Where a use is: the base, a number for the pointer, and the struct or variable with the offset in it."""
-            base, offset = item["base"], _number(item.get("offset"))
-            kind, start = base.get("kind"), _number(base.get("type_offset")) or 0
+            base, offset, steps = item["base"], _number(item.get("offset")), item.get("steps") or ()
+            kind = base.get("kind")
             if kind == "global":
-                number, inside, struct = self.objects.find("", offset, self.structs)
-                return kind, None, None, struct, number, offset, inside
-            pointer = pointers.setdefault(canonical([kind, base.get("index"), base.get("call"), base.get("from")]), (function << 20) + len(pointers))
-            struct = self.struct(self.types.get(base.get("type")))
-            return (kind, pointer, base.get("index") if kind == "parameter" else None, struct, None, None,
-                    None if offset is None else offset + start)
+                # With an index, the address alone can be in another variable. The anchor is in the one that the code means.
+                anchor = _number(item.get("anchor")) if steps else None
+                number, inside, held = self.objects.find("", offset if anchor is None else anchor, lambda kind: self.element(kind)[0] and kind)
+                struct, stride = self.element(held)
+                if number and anchor is not None:
+                    start, size = anchor - inside, self.lengths.get(number) or 1
+                    inside += offset - anchor
+                    if not 0 <= inside < size:      # For list[i - 1] the sum starts before the list.
+                        inside = anchor - start + (offset - anchor) % max(1, min(steps))
+                    offset = start + inside
+                return kind, None, None, struct, number, offset, self.inside(struct, inside, steps, stride) if struct else inside, None
+            name = [kind, base.get("index"), base.get("call"), base.get("from")]
+            pointer = None if name[1:] == [None] * 3 else pointers.setdefault(canonical(name), (function << 20) + len(pointers))
+            struct, stride = self.element(self.types.get(base.get("type")))
+            inside = offset
+            if struct and offset is not None:
+                inside = self.inside(struct, offset - (_number(base.get("type_offset")) or 0), steps, stride)
+            return kind, pointer, base.get("index") if kind == "parameter" else None, struct, None, None, inside, offset
+
+        def adds(where, indexed):
+            """The old value must come from the same place. `to->n = from->n + 1` is no addition, and neither is `a[i] = a[j] + 1`."""
+            found = _addition(code, at[where[0]], where[-1])
+            if not found or where[1:] not in reads.get(found[0], ()):
+                return None
+            known = where[1] == "global" or where[2] is not None
+            return found if found[0] == where[0] or known and not indexed or _same_text(code, at[found[0]], at[where[0]]) else None
 
         for item in memory.get("accesses") or ():
             if _get(item, "base", "kind") in ("stack", None):
@@ -490,7 +590,7 @@ class _Builder:
             use = seen.setdefault(where, {"reads": 0, "writes": 0, "value": None, "certain": 1, "others": 0, "indexed": 0})
             use["reads" if item["kind"] == "read" else "writes"] = 1
             if item["kind"] == "read":
-                reads.add(where)
+                reads.setdefault(where[0], set()).add(where[1:])
             else:
                 use["value"] = _number(item.get("stored_value"))
             use["certain"] &= bool(item["certain"])
@@ -498,15 +598,14 @@ class _Builder:
             use["indexed"] |= bool(item.get("steps") or item.get("loop"))
         rows = []
         for where, use in seen.items():
-            site, kind, pointer, parameter, struct, number, address, offset, width = where
+            site, *common = where
             operation = delta = None
             if use["writes"] and use["value"] == 0:
                 operation = "clear"
             elif use["writes"] and use["value"] is None and use["certain"] and self.x86 and site in at:
-                # Only the same place read before makes it an addition. `to->n = from->n + 1` is none.
-                if (found := _addition(code, at[site])) and (found[0], *where[1:]) in reads:
+                if found := adds(where, use["indexed"]):
                     operation, delta = "add", found[1]
-            rows.append((None, function, _at(site), kind, pointer, parameter, struct, number, address, offset, width, use["indexed"],
+            rows.append((None, function, _at(site), *common, use["indexed"],
                          use["reads"], use["writes"], None, operation, delta, use["value"], None, None, use["certain"], use["others"]))
         for item in memory.get("addresses") or ():
             if _get(item, "base", "kind") in ("stack", None) or item["use"] not in ("passed", "stored", "returned"):
@@ -567,7 +666,7 @@ def _pointers(value, path):
     """Each address in the value of a field, with the path to it."""
     if isinstance(value, dict):
         if "address" in value:
-            yield path, value["address"]
+            yield path, value.get("function_address") or value["address"]     # ARM marks the address of a Thumb function with a bit.
         else:
             for name, item in value.items():
                 yield from _pointers(item, f"{path}.{name}")
@@ -645,13 +744,15 @@ def _allowed(file, old, new):
     """Refuse an export that would take something away from the file."""
     other = f"Save it to a new file instead. {file} stays as it is."
     require(_identity(old) == _identity(new), f"{file} holds another program or another build of it. {other}")
+    digests = {manifest["program"].get("sha256") for manifest in (old, new)} - {None}
+    require(len(digests) < 2, f"{file} holds another build of this program. {other}")
     kinds = [{part["kind"] for part in manifest["parts"]} | set(manifest.get("kinds") or ()) for manifest in (old, new)]
     require(kinds[0] <= kinds[1], f"This export has no {', '.join(sorted(kinds[0] - kinds[1]))}, which {file} has. {other}")
     revisions = [_get(manifest, "source", "revision") or 0 for manifest in (old, new)]
     require(revisions[0] <= revisions[1] and (revisions[0] < revisions[1] or old["created"] <= new["created"]),
             f"This export is older than the one in {file}. {other}")
-    cut = [bool(manifest["program"].get("analysis_timed_out")) for manifest in (old, new)]
-    require(not cut[1] or cut[0], f"Ghidra's analysis was cut short in this export, but not in the one in {file}. {other}")
+    done = [search_index.analyzed(manifest["program"]) for manifest in (old, new)]
+    require(done[0] <= done[1], f"Ghidra's analysis was {'cut short' if done[1] else 'left out'} in this export, but not in the one in {file}. {other}")
 
 
 def _build(db, folder, data, manifest, before, label):
@@ -700,55 +801,68 @@ def save(file, folder, label=None):
     """Write a finished export to a new file, or bring the file of an earlier export up to date. Say what changed."""
     file, folder = Path(file), Path(folder)
     data, manifest = _manifest(folder)
-    with contextlib.ExitStack() as stack:
+    # From here on nobody else replaces the file, so what is checked and copied is what this run replaces.
+    with _locked(file) as (new, lock), contextlib.ExitStack() as stack:
         before = None
         if file.exists():
             before = stack.enter_context(opened(file))   # It must be one of ours before anything replaces it.
-            text, verdict = before.execute("SELECT manifest, verdict FROM program").fetchone()
-            if text == data.decode() and verdict != "not_checked":
-                return {**dict.fromkeys(("added", "updated", "removed", "markup", "replaced", "lost"), 0),
+            text, verdict, rules = before.execute("SELECT manifest, verdict, rules FROM program").fetchone()
+            if text == data.decode() and verdict != "not_checked" and rules == RULES:
+                return {**dict.fromkeys(("added", "updated", "removed", "markup", "replaced", "failed", "lost"), 0),
                         "kept": before.execute("SELECT count(*) FROM record").fetchone()[0]}
             _allowed(file, json.loads(text), manifest)
-        return _replace(file, lambda db: _build(db, folder, data, manifest, before, label))
+        return _replace(file, new, lock, lambda db: _build(db, folder, data, manifest, before, label))
 
 
-def _replace(file, build):
-    """Make a new file beside the old one and swap them when it is whole."""
+@contextlib.contextmanager
+def _locked(file):
+    """The new file beside the old one, for this run alone. What is left of it at the end goes away."""
     new = file.with_name(file.name + ".new")
     with new.open("ab") as lock:
+        def mine():
+            return new.exists() and os.fstat(lock.fileno()).st_ino == new.stat().st_ino
+
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError:
             raise Problem(f"Another run is writing {file}.") from None
         # The run before may have renamed the file that is open here.
-        require(new.exists() and os.fstat(lock.fileno()).st_ino == new.stat().st_ino, f"Another run is writing {file}.")
+        require(mine(), f"Another run is writing {file}.")
         try:
-            lock.truncate(0)
-            # An export can be private, so nobody else reads it until its owner says so.
-            os.fchmod(lock.fileno(), file.stat().st_mode & 0o777 if file.exists() else 0o600)
-            with contextlib.closing(sqlite3.connect(new, isolation_level=None)) as db:
-                # Nobody reads this file yet, and a broken one is thrown away.
-                for pragma in ("journal_mode = OFF", "synchronous = OFF", "cache_size = -200000"):
-                    db.execute(f"PRAGMA {pragma}")
-                db.execute("BEGIN")
-                changes = build(db)
-                db.execute("COMMIT")
-                broken = db.execute("PRAGMA foreign_key_check").fetchone() or db.execute("PRAGMA integrity_check").fetchone() != ("ok",)
-                require(not broken, f"The new file is not sound, so {file} was not changed. Is the disk damaged? Details: {broken}")
-            os.fsync(lock.fileno())
-            os.replace(new, file)
-            folder = os.open(file.parent, os.O_RDONLY)
-            try:
-                os.fsync(folder)
-            finally:
-                os.close(folder)
-        except BaseException as exc:
-            new.unlink(missing_ok=True)
-            if isinstance(exc, sqlite3.IntegrityError):
-                raise Problem("The export has two records with the same id, or a record without a name.") from None
-            if isinstance(exc, (KeyError, TypeError, ValueError, AttributeError)):
-                raise Problem(f"The export has a record that this version cannot read: {type(exc).__name__} {exc}") from exc
-            raise
+            yield new, lock
+        finally:
+            if mine():
+                new.unlink()
+
+
+def _replace(file, new, lock, build):
+    """Fill the new file and swap it with the old one when it is whole."""
+    lock.truncate(0)
+    # An export can be private, so nobody else reads it until its owner says so.
+    os.fchmod(lock.fileno(), file.stat().st_mode & 0o777 if file.exists() else 0o600)
+    try:
+        with contextlib.closing(sqlite3.connect(new, isolation_level=None)) as db:
+            # Nobody reads this file yet, and a broken one is thrown away.
+            for pragma in ("journal_mode = OFF", "synchronous = OFF", "cache_size = -200000"):
+                db.execute(f"PRAGMA {pragma}")
+            db.execute("BEGIN")
+            changes = build(db)
+            db.execute("COMMIT")
+            broken = db.execute("PRAGMA foreign_key_check").fetchone() or db.execute("PRAGMA integrity_check").fetchone() != ("ok",)
+            require(not broken, f"The new file is not sound, so {file} was not changed. Is the disk damaged? Details: {broken}")
+    except sqlite3.IntegrityError:
+        raise Problem("The export has two records with the same id, or a record without a name.") from None
+    except sqlite3.Error as exc:
+        raise Problem(f"The new file {new} could not be written, so {file} was not changed. Is the disk full? SQLite says: {exc}") from None
+    except (KeyError, TypeError, ValueError, AttributeError) as exc:
+        raise Problem(f"The export has a record that this version cannot read: {type(exc).__name__} {exc}") from exc
+    os.fsync(lock.fileno())
+    os.replace(new, file)
+    folder = os.open(file.parent, os.O_RDONLY)
+    try:
+        os.fsync(folder)
+    finally:
+        os.close(folder)
     return changes
 
 
@@ -761,7 +875,7 @@ def opened(file):
     db = sqlite3.connect(f"{Path(file).resolve().as_uri()}?mode=ro", uri=True)
     try:
         found = [db.execute(f"PRAGMA {name}").fetchone()[0] for name in ("application_id", "user_version")]
-        require(found == [APPLICATION, VERSION], f"{file} is not a Ghidra export in SQLite, or has another version.")
+        require(found == [APPLICATION, VERSION], f"{file} is not a Ghidra export in SQLite, or was made by another version of SPT. Save to a new file.")
         yield db
     except sqlite3.DatabaseError as exc:
         raise Problem(f"{file} cannot be read: {exc}") from None
@@ -813,7 +927,8 @@ def search(db, words, limit=20):
 def history(db, name):
     """Every old value of the records with this name or address, newest first: when, the label, the record, and the fields that changed."""
     keys = [key for key, in db.execute("SELECT key FROM record WHERE name = :name OR address = :name OR key = :name "
-                                       "UNION SELECT key FROM change WHERE old_name = :name OR key = :name", {"name": name})]
+                                       "UNION SELECT key FROM change WHERE old_name = :name OR key = :name "
+                                       "OR substr(key, instr(key, ':') + 1) = :name", {"name": name})]
     for key in keys:
         newer = record(db, key)
         for created, label, what, old in db.execute(
@@ -876,6 +991,8 @@ def _news(file, changes, first):
     yield f"{changes['markup']:,} of these have a new name, type, signature or comment. {follow:,} only follow from that or from the program."
     if changes["replaced"]:
         yield f"Look at these: {changes['replaced']:,} replace what a person had set."
+    if changes["failed"]:
+        yield f"Look at these: {changes['failed']:,} were whole before and failed in this export. `SELECT * FROM gap` says why."
     if changes["lost"]:
         yield f"Look at these: {changes['lost']:,} had C before and have none now."
     yield (f"The old values are kept. `changes {file}` lists them. A mistake must be corrected in Ghidra, or the next export brings it back.\n"

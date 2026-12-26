@@ -48,7 +48,7 @@ Any program that opens SQLite works too, such as `sqlite3` or a database browser
 | Where a member is cleared | `SELECT function, site, whole, sure FROM member_answers WHERE struct = 'CallInfo' AND member = 'nresults' AND operation = 'clear'` |
 | Who hands a struct to a helper that uses the member | `SELECT function, used_in, site FROM member_uses_through WHERE struct = 'sensor_config' AND member = 'retries'` |
 | What a global holds | `SELECT f.path, f.value FROM field f JOIN object o ON o.id = f.object WHERE o.name = 'g_station'` |
-| Who uses the constant 0x80 | `SELECT f.name FROM constant c JOIN function f ON f.id = c.function WHERE c.value = 0x80` |
+| Who uses the constant 0x80 | `SELECT DISTINCT f.name FROM constant c JOIN function f ON f.id = c.function WHERE c.value = 0x80 OR c.unsigned = 0x80` |
 
 `lua_State` and `CallInfo` are structs of the Lua interpreter. The other names are
 from the [sample program](../../examples/ghidra-reader/temperature.c).
@@ -69,7 +69,9 @@ from the [sample program](../../examples/ghidra-reader/temperature.c).
   with the same `site`.
 - **An empty answer is no proof.** Ghidra does not know every pointer. This lists the
   functions with gaps: `SELECT f.name FROM memory_cover m JOIN function f ON f.id = m.function WHERE m.status <> 'complete' OR m.unknown_places`.
-- **`add` is found for x86 only.** For another processor, `operations` in `program` is `not_collected`.
+- **`add` is found for x86 only**, and so are calls whose target Ghidra does not know. For another processor,
+  `operations` in `program` is `not_collected`.
+- **`[]` in `path`** stands for every element of an array of structs.
 - `possible_uses` has uses that may touch a global through a pointer, and `unplaced_uses` has uses of a
   struct where it has no member.
 
@@ -108,7 +110,7 @@ Look at these: 2 replace what a person had set.
   `export-verbose` can't read a changed local project yet.
 
 `save` refuses an export that would take something away: another program or build, fewer kinds of
-record, an older export, or one whose analysis was cut short. Save that one to a file of its own.
+record, an older export, or one whose analysis was cut short or left out. Save that one to a file of its own.
 
 ## See what is missing and what you can trust
 
@@ -184,9 +186,9 @@ The work uses one core. No real program of the size in the last row was tried:
 | Program | Functions | JSON export | SQLite file | Time to make it | Memory |
 |---|---|---|---|---|---|
 | libjq | 916 | 18 MB | 12 MB | 3 s | 73 MB |
-| Bash | 3,015 | 124 MB | 59 MB | 15 s | 203 MB |
-| libcrypto | 11,256 | 265 MB | 152 MB | 34 s | 403 MB |
-| Made from four copies of libcrypto | 44,604 | 1,059 MB | 592 MB | 149 s | 813 MB |
+| Bash | 3,015 | 124 MB | 60 MB | 16 s | 206 MB |
+| libcrypto | 11,256 | 265 MB | 154 MB | 36 s | 411 MB |
+| Made from four copies of libcrypto | 44,604 | 1,059 MB | 600 MB | 164 s | 856 MB |
 
 An update takes as long as a new file, because every table is made again. The history of the update
 above took 1.6 MB. In the file of 44,604 functions, the questions above about calls, messages, constants and gaps took
