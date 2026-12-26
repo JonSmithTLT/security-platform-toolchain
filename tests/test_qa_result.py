@@ -167,6 +167,22 @@ This runs each crash again:
     assert f"\n{COMMAND}\n" in shown and shown.index("Results") < shown.index(COMMAND)
 
 
+@pytest.mark.parametrize("rule", ["afl-crash", "libfuzzer-crash"])
+def test_a_campaign_with_crashes_of_unknown_cause_does_not_count_its_bugs(result, rule):
+    # AFL++ says only that an input crashes. Two known bugs are not all that three crashes can be.
+    unknown = crash("a", rule_id=rule, title="AFL++ saved an input that crashes the target")
+    shown = plain(result("""# Fuzz Summary
+
+- Target: app
+
+## Different bugs: 2, maybe more
+
+Not listed here: 1 of the saved crashes, because no log says why they crash. Replay the crashes to see all of them.
+""", [crash("read_name"), crash("run", "SEGV", rule_id="crash-bad-access"), unknown], campaign=CAMPAIGN))
+    assert " 3 CRASHES FOUND " in shown and "DIFFERENT BUG" not in shown and "run.c:7" in shown
+    assert "Not listed here: 1 of the saved crashes" in " ".join(shown.split())
+
+
 @pytest.mark.parametrize("report, band", [
     ({"campaign": CAMPAIGN | {"crash_count": 1}}, "1 CRASH FOUND"),
     ({"campaign": CAMPAIGN | {"crash_count": 0, "hang_count": 2}}, "2 INPUTS DID NOT FINISH"),

@@ -2753,7 +2753,7 @@ def encode_again(frame: Frame) -> bytes:
 
 
 def stop_with_parent(parent_pid: int) -> None:
-    """Get SIGTERM when the process that started this one dies, which would leave it without a time budget."""
+    """Get SIGTERM when the process that started this one dies, which would leave it running for ever."""
     import ctypes  # noqa: PLC0415
     import signal  # noqa: PLC0415
 

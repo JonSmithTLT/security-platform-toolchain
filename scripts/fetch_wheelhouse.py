@@ -21,6 +21,7 @@ import tempfile
 if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from common import host_pip
 from scripts import lock_wheels
 from scripts.lock_wheels import Problem, require
 
@@ -44,10 +45,10 @@ def approved(folder):
     return groups, pins
 
 
-def download(group, requirements, folder, cache):
+def download(python, group, requirements, folder, cache):
     """Let pip take exactly one approved file for each pin."""
     command = [
-        sys.executable, "-I", "-B", "-m", "pip", "--isolated", "--no-input", "--disable-pip-version-check",
+        python, "-I", "-B", "-m", "pip", "--isolated", "--no-input", "--disable-pip-version-check",
         "--cache-dir", str(cache), "download", "--index-url", "https://pypi.org/simple",
         # The target is fixed. A newer build host must not get wheels for its own glibc or Python.
         "--python-version", lock_wheels.PYTHONS[PYTHON], "--implementation", "cp", "--abi", ABI,
@@ -98,6 +99,10 @@ def fetch(destination, selected=(), locks=None):
     with tempfile.TemporaryDirectory(dir=destination.parent) as temporary:
         work = Path(temporary)
         stage = work / "wheels"
+        try:
+            python = host_pip.python(work / "python")
+        except ValueError as exc:
+            raise Problem(str(exc)) from exc
         for group, wheels in groups.items():
             folder = stage / group
             folder.mkdir(parents=True)
@@ -105,7 +110,7 @@ def fetch(destination, selected=(), locks=None):
             requirements.write_text("".join(f"{name}=={version} --hash=sha256:{wheels[name][1]}\n"
                                             for name, version in pins[group].items()), encoding="ascii")
             try:
-                download(group, requirements, folder, work / "cache")
+                download(python, group, requirements, folder, work / "cache")
                 verify(group, folder, wheels)
             except Problem as exc:
                 problems.append(str(exc))
