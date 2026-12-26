@@ -133,6 +133,10 @@ def test_a_job_that_is_refused_gives_its_answer_on_standard_output(monkeypatch, 
     monkeypatch.setenv("GHIDRA_SERVER_HOST", "shared.invalid")
     code, told = run(monkeypatch, capsys, *words)
     assert code == 1 and answers.check(json.loads(told.out))["error"]["code"] == "SERVER_WRITE_FORBIDDEN"
+    # An MCP client reads the standard output of these.
+    for server in (["mcp", "--local-project", "/x"], ["headless", "--project-dir", "/x"]):
+        code, told = run(monkeypatch, capsys, *server)
+        assert code == 1 and not told.out and answers.check(json.loads(told.err))["error"]["code"] == "SERVER_WRITE_FORBIDDEN"
 
 
 @pytest.mark.parametrize("fault", [ValueError, KeyboardInterrupt])

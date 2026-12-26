@@ -8,7 +8,7 @@ import pytest
 
 import answers as forms
 
-from commands.ghidra_reader import answers, research, responses, routes, shared
+from commands.ghidra_reader import answers, job_answers, research, responses, routes, shared
 from test_reader_shared import running
 
 TOOLS = [*routes.available(True), *research.TOOLS]
@@ -43,7 +43,7 @@ def test_every_reason_and_error_has_words():
     codes = set(re.findall(r'(?:ReaderError|_Refused|_fail|error=|, )\(?"([A-Z]+(?:_[A-Z]+)+)"\)', text))
     assert {"INVALID_ARGUMENT", "CURSOR_STALE", "REVISION_MISMATCH"} <= codes
     # What Ghidra's bridge says inside never leaves the reader.
-    assert codes - {"TOOL_ERROR"} <= responses.MESSAGES.keys() | answers.MESSAGES.keys()
+    assert codes - {"TOOL_ERROR"} <= responses.MESSAGES.keys() | answers.MESSAGES.keys() | job_answers.MESSAGES.keys()
     assert not responses.MESSAGES.keys() & answers.MESSAGES.keys()
 
 

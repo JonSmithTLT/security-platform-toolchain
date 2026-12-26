@@ -94,8 +94,8 @@ def main():
                 result = service.execute(Path(home), args)
     except local_mcp.LocalMcpError as exc:
         error = {"code": exc.code, "message": exc.message}
-        # Only these two leave standard output to a protocol. A job gives its answer there.
-        report(args, error, sys.stderr if args.task in ("headless", "bridge") else None)
+        # A server leaves standard output to its protocol. A job gives its answer there.
+        report(args, error, sys.stderr if args.task in job_answers.SERVERS else None)
         return 1
     except verbose_export.ExportError as exc:
         error = {"code": exc.code, "message": exc.message}
