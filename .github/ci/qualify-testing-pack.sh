@@ -95,6 +95,19 @@ step "The guided setup loads only what one job needs, and tries it"
 as_newcomer "bash $pack/spt-pack.sh init --for build"
 [[ $(docker image ls --format '{{.Repository}}' | sort -u) == */spt-native-rocky8 ]]
 
+step "An image loads from a pack with only its own archives, and says what is missing without them"
+mkdir -p /home/few/images
+for item in "$pack"/*; do [[ $item == */images ]] || ln -s "$item" /home/few/; done
+read -r -a needs <<< "$(awk -F'\t' '$1 == "search" { print $4, $1 }' "$pack/images.tsv")"
+[[ ${#needs[@]} -gt 1 ]]
+for name in "${needs[@]}"; do ln -s "$pack/images/$name".tar.gz* /home/few/images/; done
+as_user 'cp -rs /home/few ~/few
+    bash ~/few/spt-pack.sh check
+    bash ~/few/spt-pack.sh load search
+    rm ~/few/images/shared-1.tar.gz*'
+if said=$(as_user 'bash ~/few/spt-pack.sh load search' 2>&1); then exit 1; fi
+grep -F 'Not here: images/shared-1, for search.' <<< "$said"
+
 step "Load"
 as_user "bash $pack/spt-pack.sh load"
 du -sh /var/lib/docker

@@ -3,9 +3,13 @@ tests/containers/qualify_qa.py checks the real ones."""
 
 from __future__ import annotations
 
+import fcntl
+import functools
 import json
 import os
 import resource
+import shutil
+import subprocess
 import sys
 import threading
 import time
@@ -506,6 +510,155 @@ def test_a_campaign_goes_on_with_another_number_of_cores(campaign, tmp_path):
     assert Path((state / "afl-state/args-core-03").read_text().split("\n")[1]).name == "resumed-corpus"
 
 
+INPUTS = {f"id:{number:06d},src:000000,time:{number},execs:{number},op:havoc,rep:1": f"input {number}" for number in range(6)}
+
+
+def moved_queue(folder, point):
+    """What AFL++ leaves when it is killed as it goes on: queue renamed, some or all inputs linked back, some of _resume deleted."""
+    old, queue = folder / "_resume", folder / "queue"
+    write(queue, INPUTS)
+    write(queue / ".state/deterministic_done", {next(iter(INPUTS)): ""})
+    (folder / "fastresume.bin").write_text("by place in the queue")
+    queue.rename(old)
+    if point == "renamed":
+        return
+    queue.mkdir()
+    linked = list(INPUTS)[:{"made": 0, "some linked": 3, "copy cut short": 3}.get(point, 6)]
+    for name in linked:
+        os.link(old / name, queue / name)
+    if point == "copy cut short":
+        (queue / linked[-1]).unlink()
+        (queue / linked[-1]).write_text("inp")
+    if point == "half deleted":
+        shutil.rmtree(old / ".state")
+        for name in linked[:4]:
+            (old / name).unlink()
+
+
+def after(point):
+    """All inputs, and next to a copy that was cut short the whole one."""
+    cut = list(INPUTS)[2]
+    return {**INPUTS, cut: "inp", f"{cut},other-1": INPUTS[cut]} if point == "copy cut short" else INPUTS
+
+
+def contents(queue):
+    return {item.name: item.read_text() for item in queue.iterdir() if item.is_file()}
+
+
+POINTS = ["renamed", "made", "some linked", "copy cut short", "all linked", "half deleted"]
+
+
+@pytest.mark.parametrize("point", POINTS)
+def test_inputs_come_back_after_a_kill_while_afl_moved_them(tmp_path, monkeypatch, point):
+    moved_queue(tmp_path / "once", point)
+    assert fuzz_cores.bring_back_inputs(tmp_path / "once")
+    assert contents(tmp_path / "once/queue") == after(point)
+    assert (tmp_path / "once/queue/.state/deterministic_done" / next(iter(INPUTS))).exists() == (point != "half deleted")
+    assert sorted(path.name for path in (tmp_path / "once").iterdir()) == ["queue"]
+    assert not fuzz_cores.bring_back_inputs(tmp_path / "once")
+
+    # A second kill at any step of that. The next job does the rest.
+    steps = [(owner, name, getattr(owner, name)) for owner, name in (
+        (Path, "rename"), (Path, "replace"), (Path, "mkdir"), (os, "unlink"), (os, "rmdir"))]
+    for allowed in range(100):
+        folder, left = tmp_path / f"twice-{allowed}", [allowed]
+        moved_queue(folder, point)
+
+        def step(*args, _do, **more):
+            if not left[0]:
+                raise KeyboardInterrupt
+            left[0] -= 1
+            return _do(*args, **more)
+
+        with monkeypatch.context() as patch:
+            for owner, name, do in steps:
+                patch.setattr(owner, name, functools.partialmethod(step, _do=do) if owner is Path else functools.partial(step, _do=do))
+            try:
+                fuzz_cores.bring_back_inputs(folder)
+                break
+            except KeyboardInterrupt:
+                pass
+        fuzz_cores.bring_back_inputs(folder)
+        assert contents(folder / "queue") == after(point) and not (folder / "_resume").exists()
+    assert allowed > 2
+
+
+def test_inputs_of_both_folders_stay(tmp_path):
+    # An older SPT began again with the seeds and left _resume. Both have grown, and a name can be there twice.
+    long = "id:000004,orig:" + "x" * 240
+    write(tmp_path / "_resume", {long: "old and long"})
+    write(tmp_path / "queue", {long: "old"})
+    write(tmp_path / "_resume", {"id:000000,orig:seed": "seed", "id:000001,src:000000": "old", "id:000002,src:000000": "only old"})
+    write(tmp_path / "queue", {"id:000000,orig:seed": "seed", "id:000001,src:000000": "new", "id:000003,src:000000": "only new"})
+    assert fuzz_cores.bring_back_inputs(tmp_path)
+    assert contents(tmp_path / "queue") == {
+        "id:000000,orig:seed": "seed", "id:000001,src:000000": "new", "id:000001,src:000000,other-1": "old",
+        "id:000002,src:000000": "only old", "id:000003,src:000000": "only new", long: "old", long[:200] + ",other-1": "old and long"}
+
+
+@pytest.mark.parametrize("cores", ["1", "3"])
+@pytest.mark.parametrize("point", ["renamed", "some linked", "half deleted"])
+def test_a_campaign_goes_on_after_a_kill_while_afl_moved_its_inputs(campaign, tmp_path, cores, point):
+    state = tmp_path / "state"
+    state.mkdir()
+    campaign("a", cores, seconds=2, state_dir=state, resume=True)
+    folders = [path for path in (state / "afl-state").iterdir() if path.is_dir()]
+    assert len(folders) == int(cores)
+    for folder in folders:
+        moved_queue(folder, point)
+    # A new campaign that takes the inputs of this one finds them too.
+    assert {path.read_text() for path in qa_tools._campaign_inputs(state)[1]} >= set(INPUTS.values())
+    found, _, out = campaign("b", cores, seconds=2, state_dir=state, resume=True)
+    assert found["resumed"] and "began again" not in " ".join(found["limitations"]) and found["seed_count_in"] >= 6
+    for folder in folders:
+        assert (state / f"afl-state/args-{folder.name}").read_text().split("\n")[1] == "-"
+        assert INPUTS.items() <= contents(folder / "queue").items() and not (folder / "_resume").exists()
+    assert "They are back" in (tmp_path / "b.log").read_text()
+
+
+def test_a_campaign_does_not_begin_again_without_a_word(campaign, tmp_path):
+    state = tmp_path / "state"
+    state.mkdir()
+    campaign("a", "2", seconds=2, state_dir=state, resume=True)
+    main, second = state / "afl-state/default", state / "afl-state/core-02"
+
+    # Another job still runs AFL++ there, or the files can't be moved: nothing starts, and all stays where it is.
+    moved_queue(main, "some linked")
+    (state / "afl-state/args-default").unlink()
+    lock = os.open(main, os.O_RDONLY)
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    with pytest.raises(qa_tools.QAToolError) as refused:
+        campaign("b", "2", seconds=2, state_dir=state, resume=True)
+    os.close(lock)
+    assert refused.value.code == "STATE_NOT_RECOVERED" and str(main / "_resume") in str(refused.value)
+    assert INPUTS.items() <= contents(main / "_resume").items() and not (state / "afl-state/args-default").exists()
+
+    # Without inputs of the main process, it goes on from those of another one.
+    shutil.rmtree(main / "_resume")
+    shutil.rmtree(main / "queue")
+    found, _, _ = campaign("c", "2", seconds=2, state_dir=state, resume=True)
+    assert found["resumed"] and Path((state / "afl-state/args-default").read_text().split("\n")[1]).name == "resumed-corpus"
+
+    # Without any, it says that it begins again.
+    for folder in (main, second):
+        shutil.rmtree(folder / "queue")
+    found, _, out = campaign("d", "2", seconds=2, state_dir=state, resume=True)
+    said = [text for text in found["limitations"] if "began again with the seeds" in text]
+    assert not found["resumed"] and len(said) == 1 and said[0] in (out / "report/fuzz-summary.md").read_text()
+
+
+def test_a_process_that_died_as_it_went_on_keeps_its_inputs(tmp_path):
+    worker = fuzz_cores.Worker("default", "", ["afl-fuzz", "-i", "seeds"], {}, tmp_path, tmp_path / "log")
+    moved_queue(tmp_path / "default", "half deleted")
+    assert fuzz_cores.go_on_afl(worker, tmp_path / "default", fuzzing_started=True)
+    assert contents(tmp_path / "default/queue") == INPUTS and worker.command[2] == "-"
+    moved_queue(tmp_path / "other", "half deleted")
+    (tmp_path / "other/queue").rename(tmp_path / "elsewhere")
+    (tmp_path / "other/queue").symlink_to(tmp_path / "elsewhere")
+    assert not fuzz_cores.go_on_afl(worker, tmp_path / "other", fuzzing_started=True)
+    assert "could not be brought back" in worker.failure
+
+
 def test_a_killed_job_leaves_its_crashes_to_the_next(campaign, tmp_path):
     state = tmp_path / "state"
     state.mkdir()
@@ -540,6 +693,192 @@ def test_other_builds_get_the_other_cores(campaign, tmp_path):
     with pytest.raises(qa_tools.QAToolError) as error:
         campaign("b", "3", variants=builds, state_dir=state, resume=True)
     assert error.value.code == "RESUME_MISMATCH" and "its plain build" in str(error.value)
+
+
+PLACES_TARGET = """#!/bin/bash
+fail() {
+    printf '==1==ERROR: AddressSanitizer: SEGV on unknown address 0x0\\n    #0 0x1 in %s /src/a.c:%s:1\\n    #1 0x2 in main /src/a.c:20:1\\nSUMMARY: AddressSanitizer: SEGV\\n' "$@" >&2
+    kill -ABRT $$
+}
+case "$(cat "$1")" in common|bug-default) fail read_name 5;; bug-core-02) fail read_size 7;; bug-core-03) fail read_more 9;; esac
+"""
+
+
+def test_each_crash_of_afl_has_its_cause_and_none_in_another_place_is_left_out(campaign, tmp_path):
+    (tmp_path / "bin/target").write_text(PLACES_TARGET)
+    findings = []
+    found, crashes, out = campaign("job", "3", findings=findings)
+    # core-03's reaches no code that is new, so AFL++'s rule leaves it out. But it crashes in a place of its own.
+    assert crashes == ["bug-core-02", "bug-core-03", "bug-default", "common"]
+    assert (found["crash_count"], found["duplicate_count"], found["limitations"]) == (4, 2, [])
+    assert sorted(path.read_text() for path in (out / "raw/afl-out").glob("*/left-out-crashes/id*")) == ["common", "common"]
+    assert sorted((item["rule_id"], item["location"]["line_start"]) for item in findings) == [("crash-bad-access", line) for line in (5, 5, 7, 9)]
+    listed = json.loads((out / "normalized/crashes.json").read_text())["crashes"]
+    assert [item["run_again"] for item in listed] == ["crash"] * 4 and len({item["crash_key"]["value"] for item in listed}) == 3
+    summary = (out / "report/fuzz-summary.md").read_text()
+    assert "## Different bugs: 3\n" in summary and "Not listed here" not in summary and "| 2     | bad-access | a.c:5 " in summary
+    logs = sorted(path.name for path in (out / "raw").glob("crash-*.log"))
+    assert logs == sorted(f"crash-{item['sha256'][:16]}.log" for item in listed)  # none of the repeats
+    assert {item["evidence"]["file"] for item in findings} == {f"raw/{name}" for name in logs}
+
+
+def test_the_crashes_of_one_process_have_their_cause_too(campaign, tmp_path):
+    (tmp_path / "bin/target").write_text(PLACES_TARGET.replace("common|", ""))  # that one does not come back
+    found, crashes, out = campaign("job", "1", findings=[])
+    assert crashes == ["bug-default", "common"] and found["crash_count"] == 2
+    summary = (out / "report/fuzz-summary.md").read_text()
+    assert "## Different bugs: 1, maybe more\n" in summary and "Not listed here: 1 of the saved crashes" in summary
+
+
+def test_a_crash_that_there_was_no_time_to_look_at_is_said(campaign, tmp_path, monkeypatch):
+    (tmp_path / "bin/target").write_text(PLACES_TARGET.replace("fail() {", "fail() {\n    sleep 30"))
+    monkeypatch.setattr(fuzz_cores, "CAUSE_SECONDS", 0.5)
+    began = time.monotonic()
+    found, crashes, out = campaign("job", "3", findings=[])
+    assert time.monotonic() - began < 15 and crashes == ["bug-core-02", "bug-default", "common"]
+    # "common" is there three times, but it is one input, and it is kept.
+    assert [text.partition(" of the crashes")[0] for text in found["limitations"]] == ["SPT could not run 1"]
+    assert "Different bugs" not in (out / "report/fuzz-summary.md").read_text() and not list((out / "raw").glob("crash-*.log"))
+
+
+def test_one_bug_saved_as_a_crash_and_as_a_hang_says_both(campaign, tmp_path):
+    # The first one listed is the crash. Its finding would not say that AFL++ also saw a hang.
+    (tmp_path / "bin/target").write_text(HUGE_TARGET.replace("huge*)", "common|huge*)"))
+    (tmp_path / "bin/afl-fuzz").write_text(FAKE_AFL.replace(
+        "end\ncase", '[ "$name" = core-02 ] && printf huge-1 > "$d/hangs/id:000000,src:1"\nend\ncase', 1))
+    findings = []
+    campaign("job", "3", findings=findings)
+    huge = [item for item in crash_report.job_findings(findings) if item["rule_id"] == "crash-huge-allocation"]
+    assert [item["occurrences"] for item in huge] == [2] and "saved it as a hang" in huge[0]["message"]
+
+
+def test_causes_are_looked_for_while_the_campaign_runs(tmp_path):
+    for name, text in (("quick", "quick"), ("same", "quick"), ("slow", "slow"), ("later", "later")):
+        (tmp_path / name).write_text(text)
+    ran = []
+
+    def run(item, digest, waiting):
+        ran.append(item.name)
+        while item.name == "slow" and ran.count("slow") == 1:
+            time.sleep(0.05)
+            waiting()
+        return {"crash_key": {"value": item.name}}
+
+    causes = fuzz_cores.Causes(run, lambda digest: None)
+    later, quick = (qa_tools.hash_regular_file(tmp_path / name) for name in ("later", "quick"))
+    # The kept one goes first. One that was not compared yet has to wait, and a hang is not looked at.
+    causes.watch(lambda: [(tmp_path / "later", "crash"), (tmp_path / "slow", "crash"), (tmp_path / "quick", "crash"), (tmp_path / "same", "crash"),
+                          (tmp_path / "slow", "hang")], lambda digest: None if digest == later else digest == quick)
+    wait_until = time.monotonic() + 20
+    while len(ran) < 2 and time.monotonic() < wait_until:
+        time.sleep(0.05)
+    assert ran == ["quick", "slow"]
+    began = time.monotonic()
+    causes.end_watch()
+    assert time.monotonic() - began < 1 and len(causes.reports) == 1
+    # What was stopped runs again at the end, and the rest too.
+    assert causes.look_at_rest([(tmp_path / name, True) for name in ("quick", "slow", "later")], 2, lambda: False, lambda: None) == 0
+    assert sorted(ran) == ["later", "quick", "slow", "slow"] and len(causes.reports) == 3
+
+
+def test_an_input_is_put_back_only_for_a_place_that_no_kept_one_has(tmp_path):
+    causes = fuzz_cores.Causes(lambda item, digest, waiting: {"crash_key": {"value": item.read_text()[:1]}}, lambda digest: None)
+    items = {name: tmp_path / name for name in ("a1", "a2", "b1", "b2", "c1", "")}
+    items.pop("")
+    for name, item in items.items():
+        item.write_text(name)
+        causes.look_at(item, kept=name == "a1")
+    digests = {name: qa_tools.hash_regular_file(item) for name, item in items.items()}
+    assert causes.new_places({digests["a1"]}, ()) == [digests["b1"], digests["c1"]]
+    assert causes.new_places({digests["a1"]}, {"c"}) == [digests["b1"]]  # a hang crashes there
+
+
+def test_a_stop_at_the_end_of_a_job_ends_the_search_soon(tmp_path, monkeypatch):
+    monkeypatch.setattr(fuzz_cores, "CAUSE_SECONDS_STOPPED", 0.3)
+    (tmp_path / "a").write_text("a")
+
+    def run(item, digest, waiting):
+        while True:
+            time.sleep(0.05)
+            waiting()
+
+    began, ticks = time.monotonic(), []
+    causes = fuzz_cores.Causes(run, lambda digest: None)
+    assert causes.look_at_rest([(tmp_path / "a", False)], 1, lambda: time.monotonic() - began > 0.5, lambda: ticks.append(1)) == 1
+    assert 0.5 < time.monotonic() - began < 3 and ticks
+
+
+def test_a_crash_that_took_too_long_runs_again_at_the_end(campaign, tmp_path, monkeypatch):
+    # The first run of each input finds a busy machine. The one of core-03 is left out as a repeat, and has a place of its own.
+    monkeypatch.setattr(qa_tools, "HANG_CAUSE_SECONDS", 1)
+    target = tmp_path / "bin/target"
+    target.write_text(PLACES_TARGET.replace(
+        "fail() {", f'fail() {{\n    seen={tmp_path}/seen-$(md5sum < "$input" | cut -c1-32)\n    [ -e "$seen" ] || {{ touch "$seen"; sleep 5; }}'
+    ).replace("#!/bin/bash\n", '#!/bin/bash\ninput=$1\n', 1))
+    found, crashes, _ = campaign("job", "3", seconds=14, findings=(findings := []))
+    assert crashes == ["bug-core-02", "bug-core-03", "bug-default", "common"] and found["limitations"] == []
+    assert not [item for item in findings if item["rule_id"] == "afl-crash"]
+
+
+def test_a_repeat_at_the_place_of_a_hang_stays_out(campaign, tmp_path):
+    (tmp_path / "bin/target").write_text(PLACES_TARGET.replace("bug-core-03)", "bug-core-03|huge*)"))
+    (tmp_path / "bin/afl-fuzz").write_text(FAKE_AFL.replace(
+        "end\ncase", '[ "$name" = core-02 ] && printf huge-1 > "$d/hangs/id:000000,src:1"\nend\ncase', 1))
+    _, crashes, _ = campaign("job", "3", findings=[])
+    assert crashes == ["bug-core-02", "bug-default", "common", "huge-1"]
+
+
+def test_a_large_report_of_a_repeat_leaves_no_log(campaign, tmp_path):
+    # Its report is so large that the reader writes a second file.
+    (tmp_path / "bin/target").write_text(PLACES_TARGET.replace("bug-core-02)", "bug-core-02|bug-core-03)").replace("fail() {", "fail() {\n    head -c 19000000 /dev/zero | tr '\\0' x | fold -w 100 >&2"))
+    findings = []
+    _, _, out = campaign("job", "3", findings=findings)
+    needed = {item["evidence"]["file"] for item in findings}
+    assert needed and {f"raw/{log.name}".replace("-read.log", ".log") for log in (out / "raw").glob("crash-*.log")} == {name.replace("-read.log", ".log") for name in needed}
+
+
+def test_a_slow_target_makes_no_count_wrong(campaign, tmp_path):
+    # The comparison is quick, and the search for causes is not. 20 of the crashes of each process are the same.
+    (tmp_path / "bin/target").write_text(PLACES_TARGET.replace("fail() {", "fail() {\n    sleep 2").replace("common|", "common|many*|"))
+    (tmp_path / "bin/afl-showmap").write_text(FAKE_SHOWMAP.replace("    huge*)", "    many*) printf '2:1\\n' > \"$map\";;\n    huge*)"))
+    (tmp_path / "bin/afl-fuzz").write_text(FAKE_AFL.replace(
+        "echo '[*] Entering", 'for i in $(seq 20); do printf "many-$name-$i" > "$d/crashes/id:$((i+100)),sig:06"; done\necho \'[*] Entering', 1))
+    stop = threading.Event()
+    threading.Timer(9, stop.set).start()
+    found, crashes, out = campaign("job", "3", seconds=60, findings=[], cancel_event=stop)
+    assert crashes == ["bug-core-02", "bug-default", "common"] and (found["crash_count"], found["duplicate_count"]) == (3, 63)
+    assert found["duration_seconds"] - 9 < 10  # with a stop, that must fit into 15 seconds
+    assert ["compared" in text for text in found["limitations"]] == [False] and "left out as repeats" in found["limitations"][0]
+
+
+def test_a_huge_request_that_crashes_is_said_while_the_campaign_runs(campaign, tmp_path):
+    target = tmp_path / "bin/target"
+    target.write_text(HUGE_TARGET.replace("huge*)", "common) ask 1600000000 read_size 5; ;; huge*)").replace("ask() {", "ask() {\n    sleep 98.76 &"))
+    _, _, out = campaign("job", "3", seconds=6, findings=[])
+    beats = [json.loads(line) for line in (out / "heartbeats.jsonl").read_text().splitlines()]
+    asked = [(beat["elapsed_seconds"], beat["huge_requests"]) for beat in beats if beat.get("huge_requests")]
+    assert asked and asked[0][0] < 5.5 and [(one["saved_as"], one["requested_bytes"]) for one in asked[-1][1]] == [("crash", 1600000000)]
+    assert subprocess.run(["pgrep", "-x", "-f", "sleep 98.76"], stdout=subprocess.PIPE, check=False).stdout == b""  # none is left running
+
+
+def test_a_stopped_job_looks_for_causes_only_for_a_moment(tmp_path, monkeypatch):
+    monkeypatch.setattr(fuzz_cores, "CAUSE_SECONDS_STOPPED", 0.3)
+    items, ran, forgotten = [tmp_path / name for name in "abcdef"], [], []
+    for item in items:
+        item.write_text(item.name)
+
+    def run(item, digest, waiting):
+        ran.append(item.name)
+        if item.name in "ab":
+            return {"crash_key": {"value": "one place"}}
+        while True:
+            time.sleep(0.05)
+            waiting()
+
+    causes = fuzz_cores.Causes(run, forgotten.append)
+    assert causes.look_at_rest([(item, item.name == "b") for item in items], 1, lambda: True, lambda: None) == 4
+    assert ran == ["b", "a", "c"] and set(causes.reports) == {qa_tools.hash_regular_file(items[1])}  # the kept one first, and its report
+    assert len(forgotten) == 2 and causes.new_places(set(causes.reports), ()) == []
 
 
 HUGE_TARGET = """#!/bin/bash
@@ -675,7 +1014,7 @@ def test_the_cause_of_a_hang_is_known_whatever_is_looked_at_first(tmp_path, monk
     assert [distinct.look_at(*items[0]), distinct.look_at(*items[1], compare=False)] == [("crash", True), ("crash", False)]
 
     # A process took it for a crash after another one had saved a hang, which it is here. The crash keeps its own answer.
-    distinct, items = looked_at(tmp_path, monkeypatch, [("hang", f"{NEVER} {NEVER} 5"), ("crash", f"{NEVER} 0 5")], explain=pytest.fail)
+    distinct, items = looked_at(tmp_path, monkeypatch, [("hang", f"{NEVER} {NEVER} 5"), ("crash", f"{NEVER} 0 5")], explain=lambda item, digest: None)
     assert [distinct.look_at(*item) for item in items] == [("hang", True), ("crash", True)]
 
     def full(item, digest):
@@ -699,6 +1038,53 @@ def test_a_hang_is_left_out_only_after_it_had_time_to_crash(tmp_path, monkeypatc
     hurried, _ = looked_at(tmp_path, monkeypatch, [])
     assert hurried.look_at(items[1][0], "hang", hurry=True) == ("hang", True) and hurried.hangs_not_run == 1
     assert hurried.look_at(items[4][0], "hang", hurry=True) == ("crash", True) and hurried.hangs_not_run == 1
+
+
+def test_a_crash_that_waits_for_its_core_dump_is_no_hang(tmp_path, monkeypatch):
+    # The target is still there when the time is over, but its report is written. Two of them crash in one place.
+    asked = []
+
+    def explain(item, digest):
+        asked.append(item.name)
+        return {"crash_key": {"value": "place"}} if item.name in "01" else None
+
+    monkeypatch.setattr(fuzz_cores, "collects_core_dumps", lambda: True)
+    distinct, items = looked_at(tmp_path, monkeypatch, [("hang", f"{NEVER} {NEVER} {edge}") for edge in (5, 6, 7)], explain=explain)
+    monkeypatch.setitem(distinct.limit_ms, "crash", 1500)
+    kept, left_out = distinct.split(items)
+    assert ([(item.name, kind) for item, kind in kept], left_out, distinct.hangs_not_run) == ([("0", "crash"), ("2", "hang")], 1, 0)
+    assert list(distinct.run_again.values()) == ["crash", "crash", "hang"] and asked == ["0", "1", "2"]  # each once
+
+    # No time for it at the end of a job. No need for it if the host collects no core dumps.
+    for ending, collects in ((True, True), (False, False)):
+        monkeypatch.setattr(fuzz_cores, "collects_core_dumps", lambda: collects)
+        distinct, items = looked_at(tmp_path, monkeypatch, [("hang", f"{NEVER} {NEVER} 5")], explain=lambda item, digest: 1 / 0)
+        monkeypatch.setitem(distinct.limit_ms, "crash", 1500)
+        if ending:
+            distinct.end_watch()
+        assert distinct.look_at(*items[0]) == ("hang", True)
+
+
+@pytest.mark.parametrize("pattern, env, waits", [
+    ("|/usr/lib/systemd/systemd-coredump %P", {}, True), ("core", {}, False), (None, {}, False),
+    ("|/usr/lib/systemd/systemd-coredump %P", {"AFL_ALLOW_CORES": "1"}, False),
+])
+def test_a_crash_waits_only_where_the_host_collects_its_core_dump(tmp_path, monkeypatch, pattern, env, waits):
+    monkeypatch.setattr(fuzz_cores, "CORE_PATTERN", tmp_path / "core_pattern")
+    if pattern is not None:
+        (tmp_path / "core_pattern").write_text(pattern + "\n")
+    assert fuzz_cores.Distinct(lambda name: [name], env, tmp_path / "work").waits_for_dumps == waits
+
+
+@pytest.mark.parametrize("env, given", [({}, []), ({"AFL_ALLOW_CORES": "1"}, ["-c"])])
+def test_afl_showmap_leaves_the_core_limit_alone_if_afl_fuzz_does(tmp_path, monkeypatch, env, given):
+    # With its own limit of 0, a host that collects core dumps still gets one, and the crash takes as long as that.
+    distinct, items = looked_at(tmp_path, monkeypatch, [("crash", f"100 {NEVER} 5")])
+    distinct.env |= env
+    real, commands = subprocess.run, []
+    monkeypatch.setattr(subprocess, "run", lambda command, **more: commands.append(command) or real(command, **more))
+    assert distinct.look_at(*items[0]) == ("crash", True)
+    assert [word for word in commands[0][:commands[0].index("--")] if word == "-c"] == given
 
 
 def test_a_hang_that_could_not_be_run_again_is_said(tmp_path, monkeypatch):

@@ -8,7 +8,9 @@ from __future__ import annotations
 
 import argparse
 import array
+import concurrent.futures
 import contextlib
+import fcntl
 import hashlib
 import math
 import mmap
@@ -19,7 +21,7 @@ import signal
 import subprocess
 import threading
 import time
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Collection, Iterable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -39,6 +41,9 @@ SAMPLES = 5  # inputs that the target runs on to see how much memory it takes
 SYNC_MINUTES = "1"  # how often AFL++ looks at what the others found. Its default of 20 is for campaigns of days
 DISTINCT_SECONDS = 20.0  # how long the end of a job may take to compare crashes
 SHOWMAP_MS = {"crash": 5000, "hang": 1000}
+CORE_PATTERN = Path("/proc/sys/kernel/core_pattern")
+CAUSE_SECONDS = 300.0  # how long the end of a job may take to find out why inputs crash
+CAUSE_SECONDS_STOPPED = 5.0  # the same for a job that was told to stop
 
 
 # --- How many cores ---
@@ -876,10 +881,67 @@ def copy_inputs(out: Path, destination: Path) -> int:
     return sum(1 for _ in destination.iterdir())
 
 
+def bring_back_inputs(folder: Path) -> bool:
+    """Undo the start of an AFL++ process that was killed while it moved its inputs. True if there was something to undo.
+
+    To go on, AFL++ renames queue to _resume, links each input back into a new queue, and then deletes _resume. If it is
+    killed on the way, the next one reads only _resume and deletes queue, although one of them can be incomplete. This puts
+    all that either has into queue, one file at a time, so it can be killed and begun again too."""
+    old, queue = folder / "_resume", folder / "queue"
+    if old.is_symlink() or queue.is_symlink():
+        raise qa_tools.QAToolError("SYMLINK_REJECTED", f"Refusing symlink in the campaign: {old if old.is_symlink() else queue}")
+    if not old.is_dir():
+        return False
+
+    def stop(error: OSError) -> None:
+        raise error
+
+    lock = os.open(folder, os.O_RDONLY)
+    try:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)  # as AFL++ does, which can still run in another job
+        except OSError as exc:
+            if isinstance(exc, BlockingIOError):
+                raise
+            # AFL++ goes on too where files can't be locked.
+        # It holds what AFL++ knew of each input, by its place in the queue, and that can change.
+        (folder / "fastresume.bin").unlink(missing_ok=True)
+        for place, _, names in os.walk(old, onerror=stop):
+            target = queue / Path(place).relative_to(old)
+            target.mkdir(mode=0o700, parents=True, exist_ok=True)
+            for name in names:
+                _bring_back(Path(place) / name, target / name)
+        shutil.rmtree(old)
+    finally:
+        os.close(lock)
+    return True
+
+
+def _bring_back(item: Path, kept: Path) -> None:
+    """Move an input to where it was, unless the same one is there."""
+    if not os.path.lexists(kept):
+        item.rename(kept)
+        return
+    if item.is_symlink() or kept.is_symlink():
+        return  # not an input of AFL++
+    if item.samefile(kept) or item.read_bytes() == kept.read_bytes():
+        return
+    # Without hard links AFL++ copies, and the kill can have cut the copy short. Which one is whole is not known for sure.
+    number = 1
+    while os.path.lexists(other := kept.with_name(f"{kept.name[:200]},other-{number}")):  # a name has at most 255 bytes
+        number += 1
+    item.rename(other)
+
+
 def go_on_afl(worker: Worker, folder: Path, *, fuzzing_started: bool) -> bool:
     """Prepare an AFL++ process that ended by itself to go on with its own inputs. False if it never got to fuzz."""
     clear_main_mark(folder)
     if not fuzzing_started:
+        return False
+    try:
+        bring_back_inputs(folder)
+    except (OSError, qa_tools.QAToolError) as exc:
+        worker.failure = f"its inputs in {folder / '_resume'} could not be brought back: {exc}"
         return False
     worker.command[worker.command.index("-i") + 1] = "-"
     worker.env["AFL_AUTORESUME"] = "1"
@@ -917,6 +979,121 @@ def count_kinds(found: Iterable[tuple[Any, str]]) -> dict[str, int]:
     return {"crash_count": kinds.count("crash"), "hang_count": kinds.count("hang")}
 
 
+class Causes:
+    """Why the inputs crash that AFL++ saved, which it does not say itself: each one runs once more on the target.
+
+    That is also a check of the inputs that are left out. AFL++'s rule compares the code that they reach with that of
+    all kept ones together, so one that crashes in a place of its own can be among them."""
+
+    def __init__(self, run: Callable[[Path, str, Callable[[], None]], dict[str, Any] | None], forget: Callable[[str], None]) -> None:
+        """run gives the report of an input with this hash, or None if it has none, and calls its last argument while it
+        waits. forget removes the log of a report that is not needed."""
+        self.run, self.forget = run, forget
+        self.places: dict[str, str] = {}  # the crash key of each input that ran, by its hash. "" if it has none
+        self.reports: dict[str, dict[str, Any]] = {}  # of the kept inputs, and of the first one at each place
+        self.lock = threading.Lock()
+        self.stop = threading.Event()
+        self.thread: threading.Thread | None = None
+
+    def _go_on(self) -> None:
+        if self.stop.is_set():
+            raise qa_tools.RunStopped
+
+    def known(self, digest: str, kept: bool) -> bool:
+        return digest in self.places and (not kept or not self.places[digest] or digest in self.reports)
+
+    def look_at(self, item: Path, *, kept: bool) -> None:
+        digest = qa_tools.hash_regular_file(item)
+        if self.stop.is_set() or self.known(digest, kept):
+            return
+        try:
+            report = self.run(item, digest, self._go_on)
+        except (OSError, qa_tools.RunStopped):  # a full disk must not cost the finding
+            self.forget(digest)
+            return
+        place = report["crash_key"]["value"] or "" if report is not None else ""
+        with self.lock:
+            needed = report is not None and (kept or place != "" and place not in self.places.values())
+            self.places[digest] = place
+            if needed:
+                self.reports[digest] = report
+        if not needed:
+            self.forget(digest)
+
+    def watch(self, found: Callable[[], Iterable[tuple[Path, str]]], kept: Callable[[str], bool | None]) -> None:
+        """Do this while the campaign runs. kept says whether an input with this hash is kept, or None if that is not known
+        yet. This has a thread of its own, so that a slow target holds up no comparison: that would make the counts wrong."""
+        done: set[Path] = set()
+        ran: set[str] = set()  # one that took too long waits for the end, also if other processes saved the same bytes
+
+        def look() -> None:
+            while not self.stop.wait(2):
+                new = []
+                with contextlib.suppress(OSError, qa_tools.QAToolError):  # AFL++ can still be writing one
+                    for item, kind in found():
+                        if kind == "crash" and item not in done:
+                            digest = qa_tools.hash_regular_file(item)
+                            if (keep := kept(digest)) is not None:
+                                new.append((not keep, digest, item))
+                for left_out, digest, item in sorted(new):  # the kept ones go first, because they matter most if a stop comes
+                    if self.stop.is_set():
+                        break
+                    if digest not in ran:
+                        with contextlib.suppress(OSError, qa_tools.QAToolError):
+                            self.look_at(item, kept=not left_out)
+                        ran.add(digest)
+                    done.add(item)
+
+        self.thread = threading.Thread(target=look, daemon=True)
+        self.thread.start()
+
+    def end_watch(self) -> None:
+        """What runs now is stopped, and can run again at the end."""
+        self.stop.set()
+        if self.thread is not None:
+            self.thread.join()
+        self.stop.clear()
+
+    def look_at_rest(self, items: Sequence[tuple[Path, bool]], cores: int, stopped: Callable[[], bool], tick: Callable[[], None]) -> int:
+        """Run what did not run yet, on all cores that the campaign had. Each input comes with whether it is kept. How
+        many of those that are left out there was no time for."""
+        rest = {}
+        for item, kept in sorted(items, key=lambda entry: not entry[1]):  # the kept ones first
+            digest = qa_tools.hash_regular_file(item)
+            if not self.known(digest, kept):
+                rest.setdefault(digest, (item, kept))
+        deadline = time.monotonic() + (CAUSE_SECONDS_STOPPED if stopped() else CAUSE_SECONDS)
+        with concurrent.futures.ThreadPoolExecutor(max(cores, 1)) as pool:
+            waiting = {pool.submit(self.look_at, item, kept=kept) for item, kept in rest.values()}
+            while waiting:
+                waiting = concurrent.futures.wait(waiting, timeout=0.2).not_done
+                if stopped():
+                    deadline = min(deadline, time.monotonic() + CAUSE_SECONDS_STOPPED)
+                if waiting and time.monotonic() > deadline:
+                    self.stop.set()
+                    pool.shutdown(wait=False, cancel_futures=True)
+                    break
+                tick()
+        return sum(not kept and digest not in self.places for digest, (_, kept) in rest.items())
+
+    def new_places(self, kept: Collection[str], places: Collection[str]) -> list[str]:
+        """The hashes of the inputs that are left out although they crash in none of these places, nor where a kept input does."""
+        taken = {*places, *(self.places.get(digest, "") for digest in kept), ""}
+        found = []
+        for digest in list(self.reports):
+            if digest not in kept and self.places[digest] not in taken:
+                taken.add(self.places[digest])
+                found.append(digest)
+        return found
+
+
+def collects_core_dumps() -> bool:
+    """Whether this host hands core dumps to a program. It then does so with a core limit of 0 too."""
+    with contextlib.suppress(OSError):
+        return CORE_PATTERN.read_bytes().startswith(b"|")
+    return False
+
+
 class Distinct:
     """Which crashes and hangs of several processes are different, by AFL++'s own rule.
 
@@ -934,6 +1111,8 @@ class Distinct:
         """explain runs an input of this hash on the target once more and gives the report of the crash, if there is one."""
         self.command, self.env, self.work_dir, self.explain = command, env, work_dir, explain
         self.limit_ms = {kind: max(limit, input_ms) for kind, limit in SHOWMAP_MS.items()}
+        # Without AFL_ALLOW_CORES, as for root, a target that crashed is still there until its core dump is read.
+        self.waits_for_dumps = "AFL_ALLOW_CORES" not in env and collects_core_dumps()
         self.edges: dict[str, set[int]] = {"crash": set(), "hang": set(), "hang that crashes": set()}
         # What each input is and whether to keep it, by its hash and the kind that AFL++ saved it as.
         self.verdicts: dict[tuple[str, str], tuple[str, bool]] = {}
@@ -954,11 +1133,14 @@ class Distinct:
         """Whether this input crashes or hangs now, or neither (""), and the edges that it reaches if they are known.
         "failed" if it could not be run."""
         copy, result = self.work_dir / "input", self.work_dir / "map"
+        # Without -c, afl-showmap sets the core limit of the target to 0. The kernel then still hands a core dump to a
+        # program that collects them, and a crash that waits for it looks like a hang.
+        cores = ["-c"] if "AFL_ALLOW_CORES" in self.env else []
         shutil.copyfile(item, copy)
         result.unlink(missing_ok=True)
         try:
             done = subprocess.run(
-                ["afl-showmap", "-q", "-m", "none", "-t", str(limit_ms), "-o", str(result), "--", *self.command(str(copy))],
+                ["afl-showmap", "-q", *cores, "-m", "none", "-t", str(limit_ms), "-o", str(result), "--", *self.command(str(copy))],
                 cwd=self.work_dir, env={**self.env, MARK: str(self.work_dir)}, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                 timeout=limit_ms / 1000 + 10, check=False, start_new_session=True,
             )
@@ -1001,6 +1183,12 @@ class Distinct:
             ended, reached = self._run(item, limit_ms) if compare else ("", None)
             if kind == "hang" and not ended and time.monotonic() - began >= hang_ms / 1000:
                 ended = "hang"  # it ended, but too late
+            place = ""
+            if kind == "hang" and ended == "hang" and self.waits_for_dumps and not self.ending.is_set():
+                # The report of a crash is written before its core dump. This takes too long for the end of a job,
+                # which someone may have stopped.
+                place = self._explain(item, digest)
+                ended = "crash" if digest in self.reports else ended
             self.not_compared += not compare
             self.hangs_not_run += kind == "hang" and (not compare or ended == "failed" or ended == "hang" and limit_ms <= hang_ms)
             real = "crash" if ended == "crash" else kind
@@ -1010,7 +1198,9 @@ class Distinct:
             if ended != real:
                 reached = None
             new = reached is None or not reached <= edges
-            if real != kind and (place := self._explain(item, digest)):  # better than the way: two ways can lead to one place
+            if real != kind and digest not in self.reports:
+                place = self._explain(item, digest)
+            if place:  # better than the way: two ways can lead to one place
                 new = place not in self.places
                 self.places.add(place)
             edges |= reached or set()
