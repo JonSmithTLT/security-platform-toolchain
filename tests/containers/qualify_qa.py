@@ -874,6 +874,10 @@ def qualify_native(engine: str, image: str, work: Path, summary: dict) -> None:
     )
     afl_camp = json.loads((afl_out / "results/fuzzing/normalized/fuzz-campaign.json").read_bytes())
     require(afl_camp["exec_count"] > 0, "AFL++ executed 0 units")
+    # AFL++ printed several status lines a second. If it words them in another way one day, all of them stay.
+    afl_log = (afl_out / "results/fuzzing/raw/afl.log").read_text(errors="replace")
+    require(afl_log.startswith("[SPT: AFL++ repeats its status line"), "afl.log was not made shorter")
+    require(1 <= afl_log.count("Fuzzing test case #") <= 3 and "Entering queue cycle" in afl_log, "wrong lines in afl.log")
     summary["fuzz_afl"] = {
         "exec_count": afl_camp["exec_count"],
         "crash_count": afl_camp["crash_count"],
