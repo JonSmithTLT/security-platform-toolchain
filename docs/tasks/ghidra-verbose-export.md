@@ -91,6 +91,7 @@ run of the same export after a kill. `--scratch-dir` names another folder.
 | `--backend-log` | none | With `--repository`: a new private file for Ghidra's raw output during the copy. It can name the server and the account. A resume that needs no copy makes no file. |
 | `--resume` | off | Continue the export in `--output`. |
 | `--fill-gaps` | off | [Export only the missing items](#fill-the-gaps-of-an-export) of a finished export again. |
+| `--retry-slow` | off | At the end, [try the items that ran out of time once more](#try-slow-functions-again-by-itself), with five times the limit. |
 | `--stall-function NAME` | none | For tests only. Hold this function until its time limit. |
 
 There is no limit on the number of functions or records. Records go to
@@ -441,7 +442,7 @@ set the first three of these:
 |---|---|---|
 | Analysis, `--analysis-timeout` | none | What Ghidra has found by then. The export goes on with it. |
 | Export step, `--timeout` | none | Every record. `--resume` goes on from there. |
-| One item, `--function-timeout` | 2 minutes | A record that says `timed_out`. The export goes on, and you can [fill the gap](#fill-the-gaps-of-an-export) later. |
+| One item, `--function-timeout` | 2 minutes | A record that says `timed_out`. The export goes on, and you can [fill the gap](#fill-the-gaps-of-an-export) later, or with `--retry-slow` [at the end of the same run](#try-slow-functions-again-by-itself). |
 | Copy from a server that sends nothing | 1 hour, fixed | Nothing. `--resume` copies again. |
 
 Write a time as `90m`, `12h`, `3d` or `1d12h`, or as a number of seconds.
@@ -577,6 +578,9 @@ to show what happens:
   seconds, because some steps go on after their count has ended.
 - `part_seconds` and `part_limit_seconds` say about how much is left
   before a time limit. The limit is null where there is none.
+- `part` and `parts` count the parts of the run. With `--retry-slow`, `parts` grows by two when the other
+  try begins, and `phase` is `export` and `checking` once more. `finished` comes only
+  after that.
 - `step` is null in `finished`, `stopped` and `failed`.
 
 ## Stop and resume
@@ -677,6 +681,31 @@ into the export. It needs neither the program nor the server:
 delete it yourself. A program finds the arguments of the command in
 `result.fill_gaps`, which is null if there is nothing to fill or another try is of no use.
 The image can be a newer one with the same Ghidra. After it, [index the export](program-search.md) again if you search it.
+
+### Try slow functions again by itself
+
+With `--retry-slow` an export does this for its slow items in the same run,
+so that nobody has to come back for them:
+
+```bash
+"${local_run[@]}" -t -v "$work/sample:/sample:ro,Z" -v "$work/out:/artifacts:rw,Z" \
+  "$image" export-verbose /sample/temperature --output /artifacts/slow --retry-slow
+```
+
+- When all else is done, the items that ran out of time get one more try, with five
+  times the longest limit that one of them had, up to a day. With the default of 2 minutes that is
+  10 minutes. If nothing ran out of time, the option does nothing.
+- **It can take long.** 100 functions that run out of time again need up to 1,000
+  minutes, divided by the [cores](#cpu-cores) that write the export. `--timeout` holds for both tries together. When it is
+  over, what is done goes into the export and the rest stays listed.
+- The export is complete before the other try begins, with its manifest. A stop
+  or a failure from there on loses no record. After a stop the message has the
+  `--fill-gaps` options that go on. If the other try fails, the run still succeeds, and
+  `result.retry_error` has a `code` and a `message`. Otherwise that is null.
+- Items that failed for another reason, or ran out of memory, are not tried. The command at the
+  end is for them, and for what ran out of time twice.
+- It works with `--resume` and `--fill-gaps` too, and as `retry-slow = true` in
+  [`spt.toml`](settings.md).
 
 ## See what an export really contains
 

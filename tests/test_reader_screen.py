@@ -166,7 +166,7 @@ def test_an_export_with_gaps_is_not_green(made, tmp_path):
     manifest = {"derived": [], "derived_errors": [{"kind": "global_access"}], "timeouts": [{"name": "slow", "id": "1", "kind": "function"}],
                 "errors": [{"name": None, "id": "function:2", "kind": "function"}], "analysis": {"cut_by": "time"}, "identity": {"analysis_seconds": 60}, "decompile_errors": [], "untrusted_c": [], "runs": [{}]}
     (tmp_path / "manifest.json").write_text(json.dumps(manifest))
-    result = {"output": str(tmp_path), "counts": counts, "timeouts": 1, "errors": 1, "decompile_errors": 2, "analysis_timed_out": True, "fill_gaps": None, "unusable_c": 0, "partial_c": 0, "unchecked_c": 0}
+    result = {"output": str(tmp_path), "counts": counts, "timeouts": 1, "errors": 1, "decompile_errors": 2, "analysis_timed_out": True, "fill_gaps": None, "retry_error": None, "unusable_c": 0, "partial_c": 0, "unchecked_c": 0}
     made("export-verbose").succeeded(result)
     shown = made.read()
     assert "EXPORTED, WITH GAPS 9 records" in shown and "2 without a result" in shown
@@ -186,7 +186,7 @@ FILL = ["export-verbose", "--output", "/artifacts/a folder", "--fill-gaps", "--f
 
 def export(**more):
     return {"counts": {"function": {"total": 9, "complete": 9, "timed_out": 0, "error": 0}}, "timeouts": 0, "errors": 0, "decompile_errors": 0,
-            "analysis_timed_out": False, "fill_gaps": None, "unusable_c": 0, "partial_c": 0, "unchecked_c": 0} | more
+            "analysis_timed_out": False, "fill_gaps": None, "retry_error": None, "unusable_c": 0, "partial_c": 0, "unchecked_c": 0} | more
 
 
 def test_the_command_that_fills_the_gaps_stays_whole(made, tmp_path, monkeypatch, capsys):
@@ -263,6 +263,37 @@ def test_c_that_cannot_be_used_is_never_a_plain_success(made, tmp_path):
     assert "EXPORTED 9 records" in text and "The C of 3 functions leaves something out" in text and "untrusted_c" in text
     text = shown(unchecked_c=1, untrusted=[poor[0] | {"grade": "unknown"}])
     assert "The C of 1 function could not be checked" in text
+
+
+def test_retry_slow_has_steps_and_a_line_of_its_own(made, tmp_path):
+    counts = {"function": {"total": 9, "complete": 8, "timed_out": 1, "error": 0}}
+    manifest = {"derived": [], "derived_errors": [], "timeouts": [{"name": "f", "id": "1", "kind": "function"}], "errors": [], "decompile_errors": [],
+                "untrusted_c": [], "runs": [{}, {"gaps": {"items": 3, "filled": 2, "timed_out": 1, "out_of_memory": 0, "limit_seconds": 600.0}}]}
+    (tmp_path / "manifest.json").write_text(json.dumps(manifest))
+    totals = {"totals": {"function": 9}}
+    shown = made("export-verbose")
+    shown.show(beat("export", "records", totals, detail="function", done=9, total=9))
+    shown.show(beat("checking", "pointer_access"))
+    shown.retry(3, 600.0)
+    assert shown.progress.plan == ["Open the saved analysis", "Try 3 slow items again", "Check the records again",
+                                   "Find the uses of globals again", "Find the uses behind pointers again"]
+    shown.show(beat("export", "open"))
+    shown.show(beat("export", "list", detail="function"))
+    shown.show(beat("export", "records", totals, detail="function", done=1, total=3))
+    assert shown.progress.name == "Try 3 slow items again" and shown.progress.below[0] == "Each gets up to 10 minutes (--retry-slow)"
+    assert "the export is complete without this" in shown.progress.below[1]
+    shown.show(beat("checking", "check", done=1, total=9))
+    assert shown.progress.name == "Check the records again"
+    assert shown.progress.below == ["Ctrl+C is safe now: --fill-gaps goes on from here"]
+    shown.succeeded(export(output=str(tmp_path), counts=counts, timeouts=1, fill_gaps=FILL))
+    text = " ".join(made.read().split())
+    assert "EXPORTED, WITH GAPS 9 records" in text and "could not show" not in text and "Fill the gaps" in text
+    assert "3 items ran out of time and got 10 minutes each. 2 came out better, 1 ran out of time again." in text
+    shown = made("export-verbose")
+    shown.retry(3, 600.0)
+    shown.succeeded(export(output=str(tmp_path), counts=counts, timeouts=1, retry_error={"code": "EXPORT_FAILED", "message": "Ghidra did not finish"}))
+    text = " ".join(made.read().split())
+    assert "The other try of --retry-slow did not end: Ghidra did not finish." in text and "came out better" not in text
 
 
 def test_a_gap_that_another_try_left_as_poor_is_not_filled(made, tmp_path, monkeypatch):

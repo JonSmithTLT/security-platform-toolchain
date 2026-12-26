@@ -150,6 +150,10 @@ class FakeScript:
         self.hurried = set()
         self.tried = {}
         self.slow = set()
+        # How many seconds a function needs. With less it runs out of time.
+        self.needs = {}
+        # The launch of the export, counted from 1, that a signal stops or that dies.
+        self.stops, self.dies, self.exports = 0, 0, 0
         self.crash_after = None
         self.torn = False
         self.finder_ends = True
@@ -225,6 +229,11 @@ class FakeScript:
             status.write_text("mismatch\n")
             return
         self.asked = only
+        self.exports += 1
+        if self.exports == self.stops:
+            raise ve.ExportError("STOPPED", "stopped by a signal; rerun with --resume to continue")
+        if self.exports == self.dies:
+            return 1
         totals = {kind: len(wanted[kind]) for kind in kinds}
         done = {kind: 0 for kind in kinds}
         parts, start_kind, start_index = [], 0, 0
@@ -288,7 +297,7 @@ class FakeScript:
                     row["decompiled"] |= self.tried
                 if kind == "function" and index in self.hurried:
                     row["decompiled"]["limit_seconds"] = int(cfg["function_ms"]) / 1000
-                if kind == "function" and index in self.slow:
+                if kind == "function" and (index in self.slow or int(cfg["function_ms"]) < 1000 * self.needs.get(index, 0)):
                     row = {**{key: row[key] for key in ("format", "kind", "id", "name")}, "status": "timed_out",
                            "stage": "decompile", "limit_seconds": int(cfg["function_ms"]) / 1000}
                 line = ve.canonical(row) + b"\n"
@@ -358,7 +367,7 @@ def env(tmp_path, monkeypatch):
 
 
 def args(env, name="export", **overrides):
-    values = dict(file=env.binary, output=env.tmp / name, resume=False, fill_gaps=False, kinds="all", function_seconds=120.0,
+    values = dict(file=env.binary, output=env.tmp / name, resume=False, fill_gaps=False, retry_slow=False, kinds="all", function_seconds=120.0,
                   total_seconds=ve.DEFAULT_TOTAL_SECONDS, checkpoint_every=2, heartbeat_seconds=30, part_mib=64,
                   analysis_seconds=3600, max_file_mib=128, cores="2", no_analysis=False,
                   scratch_dir=env.tmp / "scratch", stall_function=None, heap_mb=None, backend_log=None, repository=None, path=None,
@@ -2038,6 +2047,119 @@ def test_the_progress_of_a_fill_has_two_parts(env, monkeypatch, capfd):
     refill(env)
     steps = [json.loads(line)["step"] for line in capfd.readouterr().err.splitlines() if line.startswith("{")]
     assert {(step["part"], step["parts"]) for step in steps if step} == {(1, 2), (2, 2)}
+
+
+def test_retry_slow_fills_the_export_in_the_same_run(env, monkeypatch, capfd):
+    monkeypatch.setattr(ve, "SCREEN", None)
+    ve.run(args(env, "clean"))
+    env.script.needs, launches, analyses = {1: 600, 4: 130}, env.script.launches, env.script.analyses
+    capfd.readouterr()
+    result = ve.run(args(env, retry_slow=True, stall_function="main"))
+    root = env.tmp / "export"
+    beats = [json.loads(line) for line in capfd.readouterr().err.splitlines() if line.startswith("{")]
+    manifest, joined = records(root)
+    assert joined == records(env.tmp / "clean")[1] and env.script.asked == {("function", f"function:{n:08x}") for n in (1, 4)}
+    assert (env.script.launches, env.script.analyses) == (launches + 3, analyses + 1)
+    assert manifest["runs"][-1]["gaps"] == {"items": 2, "filled": 2, "timed_out": 0, "out_of_memory": 0, "limit_seconds": 600}
+    assert manifest["runs"][-1]["options"]["stall_function"] is None and result["timeouts"] == 0
+    assert result["retry_error"] is None and result["fill_gaps"] is None
+    assert not [name for name in ("gaps", "gaps-done", "project") if (root / name).exists()]
+    assert "Exported again: 2. Better now: 2." in ve.summary(result)
+    # A program that waits for the end must not take the end of the first part for it.
+    assert [one["phase"] for one in beats].count("finished") == 1 and beats[-1]["phase"] == "finished"
+    parts = [(one["step"]["part"], one["step"]["parts"]) for one in beats if one["step"]]
+    assert list(dict.fromkeys(parts)) == [(1, 3), (2, 3), (3, 3), (4, 5), (5, 5)]
+
+
+def test_retry_slow_tries_only_what_ran_out_of_time_and_only_once(env):
+    env.script.needs, env.script.undecompiled = {1: 1000, 4: 600}, {2}
+    result = ve.run(args(env, retry_slow=True))
+    root = env.tmp / "export"
+    manifest = records(root)[0]
+    assert env.script.asked == {("function", f"function:{n:08x}") for n in (1, 4)} and env.script.exports == 2
+    assert [item["limit_seconds"] for item in manifest["timeouts"]] == [600]
+    # The next step is still the one for a person, with more time.
+    assert result["fill_gaps"][-1] == "50m" and (root / "project").is_dir() and result["retry_error"] is None
+    assert "Exported again: 2. Better now: 1. Out of time: 1." in ve.summary(result)
+    assert ve.load_checkpoint(root)["state"] == "complete"
+
+
+def test_retry_slow_does_nothing_without_a_slow_item(env):
+    env.script.undecompiled = {2}
+    result = ve.run(args(env, retry_slow=True))
+    assert env.script.exports == 1 and result["retry_error"] is None and beat(env.tmp / "export")["phase"] == "finished"
+    env.script.needs = {1: 90000}
+    result = ve.run(args(env, "longest", retry_slow=True, function_seconds=86400.0))
+    assert env.script.exports == 2 and result["timeouts"] == 1 and beat(env.tmp / "longest")["phase"] == "finished"
+
+
+def test_a_retry_that_fails_leaves_a_finished_export_that_says_so(env):
+    env.script.needs, env.script.dies = {1: 600}, 2
+    result = ve.run(args(env, retry_slow=True))
+    root = env.tmp / "export"
+    assert result["state"] == "complete" and result["timeouts"] == 1 and result["fill_gaps"][-1] == "10m"
+    assert result["retry_error"]["code"] == "EXPORT_FAILED"
+    assert "then rerun with --fill-gaps --function-timeout 10m" in result["retry_error"]["message"]
+    assert "--retry-slow did not end: Ghidra did not finish" in ve.summary(result)
+    assert beat(root)["phase"] == "finished" and len(records(root)[0]["runs"]) == 1
+    assert refill(env)["fill_gaps"] is None
+
+
+def test_a_stop_during_the_retry_keeps_the_export(env):
+    ve.run(args(env, "clean"))
+    env.script.needs, env.script.stops = {1: 600}, env.script.exports + 2
+    with pytest.raises(ve.ExportError) as exc:
+        ve.run(args(env, retry_slow=True))
+    root = env.tmp / "export"
+    assert exc.value.code == "STOPPED" and beat(root)["phase"] == "stopped" and records(root)[0]["timeouts"]
+    assert "the export is complete" in exc.value.message and "--fill-gaps --function-timeout 10m" in exc.value.message
+    assert "resume" not in exc.value.message
+    refill(env)
+    assert records(root)[1] == records(env.tmp / "clean")[1]
+
+
+def test_a_retry_that_fails_at_its_last_step_is_finished_by_the_next_run(env, monkeypatch):
+    env.script.needs, real, calls = {1: 600}, ve.finalize, []
+
+    def finalize(*place, **options):
+        calls.append(1)
+        if len(calls) == 2:
+            raise ve.ExportError("EXPORT_FAILED", "a helper was killed; rerun with --resume")
+        return real(*place, **options)
+
+    monkeypatch.setattr(ve, "finalize", finalize)
+    with pytest.raises(ve.ExportError, match="--fill-gaps --function-timeout 10m") as exc:
+        ve.run(args(env, retry_slow=True))
+    assert exc.value.code == "EXPORT_FAILED" and beat(env.tmp / "export")["phase"] == "failed"
+    exports = env.script.exports
+    assert refill(env)["timeouts"] == 0 and env.script.exports == exports
+
+
+def test_the_timeout_of_a_run_holds_for_its_retry_too(env, monkeypatch):
+    env.script.needs, real, used, limits = {1: 600}, ve.launch_export, [100.0], []
+
+    def launch(given, *, watch, **more):
+        limits.append(given.total_seconds)
+        ended = real(given, watch=watch, **more)
+        watch.exported = used[0]
+        return ended
+
+    monkeypatch.setattr(ve, "launch_export", launch)
+    assert ve.run(args(env, retry_slow=True, total_seconds=3600))["timeouts"] == 0 and limits == [3600, 3500]
+    used[0] = 3600.5
+    result = ve.run(args(env, "late", retry_slow=True, total_seconds=3600))
+    assert result["timeouts"] == 1 and result["retry_error"]["code"] == "TIME_LIMIT" and len(limits) == 3
+    assert "--timeout (1 hour) was over" in ve.summary(result) and beat(env.tmp / "late")["phase"] == "finished"
+
+
+def test_a_resumed_export_and_a_fill_can_retry_too(env):
+    env.script.needs, env.script.crash_after = {1: 600, 4: 2500}, 3
+    with pytest.raises(ve.ExportError):
+        ve.run(args(env, retry_slow=True))
+    assert ve.run(args(env, resume=True, retry_slow=True))["timeouts"] == 1
+    # The first try of the fill has 10 minutes and the other one 50.
+    result = refill(env, retry_slow=True)
+    assert result["timeouts"] == 0 and len(records(env.tmp / "export")[0]["runs"]) == 5
 
 
 def test_the_limit_of_a_stopped_run_counts(env):
