@@ -262,6 +262,9 @@ diff -r "$work/verbose/blank/records" "$work/verbose/late/records"
     --retry-slow > "$work/retried.json" 2> "$work/retried.err" || verbose_failed retried retried
 jq -e '.result | .timeouts == 0 and .retry_error == null and .fill_gaps == null' "$work/retried.json"
 jq -e '.runs[-1].gaps | .items >= 1 and .filled == .items and .limit_seconds == 20' "$work/verbose/retried/manifest.json"
+# The check that stays is the one from after the retry.
+jq -e --slurpfile kept "$work/verbose/retried/check.json" '.result.check | .state == "done" and .functions.timed_out == 0
+    and .headline == $kept[0].headline' "$work/retried.json"
 jq -es 'map(select(.phase == "finished")) | length == 1' <(grep '^{' "$work/retried.err")
 diff -r "$work/verbose/blank/records" "$work/verbose/retried/records"
 # The same with a /tmp that is too small, so that Ghidra's temporary files go beside the export. None may stay there.
@@ -319,6 +322,11 @@ jq -e '.status == "ok" and .result.verdict == "gaps" and .result.damage.count ==
     and ([.result.code.largest_with_problems[].name] | sort) == ["bad_at_end", "bad_at_start", "cut_by_name", "lost_jump", "patched_off"]' \
     "$work/check-misread.json"
 grep -q 'HAS GAPS' "$work/check-misread.txt"
+# The export says it by itself too, in its result and in check.json. Without --program both checks see the same.
+"${verbose_run[@]}" "$image" check-export /artifacts/misread > "$work/check-alone.json" 2> /dev/null
+jq -e --slurpfile alone "$work/check-alone.json" --slurpfile kept "$work/verbose/misread/check.json" \
+    '.result.check | .state == "done" and .verdict == "gaps" and .headline == $alone[0].result.headline and .report == "check.json"
+     and .functions.unusable == $alone[0].result.code.by_grade.unusable.functions and $kept[0] == $alone[0].result' "$work/verbose-misread.json"
 
 echo "Checking that check-export tells what runs after an exception from a function that was cut"
 g++ -O1 -o "$work/input/caught" "$root/tests/containers/caught.cc"
@@ -328,6 +336,32 @@ fi
 "${verbose_run[@]}" "$image" check-export /artifacts/caught > "$work/check-caught.json" 2> /dev/null
 jq -e '.status == "ok" and .result.code.by_grade.good.functions == .result.code.functions
     and ([.result.code.found_by_table.after_exceptions.first[].name] | contains(["catches", "check", "cleans"]))' "$work/check-caught.json"
+
+echo "Checking that functions that Ghidra ends at a switch are exported whole"
+unlisted=(-fno-asynchronous-unwind-tables -fno-unwind-tables)
+gcc -O2 -w -fstack-protector-strong -o "$work/switches.symbols" "$root/tests/containers/switches.c"
+gcc -O2 -w -fstack-protector-strong "${unlisted[@]}" -o "$work/unlisted.symbols" "$root/tests/containers/switches.c"
+for name in switches unlisted; do
+    strip -o "$work/input/$name" "$work/$name.symbols"
+    nm -S "$work/$name.symbols" > "$work/$name.nm"
+    if ! "${verbose_run[@]}" "$image" export-verbose "/sample/$name" --output "/artifacts/$name" > "$work/verbose-$name.json" 2> /dev/null; then
+        verbose_failed "verbose-$name" "$name"
+    fi
+    # Each must end where the symbols say, and have the texts of its cases. Ghidra puts a program without a base at 0x100000.
+    # by_function must not have more than its own code.
+    python3.12 - "$name" "$work/$name.nm" "$work/verbose/$name/records/function-00001.jsonl" <<'PY'
+import json, sys
+texts = {"by_number": 4, "by_byte": 4, "in_a_loop": 4, "with_default": 4, "two_in_a_row": 8}
+known = {row[3]: (0x100000 + int(row[0], 16), int(row[1], 16)) for row in map(str.split, open(sys.argv[2])) if len(row) == 4}
+found = {int(row["entry"], 16): row for row in map(json.loads, open(sys.argv[3])) if not row["is_external"]}
+for name, (start, size) in known.items():
+    if name in texts and sys.argv[1] == "switches" or name == "by_function":
+        row = found[start]
+        end = max(int(part["end"], 16) for part in row["body"]) + 1
+        if end - start != size or len(row["strings"]) != texts.get(name, 0) or ("switch-repaired" in row["tags"]) != (name in texts):
+            raise SystemExit(f"{name}: {end - start} of {size} bytes, {len(row['strings'])} texts, tags {row['tags']}")
+PY
+done
 
 # Stop once during analysis, then kill while main is held after some checkpointed records. The
 # last resume must give the same records as the clean export and must not analyze again.

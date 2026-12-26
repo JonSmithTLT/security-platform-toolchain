@@ -48,6 +48,10 @@ GCOV_MAGIC = {".gcno": b"oncg", ".gcda": b"adcg"}
 
 CLANG_TIDY_DIAGNOSTIC_RE = re.compile(r":\d+:\d+:\s+(?:warning|(?:fatal )?error):")
 # What clang-tidy prints before and after the diagnostics of a file.
+# The start of a line, so that neither a warning nor a quoted line of the source counts.
+CLANG_TIDY_ERROR_RE = re.compile(r"^(?:\S.*?:\d+:\d+: )?(?:fatal )?error: (?!.*-warnings-as-errors\]$)(.+?)(?: \[[\w.,-]+\])?$", re.M)
+NO_DATABASE_RE = re.compile(r"^Error while trying to load a compilation database", re.M)
+CLANG_COULD_NOT_READ_RE = re.compile(r"^Found compiler error\(s\)\.$", re.M)
 CLANG_TIDY_COUNT_RE = re.compile(r"\d+ (?:warning|error)s? |Suppressed \d+ |Use -|Error while |Found compiler error")
 
 # With these, cppcheck gives up on a file, or on one way to compile it, and says nothing about the rest. It still exits 0.
@@ -457,12 +461,28 @@ def _gave_up(findings: list[dict], said: str, source_root: Path) -> list[dict]:
 
 
 def not_in_full(summary: dict) -> str:
-    """Say which files cppcheck did not check in full, or nothing if there are none."""
-    files = sorted({item["file"] or "a file that it does not name" for item in summary.get("cppcheck_not_in_full", [])})
-    if not files:
-        return ""
-    names = ", ".join(files[:3]) + (f" and {len(files) - 3:,} more, see cppcheck_not_in_full in job-report.json" if len(files) > 3 else "")
-    return f"cppcheck gave up in {len(files):,} {'file' if len(files) == 1 else 'files'}: {names}"
+    """Say which files the tools did not check in full, or nothing if there are none."""
+    return "; ".join(said + files for said, files in (
+        ("cppcheck gave up in ", _some_files(summary, "cppcheck_not_in_full")),
+        ("clang-tidy could not read ", _some_files(summary, "clang_tidy_not_in_full", " outside compile_commands.json"))) if files)
+
+
+def clang_tidy_failed(summary: dict, message: str) -> str:
+    """Say in which files clang-tidy failed, or nothing if there are none or the message has them."""
+    files = _some_files(summary, "clang_tidy_failed")
+    return f"clang-tidy failed in {files}" if files and files not in message else ""
+
+
+def _some_files(summary: dict, name: str, where: str = "") -> str:
+    """The number of files in this list of the summary, with the first of them, or nothing if it is empty."""
+    files = sorted({item["file"] or "a file that it does not name" for item in summary.get(name, [])})
+    more = f" and {len(files) - 3:,} more, see {name} in job-report.json" if len(files) > 3 else ""
+    return f"{len(files):,} {'file' if len(files) == 1 else 'files'}{where}: {', '.join(files[:3])}{more}" if files else ""
+
+
+def _printable(text: str) -> str:
+    """Text in which a byte that is not UTF-8 stands as its number, so that it fits in a report."""
+    return os.fsencode(text).decode("utf-8", "backslashreplace")
 
 
 def _find_compile_commands(source_root: Path, compile_db_dir: Path | None) -> tuple[Path | None, str]:
@@ -804,6 +824,9 @@ def run_source_analysis(
         }.get(compile_commands, "compile_commands.json not found")
         clang_tidy_exit: int | None = None
         clang_tidy_count = 0
+        # The files that clang-tidy could not read, with the first reason: those of the build, and the others.
+        failed: dict[str, str] = {}
+        unread: dict[str, str] = {}
         completeness = "complete"
 
         if cpp_exit != 0 or not cppcheck_xml.is_file() or gave_up:
@@ -838,6 +861,12 @@ def run_source_analysis(
             clang_tidy_status = "ran"
             seen: set[str] = set()
             folders = _compile_folders(db_dir)
+            # A project can have several builds. clang-tidy uses the flags of one, but the files of all count as built.
+            built = set(folders)
+            for path in source_root.rglob("compile_commands.json") if compile_db_dir is None else ():
+                with contextlib.suppress(OSError):   # clang-tidy does not need this one.
+                    if path.is_file() and not path.is_symlink():
+                        built.update(_compile_folders(path.parent))
             done: dict[int, tuple[int, str]] = {}
 
             def write(tidy_out, number: int) -> None:
@@ -864,9 +893,20 @@ def run_source_analysis(
                             while following in done:
                                 write(tidy_out, following)
                                 following += 1
+                            name = _printable(os.path.relpath(sources[number], source_root))
+                            error = CLANG_TIDY_ERROR_RE.search(text)
+                            told = _printable(error[1]) if error else f"exit code {code}"
+                            no_database = NO_DATABASE_RE.search(text)
+                            # Code for another system, or a part of another file, is no fault of the project. Without
+                            # a list of what the build compiles, or for any other failure, nothing tells that.
+                            if (code == 1 and not no_database and CLANG_COULD_NOT_READ_RE.search(text)
+                                    and built and str(sources[number].resolve()) not in built):
+                                unread[name] = told
+                                continue
                             if code != 0:
+                                failed[name] = told
                                 clang_tidy_exit = code
-                            if "Error while trying to load a compilation database" in text:
+                            if no_database:
                                 # clang-tidy then goes on without any flags and exits 0.
                                 clang_tidy_status = "bad_compile_commands"
                                 if require_compile_commands:
@@ -883,11 +923,11 @@ def run_source_analysis(
                     write(tidy_out, number)
             clang_tidy_files = len(done)
             clang_tidy_count = len(seen)
-            if clang_tidy_status != "ran":
+            if clang_tidy_status != "ran" or unread:
                 completeness = "partial"
             if steps is not None:
                 steps.came_of(f"{clang_tidy_count:,} warning{'s'[:clang_tidy_count != 1]} in {clang_tidy_files:,} of {len(sources):,} files",
-                              good=clang_tidy_status == "ran")
+                              good=clang_tidy_status == "ran" and not unread)
             _echo_bounded(clang_tidy_txt, log)
 
     summary = {
@@ -909,6 +949,8 @@ def run_source_analysis(
         "clang_tidy_exit_code": clang_tidy_exit,
         "clang_tidy_files": clang_tidy_files,
         "clang_tidy_diagnostics": clang_tidy_count,
+        "clang_tidy_failed": [{"file": file, "reason": failed[file]} for file in sorted(failed)],
+        "clang_tidy_not_in_full": [{"file": file, "reason": unread[file]} for file in sorted(unread)],
     }
     names = [os.path.relpath(path, source_root.resolve()) for path in without]
     (raw_dir / "analysis-summary.json").write_text(
@@ -931,7 +973,7 @@ def run_source_analysis(
     if clang_tidy_status == "bad_compile_commands" and require_compile_commands:
         raise AnalysisFailedError(f"clang-tidy cannot read {db_dir / 'compile_commands.json'}", summary, findings)
     if clang_tidy_exit is not None and clang_tidy_exit != 0:
-        raise AnalysisFailedError(f"clang-tidy failed with exit code {clang_tidy_exit}", summary, findings)
+        raise AnalysisFailedError(f"clang-tidy failed with exit code {clang_tidy_exit} in {_some_files(summary, 'clang_tidy_failed')}", summary, findings)
     return summary, findings
 
 

@@ -146,11 +146,18 @@ long.
   [Give it more memory](mcp-servers.md#give-a-server-more-memory-or-cores), or
   send the call with one of the directories that the message names as `path`. Uses outside that
   directory are then missing, and `gaps` says so. Without this error, do not set `path`.
-- The server keeps up to two projects, if they fit in that limit together. Another one takes the
-  place of the one that was used least recently, and that one is read again when it is asked for.
-  If agents ask about two projects that do not fit together at the same time, one waits until
-  the other is read, and they can push each other out again. Ask about one after the other, or
-  give the server more memory.
+- The server keeps up to eight projects, if they fit in that limit together. If not, a project
+  that is in use keeps its place until nobody has asked about it for 2 minutes, or until 10
+  minutes after it was read. One that nobody has had an answer from yet stays for 5 minutes, and
+  one makes room for another commit of the same code after 30 seconds without a question. The
+  other project waits and is read after that. `TRACE_NOT_READY` then
+  names the project it waits for, how long that takes and how much memory both need. The first
+  project is read again when it is asked for. One that has waited for 10 minutes gets the next free
+  room, before other projects that need it. One that nobody has asked about for 15 minutes does
+  not wait any more, and a new commit begins to wait anew. If new
+  commits come every 15 minutes or sooner, give `commit` so that the question keeps its place. A ninth project takes the place of an unused or small one.
+- So if agents work on two such projects all the time, each project answers only for a part of the time.
+  Ask about one after the other, or give the server more memory. FFmpeg and PostgreSQL together need 13 GB.
 - `BUILD_CHANGED` means that `compile_commands.json` is another one than on the page before, so
   start again without the cursor.
 
