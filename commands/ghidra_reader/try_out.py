@@ -57,16 +57,16 @@ def complaints(log, plugins):
 
 
 def reader(*command, log=None):
-    """Run one command of the reader and return its result."""
+    """Run one command of the reader and return the data of its answer. An export with gaps is a good one here."""
     done = subprocess.run([*READER, *map(str, command)], stdin=subprocess.DEVNULL, capture_output=True, text=True,
                           timeout=SECONDS)
     try:
         reply = json.loads(done.stdout)
     except ValueError:
         raise Wrong("it gave no result") from None
-    if reply["status"] != "ok":
-        raise Wrong((reply["error"] or {}).get("message", "it failed").partition("; see ")[0] + why(log))
-    return reply["result"]
+    if reply["error"]:
+        raise Wrong(reply["error"]["message"].partition("; see ")[0] + why(log))
+    return reply["data"]
 
 
 def describe(work):

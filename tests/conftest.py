@@ -3,6 +3,7 @@
 import os
 import shutil
 import subprocess
+import signal
 import sys
 from pathlib import Path
 
@@ -11,6 +12,15 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 RUN = subprocess.run
+
+
+@pytest.fixture(autouse=True)
+def signals_as_before():
+    """An export that ends ignores later stops, because its process ends too."""
+    before = [(number, signal.getsignal(number)) for number in (signal.SIGINT, signal.SIGTERM)]
+    yield
+    for number, handler in before:
+        signal.signal(number, handler)
 
 
 @pytest.fixture(autouse=True)

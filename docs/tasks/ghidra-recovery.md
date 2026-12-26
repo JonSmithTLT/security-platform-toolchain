@@ -28,9 +28,9 @@ resume from.
 set -euo pipefail
 umask 077
 "${local_run[@]}" "$image" version |
-  jq -e '.status == "ok" and .result.recovery.default == false and
-         .result.recovery.store == "spt.reader-checkpoint/1" and
-         .result.contracts.functions.continue_with == "next"'
+  jq -e '.status == "ok" and .data.recovery.default == false and
+         .data.recovery.store == "spt.reader-checkpoint/1" and
+         .data.contracts.functions.continue_with == "next"'
 ```
 
 Follow [configure a source](ghidra-server.md#configure-a-source)
@@ -95,8 +95,8 @@ Omitting `--operation-id` generates a new one for each report.
 
 ```bash
 "${local_run[@]}" "$image" version |
-  jq -e '.result.diagnostics.report == "spt.capture-diagnostic/1" and
-         .result.diagnostics.default == false'
+  jq -e '.data.diagnostics.report == "spt.capture-diagnostic/1" and
+         .data.diagnostics.default == false'
 operation_id=$(python3.12 -I -c 'import secrets; print(secrets.token_hex(16))')
 ```
 
@@ -240,7 +240,7 @@ Use the successful attempt only. Keep the approved digest independently.
 
 ```bash
 test "$rc" -eq 0
-digest=$(jq -er 'select(.status == "ok") | .result.manifest_sha256' "$attempt/result.json")
+digest=$(jq -er 'select(.status == "ok") | .data.manifest_sha256' "$attempt/result.json")
 "${local_run[@]}" -v "$job/files:/artifacts:ro,Z" "$image" verify-export \
   /artifacts/reading --manifest-sha256 "$digest" > "$attempt/verified.json"
 jq -es '.[0].status == "ok" and .[0] == .[1]' "$attempt/result.json" "$attempt/verified.json"
