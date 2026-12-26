@@ -2818,7 +2818,8 @@ def run_fuzz_native(
                     if report is not None:
                         hang_reports[digest] = report
                     engine_file = item
-                    if kind == "crash" and digest in hangs:  # one process can save as a crash what another one saved as a hang
+                    # One process can save as a crash what another one saved as a hang. A crash that is none here stays AFL++'s.
+                    if kind == "crash" and digest in hangs and distinct.run_again[digest, "hang"] == "crash":
                         said, engine_file = "hang", hangs[digest]
                     # Both views stay: the kind is what the target itself does, and this is what AFL++ said of its build.
                     saved[number] = item, kind, report and report["crash_key"], {

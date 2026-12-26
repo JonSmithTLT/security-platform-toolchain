@@ -630,8 +630,20 @@ def test_no_crash_is_lost_when_processes_take_the_same_input_for_different_thing
 def test_the_cause_of_a_hang_is_known_whatever_is_looked_at_first(tmp_path, monkeypatch):
     distinct, items = looked_at(tmp_path, monkeypatch, [("crash", f"100 {NEVER} 5"), ("hang", f"100 {NEVER} 5"), ("hang", f"100 {NEVER} 7")])
     distinct.explain = lambda item, digest: {"crash_key": {"value": "place"}}
-    kept, _ = distinct.split(items)
-    assert [item.name for item, _ in kept] == ["0", "2"] and len(distinct.reports) == 2
+    kept, left_out = distinct.split(items)
+    assert [item.name for item, _ in kept] == ["0"] and left_out == 2 and len(distinct.reports) == 2  # all in one place
+
+    # A crash that did not come back stays what AFL++ said, also if another process saved a hang.
+    distinct, items = looked_at(tmp_path, monkeypatch, [("crash", f"{NEVER} 0 5"), ("hang", f"{NEVER} 0 5")], explain=pytest.fail)
+    assert distinct.split(items) == ([items[0]], 1) and set(distinct.run_again.values()) == {"ended"}
+
+    # No time is left for a report at the end of the job.
+    distinct, items = looked_at(tmp_path, monkeypatch, [("crash", f"100 {NEVER} 5"), ("hang", f"100 {NEVER} 5")], explain=pytest.fail)
+    assert [distinct.look_at(*items[0]), distinct.look_at(*items[1], compare=False)] == [("crash", True), ("crash", False)]
+
+    # A process took it for a crash after another one had saved a hang, which it is here. The crash keeps its own answer.
+    distinct, items = looked_at(tmp_path, monkeypatch, [("hang", f"{NEVER} {NEVER} 5"), ("crash", f"{NEVER} 0 5")], explain=pytest.fail)
+    assert [distinct.look_at(*item) for item in items] == [("hang", True), ("crash", True)]
 
     def full(item, digest):
         raise OSError("no space left")

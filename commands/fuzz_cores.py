@@ -969,9 +969,9 @@ class Distinct:
             if key in self.verdicts:
                 return self.verdicts[key]
             if self.verdicts.get(other) == ("crash", True):  # a process saved it as a hang, and one as a crash
-                if kind == "hang":
-                    self._explain(item, digest)
-                self.verdicts[key], self.run_again[key] = ("crash", False), "crash"
+                self.verdicts[key], self.run_again[key] = ("crash", False), self.run_again[other]
+                if kind == "hang" and compare and self.run_again[other] == "crash":
+                    self.places.add(self._explain(item, digest))
                 return self.verdicts[key]
             began = time.monotonic()
             hang_ms = self.limit_ms["hang"]
