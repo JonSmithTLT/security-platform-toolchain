@@ -58,6 +58,8 @@ The top line of the stack is where the program noticed. The mistake is often ear
 
 For C code, `trace_source` of the SPT servers with `at` gives the conditions around the crash and where their values come from. Give the path from the root of the repository, not the build path in the log. It reads the checked-out commit, so check that the build is of the same one.
 
+If a newer version of the program exists, `spt find-fix` replays the crash on each one and names the commit that fixed it. `docs/tasks/find-fix.md` in the SPT repository is its guide. Say "fixed" only if it does.
+
 ## 4. Put them in order
 
 `severity` does not do this: every crash is `high`. Go by what the input can do:

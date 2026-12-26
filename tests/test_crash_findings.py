@@ -409,11 +409,37 @@ while :; do sleep 0.1; done
     _code, out, result = job("ends", "replay", "--target", "app", "--cases", "cases", "--timeout", "1")
     said = {(f["rule_id"], f.get("location", {}).get("line_start")): f["message"] for f in result["findings"]}
     # What the output of a run repeats, and the answer to the signal at the time limit, are no crash.
-    assert set(said) == {("crash-abort", 5), ("crash-bad-access", 8), ("crash-integer-overflow", 3), ("crash-huge-allocation", 6), ("replay-timeout", 9), ("replay-timeout", None)}
+    assert set(said) == {("crash-abort", 5), ("crash-bad-access", 8), ("crash-integer-overflow", 3), ("crash-integer-overflow", 4), ("crash-huge-allocation", 6), ("replay-timeout", 9), ("replay-timeout", None)}
+    assert said["crash-integer-overflow", 4].endswith("The run on the input loops did not finish in 1 seconds after that.")
+    replay = _check("replay-result.schema.json", _normalized(out, "replay-result.json"))
+    row = next(row for row in replay["results"] if row["input"] == "loops")
+    assert (row["status"], row["crash_key"], [report["kind"] for report in row["reports"]]) == ("environment_error", None, ["integer-overflow"])
     assert result["summary"]["high"] == 3  # an error that the program survived does not become the reason of its end
     assert [place for place, text in said.items() if "The program did not end within 1 seconds" in text] == [
         ("crash-abort", 5), ("crash-bad-access", 8), ("crash-huge-allocation", 6)]
     assert "raw/case-0001.stderr.log" in said["crash-abort", 5]
+
+
+@pytest.mark.parametrize("option", ["--baseline", "--valgrind"])
+def test_an_input_that_now_hangs_is_reported_in_each_mode(tmp_path, job, monkeypatch, option):
+    _cases(tmp_path)
+    (tmp_path / "cases/one").write_bytes(b"one")
+    _exe(tmp_path / "app", """#!/bin/bash
+echo "/src/p.c:4:1: runtime error: signed integer overflow: 1 + 2 cannot be represented in type 'int'" >&2
+exec sleep 30
+""")
+    if option == "--valgrind":
+        (tmp_path / "bin").mkdir()
+        _exe(tmp_path / "bin/valgrind", '#!/bin/bash\nwhile [[ $1 == -* ]]; do shift; done\nexec "$@"\n')
+        monkeypatch.setenv("PATH", f"{tmp_path / 'bin'}:{os.environ['PATH']}")
+    else:
+        _baseline(tmp_path, {"one": "fuzz/HOF"})
+    given = [option, "crashes.json"] if option == "--baseline" else [option]
+    _code, out, result = job("now-hangs", "replay", "--target", "app", "--cases", "cases", "--timeout", "1", *given)
+    (row,) = _normalized(out, "replay-result.json")["results"]
+    # An error that the program survived is not the crash of the earlier job, and not another one either.
+    assert (row["status"], row["comparison"]) == ("environment_error", "not_comparable" if option == "--baseline" else "no_baseline")
+    assert "replay-timeout" in {finding["rule_id"] for finding in result["findings"]}
 
 
 def test_an_abort_in_a_very_long_log_is_not_lost(tmp_path, job, monkeypatch):

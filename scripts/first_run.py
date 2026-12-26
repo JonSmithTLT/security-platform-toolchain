@@ -315,9 +315,9 @@ def choose(states):
         return [names[place] for place in picked]
     for number, name in enumerate(names, 1):
         say(f"  {number}. {JOBS[name][0]}{'   [ready]' if states[name] else ''}")
-    enter = "Enter alone opens your workspace" if any(states.values()) else "For example 1 2"
+    enter = "Enter alone opens your workspace" if any(states.values()) else "for example 1 2"
     while True:
-        answer = ask(f"Choose numbers or all. {enter}: ").lower()
+        answer = ask(f"Choose numbers or all ({enter}): ").lower()
         if answer == "all":
             return names
         if not answer and any(states.values()):
@@ -430,7 +430,7 @@ def review(chosen, missing, pack, packed, servers, lost, unattended):
     # import-grype-db writes the manifest last.
     data = "scan" in chosen and not (GRYPE / "grype-db-manifest.json").is_file() and has_data(pack)
     heading("SETUP REVIEW", 3)
-    rows = [("" if number else "Jobs", JOBS[job][0]) for number, job in enumerate(chosen)]
+    rows = [("Jobs", [JOBS[job][0] for job in chosen])]
     # With a pack nothing is built: the machine can be offline, and nobody asked for it.
     absent = [name for name in wanted if pack and name not in packed]
     build = [name for name in wanted if name not in packed and name not in absent]
@@ -450,8 +450,8 @@ def review(chosen, missing, pack, packed, servers, lost, unattended):
     if size:
         rows.append(("Space", f"about {need:.0f} GB for images{'' if free is None else f', {free:.0f} GB are free'}"))
     if data:
-        rows.append(("Data", f"vulnerability data, {DATA_GB} GB in {UNPACKED} and {GRYPE}"))
-        rows.append(("", "Its advisories can quote exploit code, which some antivirus programs report"))
+        rows.append(("Data", [f"vulnerability data, {DATA_GB} GB in {UNPACKED} and {GRYPE}",
+                              "its advisories can quote exploit code, which some antivirus programs report"]))
     elif "scan" in chosen and pack and not (GRYPE / "grype-db-manifest.json").is_file():
         rows.append(("Not here", "vulnerability data. Secrets and package lists work without it, known vulnerabilities do not"))
     if "search" in chosen:
@@ -471,7 +471,8 @@ def review(chosen, missing, pack, packed, servers, lost, unattended):
         say()
     else:
         for label, value in rows:
-            say(f"  {label:<10}{value}")
+            for number, line in enumerate([value] if isinstance(value, str) else [f"- {entry}" for entry in value]):
+                say(f"  {'' if number else label:<10}{line}")
     old = older([name for name in images if name not in wanted], packed)
     if old:
         status("note", f"Older than their files in this repository: {', '.join(old)}. {renewal(old, pack, packed, lost)}")
