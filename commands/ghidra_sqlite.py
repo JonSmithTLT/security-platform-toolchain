@@ -150,6 +150,7 @@ _NAME = re.compile(r"[A-Z][A-Z0-9]*")
 # These write a register that their text does not name, or two at once.
 _HIDDEN = {"MUL": "AX DX", "DIV": "AX DX", "IDIV": "AX DX", "CWD": "DX", "CDQ": "DX", "CQO": "DX", "CPUID": "AX BX CX DX", "RDTSC": "AX DX",
            "RDTSCP": "AX CX DX", "CMPXCHG": "AX", "CMPXCHG8B": "AX DX", "CMPXCHG16B": "AX DX", "XLAT": "AX", "LAHF": "AX", "XGETBV": "AX DX"}
+_STRINGS = re.compile(r"(LODS|STOS|MOVS|CMPS|SCAS)[BWDQ]?")
 _COPIES = ("MOV", "MOVZX", "MOVSX", "MOVSXD")
 
 
@@ -183,14 +184,15 @@ def _registers(text):
 def _written(text):
     """The registers that an instruction changes, also those that its text does not name."""
     name, _, operands = text.partition(" ")
-    name, first = name.partition(".")[0], operands.partition(",")[0]
+    name, _, suffix = name.partition(".")
+    first = operands.partition(",")[0]
     found = set(_HIDDEN.get(name, "").split())
-    if name == "IMUL" and "," not in operands:
-        found |= {"AX", "DX"}
+    if name in ("MUL", "DIV", "IDIV", "IMUL") and "," not in operands:
+        return {"AX", "DX"}         # They only read the register that they name.
     elif name in ("CDQE", "CWDE", "CBW"):
         found.add("AX")
-    elif re.fullmatch(r"(LODS|STOS|MOVS|CMPS|SCAS)[BWDQ]?", name) and "XMM" not in operands:
-        found |= {"AX", "CX", "SI", "DI"}
+    elif (string := _STRINGS.fullmatch(name)) and "XMM" not in operands:
+        return {"LODS": {"AX", "SI"}, "MOVS": {"SI", "DI"}, "CMPS": {"SI", "DI"}}.get(string[1], {"DI"}) | ({"CX"} if "REP" in suffix else set())
     elif name in ("XCHG", "XADD"):
         found |= _registers(operands)
     if name not in ("CMP", "TEST", "PUSH") and _NAME.fullmatch(first):
@@ -215,7 +217,7 @@ def _addition(code, at, width=None):
         if register not in _written(text) or name in ("CDQE", "CWDE"):      # These two only make the same number wider.
             continue
         found = _TO_REGISTER.fullmatch(text)
-        if not found or _register(found[2]) != register or name in _HIDDEN:
+        if not found or _register(found[2]) != register or name in _HIDDEN or _STRINGS.fullmatch(name):
             return None
         source = found[3] or ""
         if name in ("ADD", "SUB", "INC", "DEC"):
@@ -344,17 +346,21 @@ class _Builder:
                     self.change(run, key, self.old(key, dictionaries), value)
         for key in old:
             self.changes["removed"] += 1
-            self.change(run, key, self.old(key, dictionaries), None)
+            # A text that gets another type becomes a global at the same address, and the other way around.
+            kind, _, address = key.partition(":")
+            moved = {"string": "global", "global": "string"}.get(kind)
+            self.change(run, key, self.old(key, dictionaries), None, moved and record(self.db, f"{moved}:{address}"))
 
     def old(self, key, dictionaries):
         kind, line = self.before.execute("SELECT kind, line FROM record WHERE key = ?", (key,)).fetchone()
         return _unpack(line, dictionaries[kind])
 
-    def change(self, run, key, line, value):
+    def change(self, run, key, line, value, moved=None):
         """Keep the old record, and say whether someone set something in it or it only follows from another change."""
         old = search_index.load(line) if line else {}
         new, kind, before = value or {}, (value or old)["kind"], old
         what = "added" if not old else "changed" if new else "removed"
+        new = new or moved or {}
         if old and old["status"] != "complete":
             # It failed in between. The last whole one says what somebody had set.
             for text, in self.db.execute("SELECT old FROM change WHERE key = ? AND old IS NOT NULL ORDER BY run DESC", (key,)):
@@ -364,7 +370,7 @@ class _Builder:
         whole = all(item.get("status") == "complete" for item in (before, new) if item)
         # What a person had set is now set by something else, or gone.
         replaced = whole and bool(_person(before) - _person(new))
-        markup = whole and (replaced or (kind in ("function", "data_type") if what != "changed" else kind == "data_type"
+        markup = whole and (replaced or bool(moved) or (kind in ("function", "data_type") if what != "changed" else kind == "data_type"
                             or any(before.get(name) != new.get(name) for name in MARKUP.get(kind, ())) or _variables(before) != _variables(new)))
         sources = [item.get("signature_source", item.get("symbol_source")) for item in (before, new)]
         self.db.execute("INSERT INTO change VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", (
@@ -452,7 +458,7 @@ class _Builder:
         """The offset in a struct, with every place in an array of structs moved into its first element, whose members `layout` has."""
         size = self.sizes.get(struct)
         # What comes after a struct with an array of no fixed length is that array, not the next struct.
-        open_end = any(at is None or not length for at, length, _, _ in self.structs.get(struct, ()))
+        open_end = any(at is not None and at >= (size or 0) and not length for at, length, _, _ in self.structs.get(struct, ()))
         if size and (stride or not open_end and any(step and step % size == 0 for step in steps)):
             offset %= size
         start, seen = 0, 0

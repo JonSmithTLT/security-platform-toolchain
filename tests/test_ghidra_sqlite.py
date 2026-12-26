@@ -435,6 +435,10 @@ def test_additions_are_only_claimed_for_a_processor_whose_code_is_understood(tmp
     (["MOV EAX,dword ptr [RDI]", "ADD EAX,0x1", "IMUL ECX", "MOV dword ptr [RDI],EAX"], 4, None),
     (["MOV EDX,dword ptr [RDI]", "ADD EDX,0x1", "CDQ", "MOV dword ptr [RDI],EDX"], 4, None),
     (["MOV EAX,dword ptr [RDI]", "ADD EAX,0x1", "XCHG ECX,EAX", "MOV dword ptr [RDI],EAX"], 4, None),
+    # These only read the register, or change others.
+    *((["MOV ECX,dword ptr [RBX]", "ADD ECX,0x1", between, "MOV dword ptr [RBX],ECX"], 4, (0, 1)) for between in (
+        "IDIV ECX", "MUL ECX", "MOVSD ES:EDI,ESI", "STOSD ES:EDI", "LODSD ESI")),
+    (["MOV ECX,dword ptr [RBX]", "ADD ECX,0x1", "MOVSQ.REP RDI,RSI", "MOV dword ptr [RBX],ECX"], 4, None),
     (["MOV ESI,dword ptr [RDI]", "ADD ESI,0x1", "DIV ECX", "MOV dword ptr [RDI],ESI"], 4, (0, 1)),
     (["MOV EAX,0x1", "SUB EAX,dword ptr [RDI]", "MOV dword ptr [RDI],EAX"], 4, None), (["MOV dword ptr [RDI],0x7"], 4, None)])
 def test_an_addition_is_told_from_other_writes(code, width, expected):
@@ -691,9 +695,20 @@ def test_variables_of_one_register_and_new_sizes_are_told_apart(tmp_path, capsys
     assert "2 replace or drop" in step(6, variable("other", "00105000", None, 4))                                     # The function had failed before it went, and the global went too.
 
 
+def test_a_text_that_becomes_a_global_is_not_lost(tmp_path):
+    named = {**text("80", "00104000"), "name": "g_table", "symbol_source": "USER_DEFINED"}
+    others = [text("x", "00105000"), variable("other", "00106000", None, 4)]
+    ghidra_sqlite.save(tmp_path / "file", export(tmp_path / "1", [named, *others], ()))
+    changes = ghidra_sqlite.save(tmp_path / "file", export(tmp_path / "2", [*others, {**named, "kind": "global", "id": "global:00104000"}], ()))
+    assert (changes["markup"], changes["replaced"], changes["removed"]) == (1, 0, 1)
+    with ghidra_sqlite.opened(tmp_path / "file") as db:
+        assert db.execute("SELECT key, old_name, new_name, replaces_a_person FROM changes").fetchall() == [("string:00104000", "g_table", "g_table", 0)]
+
+
 def test_an_array_without_a_length_is_not_the_next_struct(tmp_path):
-    for n, size in enumerate((0, 4)):           # Only without such an array, 16 bytes further is the next struct.
-        node = {**NODE, "members": [*NODE["members"][:3], {**NODE["members"][3], "size": size}]}
+    # Only without such an array at the end, 16 bytes further is the next struct.
+    for n, at in enumerate((16, 8)):
+        node = {**NODE, "members": [*NODE["members"], {**NODE["members"][0], "ordinal": 4, "name": "open", "offset": at, "size": 0}]}
         ghidra_sqlite.save(tmp_path / str(n), export(tmp_path / f"x{n}", [node, coded("fill", 0x1000, ["NOP"], [use("00001000", "write", 20, steps=[16])])], ()))
         with ghidra_sqlite.opened(tmp_path / str(n)) as db:
             assert [row[0] for row in db.execute("SELECT member FROM member_uses")] == ["n"] * n
