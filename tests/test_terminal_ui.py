@@ -160,7 +160,11 @@ def test_a_window_that_is_far_too_small_does_not_end_the_list():
 
 
 def test_ctrl_z_does_not_leave_the_shell_in_the_second_screen():
-    assert "answer [0]" in in_terminal(PICK, "continue", typed=b"\x1a1\r")[0]
+    # The key itself does nothing to a test's process, which has no shell to go back to. So ask the terminal.
+    script = START + ("import termios\nwith ui.keys():\n    print('stops on', termios.tcgetattr(sys.stdin)[6][termios.VSUSP])\n"
+                      "print('then on', termios.tcgetattr(sys.stdin)[6][termios.VSUSP])\n")
+    shown, same = in_terminal(script)
+    assert r"stops on b'\x00'" in shown and r"then on b'\x1a'" in shown and same
 
 
 def test_the_terminal_wraps_lines_again_after_the_list():
