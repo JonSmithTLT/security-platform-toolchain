@@ -373,13 +373,14 @@ class _Builder:
             # An export from before this field. That says nothing about the name.
             before, new = ({name: item[name] for name in item if name != "name_source"} for item in (before, new))
         # What a person had set is now set by something else, or gone.
-        replaced = whole and bool(_person(before) - _person(new))
+        gone = _person(before) - _person(new) if whole else set()
+        replaced = bool(gone)
         markup = whole and (replaced or bool(moved) or (kind in ("function", "data_type") if what != "changed" else kind == "data_type"
                             or any(before.get(name) != new.get(name) for name in MARKUP.get(kind, ())) or _variables(before) != _variables(new)))
-        # Who set the name, if that is what changed, and otherwise who set the signature.
-        named = kind == "function" and (before.get("name"), before.get("name_source")) != (new.get("name"), new.get("name_source"))
-        sources = [item.get("name_source" if named and "name_source" in (before or new) else "signature_source", item.get("symbol_source"))
-                   for item in (before, new)]
+        # First what a person had set, then the name if that changed, and otherwise the signature.
+        named = "name_source" in (before or new) and any(before.get(name) != new.get(name) for name in ("name", "name_source"))
+        about = next((name for name in ("name_source", "signature_source") if name in gone), "name_source" if named else "signature_source")
+        sources = [item.get(about, item.get("symbol_source")) for item in (before, new)]
         self.db.execute("INSERT INTO change VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", (
             run, kind, key, what, markup, replaced, before.get("name"), new.get("name"), *sources, zlib.compress(line) if line else None))
         self.changes["markup"] += markup
@@ -820,12 +821,13 @@ def _identity(manifest):
     return manifest["program"]["sha256"] or project and (project["name"], project["program_path"])
 
 
-def _allowed(file, old, new):
+def _allowed(file, old, new, moved=False):
     """Refuse an export that would take something away from the file."""
     other = f"Save it to a new file instead. {file} stays as it is."
     require(_identity(old) == _identity(new), f"{file} holds another program or another build of it. {other}")
     paths = {_get(manifest, "project", "program_path") for manifest in (old, new)} - {None}
-    require(len(paths) < 2, f"{file} holds another copy of this program: {' and '.join(sorted(paths))} are in the project. {other}")
+    require(moved or len(paths) < 2, f"{file} holds the program at {_get(old, 'project', 'program_path')} of a Ghidra project, and this export "
+            f"is of the one at {_get(new, 'project', 'program_path')}. If it was only moved, add --moved. {other}")
     digests = {manifest["program"].get("sha256") for manifest in (old, new)} - {None}
     require(len(digests) < 2, f"{file} holds another build of this program. {other}")
     kinds = [{part["kind"] for part in manifest["parts"]} | set(manifest.get("kinds") or ()) for manifest in (old, new)]
@@ -882,7 +884,7 @@ def _schema():
     return ([item for item in statements if "CREATE INDEX" not in item], [item for item in statements if "CREATE INDEX" in item])
 
 
-def save(file, folder, label=None):
+def save(file, folder, label=None, moved=False):
     """Write a finished export to a new file, or bring the file of an earlier export up to date. Say what changed."""
     file, folder = Path(file).resolve(), Path(folder)       # A link stays a link.
     data, manifest = _manifest(folder)
@@ -894,7 +896,7 @@ def save(file, folder, label=None):
             text, verdict, rules = before.execute("SELECT manifest, verdict, rules FROM program").fetchone()
             if text == data.decode() and verdict != "not_checked" and rules == RULES:
                 return {**dict.fromkeys(COUNTS, 0), "kept": before.execute("SELECT count(*) FROM record").fetchone()[0]}
-            _allowed(file, json.loads(text), manifest)
+            _allowed(file, json.loads(text), manifest, moved)
         return _replace(file, new, lock, lambda db: _build(db, folder, data, manifest, before, label))
 
 
@@ -1030,6 +1032,7 @@ def main(argv=None):
     command.add_argument("export", type=Path, help="folder that export-verbose wrote")
     command.add_argument("file", type=Path)
     command.add_argument("--label", help="a name for what was done in Ghidra since the last export, such as 'agent pass 1'")
+    command.add_argument("--moved", action="store_true", help="the program has another path in its Ghidra project than at the last export")
     command = commands.add_parser("json", help="write the JSON export back into a new folder", allow_abbrev=False)
     command.add_argument("file", type=Path)
     command.add_argument("folder", type=Path)
@@ -1046,7 +1049,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         if args.command == "save":
-            changes = save(args.file, args.export, args.label)
+            changes = save(args.file, args.export, args.label, args.moved)
             print(f"{args.file}: " + ", ".join(f"{changes[what]:,} {what}" for what in ("added", "updated", "kept", "removed")))
             with opened(args.file) as db:
                 print(_shown(db.execute("SELECT headline FROM program").fetchone()[0]))

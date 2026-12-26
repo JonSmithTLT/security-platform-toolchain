@@ -1213,6 +1213,9 @@ def test_the_message_about_a_project_with_many_or_no_programs_stays_short(local)
     local.script.programs = [f"/{n:02}" for n in range(25)]
     with pytest.raises(ve.ExportError, match="/19 and 5 more$"):
         ve.run(marked(local))
+    local.script.programs = ["/" + "a" * 90 + "/one", "/" + "a" * 90 + "/two"]
+    with pytest.raises(ve.ExportError, match="/a{90}/one, /a{90}/two$"):
+        ve.run(marked(local))
     local.script.programs = []
     with pytest.raises(ve.ExportError, match="it has none$"):
         ve.run(marked(local))

@@ -99,7 +99,7 @@ Look at these: 2 replace or drop what a person had set.
 Functions that had a real name and have another one now: 1.
 ```
 
-`changes` lists each of the 243 with its old and new name and who set it, such as
+`changes` lists each of the 243 with its old and new name and who set it (or the signature, if only that changed or a person had set it), such as
 `USER_DEFINED -> AI`, and marks the ones that replace what a person had set. With a name or address, it prints every old value of that record as JSON.
 
 > [!WARNING]
@@ -114,7 +114,8 @@ Functions that had a real name and have another one now: 1.
   was marked up, or from a new revision on a [Ghidra Server](ghidra-verbose-export.md#export-a-saved-program-from-a-ghidra-server).
 
 `save` refuses an export that would take something away: another program or build, fewer kinds of
-record, an older export, one that failed to list the uses of globals, or one whose analysis was cut short or left out. Save that one to a file of its own.
+record, an older export, one that failed to list the uses of globals, or one whose analysis was cut short or left out. Save that one to a file of its own. A program with another path in its Ghidra
+project can be a second copy, so `save` refuses it too. If you only moved it there, add `--moved`.
 
 ## See what is missing and what you can trust
 

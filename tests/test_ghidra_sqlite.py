@@ -573,7 +573,7 @@ def test_addresses_of_a_kernel_and_of_other_spaces_do_not_mix(tmp_path):
 
 # --- History ---
 
-@pytest.mark.parametrize("digest,said", [(None, "another program"), ("a" * 64, "another copy of this program: /a and /b")])
+@pytest.mark.parametrize("digest,said", [(None, "another program"), ("a" * 64, "the program at /a of a Ghidra project, and this export is of the one at /b")])
 def test_programs_of_a_project_do_not_replace_each_other(tmp_path, capsys, digest, said):
     for name in ("a", "b"):
         path = export(tmp_path / name) / "manifest.json"
@@ -583,6 +583,17 @@ def test_programs_of_a_project_do_not_replace_each_other(tmp_path, capsys, diges
         path.write_bytes(line(manifest))
     assert [ghidra_sqlite.main(["save", str(tmp_path / name), str(tmp_path / "file")]) for name in ("a", "a", "b")] == [0, 0, 1]
     assert said in capsys.readouterr().err
+    # --moved is only about the path. It does not make another program the same one.
+    assert ghidra_sqlite.main(["save", str(tmp_path / "b"), str(tmp_path / "file"), "--moved"]) == (digest is None)
+
+
+def test_a_signature_of_a_person_is_named_when_the_name_changes_too(tmp_path, capsys):
+    before = {**STATION[0], "name": "FUN_00101000", "name_source": "DEFAULT", "signature_source": "USER_DEFINED"}
+    for n, function in enumerate((before, {**before, "name": "probe", "name_source": "AI", "signature_source": "AI"})):
+        assert ghidra_sqlite.main(["save", str(export(tmp_path / str(n), [function], ())), str(tmp_path / "file")]) == 0
+    capsys.readouterr()
+    assert ghidra_sqlite.main(["changes", str(tmp_path / "file")]) == 0
+    assert capsys.readouterr().out.rstrip().endswith("FUN_00101000 -> probe  USER_DEFINED -> AI  REPLACES A PERSON")
 
 
 def test_the_history_knows_who_named_a_function(tmp_path, capsys):

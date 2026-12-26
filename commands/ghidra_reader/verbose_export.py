@@ -1970,7 +1970,7 @@ def _copy_from_project(args, taken: local_project.Project, *, env: dict, root: P
     code = _run_ghidra(command, env, root, log, watch=watch, phase="copy", heartbeat_seconds=beat_seconds(args))
     outcome, programs = _outcome(status), _read_json(found, 1 << 24) or {}
     if outcome in (["refused", "NO_PATH"], ["refused", "PATH_NOT_FOUND"]) and programs:
-        names = [shown(name) for name in programs["first"]]
+        names = [shown_text(name) for name in programs["first"]]
         more = programs["count"] - len(names)
         has = f"it has {', '.join(names)}{f' and {more:,} more' if more else ''}" if names else "it has none"
         if outcome[1] == "NO_PATH":
