@@ -942,7 +942,9 @@ def save(file, folder, label=None, moved=False, tell=_silent):
         before = None
         if file.exists():
             before = stack.enter_context(opened(file))   # It must be one of ours before anything replaces it.
-            text, verdict, rules = before.execute("SELECT manifest, verdict, rules FROM program").fetchone()
+            row = before.execute("SELECT manifest, verdict, rules FROM program").fetchone()
+            require(row, f"{file} holds no export. Save to a new file.", NotOurs)
+            text, verdict, rules = row
             if text == data.decode() and verdict != "not_checked" and rules == RULES:
                 return {**dict.fromkeys(COUNTS, 0), "kept": before.execute("SELECT count(*) FROM record").fetchone()[0]}
             # An export of the plain binary in between has no path.
@@ -1032,8 +1034,19 @@ def holds(file, folder):
     try:
         with opened(file) as db:
             return db.execute("SELECT manifest FROM program").fetchone()[0] == (Path(folder) / "manifest.json").read_text()
-    except (Problem, OSError, ValueError):
+    except (Problem, OSError, ValueError, TypeError):
         return False
+
+
+def damaged(file):
+    """Whether the file can never be read again. This reads all of it."""
+    try:
+        with opened(file) as db:
+            return db.execute("PRAGMA quick_check(1)").fetchone() != ("ok",) or db.execute("SELECT count(*) FROM program").fetchone() != (1,)
+    except NotOurs:
+        return True
+    except (Problem, OSError):
+        return False    # In use, or not for this user.
 
 
 def write_json(file, folder):

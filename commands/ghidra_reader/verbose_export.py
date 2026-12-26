@@ -2209,12 +2209,17 @@ def conclude(output: Path, args, result: dict, watch: Watch) -> dict:
     from . import gaps  # It uses this module.
 
     # Only the check and the SQLite file can take long, and both end at a stop. A stop must not cost the result of a complete export.
+    # One that comes between them is noted, for the next step or for the other try.
     previous = signal.getsignal(signal.SIGTERM), signal.getsignal(signal.SIGINT)
+
+    def note(_signum, _frame):
+        watch.stopped = True
+
     if watch.pending:
-        watch.hold(previous)  # The other try looks at it before it begins.
+        watch.hold(previous)
     else:
-        signal.signal(signal.SIGTERM, signal.SIG_IGN)
-        signal.signal(signal.SIGINT, signal.SIG_IGN)
+        signal.signal(signal.SIGTERM, note)
+        signal.signal(signal.SIGINT, note)
     try:
         result["check"] = check = _verdict(output, args, watch, sum(count["total"] for count in result["counts"].values()))
         # The saved analysis is only needed to resume, to fill gaps, and to look at what Ghidra did not understand. It can
@@ -2324,9 +2329,14 @@ def _write_sqlite(output: Path, args, watch: Watch, records: int) -> dict:
             moved = _set_aside(file)
             # What SQLite sorts can be larger than /tmp.
             env = {**os.environ, "SQLITE_TMPDIR": str(output.resolve())}
-            code, _, errors = _aside(output, args, watch, ["commands.ghidra_sqlite", "save", "--progress", str(output.resolve()), str(file.resolve())],
-                                     step=_sqlite_step, records=records, env=env)
-            state = "stopped" if code is None else "failed" if code else "done"
+            command = ["commands.ghidra_sqlite", "save", "--progress", str(output.resolve()), str(file.resolve())]
+            while True:
+                code, _, errors = _aside(output, args, watch, command, step=_sqlite_step, records=records, env=env)
+                state = "stopped" if code is None else "failed" if code else "done"
+                # The first look at the old file reads only its first page.
+                if state != "failed" or moved or not file.exists() or not ghidra_sqlite.damaged(file):
+                    break
+                moved = _set_aside(file, damaged=True)
             if state == "failed":
                 said = errors.decode("utf-8", "replace").strip().splitlines()
                 why = ("it was ended from outside, perhaps because the memory ran out" if code < 0 else shown_text(said[-1])[:500] if said else None)
@@ -2345,14 +2355,14 @@ def _write_sqlite(output: Path, args, watch: Watch, records: int) -> dict:
             "old_file": state != "done" and file.exists() and not ghidra_sqlite.holds(file, output)}
 
 
-def _set_aside(file: Path) -> str | None:
+def _set_aside(file: Path, damaged: bool = False) -> str | None:
     """Give a SQLite file that this version can't read another name, so that a new one can be made. It can have a history."""
     from commands import ghidra_sqlite
 
     if not os.path.lexists(file):
         return None
     # Writing through a link would change a file outside of the export.
-    if not file.is_symlink():
+    if not file.is_symlink() and not damaged:
         try:
             with ghidra_sqlite.opened(file):
                 return None

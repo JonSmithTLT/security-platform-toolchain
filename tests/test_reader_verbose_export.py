@@ -3680,3 +3680,37 @@ def test_a_link_in_an_export_from_somebody_else_leads_nowhere(env, name, link):
     assert mine.read_text() == "precious" and result["state"] == "complete"
     # A link with the name of the file itself makes room. The other one has to be deleted by hand.
     assert result["sqlite"]["state"] == ("done" if name == "export.sqlite" else "failed")
+
+
+@pytest.mark.parametrize("harm", ["pages", "row"])
+def test_a_damaged_sqlite_file_makes_room_too(env, harm):
+    env.script.slow = {3}
+    ve.run(args(env))
+    root, env.script.slow = env.tmp / "export", set()
+    file = root / "export.sqlite"
+    if harm == "pages":
+        with file.open("r+b") as stream:
+            stream.seek(8192)
+            stream.write(b"\xff" * (file.stat().st_size - 8192))
+    else:
+        with contextlib.closing(sqlite3.connect(file)) as db:
+            db.execute("DELETE FROM program")
+            db.commit()
+    result = refill(env)
+    assert result["sqlite"]["state"] == "done" and ghidra_sqlite.holds(file, root), result["sqlite"]
+    assert (root / "export-old-1.sqlite").exists() and "export-old-1.sqlite" in result["sqlite"]["message"]
+
+
+def test_a_stop_between_the_check_and_the_sqlite_file_is_not_lost(env, monkeypatch):
+    real, before = shutil.rmtree, signal.getsignal(signal.SIGTERM)
+
+    def slow(path, *more, **options):
+        if Path(path) == env.tmp / "export/project":
+            signal.raise_signal(signal.SIGTERM)
+        real(path, *more, **options)
+
+    monkeypatch.setattr(ve.shutil, "rmtree", slow)
+    monkeypatch.setattr(ve, "unusable", lambda _: 0)
+    result = ve.run(args(env))
+    assert (result["state"], result["check"]["state"], result["sqlite"]["state"], env.script.saves) == ("complete", "done", "stopped", 0)
+    assert signal.getsignal(signal.SIGTERM) is before and beat(env.tmp / "export")["phase"] == "finished"
