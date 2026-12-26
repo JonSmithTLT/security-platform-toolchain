@@ -10,6 +10,7 @@ These answer in this form now:
 | `spt-search` | Its tools, its [HTTP paths](program-search.md#use-it-from-a-dashboard) and `program_search` on the command line |
 | `spt-source` | Its tools and its [HTTP paths](source-agent.md#ask-from-a-program), and `source_search` and `source_trace` on the command line. Only `search_source` gives an agent plain text, because JSON around it costs tokens |
 | `spt-ghidra` | Its [tools](ghidra-research.md) and [HTTP paths](ghidra-server.md#ask-from-a-program), and the commands `repositories`, `browse` and `read` of the reader image |
+| [`spt find-fix --json`](find-fix.md) | Which commit fixed a crash, and which releases have it |
 | The health of every server | `/v1/health`, the tool `server_status` and [`spt servers --json`](server-status.md) |
 | A request that a server refuses | Every address, such as one without the right token |
 
@@ -103,6 +104,7 @@ the seven keys. The tests check the real answers against them.
 | `spt.ghidra-TOOL/1`, such as `spt.ghidra-find-function/1` | Each tool of `spt-ghidra` and `/v1/TOOL` |
 | `spt.server-health/2` | `/v1/health`, `server_status` |
 | `spt.servers/1` | `spt servers --json` |
+| `spt.find-fix/1` | `spt find-fix --json`, and its `result.json` |
 
 ## What stays the same
 

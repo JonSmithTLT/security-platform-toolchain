@@ -561,6 +561,14 @@ def _program_frames(stack: list[str], kind: str) -> Iterator[Frame]:
             yield frame
 
 
+def program_stack(report: dict[str, Any], event: dict[str, Any]) -> list[Frame]:
+    """The program's own frames of one event of a report, for a reader that wants their files and lines."""
+    stack = report["frames"][event["frame_start"]: event["frame_start"] + event["frame_count"]]
+    # A report can go on with other stacks, such as the one that allocated the memory. Each starts with #0 again.
+    first = next((number for number, line in enumerate(stack) if number and FRAME_ZERO_RE.match(line)), len(stack))
+    return list(_program_frames(stack[:first], event["kind"]))
+
+
 # ---------------------------------------------------------------------------
 # The key
 # ---------------------------------------------------------------------------
