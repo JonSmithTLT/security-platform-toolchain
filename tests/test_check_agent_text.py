@@ -1,5 +1,6 @@
 """The hidden-text check. Planted characters are made with chr(), never stored in the repository."""
 
+import json
 import os
 import shutil
 import subprocess
@@ -300,7 +301,7 @@ def test_a_mention_escape_passes_in_a_merge_commit(repo):
 
 
 CHECK_SH = ROOT / ".github/ci/check.sh"
-CI_VARIABLES = ("EVENT_NAME", "BASE_SHA", "HEAD_SHA", "BEFORE_SHA", "PR_TITLE", "PR_BODY", "GITHUB_ACTIONS")
+CI_VARIABLES = ("EVENT_NAME", "BASE_SHA", "HEAD_SHA", "BEFORE_SHA", "GITHUB_EVENT_PATH", "GITHUB_ACTIONS")
 
 
 @pytest.fixture
@@ -321,8 +322,12 @@ def ci_repo(repo, tmp_path):
     return repo, shim
 
 
-def ci_text(ci_repo, **variables):
+def ci_text(ci_repo, pr=None, **variables):
+    """Run the check as the workflow does. PR is the title and the description in the event file."""
     repo, shim = ci_repo
+    if pr:
+        event = write(shim / "event.json", json.dumps({"pull_request": {"title": pr[0], "body": pr[1]}}))
+        variables["GITHUB_EVENT_PATH"] = str(event)
     environment = {name: value for name, value in os.environ.items() if name not in CI_VARIABLES}
     environment["PATH"] = f"{shim}{os.pathsep}{environment.get('PATH', '')}"
     environment.update(variables)
@@ -334,13 +339,28 @@ def test_ci_checks_the_pull_request_text(ci_repo):
     repo, _ = ci_repo
     base = git(repo, "rev-parse", "HEAD")
     head = commit(repo, "Bump lib\n")
-    pr = {"EVENT_NAME": "pull_request", "BASE_SHA": base, "HEAD_SHA": head, "PR_TITLE": "Bump lib"}
-    proc = ci_text(ci_repo, PR_BODY=f"Thanks {MENTION}alice.\r\nDone.\r\n", **pr)
+    event = {"EVENT_NAME": "pull_request", "BASE_SHA": base, "HEAD_SHA": head}
+    proc = ci_text(ci_repo, pr=("Bump lib", f"Thanks {MENTION}alice.\r\nDone.\r\n"), **event)
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert "Checked 1 commit messages" in proc.stderr
-    proc = ci_text(ci_repo, PR_BODY="Why: " + chr(0x202E) + "nothing\n", **pr)
+    proc = ci_text(ci_repo, pr=("Bump lib", "Why: " + chr(0x202E) + "nothing\n"), **event)
     assert proc.returncode == 1
     assert proc.stdout.startswith("pull-request-description:3:6: U+202E ")
+    # The log says where a hit is, and never quotes the text. A description can be replaced, a log can't.
+    assert "nothing" not in proc.stdout + proc.stderr and "Bump lib" not in proc.stdout + proc.stderr
+    proc = ci_text(ci_repo, pr=("Bump lib", None), **event)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+
+
+def test_ci_without_the_pull_request_text_is_an_error(ci_repo, tmp_path):
+    repo, _ = ci_repo
+    base = git(repo, "rev-parse", "HEAD")
+    event = {"EVENT_NAME": "pull_request", "BASE_SHA": base, "HEAD_SHA": commit(repo, "Bump lib\n")}
+    broken = write(tmp_path / "broken.json", '{"pull_request": {"title": "Bump lib"}}')
+    for variables in ({}, {"GITHUB_EVENT_PATH": str(tmp_path / "missing")}, {"GITHUB_EVENT_PATH": str(broken)}):
+        proc = ci_text(ci_repo, **event, **variables)
+        assert proc.returncode == 2
+        assert "no pull request text in GITHUB_EVENT_PATH" in proc.stderr and "Bump lib" not in proc.stderr
 
 
 @pytest.mark.parametrize("event", ["pull_request", "merge_group"])
@@ -351,7 +371,7 @@ def test_ci_reports_every_problem_in_one_run(ci_repo, event):
     git(repo, "add", "docs.md")
     planted = commit(repo, "Tidy\n\nWhy: " + chr(0x202E) + "nothing\n")
     proc = ci_text(ci_repo, EVENT_NAME=event, BASE_SHA=base, HEAD_SHA=planted,
-                   PR_TITLE="Tidy", PR_BODY="Why: " + chr(0xE0041) + "\n")
+                   pr=("Tidy", "Why: " + chr(0xE0041) + "\n"))
     assert proc.returncode == 1
     assert "docs.md:1:5: U+2067 " in proc.stdout
     assert f"commit {planted[:12]}:3:6: U+202E " in proc.stdout
@@ -381,7 +401,7 @@ def test_ci_without_a_base_sha_is_an_error_and_still_checks_the_rest(ci_repo):
     repo, _ = ci_repo
     head = git(repo, "rev-parse", "HEAD")
     proc = ci_text(ci_repo, EVENT_NAME="pull_request", HEAD_SHA=head,
-                   PR_TITLE="Tidy", PR_BODY="Why: " + chr(0x202E) + "\n")
+                   pr=("Tidy", "Why: " + chr(0x202E) + "\n"))
     assert proc.returncode == 2
     assert "BASE_SHA and HEAD_SHA are required" in proc.stderr
     assert "pull-request-description:3:6: U+202E " in proc.stdout
@@ -390,6 +410,6 @@ def test_ci_without_a_base_sha_is_an_error_and_still_checks_the_rest(ci_repo):
 def test_ci_dispatch_checks_the_tree_only(ci_repo):
     repo, _ = ci_repo
     commit(repo, "Tidy\n\n" + chr(0x202E) + "\n")
-    proc = ci_text(ci_repo, EVENT_NAME="workflow_dispatch", PR_BODY=chr(0x202E))
+    proc = ci_text(ci_repo, EVENT_NAME="workflow_dispatch", pr=("Tidy", chr(0x202E)))
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert "tracked files" in proc.stderr and "commit messages" not in proc.stderr

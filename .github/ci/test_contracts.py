@@ -239,6 +239,16 @@ def test_version_currency_workflow_writes_only_the_issue():
     assert re.search(r"^    permissions:\n      contents: read\n    [a-z]", jobs["report"], re.MULTILINE)
 
 
+def test_no_workflow_step_gets_the_text_of_a_pull_request_or_commit():
+    # Actions prints the variables and the script of a step. The log keeps a text that was replaced later.
+    said = re.compile(r"\$\{\{[^}]*(?:\.(?:title|body|message)\b|toJSON\(\s*github\b|github\.event\s*[)}]|event\.commits)", re.IGNORECASE)
+    assert said.search("${{ github.event.pull_request.body }}") and said.search("${{ toJSON(github.event) }}")
+    files = [*(ROOT / ".github/workflows").glob("*.y*ml"), *(ROOT / ".github/actions").rglob("action.y*ml")]
+    assert files
+    assert [(path.name, line.strip()) for path in files
+            for line in path.read_text(encoding="utf-8").splitlines() if said.search(line)] == []
+
+
 def test_dependabot_ignores_only_the_planned_platform_moves():
     text = (ROOT / ".github/dependabot.yml").read_text(encoding="utf-8")
     ignored = {}

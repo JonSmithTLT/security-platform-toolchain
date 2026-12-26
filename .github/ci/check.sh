@@ -106,7 +106,8 @@ analyze)
     ;;
 text)
     # Hidden characters in files, file names, commit messages and the PR text. Needs full history.
-    # EVENT_NAME, BASE_SHA, HEAD_SHA, BEFORE_SHA, PR_TITLE and PR_BODY come from the workflow.
+    # EVENT_NAME, BASE_SHA, HEAD_SHA and BEFORE_SHA come from the workflow. The PR text comes from the file
+    # GITHUB_EVENT_PATH: Actions prints each variable of a step, and a log keeps a text that was replaced later.
     # Every step runs, so one run reports every problem. The worst status wins: 2 (could not run), 1, 0.
     check=$PWD/scripts/check_agent_text.py
     status=0
@@ -145,10 +146,25 @@ text)
     if [[ ${EVENT_NAME:-} == pull_request ]]; then
         # A merge commit keeps the PR title and description, so check them before merge.
         mkdir "$work/pr"
-        printf '%s\n\n%s\n' "${PR_TITLE:-}" "${PR_BODY:-}" > "$work/pr/pull-request-description"
         rc=0
-        (cd "$work/pr" && python3 "$check" --pr-text pull-request-description) || rc=$?
-        record "$rc"
+        python3 - "${GITHUB_EVENT_PATH:-}" "$work/pr/pull-request-description" << 'PYTHON' || rc=$?
+import json
+import sys
+
+try:
+    with open(sys.argv[1], encoding="utf-8") as file:
+        pull = json.load(file)["pull_request"]
+    with open(sys.argv[2], "w", encoding="utf-8", newline="") as file:
+        file.write(f"{pull['title']}\n\n{pull['body'] or ''}\n")
+except (OSError, ValueError, KeyError, TypeError) as error:
+    sys.exit(f"check_agent_text: no pull request text in GITHUB_EVENT_PATH ({type(error).__name__})")
+PYTHON
+        if (( rc )); then
+            record 2
+        else
+            (cd "$work/pr" && python3 "$check" --pr-text pull-request-description) || rc=$?
+            record "$rc"
+        fi
     fi
     exit "$status"
     ;;
