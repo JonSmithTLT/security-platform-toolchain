@@ -2669,6 +2669,7 @@ def test_a_stop_during_the_check_ends_the_run_before_the_retry(env, fills):
     env.script.needs, before, real = {1: 600}, signal.getsignal(signal.SIGINT), env.script.check
     if fills:
         ve.run(args(env, function_seconds=1.0))
+        signal.signal(signal.SIGINT, before)  # The next run is a new process.
 
     def stopped(child):
         if not env.script.killed:
@@ -3214,7 +3215,9 @@ def test_an_export_is_never_lost_for_its_check_and_says_that_it_has_none(env):
     for name, check, state in (("a", killed, "failed"), ("b", slow, "stopped")):
         env.script.check = check
         result = ve.run(args(env, name=name))
-        assert result["state"] == "complete" and signal.getsignal(signal.SIGINT) is before
+        # Ctrl+C after the last heartbeat, for example while the scratch folder goes away, must not hide this result.
+        assert result["state"] == "complete" and signal.getsignal(signal.SIGINT) is signal.SIG_IGN
+        signal.signal(signal.SIGINT, before)
         told = result["check"]
         assert (told["state"], told["verdict"], told["report"], told["percent_of_code"]) == (state, None, None, None)
         assert "Nobody knows yet" in ve.summary(result) and "Run check-export" in told["headline"]

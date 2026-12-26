@@ -1590,7 +1590,7 @@ def run(args) -> dict:
                     from . import gaps
 
                     whole = (output / "manifest.json").exists()
-                    known = ExportError("STOPPED", f"{gaps.WHOLE_EXPORT}a signal stopped the run at its end" if whole else
+                    known = ExportError("STOPPED", f"{gaps.WHOLE_EXPORT}a signal stopped the run before its check; check-export says what is in it" if whole else
                                         "stopped by a signal; rerun with --resume to continue")
                 if taken and not args.resume and isinstance(exc, ExportError) and exc.code in ("INVALID_ARGUMENT", "PATH_NOT_FOUND"):
                     # The project was the first to know that --path is wrong. As with other bad input, nothing stays.
@@ -2250,8 +2250,10 @@ def conclude(output: Path, args, result: dict, watch: Watch) -> dict:
             watch.beat("finished", result=result)
         return result
     finally:
-        signal.signal(signal.SIGTERM, previous[0])
-        signal.signal(signal.SIGINT, previous[1])
+        # Once the last heartbeat has told the end, a stop has nothing left to stop, and must not hide the result.
+        if not watch.finished:
+            signal.signal(signal.SIGTERM, previous[0])
+            signal.signal(signal.SIGINT, previous[1])
 
 
 def _page(report: dict) -> bytes:

@@ -236,6 +236,8 @@ def retry(args, result: dict, watch) -> dict:
         return result
     finally:
         watch.release()
+        if watch.finished:
+            ve.ignore_stops()
 
 
 def _plain(output: Path) -> dict:
@@ -281,8 +283,9 @@ def _guarded(args, output: Path, watch, items: set | None = None) -> dict:
             tell(ve.ExportError("EXPORT_FAILED", ve.FAILED))
             raise
         finally:
-            signal.signal(signal.SIGTERM, previous[0])
-            signal.signal(signal.SIGINT, previous[1])
+            if not watch.finished:
+                signal.signal(signal.SIGTERM, previous[0])
+                signal.signal(signal.SIGINT, previous[1])
 
 
 def _only_files(output: Path) -> None:

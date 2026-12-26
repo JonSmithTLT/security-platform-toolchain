@@ -534,7 +534,9 @@ def _run_headless(
                 hard_deadline=began + timeout_seconds + GRACE_SECONDS if timeout_seconds else None,
                 late=verbose_export.ExportError("TIME_LIMIT", "Ghidra analysis timed out"))
         except verbose_export.ExportError as exc:
-            raise batch.BatchError("Ghidra analysis interrupted" if exc.code == "STOPPED" else exc.message) from None
+            if exc.code == "STOPPED":
+                raise verbose_export.ExportError("STOPPED", "Ghidra analysis interrupted") from None
+            raise batch.BatchError(exc.message) from None
         folders = (active_project_dir, raw_dir, root)
         if status != 0:
             raise batch.BatchError(verbose_export.why_failed(

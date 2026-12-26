@@ -149,6 +149,13 @@ def test_a_job_that_is_refused_gives_its_answer_on_standard_output(monkeypatch, 
         assert code == 1 and not told.out and answers.check(json.loads(told.err))["error"]["code"] == "SERVER_WRITE_FORBIDDEN"
 
 
+def test_ctrl_c_during_an_analysis_is_a_stop(monkeypatch, capsys):
+    monkeypatch.setattr(local_batch, "_run_headless", lambda **_: (_ for _ in ()).throw(
+        verbose_export.ExportError("STOPPED", "Ghidra analysis interrupted")))
+    code, told = run(monkeypatch, capsys, "analyze", "/x", "--output", "/y")
+    assert code == 1 and answers.check(json.loads(told.out))["error"]["code"] == "STOPPED"
+
+
 @pytest.mark.parametrize("fault", [ValueError, KeyboardInterrupt])
 def test_a_page_that_cannot_be_drawn_gives_no_second_answer(monkeypatch, capsys, fault):
     def page(_report):
