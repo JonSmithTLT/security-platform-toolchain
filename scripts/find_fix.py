@@ -128,9 +128,26 @@ class Repository:
     def contains(self, commit, older):
         return self.run("merge-base", "--is-ancestor", older, commit, missing=None) is not None
 
+    @functools.cache
+    def way(self, older, newer):
+        """The commits that hold `older`, up to `newer`, oldest first. Of a merge, only the merge, not what it brought.
+
+        If `older` was on a branch that was merged later, the way goes along that branch until the merge.
+        """
+        parents = {row.split()[0]: row.split()[1:] for row in self.lines("rev-list", "--ancestry-path", "--parents", f"{older}..{newer}")}
+        found, commit = [], newer
+        while commit in parents:
+            found.append(commit)
+            commit = next((one for one in parents[commit] if one == older or one in parents), older)
+        return found[::-1]
+
     def between(self, older, newer, paths=()):
-        """The commits that hold `older`, up to `newer`, oldest first. Of a merge, only the merge, not what it brought."""
-        return self.lines("rev-list", "--first-parent", "--ancestry-path", "--reverse", f"{older}..{newer}", *(["--", *paths] if paths else []))
+        """The same, or only those that change one of these files."""
+        way = self.way(older, newer)
+        if not paths:
+            return way
+        touching = {commit for how in ("--first-parent", "--full-history") for commit in self.lines("rev-list", how, f"{older}..{newer}", "--", *paths)}
+        return [commit for commit in way if commit in touching]
 
     def about(self, commit):
         author, date, subject = self.run("log", "-1", "--format=%an%x00%aI%x00%s", commit).split("\0")
@@ -348,6 +365,7 @@ class Lab:
             if not good:
                 self._git(source, "reset", "--quiet", "--hard")
                 return "CONFLICT"
+            return self._submodules(source, folders, clean)     # The change can be a new version of one.
         return None
 
     def _submodules(self, source, folders, clean):
@@ -441,7 +459,7 @@ class Lab:
             codes = ", ".join(sorted(one.partition(":")[2] for one in exits if one != UNKNOWN))
             problem = (f"the program ended with exit code {codes} for every input, so it is not known whether it read them. "
                        "Give an input that it reads without an error with --control")
-        elif self.baseline and found[CONTROL]["state"] in CRASHES and not self.control_crashes:
+        elif self.baseline and found[CONTROL]["state"] in ((OTHER, UNCLEAR) if self.control_crashes else CRASHES):
             problem = "the program crashes there with the control input too, so nothing is known about the others"
         return found, problem
 
@@ -591,12 +609,13 @@ class Quiet:
 class Hunt:
     """All questions about the bugs of one set of crashes."""
 
-    def __init__(self, repository, lab, bad, patterns=(), skipped=(), newest="HEAD", versions=(), only_versions=False, every=False, tell=None, say=lambda text: None):
+    def __init__(self, repository, lab, bad, patterns=(), skipped=(), newest="HEAD", versions=(), only_versions=False, every=False, tell=None, say=lambda text: None, hint=lambda text: None):
         self.repository, self.lab, self.only_versions = repository, lab, only_versions
         self.bad_name, self.bad = bad, repository.commit(bad)
         self.newest_name, self.newest = newest, repository.commit(newest)
         self.releases = self._later(repository.releases(patterns, skipped)) if patterns else []
         self.asked, self.every = list(dict.fromkeys(versions)), every
+        self.hint = hint
         self.tell, self.say, self.step = tell or (lambda *_: Quiet()), say, ""
         self.names, self.shown = {}, set()
         self.versions, self.bugs, self.unsteady, self.gaps = {}, [], [], []
@@ -637,6 +656,9 @@ class Hunt:
         folder = self.lab.output / first["folder"]
         self.lab.baseline = folder / f"replay-{self.lab.key}-1" / RESULT
         self.lab.control_crashes = any(turn[CONTROL]["state"] in CRASHES for turn in first["turns"])
+        if first["turns"][0][CONTROL]["reason"].startswith("nonzero_exit"):
+            self.hint("The program ends with an error for the control input. If a version ends like that for all inputs, nothing can be said about it. "
+                      "To avoid that, name an input that it reads without an error with --control.")
         groups = {}
         for name in self.lab.cases:
             runs = [turn[name] for turn in first["turns"]]
@@ -678,7 +700,8 @@ class Hunt:
     def find(self, bug):
         """Set the verdict of a bug, and the commit if there is one."""
         order = [self.newest, *(self.repository.commit(name) for name in reversed([*self.asked, *self.releases]) if self.repository.commit(name) in self.versions)]
-        order = [commit for commit in dict.fromkeys(order) if commit != self.bad]
+        # A version from before the bad one can be without the crash, but nothing was fixed there.
+        order = [commit for commit in dict.fromkeys(order) if not self.repository.contains(self.bad, commit)]
         states = {commit: state_of(self.versions[commit], bug["inputs"]) for commit in order}
         bug["newest"] = state_of(self.versions[self.newest], bug["inputs"])
         wanted, end = CRASHES, next((commit for commit in order if states[commit] == GONE), None)
@@ -702,12 +725,19 @@ class Hunt:
             if not before:
                 bug.update(verdict="not_found", reason=(
                     f"it is not known whether the bug was there where {self.bad_name} and {self.name(end)} split" if before is None else
-                    f"the bug came into the line of {self.bad_name} after it split from {self.name(end)}, which never had it"))
+                    f"it was not there yet where {self.bad_name} and {self.name(end)} split. The bug came into each line by itself, or only into the one of {self.bad_name}"))
                 return
         low, high = self._narrow(bug, start, end, wanted)
         if self.repository.parents(high)[:1] != [low]:
             bug.update(verdict="between", after=low, until=high, count=len(self.repository.between(low, high)))
             return
+        if wanted == CRASHES and self.there(bug, low, (SAME,)) is False:
+            # Before the end it crashed in another way. So the first mistake ended earlier, with another behind it.
+            bug["ended"], wanted, end = high, (SAME,), low
+            low, high = self._narrow(bug, start, end, wanted)
+            if self.repository.parents(high)[:1] != [low]:
+                bug.update(verdict="between", after=low, until=high, count=len(self.repository.between(low, high)))
+                return
         bug["commit"] = high
         self._check(bug, low, high, end, wanted)
 
@@ -767,21 +797,21 @@ class Hunt:
             checks.append({"check": name, "passed": good, "text": text})
             return good
 
-        steady = self.there(bug, before, wanted, decides=True) is True and self.there(bug, commit, wanted, decides=True, times=TIMES) is False
+        steady = self.there(bug, before, (SAME,), decides=True) is True and self.there(bug, commit, wanted, decides=True, times=TIMES) is False
         add("switch", steady, f"The version just before it crashes, and it does not, in {TIMES} runs" if steady else
-            "Built again from nothing, the two versions did not give the same answer")
+            "Built again from nothing, it is not sure that the version just before it has the same crash, and that this one never has it")
         moved = self._moved(bug, commit, self.bad, "cherry-pick", False, wanted)
         add("added", moved, {True: f"Added to {self.bad_name}, it stops the crash", False: f"Added to {self.bad_name}, it does not stop the crash alone",
                              None: f"It cannot be added to {self.bad_name}: the code around it differs, or that does not build"}[moved])
         if not moved and end != commit:
-            back = self._moved(bug, commit, end, "revert", True, wanted)
-            moved = add("removed", back, {True: f"Taken out of {self.name(end)}, the crash is back", False: f"Taken out of {self.name(end)}, the crash stays away",
+            back = self._moved(bug, commit, end, "revert", True, (SAME,))
+            moved = add("removed", back, {True: f"Taken out of {self.name(end)}, the crash is back", False: f"Taken out of {self.name(end)}, the same crash does not come back",
                                           None: f"It cannot be taken out of {self.name(end)}: later changes build on it, or that does not build"}[back])
         level, bug["changes"] = self._touched(bug, before, commit) if steady else (None, [])
         add("place", level in ("line", "function"), {
             "line": "It changes a line on the crash's call stack", "function": "It changes the function that crashes",
             "caller": "It changes a function that leads to the one that crashes, but not the line of the call. It can be the fix, or only turn these inputs away",
-            "file": "It changes a file on the crash's call stack, but none of the functions there",
+            "file": "It changes a file on the crash's call stack, but not in a function that is known to be there",
             None: "It changes nothing on the crash's call stack" if steady else "So it is not known whether it changes the place of the crash"}[level])
         passed = {check["check"]: check["passed"] for check in checks}
         if wanted == (SAME,):
@@ -798,16 +828,15 @@ class Hunt:
     def _touched(self, bug, before, commit):
         """How near the change is to the crash, and which lines it changes there."""
         result = self.versions[before]
-        name = next(one for one in bug["inputs"] if result["turns"][0][one]["state"] in CRASHES)
-        stack = frames_of(self.lab.output / result["folder"] / result["turns"][0][name]["log"])
+        log = next(turn[one]["log"] for turn in result["turns"] for one in bug["inputs"] if turn[one]["state"] == SAME)
+        stack = frames_of(self.lab.output / result["folder"] / log)
         tracked = self.repository.lines("ls-tree", "-r", "--name-only", before)
         files = files_in_repository(dict.fromkeys(place for _, place, _ in stack if place), tracked)
-        ranges, first = {}, None
-        for function, place, line in stack:
+        ranges = {}
+        for number, (function, place, line) in enumerate(stack):
             if place in files:
-                first = first or function
                 block = function_range(self.repository.source(before, files[place]), function, line) if line else None
-                ranges.setdefault(files[place], []).append((line, block, function == first))
+                ranges.setdefault(files[place], []).append((line, block, number == 0))
         order, found = ("line", "function", "caller", "file"), []
         for old, new, start, count, now, size, _, removed in self.repository.changes(commit):
             if old not in ranges:
@@ -837,7 +866,7 @@ class Hunt:
                 older = [tag for tag in tags if tag != holds[0] and tag in self.repository.tags("merged", parent)]
                 row["before"] = older[-1] if older else None
                 states = [None if name is None else state_of(self.look(self.repository.commit(name), name), bug["inputs"]) for name in (row["before"], holds[0])]
-                row["seen"] = states[1] == GONE and states[0] in (None, *CRASHES)
+                row["seen"] = states[1] in ((GONE,) if bug["verdict"] != "changed" else (GONE, OTHER)) and states[0] in (None, *CRASHES)
             bug["releases"].append(row)
 
     def affected(self, bug):
@@ -854,18 +883,20 @@ class Hunt:
         fixed, doubtful = (set().union(*(tags("contains", one) for one in group)) for group in (set(copies) - broken, broken))
         later = set().union(*(tags("contains", commit) for commit in crashed))
         after_gone = set().union(*(tags("contains", commit) for commit in gone))
-        found, unknown = [], []
+        found, unknown, unseen = [], [], []
         for tag in self.releases:
             state = seen.get(self.repository.commit(tag), UNKNOWN)
             if state in CRASHES:
                 found.append({"release": tag, "replayed": True})
-            elif state == UNKNOWN and tag not in fixed:
+            elif state == UNKNOWN and tag in fixed:
+                unseen.append(tag)
+            elif state == UNKNOWN:
                 # It holds a version with the crash, and nothing after which the crash was gone.
                 if tag in later and tag not in after_gone and tag not in doubtful and bug["verdict"] in ("fixed", "still_there"):
                     found.append({"release": tag, "replayed": False})
                 else:
                     unknown.append(tag)
-        return found, unknown
+        return found, unknown, unseen
 
     def alike(self, bug):
         """Lines that the fix took out near the crash and that are still elsewhere in the newest code. Only a hint."""
@@ -886,8 +917,15 @@ class Hunt:
     def disagree(self, bug):
         """Pairs where an older version is without the crash and a newer one, which contains it, has it again."""
         states = {commit: state_of(result, bug["inputs"]) for commit, result in self.versions.items()}
-        gone = [commit for commit, state in states.items() if state == GONE]
+        crashed = [commit for commit, state in states.items() if state in CRASHES]
+        # Without the crash before the bug existed is nothing that could come back.
+        gone = [commit for commit, state in states.items() if state == GONE and any(self.repository.contains(commit, one) for one in crashed)]
         return [(old, new) for new, state in states.items() if state in CRASHES for old in gone if self.repository.contains(new, old)]
+
+    def open(self, bug):
+        """Whether the newest version still has it, or that is not known, and the verdict alone does not say so."""
+        return bug["newest"] in (SAME, UNCLEAR, UNKNOWN) and bug["verdict"] not in ("still_there", "unknown") or (
+            bug["newest"] == OTHER and bug["verdict"] not in ("changed", "still_there", "unknown"))
 
     def run(self):
         self.begin()
@@ -898,7 +936,7 @@ class Hunt:
                 if self.releases:
                     self.spread(bug)
                 bug["alike"] = self.alike(bug)
-            bug["affected"], bug["not_known"] = self.affected(bug)
+            bug["affected"], bug["not_known"], bug["with_fix"] = self.affected(bug)
 
 
 # What came of it
@@ -926,9 +964,9 @@ def headline(bug):
 def sentences(hunt, bug):
     """What is known about a bug, as (role, text) for a person: the answer first."""
     name, verdict, rows = hunt.name, bug["verdict"], []
-    if (state := bug.get("newest")) and verdict not in ("still_there", "changed", "unknown") and state != GONE:
+    if hunt.open(bug):
         rows.append(("bad", f"It still crashes at {name(hunt.newest)}, the newest version that was asked for. What follows is about another line of versions."
-                     if state in CRASHES else f"Whether it still crashes at {name(hunt.newest)}, the newest version, is not known."))
+                     if bug["newest"] in CRASHES else f"Whether it still crashes at {name(hunt.newest)}, the newest version, is not known."))
 
     def commit(one):
         about = hunt.repository.about(one)
@@ -938,20 +976,22 @@ def sentences(hunt, bug):
         rows.append(("good", f"Fixed by {commit(bug['commit'])}."))
     elif verdict == "stopped":
         rows.append(("warn", f"The crash is gone from {commit(bug['commit'])} on, but it is not shown that this commit is the fix."))
+    elif verdict == "changed" and bug.get("ended"):
+        rows.append(("warn", f"This crash ends with {commit(bug['commit'])}. From there on the same inputs crash in another way, until {commit(bug['ended'])}, where they crash no more."))
     elif verdict == "changed":
         rows.append(("warn", "It still crashes, but in another way" + (f" from {commit(bug['commit'])} on." if bug["commit"] else f" at {name(bug['gone_at'])}.")))
     elif verdict == "gone":
         rows.append(("good", f"It no longer crashes at {name(bug['gone_at'])}. The commit was not searched for."))
     elif verdict == "between":
-        rows.append(("warn", f"The crash ends between {name(bug['after'])} and {name(bug['until'])}. Which of these {many(bug['count'], 'commit')} did it is not known, "
-                     "because the versions between them say nothing."))
+        rows.append(("warn", f"The crash ends between {name(bug['after'])} and {name(bug['until'])}. Which of these {many(bug['count'], 'commit')} did it is not known. "
+                     + ("The versions between them could not be built and run." if bug["count"] > 1 else "It is a merge, and what it brought together did it.")))
     elif verdict == "still_there":
         rows.append(("bad", f"Not fixed: it still crashes at {name(hunt.newest)} and at every other version that was tried."
                      if bug["newest"] != UNKNOWN else "Not fixed in any version that could be tried. The newest one could not."))
     elif verdict == "not_found":
         rows.append(("warn", f"It is gone at {name(bug['gone_at'])}, but no commit can be named: {bug['reason']}."))
     else:
-        rows.append(("warn", "Not known: no other version could be built and run."))
+        rows.append(("warn", "Not known: no newer version could be built and run." if len(hunt.versions) > 1 else "Not known: there was no other version to try."))
     for change in bug["changes"][:3]:
         before, after = change["before"], change["after"]
         if before["text"] and before["lines"]:
@@ -966,7 +1006,9 @@ def sentences(hunt, bug):
         if likely:
             rows.append(("dim", f"Probably affected, by the history: {ranges(likely, order)}. They were not run. To run them, add --every-release."))
         if bug["not_known"]:
-            rows.append(("warn", f"Not known for {ranges(bug['not_known'], order)}. They were not run, and the history does not tell. To run them, add --every-release."))
+            rows.append(("warn", f"Not known for {ranges(bug['not_known'], order)}. They were not run or could not be built, and the history does not tell. --every-release runs all."))
+        if bug["with_fix"]:
+            rows.append(("dim", f"Not run, but the fix is in their history: {ranges(bug['with_fix'], order)}. A later change can have brought the crash back there."))
     with_it = [row for row in bug["releases"] if row["first_release"]]
     if with_it:
         rows.append(("dim", f"First releases with {'the fix' if verdict == 'fixed' else 'this commit'}: " + ", ".join(
@@ -1030,11 +1072,11 @@ def reply(hunt):
     if back := [bug["id"] for bug in hunt.bugs if hunt.disagree(bug)]:
         gaps.append(answer.gap("CAME_BACK", "These crashes are gone at a version and there again at a newer one. There can be more than one fix.",
                                count=len(back), at=back))
-    if open_ones := [bug["id"] for bug in hunt.bugs if bug.get("newest") in (*CRASHES, UNKNOWN) and bug["verdict"] not in ("still_there", "changed", "unknown")]:
-        gaps.append(answer.gap("NEWEST_NOT_FIXED", "These bugs are gone at some version, but not at the newest one, or that is not known.",
+    if open_ones := [bug["id"] for bug in hunt.bugs if hunt.open(bug) or bug["verdict"] == "still_there" and bug["newest"] == UNKNOWN]:
+        gaps.append(answer.gap("NEWEST_NOT_FIXED", "What is said about these bugs does not hold for the newest version: they still crash there, or that is not known.",
                                count=len(open_ones), at=open_ones))
     if unclear := sorted({tag for bug in hunt.bugs for tag in bug["not_known"]}, key=hunt.releases.index):
-        gaps.append(answer.gap("RELEASES_NOT_KNOWN", "For a bug, nothing is known about these releases. They were not run, and the history does not tell.",
+        gaps.append(answer.gap("RELEASES_NOT_KNOWN", "For a bug, nothing is known about these releases. They were not run or could not be built, and the history does not tell.",
                                count=len(unclear), at=unclear))
     bugs = []
     for bug in hunt.bugs:
@@ -1042,9 +1084,10 @@ def reply(hunt):
             "id": bug["id"], "verdict": bug["verdict"], "kind": bug["kind"], "functions": bug["functions"],
             "inputs": [hunt.lab.cases[one] for one in bug["inputs"]],
             "commit": hunt.repository.about(bug["commit"]) if bug["commit"] else None, "merge": bug.get("merge"),
+            "ended": hunt.repository.about(bug["ended"]) if bug.get("ended") else None,
             "changes": [{key: change[key] for key in ("near", "before", "after")} for change in bug["changes"]],
             "range": {"after": bug["after"], "until": bug["until"], "commits": bug["count"]} if bug["verdict"] == "between" else None,
-            "reason": bug.get("reason"), "checks": bug["checks"], "newest": bug["newest"], "affected": bug["affected"], "not_known": bug["not_known"],
+            "reason": bug.get("reason"), "checks": bug["checks"], "newest": bug["newest"], "affected": bug["affected"], "not_known": bug["not_known"], "with_fix": bug["with_fix"],
             "releases": bug["releases"], "alike": bug.get("alike", [])})
     versions = [{"name": hunt.name(commit), "commit": commit, "problem": result["problem"],
                  "bugs": {bug["id"]: state_of(result, bug["inputs"]) for bug in hunt.bugs}} for commit, result in shown_versions(hunt)]
@@ -1178,7 +1221,7 @@ def main(argv=None):
         repository, cases = prepare(args)
         lab = Lab(args, repository, cases)
         hunt = Hunt(repository, lab, args.bad, args.releases, args.skip, args.newest, args.versions, args.only_versions, args.every_release, Line,
-                    lambda bug: ui.heading(f"Searching for the fix of {headline(bug)}"))
+                    lambda bug: ui.heading(f"Searching for the fix of {headline(bug)}"), lambda text: ui.note("warn", text))
         ui.heading(f"Replaying {many(len(cases), 'crash', 'crashes')} on other versions of {args.repo.name}")
         ui.note("dim", "Each line is one version. It is built, then the crashes run on it. You can stop with Ctrl+C and go on later with the same command.")
         hunt.run()

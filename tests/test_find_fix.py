@@ -47,7 +47,7 @@ raw.mkdir(parents=True)
 rows = []
 for number, case in enumerate(sorted(mounts["/workspace/cases"].iterdir()), 1):
     want = json.loads(case.read_text() or '{"line": null}')
-    frames, via = [], []
+    frames, via, second = [], [], []
     for path in sorted(package.rglob("*.c")):
         function = ""
         for at, line in enumerate(path.read_text().splitlines(), 1):
@@ -55,8 +55,11 @@ for number, case in enumerate(sorted(mounts["/workspace/cases"].iterdir()), 1):
                 function = line[4:].split("(")[0]
             if line.strip() == want["line"] or line.strip() == "crash_at_start();":
                 frames.append((function, f"/build/{path.relative_to(package)}:{at}:5"))
+            if line.strip() == want.get("then"):
+                second.append((function, f"/build/{path.relative_to(package)}:{at}:5"))
             if line.strip() == want.get("via"):
                 via.append((function, f"/build/{path.relative_to(package)}:{at}:5"))
+    frames = frames or second
     if want.get("flaky") and out.name.endswith("-2"):
         frames = []
     key = None
@@ -632,3 +635,97 @@ def test_ranges():
 def test_files_with_one_name_in_two_folders():
     found = MODULE["files_in_repository"](["/b/lib/a.c", "a.c", "../src/x/b.c"], ["lib/a.c", "src/a.c", "src/x/b.c"])
     assert found == {"/b/lib/a.c": "lib/a.c", "../src/x/b.c": "src/x/b.c"}
+
+
+def test_a_bad_version_deep_in_a_merged_branch(lab):
+    lab.git("tag", "-d", "v1")
+    lab.change("Clean", HEADER, "return 1 + n;")
+    lab.git("checkout", "-q", "-b", "topic")
+    lab.change("Bring the bug", "return 1 + n;", HEADER, "v1")
+    lab.commit("More on the branch", t_c="int t;\n")
+    fix = lab.change("Fix it on the branch", HEADER, "return 0;")
+    lab.commit("Still more", t_c="int t2;\n")
+    lab.git("checkout", "-q", "main")
+    lab.commit("Main", main_c="int m;\n")
+    lab.git("merge", "-q", "--no-ff", "-m", "Merge topic", "topic")
+    lab.commit("Last", "v2", main_c="int m2;\n")
+    lab.case("header", HEADER)
+    bug = lab.run()["data"]["bugs"][0]
+    assert (bug["verdict"], bug["commit"]["commit"]) == ("fixed", fix)
+
+
+def test_a_second_bug_behind_the_first_does_not_get_its_fix(lab):
+    second = "int deeper(int n)\n{\n    return deep[n];\n}\n"
+    lab.git("tag", "-d", "v1")
+    lab.commit("Both", "v1", z_c=second)
+    # The stand-in stops at the first line of the two that is there.
+    lab.case("header", HEADER, then="return deep[n];")
+    first = lab.change("Fix the first", HEADER, "return 0;")
+    lab.commit("Beside it", x_c="int x;\n")
+    last = lab.change("Fix the second", "return deep[n];", "return 1;", "v2", path="z.c")
+    bug = lab.run()["data"]["bugs"][0]
+    assert (bug["verdict"], bug["commit"]["commit"], bug["ended"]["commit"], bug["newest"]) == ("changed", first, last, "gone")
+    assert "Fixed by" not in lab.screen and "Fix the first" in lab.screen
+
+
+def test_the_innermost_function_has_to_be_in_the_repository(lab):
+    lab.git("tag", "-d", "v1")
+    lab.commit("Generated", "v1", parser_c=None, all_c="int first(int n)\n{\n    if (n < 5) return 0;\n    return generated(n);\n}\n")
+    build = lab.folder / "build.sh"
+    build.write_text(build.read_text().replace("echo '{}'", 'grep -q "n < 6" all.c || printf "int generated(int n)\\n{\\n    return made[n];\\n}\\n" > "$SPT_PACKAGE/y.tab.c"\necho \'{}\''))
+    lab.case("made", "return made[n];", via="return generated(n);")
+    lab.change("Turn it away", "n < 5", "n < 6", "v2", path="all.c")
+    bug = lab.run(code=3)["data"]["bugs"][0]
+    assert (bug["verdict"], bug["changes"][0]["near"]) == ("stopped", "caller")
+
+
+def test_a_version_from_before_the_bug_fixed_nothing(lab):
+    lab.git("tag", "-d", "v1")
+    lab.commit("Old", "v0", parser_c=SOURCE.replace(HEADER, "return 1 + n;"))
+    lab.change("Bring the bug", "return 1 + n;", HEADER, "v1")
+    lab.commit("Go on", "v2", x_c="int x;\n")
+    lab.case("header", HEADER)
+    found = lab.run("--version", "v0")
+    assert found["data"]["bugs"][0]["verdict"] == "still_there" and "came back" not in lab.screen and "no longer" not in lab.screen
+
+
+def test_another_crash_on_an_old_line_does_not_hide_the_newest(lab):
+    lab.git("tag", "-d", "v1")
+    lab.commit("Both", "v1", z_c="int deeper(int n)\n{\n    return deep[n];\n}\n")
+    lab.case("header", HEADER, then="return deep[n];")
+    lab.git("checkout", "-q", "-b", "old")
+    lab.change("Fix the first on the old line", HEADER, "return 0;", "v1.1")
+    lab.git("checkout", "-q", "main")
+    lab.commit("Go on", "v2", x_c="int x;\n")
+    found = lab.run(code=3)
+    assert found["data"]["bugs"][0]["verdict"] == "changed" and "NEWEST_NOT_FIXED" in {gap["code"] for gap in found["gaps"]}
+    assert "It still crashes at" in lab.screen
+
+
+def test_every_release_is_in_a_list_or_was_run(lab):
+    lab.case("header", HEADER)
+    lab.change("Fix", HEADER, "return 2 + n;", "v2")
+    lab.commit("Go on", "v2.1", g_c="int g;\n")
+    lab.change("Take it back", "return 2 + n;", HEADER, "v3")
+    lab.change("Fix again", HEADER, "return 3 + n;", "v4")
+    found = lab.run()["data"]
+    bug, ran = found["bugs"][0], {row["name"] for row in found["versions"]}
+    assert {"v2", "v2.1", "v3", "v4"} <= ran | {row["release"] for row in bug["affected"]} | {*bug["not_known"], *bug["with_fix"]}
+    assert "v2.1 to v3. A later change can have brought the crash back there" in " ".join(lab.screen.split())
+
+
+def test_a_fix_in_a_submodule_can_be_added(lab):
+    library = lab.folder / "library"
+    library.mkdir()
+    lab.git("init", "-q", "-b", "main", repo=library)
+    lab.commit("Library", repo=library, lib_c=SOURCE)
+    lab.git("submodule", "--quiet", "add", str(library), "lib")
+    lab.git("tag", "-d", "v1")
+    lab.commit("Use the library", "v1", parser_c=None)
+    lab.commit("Fix the library", repo=library, lib_c=SOURCE.replace(HEADER, "return 0;"))
+    lab.git("fetch", "-q", repo=lab.repo / "lib")
+    lab.git("checkout", "-q", "origin/main", repo=lab.repo / "lib")
+    lab.commit("Update the library", "v2")
+    lab.case("header", HEADER)
+    bug = lab.run(code=3)["data"]["bugs"][0]
+    assert bug["verdict"] == "stopped" and checks(bug)["added"] is True

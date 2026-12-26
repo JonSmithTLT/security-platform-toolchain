@@ -66,7 +66,9 @@
           "releases",
           "alike",
           "newest",
-          "not_known"
+          "not_known",
+          "with_fix",
+          "ended"
         ],
         "properties": {
           "id": {
@@ -402,6 +404,46 @@
               "type": "string"
             },
             "description": "Releases that nobody ran and about which the history says nothing"
+          },
+          "with_fix": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Releases that nobody ran and that have the fix or a copy of it"
+          },
+          "ended": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "commit",
+                  "author",
+                  "date",
+                  "title"
+                ],
+                "properties": {
+                  "commit": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{40,64}$"
+                  },
+                  "author": {
+                    "type": "string"
+                  },
+                  "date": {
+                    "type": "string"
+                  },
+                  "title": {
+                    "type": "string"
+                  }
+                }
+              }
+            ],
+            "description": "With `changed`: from this commit on the inputs do not crash in any way"
           }
         }
       }

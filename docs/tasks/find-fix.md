@@ -107,7 +107,7 @@ Your repository is not changed: the builds use a copy in the output folder. Subm
 |---|---|---|
 | Fixed by | `fixed` | This commit stops the crash, and changes the place where it happens |
 | The crash is gone from ... on | `stopped` | From this commit on it is gone, but a check failed. It can hide the crash without a fix. Read the commit |
-| It still crashes, but in another way | `changed` | The input now fails at another place. The first mistake can be fixed, with a second behind it |
+| It still crashes, but in another way | `changed` | From this commit on the input fails at another place. The first mistake can be fixed, with a second behind it. If the second ends too, the report names both commits |
 | The crash ends between | `between` | The versions between these two don't build, or the input runs there until the time limit |
 | Not fixed | `still_there` | It crashes at every version that was tried |
 | No longer crashes | `gone` | With `--only-versions` |
@@ -121,7 +121,7 @@ exit code is 3.
 
 1. **Switch.** The version just before the commit crashes, and the commit itself does not, in three runs.
 2. **Moved.** Added to the old version alone, the commit stops the crash. If it does not fit there: taken out of the newest
-   version, it brings the crash back.
+   version, it brings the same crash back.
 3. **Place.** It changes a line on the crash's call stack, or the function that crashes. A change elsewhere in a function
    that leads there can be the fix too, but it can also only turn your inputs away. The report then says so instead of "fixed".
 
@@ -131,7 +131,8 @@ exit code is 3.
 |---|---|
 | Seen to crash | The crash was replayed there |
 | Probably affected | Nobody ran it. It holds a version that crashes, and no fix that was seen to work |
-| Not known | Nobody ran it, and the history does not tell |
+| Not run, but the fix is in their history | Nobody ran it. A later change can have brought the crash back |
+| Not known | Nobody ran it, or it could not be built, and the history does not tell |
 
 `--every-release` runs them all. Copies of a fix on other branches are found by their author, date and title. A fix that somebody
 wrote again by hand is not found that way, only by running its release.
@@ -145,6 +146,7 @@ right where it is, and the same mistake can look different elsewhere.
 
 - An input that runs until the time limit at a version says nothing about it: "not known", never "gone".
 - It needs the whole history. A shallow clone is refused.
-- It follows the main line of merges, and goes into a merge that brought the fix.
+- It follows the main line of merges, and goes into a merge that brought the fix. If the bad version is on a branch
+  that was merged later, it follows that branch up to the merge.
 - Crashes of `qa-native` only, not findings of [`qa-protocol`](../images/qa-protocol.md).
 - If a crash goes away and comes back, it names one of the fixes and says that there can be more.
