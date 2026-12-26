@@ -131,7 +131,7 @@ A program can read `job-report.json` from stdout, as one line. If stdout is no t
 
 The summary of a campaign does not repeat what an engine can never tell:
 
-- AFL++ keeps nothing that the target prints. So its campaigns cannot say how many different bugs the crashes are, or which errors the target reported and survived. Replay the crashes to see that.
+- AFL++ keeps nothing that the target prints. So its campaigns cannot say how many different bugs the crashes are, or which errors the target reported and survived. The summary knows the cause only of the crashes that AFL++ saved as hangs. If there are other crashes too, it says "maybe more" after the number of bugs, and how many are not listed. Replay the crashes to see all.
 
 ### The dashboard
 
