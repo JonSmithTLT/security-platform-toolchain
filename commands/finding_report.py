@@ -70,6 +70,8 @@ def build_record(
     source: str | None = None,
     source_root: str | None = None,
     source_context: int = 3,
+    reachability: dict[str, Any] | None = None,
+    versions: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """A finding record from a crash_report finding. Blocks that other threads own start as unknown/empty.
 
@@ -118,9 +120,9 @@ def build_record(
         },
         "scores": {},  # filled by score()
         "so_what": {},  # filled by score()
-        "reachability": {"verdict": "unknown", "consumer_stack": [], "library_function": None,
+        "reachability": reachability or {"verdict": "unknown", "consumer_stack": [], "library_function": None,
                          "paths": [], "reader_coverage": None, "tried": [], "not_known": []},
-        "versions": {"verdict": "unknown", "newest": "unknown", "commit": None,
+        "versions": versions or {"verdict": "unknown", "newest": "unknown", "commit": None,
                      "affected": [], "releases": [], "not_known": [], "source": None},
         "known_as": {"cve": [], "note": None},
         "proof": {
@@ -132,6 +134,68 @@ def build_record(
         "not_known": [],
     }
     return score(record)
+
+
+def reachability_from_answer(answer: dict[str, Any], crash_key_value: str | None) -> dict[str, Any] | None:
+    """Pull this bug's per-bug reachability block out of a spt.reachability/1 answer. The answer covers a
+    whole run, one entry per replayed input; match the inputs for this bug by crash-key value and keep the
+    strongest verdict (reached > no_path_found > not_in_build), preferring a proven path. The check's own
+    caveats (the answer's gaps, e.g. run-time loading not covered) ride along as not_known. Returns None
+    when nothing in the answer matches, so the caller keeps the record's "unknown"."""
+    data = (answer or {}).get("data") or {}
+    findings = data.get("findings") or []
+    def key_of(f: dict[str, Any]) -> str | None:
+        return (f.get("crash_key") or {}).get("value")
+    matches = [f for f in findings if crash_key_value and key_of(f) == crash_key_value]
+    if not matches and not crash_key_value:
+        # Only guess the lone entry when there was nothing to match on. If a crash key was given and did not
+        # match, the bug is simply not in this run: keep "unknown", never attach another bug's reachability.
+        values = {key_of(f) for f in findings if key_of(f)}
+        if len(values) <= 1 and findings:
+            matches = findings
+    if not matches:
+        return None
+    rank = {"reached": 2, "no_path_found": 1, "not_in_build": 0}
+    def strength(f: dict[str, Any]) -> tuple[int, bool]:
+        r = f.get("reachability") or {}
+        return rank.get(r.get("verdict"), -1), any(p.get("proven") for p in r.get("paths", []))
+    best = dict(max(matches, key=strength).get("reachability") or {})
+    best.setdefault("verdict", "unknown")
+    for empty in ("consumer_stack", "paths", "tried"):
+        best.setdefault(empty, [])
+    for none in ("library_function", "reader_coverage"):
+        best.setdefault(none, None)
+    best["not_known"] = list(answer.get("gaps") or [])
+    return best
+
+
+def versions_from_answer(answer: dict[str, Any], *, bug_id: str | None = None,
+                         function: str | None = None) -> dict[str, Any] | None:
+    """Pull this bug's version block out of a spt.find-fix/1 answer and map it to the record's versions
+    block. A find-fix run gives each bug its own id (`bug-N`), which does not match a crash report's id, so
+    match on the crashing function (find-fix lists it in the bug's `functions`); the id is tried too, in
+    case a caller shares one. Only guess the lone bug when there was no identifier to match on; if an
+    identifier was given and did not match, keep "unknown" rather than attach another bug's fix, which would
+    read as a false "already fixed". Returns None when nothing matches."""
+    data = (answer or {}).get("data") or {}
+    bugs = data.get("bugs") or []
+    def hit(b: dict[str, Any]) -> bool:
+        return (bug_id is not None and b.get("id") == bug_id) or \
+               (function is not None and function in (b.get("functions") or []))
+    bug = next((b for b in bugs if hit(b)), None)
+    if bug is None and bug_id is None and function is None and len(bugs) == 1:
+        bug = bugs[0]
+    if bug is None:
+        return None
+    return {
+        "verdict": bug.get("verdict", "unknown"),
+        "newest": bug.get("newest", "unknown"),
+        "commit": bug.get("commit"),
+        "affected": bug.get("affected", []),
+        "releases": bug.get("releases", []),
+        "not_known": bug.get("not_known", []),
+        "source": None,   # find-fix's answer has no repository field; the record keeps this slot for later
+    }
 
 
 def _kind(finding: dict[str, Any], cwe: list[str]) -> str:
@@ -370,6 +434,15 @@ def _haste(record: dict[str, Any]) -> dict[str, Any]:
         return {"haste": "none", "line": f"{title}: the code is not in this build. Does not apply.", "basis": "computed"}
     if reach["verdict"] == "no_path_found":
         return {"haste": "none", "line": f"{title}: no path found from untrusted input. Not proven safe \u2014 worth a look, no rush.", "basis": "guess"}
+    # Reachability not checked: how easy it is to abuse is unknown. A verdict must never reassure on
+    # missing information, so a bug that can corrupt or crash badly (how bad >= 2) errs toward "soon",
+    # and the line says plainly that how easy it is has not been worked out rather than showing a score.
+    if reach.get("verdict") in ("unknown", None):
+        bad = record["scores"]["bad"]["score"]
+        haste = "soon" if bad >= 2 else "normal"
+        line = (f"{_consequence(record)} How bad {bad}/3, how easy not yet known "
+                f"(reachability unchecked) \u2014 {haste.capitalize()}. {HASTE_WORDS[haste]}")
+        return {"haste": haste, "line": line, "basis": "guess"}
     bad, easy = record["scores"]["bad"]["score"], record["scores"]["easy"]["score"]
     if bad >= 3 and easy >= 2:
         haste = "emergency"
@@ -453,12 +526,15 @@ def _gaps(record: dict[str, Any]) -> list[dict[str, Any]]:
         gaps.append({"code": "VERSION_NOT_KNOWN", "message": f"version not checked: {rel} (a missing release is not 'not affected')"})
     if not record["known_as"]["cve"]:
         gaps.append({"code": "NO_CVE_MATCH", "message": "no CVE matched; first-party code has none, so the store is the registry"})
+    easy_unknown = reach.get("verdict") in ("unknown", None)
     for name in ("bad", "easy"):
         scale = record["scores"][name]
         if scale["basis"] == "guess":
             label = {"bad": "how bad", "easy": "how easy"}[name]
+            # When reachability is unchecked, "how easy" is not known, not a confident score.
+            shown = "not yet known" if (name == "easy" and easy_unknown) else f"{scale['score']}/3"
             gaps.append({"code": f"{name.upper()}_IS_A_GUESS",
-                         "message": f"{label} {scale['score']}/3 is a guess: {scale['why']}"})
+                         "message": f"{label} {shown} is a guess: {scale['why']}"})
     return gaps
 
 
@@ -484,7 +560,9 @@ def render(record: dict[str, Any]) -> str:
     out.append("")
     out.append("## How bad and how easy")
     out.append(f"- How bad: {scores['bad']['score']}/3 \u2014 {scores['bad']['why']}" + _mark(scores["bad"]))
-    out.append(f"- How easy: {scores['easy']['score']}/3 \u2014 {scores['easy']['why']}" + _mark(scores["easy"]))
+    # When reachability has not been checked, show "not yet known" rather than a confident score.
+    easy_shown = "not yet known" if reach.get("verdict") in ("unknown", None) else f"{scores['easy']['score']}/3"
+    out.append(f"- How easy: {easy_shown} \u2014 {scores['easy']['why']}" + _mark(scores["easy"]))
     out.append("")
     out.append("## What")
     out.extend(_what_lines(what))
@@ -749,6 +827,12 @@ def main(argv: list[str] | None = None) -> int:
     build.add_argument("--source-root", default=None, dest="source_root",
                        help="a source tree to read a few lines around the fix site from")
     build.add_argument("--source-context", type=int, default=3, dest="source_context")
+    build.add_argument("--reachability", default=None,
+                       help="a spt.reachability/1 answer (from `spt reachability`); fills the reachability block "
+                            "and the how-easy score for this bug")
+    build.add_argument("--find-fix", default=None, dest="find_fix",
+                       help="a spt.find-fix/1 answer (from `spt find-fix`); fills the versions block and can "
+                            "lower the haste when the bug is already fixed")
     for name in ("render", "answer"):
         sub.add_parser(name).add_argument("record")
     args = parser.parse_args(argv)
@@ -758,12 +842,26 @@ def main(argv: list[str] | None = None) -> int:
             frames = None
             if args.frames:
                 frames = [line.rstrip("\n") for line in _lines(args.frames) if line.strip()]
+            reach_answer = _load(args.reachability) if args.reachability else None
+            fix_answer = _load(args.find_fix) if args.find_fix else None
         except ValueError as exc:
             print(_error("NOT_A_FINDING", str(exc)))
             return 2
         record = build_record(finding, where=args.where, found_by=args.found_by,
                               committed_bytes=args.committed, measured_on=args.measured_on, stack_frames=frames,
                               source_root=args.source_root, source_context=args.source_context)
+        # Fill the reachability and versions blocks from the answers, matching this bug by its own crash key
+        # and crashing function (both already resolved on the record), then score again with them in place.
+        if reach_answer is not None:
+            block = reachability_from_answer(reach_answer, (record["what"].get("crash_key") or {}).get("value"))
+            if block is not None:
+                record["reachability"] = block
+        if fix_answer is not None:
+            block = versions_from_answer(fix_answer, bug_id=record["key"], function=record["what"].get("function"))
+            if block is not None:
+                record["versions"] = block
+        if reach_answer is not None or fix_answer is not None:
+            record = score(record)
         print(json.dumps(record, indent=2))
     elif args.cmd in ("render", "answer"):
         try:

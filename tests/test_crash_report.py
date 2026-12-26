@@ -238,6 +238,19 @@ def test_access_and_null_deref_are_read_from_the_report():
     assert ev["null_deref"] is True and ev["access"] is None
 
 
+def test_a_null_struct_member_read_is_read_from_the_hint_lines():
+    # The common null dereference: a member of a null struct, so the address is 0x4/0x8..., not all-zero.
+    # ASan names the READ and the zero page on their own lines, below the heading; the heading alone would
+    # miss both. (Invented symbols only.)
+    seg = (b"==1==ERROR: AddressSanitizer: SEGV on unknown address 0x000000000004 (pc 0x1 bp 0x2 sp 0x3 T0)\n"
+           b"==1==The signal is caused by a READ memory access.\n"
+           b"==1==Hint: address points to the zero page.\n"
+           b"    #0 0x1 in widget_step /src/app/widget.c:20\n")
+    ev = crash_report.parse_log(seg)["events"][0]
+    assert ev["access"] == "read"      # the direction is taken from the separate signal line
+    assert ev["null_deref"] is True    # the zero-page hint line, not the heading address
+
+
 def test_names_of_functions_hold_no_path_and_no_address():
     names = {name for report in REPORTS.values() for stack in report["crash_key"]["stacks"] for name in stack
              if report["crash_key"]["basis"] == "functions"}
