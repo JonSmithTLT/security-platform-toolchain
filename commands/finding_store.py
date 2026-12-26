@@ -1,0 +1,276 @@
+"""The finding store: one versioned record per bug, kept with its history, served in the one answer form.
+
+One row per bug, not per crash. A record is an spt.finding/1 (commands/finding_report.py). The crash key
+is only a hint for offering a new crash to the right record; merge and split are person-driven, never an
+automatic dedup. Every write is a run with who did it and why, and the old record is kept whole, so no
+verdict is ever lost. The store is private by default; a person opens a finding.
+
+    python3 finding_store.py init  STORE.db
+    python3 finding_store.py put   STORE.db RECORD.json --who NAME [--why TEXT] [--label TEXT] [--crash-key V:VALUE ...]
+    python3 finding_store.py get   STORE.db KEY
+    python3 finding_store.py list  STORE.db [--haste emergency|soon|normal|none]
+    python3 finding_store.py history STORE.db KEY
+    python3 finding_store.py match STORE.db --crash-key V:VALUE
+    python3 finding_store.py merge STORE.db SOURCE_KEY --into KEY --who NAME [--why TEXT]
+
+Each reading command prints an spt.answer/1 (data_schema spt.finding/1 for one record, spt.finding-list/1
+for a list, spt.finding-history/1 for the log, spt.finding-match/1 for a crash-key match). This is what a
+server returns at /v1/finding.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sqlite3
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import answer  # noqa: E402
+
+FINDING = "spt.finding/1"
+LIST = "spt.finding-list/1"
+HISTORY = "spt.finding-history/1"
+MATCH = "spt.finding-match/1"
+STORE_VERSION = 1
+SCHEMA_SQL = Path(__file__).with_name("finding_store.sql")
+# Most urgent first, for listing and sorting.
+HASTE_ORDER = {"emergency": 0, "soon": 1, "normal": 2, "none": 3}
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+# --------------------------------------------------------------------------- open
+
+def connect(path: str, *, create: bool = False) -> sqlite3.Connection:
+    exists = Path(path).exists()
+    if not exists and not create:
+        raise FileNotFoundError(path)
+    conn = sqlite3.connect(path)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys = ON")
+    if create and not exists:
+        conn.executescript(SCHEMA_SQL.read_text(encoding="utf-8"))
+        conn.execute("INSERT INTO store (version, created) VALUES (?, ?)", (STORE_VERSION, _now()))
+        conn.commit()
+    return conn
+
+
+# --------------------------------------------------------------------------- write
+
+def put(conn: sqlite3.Connection, record: dict[str, Any], *, who: str,
+        why: str | None = None, label: str | None = None,
+        crash_keys: list[tuple[str, str]] | None = None) -> tuple[str, list[dict[str, Any]]]:
+    """Insert or update a finding. Keeps the old record in `change`, with the verdict before and after.
+
+    Returns the key and a list of crash keys that already point at a different finding: those are left as
+    they are, because moving a crash key is a person's call (a merge), not something a put does silently."""
+    key = record["key"]
+    now = _now()
+    row = conn.execute("SELECT record, haste, created FROM finding WHERE key = ?", (key,)).fetchone()
+    old_record = row["record"] if row else None
+    old_haste = row["haste"] if row else None
+    new_haste = record["so_what"]["haste"]
+    created = row["created"] if row else now
+
+    run = conn.execute("INSERT INTO finding_run (at, who, why, label) VALUES (?, ?, ?, ?)",
+                       (now, who, why, label)).lastrowid
+    conn.execute(
+        "INSERT INTO finding (key, title, haste, bad, easy, where_, kind, private, created, updated, record) "
+        "VALUES (?,?,?,?,?,?,?,COALESCE((SELECT private FROM finding WHERE key=?),1),?,?,?) "
+        "ON CONFLICT(key) DO UPDATE SET title=excluded.title, haste=excluded.haste, bad=excluded.bad, "
+        "easy=excluded.easy, where_=excluded.where_, kind=excluded.kind, updated=excluded.updated, record=excluded.record",
+        (key, record["what"]["title"], new_haste, record["scores"]["bad"]["score"], record["scores"]["easy"]["score"],
+         record["triage"]["what"]["where"], record["what"]["kind"], key, created, now,
+         json.dumps(record, separators=(",", ":"))))
+    conn.execute(
+        "INSERT INTO change (run, key, what, old_haste, new_haste, old) VALUES (?,?,?,?,?,?)",
+        (run, key, "added" if old_record is None else "changed", old_haste, new_haste, old_record))
+    # Always link the record's own crash key (from finding_report), so `match` finds it even when the
+    # caller passed no --crash-key. Explicit --crash-key values add to it; duplicates are dropped.
+    keys = list(crash_keys or [])
+    own = (record.get("what") or {}).get("crash_key") or {}
+    if own.get("version") and own.get("value") and (own["version"], own["value"]) not in keys:
+        keys.append((own["version"], own["value"]))
+    conflicts: list[dict[str, Any]] = []
+    for version, value in keys:
+        held = conn.execute("SELECT finding FROM crash_key WHERE version = ? AND value = ?",
+                            (version, value)).fetchone()
+        if held is None:
+            conn.execute("INSERT INTO crash_key (version, value, finding) VALUES (?,?,?)", (version, value, key))
+        elif held["finding"] != key:
+            conflicts.append({"version": version, "value": value, "held_by": held["finding"]})
+    conn.commit()
+    return key, conflicts
+
+
+def merge(conn: sqlite3.Connection, source_key: str, into_key: str, *, who: str, why: str | None = None) -> None:
+    """Point the source's crash keys at `into`, keep the source's last record in history, remove the source row.
+    A person's call, never automatic."""
+    if source_key == into_key:
+        raise ValueError(source_key)
+    row = conn.execute("SELECT record FROM finding WHERE key = ?", (source_key,)).fetchone()
+    if row is None:
+        raise KeyError(source_key)
+    if conn.execute("SELECT 1 FROM finding WHERE key = ?", (into_key,)).fetchone() is None:
+        raise KeyError(into_key)
+    now = _now()
+    run = conn.execute("INSERT INTO finding_run (at, who, why, label) VALUES (?,?,?,?)",
+                       (now, who, why, f"merge {source_key} into {into_key}")).lastrowid
+    conn.execute("UPDATE crash_key SET finding = ? WHERE finding = ?", (into_key, source_key))
+    conn.execute("INSERT INTO change (run, key, what, old_haste, new_haste, old) VALUES (?,?,?,?,?,?)",
+                 (run, source_key, "merged", None, None, row["record"]))
+    # Record the merge on the surviving finding too, and bump its updated time, so its own history shows it.
+    conn.execute("INSERT INTO change (run, key, what, old_haste, new_haste, old) VALUES (?,?,?,?,?,?)",
+                 (run, into_key, "changed", None, None, None))
+    conn.execute("UPDATE finding SET updated = ? WHERE key = ?", (now, into_key))
+    conn.execute("DELETE FROM finding WHERE key = ?", (source_key,))
+    conn.commit()
+
+
+# --------------------------------------------------------------------------- read
+
+def get(conn: sqlite3.Connection, key: str) -> dict[str, Any]:
+    row = conn.execute("SELECT record FROM finding WHERE key = ?", (key,)).fetchone()
+    if row is None:
+        return answer.found(FINDING, None, anything=False)
+    record = json.loads(row["record"])
+    gaps = record.get("not_known", [])
+    return answer.found(FINDING, record, gaps=gaps)
+
+
+def list_findings(conn: sqlite3.Connection, *, haste: str | None = None) -> dict[str, Any]:
+    sql = "SELECT key, title, haste, bad, easy, where_, kind, updated FROM finding"
+    args: list[Any] = []
+    if haste:
+        sql += " WHERE haste = ?"
+        args.append(haste)
+    rows = conn.execute(sql, args).fetchall()
+    # Most urgent first; within one haste band, most recently updated first.
+    rows = sorted(rows, key=lambda r: r["updated"], reverse=True)
+    rows = sorted(rows, key=lambda r: HASTE_ORDER.get(r["haste"], 9))
+    findings = [{"key": r["key"], "title": r["title"], "haste": r["haste"],
+                 "bad": r["bad"], "easy": r["easy"], "where": r["where_"], "kind": r["kind"],
+                 "updated": r["updated"]} for r in rows]
+    return answer.found(LIST, {"findings": findings, "count": len(findings)}, anything=bool(findings))
+
+
+def history(conn: sqlite3.Connection, key: str) -> dict[str, Any]:
+    rows = conn.execute(
+        "SELECT c.what, c.old_haste, c.new_haste, r.at, r.who, r.why, r.label "
+        "FROM change c JOIN finding_run r ON r.id = c.run WHERE c.key = ? ORDER BY r.id",
+        (key,)).fetchall()
+    if not rows:
+        return answer.found(HISTORY, None, anything=False)
+    changes = [{"what": r["what"], "from": r["old_haste"], "to": r["new_haste"],
+                "at": r["at"], "who": r["who"], "why": r["why"], "label": r["label"]} for r in rows]
+    return answer.found(HISTORY, {"key": key, "changes": changes, "count": len(changes)})
+
+
+def match(conn: sqlite3.Connection, version: str, value: str) -> dict[str, Any]:
+    """Which finding a crash key points at. A hint, so it always carries a gap saying so."""
+    row = conn.execute("SELECT finding FROM crash_key WHERE version = ? AND value = ?", (version, value)).fetchone()
+    hint = answer.gap("CRASH_KEY_IS_A_HINT",
+                      "A crash key is a hint, not proof that two crashes are one bug. A person merges or splits.")
+    if row is None:
+        return answer.found(MATCH, {"crash_key": {"version": version, "value": value}, "finding": None},
+                            gaps=[hint], anything=False)
+    return answer.found(MATCH, {"crash_key": {"version": version, "value": value}, "finding": row["finding"]},
+                        gaps=[hint])
+
+
+# --------------------------------------------------------------------------- cli
+
+def _crash_key(text: str) -> tuple[str, str]:
+    version, sep, value = text.partition(":")
+    if not sep:
+        raise argparse.ArgumentTypeError("a crash key is VERSION:VALUE")
+    return version, value
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="finding_store.py", description=__doc__)
+    sub = parser.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("init").add_argument("db")
+    p_put = sub.add_parser("put")
+    p_put.add_argument("db")
+    p_put.add_argument("record")
+    p_put.add_argument("--who", required=True)
+    p_put.add_argument("--why")
+    p_put.add_argument("--label")
+    p_put.add_argument("--crash-key", action="append", type=_crash_key, default=[], dest="crash_keys")
+    for name in ("get", "history"):
+        sp = sub.add_parser(name)
+        sp.add_argument("db")
+        sp.add_argument("key")
+    p_list = sub.add_parser("list")
+    p_list.add_argument("db")
+    p_list.add_argument("--haste", choices=list(HASTE_ORDER))
+    p_match = sub.add_parser("match")
+    p_match.add_argument("db")
+    p_match.add_argument("--crash-key", required=True, type=_crash_key, dest="crash_key")
+    p_merge = sub.add_parser("merge")
+    p_merge.add_argument("db")
+    p_merge.add_argument("source")
+    p_merge.add_argument("--into", required=True)
+    p_merge.add_argument("--who", required=True)
+    p_merge.add_argument("--why")
+    args = parser.parse_args(argv)
+
+    if args.cmd == "init":
+        connect(args.db, create=True).close()
+        print(json.dumps(answer.found(None, {"store": args.db, "version": STORE_VERSION})))
+        return 0
+
+    try:
+        conn = connect(args.db)                 # a reading or writing command needs a store that exists
+    except FileNotFoundError:
+        print(json.dumps(answer.failed(None, "NO_STORE",
+              f"no store at {args.db}; run 'finding_store.py init {args.db}' first", retry=answer.NO)))
+        return 1
+    try:
+        if args.cmd == "put":
+            with open(args.record, encoding="utf-8") as handle:
+                record = json.load(handle)
+            key, conflicts = put(conn, record, who=args.who, why=args.why, label=args.label,
+                                 crash_keys=args.crash_keys)
+            reply = get(conn, key)
+            for c in conflicts:
+                reply["gaps"].append(answer.gap("CRASH_KEY_HELD",
+                    f"crash key {c['version']}:{c['value']} already points at {c['held_by']}; "
+                    "left as it is. Moving it is a person's call (a merge)."))
+            if conflicts and reply["status"] == "ok":
+                reply["status"] = answer.PARTIAL
+            print(json.dumps(reply))
+        elif args.cmd == "get":
+            print(json.dumps(get(conn, args.key)))
+        elif args.cmd == "list":
+            print(json.dumps(list_findings(conn, haste=args.haste)))
+        elif args.cmd == "history":
+            print(json.dumps(history(conn, args.key)))
+        elif args.cmd == "match":
+            print(json.dumps(match(conn, *args.crash_key)))
+        elif args.cmd == "merge":
+            try:
+                merge(conn, args.source, args.into, who=args.who, why=args.why)
+            except KeyError as exc:
+                print(json.dumps(answer.failed(FINDING, "NO_SUCH_FINDING",
+                      f"no finding with key {exc.args[0]}", retry=answer.NO)))
+                return 1
+            except ValueError as exc:
+                print(json.dumps(answer.failed(FINDING, "CANNOT_MERGE_INTO_SELF",
+                      f"cannot merge finding {exc.args[0]} into itself", retry=answer.NO)))
+                return 1
+            print(json.dumps(get(conn, args.into)))
+    finally:
+        conn.close()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

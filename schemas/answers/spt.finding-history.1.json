@@ -1,0 +1,29 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "spt.finding-history/1 - the changes a bug's record went through",
+  "description": "The `data` of a history answer from the finding store. Served as `data` inside spt.answer/1 (data_schema spt.finding-history/1). Each change says what happened, the verdict before and after, and who did it and why. Old verdicts are kept, so none is lost.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["key", "changes", "count"],
+  "properties": {
+    "key": {"type": "string"},
+    "count": {"type": "integer", "minimum": 0},
+    "changes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["what", "at", "who"],
+        "properties": {
+          "what": {"enum": ["added", "changed", "merged", "split", "reopened", "removed"]},
+          "from": {"type": ["string", "null"], "description": "the haste verdict before this change, or null"},
+          "to": {"type": ["string", "null"], "description": "the haste verdict after this change, or null"},
+          "at": {"type": "string", "description": "ISO-8601 time"},
+          "who": {"type": "string"},
+          "why": {"type": ["string", "null"]},
+          "label": {"type": ["string", "null"]}
+        }
+      }
+    }
+  }
+}

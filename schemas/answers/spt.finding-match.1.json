@@ -1,0 +1,23 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "spt.finding-match/1 - which finding a crash key points at",
+  "description": "The `data` of a match answer from the finding store. Served as `data` inside spt.answer/1 (data_schema spt.finding-match/1). A crash key is only a hint, so the answer always carries the CRASH_KEY_IS_A_HINT gap; `finding` is the key of the record the crash key points at (read the whole record with get), or null when none points at it.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["crash_key", "finding"],
+  "properties": {
+    "crash_key": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["version", "value"],
+      "properties": {
+        "version": {"type": "string", "description": "the crash-key version, such as sptCrashKey/v1"},
+        "value": {"type": "string"}
+      }
+    },
+    "finding": {
+      "type": ["string", "null"],
+      "description": "the key of the finding this crash key points at, or null when none does"
+    }
+  }
+}
