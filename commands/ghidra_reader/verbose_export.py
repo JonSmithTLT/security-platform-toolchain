@@ -2236,6 +2236,12 @@ def conclude(output: Path, args, result: dict, watch: Watch) -> dict:
         result["sqlite"] = _write_sqlite(output, args, watch, sum(count["total"] for count in result["counts"].values()))
         if args.no_sqlite and result["fill_gaps"]:
             result["fill_gaps"].append("--no-sqlite")
+            with suppress(OSError, ValueError):
+                report = json.loads((output / REPORT).read_bytes())
+                for step in report["next"]:
+                    if step["code"] == "fill_gaps":
+                        step["arguments"].append("--no-sqlite")
+                _replace(output / REPORT, _page(report))
         # Whoever waits for the end must not take this for it.
         if not watch.pending:
             watch.beat("finished")

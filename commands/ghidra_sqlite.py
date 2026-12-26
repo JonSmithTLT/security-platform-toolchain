@@ -952,6 +952,7 @@ def save(file, folder, label=None, moved=False, tell=_silent, *, beside=False):
     # From here on nobody else replaces the file, so what is checked and copied is what this run replaces.
     with _locked(file) as (new, lock), contextlib.ExitStack() as stack:
         before = None
+        _closed(file)       # Now, because the rest can take minutes.
         if file.exists() and not beside:
             before = stack.enter_context(opened(file))   # It must be one of ours before anything replaces it.
             try:
@@ -1024,6 +1025,7 @@ def _replace(file, new, lock, build, tell, beside):
     if old:
         os.fchmod(lock.fileno(), file.stat().st_mode & 0o777)
     os.fsync(lock.fileno())
+    _closed(file)
     with _another_name(file, tell) if beside and os.path.lexists(file) else contextlib.nullcontext():
         os.replace(new, file)
     # The new file is in its place now. Some network folders can't do this.
@@ -1034,6 +1036,17 @@ def _replace(file, new, lock, build, tell, beside):
         finally:
             os.close(folder)
     return changes
+
+
+def _closed(file):
+    """Refuse to swap a file with changes of another program beside it. SQLite would put those into the new file, and so break it."""
+    for end, starts in (("-wal", (b"\x37\x7f\x06\x82", b"\x37\x7f\x06\x83")), ("-journal", (b"\xd9\xd5\x05\xf9",))):
+        with contextlib.suppress(FileNotFoundError):
+            side = file.with_name(file.name + end)
+            with open(os.open(side, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
+                require(stream.read(4) not in starts, f"Another program has {file} open, or was ended while it changed it: {side.name} has "
+                        "changes that are not in the file yet. Close the file there, or open it once in a program that can write it and "
+                        "close it again. Then save again.")
 
 
 @contextlib.contextmanager

@@ -1059,3 +1059,35 @@ def test_the_exporter_makes_room_for_an_export_that_looks_older(tmp_path):
         ghidra_sqlite.save(file, folder)
     ghidra_sqlite._save_beside(file, folder, ghidra_sqlite.Progress(io.StringIO(), lines=True))
     assert ghidra_sqlite.holds(file, folder) and (folder / "export-old-1.sqlite").read_bytes() == old
+
+
+@pytest.mark.parametrize("mode", ["WAL", "DELETE"])
+def test_a_file_with_changes_of_another_program_beside_it_stays(tmp_path, mode):
+    """SQLite would put those changes into the new file."""
+    folder, file = export(tmp_path / "export"), tmp_path / "export/export.sqlite"
+    ghidra_sqlite.save(file, folder)
+    left = subprocess.run([sys.executable, "-c", (
+        "import os, sqlite3, sys\ndb = sqlite3.connect(sys.argv[1], isolation_level=None)\n"
+        f"db.execute('PRAGMA journal_mode = {mode}')\ndb.execute('PRAGMA cache_size = 1')\ndb.execute('BEGIN')\n"
+        "db.execute('CREATE TABLE extra AS SELECT * FROM record, (SELECT 1 UNION SELECT 2)')\n"
+        f"db.execute('COMMIT') if '{mode}' == 'WAL' else None\nos._exit(0)"), str(file)])
+    assert left.returncode == 0
+    there = files(folder)
+    assert len([name for name in there if name.startswith("export.sqlite-")]) in (1, 2)
+    manifest = json.loads((folder / "manifest.json").read_text())
+    (folder / "manifest.json").write_bytes(line({**manifest, "created": "2026-01-02T00:00:00Z"}))
+    there = files(folder)
+    for save in (lambda: ghidra_sqlite.save(file, folder),
+                 lambda: ghidra_sqlite._save_beside(file, folder, ghidra_sqlite.Progress(io.StringIO(), lines=True))):
+        with pytest.raises(ghidra_sqlite.Problem, match="Another program has"):
+            save()
+        assert files(folder) == there
+    # What the message says to do helps.
+    with sqlite3.connect(file) as db:
+        db.execute("SELECT count(*) FROM record").fetchone()
+    db.close()
+    ghidra_sqlite.save(file, folder)
+    assert ghidra_sqlite.holds(file, folder)
+    with sqlite3.connect(file) as db:
+        assert db.execute("PRAGMA integrity_check").fetchone() == ("ok",)
+    db.close()

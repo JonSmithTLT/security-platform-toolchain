@@ -220,6 +220,8 @@ def retry(args, result: dict, watch) -> dict:
                      spt_settings.time_text(max(1, round(seconds)))]
             if args.heap_mb > local_batch.default_heap_mb():
                 words += ["--heap-mb", str(args.heap_mb)]
+            if args.no_sqlite:
+                words.append("--no-sqlite")
             message = re.sub("run the same command again|rerun with --fill-gaps", lambda _: f"run {ve.escape(shlex.join(words))}",
                              failed.message)
             whole = (output / "manifest.json").exists()

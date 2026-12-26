@@ -2755,6 +2755,9 @@ def test_a_retry_that_fails_leaves_a_finished_export_that_says_so(env):
     assert "--retry-slow did not end: Ghidra did not finish" in ve.summary(result)
     assert result["check"]["functions"]["timed_out"] == 1 and env.script.checks == 1
     assert json.loads((root / "check.json").read_bytes()) == export_check.check(root)
+    env.script.dies = env.script.exports + 2
+    without = ve.run(args(env, "without", retry_slow=True, no_sqlite=True))
+    assert "--fill-gaps --function-timeout 10m --no-sqlite" in without["retry_error"]["message"]
     assert beat(root)["phase"] == "finished" and len(records(root)[0]["runs"]) == 1
     assert refill(env)["fill_gaps"] is None
 
@@ -3515,6 +3518,8 @@ def test_an_export_without_the_sqlite_file_stays_without_it(env):
     env.script.slow = {3}
     result = ve.run(args(env, no_sqlite=True))
     assert result["sqlite"]["state"] == "off" and not (env.tmp / "export/export.sqlite").exists() and env.script.saves == 0
+    steps = json.loads((env.tmp / "export/check.json").read_text())["next"]
+    assert [step["arguments"] for step in steps if step["code"] == "fill_gaps"] == [result["fill_gaps"]]
     assert result["fill_gaps"][-1] == "--no-sqlite" and "sqlite" not in ve.summary(result).replace("--no-sqlite", "")
     env.script.slow = set()
     refill(env)     # Without the option it comes.
