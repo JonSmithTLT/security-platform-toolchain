@@ -241,6 +241,8 @@ In `spt-source`:
   and which calls lead there. It needs no build. The first question about a
   large project takes several calls, because the server reads the project then.
   The [tracing guide](source-trace.md) explains the answers.
+- `source_history` answers [which commit changed a line](source-history.md), what
+  was there before, and which tags have the change.
 
 A site or a script can [ask the same without MCP](source-agent.md#ask-from-a-program).
 

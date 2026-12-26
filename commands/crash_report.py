@@ -692,6 +692,7 @@ class Event:
     thread: str = ""  # gdb: the thread that got the signal
     asked: int | None = None  # of a huge allocation: how many bytes
     access: str | None = None  # "write" or "read": the memory access the sanitizer named
+    null: bool = False  # ASan's hint that the address is in the zero page
     stacks: list[tuple[str, list[str]]] = field(default_factory=list)
 
     def crash_stacks(self) -> list[list[str]]:
@@ -1005,6 +1006,11 @@ class _Reader:
         direction = _ACCESS_DIR_RE.match(line)
         if direction and event.access is None:  # keep the primary access (the crash's own, before any "Previous")
             event.access = direction.group(1).lower()
+        signal = _ACCESS_SIGNAL_RE.search(line)
+        if signal and event.access is None:  # a SEGV says it on a line of its own, below the heading
+            event.access = signal.group(1).lower()
+        if _NULL_ADDR_RE.search(line):
+            event.null = True
         if ACCESS_RE.match(line):
             self._label = "access"
         elif LOCK_RE.match(line):
@@ -1513,7 +1519,7 @@ def _record(
         "same_place_as": same_place,
         "requested_bytes": event.asked if key["kind"] == HUGE_ALLOCATION else None,
         "access": event.access or _access(event.text),
-        "null_deref": _null_deref(event.text),
+        "null_deref": event.null or _null_deref(event.text),
     }
 
 

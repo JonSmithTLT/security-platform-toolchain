@@ -21,7 +21,8 @@ Two 0–3 scales, kept apart:
   measured), 1 when it is only reserved and the program returns a clean error.
 - **How easy** — how easy to abuse, read from reachability. Not in the build is
   0; no path found from untrusted input is 0 (but **not** a proof of safety);
-  reached is 2 for "opens a stranger's file".
+  reached is 2 for "opens a stranger's file". When reachability has not been
+  checked, how easy it is is **unknown**, not low.
 
 Severity counts slightly more. The verdict is one word:
 
@@ -31,6 +32,12 @@ Severity counts slightly more. The verdict is one word:
 | `soon` | how bad 2 and how easy ≥ 2 | Fix this cycle. |
 | `normal` | anything else still live | Backlog it. |
 | `none` | not in the build, no path found, or fixed in the newest version | Note it and move on. |
+
+A verdict never reassures on missing information. When reachability has not been
+checked, the report does not show a low "how easy" and call a serious bug
+`normal`: a bug that can corrupt memory or crash badly (how bad ≥ 2) is `soon`,
+and the line says how easy it is is not known yet. Feed a reachability answer
+(below) to replace the guess with a real "how easy".
 
 Every value carries its basis. `[guess]` in the report marks an estimate;
 `[you set this]` marks a value a person supplied. Guesses and missing pieces also
@@ -49,7 +56,8 @@ made-up record.
 python3 commands/finding_report.py build FINDING.json \
     --where library --found-by fuzzing \
     --committed-bytes 629145600 --measured-on "a test build" \
-    [--frames FRAMES.txt] [--source-root DIR]
+    [--frames FRAMES.txt] [--source-root DIR] \
+    [--reachability REACH.json] [--find-fix FINDFIX.json]
 ```
 
 `--where` is `product`, `library`, `harness`, `environment` or `unknown`.
@@ -58,7 +66,17 @@ python3 commands/finding_report.py build FINDING.json \
 and without it an allocation bug stays low with a gap saying the memory was never
 measured. `--frames` is a file of the crash stack (one frame per line, as
 `crash_report` writes them); with it the fix site is named with its own file and
-line. The command prints the record (`spt.finding/1`), already scored.
+line.
+
+`--reachability` takes a `spt.reachability/1` answer (from `spt reachability`)
+and `--find-fix` a `spt.find-fix/1` answer (from `spt find-fix`). The command
+picks this bug's entry out of the run — by crash key for reachability, and by
+the crashing function for the fix, since the ids rarely match — and fills the
+matching block. With a reachability answer, "how
+easy" and the verdict are computed from it instead of left unknown; with a
+fix answer, a bug fixed in the newest version drops to `none`. Without them the
+blocks stay `unknown` and the verdict errs toward `soon` for a serious bug, as
+above. The command prints the record (`spt.finding/1`), already scored.
 
 ## Render the report
 
@@ -70,7 +88,7 @@ python3 commands/finding_report.py render RECORD.json
 # Huge memory request in sample_reader.c
 
 ## So what
-A crafted input makes the program really take 600 MiB of memory, so it can be killed or starve others where memory is limited. How bad 2/3, how easy 1/3 — Normal. Backlog it.
+A crafted input makes the program really take 600 MiB of memory, so it can be killed or starve others where memory is limited. How bad 2/3, how easy not yet known (reachability unchecked) — Soon. Fix this cycle.
 
 ## Triage
 - What it is: a huge-allocation bug in library code
@@ -78,8 +96,11 @@ A crafted input makes the program really take 600 MiB of memory, so it can be ki
 
 ## How bad and how easy
 - How bad: 2/3 — 600 MiB really committed per file, a real memory bite
-- How easy: 1/3 — reachability not yet checked [guess]
+- How easy: not yet known — reachability not yet checked [guess]
 ```
+
+(Feed `--reachability` to replace "not yet known" with a computed "how easy" and
+a firmer verdict.)
 
 So what leads with the plain consequence, then the two scores and the verdict. The
 title names the place so two reports can be told apart. Where names the caller to

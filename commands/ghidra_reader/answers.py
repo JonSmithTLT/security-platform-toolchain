@@ -149,11 +149,16 @@ def _listed(result, asked):
     return data, gaps, following, bool(rows) or bool(page.get("total"))
 
 
+def words(code):
+    """What an error means, for a code without a message of its own."""
+    return responses.MESSAGES.get(code) or MESSAGES.get(code, "The reader failed.")
+
+
 def failed(tool, error):
     """The answer after an error of the reader. `reason`, `session` and the wrong `argument` stay in it."""
     more = dict(error)
     code = more.pop("code")
-    message = more.pop("message", None) or responses.MESSAGES.get(code) or MESSAGES.get(code, "The reader failed.")
+    message = more.pop("message", None) or words(code)
     # After the session has ended, the same call can't help: its programs are closed.
     same = answer.RESTART if more.get("session") == "ended" else answer.SAME
     retry = same if code in SAME else answer.RESTART if code in RESTART else answer.NO

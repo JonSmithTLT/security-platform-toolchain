@@ -5,7 +5,7 @@
   "previous": "0.12.0-dev.1",
   "change": "minor",
   "legacy_impact": "breaking",
-  "reason": "Every tool, and the commands repositories, browse and read, answer in spt.answer/1 in place of spt.tool-result/2: rows are in data.rows, next has the arguments of the next page, gaps says what is not known, and error has a message and retry. The always-running server also has each tool at /v1/TOOL. All tools keep their arguments. The other commands do not change.",
+  "reason": "Every tool and every command answers in spt.answer/1 in place of spt.tool-result/2: what was in result is in data, rows are in data.rows, next has the arguments of the next page, gaps says what is not known, and error has a message and retry. The always-running server also has each tool at /v1/TOOL. The heartbeat of a long command has the same form. All tools and commands keep their arguments.",
   "platform": "linux/amd64",
   "base_os": "rockylinux-8.10",
   "contracts": {
@@ -115,7 +115,7 @@
     "command": "export-verbose",
     "format": "spt.ghidra-verbose/1-draft",
     "checkpoint": "spt.ghidra-verbose-checkpoint/1-draft",
-    "heartbeat": "spt.ghidra-verbose-heartbeat/1-draft",
+    "heartbeat": "spt.program-progress/1",
     "record_schema": "schemas/ghidra-verbose-record.schema.json",
     "manifest_schema": "schemas/ghidra-verbose-manifest.schema.json",
     "kinds": [

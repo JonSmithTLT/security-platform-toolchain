@@ -74,6 +74,7 @@ def pip(monkeypatch):
         return subprocess.CompletedProcess(command, 0, stdout="")
 
     monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr(sender.host_pip, "python", lambda folder: "/a/python/with/pip")
     return calls, faults
 
 
@@ -83,7 +84,7 @@ def test_only_the_ledger_decides_what_pip_may_take(tmp_path, folder, pip, monkey
     platforms = [part for name in locks.PLATFORMS for part in ("--platform", name)]
     for command, pins in pip[0]:
         assert command[:-4] == [
-            sys.executable, "-I", "-B", "-m", "pip", "--isolated", "--no-input", "--disable-pip-version-check",
+            "/a/python/with/pip", "-I", "-B", "-m", "pip", "--isolated", "--no-input", "--disable-pip-version-check",
             "--cache-dir", command[9], "download", "--index-url", "https://pypi.org/simple",
             "--python-version", "3.12.16", "--implementation", "cp", "--abi", "cp312", *platforms,
             "--no-deps", "--require-hashes", "--only-binary=:all:",

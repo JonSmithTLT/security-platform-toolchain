@@ -119,6 +119,96 @@ def test_null_deref_is_one_a_clean_crash():
     assert "null" in record["scores"]["bad"]["why"].lower()
 
 
+def test_unchecked_reachability_never_reassures_a_serious_bug():
+    # A wild write with reachability not checked must NOT read "Normal. Backlog it." It errs to "soon"
+    # and says how easy it is is not known yet.
+    record = finding_report.build_record(_memory_safety(), where="library")  # access=write, no reachability
+    assert record["reachability"]["verdict"] == "unknown"
+    assert record["scores"]["bad"]["score"] == 3
+    assert record["so_what"]["haste"] == "soon"
+    assert record["so_what"]["basis"] == "guess"
+    assert "not yet known" in record["so_what"]["line"]
+    assert "Backlog it" not in record["so_what"]["line"]
+
+
+def test_unchecked_reachability_keeps_a_low_bug_normal_but_flags_it():
+    # A clean low-impact crash stays "normal" even with reachability unchecked, but the line still says
+    # how easy it is is not known - it never hides the missing information.
+    finding = _memory_safety()
+    finding["raw"] = {"tool": "sample-checker", "kind": "bad-access", "crash_type": "SEGV", "null_deref": True}
+    record = finding_report.build_record(finding, where="library")
+    assert record["scores"]["bad"]["score"] == 1
+    assert record["so_what"]["haste"] == "normal"
+    assert "reachability unchecked" in record["so_what"]["line"]
+
+
+def test_build_reads_a_reachability_answer():
+    answer = {"schema": "spt.answer/1", "data_schema": "spt.reachability/1",
+              "gaps": [{"code": "RUNTIME_LOAD_NOT_COVERED", "message": "run-time loading not covered"}],
+              "data": {"findings": [
+                  {"input": "a", "crash_key": {"version": "sptCrashKey/v1", "value": "kv"},
+                   "crash_type": "x", "exit_code": 1, "timed_out": False, "log": "l",
+                   "reachability": {"verdict": "reached", "consumer_stack": [], "library_function": "read_entry",
+                                    "paths": [{"chain": [], "proven": True}], "reader_coverage": None,
+                                    "tried": [], "not_known": []}}]}}
+    block = finding_report.reachability_from_answer(answer, "kv")
+    assert block["verdict"] == "reached"
+    assert block["library_function"] == "read_entry"
+    assert block["not_known"][0]["code"] == "RUNTIME_LOAD_NOT_COVERED"   # the check's caveat rides along
+    # Wired through build: a reached wild write is now scored, not left unknown.
+    record = finding_report.build_record(_memory_safety(), where="library", reachability=block)
+    assert record["scores"]["easy"]["score"] == 2
+    assert record["so_what"]["haste"] == "emergency"
+
+
+def test_build_reads_a_find_fix_answer():
+    answer = {"schema": "spt.answer/1", "data_schema": "spt.find-fix/1",
+              "data": {"bugs": [{"id": "ms-1", "verdict": "fixed", "newest": "gone",
+                                 "commit": {"commit": "a" * 40, "author": "x", "date": "2020", "title": "fix"},
+                                 "affected": [{"release": "3.0", "replayed": True}],
+                                 "releases": [{"commit": "a" * 40, "author": "x", "date": "2020",
+                                               "title": "fix", "first_release": "3.1", "before": None, "seen": None}],
+                                 "not_known": []}]}}
+    finding = _memory_safety()
+    finding["id"] = "ms-1"
+    versions = finding_report.versions_from_answer(answer, bug_id="ms-1")
+    assert versions["verdict"] == "fixed" and versions["newest"] == "gone"
+    record = finding_report.build_record(finding, where="library", versions=versions)
+    assert record["so_what"]["haste"] == "none"               # already fixed in the newest version
+    assert "already fixed" in record["so_what"]["line"]
+
+
+def test_find_fix_matches_by_function_when_ids_differ():
+    # A find-fix run keys bugs `bug-N`, a crash report keys findings `crash-...`; they never match by id,
+    # so the bug is found by its crashing function.
+    answer = {"data": {"bugs": [
+        {"id": "bug-0", "verdict": "still_there", "newest": "same", "commit": None,
+         "functions": ["other_fn"], "affected": [], "releases": [], "not_known": []},
+        {"id": "bug-1", "verdict": "fixed", "newest": "gone",
+         "commit": {"commit": "a" * 40, "author": "x", "date": "2020", "title": "fix"},
+         "functions": ["read_entry"], "affected": [], "releases": [], "not_known": []}]}}
+    v = finding_report.versions_from_answer(answer, bug_id="crash-abc123", function="read_entry")
+    assert v["verdict"] == "fixed"                             # matched the right bug by function, not id
+
+
+def test_find_fix_does_not_attach_the_wrong_bug_when_absent():
+    # The finding is identifiable but not in the run: keep "unknown", never borrow another bug's "fixed".
+    answer = {"data": {"bugs": [
+        {"id": "bug-0", "verdict": "fixed", "newest": "gone", "commit": None,
+         "functions": ["other_fn"], "affected": [], "releases": [], "not_known": []}]}}
+    assert finding_report.versions_from_answer(answer, bug_id="crash-xyz", function="read_entry") is None
+
+
+def test_reachability_does_not_borrow_another_bugs_block():
+    # A crash key that is not in the run must not pick up the lone unrelated finding's reachability.
+    answer = {"data": {"findings": [
+        {"input": "a", "crash_key": {"version": "sptCrashKey/v1", "value": "other"},
+         "crash_type": "x", "exit_code": 1, "timed_out": False, "log": "l",
+         "reachability": {"verdict": "not_in_build", "consumer_stack": [], "library_function": None,
+                          "paths": [], "reader_coverage": None, "tried": [], "not_known": []}}]}}
+    assert finding_report.reachability_from_answer(answer, "mine") is None
+
+
 def test_fpe_and_abort_are_clean_crashes_not_emergencies():
     for kind, ctype in [("arithmetic", "FPE"), ("abort", "ABRT")]:
         finding = {"id": f"crash-{kind}", "title": f"Program error: {kind}", "severity": "high",

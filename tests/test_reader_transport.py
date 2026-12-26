@@ -248,9 +248,11 @@ def test_a_program_too_large_for_the_listing_is_sent_to_the_full_export(capsys):
     assert json.loads(capsys.readouterr().out)["error"] == {
         "code": "EXPORT_LIMIT",
         "message": "This export takes fewer than 50,000 functions and 256 MiB. "
-                   "export-verbose exports the same saved program in full, without these limits."}
+                   "export-verbose exports the same saved program in full, without these limits.", "retry": "no"}
     service.report_failure("export", "CONFIG_INVALID")
-    assert json.loads(capsys.readouterr().out)["error"] == {"code": "CONFIG_INVALID"}
+    failure = answers.check(json.loads(capsys.readouterr().out))
+    assert failure["data_schema"] == "spt.function-export/1" and failure["error"] == {
+        "code": "CONFIG_INVALID", "message": responses.MESSAGES["CONFIG_INVALID"], "retry": "no"}
 
 
 def test_diagnostic_output(capsys):
