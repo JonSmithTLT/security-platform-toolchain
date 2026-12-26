@@ -65,8 +65,9 @@ A fault that shows up in real use comes before everything here.
 
 ## Commands that need a fix
 
-- **Fetched OSV data stays old.** Its cache does not notice new data. Only
-  `FORCE_FETCH=1` gets it.
+- **The setup of the servers trusts Docker's word on rootless mode.** It should try
+  whether the container can read a private file, and say so when it can't. See
+  [the known limitation](KNOWN_LIMITATIONS.md#always-running-servers).
 - **`make container-structure-test`** fails on the frontend build image, which
   runs as root. It does not check files or their permissions.
 
