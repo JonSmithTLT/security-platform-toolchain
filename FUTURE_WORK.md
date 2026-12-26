@@ -18,10 +18,10 @@ A fault that shows up in real use comes before everything here.
 
 **First**
 
-1. **One response format.** Each server and each kind of job answers in its own
-   way, so a program that uses SPT needs several parsers. The agent tool
-   `search_source` answers only in text, and the secret scan writes no
-   `tool-result.json`. SPT also needs a list of the commands, `/v1` routes and
+1. **One response format, also for the jobs.** The servers, the search, source and
+   Ghidra commands answer in [one form](docs/tasks/answers.md). Fuzzing, builds, scans
+   and file jobs still answer in their own ways, so a program that uses them needs
+   several parsers, and the secret scan writes no `tool-result.json`. SPT also needs a list of the commands, `/v1` routes and
    formats that stay stable.
    A Ghidra export in [one SQLite file](docs/tasks/ghidra-sqlite.md) instead of a
    folder of JSON belongs to this decision, because sites will build on its tables. Every

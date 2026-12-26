@@ -48,6 +48,23 @@ def test_schemas_are_valid_and_have_distinct_ids():
         ids.add(schema["$id"])
 
 
+def test_answer_schemas_are_valid_and_named_after_their_form():
+    # The answers have the form SPT gives them, spt.NAME/VERSION in spt.NAME.VERSION.json, and no $id.
+    answers = SCHEMAS / "answers"
+    paths = list(answers.iterdir())
+    assert answers / "spt.answer.1.json" in paths
+    page = (ROOT / "docs/tasks/answers.md").read_text(encoding="utf-8")
+    for path in paths:
+        name = re.fullmatch(r"(spt\.[a-z][a-z-]*)\.([1-9][0-9]*)\.json", path.name)
+        assert name, path.name
+        schema = read_json(path)
+        assert schema["$schema"] == "http://json-schema.org/draft-07/schema#", path.name
+        Draft7Validator.check_schema(schema)
+        # The page lists every form. Those of the Ghidra tools have one row together.
+        form = f"{name[1]}/{name[2]}"
+        assert f"`{form}`" in page or form.startswith("spt.ghidra-"), f"{form} is not in docs/tasks/answers.md"
+
+
 @pytest.mark.parametrize("status", ["success", "failure", "error"])
 def test_report_preserves_job_and_status(tmp_path, status):
     output = tmp_path / "report.json"

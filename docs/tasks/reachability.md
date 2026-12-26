@@ -73,7 +73,7 @@ that the harness reached by force.
 ### 2. Run the check
 
 ```bash
-python3.12 scripts/reachability.py \
+python3.12 scripts/spt reachability \
     --cases results/fuzzing/evidence/crashes \
     --run './myplayer --probe {input}' \
     --program ./myplayer

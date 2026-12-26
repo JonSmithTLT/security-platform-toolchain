@@ -172,7 +172,7 @@ def lines(found):
 
 def main(argv=None):
     parser = (answer.Parser if "--json" in (sys.argv[1:] if argv is None else argv) else argparse.ArgumentParser)(
-        description=__doc__, allow_abbrev=False)
+        prog="spt servers", description=__doc__, allow_abbrev=False)
     parser.add_argument("--home", type=Path, default=Path.home() / ".config" / "spt-mcp",
                         help="settings folder of the servers, default: %(default)s")
     parser.add_argument("--json", action="store_true", help="print everything that the servers say, for a program")
