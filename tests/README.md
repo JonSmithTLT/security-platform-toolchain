@@ -12,4 +12,5 @@ shows. It takes several minutes. One file runs alone with
 | `fixtures/` | Inputs and recorded answers with a known right result. Most folders say in their `README.md` how the answers were made |
 | `normalizer_fixtures.py` | Compares converted scanner reports with saved ones: `make test-normalizers` |
 | `conftest.py` | What several tests share |
+| `answers.py` | Compares an answer with [the form that it promises](../schemas/answers/) |
 | `version_currency_responses.json` | Saved answers of the package sites, for `test_version_currency.py` |

@@ -224,10 +224,13 @@ def jobs(index):
             (*REFUSED, MAX_JOBS))]
 
 
-def pending(index):
-    """How many exports still wait for the index."""
+def pending(index, collection=None):
+    """How many exports, repositories and folders still wait for the index, and how many could not be read. `collection` is a
+    part of a name and leaves out the others."""
     with _opened(index) as db:
-        return db.execute("SELECT count(*) FROM job WHERE state IN ('queued', 'running')").fetchone()[0]
+        # No FILTER, which the SQLite of Rocky Linux 8 does not have.
+        return db.execute("SELECT ifnull(sum(state IN ('queued', 'running')), 0), ifnull(sum(state = 'failed'), 0) "
+                          "FROM job WHERE ? IS NULL OR collection IS NULL OR instr(lower(collection), lower(?))", (collection, collection)).fetchone()
 
 
 def scan(index, root):

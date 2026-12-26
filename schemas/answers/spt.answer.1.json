@@ -1,0 +1,195 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Every answer of SPT to a program",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "data_schema",
+    "status",
+    "gaps",
+    "next",
+    "data",
+    "error"
+  ],
+  "properties": {
+    "schema": {
+      "const": "spt.answer/1"
+    },
+    "data_schema": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "pattern": "^spt\\.[a-z-]+/[1-9][0-9]*$",
+      "description": "What data holds. The file of this name in this folder describes it. Null if the request was refused before that was known."
+    },
+    "status": {
+      "enum": [
+        "ok",
+        "partial",
+        "empty",
+        "unknown",
+        "running",
+        "error"
+      ]
+    },
+    "gaps": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "code",
+          "message"
+        ],
+        "properties": {
+          "code": {
+            "type": "string",
+            "pattern": "^[A-Z][A-Z0-9_]*$"
+          },
+          "message": {
+            "type": "string",
+            "minLength": 1
+          },
+          "count": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "How many places, also when at names fewer."
+          },
+          "percent": {
+            "type": "number"
+          },
+          "at": {
+            "type": "array",
+            "maxItems": 20,
+            "items": {
+              "type": "string"
+            },
+            "description": "The first places, such as files, functions or collections."
+          }
+        }
+      }
+    },
+    "next": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "description": "All arguments of the call that reads the next page."
+    },
+    "data": {
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "error": {
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "object",
+          "required": [
+            "code",
+            "message",
+            "retry"
+          ],
+          "properties": {
+            "code": {
+              "type": "string",
+              "pattern": "^[A-Z][A-Z0-9_]*$"
+            },
+            "message": {
+              "type": "string",
+              "minLength": 1
+            },
+            "retry": {
+              "enum": [
+                "same",
+                "restart",
+                "no"
+              ],
+              "description": "same: ask the same again later. restart: ask again without the page, or search again. no: change something first."
+            }
+          }
+        }
+      ]
+    }
+  },
+  "oneOf": [
+    {
+      "properties": {
+        "status": {
+          "enum": [
+            "ok",
+            "empty"
+          ]
+        },
+        "gaps": {
+          "maxItems": 0
+        },
+        "data": {
+          "type": "object"
+        },
+        "error": {
+          "type": "null"
+        }
+      }
+    },
+    {
+      "properties": {
+        "status": {
+          "const": "running"
+        },
+        "gaps": {
+          "maxItems": 0
+        },
+        "next": {
+          "type": "null"
+        },
+        "data": {
+          "type": "object",
+          "required": [
+            "progress"
+          ]
+        },
+        "error": {
+          "type": "null"
+        }
+      }
+    },
+    {
+      "properties": {
+        "status": {
+          "enum": [
+            "partial",
+            "unknown"
+          ]
+        },
+        "gaps": {
+          "minItems": 1
+        },
+        "data": {
+          "type": "object"
+        },
+        "error": {
+          "type": "null"
+        }
+      }
+    },
+    {
+      "properties": {
+        "status": {
+          "const": "error"
+        },
+        "next": {
+          "type": "null"
+        },
+        "error": {
+          "type": "object"
+        }
+      }
+    }
+  ]
+}

@@ -27,6 +27,7 @@ from mcp import ClientSession  # noqa: E402
 from mcp.client.streamable_http import streamablehttp_client  # noqa: E402
 
 from containers import every_tool, export_sample  # noqa: E402
+from tests import answers  # noqa: E402
 
 CLIENTS, CALLS = 6, 5
 
@@ -62,11 +63,11 @@ async def search(client, commit, query="meter_report"):
 async def look_up(client):
     """Ask spt-search for the function that the sample export holds, and open it."""
     reply = (await client.call_tool("search", {"query": "readSensorValue"})).structuredContent
-    assert reply["status"] == "ok" and reply["result"]["hits"], reply
-    hit = reply["result"]["hits"][0]
+    assert reply["status"] == "ok" and reply["data"]["hits"], reply
+    hit = reply["data"]["hits"][0]
     assert (hit["name"], hit["address"]) == ("readSensorValue", "00101000"), hit
     record = (await client.call_tool("get_evidence", {"evidence": hit["evidence"]})).structuredContent
-    assert record["result"]["record"]["address"] == "00101000", record
+    assert record["data"]["record"]["address"] == "00101000", record
 
 
 async def recovered(client, work, name, url, before, limit):
@@ -159,11 +160,12 @@ def main():
         end = time.monotonic() + 60
 
         async def http(path, body):
-            reply = httpx.post(address + path, json=body, headers={"Authorization": f"Bearer {token}"}, trust_env=False).json()
-            assert reply["status"] == "ok", (path, reply)
-            return reply["result"]
+            reply = answers.check(httpx.post(address + path, json=body, headers={"Authorization": f"Bearer {token}"}, trust_env=False).json())
+            assert reply["status"] != "error", (path, reply)
+            return reply["data"] if path != "/v1/status" else {**reply["data"], "gaps": [gap["code"] for gap in reply["gaps"]]}
 
-        while len((found := asyncio.run(http("/v1/status", {})))["collections"]) < 4 or found["jobs"]:
+        # Until then the server says itself that something is missing.
+        while len((found := asyncio.run(http("/v1/status", {})))["collections"]) < 4 or found["gaps"] != ["COLLECTION_NOT_WHOLE"]:
             assert time.monotonic() < end, f"the export, a repository or the document was not indexed: {found}"
             time.sleep(1)
         print("PASS index: a new export, a repository and a document are searchable without a command")

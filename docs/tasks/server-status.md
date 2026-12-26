@@ -25,7 +25,7 @@ python3.12 mcp-servers/status.py
 | Option | What it does |
 |---|---|
 | `--watch` | Shows it again every 2 seconds until you press Ctrl+C. `--watch 10` takes 10 seconds |
-| `--json` | Prints everything that the servers say, for a program |
+| `--json` | Prints everything that the servers say, for a program, as [an answer](answers.md) with the health of each server under `data.servers` |
 | `--home FOLDER` | Reads the settings from here, if you gave `setup.py` a `--home` |
 
 The exit code is 0 when every server is ready or starting, 1 when one is not,
@@ -100,7 +100,7 @@ curl --silent --noproxy '*' --header "Authorization: Bearer $(cat ~/.config/spt-
   http://127.0.0.1:8801/v1/health
 ```
 
-Every server has this address, on its own port. The answer has the schema `spt.server-health/1`:
+Every server has this address, on its own port. It gives [an answer](answers.md) whose `data` is a `spt.server-health/2`:
 
 | Field | What it says |
 |---|---|
@@ -117,8 +117,8 @@ Every server has this address, on its own port. The answer has the schema `spt.s
 | `spt-search` | Collections, waiting and failed imports, what it indexes now, when it added something last, the size of the index and the free disk space. `checked_seconds_ago` grows during a long import |
 | `spt-ghidra` | Whether it is signed in, how long ago the Ghidra Server last answered, when it tries again, the number of clients, and each open program with its path and revision. An agent that calls `server_status` sees only its own programs, and how many others are open |
 
-Look at `state` and not only at the HTTP status, which is 200 also for a server that
-is `failing`. Ask every few seconds at most.
+Look at `data.state`. The HTTP status is 200 and `status` is `ok` also for a server that
+is `failing`, because that is a good answer to the question how it is. Ask every few seconds at most.
 
 `/healthz` needs no token and says only whether the server answers. Docker uses it.
 It stays good while the Ghidra Server is away, because a restart would not help.

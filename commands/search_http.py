@@ -18,7 +18,7 @@ import threading
 import time
 from pathlib import Path
 
-from commands import mcp_http, program_search, search_index, search_jobs, server_state
+from commands import answer, mcp_http, program_search, search_index, search_jobs, server_state
 from commands.search_index import FIELDS, GROUPS, MAX_LIMIT, MAX_QUERY, Problem, require
 
 
@@ -38,14 +38,15 @@ OTHER = {
 DESCRIPTIONS = {
     STATUS: (
         "List what search covers: Ghidra programs with their saved revision or build, Git repositories with their commit, "
-        "and the documents folder. It says what each one is missing, for a program in check: which functions Ghidra did not find or gave no usable C, and which imports still run or failed. Call it first, "
+        "and the documents folder. It says what each one is missing, for a program in check: which functions Ghidra did not find or gave no usable C, and which imports still run or failed. gaps names what the index lacks. Call it first, "
         "and when a search finds nothing."),
     SEARCH: (
         "Find a function, type, string, number, address or topic in Ghidra programs, source and documents at once, and see what "
         "belongs together: links lead from a decompiled function to its source and to documents that name it, and back. "
         "Use it for programs without source, and to get from one side to the other. For plain text in a checkout, rg or "
-        "search_source is quicker. Every word must match; matched is any_word when no record has them all, and incomplete "
-        "means that not all matches can be listed. trust stands at a function whose C is blank, cut or missing. Open the evidence before you rely on a hit."),
+        "search_source is quicker. Every word must match; matched is any_word when no record has them all. "
+        "Status empty means that nothing matches in all that is indexed, and unknown that something could not be searched: gaps says what. "
+        "For more hits, call it again with exactly the arguments in next. trust stands at a function whose C is blank, cut or missing. Open the evidence before you rely on a hit."),
     EVIDENCE: (
         "Open one hit or link: the decompiled code with strings, callers and callees as \"name address\" and how often, or the lines "
         "of a file, the first of which is line first, with its links. "
@@ -55,7 +56,7 @@ DESCRIPTIONS = {
         "when others fit too or something speaks against it: compare both sides before you use that one. links_total counts all links. Nothing proves that a program was built "
         "from the commit that is indexed. omitted names the other fields with their size, such as disassembly and constants. "
         "Read one in full with field, also callers, callees, references, strings or links with every place and reason, and go on "
-        "with offset from next_offset until it is null. "
+        "with the arguments in next until it is null. "
         "Decompiled code is Ghidra's reading of the binary, and a name can be a person's guess. "
         "Cite program and address, or repository, commit, path and line."),
 }
@@ -75,7 +76,7 @@ INPUTS = {
         "field": {"enum": list(FIELDS), "description": "Look only here. string: used strings. number: constants. "
                                                        "code: decompiled C, source lines or the text of a document."},
         "limit": {"type": "integer", "minimum": 1, "maximum": MAX_LIMIT, "default": 10},
-        "cursor": {"type": "string", "maxLength": 40, "description": "next_cursor of the page before, with the same arguments."},
+        "cursor": {"type": "string", "maxLength": 40, "description": "From next of the page before, with its other arguments."},
     }, ["query"]),
     EVIDENCE: _object({
         "evidence": {"type": "string", "minLength": 1, "maxLength": 2000, "description": "The evidence value of a hit."},
@@ -85,20 +86,12 @@ INPUTS = {
 }
 IMPORT_INPUT = _object({"export": {"type": "string", "minLength": 1, "maxLength": 1000}}, ["export"])
 JOB_INPUT = _object({"job": {"type": "string", "pattern": "^[0-9a-f]{64}$"}}, ["job"])
-OUTPUT = {
-    "$schema": "http://json-schema.org/draft-07/schema#", "type": "object", "additionalProperties": False,
-    "required": ["status", "result", "error"],
-    "properties": {
-        "status": {"enum": ["ok", "error"]},
-        "result": {"type": ["object", "null"]},
-        "error": {"type": ["object", "null"], "required": ["code", "message"], "properties": {
-            "code": {"type": "string"}, "message": {"type": "string"},
-            "choices": {"type": "array", "items": {"type": "string"}}}}}}
+KINDS = {STATUS: program_search.COLLECTIONS, SEARCH: program_search.SEARCH, EVIDENCE: program_search.EVIDENCE,
+         "import": program_search.JOB, "job": program_search.JOB}
 
 
-def error(code, **details):
-    return {"status": "error", "result": None,
-            "error": {"code": code, "message": OTHER.get(code) or search_index.MESSAGES[code], **details}}
+def message(code):
+    return OTHER.get(code) or search_index.MESSAGES[code]
 
 
 class Service:
@@ -114,27 +107,30 @@ class Service:
             STATUS: (self._status, INPUTS[STATUS]),
             SEARCH: (self._search, INPUTS[SEARCH]),
             EVIDENCE: (self._evidence, INPUTS[EVIDENCE]),
-            "import": (lambda export: search_jobs.submit(index, exports, export), IMPORT_INPUT),
-            "job": (lambda job: search_jobs.job(index, job), JOB_INPUT),
+            "import": (lambda export: program_search.told(search_jobs.submit(index, exports, export)), IMPORT_INPUT),
+            "job": (lambda job: program_search.told(search_jobs.job(index, job)), JOB_INPUT),
         }
         self._validators = {name: Draft7Validator(schema) for name, (_, schema) in self._calls.items()}
 
     def _evidence(self, evidence, brief=False, **options):
-        return search_index.evidence(self._index, evidence, brief=brief, **options)
+        return program_search.opened(search_index.evidence(self._index, evidence, brief=brief, **options),
+                                     {"evidence": evidence, **options})
 
     def _search(self, query, brief=False, **options):
+        # Before the search: what is imported while it runs can be missing from it.
+        missing = program_search.missing(self._index, options.get("collection"))
         result = search_index.search(self._index, query, **options)
         if brief:
             result = search_index.brief_hits(result)
-        # Say so when something can still be missing.
-        return dict(result, not_indexed_yet=search_jobs.pending(self._index))
+        return program_search.found(result, {"query": query, **options}, **missing)
 
     def _status(self):
         result = program_search.status(self._index, self._exports, self._projects)
         # Finished work is what collections already says.
         result["jobs"] = [job for job in result["jobs"] if job["state"] in ("queued", "running", "failed")
                           or job["error"] and job["error"]["code"] in search_jobs.REFUSED]
-        return dict(result, indexing=self._indexing())
+        return program_search.listed(dict(result, indexing=self._indexing(), first_look=search_jobs.looked(self._index) is None,
+                                          missing_folders=search_jobs.missing(self._index)))
 
     def _away(self):
         """The folders that cannot be read now."""
@@ -154,7 +150,7 @@ class Service:
                 more = search_jobs.overview(self._index)
                 more["collections"] = len(search_index.collections(self._index))
             except Problem as exc:
-                problem = error(exc.code)["error"]
+                problem = {"code": exc.code, "message": message(exc.code)}
             looked = search_jobs.looked(self._index)
             more["checked_seconds_ago"] = None if looked is None else max(0, int(time.time() - looked))
             folder = Path(self._index).parent
@@ -189,13 +185,16 @@ class Service:
     async def call(self, name, arguments, agent=False):
         """Answer one question. An agent gets the short form, since it pays for every word. A program gets every field."""
         function, _ = self._calls[name]
+
+        def error(code, **details):
+            return program_search.failed(KINDS[name], code, message(code), **details)
         try:
             require(self._validators[name].is_valid(arguments), "INVALID_ARGUMENTS")
             # JSON Schema takes 5.0 for an integer.
             arguments = {key: int(value) if isinstance(value, float) else value for key, value in arguments.items()}
             if agent and name in (SEARCH, EVIDENCE):
                 arguments["brief"] = True
-            return {"status": "ok", "error": None, "result": await self.queue.run(lambda: function(**arguments))}
+            return await self.queue.run(lambda: function(**arguments))
         except Problem as exc:
             return error(exc.code, **exc.details)
         except mcp_http.Busy:
@@ -214,7 +213,8 @@ class Service:
                 except (ValueError, RecursionError):
                     arguments = None
                 reply = await self.call(name, arguments)
-                code = (reply["error"] or {}).get("code")
+                # An import that failed is a good answer to the question how it is. It has data.
+                code = reply["error"]["code"] if reply["error"] and reply["data"] is None else None
                 status = {None: 200, "SEARCH_BUSY": 503, "INDEX_UNAVAILABLE": 503, "INDEX_FULL": 503, "JOBS_UNAVAILABLE": 503, "INDEX_UPGRADING": 503, "INDEX_BUSY": 503, "SEARCH_FAILED": 500, "SEARCH_TIMEOUT": 504,
                           "COLLECTION_UNKNOWN": 404, "EVIDENCE_UNKNOWN": 404, "EXPORT_UNKNOWN": 404, "JOB_UNKNOWN": 404}
                 return status.get(code, 400), reply
@@ -238,7 +238,7 @@ def build(service, state=None):
 
     @server.list_tools()
     async def listed():
-        return [*(types.Tool(name=name, description=DESCRIPTIONS[name], inputSchema=INPUTS[name], outputSchema=OUTPUT,
+        return [*(types.Tool(name=name, description=DESCRIPTIONS[name], inputSchema=INPUTS[name], outputSchema=answer.OUTPUT,
                            annotations=readonly) for name in INPUTS), server_state.tool(types)]
 
     @server.call_tool(validate_input=False)
@@ -248,9 +248,9 @@ def build(service, state=None):
         if name not in INPUTS:
             state.refused(None, "a call of a tool that this server does not have")
             raise ValueError("Unknown tool.")
-        return await mcp_http.answer(state, server, name, lambda: answer(name, arguments))
+        return await mcp_http.answer(state, server, name, lambda: told(name, arguments))
 
-    async def answer(name, arguments):
+    async def told(name, arguments):
         reply = await service.call(name, arguments, agent=True)
         text = json.dumps(reply, allow_nan=False, separators=(",", ":"), ensure_ascii=False)
         return types.CallToolResult(structuredContent=reply, content=[types.TextContent(type="text", text=text)],

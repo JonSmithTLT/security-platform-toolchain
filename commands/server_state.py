@@ -26,6 +26,8 @@ import time
 import traceback
 from pathlib import Path
 
+from commands import answer
+
 
 LEVELS = {"debug": 0, "info": 1, "warn": 2, "error": 3}
 FORMATS = ("text", "json")
@@ -243,6 +245,9 @@ class Request:
 
 
 TOOL = "server_status"
+HEALTH = "spt.server-health/2"
+# Problems that say that nobody knows how the server is.
+UNSURE = ("DETAILS_LATE", "DETAILS_FAILED")
 DESCRIPTION = ("Say what this server does now: each running and waiting call with its step, and whether the server is well. "
                "Call it when a call was slow, timed out or failed. It answers at once, also while the server is busy.")
 
@@ -254,17 +259,30 @@ def tool(types):
             readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False))
 
 
+def shown(health):
+    """The answer that has this health. It is a good one also when the server is not well: look at data.state."""
+    gaps = []
+    if (health["problem"] or {}).get("code") in UNSURE:
+        gaps = [answer.gap(health["problem"]["code"], health["problem"]["message"])]
+    elif "seconds_old" in health["details"]:
+        gaps = [answer.gap("DETAILS_OLD", f"The server is busy, so details are {health['details']['seconds_old']} seconds old.")]
+    return answer.found(HEALTH, health, gaps=gaps)
+
+
 async def told(types, state):
     """Answer that tool. It takes no turn and is not counted as a call."""
     health = state.for_agent(await state.health())
-    text = json.dumps(health, allow_nan=False, separators=(",", ":"))
-    return types.CallToolResult(structuredContent=health, content=[types.TextContent(type="text", text=text)])
+    reply = shown(health)
+    text = json.dumps(reply, allow_nan=False, separators=(",", ":"))
+    return types.CallToolResult(structuredContent=reply, content=[types.TextContent(type="text", text=text)])
 
 
 def outcome(result):
     """Return the error code of an answer, or None if it is a good one."""
     if isinstance(result, tuple):   # A status and a reply of a plain HTTP path.
-        result = result[1]
+        status, result = result
+        if status == 200:   # A question about an import that failed has a good answer.
+            return None
     data = getattr(result, "structuredContent", result)
     if isinstance(data, dict):
         code = (data.get("error") or {}).get("code") if isinstance(data.get("error"), dict) else None
@@ -453,7 +471,7 @@ class State:
                 "A call never ended. Docker starts the server again within a minute.")}
         work = [one.shown() for one in self.work_now()]
         return {
-            "schema": "spt.server-health/1", "server": self.server, "version": self.version,
+            "server": self.server, "version": self.version,
             "image": os.environ.get("SPT_IMAGE") or None, "state": state,
             "problem": problem, "time": now(), "started": self.started,
             "uptime_seconds": int(time.monotonic() - self.began),

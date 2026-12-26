@@ -61,7 +61,7 @@ sleep 10
 curl -s --noproxy '*' -H 'Content-Type: application/json' \
     -H "Authorization: $(jq -r .Authorization $try/settings/headers.json)" \
     -d '{"query": "sum_gcc_major"}' http://127.0.0.1:8823/v1/search |
-    jq -r '.result.hits[0] | "\(.name) is in \(.path), line \(.line)",
+    jq -r '.data.hits[0] | "\(.name) is in \(.path), line \(.line)",
         (.links[] | "\(.certainty) link to \(.where)")'
 )
 ```

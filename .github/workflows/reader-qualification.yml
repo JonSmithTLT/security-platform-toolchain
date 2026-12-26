@@ -18,6 +18,7 @@ on:
       - commands/cores.py
       - commands/ghidra_reader/**
       - commands/listing_client.py
+      - commands/answer.py
       - commands/mcp_http.py
       - commands/replay_command.py
       - commands/server_state.py

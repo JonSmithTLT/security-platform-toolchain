@@ -20,6 +20,7 @@ import time
 from pathlib import Path
 
 from commands import server_state
+from commands.answer import failed as refusal
 
 
 PATH = "/mcp"
@@ -239,9 +240,9 @@ def application(server, token, healthy, hosts, routes=None, background=None, cli
             (b"content-type", b"application/json"), (b"content-length", str(len(data)).encode()), *headers]})
         await send({"type": "http.response.body", "body": data})
 
-    async def refuse(send, status, text, *headers):
+    async def refuse(send, status, code, text, *headers):
         state.refused(status, text)
-        await reply(send, status, {"error": text}, *headers)
+        await reply(send, status, refusal(None, code, text), *headers)
 
     def noted(scope, send):
         """Count what the SDK refuses, such as a wrong Host header."""
@@ -284,31 +285,31 @@ def application(server, token, healthy, hosts, routes=None, background=None, cli
         given = [value for name, value in scope["headers"] if name == b"authorization"]
         if len(given) != 1 or not hmac.compare_digest(given[0], expected):
             state.refused(401, "without the right token")
-            await reply(send, 401, {"error": "Send the SPT token as a bearer token."},
+            await reply(send, 401, refusal(None, "WRONG_TOKEN", "Send the SPT token as a bearer token."),
                         (b"www-authenticate", b"Bearer"))
         elif path == DETAILS and method == "GET":
-            await reply(send, 200, await state.health(), (b"cache-control", b"no-store"))
+            await reply(send, 200, server_state.shown(await state.health()), (b"cache-control", b"no-store"))
         elif routes and path in routes:
             server_state.CLIENT.set(server_state.client_label(_agent(scope)))
             # A browser page on this machine cannot send this type without asking first, which is refused.
             kinds = [value.split(b";")[0].strip().lower() for name, value in scope["headers"] if name == b"content-type"]
             if method != "POST":
-                await refuse(send, 405, "Use POST.", (b"allow", b"POST"))
+                await refuse(send, 405, "WRONG_METHOD", "Use POST.", (b"allow", b"POST"))
             elif kinds != [b"application/json"]:
-                await refuse(send, 415, "Send JSON, with Content-Type: application/json.")
+                await refuse(send, 415, "NOT_JSON", "Send JSON, with Content-Type: application/json.")
             elif (body := await _body(receive)) is None:
-                await refuse(send, 413, "The request is too long.")
+                await refuse(send, 413, "TOO_LONG", "The request is too long.")
             elif body is not False:
                 await reply(send, *await state.answer(path, lambda: routes[path](body)))
         elif path != PATH:
-            await refuse(send, 404, f"The MCP endpoint is {PATH}.")
+            await refuse(send, 404, "PATH_UNKNOWN", f"This server has nothing at this address for {method}. The MCP endpoint is {PATH}.")
         elif method != "POST":
             # No server-sent stream and no session to end. Clients ask for both all the time, and then use POST only.
-            await reply(send, 405, {"error": "Use POST."}, (b"allow", b"POST"))
+            await reply(send, 405, refusal(None, "WRONG_METHOD", "Use POST."), (b"allow", b"POST"))
         else:
             send = _named(scope, send, client)
             if (body := await _body(receive)) is None:
-                await refuse(send, 413, "The request is too long.")
+                await refuse(send, 413, "TOO_LONG", "The request is too long.")
                 return
             if body is False:
                 return

@@ -21,6 +21,7 @@ sys.path.insert(0, str(ROOT))
 from commands import program_search, search_http, search_index, search_jobs  # noqa: E402
 from containers import source_sample  # noqa: E402
 from containers.export_sample import STATION, export, function, text  # noqa: E402
+from tests import answers  # noqa: E402
 
 @pytest.fixture
 def index(tmp_path):
@@ -281,7 +282,7 @@ def test_jobs_run_once_and_take_the_latest_revision(tmp_path):
     damage(export(root / "bad"), "json")
     damage(export(root / "changed", name="other"), "part")
     search_jobs.scan(index, root)
-    assert search_jobs.pending(index) == 3 and len(search_jobs.work(index, root)) == 3
+    assert search_jobs.pending(index) == (3, 0) and len(search_jobs.work(index, root)) == 3
     states = {job["source"]: (job["state"], (job["error"] or {}).get("code")) for job in search_jobs.jobs(index)}
     assert states == {"old": ("skipped", "EXPORT_OLDER"), "team/new": ("done", None), "changed": ("failed", "EXPORT_INVALID")}
     assert search_jobs.problems(root) == (["running"], ["bad"])
@@ -642,7 +643,7 @@ def test_a_damaged_list_of_imports_is_made_again_and_the_index_stays(tmp_path):
     for path in tmp_path.glob("jobs.sqlite*"):
         path.unlink()
     search_jobs.settle(index)
-    assert search_jobs.pending(index) == 0 and names(index, "station_report") == ["station_report"]
+    assert search_jobs.pending(index) == (0, 0) and names(index, "station_report") == ["station_report"]
 
 
 def test_an_export_made_again_or_closed_takes_its_failure_away(tmp_path):
@@ -938,7 +939,7 @@ def test_what_arrives_during_a_long_import_is_listed(tmp_path, monkeypatch):
 
     monkeypatch.setattr(search_index, "add", slow)
     search_jobs.work(index, root)
-    assert seen == [2, 1]
+    assert seen == [(2, 0), (1, 0)]
 
 
 def test_a_job_that_was_cut_off_runs_again(tmp_path, monkeypatch):
@@ -957,15 +958,26 @@ def test_a_job_that_was_cut_off_runs_again(tmp_path, monkeypatch):
 def test_the_command_covers_the_whole_way(tmp_path, capsys):
     def run(*arguments):
         code = program_search.main(["--index", str(tmp_path / "new/index.sqlite"), *map(str, arguments)])
-        return code, json.loads(capsys.readouterr().out)
+        return code, answers.check(json.loads(capsys.readouterr().out))
 
-    assert run("status")[1]["result"]["collections"] == []
+    code, reply = run("status")
+    assert (code, reply["status"], reply["data"]["collections"]) == (0, "empty", [])
     assert run("search", "sensor")[1]["error"]["code"] == "INDEX_UNAVAILABLE"
-    assert run("import", export(tmp_path / "e"))[0] == 0
+    code, reply = run("import", export(tmp_path / "e"))
+    assert (code, reply["status"], reply["data"]["collections"][0]["added"]) == (0, "ok", 5)
     code, reply = run("search", "readSensorValue", "--limit", 1)
-    assert code == 0 and run("evidence", reply["result"]["hits"][0]["evidence"])[1]["result"]["record"]["address"] == "00101000"
+    assert code == 0 and run("evidence", reply["data"]["hits"][0]["evidence"])[1]["data"]["record"]["address"] == "00101000"
+    after = run("search", "readSensorValue", "--limit", 1, "--cursor", reply["next"]["cursor"])[1]
+    assert (after["data"]["hits"][0]["name"], after["next"], reply["next"]["limit"]) == ("station_report", None, 1)
     assert run("remove", "station")[1]["error"]["code"] == "COLLECTION_UNKNOWN"
-    assert run("remove", "station@" + "a" * 12)[0] == 0 and run("status")[1]["result"]["collections"] == []
+    assert run("remove", "station@" + "a" * 12)[0] == 0 and run("status")[1]["status"] == "empty"
+    (tmp_path / "notes").mkdir()
+    (tmp_path / "notes/a.md").write_text("# Sensor\n\nIt is old.\n")
+    code, reply = run("import-files", "--documents", tmp_path / "notes", "--projects", tmp_path / "none")
+    assert (code, reply["status"], reply["gaps"][0]["code"]) == (0, "partial", "PROJECTS_UNAVAILABLE")
+    with pytest.raises(SystemExit, match="2"):
+        program_search.main(["search"])
+    assert answers.check(json.loads(capsys.readouterr().out))["error"]["code"] == "INVALID_ARGUMENTS"
 
 
 def test_the_indexing_process_ends_when_its_server_is_already_gone(tmp_path):

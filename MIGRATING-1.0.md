@@ -828,3 +828,22 @@ To roll back, go back to an earlier reader delivery. Candidate
 `0.6.0-dev.1` has the same results without research mode.
 `0.5.0-dev.1` returns `/2` without the `struct_layout` changes. Earlier
 ones return `/1`.
+
+## From 1.0.0-rc.1 to rc.2: one form for all answers
+
+A site or a script that reads answers of SPT has to change its reader once. rc.2 gives every answer
+[the same seven keys](docs/tasks/answers.md), and no longer the old form.
+
+| What | rc.1 | rc.2 |
+|---|---|---|
+| Answers of `spt-search`, its HTTP paths and `program_search` | `status`, `result`, `error` | The seven keys. What was in `result` is in `data` |
+| `status` of a good answer there | `ok` | `ok`, `partial`, `empty`, `unknown` or `running` |
+| `next_cursor`, `next_offset` | In `result` | Gone. `next` has all arguments of the next page |
+| `incomplete`, `links_incomplete`, `not_indexed_yet`, `not_checked` | In `result` | Gone. `gaps` has `TOO_MANY_HITS`, `LINKS_LEFT_OUT`, `NOT_INDEXED_YET` and `NOT_CHECKED` |
+| `done`, `total` and `error` of `/v1/import` and `/v1/job` | In `result` | `data.progress` while the import waits or runs, and `error` of the answer |
+| Result of `program_search import` and `remove` | One collection | `data.collections`, a list with one, as with `import-files` |
+| `/v1/health` and `server_status` | `spt.server-health/1`, the fields at the top | `spt.server-health/2`, the same fields in `data` |
+| `spt servers --json` | The servers by name | The servers by name in `data.servers` |
+| A request that a server refuses, such as one without the token | `{"error": "text"}` | The seven keys, with a code such as `WRONG_TOKEN` |
+
+HTTP status codes and exit codes are as before.
