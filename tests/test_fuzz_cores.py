@@ -590,7 +590,7 @@ def test_a_hang_that_crashes_the_target_itself_is_a_crash(campaign, tmp_path, mo
     places = [(item["place"], item["requested_bytes"], item["functions"], item["saved_as"]) for item in beats[-1]["huge_requests"]]
     assert running and places == [("a.c:5", 1600000000, ["read_size"], "hang"), ("a.c:9", 1700000000, ["read_more"], "hang")]
     summary = (out / "report/fuzz-summary.md").read_text()
-    assert "- 3 of the crashes: AFL++ saved a hang, because the input took longer than its time limit. The target itself crashes with it\n" in summary and "| Huge memory request, 1." in summary
+    assert "- 3 of the crashes: AFL++ saved a hang, because the input took longer than the time limit of AFL++. The target itself crashes with it\n" in summary and "| Huge memory request, 1." in summary
     # The count was right while it ran, too.
     beats = [json.loads(line) for line in (out / "heartbeats.jsonl").read_text().splitlines()]
     assert {beat["hang_count"] for beat in beats if "hang_count" in beat} <= {0, 1}
@@ -612,7 +612,7 @@ def test_the_summary_says_what_it_means_that_a_hang_did_not_come_back(tmp_path):
         {"engine_report": {"kind": kind}, "run_again": again} for kind, again in (("hang", "ended"), ("hang", "ended"), ("crash", "hang"), ("hang", "hang"))]}))
     crash, hang = qa_tools._views_lines(tmp_path / "crashes.json")
     assert crash.startswith("- 1 of the crashes: not seen again. When SPT ran the input once more,") and crash.endswith("It still counts")
-    assert hang.startswith("- 2 of the hangs: did not happen again.") and hang.endswith("probably slow only because the computer was busy")
+    assert hang.startswith("- 2 of the hangs: did not happen again when SPT ran the input once more.") and hang.endswith("so it still counts")
 
 
 def test_a_hang_that_is_a_crash_ends_the_campaign_if_asked(campaign, tmp_path):
