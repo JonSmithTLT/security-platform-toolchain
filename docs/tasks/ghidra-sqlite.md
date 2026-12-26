@@ -189,6 +189,9 @@ An update writes a new file, `temperature.sqlite.new`, and then puts it in the p
 the old one. A stop or a kill at any moment leaves the old file or the new one, whole. This
 needs room for a second file. A program that has the file open keeps the old one until it opens it again.
 
+Close the file first in programs that write to it. What they write after the update can break the new
+file, and `save` can't see every program that has the file open. If it sees one, it refuses.
+
 ## What it costs
 
 The work uses one core. No real program of the size in the last row was tried:
