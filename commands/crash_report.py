@@ -1040,9 +1040,12 @@ class _Reader:
         for number, line, lane in lines:
             cause = _abort_cause_in(line)
             if cause:
-                if self._open is not None and self._open.abort_cause is None:
-                    self._open.abort_cause = cause  # a libc frame or message inside the open report
-                elif self._open is None and self._pending_cause is None:
+                if self._open is not None:
+                    if self._open.abort_cause is None or (
+                        cause in _CORRUPTION_CAUSES and self._open.abort_cause == "assert"):
+                        self._open.abort_cause = cause  # a libc frame or message inside the open report
+                elif self._pending_cause is None or (
+                        cause in _CORRUPTION_CAUSES and self._pending_cause == "assert"):
                     self._pending_cause = cause  # a message line before the ERROR heading opens the event
             frame = FRAME_RE.match(line)
             if frame:
@@ -1725,8 +1728,13 @@ _ABORT_CAUSES = (
     ("heap-corruption", re.compile(r"malloc_printerr|double free or corruption|\bfree\(\): |\bmalloc\(\): ")),
     ("stack-protector", re.compile(r"__stack_chk_fail|stack smashing detected|__stack_smash")),
     ("fortify", re.compile(r"__fortify_fail|__chk_fail|buffer overflow detected")),
-    ("assert", re.compile(r"__assert_fail|__assert_perror|Assertion `")),
+    # "assert" is read ONLY from the real libc frame, never from a printed "Assertion ... failed" line:
+    # a program can print that text from attacker input without any assertion firing.
+    ("assert", re.compile(r"__assert_fail|__assert_perror")),
 )
+# A corruption message is firmer proof than a program's assertion, so it overrides an "assert" already set
+# (e.g. a forged-looking message followed by the allocator's own "free(): invalid pointer").
+_CORRUPTION_CAUSES = frozenset({"heap-corruption", "stack-protector", "fortify"})
 
 
 def _abort_cause_in(line: str) -> str | None:

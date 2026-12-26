@@ -16,45 +16,39 @@ something a person set.
 
 Two 0–3 scales, kept apart:
 
-- **How bad** — severity. The rule is turned around so a new kind of crash is
-  never quietly called harmless: a **low rating stated as certain** (1, computed)
-  is given only when SPT can point to positive proof of it, from a short list —
+- **How bad** — severity. One rule keeps the page honest: **no low rating is
+  certain from a crash log alone.** A low score may still be the right one, but it
+  is always marked a **guess**, because a crash that looks harmless can be the tail
+  end of memory damage inside an object that no log can show. A divide-by-zero and
+  the program's own assertion (proven by the libc `__assert_fail` frame, never by a
+  printed "Assertion … failed" line the input can forge) score **1 — but as a
+  guess**, since an overrun that zeroed a divisor or tripped a guard would look the
+  same. Every other harmless-looking crash is likewise a **low guess that names
+  what a person must check**: a small address off zero is 1 (read) or 2 (write) — a
+  field of a null struct, or a null pointer plus an input-chosen index small this
+  time; execution reaching address zero is 1 — a null call, or a code pointer
+  overwritten with zeros; a deep repeating stack is 1 — likely recursion, but
+  confirm the frames do not grow; a buffer overflow flagged as a **read** is 2 —
+  only the first error, a replay must rule out a later write.
 
-  - a buffer overflow the sanitizer named with a direction (a write past a buffer
-    is 3, a read 2);
-  - a call through a null function pointer — the faulting address **and** the
-    program counter are both exactly zero, so control went to address 0, which
-    traps reliably;
-  - the program's own assertion firing, or a divide-by-zero;
-  - a stack exhausted by runaway recursion — proven by a deep, saturated crash
-    stack (a repeating cycle filling the sanitizer's whole stack, never unwinding
-    back to `main`), so the guard page stopped it and memory is not corrupted;
-  - a huge allocation whose memory is only reserved (a clean error returned), or
-    committed but measured (2 over 512 MB, 1 below).
-
-  Everything SPT does **not** recognise from that list is rated **high or as a
-  guess with a gap**, never low-and-certain. The rule is that where an entry that
-  looks like proof turns out not to be — the crash itself does not show the
-  evidence — it becomes a guess rather than a new exception. So a small faulting
-  address off zero is only a *guess* (a field of a null struct and a reliable
-  crash, or a null pointer plus an input-chosen index that is small on this input
-  — the log cannot tell them apart): 1 for a read, 2 for a write, each with a gap.
-  Likewise a fault SPT cannot pin down — a faulting address of exactly zero (a
-  true null and a crafted non-canonical address look the same without the signal
-  code, which SPT does not record), a fault with no recorded address, a fault
-  inside the sanitizer's shadow region, a jump where the program counter equals a
-  non-zero faulting address (a control transfer the input may steer), or a stack
-  overflow that is not a proven deep recursion (a single frame may have cleared
-  the guard page) — is a **guess** with the worst plausible value taken, and the
-  gap says why. So is a read with a write seen after it (3), see
-  [past the first error](crash-key.md#see-past-the-first-error). An abort stopped by **FORTIFY_SOURCE, the stack protector, or the
-  allocator's own heap-corruption check** is a *stopped overflow*, not a clean
-  abort: it counts as a memory-corruption bug (3, guess). A bare abort with no
-  known cause is not assumed harmless either (2, guess).
+  What stays **certain (computed)** rests on a measurement, not on reading a crash:
+  a buffer overflow the sanitizer names as a **write** is 3, and a huge allocation
+  whose memory was really committed is 2 (over 512 MB measured) or 1 (below). The
+  high **guesses** are a use-after-free or bad free (3), a wild write (3), an
+  exactly-zero / no-address / shadow-region fault, a jump where the program counter
+  equals a non-zero address (3), a read with a write seen after it (3, see
+  [past the first error](crash-key.md#see-past-the-first-error)), and an abort stopped by **FORTIFY_SOURCE, the
+  stack protector, or the allocator's heap-corruption check** — a *stopped
+  overflow* (3). A bare abort is 2, and an unmeasured allocation is 1, both
+  guesses.
 - **How easy** — how easy to abuse, read from reachability. Not in the build is
   0; no path found from untrusted input is 0 (but **not** a proof of safety);
-  reached is 2 for "opens a stranger's file". When reachability has not been
-  checked, how easy it is is **unknown**, not low.
+  reached is 2 for "opens a stranger's file" — and in a `spt.reachability/2`
+  answer *reached* is given only when the product's crash matched the original
+  report. When the product crashed but it was **not** confirmed to be this bug (a
+  different crash, or one that could not be compared), how easy it is is **not
+  known**, never reassuring, and the different crash is worth its own finding. When
+  reachability has not been checked, how easy it is is **unknown**, not low.
 
 Severity counts slightly more. The verdict is one word:
 
@@ -103,12 +97,16 @@ measured. `--frames` is a file of the crash stack (one frame per line, as
 `crash_report` writes them); with it the fix site is named with its own file and
 line.
 
-`--reachability` takes a `spt.reachability/1` answer (from `spt reachability`)
-and `--find-fix` a `spt.find-fix/1` answer (from `spt find-fix`). The command
-picks this bug's entry out of the run — by crash key for reachability, and by
-the crashing function for the fix, since the ids rarely match — and fills the
-matching block. With a reachability answer, "how
-easy" and the verdict are computed from it instead of left unknown; with a
+`--reachability` takes a `spt.reachability` answer (schema `/1` or `/2`, from
+`spt reachability`) and `--find-fix` a `spt.find-fix/1` answer (from
+`spt find-fix`). The command picks this bug's entry out of the run — by the
+original crash key for reachability (so a `no_path_found` result, which carries no
+observed key, still attaches), and by the crashing function for the fix, since the
+ids rarely match — and fills the matching block. With a reachability answer, "how
+easy" and the verdict are worked out from it instead of left unknown; a confirmed
+*reached* raises it, while a *different crash* or an unconfirmed crash leaves how
+easy it is not known and never reassures. A `/1` answer's *reached* was never
+compared with the original crash, so it is read as *crash unconfirmed*. With a
 fix answer, a bug fixed in the newest version drops to `none`. Without them the
 blocks stay `unknown` and the verdict errs toward `soon` for a serious bug, as
 above. The command prints the record (`spt.finding/1`), already scored.
