@@ -1327,6 +1327,19 @@ def test_the_copy_of_a_killed_run_goes_before_the_place_of_a_new_one_is_chosen(l
     assert looks and not any(looks) and held.exists() and not left.exists()
 
 
+def test_what_a_kill_left_in_a_named_scratch_folder_goes_too(local):
+    left, other = (local.tmp / "scratch" / f"{ve._beside(Path(name))}abcdefgh" for name in ("export", "another"))
+    for folder in (left, other):
+        folder.mkdir()
+    local.script.slow = {2}
+    ve.run(marked(local))
+    assert not left.exists() and other.exists()
+    left.mkdir()
+    local.script.slow = set()
+    refill(local)
+    assert not left.exists() and list((local.tmp / "scratch").iterdir()) == [other]
+
+
 def test_a_long_copy_of_a_project_shows_how_far_it_is(local, monkeypatch, capfd):
     monkeypatch.setattr(local_project, "size", lambda _: 0)
     monkeypatch.setattr(ve, "beat_seconds", lambda _: 0)
@@ -1381,6 +1394,12 @@ def test_no_status_of_a_run_that_ended_says_that_it_copies(local, monkeypatch):
         with pytest.raises(ve.ExportError):
             ve.run(marked(local, resume=True))
         assert beat(local.tmp / "export")["phase"] == phase
+    monkeypatch.setattr(local_project, "_copy", real)
+    (local.tmp / "export/records").mkdir()
+    (local.tmp / "export/records/mine").write_bytes(b"")
+    with pytest.raises(ve.ExportError, match="unexpected file"):
+        ve.run(marked(local, resume=True))
+    assert beat(local.tmp / "export")["phase"] == "failed"
 
 
 def test_a_run_of_an_older_reader_keeps_its_scratch_folder(local):

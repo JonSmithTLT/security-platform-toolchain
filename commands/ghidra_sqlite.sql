@@ -28,7 +28,7 @@ CREATE TABLE derived (kind TEXT NOT NULL, n INTEGER NOT NULL, lines BLOB NOT NUL
 -- History ------------------------------------------------------------------------------------------------------
 -- Old values, kept when an export replaces another one of the same program. This table is the only one that is not in the JSON:
 -- an update copies it into the new file as it is.
-CREATE TABLE export_run (id INTEGER PRIMARY KEY, snapshot TEXT NOT NULL, created TEXT, label TEXT);   -- label: what the user calls the pass
+CREATE TABLE export_run (id INTEGER PRIMARY KEY, snapshot TEXT NOT NULL, created TEXT, label TEXT, path TEXT);   -- label: what the user calls the pass. path: in a Ghidra project
 CREATE TABLE change (run INTEGER NOT NULL REFERENCES export_run, kind TEXT NOT NULL, key TEXT NOT NULL,        -- run: the export that brought the new values
   what TEXT NOT NULL CHECK (what IN ('added', 'changed', 'removed')),
   markup INTEGER NOT NULL,                  -- 1: a name, type, signature or comment of this record changed. 0: it only follows from another change

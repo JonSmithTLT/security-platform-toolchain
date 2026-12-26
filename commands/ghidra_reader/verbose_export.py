@@ -1559,7 +1559,8 @@ def run(args) -> dict:
                 write_early_checkpoint(output, expected=expected, kinds=kinds, state="analysis", sequence=1,
                                        runs=runs, analysis=None)
             # A refused resume leaves every file as it was, the heartbeat included.
-            context = {"started": fresh}
+            # Only one that has copied a project has told of that in the file, and must say how it ended.
+            context = {"started": fresh or taken is not None}
             try:
                 result = _run_locked(args, root=root, target=target, taken=taken, settings=settings, output=output, kinds=kinds,
                                      expected=expected, options=options, program=program, watch=watch, fresh=fresh,
@@ -1591,10 +1592,10 @@ def scratch_folder(args, output: Path, size: int | None):
     """A folder for Ghidra's temporary files. A container's /tmp is often small, and it is full after hours of analysis."""
     # First, because it can make the room that decides about the place. A run that is at work has the lock of its export.
     with suppress(ExportError), _locked(output) if output.is_dir() else nullcontext():
-        remove_old_scratch(output)
-    base, prefix = args.scratch_dir, SCRATCH
+        remove_old_scratch(output, args.scratch_dir)
+    base, prefix = args.scratch_dir, _beside(output)
     if base is None:
-        base, beside = TEMPORARY, output.parent.resolve()
+        base, prefix, beside = TEMPORARY, SCRATCH, output.parent.resolve()
         here, there = free_space(base), free_space(beside)
         # The size of a server's program is not known yet.
         needed = max(TEMPORARY_LEAST, TEMPORARY_TIMES * size) if size else 2 << 30
@@ -1633,9 +1634,9 @@ def _beside(output: Path) -> str:
     return f"spt-scratch-{hashlib.sha256(os.fsencode(output.name)).hexdigest()[:16]}-"
 
 
-def remove_old_scratch(output: Path) -> None:
-    """Delete what a killed run of this export left beside it. A run that is still there holds its folder."""
-    for path in output.parent.resolve().glob(f"{_beside(output)}*"):
+def remove_old_scratch(output: Path, scratch_dir: Path | None) -> None:
+    """Delete what a killed run of this export left beside it or in --scratch-dir. A run that is still there holds its folder."""
+    for path in (scratch_dir or output.parent).resolve().glob(f"{_beside(output)}*"):
         if not re.fullmatch(r"[a-z0-9_]{8}", path.name[-8:]):
             continue
         with suppress(OSError):

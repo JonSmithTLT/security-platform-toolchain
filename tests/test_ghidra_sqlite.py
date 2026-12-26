@@ -573,18 +573,24 @@ def test_addresses_of_a_kernel_and_of_other_spaces_do_not_mix(tmp_path):
 
 # --- History ---
 
-@pytest.mark.parametrize("digest,said", [(None, "another program"), ("a" * 64, "the program at /a of a Ghidra project, and this export is of the one at /b")])
-def test_programs_of_a_project_do_not_replace_each_other(tmp_path, capsys, digest, said):
-    for name in ("a", "b"):
-        path = export(tmp_path / name) / "manifest.json"
-        manifest = json.loads(path.read_bytes())
-        manifest["project"] = {"name": "work", "program_path": f"/{name}", "sha256": "b" * 64}
+@pytest.mark.parametrize("digest", [None, "a" * 64])
+def test_two_programs_of_a_project_do_not_replace_each_other(tmp_path, capsys, digest):
+    def step(name, *options, project="work", path=None):
+        manifest = json.loads((export(tmp_path / name) / "manifest.json").read_bytes())
+        manifest["project"] = path and {"name": project, "program_path": path, "sha256": "b" * 64}
         manifest["program"]["sha256"] = digest
-        path.write_bytes(line(manifest))
-    assert [ghidra_sqlite.main(["save", str(tmp_path / name), str(tmp_path / "file")]) for name in ("a", "a", "b")] == [0, 0, 1]
-    assert said in capsys.readouterr().err
-    # --moved is only about the path. It does not make another program the same one.
-    assert ghidra_sqlite.main(["save", str(tmp_path / "b"), str(tmp_path / "file"), "--moved"]) == (digest is None)
+        manifest["created"] = f"2026-01-01T00:00:0{len(list(tmp_path.iterdir()))}Z"
+        (tmp_path / name / "manifest.json").write_bytes(line(manifest))
+        return ghidra_sqlite.main(["save", str(tmp_path / name), str(tmp_path / "file"), *options]), capsys.readouterr().err
+
+    assert step("1", path="/a")[0] == step("2", path="/a")[0] == 0
+    if digest:
+        assert step("3")[0] == 0        # The plain binary. It does not make the file forget the path.
+    code, said = step("4", path="/b")
+    assert code == 1 and "the program at /a of a Ghidra project" in said and "the one at /b" in said and "--moved" in said
+    assert step("5", "--moved", path="/b")[0] == step("6", path="/b")[0] == 0 != step("7", path="/a")[0]
+    # Without a digest, only the name of the project says which program it is.
+    assert step("8", project="other", path="/b")[0] == (digest is None)
 
 
 def test_a_signature_of_a_person_is_named_when_the_name_changes_too(tmp_path, capsys):

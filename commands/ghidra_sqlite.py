@@ -814,20 +814,22 @@ def _manifest(folder):
 
 
 def _identity(manifest):
-    """What makes two exports ones of the same program. A Ghidra Server or project may not know the digest of the binary."""
+    """What makes two exports ones of the same program. A Ghidra Server or project may not know the digest of the binary.
+
+    The path in a project is not a part of this, because a program can be moved there. _allowed() looks at it."""
     source, project = manifest.get("source"), manifest.get("project")
     if source:
         return tuple(source[name] for name in ("server", "repository", "program_path"))
-    return manifest["program"]["sha256"] or project and (project["name"], project["program_path"])
+    return manifest["program"]["sha256"] or project and (project["name"],)
 
 
-def _allowed(file, old, new, moved=False):
+def _allowed(file, old, new, path, moved):
     """Refuse an export that would take something away from the file."""
     other = f"Save it to a new file instead. {file} stays as it is."
     require(_identity(old) == _identity(new), f"{file} holds another program or another build of it. {other}")
-    paths = {_get(manifest, "project", "program_path") for manifest in (old, new)} - {None}
-    require(moved or len(paths) < 2, f"{file} holds the program at {_get(old, 'project', 'program_path')} of a Ghidra project, and this export "
-            f"is of the one at {_get(new, 'project', 'program_path')}. If it was only moved, add --moved. {other}")
+    here = _get(new, "project", "program_path")
+    require(moved or None in (path, here) or path == here, f"{file} holds the program at {path} of a Ghidra project, and this export is of "
+            f"the one at {here}. If it was only moved, add --moved. {other}")
     digests = {manifest["program"].get("sha256") for manifest in (old, new)} - {None}
     require(len(digests) < 2, f"{file} holds another build of this program. {other}")
     kinds = [{part["kind"] for part in manifest["parts"]} | set(manifest.get("kinds") or ()) for manifest in (old, new)]
@@ -854,7 +856,8 @@ def _build(db, folder, data, manifest, before, label):
         _insert(db, "change", before.execute("SELECT * FROM change ORDER BY run, key"))
     last = db.execute("SELECT snapshot FROM export_run ORDER BY id DESC LIMIT 1").fetchone()
     if last != (snapshot,):     # The same export again is only checked again.
-        db.execute("INSERT INTO export_run (snapshot, created, label) VALUES (?, ?, ?)", (snapshot, manifest["created"], label))
+        db.execute("INSERT INTO export_run (snapshot, created, label, path) VALUES (?, ?, ?, ?)", (
+            snapshot, manifest["created"], label, _get(manifest, "project", "program_path")))
     builder = _Builder(db, folder, manifest, before)
     _insert(db, "exported", ((kind,) for kind in sorted(set(builder.kinds))))
     builder.records()
@@ -896,7 +899,9 @@ def save(file, folder, label=None, moved=False):
             text, verdict, rules = before.execute("SELECT manifest, verdict, rules FROM program").fetchone()
             if text == data.decode() and verdict != "not_checked" and rules == RULES:
                 return {**dict.fromkeys(COUNTS, 0), "kept": before.execute("SELECT count(*) FROM record").fetchone()[0]}
-            _allowed(file, json.loads(text), manifest, moved)
+            # An export of the plain binary in between has no path.
+            path = before.execute("SELECT path FROM export_run WHERE path IS NOT NULL ORDER BY id DESC LIMIT 1").fetchone()
+            _allowed(file, json.loads(text), manifest, path and path[0], moved)
         return _replace(file, new, lock, lambda db: _build(db, folder, data, manifest, before, label))
 
 
