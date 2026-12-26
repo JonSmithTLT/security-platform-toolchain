@@ -25,9 +25,14 @@ NAMES = {"analyze": "Ghidra Analysis", "run-script": "Ghidra Script", "export-ve
 # The lines of a person for the steps of a heartbeat. "close" and "room" belong to the step before them.
 STEPS = {"connect": "Connect to the server", "copy": "Copy the program", "import": "Read the file", "analyze": "Analyze the program",
          "save": "Save the analysis", "script": "Look for missed functions", "open": "Look for missed functions",
+         "duplicate": "Repair unfinished functions", "added": "Repair unfinished functions", "switches": "Repair unfinished functions",
          "list": "List what it has", "records": "Write the records", "check": "Check the records",
-         "global_access": "Find the uses of globals", "pointer_access": "Find the uses behind pointers"}
-EXPORT = ("open", "list", "records", "check", "global_access", "pointer_access")
+         "global_access": "Find the uses of globals", "pointer_access": "Find the uses behind pointers",
+         "verdict": "Compare with the program"}
+EXPORT = ("open", "list", "records", "check", "global_access", "pointer_access", "verdict")
+# What the end of an export says if nothing else is wrong, by the verdict of the check.
+VERDICTS = {"damaged": "EXPORTED, BUT DAMAGED", "unfinished": "EXPORTED, WITH GAPS", "gaps": "EXPORTED, WITH GAPS", "doubts": "EXPORTED, WITH DOUBTS",
+            "nothing_found": "EXPORTED", None: "EXPORTED, NOT CHECKED"}
 LOGS = {"analyze": "raw", "run-script": "raw", "export-verbose": "logs"}
 LEVELS = ("INFO  ", "WARN  ", "ERROR ", "DEBUG ")  # A message in the log of Ghidra starts with one and ends with (ItsClass).
 LAST_BYTES = 4 * 1024 * 1024
@@ -65,7 +70,7 @@ class GhidraScreen(Live):
             steps = []
         if self.task == "export-verbose":
             # The export looks for these functions itself.
-            steps = [step for step in steps if step != "script"] + list(EXPORT)
+            steps = [step for step in steps if step != "script"] + (["switches"] if "save" in steps else []) + list(EXPORT)
             kinds = [kind.strip() for kind in args.kinds.split(",")]
             if kept:  # The records have the singular.
                 kinds = [f"{kind}s" for kind in kept["identity"]["kinds"]]
@@ -82,7 +87,7 @@ class GhidraScreen(Live):
             steps = [step for step in steps if step not in ("script", "save")] + ["script"]
         if not self.analyzed:
             self.names["open"] = "Open the program"
-        self.step, self.functions, self.whole = "", None, ""
+        self.step, self.functions, self.whole, self.adds = "", None, "", False
         self.retries, self.each = 0, ""  # how many items --retry-slow tries, and for how long
         self.progress.plan = list(dict.fromkeys(self.names[step] for step in steps))
         self.had = set(self.progress.plan)
@@ -122,10 +127,14 @@ class GhidraScreen(Live):
             return
         with self.lock:
             name = step["name"]
+            # Ghidra analyzes and saves what was added too, on the same line.
+            self.adds = phase == "analysis" and (self.adds or name in ("duplicate", "added", "switches"))
+            if self.adds and self.names["switches"] != self.step:
+                self._begin(self.names["switches"])
             if name == "analyze" and self.step == self.names["script"]:
                 # Functions that were missed bring new code, which Ghidra analyzes too.
                 self.names["analyze"] = "Analyze what was added"
-            if name in self.names and self.names[name] != self.step:
+            if not self.adds and name in self.names and self.names[name] != self.step:
                 self._begin(self.names[name])
             self.functions = step["functions_found"] or self.functions
             self.progress.text = self._text(step)
@@ -153,6 +162,8 @@ class GhidraScreen(Live):
         done, total, name = step["done"], step["total"], step["name"]
         if name == "room":
             return "waiting for room on the disk"
+        if self.adds and name != "switches":
+            return {"analyze": "analyzing it", "save": "saving it"}.get(name, "")
         if name == "analyze":
             return many(self.functions, "function") if self.functions else ""
         if total is None:
@@ -177,6 +188,9 @@ class GhidraScreen(Live):
     def _stop(self, phase: str, step: str) -> list[str]:
         """What Ctrl+C does now, and when the run ends by itself."""
         args, export = self.args, self.task == "export-verbose"
+        if step == "verdict":
+            return ["The export is complete. Ctrl+C skips this check"
+                    + (" and --retry-slow" if args.retry_slow and not self.retries else "")]
         if phase in ("export", "checking"):
             limit = args.total_seconds if phase == "export" else 0
             if self.retries:
@@ -189,6 +203,8 @@ class GhidraScreen(Live):
             return [f"Ctrl+C is safe now: the same command{'' if self.fills else ' with --resume'} goes on from here",
                     f"It stops by itself after {verbose_export.span(limit)} (--timeout)" if limit else ""]
         limit = args.analysis_seconds if export else args.timeout_seconds
+        if self.adds:
+            return ["Ctrl+C is safe now: the same command with --resume starts this step again"]
         if phase == "copy":
             return ["Ctrl+C stops the copy. With --resume it starts again"]
         if args.no_analysis or step not in ("import", "analyze"):
@@ -243,23 +259,30 @@ class GhidraScreen(Live):
         self.leave()
         if error["code"] == "ALREADY_COMPLETE":
             # Not _manifest(): an export of another Ghidra version is complete too.
-            listed, missing, short, steps, read, kept = None, 0, False, (), False, None
+            listed, missing, short, steps, notes, read, kept, check = None, 0, False, (), (), False, None, {}
             with contextlib.suppress(OSError, ValueError, KeyError, TypeError, AttributeError):
                 kept = json.loads((Path(self.args.output) / "manifest.json").read_bytes())
                 missing, listed = len(gaps.listed(kept)), kept.get("untrusted_c")
                 short = kept["analysis"]["timed_out"]
                 steps = [verbose_export.NAMES.get(item["kind"], "the functions that Ghidra leaves out") for item in kept["derived_errors"]]
+                notes = verbose_export.repair_notes(kept)
+                said = verbose_export._read_json(Path(self.args.output) / verbose_export.REPORT)
+                check = said if isinstance(said, dict) else {}
                 read = True
             poor = sum(item["grade"] == trust.UNUSABLE for item in listed or ())
             known = listed is not None and not any(item["grade"] == "unknown" for item in listed)
-            sure = read and known and not (poor or missing or short or steps)
+            sure = read and known and not (poor or missing or short or steps or notes) and check.get("verdict") == "nothing_found"
             band("good" if sure else "warn", "NOTHING TO FILL" if self.fills else "ALREADY COMPLETE")
             text = verbose_export.shown_text(error["message"])
-            note("dim", f"{text[:1].upper()}{text[1:]}.")
+            note("dim" if sure else "warn", text[:1].upper() + text[1:] + ("" if text.endswith(".") else "."))
             if missing:
                 note("warn", f"{many(missing, 'item is', 'items are')} still a gap: without a result, or with a poor one.")
             if short:
                 note("warn", "Ghidra's analysis was cut, so functions and types can be missing.")
+            for text in notes:
+                note("warn", text)
+            if (said := verbose_export.last_headline(Path(self.args.output))) not in error["message"]:
+                note("good" if check.get("verdict") == "nothing_found" else "warn", verbose_export.shown_text(said))
             for step in steps:
                 note("warn", f"Missing: {step}, because that step failed.")
             if poor:
@@ -347,9 +370,13 @@ class GhidraScreen(Live):
         counts, names = result["counts"], verbose_export.NAMES
         lacks = result["timeouts"] + result["errors"] + result["decompile_errors"] + len(manifest["derived_errors"])
         again = manifest["runs"][-1].get("gaps") if self.fills else None
+        check = result["check"]
+        # Only the check knows all of them, so its count and names stand here, and not those of the export.
+        checked = verbose_export.counted(result)
         total = sum(count["total"] for count in counts.values())
-        left, unusable = len(gaps.listed(manifest)), result["unusable_c"]
-        whole = not lacks and not left and not result["analysis_timed_out"]
+        left, unusable = len(gaps.listed(manifest)), verbose_export.unusable(result)
+        notes = verbose_export.repair_notes(manifest)
+        whole = not (lacks or left or result["analysis_timed_out"] or notes)
         if again:
             # Not again["filled"]: that also counts a function that has everything but its C now, which is still a gap. And C that
             # is as poor as before is no longer listed when it had all the time it needed.
@@ -360,8 +387,16 @@ class GhidraScreen(Live):
             whole = whole and filled == before
             text = "GAPS FILLED" if whole else f"{filled:,} OF {many(before, 'GAP', 'GAPS')} FILLED"
         else:
-            text = "EXPORTED, WITH GAPS" if not whole else "EXPORTED, SOME C IS UNUSABLE" if unusable else "EXPORTED"
-        band("good" if whole and not unusable and not result["unchecked_c"] else "warn", text, many(total, "record"))
+            text = "EXPORTED, WITH GAPS" if not whole else "EXPORTED, SOME C IS UNUSABLE" if unusable else VERDICTS[check["verdict"]]
+        if check["verdict"] == "damaged":
+            text = VERDICTS["damaged"]
+        elif again and check["verdict"] is None:
+            text += ", NOT CHECKED"
+        elif again and filled == before and (unusable or check["verdict"] in ("gaps", "unfinished")):
+            # The ones that the export itself had listed. The check knows of others.
+            text += ", OTHERS ARE LEFT"
+        band("bad" if check["verdict"] == "damaged" else "good" if whole and not unusable and not result["unchecked_c"]
+             and check["verdict"] == "nothing_found" else "warn", text, many(total, "record"))
         rows = [(names[kind], count["total"], count["timed_out"] + count["error"])
                 for kind in reversed(verbose_export.ORDER) if (count := counts.get(kind))]
         rows += [(names[part["kind"]], part["records"], 0) for part in manifest["derived"]]
@@ -378,6 +413,13 @@ class GhidraScreen(Live):
             out(f"  {name:<{first}}{count:>11,}  {paint(f'{share:<{room}}', 'accent')}"
                 + (paint("  " + ", ".join(lack), "warn") if lack else ""))
         out()
+        fact("Check", check["headline"])
+        for item in check["findings"]:
+            note("bad" if item["level"] in ("damaged", "gaps") else "warn", item["text"])
+        if worst := verbose_export.worst(check):
+            fact("Worst", "Functions to look at first:")
+            for text in worst:
+                note("warn", text)
         for key, text in (("timeouts", "ran out of time"), ("errors", "failed")):
             if items := manifest[key]:
                 fact("Missing", f"{many(len(items), 'record')} {text}: " + ", ".join(verbose_export.shown(item["name"] or item["id"]) for item in items[:5])
@@ -397,7 +439,7 @@ class GhidraScreen(Live):
             fact("Note", f"Of {many(again['items'], 'item')} that were tried, {again['filled']:,} came out better" + (f". {' and '.join(late)}" if late else "") + ".")
         if result["decompile_errors"]:
             fact("Note", f"{many(result['decompile_errors'], 'function has', 'functions have')} no decompiled C. Their instructions are in the export.")
-        if unusable:
+        if unusable and not checked:
             # Ghidra calls these a success, so nothing else tells about them.
             fact("Unusable", f"The C of {many(unusable, 'function')} is blank or leaves out most of the code. The instructions are in the export.")
             worst = [item for item in manifest["untrusted_c"] if item["grade"] == trust.UNUSABLE]
@@ -406,25 +448,26 @@ class GhidraScreen(Live):
                 note("warn", f"{verbose_export.shown(item['name'])}: {why}.")
             if len(worst) > 5:
                 note("dim", f"And {len(worst) - 5:,} more.")
-        if result["partial_c"]:
+        if result["partial_c"] and not checked:
             fact("Doubtful", f"The C of {many(result['partial_c'], 'function')} leaves something out or can be wrong in places.")
         if result["unchecked_c"]:
             fact("Unknown", f"The C of {many(result['unchecked_c'], 'function')} could not be checked, because the check itself failed.")
-        if manifest["untrusted_c"]:
+        if manifest["untrusted_c"] and not checked:
             fact("List", "untrusted_c in manifest.json names all of these functions, with the reasons.")
         if result["analysis_timed_out"]:
             memory = manifest["analysis"].get("cut_by") == "memory"
             why = "because Java had almost no memory left" if memory else f"after {verbose_export.span(manifest['identity']['analysis_seconds'])}"
             fact("Note", f"Ghidra's analysis was cut {why}, so functions and types can be missing. "
                          f"For all of it, start a new export with a higher {'--heap-mb' if memory else '--analysis-timeout'}.")
-        if not result["fill_gaps"] and (Path(result["output"]) / verbose_export.PROJECT).exists():
-            fact("Note", "The analyzed program stays in project/, so that you can look at these functions in Ghidra: open project/spt-verbose.gpr. "
-                         "No other try is known to help. Delete that folder if you don't need it." if unusable else
-                         "Another try would not help: what is missing failed again with raised limits, or has had the most time and memory "
-                         "there is. The analyzed program is still in project/. Delete that folder if you don't need it.")
+        for text in notes:
+            fact("Note", text)
+        if why := verbose_export.why_kept(result):
+            fact("Note", why)
         for item in manifest["derived_errors"]:
             fact("Missing", f"{names.get(item['kind'], 'the functions that Ghidra leaves out')}, because that step failed.")
         fact("Files", "manifest.json has these numbers and the checksums. The records are JSON lines, in the folder records.")
+        if check["report"]:
+            fact("More", f"{check['report']} has the whole answer of the check, and check-export shows it function by function.")
         fact("Next", "Agents can ask about it through the search server, which reads ~/spt-exports.")
 
 

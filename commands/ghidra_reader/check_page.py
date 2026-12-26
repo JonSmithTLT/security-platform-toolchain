@@ -144,7 +144,12 @@ def functions(code: dict) -> None:
     if thrown["count"]:
         share = thrown["percent_of_code"]
         shown = "?" if share is None else f"{share:g}%" if share else "<0.1%"
-        out(f"    {bar((share or 0) / 100, 'warn')} {shown:>6}  {'':>7}  {cut('what runs after an exception, in no C', max(width() - 45, 8))}")
+        out(f"    {bar((share or 0) / 100, 'warn')} {shown:>6}  {'':>7}  {cut('run after an exception, in no C', max(width() - 45, 8))}")
+    stray = code["loose"]
+    if stray and stray["in_no_function"]:
+        share = stray["percent_of_code"]
+        shown = "?" if share is None else f"{share:g}%" if share else "<0.1%"
+        out(f"    {bar((share or 0) / 100, 'warn')} {shown:>6}  {'':>7}  {cut('in no function: code or data', max(width() - 45, 8))}")
     bad = code["largest_with_problems"]
     if not bad:
         return
@@ -189,8 +194,10 @@ def run(args) -> int:
     """JSON on stdout for a program and the page on stderr. In a terminal only the page."""
     try:
         report = execute(args)
-    except (export_check.CheckError, OSError) as exc:
+    except (export_check.CheckError, OSError, KeyboardInterrupt) as exc:
         code, message = getattr(exc, "code", "EXPORT_UNREADABLE"), getattr(exc, "message", "the export cannot be read")
+        if isinstance(exc, KeyboardInterrupt):
+            code, message = "STOPPED", "The check was stopped. It only reads, so nothing changed."
         if sys.stdout.isatty():
             note("bad", f"{message} ({code})")
         else:
