@@ -206,8 +206,8 @@ def show_tests(output: Path) -> None:
         out()
 
 
-def show_analysis(checked: dict, findings: list[dict], output: Path, explained: bool) -> None:
-    """explained says whether the outcome already has the reason why a tool did not run."""
+def show_analysis(checked: dict, findings: list[dict], output: Path, message: str) -> None:
+    """message is what the outcome already says about a job without a result, such as why a tool did not run."""
     counts = collections.Counter(finding["severity"] for finding in findings)
     if findings:
         title("Code analysis", "cppcheck")
@@ -230,7 +230,9 @@ def show_analysis(checked: dict, findings: list[dict], output: Path, explained: 
         fact("Note", f"cppcheck read {many(checked['cppcheck_files_without_flags'], 'file')} without compile flags, and so with less certainty.")
     if gaps := native_tools.not_in_full(checked):
         fact("Note", gaps + ".")
-    if not explained and checked["clang_tidy"].startswith("skipped") and checked["clang_tidy"] not in ("skipped_no_sources", "skipped_stopped"):
+    if failed := native_tools.clang_tidy_failed(checked, message):
+        fact("Note", failed + ".")
+    if not message and checked["clang_tidy"].startswith("skipped") and checked["clang_tidy"] not in ("skipped_no_sources", "skipped_stopped"):
         fact("Note", "clang-tidy did not run, because it needs a compile_commands.json that names the files of this project.")
 
 
@@ -327,7 +329,7 @@ def result(report: dict, details: dict, output: Path) -> None:
     if report.get("coverage"):
         show_coverage(report["coverage"], output)
     if checked:
-        show_analysis(checked, findings, output, status == "error")
+        show_analysis(checked, findings, output, report["message"] if status == "error" else "")
     if len(report.get("object_compilers") or {}) > 1:
         fact("Note", "Several compilers made this program: " + ", ".join(
             f"{name} ({many(count, 'file')})" for name, count in report["object_compilers"].items()) + ".")

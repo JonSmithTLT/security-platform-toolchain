@@ -380,7 +380,7 @@ def execute_analyze_source(args, raw, log, report, result, says):
 
 
 def analysis_gaps(summary):
-    """Return the end of the message about what cppcheck did not check."""
+    """Return the end of the message about what the tools did not check."""
     gaps = native_tools.not_in_full(summary)
     return f"; {gaps}" if gaps else ""
 
@@ -449,6 +449,8 @@ def summary_text(report):
         gaps = native_tools.not_in_full(checked)
         if gaps and gaps not in report["message"]:
             lines.append(f"  {gaps}")
+        if failed := native_tools.clang_tidy_failed(checked, report["message"]):
+            lines.append(f"  {failed}")
     lines.append("  Results: job-report.json and results/native-ci, output of the tools: logs/native-ci.log")
     return "\n".join(lines)
 

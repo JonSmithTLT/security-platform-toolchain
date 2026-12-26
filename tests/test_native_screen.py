@@ -166,6 +166,13 @@ def test_files_that_cppcheck_knows_less_about(show):
     assert "without compile flags" not in shown  # They may never have been read.
 
 
+def test_a_file_that_clang_tidy_failed_in_is_there_once(show):
+    failed = ANALYSIS | {"clang_tidy": "timeout", "clang_tidy_failed": [{"file": "a.c", "reason": "'x.h' file not found"}]}
+    assert "clang-tidy failed in 1 file: a.c." in show("error", "analysis", "the time limit of 3 s stopped it", mode="analyze-source", analysis=failed)
+    shown = show("error", "analysis", "clang-tidy failed with exit code 1 in 1 file: a.c", mode="analyze-source", analysis=failed)
+    assert shown.count("1 file: a.c") == 1
+
+
 def test_percent_never_rounds_up():
     assert [native_screen.percent(*of) for of in ((57, 100), (999, 1000), (9999, 10000), (3, 3), (0, 7))] == ["57.0", "99.9", "99.9", "100.0", "0.0"]
 
