@@ -780,7 +780,7 @@ def first_run(arguments):
 def main():
     root = Path(__file__).resolve().parents[1]
     for command, script in (("settings", "scripts/project_settings.py"), ("replace-ghidra", "scripts/replace_ghidra.py"),
-                            ("servers", "mcp-servers/status.py")):
+                            ("find-fix", "scripts/find_fix.py"), ("servers", "mcp-servers/status.py")):
         program = root / script
         if sys.argv[1:2] == [command] and program.is_file():
             os.execv(sys.executable, [sys.executable, "-I", "-B", str(program), *sys.argv[2:]])

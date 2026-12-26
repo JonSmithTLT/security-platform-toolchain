@@ -8,6 +8,7 @@ These answer in this form now:
 | What | Where |
 |---|---|
 | `spt-search` | Its tools, its [HTTP paths](program-search.md#use-it-from-a-dashboard) and `program_search` on the command line |
+| [`spt find-fix --json`](find-fix.md) | Which commit fixed a crash, and which releases have it |
 | The health of every server | `/v1/health`, the tool `server_status` and [`spt servers --json`](server-status.md) |
 | A request that a server refuses | Every address, such as one without the right token |
 
@@ -93,6 +94,7 @@ the seven keys. The tests check the real answers against them.
 | `spt.index-change/1` | `program_search import`, `import-files` and `remove` |
 | `spt.server-health/2` | `/v1/health`, `server_status` |
 | `spt.servers/1` | `spt servers --json` |
+| `spt.find-fix/1` | `spt find-fix --json`, and its `result.json` |
 
 ## What stays the same
 

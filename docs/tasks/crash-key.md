@@ -10,6 +10,8 @@ an earlier job. All of them use the same code, `commands/crash_report.py`. It al
 python3 commands/crash_report.py crash.log --binary ./app
 ```
 
+To find which version fixed a crash, use [`spt find-fix`](find-fix.md).
+
 ## The reports of a log
 
 One log can hold several reports. `events` lists them in the order of the log. Each has its line, tool, crash type,
