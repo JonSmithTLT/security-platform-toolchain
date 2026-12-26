@@ -158,7 +158,7 @@ class Lab:
 
     def run(self, *more, code=0, **options):
         done = subprocess.run(self.command(*more, **options), env=self.env, capture_output=True, text=True, timeout=120)
-        assert done.returncode == code, done.stdout + done.stderr
+        assert code is None or done.returncode == code, done.stdout + done.stderr
         self.screen = done.stderr
         found = answers.check(json.loads(done.stdout))
         if found["data"]:
@@ -503,7 +503,7 @@ def test_another_bad_version_or_other_inputs_do_not_mix_with_kept_results(lab):
 def test_a_crash_without_a_key_is_not_called_another_crash(lab):
     lab.case("header", HEADER)
     lab.commit("Strip the names", "v2", stripped="x")
-    bug = lab.run()["data"]["bugs"][0]
+    bug = lab.run(code=3)["data"]["bugs"][0]
     assert (bug["verdict"], bug["newest"]) == ("still_there", "unclear")
 
 
@@ -662,9 +662,9 @@ def test_a_second_bug_behind_the_first_does_not_get_its_fix(lab):
     lab.case("header", HEADER, then="return deep[n];")
     first = lab.change("Fix the first", HEADER, "return 0;")
     lab.commit("Beside it", x_c="int x;\n")
-    last = lab.change("Fix the second", "return deep[n];", "return 1;", "v2", path="z.c")
+    lab.change("Fix the second", "return deep[n];", "return 1;", "v2", path="z.c")
     bug = lab.run()["data"]["bugs"][0]
-    assert (bug["verdict"], bug["commit"]["commit"], bug["ended"]["commit"], bug["newest"]) == ("changed", first, last, "gone")
+    assert (bug["verdict"], bug["commit"]["commit"], bug["newest"]) == ("changed", first, "gone")
     assert "Fixed by" not in lab.screen and "Fix the first" in lab.screen
 
 
@@ -751,7 +751,7 @@ def two_lines(lab, *innocent):
 def test_a_line_that_never_had_this_crash_names_no_commit(lab, innocent):
     two_lines(lab, *innocent)
     bug = lab.run(code=3)["data"]["bugs"][0]
-    assert (bug["verdict"], bug["commit"], bug["merge"], bug["ended"]) == ("not_found", None, None, None)
+    assert (bug["verdict"], bug["commit"], bug["merge"]) == ("not_found", None, None)
     assert "Innocent" not in "\n".join(line for line in lab.screen.splitlines() if "crash" in line)
 
 
@@ -773,10 +773,57 @@ def test_the_first_fix_keeps_its_credit_with_another_bug_fixed_later(lab):
     lab.change("Fix another", "return deep[n];", "return 1;", "v2", path="z.c")
     lab.case("header", HEADER, then="return deep[n];")
     bug = lab.run()["data"]["bugs"][0]
-    assert (bug["verdict"], bug["commit"]["commit"], bug["ended"]) == ("fixed", fix, None)
+    assert (bug["verdict"], bug["commit"]["commit"]) == ("fixed", fix)
 
 
 def test_the_newest_version_can_not_be_older(lab):
     lab.commit("Two", "v2", x_c="int x;\n")
     lab.case("header", HEADER)
     assert lab.run("--newest", "v1", bad="v2", code=1)["error"]["code"] == "NEWEST_IS_OLDER"
+
+
+def test_a_merge_of_a_branch_that_never_had_this_crash(lab):
+    lab.git("tag", "-d", "v1")
+    lab.commit("Only the second", z_c=SECOND, parser_c=SOURCE.replace(HEADER, "return 1 + n;"))
+    lab.git("checkout", "-q", "-b", "topic")
+    lab.commit("Stop both", z_c=SECOND.replace("deep[n]", "1"), parser_c=SOURCE.replace(HEADER, "return 1 + n;") + "/* topic */\n")
+    lab.git("checkout", "-q", "main")
+    lab.change("Bring the first", "return 1 + n;", HEADER, "v1")
+    lab.git("merge", "-q", "--no-commit", "--no-ff", "topic")
+    (lab.repo / "parser.c").write_text(SOURCE.replace(HEADER, "return 1 + n;"))
+    merge = lab.commit("Merge topic", "v2")
+    lab.case("header", HEADER, then="return deep[n];")
+    bug = lab.run(code=None)["data"]["bugs"][0]
+    assert bug["commit"]["commit"] == merge and bug["range"] is None
+
+
+def test_versions_that_do_not_build_around_the_second_fix(lab):
+    lab.git("tag", "-d", "v1")
+    lab.commit("Both", "v1", z_c=SECOND)
+    first = lab.change("Fix the first", HEADER, "return 0;")
+    (lab.repo / "broken").write_text("x")
+    lab.commit("Break the build")
+    lab.commit("Fix the second", z_c=SECOND.replace("deep[n]", "1"))
+    (lab.repo / "broken").unlink()
+    lab.commit("Mend the build", "v2")
+    lab.case("header", HEADER, then="return deep[n];")
+    bug = lab.run(code=None)["data"]["bugs"][0]
+    assert (bug["verdict"], bug["commit"]["commit"], bug["newest"]) == ("changed", first, "gone")
+
+
+def test_a_second_bug_that_came_back_is_named_at_the_newest(lab):
+    lab.git("tag", "-d", "v1")
+    lab.commit("Both", "v1", z_c=SECOND)
+    lab.change("Fix the first", HEADER, "return 0;")
+    lab.change("Fix the second", "return deep[n];", "return 1;", "v2", path="z.c")
+    lab.change("Bring the second back", "return 1;", "return deep[n];", path="z.c")
+    lab.case("header", HEADER, then="return deep[n];")
+    bug = lab.run()["data"]["bugs"][0]
+    assert (bug["verdict"], bug["newest"]) == ("changed", "other") and "So they do at HEAD" in lab.screen
+
+
+def test_a_crash_that_comes_first_to_a_line_did_not_come_back(lab):
+    two_lines(lab)
+    lab.change("Bring the first here too", "return 1 + n;", HEADER, "v3")
+    found = lab.run("--every-release", code=3)
+    assert "CAME_BACK" not in {gap["code"] for gap in found["gaps"]} and "came back" not in lab.screen

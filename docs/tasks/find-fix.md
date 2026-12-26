@@ -107,9 +107,9 @@ Your repository is not changed: the builds use a copy in the output folder. Subm
 |---|---|---|
 | Fixed by | `fixed` | This commit stops the crash, and changes the place where it happens |
 | The crash is gone from ... on | `stopped` | From this commit on it is gone, but a check failed. It can hide the crash without a fix. Read the commit |
-| It still crashes, but in another way | `changed` | From this commit on the input fails at another place. The first mistake can be fixed, with a second behind it. If the second ends too, the report names both commits |
+| It still crashes, but in another way | `changed` | From this commit on the input fails at another place. The first mistake can be fixed, with a second behind it. |
 | The crash ends between | `between` | The versions between these two don't build, or the input runs there until the time limit |
-| Not fixed | `still_there` | It crashes at every version that was tried |
+| Not fixed | `still_there` | It crashes at the newest version, and no fix was seen in the others |
 | No longer crashes | `gone` | With `--only-versions` |
 | No commit can be named | `not_found` | For example, the bug came into an old release line after it split off |
 | Not known | `unknown` | No other version could be built and run |

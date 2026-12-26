@@ -706,16 +706,14 @@ class Hunt:
         order = [commit for commit in dict.fromkeys(order) if not self.repository.contains(self.bad, commit)]
         states = {commit: state_of(self.versions[commit], bug["inputs"]) for commit in order}
         bug["newest"] = state_of(self.versions[self.newest], bug["inputs"])
-        wanted, end = CRASHES, next((commit for commit in order if states[commit] == GONE), None)
-        if end is None:
-            wanted, end = (SAME,), next((commit for commit in order if states[commit] == OTHER), None)
+        end = next((commit for state in (GONE, OTHER) for commit in order if states[commit] == state), None)
         if end is None:
             known = [commit for commit in order if states[commit] != UNKNOWN]
             bug["verdict"] = "still_there" if known else "unknown"
             return
         bug["gone_at"] = end
         if self.only_versions:
-            bug["verdict"] = "gone" if wanted == CRASHES else "changed"
+            bug["verdict"] = "gone" if states[end] == GONE else "changed"
             return
         self.say(bug)
         start = self.repository.run("merge-base", self.bad, end, missing=None)
@@ -723,42 +721,25 @@ class Hunt:
             bug.update(verdict="not_found", reason=f"{self.bad_name} and {self.name(end)} have no common history")
             return
         if start != self.bad:
-            before = self.there(bug, start, wanted)
+            before = self.there(bug, start, (SAME,))
             if not before:
                 bug.update(verdict="not_found", reason=(
                     f"it is not known whether the bug was there where {self.bad_name} and {self.name(end)} split" if before is None else
-                    f"it was not there yet where {self.bad_name} and {self.name(end)} split. The bug came into each line by itself, or only into the one of {self.bad_name}"))
+                    f"this crash was not there yet where {self.bad_name} and {self.name(end)} split. The bug came into each line by itself, or only into the one of {self.bad_name}"))
                 return
-        last = None
-        low, high = self._narrow(bug, start, end, wanted)
+        # This crash ends where the same inputs crash no more, and also where they only crash in another way: that is
+        # another mistake, behind the first one or from later, with a fix of its own.
+        low, high = self._narrow(bug, start, end)
         if self.repository.parents(high)[:1] != [low]:
             bug.update(verdict="between", after=low, until=high, count=len(self.repository.between(low, high)))
             return
-        if wanted == CRASHES and self.there(bug, low, (SAME,)) is False:
-            # Before the end it crashed in another way. So the first mistake ended earlier, with another behind it.
-            if start != self.bad and self.there(bug, start, (SAME,)) is not True:
-                bug.update(verdict="not_found", merge=None, reason=(
-                    f"where {self.bad_name} and {self.name(end)} split, the inputs crash in another way, or that is not known"))
-                return
-            last, end = high, low
-            bug["merge"] = None
-            low, high = self._narrow(bug, start, end, (SAME,))
-            if self.repository.parents(high)[:1] != [low]:
-                bug.update(verdict="between", after=low, until=high, count=len(self.repository.between(low, high)))
-                return
-            wanted = (SAME,)
-        if wanted == (SAME,):
-            if self.there(bug, high, CRASHES) is False:
-                wanted = CRASHES    # It ended the crash for a while. The other one came later.
-            else:
-                bug["ended"] = last
         bug["commit"] = high
-        self._check(bug, low, high, end, wanted)
+        self._check(bug, low, high, end, CRASHES if self.there(bug, high, CRASHES) is False else (SAME,))
 
-    def _narrow(self, bug, low, high, wanted):
+    def _narrow(self, bug, low, high):
         """The last version with the crash and the first without it."""
         def ask(commit):
-            return self.there(bug, commit, wanted)
+            return self.there(bug, commit, (SAME, UNCLEAR))
 
         def left(count):
             self.step = f"{many(count, 'commit')} left"
@@ -792,7 +773,7 @@ class Hunt:
         while (parents := self.repository.parents(high)) and len(parents) == 2 and parents[0] == low:
             fork = self.repository.run("merge-base", *parents, missing=None)
             commits = self.repository.between(fork, parents[1]) if fork and fork != parents[1] else []
-            if not commits or ask(parents[1]) is not False or not ask(fork):
+            if not commits or ask(parents[1]) is not False or not self.there(bug, fork, (SAME,)):
                 break
             merge, start = high, low
             low, high = fork, parents[1]
@@ -916,7 +897,7 @@ class Hunt:
 
     def alike(self, bug):
         """Lines that the fix took out near the crash and that are still elsewhere in the newest code. Only a hint."""
-        taken, plain_return = {}, re.compile(r"return\s+-?\w+\s*(\(\s*\w*\s*\))?\s*;")    # Those are everywhere.
+        taken, plain_return = {}, re.compile(r"return\s+-?\w+\s*(\(\s*[A-Z0-9_]*\s*\))?\s*;")    # Those are everywhere.
         for change in bug["changes"]:
             path, start = change["before"]["path"], change["before"]["line"]
             for text in change["removed"]:
@@ -933,7 +914,7 @@ class Hunt:
     def disagree(self, bug):
         """Pairs where an older version is without the crash and a newer one, which contains it, has it again."""
         states = {commit: state_of(result, bug["inputs"]) for commit, result in self.versions.items()}
-        crashed = [commit for commit, state in states.items() if state in CRASHES]
+        crashed = [commit for commit, state in states.items() if state == SAME]
         # Without the crash before the bug existed is nothing that could come back.
         gone = [commit for commit, state in states.items() if state == GONE and any(self.repository.contains(commit, one) for one in crashed)]
         return [(old, new) for new, state in states.items() if state == SAME for old in gone if self.repository.contains(new, old)]
@@ -982,7 +963,7 @@ def sentences(hunt, bug):
     name, verdict, rows = hunt.name, bug["verdict"], []
     if hunt.open(bug):
         rows.append(("bad", {
-            SAME: f"It still crashes at {name(hunt.newest)}, the newest version that was asked for. What follows does not hold there.",
+            SAME: f"It still crashes at {name(hunt.newest)}, the newest version that was asked for. So what follows is no fix for it.",
             UNCLEAR: f"The inputs still crash at {name(hunt.newest)}, the newest version that was asked for. Whether it is the same crash is not known.",
             OTHER: f"The inputs crash in another way at {name(hunt.newest)}, the newest version that was asked for.",
             UNKNOWN: f"Whether it still crashes at {name(hunt.newest)}, the newest version, is not known."}[bug["newest"]]))
@@ -995,17 +976,18 @@ def sentences(hunt, bug):
         rows.append(("good", f"Fixed by {commit(bug['commit'])}."))
     elif verdict == "stopped":
         rows.append(("warn", f"The crash is gone from {commit(bug['commit'])} on, but it is not shown that this commit is the fix."))
-    elif verdict == "changed" and bug.get("ended"):
-        rows.append(("warn", f"This crash ends with {commit(bug['commit'])}. After it the same inputs still crash, in another way. That ends with {commit(bug['ended'])}."))
     elif verdict == "changed":
-        rows.append(("warn", "It still crashes, but in another way" + (f" from {commit(bug['commit'])} on." if bug["commit"] else f" at {name(bug['gone_at'])}.")))
+        at_newest = {GONE: f" At {name(hunt.newest)} they crash no more.", OTHER: f" So they do at {name(hunt.newest)}."}.get(bug["newest"], "")
+        rows.append(("warn", (f"This crash ends with {commit(bug['commit'])}. There the same inputs crash in another way." if bug["commit"] else
+                              f"The same inputs crash in another way at {name(bug['gone_at'])}.") + (at_newest if bug["commit"] else "")))
     elif verdict == "gone":
         rows.append(("good", f"It no longer crashes at {name(bug['gone_at'])}. The commit was not searched for."))
     elif verdict == "between":
         rows.append(("warn", f"The crash ends between {name(bug['after'])} and {name(bug['until'])}. Which of these {many(bug['count'], 'commit')} did it is not known. "
                      + ("Of the versions between them that were tried, none gave a clear answer." if bug["count"] > 1 else "It is a merge, and what it brought together did it.")))
     elif verdict == "still_there":
-        rows.append(("bad", f"Not fixed: it still crashes at {name(hunt.newest)}." if bug["newest"] != UNKNOWN else
+        rows.append(("bad", f"Not fixed: it still crashes at {name(hunt.newest)}." if bug["newest"] == SAME else
+                     f"No fix is known. The inputs still crash at {name(hunt.newest)}. Whether it is the same crash is not known." if bug["newest"] == UNCLEAR else
                      f"No fix is known. {name(hunt.newest)}, the newest version, gave no answer."))
         if hunt.releases:
             rows.append(("dim", f"None of the releases after {hunt.bad_name} that were tried is known to be without it."))
@@ -1095,7 +1077,7 @@ def reply(hunt):
     if back := [bug["id"] for bug in hunt.bugs if hunt.disagree(bug)]:
         gaps.append(answer.gap("CAME_BACK", "These crashes are gone at a version and there again at a newer one. There can be more than one fix.",
                                count=len(back), at=back))
-    if open_ones := [bug["id"] for bug in hunt.bugs if hunt.open(bug) or bug["verdict"] == "still_there" and bug["newest"] == UNKNOWN]:
+    if open_ones := [bug["id"] for bug in hunt.bugs if hunt.open(bug) or bug["verdict"] == "still_there" and bug["newest"] != SAME]:
         gaps.append(answer.gap("NEWEST_NOT_FIXED", "What is said about these bugs does not hold for the newest version: the inputs still crash there, or that is not known.",
                                count=len(open_ones), at=open_ones))
     if unclear := sorted({tag for bug in hunt.bugs for tag in bug["not_known"]}, key=hunt.releases.index):
@@ -1107,7 +1089,6 @@ def reply(hunt):
             "id": bug["id"], "verdict": bug["verdict"], "kind": bug["kind"], "functions": bug["functions"],
             "inputs": [hunt.lab.cases[one] for one in bug["inputs"]],
             "commit": hunt.repository.about(bug["commit"]) if bug["commit"] else None, "merge": bug.get("merge"),
-            "ended": hunt.repository.about(bug["ended"]) if bug.get("ended") else None,
             "changes": [{key: change[key] for key in ("near", "before", "after")} for change in bug["changes"]],
             "range": {"after": bug["after"], "until": bug["until"], "commits": bug["count"]} if bug["verdict"] == "between" else None,
             "reason": bug.get("reason"), "checks": bug["checks"], "newest": bug["newest"], "affected": bug["affected"], "not_known": bug["not_known"], "with_fix": bug["with_fix"],
