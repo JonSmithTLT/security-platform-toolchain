@@ -287,6 +287,17 @@ async def source(client, http, commits, url, token):
     for found in ((await trace(name="resets"))["sites"], (await trace(at="tools/reset.c:13"))["points"]):
         assert [(told(site), site.get("may_exit")) for site in found] == [
             (("tools/reset.c:13", "count_reset", "rmw", "resets++;", []), leaves)], found
+    # The second commit changed one line of meter.c, and its message is the name of the new function.
+    meter, line = {"repository": "meter", "commit": commits[1]}, {"removed": ["    return scale_reading(x);"], "added": ["    return offset_reading(x);"]}
+    for asked in ({"at": "src/meter.c:11"}, {"change": commits[1][:10], "path": "src/meter.c"}):
+        change, = (await ask("source_history", **meter, **asked))["changes"]
+        assert (change["commit"], change["parents"]) == (commits[1], [commits[0]]), change
+        assert [{key: hunk[key] for key in line} for hunk in change["hunks"] if hunk["new_line"] == 11] == [line], change
+    history = await ask("source_history", **meter, text="scale_reading(x)", path="src/meter.c", limit=1)
+    following = ask.answer["next"]
+    first = await ask("source_history", **following)
+    assert [change["commit"] for change in history["changes"] + first["changes"]] == [commits[1], commits[0]], (history, first)
+    past = following
     page = await trace(name="g_stats.lost", limit=1)
     following = ask.answer["next"]
     assert following["commit"] == page["source"]["commit"], following
@@ -299,18 +310,21 @@ async def source(client, http, commits, url, token):
     await ask.refuses("search_source", "COMMIT_UNAVAILABLE", **gauge, query="lost", commit="0" * 40)
     await ask.refuses("trace_source", "INVALID_REQUEST", **gauge)
     await ask.refuses("trace_source", "INVALID_REQUEST", **gauge, name="g_stats.lost", at="src/gauge.c:14")
+    await ask.refuses("source_history", "LINE_NOT_FOUND", **gauge, at="src/gauge.c:9000")
+    await ask.refuses("source_history", "CHANGE_NOT_FOUND", **gauge, change="0" * 40)
     done = await ask.complete()
 
     # The same questions without MCP, as a site sends them.
     assert await http("/v1/list_repositories", {}) == listed
     assert await http("/v1/trace_source", following) == after
+    assert await http("/v1/source_history", past) == first
     rows, where = [], {**gauge, "query": "lost", "limit": 4}
     for offset in (0, 4):
         page = await http("/v1/search_source", {**where, "offset": offset})
         assert page["total"] == 6 and page["source"] == after["source"] and page["coverage"]["skipped"]["binary"] == 1, page
         rows += [(row["path"], row["line"], row["text"]) for row in page["records"]]
     assert rows == (await find(**gauge, query="lost"))[0], rows
-    return done + ", and the three HTTP paths"
+    return done + ", and the four HTTP paths"
 
 
 async def search(client, http, url, token):

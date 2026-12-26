@@ -27,7 +27,8 @@ specifies the two Linux wheel platforms below.
 ```bash
 set -euo pipefail
 git archive HEAD -- commands/server_state.py commands/source_mcp.py commands/source_c.py commands/source_index.py \
-    commands/source_read.py commands/source_trace.py docs/tasks/source-agent.md docs/tasks/source-trace.md |
+    commands/source_read.py commands/source_trace.py commands/source_history.py docs/tasks/source-agent.md docs/tasks/source-trace.md \
+    docs/tasks/source-history.md |
     tar -x -C "$delivery"
 lock=$(python3.11 -B -S - <<'PY'
 from commands.ghidra_reader import profile
@@ -103,7 +104,7 @@ async def inspect(commit, callee):
     server = StdioServerParameters(command=sys.executable, args=args)
     async with stdio_client(server) as (rx, tx), ClientSession(rx, tx) as client:
         await client.initialize()
-        tool, tracer = (await client.list_tools()).tools
+        tool, tracer, _ = (await client.list_tools()).tools
         assert tool.name == "search_source" and tracer.name == "trace_source" and tool.annotations.readOnlyHint
 
         async def lookup(**request):
@@ -172,12 +173,13 @@ claiming that the test passed.
    [no call graph](../../KNOWN_LIMITATIONS.md#no-call-graph) for languages other
    than C. For what changes a C field, under which conditions and through which
    calls, use [`trace_source`](source-trace.md). It also finds uses through
-   pointers and macros that a name search misses. Search the test directory too.
+   pointers and macros that a name search misses. For the commit that changed a
+   line, and the tags that have it, use [`source_history`](source-history.md). Search the test directory too.
    Keep suggested tests distinct from tests found and tests run.
 
 ## Ask from a program
 
-The [always-running server](mcp-servers.md) answers its three tools also without MCP, as JSON in
+The [always-running server](mcp-servers.md) answers its four tools also without MCP, as JSON in
 [the one form of all answers](answers.md). Send a `POST` with the token of the setup, from the same machine:
 
 ```bash
@@ -191,6 +193,7 @@ curl --noproxy '*' -H "$header" -H 'Content-Type: application/json' \
 | `/v1/list_repositories` | `{}` | `repositories`, each with its commit and branch, and `skipped` |
 | `/v1/search_source` | The arguments of `search_source` | `records` with the path, line, text and blob of each line, their `total`, and `coverage`: [what each field means](source-search.md#read-a-page) |
 | `/v1/trace_source` | The arguments of `trace_source` | The same as for an agent: [what it has](source-trace.md) |
+| `/v1/source_history` | The arguments of `source_history` | The same as for an agent: [what it has](source-history.md) |
 
 `next` has the arguments of the next page, with the commit, so that all pages are about the same code. A page has as many
 lines as you ask for with `limit`, or fewer if the answer would get larger than 256 KiB. `gaps` says what was not read:
