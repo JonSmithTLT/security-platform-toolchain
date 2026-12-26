@@ -86,7 +86,7 @@ def test_keys_pick_jobs_and_the_terminal_is_given_back(typed, enter, answer):
     (b"12\x1b[A\r", "continue", "[0, 1]"),
     # It adds nothing after a number, Space or a: the pointer only stands where the last pick was.
     (b"124\x7f\r", "continue", "[0, 1]"), (b"144\r", "continue", "[0]"), (b"1\x1b[B  \r", "continue", "[0]"),
-    (b"\x1b[Baa\r", "open", "[]"),
+    (b"\x1b[Baa\r", "open", "[]"), (b"\x1b[B11\r", "open", "[]"), (b"1j\r\r", "continue", "[0, 1]"),
     # Somebody who types numbers has not moved, so Enter with nothing picked adds nothing.
     (b"\r2\r", "continue", "[1]"), (b"\r", "open", "[]")])
 def test_enter_picks_the_line_that_somebody_moved_to(typed, enter, answer):
@@ -97,6 +97,16 @@ def test_the_line_of_keys_says_what_enter_does_now():
     shown, _ = in_terminal(PICK, "open", typed=b"1\x1b[B\r\r", NO_COLOR="1")
     hints = [re.search(r"Enter ([a-z ]+?) ·", line)[1] for line in shown.splitlines() if "q stop" in line]
     assert hints == ["open", "continue", "pick this", "continue"]
+    shown, _ = in_terminal(PICK, "continue", typed=b"x\r1\r", NO_COLOR="1")
+    hints = [re.search(r"Enter ([a-z ]+?) ·", line)[1] for line in shown.splitlines() if "q stop" in line]
+    assert hints == ["needs a pick", "check first", "continue"]
+
+
+@pytest.mark.parametrize("enter", ["continue", "open your workspace"])
+@pytest.mark.parametrize("term", ["xterm", "linux"])
+def test_the_line_of_keys_fits_in_the_narrowest_window_of_the_list(enter, term):
+    shown, _ = in_terminal(PICK, enter, typed=b"q", after="Space pick", columns=72, TERM=term, NO_COLOR="1")
+    assert "can True" in shown and "q stop" in shown
 
 
 @pytest.mark.parametrize("typed, unknown, answer", [
@@ -165,6 +175,9 @@ def test_a_path_that_just_fits_stays_whole():
     path = "/" + "p" * 41
     shown, _ = in_terminal(START + f"ui.box([('Agents', 'may read {path}')])", columns=57, NO_COLOR="1")
     assert path in shown
+    # A longer one is cut anyway, so what follows is still further in than a new row.
+    shown, _ = in_terminal(START + "ui.box([('Agents', '/' + 'p' * 60 + ' and more')])", columns=57, NO_COLOR="1")
+    assert re.search(r"│ {11}p+ and more", shown)
 
 
 def test_a_box_in_a_narrow_window_has_each_label_on_its_own_line():

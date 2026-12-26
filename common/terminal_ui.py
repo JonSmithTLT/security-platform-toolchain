@@ -35,7 +35,7 @@ SHADES = (43, 43, 37, 37, 31, 31)
 UNICODE = {"good": "✓", "warn": "!", "bad": "✗", "dim": "•", "on": "●", "off": "○", "point": "›", "line": "─",
            "box": "╭╮╰╯│", "spin": "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏", "more": "…", "keys": "↑↓", "dot": "·", "next": "·", "branch": "├", "last": "└"}
 ASCII = {"good": "+", "warn": "!", "bad": "x", "dim": "-", "on": "*", "off": ".", "point": ">", "line": "-",
-         "box": "++++|", "spin": "|/-\\", "more": "~", "keys": "Up/Down", "dot": "|", "next": ".", "branch": "|", "last": "`"}
+         "box": "++++|", "spin": "|/-\\", "more": "~", "keys": "Arrows", "dot": "|", "next": ".", "branch": "|", "last": "`"}
 WIDEST = 100
 
 
@@ -160,7 +160,7 @@ def box(rows, stream=None):
         # stays whole.
         for text in [value] if isinstance(value, str) else [bullet + entry for entry in value]:
             longest = max(map(len, text.split()), default=0)
-            yield from textwrap.wrap(text, room, subsequent_indent="  " if longest <= room - 2 else "",
+            yield from textwrap.wrap(text, room, subsequent_indent="" if room - 2 < longest <= room else "  ",
                                      break_on_hyphens=False) or [""]
 
     parts = [(label, [*lines(value)]) for label, value in rows]
@@ -266,10 +266,12 @@ def pick(items, enter):
                          f"{paint(sign('on' if on else 'off'), 'accent' if on else 'dim')} {number + 1} "
                          + paint(f"{cut(title, title_room):<{title_room}}", *(["bold"] if mark or on else []))
                          + "  " + paint(note, "good" if note == "ready" else "dim"))
-        if moved and here not in picked:
+        if unknown:
+            does = "check first"
+        elif moved and here not in picked:
             does = "pick this"
         else:
-            does = "continue" if picked else "continue after a pick" if enter == "continue" else enter
+            does = "continue" if picked else "needs a pick" if enter == "continue" else enter
         hints = [(f"{sign('keys')} move", []), ("Space pick", ["accent", "bold"]), ("a all", []), (f"Enter {does}", ["bold"]),
                  ("q stop", [])]
         between = f" {sign('dot')} "
