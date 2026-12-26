@@ -20,27 +20,33 @@ Two 0–3 scales, kept apart:
   never quietly called harmless: a **low rating stated as certain** (1, computed)
   is given only when SPT can point to positive proof of it, from a short list —
 
-  - a null-pointer dereference at a small fixed offset (a field of a null struct):
-    a reliable crash, 1 for a read (a write is 2);
-  - a call through a null function pointer (the crash address and the program
-    counter are both zero): control went to address 0, which traps reliably;
+  - a buffer overflow the sanitizer named with a direction (a write past a buffer
+    is 3, a read 2);
+  - a call through a null function pointer — the faulting address **and** the
+    program counter are both exactly zero, so control went to address 0, which
+    traps reliably;
   - the program's own assertion firing, or a divide-by-zero;
-  - a stack exhausted by runaway recursion — proven by the frame being small
-    (base and stack pointers close together), so the guard page stopped it and
-    memory is not corrupted;
+  - a stack exhausted by runaway recursion — proven by a deep, saturated crash
+    stack (a repeating cycle filling the sanitizer's whole stack, never unwinding
+    back to `main`), so the guard page stopped it and memory is not corrupted;
   - a huge allocation whose memory is only reserved (a clean error returned), or
     committed but measured (2 over 512 MB, 1 below).
 
   Everything SPT does **not** recognise from that list is rated **high or as a
-  guess with a gap**, never low-and-certain. A buffer overflow the sanitizer
-  names with a direction is still computed (a write past a buffer is 3, a read 2).
-  But a fault SPT cannot pin down — a faulting address of exactly zero (a true
-  null and a crafted non-canonical address look the same without the signal code,
-  which SPT does not record), a fault with no recorded address, a fault inside the
-  sanitizer's shadow region, a jump to a wild address (the program counter equals
-  the faulting address), or a single stack frame large enough to clear the guard
-  page — is a **guess** with the worst plausible value taken, and the gap says
-  why. An abort stopped by **FORTIFY_SOURCE, the stack protector, or the
+  guess with a gap**, never low-and-certain. The rule is that where an entry that
+  looks like proof turns out not to be — the crash itself does not show the
+  evidence — it becomes a guess rather than a new exception. So a small faulting
+  address off zero is only a *guess* (a field of a null struct and a reliable
+  crash, or a null pointer plus an input-chosen index that is small on this input
+  — the log cannot tell them apart): 1 for a read, 2 for a write, each with a gap.
+  Likewise a fault SPT cannot pin down — a faulting address of exactly zero (a
+  true null and a crafted non-canonical address look the same without the signal
+  code, which SPT does not record), a fault with no recorded address, a fault
+  inside the sanitizer's shadow region, a jump where the program counter equals a
+  non-zero faulting address (a control transfer the input may steer), or a stack
+  overflow that is not a proven deep recursion (a single frame may have cleared
+  the guard page) — is a **guess** with the worst plausible value taken, and the
+  gap says why. An abort stopped by **FORTIFY_SOURCE, the stack protector, or the
   allocator's own heap-corruption check** is a *stopped overflow*, not a clean
   abort: it counts as a memory-corruption bug (3, guess). A bare abort with no
   known cause is not assumed harmless either (2, guess).
