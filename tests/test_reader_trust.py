@@ -110,6 +110,9 @@ CALL = {"texts": [(5, "CALL 0x00002000")], "callees": [("helper", 5, "00002000")
     (record(GOOD.replace("a = x", "if (true) {\n    return 7;\n  }\n  a = x"), tried=["keep_unreachable"], way="keep_unreachable"),
      "partial", ("kept_code",)),
     (record(GOOD, tried=["keep_unreachable"], way=None), "good", ()),
+    # What the export says about switches. Without a proof nobody knows that something is wrong.
+    (record(GOOD, wrong_switches=["00001009"]), "partial", ("wrong_switch",)),
+    (record(GOOD, unproved_switches=["00001009"]), "good", ("unproved_switch",)),
 ])
 def test_the_grade_of_c(given, grade, reasons):
     found = trust.check(given)

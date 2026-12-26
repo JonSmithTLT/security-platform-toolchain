@@ -265,9 +265,36 @@ gets them too, but only in the export: the server is only read.
 
 A `switch` often becomes a jump through a table. When Ghidra's analysis does not
 follow that jump, the function ends there, and its record lacks the instructions,
-calls and strings of all cases. The export asks the decompiler where such a jump
-goes, and adds the cases to the function, which gets the tag `switch-repaired`.
-In a build of SQLite without symbols, one function grew from 1,194 to 20,814 bytes that way.
+calls and strings of all cases. The export finds the cases and adds them
+to the function, which gets the tag `switch-repaired`.
+
+**How it finds them:** in programs for x86-64 it first works out from the
+instructions which values the number of the switch can have, and reads the place of
+each case from the table. It takes the result only if every way to the jump proves it.
+That also corrects a switch of which Ghidra has only some cases. For what is still
+open, and for other processors, it asks Ghidra's decompiler.
+
+GCC often reads the number of a switch from memory twice, once to check it and once
+for the jump. The decompiler does not see that both are the same, so it can't tell how
+long the table is. In expat 2.5.0, built with GCC 8.5 like a package of Rocky Linux 8, Ghidra 12.2
+finds 11 of 470 switches by itself, and the export finds all 470. In ten other C programs it finds 429 of 430,
+and none of the cases was wrong.
+
+**The cases in the C:** the export compares the C with the proved cases. If one is missing or
+has another number, it gives the tables to the decompiler and takes that C. Ghidra
+then writes `Could not find normalized switch variable to match jumptable` above such a switch.
+Here that says only that Ghidra did not find the cases by itself. In the record of the
+function, `decompiled` says what is still open:
+
+| In `decompiled` | It has the address of each switch | Reason for the C |
+|---|---|---|
+| `wrong_switches` | whose cases are proved, but that the C does not have right | `wrong_switch`, and the C counts as `partial` |
+| `unproved_switches` | that Ghidra has, but whose cases nothing proves. They can be right | `unproved_switch`, a note that changes no grade |
+
+The case numbers can all differ by the same number from those in the source, if the C has
+the difference in the `switch`, as in `switch (x + -5)`. A later question to Ghidra
+itself, for example through its MCP server or in its window, does not know the proved
+tables. It can still show such a switch without its cases.
 
 It adds the cases only if all of them are code in the same section that no other
 function has. A call at the end of a function through a table of functions looks

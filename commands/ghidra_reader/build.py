@@ -29,6 +29,8 @@ SOURCES = (
     "commands/ghidra_reader/SptDescribe.java",
     "commands/ghidra_reader/SptFindFunctions.java",
     "commands/ghidra_reader/SptRepairSwitches.java",
+    "commands/ghidra_reader/SptSwitchProof.java",
+    "commands/ghidra_reader/SptSwitchDecompiler.java",
     "commands/ghidra_reader/SptCopyProgram.java",
     "commands/ghidra_reader/SptVerboseExport.java",
     "commands/ghidra_reader/global_access.py",

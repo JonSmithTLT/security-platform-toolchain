@@ -384,6 +384,15 @@ for name, (start, size) in known.items():
 PY
 done
 
+echo "Checking that the C has every case of a switch whose number GCC reads twice"
+gcc -O2 -w -o "$work/read_twice.symbols" "$root/tests/containers/read_twice.c"
+strip -o "$work/input/read_twice" "$work/read_twice.symbols"
+nm "$work/read_twice.symbols" > "$work/read_twice.nm"
+if ! "${verbose_run[@]}" "$image" export-verbose /sample/read_twice --output /artifacts/read_twice > "$work/verbose-read-twice.json" 2> /dev/null; then
+    verbose_failed verbose-read-twice read_twice
+fi
+python3.12 "$root/tests/containers/check_read_twice.py" "$work/read_twice.nm" "$work/verbose/read_twice/records/function-00001.jsonl"
+
 # Stop once during analysis, then kill while main is held after some checkpointed records. The
 # last resume must give the same records as the clean export and must not analyze again.
 verbose_kill() {

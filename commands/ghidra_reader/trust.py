@@ -29,17 +29,19 @@ REASONS = {
     "unreached_code": "the start of the function never leads to some of its code, so the C leaves that out",
     "lost_calls": "calls that the instructions have are missing in the C",
     "lost_switch": "Ghidra could not follow a switch, so the code of its cases is missing",
+    "wrong_switch": "a switch is not in the C with all of its cases, or a case has the wrong number",
     "lost_jump": "Ghidra does not know where a jump goes, so the code behind it can be missing",
     "overlapping_code": "instructions overlap, so some of them are read wrongly",
     "stack_unclear": "Ghidra lost track of the stack, so variables can be wrong",
     "system_call": "the C shows a system call without its arguments and its result",
     "removed_little": "Ghidra left out a little code that it takes for code that never runs",
+    "unproved_switch": "nothing proves that Ghidra has all cases of a switch",
     "no_memory_uses": "its reads and writes of memory could not be found",
 }
 # The C can have everything, but the record lacks what it reads and writes.
 NO_USES = "no_memory_uses"
 # Reasons that alone don't make the C worse: a tail call through a pointer looks the same as a lost jump.
-NOTES = frozenset({"lost_jump", "stack_unclear", "overlapping_code", "system_call", "removed_little"})
+NOTES = frozenset({"lost_jump", "stack_unclear", "overlapping_code", "system_call", "removed_little", "unproved_switch"})
 
 # A shorter function can have nothing to say in C.
 BLANK_INSTRUCTIONS = 12
@@ -122,6 +124,11 @@ def check(record: dict) -> Trust | None:
     reasons, removed = set(), set()
     if record["decompiled"].get("way") == "keep_unreachable":
         reasons.add("kept_code")
+    # The export compared the C with where the instructions say that each switch goes.
+    if record["decompiled"].get("wrong_switches"):
+        reasons.add("wrong_switch")
+    if record["decompiled"].get("unproved_switches"):
+        reasons.add("unproved_switch")
     replaced = {match[1] for match in map(_REPLACED.match, warnings) if match}
     for warning in warnings:
         for reason, starts in _WARNINGS:
