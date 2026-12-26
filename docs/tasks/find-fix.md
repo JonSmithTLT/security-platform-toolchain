@@ -26,8 +26,7 @@ The part of the output that answers:
     int last = copy[length];
   - After: parse.c:9
     int last = length < size ? copy[length] : -1;
-  - Affected: v1.0 to v1.0.1. All of them were run. Versions before v1.0 were
-    not looked at.
+  - Seen to crash: v1.0 to v1.0.1. Versions before v1.0 were not looked at.
   - First releases with the fix: v1.1 (2649e12278), v1.0.2 (0eff50b6c3).
 ...
 -- bug-2: huge-allocation in read_table < parse, 1 input ----------------------
@@ -57,6 +56,8 @@ spt-fuzz-package --target "$SPT_BUILD/parser" --output "$SPT_PACKAGE"
 | `SPT_VERSION`, `SPT_COMMIT` | What is being built, for a script that must treat old versions differently |
 
 - **Use the options of the build that crashed**, and `-g`, so that the lines are known.
+- **Let the script stand alone.** A copy of it is run, so it finds no files beside it. A change of the script builds all
+  versions again.
 - **Build only what the crash needs.** This runs for 10 to 30 versions.
 - A crash that depends on memory which nobody set can stay away by luck. `-ftrivial-auto-var-init=pattern` makes it
   steady. GCC 16 and Clang know it, GCC 8 doesn't.
@@ -77,7 +78,9 @@ same [crash key](crash-key.md) are one bug. A few inputs of each bug are enough,
 | Option | Use it to |
 |---|---|
 | `--releases 'v*'`, `--skip '*-rc*'` | Say which tags are releases. It tries the last one of each release line, and more where the fix came in |
+| `--every-release` | Try all releases, not only the last of each line. It takes longer, and nothing is left to the history |
 | `--version v1.4` | Try one more version |
+| `--control FILE` | Name an input that your program reads without an error. The default is an empty file. If the program ends with an error for that and for every crash, SPT can't know whether it read them, and says so |
 | `--newest origin/main` | Look up to there, instead of what is checked out |
 | `--only-versions` | See which versions crash, without a search for the commit |
 | `--keep-build` | Build on top of the version before, if your build system handles that. The versions that decide are still built from nothing |
@@ -102,27 +105,36 @@ Your repository is not changed: the builds use a copy in the output folder. Subm
 
 | It says | `verdict` | Meaning |
 |---|---|---|
-| Fixed by | `fixed` | This commit is the reason |
-| The crash is gone from ... on | `stopped` | From this commit on it is gone, but a check failed. It can hide the crash without a fix |
+| Fixed by | `fixed` | This commit stops the crash, and changes the place where it happens |
+| The crash is gone from ... on | `stopped` | From this commit on it is gone, but a check failed. It can hide the crash without a fix. Read the commit |
 | It still crashes, but in another way | `changed` | The input now fails at another place. The first mistake can be fixed, with a second behind it |
 | The crash ends between | `between` | The versions between these two don't build, or the input runs there until the time limit |
 | Not fixed | `still_there` | It crashes at every version that was tried |
 | No longer crashes | `gone` | With `--only-versions` |
 | No commit can be named | `not_found` | For example, the bug came into an old release line after it split off |
-| Not known | `unknown` | No other version could be built |
+| Not known | `unknown` | No other version could be built and run |
+
+A fix can be in an old release line only. If the crash is still in the newest version, the report says that first, and the
+exit code is 3.
 
 ### When it says fixed
 
 1. **Switch.** The version just before the commit crashes, and the commit itself does not, in three runs.
 2. **Moved.** Added to the old version alone, the commit stops the crash. If it does not fit there: taken out of the newest
    version, it brings the crash back.
-3. **Place.** It changes a line or a function on the crash's call stack.
+3. **Place.** It changes a line on the crash's call stack, or the function that crashes. A change elsewhere in a function
+   that leads there can be the fix too, but it can also only turn your inputs away. The report then says so instead of "fixed".
 
 ### Affected releases
 
-A release counts as affected if the crash was seen there, or if the history says so: it lacks the fix and every
-copy of it. The report says how many were run. Copies on other branches are found by their author, date and title, so a
-fix that somebody wrote again by hand is missed, unless its release is one of those that are run.
+| It says | Meaning |
+|---|---|
+| Seen to crash | The crash was replayed there |
+| Probably affected | Nobody ran it. It holds a version that crashes, and no fix that was seen to work |
+| Not known | Nobody ran it, and the history does not tell |
+
+`--every-release` runs them all. Copies of a fix on other branches are found by their author, date and title. A fix that somebody
+wrote again by hand is not found that way, only by running its release.
 
 ### Possibly the same mistake
 

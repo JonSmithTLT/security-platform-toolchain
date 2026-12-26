@@ -8,6 +8,7 @@ docs/tasks/find-fix.md is the guide.
 
 import argparse
 import contextlib
+import fcntl
 import fnmatch
 import functools
 import hashlib
@@ -19,6 +20,7 @@ import signal
 import subprocess
 import sys
 import time
+import unicodedata
 import uuid
 from pathlib import Path
 
@@ -40,9 +42,19 @@ MOST_SKIPPED = 10
 MOST_ALIKE = 20
 # So many built programs stay until the end, because the checks need the last ones again.
 KEPT_PACKAGES = 5
-SAME, OTHER, GONE, UNKNOWN = "same", "other", "gone", "unknown"
+SAME, UNCLEAR, OTHER, GONE, UNKNOWN = "same", "unclear", "other", "gone", "unknown"
+CRASHES = (SAME, UNCLEAR, OTHER)
 # What the fields of a version say to a person.
-WORDS = {SAME: "crashes", OTHER: "crashes in another way", GONE: "gone", UNKNOWN: "not known"}
+WORDS = {SAME: "crashes", UNCLEAR: "crashes, maybe in another way", OTHER: "crashes in another way", GONE: "gone", UNKNOWN: "not known"}
+# A file in the output folder that says whose it is. The run that has it locked is the only one.
+MARK = ".spt-find-fix"
+# An input that is replayed beside the crashes. It shows whether the program runs at all.
+CONTROL = "control"
+# These would lead Git to another repository than the one that is named, for example inside a hook.
+ELSEWHERE = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_COMMON_DIR", "GIT_NAMESPACE",
+             "GIT_PREFIX", "GIT_CONFIG", "GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS", "GIT_GRAFT_FILE", "GIT_SHALLOW_FILE", "GIT_REPLACE_REF_BASE",
+             "GIT_INTERNAL_SUPER_PREFIX", "GIT_IMPLICIT_WORK_TREE", "GIT_EXTERNAL_DIFF", "GIT_DIFF_OPTS", "GIT_LITERAL_PATHSPECS", "GIT_GLOB_PATHSPECS",
+             "GIT_NOGLOB_PATHSPECS", "GIT_ICASE_PATHSPECS")
 HUNK = re.compile(r"@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@ ?(.*)")
 
 
@@ -52,6 +64,15 @@ class Problem(Exception):
     def __init__(self, code, message):
         super().__init__(message)
         self.code = code
+
+
+def _environment(**more):
+    return {**{key: value for key, value in os.environ.items() if key not in ELSEWHERE}, **more}
+
+
+def clean(text):
+    """Text of a repository or a program without characters that act on a terminal or change how a line reads."""
+    return "".join(one if one == "\t" or unicodedata.category(one) not in ("Cc", "Cf", "Cs", "Zl", "Zp") else "\ufffd" for one in text)
 
 
 def many(count, one, more=None):
@@ -67,18 +88,24 @@ class Repository:
         self.folder = folder
         if self.run("rev-parse", "--git-dir", missing=None) is None:
             raise Problem("NO_REPOSITORY", f"{folder} is not a Git repository that you can read.")
+        # In a folder of the repository, Git would name files from there.
+        self.folder = self.run("rev-parse", "--show-toplevel", missing=None) or folder
         if self.run("rev-parse", "--is-shallow-repository") == "true":
             raise Problem("SHALLOW_REPOSITORY", "This repository has only a part of its history. Run git fetch --unshallow --tags in it first.")
 
-    def run(self, *command, missing=Problem, text=None):
-        done = subprocess.run(["git", "-C", str(self.folder), "-c", "core.quotePath=false", *command], capture_output=True,
-                              input=text, encoding="utf-8", errors="replace", env={**os.environ, "LC_ALL": "C", "GIT_OPTIONAL_LOCKS": "0"})
+    def run(self, *command, missing=Problem, whole=False):
+        # The settings of the user must not change what is read here.
+        settings = ("core.quotePath=false", "color.ui=false", "log.showSignature=false", "grep.column=false", "grep.patternType=default", "diff.orderFile=/dev/null")
+        done = subprocess.run(["git", "-C", str(self.folder), *(part for one in settings for part in ("-c", one)), *command], capture_output=True,
+                              encoding="utf-8", errors="replace", env=_environment(LC_ALL="C", GIT_OPTIONAL_LOCKS="0"))
         if done.returncode and missing is Problem:
-            raise Problem("GIT_FAILED", f"git {command[0]} failed: {done.stderr.strip()[-500:]}")
-        return missing if done.returncode else done.stdout.strip()
+            raise Problem("GIT_FAILED", f"git {command[0]} failed: {clean(done.stderr.strip()[-500:])}")
+        return missing if done.returncode else done.stdout if whole else done.stdout.strip()
 
     def lines(self, *command, **more):
-        return (self.run(*command, **more) or "").splitlines()
+        # Only at line feeds, because a title can hold other characters that Python takes for the end of a line.
+        found = self.run(*command, **more)
+        return found.split("\n") if found else []
 
     # A run asks the same about hundreds of tags again and again, and the answers stay true.
     @functools.cache
@@ -102,12 +129,12 @@ class Repository:
         return self.run("merge-base", "--is-ancestor", older, commit, missing=None) is not None
 
     def between(self, older, newer, paths=()):
-        """The commits after `older` up to `newer`, oldest first. Of a merge, only the merge, not what it brought."""
-        return self.lines("rev-list", "--first-parent", "--reverse", f"{older}..{newer}", *(["--", *paths] if paths else []))
+        """The commits that hold `older`, up to `newer`, oldest first. Of a merge, only the merge, not what it brought."""
+        return self.lines("rev-list", "--first-parent", "--ancestry-path", "--reverse", f"{older}..{newer}", *(["--", *paths] if paths else []))
 
     def about(self, commit):
         author, date, subject = self.run("log", "-1", "--format=%an%x00%aI%x00%s", commit).split("\0")
-        return {"commit": commit, "author": author, "date": date, "title": subject}
+        return {"commit": commit, "author": clean(author), "date": date, "title": clean(subject)}
 
     def releases(self, patterns, skipped):
         """The tags that match, in the order of their version numbers."""
@@ -138,12 +165,13 @@ class Repository:
     def changes(self, commit):
         """What a commit changes against its first parent: [(old path, new path, old start, old count, new start, new count, function, removed lines)]."""
         found, old, new, taken, added = [], None, None, 0, 0
-        for line in self.lines("diff", "--no-color", "--no-ext-diff", "-M", "-U0", self.parents(commit)[0], commit):
+        for line in self.lines("diff", "--no-color", "--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/",
+                               "--inter-hunk-context=0", "-M", "-U0", self.parents(commit)[0], commit):
             # By the counts of the hunk, because a line of the code can look like a header.
             if taken or added:
                 if line.startswith("-"):
                     taken -= 1
-                    found[-1][-1].append(line[1:].strip())
+                    found[-1][-1].append(clean(line[1:].strip()))
                 elif line.startswith("+"):
                     added -= 1
             elif line.startswith("--- "):
@@ -157,8 +185,12 @@ class Repository:
         return found
 
     def text(self, commit, path, line):
-        rows = self.run("show", f"{commit}:{path}", missing="").split("\n")
-        return rows[line - 1].strip()[:200] if 0 < line <= len(rows) else ""
+        rows = self.source(commit, path)
+        return clean(rows[line - 1].strip()[:200]) if 0 < line <= len(rows) else ""
+
+    @functools.cache
+    def source(self, commit, path):
+        return self.run("cat-file", "blob", f"{commit}:{path}", missing="", whole=True).split("\n")
 
 
 # Crashes
@@ -176,6 +208,31 @@ def frames_of(log):
         place = re.fullmatch(r"(.+?):(\d+)(?::\d+)?", frame.place)
         found.append((frame.name, place[1] if place else frame.place, int(place[2]) if place else None))
     return found
+
+
+def function_range(rows, name, line):
+    """The first and last line of the function `name` that holds this line, by its braces. None if that is not clear."""
+    name = re.escape(re.split(r"[(<]", name)[0].rpartition("::")[2])
+    start = next((at for at in range(min(line, len(rows)), 0, -1) if name and re.search(rf"(?<![\w.>]){name}\s*\(", rows[at - 1]) and not rows[at - 1].rstrip().endswith(";")
+                  and _braces(rows, at, line) is not None), None)
+    return None if start is None else (start, _braces(rows, start, line))
+
+
+def _braces(rows, start, line):
+    """The line where the first block after `start` ends, if that block holds `line`."""
+    text, depth, opened = "\n".join(rows[start - 1:]), 0, None
+    # Comments, strings and characters can hold a brace that is none.
+    for part in re.finditer(r"//[^\n]*|/\*.*?\*/|\"(?:\\.|[^\"\\\n])*\"|'(?:\\.|[^'\\\n])*'|[{};]", text, re.S):
+        at = start + text.count("\n", 0, part.start())
+        if part[0] == "{":
+            depth, opened = depth + 1, opened or at
+        elif part[0] == "}" and opened:
+            depth -= 1
+            if not depth:
+                return at if start <= line <= at else None
+        elif part[0] == ";" and not opened:
+            return None     # A declaration or a call.
+    return None
 
 
 def files_in_repository(places, tracked):
@@ -211,10 +268,17 @@ class Lab:
         self.images = {name: self._image(name) for name in {args.qa_image, args.build_image} - {None}}
         shared = [self.script.read_bytes(), self.images.get(args.build_image, ""), args.keep_build]
         self.build_key = _digest(shared)
-        self.key = _digest([self.build_key, self.images[args.qa_image], args.target_arg, args.timeout, args.max_allocation_mb, sorted(cases)])
+        control = (self.output / "cases" / CONTROL).read_bytes()
+        self.key_parts = [self.build_key, self.images[args.qa_image], args.target_arg, args.timeout, args.max_allocation_mb, control, sorted(cases)]
         self.baseline = self.bad = None
+        self.control_crashes = False
         self.tried, self.packages = set(), []
         self.seconds, self.built = [], 0
+
+    @property
+    def key(self):
+        """What a replay depends on besides the version. All are compared with the bad one."""
+        return _digest([*self.key_parts, self.bad])
 
     @staticmethod
     def _image(name):
@@ -251,15 +315,17 @@ class Lab:
     # The source
 
     def _git(self, folder, *command):
+        # If the copy lost its .git, Git must not go up and find the repository of the user.
         done = subprocess.run(["git", "-C", str(folder), "-c", "core.hooksPath=/dev/null", "-c", "protocol.file.allow=always",
                                "-c", "advice.detachedHead=false", "-c", "user.name=spt", "-c", "user.email=spt@localhost", *command],
-                              capture_output=True, encoding="utf-8", errors="replace", env={**os.environ, "LC_ALL": "C"})
+                              capture_output=True, encoding="utf-8", errors="replace", env=_environment(LC_ALL="C", GIT_CEILING_DIRECTORIES=str(self.work)))
         return done.returncode == 0, (done.stdout + done.stderr).strip()
 
     def _source(self, commit, change, clean):
         """Check the version out into a folder of its own. Return None, or why that is not possible."""
         source = self.work / "source"
-        if not source.exists():
+        if not (source / ".git").is_dir() or not (source / ".git/HEAD").is_file():
+            _remove(source)
             self.work.mkdir(parents=True, exist_ok=True)
             # It borrows the objects of the repository, so it takes no time and no space.
             common = self.repository.run("rev-parse", "--path-format=absolute", "--git-common-dir")
@@ -272,7 +338,8 @@ class Lab:
             good, text = self._git(source, "clean", "-ffdxq")
         if not good:
             return f"git could not check it out: {text[-300:]}"
-        if problem := self._submodules(source, Path(self.repository.run("rev-parse", "--path-format=absolute", "--git-common-dir")), clean):
+        folders = [Path(self.repository.run("rev-parse", "--path-format=absolute", what)) for what in ("--git-dir", "--git-common-dir")]
+        if problem := self._submodules(source, folders, clean):
             return problem
         if change:
             what, other = change
@@ -283,17 +350,19 @@ class Lab:
                 return "CONFLICT"
         return None
 
-    def _submodules(self, source, git, clean):
+    def _submodules(self, source, folders, clean):
         """Take submodules from what the user's repository has of them, never from the network."""
-        good, text = self._git(source, "config", "--file", ".gitmodules", "--get-regexp", r"^submodule\..*\.path$")
-        for row in text.splitlines() if good else []:
-            key, path = row.split(" ", 1)
+        good, text = self._git(source, "config", "--file", ".gitmodules", "-z", "--get-regexp", r"^submodule\..*\.path$")
+        for row in text.split("\0") if good else []:
+            key, _, path = row.partition("\n")
+            if not path:
+                continue
             name = key.removeprefix("submodule.").removesuffix(".path")
             tracked, listed = self._git(source, "ls-files", "--stage", "--", path)
             if not tracked or not listed.startswith("160000 "):
                 continue
-            theirs = git / "modules" / name
-            if not theirs.is_dir():
+            theirs = next((git / "modules" / name for git in folders if (git / "modules" / name).is_dir()), None)
+            if theirs is None or ".." in Path(name).parts:
                 return f"the submodule {path} is not in your repository. Run git submodule update --init --recursive there"
             self._git(source, "config", f"submodule.{name}.url", str(theirs))
             good, text = self._git(source, "submodule", "--quiet", "update", "--init", "--force", "--", path)
@@ -301,7 +370,7 @@ class Lab:
                 return f"your copy of the submodule {path} does not have the commit that this version needs. Run git fetch in it"
             if clean:
                 self._git(source / path, "clean", "-ffdxq")
-            if problem := self._submodules(source / path, theirs, clean):
+            if problem := self._submodules(source / path, [theirs], clean):
                 return problem
         return None
 
@@ -331,7 +400,7 @@ class Lab:
                        "-w", str(source), self.args.build_image, "build", "--", str(self.script)]
             code = self._run(command, log)
         else:
-            code = self._run([str(self.script)], log, cwd=source, env={**os.environ, **values})
+            code = self._run([str(self.script)], log, cwd=source, env=_environment(GIT_CEILING_DIRECTORIES=str(self.work), **values))
         if code:
             return None, f"the build script ended with exit code {code}. Its output is in {log.relative_to(self.output)}"
         if not (made / "fuzz-package.json").is_file():
@@ -340,7 +409,7 @@ class Lab:
         return package, None
 
     def _replay(self, package, folder, turn):
-        out = folder / f"replay-{turn}"
+        out = folder / f"replay-{self.key}-{turn}"
         _remove(out)
         out.mkdir()
         command = ["docker", "run", "--rm", "--init", "--pull=never", "--network=none", "--read-only", *_user(), "--cap-drop=ALL",
@@ -356,15 +425,25 @@ class Lab:
         except (OSError, ValueError, KeyError):
             text = (folder / "replay.log").read_text(errors="replace").strip()[-600:]
             raise Problem("REPLAY_FAILED", f"The replay gave no result. {folder / 'replay.log'} ends with:\n{text}") from None
-        found = {}
+        found, exits = {}, set()
         for number, row in enumerate(rows, 1):
-            key = row.get("crash_key") or {}
-            state = {"not_reproduced": GONE, "environment_error": UNKNOWN}.get(row["status"], {"same": SAME}.get(row["comparison"], OTHER))
-            found[row["input"]] = {"state": state, "key": key.get("value"), "kind": key.get("kind"), "functions": (key.get("stacks") or [[]])[0],
-                                   "reason": row["outcome_reason"], "log": f"replay-{turn}/{RAW}/case-{number:04d}.stderr.log"}
-        if set(found) != set(self.cases):
+            key, reason = row.get("crash_key") or {}, row["outcome_reason"] or ""
+            state = {"not_reproduced": GONE, "environment_error": UNKNOWN}.get(row["status"], # The bad version has nothing to be compared with.
+                                                                                           {"same": SAME, "changed": OTHER}.get(row["comparison"], UNCLEAR) if self.baseline else SAME)
+            found[row["input"]] = {"state": state, "key": key.get("value"), "kind": key.get("kind"), "functions": [clean(one) for one in (key.get("stacks") or [[]])[0]],
+                                   "reason": reason, "log": f"{out.name}/{RAW}/case-{number:04d}.stderr.log"}
+            exits.add(reason if state == GONE and reason.startswith("nonzero_exit") else state)
+        if set(found) != {*self.cases, CONTROL}:
             raise Problem("REPLAY_FAILED", f"The replay ended before its last input. See {folder / 'replay.log'}")
-        return found
+        problem = None
+        if exits - {UNKNOWN} and not exits & {*CRASHES, GONE}:
+            # A program that cannot start ends like one that turns an input away.
+            codes = ", ".join(sorted(one.partition(":")[2] for one in exits if one != UNKNOWN))
+            problem = (f"the program ended with exit code {codes} for every input, so it is not known whether it read them. "
+                       "Give an input that it reads without an error with --control")
+        elif self.baseline and found[CONTROL]["state"] in CRASHES and not self.control_crashes:
+            problem = "the program crashes there with the control input too, so nothing is known about the others"
+        return found, problem
 
     def version(self, name, commit, *, change=None, times=1, decides=False, tell=lambda text: None):
         """What each crash does at this version, from an earlier run if there is one.
@@ -401,18 +480,23 @@ class Lab:
             ready.touch()
         while len(result["turns"]) < times:
             tell("replay")
-            result["turns"].append(self._replay(package, folder, len(result["turns"]) + 1))
+            turn, result["problem"] = self._replay(package, folder, len(result["turns"]) + 1)
+            result["turns"].append(turn)
             _write(kept, result)
+            if result["problem"]:
+                break
         self.packages = [one for one in self.packages if one != package] + [package]
         if not self.args.keep_packages:
             while len(self.packages) > KEPT_PACKAGES:
-                _remove(self.packages.pop(0))
+                _drop(self.packages.pop(0))
         return result
 
     def tidy(self):
         """Remove what only a search needs. The results and logs stay."""
-        for folder in [self.work, *([] if self.args.keep_packages else (self.output / "versions").glob("*/package"))]:
-            shutil.rmtree(folder, ignore_errors=True)
+        shutil.rmtree(self.work, ignore_errors=True)
+        for package in [] if self.args.keep_packages else (self.output / "versions").glob("*/package"):
+            with contextlib.suppress(OSError):
+                _drop(package)
 
 
 def _user():
@@ -433,6 +517,13 @@ def _remove(path):
         shutil.rmtree(path)
 
 
+def _drop(package):
+    """Remove a built program. Its mark goes first, so that nobody takes half of it for a whole one."""
+    for mark in package.parent.glob("built-*"):
+        mark.unlink()
+    _remove(package)
+
+
 def _read(path):
     try:
         return json.loads(path.read_text(encoding="utf-8"))
@@ -451,7 +542,7 @@ def state_of(result, inputs):
     if result["problem"]:
         return UNKNOWN
     states = {turn[one]["state"] for turn in result["turns"] for one in inputs}
-    return next(state for state in (SAME, OTHER, UNKNOWN, GONE) if state in states)
+    return next(state for state in (SAME, UNCLEAR, OTHER, UNKNOWN, GONE) if state in states)
 
 
 # The search
@@ -500,12 +591,12 @@ class Quiet:
 class Hunt:
     """All questions about the bugs of one set of crashes."""
 
-    def __init__(self, repository, lab, bad, patterns=(), skipped=(), newest="HEAD", versions=(), only_versions=False, tell=None, say=lambda text: None):
+    def __init__(self, repository, lab, bad, patterns=(), skipped=(), newest="HEAD", versions=(), only_versions=False, every=False, tell=None, say=lambda text: None):
         self.repository, self.lab, self.only_versions = repository, lab, only_versions
         self.bad_name, self.bad = bad, repository.commit(bad)
         self.newest_name, self.newest = newest, repository.commit(newest)
         self.releases = self._later(repository.releases(patterns, skipped)) if patterns else []
-        self.asked = list(dict.fromkeys(versions))
+        self.asked, self.every = list(dict.fromkeys(versions)), every
         self.tell, self.say, self.step = tell or (lambda *_: Quiet()), say, ""
         self.names, self.shown = {}, set()
         self.versions, self.bugs, self.unsteady, self.gaps = {}, [], [], []
@@ -542,9 +633,10 @@ class Hunt:
         self.lab.bad = self.bad
         first = self.look(self.bad, self.bad_name, times=TIMES, decides=True)
         if first["problem"]:
-            raise Problem("BAD_VERSION_NOT_BUILT", f"{self.bad_name} could not be built, so there is nothing to compare with: {first['problem']}.")
+            raise Problem("BAD_VERSION_NOT_BUILT", f"{self.bad_name} could not be built and run, so there is nothing to compare with: {first['problem']}.")
         folder = self.lab.output / first["folder"]
-        self.lab.baseline = folder / "replay-1" / RESULT
+        self.lab.baseline = folder / f"replay-{self.lab.key}-1" / RESULT
+        self.lab.control_crashes = any(turn[CONTROL]["state"] in CRASHES for turn in first["turns"])
         groups = {}
         for name in self.lab.cases:
             runs = [turn[name] for turn in first["turns"]]
@@ -553,9 +645,6 @@ class Hunt:
                 self.unsteady.append({"input": self.lab.cases[name], "crashed": len(crashed), "of": len(runs)})
                 continue
             groups.setdefault(runs[0]["key"] or name, []).append(name)
-        for turn in first["turns"]:
-            for run in turn.values():       # The baseline has nothing to be compared with.
-                run["state"] = SAME if run["state"] == OTHER else run["state"]
         if not groups:
             raise Problem("NO_CRASH", (
                 f"No input crashes every time on {self.bad_name}, so nothing can be said about other versions. "
@@ -573,7 +662,7 @@ class Hunt:
     def table(self):
         """The versions that were asked for, the last release of each line and the newest code."""
         wanted = {}
-        for name in [*self.asked, *self.repository.last_of_each_line(self.releases), self.newest_name]:
+        for name in [*self.asked, *(self.releases if self.every else self.repository.last_of_each_line(self.releases)), self.newest_name]:
             wanted.setdefault(self.repository.commit(name), name)
         wanted.pop(self.bad, None)
         for number, (commit, name) in enumerate(wanted.items(), 1):
@@ -584,14 +673,15 @@ class Hunt:
     def there(self, bug, commit, wanted, **more):
         """Whether the crash is still there. `wanted` has the states that count as that."""
         state = state_of(self.look(commit, **more), bug["inputs"])
-        return None if state == UNKNOWN else state in wanted
+        return None if state == UNKNOWN or (state == UNCLEAR and UNCLEAR not in wanted) else state in wanted
 
     def find(self, bug):
         """Set the verdict of a bug, and the commit if there is one."""
         order = [self.newest, *(self.repository.commit(name) for name in reversed([*self.asked, *self.releases]) if self.repository.commit(name) in self.versions)]
         order = [commit for commit in dict.fromkeys(order) if commit != self.bad]
         states = {commit: state_of(self.versions[commit], bug["inputs"]) for commit in order}
-        wanted, end = (SAME, OTHER), next((commit for commit in order if states[commit] == GONE), None)
+        bug["newest"] = state_of(self.versions[self.newest], bug["inputs"])
+        wanted, end = CRASHES, next((commit for commit in order if states[commit] == GONE), None)
         if end is None:
             wanted, end = (SAME,), next((commit for commit in order if states[commit] == OTHER), None)
         if end is None:
@@ -600,7 +690,7 @@ class Hunt:
             return
         bug["gone_at"] = end
         if self.only_versions:
-            bug["verdict"] = "gone" if wanted == (SAME, OTHER) else "changed"
+            bug["verdict"] = "gone" if wanted == CRASHES else "changed"
             return
         self.say(bug)
         start = self.repository.run("merge-base", self.bad, end, missing=None)
@@ -640,22 +730,24 @@ class Hunt:
             touching = self.repository.between(low, high, files)
             if touching:
                 step([*touching, *([high] if touching[-1] != high else [])])
-        while (parents := self.repository.parents(high)) and parents[0] != low:
-            if self.repository.contains(low, parents[0]):
-                break       # The way to `high` does not go through `low`, so nothing in between can be asked.
-            state = ask(parents[0])
+        while True:
+            # The way from `low` to `high`. It comes in by another parent if `low` was on a branch.
+            near = next((parent for parent in self.repository.parents(high) if self.repository.contains(parent, low)), low)
+            if near == low:
+                break
+            state = ask(near)
             if state:
-                low = parents[0]
+                low = near
                 break
             if state is None:
                 step(self.repository.between(low, high))
                 break
-            high = parents[0]
+            high = near
             step(self.repository.between(low, high))
         # Go into a merge: the fix is a commit of the branch that it brought in.
         while (parents := self.repository.parents(high)) and len(parents) == 2 and parents[0] == low:
             fork = self.repository.run("merge-base", *parents, missing=None)
-            commits = self.repository.between(fork, parents[1]) if fork else []
+            commits = self.repository.between(fork, parents[1]) if fork and fork != parents[1] else []
             if not commits or ask(parents[1]) is not False or not ask(fork):
                 break
             merge, start = high, low
@@ -685,11 +777,12 @@ class Hunt:
             back = self._moved(bug, commit, end, "revert", True, wanted)
             moved = add("removed", back, {True: f"Taken out of {self.name(end)}, the crash is back", False: f"Taken out of {self.name(end)}, the crash stays away",
                                           None: f"It cannot be taken out of {self.name(end)}: later changes build on it, or that does not build"}[back])
-        level, bug["changes"] = self._touched(bug, before, commit)
+        level, bug["changes"] = self._touched(bug, before, commit) if steady else (None, [])
         add("place", level in ("line", "function"), {
-            "line": "It changes a line on the crash's call stack", "function": "It changes a function on the crash's call stack",
+            "line": "It changes a line on the crash's call stack", "function": "It changes the function that crashes",
+            "caller": "It changes a function that leads to the one that crashes, but not the line of the call. It can be the fix, or only turn these inputs away",
             "file": "It changes a file on the crash's call stack, but none of the functions there",
-            None: "It changes nothing on the crash's call stack"}[level])
+            None: "It changes nothing on the crash's call stack" if steady else "So it is not known whether it changes the place of the crash"}[level])
         passed = {check["check"]: check["passed"] for check in checks}
         if wanted == (SAME,):
             bug["verdict"] = "changed"
@@ -700,30 +793,37 @@ class Hunt:
         """Whether the version with this change does what is hoped for. None if there is no such version."""
         result = self.look(base, change=(what, commit), decides=True)
         state = state_of(result, bug["inputs"])
-        return None if state == UNKNOWN else (state in wanted) == hoped
+        return None if state == UNKNOWN or (state == UNCLEAR and UNCLEAR not in wanted) else (state in wanted) == hoped
 
     def _touched(self, bug, before, commit):
         """How near the change is to the crash, and which lines it changes there."""
         result = self.versions[before]
-        name = next(one for one in bug["inputs"] if result["turns"][0][one]["state"] in (SAME, OTHER))
+        name = next(one for one in bug["inputs"] if result["turns"][0][one]["state"] in CRASHES)
         stack = frames_of(self.lab.output / result["folder"] / result["turns"][0][name]["log"])
         tracked = self.repository.lines("ls-tree", "-r", "--name-only", before)
         files = files_in_repository(dict.fromkeys(place for _, place, _ in stack if place), tracked)
-        functions = {}
+        ranges, first = {}, None
         for function, place, line in stack:
             if place in files:
-                functions.setdefault(files[place], []).append((function, line))
-        best, found = None, []
-        for old, new, start, count, now, size, inside, removed in self.repository.changes(commit):
-            here = functions.get(old, [])
-            line = next((number for _, number in here if number and start <= number < start + max(count, 1)), None)
-            level = "line" if line else "function" if any(
-                re.search(rf"(?<!\w){re.escape(function.split('(')[0])}\s*\(", inside) for function, _ in here if function) else "file" if here else None
-            if level is None:
+                first = first or function
+                block = function_range(self.repository.source(before, files[place]), function, line) if line else None
+                ranges.setdefault(files[place], []).append((line, block, function == first))
+        order, found = ("line", "function", "caller", "file"), []
+        for old, new, start, count, now, size, _, removed in self.repository.changes(commit):
+            if old not in ranges:
                 continue
-            best = level if best is None or ("line", "function", "file").index(level) < ("line", "function", "file").index(best) else best
-            found.append({"near": level, "removed": removed, "before": {"path": old, "line": line or start, "lines": count, "text": self.repository.text(before, old, line or start)},
+            level, line = "file", start
+            # Without removed lines, `start` is the line before the new ones.
+            last = start + max(count, 1) - 1
+            for number, block, inner in ranges[old]:
+                if number and count and start <= number <= last:
+                    level, line = "line", number
+                    break
+                if block and start <= block[1] - (not count) and last >= block[0]:
+                    level = min(level, "function" if inner else "caller", key=order.index)
+            found.append({"near": level, "removed": removed, "before": {"path": old, "line": line, "lines": count, "text": self.repository.text(before, old, line)},
                           "after": None if new is None else {"path": new, "line": now, "lines": size, "text": self.repository.text(commit, new, now) if size else ""}})
+        best = min((one["near"] for one in found), key=order.index, default=None)
         return best, [one for one in found if one["near"] == best]
 
     def spread(self, bug):
@@ -737,26 +837,35 @@ class Hunt:
                 older = [tag for tag in tags if tag != holds[0] and tag in self.repository.tags("merged", parent)]
                 row["before"] = older[-1] if older else None
                 states = [None if name is None else state_of(self.look(self.repository.commit(name), name), bug["inputs"]) for name in (row["before"], holds[0])]
-                row["seen"] = states[1] == GONE and states[0] in (None, SAME, OTHER)
+                row["seen"] = states[1] == GONE and states[0] in (None, *CRASHES)
             bug["releases"].append(row)
 
     def affected(self, bug):
-        """The releases that have the crash: those where it was seen, and those where the history says so."""
-        copies = [row["commit"] for row in bug["releases"]]
+        """Sort the releases: the crash was seen there, by the history it is probably there, or that is not known.
+
+        The others were run without a crash, or have a fix that was seen to work.
+        """
+        tags = self.repository.tags
         seen = {commit: state_of(result, bug["inputs"]) for commit, result in self.versions.items()}
-        if copies:
-            told = set(self.releases).difference(*(self.repository.tags("contains", one) for one in copies))
-        elif bug["verdict"] == "still_there":
-            # Nothing is known to have fixed it, and a later version of the same line still has it.
-            told = set().union(*(self.repository.tags("merged", later) for later, state in seen.items() if state in (SAME, OTHER)))
-        else:
-            told = set()
-        found = []
+        crashed, gone = ({commit for commit, state in seen.items() if state in states} for states in (CRASHES, (GONE,)))
+        copies = [row["commit"] for row in bug["releases"] if bug["verdict"] == "fixed" and row["seen"]]
+        # Where the crash was seen in spite of a fix, that one was taken back, or it was not enough.
+        broken = {one for one in copies if any(self.repository.contains(commit, one) for commit in crashed)}
+        fixed, doubtful = (set().union(*(tags("contains", one) for one in group)) for group in (set(copies) - broken, broken))
+        later = set().union(*(tags("contains", commit) for commit in crashed))
+        after_gone = set().union(*(tags("contains", commit) for commit in gone))
+        found, unknown = [], []
         for tag in self.releases:
             state = seen.get(self.repository.commit(tag), UNKNOWN)
-            if state in (SAME, OTHER) or state == UNKNOWN and tag in told:
-                found.append({"release": tag, "replayed": state != UNKNOWN})
-        return found
+            if state in CRASHES:
+                found.append({"release": tag, "replayed": True})
+            elif state == UNKNOWN and tag not in fixed:
+                # It holds a version with the crash, and nothing after which the crash was gone.
+                if tag in later and tag not in after_gone and tag not in doubtful and bug["verdict"] in ("fixed", "still_there"):
+                    found.append({"release": tag, "replayed": False})
+                else:
+                    unknown.append(tag)
+        return found, unknown
 
     def alike(self, bug):
         """Lines that the fix took out near the crash and that are still elsewhere in the newest code. Only a hint."""
@@ -778,7 +887,7 @@ class Hunt:
         """Pairs where an older version is without the crash and a newer one, which contains it, has it again."""
         states = {commit: state_of(result, bug["inputs"]) for commit, result in self.versions.items()}
         gone = [commit for commit, state in states.items() if state == GONE]
-        return [(old, new) for new, state in states.items() if state in (SAME, OTHER) for old in gone if self.repository.contains(new, old)]
+        return [(old, new) for new, state in states.items() if state in CRASHES for old in gone if self.repository.contains(new, old)]
 
     def run(self):
         self.begin()
@@ -789,7 +898,7 @@ class Hunt:
                 if self.releases:
                     self.spread(bug)
                 bug["alike"] = self.alike(bug)
-            bug["affected"] = self.affected(bug)
+            bug["affected"], bug["not_known"] = self.affected(bug)
 
 
 # What came of it
@@ -817,6 +926,9 @@ def headline(bug):
 def sentences(hunt, bug):
     """What is known about a bug, as (role, text) for a person: the answer first."""
     name, verdict, rows = hunt.name, bug["verdict"], []
+    if (state := bug.get("newest")) and verdict not in ("still_there", "changed", "unknown") and state != GONE:
+        rows.append(("bad", f"It still crashes at {name(hunt.newest)}, the newest version that was asked for. What follows is about another line of versions."
+                     if state in CRASHES else f"Whether it still crashes at {name(hunt.newest)}, the newest version, is not known."))
 
     def commit(one):
         about = hunt.repository.about(one)
@@ -835,7 +947,7 @@ def sentences(hunt, bug):
                      "because the versions between them say nothing."))
     elif verdict == "still_there":
         rows.append(("bad", f"Not fixed: it still crashes at {name(hunt.newest)} and at every other version that was tried."
-                     if state_of(hunt.versions[hunt.newest], bug["inputs"]) != UNKNOWN else "Not fixed in any version that could be tried."))
+                     if bug["newest"] != UNKNOWN else "Not fixed in any version that could be tried. The newest one could not."))
     elif verdict == "not_found":
         rows.append(("warn", f"It is gone at {name(bug['gone_at'])}, but no commit can be named: {bug['reason']}."))
     else:
@@ -846,13 +958,18 @@ def sentences(hunt, bug):
             rows.append(("dim", f"Before: {place_of(before)}\n    {before['text']}"))
         if after and after["text"] and after["lines"]:
             rows.append(("dim", f"After: {place_of(after)}\n    {after['text']}"))
-    if bug["affected"] and hunt.releases:
-        order, ran = [hunt.bad_name, *hunt.releases], sum(row["replayed"] for row in bug["affected"])
-        rows.append(("dim", f"Affected: {ranges([hunt.bad_name, *(row['release'] for row in bug['affected'])], order)}. "
-                     f"{'All of them were run.' if ran == len(bug['affected']) else f'{ran + 1} of them were run, for the others the history says so.'} Versions before {hunt.bad_name} were not looked at."))
+    if hunt.releases:
+        order = [hunt.bad_name, *hunt.releases]
+        seen = [row["release"] for row in bug["affected"] if row["replayed"]]
+        likely = [row["release"] for row in bug["affected"] if not row["replayed"]]
+        rows.append(("dim", f"Seen to crash: {ranges([hunt.bad_name, *seen], order)}. Versions before {hunt.bad_name} were not looked at."))
+        if likely:
+            rows.append(("dim", f"Probably affected, by the history: {ranges(likely, order)}. They were not run. To run them, add --every-release."))
+        if bug["not_known"]:
+            rows.append(("warn", f"Not known for {ranges(bug['not_known'], order)}. They were not run, and the history does not tell. To run them, add --every-release."))
     with_it = [row for row in bug["releases"] if row["first_release"]]
     if with_it:
-        rows.append(("dim", "First releases with the fix: " + ", ".join(
+        rows.append(("dim", f"First releases with {'the fix' if verdict == 'fixed' else 'this commit'}: " + ", ".join(
             f"{row['first_release']} ({row['commit'][:10]}{'' if row['seen'] else ', where the replay did not confirm it'})" for row in with_it) + "."))
     if verdict in ("stopped", "changed", "fixed"):
         rows += [("good" if check["passed"] else "warn", check["text"] + ".") for check in bug["checks"]]
@@ -865,23 +982,29 @@ def sentences(hunt, bug):
     return rows
 
 
+def plain(text):
+    """Text that Markdown shows as it is."""
+    return re.sub(r"([\\`*_\[\]<>|#~&])", r"\\\1", clean(text).replace("\t", " "))
+
+
 def report(hunt, results):
     """The page for a person."""
-    lines = [f"# What fixed the crashes of {hunt.bad_name}", ""]
+    lines = [f"# What fixed the crashes of {plain(hunt.bad_name)}", ""]
     for bug, rows in results:
-        lines += [f"## {headline(bug)}", ""]
+        lines += [f"## {plain(headline(bug))}", ""]
         for _, text in rows:
             first, *code = text.split("\n")
-            lines += [f"- {first}", *(["", "  ```text", *(f"  {line.strip()}" for line in code), "  ```", ""] if code else [])]
-        lines += ["", "Inputs: " + ", ".join(f"`{hunt.lab.cases[one]}`" for one in bug["inputs"][:20])
+            fence = "`" * max(3, 1 + max((len(run) for run in re.findall("`+", "".join(code))), default=0))
+            lines += [f"- {plain(first)}", *(["", f"  {fence}text", *(f"  {line.strip()}" for line in code), f"  {fence}", ""] if code else [])]
+        lines += ["", "Inputs: " + ", ".join(plain(hunt.lab.cases[one]) for one in bug["inputs"][:20])
                   + (f" and {len(bug['inputs']) - 20:,} more" if len(bug["inputs"]) > 20 else ""), ""]
     lines += ["## Versions", "", "| Version | Commit | " + " | ".join(bug["id"] for bug in hunt.bugs) + " |", "|---|---|" + "---|" * len(hunt.bugs)]
     for commit, result in shown_versions(hunt):
         cells = [f"not run: {result['problem']}"] * len(hunt.bugs) if result["problem"] else [WORDS[state_of(result, bug["inputs"])] for bug in hunt.bugs]
-        name = hunt.names.get(commit) or hunt.repository.about(commit)["title"][:60].replace("|", "\\|")
-        lines.append(f"| {name} | {commit[:10]} | " + " | ".join(cell.replace("|", "\\|").replace("\n", " ") for cell in cells) + " |")
+        name = hunt.names.get(commit) or hunt.repository.about(commit)["title"][:60]
+        lines.append(f"| {plain(name)} | {commit[:10]} | " + " | ".join(plain(cell) for cell in cells) + " |")
     if hunt.unsteady:
-        lines += ["", "Left out, because they don't crash every time: " + ", ".join(f"`{row['input']}` ({row['crashed']} of {row['of']})" for row in hunt.unsteady)]
+        lines += ["", "Left out, because they don't crash every time: " + ", ".join(f"{plain(row['input'])} ({row['crashed']} of {row['of']})" for row in hunt.unsteady)]
     return "\n".join([*lines, "", "All of this is about these inputs. Another input can still reach the same mistake in another way.", ""])
 
 
@@ -897,7 +1020,7 @@ def reply(hunt):
     gaps = []
     failed = [hunt.name(commit) for commit, result in hunt.versions.items() if result["problem"]]
     if failed:
-        gaps.append(answer.gap("VERSIONS_NOT_BUILT", "These versions could not be built, so nothing is known about them.", count=len(failed), at=failed))
+        gaps.append(answer.gap("VERSIONS_NOT_BUILT", "These versions could not be built and run, so nothing is known about them.", count=len(failed), at=failed))
     if hunt.unsteady:
         gaps.append(answer.gap("INPUTS_NOT_STEADY", "These inputs don't crash every time and were left out.", count=len(hunt.unsteady),
                                at=[row["input"] for row in hunt.unsteady]))
@@ -907,6 +1030,12 @@ def reply(hunt):
     if back := [bug["id"] for bug in hunt.bugs if hunt.disagree(bug)]:
         gaps.append(answer.gap("CAME_BACK", "These crashes are gone at a version and there again at a newer one. There can be more than one fix.",
                                count=len(back), at=back))
+    if open_ones := [bug["id"] for bug in hunt.bugs if bug.get("newest") in (*CRASHES, UNKNOWN) and bug["verdict"] not in ("still_there", "changed", "unknown")]:
+        gaps.append(answer.gap("NEWEST_NOT_FIXED", "These bugs are gone at some version, but not at the newest one, or that is not known.",
+                               count=len(open_ones), at=open_ones))
+    if unclear := sorted({tag for bug in hunt.bugs for tag in bug["not_known"]}, key=hunt.releases.index):
+        gaps.append(answer.gap("RELEASES_NOT_KNOWN", "For a bug, nothing is known about these releases. They were not run, and the history does not tell.",
+                               count=len(unclear), at=unclear))
     bugs = []
     for bug in hunt.bugs:
         bugs.append({
@@ -915,7 +1044,8 @@ def reply(hunt):
             "commit": hunt.repository.about(bug["commit"]) if bug["commit"] else None, "merge": bug.get("merge"),
             "changes": [{key: change[key] for key in ("near", "before", "after")} for change in bug["changes"]],
             "range": {"after": bug["after"], "until": bug["until"], "commits": bug["count"]} if bug["verdict"] == "between" else None,
-            "reason": bug.get("reason"), "checks": bug["checks"], "affected": bug["affected"], "releases": bug["releases"], "alike": bug.get("alike", [])})
+            "reason": bug.get("reason"), "checks": bug["checks"], "newest": bug["newest"], "affected": bug["affected"], "not_known": bug["not_known"],
+            "releases": bug["releases"], "alike": bug.get("alike", [])})
     versions = [{"name": hunt.name(commit), "commit": commit, "problem": result["problem"],
                  "bugs": {bug["id"]: state_of(result, bug["inputs"]) for bug in hunt.bugs}} for commit, result in shown_versions(hunt)]
     return answer.found(SCHEMA, {"bad": {"name": hunt.bad_name, "commit": hunt.bad}, "newest": {"name": hunt.newest_name, "commit": hunt.newest},
@@ -959,7 +1089,7 @@ class Line:
         self.progress.result(True, (told or "replayed") + ("" if self.used else " (from an earlier run)"))
 
 
-def collect(path, output):
+def collect(path, output, control):
     """Copy the inputs next to the results, once each. Return {name of the copy: the user's name}."""
     files = [path] if path.is_file() else sorted(one for one in path.rglob("*") if one.is_file() and one.name != "README.txt") if path.is_dir() else []
     if not files:
@@ -971,7 +1101,8 @@ def collect(path, output):
         name = hashlib.sha256(file.read_bytes()).hexdigest()[:16]
         if name not in found:
             shutil.copyfile(file, folder / name)
-            found[name] = file.name if path.is_file() else file.relative_to(path).as_posix()
+            found[name] = clean(file.name if path.is_file() else file.relative_to(path).as_posix())
+    (folder / CONTROL).write_bytes(control.read_bytes() if control else b"")
     return found
 
 
@@ -988,11 +1119,13 @@ def arguments(argv=None):
     parser.add_argument("--releases", action="append", default=[], metavar="PATTERN", help="tags that are releases, such as 'v*'. Tries the last one of each line, and says which are affected. Can be repeated")
     parser.add_argument("--skip", action="append", default=[], metavar="PATTERN", help="tags to leave out of --releases, such as '*-rc*'. Can be repeated")
     parser.add_argument("--version", action="append", default=[], metavar="VERSION", dest="versions", help="one more version to try. Can be repeated")
+    parser.add_argument("--every-release", action="store_true", help="try every release, not only the last of each line. That takes longer and leaves nothing to the history")
     parser.add_argument("--newest", default="HEAD", metavar="VERSION", help="the newest code to look at (default: what is checked out)")
     parser.add_argument("--only-versions", action="store_true", help="only say at which versions it crashes, and do not search for the commit")
     parser.add_argument("--keep-build", action="store_true", help="build each version on top of the one before, which can be much faster. The versions that decide are built from nothing")
     parser.add_argument("--keep-packages", action="store_true", help="keep the built programs, so that other inputs need no new build")
     parser.add_argument("--retry", action="store_true", help="build the versions again whose build failed in an earlier run")
+    parser.add_argument("--control", type=Path, metavar="FILE", help="an input that your program reads without an error (default: an empty file). It shows that the program runs")
     parser.add_argument("--target-arg", action="append", default=[], help="an argument of your program, as for qa-native. Can be repeated")
     parser.add_argument("--timeout", default="15", metavar="TIME", help="time for one input, such as 30 or 2m (default: 15 seconds)")
     parser.add_argument("--max-allocation-mb", type=int, help="the limit for one memory request, as for qa-native")
@@ -1010,16 +1143,23 @@ def prepare(args):
     if ":" in str(args.output):
         raise Problem("OUTPUT_FOLDER", "Docker cannot mount a folder with a colon in its name. Use another --output.")
     repository = Repository(args.repo)
-    if args.output.exists() and any(args.output.iterdir()) and not (args.output / "build-script").is_file():
+    if args.control and not args.control.expanduser().is_file():
+        raise Problem("NO_INPUTS", f"There is no control input {args.control}")
+    if args.output.exists() and any(args.output.iterdir()) and not (args.output / MARK).is_file():
         raise Problem("OUTPUT_FOLDER", f"{args.output} has other files. Use a new folder, or the one of an earlier run.")
     args.output.mkdir(parents=True, exist_ok=True)
     args.output = args.output.resolve()
-    if args.cases.resolve().is_relative_to(args.output):
-        raise Problem("OUTPUT_FOLDER", "The inputs are in the output folder. Use another --output.")
+    if args.cases.resolve().is_relative_to(args.output) or args.output.is_relative_to(args.cases.resolve()):
+        raise Problem("OUTPUT_FOLDER", "The inputs and the output folder must not be in each other. Use another --output.")
+    args.lock = open(args.output / MARK, "a")   # Until this run ends.
+    try:
+        fcntl.flock(args.lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        raise Problem("OUTPUT_IN_USE", f"Another run uses {args.output} now.") from None
     script = args.output / "build-script"
     shutil.copyfile(args.build, script)
     script.chmod(0o755)
-    return repository, collect(args.cases, args.output)
+    return repository, collect(args.cases, args.output, args.control and args.control.expanduser())
 
 
 def stop(*_):
@@ -1037,7 +1177,7 @@ def main(argv=None):
     try:
         repository, cases = prepare(args)
         lab = Lab(args, repository, cases)
-        hunt = Hunt(repository, lab, args.bad, args.releases, args.skip, args.newest, args.versions, args.only_versions, Line,
+        hunt = Hunt(repository, lab, args.bad, args.releases, args.skip, args.newest, args.versions, args.only_versions, args.every_release, Line,
                     lambda bug: ui.heading(f"Searching for the fix of {headline(bug)}"))
         ui.heading(f"Replaying {many(len(cases), 'crash', 'crashes')} on other versions of {args.repo.name}")
         ui.note("dim", "Each line is one version. It is built, then the crashes run on it. You can stop with Ctrl+C and go on later with the same command.")

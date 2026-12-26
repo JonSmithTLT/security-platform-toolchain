@@ -46,25 +46,30 @@ raw = out / "results/replay-runner/raw"
 raw.mkdir(parents=True)
 rows = []
 for number, case in enumerate(sorted(mounts["/workspace/cases"].iterdir()), 1):
-    want = json.loads(case.read_text())
-    frames = []
+    want = json.loads(case.read_text() or '{"line": null}')
+    frames, via = [], []
     for path in sorted(package.rglob("*.c")):
         function = ""
         for at, line in enumerate(path.read_text().splitlines(), 1):
             if line.startswith("int "):
                 function = line[4:].split("(")[0]
-            if line.strip() == want["line"]:
+            if line.strip() == want["line"] or line.strip() == "crash_at_start();":
                 frames.append((function, f"/build/{path.relative_to(package)}:{at}:5"))
-    if want.get("flaky") and out.name == "replay-2":
+            if line.strip() == want.get("via"):
+                via.append((function, f"/build/{path.relative_to(package)}:{at}:5"))
+    if want.get("flaky") and out.name.endswith("-2"):
         frames = []
     key = None
+    noname = frames and (package / "stripped").exists()
     if frames:
         log = raw / f"case-{number:04d}.stderr.log"
         log.write_text("==1==ERROR: AddressSanitizer: heap-buffer-overflow on address 0x602000000011 at pc 0x000000400c37 bp 0x7fff sp 0x7ffe\\nREAD of size 1 at 0x602000000011 thread T0\\n"
-                       + "".join(f"    #{n} 0x000000400c37 in {name} {place}\\n" for n, (name, place) in enumerate([frames[0], ("LLVMFuzzerTestOneInput", "/build/fuzz.c:3:1")]))
+                       + "".join(f"    #{n} 0x000000400c37 in {name} {place}\\n" for n, (name, place) in enumerate([frames[0], *via, ("LLVMFuzzerTestOneInput", "/build/fuzz.c:3:1")]))
                        + "\\nSUMMARY: AddressSanitizer: heap-buffer-overflow\\n==1==ABORTING\\n")
         key = crash_report.read_report(log)["crash_key"]
-    rows.append({"input": case.name, "status": "reproduced" if frames else "not_reproduced", "crash_key": key, "outcome_reason": "",
+        if noname:
+            key = {**key, "value": None}
+    rows.append({"input": case.name, "status": "reproduced" if frames else "not_reproduced", "crash_key": key, "outcome_reason": "" if frames or not (package / "nostart").exists() else "nonzero_exit:1",
                  "comparison": crash_report.compare_crashes(earlier[case.name], key)[0] if key and case.name in earlier else "not_comparable"})
 target = out / "results/replay-runner/normalized/replay-result.json"
 target.parent.mkdir(parents=True)
@@ -78,6 +83,7 @@ echo "$SPT_VERSION" >> "$BUILD_LOG"
 [ -z "$SLOW" ] || sleep "$SLOW"
 mkdir "$SPT_PACKAGE"
 for file in $(git ls-files --recurse-submodules '*.c'); do mkdir -p "$SPT_PACKAGE/$(dirname "$file")"; cp "$file" "$SPT_PACKAGE/$file"; done
+for file in nostart stripped; do [ ! -e $file ] || cp $file "$SPT_PACKAGE"; done
 echo '{}' > "$SPT_PACKAGE/fuzz-package.json"
 """
 
@@ -153,7 +159,7 @@ class Lab:
         self.screen = done.stderr
         found = answers.check(json.loads(done.stdout))
         if found["data"]:
-            assert json.loads((self.folder / "out/result.json").read_text()) == found
+            assert json.loads((Path(more[more.index("--output") + 1] if "--output" in more else self.folder / "out") / "result.json").read_text()) == found
         return found
 
     def builds(self):
@@ -232,7 +238,7 @@ def test_backports_and_the_range_of_affected_releases(lab):
     assert {row["commit"]: (row["before"], row["first_release"], row["seen"]) for row in bug["releases"]} == {
         fix: ("v2.0", "v3.0", True), copy: ("v1.2", "v1.3", True)}
     assert [(row["release"], row["replayed"]) for row in bug["affected"]] == [("v1.1", False), ("v1.2", True), ("v2.0", True)]
-    assert "v1.0 to v1.2, v2.0" in (lab.folder / "out/report.md").read_text()
+    assert "Seen to crash: v1.0, v1.2, v2.0." in (lab.folder / "out/report.md").read_text()
 
 
 def test_goes_into_a_merge(lab):
@@ -401,6 +407,200 @@ def test_a_failed_build_is_tried_again_only_when_asked(lab):
     assert lab.builds().count("v2") == count == 1
     lab.run("--version", "v2", "--retry", code=3)
     assert lab.builds().count("v2") == 2
+
+
+def tree(repo):
+    return {str(path.relative_to(repo)): path.read_bytes() for path in sorted(repo.rglob("*")) if path.is_file() and ".git" not in path.parts}
+
+
+def test_the_users_repository_is_safe_from_git_variables_and_a_lost_copy(lab):
+    lab.case("header", HEADER)
+    lab.change("Fix it", HEADER, "return 0;", "v2")
+    (lab.repo / "parser.c").write_text("work of today")
+    build = lab.folder / "build.sh"
+    build.write_text(build.read_text().replace("echo '{}'", "rm -rf .git\necho '{}'"))
+    before = lab.git("rev-parse", "HEAD"), lab.git("symbolic-ref", "HEAD"), lab.git("diff"), tree(lab.repo)
+    lab.env.update(GIT_DIR=str(lab.repo / ".git"), GIT_WORK_TREE=str(lab.repo))
+    try:
+        found = lab.run("--output", str(lab.repo / "result"))
+    finally:
+        del lab.env["GIT_DIR"], lab.env["GIT_WORK_TREE"]
+    assert found["data"]["bugs"][0]["verdict"] == "fixed"
+    after = {name: data for name, data in tree(lab.repo).items() if not name.startswith("result/")}
+    assert before == (lab.git("rev-parse", "HEAD"), lab.git("symbolic-ref", "HEAD"), lab.git("diff"), after)
+
+
+def test_a_fix_on_an_old_line_only_does_not_hide_the_newest(lab):
+    lab.case("header", HEADER)
+    lab.git("checkout", "-q", "-b", "old")
+    fix = lab.change("Fix the old line", HEADER, "return 0;", "v1.1")
+    lab.git("checkout", "-q", "main")
+    lab.commit("Go on", "v2", two_c="int two(int n)\n{\n    return 2;\n}\n")
+    for more in ((), ("--only-versions",)):
+        found = lab.run(*more, code=3)
+        bug = found["data"]["bugs"][0]
+        assert bug["newest"] == "same" and "NEWEST_NOT_FIXED" in {gap["code"] for gap in found["gaps"]}
+        assert "It still crashes at" in lab.screen
+    assert lab.run(code=3)["data"]["bugs"][0]["commit"]["commit"] == fix
+
+
+def test_a_program_that_does_not_start_says_nothing(lab):
+    lab.case("header", HEADER)
+    (lab.repo / "nostart").write_text("x")
+    lab.change("Break the start, and the line goes too", HEADER, "return 0;", "v2")
+    found = lab.run("--only-versions", code=3)
+    assert found["data"]["bugs"][0]["verdict"] == "unknown" and "--control" in found["data"]["versions"][1]["problem"]
+
+
+def test_a_program_that_always_crashes_says_nothing_about_the_inputs(lab):
+    lab.case("header", HEADER)
+    lab.change("Crash at the start", HEADER, "crash_at_start();", "v2")
+    found = lab.run("--only-versions", code=3)
+    assert found["data"]["bugs"][0]["verdict"] == "unknown" and "control input" in found["data"]["versions"][1]["problem"]
+
+
+def test_a_change_after_the_function_is_not_a_change_of_it(lab):
+    lab.case("header", HEADER)
+    build = lab.folder / "build.sh"
+    build.write_text(build.read_text().replace("echo '{}'", 'if [ -e no-parser ]; then rm "$SPT_PACKAGE/parser.c"; fi\necho \'{}\''))
+    (lab.repo / "no-parser").write_text("x")
+    # Git writes read_header beside this change, because it is the function before it.
+    cut = lab.change("Leave the parser out", "}\n\nint unused", "}\n\nint number;\n\nint unused", "v2")
+    bug = lab.run(code=3)["data"]["bugs"][0]
+    assert (bug["verdict"], bug["commit"]["commit"]) == ("stopped", cut) and checks(bug)["place"] is False
+
+
+def test_a_change_in_a_caller_can_only_turn_the_input_away(lab):
+    lab.git("tag", "-d", "v1")
+    caller = "int first(int n)\n{\n    if (n < 5) return 0;\n    return read_header(n);\n}\n"
+    lab.commit("Call it", "v1", all_c=caller)
+    lab.case("header", HEADER, via="return read_header(n);")
+    # The stand-in cannot read a condition, so the build leaves the parser out from this change on.
+    build = lab.folder / "build.sh"
+    build.write_text(build.read_text().replace("echo '{}'", 'if grep -q "n < 6" all.c; then rm "$SPT_PACKAGE/parser.c"; fi\necho \'{}\''))
+    lab.change("Ask for more", "n < 5", "n < 6", "v2", path="all.c")
+    bug = lab.run(code=3)["data"]["bugs"][0]
+    assert bug["verdict"] == "stopped" and bug["changes"][0]["near"] == "caller"
+    assert "only turn these inputs away" in lab.screen and "Fixed by" not in lab.screen
+
+
+def test_another_bad_version_or_other_inputs_do_not_mix_with_kept_results(lab):
+    lab.case("header", HEADER)
+    lab.commit("Two", "v2", two_c="int two(int n)\n{\n    return 2;\n}\n")
+    fix = lab.change("Fix it", HEADER, "return 0;", "v3")
+    first = lab.run()["data"]
+    assert first["bugs"][0]["commit"]["commit"] == fix
+    assert lab.run(bad="v2")["data"]["bugs"][0]["verdict"] == "fixed"
+    lab.case("body", BODY)
+    assert {bug["verdict"] for bug in lab.run()["data"]["bugs"]} == {"fixed", "still_there"}
+    (lab.cases / "body").unlink()
+    assert lab.run()["data"] == first
+
+
+def test_a_crash_without_a_key_is_not_called_another_crash(lab):
+    lab.case("header", HEADER)
+    lab.commit("Strip the names", "v2", stripped="x")
+    bug = lab.run()["data"]["bugs"][0]
+    assert (bug["verdict"], bug["newest"]) == ("still_there", "unclear")
+
+
+def test_releases_that_nobody_ran_are_never_called_fine(lab):
+    """Fixed, taken back and fixed again. And a line that split off before the bug."""
+    lab.git("tag", "-d", "v1")
+    lab.git("commit", "-q", "--amend", "--allow-empty", "-m", "Clean")
+    lab.change("Clean", HEADER, "return 1 + n;")
+    lab.git("checkout", "-q", "-b", "clean")
+    lab.commit("Old line", "v2.1", old_c="int a(int n)\n{\n    return 1;\n}\n")
+    lab.commit("Old line goes on", "v2.2", old_c="int a(int n)\n{\n    return 2;\n}\n")
+    lab.git("checkout", "-q", "main")
+    lab.change("Bring the bug", "return 1 + n;", HEADER, "v1")
+    lab.change("Fix", HEADER, "return 2 + n;", "v3")
+    lab.commit("Go on", "v3.1", go_c="int g(int n)\n{\n    return 1;\n}\n")
+    lab.git("tag", "v4", lab.change("Take it back", "return 2 + n;", HEADER))
+    lab.change("Fix again", HEADER, "return 3 + n;", "v5")
+    lab.case("header", HEADER)
+    for more, wrong in (((), None), (("--every-release",), [])):
+        found = lab.run(*more, "--version", "v4", code=3)
+        bug = found["data"]["bugs"][0]
+        sure = {row["release"] for row in bug["affected"] if row["replayed"]}
+        assert sure == {"v4"}, bug
+        assert "v2.1" not in {row["release"] for row in bug["affected"]}
+        if wrong is None:
+            # Not known, or only called probable.
+            assert "v2.1" in bug["not_known"]
+        else:
+            assert bug["not_known"] == wrong and [row["release"] for row in bug["affected"]] == ["v4"]
+
+
+def test_a_bad_version_on_a_branch_that_was_merged_later(lab):
+    lab.git("tag", "-d", "v1")
+    lab.change("Clean", HEADER, "return 1 + n;")
+    lab.git("checkout", "-q", "-b", "topic")
+    lab.change("Bring the bug", "return 1 + n;", HEADER, "v1")
+    lab.git("checkout", "-q", "main")
+    for number in range(3):
+        lab.commit(f"Main {number}", main_c=f"int m(int n)\n{{\n    return {number};\n}}\n")
+    lab.git("merge", "-q", "--no-ff", "-m", "Merge topic", "topic")
+    lab.commit("Beside it", main_c="int m(int n)\n{\n    return 8;\n}\n")
+    fix = lab.change("Fix it", HEADER, "return 0;")
+    lab.commit("Last", "v2", main_c="int m(int n)\n{\n    return 9;\n}\n")
+    lab.case("header", HEADER)
+    bug = lab.run()["data"]["bugs"][0]
+    assert (bug["verdict"], bug["commit"]["commit"]) == ("fixed", fix)
+
+
+def test_texts_of_the_repository_are_only_text(lab):
+    lab.case("header", HEADER)
+    lab.change("Fix \x1b[31mred\x1b]0;title\x07 <img src=x> `a` [b](c)", HEADER, "return 0; /* \x1b[2J ``` */", "v2")
+    lab.run()
+    page = (lab.folder / "out/report.md").read_text()
+    assert "\x1b" not in page + lab.screen and "\x07" not in page + lab.screen
+    assert "<img" not in page.replace("\\<img", "") and "](c)" not in page.replace("\\]", "")
+
+
+def test_a_file_that_starts_with_empty_lines_and_odd_settings_of_the_user(lab):
+    lab.git("tag", "-d", "v1")
+    lab.commit("Empty lines", "v1", parser_c="\n\n\n" + SOURCE)
+    lab.change("Fix it", HEADER, "return 0;", "v2")
+    settings = lab.folder / "gitconfig"
+    settings.write_text("[diff]\n noprefix = true\n mnemonicPrefix = true\n interHunkContext = 50\n[log]\n showSignature = true\n[grep]\n column = true\n[color]\n ui = always\n")
+    lab.env["GIT_CONFIG_GLOBAL"] = str(settings)
+    lab.case("header", HEADER)
+    bug = lab.run()["data"]["bugs"][0]
+    assert bug["verdict"] == "fixed" and (bug["changes"][0]["before"]["line"], bug["changes"][0]["before"]["text"]) == (6, HEADER)
+
+
+def test_a_clean_build_that_fails_after_a_kept_one(lab):
+    lab.case("header", HEADER)
+    lab.commit("Beside it", x_c="int x;\n")
+    lab.change("Fix it", HEADER, "return 0;", "v2")
+    build = lab.folder / "build.sh"
+    # It works only on top of an earlier build, apart from the bad version.
+    build.write_text(build.read_text().replace("set -e\n", 'set -e\n[ "$SPT_VERSION" = v1 ] || [ -e "$SPT_BUILD/before" ] || { touch "$SPT_BUILD/before"; exit 3; }\n', 1))
+    found = lab.run("--keep-build", code=3)
+    assert found["data"]["bugs"][0]["verdict"] in ("stopped", "between", "unknown")
+
+
+def test_two_runs_do_not_share_a_folder(lab):
+    lab.case("header", HEADER)
+    lab.change("Fix it", HEADER, "return 0;", "v2")
+    first = subprocess.Popen(lab.command(), env={**lab.env, "SLOW": "2"}, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    deadline = time.monotonic() + 30
+    while not lab.builds() and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert lab.run(code=1)["error"]["code"] == "OUTPUT_IN_USE"
+    assert first.communicate(timeout=60) and first.returncode == 0
+
+
+@pytest.mark.parametrize("line, name, wanted", [(3, "read_header", (1, 4)), (13, "read_body", (11, 14)), (8, "unused", (6, 9)), (3, "read_body", None),
+                                                (3, "ns::read_header(int)", (1, 4))])
+def test_function_range(line, name, wanted):
+    assert MODULE["function_range"](SOURCE.split("\n"), name, line) == wanted
+
+
+def test_function_range_passes_over_braces_in_texts_and_calls():
+    rows = ["void f(int);", "void f(int a) {", '  puts("}");  // }', "  /* } */ char c = '}';", "  if (a) { g(); }", "  f(a);", "}", "int h;"]
+    assert MODULE["function_range"](rows, "f", 6) == (2, 7)
 
 
 def test_only_versions(lab):

@@ -64,7 +64,9 @@
           "checks",
           "affected",
           "releases",
-          "alike"
+          "alike",
+          "newest",
+          "not_known"
         ],
         "properties": {
           "id": {
@@ -152,6 +154,7 @@
                   "enum": [
                     "line",
                     "function",
+                    "caller",
                     "file"
                   ]
                 },
@@ -301,7 +304,7 @@
                 },
                 "replayed": {
                   "type": "boolean",
-                  "description": "false: nobody ran it, but by the history it has the crash."
+                  "description": "false: nobody ran it. By the history it probably has the crash"
                 }
               }
             }
@@ -382,6 +385,23 @@
                 }
               }
             }
+          },
+          "newest": {
+            "enum": [
+              "same",
+              "unclear",
+              "other",
+              "gone",
+              "unknown"
+            ],
+            "description": "What it does at the newest version, whatever the verdict says"
+          },
+          "not_known": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Releases that nobody ran and about which the history says nothing"
           }
         }
       }
@@ -416,6 +436,7 @@
             "additionalProperties": {
               "enum": [
                 "same",
+                "unclear",
                 "other",
                 "gone",
                 "unknown"
