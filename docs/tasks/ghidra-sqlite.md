@@ -96,22 +96,22 @@ typed 211 functions:
 ```text
 243 of these have a new name, type, signature or comment. 534 only follow from that or from the program.
 Look at these: 2 replace or drop what a person had set.
-Functions that had a real name and have another one now: 1. The export does not say who gave the old one.
+Functions that had a real name and have another one now: 1.
 ```
 
-`changes` lists each of the 243 with its old and new name and who set the signature, such as
+`changes` lists each of the 243 with its old and new name and who set it, such as
 `USER_DEFINED -> AI`, and marks the ones that replace what a person had set. With a name or address, it prints every old value of that record as JSON.
 
 > [!WARNING]
 > Copy the Ghidra project before a person or an agent makes many changes in it. SPT keeps the old values
 > but does not write them into Ghidra. A mistake must be corrected there, or the next export brings it back.
 
-- The export says who set a signature, a variable or the name of a global, but not who named a function. So a function that
-  had a real name and has another one now is counted apart.
+- A function that had a real name and has another one now is counted apart, because two people, or a person and an
+  agent, can have the same mark. An export from before `name_source` does not say who gave the old name, and the output says so.
 - SPT says what changed. It can't tell a wrong name that sounds right.
 - Some agent tools save their names as `USER_DEFINED`, as a person does. Only the label tells them apart then.
-- The newer export comes from a new revision on a [Ghidra Server](ghidra-verbose-export.md#export-a-saved-program-from-a-ghidra-server).
-  `export-verbose` can't read a changed local project yet.
+- The newer export comes from [the Ghidra project](ghidra-verbose-export.md#export-a-program-that-you-or-an-agent-marked-up) that
+  was marked up, or from a new revision on a [Ghidra Server](ghidra-verbose-export.md#export-a-saved-program-from-a-ghidra-server).
 
 `save` refuses an export that would take something away: another program or build, fewer kinds of
 record, an older export, one that failed to list the uses of globals, or one whose analysis was cut short or left out. Save that one to a file of its own.
@@ -164,7 +164,7 @@ SELECT r.key FROM export.record r JOIN export.function f USING (id)
   WHERE m.digest IS NOT r.digest AND m.c IS NOT f.c;
 ```
 
-Check `PRAGMA user_version` first. It is 2 for the tables of this page. SQLite 3.26 of Rocky Linux 8 and
+Check `PRAGMA user_version` first. It is 3 for the tables of this page. SQLite 3.26 of Rocky Linux 8 and
 3.45 read the file. `words`, the table of the word search, needs FTS5.
 
 ## Get the JSON back

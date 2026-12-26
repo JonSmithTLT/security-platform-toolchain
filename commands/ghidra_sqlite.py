@@ -27,7 +27,7 @@ from commands.ghidra_reader.global_access import LIBRARY
 
 
 FORMAT = search_index.FORMAT
-VERSION = 2     # 100 * major + minor. Below 100 the tables can change without notice.
+VERSION = 3     # 100 * major + minor. Below 100 the tables can change without notice.
 RULES = 1       # Version of the rules that say what a use of memory means.
 # "SPTg" in the header of the file, so that other programs can tell what it is.
 APPLICATION = 0x53505467
@@ -39,14 +39,14 @@ STRUCTS = ("structure", "union")
 DEPTH = 7           # How deep a struct in a struct in a struct is followed.
 # What someone sets in Ghidra. Every other field follows from the program, or from the names of other records.
 MARKUP = {
-    "function": ("name", "namespace", "signature_source", "parameters", "return_type", "calling_convention", "comments", "no_return",
+    "function": ("name", "namespace", "name_source", "signature_source", "parameters", "return_type", "calling_convention", "comments", "no_return",
                  "has_varargs", "tags"),
     "global": ("name", "namespace", "symbol_source", "data_type", "comments"),
     "string": ("name", "namespace", "symbol_source", "data_type", "comments"),
 }
 # Names that Ghidra gives by itself.
 UNNAMED = re.compile(r"(thunk_)*(EXT_)?(FUN|SUB)_(\w*_)?[0-9a-f]{4,}")
-COUNTS = ("added", "updated", "kept", "removed", "markup", "replaced", "renamed", "failed", "lost")
+COUNTS = ("added", "updated", "kept", "removed", "markup", "replaced", "renamed", "unsourced", "failed", "lost")
 
 
 class Problem(Exception):
@@ -369,17 +369,25 @@ class _Builder:
                     before = last
                     break
         whole = all(item.get("status") == "complete" for item in (before, new) if item)
+        if before and new and ("name_source" in before) != ("name_source" in new):
+            # An export from before this field. That says nothing about the name.
+            before, new = ({name: item[name] for name in item if name != "name_source"} for item in (before, new))
         # What a person had set is now set by something else, or gone.
         replaced = whole and bool(_person(before) - _person(new))
         markup = whole and (replaced or bool(moved) or (kind in ("function", "data_type") if what != "changed" else kind == "data_type"
                             or any(before.get(name) != new.get(name) for name in MARKUP.get(kind, ())) or _variables(before) != _variables(new)))
-        sources = [item.get("signature_source", item.get("symbol_source")) for item in (before, new)]
+        # Who set the name, if that is what changed, and otherwise who set the signature.
+        named = kind == "function" and (before.get("name"), before.get("name_source")) != (new.get("name"), new.get("name_source"))
+        sources = [item.get("name_source" if named and "name_source" in (before or new) else "signature_source", item.get("symbol_source"))
+                   for item in (before, new)]
         self.db.execute("INSERT INTO change VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", (
             run, kind, key, what, markup, replaced, before.get("name"), new.get("name"), *sources, zlib.compress(line) if line else None))
         self.changes["markup"] += markup
         self.changes["replaced"] += replaced
-        self.changes["renamed"] += (markup and what == "changed" and kind == "function" and before["name"] != new["name"]
-                                    and not UNNAMED.fullmatch(before["name"]))
+        renamed = (markup and what == "changed" and kind == "function" and before["name"] != new["name"]
+                   and not UNNAMED.fullmatch(before["name"]))
+        self.changes["renamed"] += renamed
+        self.changes["unsourced"] += renamed and "name_source" not in before
         self.changes["failed"] += what == "changed" and old["status"] == "complete" != new["status"]
         self.changes["lost"] += what != "added" and bool(_get(old, "decompiled", "c")) and not _get(new, "decompiled", "c")
 
@@ -392,8 +400,9 @@ class _Builder:
             self.names[address] = (_get(value, "thunk_final_target", "name") or value["name"])
             self.thunks[number] = _place(_get(value, "thunk_final_target", "address"))
             external, c = value.get("external"), value.get("decompiled")
-            self.db.execute(f"INSERT INTO function VALUES ({', '.join('?' * 18)})", (
+            self.db.execute(f"INSERT INTO function VALUES ({', '.join('?' * 19)})", (
                 number, at, space, value["name"], value.get("namespace"), value.get("signature"), value.get("signature_source"),
+                value.get("name_source"),
                 _get(value, "comments", "function"), _get(c, "c"), _get(c, "error"), _number(value.get("body_size")),
                 _number(value.get("instruction_count")), _number(value.get("cyclomatic_complexity")),
                 _number(_get(value, "stack_frame", "frame_size")), bool(value.get("is_external")), _get(external, "library"),
@@ -725,10 +734,10 @@ def _variables(value):
 
 
 def _person(value):
-    """What the export says that a person set: the signature or the symbol, and each variable. It does not say who named a function."""
+    """What the export says that a person set: the signature or the symbol, the name of a function, and each variable."""
     found = {n for n, row in enumerate(value.get("parameters") or ()) if row.get("source") == "USER_DEFINED"}
     found |= {_where(row) for row in value.get("locals") or () if row.get("source") == "USER_DEFINED"}
-    return found | {name for name in ("signature_source", "symbol_source") if value.get(name) == "USER_DEFINED"}
+    return found | {name for name in ("signature_source", "name_source", "symbol_source") if value.get(name) == "USER_DEFINED"}
 
 
 def _pointers(value, path):
@@ -1063,7 +1072,9 @@ def _news(file, changes, first):
     if changes["replaced"]:
         yield f"Look at these: {changes['replaced']:,} replace or drop what a person had set."
     if changes["renamed"]:
-        yield f"Functions that had a real name and have another one now: {changes['renamed']:,}. The export does not say who gave the old one."
+        yield f"Functions that had a real name and have another one now: {changes['renamed']:,}."
+        if changes["unsourced"]:
+            yield f"Of {changes['unsourced']:,} of these, the older export does not say who gave the old name."
     if changes["failed"]:
         yield f"Look at these: {changes['failed']:,} were whole before and failed in this export. `SELECT * FROM gap` says why."
     if changes["lost"]:

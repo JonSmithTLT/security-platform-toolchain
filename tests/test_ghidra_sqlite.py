@@ -206,7 +206,7 @@ def test_an_update_writes_only_what_changed_and_equals_a_new_file(saved, tmp_pat
     changes = ghidra_sqlite.save(saved, export(tmp_path / "next", newer(), (POINTER,)))
     assert saved.stat().st_mode & 0o777 == 0o640                              # What its owner chose stays.
     # Two functions got another name or C, one is new and one is gone. The string that is gone is not a change by hand.
-    assert changes == {"added": 1, "updated": 2, "kept": len(RECORDS) - 4, "removed": 2, "markup": 3, "replaced": 0, "renamed": 0, "failed": 0, "lost": 1}
+    assert changes == {"added": 1, "updated": 2, "kept": len(RECORDS) - 4, "removed": 2, "markup": 3, "replaced": 0, "renamed": 0, "unsourced": 0, "failed": 0, "lost": 1}
     ghidra_sqlite.save(tmp_path / "fresh.sqlite", tmp_path / "next")
     assert content(saved) == content(tmp_path / "fresh.sqlite")
     ghidra_sqlite.write_json(saved, tmp_path / "back")
@@ -218,7 +218,7 @@ def test_an_update_writes_only_what_changed_and_equals_a_new_file(saved, tmp_pat
         assert ghidra_sqlite.search(db, "adc") == []                          # The words of a function that is gone.
         assert db.execute("SELECT count(*) FROM gap WHERE name = 'huge_parser'").fetchone() == (0,)
     assert ghidra_sqlite.save(saved, tmp_path / "next") == {
-        "added": 0, "updated": 0, "kept": len(RECORDS) - 1, "removed": 0, "markup": 0, "replaced": 0, "renamed": 0, "failed": 0, "lost": 0}
+        "added": 0, "updated": 0, "kept": len(RECORDS) - 1, "removed": 0, "markup": 0, "replaced": 0, "renamed": 0, "unsourced": 0, "failed": 0, "lost": 0}
     with ghidra_sqlite.opened(saved) as db:
         assert db.execute("SELECT count(*) FROM export_run").fetchone() == (2,)   # The same export again is no news.
 
@@ -572,6 +572,25 @@ def test_addresses_of_a_kernel_and_of_other_spaces_do_not_mix(tmp_path):
 
 
 # --- History ---
+
+def test_the_history_knows_who_named_a_function(tmp_path, capsys):
+    def step(n, **fields):
+        assert ghidra_sqlite.main(["save", str(export(tmp_path / str(n), [{**STATION[0], **fields}, STATION[1]], ())), str(tmp_path / "file")]) == 0
+        return capsys.readouterr().out
+
+    step(1, name="readings")
+    # The first export with this field says nothing new about the name.
+    assert "0 of these have a new name" in step(2, name="readings", name_source="USER_DEFINED")
+    said = step(3, name="probe", name_source="AI")
+    assert "1 replace or drop what a person had set" in said and "have another one now: 1." in said and "does not say who" not in said
+    assert "replace or drop" not in step(4, name="probe", name_source="AI", signature_source="AI")
+    assert "1 replace" not in step(5, name="probe") and "the older export does not say who" in step(6, name="other")
+    with ghidra_sqlite.opened(tmp_path / "file") as db:
+        assert db.execute("SELECT run, old_name, new_name, old_source, new_source, replaces_a_person FROM changes ORDER BY run").fetchall() == [
+            (3, "readings", "probe", "USER_DEFINED", "AI", 1), (4, "probe", "probe", None, "AI", 0),
+            (5, "probe", "probe", "AI", None, 0), (6, "probe", "other", None, None, 0)]
+        assert db.execute("SELECT name_source FROM function WHERE name = 'other'").fetchall() == [(None,)]
+
 
 def test_old_values_stay_and_the_owner_hears_what_changed(tmp_path, capsys):
     def step(name, records, *options):

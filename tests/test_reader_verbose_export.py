@@ -29,7 +29,7 @@ from jsonschema import Draft7Validator
 from commands import cores as machine_cores
 from commands.ghidra_reader import __main__ as cli
 from commands.ghidra_reader import config as server_config
-from commands.ghidra_reader import build, export_check, gaps, runtime, verbose_export as ve
+from commands.ghidra_reader import build, export_check, gaps, local_project, runtime, verbose_export as ve
 
 
 BUILD = "b" * 64
@@ -169,6 +169,8 @@ class FakeScript:
         self.analyses = 0
         self.copy_outcome = "copied"
         self.copies = []
+        # The programs of the local project, in the order of their paths.
+        self.programs = ["/firmware/sample"]
         self.repair_log = b"INFO  REPORT: Save succeeded for processed file: /sample (HeadlessAnalyzer)\n"
         self.checks, self.killed, self.check = 0, 0, FakeCheck.answer
         self.repairs, self.repair_fails, self.changes_cut, self.switches = [], False, False, "5 2 0"
@@ -183,10 +185,19 @@ class FakeScript:
             # A launch with no program: it may neither import, analyze nor open one.
             assert not {"-import", "-process", "-postScript"} & set(command) and not any(project.iterdir())
             self.copies.append(cfg)
+            outcome = self.copy_outcome
+            if "project" in cfg:
+                # Only the reader's own copy, whose owner is the reader, reaches Ghidra.
+                taken = Path(cfg["folder"]) / f"{cfg['project']}.rep"
+                assert (taken / "project.prp").read_bytes() == local_project.PROPERTIES and (taken / "idata/program").read_bytes() == DATA
+                path = cfg["path"] or (self.programs[0] if len(self.programs) == 1 else "")
+                Path(cfg["programs"]).write_text(json.dumps({"path": path, "count": len(self.programs), "first": self.programs[:20]}))
+                outcome = "refused NO_PATH" if not path else outcome if path in self.programs else "refused PATH_NOT_FOUND"
             (project / (ve.PROJECT_NAME + ".gpr")).write_bytes(b"")
             (project / (ve.PROJECT_NAME + ".rep")).mkdir()
-            (project / (ve.PROJECT_NAME + ".rep") / "project.prp").write_text('OWNER VALUE="viewer"')
-            status.write_text(self.copy_outcome + "\n")
+            (project / (ve.PROJECT_NAME + ".rep") / "project.prp").write_text(
+                f'OWNER VALUE="{"reader" if "project" in cfg else "viewer"}"')
+            status.write_text(outcome + "\n")
             return 0
         if cfg["mode"] == "analysis":
             # The script analyzes, so that it can say how far it is. Ghidra's launcher must not do it too.
@@ -437,7 +448,7 @@ def args(env, name="export", **overrides):
                   total_seconds=ve.DEFAULT_TOTAL_SECONDS, checkpoint_every=2, heartbeat_seconds=30, part_mib=64,
                   analysis_seconds=3600, max_file_mib=128, cores="2", no_analysis=False,
                   scratch_dir=env.tmp / "scratch", stall_function=None, heap_mb=None, backend_log=None, repository=None, path=None,
-                  revision=None)
+                  revision=None, local_project=None)
     values.update(overrides)
     return SimpleNamespace(**values)
 
@@ -1136,6 +1147,151 @@ def test_a_resume_reads_the_copy_and_not_the_server(server):
     assert records(server.tmp / "export")[1] == records(server.tmp / "clean")[1]
 
 
+@pytest.fixture
+def local(env, monkeypatch):
+    monkeypatch.setattr(local_project, "CONFIGURATION", env.tmp / "no-settings")
+    env.project = env.tmp / "ghidra"
+    (env.project / "work.rep/idata").mkdir(parents=True)
+    (env.project / "work.gpr").write_bytes(b"")
+    (env.project / "work.rep/project.prp").write_text(
+        '<FILE_INFO><BASIC_INFO><STATE NAME="OWNER" TYPE="string" VALUE="someone" /></BASIC_INFO></FILE_INFO>')
+    (env.project / "work.rep/idata/program").write_bytes(DATA)
+    return env
+
+
+def marked(env, name="export", **overrides):
+    return args(env, name, **{"file": None, "local_project": env.project, **overrides})
+
+
+def test_a_program_of_a_local_project_is_exported_as_it_was_saved(local, capfd):
+    before = snapshot(local.project)
+    result = ve.run(marked(local))
+    assert result["state"] == "complete" and local.script.analyses == 0 and not local.script.repairs
+    assert snapshot(local.project) == before and not list((local.tmp / "scratch").iterdir())
+    manifest, _ = records(local.tmp / "export")
+    # The path is the one of the only program in the project.
+    project = {"name": "work", "program_path": "/firmware/sample", "sha256": local_project_digest(local.project)}
+    assert manifest["project"] == project and manifest["identity"]["program"] == {"project": project} and manifest["source"] is None
+    assert manifest["identity"]["analysis"] == manifest["options"]["analysis"] == "saved"
+    assert manifest["program"]["file_name"] == "sample" and manifest["program"]["size"] is None
+    assert manifest["program"]["sha256"] == hashlib.sha256(DATA).hexdigest()
+    export = local.commands[-1]
+    assert export[export.index("-process") + 1] == "-noanalysis" and "-readOnly" in export
+    beats = [json.loads(line) for line in capfd.readouterr().err.splitlines() if line.startswith("{")]
+    assert beats[0]["phase"] == "copy" and beats[0]["step"]["text"] == "reading the project"
+
+
+def local_project_digest(folder):
+    lines = [f"{hashlib.sha256((folder / name).read_bytes()).hexdigest()}  {name}\n"
+             for name in ("work.gpr", "work.rep/idata/program", "work.rep/project.prp")]
+    return hashlib.sha256("".join(lines).encode()).hexdigest()
+
+
+def test_program_search_takes_a_marked_up_program_for_the_same_one_as_its_binary(local):
+    from commands import search_index
+
+    index = local.tmp / "index.sqlite"
+    ve.run(args(local, "plain"))
+    ve.run(marked(local, "marked"))
+    names = [search_index.add(index, local.tmp / name)["collection"] for name in ("plain", "marked")]
+    assert names[0] == names[1] and names[0].startswith("sample@")
+    (program,) = search_index.collections(index)
+    assert program["exported"] == records(local.tmp / "marked")[0]["created"]
+
+
+@pytest.mark.parametrize("path,code,said", [
+    (None, "INVALID_ARGUMENT", "it has /a, /b"), ("/c", "PATH_NOT_FOUND", "it has /a, /b"), ("a", "INVALID_ARGUMENT", "starts with /")])
+def test_a_wrong_path_names_the_programs_and_leaves_nothing(local, path, code, said):
+    local.script.programs = ["/a", "/b"]
+    with pytest.raises(ve.ExportError) as exc:
+        ve.run(marked(local, path=path))
+    assert exc.value.code == code and said in exc.value.message and not (local.tmp / "export").exists()
+    assert ve.run(marked(local, path="/b"))["state"] == "complete"
+
+
+def test_the_message_about_a_project_with_many_or_no_programs_stays_short(local):
+    local.script.programs = [f"/{n:02}" for n in range(25)]
+    with pytest.raises(ve.ExportError, match="/19 and 5 more$"):
+        ve.run(marked(local))
+    local.script.programs = []
+    with pytest.raises(ve.ExportError, match="it has none$"):
+        ve.run(marked(local))
+
+
+@pytest.mark.parametrize("change", [
+    {"file": Path("sample")}, {"repository": "Weather"}, {"revision": 1}, {"no_analysis": True}, {"backend_log": Path("log")}])
+def test_a_local_project_goes_with_no_other_program(local, change):
+    with pytest.raises(ve.ExportError) as exc:
+        ve.run(marked(local, **change))
+    assert exc.value.code == "INVALID_ARGUMENT" and not (local.tmp / "export").exists()
+
+
+def test_a_project_that_cannot_be_copied_leaves_nothing_and_says_why(local, monkeypatch):
+    def refused():
+        with pytest.raises(ve.ExportError) as exc:
+            ve.run(marked(local))
+        assert not (local.tmp / "export").exists() and not local.commands and not list((local.tmp / "scratch").iterdir())
+        return exc.value
+
+    (local.project / "work.lock").write_bytes(b"")
+    assert refused().code == "PROJECT_OPEN"
+    (local.project / "work.lock").unlink()
+    with monkeypatch.context() as patch:
+        patch.setattr(local_project, "MIN_FREE", 1 << 60)
+        found = refused()
+        assert found.code == "NO_ROOM_FOR_COPY" and "--scratch-dir" in found.message and str(local.tmp / "scratch") in found.message
+    with monkeypatch.context() as patch:
+        patch.setattr(local_project, "_copy", lambda *_: os.kill(os.getpid(), signal.SIGTERM))
+        assert refused().code == "STOPPED"
+    properties = local.project / "work.rep/project.prp"
+    properties.write_text(properties.read_text().replace("OWNER", "SERVER"))
+    found = refused()
+    assert found.code == "PROJECT_ON_SERVER" and "--repository" in found.message
+
+
+def test_a_resume_goes_on_with_the_copy_while_the_project_changes(local):
+    ve.run(marked(local, "clean"))
+    local.script.copies.clear()
+    local.script.crash_after = 5
+    with pytest.raises(ve.ExportError):
+        ve.run(marked(local))
+    digest = local_project_digest(local.project)
+    # Somebody goes on with the work in Ghidra.
+    (local.project / "work.lock").write_bytes(b"")
+    (local.project / "work.rep/idata/program").write_bytes(b"changed")
+    before = snapshot(local.tmp / "export")
+    for change in ({"path": "/other"}, {"local_project": None, "file": local.binary}):
+        with pytest.raises(ve.ExportError) as exc:
+            ve.run(marked(local, resume=True, **change))
+        assert exc.value.code == "CHECKPOINT_MISMATCH" and snapshot(local.tmp / "export") == before
+    assert ve.run(marked(local, resume=True))["runs"] == 2 and len(local.script.copies) == 1
+    manifest, found = records(local.tmp / "export")
+    assert manifest["project"]["sha256"] == digest and found == records(local.tmp / "clean")[1]
+
+
+def test_a_resume_after_a_failed_copy_takes_the_project_as_it_is_now(local):
+    local.script.copy_outcome = "failed java.io.IOException"
+    with pytest.raises(ve.ExportError) as exc:
+        ve.run(marked(local))
+    assert exc.value.code == "EXPORT_FAILED" and "resume" in exc.value.message
+    local.script.copy_outcome = "copied"
+    (local.project / "work.rep/user").mkdir()
+    (local.project / "work.rep/project.prp").write_text("<FILE_INFO />")
+    assert ve.run(marked(local, resume=True, path="/firmware/sample"))["state"] == "complete"
+    assert records(local.tmp / "export")[0]["project"]["sha256"] == local_project_digest(local.project)
+
+
+def test_the_gaps_of_a_local_project_are_filled_without_it(local):
+    local.script.slow = {2}
+    assert ve.run(marked(local))["timeouts"] == 1
+    shutil.rmtree(local.project)
+    local.script.slow = set()
+    result = refill(local)
+    manifest, _ = records(local.tmp / "export")
+    assert result["timeouts"] == 0 and manifest["project"]["program_path"] == "/firmware/sample"
+    assert local.commands[-1][local.commands[-1].index("-process") + 1] == "-noanalysis"
+
+
 @pytest.mark.parametrize("change", [{"revision": 4}, {"path": "/products/v2/other"}, {"repository": "Other"}])
 def test_a_resume_of_another_saved_program_is_refused(server, change):
     server.script.crash_after = 5
@@ -1432,7 +1588,7 @@ def test_an_export_of_an_older_reader_goes_on_with_its_own_program(env):
 
 
 def test_packaging_and_compatibility_declaration():
-    for name in ("commands/ghidra_reader/SptVerboseExport.java", "commands/ghidra_reader/SptServerCopy.java",
+    for name in ("commands/ghidra_reader/SptVerboseExport.java", "commands/ghidra_reader/SptCopyProgram.java",
                  "commands/ghidra_reader/SptFindFunctions.java", "commands/ghidra_reader/SptRepairSwitches.java", "commands/ghidra_reader/pointer_access.py",
                  "schemas/ghidra-pointer-access.schema.json",
                  "commands/ghidra_reader/verbose_export.py", "commands/ghidra_reader/global_access.py",

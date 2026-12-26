@@ -1168,6 +1168,7 @@ public class SptVerboseExport extends HeadlessScript {
         r.put("cyclomatic_complexity", f.isExternal() ? null : complexity(f, monitor));
         r.put("signature", f.getPrototypeString(false, false));
         r.put("signature_source", String.valueOf(f.getSignatureSource()));
+        r.put("name_source", String.valueOf(f.getSymbol().getSource()));
         r.put("calling_convention", f.getCallingConventionName());
         r.put("return_type", type(f.getReturnType()));
         List<Object> ranges = new ArrayList<>();

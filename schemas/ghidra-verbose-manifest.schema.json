@@ -9,7 +9,7 @@
     "fingerprint", "analysis", "kinds", "counts", "timeouts", "errors", "decompile_errors", "parts", "runs",
     "record_schema"
   ],
-  "if": {"properties": {"source": {"type": "null"}}},
+  "if": {"properties": {"source": {"type": "null"}, "project": {"type": "null"}}},
   "then": {"properties": {"program": {"properties": {"sha256": {"type": "string"}, "size": {"type": "integer"}}}}},
   "properties": {
     "format": {"const": "spt.ghidra-verbose/1-draft"},
@@ -21,7 +21,7 @@
                    "image_base", "function_count", "analysis_timed_out", "tools"],
       "properties": {
         "sha256": {
-          "description": "SHA-256 of the binary. Of a server program, what Ghidra noted at its import, or null.",
+          "description": "SHA-256 of the binary. Of a program from a server or project, what Ghidra noted at its import, or null.",
           "anyOf": [{"$ref": "#/definitions/sha256"}, {"type": "null"}]
         },
         "size": {
@@ -36,6 +36,10 @@
     "source": {
       "description": "The saved revision that was exported from a Ghidra Server, or null for a local binary. Manifests from before this field are of local binaries.",
       "anyOf": [{"$ref": "#/definitions/source"}, {"type": "null"}]
+    },
+    "project": {
+      "description": "The local Ghidra project whose program was exported as it was saved, or null.",
+      "anyOf": [{"allOf": [{"$ref": "#/definitions/project"}, {"properties": {"program_path": {"type": "string"}}}]}, {"type": "null"}]
     },
     "tools": {
       "type": "object",
@@ -180,6 +184,17 @@
         "revision": {"type": "integer", "minimum": 1}
       }
     },
+    "project": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "program_path", "sha256"],
+      "properties": {
+        "name": {"type": "string", "minLength": 1},
+        "program_path": {"description": "Null only in a checkpoint from before the copy, if nobody named the program.",
+                         "type": ["string", "null"], "pattern": "^/"},
+        "sha256": {"description": "The digest of the project's files when they were copied.", "$ref": "#/definitions/sha256"}
+      }
+    },
     "identity": {
       "type": "object",
       "required": ["format", "program", "kinds", "function_seconds", "analysis", "analysis_seconds", "reader",
@@ -187,15 +202,15 @@
       "properties": {
         "format": {"const": "spt.ghidra-verbose/1-draft"},
         "program": {
-          "description": "A local binary by its digest and size, or a server program by its source.",
+          "description": "A local binary by its digest and size, a server program by its source, or a program of a local project by that.",
           "type": "object",
-          "oneOf": [{"required": ["sha256", "size"]}, {"required": ["source"]}],
+          "oneOf": [{"required": ["sha256", "size"]}, {"required": ["source"]}, {"required": ["project"]}],
           "properties": {"sha256": {"$ref": "#/definitions/sha256"}, "size": {"type": "integer", "minimum": 1},
-                         "source": {"$ref": "#/definitions/source"}}
+                         "source": {"$ref": "#/definitions/source"}, "project": {"$ref": "#/definitions/project"}}
         },
         "kinds": {"$ref": "#/definitions/kinds"},
         "function_seconds": {"type": "number"},
-        "analysis": {"description": "saved: a server program, exported as it was saved.",
+        "analysis": {"description": "saved: a program of a server or a local project, exported as it was saved.",
                      "enum": ["enabled", "disabled", "saved"]},
         "analysis_seconds": {"description": "0: no limit.", "type": ["integer", "null"], "minimum": 0},
         "reader": {"$ref": "#/definitions/reader"},

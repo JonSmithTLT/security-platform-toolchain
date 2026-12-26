@@ -1,6 +1,7 @@
-// Copy one saved revision of a program from a Ghidra Server into the open local project. It reads
-// the server and never checks a file out. The reader supplies one properties file and the login in
-// two environment variables; see commands/ghidra_reader/verbose_export.py.
+// Copy one program into the open local project: a saved revision from a Ghidra Server, or a program
+// of another local project. It reads the server and never checks a file out. The other project is the
+// reader's own copy of the user's. The reader supplies one properties file, and for a server the login
+// in two environment variables; see commands/ghidra_reader/verbose_export.py.
 //@category SPT
 
 import ghidra.app.util.headless.HeadlessScript;
@@ -9,8 +10,11 @@ import ghidra.framework.client.PasswordClientAuthenticator;
 import ghidra.framework.client.RepositoryAdapter;
 import ghidra.framework.client.RepositoryNotFoundException;
 import ghidra.framework.client.RepositoryServerAdapter;
+import ghidra.framework.data.DefaultProjectData;
 import ghidra.framework.model.DomainFile;
+import ghidra.framework.model.DomainFolder;
 import ghidra.framework.model.ProjectData;
+import ghidra.framework.model.ProjectLocator;
 import ghidra.framework.protocol.ghidra.GhidraURL;
 import ghidra.framework.protocol.ghidra.GhidraURLConnection;
 import ghidra.framework.remote.RMIServerPortFactory;
@@ -19,6 +23,8 @@ import ghidra.framework.store.Version;
 import ghidra.util.exception.UserAccessException;
 import ghidra.util.task.TaskMonitorAdapter;
 
+import com.google.gson.Gson;
+
 import java.io.InputStream;
 import java.net.UnknownHostException;
 import java.nio.charset.StandardCharsets;
@@ -26,6 +32,9 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.security.cert.CertificateException;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
 import java.util.Properties;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
@@ -36,7 +45,7 @@ import javax.net.ssl.SSLParameters;
 import javax.net.ssl.SSLSocket;
 import javax.security.auth.login.LoginException;
 
-public class SptServerCopy extends HeadlessScript {
+public class SptCopyProgram extends HeadlessScript {
     /** One fixed code for the reader. Its text never holds an address, an account or a server message. */
     static final class Refused extends Exception {
         Refused(String code) { super(code); }
@@ -50,7 +59,11 @@ public class SptServerCopy extends HeadlessScript {
         }
         String outcome;
         try {
-            copy(config);
+            if (config.containsKey("project")) {
+                copyFromProject(config);
+            } else {
+                copyFromServer(config);
+            }
             outcome = "copied";
         } catch (Refused refused) {
             outcome = "refused " + refused.getMessage();
@@ -61,7 +74,7 @@ public class SptServerCopy extends HeadlessScript {
         Files.writeString(Path.of(config.getProperty("status")), outcome + "\n", StandardCharsets.UTF_8);
     }
 
-    void copy(Properties config) throws Exception {
+    void copyFromServer(Properties config) throws Exception {
         String host = config.getProperty("host");
         int port = Integer.parseInt(config.getProperty("port"));
         String name = config.getProperty("repository");
@@ -109,29 +122,79 @@ public class SptServerCopy extends HeadlessScript {
                 // The file was there a moment ago. Ghidra gives null when the connection is lost.
                 throw new Refused("CONNECTION_FAILED");
             }
-            Path step = Path.of(config.getProperty("step"));
-            Blocks blocks = new Blocks();
-            ScheduledExecutorService clock = Executors.newSingleThreadScheduledExecutor(r -> {
-                Thread thread = new Thread(r, "spt-copy-clock");
-                thread.setDaemon(true);
-                return thread;
-            });
-            clock.scheduleAtFixedRate(() -> tell(step, "copy", blocks), 0,
-                    Long.parseLong(config.getProperty("heartbeat_ms")), TimeUnit.MILLISECONDS);
-            DomainFile copy;
-            try {
-                copy = source.copyVersionTo(revision, state.getProject().getProjectData().getRootFolder(), blocks);
-            } finally {
-                clock.shutdownNow();
-                clock.awaitTermination(30, TimeUnit.SECONDS);
-            }
-            tell(step, "save", null);
-            if (copy == null) {
-                throw new Refused("CONNECTION_FAILED");
-            }
-            copy.setName(file);
+            copy(source, revision, file, config);
         } finally {
             remote.close();
+        }
+    }
+
+    /** Copy the program as the project shows it: what was saved last, also in a file that is checked out. */
+    void copyFromProject(Properties config) throws Exception {
+        String path = config.getProperty("path");
+        DefaultProjectData other = new DefaultProjectData(
+                new ProjectLocator(config.getProperty("folder"), config.getProperty("project")), false, false);
+        try {
+            List<String> programs = new ArrayList<>();
+            list(other.getRootFolder(), programs);
+            programs.sort(null);
+            if (path.isEmpty() && programs.size() == 1) {
+                path = programs.get(0);
+            }
+            Files.writeString(Path.of(config.getProperty("programs")), new Gson().toJson(Map.of(
+                    "path", path, "count", programs.size(), "first", programs.subList(0, Math.min(20, programs.size())))));
+            if (path.isEmpty()) {
+                throw new Refused("NO_PATH");
+            }
+            if (!programs.contains(path)) {
+                throw new Refused("PATH_NOT_FOUND");
+            }
+            DomainFile source = other.getFile(path);
+            copy(source, DomainFile.DEFAULT_VERSION, source.getName(), config);
+        } finally {
+            other.close();
+        }
+    }
+
+    /** The paths of the programs. A link is none of them: it can lead to a server or to another project. */
+    static void list(DomainFolder folder, List<String> programs) {
+        for (DomainFile file : folder.getFiles()) {
+            if (!file.isLink() && "Program".equals(file.getContentType())) {
+                programs.add(file.getPathname());
+            }
+        }
+        for (DomainFolder child : folder.getFolders()) {
+            if (!child.isLinked()) {
+                list(child, programs);
+            }
+        }
+    }
+
+    void copy(DomainFile source, int revision, String name, Properties config) throws Exception {
+        Path step = Path.of(config.getProperty("step"));
+        Blocks blocks = new Blocks();
+        ScheduledExecutorService clock = Executors.newSingleThreadScheduledExecutor(r -> {
+            Thread thread = new Thread(r, "spt-copy-clock");
+            thread.setDaemon(true);
+            return thread;
+        });
+        clock.scheduleAtFixedRate(() -> tell(step, "copy", blocks), 0,
+                Long.parseLong(config.getProperty("heartbeat_ms")), TimeUnit.MILLISECONDS);
+        DomainFolder target = state.getProject().getProjectData().getRootFolder();
+        DomainFile copy;
+        try {
+            copy = revision == DomainFile.DEFAULT_VERSION ? source.copyTo(target, blocks)
+                    : source.copyVersionTo(revision, target, blocks);
+        } finally {
+            clock.shutdownNow();
+            clock.awaitTermination(30, TimeUnit.SECONDS);
+        }
+        tell(step, "save", null);
+        if (copy == null) {
+            throw new Refused("CONNECTION_FAILED");
+        }
+        if (!name.equals(copy.getName())) {
+            // The copy of a revision has its number behind the name.
+            copy.setName(name);
         }
     }
 

@@ -9,6 +9,7 @@ Ghidra connects to that server while it opens the project. Nothing in a reply
 shows it. So prepare() looks at the files before Ghidra does.
 """
 
+import contextlib
 import hashlib
 import os
 import shutil
@@ -161,6 +162,13 @@ def _stoppable():
     finally:
         for number, handler in before.items():
             signal.signal(number, handler)
+
+
+def size(directory):
+    """How many bytes the project has. prepare() finds what is wrong with it."""
+    with contextlib.suppress(OSError, LocalMcpError):
+        return sum(state[0] for state in _files(directory, _find(directory)).values() if state)
+    return 0
 
 
 @_stoppable()

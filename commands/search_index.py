@@ -326,9 +326,12 @@ def server_name(source):
     return f"{source['server']}/{source['repository']}{source['program_path']}"
 
 
-def local_name(program):
-    """The name of the collection with a local program. Another build is another product, so its digest is part of the name."""
-    return f"{program['name']}@{program['sha256'][:12]}"
+def local_name(program, project=None):
+    """The name of the collection with a local program. Another build is another product, so its digest is part of the name.
+
+    Ghidra has no digest of a program that was not made from a file, so the one of `project` tells such programs apart."""
+    digest = program["sha256"] or project and hashlib.sha256(f"{project['name']}{project['program_path']}".encode()).hexdigest()
+    return f"{program['name']}@{digest[:12]}"
 
 
 def read_manifest(folder):
@@ -344,7 +347,7 @@ def read_manifest(folder):
             name = server_name(source)
             revision = source["revision"]
         else:
-            name, revision = local_name(program), None
+            name, revision = local_name(program, manifest.get("project")), None
         require((revision is None or type(revision) is int and 0 <= revision < 1 << 53)
                 and type(manifest["created"]) is str, "EXPORT_INVALID")
         for part in manifest["parts"]:

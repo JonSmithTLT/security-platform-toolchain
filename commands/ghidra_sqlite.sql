@@ -32,7 +32,7 @@ CREATE TABLE export_run (id INTEGER PRIMARY KEY, snapshot TEXT NOT NULL, created
 CREATE TABLE change (run INTEGER NOT NULL REFERENCES export_run, kind TEXT NOT NULL, key TEXT NOT NULL,        -- run: the export that brought the new values
   what TEXT NOT NULL CHECK (what IN ('added', 'changed', 'removed')),
   markup INTEGER NOT NULL,                  -- 1: a name, type, signature or comment of this record changed. 0: it only follows from another change
-  person INTEGER NOT NULL,                  -- 1: a signature, symbol or variable that a person had set is set by something else now, or gone
+  person INTEGER NOT NULL,                  -- 1: a name, signature, symbol or variable that a person had set is set by something else now, or gone
   old_name TEXT, new_name TEXT, old_source TEXT, new_source TEXT,   -- source as Ghidra has it: USER_DEFINED, AI, ANALYSIS, IMPORTED, DEFAULT
   old BLOB,                                 -- the whole old record as it was written, zlib. NULL if there was none
   PRIMARY KEY (run, key));
@@ -45,7 +45,8 @@ CREATE TABLE layout (type INTEGER NOT NULL REFERENCES type, offset INTEGER NOT N
   owner INTEGER NOT NULL REFERENCES type, member TEXT, PRIMARY KEY (type, path)) WITHOUT ROWID;   -- members of members, with offsets from the outermost.
                                             -- Of an array of structs, only the first element is here, and `[]` stands for all of them
 -- `source` is who set the signature: USER_DEFINED, AI, IMPORTED, ANALYSIS or DEFAULT.
-CREATE TABLE function (id INTEGER PRIMARY KEY REFERENCES record, address INTEGER, space TEXT, name TEXT NOT NULL, namespace TEXT, signature TEXT, source TEXT,
+CREATE TABLE function (id INTEGER PRIMARY KEY REFERENCES record, address INTEGER, space TEXT, name TEXT NOT NULL, namespace TEXT, signature TEXT, source TEXT,    -- source: who set the signature
+  name_source TEXT,                                                                     -- who set the name. NULL: the export is from before this field
   comment TEXT, c TEXT, c_error TEXT, size INTEGER, instructions INTEGER, complexity INTEGER, stack INTEGER, external INTEGER NOT NULL, library TEXT,
   thunk_of TEXT, return_type INTEGER REFERENCES type);
 CREATE TABLE object (id INTEGER PRIMARY KEY REFERENCES record, kind TEXT NOT NULL CHECK (kind IN ('global', 'string')), address INTEGER, space TEXT, name TEXT,
