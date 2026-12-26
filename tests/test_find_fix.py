@@ -47,7 +47,7 @@ raw.mkdir(parents=True)
 rows = []
 for number, case in enumerate(sorted(mounts["/workspace/cases"].iterdir()), 1):
     want = json.loads(case.read_text() or '{"line": null}')
-    frames, via, second = [], [], []
+    frames, via, second, early = [], [], [], []
     for path in sorted(package.rglob("*.c")):
         function = ""
         for at, line in enumerate(path.read_text().splitlines(), 1):
@@ -57,9 +57,11 @@ for number, case in enumerate(sorted(mounts["/workspace/cases"].iterdir()), 1):
                 frames.append((function, f"/build/{path.relative_to(package)}:{at}:5"))
             if line.strip() == want.get("then"):
                 second.append((function, f"/build/{path.relative_to(package)}:{at}:5"))
+            if line.strip() == want.get("first"):
+                early.append((function, f"/build/{path.relative_to(package)}:{at}:5"))
             if line.strip() == want.get("via"):
                 via.append((function, f"/build/{path.relative_to(package)}:{at}:5"))
-    frames = frames or second
+    frames = early or frames or second
     if want.get("flaky") and out.name.endswith("-2"):
         frames = []
     key = None
@@ -307,7 +309,7 @@ def test_the_same_mistake_elsewhere_is_only_possible(lab):
     fixed = twin.replace("return table[n + 7];", "return 0;", 1)
     # The stand-in takes the first line that it finds, so the crash moves to the twin, as it can in a real program.
     fix = lab.commit("Fix one of the two", "w2", parser_c=fixed)
-    data = lab.run("--releases", "w*", bad="w1", releases=False, code=0)["data"]
+    data = lab.run("--releases", "w*", bad="w1", releases=False, code=3)["data"]
     bug = data["bugs"][0]
     assert (bug["verdict"], bug["commit"]["commit"]) == ("changed", fix)
     assert [(row["path"], row["line"]) for row in bug["alike"]] == [("parser.c", 8)]
@@ -663,7 +665,7 @@ def test_a_second_bug_behind_the_first_does_not_get_its_fix(lab):
     first = lab.change("Fix the first", HEADER, "return 0;")
     lab.commit("Beside it", x_c="int x;\n")
     lab.change("Fix the second", "return deep[n];", "return 1;", "v2", path="z.c")
-    bug = lab.run()["data"]["bugs"][0]
+    bug = lab.run(code=3)["data"]["bugs"][0]
     assert (bug["verdict"], bug["commit"]["commit"], bug["newest"]) == ("changed", first, "gone")
     assert "Fixed by" not in lab.screen and "Fix the first" in lab.screen
 
@@ -818,8 +820,8 @@ def test_a_second_bug_that_came_back_is_named_at_the_newest(lab):
     lab.change("Fix the second", "return deep[n];", "return 1;", "v2", path="z.c")
     lab.change("Bring the second back", "return 1;", "return deep[n];", path="z.c")
     lab.case("header", HEADER, then="return deep[n];")
-    bug = lab.run()["data"]["bugs"][0]
-    assert (bug["verdict"], bug["newest"]) == ("changed", "other") and "So they do at HEAD" in lab.screen
+    bug = lab.run(code=None)["data"]["bugs"][0]
+    assert (bug["verdict"], bug["newest"]) == ("changed", "other") and "At HEAD they crash in another way too" in lab.screen
 
 
 def test_a_crash_that_comes_first_to_a_line_did_not_come_back(lab):
@@ -827,3 +829,50 @@ def test_a_crash_that_comes_first_to_a_line_did_not_come_back(lab):
     lab.change("Bring the first here too", "return 1 + n;", HEADER, "v3")
     found = lab.run("--every-release", code=3)
     assert "CAME_BACK" not in {gap["code"] for gap in found["gaps"]} and "came back" not in lab.screen
+
+
+def test_another_bug_that_hides_this_one_for_a_while_is_not_its_end(lab):
+    lab.commit("Early", "v1.1", a_c=SECOND)
+    lab.git("rm", "-q", "a.c")
+    lab.commit("Without the early one", "v1.2")
+    fix = lab.change("The real fix", HEADER, "return 0;", "v2")
+    # The early one stops the program before the other can.
+    lab.case("header", HEADER, first="return deep[n];")
+    bug = lab.run("--every-release")["data"]["bugs"][0]
+    assert (bug["verdict"], bug["commit"]["commit"], bug["other_crash"]) == ("fixed", fix, ["v1.1"])
+
+
+def test_a_split_that_crashes_in_another_way_says_only_that(lab):
+    lab.git("tag", "-d", "v1")
+    lab.commit("Early", a_c=SECOND)
+    lab.git("checkout", "-q", "-b", "old")
+    lab.git("rm", "-q", "a.c")
+    lab.commit("Out on the old line", "v1")
+    lab.git("checkout", "-q", "main")
+    lab.git("rm", "-q", "a.c")
+    lab.commit("Out on the main line")
+    lab.change("The real fix", HEADER, "return 0;", "v2")
+    lab.case("header", HEADER, first="return deep[n];")
+    bug = lab.run(code=3)["data"]["bugs"][0]
+    assert bug["verdict"] == "not_found" and "not known to be the same crash" in bug["reason"]
+
+
+@pytest.mark.parametrize("builds", [True, False])
+def test_versions_whose_crash_is_not_clear_are_in_the_range(lab, builds):
+    lab.commit("Strip", stripped="x")
+    fix = lab.change("The real fix", HEADER, "return 0;")
+    (lab.repo / "stripped").unlink()
+    if not builds:
+        (lab.repo / "broken").write_text("x")
+    lab.commit("Unstrip")
+    lab.commit("Mend", "v2", x_c="int x;\n")
+    if not builds:
+        (lab.repo / "broken").unlink()
+        lab.commit("Mend again", "v3")
+    lab.commit("Second", a_c="int a;\n")
+    lab.case("header", HEADER)
+    bug = lab.run(code=3)["data"]["bugs"][0]
+    if bug["verdict"] == "between":
+        assert fix in lab.git("rev-list", f"{bug['range']['after']}..{bug['range']['until']}").split()
+    else:
+        assert (bug["verdict"], bug["commit"]["commit"]) == ("stopped", fix)

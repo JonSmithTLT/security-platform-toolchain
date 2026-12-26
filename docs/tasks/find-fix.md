@@ -107,11 +107,11 @@ Your repository is not changed: the builds use a copy in the output folder. Subm
 |---|---|---|
 | Fixed by | `fixed` | This commit stops the crash, and changes the place where it happens |
 | The crash is gone from ... on | `stopped` | From this commit on it is gone, but a check failed. It can hide the crash without a fix. Read the commit |
-| It still crashes, but in another way | `changed` | From this commit on the input fails at another place. The first mistake can be fixed, with a second behind it. |
+| The same inputs go over to another crash | `changed` | With this commit the input fails at another place. Either it fixed the first mistake, with a second behind it, or it brought one that comes first. Read the commit. |
 | The crash ends between | `between` | The versions between these two don't build, or the input runs there until the time limit |
 | Not fixed | `still_there` | It crashes at the newest version, and no fix was seen in the others |
 | No longer crashes | `gone` | With `--only-versions` |
-| No commit can be named | `not_found` | For example, the bug came into an old release line after it split off |
+| No commit can be named | `not_found` | For example, the crash was not seen where the old release line split off |
 | Not known | `unknown` | No other version could be built and run |
 
 A fix can be in an old release line only. If the crash is still in the newest version, the report says that first, and the
@@ -119,7 +119,7 @@ exit code is 3.
 
 ### When it says fixed
 
-1. **Switch.** The version just before the commit crashes, and the commit itself does not, in three runs.
+1. **Switch.** The version just before the commit has this crash, and with the commit the inputs do not crash, in three runs.
 2. **Moved.** Added to the old version alone, the commit stops the crash. If it does not fit there: taken out of the newest
    version, it brings the same crash back.
 3. **Place.** It changes a line on the crash's call stack, or the function that crashes. A change elsewhere in a function
@@ -150,4 +150,6 @@ right where it is, and the same mistake can look different elsewhere.
 - It follows the main line of merges, and goes into a merge that brought the fix. If the bad version is on a branch
   that was merged later, it follows that branch up to the merge.
 - Crashes of `qa-native` only, not findings of [`qa-protocol`](../images/qa-protocol.md).
+- Another crash can hide this one, because a program stops at its first. SPT then says that the inputs go over to
+  another crash, not that this one is fixed.
 - If a crash goes away and comes back, it names one of the fixes and says that there can be more.
