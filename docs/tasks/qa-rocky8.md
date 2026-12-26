@@ -86,11 +86,18 @@ One case needs care: each input is compared in the build with the sanitizer. If 
 
 **When a process ends by itself** without a finding, for example because memory ran out, the others go on. If it had begun to fuzz, it is started again with its inputs. After short runs the wait before that grows, up to ten minutes. The campaign ends only when no process runs and each of them ended six times in a row within a minute. The summary names it, and `workers` has its exit code and its log.
 
-**Go on with another number.** `--resume` works with any `--cores`, also for a campaign that began on one core. All inputs found so far are used.
+**Go on with another number.** `--resume` works with any `--cores`, also for a campaign that began on one core. All inputs found so far are used, also after a job that was killed while AFL++ moved them to go on. If they can't be brought back at the start of a job, it ends with `STATE_NOT_RECOVERED` and starts nothing. If the state directory has none and the campaign begins again with the seeds, `limitations` says so.
 
 - `--max-runs` is the limit of all processes together. Each gets the same share.
 - Each process and its targets have a working directory of their own. A target that writes to a fixed path or listens on a fixed port is started several times at once, so use `--cores 1` for it.
 - `replay`, `triage-log` and `fixtures` use one core.
+
+**The state directory stays smaller.** Each process keeps nearly all inputs of the others too. When an AFL++ job on several cores ends, it stores equal inputs once, as hard links: one file with a name in the queue of each process. AFL++ keeps the links when it goes on. It replaces an input that it shortens, so the other processes keep theirs.
+
+- Copy the directory with `cp -a`, `rsync -aH` or `tar`. Other ways can write each link as a file of its own, which is right too but larger.
+- With `--engine-arg=-N`, AFL++ writes into its files instead of replacing them, and a custom mutator (`AFL_CUSTOM_MUTATOR_LIBRARY`, `AFL_PYTHON_MODULE`) can do the same. SPT then gives each process its own copies again before it starts. If you use the directory with your own `afl-fuzz` and one of these, make a copy with `cp -r` first, which has no links.
+- This takes a minute at most, or 5 seconds after Ctrl+C or `docker stop`, and the next job does the rest. Start the next job when this one has ended: AFL++ refuses a folder that is in use.
+- Where the file system has no hard links or no locks, the copies stay. A job that was killed leaves them too, and the next one that ends stores them once.
 
 ### Go on after a crash
 
@@ -133,7 +140,7 @@ A program can read `job-report.json` from stdout, as one line. If stdout is no t
 
 The summary of a campaign does not repeat what an engine can never tell:
 
-- AFL++ keeps nothing that the target prints. So its campaigns cannot say how many different bugs the crashes are, or which errors the target reported and survived. Replay the crashes to see that.
+- AFL++ keeps nothing that the target prints. So its campaigns cannot say how many different bugs the crashes are, or which errors the target reported and survived. The summary knows the cause only of the crashes that AFL++ saved as hangs. If there are other crashes too, it says "maybe more" after the number of bugs, and how many are not listed. Replay the crashes to see all.
 
 ### The dashboard
 

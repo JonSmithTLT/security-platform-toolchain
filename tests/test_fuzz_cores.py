@@ -3,9 +3,14 @@ tests/containers/qualify_qa.py checks the real ones."""
 
 from __future__ import annotations
 
+import errno
+import fcntl
+import functools
 import json
 import os
 import resource
+import shutil
+import subprocess
 import sys
 import threading
 import time
@@ -506,6 +511,155 @@ def test_a_campaign_goes_on_with_another_number_of_cores(campaign, tmp_path):
     assert Path((state / "afl-state/args-core-03").read_text().split("\n")[1]).name == "resumed-corpus"
 
 
+INPUTS = {f"id:{number:06d},src:000000,time:{number},execs:{number},op:havoc,rep:1": f"input {number}" for number in range(6)}
+
+
+def moved_queue(folder, point):
+    """What AFL++ leaves when it is killed as it goes on: queue renamed, some or all inputs linked back, some of _resume deleted."""
+    old, queue = folder / "_resume", folder / "queue"
+    write(queue, INPUTS)
+    write(queue / ".state/deterministic_done", {next(iter(INPUTS)): ""})
+    (folder / "fastresume.bin").write_text("by place in the queue")
+    queue.rename(old)
+    if point == "renamed":
+        return
+    queue.mkdir()
+    linked = list(INPUTS)[:{"made": 0, "some linked": 3, "copy cut short": 3}.get(point, 6)]
+    for name in linked:
+        os.link(old / name, queue / name)
+    if point == "copy cut short":
+        (queue / linked[-1]).unlink()
+        (queue / linked[-1]).write_text("inp")
+    if point == "half deleted":
+        shutil.rmtree(old / ".state")
+        for name in linked[:4]:
+            (old / name).unlink()
+
+
+def after(point):
+    """All inputs, and next to a copy that was cut short the whole one."""
+    cut = list(INPUTS)[2]
+    return {**INPUTS, cut: "inp", f"{cut},other-1": INPUTS[cut]} if point == "copy cut short" else INPUTS
+
+
+def contents(queue):
+    return {item.name: item.read_text() for item in queue.iterdir() if item.is_file()}
+
+
+POINTS = ["renamed", "made", "some linked", "copy cut short", "all linked", "half deleted"]
+
+
+@pytest.mark.parametrize("point", POINTS)
+def test_inputs_come_back_after_a_kill_while_afl_moved_them(tmp_path, monkeypatch, point):
+    moved_queue(tmp_path / "once", point)
+    assert fuzz_cores.bring_back_inputs(tmp_path / "once")
+    assert contents(tmp_path / "once/queue") == after(point)
+    assert (tmp_path / "once/queue/.state/deterministic_done" / next(iter(INPUTS))).exists() == (point != "half deleted")
+    assert sorted(path.name for path in (tmp_path / "once").iterdir()) == ["queue"]
+    assert not fuzz_cores.bring_back_inputs(tmp_path / "once")
+
+    # A second kill at any step of that. The next job does the rest.
+    steps = [(owner, name, getattr(owner, name)) for owner, name in (
+        (Path, "rename"), (Path, "replace"), (Path, "mkdir"), (os, "unlink"), (os, "rmdir"))]
+    for allowed in range(100):
+        folder, left = tmp_path / f"twice-{allowed}", [allowed]
+        moved_queue(folder, point)
+
+        def step(*args, _do, **more):
+            if not left[0]:
+                raise KeyboardInterrupt
+            left[0] -= 1
+            return _do(*args, **more)
+
+        with monkeypatch.context() as patch:
+            for owner, name, do in steps:
+                patch.setattr(owner, name, functools.partialmethod(step, _do=do) if owner is Path else functools.partial(step, _do=do))
+            try:
+                fuzz_cores.bring_back_inputs(folder)
+                break
+            except KeyboardInterrupt:
+                pass
+        fuzz_cores.bring_back_inputs(folder)
+        assert contents(folder / "queue") == after(point) and not (folder / "_resume").exists()
+    assert allowed > 2
+
+
+def test_inputs_of_both_folders_stay(tmp_path):
+    # An older SPT began again with the seeds and left _resume. Both have grown, and a name can be there twice.
+    long = "id:000004,orig:" + "x" * 240
+    write(tmp_path / "_resume", {long: "old and long"})
+    write(tmp_path / "queue", {long: "old"})
+    write(tmp_path / "_resume", {"id:000000,orig:seed": "seed", "id:000001,src:000000": "old", "id:000002,src:000000": "only old"})
+    write(tmp_path / "queue", {"id:000000,orig:seed": "seed", "id:000001,src:000000": "new", "id:000003,src:000000": "only new"})
+    assert fuzz_cores.bring_back_inputs(tmp_path)
+    assert contents(tmp_path / "queue") == {
+        "id:000000,orig:seed": "seed", "id:000001,src:000000": "new", "id:000001,src:000000,other-1": "old",
+        "id:000002,src:000000": "only old", "id:000003,src:000000": "only new", long: "old", long[:200] + ",other-1": "old and long"}
+
+
+@pytest.mark.parametrize("cores", ["1", "3"])
+@pytest.mark.parametrize("point", ["renamed", "some linked", "half deleted"])
+def test_a_campaign_goes_on_after_a_kill_while_afl_moved_its_inputs(campaign, tmp_path, cores, point):
+    state = tmp_path / "state"
+    state.mkdir()
+    campaign("a", cores, seconds=2, state_dir=state, resume=True)
+    folders = [path for path in (state / "afl-state").iterdir() if path.is_dir()]
+    assert len(folders) == int(cores)
+    for folder in folders:
+        moved_queue(folder, point)
+    # A new campaign that takes the inputs of this one finds them too.
+    assert {path.read_text() for path in qa_tools._campaign_inputs(state)[1]} >= set(INPUTS.values())
+    found, _, out = campaign("b", cores, seconds=2, state_dir=state, resume=True)
+    assert found["resumed"] and "began again" not in " ".join(found["limitations"]) and found["seed_count_in"] >= 6
+    for folder in folders:
+        assert (state / f"afl-state/args-{folder.name}").read_text().split("\n")[1] == "-"
+        assert INPUTS.items() <= contents(folder / "queue").items() and not (folder / "_resume").exists()
+    assert "They are back" in (tmp_path / "b.log").read_text()
+
+
+def test_a_campaign_does_not_begin_again_without_a_word(campaign, tmp_path):
+    state = tmp_path / "state"
+    state.mkdir()
+    campaign("a", "2", seconds=2, state_dir=state, resume=True)
+    main, second = state / "afl-state/default", state / "afl-state/core-02"
+
+    # Another job still runs AFL++ there, or the files can't be moved: nothing starts, and all stays where it is.
+    moved_queue(main, "some linked")
+    (state / "afl-state/args-default").unlink()
+    lock = os.open(main, os.O_RDONLY)
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    with pytest.raises(qa_tools.QAToolError) as refused:
+        campaign("b", "2", seconds=2, state_dir=state, resume=True)
+    os.close(lock)
+    assert refused.value.code == "STATE_NOT_RECOVERED" and str(main / "_resume") in str(refused.value)
+    assert INPUTS.items() <= contents(main / "_resume").items() and not (state / "afl-state/args-default").exists()
+
+    # Without inputs of the main process, it goes on from those of another one.
+    shutil.rmtree(main / "_resume")
+    shutil.rmtree(main / "queue")
+    found, _, _ = campaign("c", "2", seconds=2, state_dir=state, resume=True)
+    assert found["resumed"] and Path((state / "afl-state/args-default").read_text().split("\n")[1]).name == "resumed-corpus"
+
+    # Without any, it says that it begins again.
+    for folder in (main, second):
+        shutil.rmtree(folder / "queue")
+    found, _, out = campaign("d", "2", seconds=2, state_dir=state, resume=True)
+    said = [text for text in found["limitations"] if "began again with the seeds" in text]
+    assert not found["resumed"] and len(said) == 1 and said[0] in (out / "report/fuzz-summary.md").read_text()
+
+
+def test_a_process_that_died_as_it_went_on_keeps_its_inputs(tmp_path):
+    worker = fuzz_cores.Worker("default", "", ["afl-fuzz", "-i", "seeds"], {}, tmp_path, tmp_path / "log")
+    moved_queue(tmp_path / "default", "half deleted")
+    assert fuzz_cores.go_on_afl(worker, tmp_path / "default", fuzzing_started=True)
+    assert contents(tmp_path / "default/queue") == INPUTS and worker.command[2] == "-"
+    moved_queue(tmp_path / "other", "half deleted")
+    (tmp_path / "other/queue").rename(tmp_path / "elsewhere")
+    (tmp_path / "other/queue").symlink_to(tmp_path / "elsewhere")
+    assert not fuzz_cores.go_on_afl(worker, tmp_path / "other", fuzzing_started=True)
+    assert "could not be brought back" in worker.failure
+
+
 def test_a_killed_job_leaves_its_crashes_to_the_next(campaign, tmp_path):
     state = tmp_path / "state"
     state.mkdir()
@@ -675,7 +829,7 @@ def test_the_cause_of_a_hang_is_known_whatever_is_looked_at_first(tmp_path, monk
     assert [distinct.look_at(*items[0]), distinct.look_at(*items[1], compare=False)] == [("crash", True), ("crash", False)]
 
     # A process took it for a crash after another one had saved a hang, which it is here. The crash keeps its own answer.
-    distinct, items = looked_at(tmp_path, monkeypatch, [("hang", f"{NEVER} {NEVER} 5"), ("crash", f"{NEVER} 0 5")], explain=pytest.fail)
+    distinct, items = looked_at(tmp_path, monkeypatch, [("hang", f"{NEVER} {NEVER} 5"), ("crash", f"{NEVER} 0 5")], explain=lambda item, digest: None)
     assert [distinct.look_at(*item) for item in items] == [("hang", True), ("crash", True)]
 
     def full(item, digest):
@@ -699,6 +853,53 @@ def test_a_hang_is_left_out_only_after_it_had_time_to_crash(tmp_path, monkeypatc
     hurried, _ = looked_at(tmp_path, monkeypatch, [])
     assert hurried.look_at(items[1][0], "hang", hurry=True) == ("hang", True) and hurried.hangs_not_run == 1
     assert hurried.look_at(items[4][0], "hang", hurry=True) == ("crash", True) and hurried.hangs_not_run == 1
+
+
+def test_a_crash_that_waits_for_its_core_dump_is_no_hang(tmp_path, monkeypatch):
+    # The target is still there when the time is over, but its report is written. Two of them crash in one place.
+    asked = []
+
+    def explain(item, digest):
+        asked.append(item.name)
+        return {"crash_key": {"value": "place"}} if item.name in "01" else None
+
+    monkeypatch.setattr(fuzz_cores, "collects_core_dumps", lambda: True)
+    distinct, items = looked_at(tmp_path, monkeypatch, [("hang", f"{NEVER} {NEVER} {edge}") for edge in (5, 6, 7)], explain=explain)
+    monkeypatch.setitem(distinct.limit_ms, "crash", 1500)
+    kept, left_out = distinct.split(items)
+    assert ([(item.name, kind) for item, kind in kept], left_out, distinct.hangs_not_run) == ([("0", "crash"), ("2", "hang")], 1, 0)
+    assert list(distinct.run_again.values()) == ["crash", "crash", "hang"] and asked == ["0", "1", "2"]  # each once
+
+    # No time for it at the end of a job. No need for it if the host collects no core dumps.
+    for ending, collects in ((True, True), (False, False)):
+        monkeypatch.setattr(fuzz_cores, "collects_core_dumps", lambda: collects)
+        distinct, items = looked_at(tmp_path, monkeypatch, [("hang", f"{NEVER} {NEVER} 5")], explain=lambda item, digest: 1 / 0)
+        monkeypatch.setitem(distinct.limit_ms, "crash", 1500)
+        if ending:
+            distinct.end_watch()
+        assert distinct.look_at(*items[0]) == ("hang", True)
+
+
+@pytest.mark.parametrize("pattern, env, waits", [
+    ("|/usr/lib/systemd/systemd-coredump %P", {}, True), ("core", {}, False), (None, {}, False),
+    ("|/usr/lib/systemd/systemd-coredump %P", {"AFL_ALLOW_CORES": "1"}, False),
+])
+def test_a_crash_waits_only_where_the_host_collects_its_core_dump(tmp_path, monkeypatch, pattern, env, waits):
+    monkeypatch.setattr(fuzz_cores, "CORE_PATTERN", tmp_path / "core_pattern")
+    if pattern is not None:
+        (tmp_path / "core_pattern").write_text(pattern + "\n")
+    assert fuzz_cores.Distinct(lambda name: [name], env, tmp_path / "work").waits_for_dumps == waits
+
+
+@pytest.mark.parametrize("env, given", [({}, []), ({"AFL_ALLOW_CORES": "1"}, ["-c"])])
+def test_afl_showmap_leaves_the_core_limit_alone_if_afl_fuzz_does(tmp_path, monkeypatch, env, given):
+    # With its own limit of 0, a host that collects core dumps still gets one, and the crash takes as long as that.
+    distinct, items = looked_at(tmp_path, monkeypatch, [("crash", f"100 {NEVER} 5")])
+    distinct.env |= env
+    real, commands = subprocess.run, []
+    monkeypatch.setattr(subprocess, "run", lambda command, **more: commands.append(command) or real(command, **more))
+    assert distinct.look_at(*items[0]) == ("crash", True)
+    assert [word for word in commands[0][:commands[0].index("--")] if word == "-c"] == given
 
 
 def test_a_hang_that_could_not_be_run_again_is_said(tmp_path, monkeypatch):
@@ -1314,3 +1515,161 @@ def test_the_engine_gets_what_the_person_says(campaign, tmp_path):
     assert options.record() == before and options.longest == 9
     assert options.libfuzzer() == [f"-dict={folder}/dictionary", "-timeout=2", "-max_len=9"]
     assert (folder / "dictionary").read_text() == 'a="<a>"\nb="<b>"\n\n'
+
+
+def queues(out):
+    """What the queue of each process holds."""
+    return {folder.name: contents(folder / "queue") for folder in fuzz_cores.folders(out)}
+
+
+def shared_campaign(out):
+    """Three processes. Two inputs are equal under other names, one has the same size as another and other content."""
+    write(out / "default/queue", {"id:000000,orig:a": "aaaa" * 2000, "id:000001,src:000000": "bbbb" * 2000, "README.txt": "aaaa" * 2000})
+    write(out / "core-02/queue", {"id:000000,orig:a": "aaaa" * 2000, "id:000001,sync:default,src:000001": "bbbb" * 2000})
+    write(out / "core-03/queue", {"id:000000,orig:a": "aaaa" * 2000, "id:000001,src:000000": "cccc" * 2000, "id:000002,src:000000": ""})
+    write(out / "core-03/crashes", {"id:000000,sig:06": "aaaa" * 2000})
+    return queues(out)
+
+
+def test_equal_inputs_are_stored_once(tmp_path):
+    before = shared_campaign(tmp_path)
+    assert fuzz_cores.share_inputs(tmp_path) == 3 * 8000
+    assert queues(tmp_path) == before
+    assert (tmp_path / "default/queue/id:000000,orig:a").stat().st_nlink == 3
+    assert (tmp_path / "default/queue/id:000001,src:000000").samefile(tmp_path / "core-02/queue/id:000001,sync:default,src:000001")
+    for alone in ("core-03/queue/id:000001,src:000000", "core-03/crashes/id:000000,sig:06", "default/queue/README.txt"):
+        assert (tmp_path / alone).stat().st_nlink == 1
+    assert fuzz_cores.share_inputs(tmp_path) == 0
+    assert not list(tmp_path.glob("*/.spt*"))
+
+    # A file that had several names already counts when the last of them is gone.
+    write(tmp_path / "core-04/queue", {"id:000000,orig:a": "aaaa" * 2000})
+    os.link(tmp_path / "core-04/queue/id:000000,orig:a", tmp_path / "core-04/queue/id:000001,src:000000")
+    assert fuzz_cores.share_inputs(tmp_path) == 8000
+    shutil.rmtree(tmp_path / "core-04")
+
+    # A process whose AFL++ writes in place gets its own files, and the others keep theirs.
+    lock = os.open(tmp_path / "core-02", os.O_RDONLY)
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    with pytest.raises(qa_tools.QAToolError, match="Another job uses"):
+        fuzz_cores.own_inputs(tmp_path / "core-02")
+    os.close(lock)
+    fuzz_cores.own_inputs(tmp_path / "core-02")
+    assert queues(tmp_path) == before and not list(tmp_path.glob("*/.spt*"))
+    (tmp_path / "core-02/queue/id:000000,orig:a").write_text("changed")
+    assert queues(tmp_path) == {**before, "core-02": {**before["core-02"], "id:000000,orig:a": "changed"}}
+
+
+def test_inputs_stay_as_they_are_where_they_cannot_be_shared(tmp_path, monkeypatch):
+    before = shared_campaign(tmp_path)
+    links = lambda: [item.stat().st_nlink for item in tmp_path.glob("*/queue/*")]  # noqa: E731
+
+    # AFL++ of another job runs in one of the folders.
+    lock = os.open(tmp_path / "core-03", os.O_RDONLY)
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    assert fuzz_cores.share_inputs(tmp_path) == 0 and set(links()) == {1}
+    os.close(lock)
+
+    # No links on this file system.
+    def refuse(*_args):
+        raise PermissionError(1, "Operation not permitted")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(fuzz_cores.os, "link", refuse)
+        assert fuzz_cores.share_inputs(tmp_path) == 0 and set(links()) == {1}
+    assert fuzz_cores.share_inputs(tmp_path, lambda: True) == 0 and set(links()) == {1}
+
+    # A queue that is a link to another folder is not followed.
+    (tmp_path / "core-02/queue").rename(tmp_path / "elsewhere")
+    (tmp_path / "core-02/queue").symlink_to(tmp_path / "elsewhere")
+    fuzz_cores.share_inputs(tmp_path)
+    assert all(item.stat().st_nlink == 1 for item in (tmp_path / "elsewhere").iterdir())
+    assert contents(tmp_path / "elsewhere") == before["core-02"]
+
+
+def test_a_file_with_all_the_names_it_can_have(tmp_path, monkeypatch):
+    for number in range(5):
+        write(tmp_path / f"core-0{number}/queue", {"id:000000,orig:a": "same"})
+    before, link = queues(tmp_path), os.link
+
+    def limited(source, target):
+        if os.stat(source).st_nlink == 2:
+            raise OSError(errno.EMLINK, "Too many links")
+        link(source, target)
+
+    monkeypatch.setattr(fuzz_cores.os, "link", limited)
+    fuzz_cores.share_inputs(tmp_path)
+    assert queues(tmp_path) == before
+    assert sorted(item.stat().st_nlink for item in tmp_path.glob("*/queue/*")) == [1, 2, 2, 2, 2]
+
+
+@pytest.mark.parametrize("step", ["link", "replace"])
+def test_a_kill_while_inputs_are_shared_loses_none(tmp_path, monkeypatch, step):
+    class Killed(BaseException):
+        pass
+
+    def killed(*_args):
+        raise Killed
+
+    before = shared_campaign(tmp_path)
+    with monkeypatch.context() as patch:
+        if step == "link":
+            patch.setattr(fuzz_cores.os, "link", killed)
+        else:
+            patch.setattr(Path, "replace", killed)
+        patch.setattr(Path, "unlink", lambda *_args, **_options: None)  # nobody tidies up after a kill
+        with pytest.raises(Killed):
+            fuzz_cores.share_inputs(tmp_path)
+    assert queues(tmp_path) == before
+    assert len(list(tmp_path.glob("*/.spt-spare"))) == (step == "replace")
+    assert fuzz_cores.share_inputs(tmp_path) == 3 * 8000
+    assert queues(tmp_path) == before and not list(tmp_path.glob("*/.spt-spare"))
+
+
+@pytest.mark.parametrize(("args", "env", "own"), [
+    (["-p", "fast"], ["AFL_DISABLE_TRIM=1"], False), (["-N"], [], True), (["-DN"], [], True),
+    ([], ["AFL_CUSTOM_MUTATOR_LIBRARY=/workspace/mutator.so"], True), ([], ["AFL_PYTHON_MODULE=mutator"], True),
+])
+def test_only_a_job_that_can_write_in_place_gets_its_own_inputs(campaign, tmp_path, args, env, own):
+    state = tmp_path / "state"
+    state.mkdir()
+    campaign("a", "2", seconds=2, state_dir=state, resume=True)
+    out = state / "afl-state"
+    for folder in fuzz_cores.folders(out):
+        write(folder / "queue", INPUTS)
+    fuzz_cores.share_inputs(out)
+    shared = [out / "default/queue" / name for name in INPUTS]
+    assert all(item.stat().st_nlink == 2 for item in shared)
+    campaign("b", "2", seconds=2, state_dir=state, resume=True, options=engine_options.EngineOptions(args=args, env=env))
+    assert {item.stat().st_nlink for item in shared} == ({1} if own else {2})
+    assert all(item.read_text() == INPUTS[item.name] for item in shared)
+
+
+def test_sharing_inputs_never_costs_the_job_its_result(tmp_path, monkeypatch, capsys):
+    before = shared_campaign(tmp_path)
+    cancelled = threading.Event()
+    for name, fault in (("folders", OSError("gone")), ("share_inputs", MemoryError())):
+        def fail(*_args, _fault=fault):
+            raise _fault
+
+        with monkeypatch.context() as patch:
+            patch.setattr(fuzz_cores, name, fail)
+            qa_native._share_inputs(tmp_path, cancelled)
+        assert "keeps its copies" in capsys.readouterr().err
+
+    # A signal ends it, and after one there is only a little time.
+    def signalled(out, stop):
+        assert not stop()
+        cancelled.set()
+        assert stop()
+        return 0
+
+    with monkeypatch.context() as patch:
+        patch.setattr(fuzz_cores, "share_inputs", signalled)
+        qa_native._share_inputs(tmp_path, cancelled)
+    monkeypatch.setattr(qa_native, "SHARE_SECONDS_STOPPED", -1)
+    qa_native._share_inputs(tmp_path, cancelled)
+    assert all(item.stat().st_nlink == 1 for item in tmp_path.glob("*/queue/*"))
+    monkeypatch.setattr(qa_native, "SHARE_SECONDS_STOPPED", 60)
+    qa_native._share_inputs(tmp_path, cancelled)
+    assert (tmp_path / "default/queue/id:000000,orig:a").stat().st_nlink == 3 and queues(tmp_path) == before

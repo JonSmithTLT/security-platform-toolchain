@@ -229,6 +229,22 @@ def test_an_afl_campaign_has_a_finding_for_each_saved_input_and_no_count_of_erro
     assert all("partial_fingerprints" not in finding for finding in result["findings"])
 
 
+def test_the_bugs_of_a_campaign_are_not_all_if_some_crashes_have_no_report():
+    report = crash_report.parse_log(LOGS["clang-ubsan/s"]) | {"log": "hang-that-crashes-0.log", "readable": True, "limitation": ""}
+    known = crash_report.log_findings(report, "0", log="raw/hang-that-crashes-0.log")
+    saved = [{"path": f"/out/evidence/crashes/{number}", "sha256": f"{number:064x}", "kind": "crash", "engine_report": None, "run_again": None}
+             for number in range(3)]
+    unknown = qa_tools._fuzz_findings("afl", saved, None)
+    assert [item["rule_id"] for item in unknown] == ["afl-crash"] * 3
+    table = qa_tools._bug_table([*known, *unknown])
+    assert "## Different bugs: 1, maybe more" in table and any("Not listed here: 3 of the saved crashes," in line for line in table)
+    # libFuzzer: the log of a process that crashed can end before its report.
+    unknown_too = qa_tools._fuzz_findings("libfuzzer", saved[:1], None)
+    assert "Not listed here: 1 of the saved crashes," in "\n".join(qa_tools._bug_table([*known, *unknown_too]))
+    assert "## Different bugs: 1" in qa_tools._bug_table(known) and "Not listed" not in "\n".join(qa_tools._bug_table(known))
+    assert qa_tools._bug_table(unknown) == []  # the summary counts them as saved inputs
+
+
 def test_a_job_that_cannot_write_its_findings_does_not_start_the_engine(tmp_path, monkeypatch, job):
     target = _fuzzer(tmp_path, "X", b"", extra=f'touch "{tmp_path}/started"')
     monkeypatch.setattr(qa_native, "SARIF_WRITER", tmp_path / "absent.py")

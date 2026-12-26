@@ -28,6 +28,7 @@ if str(ROOT / "commands") not in sys.path:
 
 import crash_report  # noqa: E402
 import engine_options  # noqa: E402
+import fuzz_cores  # noqa: E402
 import fuzz_package  # noqa: E402
 import qa_tools  # noqa: E402
 import replay_command  # noqa: E402
@@ -46,6 +47,8 @@ PACKAGE_HELP = (
     "A fuzz package made by spt-fuzz-package on the build side, instead of a target path. Its files are checked "
     "against its manifest before the target runs, with the shared libraries of the package"
 )
+# How long a job looks for equal inputs at its end. The next job does the rest. docker stop kills a job after a while.
+SHARE_SECONDS, SHARE_SECONDS_STOPPED = 60, 5
 # The file that a job ends with.
 SUMMARIES = {"fuzz": "fuzz-summary.md", "triage-log": "triage.md", "replay": "replay-summary.md", "fixtures": "corpus-summary.md"}
 
@@ -291,6 +294,21 @@ def _add_findings(tool_result: dict[str, Any], findings: list[dict[str, Any]], w
 
 def _workspace(args: argparse.Namespace) -> Path:
     return args.workspace if args.workspace is not None else Path(os.environ.get("WORKSPACE", "/workspace"))
+
+
+def _share_inputs(out: Path, cancelled: threading.Event) -> None:
+    """The job has written its results by now. Nothing here may cost it its summary or its exit code."""
+    try:
+        if len(fuzz_cores.folders(out)) < 2:
+            return
+        qa_tools.say("Looking for inputs that several processes have, to store them once in the state directory.")
+        stopped = cancelled.is_set()
+        end = time.monotonic() + (SHARE_SECONDS_STOPPED if stopped else SHARE_SECONDS)
+        freed = fuzz_cores.share_inputs(out, lambda: time.monotonic() > end or cancelled.is_set() != stopped)
+        if freed >= 1_000_000:
+            qa_tools.say(f"The inputs in the state directory are {freed / 1e6:,.0f} MB smaller now.")
+    except Exception as exc:  # noqa: BLE001 - the copies stay, and that is all
+        qa_tools.say(f"The state directory keeps its copies: {type(exc).__name__}: {exc}")
 
 
 def _run_job(args: argparse.Namespace) -> int:
@@ -592,6 +610,8 @@ def _run_job(args: argparse.Namespace) -> int:
         qa_tools.write_json(results_dir / "tool-result.json", tool_result)
         qa_tools.write_json(artifacts_dir / "job-report.json", report)
         qa_tools.emit_manifest(artifacts_dir, args.job_id)
+        if report.get("campaign", {}).get("engine") == "afl" and args.state_dir is not None:
+            _share_inputs(args.state_dir / "afl-state", cancel_event)
     finally:
         progress.close()
         signal.signal(signal.SIGTERM, prev_sigterm)

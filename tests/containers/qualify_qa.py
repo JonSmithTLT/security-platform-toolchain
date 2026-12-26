@@ -1225,6 +1225,78 @@ def require_cores(out: Path, campaign: dict, builds: list[str], name: str) -> No
     require(all({data[:3] for data in saved[kind]} == set(kept[kind]) for kind in saved), f"{name}: kept {kept} of {saved}")
 
 
+def _queue_digests(out: Path) -> dict[str, str]:
+    """Each input of each AFL++ process, with the SHA-256 of what it holds."""
+    return {f"{item.parent.parent.name}/{item.name}": hashlib.sha256(item.read_bytes()).hexdigest() for item in out.glob("*/queue/id:*")}
+
+
+# Eight bytes that a fuzzer does not guess, then one byte whose bits each take a way of their own. It ignores the rest.
+SHARED_INPUTS_TARGET = """\
+#include <stdio.h>
+#include <string.h>
+volatile int ways;
+int main(int argc, char **argv) {
+    unsigned char data[4096];
+    unsigned long long word;
+    FILE *file = argc > 1 ? fopen(argv[1], "rb") : NULL;
+    if (!file || fread(data, 1, sizeof data, file) < 9) return 0;
+    memcpy(&word, data, 8);
+    if (word != 0x9d3ab1c477e25f08ULL) return 0;
+    if (data[8] & 1) ways += 1;
+    if (data[8] & 2) ways += 2;
+    if (data[8] & 4) ways += 3;
+    if (data[8] & 8) ways += 4;
+    if (data[8] & 16) ways += 5;
+    if (data[8] & 32) ways += 6;
+    return 0;
+}
+"""
+
+
+def qualify_shared_inputs(engine: str, image: str, ws: Path, bin_dir: Path, out_root: Path, summary: dict) -> None:
+    """Inputs that several AFL++ processes have are stored once, and none writes into one, also with -N, which writes in place.
+
+    core-03 is the one that shortens inputs. Between two jobs all get the same inputs with an end that the target ignores.
+    A second name for each file shows what it holds later, whether AFL++ replaced the file or wrote into it."""
+    (ws / "shared_inputs.c").write_text(SHARED_INPUTS_TARGET, encoding="utf-8")
+    _compile_in_image(engine, image, ws, bin_dir, "afl-clang-fast", ["-O0", "/workspace/shared_inputs.c"], "shared_inputs")
+    work = ws.parent / "shared-inputs-state"
+    work.mkdir(mode=0o700)
+    state = work / "afl-state"
+    mounts = ["-v", f"{ws}:/workspace:ro,Z", "-v", f"{work}:/state:rw,Z"]
+    base = ["fuzz", "--engine", "afl", "--target", "bin/shared_inputs", "--corpus", "seeds", "--state-dir", "/state", "--resume", "--cores", "3"]
+    _run_case("shared-inputs-first", engine, image, out_root, mounts, [*base, "--timeout", "4"], expect_exit=0)
+    shortened = {}
+    for number, options in enumerate(([], ["--engine-arg=-N"])):
+        added = {f"id:{900 + 100 * number + item:06d},src:000000,time:1,execs:1,op:havoc,rep:1":
+                 0x9D3AB1C477E25F08.to_bytes(8, "little") + bytes([32 * number + item]) + b"." * 3000 for item in range(20)}
+        folders = [item.parent for item in state.glob("*/queue")]
+        names = work / f"names-{number}"
+        for folder in folders:
+            for name, data in added.items():
+                (folder / "queue" / name).write_bytes(data)
+            (folder / "fastresume.bin").unlink(missing_ok=True)  # it goes by place in the queue
+        # What a job does at its end.
+        code = "import sys; sys.path.insert(0, '/opt/spt/commands'); import fuzz_cores; from pathlib import Path; print(fuzz_cores.share_inputs(Path('/state/afl-state')))"
+        freed = subprocess.run([*_base_cmd(engine, image, [*mounts, "--entrypoint=/usr/bin/python3.12"], "qa-share"), "-I", "-c", code],
+                               stdin=subprocess.DEVNULL, capture_output=True, timeout=60)
+        require(freed.returncode == 0 and int(freed.stdout) >= 2 * 20 * 3009, f"shared inputs: {freed.stdout!r} {freed.stderr[-500:]!r}")
+        require(all((folder / "queue" / name).stat().st_nlink == 3 for folder in folders for name in added), "shared inputs: some have copies")
+        for folder in folders:
+            (names / folder.name / "queue").mkdir(parents=True)
+            for item in folder.glob("queue/id:*"):
+                os.link(item, names / folder.name / "queue" / item.name)
+        before = _queue_digests(names)
+        _run_case(f"shared-inputs-{'in-place' if options else 'replaced'}", engine, image, out_root, mounts,
+                  [*base, "--timeout", "8", *options], expect_exit=0)
+        after = _queue_digests(state)
+        shortened["in place" if options else "replaced"] = sum(after.get(f"core-03/{name}") != before[f"core-03/{name}"] for name in added)
+        require(_queue_digests(names) == before, f"shared inputs: with {options}, AFL++ wrote into an input that several processes share")
+        require(all(after.get(f"default/{name}") == before[f"default/{name}"] for name in added), f"shared inputs: default lost some with {options}")
+    require(all(shortened.values()), f"shared inputs: core-03 shortened none, so this shows nothing: {shortened}")
+    summary["shared_inputs"] = {"shortened_by_one_process": shortened}
+
+
 def qualify_cores(engine: str, image: str, out_root: Path, mounts: list[str], work: Path, summary: dict) -> None:
     """AFL++ and libFuzzer on several cores: one result, a process that dies, and a resume with another number of cores."""
     state = work / "cores-state"
@@ -1258,6 +1330,7 @@ def qualify_cores(engine: str, image: str, out_root: Path, mounts: list[str], wo
     last = _last_heartbeat(out)
     require(last["cores"] == 3 and [worker["name"] for worker in last["workers"]] == ["default", "core-02", "core-03"]
             and last["exec_count"] == first["exec_count"], f"cores: heartbeat.json {last}")
+    require(any(item.stat().st_nlink > 1 for item in state.glob("afl-state/default/queue/id:*")), "cores: no input is stored once")
 
     # 2. The campaign goes on with the limits of its container: two CPUs, and all of them, because they are its share.
     second_out, _rep, _ = _run_case("cores-container-limit", engine, image, out_root, [*state_mounts, "--cpus=2"],
@@ -1269,7 +1342,6 @@ def qualify_cores(engine: str, image: str, out_root: Path, mounts: list[str], wo
     total = json.loads((state / "campaign-state.json").read_bytes())["total_exec_count"]
     require(total >= first["exec_count"] + second["workers"][1]["exec_count"] - first["workers"][1]["exec_count"],
             f"cores: {total} runs in all, after {first['exec_count']}")
-
     # 3. Memory for one process only.
     small_out, _rep, _ = _run_case("cores-little-memory", engine, image, out_root, [*mounts, "--memory=180m", "--memory-swap=180m"],
                                    ["fuzz", "--engine", "afl", "--target", "bin/campaign_plain", "--corpus", "planted/seeds",
@@ -1548,6 +1620,7 @@ def qualify_planted(engine: str, image: str, ws: Path, bin_dir: Path, out_root: 
 
     # P4b. The same on several cores.
     qualify_cores(engine, image, out_root, mounts, ws.parent, summary)
+    qualify_shared_inputs(engine, image, ws, bin_dir, out_root, summary)
 
     # P5. A resumed libFuzzer campaign continues from the saved corpus (patched build, so it never stops early).
     _compile_in_image(

@@ -45,6 +45,7 @@ on:
       - tests/containers/__init__.py
       - tests/containers/every_tool.py
       - tests/containers/export_sample.py
+      - common/host_pip.py
       - scripts/fetch_wheelhouse.py
       - scripts/spt
       - tests/containers/qualify_mcp_servers.py
