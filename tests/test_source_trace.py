@@ -6,6 +6,7 @@ import shutil
 import subprocess
 import sys
 import time
+from collections import Counter
 from pathlib import Path
 
 import pytest
@@ -1180,30 +1181,38 @@ def test_a_large_project_gets_its_turn_among_smaller_ones(three, tmp_path, bisec
     assert said.count("ok") > len(said) / 3
 
 
-def test_who_waited_longest_is_known_across_commits_and_forgotten_after_a_while(three):
-    where, ask, wait = three
+def test_a_project_that_was_given_up_waits_anew(three):
+    _, ask, wait = three
     assert ask("one") == "ok" and "one is in use" in ask("two")
-    root, _ = where["two"]
-    for number in range(6):
+    waits, = [item for item in source_trace._projects.values() if item.waits]
+    before = waits.began
+    wait(100)
+    assert ask("one") == "ok" and "one is in use" in ask("two") and waits.began == before
+    wait(source_trace.STAYS + 1)
+    source_trace.keep_last(0)
+    for item in source_trace._projects.values():
+        item.since, item.kept = source_trace.time.monotonic(), source_trace.time.monotonic() + 60
+    assert "one is in use" in ask("two") and waits.began > before + 200
+
+
+@pytest.mark.parametrize("same", [2, 3])
+def test_several_commits_of_one_project_leave_a_turn_for_another(three, same):
+    where, ask, wait = three
+    root, first = where["one"]
+    commits = [first]
+    for number in range(1, same):
         (root / "b.c").write_text(f"int b{number};\n")
         sample.git(root, "add", "-A")
         sample.git(root, "commit", "-qm", "next")
-        where["two"] = root, sample.git(root, "rev-parse", "HEAD")
-        wait(100)
-        ask("one")
-        if number < 5:
-            assert "one is in use" in ask("two")
-    began = [item.began for item in source_trace._projects.values() if item.waits]
-    assert len(set(began)) == 1
-    # Asked again after a long time, it is not the first any more.
-    source_trace._projects.clear()
-    assert ask("one") == "ok" and "one is in use" in ask("two")
-    wait(source_trace.TURN * 2)
-    assert ask("one") == "ok" and ask("small") == "ok"
-    project_two, = [item for item in source_trace._projects.values() if item.waits]
-    before = project_two.began
-    source_trace._projects[next(key for key, item in source_trace._projects.items() if item.label == "one")].since = source_trace.time.monotonic()
-    assert "one is in use" in ask("two") and project_two.began > before
+        commits.append(sample.git(root, "rev-parse", "HEAD"))
+    got = Counter()
+    for _ in range(400):
+        for commit in commits:
+            where["one"] = root, commit
+            got[commit] += ask("one") == "ok"
+        got["two"] += ask("two") == "ok"
+        wait(20)
+    assert min(got[name] for name in (*commits, "two")) > 20, got
 
 
 def test_a_long_step_of_one_project_does_not_make_the_others_look_unused(three, monkeypatch):

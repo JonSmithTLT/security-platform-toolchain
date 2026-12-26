@@ -154,7 +154,7 @@ long.
   names the project it waits for, how long that takes and how much memory both need. The first
   project is read again when it is asked for. One that has waited for 10 minutes gets the next free
   room, before other projects that need it. One that nobody has asked about for 15 minutes does
-  not wait any more. A ninth project takes the place of an unused or small one.
+  not wait any more, and a new commit begins to wait anew. A ninth project takes the place of an unused or small one.
 - So if agents work on two such projects all the time, each project answers only for a part of the time.
   Ask about one after the other, or give the server more memory. FFmpeg and PostgreSQL together need 13 GB.
 - `BUILD_CHANGED` means that `compile_commands.json` is another one than on the page before, so

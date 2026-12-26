@@ -349,9 +349,7 @@ def _make_room(new, size):
         elif first := _first(new, size, others.values(), now):
             why = f"It waits until {first.label} is read, which has waited for a long time. {_both(size + first.waits)}"
         if why:
-            if not new.waits:       # The next commit goes on in the place of the one before.
-                same = [one.began for one in _projects.values() if one.waits and one.home == new.home and now - one.used < STAYS]
-                new.began = min(same, default=now)
+            new.began = new.began if new.waits else now
             new.size, new.waits = 0, size
             server_state.step(WAITS)
             raise NotReady(why)
