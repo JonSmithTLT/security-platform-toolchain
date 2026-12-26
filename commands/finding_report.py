@@ -119,9 +119,13 @@ def build_record(
             # The crash_report kind before _kind() folds the memory-safety family into one label, so the
             # score can tell a use-after-free from an out-of-bounds; and the faulting address and pc, which
             # separate a null dereference, a wild access, a shadow-region fault and a jump to a wild address.
-            "detail_kind": (finding.get("kind") or (finding.get("raw") or {}).get("kind") or "").strip().lower(),
+            "detail_kind": ((finding.get("raw") or {}).get("kind") or finding.get("kind") or "").strip().lower(),
             "fault_address": (finding.get("raw") or {}).get("fault_address"),
             "pc": (finding.get("raw") or {}).get("pc"),
+            "bp": (finding.get("raw") or {}).get("bp"),
+            "sp": (finding.get("raw") or {}).get("sp"),
+            "abort_cause": (finding.get("raw") or {}).get("abort_cause"),
+            "stack_recursion": (finding.get("raw") or {}).get("stack_recursion"),
             "source": snippet,
         },
         "scores": {},  # filled by score()
@@ -368,69 +372,121 @@ def score(record: dict[str, Any]) -> dict[str, Any]:
     return record
 
 
-# Only kinds that are reliably a clean abort. A bare fatal signal or an unclassified crash is NOT
-# assumed clean: it falls through to a guessed score so the uncertainty travels as a gap.
-CLEAN_CRASH_KINDS = {"arithmetic", "abort", "assertion-failure"}
-
-# The zero page: a fault below this is a null-pointer dereference (a field of a null struct), not a wild
-# address a program could be steered to. AddressSanitizer's shadow region on x86-64; a fault inside it is
-# the sanitizer's own shadow lookup for a wild pointer, so the read/write it prints is not reliable.
+# A low "how bad" stated as CERTAIN (computed) needs positive proof from this short list; anything else is
+# rated high, or as a guess with a gap, never low-and-certain. The zero page: a fault below this is a
+# null-pointer dereference (a field of a null struct), not an address a program could be steered to.
+# AddressSanitizer's shadow region on x86-64; a fault inside it is the sanitizer's own shadow lookup for a
+# wild pointer, so the read/write it prints is not reliable. A single stack frame that moves the stack
+# pointer more than this has jumped far enough to clear the guard page, not run away by recursion.
 _NEAR_NULL = 0x10000
 _SHADOW_LOW = 0x7FFF8000
 _SHADOW_HIGH = 0x10007FFF8000
+_STACK_JUMP = 0x100000  # 1 MiB
+
+# A caught corruption is a stopped overflow, so it is treated as one, not as a clean abort.
+_CORRUPTION_ABORTS = {
+    "fortify": "a buffer overflow the compiler's FORTIFY_SOURCE check caught and halted",
+    "stack-protector": "a stack-buffer overflow the stack protector caught and halted",
+    "heap-corruption": "heap corruption the allocator's own check caught and halted",
+}
+
+
+def _bad_stack(what: dict[str, Any]) -> dict[str, Any]:
+    """A stack overflow is proven low (1) only on positive proof of runaway recursion: the same function
+    repeats in the crash stack. That proof is read from the frames, so it holds whatever the build does
+    with the frame pointer. A single huge frame (an input-sized local array) does not repeat and can leap
+    the guard page into other memory \u2014 a possible wild write, scored high as a guess. When neither is
+    proven, the overflow is not assumed harmless: it is a guess, never a certain low."""
+    bp, sp = what.get("bp"), what.get("sp")
+    if what.get("stack_recursion") is True:
+        return _scale(1, "the stack is exhausted by runaway recursion (the same function repeats in the stack); "
+                      "the guard page stops it: a reliable crash (denial of service), not memory corruption",
+                      "computed")
+    if bp is not None and sp is not None and bp - sp > _STACK_JUMP:
+        return _scale(3, f"a single stack frame moves the stack pointer far (about {_mib(bp - sp)} in one frame) "
+                      "\u2014 far enough to jump over the guard page into other memory, a possible wild write; "
+                      "not plain recursion", "guess")
+    return _scale(2, "a stack overflow SPT could not prove is plain recursion; a frame large enough to jump the "
+                  "guard page into other memory cannot be ruled out", "guess")
 
 
 def _bad_memory_safety(what: dict[str, Any]) -> dict[str, Any]:
-    """How bad a memory-safety fault is. A wild write past a buffer is worst; a wild read is below it; a
-    null-pointer dereference is a reliable crash, not corruption. Four signals the sanitizer's read/write
-    label misses, each kept honest with a gap (basis "guess") where the log cannot settle it:
-      - a use-after-free is dangerous even on a read (freed memory can be reallocated under attacker control);
-      - the program jumped to a wild address (pc == the faulting address): a likely control-flow hijack;
-      - a fault inside the sanitizer's shadow region, where the read/write label is not reliable;
-      - a faulting address of exactly zero, which a true null and a crafted non-canonical address share \u2014
-        only the signal code (si_code), which SPT does not record, tells them apart.
-    A small fixed offset from zero is trusted as a real null dereference; a write there is still above a read."""
+    """How bad a memory-safety fault is, with a low score given only on positive proof. Proven: an ASan
+    buffer overflow (the sanitizer named the overflow and the direction) \u2014 write 3, read 2; a null call
+    (pc is zero) and a null dereference at a small fixed offset \u2014 reliable crashes, 1 (a null write 2).
+    Everything the sanitizer did not pin down is NOT low-and-certain: a use-after-free or a bad free, a
+    wild write, a jump (pc == the address), a shadow-region fault, an unknown or high address, or an
+    exactly-zero address (a true null and a crafted non-canonical address look the same without si_code)
+    are scored high or mid as a guess with a gap."""
     access = (what.get("access") or "").lower()
-    addr = what.get("fault_address")
-    pc = what.get("pc")
-    if what.get("detail_kind") == "use-after-free":
+    addr, pc, dk = what.get("fault_address"), what.get("pc"), what.get("detail_kind")
+    # Proven serious: the sanitizer named the fault.
+    if dk == "use-after-free":
         return _scale(3, "a use-after-free; freed memory can be reallocated under attacker control, so even a "
                       "read can be turned into worse", "guess")
-    if addr is not None and pc is not None and addr == pc and addr >= _NEAR_NULL:
-        return _scale(3, "the program jumped to a wild address (a corrupted code pointer): a likely control-flow "
-                      "hijack; the sanitizer reports it as a read", "guess")
-    if addr is not None and _SHADOW_LOW <= addr < _SHADOW_HIGH:
-        return _scale(3, "the fault is in the sanitizer's shadow region, so the read/write it names is not "
-                      "reliable; the worst is assumed", "guess")
-    if what.get("null_deref") or (addr is not None and addr < _NEAR_NULL):
-        if addr is None or addr == 0:
-            worst = 3 if access == "write" else 2
-            return _scale(worst, "the faulting address is exactly zero: a null-pointer dereference, or a crafted "
-                          "address the sanitizer reported as the zero page \u2014 only the signal code (si_code), "
-                          "which was not recorded, tells them apart", "guess")
+    if dk == "bad-free":
+        return _scale(3, "a bad or double free corrupts the allocator's own data, which can be turned into worse", "guess")
+    if dk in ("out-of-bounds", "invalid-access"):
+        if access == "write":
+            return _scale(3, "a write past a buffer (the tool flagged it out of bounds) can corrupt memory and "
+                          "may be turned into worse", "computed")
+        if access == "read":
+            return _scale(2, "a read past a buffer (the tool flagged it out of bounds) can crash or leak memory, "
+                          "but it is not a write (first error only; a later write on the same input would need a "
+                          "recovering replay)", "computed")
+        return _scale(3, "a buffer overflow the tool gave no direction for; the worst is assumed", "guess")
+    # Proven low: executing at address zero is a real null function-pointer call (a crafted target would
+    # fault at that target, not at zero); a small fixed offset from zero is a field of a null struct.
+    if addr == 0 and pc == 0:
+        return _scale(1, "a call through a null function pointer (the program counter is zero): a reliable crash "
+                      "(denial of service), not memory corruption", "computed")
+    if addr is not None and 0 < addr < _NEAR_NULL:
         if access == "write":
             return _scale(2, "a write through a null pointer at a small fixed offset: a reliable crash, worse than "
                           "a read, but not a freely chosen address", "computed")
         return _scale(1, "a null-pointer dereference at a small fixed offset: a reliable crash (denial of service), "
                       "not memory corruption", "computed")
+    # Not pinned down: never low-and-certain.
     if access == "write":
-        return _scale(3, "a wild write past a buffer can corrupt memory and may be turned into worse", "computed")
-    if access == "read":
-        return _scale(2, "a wild read past a buffer can crash or leak memory, but it is not a write (first error "
-                      "only; a later write on the same input would need a recovering replay)", "computed")
-    return _scale(3, "a memory-safety fault; the sanitizer did not say read or write, so the worst is assumed", "guess")
+        return _scale(3, "a wild write the sanitizer did not pin to a buffer; it can corrupt memory and may be "
+                      "turned into worse", "guess")
+    if addr is None:
+        return _scale(3, "a wild access the sanitizer could not give an address for (for example a high or "
+                      "non-canonical address); read or write is not reliable, so the worst is assumed", "guess")
+    if pc is not None and addr == pc and addr >= _NEAR_NULL:
+        return _scale(3, "the program jumped to a wild address (a corrupted code pointer): a likely control-flow hijack", "guess")
+    if _SHADOW_LOW <= addr < _SHADOW_HIGH:
+        return _scale(3, "the fault is in the sanitizer's shadow region, so the read/write label is not reliable; "
+                      "the worst is assumed", "guess")
+    if addr == 0:
+        return _scale(2, "the faulting address is exactly zero: a null-pointer dereference, or a crafted address "
+                      "the sanitizer reported as the zero page \u2014 only the signal code (si_code), which was not "
+                      "recorded, tells them apart", "guess")
+    return _scale(2, "a wild read the sanitizer did not pin to a buffer; it can crash or leak memory, but its "
+                  "direction and extent are not certain", "guess")
 
 
 def _bad(record: dict[str, Any]) -> dict[str, Any]:
     what = record["what"]
     kind = what["kind"]
+    # Proven-low crashes (certain): a divide-by-zero and the program's own assertion are reliable stops.
+    if kind == "arithmetic":
+        return _scale(1, "a divide-by-zero / floating-point exception: a reliable crash (denial of service), "
+                      "not memory corruption", "computed")
+    if kind == "assertion-failure":
+        return _scale(1, "an assertion in the program's own code: a deliberate, reliable stop, not memory corruption", "computed")
+    if kind == "abort":
+        cause = what.get("abort_cause")
+        if cause == "assert":
+            return _scale(1, "the program's own assertion failed: a deliberate, reliable stop, not memory corruption", "computed")
+        if cause in _CORRUPTION_ABORTS:
+            return _scale(3, f"{_CORRUPTION_ABORTS[cause]}: a stopped memory corruption, treated as one", "guess")
+        return _scale(2, "the program aborted; the log does not show whether it was the program's own check or a "
+                      "stopped corruption, so this is not assumed harmless", "guess")
     if kind == "stack-exhaustion":
-        return _scale(1, "the stack is exhausted (runaway recursion); the guard page stops it \u2014 a reliable crash "
-                      "(denial of service), not memory corruption", "computed")
+        return _bad_stack(what)
     if kind == "memory-safety":
         return _bad_memory_safety(what)
-    if kind in CLEAN_CRASH_KINDS:
-        return _scale(1, "a clean crash (denial of service): the program aborts, memory is not corrupted", "computed")
     if kind == "huge-allocation":
         mem = what.get("memory") or {}
         committed = mem.get("committed_bytes")
@@ -441,10 +497,10 @@ def _bad(record: dict[str, Any]) -> dict[str, Any]:
         return _scale(1, "an allocation request; whether it is really committed was not measured (reserve-only is low)", "guess")
     if kind == "hang":
         return _scale(2, "a stall; the real cost depends on timeouts and restarts", "guess")
-    # The upstream severity label (e.g. a fuzzer calling every crash "high") is deliberately not used here.
-    # A bare fatal signal (deadly-signal) or an unknown kind lands here: not assumed clean, memory
-    # corruption is not ruled out, so the score is a guess and a gap is raised.
-    return _scale(2, "a crash of an unclassified kind; memory corruption is not ruled out", "guess")
+    # Not recognised (e.g. a bare fatal signal, an integer overflow): never low-and-certain, but not
+    # assumed memory corruption either. The upstream severity label (a fuzzer calling every crash "high")
+    # is deliberately not used; the uncertainty travels as a guess with a gap.
+    return _scale(2, "a crash of a kind SPT does not classify; memory corruption is not ruled out", "guess")
 
 
 # "Not in the build" only covers what the program links at load time. A program that loads code at
@@ -520,6 +576,18 @@ def _input_bytes(record: dict[str, Any]) -> int | None:
     return None
 
 
+def _confidence(bad: dict[str, Any], reach: dict[str, Any]) -> str:
+    """One plain sentence saying how sure the 'how bad' rating is, for the page."""
+    if bad["basis"] == "computed":
+        line = "The severity is measured from the sanitizer's report, not guessed."
+    else:
+        line = ("The severity is a cautious estimate, not certain \u2014 where SPT could not be sure from the log it "
+                "assumes the worse case; see Not known.")
+    if reach.get("verdict") in ("unknown", None):
+        line += " How easy it is to abuse has not been checked yet."
+    return line
+
+
 def _consequence(record: dict[str, Any]) -> str:
     """One plain sentence on what the bug does to the program, no scores."""
     what = record["what"]
@@ -536,32 +604,52 @@ def _consequence(record: dict[str, Any]) -> str:
             return (f"{frm} makes the program ask for a large buffer, but it is only reserved, not touched, so the "
                     "program returns a clean error.")
         return f"{frm} makes the program request a very large buffer; whether it really takes that memory was not measured."
+    if kind in ("arithmetic", "assertion-failure"):
+        return f"{frm} makes the program crash cleanly (a denial of service); memory is not corrupted."
+    if kind == "abort":
+        cause = what.get("abort_cause")
+        if cause == "assert":
+            return f"{frm} trips the program's own assertion and it stops (a denial of service); memory is not corrupted."
+        if cause in _CORRUPTION_ABORTS:
+            return f"{frm} overflows a buffer; a run-time check catches it and halts the program. The overflow is real, only stopped here."
+        return f"{frm} makes the program abort; the log does not show whether it was its own check or a stopped corruption."
     if kind == "stack-exhaustion":
-        return f"{frm} makes the program recurse until the stack is exhausted and it crashes (a denial of service); memory is not corrupted."
+        bp, sp = what.get("bp"), what.get("sp")
+        if what.get("stack_recursion") is True:
+            return f"{frm} makes the program recurse until the stack is exhausted and it crashes (a denial of service); memory is not corrupted."
+        if bp is not None and sp is not None and bp - sp > _STACK_JUMP:
+            return f"{frm} makes the program grab a huge amount of stack in one call, which can jump over the guard page into other memory \u2014 a possible wild write."
+        return f"{frm} exhausts the stack, but the log does not show whether it was plain recursion or one frame large enough to jump the guard page into other memory."
     if kind == "memory-safety":
         access = (what.get("access") or "").lower()
-        addr = what.get("fault_address")
-        pc = what.get("pc")
-        if what.get("detail_kind") == "use-after-free":
+        addr, pc, dk = what.get("fault_address"), what.get("pc"), what.get("detail_kind")
+        if dk == "use-after-free":
             return f"{frm} makes the program use memory after it was freed, which can be turned into worse once that memory is reallocated."
-        if addr is not None and pc is not None and addr == pc and addr >= _NEAR_NULL:
-            return f"{frm} makes the program jump to a wild address (a corrupted code pointer), which may let an attacker steer execution."
-        if addr is not None and _SHADOW_LOW <= addr < _SHADOW_HIGH:
-            return f"{frm} makes the program fault on a wild pointer; the sanitizer cannot say reliably whether it was a read or a write, so the worst is assumed."
-        if what.get("null_deref") or (addr is not None and addr < _NEAR_NULL):
-            if addr is None or addr == 0:
-                return f"{frm} makes the program fault at address zero: a null-pointer dereference, or a crafted address the sanitizer reported as the zero page \u2014 the two cannot be told apart from this log alone."
+        if dk == "bad-free":
+            return f"{frm} makes the program free a bad or already-freed pointer, which corrupts the allocator and can be turned into worse."
+        if dk == "out-of-bounds":
+            if access == "write":
+                return f"{frm} makes the program write outside a buffer, which can corrupt memory and may be turned into worse."
+            if access == "read":
+                return f"{frm} makes the program read outside a buffer, which can crash it or leak memory; it is not a write."
+            return f"{frm} makes the program read or write outside a buffer, which can crash it or corrupt memory."
+        if addr == 0 and pc == 0:
+            return f"{frm} makes the program call through a null function pointer and crash (a denial of service); memory is not corrupted."
+        if addr is not None and 0 < addr < _NEAR_NULL:
             if access == "write":
                 return f"{frm} makes the program write through a null pointer and crash (a denial of service); the address is near zero, not freely chosen."
             return f"{frm} makes the program follow a null pointer and crash (a denial of service), but it does not corrupt memory."
         if access == "write":
-            return (f"{frm} makes the program write outside a buffer, which can corrupt memory and may be turned into worse.")
-        if access == "read":
-            return (f"{frm} makes the program read outside a buffer, which can crash it or leak memory; it is not a write.")
-        return (f"{frm} makes the program read or write outside a buffer, which can crash it or corrupt memory, and "
-                "may be turned into worse.")
-    if kind in CLEAN_CRASH_KINDS:
-        return f"{frm} makes the program crash cleanly (a denial of service); memory is not corrupted."
+            return f"{frm} makes the program write to a wild address the sanitizer did not pin to a buffer, which can corrupt memory and may be turned into worse."
+        if addr is None:
+            return f"{frm} makes the program fault on a wild pointer the sanitizer could not give an address for; read or write is not certain, so the worst is assumed."
+        if pc is not None and addr == pc and addr >= _NEAR_NULL:
+            return f"{frm} makes the program jump to a wild address (a corrupted code pointer), which may let an attacker steer execution."
+        if _SHADOW_LOW <= addr < _SHADOW_HIGH:
+            return f"{frm} makes the program fault on a wild pointer; the sanitizer cannot say reliably whether it was a read or a write, so the worst is assumed."
+        if addr == 0:
+            return f"{frm} makes the program fault at address zero: a null-pointer dereference, or a crafted address the sanitizer reported as the zero page \u2014 the two cannot be told apart from this log alone."
+        return f"{frm} makes the program read from a wild address the sanitizer did not pin to a buffer; it can crash it or leak memory."
     if kind == "hang":
         return f"{frm} makes the program stall."
     return f"{frm} makes the program fail ({kind})."
@@ -637,6 +725,7 @@ def render(record: dict[str, Any]) -> str:
     # When reachability has not been checked, show "not yet known" rather than a confident score.
     easy_shown = "not yet known" if reach.get("verdict") in ("unknown", None) else f"{scores['easy']['score']}/3"
     out.append(f"- How easy: {easy_shown} \u2014 {scores['easy']['why']}" + _mark(scores["easy"]))
+    out.append(f"- How sure: {_confidence(scores['bad'], reach)}")
     out.append("")
     out.append("## What")
     out.extend(_what_lines(what))

@@ -16,23 +16,34 @@ something a person set.
 
 Two 0–3 scales, kept apart:
 
-- **How bad** — severity. A wild write past a buffer is 3; a wild read is 2; a
-  null-pointer dereference at a small fixed offset (a field of a null struct) is
-  a reliable crash, 1 for a read and 2 for a write. A use-after-free is 3 even on
-  a read, because freed memory can be reallocated under attacker control. A stack
-  exhausted by runaway recursion is 1 (the guard page stops it; memory is not
-  corrupted). A huge allocation is 2 when the memory is really committed (over
-  512 MB measured), 1 when it is only reserved and the program returns a clean
-  error.
+- **How bad** — severity. The rule is turned around so a new kind of crash is
+  never quietly called harmless: a **low rating stated as certain** (1, computed)
+  is given only when SPT can point to positive proof of it, from a short list —
 
-  The sanitizer's read/write label is not always the whole story, so four cases
-  are scored as a **guess** with a gap rather than a confident number: a
-  use-after-free (3 even on a read, as above); a faulting address of exactly zero
-  (a true null and a crafted non-canonical address look the same without the
-  signal code, which SPT does not record — so it is never read as harmless); a
-  fault inside the sanitizer's shadow region; and a jump to a wild address (the
-  program counter equals the faulting address). In each the worst plausible value
-  is taken, and the gap says why.
+  - a null-pointer dereference at a small fixed offset (a field of a null struct):
+    a reliable crash, 1 for a read (a write is 2);
+  - a call through a null function pointer (the crash address and the program
+    counter are both zero): control went to address 0, which traps reliably;
+  - the program's own assertion firing, or a divide-by-zero;
+  - a stack exhausted by runaway recursion — proven by the frame being small
+    (base and stack pointers close together), so the guard page stopped it and
+    memory is not corrupted;
+  - a huge allocation whose memory is only reserved (a clean error returned), or
+    committed but measured (2 over 512 MB, 1 below).
+
+  Everything SPT does **not** recognise from that list is rated **high or as a
+  guess with a gap**, never low-and-certain. A buffer overflow the sanitizer
+  names with a direction is still computed (a write past a buffer is 3, a read 2).
+  But a fault SPT cannot pin down — a faulting address of exactly zero (a true
+  null and a crafted non-canonical address look the same without the signal code,
+  which SPT does not record), a fault with no recorded address, a fault inside the
+  sanitizer's shadow region, a jump to a wild address (the program counter equals
+  the faulting address), or a single stack frame large enough to clear the guard
+  page — is a **guess** with the worst plausible value taken, and the gap says
+  why. An abort stopped by **FORTIFY_SOURCE, the stack protector, or the
+  allocator's own heap-corruption check** is a *stopped overflow*, not a clean
+  abort: it counts as a memory-corruption bug (3, guess). A bare abort with no
+  known cause is not assumed harmless either (2, guess).
 - **How easy** — how easy to abuse, read from reachability. Not in the build is
   0; no path found from untrusted input is 0 (but **not** a proof of safety);
   reached is 2 for "opens a stranger's file". When reachability has not been
@@ -54,8 +65,11 @@ and the line says how easy it is is not known yet. Feed a reachability answer
 (below) to replace the guess with a real "how easy".
 
 Every value carries its basis. `[guess]` in the report marks an estimate;
-`[you set this]` marks a value a person supplied. Guesses and missing pieces also
-travel as the answer's `gaps`, so no reader mistakes a gap for safety.
+`[you set this]` marks a value a person supplied. The report also carries a plain
+**How sure** line that says, in words, whether the severity was measured from the
+sanitizer's report or is a cautious estimate that assumes the worse case where
+SPT could not be sure. Guesses and missing pieces also travel as the answer's
+`gaps`, so no reader mistakes a gap for safety.
 
 ## Build a record
 
@@ -111,6 +125,7 @@ A crafted input makes the program really take 600 MiB of memory, so it can be ki
 ## How bad and how easy
 - How bad: 2/3 — 600 MiB really committed per file, a real memory bite
 - How easy: not yet known — reachability not yet checked [guess]
+- How sure: The severity is measured from the sanitizer's report, not guessed. How easy it is to abuse has not been checked yet.
 ```
 
 (Feed `--reachability` to replace "not yet known" with a computed "how easy" and

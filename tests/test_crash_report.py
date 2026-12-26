@@ -263,6 +263,27 @@ def test_the_faulting_address_and_pc_are_read_from_the_heading():
     assert ev["pc"] == 0x414141410000
 
 
+def test_a_fortify_abort_is_recorded_as_a_stopped_overflow():
+    # The "*** buffer overflow detected ***" line comes BEFORE the abort heading, and the libc frames
+    # (__fortify_fail) are filtered from the crash key, so the cause must be caught while parsing.
+    # (Invented symbols only.)
+    seg = (b"*** buffer overflow detected ***: terminated\n"
+           b"==1==ERROR: AddressSanitizer: ABRT on unknown address 0x000000000000 (pc 0x5 bp 0x6 sp 0x7 T0)\n"
+           b"    #0 0x5 in __fortify_fail /lib/fortify.c:1\n"
+           b"    #1 0x6 in widget_fill /src/app/widget.c:30\n")
+    ev = crash_report.parse_log(seg)["events"][0]
+    assert ev["abort_cause"] == "fortify"
+    assert ev["bp"] == 0x6 and ev["sp"] == 0x7
+
+
+def test_a_programs_own_assertion_is_recorded_as_the_abort_cause():
+    seg = (b"app: lib/a.c:7: do_it: Assertion `n > 0' failed.\n"
+           b"==1==ERROR: AddressSanitizer: ABRT on unknown address 0x0 (pc 0x1 bp 0x2 sp 0x3 T0)\n"
+           b"    #0 0x1 in __assert_fail /lib/assert.c:1\n")
+    ev = crash_report.parse_log(seg)["events"][0]
+    assert ev["abort_cause"] == "assert"
+
+
 def test_names_of_functions_hold_no_path_and_no_address():
     names = {name for report in REPORTS.values() for stack in report["crash_key"]["stacks"] for name in stack
              if report["crash_key"]["basis"] == "functions"}

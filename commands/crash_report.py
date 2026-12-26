@@ -693,6 +693,8 @@ class Event:
     asked: int | None = None  # of a huge allocation: how many bytes
     access: str | None = None  # "write" or "read": the memory access the sanitizer named
     null: bool = False  # ASan's hint that the address is in the zero page
+    abort_cause: str | None = None  # for an abort: "assert" (the program's own) vs a stopped
+    # corruption ("fortify", "stack-protector", "heap-corruption"), told apart by the libc frames
     stacks: list[tuple[str, list[str]]] = field(default_factory=list)
 
     def crash_stacks(self) -> list[list[str]]:
@@ -794,6 +796,7 @@ class _Reader:
         self._settled = True
         self._skip = False
         self._asked: int | None = None  # the size in the last line that says that memory could not be allocated
+        self._pending_cause: str | None = None  # an abort cause seen before its ERROR heading opened the event
 
     def _start(self, event: Event, label: str = "crash") -> None:
         self.settle()
@@ -802,6 +805,9 @@ class _Reader:
         self.total += 1
         self.kept.append(event)
         self._open, self._label, self._stack, self._settled = event, label, None, False
+        if self._pending_cause and event.abort_cause is None:
+            event.abort_cause = self._pending_cause
+        self._pending_cause = None
 
     def settle(self) -> None:
         """End the last report: join it to the one before it, count it on the first one of its error, or keep it."""
@@ -877,6 +883,12 @@ class _Reader:
 
     def read(self, lines: Iterable[tuple[int, str]]) -> None:
         for number, line in lines:
+            cause = _abort_cause_in(line)
+            if cause:
+                if self._open is not None and self._open.abort_cause is None:
+                    self._open.abort_cause = cause  # a libc frame or message inside the open report
+                elif self._open is None and self._pending_cause is None:
+                    self._pending_cause = cause  # a message line before the ERROR heading opens the event
             frame = FRAME_RE.match(line)
             if frame:
                 if not STATUS_RE.match(line):
@@ -1483,6 +1495,26 @@ _NULL_ADDR_RE = re.compile(r"(?:unknown )?address 0x0{6,}\b|points to the zero p
 # access; pc == the address means the program jumped to that address (a corrupted code pointer).
 _FAULT_ADDR_RE = re.compile(r"\bon (?:unknown )?address 0x([0-9a-fA-F]+)")
 _PC_RE = re.compile(r"\(pc 0x([0-9a-fA-F]+)")
+_BP_RE = re.compile(r"\bbp 0x([0-9a-fA-F]+)")
+_SP_RE = re.compile(r"\bsp 0x([0-9a-fA-F]+)")
+
+# An abort (SIGABRT) is the program stopping itself. Why it stopped decides whether it is a clean crash
+# or a caught memory corruption. The libc helper in the stack, or the message line, tells them apart:
+# the program's own assert vs a FORTIFY_SOURCE check, the stack protector, or the allocator's own
+# consistency check. A caught corruption is a stopped overflow, not a clean crash.
+_ABORT_CAUSES = (
+    ("heap-corruption", re.compile(r"malloc_printerr|double free or corruption|\bfree\(\): |\bmalloc\(\): ")),
+    ("stack-protector", re.compile(r"__stack_chk_fail|stack smashing detected|__stack_smash")),
+    ("fortify", re.compile(r"__fortify_fail|__chk_fail|buffer overflow detected")),
+    ("assert", re.compile(r"__assert_fail|__assert_perror|Assertion `")),
+)
+
+
+def _abort_cause_in(line: str) -> str | None:
+    for cause, pattern in _ABORT_CAUSES:
+        if pattern.search(line):
+            return cause
+    return None
 
 
 def _access(text: str) -> str | None:
@@ -1507,6 +1539,14 @@ def _record(
     stacks = event.crash_stacks()
     top_frame = stacks[0][0] if stacks else ""
     key = event.key(binary)
+    # For a stack overflow: runaway recursion (a benign guard-page crash) shows the same function more
+    # than once in the crash stack. A single huge frame (an input-sized local array) does not repeat. The
+    # repetition is read straight from the frames, so it does not depend on bp/sp, which a build without
+    # frame pointers reuses for other values.
+    stack_recursion = None
+    if key["kind"] == "stack-exhaustion" and stacks:
+        names = [frame.name for frame in _program_frames(stacks[0], key["kind"]) if frame.name]
+        stack_recursion = any(count > 1 for count in Counter(names).values())
     in_frames = event.tool != "valgrind" or use_valgrind
     same_place = None
     if main is not None and main is not event and crashed is not None and event.tool == "ubsan" and event.place:
@@ -1532,6 +1572,10 @@ def _record(
         "null_deref": event.null or _null_deref(event.text),
         "fault_address": _hex_group(_FAULT_ADDR_RE, event.text),
         "pc": _hex_group(_PC_RE, event.text),
+        "bp": _hex_group(_BP_RE, event.text),
+        "sp": _hex_group(_SP_RE, event.text),
+        "abort_cause": event.abort_cause,
+        "stack_recursion": stack_recursion,
     }
 
 
@@ -1546,7 +1590,8 @@ BEYOND_LIMIT_RULE = "crashes-beyond-finding-limit"
 def listed_report(event: dict[str, Any]) -> dict[str, Any]:
     """What a campaign or a replay keeps of an entry of `events`."""
     names = ("line", "tool", "crash_type", "kind", "fatal", "occurrences", "top_frame", "source_location", "crash_key",
-             "requested_bytes", "access", "null_deref", "fault_address", "pc")
+             "requested_bytes", "access", "null_deref", "fault_address", "pc", "bp", "sp", "abort_cause",
+             "stack_recursion")
     return {name: event[name] for name in (*names, "log") if name in event}
 
 
