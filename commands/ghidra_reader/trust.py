@@ -111,7 +111,9 @@ def check(record: dict) -> Trust | None:
                 reasons.add(reason)
                 if reason == "removed_code":
                     removed.update(int(at, 16) for at in _ADDRESS.findall(warning))
-    names = set(_NAME.findall(code))
+    # Without the first line: the name of the function itself is no call.
+    body = code[max(0, code.find("\n{")):]
+    names = set(_NAME.findall(body))
     reasons.update(reason for halt, reason in _HALTS.items() if halt in names)
 
     lines = record["disassembly"]
@@ -120,7 +122,7 @@ def check(record: dict) -> Trust | None:
     texts = {line["address"]: line["text"] for line in lines}
     # A call through a pointer has the name of the pointer in the C, so only the others can be looked for.
     direct = [call for call in record["callees"] if _number(call["target"]) in _numbers(texts.get(call["call_site"], ""))]
-    if any(call["name"] and call["name"] not in replaced and not _named(call["name"], names, code) for call in direct):
+    if any(call["name"] and call["name"] not in replaced and not _named(call["name"], names, body) for call in direct):
         reasons.add("lost_calls")
     elif len(dropped) < FEW or lost < LITTLE:
         reasons.discard("removed_code")
@@ -168,10 +170,11 @@ def _says_something(code: str) -> bool:
     return any(not _TRIVIAL.fullmatch(part) for part in re.split("[;{}]", body))
 
 
-def _named(name: str, names: set[str], code: str) -> bool:
-    last = name.rsplit("::", 1)[-1]
-    # Ghidra's C has an underscore for each character that C allows in no name: operator_delete, init_part_0.
-    return last in names or not _NAME.fullmatch(last) and (last in code or re.sub(r"[^\w$]", "_", last) in names)
+def _named(name: str, names: set[str], body: str) -> bool:
+    """Whether the C has this name. Ghidra writes operator_delete for operator.delete, but keeps ~B and push<std::string>."""
+    if name in names or _NAME.fullmatch(name):
+        return name in names
+    return re.sub(r"[^\w$]", "_", name) in names or bool(re.search(rf"(?<![\w$~]){re.escape(name)}(?![\w$])", body))
 
 
 def _blocks(lines: list[dict], starts: set[int], entry: str | None = None) -> set[int]:
