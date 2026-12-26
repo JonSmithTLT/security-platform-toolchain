@@ -57,7 +57,8 @@ step can also run more than once, and not every step has a percentage.
 the result as one line of JSON and nothing else, and stderr has the
 [heartbeat](#heartbeat) as JSON lines. After the result, stderr also gets the
 table, or why the export failed, as text. On success `status` is `ok` and
-`result.state` is `complete`, with the manifest SHA-256 and the counts. On an
+`result.state` is `complete`, with the manifest SHA-256 and the counts. That says only
+that the export ran to its end. What it got is in [`result.check`](#the-check-at-the-end-of-an-export). On an
 error `error.code` has one of the [codes](#errors) below. The exit code is 0
 only for a complete export, with or without `-t`.
 
@@ -144,6 +145,7 @@ temperature/
   manifest.json         only when the export is complete
   checkpoint.json       position and part digests, rewritten at each checkpoint
   heartbeat.json        last heartbeat
+  check.json            what the check at the end found
   records/memory-00001.jsonl           the bytes of the program
   records/data_type-00001.jsonl
   records/string-00001.jsonl
@@ -153,7 +155,7 @@ temperature/
   derived/global_access-00001.jsonl    which functions use which fields of the globals
   derived/pointer_access-00001.jsonl   the same for the memory that a global points to
   logs/analyzeHeadless.log
-  project/              the program with its analysis, removed when the export is complete and has no gaps
+  project/              the program with its analysis, removed when the export is complete, checked and has no gaps
 ```
 
 Kinds are written in that order, each sorted: memory, strings and
@@ -593,7 +595,7 @@ to show what happens:
   escape it.
 - `name` is `import`, `analyze`, `room`, `open`, `switches` or `save` in `analysis`; `connect`, `copy`
   or `save` in `copy`; `open`, `list`, `records` or `close` in `export`; and
-  `check`, `global_access` or `pointer_access` in `checking`. New ones can
+  `check`, `global_access`, `pointer_access` or `verdict` in `checking`. New ones can
   come.
 - `room` means that the disk is too full to save the analysis. The run waits
   until there is room, so a site should show `text` to someone.
@@ -719,6 +721,28 @@ nothing, and works on old and unfinished exports too:
 "${local_run[@]}" -t -v "$work/out:/artifacts:ro,Z" \
   "$image" check-export /artifacts/temperature
 ```
+
+### The check at the end of an export
+
+Every export runs this check when its files are complete, also after `--fill-gaps`. It
+took 2 seconds for an export of 84 MB and 8 for one of 265 MB. `result.check` has:
+
+| Field | Meaning |
+|---|---|
+| `state` | `done`, `failed` or `stopped`. Ctrl+C or SIGTERM skips the check and keeps the export. |
+| `verdict` | One of the table below. Null if the check is not `done`. |
+| `headline` | The answer in one or two sentences. If there was no check, it says so. |
+| `percent_of_code` | The share of the code whose C seems whole. Null if it is not known. |
+| `functions` | How many functions have each grade. |
+| `findings` | What the check found, each with `level`, `code`, `count` and `text`. |
+| `worst` | Up to 5 functions with problems, the largest loss first, with the reasons. |
+| `report` | `check.json`, the file in the export with the whole report, or null. |
+
+A site or an agent should show `headline` and not only `status`. `unusable_c` and
+`partial_c` in the result count what a record shows by itself. The check also compares
+the functions with the program's own table, so it can find more.
+
+### The report
 
 The same check runs without the image, from a checkout, with Python 3.11 or later:
 `python3 -m commands.ghidra_reader.check_page FOLDER`. Without a terminal, stdout has the

@@ -445,6 +445,7 @@ def _put_in_place(args, output: Path, watch) -> dict:
     """Every step of this can come a second time, because a run can be stopped at any of them."""
     folder = output / FOLDER
     ready = _ready(folder)
+    (output / ve.REPORT).unlink(missing_ok=True)
     if not (folder / "manifest.json").exists():
         # Without its manifest nobody takes the export for a finished one while its parts change.
         os.replace(output / "manifest.json", folder / "manifest.json")
@@ -459,7 +460,9 @@ def _put_in_place(args, output: Path, watch) -> dict:
                         tidy=False)
     # The export is complete. What is left takes a moment.
     _ignore_stops()
-    os.replace(folder, output / OLD_FOLDER)
     ve.remove_strays(output)
+    # While gaps/ is there, a run after a kill does this again.
+    result = ve.conclude(output, args, result, watch)
+    os.replace(folder, output / OLD_FOLDER)
     shutil.rmtree(output / OLD_FOLDER, ignore_errors=True)
     return result
