@@ -68,6 +68,8 @@
         },
         "access": {"type": ["string", "null"], "enum": ["write", "read", null],
                    "description": "from crash_report's sanitizer parse. Drives how-bad for a memory-safety fault: a wild write (3) is worse than a wild read (2)."},
+        "also_writes": {"type": "boolean",
+                        "description": "access is not write, but another report of this error, or of one that probably follows from it, is a write. A wild read is then scored 3, as a guess."},
         "null_deref": {"type": "boolean",
                        "description": "a null/near-null dereference: a reliable crash, scored 1 (below a wild access). The upstream severity label is not used for how-bad; a clean-crash kind (arithmetic/abort/assertion) is also 1."}
       }

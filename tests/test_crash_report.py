@@ -875,7 +875,7 @@ def test_a_log_keeps_only_so_many_frames_stacks_and_reports(monkeypatch):
     reader = crash_report._Reader()
     text = "".join(_asan(*[f"load{letter} /a.c:1"] * 9).decode() for letter in "abcdefghi")
     text += "    #0 0x1 in load /a.c:1\n" * 9
-    reader.read(crash_report._lines(text, 1))
+    reader.read((number, line, "") for number, line in crash_report._lines(text, 1))
     reader.settle()
     assert reader.total == 9
     assert len(reader.kept) == 6  # one more than are listed, so that the last one can still be joined
@@ -1658,3 +1658,177 @@ def test_triage_counts_reports_and_errors(tmp_path):
     triage = _triage(tmp_path, _overflow(5) * 3 + _overflow(7))
     assert [event["occurrences"] for event in triage["events"]] == [3, 1]
     assert (triage["events_total"], triage["events_distinct"], triage["events_omitted"]) == (4, 2, 0)
+
+
+def _error(pid: int, function: str, line: int, *, kind: str = "heap-buffer-overflow", access: str = "READ", block: int | None = 0x100,
+           summary: bool = True) -> str:
+    """A report of ASan as a program prints that keeps going."""
+    where = f"0x{block + 8:x} is located 0 bytes to the right of 8-byte region [0x{block:x},0x{block + 8:x})\n" if block else ""
+    return (f"==={'=' * 60}\n=={pid}==ERROR: AddressSanitizer: {kind} on address 0x1\n{access} of size 1 at 0x1 thread T0\n"
+            f"    #0 0x1 in {function} /src/shelf.c:{line}\n    #1 0x2 in main /src/shelf.c:90\n\n{where}"
+            + (f"SUMMARY: AddressSanitizer: {kind} /src/shelf.c:{line} in {function}\n" if summary else ""))
+
+
+def _segv(pid: int, function: str, line: int, address: str = "0x000012345678") -> str:
+    return (f"=={pid}==ERROR: AddressSanitizer: SEGV on unknown address {address} (pc 0x5 bp 0x6 sp 0x7 T0)\n"
+            f"=={pid}==The signal is caused by a READ memory access.\n    #0 0x5 in {function} /src/shelf.c:{line}\n"
+            f"SUMMARY: AddressSanitizer: SEGV /src/shelf.c:{line} in {function}\n=={pid}==ABORTING\n")
+
+
+def _by_function(log: str) -> dict[str, dict]:
+    report = crash_report.parse_log(log.encode())
+    schema = json.loads((ROOT / "schemas/crash-triage.schema.json").read_text(encoding="utf-8"))
+    for event in report["events"]:
+        Draft7Validator({**schema["definitions"]["event"], "definitions": schema["definitions"]}).validate(event)
+    return {event["crash_key"]["stacks"][0][0]: event for event in report["events"]}
+
+
+def _follows(events: dict[str, dict]) -> dict[str, tuple[str, str] | None]:
+    names = {event["line"]: name for name, event in events.items()}
+    return {name: (names[event["probably_follows"]["line"]], event["probably_follows"]["why"]) if event["probably_follows"] else None
+            for name, event in events.items()}
+
+
+def test_an_error_in_the_same_block_probably_follows():
+    events = _by_function(_error(7, "fill", 10, access="WRITE") + _error(7, "show", 20) + _error(7, "other", 30, block=0x900))
+    assert _follows(events) == {"fill": None, "show": ("fill", "same_block"), "other": None}
+    assert [event["after_another_error"] for event in events.values()] == [False, True, True]
+
+
+def test_an_error_in_the_same_line_probably_follows():
+    events = _by_function(_error(7, "scan", 10) + _segv(7, "scan_all", 10))
+    assert _follows(events) == {"scan": None, "scan_all": ("scan", "same_line")}
+
+
+def test_a_broken_pointer_after_a_bad_write_probably_follows():
+    write = _error(7, "fill", 10, access="WRITE")
+    assert _follows(_by_function(write + _segv(7, "walk", 40)))["walk"] == ("fill", "after_bad_write")
+    # Not after a read, and not a null pointer, which a program can have without any damage.
+    assert _follows(_by_function(_error(7, "fill", 10) + _segv(7, "walk", 40)))["walk"] is None
+    null = _segv(7, "walk", 40, "0x000000000000").replace("==7==The", "==7==Hint: address points to the zero page.\n==7==The")
+    assert _follows(_by_function(write + null))["walk"] is None
+
+
+def test_nothing_follows_from_the_error_of_another_process():
+    events = _by_function(_error(7, "fill", 10, access="WRITE") + _error(8, "show", 20) + _segv(8, "walk", 40))
+    assert _follows(events) == {"fill": None, "show": None, "walk": None}
+    # The number of a process that ended can come again, for example in one container for each test.
+    ended = _error(7, "fill", 10, access="WRITE") + "==7==ABORTING\n"
+    assert _follows(_by_function(ended + _error(7, "show", 20)))["show"] is None
+    tests = "[==========] Running 1 test from 1 test suite.\n"
+    assert _follows(_by_function(tests + _error(7, "fill", 10, access="WRITE") + tests + _error(7, "show", 20)))["show"] is None
+
+
+def test_an_error_that_also_comes_alone_follows_from_nothing():
+    both = _error(7, "fill", 10, access="WRITE") + _error(7, "show", 20)
+    for log in (both + _error(8, "show", 20), _error(8, "show", 20) + both):
+        event = _by_function(log)["show"]
+        assert (event["probably_follows"], event["after_another_error"], event["occurrences"]) == (None, False, 2)
+
+
+def test_a_write_after_a_read_is_not_lost():
+    # The same function, so one error for a key; and another one in the same block.
+    events = _by_function(_error(7, "copy", 10) + _error(7, "copy", 10, access="WRITE"))
+    assert (events["copy"]["access"], events["copy"]["also_writes"], events["copy"]["occurrences"]) == ("read", True, 2)
+    assert [one["access"] for one in events["copy"]["seen"]] == ["read", "write"]
+    events = _by_function(_error(7, "peek", 10) + _error(7, "poke", 20, access="WRITE") + _error(7, "far", 30, block=0x900))
+    assert {name: event["also_writes"] for name, event in events.items()} == {"peek": True, "poke": False, "far": False}
+
+
+def test_each_error_names_its_test_and_process():
+    log = ("[==========] Running 2 tests from 1 test suite.\n[ RUN      ] Shelf.Fills\n" + _error(7, "fill", 10, access="WRITE")
+           + "[       OK ] Shelf.Fills (0 ms)\n[ RUN      ] Shelf.Shows\n" + _error(7, "show", 20) + "[  FAILED  ] Shelf.Shows (0 ms)\n"
+           + _error(7, "clean", 60, block=0x900))
+    assert {name: [(one["test"], one["process"]) for one in event["seen"]] for name, event in _by_function(log).items()} == {
+        "fill": [("Shelf.Fills", 7)], "show": [("Shelf.Shows", 7)], "clean": [("", 7)]}
+
+
+def test_ctest_and_pytest_name_the_test_too():
+    ctest = "    Start 4: shelves\n4/9 Test #4: shelves ..........***Failed    0.01 sec\n" + _error(7, "fill", 10)
+    assert _by_function(ctest)["fill"]["seen"][0]["test"] == "shelves"
+    assert _by_function("________ test_fill[big] ________\n" + _error(7, "fill", 10))["fill"]["seen"][0]["test"] == "test_fill[big]"
+
+
+def _side_by_side(logs: dict[str, str]) -> str:
+    """The lines of several logs in turn, each with what stands in front of it."""
+    left = {front: log.splitlines() for front, log in logs.items()}
+    lines = []
+    while any(left.values()):
+        for front, rest in left.items():
+            if rest:
+                lines.append(front + rest.pop(0))
+    return "\n".join(lines) + "\n"
+
+
+@pytest.mark.parametrize("fronts", [
+    ("1: ", "2: "), ("shelf-1  | ", "jars-1   | "), ("2026-01-02T03:04:05.678Z 1: ", "2026-01-02T03:04:05.679Z 2: ")])
+def test_tests_that_ran_side_by_side_are_told_apart(fronts):
+    one = "[ RUN      ] Shelf.Fills\n" + _error(7, "fill", 10, access="WRITE") + _error(7, "show", 20)
+    two = _error(8, "drop", 30, kind="heap-use-after-free") + _error(8, "count", 40, block=0x900) + _error(8, "show", 20)
+    start = "    Start 1: shelf\n    Start 2: jars\n" if fronts[0] == "1: " else ""
+    log = start + _side_by_side(dict(zip(fronts, (one, two))))
+    events = _by_function(log)
+    assert {name: (event["occurrences"], event["access"]) for name, event in events.items()} == {
+        "fill": (1, "write"), "drop": (1, "read"), "show": (2, "read"), "count": (1, "read")}
+    # "show" follows from "fill" in one test and from "drop" in the other, whose blocks have the same address.
+    assert _follows(events) == {"fill": None, "drop": None, "show": ("fill", "same_block"), "count": None}
+    if start:
+        assert [one["test"] for one in events["show"]["seen"]] == ["shelf / Shelf.Fills", "jars"]
+    # The line numbers are those of the log as it is.
+    lines = log.splitlines()
+    assert all("ERROR: AddressSanitizer" in lines[event["line"] - 1] for event in events.values())
+
+
+def test_one_time_in_front_of_each_line_changes_no_key():
+    log = _error(7, "fill", 10, access="WRITE") + _error(7, "show", 20)
+    timed = "".join(f"2026-01-02T03:04:05.678Z {line}\n" for line in log.splitlines())
+    assert [event["crash_key"] for event in _by_function(timed).values()] == [event["crash_key"] for event in _by_function(log).values()]
+
+
+def test_a_number_in_front_of_other_lines_is_left_alone():
+    log = "3: the third line\n" + _error(7, "fill", 10)
+    assert _by_function(log)["fill"]["line"] == 3
+
+
+def test_processes_that_write_into_each_other_are_not_hidden():
+    one, two = _error(7, "fill", 10).splitlines(), _error(8, "show", 20)
+    report = crash_report.parse_log(("\n".join(one[:4]) + "\n" + two + "\n".join(one[4:]) + "\n").encode())
+    assert any("wrote into each other's reports" in text for text in report["limitations"])
+    report = crash_report.parse_log((_error(7, "fill", 10) + two).encode())
+    assert not any("wrote into" in text for text in report["limitations"])
+
+
+def test_valgrind_names_the_block_too():
+    def error(what: str, function: str, line: int, address: str) -> str:
+        return (f"==9== Invalid {what} of size 1\n==9==    at 0x1: {function} (shelf.c:{line})\n==9==    by 0x2: main (shelf.c:90)\n"
+                f"==9==  Address {address} a block of size 1,008 alloc'd\n==9==    at 0x3: malloc (vg_replace_malloc.c:3)\n==9== \n")
+    events = _by_function(error("write", "fill", 10, "0x4f0 is 0 bytes after") + error("read", "show", 20, "0x104 is 4 bytes inside")
+                     + error("read", "far", 30, "0x2104 is 4 bytes inside"))
+    assert _follows(events) == {"fill": None, "show": ("fill", "same_block"), "far": None}
+
+
+def test_the_finding_and_the_summary_say_what_follows(tmp_path):
+    log = "[ RUN      ] Shelf.Fills\n" + _error(7, "fill", 10, access="WRITE") + "[ RUN      ] Shelf.Shows\n" + _error(7, "show", 20)
+    first, second = crash_report.log_findings(crash_report.parse_log(log.encode()), "x")
+    assert "The test was Shelf.Fills." in first["message"] and "probably" not in first["message"]
+    assert "It probably follows from the error at line 3, because it is in the same block of memory." in second["message"]
+    assert first["severity"] == second["severity"] == "high"
+    _triage(tmp_path, log.encode())
+    (path,) = tmp_path.rglob("triage.md")
+    text = path.read_text(encoding="utf-8")
+    assert "line 3: it is in the same block of memory" in text and "Start with those that follow from no other: 1 of 2." in text
+
+
+def test_an_error_that_comes_first_with_another_input_follows_from_nothing():
+    after = crash_report.log_findings(crash_report.parse_log((_error(7, "fill", 10, access="WRITE") + _error(7, "show", 20)).encode()), "a")
+    alone = crash_report.log_findings(crash_report.parse_log(_error(7, "show", 20).encode()), "b")
+    for findings in (after + alone, alone + after):
+        show = next(item for item in crash_report.join_findings(findings) if "show" in item["message"])
+        assert (show["occurrences"], show["raw"]["probably_follows"], show["raw"]["after_another_error"]) == (2, None, False)
+
+
+def test_a_finding_needs_no_other_report_to_say_what_it_follows_from():
+    # A campaign on several cores lists only the last error of each process.
+    report = crash_report.parse_log((_error(7, "fill", 10, access="WRITE") + _error(7, "show", 20)).encode())
+    (finding,) = crash_report.log_findings({**report, "events": report["events"][1:]}, "x")
+    assert "It probably follows from the error at line 2," in finding["message"]

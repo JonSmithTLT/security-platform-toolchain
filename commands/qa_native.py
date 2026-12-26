@@ -155,8 +155,17 @@ def _parser() -> tuple[argparse.ArgumentParser, dict[str, spt_settings.Section]]
                         help="How long each input may take, such as 90s or 5m (default 15s)")
     replay.add_argument("--valgrind", action="store_true", help="Run each case under Valgrind")
     replay.add_argument(
+        "--keep-going", action="store_true",
+        help="Go on after an error of AddressSanitizer, to see what comes after it. Needs a target built with -fsanitize-recover=address",
+    )
+    replay.add_argument(
         "--baseline", type=Path, default=None,
-        help="crashes.json, crash-triage.json or replay-result.json of an earlier job, to compare each crash with",
+        help="crashes.json, crash-triage.json or replay-result.json of an earlier job, to compare each crash with. "
+             "Says which bugs of it no longer crash, for example after a fix",
+    )
+    replay.add_argument(
+        "--control", type=Path, default=None, metavar="FILE",
+        help="A good input, on which the target must end with exit code 0. Shows that a fix does not only refuse every file",
     )
     replay.add_argument("--workspace", type=Path, default=None)
     replay.add_argument("--artifacts-dir", type=Path, default=None)
@@ -495,7 +504,9 @@ def _run_job(args: argparse.Namespace) -> int:
                         cases,
                         timeout_seconds=args.timeout,
                         use_valgrind=args.valgrind,
+                        keep_going=args.keep_going,
                         baseline_path=_resolve_input_path(args.baseline, workspace),
+                        control_path=_resolve_input_path(args.control, workspace),
                         target_args=args.target_args,
                         library_dir=library_dir,
                         raw_dir=raw_dir,
@@ -512,7 +523,7 @@ def _run_job(args: argparse.Namespace) -> int:
                     report["replay"] = {
                         k: replay_res.get(k)
                         for k in ("status", "case_count", "not_reproduced_count", "reproduced_count", "timeout_count",
-                                  "environment_error_count", "baseline", "comparison_counts")
+                                  "environment_error_count", "baseline", "comparison_counts", "fix_check", "past_first_error")
                     }
                     tool_result["target"] = target.name
                     report["status"] = status
@@ -530,7 +541,7 @@ def _run_job(args: argparse.Namespace) -> int:
                     report["message"] = f"replay {replay_res['status']}"
                     if replay_res.get("baseline"):
                         compared = ", ".join(f"{n} {name}" for name, n in replay_res["comparison_counts"].items() if n)
-                        report["message"] += f"; against the baseline: {compared}"
+                        report["message"] += f"; against the baseline: {compared}. {qa_tools.fix_answer(replay_res['fix_check'])}"
                 elif args.command == "fixtures":
                     inputs = [_resolve_input_path(p, workspace) for p in args.inputs]
                     input_dirs = [p for p in inputs if p is not None]

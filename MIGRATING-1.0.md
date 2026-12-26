@@ -751,7 +751,7 @@ finish running exports with the old image first.
 | Python on the receiving machine | CPython 3.11 | CPython 3.12. Setup with another version stops with the error code `PYTHON` and writes nothing |
 | glibc on the receiving machine | 2.17 or newer | 2.28 or newer, such as Rocky Linux 8 |
 | `reporting` | Revision 1 or 2 | Revision 3, with wheels for 3.12 |
-| File job components | Need `reporting` 1 or 2 | Each has a higher revision (`report-directory` 12, `report-convert` 5, the others 4) and needs `reporting` 3 |
+| File job components | Need `reporting` 1 or 2 | Each has a higher revision (`report-directory` 13, `report-convert` 7, the others 4) and needs `reporting` 3 |
 | `documents`, `qa-checks`, `candidate-lookup`, `saved-jobs`, `source-search`, `ghidra-reader`, `frontend-build`, `frontend-browser`, `runtime-wheels`, `research-wheels`, `rag-wheels` | Components of their own | Gone. The images travel in the [SPT pack](docs/tasks/testing-pack.md) |
 | Type of `.md`, `.rst` and `.js` files in a `manifest.json` | Depended on the Python version and the machine | Always `text/markdown`, `text/x-rst` and `text/javascript` |
 
@@ -869,6 +869,6 @@ fuzzing, builds and scans are as before.
 | `/v1/health` and `server_status` | `spt.server-health/1`, the fields at the top | `spt.server-health/2`, the same fields in `data`, and `details_problem` |
 | `spt servers --json` | The servers by name | The servers by name in `data.servers` |
 | A request that a server refuses, such as one without the token | `{"error": "text"}` | The seven keys, with a code such as `WRONG_TOKEN` |
-| File job components | `report-convert` 4, `report-directory` 11 | `report-convert` 5, `report-directory` 12. `spt update` offers both |
+| File job components | `report-convert` 4, `report-directory` 11 | `report-convert` 7, `report-directory` 13. `spt update` offers both |
 
 HTTP status codes and exit codes are as before.

@@ -7,6 +7,7 @@ import argparse
 import concurrent.futures
 import fcntl
 import hashlib
+import itertools
 import json
 import os
 import pty
@@ -1172,6 +1173,7 @@ def qualify_native(engine: str, image: str, work: Path, summary: dict) -> None:
     qualify_planted(engine, image, ws, bin_dir, out_root, summary)
     qualify_gdb(engine, image, ws, bin_dir, summary)
     qualify_planted_gcc(engine, image, ws, bin_dir, out_root, summary)
+    qualify_change(engine, image, ws, bin_dir, out_root, summary)
 
 
 def _compile_in_image(
@@ -1867,6 +1869,106 @@ def qualify_planted_gcc(engine: str, image: str, ws: Path, bin_dir: Path, out_ro
     }
     summary["planted_bugs_gcc"] = report
     print(f"planted-bug GCC results: {json.dumps(report, sort_keys=True)}", flush=True)
+
+
+# Three bugs, by the first letter of the input: "f" writes past a row and reads the same place later, "r" reads past
+# one and then writes there, and "n" reads a freed row. FIXED repairs the first, and moves the second to another place.
+CHANGE_SOURCE = r"""
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#define ALONE __attribute__((noinline))
+static volatile int sink;
+#ifdef FIXED
+enum { SPARE = 8 };
+#else
+enum { SPARE = 0 };
+#endif
+ALONE void fill_row(volatile char *row) { row[8] = 1; }
+ALONE void show_row(volatile char *row) { sink = row[9]; }
+ALONE void peek_row(volatile char *row) { sink = row[8]; }
+ALONE void poke_row(volatile char *row) { row[9] = 2; }
+ALONE void read_past_end(volatile char *row) { sink = row[8]; }
+ALONE void use_old_row(volatile char *row) { free((void *)row); sink = row[1]; }
+int main(int argc, char **argv) {
+    char line[16] = "";
+    FILE *file = argc > 1 ? fopen(argv[1], "r") : NULL;
+    if (!file || !fgets(line, sizeof line, file)) return 2;
+#ifdef REFUSES
+    return 3;
+#endif
+    volatile char *row = malloc(8 + (line[0] == 'f' ? SPARE : 0));
+    memset((void *)row, 0, 8);
+    printf("[ RUN      ] Row.%s", line);
+    fflush(stdout);
+    if (line[0] == 'f') { fill_row(row); show_row(row); }
+    if (line[0] == 'r' && SPARE) read_past_end(row);
+    if (line[0] == 'r' && !SPARE) { peek_row(row); poke_row(row); }
+    if (line[0] == 'n') use_old_row(row);
+    return 0;
+}
+"""
+
+
+def qualify_change(engine: str, image: str, ws: Path, bin_dir: Path, out_root: Path, summary: dict) -> None:
+    """What a replay says after a change to the program, and what it sees after the first error of an input."""
+    mounts = ["-v", f"{ws}:/workspace:ro,Z"]
+    (ws / "change.c").write_text(CHANGE_SOURCE, encoding="utf-8")
+    cases = ws / "change-cases"
+    cases.mkdir(mode=0o755)
+    for name, text in (("f1", "fills"), ("f2", "fills again"), ("n1", "names"), ("r1", "reads")):
+        (cases / name).write_text(text + "\n", encoding="utf-8")
+    (ws / "change-good").write_text("good\n", encoding="utf-8")
+    flags = ["-g", "-O1", "-fno-omit-frame-pointer", "-fsanitize=address", "/workspace/change.c"]
+    goes_on = [*flags, "-fsanitize-recover=address"]
+    for compiler in ("gcc", "clang"):
+        for output, args in (("old", goes_on), ("stops", flags), ("new", [*goes_on, "-DFIXED"]), ("refuses", [*goes_on, "-DREFUSES"])):
+            _compile_in_image(engine, image, ws, bin_dir, compiler, args, f"change_{output}_{compiler}")
+
+    def replay(name: str, target: str, *options: str, expect_exit: int = 1) -> tuple[Path, dict, dict]:
+        out, report, _ = _run_case(name, engine, image, out_root, mounts, ["replay", "--target", f"bin/{target}", "--cases", "change-cases", *options],
+                                   expect_exit=expect_exit)
+        path = out / "results/replay-runner/normalized/replay-result.json"
+        return out, report, json.loads(path.read_bytes()) if path.is_file() else {}
+
+    def top(report: dict) -> str:
+        return report["crash_key"]["stacks"][0][0]
+
+    for compiler in ("gcc", "clang"):
+        # The errors after the first one, in order, with what each one follows from.
+        old_out, _report, old = replay(f"change-{compiler}-old", f"change_old_{compiler}", "--keep-going")
+        rows = {row["input"]: row for row in old["results"]}
+        seen = {name: [(top(item), item["access"], (item["probably_follows"] or {}).get("why")) for item in row["reports"]] for name, row in rows.items()}
+        fills = [("fill_row", "write", None), ("show_row", "read", "same_block")]
+        require(seen == {"f1": fills, "f2": fills, "n1": [("use_old_row", "read", None)],
+                         "r1": [("peek_row", "read", None), ("poke_row", "write", "same_block")]}, f"{compiler}: errors in order: {seen}")
+        require(rows["r1"]["reports"][0]["also_writes"] and not rows["n1"]["reports"][0]["also_writes"], f"{compiler}: the write after the read is lost")
+        require(old["past_first_error"]["went_on_count"] == 3, f"{compiler}: {old['past_first_error']}")
+        _out, _report, stops = replay(f"change-{compiler}-stops", f"change_stops_{compiler}", "--keep-going")
+        require(stops["past_first_error"]["went_on_count"] == 0 and stops["past_first_error"]["ended_at_first_count"] == 4
+                and "-fsanitize-recover=address" in stops["past_first_error"]["message"], f"{compiler}: a build that ends: {stops['past_first_error']}")
+
+        # A log of tests that ran side by side: each line has the number of its test, as `ctest -V` prints it.
+        logs = [[f"{number}: {line}" for line in (rows[name]["stdout"] + rows[name]["stderr"]).splitlines()] for number, name in ((1, "f1"), (2, "r1"))]
+        mixed = [line for pair in itertools.zip_longest(*logs) for line in pair if line is not None]
+        (ws / f"change-{compiler}.log").write_text("\n".join(mixed) + "\n", encoding="utf-8")
+        tri_out, _report, _ = _run_case(f"change-{compiler}-log", engine, image, out_root, mounts, ["triage-log", "--log", f"change-{compiler}.log"], expect_exit=0)
+        events = json.loads((tri_out / "results/crash-triage/normalized/crash-triage.json").read_bytes())["events"]
+        found = {top(item): (item["seen"][0]["test"], (item["probably_follows"] or {}).get("why")) for item in events}
+        require(found == {"fill_row": ("1 / Row.fills", None), "show_row": ("1 / Row.fills", "same_block"),
+                          "peek_row": ("2 / Row.reads", None), "poke_row": ("2 / Row.reads", "same_block")}, f"{compiler}: a log of two tests: {found}")
+
+        # The change repairs one bug, leaves one, and moves one.
+        shutil.copyfile(old_out / "results/replay-runner/normalized/replay-result.json", ws / f"change-{compiler}.json")
+        given = ["--baseline", f"change-{compiler}.json", "--control", "change-good"]
+        _out, report, new = replay(f"change-{compiler}-new", f"change_new_{compiler}", *given)
+        bugs = {bug["name"].split(" in ")[1].split(",")[0]: (bug["number"], bug["verdict"], bug["input_count"]) for bug in new["fix_check"]["bugs"]}
+        require(bugs == {"fill_row": (1, "stopped", 2), "peek_row": (2, "elsewhere", 1), "use_old_row": (3, "still", 1)}, f"{compiler}: after the change: {bugs}")
+        require("Bug 1 no longer crashes with these inputs. Bug 3 still crashes. Bug 2 crashes in another place now." in report["message"], report["message"])
+        require({row["input"]: row["runs"] for row in new["results"]} == {"f1": 3, "f2": 3, "n1": 1, "r1": 1}, f"{compiler}: runs of each input")
+        _out, report, _new = replay(f"change-{compiler}-refuses", f"change_refuses_{compiler}", *given)
+        require(report["error_code"] == "CONTROL_FAILED", f"{compiler}: a program that refuses every file: {report}")
+    summary["change"] = {"compilers": ["gcc", "clang"], "bugs": 3}
 
 
 def qualify_protocol(engine: str, image: str, work: Path, summary: dict) -> None:

@@ -10,6 +10,7 @@ from __future__ import annotations
 import collections
 import contextlib
 import hashlib
+import itertools
 import json
 import math
 import mmap
@@ -194,6 +195,8 @@ HANG_CAUSE_SECONDS = 10
 
 # disable_coredump=0 leaves the core limit alone. ASan would set it to 0, and see skip_core_dumps.
 # verify_asan_link_order=0 lets the library of the allocation limit come before ASan's.
+# What a program does with --keep-going, if it was built with -fsanitize-recover=address.
+KEEP_GOING = "halt_on_error=0:"
 REPLAY_ASAN_OPTIONS = "abort_on_error=1:symbolize=1:detect_leaks=0:handle_abort=1:disable_coredump=0:verify_asan_link_order=0"
 # A target with AddressSanitizer ends when it asks for more memory than this at once, on every machine. Without the limit,
 # a machine that grants the request shows the same input as a hang, or as a good one. images/qa-native/malloc-limit.c.
@@ -1442,8 +1445,10 @@ def _bug_table(findings: list[dict[str, Any]]) -> list[str]:
         place, names = _stack_text(item)
         asked = (item.get("raw") or {}).get("requested_bytes")
         problem = item["title"].removeprefix("Program error: ")
+        raw = item.get("raw") or {}
+        later = ", probably follows from another" if raw.get("probably_follows") else ", after another error" if raw.get("after_another_error") else ""
         rows.append((
-            str(item["occurrences"]), problem + (f", {crash_report.size_text(asked)}" if asked is not None else ""),
+            str(item["occurrences"]), problem + (f", {crash_report.size_text(asked)}" if asked is not None else "") + later,
             place or "not known", names or "not known", (item.get("evidence") or {}).get("file", ""),
         ))
         places.append(place)
@@ -1490,6 +1495,31 @@ def _stack_text(finding: dict[str, Any]) -> tuple[str, str]:
     location = finding.get("location") or {}
     place = f"{location['file'].rsplit('/', 1)[-1]}:{location.get('line_start', '?')}" if location else ""
     return place, " < ".join(name["fully_qualified_name"] for name in finding.get("logical_locations", ()))
+
+
+def _errors_in_order(events: list[dict[str, Any]]) -> list[str]:
+    """The errors of a log that has several, with the test that ran and what each one probably follows from."""
+    import crash_report
+
+    events = [event for event in events if event["same_place_as"] is None]
+    if len(events) < 2:
+        return []
+    rows = []
+    for event in events[:MAX_SUMMARY_BUGS]:
+        follows, seen = event["probably_follows"], event["seen"]
+        tests = list(dict.fromkeys(one["test"] for one in seen if one["test"]))
+        rows.append((
+            f"line {event['line']}", f"{event['kind']}{', ' + event['access'] if event['access'] else ''}", event["source_location"].rsplit("/", 1)[-1] or "not known",
+            f"{event['occurrences']} times" if event["occurrences"] > 1 else "once", ", ".join(tests[:2]) + (f" and {len(tests) - 2} more" if len(tests) > 2 else ""),
+            f"line {follows['line']}: {crash_report.FOLLOWS[follows['why']]}" if follows else "",
+        ))
+    later = sum(event["probably_follows"] is not None for event in events)
+    return [
+        "", "## The errors, in order", "",
+        *markdown_table(("Where in the log", "Error", "Place", "How often", "Test", "Probably follows from the one at"), rows),
+        *(["", f"{len(events) - len(rows)} more are in crash-triage.json."] if len(events) > len(rows) else []),
+        *(["", f"Start with those that follow from no other: {len(events) - later} of {len(events)}. The rest may be gone when those are fixed."] if later else []),
+    ]
 
 
 def _hang_table(findings: list[dict[str, Any]]) -> list[str]:
@@ -3756,6 +3786,7 @@ def triage_crash_log(
             f"- Debugger: {debugger['status']} ({debugger['detail']})",
             f"- Debugger top frame: {debugger['top_frame'] or 'none'}",
             f"- Confidence: {triage['confidence']}",
+            *_errors_in_order(triage["events"]),
             "",
         ]
     )
@@ -3785,6 +3816,13 @@ def triage_crash_log(
 
 
 COMPARISONS = ("same", "changed", "not_comparable", "not_reproduced", "no_baseline")
+# How often an input of the baseline has to run without a crash before it counts as one that no longer crashes.
+FIX_RUNS = 3
+# What a replay says about a bug of the baseline.
+FIX_WORDS = {
+    "stopped": "no longer crashes", "partly": "crashes with some inputs", "elsewhere": "crashes elsewhere now",
+    "still": "still crashes", "unclear": "not clear", "not_run": "not replayed",
+}
 
 
 def _read_baseline(path: Path) -> dict[str, list[dict[str, Any]]]:
@@ -3837,6 +3875,155 @@ def _compare_case(earlier: list[dict[str, Any]], status: str, reason: str, crash
     }
 
 
+def _numbers(numbers: Sequence[int]) -> str:
+    """"1, 2 and 5 to 8", from a sorted list."""
+    parts: list[str] = []
+    for _, some in itertools.groupby(enumerate(numbers), key=lambda pair: pair[1] - pair[0]):
+        run = [number for _, number in some]
+        parts += [f"{run[0]} to {run[-1]}"] if len(run) > 2 else map(str, run)
+    return " and ".join(filter(None, (", ".join(parts[:-1]), parts[-1]))) if parts else ""
+
+
+def fix_check(earlier: dict[str, list[dict[str, Any]]], results: list[dict[str, Any]], control: str | None) -> dict[str, Any]:
+    """What became of each bug of the baseline: `fix_check` of a replay.
+
+    A bug is what one crash key names. Its number is its place in the list, the one with the most inputs first."""
+    import crash_report
+
+    now = {item["input_sha256"]: item for item in results}
+    bugs: dict[str, dict[str, Any]] = {}
+    for input_sha, runs in earlier.items():
+        for run in runs:
+            key = run["crash_key"] or {"kind": "unknown", "value": None, "stacks": []}
+            name = key.get("suggestion") or crash_report._crash_name(key)
+            bug = bugs.setdefault(key.get("value") or name, {"name": name, "crash_key": key.get("value"), "inputs": {}})
+            bug["inputs"][input_sha] = key
+    listed: list[dict[str, Any]] = []
+    for bug in sorted(bugs.values(), key=lambda bug: (-len(bug["inputs"]), bug["name"])):
+        counts = dict.fromkeys(("no_longer_crash", "still_crash", "crash_elsewhere", "unclear", "not_run"), 0)
+        elsewhere: collections.Counter[str] = collections.Counter()
+        for input_sha, key in bug["inputs"].items():
+            item = now.get(input_sha)
+            if item is None:
+                counts["not_run"] += 1
+                continue
+            keys = [report["crash_key"] for report in item.get("reports") or []] + [item.get("crash_key") or {}]
+            if item["comparison"] == "not_reproduced":
+                counts["no_longer_crash"] += 1
+            elif item["comparison"] == "same" or (key.get("value") and key["value"] in [one.get("value") for one in keys]):
+                counts["still_crash"] += 1
+            elif item["comparison"] == "changed":
+                counts["crash_elsewhere"] += 1
+                elsewhere[crash_report._crash_name(keys[-1])] += 1
+            else:
+                counts["unclear"] += 1
+        if counts["not_run"] == len(bug["inputs"]):
+            verdict = "not_run"
+        elif counts["still_crash"]:
+            verdict = "partly" if counts["no_longer_crash"] or counts["crash_elsewhere"] else "still"
+        elif counts["unclear"]:
+            verdict = "unclear"
+        else:
+            verdict = "stopped" if counts["no_longer_crash"] else "elsewhere"
+        listed.append({
+            "number": len(listed) + 1, "name": bug["name"], "crash_key": bug["crash_key"], "verdict": verdict,
+            "input_count": len(bug["inputs"]), **counts,
+            "elsewhere": [{"name": name, "input_count": count} for name, count in elsewhere.most_common()],
+        })
+    gone = [item for item in results if item["comparison"] == "not_reproduced"]
+    stopped = [bug["number"] for bug in listed if bug["verdict"] == "stopped"]
+    warnings = []
+    if gone and control is None:
+        codes = {item["exit_code"] for item in gone}
+        warnings.append(
+            f"No good file was run beside them, and every input that no longer crashes ended with exit code {codes.pop()}. "
+            "A program that refuses every file looks the same. Give --control FILE." if len(codes) == 1 and 0 not in codes else
+            "No good file was run beside them. A program that refuses every file looks like a fix. Give --control FILE."
+        )
+    unsteady = [item["input"] for item in results if item["runs"] > 1 and item["status"] == "still_repro"]
+    if unsteady:
+        warnings.append(f"Crash in some runs and not in others: {len(unsteady)} inputs, such as {unsteady[0]}.")
+    new = [item["input"] for item in results if item["comparison"] == "no_baseline" and item["status"] == "still_repro"]
+    if new:
+        warnings.append(f"Crash now, and have no crash in the baseline: {len(new)} inputs, such as {new[0]}.")
+    return {
+        "control": control, "runs": FIX_RUNS, "bugs": listed,
+        # One change stopped them together. If it was one fix, they are probably one bug that shows in several places.
+        "probably_one_cause": stopped if len(stopped) > 1 else [],
+        "unsteady_inputs": unsteady, "new_crashes": new, "warnings": warnings,
+    }
+
+
+def fix_answer(check: dict[str, Any]) -> str:
+    """The result of fix_check() in a sentence or two."""
+    said = []
+    for verdicts, one, more in (
+        (("stopped",), "no longer crashes with these inputs", "no longer crash with these inputs"),
+        (("still",), "still crashes", "still crash"),
+        (("partly",), "still crashes with some inputs", "still crash with some inputs"),
+        (("elsewhere",), "crashes in another place now", "crash in another place now"),
+        (("unclear", "not_run"), "is not clear", "are not clear"),
+    ):
+        numbers = [bug["number"] for bug in check["bugs"] if bug["verdict"] in verdicts]
+        if numbers:
+            said.append(f"Bug{'s' if len(numbers) > 1 else ''} {_numbers(numbers)} {more if len(numbers) > 1 else one}.")
+    return " ".join(said)
+
+
+def _fix_section(check: dict[str, Any]) -> list[str]:
+    """What a summary says about the bugs of the baseline."""
+    words = (("no_longer_crash", "stopped"), ("still_crash", "the same"), ("crash_elsewhere", "elsewhere"),
+             ("unclear", "not clear"), ("not_run", "not replayed"))
+    rows = [(
+        FIX_WORDS[bug["verdict"]], f"bug {bug['number']}", bug["name"],
+        ", ".join(f"{bug[name]:,} {word}" for name, word in words if bug[name]),
+        "; ".join(f"{item['name']} ({item['input_count']:,})" for item in bug["elsewhere"][:3]),
+    ) for bug in check["bugs"][:MAX_SUMMARY_BUGS]]
+    left = len(check["bugs"]) - len(rows)
+    together = check["probably_one_cause"]
+    return [
+        "", "## The bugs of the baseline", "", *markdown_table(("Now", "Number", "What it was", "Inputs", "Where they crash now"), rows), "",
+        *([f"{left} more are in replay-result.json.", ""] if left else []),
+        fix_answer(check),
+        *(["", f"Bugs {_numbers(together)} stopped together. If you changed one thing, they are probably one cause."] if together else []),
+        *(line for text in check["warnings"] for line in ("", text)),
+    ]
+
+
+def _past_first_error(results: list[dict[str, Any]]) -> dict[str, Any]:
+    """What a replay with keep_going saw after the first error of each input: `past_first_error` of its result."""
+    crashed = [item for item in results if item.get("reports")]
+    went_on = [item for item in crashed if any(report["after_another_error"] for report in item["reports"])]
+    # A build that can go on never ends right after a report about one access. Only a signal or the C library ends it.
+    ended = [item for item in crashed if len(item["reports"]) == 1 and item["stderr"].rstrip().endswith("==ABORTING")
+             and item["reports"][0]["kind"] in ("out-of-bounds", "use-after-free")]
+    if ended and not went_on:
+        message = "This build ends at its first error, so nothing after it was seen. Build the program with -fsanitize-recover=address."
+    else:
+        message = (f"Inputs with another error after the first one: {len(went_on):,} of {len(crashed):,}. What a program does after its first error can "
+                   "differ without the sanitizer, so take these errors as hints.")
+    return {"input_count": len(crashed), "went_on_count": len(went_on), "ended_at_first_count": len(ended), "message": message}
+
+
+def _check_control(cmd: list[str], control: Path, *, cwd: Path, env: dict[str, str], timeout: int, raw_dir: Path,
+                   waiting: Callable[[], None]) -> None:
+    """Run a good input, which must end well, or nothing that stops crashing says anything."""
+    out_log, err_log = raw_dir / "control.stdout.log", raw_dir / "control.stderr.log"
+    try:
+        rc, timed_out, sig = run_bounded(cmd, cwd=cwd, env=env, timeout=timeout, stdout_path=out_log, stderr_path=err_log, waiting=waiting)
+    except OSError as exc:
+        raise QAToolError("CONTROL_FAILED", f"The program could not be run on the good input {control.name}: {exc}") from exc
+    crashed = sig or has_crash_marker(read_bounded_text(out_log) + "\n" + read_bounded_text(err_log))
+    if not rc and not crashed:
+        return
+    what = f"did not finish in {timeout} seconds" if timed_out else "crashed" if crashed else f"ended with exit code {rc}"
+    raise QAToolError(
+        "CONTROL_FAILED",
+        f"The program {what} on {control.name}, which should work, so a replay would not show what a change did. "
+        "See raw/control.stderr.log. Give a file that the program accepts with exit code 0, or leave --control out.",
+    )
+
+
 def _replayed_crash(
     target: Path, case: Path, sig: str, program: dict[str, str], out_log: Path, err_log: Path, *, timeout: int,
     target_args: Sequence[str] = (),
@@ -3884,7 +4071,9 @@ def replay_cases(
     *,
     timeout_seconds: int = DEFAULT_TIMEOUT_SECONDS,
     use_valgrind: bool = False,
+    keep_going: bool = False,
     baseline_path: Path | None = None,
+    control_path: Path | None = None,
     target_args: Sequence[str] = (),
     library_dir: Path | None = None,
     max_allocation_mb: int = DEFAULT_MAX_ALLOCATION_MB,
@@ -3901,7 +4090,8 @@ def replay_cases(
     """Replay each regular file in cases_dir against target_path with 1:1 records.
 
     baseline_path is a crashes.json, crash-triage.json or replay-result.json of an earlier job: a crash is then
-    compared with the earlier one of the same input. findings, if given, gets the findings of the crashes.
+    compared with the earlier one of the same input, and an input that no longer crashes runs FIX_RUNS times.
+    keep_going lets the program go on after an error of AddressSanitizer, if its build can. control_path is an input that must end with exit code 0, or the job ends before the first case. findings, if given, gets the findings of the crashes.
     A set cancel_event ends the job, and the run on the input then, which gives no result. progress, if given, tells a person what happens, and
     heartbeat a program.
     """
@@ -3919,7 +4109,11 @@ def replay_cases(
     normalized_dir.mkdir(parents=True, exist_ok=True)
     report_dir.mkdir(parents=True, exist_ok=True)
 
+    if keep_going and (use_valgrind or not has_asan(target_path)):
+        raise QAToolError("KEEP_GOING_NOT_POSSIBLE", "--keep-going is for a target with AddressSanitizer, and Valgrind goes on without it")
     earlier = _read_baseline(baseline_path) if baseline_path is not None else {}
+    if control_path is not None and (control_path.is_symlink() or not control_path.is_file()):
+        raise QAToolError("CONTROL_MISSING", f"Control input not found or symlink: {control_path}")
     cases = collect_regular_files(cases_dir, reject_symlinks=True)
     if not cases:
         empty_result: dict[str, Any] = {
@@ -3974,12 +4168,19 @@ def replay_cases(
         env = clean_env(
             work_dir,
             {
-                "ASAN_OPTIONS": REPLAY_ASAN_OPTIONS,
+                "ASAN_OPTIONS": (KEEP_GOING if keep_going else "") + REPLAY_ASAN_OPTIONS,
                 "UBSAN_OPTIONS": "abort_on_error=1:print_stacktrace=1",
                 **library_env(library_dir),
                 **limit_env,
             },
         )
+        if control_path is not None:
+            with contextlib.suppress(RunStopped):  # then the loop below ends too
+                _check_control(
+                    [*(["valgrind", "--error-exitcode=99"] if use_valgrind else []),
+                     *target_command(str(target_path), target_args, str(control_path))],
+                    control_path, cwd=work_dir, env=env, timeout=timeout_seconds, raw_dir=raw_dir, waiting=_while_it_runs,
+                )
         for idx, case in enumerate(cases, 1):
             if cancel_event is not None and cancel_event.is_set():
                 break
@@ -3999,69 +4200,81 @@ def replay_cases(
             def _time_up(log: Path = err_log, sizes: list[int] = sizes) -> None:
                 sizes[0] = log.stat().st_size
 
-            try:
-                rc, timed_out, sig = run_bounded(
-                    cmd,
-                    cwd=work_dir,
-                    env=env,
-                    timeout=timeout_seconds,
-                    stdout_path=out_log,
-                    stderr_path=err_log,
-                    waiting=_while_it_runs,
-                    says_where=says_where,
-                    time_up=_time_up,
-                )
-            except RunStopped:
+            ended = could_not_run = False
+            for run in range(1, (FIX_RUNS if input_sha in earlier else 1) + 1):
+                try:
+                    rc, timed_out, sig = run_bounded(
+                        cmd,
+                        cwd=work_dir,
+                        env=env,
+                        timeout=timeout_seconds,
+                        stdout_path=out_log,
+                        stderr_path=err_log,
+                        waiting=_while_it_runs,
+                        says_where=says_where,
+                        time_up=_time_up,
+                    )
+                except RunStopped:
+                    ended = True
+                    break
+                except OSError as exc:
+                    entry = {
+                        "input": rel_name,
+                        "input_sha256": input_sha,
+                        "binary_sha256": binary_sha,
+                        "command": cmd_display,
+                        "exit_code": -1,
+                        "signal": "",
+                        "timeout": False,
+                        "stdout": "",
+                        "stderr": str(exc),
+                        "crash_key": None,
+                        **_compare_case(earlier.get(input_sha, []), "environment_error", "execution_error", {}),
+                        "runs": run,
+                        "status": "environment_error",
+                        "outcome_reason": "execution_error",
+                    }
+                    results.append(entry)
+                    could_not_run = True
+                    raw_results.append({"case": rel_name, "status": entry["status"], "reason": "execution_error"})
+                    if findings is not None:
+                        findings.append(_case_not_finished(
+                            rel_name, input_sha, "not-run", f"The program could not be run on the input {rel_name}: {exc}"
+                        ))
+                    break
+
+                if cancel_event is not None and cancel_event.is_set() and sig in ("SIGINT", "SIGTERM"):
+                    ended = True
+                    break  # Ctrl+C in a terminal ends the target too. That says nothing about the input.
+
+                stdout_text = read_bounded_text(out_log)
+                stderr_text = read_bounded_text(err_log)
+                combined = stdout_text + "\n" + stderr_text
+
+                # Whether it had crashed before its time was up, and only did not end after that.
+                before = _report_before_limit(err_log, sizes[0], program) if timed_out and not use_valgrind else {"events": [], "events_omitted": 0}
+                unended = any(event["fatal"] for event in before["events"])
+                if unended:
+                    case_status = "still_repro"
+                    reason = "crash_marker"
+                elif timed_out:
+                    case_status = "environment_error"
+                    reason = "timeout"
+                elif use_valgrind and rc == 99:
+                    case_status = "still_repro"
+                    reason = "valgrind_error"
+                elif sig or rc < 0 or rc > 128 or has_crash_marker(combined):
+                    case_status = "still_repro"
+                    reason = f"signal:{sig}" if sig else "crash_marker"
+                else:
+                    case_status = "not_reproduced"
+                    reason = "clean_exit" if rc == 0 else f"nonzero_exit:{rc}"
+                if case_status != "not_reproduced":
+                    break
+            if ended:
                 break
-            except OSError as exc:
-                entry = {
-                    "input": rel_name,
-                    "input_sha256": input_sha,
-                    "binary_sha256": binary_sha,
-                    "command": cmd_display,
-                    "exit_code": -1,
-                    "signal": "",
-                    "timeout": False,
-                    "stdout": "",
-                    "stderr": str(exc),
-                    "crash_key": None,
-                    **_compare_case(earlier.get(input_sha, []), "environment_error", "execution_error", {}),
-                    "status": "environment_error",
-                    "outcome_reason": "execution_error",
-                }
-                results.append(entry)
-                raw_results.append({"case": rel_name, "status": entry["status"], "reason": "execution_error"})
-                if findings is not None:
-                    findings.append(_case_not_finished(
-                        rel_name, input_sha, "not-run", f"The program could not be run on the input {rel_name}: {exc}"
-                    ))
+            if could_not_run:
                 continue
-
-            if cancel_event is not None and cancel_event.is_set() and sig in ("SIGINT", "SIGTERM"):
-                break  # Ctrl+C in a terminal ends the target too. That says nothing about the input.
-
-            stdout_text = read_bounded_text(out_log)
-            stderr_text = read_bounded_text(err_log)
-            combined = stdout_text + "\n" + stderr_text
-
-            # Whether it had crashed before its time was up, and only did not end after that.
-            before = _report_before_limit(err_log, sizes[0], program) if timed_out and not use_valgrind else {"events": [], "events_omitted": 0}
-            unended = any(event["fatal"] for event in before["events"])
-            if unended:
-                case_status = "still_repro"
-                reason = "crash_marker"
-            elif timed_out:
-                case_status = "environment_error"
-                reason = "timeout"
-            elif use_valgrind and rc == 99:
-                case_status = "still_repro"
-                reason = "valgrind_error"
-            elif sig or rc < 0 or rc > 128 or has_crash_marker(combined):
-                case_status = "still_repro"
-                reason = f"signal:{sig}" if sig else "crash_marker"
-            else:
-                case_status = "not_reproduced"
-                reason = "clean_exit" if rc == 0 else f"nonzero_exit:{rc}"
 
             compared: dict[str, Any] = {}
             if timed_out and not unended and before["events"]:
@@ -4139,6 +4352,7 @@ def replay_cases(
                 "crash_key": None,
                 **compared,
                 **comparison,
+                "runs": run,
                 "status": case_status,
                 "outcome_reason": reason,
             }
@@ -4181,6 +4395,9 @@ def replay_cases(
     env_error_count = sum(1 for item in results if item["status"] == "environment_error")
     comparison_counts = {name: sum(1 for item in results if item["comparison"] == name) for name in COMPARISONS}
 
+    went_on = _past_first_error(results) if keep_going else None
+    check = None if baseline_path is None else fix_check(earlier, results, control_path.name if control_path else None)
+
     replay_result: dict[str, Any] = {
         "schema_version": SCHEMA_VERSION,
         "status": aggregate,
@@ -4195,6 +4412,8 @@ def replay_cases(
             "file": baseline_path.name, "sha256": hash_regular_file(baseline_path), "input_count": len(earlier),
         },
         "comparison_counts": comparison_counts,
+        "fix_check": check,
+        "past_first_error": went_on,
         "results": results,
     }
     write_json(normalized_dir / "replay-result.json", replay_result)
@@ -4215,7 +4434,9 @@ def replay_cases(
             *(["- Compared with the baseline: "
                + ", ".join(f"{count} {name}" for name, count in comparison_counts.items() if count)]
               if baseline_path is not None else []),
+            *(_fix_section(check) if check is not None else []),
             *_bug_table(findings or []),
+            *(["", went_on["message"]] if went_on is not None else []),
             *_hang_table(findings or []),
             *files_section("results/replay-runner", [
                 ("raw/case-0001.stderr.log", "what the target printed for the first input, and so on"),

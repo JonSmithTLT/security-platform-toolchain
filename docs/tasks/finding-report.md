@@ -46,7 +46,8 @@ Two 0–3 scales, kept apart:
   non-zero faulting address (a control transfer the input may steer), or a stack
   overflow that is not a proven deep recursion (a single frame may have cleared
   the guard page) — is a **guess** with the worst plausible value taken, and the
-  gap says why. An abort stopped by **FORTIFY_SOURCE, the stack protector, or the
+  gap says why. So is a read with a write seen after it (3), see
+  [past the first error](crash-key.md#see-past-the-first-error). An abort stopped by **FORTIFY_SOURCE, the stack protector, or the
   allocator's own heap-corruption check** is a *stopped overflow*, not a clean
   abort: it counts as a memory-corruption bug (3, guess). A bare abort with no
   known cause is not assumed harmless either (2, guess).
