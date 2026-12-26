@@ -50,6 +50,7 @@ CLANG_TIDY_DIAGNOSTIC_RE = re.compile(r":\d+:\d+:\s+(?:warning|(?:fatal )?error)
 # What clang-tidy prints before and after the diagnostics of a file.
 # The start of a line, so that neither a warning nor a quoted line of the source counts.
 CLANG_TIDY_ERROR_RE = re.compile(r"^(?:\S.*?:\d+:\d+: )?(?:fatal )?error: (?!.*-warnings-as-errors\]$)(.+?)(?: \[[\w.,-]+\])?$", re.M)
+NO_DATABASE_RE = re.compile(r"^Error while trying to load a compilation database", re.M)
 CLANG_COULD_NOT_READ_RE = re.compile(r"^Found compiler error\(s\)\.$", re.M)
 CLANG_TIDY_COUNT_RE = re.compile(r"\d+ (?:warning|error)s? |Suppressed \d+ |Use -|Error while |Found compiler error")
 
@@ -863,8 +864,9 @@ def run_source_analysis(
             # A project can have several builds. clang-tidy uses the flags of one, but the files of all count as built.
             built = set(folders)
             for path in source_root.rglob("compile_commands.json") if compile_db_dir is None else ():
-                if path.is_file() and not path.is_symlink():
-                    built.update(_compile_folders(path.parent))
+                with contextlib.suppress(OSError):   # clang-tidy does not need this one.
+                    if path.is_file() and not path.is_symlink():
+                        built.update(_compile_folders(path.parent))
             done: dict[int, tuple[int, str]] = {}
 
             def write(tidy_out, number: int) -> None:
@@ -894,7 +896,7 @@ def run_source_analysis(
                             name = _printable(os.path.relpath(sources[number], source_root))
                             error = CLANG_TIDY_ERROR_RE.search(text)
                             told = _printable(error[1]) if error else f"exit code {code}"
-                            no_database = "Error while trying to load a compilation database" in text
+                            no_database = NO_DATABASE_RE.search(text)
                             # Code for another system, or a part of another file, is no fault of the project. Without
                             # a list of what the build compiles, or for any other failure, nothing tells that.
                             if (code == 1 and not no_database and CLANG_COULD_NOT_READ_RE.search(text)

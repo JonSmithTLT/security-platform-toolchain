@@ -440,7 +440,7 @@ def test_only_code_that_the_build_leaves_out_may_be_unreadable_for_clang(tmp_pat
                       f"{name}:3:4: fatal error: 'asm/sgidefs.h' file not found [clang-diagnostic-error]\nFound compiler error(s).\n",
              "strict": f"{name}:1:2: error: w [bugprone-a,-warnings-as-errors]\n1 warning treated as error\n", "crash": "Stack dump:\n",
              "option": "error: unknown argument: '-fgone' [clang-diagnostic-error]\nFound compiler error(s).\n"}
-    texts["quoted"] = texts["strict"] + '    1 | Found compiler error(s).\n'
+    texts["quoted"] = texts["strict"] + '    1 | Found compiler error(s).\n    2 | Error while trying to load a compilation database\n'
     texts["no database"] = "Error while trying to load a compilation database:\n" + texts["error"]
 
     def fake_run(cmd, **kwargs):
