@@ -56,7 +56,7 @@ class Problem(Exception):
 
 
 class NotOurs(Problem):
-    """The file is no database, a damaged one, or one that another program or version made. It will never open."""
+    """The file is no database, a damaged one, or one that another program or version made. Without it a save can work."""
 
 
 def require(condition, message, kind=Problem):
@@ -950,18 +950,17 @@ def save(file, folder, label=None, moved=False, tell=_silent):
         before = None
         if file.exists():
             before = stack.enter_context(opened(file))   # It must be one of ours before anything replaces it.
-            row = before.execute("SELECT manifest, verdict, rules FROM program").fetchone()
-            require(row, f"{file} holds no export. Save to a new file.", NotOurs)
-            text, verdict, rules = row
-            if text == data.decode() and verdict != "not_checked" and rules == RULES:
-                return {**dict.fromkeys(COUNTS, 0), "kept": before.execute("SELECT count(*) FROM record").fetchone()[0]}
-            # An export of the plain binary in between has no path.
-            path = before.execute("SELECT path FROM export_run WHERE path IS NOT NULL ORDER BY id DESC LIMIT 1").fetchone()
             try:
-                kept = json.loads(text)
-            except ValueError:
+                row = before.execute("SELECT manifest, verdict, rules FROM program").fetchone()
+                require(row, f"{file} holds no export. Save to a new file.", NotOurs)
+                text, verdict, rules = row
+                if text == data.decode() and verdict != "not_checked" and rules == RULES:
+                    return {**dict.fromkeys(COUNTS, 0), "kept": before.execute("SELECT count(*) FROM record").fetchone()[0]}
+                # An export of the plain binary in between has no path.
+                path = before.execute("SELECT path FROM export_run WHERE path IS NOT NULL ORDER BY id DESC LIMIT 1").fetchone()
+                _allowed(file, json.loads(text), manifest, path and path[0], moved)
+            except (KeyError, TypeError, ValueError, AttributeError):
                 raise NotOurs(f"{file} is damaged. Save to a new file.") from None
-            _allowed(file, kept, manifest, path and path[0], moved)
         return _replace(file, new, lock, lambda db: _build(db, folder, data, manifest, before, label, tell), tell)
 
 
@@ -993,7 +992,10 @@ def _replace(file, new, lock, build, tell):
     """Fill the new file and swap it with the old one when it is whole."""
     lock.truncate(0)
     # An export can be private, so nobody else reads it until its owner says so.
-    os.fchmod(lock.fileno(), file.stat().st_mode & 0o777 if file.exists() else 0o600)
+    os.fchmod(lock.fileno(), 0o600)
+    # With an old file, nobody knows whether that or the export is at fault. A save without it shows it.
+    old = file.exists()
+    kind, which = (NotOurs, f"The export or {file}") if old else (Problem, "The export")
     try:
         with contextlib.closing(sqlite3.connect(new, isolation_level=None)) as db:
             # Nobody reads this file yet, and a broken one is thrown away.
@@ -1006,15 +1008,17 @@ def _replace(file, new, lock, build, tell):
             broken = db.execute("PRAGMA foreign_key_check").fetchone() or db.execute("PRAGMA integrity_check").fetchone() != ("ok",)
             require(not broken, f"The new file is not sound, so {file} was not changed. Is the disk damaged? Details: {broken}")
     except sqlite3.IntegrityError as exc:
-        raise Problem(f"The export has two records with the same id, or a record without a name. SQLite says: {exc}") from None
+        raise kind(f"{which} has two records with the same id, or a record without a name. SQLite says: {exc}") from None
     except zlib.error as exc:       # Only lines of the old file are unpacked here.
         raise NotOurs(f"{file} is damaged: {exc}") from None
     except sqlite3.Error as exc:
-        if _broken(exc):    # The old one, because the new one has just been made.
+        if old and _broken(exc):
             raise NotOurs(f"{file} cannot be read: {exc}") from None
         raise Problem(f"The new file {new} could not be written, so {file} was not changed. Is the disk full? SQLite says: {exc}") from None
     except (KeyError, TypeError, ValueError, AttributeError) as exc:
-        raise Problem(f"The export has a record that this version cannot read: {type(exc).__name__} {exc}") from exc
+        raise kind(f"{which} has a record that this version cannot read: {type(exc).__name__} {exc}") from exc
+    if old:
+        os.fchmod(lock.fileno(), file.stat().st_mode & 0o777)
     os.fsync(lock.fileno())
     os.replace(new, file)
     folder = os.open(file.parent, os.O_RDONLY)
@@ -1026,14 +1030,32 @@ def _replace(file, new, lock, build, tell):
 
 
 def _broken(exc):
-    return getattr(exc, "sqlite_errorcode", 0) & 0xff in (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB)
+    """Whether what a file holds is wrong, and not the disk, the memory, or somebody who uses the file."""
+    return getattr(exc, "sqlite_errorcode", sqlite3.SQLITE_ERROR) & 0xff not in (
+        sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED, sqlite3.SQLITE_NOMEM, sqlite3.SQLITE_READONLY, sqlite3.SQLITE_IOERR, sqlite3.SQLITE_FULL,
+        sqlite3.SQLITE_CANTOPEN, sqlite3.SQLITE_PERM, sqlite3.SQLITE_AUTH, sqlite3.SQLITE_INTERRUPT)
 
 
-def _make_room(file):
-    """Give a file that can't be used another name, because it can have a history. Return that name."""
-    name = next(name for number in range(1, 10_000) if not os.path.lexists(file.with_name(name := f"export-old-{number}.sqlite")))
-    os.rename(file, file.with_name(name))
-    return name
+def _save_beside(file, folder, tell):
+    """For the exporter: like save(), but an old file that can't be used gets another name, because it can have a history."""
+    def anew():
+        name = next(name for number in range(1, 10_000) if not os.path.lexists(file.with_name(name := f"export-old-{number}.sqlite")))
+        os.rename(file, file.with_name(name))
+        tell.moved(name)
+        try:
+            return save(file, folder, tell=tell)
+        except Exception:
+            # It was not the reason, or there is no room.
+            os.rename(file.with_name(name), file)
+            tell.moved(None)
+            raise
+
+    if file.is_symlink():       # Writing through it would change a file outside of the export.
+        return anew()
+    try:
+        return save(file, folder, tell=tell)
+    except NotOurs:
+        return anew()
 
 
 # --- Reading ---
@@ -1147,16 +1169,8 @@ def main(argv=None):
         if args.command == "save":
             tell = Progress(sys.stdout, lines=True) if args.progress else Progress(sys.stderr, lines=False) if sys.stderr.isatty() else None
             try:
-                # The exporter must not write through a link that somebody put into the export.
-                if args.progress and args.file.is_symlink():
-                    tell.moved(_make_room(args.file))
-                try:
-                    changes = save(args.file, args.export, args.label, args.moved, tell or _silent)
-                except NotOurs:
-                    if not args.progress:
-                        raise
-                    tell.moved(_make_room(args.file))
-                    changes = save(args.file, args.export, args.label, args.moved, tell)
+                changes = (_save_beside(args.file, args.export, tell) if args.progress
+                           else save(args.file, args.export, args.label, args.moved, tell or _silent))
             finally:
                 if tell:
                     tell.end()

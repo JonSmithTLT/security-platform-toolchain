@@ -3657,7 +3657,9 @@ def test_a_sqlite_file_that_somebody_uses_or_may_not_read_stays_and_ends_no_expo
     old, connect = (root / "export.sqlite").read_bytes(), sqlite3.connect
 
     def locked(*place, **options):
-        raise sqlite3.OperationalError("database is locked")
+        failed = sqlite3.OperationalError("database is locked")
+        failed.sqlite_errorcode = sqlite3.SQLITE_BUSY
+        raise failed
 
     monkeypatch.setattr(ghidra_sqlite.sqlite3, "connect", locked)
     result = refill(env)
@@ -3682,7 +3684,7 @@ def test_a_link_in_an_export_from_somebody_else_leads_nowhere(env, name, link):
     assert result["sqlite"]["state"] == ("done" if name == "export.sqlite" else "failed")
 
 
-@pytest.mark.parametrize("harm", ["pages", "row", "lines", "digest", "manifest"])
+@pytest.mark.parametrize("harm", ["pages", "row", "lines", "digest", "manifest", "text", "path"])
 def test_a_damaged_sqlite_file_makes_room_too(env, harm):
     env.script.slow = {3}
     ve.run(args(env))
@@ -3695,7 +3697,8 @@ def test_a_damaged_sqlite_file_makes_room_too(env, harm):
     else:
         with contextlib.closing(sqlite3.connect(file)) as db:
             db.execute({"row": "DELETE FROM program", "lines": "UPDATE record SET line = x'ffff'",
-                        "digest": "UPDATE record SET digest = x'00'", "manifest": "UPDATE program SET manifest = '{'"}[harm])
+                        "digest": "UPDATE record SET digest = x'00'", "text": "UPDATE record SET key = CAST(x'ff' || key AS TEXT)",
+                        "path": "UPDATE program SET manifest = CAST(x'ff' AS TEXT)", "manifest": "UPDATE program SET manifest = '{'"}[harm])
             db.commit()
     result = refill(env)
     assert result["sqlite"]["state"] == "done" and ghidra_sqlite.holds(file, root), result["sqlite"]
@@ -3759,3 +3762,26 @@ def test_the_new_name_of_an_old_sqlite_file_survives_the_retry(env):
     result = ve.run(args(env, file=None, fill_gaps=True, retry_slow=True, function_seconds=150.0))
     assert result["timeouts"] == 0 and env.script.saves == 3
     assert result["sqlite"] == {"state": "done", "file": "export.sqlite", "message": None, "old_file": False, "moved": "export-old-1.sqlite"}
+
+
+def test_an_old_sqlite_file_that_is_not_the_reason_keeps_its_name(env, monkeypatch):
+    env.script.slow = {3}
+    ve.run(args(env))
+    root, env.script.slow = env.tmp / "export", set()
+    old = (root / "export.sqlite").read_bytes()
+
+    def fails(*_):
+        raise KeyError("of the export")
+
+    monkeypatch.setattr(ghidra_sqlite._Builder, "layouts", fails)
+    result = refill(env)["sqlite"]
+    assert (result["state"], result["old_file"], result["moved"]) == ("failed", True, None) and "cannot read: KeyError" in result["message"]
+    assert (root / "export.sqlite").read_bytes() == old and not list(root.glob("export-old*"))
+
+
+def test_a_read_only_sqlite_file_is_brought_up_to_date_and_stays_read_only(env):
+    env.script.slow = {3}
+    ve.run(args(env))
+    file, env.script.slow = env.tmp / "export/export.sqlite", set()
+    file.chmod(0o444)
+    assert refill(env)["sqlite"]["state"] == "done" and file.stat().st_mode & 0o777 == 0o444
