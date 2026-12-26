@@ -193,6 +193,17 @@ def check(record: dict) -> Trust | None:
     return Trust(grade, tuple(reason for reason in REASONS if reason in reasons), round(lost, 4))
 
 
+def usable_c(record: dict) -> bool:
+    """Whether a function record has C that somebody can work with. It can still be partial."""
+    if record["kind"] != "function" or record["status"] != "complete" or not (record.get("decompiled") or {}).get("c"):
+        return False
+    try:
+        judged = check(record)
+    except (KeyError, TypeError, ValueError, AttributeError):
+        return False
+    return judged is None or judged.grade not in (UNUSABLE, NONE)
+
+
 def returns(record: dict) -> bool | None:
     """Whether the C has a way back to the caller. None without C."""
     text = record["decompiled"]["c"]

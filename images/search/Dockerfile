@@ -40,7 +40,7 @@ COPY commands/answer.py commands/mcp_http.py commands/program_search.py commands
      commands/source_index.py commands/source_mcp.py commands/source_read.py commands/source_search.py commands/source_trace.py \
      /opt/spt/app/commands/
 COPY commands/ghidra_reader/eh_frame.py commands/ghidra_reader/elf_symbols.py commands/ghidra_reader/export_check.py \
-     commands/ghidra_reader/trust.py /opt/spt/app/commands/ghidra_reader/
+     commands/ghidra_reader/export_source.py commands/ghidra_reader/trust.py /opt/spt/app/commands/ghidra_reader/
 RUN chmod -R u=rwX,go=rX /opt/spt/app /usr/local/share/spt/search
 
 USER spt

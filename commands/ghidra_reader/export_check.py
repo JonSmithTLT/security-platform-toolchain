@@ -21,7 +21,7 @@ from collections import Counter, defaultdict
 from contextlib import suppress
 from pathlib import Path
 
-from . import eh_frame, elf_symbols, trust
+from . import eh_frame, elf_symbols, export_source, trust
 
 
 FORMAT = "spt.ghidra-verbose-check/1-draft"
@@ -60,7 +60,6 @@ NO_WAY_BACK = re.compile(r"(?:std::|__cxxabiv1::)?(?:__stack_chk_fail(?:_local)?
                          r"_Exit|quick_exit|pthread_exit|__assert(?:_perror)?(?:_fail)?|(?:_|__|sig|__sig)?longjmp(?:_chk)?|v?errx?|terminate|__throw_\w+)")
 # Names that Ghidra makes up when it knows none.
 MADE_UP = re.compile(r"(?:FUN|SUB|LAB|DAT|thunk_FUN|caseD)_[0-9a-fA-F]+")
-PART = re.compile(r"(?:records|derived)/[a-z_]+-[0-9]+\.jsonl")
 
 EMPTY, FILLED, NOT_APPLICABLE, NOT_KNOWN, FAILED_FIELD, NOT_EXPORTED = STATES = (
     "empty", "filled", "does_not_apply", "null_without_reason", "failed", "not_exported")
@@ -190,11 +189,13 @@ def _readable(data: dict, finished: bool) -> bool:
                                                  for kind in (counts or ())))
 
 
-def read_state(folder: Path) -> tuple[dict, bool]:
+def read_state(folder: Path, source=None) -> tuple[dict, bool]:
     """The manifest, or the last checkpoint of an export that is not finished."""
     for name, finished in (("manifest.json", True), ("checkpoint.json", False)):
+        if finished and source is None:
+            continue
         try:
-            data = json.loads((folder / name).read_bytes(), parse_constant=_strict)
+            data = json.loads(source.data if finished else (folder / name).read_bytes(), parse_constant=_strict)
         except FileNotFoundError:
             continue
         except (OSError, ValueError, RecursionError):
@@ -204,15 +205,45 @@ def read_state(folder: Path) -> tuple[dict, bool]:
         if not _readable(data, finished):
             raise CheckError("EXPORT_INVALID", f"{name} lacks what every export has")
         return data, finished
-    raise CheckError("EXPORT_UNKNOWN", "there is no export in this folder: it has no manifest.json and no checkpoint.json")
+    raise CheckError("EXPORT_UNKNOWN", "there is no export in this folder: it has no manifest.json, no checkpoint.json and no "
+                                       f"{export_source.SQLITE}")
+
+
+def _trouble(exc) -> CheckError:
+    if isinstance(exc, export_source.Stuck):
+        return CheckError("EXPORT_UNREADABLE", str(exc))
+    return CheckError("EXPORT_BUSY", f"{exc}. Try again")
+
+
+def find_source(folder: Path, json_only: bool = False):
+    """Where the finished export is, or None if there is only an unfinished one."""
+    try:
+        return export_source.Json(folder) if json_only else export_source.find(folder)
+    except FileNotFoundError:
+        return None
+    except export_source.SourceError as exc:
+        if (folder / "checkpoint.json").is_file():
+            return None
+        raise CheckError("EXPORT_INVALID", str(exc)) from None
+    except export_source.Trouble as exc:
+        raise _trouble(exc) from exc
+    except OSError:
+        raise CheckError("EXPORT_INVALID", "the export cannot be read") from None
 
 
 class Check:
     """One pass over the records, then the comparisons that need all of them."""
 
-    def __init__(self, folder: Path, program: Path | None = None):
-        self.folder, self.program = folder, program
-        self.state, self.finished = read_state(folder)
+    def __init__(self, folder: Path, program: Path | None = None, *, json_only: bool = False):
+        self.program = program
+        self.source = find_source(folder, json_only)
+        self.state, self.finished = read_state(folder, self.source)
+        self.unproven = None
+        if file := self.source and (self.source if self.source.form == "sqlite" else self.source.copy):
+            with suppress(OSError, export_source.SourceError):
+                self.unproven = file.unproven()
+        # A SQLite file can lie anywhere. Then the folder around it says nothing about it.
+        self.folder, self.alone = folder, folder.is_file()
         about = self.state.get("program") or {}
         self.blocks = about.get("memory_blocks") or []
         self.uninitialized = Ranges((number(block["start"]), number(block["end"]) + 1) for block in self.blocks
@@ -273,6 +304,10 @@ class Check:
         for part in self.state.get("derived", []):
             listed.add(part["path"])
             self.digest(part)
+        if self.source is not None and self.source.form == "sqlite":
+            for what in self.source.damage():
+                self.damage.add({"what": what, "where": self.source.path.name})
+            return
         for folder in ("records", "derived"):
             for path in sorted((self.folder / folder).glob("*")) if (self.folder / folder).is_dir() else ():
                 if f"{folder}/{path.name}" not in listed and self.finished:
@@ -281,18 +316,17 @@ class Check:
     def lines(self, part: dict):
         """The lines of a part up to the size that the export says, whatever else is there."""
         checksum, size, count = hashlib.sha256(), 0, 0
-        path = self.folder / part["path"]
-        if not PART.fullmatch(part["path"]) or path.is_symlink() or path.exists() and not path.is_file():
-            self.damage.add({"what": "part_unreadable", "where": part["path"]})
-            return
         try:
-            with path.open("rb") as stream:
-                while (not size or size < part["bytes"] or self.finished) and (line := stream.readline(MAX_LINE)):
-                    size += len(line)
-                    count += 1
-                    checksum.update(line)
-                    yield count, line
-        except OSError:
+            for line in (self.source or export_source.Files(self.folder)).lines(part, MAX_LINE):
+                size += len(line)
+                count += 1
+                checksum.update(line)
+                yield count, line
+                if size >= part["bytes"] and not self.finished:
+                    break
+        except export_source.Trouble:
+            raise
+        except (OSError, export_source.SourceError):
             self.damage.add({"what": "part_unreadable", "where": part["path"]})
             return
         if size != part["bytes"] or checksum.hexdigest() != part["sha256"]:
@@ -929,6 +963,18 @@ class Check:
     def all_functions(self):
         return [*(entry for entry in self.functions.values() if entry["grade"] is not None), *self.outside_functions]
 
+    def copy(self) -> dict | None:
+        """What is wrong with the SQLite file beside the JSON of the same export, if anything."""
+        if (made := self.source.copy) is None:
+            return None
+        try:
+            bad = made.damage() or [export_source.verify(made, self.state)]
+        except OSError as exc:      # The JSON is whole, so its report must not be lost for this.
+            return {"state": "not_read", "form": made.form, "message": str(exc), "again": type(exc) is export_source.Trouble}
+        except (ValueError, TypeError, KeyError, AttributeError) as exc:
+            return {"state": "damaged", "form": made.form, "message": type(exc).__name__}
+        return {"state": "damaged", "form": made.form, "message": bad[0]} if bad[0] else None
+
     # ---- The report ----------------------------------------------------------------------------
 
     def report(self) -> dict:
@@ -978,6 +1024,9 @@ class Check:
         report = {
             "format": FORMAT,
             "folder": str(self.folder),
+            # Which export this is about, and what else the folder has.
+            "source": {"form": self.source.form, "snapshot": self.source.snapshot, "created": self.state.get("created"),
+                       "other": self.source.other or self.copy(), "history": self.unproven} if self.source else None,
             "program": {key: (self.state.get("program") or {}).get(key) for key in ("file_name", "sha256", "language", "format")},
             "finished": self.finished,
             "not_written": self.reported["not_written"],
@@ -1005,6 +1054,8 @@ class Check:
         if report["verdict"] == "damaged":
             return [{"code": "export_again", "text": "Export the program again, or get the files again from where they came.",
                      "arguments": None}]
+        if self.source is not None and (self.source.other or {}).get("state") == "unfinished":
+            return [{"code": "end_run", "text": "Give the last command for this folder again. It ends the run that was stopped.", "arguments": None}]
         if not self.finished:
             return [{"code": "resume", "text": "Give the command that started the export again, with --resume.", "arguments": None}]
         steps, words = [], None
@@ -1012,9 +1063,20 @@ class Check:
             from . import gaps  # Not at the top: this check also runs where only Python itself is there.
 
             words = gaps.arguments(self.folder, self.state)
-        if words:
+        if words and self.source.form == "sqlite" and not self.source.checkpoint:
+            steps.append({"code": "export_again", "text": f"Export the program again to fill its gaps. {export_source.SQLITE} lacks the checkpoint "
+                          "that filling them needs, because an older version of SPT or a copy without checkpoint.json made it.", "arguments": None})
+        elif words and (self.source.other or {}).get("state") in ("older", "unclear") and self.source.form == "sqlite":
+            steps.append({"code": "move_json", "text": "Before you fill the gaps, move manifest.json, checkpoint.json, records and derived to another "
+                          "folder. They are not of the export that this is about.", "arguments": None})
+        elif words:
             steps.append({"code": "fill_gaps", "text": "Export only what is missing again, from the kept analysis.",
                           "arguments": words})
+        elif self.source.form == "sqlite" and any(self.state.get(name) for name in ("timeouts", "errors", "decompile_errors")) and (
+                self.alone or not (self.folder / "project").is_dir()):
+            steps.append({"code": "project_missing", "text": "Filling the gaps needs the saved analysis, which is not in this file. Copy the "
+                          "file, as export.sqlite, into a folder with the project/ folder of this export. Without that, export the program again.",
+                          "arguments": None})
         if report["analysis"]["cut_by"] or report["analysis"]["analyzed"] is False:
             steps.append({"code": "analyze_longer", "text": "Export the program again with a longer --analysis-timeout or a higher "
                           "--heap-mb, because its analysis was not finished.", "arguments": None})
@@ -1057,11 +1119,13 @@ class Check:
         options = self.state.get("options") or (self.state.get("runs") or [{}])[-1].get("options") or {}
         log = self.folder / "logs" / "analyzeHeadless.log"
         repair = analysis.get("repair") or {"state": "done"}
+        said = self.source.said() if self.source is not None and self.source.form == "sqlite" else {}
         return {"mode": options.get("analysis"), "cut_by": analysis.get("cut_by") or ("time" if analysis.get("timed_out") else None),
                 "analyzed": program.get("analyzed"),
                 "failed_parts": [item["kind"] for item in self.state.get("derived_errors", ())],
                 "repair": repair,
-                "complaints": complaints(log)}
+                # The file has no log, but what the first check found in it.
+                "complaints": said.get("analysis", {}).get("complaints", []) if said else complaints(log)}
 
     def cannot_know(self, listed) -> list[str]:
         """What this check has no way to see. It is part of every report."""
@@ -1091,6 +1155,9 @@ class Check:
             unknown.append("The names and sizes that the source had: the program has no symbol table that this check can use.")
         if "data_type" in self.state["kinds"] and not any(path.startswith("/DWARF/") for path in self.types):
             unknown.append("The structs of the source: the program has no debug data that Ghidra read, so types are Ghidra's guesses.")
+        if self.source is not None and self.source.form == "sqlite" and export_source.noted(self.source.path) is None:
+            unknown.append(f"Whether the tables of {self.source.path.name} are as SPT made them: the file with its checksum is not there or can't be read. "
+                           "This checked its records and its history.")
         unknown.append("Whether C without a warning is right. Decompiled C is Ghidra's reading of the instructions.")
         return unknown
 
@@ -1160,6 +1227,25 @@ def findings(report: dict, absent: int) -> list[dict]:
         add("unfinished", "unfinished", 1, "The export is not finished"
             + (f": {many(report['not_written'], 'item')} {'is' if report['not_written'] == 1 else 'are'} not written yet" if report["not_written"] else "")
             + ". Run it again with --resume.")
+    source = report["source"] or {}
+    other = source.get("other") or {}
+    names = {"json": "the JSON files", "sqlite": export_source.SQLITE}
+    if other.get("state") == "older":
+        add("doubts", "two_exports", 1, f"This folder has two exports. This is about the newer one of {source['created']}, from {names[source['form']]}. "
+            f"{names[other['form']].capitalize() if other['form'] == 'json' else names[other['form']]} still "
+            f"{'have' if other['form'] == 'json' else 'has'} the one of {other['created']}, so an answer from there is about that one.")
+    elif other.get("state") == "unfinished":
+        add("doubts", "run_not_ended", 1, f"Another run in this folder did not end. This is about the export of {source['created']}, from {export_source.SQLITE}.")
+    elif other.get("state") == "unclear":
+        add("doubts", "json_unclear", 1, f"manifest.json is cut or damaged, so nobody can say which export the JSON files are of. They can be newer. This is about the export of {source['created']}, from {export_source.SQLITE}.")
+    elif other.get("state") == "not_read":
+        add("doubts", "file_not_read", 1, f"{export_source.SQLITE} could not be read ({other['message']}), so nobody can say what it has. This is about the JSON files.")
+    elif other.get("state") in ("unreadable", "damaged"):
+        add("doubts", "file_unusable", 1, f"{export_source.SQLITE} can't be relied on ({other['message']}). The JSON files are whole, and this is about them.")
+    elif other.get("state") == "incomplete":
+        add("doubts", "json_incomplete", 1, f"Some of the JSON files are gone or cut. {export_source.SQLITE} has all of the export, and this is about it.")
+    if source.get("history"):
+        add("doubts", "history_unproven", 1, source["history"])
     code = report["code"]
     if code:
         grades = code["by_grade"]
@@ -1266,9 +1352,11 @@ def headline(report: dict) -> str:
     return f"{start} {usable}".strip()
 
 
-def check(folder: Path, program: Path | None = None) -> dict:
+def check(folder: Path, program: Path | None = None, *, json_only: bool = False) -> dict:
     try:
-        return Check(folder, program).report()
+        return Check(folder, program, json_only=json_only).report()
+    except export_source.Trouble as exc:
+        raise _trouble(exc) from exc
     except (AttributeError, IndexError, KeyError, OverflowError, RecursionError, TypeError, ValueError) as exc:
         # Whatever a damaged or foreign export has where this check expects something else.
         raise CheckError("EXPORT_INVALID", f"the export has something that this check does not understand ({type(exc).__name__})") from exc
@@ -1278,6 +1366,9 @@ def for_search(folder: Path) -> tuple[dict, dict[str, dict], list[dict]]:
     """What a search needs: the summary of the check, each function that can't be trusted in full by its id, and the
     functions that Ghidra did not find."""
     checked = Check(folder)
+    if checked.source is not None:
+        # The index keeps this answer, and what else the folder has can change a minute later.
+        checked.source.other = checked.source.copy = checked.unproven = None
     report = checked.report()
     summary = {key: report[key] for key in ("verdict", "headline")}
     summary["findings"] = [item["text"] for item in report["findings"]]

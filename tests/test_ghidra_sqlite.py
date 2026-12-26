@@ -5,6 +5,7 @@ import io
 import json
 import os
 import random
+import re
 import signal
 import sqlite3
 import subprocess
@@ -100,7 +101,7 @@ def content(file):
             "SELECT id, function, site, base, offset, width, reads, writes, given, operation FROM memory_use")}
         found = {}
         for table, in db.execute("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'words%'").fetchall():
-            if table in ("export_run", "change", "dictionary"):
+            if table in ("export_run", "change", "earlier_c", "dictionary"):
                 continue
             columns = [row[1] for row in db.execute(f"PRAGMA table_info({table})")]
             links = {row[3]: names[row[2]] for row in db.execute(f"PRAGMA foreign_key_list({table})")}
@@ -580,7 +581,7 @@ def test_two_programs_of_a_project_do_not_replace_each_other(tmp_path, capsys, d
         manifest = json.loads((export(tmp_path / name) / "manifest.json").read_bytes())
         manifest["project"] = path and {"name": project, "program_path": path, "sha256": "b" * 64}
         manifest["program"]["sha256"] = digest
-        manifest["created"] = f"2026-01-01T00:00:0{len(list(tmp_path.iterdir()))}Z"
+        manifest["created"] = f"2026-01-01T00:00:0{sum(item.is_dir() for item in tmp_path.iterdir())}Z"
         (tmp_path / name / "manifest.json").write_bytes(line(manifest))
         return ghidra_sqlite.main(["save", str(tmp_path / name), str(tmp_path / "file"), *options]), capsys.readouterr().err
 
@@ -907,6 +908,7 @@ def test_a_kill_at_any_moment_leaves_the_old_file_or_the_new_one(tmp_path):
     halfway = 0
     for _ in range(12):
         file.write_bytes(whole)
+        file.with_name("steps.sqlite.sha256").unlink(missing_ok=True)       # It can be the one of the file that was here.
         process = subprocess.Popen(command, cwd=ROOT, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         time.sleep(random.uniform(0.1, 1.1) * length)
         process.send_signal(signal.SIGKILL)
@@ -918,6 +920,28 @@ def test_a_kill_at_any_moment_leaves_the_old_file_or_the_new_one(tmp_path):
     assert halfway, "no kill came while the file was being written"
     ghidra_sqlite.save(file, new)                                               # What a kill leaves does not stop the next run.
     assert content(file) == second and not file.with_name("steps.sqlite.new").exists()
+
+
+def in_overlay(name, record):
+    """The same function in an overlay: other code at the same address."""
+    return json.loads(re.sub(r'"(0040[0-9a-f]{4})"', rf'"{name}::\1"', json.dumps(record)).replace('"function:', f'"function:{name}::'))
+
+
+def test_two_overlays_at_one_address_keep_their_own_answers(tmp_path):
+    adds = in_overlay("ov1", coded("step", 0x401000, ["NOP", "ADD dword ptr [RDI + 0x4],0x1"], pair("00401004", 4)))
+    # At the same address, this one reads the member and then sets it to something else.
+    sets = in_overlay("ov2", coded("step", 0x401000, ["MOV EAX,dword ptr [RDI + 0x4]", "MOV dword ptr [RDI + 0x4],ESI"],
+                                   [use("00401000", "read", 4), use("00401004", "write", 4)]))
+    table = {**text("80", "00104000"), "references": [{"from": f"{name}::00401004", "function": f"{name}::00401000", "type": "DATA", "offset": 0}
+                                                      for name in ("ov1", "ov2")]}
+    file = tmp_path / "file"
+    ghidra_sqlite.save(file, export(tmp_path / "export", [NODE, table, adds, sets], ()))
+    with ghidra_sqlite.opened(file) as db:
+        rows = db.execute("SELECT key, function, site, operation, delta, snapshot, rules FROM member_answers WHERE writes ORDER BY key").fetchall()
+        snapshot = hashlib.sha256((tmp_path / "export/manifest.json").read_bytes()).hexdigest()
+        assert rows == [("function:ov1::00401000", "step", "ov1::00401004", "add", 1, snapshot, ghidra_sqlite.RULES),
+                        ("function:ov2::00401000", "step", "ov2::00401004", None, None, snapshot, ghidra_sqlite.RULES)]
+        assert db.execute("SELECT count(*) FROM reference WHERE object IS NOT NULL").fetchone() == (2,)
 
 
 @pytest.mark.parametrize("damage", ["part", "count", "format", "unfinished", "outside", "twice"])
@@ -944,7 +968,7 @@ def test_a_bad_export_changes_nothing(saved, tmp_path, damage):
         (folder / "manifest.json").unlink()
     with pytest.raises(ghidra_sqlite.Problem):
         ghidra_sqlite.save(saved, folder)
-    assert saved.read_bytes() == before and sorted(os.listdir(tmp_path)) == ["bad", "export", "station.sqlite"]
+    assert saved.read_bytes() == before and sorted(os.listdir(tmp_path)) == ["bad", "export", "station.sqlite", "station.sqlite.sha256"]
 
 
 def test_a_file_of_someone_else_is_not_replaced(tmp_path):
@@ -1015,7 +1039,7 @@ def test_an_unusable_file_keeps_its_name_until_the_new_one_is_whole(tmp_path, mo
     monkeypatch.setattr(ghidra_sqlite, "_build", slow)
     folder, there, said = beside(tmp_path, b"junk")
     assert seen == [{"export.sqlite", "export.sqlite.new"}] and said == ["export-old-1.sqlite"]
-    assert set(there) == {"export.sqlite", "export-old-1.sqlite"} and there["export-old-1.sqlite"] == b"junk"
+    assert set(there) == {"export.sqlite", "export.sqlite.sha256", "export-old-1.sqlite"} and there["export-old-1.sqlite"] == b"junk"
     assert ghidra_sqlite.holds(folder / "export.sqlite", folder)
 
 
@@ -1106,7 +1130,7 @@ def test_a_file_that_another_program_only_has_open_stays_too(tmp_path):
         ghidra_sqlite.save(file, folder)
     other.execute("CREATE TABLE extra (x)")
     other.close()
-    assert not ghidra_sqlite.holds(file, folder) and not list(folder.glob("export.sqlite?*"))
+    assert not ghidra_sqlite.holds(file, folder) and [path.name for path in folder.glob("export.sqlite?*")] == ["export.sqlite.sha256"]
     ghidra_sqlite._save_beside(file, folder, ghidra_sqlite.Progress(io.StringIO(), lines=True))
     assert ghidra_sqlite.holds(file, folder) and not list(folder.glob("export*?.sqlite?*")) and not list(folder.glob("export-old*"))
 

@@ -91,6 +91,11 @@
               "null"
             ]
           },
+          "snapshot": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "description": "The checksum of the manifest: names exactly one export"
+          },
           "exported": {
             "type": "string",
             "pattern": "^\\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d:\\d\\d(\\.\\d+)?Z$"

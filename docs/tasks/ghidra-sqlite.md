@@ -5,8 +5,8 @@
 a member of a struct is filled, cleared or counted up, and what changed since the
 last export. It can write the JSON export back byte for byte.
 
-This is an **experiment beside the JSON export**, which stays as it is. The tables
-can still change. Do not build on them yet.
+This is an **experiment beside the JSON export**. `check-export`, `--fill-gaps` and
+program search read either one. The tables can still change. Do not build on them yet.
 
 ## Make the file
 
@@ -28,6 +28,12 @@ Nothing is plainly missing, but some of it can't be trusted in full. 16 of 16 fu
 The second line is what [the check of the export](ghidra-verbose-export.md#see-what-an-export-really-contains)
 says. The file keeps [the whole answer](#see-what-is-missing-and-what-you-can-trust).
 
+Beside the file, `save` writes its checksum. After you copied both somewhere else, this finds any damage:
+
+```bash
+cd ~ && sha256sum -c temperature.sqlite.sha256
+```
+
 ## Look something up
 
 ```bash
@@ -36,7 +42,8 @@ python3.12 -m commands.ghidra_sqlite show ~/temperature.sqlite main
 ```
 
 `search` finds words in names, comments, strings and C, best first. `show` prints
-the C of a function, or any other record as JSON. It warns if the check found that the C is not whole.
+the C of a function, or any other record as JSON. It warns if the check found that the C is not whole,
+and says if an earlier export had C that could be used.
 Any program that opens SQLite works too, such as `sqlite3` or a database browser.
 
 ## Ask in SQL
@@ -67,6 +74,10 @@ from the [sample program](../../examples/ghidra-reader/temperature.c).
 | `fits` | Ghidra gives no struct, but every use of the pointer is the start and width of a member. Another struct can fit too, above all if `places` is small |
 | `offset` | Only this one place agrees. Most of these rows are wrong. Use them as a place to start |
 
+- **`key`, `snapshot` and `rules`** say which function, which export and which version of SPT's rules the row
+  is about. Keep them with every claim. Two functions can have the same name.
+- **`site`** begins with the name of the overlay, such as `ov1::00401004`, if the function is in one. Two overlays can
+  have other code at the same address.
 - **`delta`** is NULL if the code adds a value that is not a fixed number.
 - **`whole` is 0** if only some bytes of the member are touched.
 - **`certain` is 0** if the pointer has several possible targets. Each of them has a row
@@ -122,6 +133,41 @@ Functions that had a real name and have another one now: 1.
 record, an older export, one that failed to list the uses of globals, or one whose analysis was cut short or left out. Save that one to a file of its own. A program with another path in its Ghidra
 project can be a second copy, so `save` refuses it too. If you only moved it there, add `--moved`.
 
+If a function loses its usable C with a newer export, for example because the time ran out, the old C stays.
+`SELECT * FROM kept_c` lists these functions, and `changes FILE KEY` prints the old record. Program search
+says so too, with the old C in the field `earlier.c`.
+
+## Which export an answer is about
+
+`snapshot` in `program` is the SHA-256 of the manifest. It names one export. `check-export` gives it as
+`source.snapshot`, and program search in the evidence and in the list of collections.
+
+A folder can hold two exports: a gap fill gives new JSON, and the step that writes `export.sqlite` can fail after
+it, for example on a full disk. SPT compares the checksums, not the dates:
+
+| In the folder | What the readers use |
+|---|---|
+| Only the JSON, or only the file | That one |
+| Both, with the same checksum | The JSON. If some of it is missing, the file |
+| Both, but the file cannot be read, for example because another program locks it | The JSON. `check-export` says that it could not read the file, and `--fill-gaps` changes nothing and asks you to try again |
+| Both, and the file never held the JSON's export | The JSON, because it came later. `check-export` says that the file is older |
+| Both, and the file held the JSON's export before | The file |
+| Both, but `manifest.json` is cut or damaged | The file. If `checkpoint.json` does not show that the JSON is the same export, `check-export` says that it can be newer |
+| The file, and a gap fill that did not end | The file. `check-export` says that a run did not end |
+
+`check-export` also reads the file alone, wherever it lies: `check-export FILE`. To fill the gaps of an export whose JSON
+is gone, put `export.sqlite` and the `project` folder of the export in one folder, and run
+[`--fill-gaps`](ghidra-verbose-export.md#fill-the-gaps-of-an-export) on it. It writes the JSON back first, also if only
+some of it is missing. If the file has a newer export than the JSON, it refuses, because filling the older one would undo the newer one.
+
+## Damage
+
+SQLite's own check does not notice a changed value. `save` therefore reads every line back and compares it with the
+manifest before the new file takes its place, and `check-export` does so again. It also checks the manifest, the history and the
+checksum beside the file. Only that checksum covers the tables that are made from the lines. A program that
+opens the file for writing can change it too. Another `save` of the same export then makes these tables and the
+checksum again. It keeps the history, and says from then on that nobody can prove it.
+
 ## See what is missing and what you can trust
 
 `save` runs the same check as `check-export` and stores what it says. The
@@ -139,7 +185,7 @@ project can be a second copy, so `save` refuses it too. If you only moved it the
 - A function without a row in `trust` was not judged, such as one of another library. `good` means that
   the check found nothing missing.
 - If the check itself fails, `verdict` is `not_checked` and `trust` is empty. The next `save` tries again.
-- A `save` of the same export keeps the answer that is there. To check it again with a
+- A `save` of the same export only checks the file, and keeps the answer that is there. To check it again with a
   newer SPT, delete the file and make it again. That also deletes its history.
 
 ## The tables
@@ -170,7 +216,7 @@ SELECT r.key FROM export.record r JOIN export.function f USING (id)
   WHERE m.digest IS NOT r.digest AND m.c IS NOT f.c;
 ```
 
-Check `PRAGMA user_version` first. It is 3 for the tables of this page. SQLite 3.26 of Rocky Linux 8 and
+Check `PRAGMA user_version` first. It is 4 for the tables of this page. `save` takes the history over from a file with 3. SQLite 3.26 of Rocky Linux 8 and
 3.45 read the file. `words`, the table of the word search, needs FTS5.
 
 ## Get the JSON back
@@ -180,8 +226,8 @@ python3.12 -m commands.ghidra_sqlite json ~/temperature.sqlite ~/temperature-jso
 ```
 
 The folder has the manifest, the records and the derived files. The command
-compares each file with the checksum in the manifest. Logs, the checkpoint, the
-heartbeat and the history are not in it.
+compares each file with the checksum in the manifest. The checkpoint is there too, if the file has it. Logs, the
+heartbeat and the history are not.
 
 ## Updates and stops
 

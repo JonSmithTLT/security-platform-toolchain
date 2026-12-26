@@ -408,7 +408,7 @@ class FakeCheck(FakeChild):
 
     def answer(self):
         try:
-            report = export_check.check(Path(self.command[-2]))
+            report = export_check.check(Path(self.command[-2]), json_only="--json-only" in self.command)
         except export_check.CheckError:
             return 1
         self.stdout.write(json.dumps(report).encode())
@@ -3139,6 +3139,7 @@ def test_a_refused_refill_changes_no_record(env, monkeypatch, change, code):
         more = {"file": env.binary}
     else:
         (root / "manifest.json").unlink()
+        (root / "export.sqlite").unlink()       # With it, the manifest would come back.
     before = {name: data for name, data in snapshot(root).items() if name.startswith(("records", "manifest", "checkpoint", "derived"))}
     with pytest.raises(ve.ExportError) as exc:
         ve.run(args(env, **{"file": None, "fill_gaps": True, **more}))
@@ -3593,7 +3594,7 @@ def test_an_export_ends_with_a_sqlite_file_that_has_all_of_it(env, capfd):
     for part in json.loads((root / "manifest.json").read_bytes())["parts"]:
         assert (env.tmp / "back" / part["path"]).read_bytes() == (root / part["path"]).read_bytes()
     assert (env.tmp / "back/manifest.json").read_bytes() == (root / "manifest.json").read_bytes()
-    assert file.stat().st_mode & 0o777 == 0o600 and not list(root.glob("export.sqlite?*"))
+    assert file.stat().st_mode & 0o777 == 0o600 and [path.name for path in root.glob("export.sqlite?*")] == ["export.sqlite.sha256"]
     assert "export.sqlite has all of the export" in ve.summary(result) and beat(root)["phase"] == "finished"
     # The check has the same answer in both places.
     with ghidra_sqlite.opened(file) as db:
@@ -3632,6 +3633,190 @@ def test_filled_gaps_reach_the_sqlite_file_with_what_was_there_before(env):
     assert ghidra_sqlite.save(file, env.tmp / "export")["updated"] == 1
     with ghidra_sqlite.opened(file) as db:
         assert db.execute("SELECT count(*) FROM gap").fetchone()[0] == 0 and db.execute("SELECT count(*) FROM export_run").fetchone()[0] == 2
+
+
+def without_json(root):
+    """Leave of an export what the SQLite file does not have: only the saved analysis."""
+    for name in ("records", "derived"):
+        shutil.rmtree(root / name, ignore_errors=True)
+    for path in root.iterdir():
+        if path.is_file() and not path.name.startswith("export.sqlite"):
+            path.unlink()
+
+
+def test_gaps_are_filled_from_the_sqlite_file_and_the_project_alone(env):
+    with_gaps(env)
+    root = env.tmp / "export"
+    shutil.copytree(root, env.tmp / "other")
+    without_json(root)
+    report = export_check.check(root)
+    assert [step["code"] for step in report["next"]][:1] == ["fill_gaps"] and not report["damage"]["count"]
+    result = refill(env)
+    assert result["timeouts"] == 0 and result["sqlite"]["state"] == "done"
+    ve.run(args(env, "clean"))
+    assert records(root)[1] == records(env.tmp / "clean")[1]
+    with ghidra_sqlite.opened(root / "export.sqlite") as db:
+        assert db.execute("SELECT count(*) FROM export_run").fetchone()[0] == 2 and not db.execute("SELECT count(*) FROM gap").fetchone()[0]
+
+
+@pytest.mark.parametrize("stop", [1, 2, 3, 4])
+def test_a_kill_while_the_json_is_written_back_costs_nothing(env, monkeypatch, stop):
+    with_gaps(env)
+    root, real, count = env.tmp / "export", os.replace, 0
+    without_json(root)
+
+    def killed(source, target):
+        nonlocal count
+        if Path(source).parent.name == gaps.FROM_FILE:
+            count += 1
+            if count == stop:
+                raise KeyboardInterrupt
+        return real(source, target)
+
+    monkeypatch.setattr(gaps.os, "replace", killed)
+    with pytest.raises(KeyboardInterrupt):
+        refill(env)
+    assert export_check.check(root)["source"]["form"] == "sqlite"       # Whoever reads it now still gets the export.
+    monkeypatch.setattr(gaps.os, "replace", real)
+    assert refill(env)["timeouts"] == 0
+
+
+@pytest.mark.parametrize("lacks", ["part", "checkpoint", "both", "manifest"])
+@pytest.mark.parametrize("stop", [None, 1, 2, 3])
+def test_json_that_lacks_a_part_is_written_back_before_a_refill(env, monkeypatch, stop, lacks):
+    with_gaps(env)
+    root, real, count = env.tmp / "export", os.replace, 0
+    if lacks in ("part", "both"):
+        next((root / "records").iterdir()).unlink()
+    if lacks in ("checkpoint", "both"):
+        (root / "checkpoint.json").unlink()
+    if lacks == "manifest":     # A copy that stopped. The checkpoint still says which export this is.
+        (root / "manifest.json").write_bytes((root / "manifest.json").read_bytes()[:100])
+
+    def killed(source, target):
+        nonlocal count
+        if Path(source).parent.name == gaps.FROM_FILE:
+            count += 1
+            if count == stop:
+                raise KeyboardInterrupt
+        return real(source, target)
+
+    monkeypatch.setattr(gaps.os, "replace", killed)
+    if stop:
+        with pytest.raises(KeyboardInterrupt):
+            refill(env)
+        assert export_check.check(root)["finished"]
+    monkeypatch.setattr(gaps.os, "replace", real)
+    assert refill(env)["timeouts"] == 0 and not (root / gaps.FROM_FILE).exists()
+    ve.run(args(env, "clean"))
+    assert records(root)[1] == records(env.tmp / "clean")[1]
+
+
+def test_a_cut_manifest_of_a_newer_export_is_not_taken_for_the_file(env, monkeypatch):
+    with_gaps(env)
+    root = env.tmp / "export"
+    real = ve._write_sqlite
+    monkeypatch.setattr(ve, "_write_sqlite", lambda *_: {"state": "failed", "file": None, "message": "the disk is full", "old_file": True, "moved": None})
+    assert refill(env)["timeouts"] == 0
+    monkeypatch.setattr(ve, "_write_sqlite", real)
+    (root / "manifest.json").write_bytes((root / "manifest.json").read_bytes()[:100])
+    before, report = snapshot(root), export_check.check(root)
+    assert report["source"]["other"]["state"] == "unclear" and "json_unclear" in {item["code"] for item in report["findings"]}
+    assert not [step for step in report["next"] if step["code"] == "fill_gaps"]
+    with pytest.raises(ve.ExportError, match="nobody can say whether the JSON files are newer"):
+        refill(env)
+    assert before == {name: data for name, data in snapshot(root).items() if name in before}
+
+
+def test_a_refill_says_that_the_history_is_not_proven(env):
+    with_gaps(env)
+    root = env.tmp / "export"
+    with sqlite3.connect(root / "export.sqlite") as db:
+        db.execute("UPDATE export_run SET label = 'not mine'")
+    db.close()
+    result = refill(env)
+    assert "nobody can say whether its history" in result["sqlite"]["message"]
+    told = answers.check(job_answers.done("export-verbose", result))
+    assert "HISTORY_UNPROVEN" in {gap["code"] for gap in told["gaps"]}
+    told = answers.check(job_answers.done("check-export", export_check.check(root / "export.sqlite")))
+    assert "HISTORY_UNPROVEN" in {gap["code"] for gap in told["gaps"]} and told["data"]["source"]["form"] == "sqlite"
+    assert "history_unproven" in {item["code"] for item in export_check.check(root / "export.sqlite")["findings"]}
+
+
+def test_a_lock_while_the_json_is_written_back_is_no_reason_to_start_again(env, monkeypatch):
+    with_gaps(env)
+    root = env.tmp / "export"
+    without_json(root)
+
+    def locked(*_):
+        raise ghidra_sqlite.Busy("export.sqlite cannot be read: database is locked")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(ghidra_sqlite, "write_json", locked)
+        with pytest.raises(ve.ExportError) as exc:
+            refill(env)
+    assert exc.value.code == "EXPORT_BUSY" and refill(env)["timeouts"] == 0
+
+
+def test_a_sqlite_file_that_this_user_may_not_read_is_no_matter_of_waiting(env, monkeypatch):
+    with_gaps(env)
+
+    def refused(*_):
+        raise PermissionError
+
+    monkeypatch.setattr(gaps.export_source, "File", refused)
+    with pytest.raises(ve.ExportError, match="make it readable") as exc:
+        refill(env)
+    assert exc.value.code == "EXPORT_UNREADABLE"
+    without_json(env.tmp / "export")
+    with pytest.raises(ve.ExportError, match="permissions") as exc:
+        refill(env)
+    assert exc.value.code == "EXPORT_UNREADABLE"
+
+
+def test_a_damaged_line_in_the_sqlite_file_is_said(env):
+    with_gaps(env)
+    root = env.tmp / "export"
+    without_json(root)
+    with sqlite3.connect(root / "export.sqlite") as db:
+        db.execute("UPDATE record SET line = x'ffffffff' WHERE position = 0")
+    db.close()
+    with pytest.raises(ve.ExportError, match="cannot be used"):
+        refill(env)
+
+
+def test_a_refill_does_not_undo_a_newer_export_in_the_sqlite_file(env):
+    with_gaps(env)
+    root = env.tmp / "export"
+    shutil.copytree(root, env.tmp / "before")
+    assert refill(env)["timeouts"] == 0
+    # Somebody puts the JSON of before back.
+    for name in ("records", "derived", "manifest.json", "checkpoint.json"):
+        if (root / name).is_dir():
+            shutil.rmtree(root / name)
+        if (old := env.tmp / "before" / name).is_dir():
+            shutil.copytree(old, root / name)
+        elif old.exists():
+            shutil.copy(old, root / name)
+    before = snapshot(root)
+    assert not [step for step in export_check.check(root)["next"] if step["code"] == "fill_gaps"]
+    with pytest.raises(ve.ExportError) as exc:
+        refill(env)
+    assert "of an older export than export.sqlite" in exc.value.message
+    assert before == {name: data for name, data in snapshot(root).items() if name in before}
+
+
+def test_a_sqlite_file_alone_says_what_filling_its_gaps_lacks(env):
+    with_gaps(env)
+    root = env.tmp / "export"
+    without_json(root)
+    shutil.rmtree(root / "project")
+    before = snapshot(root)
+    assert "project_missing" in [step["code"] for step in export_check.check(root)["next"]]
+    with pytest.raises(ve.ExportError) as exc:
+        refill(env)
+    assert exc.value.code == "INVALID_CHECKPOINT" and "put the project folder of this export beside export.sqlite" in exc.value.message
+    assert before == {name: data for name, data in snapshot(root).items() if name in before}
 
 
 @pytest.mark.parametrize(("code", "says", "tells"), [
@@ -3758,6 +3943,18 @@ def test_a_sqlite_file_that_somebody_uses_or_may_not_read_stays_and_ends_no_expo
         raise failed
 
     monkeypatch.setattr(ghidra_sqlite.sqlite3, "connect", locked)
+    # Nobody knows whether it has a newer export than the JSON, so nothing is filled yet.
+    with pytest.raises(ve.ExportError, match="nobody can say whether export.sqlite has a newer export") as busy:
+        refill(env)
+    assert busy.value.code == "EXPORT_BUSY"
+    looked = gaps._from_file
+
+    def opened(output):
+        monkeypatch.setattr(ghidra_sqlite.sqlite3, "connect", connect)
+        looked(output)
+        monkeypatch.setattr(ghidra_sqlite.sqlite3, "connect", locked)
+
+    monkeypatch.setattr(gaps, "_from_file", opened)
     result = refill(env)
     monkeypatch.setattr(ghidra_sqlite.sqlite3, "connect", connect)
     assert (result["timeouts"], result["sqlite"]["state"], result["sqlite"]["old_file"]) == (0, "failed", True)

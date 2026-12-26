@@ -44,7 +44,7 @@ from jsonschema.exceptions import best_match
 from commands import spt_settings
 
 from . import config as server_config
-from . import cores, global_access, job_answers, local_batch, local_mcp, local_project, pointer_access, profile, routes, runtime, trust
+from . import cores, export_source, global_access, job_answers, local_batch, local_mcp, local_project, pointer_access, profile, routes, runtime, trust
 from .research import escape
 
 
@@ -2330,7 +2330,7 @@ def _verdict(output: Path, args, watch: Watch, records: int) -> dict:
     told, why = None, "the check failed"
     try:
         (output / REPORT).unlink(missing_ok=True)
-        code, answer, _ = _aside(output, args, watch, ["commands.ghidra_reader.check_page", str(output.resolve()), "--report"],
+        code, answer, _ = _aside(output, args, watch, ["commands.ghidra_reader.check_page", "--json-only", str(output.resolve()), "--report"],
                                  step=lambda _: {"step": "verdict"}, records=records,
                                  # A stop that came since the export was complete ends the run before the other try, so it skips this too.
                                  skip=watch.pending and watch.stopped)
@@ -2395,6 +2395,9 @@ def _write_sqlite(output: Path, args, watch: Watch, records: int) -> dict:
                     state, why = "done", None   # Only what came after the file did not end.
         except Exception as exc:  # noqa: BLE001 # An export of days must not end on this.
             state, why = "failed", why or (shown_text(str(exc))[:500] if isinstance(exc, ghidra_sqlite.Problem) else type(exc).__name__)
+    if state == "done":
+        with suppress(OSError, ValueError):
+            why = export_source.File(file).unproven()
     return {"state": state, "file": SQLITE if state == "done" else None, "message": why,
             # One of this export before --fill-gaps or --retry-slow changed it.
             "old_file": state != "done" and file.exists() and not ghidra_sqlite.holds(file, output),
@@ -2423,7 +2426,8 @@ def sqlite_note(result: dict) -> str | None:
     made = result["sqlite"]
     moved = f" The {SQLITE} that was there can't be brought up to date, and is now {shown(made['moved'])}." if made["moved"] else ""
     if made["state"] == "done":
-        return f"{SQLITE} has all of the export in one file that you can search and ask in SQL. It is experimental.{moved}"
+        warning = f" {made['message']}" if made["message"] else ""
+        return f"{SQLITE} has all of the export in one file that you can search and ask in SQL. It is experimental.{moved}{warning}"
     old = f" The {SQLITE} that is there is older than the export." if made["old_file"] else ""
     if made["state"] == "off":
         return old.strip() or None

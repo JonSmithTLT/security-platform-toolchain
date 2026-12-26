@@ -192,6 +192,7 @@ temperature/
   heartbeat.json        last heartbeat
   check.json            what the check at the end found
   export.sqlite         all of the export in one file, experimental
+  export.sqlite.sha256  its checksum, for sha256sum -c
   records/memory-00001.jsonl           the bytes of the program
   records/data_type-00001.jsonl
   records/string-00001.jsonl
@@ -840,7 +841,8 @@ the functions with the program's own table, so it can find more.
 
 After the check, every export writes `export.sqlite`: all of its records in
 [one file that you can search and ask in SQL](ghidra-sqlite.md). It is experimental, and its tables can still change.
-The JSON files stay as they are, and `--resume`, `--fill-gaps` and program search use only those.
+`check-export`, `--fill-gaps` and program search read the JSON files or this file, and
+[say which export they are about](ghidra-sqlite.md#which-export-an-answer-is-about) if the two differ.
 
 - The file takes about half as much room as the JSON, and for libcrypto, with 11,256 functions, 38 seconds. `--no-sqlite`
   leaves it out, also as `no-sqlite = true` in [`spt.toml`](settings.md).
@@ -967,7 +969,8 @@ refuses a checkpoint from another version.
 | `STOPPED` | The run got a stop signal. Resume, or run the command that the message names: an export that is complete goes on with `--fill-gaps`. |
 | `EXPORT_FAILED` | Ghidra ended without finishing. If it ran out of memory, the message says so. Otherwise check `logs/analyzeHeadless.log`. Then resume. |
 | `INVALID_EXPORT` | A part failed the final check, or a line that is no record of any item. This is a reader fault: a resume repeats the same check. Keep the directory and report it. |
-| `EXPORT_BUSY` | Another run is using the directory. Its `retry` is `same`. |
+| `EXPORT_BUSY` | Another run is using the directory, or `export.sqlite` could not be read, for example because another program locks it. Its `retry` is `same`. |
+| `EXPORT_UNREADABLE` | `export.sqlite` may not be read, or a program was ended while it wrote to it. The message says what to do. |
 
 ## Limits
 
