@@ -267,6 +267,7 @@
         "custom_storage": {"type": "boolean"},
         "signature": {"type": "string"},
         "signature_source": {"type": "string"},
+        "name_source": {"description": "Who or what set the name, by Ghidra's own mark, such as USER_DEFINED, AI, IMPORTED or DEFAULT. Exports from before this field lack it.", "type": "string"},
         "calling_convention": {"$ref": "#/definitions/text"},
         "return_type": {"$ref": "#/definitions/type_ref"},
         "body": {
