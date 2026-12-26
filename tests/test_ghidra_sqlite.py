@@ -1123,3 +1123,13 @@ def test_a_file_that_lost_a_part_of_its_history_makes_room(tmp_path):
     export(folder, [*RECORDS, function("a_third", "00101900")])
     ghidra_sqlite._save_beside(file, folder, ghidra_sqlite.Progress(io.StringIO(), lines=True))
     assert ghidra_sqlite.holds(file, folder) and (folder / "export-old-1.sqlite").exists()
+
+
+def test_the_new_file_can_be_opened_again_until_it_replaces_a_read_only_one(tmp_path, monkeypatch):
+    folder, file, modes, sync = export(tmp_path / "export"), tmp_path / "x.sqlite", [], os.fsync
+    ghidra_sqlite.save(file, folder)
+    file.chmod(0o444)
+    export(folder, [*RECORDS, function("another", "00101900")])
+    monkeypatch.setattr(os, "fsync", lambda number: (modes.append(os.fstat(number).st_mode & 0o777), sync(number))[1])
+    ghidra_sqlite.save(file, folder)
+    assert modes[0] == 0o600 and file.stat().st_mode & 0o777 == 0o444 and ghidra_sqlite.holds(file, folder)

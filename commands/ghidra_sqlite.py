@@ -1022,12 +1022,14 @@ def _replace(file, new, lock, build, tell, beside):
         raise Problem(f"The new file {new} could not be written, so {file} was not changed. Is the disk full? SQLite says: {exc}") from None
     except (KeyError, TypeError, ValueError, AttributeError) as exc:
         raise kind(f"{which} has a record that this version cannot read: {type(exc).__name__} {exc}") from exc
-    if old:
-        os.fchmod(lock.fileno(), file.stat().st_mode & 0o777)
+    mode = file.stat().st_mode & 0o777 if old else None
     os.fsync(lock.fileno())
     _closed(file)
     with _another_name(file, tell) if beside and os.path.lexists(file) else contextlib.nullcontext():
         os.replace(new, file)
+    if old:     # Not before: the next run could not open what a kill left of a read-only file.
+        with contextlib.suppress(OSError):
+            os.fchmod(lock.fileno(), mode)
     # The new file is in its place now. Some network folders can't do this.
     with contextlib.suppress(OSError):
         folder = os.open(file.parent, os.O_RDONLY)
