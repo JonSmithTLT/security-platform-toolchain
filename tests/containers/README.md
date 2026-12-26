@@ -19,6 +19,7 @@ files with the right arguments. The checks of `scanners`, and most of those of
 | `check_shared_reader.py`, `check_stdio_reader.py` | The Ghidra tools, on the always-running server and started by one agent |
 | `qualify_file_jobs.py` | The file jobs, in `spt-search` |
 | `qualify_frontend.py` | A React app is built and opened in a browser, without a network |
+| `qualify_reachability.py` | `spt reachability`: a tiny consumer built two ways gives reached, no_path_found and not_in_build against a known answer. Needs Clang, not an image |
 | `functional-smoke/` | [The scanners and file jobs together](functional-smoke/README.md): `make functional-smoke`, by hand |
 | `frontend-npm-smoke.sh` | The packages in the frontend image install and load: `make frontend-npm-smoke`, by hand |
 | `trace_bench.py` | Builds and scores the [trace questions](../fixtures/trace-bench/README.md). By hand |
