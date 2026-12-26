@@ -6,6 +6,7 @@ umask 077
 work="${RUNNER_TEMP:?}/spt-ui"
 carrier=localhost/spt-frontend-build:1
 browser=localhost/spt-frontend-browser:1
+node=localhost/spt-node:1
 
 # Save an image, and the digest of its configuration. Another engine can give the same image another ID.
 save() {
@@ -24,20 +25,23 @@ if [[ $1 == send ]]; then
     mkdir -m 0700 "$work"
     # COPY retains input modes. Exercise owner-only originals.
     stage="$work/stage"
-    for file in requirements/frontend/package{,-lock}.json images/frontend-node-toolchain/Dockerfile \
+    for file in Makefile requirements/frontend/package{,-lock}.json images/frontend-node-toolchain/Dockerfile \
                 images/frontend-browser/{Dockerfile,check.cjs} \
+                images/tools-base/{Dockerfile,Dockerfile.node,requirements.txt} schemas/*.schema.json \
+                common/{spt-packages.sh,entrypoint.sh,logging.sh,emit-job-report.py,emit-artifact-manifest.py} \
                 data-bundles/fetch/fetch-frontend-npm-cache.sh; do
         install -D -m 0600 "$file" "$stage/$file"
     done
-    FRONTEND_ENGINE=docker bash "$stage/data-bundles/fetch/fetch-frontend-npm-cache.sh"
-    docker build -t "$carrier" -f "$stage/images/frontend-node-toolchain/Dockerfile" "$stage"
+    # This builds the base and Node too.
+    FRONTEND_ENGINE=docker NODE_IMAGE="$node" bash "$stage/data-bundles/fetch/fetch-frontend-npm-cache.sh"
+    docker build -t "$carrier" --build-arg NODE_IMAGE="$node" -f "$stage/images/frontend-node-toolchain/Dockerfile" "$stage"
     for input in "$stage"/requirements/frontend/package{,-lock}.json; do
         [[ $(stat -c %a "$input") == 600 ]]
     done
     save node "$carrier"
     # The build starts Chromium and Firefox once each. The receiver starts both
     # again and checks the saved UI with Chromium.
-    docker build -t "$browser" -f "$stage/images/frontend-browser/Dockerfile" "$stage"
+    docker build -t "$browser" --build-arg NODE_IMAGE="$node" -f "$stage/images/frontend-browser/Dockerfile" "$stage"
     save browser "$browser"
     # The image pages use the public names. Run their first command as it is written.
     docker tag "$carrier" registry.internal/security-platform/spt-frontend-node-toolchain:latest

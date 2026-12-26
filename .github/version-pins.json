@@ -70,7 +70,7 @@
     },
     {
       "name": "mcp (Ghidra reader bridge)",
-      "file": "requirements/ghidra/cp311/bridge-7.1.0.lock",
+      "file": "requirements/ghidra/cp312/bridge-7.1.0.lock",
       "pattern": "^mcp==(\\S+) ",
       "source": {"type": "pypi", "package": "mcp"},
       "hold": "mcp-1"
@@ -103,15 +103,9 @@
       "hold": "eslint-9"
     },
     {
-      "name": "Node (frontend toolchain)",
-      "file": "images/frontend-node-toolchain/Dockerfile",
-      "pattern": "module enable nodejs:([0-9]+) ",
-      "source": {"type": "node-lts"}
-    },
-    {
-      "name": "Node (browser image)",
-      "file": "images/frontend-browser/Dockerfile",
-      "pattern": "module enable nodejs:([0-9]+) ",
+      "name": "Node (frontend images)",
+      "file": "images/tools-base/Dockerfile.node",
+      "pattern": "--module nodejs:([0-9]+) ",
       "source": {"type": "node-lts"}
     }
   ]

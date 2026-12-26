@@ -1,0 +1,128 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "data of a build with its tests",
+  "type": "object",
+  "required": [
+    "job"
+  ],
+  "properties": {
+    "job": {
+      "type": "object",
+      "additionalProperties": true,
+      "description": "The job itself",
+      "required": [
+        "id",
+        "tool",
+        "stage",
+        "state",
+        "started_at",
+        "seconds",
+        "exit_code",
+        "message"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "The name that the job got with --job-id"
+        },
+        "tool": {
+          "const": "native-ci"
+        },
+        "stage": {
+          "type": "string",
+          "description": "What the job did, or how far it came"
+        },
+        "state": {
+          "const": "finished"
+        },
+        "started_at": {
+          "type": "string",
+          "description": "UTC"
+        },
+        "seconds": {
+          "type": "number",
+          "minimum": 0
+        },
+        "exit_code": {
+          "type": "integer",
+          "description": "The exit code of the command"
+        },
+        "message": {
+          "type": "string",
+          "description": "How it ended, for a person"
+        }
+      }
+    },
+    "metadata": {
+      "type": "object",
+      "description": "The system, the user and the options of the job",
+      "additionalProperties": {
+        "type": "string"
+      },
+      "required": [
+        "mode"
+      ],
+      "properties": {
+        "mode": {
+          "const": "preset"
+        }
+      }
+    },
+    "tests": {
+      "type": "object",
+      "additionalProperties": true,
+      "description": "The tests of the project",
+      "required": [
+        "executed",
+        "passed",
+        "failed",
+        "skipped"
+      ],
+      "properties": {
+        "executed": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "passed": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "failed": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "skipped": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "compilers": {
+      "type": "object",
+      "description": "The compiler of each language, as CMake found it"
+    },
+    "object_compilers": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "description": "How many object files each compiler made"
+    },
+    "build_jobs": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "coverage": {
+      "type": "object",
+      "description": "Which lines the tests ran"
+    },
+    "analysis": {
+      "type": "object",
+      "description": "What cppcheck and clang-tidy checked and found"
+    },
+    "completeness": {
+      "type": "string",
+      "description": "Whether the analysis checked all it was given"
+    }
+  }
+}

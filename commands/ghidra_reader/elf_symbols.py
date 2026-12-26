@@ -3,10 +3,14 @@
 from __future__ import annotations
 
 import hashlib
+import re
 import struct
 from pathlib import Path
 from typing import NamedTuple
 
+# Sections of an ELF file that are not meant for code. The linker of Rocky 8 puts them into the segment of the code, so they can be executed.
+CONSTANTS = re.compile(r"\.(?:rodata1?(?:\..+)?|eh_frame(?:_hdr)?|gcc_except_table(?:\..+)?|note(?:\..+)?|interp|dynsym|dynstr|(?:gnu\.)?hash"
+                       r"|gnu\.version(?:_[dr])?|rela?\..+)")
 
 MAX_BYTES = 4 << 30
 OBJECT, FUNCTION, INDIRECT = 1, 2, 10

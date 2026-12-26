@@ -7,6 +7,7 @@ and load script, and archives that can travel alone. docs/tasks/testing-pack.md 
 
 import argparse
 from collections import Counter
+import contextlib
 from datetime import datetime, timezone
 import fcntl
 import gzip
@@ -18,6 +19,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tarfile
 import zipfile
 
 
@@ -26,20 +28,24 @@ REGISTRY = "registry.internal/security-platform"
 GUIDE = "docs/tasks/testing-pack.md"
 RECEIVER = "scripts/testing-pack-receive.sh"
 DATA = "data/vulnerability-data"
+SHARED_BYTES = 1_000_000  # a smaller layer that images share is not worth a file of its own
 UNFINISHED = ".spt-pack-"  # and the version: the folder of a pack that is being made
 SEVERITIES = ["Critical", "High", "Medium", "Low", "Negligible", "Unknown"]
-# Name: (Make target or recipe, what it is for).
+# What more than one image starts from. Built first and only once, or the images would share no layers.
+BASES = ("tools-base", "compilers", "node")
+RECIPE = "images/{}/Dockerfile"
+# Name: (Make target, or "reader", and what it is for).
 IMAGES = {
-    "native-rocky8": ("images/native-rocky8/Dockerfile", "Build, test and check C and C++, compile fuzz builds"),
-    "qa-native": ("images/qa-native/Dockerfile", "Fuzz a program with AFL++ or libFuzzer, triage and replay"),
-    "qa-protocol": ("images/qa-protocol/Dockerfile", "Fuzz a network protocol"),
+    "native-rocky8": ("make native-rocky8", "Build, test and check C and C++, compile fuzz builds"),
+    "qa-native": ("make qa-native", "Fuzz a program with AFL++ or libFuzzer, triage and replay"),
+    "qa-protocol": ("make qa-protocol", "Fuzz a network protocol"),
     "ghidra-reader": ("reader", "Read and export Ghidra programs"),
     "search": ("make search", "The always-running MCP servers"),
     "scanners": ("make scanners", "Find secrets and known vulnerabilities, list packages"),
     "frontend-node-toolchain": ("make frontend-node-toolchain", "Build a web frontend"),
     "frontend-browser": ("make frontend-browser", "Check a web frontend in Chromium and Firefox"),
-    "tools-base": ("make tools-base", "Only to rebuild the search image"),
-    "rockylinux": ("base", "Only to rebuild native-rocky8 and qa-native"),
+    "tools-base": ("make tools-base", "The base of every image. Only to rebuild the search image, or to build your own on it"),
+    "compilers": ("make compilers", "Only to rebuild native-rocky8 and qa-native"),
 }
 # Packages for a project image, beyond those of the build images. A site mirror has them all. Without one, only these
 # can be installed.
@@ -53,7 +59,7 @@ EXTRA_RPMS = """
 BUILD_RPMS = "findutils gcc-plugin-devel gcc-toolset-16-gcc-plugin-devel llvm llvm-devel make".split()
 HOST_RPMS = """
     containerd.io docker-buildx-plugin docker-ce docker-ce-cli docker-compose-plugin git-core jq make
-    python3.11 python3.12 python3.12-pip
+    python3.12 python3.12-pip
 """.split()
 # What preparing these archives leaves in the work folder when it fails halfway.
 SCRATCH = {"tools": ("repository.git", "wheels", "reporting", "helper", "packaging.txt"), "rebuild": ("rebuild-in",),
@@ -136,14 +142,22 @@ def argument(recipe, name):
     return found[0]
 
 
+def rocky_image():
+    """Rocky's own image, which spt-tools-base starts from."""
+    found, = re.findall(r"^FROM (docker\.io/library/rockylinux:\S+) AS updated$",
+                        (ROOT / RECIPE.format("tools-base")).read_text(encoding="utf-8"), re.MULTILINE)
+    return found
+
+
 def tag(name, version):
     return f"{REGISTRY}/spt-{name}:{version}"
 
 
 def fetch_aflpp(folder):
-    recipe = IMAGES["qa-native"][0]
-    commit, expected = argument(recipe, "AFLPP_COMMIT"), argument(recipe, "AFLPP_SHA256")
-    if (commit, expected) != tuple(argument(IMAGES["native-rocky8"][0], name) for name in ("AFLPP_COMMIT", "AFLPP_SHA256")):
+    pins = [tuple(argument(RECIPE.format(image), name) for name in ("AFLPP_COMMIT", "AFLPP_SHA256"))
+            for image in ("qa-native", "native-rocky8")]
+    commit, expected = pins[0]
+    if pins[1] != pins[0]:
         raise Problem("The two recipes with AFL++ pin different versions.")
     folder.mkdir()
     target = folder / "aflpp.tar.gz"
@@ -152,14 +166,13 @@ def fetch_aflpp(folder):
         raise Problem("The AFL++ archive does not have the pinned SHA-256.")
 
 
-def build_reader(version, work, *options):
-    """Build the Ghidra reader. Its downloads go to the folder `work` and are removed again."""
-    reader_base, assets = f"localhost/spt-base-rocky8:{version}", work / "reader-assets"
-    run("docker", "build", *options, "-f", "images/ghidra-reader/Dockerfile.base", "-t", reader_base, ".")
-    # The reader's wheels are for Python 3.11, and pip picks them with the Python that runs it.
-    run("python3.11", "-B", "-m", "commands.ghidra_reader.profile", "fetch", assets, stdout=subprocess.DEVNULL)
-    built = output("python3.11", "-B", "-m", "commands.ghidra_reader.build", "--engine", "docker",
-                   "--base-image", reader_base, assets)
+def build_reader(version, work):
+    """Build the Ghidra reader on spt-tools-base. Its downloads go to the folder `work` and are removed again."""
+    assets = work / "reader-assets"
+    # The reader's wheels are for Python 3.12, and pip picks them with the Python that runs it.
+    run("python3.12", "-B", "-m", "commands.ghidra_reader.profile", "fetch", assets, stdout=subprocess.DEVNULL)
+    built = output("python3.12", "-B", "-m", "commands.ghidra_reader.build", "--engine", "docker",
+                   "--base-image", tag("tools-base", version), assets)
     run("docker", "tag", json.loads(built)["tag"], tag("ghidra-reader", version))
     shutil.rmtree(assets)
 
@@ -216,47 +229,60 @@ def build_images(version, work, aflpp, steps):
         except Problem:  # somebody removed it
             return False
 
-    def make_images():
-        # One run of make, so that the images on tools-base share one build of it.
-        targets = [how.removeprefix("make ") for how, _ in IMAGES.values() if how.startswith("make ")]
-        say(f"Building {', '.join(targets)}")
-        run("make", "--no-print-directory", *targets, f"REGISTRY={REGISTRY}", f"TAG={version}", "NO_CACHE=1")
-        return image_ids([name for name, (how, _) in IMAGES.items() if how.startswith("make ")], version)
+    def make_image(*targets, old=()):
+        # -o: make does not build the bases again, so that all images start from the same ones.
+        run("make", "--no-print-directory", *(word for name in old for word in ("-o", name)), *targets,
+            f"REGISTRY={REGISTRY}", f"TAG={version}", f"AFLPP_SOURCE={aflpp}", "FRONTEND_ENGINE=docker", "NO_CACHE=1")
+
+    def bases():
+        say(f"Building {', '.join(BASES)}")
+        make_image(*BASES)
+        return image_ids(BASES, version)
 
     def one(name, how):
         say(f"Building {name}")
-        if how == "base":
-            run("docker", "tag", base, tag(name, version))
-        elif how == "reader":
-            build_reader(version, work, "--no-cache")
+        if how == "reader":
+            build_reader(version, work)
         else:
-            run("docker", "build", "--no-cache", "--build-context", f"aflpp-source={aflpp}", "-f", how,
-                "-t", tag(name, version), ".")
-        return image_ids([name], version)
+            make_image(how.removeprefix("make "), old=BASES)
+        # With the bases: an image goes with exactly those that it was built on.
+        return image_ids([*BASES, name], version)
 
-    base = argument(IMAGES["native-rocky8"][0], "ROCKY_IMAGE")
-    run("docker", "pull", "--quiet", base)
-    steps.run("build-with-make", make_images, still_there=there)
+    run("docker", "pull", "--quiet", rocky_image())
+    # Fetching the npm packages builds Node and its base too. Before the bases of the pack, it can't replace them.
+    make_image("frontend-npm-cache")
+    steps.run("build-bases", bases, still_there=there)
     for name, (how, _) in IMAGES.items():
-        if not how.startswith("make "):
+        if name not in BASES:
             steps.run(f"build-{name}", lambda name=name, how=how: one(name, how), work / "reader-assets", still_there=there)
 
 
-def save(stream_command, target, split):
-    """Write a command's output as one gzip file, or as .part-NN files of at most `split` bytes."""
+@contextlib.contextmanager
+def packed(target, split):
+    """A stream to write to. It becomes one gzip file, or .part-NNN files of at most `split` bytes."""
     target.parent.mkdir(parents=True, exist_ok=True)
     packer = shutil.which("pigz") or "gzip"
     names = f"{target}.part-"
-    with subprocess.Popen([str(part) for part in stream_command], stdout=subprocess.PIPE, cwd=ROOT) as source, \
-            subprocess.Popen([packer, "-n"], stdin=source.stdout, stdout=subprocess.PIPE) as packed:
-        source.stdout.close()
-        subprocess.run(["split", "-b", str(split), "-d", "-a", "3", "-", names], stdin=packed.stdout, check=True)
-        packed.stdout.close()
-    if source.returncode or packed.returncode:
+    with subprocess.Popen([packer, "-n"], stdin=subprocess.PIPE, stdout=subprocess.PIPE) as gzipped, \
+            subprocess.Popen(["split", "-b", str(split), "-d", "-a", "3", "-", names], stdin=gzipped.stdout) as parts:
+        gzipped.stdout.close()
+        try:
+            yield gzipped.stdin
+        except BrokenPipeError as exc:
+            raise Problem(f"Writing {target.name} failed. Is the disk full?") from exc
+        finally:
+            with contextlib.suppress(BrokenPipeError):
+                gzipped.stdin.close()  # also after an error, or split would wait forever
+    if gzipped.returncode or parts.returncode:
         raise Problem(f"Writing {target.name} failed.")
     parts = sorted(target.parent.glob(f"{target.name}.part-*"))
     if len(parts) == 1:
         parts[0].rename(target)
+
+
+def save(stream_command, target, split):
+    with packed(target, split) as stream:
+        run(*stream_command, stdout=stream)
 
 
 def save_folder(folder, target, split):
@@ -264,22 +290,105 @@ def save_folder(folder, target, split):
          target, split)
 
 
-def save_images(version, pack, split, steps):
+def add_members(stream, archive, members):
+    """Copy these files of a tar to a stream, without the zeros that end a tar."""
+    for member in members:
+        stream.write(member.tobuf(tarfile.GNU_FORMAT))
+        if member.isfile():
+            shutil.copyfileobj(archive.extractfile(member), stream, 1 << 20)
+            stream.write(bytes(-member.size % tarfile.BLOCKSIZE))
+
+
+def split_image(saved, layers, users, known, images, split):
+    """Write one image from its `docker image save` file: what only it has, and the layers that others have too.
+
+    `layers` is its list of layers, and `users` says which images have each. `known` has the archives of shared layers
+    that earlier images wrote: {archive: {"users": [...], "layers": {layer: its path in the tar}}}. An archive of
+    shared layers has no end mark, so `cat shared-1.tar.gz NAME.tar.gz` is one gzip file with the tar that Docker saved.
+    Returns the archives that this image needs, and those that it wrote.
+    """
+    name = saved.stem
+    with tarfile.open(saved) as archive:
+        members = {member.name: member for member in archive}
+        paths = json.load(archive.extractfile("manifest.json"))[0]["Layers"]
+        if len(paths) != len(layers):
+            raise Problem(f"Docker saved {name} with {len(paths)} layers, and it has {len(layers)}.")
+        groups = {}
+        for layer, path in zip(layers, paths):
+            # Every image of a group has all its layers, because the group is the images that have them. A path that is
+            # not a digest can mean another file in another image.
+            if len(users[layer]) > 1 and path.startswith("blobs/sha256/"):
+                groups.setdefault(tuple(users[layer]), {})[layer] = path
+        needs, wrote, elsewhere = [], {}, set()
+        for group, found in groups.items():
+            same = [title for title, one in known.items() if one["users"] == list(group)]
+            if same:
+                # An engine can compress the same layer twice, to different files. Then this image keeps its own.
+                if known[same[0]]["layers"] != found:
+                    continue
+                title = same[0]
+            else:
+                distinct = dict.fromkeys(found.values())
+                if sum(members[path].size for path in distinct) < SHARED_BYTES:
+                    continue
+                title = f"shared-{len(known) + len(wrote) + 1}"
+                with packed(images / f"{title}.tar.gz", split) as stream:
+                    add_members(stream, archive, [members[path] for path in distinct])
+                wrote[title] = {"users": list(group), "layers": found}
+            needs.append(title)
+            elsewhere.update(found.values())
+        with packed(images / f"{name}.tar.gz", split) as stream:
+            add_members(stream, archive, [member for path, member in members.items() if path not in elsewhere])
+            stream.write(bytes(tarfile.RECORDSIZE))
+    return needs, wrote
+
+
+def save_images(version, pack, work, split, steps):
+    """Write images/NAME.tar.gz for each image, and each layer that several images share only once."""
+    shown = {}
+    for name in IMAGES:
+        shown[name] = json.loads(output("docker", "image", "inspect", tag(name, version)))[0]
+    ids = {name: image["Id"] for name, image in shown.items()}
+    users = {}
+    for name, image in shown.items():
+        for layer in dict.fromkeys(image["RootFS"]["Layers"]):
+            users.setdefault(layer, []).append(name)
+    known, scratch = {}, work / "save"
+
     def one(name):
         say(f"Saving {name}")
         full = tag(name, version)
         latest = tag(name, "latest")
         run("docker", "tag", full, latest)
+        # What a run that stopped here left of the shared archives. The finished ones are in `known`.
+        for path in (pack / "images").glob("shared-*"):
+            if path.name.split(".")[0] not in known:
+                path.unlink()
+        scratch.mkdir()
+        saved = scratch / f"{name}.tar"
+        run("docker", "image", "save", "-o", saved, full, latest)
+        layers = shown[name]["RootFS"]["Layers"]
+        needs, wrote = split_image(saved, layers, users, known, pack / "images", split)
+        shutil.rmtree(scratch)
         # The layer list is the same in every image store. The image ID is not.
-        shown = json.loads(output("docker", "image", "inspect", full))[0]
-        layers = hashlib.sha256("\n".join(shown["RootFS"]["Layers"]).encode() + b"\n").hexdigest()
-        save(["docker", "image", "save", full, latest], pack / f"images/{name}.tar.gz", split)
-        return {"row": f"{name}\t{full}\t{layers}\n", "image": shown["Id"]}
+        listed = hashlib.sha256("\n".join(layers).encode() + b"\n").hexdigest()
+        return {"row": f"{name}\t{full}\t{listed}\t{' '.join(needs)}\n", "images": ids, "wrote": wrote}
 
-    rows = [steps.run(f"save-{name}", lambda name=name: one(name), pack / f"images/{name}.tar.gz*",
-                      still_there=lambda saved, name=name: saved["image"] == image_ids([name], version)[name])["row"]
-            for name in IMAGES]
+    rows = []
+    for name in IMAGES:
+        # Another image can change what is shared, so a saved one is good only with exactly the same others.
+        done = steps.run(f"save-{name}", lambda name=name: one(name), pack / f"images/{name}.tar.gz*", scratch,
+                         still_there=lambda saved: saved["images"] == ids)
+        known.update(done["wrote"])
+        rows.append(done["row"])
     (pack / "images.tsv").write_text("".join(rows), encoding="utf-8")
+
+
+def needed(pack):
+    """The archives in images/ that each image of a pack needs: its own, and those that it shares with others."""
+    rows = [line.split("\t") for line in (pack / "images.tsv").read_text(encoding="utf-8").splitlines()]
+    # A pack of before the shared archives has three columns.
+    return {row[0]: [*(row[3].split() if len(row) > 3 else []), row[0]] for row in rows}
 
 
 def findings(matches):
@@ -351,7 +460,7 @@ def fetch_rpms(kind, folder, work, names, exact=()):
     given.mkdir()
     (given / "exact").write_text("".join(f"{name}\n" for name in sorted(exact)), encoding="utf-8")
     run("docker", "run", "--rm", "-i", "-e", f"DOCKER_REPO={DOCKER_REPO}", "-v", f"{folder}:/out", "-v", f"{given}:/in:ro",
-        argument(IMAGES["native-rocky8"][0], "ROCKY_IMAGE"), "bash", "-c", FETCH_RPMS, "fetch", kind,
+        rocky_image(), "bash", "-c", FETCH_RPMS, "fetch", kind,
         f"{os.getuid()}:{os.getgid()}", *names)
 
 
@@ -365,11 +474,13 @@ def rebuild_inputs(version, folder, work, aflpp, extra):
     folder.mkdir()
     shutil.copytree(aflpp, folder / "aflpp-source")
     shutil.copytree(search_wheels(), folder / "search-wheels")
-    exact = set()
-    for name, listing in (("native-rocky8", "native-rpms.txt"), ("qa-native", "qa-native-rpms.txt")):
-        listed = output("docker", "run", "--rm", "--network=none", "--entrypoint", "cat", tag(name, version),
-                        f"/opt/spt/{listing}").splitlines()
-        exact.update(package for package in listed if not package.startswith("gpg-pubkey-"))
+
+    def listed(name, title):
+        return set(output("docker", "run", "--rm", "--network=none", "--entrypoint", "cat", tag(name, version),
+                          f"/opt/spt/{title}-rpms.txt").splitlines())
+
+    # The rebuild starts from the compilers image, so what that has is not needed again.
+    exact = (listed("native-rocky8", "native") | listed("qa-native", "qa-native")) - listed("compilers", "compilers")
     fetch_rpms("rebuild", folder / "site-repos", work, [*BUILD_RPMS, *EXTRA_RPMS, *extra], exact)
     # The recipes mount this folder at /run/site-repos.
     (folder / "site-repos/spt.repo").write_text(
@@ -407,7 +518,7 @@ def tools(version, folder, work):
 
 
 def check_osv(folder):
-    """The fetch script only warns about a download that failed."""
+    """The data can be from an older fetch script, which only warned about a download that failed."""
     lists = [folder / name for name in ("ecosystems.selected.txt", "ecosystems.txt") if (folder / name).is_file()]
     if not lists:
         raise Problem(f"{folder} has no list of ecosystems. Fetch it again.")
@@ -461,15 +572,27 @@ def kind(version):
     return f"{'Release candidate' if number[1] else 'Release'} {version}"
 
 
+def listing(names):
+    return " and ".join(filter(None, [", ".join(names[:-1]), names[-1]]))
+
+
 def contents(version, commit, pack, data, scanned):
     """CONTENTS.md: what is in this pack, and how large each archive is."""
     def files(archive):
         return [*pack.glob(f"{archive}.tar.gz"), *pack.glob(f"{archive}.tar.gz.part-*")]
 
-    rows = [(f"images/{name}", purpose) for name, (_, purpose) in IMAGES.items()]
+    needs = needed(pack)
+    shared = {}
+    for name, archives in needs.items():
+        for archive in archives[:-1]:
+            shared.setdefault(archive, []).append(name)
+    rows = [(f"images/{name}", f"{purpose}{f'. Also needs {listing(needs[name][:-1])}' if needs[name][:-1] else ''}")
+            for name, (_, purpose) in IMAGES.items()]
+    rows += [(f"images/{archive}", f"What {'all images' if len(names) == len(needs) else listing(names)} have in common")
+             for archive, names in shared.items()]
     rows += [("other/tools", "The SPT repository with its guides, and the file jobs"),
              ("other/rebuild", "Packages, AFL++ source and wheels to rebuild images without internet"),
-             ("other/host-setup", "Docker, Python 3.11 and 3.12, Git, jq and make for a Rocky 8 machine that lacks them")]
+             ("other/host-setup", "Docker, Python 3.12, Git, jq and make for a Rocky 8 machine that lacks them")]
     if data:
         rows.append((DATA, "Vulnerability data: " + ", ".join(data)))
     text = [f"# Contents of {version}\n", f"{kind(version)}.\n",
@@ -510,7 +633,7 @@ def make(args):
     if output("git", "rev-parse", "--is-shallow-repository") != "false":
         raise Problem("The checkout has only a part of the history, so nobody could clone it from the pack. "
                       "Run git fetch --unshallow.")
-    for tool in ("docker", "python3.11", "curl", "make", "split", "tar"):
+    for tool in ("docker", "python3.12", "curl", "make", "split", "tar"):
         if not shutil.which(tool):
             raise Problem(f"{tool} is missing.")
     commit = output("git", "rev-parse", "HEAD")
@@ -609,7 +732,7 @@ def fill(args, version, commit, work):
 
         steps.run(f"pack-{name}", pack_folder, work / name, pack / f"other/{name}.tar.gz*",
                   *(work / left for left in SCRATCH[name]), still_there=lambda made: made == ids)
-    save_images(version, pack, args.split, steps)
+    save_images(version, pack, work, args.split, steps)
 
     def scan():
         return {"images": ids, "scanned": reports(version, pack, work, grype_database(args))}

@@ -31,7 +31,7 @@ def test_the_pages_of_this_repository_follow_the_standard():
     ("# native-rocky8\n", "# The build image\n", "the title must be"),
     ("| **Needs** |", "| **Wants** |", "has no 'Needs'"),
     ("```text\n", "```\n", "needs a bash block"),
-    ("| **Size** | 1.7 GB, or 620 MB to transfer |", "| **Size** | |", "has no 'Size'"),
+    ("| **Size** | 1.6 GB, or 600 MB to transfer |", "| **Size** | |", "has no 'Size'"),
     ("mkdir -p $try\n", "rm -rf $try\n", "removes files"),
     ("mkdir -p $try\n", "if true; then rm -rf $try; fi\n", "removes files"),
     ("mkdir -p $try\n", "find $try | xargs rm\n", "removes files"),
@@ -75,7 +75,7 @@ def test_every_image_that_is_packed_or_built_by_make_needs_a_page(monkeypatch):
     monkeypatch.syspath_prepend(str(ROOT))
     from scripts import testing_pack
     known = {*check.IMAGES, *check.BASES}
-    assert set(testing_pack.IMAGES) - {"rockylinux"} == known  # That one is Rocky's own image.
+    assert set(testing_pack.IMAGES) - {"compilers"} == known  # Two images start from it. Nobody runs it.
     made = re.search(r"^IMAGES +:= (.*)$", (ROOT / "Makefile").read_text(encoding="utf-8"), re.MULTILINE)
     assert set(made[1].split()) <= known
 

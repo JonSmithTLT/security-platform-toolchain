@@ -239,7 +239,7 @@ work. `make qa-native` builds it on a connected host, and the
 commands below use a shorter name for it:
 
 ```bash
-docker build -t spt-qa-native -f images/qa-native/Dockerfile .
+docker tag registry.internal/security-platform/spt-qa-native:latest spt-qa-native
 ```
 
 | v0.1.2 command | 1.0 command |
@@ -285,8 +285,8 @@ What changes for each:
   300 seconds. In a script, always give a time. An empty or missing corpus is an error unless you give
   `--allow-default-seed`. Your corpus is not changed: libFuzzer wrote new
   inputs into it, and they are now in `results/fuzzing/evidence/seeds/`. A
-  libFuzzer job that finds a crash reports `success`, not `failure`, so read
-  `campaign.crash_count` in `job-report.json`. AFL++ needs no
+  libFuzzer job that finds a crash has not failed, so read
+  `data.campaign.crash_count` in `job-report.json`. AFL++ needs no
   `--privileged` and no `seccomp:unconfined`.
 - **triage-log.** With `--binary` and `--input` it runs the program, and once
   more under gdb if it crashes. The old image only hashed these files. It
@@ -295,7 +295,7 @@ What changes for each:
   also lists every error of the log and has a crash key.
 - **replay.** The exit code is not 0 if an input crashed, ran into the time
   limit or could not be run. The old image exited 0. To see whether an input
-  crashed, read `replay.reproduced_count` in `job-report.json`. An input that
+  crashed, read `data.replay.reproduced_count` in `job-report.json`. An input that
   runs into the time limit is `environment_error`. The old image called it
   `fixed`. The limit is 15 seconds for each input, not 30. A folder with
   no inputs is an error. More counts as a crash: any report of a sanitizer or
@@ -313,10 +313,10 @@ fields need a change:
 
 | File | v0.1.2 | 1.0 |
 |---|---|---|
-| `job-report.json` of a fuzz job | `engine`, `crash_count`, `hang_count`, `duration_seconds` | The same names in `campaign`, an object |
+| `job-report.json` of a fuzz job | `engine`, `crash_count`, `hang_count`, `duration_seconds` | The same names in `data.campaign`, an object |
 | `fuzz-campaign.json` | `target` is a path | It is the file name |
 | `crashes.json` | `replay_command` has full paths | It has file names only |
-| `job-report.json` of a replay | `crashes_total`, `crashes_reproduced` | `replay.case_count`, `replay.reproduced_count` |
+| `job-report.json` of a replay | `crashes_total`, `crashes_reproduced` | `data.replay.case_count`, `data.replay.reproduced_count` |
 | `replay-result.json` | `input` is a path, such as `/crashes/crash-1` | `input` is a name inside `--cases`, such as `crash-1` |
 | `replay-result.json` | `exit_code` of a crash is 128 and the signal, such as 134 | It is the signal with a minus, such as -6 |
 | `replay-result.json` | `status` is `fixed` or `still_repro` | `fixed` is now `not_reproduced`. It can also be `mixed` or `environment_error` |
@@ -324,7 +324,7 @@ fields need a change:
 | `evidence/` of a replay | `crash-1` | `0001-crash-1`, numbered by input |
 | `raw/replay-results.json` of a replay | `crash`, `reproduced` | `case`, `status` |
 | `raw/replay-results.json` of a replay | `output` | The output is in `raw/case-0001.stdout.log` and `raw/case-0001.stderr.log`, numbered by input |
-| `job-report.json` of a corpus job | `corpus_size`, `corpus_mode` | `fixtures`, an object |
+| `job-report.json` of a corpus job | `corpus_size`, `corpus_mode` | `data.fixtures`, an object |
 | Corpus manifests | Text from `sha256sum` | JSON with `files` |
 | Output of the program in a triage job | `logs/reproduce.stdout`, `logs/reproduce.stderr` | `raw/repro.log` |
 | `raw/` of a triage job | `sanitizer.log`, the whole log | `crash.log`, the first 16 MiB and the last 1 MiB of a log over 17 MiB |
@@ -383,7 +383,7 @@ does its work. `make qa-protocol` builds it on a connected host, and the
 commands below use a shorter name for it:
 
 ```bash
-docker build -t spt-qa-protocol -f images/qa-protocol/Dockerfile .
+docker tag registry.internal/security-platform/spt-qa-protocol:latest spt-qa-protocol
 ```
 
 | v0.1.2 command in `spt-protocol-fuzzing` | 1.0 command |
@@ -434,7 +434,7 @@ and tests your project. `make native-rocky8` builds it on a connected host, and 
 commands below use a shorter name for it:
 
 ```bash
-docker build -t spt-native-rocky8 -f images/native-rocky8/Dockerfile .
+docker tag registry.internal/security-platform/spt-native-rocky8:latest spt-native-rocky8
 ```
 
 | v0.1.2 command | 1.0 command |
@@ -629,7 +629,7 @@ If you still need one of them:
   them any more.
 
 If you installed components from a later build, the `report-directory`
-file job is now revision 11. `"${jobs[@]}" validate --smoke` no longer
+file job without them is revision 11 or higher. `"${jobs[@]}" validate --smoke` no longer
 accepts `semgrep`, `yara` or `symbolic`.
 
 ### Images, data and commands that are gone
@@ -680,10 +680,8 @@ and `source_prepared`, and the `--smoke gitnexus` option of
 
 ## Python 3.12
 
-Two things still need CPython 3.11: building the Ghidra reader from source,
-and the separate MCP SDK environment of the
-[source search session](docs/tasks/source-agent.md). The host checks of the
-native images still call `python3.11`.
+Nothing needs CPython 3.11 any more. Commands that run on your machine without
+an image still accept it.
 
 ### Wheelhouse and `python-runtime`
 
@@ -751,7 +749,7 @@ finish running exports with the old image first.
 | Python on the receiving machine | CPython 3.11 | CPython 3.12. Setup with another version stops with the error code `PYTHON` and writes nothing |
 | glibc on the receiving machine | 2.17 or newer | 2.28 or newer, such as Rocky Linux 8 |
 | `reporting` | Revision 1 or 2 | Revision 3, with wheels for 3.12 |
-| File job components | Need `reporting` 1 or 2 | Each has a higher revision (`report-directory` 11, the others 4) and needs `reporting` 3 |
+| File job components | Need `reporting` 1 or 2 | Each has a higher revision (`report-directory` 13, `report-convert` 6, the others 4) and needs `reporting` 3 |
 | `documents`, `qa-checks`, `candidate-lookup`, `saved-jobs`, `source-search`, `ghidra-reader`, `frontend-build`, `frontend-browser`, `runtime-wheels`, `research-wheels`, `rag-wheels` | Components of their own | Gone. The images travel in the [SPT pack](docs/tasks/testing-pack.md) |
 | Type of `.md`, `.rst` and `.js` files in a `manifest.json` | Depended on the Python version and the machine | Always `text/markdown`, `text/x-rst` and `text/javascript` |
 
@@ -764,6 +762,10 @@ finish running exports with the old image first.
   `make python-runtime-offline` and `scripts/build_python_runtime.py` are
   gone. See [the offline build](docs/tasks/offline-search-image.md), which
   is written for Docker only.
+
+If you installed file jobs from an earlier build of 1.0 and `update` ends in
+`VERSION_CONFLICT`, choose a new folder with `--root`, or move `~/.spt` away,
+and run `init` again.
 
 ## The login of a Ghidra Server
 
@@ -837,7 +839,7 @@ ones return `/1`.
 
 A site or a script that reads these answers has to change its reader once. rc.2 gives them in
 [one form with seven keys](docs/tasks/answers.md), and no longer in the old one. The answers of
-fuzzing, builds and scans are as before.
+the scans and the file jobs are as before.
 
 | What | rc.1 | rc.2 |
 |---|---|---|
@@ -865,5 +867,32 @@ fuzzing, builds and scans are as before.
 | `/v1/health` and `server_status` | `spt.server-health/1`, the fields at the top | `spt.server-health/2`, the same fields in `data`, and `details_problem` |
 | `spt servers --json` | The servers by name | The servers by name in `data.servers` |
 | A request that a server refuses, such as one without the token | `{"error": "text"}` | The seven keys, with a code such as `WRONG_TOKEN` |
+| `job-report.json` of fuzzing, replays, builds and tests, and its line on standard output | The facts at the top | The seven keys. The facts are in `data`, under the same names |
+| `job_id`, `stage`, `timestamp`, `duration_seconds`, `exit_code`, `message` there | At the top | In `data.job`: `id`, `stage`, `started_at`, `seconds`, `exit_code`, `message` |
+| `status` there | `success`, `failure` or `error` | `ok` or `partial`, or `error`. A replay whose inputs still crash has `error` null and exit code 1. Failed tests are the error `TESTS_FAILED` |
+| `error_code` there | At the top, and missing for builds | `error.code`, for every job that failed |
+| What such a job could not do | Only in words, or in its other files | Also in `gaps`, each with a code |
+| Wrong options, or an output folder that is not empty | Only a text | Also an answer on standard output, if that is no terminal |
+| `heartbeat.json` and `--heartbeat-file` of these jobs | The numbers at the top, and `finished` | The numbers in `data`. `finished` is gone: `status` is `running` until the end. `data.progress` has the step and how far it is |
+| `doctor` of `qa-native` and `qa-protocol` | The facts at the top | In `data` |
+| `qa_protocol_target.py` if the report of the fuzzer cannot be read | Exit code 0 | Exit code 1 and the error `REPORT_UNREADABLE` |
+| `file_jobs.py validate` of a job of rc.2 | | Needs `report-directory` 13 |
+| File job components | `report-convert` 4, `report-directory` 11 | `report-convert` 6, `report-directory` 13. `spt update` offers both |
 
-HTTP status codes and exit codes are as before.
+HTTP status codes and the other exit codes are as before.
+
+## From 1.0.0-rc.1 to rc.2: building images
+
+This is only for people who build SPT's images themselves. The finished images are used as before.
+All of them now start from one updated Rocky Linux 8, [`tools-base`](images/tools-base/README.md).
+
+| What | rc.1 | rc.2 |
+|---|---|---|
+| Build one image from its recipe | `docker build -f images/native-rocky8/Dockerfile .` | `make native-rocky8`. It first builds the images that this one starts from |
+| Another Rocky base for `native-rocky8` or `qa-native` | `--build-arg ROCKY_IMAGE=...` | `--build-arg COMPILERS_IMAGE=...`, with [the image `spt-compilers`](docs/tasks/offline-image-maintenance.md#put-the-compilers-in-the-local-registry) |
+| Image in the pack for rebuilding those two | `rockylinux` | `compilers` |
+| Python that builds the Ghidra reader | `python3.11` | `python3.12` |
+| Python inside `ghidra-reader` and `qa-protocol` | 3.11 | 3.12 |
+| Base of the Ghidra reader | `images/ghidra-reader/Dockerfile.base` | `images/tools-base/Dockerfile`. `make ghidra-reader` builds it |
+| Lists in the Ghidra reader | `/opt/spt/rocky8-base-rpms.txt` and `rocky8-base-repos.txt` | `/opt/spt/tools-base-rpms.txt` and `tools-base-repos.txt` |
+| `VOLUME /artifacts` in `spt-tools-base` | Yes | No. Add the line to your own image if you rely on it. `search` and `scanners` still have it |

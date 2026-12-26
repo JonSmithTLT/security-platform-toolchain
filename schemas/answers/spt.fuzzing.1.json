@@ -1,0 +1,126 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "data of a fuzzing job",
+  "type": "object",
+  "required": [
+    "job"
+  ],
+  "properties": {
+    "job": {
+      "type": "object",
+      "additionalProperties": true,
+      "description": "The job itself",
+      "required": [
+        "id",
+        "tool",
+        "stage",
+        "state",
+        "started_at",
+        "seconds",
+        "exit_code",
+        "message"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "The name that the job got with --job-id"
+        },
+        "tool": {
+          "const": "fuzzing"
+        },
+        "stage": {
+          "type": "string",
+          "description": "What the job did, or how far it came"
+        },
+        "state": {
+          "const": "finished"
+        },
+        "started_at": {
+          "type": "string",
+          "description": "UTC"
+        },
+        "seconds": {
+          "type": "number",
+          "minimum": 0
+        },
+        "exit_code": {
+          "type": "integer",
+          "description": "The exit code of the command"
+        },
+        "message": {
+          "type": "string",
+          "description": "How it ended, for a person"
+        }
+      }
+    },
+    "metadata": {
+      "type": "object",
+      "description": "The system, the user and the options of the job",
+      "additionalProperties": {
+        "type": "string"
+      }
+    },
+    "cancelled": {
+      "type": "boolean",
+      "description": "Whether a stop signal ended it"
+    },
+    "stop_reason": {
+      "type": "string",
+      "description": "Why it ended, such as completed, cancelled, crash_found or hang_found"
+    },
+    "package": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "description": "The fuzz package that it used"
+    },
+    "campaign": {
+      "type": "object",
+      "additionalProperties": true,
+      "description": "The campaign, as in fuzz-campaign.json",
+      "required": [
+        "engine",
+        "stop_reason",
+        "crash_count",
+        "hang_count",
+        "exec_count",
+        "duration_seconds",
+        "planned_seconds"
+      ],
+      "properties": {
+        "engine": {
+          "type": "string"
+        },
+        "stop_reason": {
+          "type": "string"
+        },
+        "crash_count": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Saved inputs that crash the target"
+        },
+        "hang_count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "exec_count": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "description": "How often the target ran"
+        },
+        "duration_seconds": {
+          "type": "number",
+          "minimum": 0
+        },
+        "planned_seconds": {
+          "type": "number",
+          "minimum": 0,
+          "description": "0 for no limit"
+        }
+      }
+    }
+  }
+}

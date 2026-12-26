@@ -9,6 +9,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+import jobs
 import pytest
 
 if sys.platform != "linux":
@@ -63,7 +64,7 @@ sys.exit(qa_native.main(sys.argv[1:]))"""
     shown, same = in_terminal(script, "replay", "--target", "target", "--cases", "cases", "--timeout", "20" if stop else "2", "--workspace", str(work),
                               "--artifacts-dir", str(out), columns=columns, JOB_ID="job", TMPDIR=str(tmp_path), **environment)
     assert same and "Traceback" not in shown and "\x1b[?25h" in shown
-    return shown, json.loads((out / "job-report.json").read_text())
+    return shown, jobs.report(out / "job-report.json")
 
 
 def test_a_replay_shows_its_steps_and_then_what_crashed(tmp_path):
@@ -310,7 +311,7 @@ def test_a_closed_stdout_does_not_cost_the_job(tmp_path):
                     "--cases", "cases", "--workspace", str(tmp_path), "--artifacts-dir", str(tmp_path / "out")],
                    env={**os.environ, "JOB_ID": "job"}, capture_output=True, timeout=60)
     assert run.returncode == 0 and "# Replay Summary" in run.stderr.decode()
-    assert json.loads((tmp_path / "out/job-report.json").read_text())["replay"]["not_reproduced_count"] == 1
+    assert jobs.report(tmp_path / "out/job-report.json")["replay"]["not_reproduced_count"] == 1
 
 
 def test_what_a_signal_handler_said_is_waited_for():

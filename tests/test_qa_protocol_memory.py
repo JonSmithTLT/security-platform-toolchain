@@ -10,6 +10,7 @@ import json
 import os
 import subprocess
 import sys
+import threading
 import time
 import types
 from pathlib import Path
@@ -197,6 +198,17 @@ def test_memory_that_cannot_be_read_is_said_and_ends_nothing(tmp_path, find, sai
     sampler._thread.join(5)
     sampler.end()
     assert said in sampler.unread and sampler.number == 0
+
+
+def test_a_docker_that_answers_too_late_is_not_taken_for_a_short_start(tmp_path, monkeypatch):
+    monkeypatch.setattr(qpm, "FRESH_SECONDS", 0.05)
+    (tmp_path / "memory.bin").touch()
+    late, sampler = threading.Event(), qpm.Sampler(tmp_path / "memory.bin", 1)
+    sampler.begin(lambda: late.wait(10) and None)
+    sampler.end()
+    told = sampler.unread
+    late.set()
+    assert told == "it was not read yet"
 
 
 # --------------------------------------------------------------------------------------------------

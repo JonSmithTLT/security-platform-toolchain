@@ -51,7 +51,7 @@ JOBS = {
     "web": ("Build and test a web app", ["frontend-node-toolchain", "frontend-browser"], []),
 }
 # What `spt-pack.sh host` can install.
-IN_PACK = {"docker compose", "git", "jq", "make", "python3.11"}
+IN_PACK = {"docker compose", "git", "jq", "make"}
 PACKAGES = {"docker compose": "docker-compose-plugin", "docker buildx": "docker-buildx-plugin"}
 
 
@@ -201,8 +201,13 @@ def pack_images(pack):
     if not pack:
         return {}
     rows = (line.split("\t") for line in (pack / "images.tsv").read_text(encoding="utf-8").splitlines())
-    return {name: full for name, full, _ in rows
-            if any((pack / "images").glob(f"{name}.tar.gz*"))}
+    return {row[0]: row[1] for row in rows if not left_behind(pack, row[0])}
+
+
+def left_behind(pack, name):
+    """The archives that an image needs, its own and those that it shares, and that are not in the pack."""
+    return [archive for archive in testing_pack.needed(pack).get(name, [name])
+            if not list((pack / "images").glob(f"{archive}.tar.gz*"))]
 
 
 def image_id(name):
@@ -224,8 +229,9 @@ def inputs(name):
             words = line.split()
             if not any(word.startswith("--from") for word in words):
                 found += [word for word in words[:-1] if not word.startswith("--")]
-        if "${BASE_IMAGE}" in text:
-            found += inputs("tools-base")
+    if name != "tools-base":
+        # Every image starts from it, directly or through the compilers or Node.
+        found += inputs("tools-base")
     if name == "ghidra-reader":
         # Its build first puts together a copy of the files that this program lists.
         listed = (ROOT / "commands/ghidra_reader/build.py").read_text(encoding="utf-8")
@@ -243,8 +249,11 @@ def older(names, packed):
     for name in names:
         # The first parent: a change counts from its merge, and not from the day it was written. The note about the recipe
         # is not in the image.
+        recipe = (ROOT / "images" / name / "Dockerfile").read_text(encoding="utf-8")
+        others = [f"images/tools-base/Dockerfile.{shared}" for shared in ("compilers", "node")
+                  if f"${{{shared.upper()}_IMAGE}}" not in recipe]
         changed = output("git", "log", "-1", "--first-parent", "--format=%ct", "--", *inputs(name),
-                         f":(exclude)images/{name}/README.md")
+                         *(f":(exclude){path}" for path in (f"images/{name}/README.md", "images/tools-base/README.md", *others)))
         # A build that finds all its steps in Docker's cache keeps the old day, but it names the image again. Loading an
         # image names it too, so that day says nothing about the images of a pack.
         days = ["{{.Created}}"] if name in packed else ["{{.Created}}", "{{json .Metadata.LastTagTime}}"]
@@ -441,7 +450,7 @@ def review(chosen, missing, pack, packed, servers, lost, unattended):
     heading("SETUP REVIEW", 3)
     rows = [("Jobs", [JOBS[job][0] for job in chosen])]
     # With a pack nothing is built: the machine can be offline, and nobody asked for it.
-    absent = [name for name in wanted if pack and name not in packed]
+    absent = {name: left_behind(pack, name) or [name] for name in wanted if pack and name not in packed}
     build = [name for name in wanted if name not in packed and name not in absent]
     load = [name for name in wanted if name in packed]
     if load:
@@ -485,20 +494,19 @@ def review(chosen, missing, pack, packed, servers, lost, unattended):
     old = older([name for name in images if name not in wanted], packed)
     if old:
         status("note", f"Older than their files in this repository: {', '.join(old)}. {renewal(old, pack, packed, lost)}")
-    blocks = [f"images/{name}.tar.gz, or its .part files, is not in the pack. Copy it there, or build this image as "
-              f"{ROOT / check_docs.PAGES / name}.md says." for name in absent]
+    blocks = [f"{testing_pack.listing([f'images/{archive}.tar.gz' for archive in archives])}, or the .part files, "
+              f"not in the pack. Copy what is missing there, or build {name} as {ROOT / check_docs.PAGES / name}.md says."
+              for name, archives in absent.items()]
     # Without questions nobody sees the review in time, so then a pack that is gone stops a build.
     if lost and build and unattended:
         blocks.append(f"{', '.join(build)} would be built from the internet, because the SPT pack is not at {lost} now. "
                       f"Name its folder with --pack. To build without a pack, remove {SAVED}.")
     needs = [name for name in dict.fromkeys(sum((JOBS[job][2] for job in chosen), [])) if name in missing]
-    if any(testing_pack.IMAGES[name][0].startswith("make ") for name in build) and not has("make"):
+    if build and not has("make"):
         needs.append("make")
     # The builds of these two download Python packages on this machine, and not in a container.
-    pythons = ["python3.12"] if "search" in build and not testing_pack.search_wheels().is_dir() else []
-    pythons += ["python3.11"] if "ghidra-reader" in build else []
-    for python in pythons:
-        needs += [name for name in (python, f"{python}-pip") if not has(name)]
+    if "ghidra-reader" in build or "search" in build and not testing_pack.search_wheels().is_dir():
+        needs += [name for name in ("python3.12", "python3.12-pip") if not has(name)]
     if build and not has("docker buildx"):
         needs.append("docker buildx")
     if needs:
@@ -601,13 +609,12 @@ def cause(kept):
 
 def build_image(name):
     how = testing_pack.IMAGES[name][0]
-    if how.startswith("make "):
-        run("make", "--no-print-directory", how.removeprefix("make "), f"REGISTRY={REGISTRY}", "TAG=latest")
-    elif how == "reader":
+    # The reader's own target would keep 700 MB of downloads.
+    target = "tools-base" if how == "reader" else how.removeprefix("make ")
+    run("make", "--no-print-directory", target, f"REGISTRY={REGISTRY}", "TAG=latest")
+    if how == "reader":
         with tempfile.TemporaryDirectory(prefix="spt-reader-") as work:
             testing_pack.build_reader("latest", Path(work))
-    else:
-        run("docker", "build", "-f", how, "-t", tag(name), ".")
 
 
 def add_data(pack):

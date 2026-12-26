@@ -29,7 +29,7 @@
       ]
     },
     "report-convert": {
-      "version": 4,
+      "version": 6,
       "title": "Convert saved tool reports to JSON and SARIF",
       "requires": {
         "job-output": 4
@@ -60,7 +60,7 @@
       ]
     },
     "report-directory": {
-      "version": 11,
+      "version": 13,
       "title": "Check a report, a complete job or a smoke fixture",
       "requires": {
         "job-output": 4
@@ -72,6 +72,17 @@
       },
       "files": [
         "scripts/check_smoke_job.py",
+        "schemas/answers/spt.answer.1.json",
+        "schemas/answers/spt.corpus-files.1.json",
+        "schemas/answers/spt.coverage.1.json",
+        "schemas/answers/spt.crash-replay.1.json",
+        "schemas/answers/spt.crash-triage.1.json",
+        "schemas/answers/spt.fuzz-fixture.1.json",
+        "schemas/answers/spt.fuzzing.1.json",
+        "schemas/answers/spt.native-build.1.json",
+        "schemas/answers/spt.protocol-fuzzing.1.json",
+        "schemas/answers/spt.protocol-replay.1.json",
+        "schemas/answers/spt.source-analysis.1.json",
         "schemas/corpus-summary.schema.json",
         "schemas/crash-triage.schema.json",
         "schemas/crashes.schema.json",
