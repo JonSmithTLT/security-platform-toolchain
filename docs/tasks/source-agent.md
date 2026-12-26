@@ -200,7 +200,7 @@ lines as you ask for with `limit`, or fewer if the answer would get larger than 
 | `NOT_REACHED` | The time ran out. `next` goes on where the search stopped |
 | `FILES_NOT_READ` | Binary files, and files that are not UTF-8 |
 | `FILES_TOO_LARGE` | Files over 32 MiB. `at` names up to 8 |
-| `LINKS_NOT_FOLLOWED` | Symbolic links that lead out of the `path` that you gave, or out of the project |
+| `LINKS_NOT_FOLLOWED` | Symbolic links to files that are not in the commit, or not in the `path` that you gave |
 | `BEFORE_START` | Files before the `start` that you gave, or that `next` gave after `NOT_REACHED` |
 | `SUBMODULES_NOT_READ` | Submodules that are not checked out |
 | `LINES_CUT` | Lines over 1,024 bytes, of which `text` has only the start |

@@ -104,7 +104,7 @@ class Project:
         self.index = self.names = None
         self.coverage, self.modules, self.notes = {}, {}, []
         self.expires, self.problem = None, None
-        # Whether all of the project was read, and not only one directory or without some submodule.
+        # Whether all C code of the project was read, and not only one directory or without some file or submodule.
         self.whole = True
         self.size = 0           # bytes of C
         self.broken = self.dropped = False
@@ -163,7 +163,7 @@ class Project:
         missing = sum(not module["searched"] for module in modules)
         if skipped["gitlink"] > missing:
             self.notes.append({"why": f"{skipped['gitlink'] - missing} submodules whose name is not UTF-8 were not read"})
-        self.whole = self.path is None and not skipped["gitlink"]
+        self.whole = self.path is None and not (skipped["gitlink"] or skipped["path_encoding"] or large or binary)
         self.index = source_index.Index(texts, build, wait=False)
 
     def stale(self, deadline):
@@ -1012,6 +1012,7 @@ class Answer:
         if len(found) > 1:
             out = {"note": "Several functions have this name. Ask again with one of these names."}
             cut(out, "candidates", ({"name": f"{wanted}@{path}"} for _, path in found), MAX_NAMES)
+            out["gaps"] = self.scope()
             return "ambiguous", out, []
         (key, first), = found.items()
         readings = [f for f in self.index.functions[wanted] if f.path == first.path]

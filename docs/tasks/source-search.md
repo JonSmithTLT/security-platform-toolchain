@@ -177,8 +177,8 @@ matched, and that `gaps` names files that were not read.
   search, and the first one, `start`. Send the same request with that `start` and
   without a cursor to search the rest. Then `skipped.before_start` counts the files
   before it. `too_large` names up to 8 files over 32 MiB, which are not
-  searched. `links_elsewhere` counts the symbolic links that lead out of the part
-  that was searched. These keys are there only when they are needed.
+  searched. `links_elsewhere` counts the symbolic links to files that are not in
+  the part that was searched. These keys are there only when they are needed.
   `graph=not_used` says nothing about index freshness.
 
 The Python function `search_source` returns the same in an older form, with `result` for `data` and

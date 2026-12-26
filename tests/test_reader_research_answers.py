@@ -585,6 +585,9 @@ def test_reach_finds_an_import_that_is_called_without_a_stub(monkeypatch):
     async def work(go, lab, _):
         record = await go("calls", function="main", direction="callees", reach="receive")
         assert seen(record, "caller", "callee", "is_import") == {("main", "receive", True)}
+        # Its code is elsewhere. That is not the same as a name that is not there.
+        record = await go("field_accesses", function="receive")
+        assert ("function", "external_library") in gaps(record) and "not_found" not in record["searched"][0]
     reading(monkeypatch, work, app=app)
 
 

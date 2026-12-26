@@ -31,8 +31,8 @@ def _covered(coverage):
         gaps.append(answer.gap("FILES_TOO_LARGE", f"These files were not searched, because they are {source_search.SKIPPED['too_large']}.",
                                count=count, at=coverage["too_large"]))
     if count := coverage.get("links_elsewhere"):
-        gaps.append(answer.gap("LINKS_NOT_FOLLOWED", "These symbolic links lead out of the part that was searched. "
-                               "Ask for the files behind them by their own path.", count=count))
+        gaps.append(answer.gap("LINKS_NOT_FOLLOWED", "These symbolic links lead to files that are not in the part that was searched, "
+                               "or could not be followed. Ask for those files by their own path.", count=count))
     if count := skipped["gitlink"]:
         # One whose name is no UTF-8 is only counted.
         gaps.append(answer.gap("SUBMODULES_NOT_READ", "These submodules were not searched. Run git submodule update --init in the checkout.",

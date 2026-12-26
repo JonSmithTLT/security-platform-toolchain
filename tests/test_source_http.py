@@ -374,6 +374,20 @@ def test_a_search_says_what_it_did_not_read(tmp_path, monkeypatch):
     _, reply = ask(tmp_path, "search_source", {"query": "none", "path": "in"})
     assert reply["status"] == "unknown" and [(gap["code"], gap["count"]) for gap in reply["gaps"]] == [("LINKS_NOT_FOLLOWED", 2)]
     assert codes(ask(tmp_path, "search_source", {"query": "none"})[1]) == ["FILES_NOT_READ"]
+    # A file that is not in the commit was searched under no name.
+    for name, target in {"gone": "gone.c", "sibling": "../project/s.c", "root": "/project/s.c", "itself": "itself", "annex": ".git/annex/x"}.items():
+        (repo / name).symlink_to(target)
+        commit()
+        _, reply = ask(tmp_path, "search_source", {"query": "none"})
+        assert [gap["count"] for gap in reply["gaps"] if gap["code"] == "LINKS_NOT_FOLLOWED"] == [1], name
+        (repo / name).unlink()
+    # These lead to what was searched: the top, a folder, a way through another link, and a name that is not UTF-8.
+    (repo / "top").symlink_to(".")
+    (repo / "folder").symlink_to("in")
+    (repo / "through").symlink_to("folder/a.c")
+    os.symlink("a.c", os.fsencode(repo) + b"/\xff")
+    commit()
+    assert codes(ask(tmp_path, "search_source", {"query": "none"})[1]) == ["FILES_NOT_READ"]
     # Whoever keeps only the last answer of a chain must not read "there is none" for the whole project.
     _, reply = ask(tmp_path, "search_source", {"query": "none", "path": "long.c"})
     assert reply["status"] == "empty"
@@ -386,6 +400,20 @@ def test_a_search_says_what_it_did_not_read(tmp_path, monkeypatch):
     _, reply = ask(tmp_path, "search_source", {"query": "hit"})
     assert codes(reply)[0] == "NOT_REACHED" and reply["next"]["start"] == reply["data"]["coverage"]["not_reached"]["start"] == "in/a.c"
     assert "offset" not in reply["next"]
+
+
+def test_a_link_that_cannot_be_read_costs_a_gap_and_not_the_search(tmp_path):
+    repo = tmp_path / "damaged"
+    repo.mkdir()
+    (repo / "a.c").write_text("hit\n")
+    (repo / "link").symlink_to("a.c")
+    sample.git(repo, "init", "-q")
+    sample.git(repo, "add", "--all")
+    sample.git(repo, "commit", "-qm", "damaged")
+    blob = sample.git(repo, "rev-parse", "HEAD:link")
+    (repo / ".git/objects" / blob[:2] / blob[2:]).unlink()
+    _, reply = ask(tmp_path, "search_source", {"query": "hit"})
+    assert (reply["data"]["total"], codes(reply)) == (1, ["LINKS_NOT_FOLLOWED"])
 
 
 def test_a_page_with_less_time_than_the_one_before_gives_no_line_twice(tmp_path, monkeypatch):

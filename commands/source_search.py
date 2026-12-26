@@ -30,6 +30,8 @@ MAX_LINE = 1_024
 MAX_RESPONSE = 256 * 1_024
 # For plain output, which cuts long lines and counts what it does not show.
 PLAIN_LINES, PLAIN_LINE, PLAIN_CHARS = 200, 300, 24_000
+# The longest target of a symbolic link on Linux, and how long a search may read links.
+LINK_LENGTH, LINK_SECONDS = 4096, 2
 SKIPPED = {"binary": "binary", "symlink": "symbolic link(s)", "non_utf8": "not UTF-8", "path_encoding": "with a name that is not UTF-8",
            "too_large": f"over {LIMITS.blob >> 20} MiB"}
 MAX_QUERIES = 8
@@ -246,20 +248,38 @@ def _in_order(work, parts):
             pool.shutdown(wait=False, cancel_futures=True)
 
 
-def _elsewhere(links, path, deadline):
-    """How many of these links lead out of the part that was searched. The file behind any other counts by its own name."""
-    known = [link for link in links if link is not None and link[3] <= source_git.MAX_PATH]
-    count = len(links) - len(known)
+def _elsewhere(links, listed, large, modules, path, deadline):
+    """How many of these links lead to something that is not in the part that was searched, or could not be followed.
+
+    The file behind any other link counts by its own name, and so does a link or a submodule that a link leads to.
+    """
+    scope = path.encode() if path is not None else b""
+    names = {name for _, name, _, _ in links}
+    there = {name.encode() for name in [*(item[1] for item in listed), *large, *(module["path"] for module in modules)]}
+    for name in list(there):
+        while (name := posixpath.dirname(name)) not in there:
+            there.add(name)
+    # Of a link to the top of the project.
+    there.add(b".")
+
+    def found(name, target):
+        target = posixpath.normpath(posixpath.join(posixpath.dirname(name), target))
+        if scope and target != scope and not target.startswith(scope + b"/"):
+            return False
+        if target in there:
+            return True
+        while target not in (b"", b"/", name):
+            if target in names:
+                return True
+            target = posixpath.dirname(target)
+        return False
+    known = [link for link in links if link[3] is not None and link[3] <= LINK_LENGTH]
     try:
-        for _, name, _, raw in source_git.read(known, deadline):
-            target = posixpath.normpath(posixpath.join("/project", posixpath.dirname(name), os.fsdecode(raw)))
-            scope = posixpath.join("/project", path or "")
-            count += target != scope.rstrip("/") and not target.startswith(scope.rstrip("/") + "/")
-    except SourceError as exc:
-        if str(exc) != "SEARCH_TIMEOUT":
-            raise
+        # Links are small, and must not take the time of the search itself.
+        read = source_git.read(known, min(deadline, time.monotonic() + LINK_SECONDS))
+        return len(links) - sum(found(name, raw) for _, name, _, raw in read)
+    except SourceError:
         return len(links)
-    return count
 
 
 def _scan(repo, request, offset, limit):
@@ -276,7 +296,7 @@ def _scan(repo, request, offset, limit):
     large, records, total = [], [], 0
     listed = source_git.listing(repo, source["commit"], path.encode() if path is not None else None, coverage, deadline,
                                 None, large, LIMITS)
-    if (links := coverage.pop("links")) and (count := _elsewhere(links, path, deadline)):
+    if (links := coverage.pop("links")) and (count := _elsewhere(links, listed, large, coverage.get("submodules", ()), path, deadline)):
         coverage["links_elsewhere"] = count
     if large:
         skipped["too_large"] = len(large)

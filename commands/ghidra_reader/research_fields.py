@@ -825,7 +825,9 @@ async def _field_accesses(call, *, program_id, field=None, function=None, length
         call.miss("accesses", "not_searched", subject="only x86-64 programs", program=label)
     elif ground is not None and functions is not None and function is not None:
         item, candidates = await _resolved(call, program_id, function)
-        if item is None or item.get("is_import"):
+        if item is not None and item.get("is_import"):
+            call.miss("function", "external_library", subject=function, program=label)
+        elif item is None:
             about.update({"not_found": [function]} if not candidates and not call.unknown else {})
         else:
             about["functions"] = 1

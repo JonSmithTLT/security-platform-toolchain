@@ -324,7 +324,8 @@ def _manifest(source, scope, coverage, deadline, wanted=None, large=None, limits
 
     `wanted` tells from a file's name in bytes whether to read it. The others do not count toward the size limits.
     With a list for `large`, a file over the size limit goes there instead of ending the call. With a list for
-    `links` in `coverage`, each symbolic link goes there in the same form, or as None if its name is not UTF-8.
+    `links` in `coverage`, each symbolic link goes there in the same form. Its path is in bytes, and its size is None
+    if its blob is missing.
     """
     limits = limits or Limits(MAX_ENTRIES, MAX_TREE, MAX_BYTES, MAX_BLOB)
     with _view(source.store, source.commit, deadline) as (directory, env):
@@ -353,10 +354,8 @@ def _manifest(source, scope, coverage, deadline, wanted=None, large=None, limits
         if mode == b"120000":
             skipped["symlink"] += 1
             if "links" in coverage:
-                try:
-                    coverage["links"].append((source, _join(source, raw), oid, int(size)))
-                except UnicodeDecodeError:
-                    coverage["links"].append(None)
+                name = os.fsencode(source.path) + b"/" + raw if source.path else raw
+                coverage["links"].append((source, name, oid, int(size) if size.isdigit() else None))
             continue
         check(mode in (b"100644", b"100755") and kind == b"blob" and size.isdigit())
         try:
