@@ -139,7 +139,10 @@ def problem(item: dict[str, Any]) -> Problem:
     if not isinstance(item.get("raw"), dict):
         return Problem(role, name, place, count, [names, message] if names else [message], False)
     asked = item["raw"].get("requested_bytes")
-    return Problem(role, name, place, count, [names, log] + ([f"It asked for {asked:,} bytes"] if asked is not None else []), True)
+    more = [names, log] + ([f"It asked for {asked:,} bytes"] if asked is not None else [])
+    if (engine := item["raw"].get("engine_report") or {}).get("kind") == "hang":
+        more.append("AFL++ saved it as a hang" + (f" in the {engine['build']} build" if engine["build"] not in ("", "target") else ""))
+    return Problem(role, name, place, count, more, True)
 
 
 def problems(findings: list[dict[str, Any]]) -> list[Problem]:

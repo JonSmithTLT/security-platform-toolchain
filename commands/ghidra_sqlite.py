@@ -27,7 +27,7 @@ from commands.ghidra_reader.global_access import LIBRARY
 
 
 FORMAT = search_index.FORMAT
-VERSION = 2     # 100 * major + minor. Below 100 the tables can change without notice.
+VERSION = 3     # 100 * major + minor. Below 100 the tables can change without notice.
 RULES = 1       # Version of the rules that say what a use of memory means.
 # "SPTg" in the header of the file, so that other programs can tell what it is.
 APPLICATION = 0x53505467
@@ -39,14 +39,14 @@ STRUCTS = ("structure", "union")
 DEPTH = 7           # How deep a struct in a struct in a struct is followed.
 # What someone sets in Ghidra. Every other field follows from the program, or from the names of other records.
 MARKUP = {
-    "function": ("name", "namespace", "signature_source", "parameters", "return_type", "calling_convention", "comments", "no_return",
+    "function": ("name", "namespace", "name_source", "signature_source", "parameters", "return_type", "calling_convention", "comments", "no_return",
                  "has_varargs", "tags"),
     "global": ("name", "namespace", "symbol_source", "data_type", "comments"),
     "string": ("name", "namespace", "symbol_source", "data_type", "comments"),
 }
 # Names that Ghidra gives by itself.
 UNNAMED = re.compile(r"(thunk_)*(EXT_)?(FUN|SUB)_(\w*_)?[0-9a-f]{4,}")
-COUNTS = ("added", "updated", "kept", "removed", "markup", "replaced", "renamed", "failed", "lost")
+COUNTS = ("added", "updated", "kept", "removed", "markup", "replaced", "renamed", "unsourced", "failed", "lost")
 
 
 class Problem(Exception):
@@ -369,17 +369,27 @@ class _Builder:
                     before = last
                     break
         whole = all(item.get("status") == "complete" for item in (before, new) if item)
+        written = before, new
+        if before and new and ("name_source" in before) != ("name_source" in new):
+            # An export from before this field. That says nothing about the name.
+            before, new = ({name: item[name] for name in item if name != "name_source"} for item in (before, new))
         # What a person had set is now set by something else, or gone.
-        replaced = whole and bool(_person(before) - _person(new))
+        gone = _person(before) - _person(new) if whole else set()
+        replaced = bool(gone)
         markup = whole and (replaced or bool(moved) or (kind in ("function", "data_type") if what != "changed" else kind == "data_type"
                             or any(before.get(name) != new.get(name) for name in MARKUP.get(kind, ())) or _variables(before) != _variables(new)))
-        sources = [item.get("signature_source", item.get("symbol_source")) for item in (before, new)]
+        # First what a person had set, then the name if that changed, and otherwise the signature.
+        named = kind == "function" and any(before.get(name) != new.get(name) for name in ("name", "name_source"))
+        about = next((name for name in ("name_source", "signature_source") if name in gone), "name_source" if named else "signature_source")
+        sources = [item.get(about, item.get("symbol_source")) for item in written]
         self.db.execute("INSERT INTO change VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", (
             run, kind, key, what, markup, replaced, before.get("name"), new.get("name"), *sources, zlib.compress(line) if line else None))
         self.changes["markup"] += markup
         self.changes["replaced"] += replaced
-        self.changes["renamed"] += (markup and what == "changed" and kind == "function" and before["name"] != new["name"]
-                                    and not UNNAMED.fullmatch(before["name"]))
+        renamed = (markup and what == "changed" and kind == "function" and before["name"] != new["name"]
+                   and not UNNAMED.fullmatch(before["name"]))
+        self.changes["renamed"] += renamed
+        self.changes["unsourced"] += renamed and "name_source" not in before
         self.changes["failed"] += what == "changed" and old["status"] == "complete" != new["status"]
         self.changes["lost"] += what != "added" and bool(_get(old, "decompiled", "c")) and not _get(new, "decompiled", "c")
 
@@ -392,8 +402,9 @@ class _Builder:
             self.names[address] = (_get(value, "thunk_final_target", "name") or value["name"])
             self.thunks[number] = _place(_get(value, "thunk_final_target", "address"))
             external, c = value.get("external"), value.get("decompiled")
-            self.db.execute(f"INSERT INTO function VALUES ({', '.join('?' * 18)})", (
+            self.db.execute(f"INSERT INTO function VALUES ({', '.join('?' * 19)})", (
                 number, at, space, value["name"], value.get("namespace"), value.get("signature"), value.get("signature_source"),
+                value.get("name_source"),
                 _get(value, "comments", "function"), _get(c, "c"), _get(c, "error"), _number(value.get("body_size")),
                 _number(value.get("instruction_count")), _number(value.get("cyclomatic_complexity")),
                 _number(_get(value, "stack_frame", "frame_size")), bool(value.get("is_external")), _get(external, "library"),
@@ -725,10 +736,10 @@ def _variables(value):
 
 
 def _person(value):
-    """What the export says that a person set: the signature or the symbol, and each variable. It does not say who named a function."""
+    """What the export says that a person set: the signature or the symbol, the name of a function, and each variable."""
     found = {n for n, row in enumerate(value.get("parameters") or ()) if row.get("source") == "USER_DEFINED"}
     found |= {_where(row) for row in value.get("locals") or () if row.get("source") == "USER_DEFINED"}
-    return found | {name for name in ("signature_source", "symbol_source") if value.get(name) == "USER_DEFINED"}
+    return found | {name for name in ("signature_source", "name_source", "symbol_source") if value.get(name) == "USER_DEFINED"}
 
 
 def _pointers(value, path):
@@ -804,15 +815,22 @@ def _manifest(folder):
 
 
 def _identity(manifest):
-    """What makes two exports ones of the same program. A Ghidra Server may not know the digest of the binary."""
-    source = manifest.get("source")
-    return tuple(source[name] for name in ("server", "repository", "program_path")) if source else manifest["program"]["sha256"]
+    """What makes two exports ones of the same program. A Ghidra Server or project may not know the digest of the binary.
+
+    The path in a project is not a part of this, because a program can be moved there. _allowed() looks at it."""
+    source, project = manifest.get("source"), manifest.get("project")
+    if source:
+        return tuple(source[name] for name in ("server", "repository", "program_path"))
+    return manifest["program"]["sha256"] or project and (project["name"],)
 
 
-def _allowed(file, old, new):
+def _allowed(file, old, new, path, moved):
     """Refuse an export that would take something away from the file."""
     other = f"Save it to a new file instead. {file} stays as it is."
     require(_identity(old) == _identity(new), f"{file} holds another program or another build of it. {other}")
+    here = _get(new, "project", "program_path")
+    require(moved or None in (path, here) or path == here, f"{file} holds the program at {path} of a Ghidra project, and this export is of "
+            f"the one at {here}. If it was only moved, add --moved. {other}")
     digests = {manifest["program"].get("sha256") for manifest in (old, new)} - {None}
     require(len(digests) < 2, f"{file} holds another build of this program. {other}")
     kinds = [{part["kind"] for part in manifest["parts"]} | set(manifest.get("kinds") or ()) for manifest in (old, new)]
@@ -839,7 +857,8 @@ def _build(db, folder, data, manifest, before, label):
         _insert(db, "change", before.execute("SELECT * FROM change ORDER BY run, key"))
     last = db.execute("SELECT snapshot FROM export_run ORDER BY id DESC LIMIT 1").fetchone()
     if last != (snapshot,):     # The same export again is only checked again.
-        db.execute("INSERT INTO export_run (snapshot, created, label) VALUES (?, ?, ?)", (snapshot, manifest["created"], label))
+        db.execute("INSERT INTO export_run (snapshot, created, label, path) VALUES (?, ?, ?, ?)", (
+            snapshot, manifest["created"], label, _get(manifest, "project", "program_path")))
     builder = _Builder(db, folder, manifest, before)
     _insert(db, "exported", ((kind,) for kind in sorted(set(builder.kinds))))
     builder.records()
@@ -869,7 +888,7 @@ def _schema():
     return ([item for item in statements if "CREATE INDEX" not in item], [item for item in statements if "CREATE INDEX" in item])
 
 
-def save(file, folder, label=None):
+def save(file, folder, label=None, moved=False):
     """Write a finished export to a new file, or bring the file of an earlier export up to date. Say what changed."""
     file, folder = Path(file).resolve(), Path(folder)       # A link stays a link.
     data, manifest = _manifest(folder)
@@ -881,7 +900,9 @@ def save(file, folder, label=None):
             text, verdict, rules = before.execute("SELECT manifest, verdict, rules FROM program").fetchone()
             if text == data.decode() and verdict != "not_checked" and rules == RULES:
                 return {**dict.fromkeys(COUNTS, 0), "kept": before.execute("SELECT count(*) FROM record").fetchone()[0]}
-            _allowed(file, json.loads(text), manifest)
+            # An export of the plain binary in between has no path.
+            path = before.execute("SELECT path FROM export_run WHERE path IS NOT NULL ORDER BY id DESC LIMIT 1").fetchone()
+            _allowed(file, json.loads(text), manifest, path and path[0], moved)
         return _replace(file, new, lock, lambda db: _build(db, folder, data, manifest, before, label))
 
 
@@ -1017,6 +1038,7 @@ def main(argv=None):
     command.add_argument("export", type=Path, help="folder that export-verbose wrote")
     command.add_argument("file", type=Path)
     command.add_argument("--label", help="a name for what was done in Ghidra since the last export, such as 'agent pass 1'")
+    command.add_argument("--moved", action="store_true", help="the program has another path in its Ghidra project than at the last export")
     command = commands.add_parser("json", help="write the JSON export back into a new folder", allow_abbrev=False)
     command.add_argument("file", type=Path)
     command.add_argument("folder", type=Path)
@@ -1033,7 +1055,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         if args.command == "save":
-            changes = save(args.file, args.export, args.label)
+            changes = save(args.file, args.export, args.label, args.moved)
             print(f"{args.file}: " + ", ".join(f"{changes[what]:,} {what}" for what in ("added", "updated", "kept", "removed")))
             with opened(args.file) as db:
                 print(_shown(db.execute("SELECT headline FROM program").fetchone()[0]))
@@ -1063,7 +1085,9 @@ def _news(file, changes, first):
     if changes["replaced"]:
         yield f"Look at these: {changes['replaced']:,} replace or drop what a person had set."
     if changes["renamed"]:
-        yield f"Functions that had a real name and have another one now: {changes['renamed']:,}. The export does not say who gave the old one."
+        yield f"Functions that had a real name and have another one now: {changes['renamed']:,}."
+        if changes["unsourced"]:
+            yield f"Of {changes['unsourced']:,} of these, the older export does not say who gave the old name."
     if changes["failed"]:
         yield f"Look at these: {changes['failed']:,} were whole before and failed in this export. `SELECT * FROM gap` says why."
     if changes["lost"]:
@@ -1091,6 +1115,8 @@ def _answer(db, args):
         for created, label, key, what, before, after, old, new, person in db.execute("SELECT created, label, key, what, old_name, new_name, "
                                                                                     "old_source, new_source, replaces_a_person FROM changes ORDER BY run, key"):
             names = " -> ".join(dict.fromkeys(name for name in (before, after) if name))
+            if what == "changed" and key.startswith("function:"):
+                old, new = old or "unknown", new or "unknown"
             sources = " -> ".join(dict.fromkeys(source for source in (old, new) if source))
             print(_shown(f"{created}  {label or '-'}  {what:7}  {key}  {names}  {sources}{'  REPLACES A PERSON' if person else ''}"))
         return 0

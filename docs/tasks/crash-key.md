@@ -141,11 +141,12 @@ Functions in an anonymous namespace are named without it, because GCC 8 does not
 - `severity` is `high` if the report stopped the program and `medium` if not.
 - An input that AFL++ saved, or a crash that printed no report, is a finding too. It has no fingerprint. A hang that
   AFL++ saved is `medium`, because a busy machine can be the reason.
-- A replayed input that did not finish in time is a `medium` finding, `replay-timeout`. One that could not be run is
-  `replay-not-run`. Neither says anything about the bug. If the program has AddressSanitizer and debug
-  information, the first one has the functions and the line where it was at the time limit, and the summary counts
-  them. That is one moment of the run, so an endless loop can show several lines, and it is one thread, mostly the
-  main one. The program gets `SIGABRT` for this. One that does not answer is ended without a place.
+- A replayed input that did not finish in time is a `medium` finding, `replay-timeout`. If a sanitizer had reported a
+  crash before, that crash is the finding, and it says that the program did not end. With `--valgrind` it stays a `replay-timeout`. One that could not be run is
+  `replay-not-run`. Neither says anything about the bug. If the program has AddressSanitizer and debug information, the
+  first one has the functions and the line where it was at the time limit, and the summary counts them. That is one
+  moment of the run, so an endless loop can show several lines, and it is one thread, mostly the main one. The program
+  gets `SIGABRT` for this. One that does not answer is ended without a place.
 - If the log of a libFuzzer campaign cannot be read, the finding `engine-log-not-read` says so. All other results of the
   job stay.
 - One job lists at most 200 findings, the crashes first. One more finding then counts the rest.

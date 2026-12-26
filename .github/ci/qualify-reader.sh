@@ -500,6 +500,55 @@ require(frames[0] == ("fahrenheit", "fault", symbols["fahrenheit"] + 4) and fram
 print(f"Verified {len(functions)} function ids, {len(sections)} sections and two frames of a local project")
 PY
 
+echo "Exporting a local project that a script marked up, without changing it"
+cp -R "$work/local" "$work/marked"
+cat > "$work/scripts/MarkUp.java" <<'JAVA'
+import ghidra.app.script.GhidraScript;
+import ghidra.program.model.listing.Function;
+import ghidra.program.model.symbol.SourceType;
+public class MarkUp extends GhidraScript {
+    @Override
+    protected void run() throws Exception {
+        for (Function function : currentProgram.getFunctionManager().getFunctions(true)) {
+            if (function.getName().equals("fahrenheit")) {
+                function.setName("named_by_an_agent", SourceType.AI);
+            } else if (function.getName().equals("main")) {
+                function.setName("named_by_a_person", SourceType.USER_DEFINED);
+                function.setComment("The conversion is checked here.");
+            }
+        }
+        // A second program, so that a path is needed.
+        state.getProject().getProjectData().getFile("/temperature")
+                .copyTo(state.getProject().getProjectData().getRootFolder().createFolder("other"), monitor);
+    }
+}
+JAVA
+"${runner[@]}" --user "$operator" -e HOME=/tmp -e JAVA_TOOL_OPTIONS=-Duser.home=/tmp -v "$work/scripts:/scripts:ro,Z" \
+    -v "$work/marked:/project:rw,Z" --entrypoint /opt/ghidra/support/analyzeHeadless "$image" \
+    /project sample -process temperature -noanalysis -scriptPath /scripts -postScript MarkUp.java > "$work/marked.log" 2>&1 \
+    && grep -q 'Save succeeded' "$work/marked.log" || { tail -n 40 "$work/marked.log" >&2; exit 1; }
+find "$work/marked" -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum > "$work/marked.before"
+rc=0
+"${verbose_run[@]}" -v "$work/marked:/project:ro,Z" "$image" export-verbose --local-project /project \
+    --output /artifacts/marked > "$work/marked-refused.json" 2> /dev/null || rc=$?
+[[ $rc == 1 && ! -e "$work/verbose/marked" ]]
+jq -e '.error | .code == "INVALID_ARGUMENT" and (.message | endswith("it has /other/temperature, /temperature"))' \
+    "$work/marked-refused.json"
+if ! "${verbose_run[@]}" -v "$work/marked:/project:ro,Z" "$image" export-verbose --local-project /project \
+    --path /temperature --output /artifacts/marked > "$work/verbose-marked.json" 2> /dev/null; then
+    verbose_failed verbose-marked marked
+fi
+find "$work/marked" -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | diff "$work/marked.before" -
+jq -e --arg sha "$(sha256sum "$work/input/temperature" | cut -d " " -f 1)" '.project.name == "sample"
+    and .project.program_path == "/temperature" and .source == null and .identity.analysis == "saved" and .program.sha256 == $sha' \
+    "$work/verbose/marked/manifest.json"
+names() { jq -r '[.id, .name, .name_source, .comments.function // ""] | join("|")' "$work/verbose/$1/records"/function-*.jsonl; }
+marks=$({ diff <(names functions) <(names marked) || true; } | sed -n 's/^\([<>]\) [^|]*|/\1/p' | LC_ALL=C sort)
+[[ $marks == "<fahrenheit|IMPORTED|
+<main|IMPORTED|
+>named_by_a_person|USER_DEFINED|The conversion is checked here.
+>named_by_an_agent|AI|" ]] || { echo "Other names or sources than those that were set: $marks" >&2; exit 1; }
+
 echo "Checking the tools that trace functions, data and fields against the source of a second program"
 mkdir "$work/settings"
 mkdir -m 700 "$work/settings/project" "$work/settings/out"
