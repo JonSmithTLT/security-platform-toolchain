@@ -1,0 +1,193 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "spt.finding/1 - one bug, with everything SPT knows joined into a verdict",
+  "description": "The data of one finding record. Served as `data` inside spt.answer/1 (data_schema spt.finding/1). The 'not known' items travel as the answer's gaps, so a reader never mistakes a gap for safety. One record per bug, not per crash; several crash inputs can share a key.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "key", "triage", "what", "scores", "so_what", "reachability", "versions", "known_as", "proof", "not_known"],
+  "properties": {
+    "schema": {"const": "spt.finding/1"},
+    "key": {
+      "type": "string",
+      "description": "Stable identity of the bug for merge/split. Seeded from the crash key (which is only a hint), but a person may merge two or split one."
+    },
+    "triage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["what", "found_by"],
+      "description": "The first thing the report shows. Keeps apart what it is from how it was found.",
+      "properties": {
+        "what": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["where", "kind"],
+          "properties": {
+            "where": {"enum": ["product", "library", "harness", "environment", "unknown"]},
+            "kind": {"type": "string", "description": "memory-safety, huge-allocation, hang, logic, ..."},
+            "component": {"type": ["string", "null"], "description": "the library or component the fault is in, named in free text"},
+            "basis": {"enum": ["computed", "guess", "asked"]}
+          }
+        },
+        "found_by": {"enum": ["fuzzing", "sanitizer-test", "valgrind", "protocol-fuzzing", "scan", "other"]}
+      }
+    },
+    "what": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": ["title", "kind", "message"],
+      "description": "The mechanical facts, mostly from the crash report.",
+      "properties": {
+        "title": {"type": "string"},
+        "kind": {"type": "string"},
+        "message": {"type": "string"},
+        "cwe": {"type": "array", "items": {"type": "string"}},
+        "location": {"type": ["object", "null"], "description": "file+line of the innermost program frame (where the crash fired, or where a huge allocation was requested), or null"},
+        "function": {"type": ["string", "null"], "description": "the function at `location`, from the crash key; null if it could not be named"},
+        "size_choosers": {
+          "type": "array",
+          "description": "For a huge allocation only: the callers above the request site, innermost first; one of these (or the request site) chose the size, but the stack cannot say which. Empty for other kinds.",
+          "items": {
+            "type": "object",
+            "required": ["function", "file", "line_start"],
+            "properties": {
+              "function": {"type": "string"},
+              "file": {"type": "string"},
+              "line_start": {"type": "integer"}
+            }
+          }
+        },
+        "crash_key": {"type": ["object", "null"], "description": "{version, value} - a hint, never proof"},
+        "memory": {
+          "type": ["object", "null"],
+          "description": "For an allocation bug: the size asked for vs the memory really committed.",
+          "properties": {
+            "requested_bytes": {"type": ["integer", "null"]},
+            "committed_bytes": {"type": ["integer", "null"]},
+            "measured_on": {"type": ["string", "null"], "description": "the build/version the committed reading came from"}
+          }
+        },
+        "access": {"type": ["string", "null"], "enum": ["write", "read", null],
+                   "description": "from crash_report's sanitizer parse. Drives how-bad for a memory-safety fault: a wild write (3) is worse than a wild read (2)."},
+        "null_deref": {"type": "boolean",
+                       "description": "a null/near-null dereference: a reliable crash, scored 1 (below a wild access). The upstream severity label is not used for how-bad; a clean-crash kind (arithmetic/abort/assertion) is also 1."}
+      }
+    },
+    "scores": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["bad", "easy"],
+      "description": "Two independent 0-3 scales. Severity (bad) counts slightly more in the haste verdict. Each value says where it came from.",
+      "properties": {
+        "bad": {"$ref": "#/definitions/scale"},
+        "easy": {"$ref": "#/definitions/scale"}
+      }
+    },
+    "so_what": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["haste", "line"],
+      "properties": {
+        "haste": {"enum": ["emergency", "soon", "normal", "none"]},
+        "line": {"type": "string", "description": "one plain sentence a person reads first"},
+        "basis": {"enum": ["computed", "guess", "asked"]}
+      }
+    },
+    "reachability": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": ["verdict"],
+      "description": "Owned by the reachability-check thread; written into these fields. no_path_found is NOT safe.",
+      "properties": {
+        "verdict": {"enum": ["reached", "no_path_found", "not_in_build", "unknown"]},
+        "consumer_stack": {"type": "array", "items": {"type": "object"}},
+        "library_function": {"type": ["string", "null"]},
+        "paths": {"type": "array", "items": {
+          "type": "object",
+          "properties": {"chain": {"type": "array"}, "proven": {"type": "boolean"}}
+        }},
+        "reader_coverage": {"type": ["object", "null"]},
+        "tried": {"type": "array", "items": {"type": "string"}},
+        "not_known": {
+          "type": "array",
+          "description": "The reachability check's own caveats, each {code, message}; carried onto the report envelope. A not_in_build verdict ALWAYS carries RUNTIME_LOAD_NOT_COVERED (run-time loading via a plugin/dlopen is not covered by a static or sanitizer check), so the report must not read not_in_build as a flat not_affected.",
+          "items": {"type": "object", "properties": {"code": {"type": "string"}, "message": {"type": "string"}}}
+        }
+      }
+    },
+    "versions": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": ["verdict"],
+      "description": "Owned by the version-fix thread; this is a copy of its spt.find-fix/1 answer (field names from schemas/answers/spt.find-fix.1.json, PR 319), kept so the record can export VEX/OSV. The report reads verdict+newest together. Keep `source` as a pointer to the find-fix run.",
+      "properties": {
+        "verdict": {
+          "enum": ["fixed", "stopped", "changed", "between", "still_there", "gone", "not_found", "unknown"],
+          "description": "Only `fixed` means the commit is shown to be the fix. `stopped` = the crash is gone from there on but a check failed; do NOT read it as fixed or fill `commit` as a fix from it."
+        },
+        "newest": {
+          "enum": ["same", "unclear", "other", "gone", "unknown"],
+          "description": "The bug can be `fixed` on an old line and still crash in the newest version; the report needs verdict AND newest."
+        },
+        "commit": {"type": ["object", "null"], "description": "{commit, author, date, title}; also set for stopped/changed, so not always a fix"},
+        "affected": {"type": "array", "items": {
+          "type": "object",
+          "properties": {"release": {"type": "string"}, "replayed": {"type": "boolean", "description": "false = only the history says so"}}
+        }},
+        "releases": {"type": "array", "items": {
+          "type": "object",
+          "description": "Each copy of the fix: commit, first_release, before, seen (replay confirmed). This is the fixed-releases list, one per release line.",
+          "properties": {"commit": {"type": "string"}, "first_release": {"type": "string"}, "before": {"type": ["string", "null"]}, "seen": {"type": "boolean"}}
+        }},
+        "not_known": {"type": "array", "items": {"type": "object"}, "description": "Releases about which nothing is known; keep it so no missing release reads as not affected. with_fix = fix is in history but not run; other_crash = crashes another way."},
+        "source": {"type": ["object", "null"], "description": "pointer to the find-fix run this was copied from (schema spt.find-fix/1)"}
+      }
+    },
+    "known_as": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["cve"],
+      "description": "Weak and often empty. For first-party code there is no public CVE; the store is the registry.",
+      "properties": {
+        "cve": {"type": "array", "items": {"type": "string"}},
+        "note": {"type": ["string", "null"]}
+      }
+    },
+    "proof": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Everything a colleague needs to see it themselves.",
+      "properties": {
+        "inputs": {"type": "array", "items": {
+          "type": "object",
+          "properties": {"file": {"type": "string"}, "sha256": {"type": ["string", "null"]}, "bytes": {"type": ["integer", "null"]}}
+        }},
+        "logs": {"type": "array", "items": {
+          "type": "object",
+          "properties": {"tool": {"type": "string"}, "file": {"type": "string"}}
+        }},
+        "replay": {"type": ["object", "null"], "description": "{spt_command, bundle} - the command for someone who has SPT, and whom to ask otherwise"}
+      }
+    },
+    "not_known": {
+      "type": "array",
+      "items": {"type": "object", "required": ["code", "message"]},
+      "description": "The honest gaps. These also travel as the answer's gaps."
+    },
+    "provenance": {
+      "type": ["object", "null"],
+      "description": "Who last changed the verdict and when. The store keeps old verdicts; this is the current head."
+    }
+  },
+  "definitions": {
+    "scale": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["score", "why", "basis"],
+      "properties": {
+        "score": {"type": "integer", "minimum": 0, "maximum": 3},
+        "why": {"type": "string"},
+        "basis": {"enum": ["computed", "guess", "asked"], "description": "computed = from evidence; guess = estimated, marked; asked = a person set it"}
+      }
+    }
+  }
+}

@@ -222,6 +222,22 @@ def test_the_old_hashes_keep_their_values():
     assert report["similarity_key"] == "unknown:unknown:"
 
 
+def test_access_and_null_deref_are_read_from_the_report():
+    # A write past a buffer (invented symbols only).
+    write = (b"==1==ERROR: AddressSanitizer: heap-buffer-overflow on address 0x1\n"
+             b"WRITE of size 4 at 0x1 thread T0\n    #0 0x1 in widget_fill /src/app/widget.c:12\n")
+    assert crash_report._access(write.decode()) == "write"
+    assert crash_report.parse_log(write)["events"][0]["access"] == "write"
+    # A read past a buffer.
+    read = write.replace(b"WRITE of size 4", b"READ of size 2")
+    assert crash_report.parse_log(read)["events"][0]["access"] == "read"
+    # A null-pointer dereference: a near-zero address, no read/write size line.
+    null = (b"==1==ERROR: AddressSanitizer: SEGV on unknown address 0x000000000000 (pc 0x1 bp 0x2 sp 0x3 T0)\n"
+            b"    #0 0x1 in widget_step /src/app/widget.c:20\n")
+    ev = crash_report.parse_log(null)["events"][0]
+    assert ev["null_deref"] is True and ev["access"] is None
+
+
 def test_names_of_functions_hold_no_path_and_no_address():
     names = {name for report in REPORTS.values() for stack in report["crash_key"]["stacks"] for name in stack
              if report["crash_key"]["basis"] == "functions"}
