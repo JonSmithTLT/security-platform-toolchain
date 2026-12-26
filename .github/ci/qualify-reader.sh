@@ -198,6 +198,37 @@ for row in sqlite3.connect(sys.argv[1]).execute(sys.argv[2]): print(*row, sep="|
 sqlite_same functions
 diff <(sqlite_ask functions "SELECT DISTINCT caller, callee FROM calls" | LC_ALL=C sort) \
     <(jq -r '.name as $caller | .callees[] | "\($caller)|\(.name)"' "$work/verbose/functions/records"/function-*.jsonl | LC_ALL=C sort -u)
+# The linker of Rocky 8 puts constants into the segment of the code, so .rodata can be executed there. That must not change
+# which text goes to which call, what reads a table, or how much of the code is in functions.
+cat > "$work/lamp.c" <<'C'
+#include <stdio.h>
+static const unsigned char marks[256] = {['a'] = 1, ['e'] = 2, ['i'] = 3};
+__attribute__((noinline)) void warn(const char *text) { fputs(text, stderr); }
+__attribute__((noinline)) int count(const char *s) { int n = 0; while (*s) n += marks[(unsigned char)*s++]; return n; }
+int main(int c, char **v) {
+    if (c > 3) warn("too many lamps\n"); else if (c == 2) warn("the lamp is broken\n");
+    printf("%d lamps\n", count(v[0]));
+    return 0;
+}
+C
+for layout in noseparate-code separate-code; do
+    cc -g -O1 -U_FORTIFY_SOURCE -no-pie -Wl,-z,"$layout" -o "$work/input/lamp" "$work/lamp.c"
+    if ! "${verbose_run[@]}" "$image" export-verbose /sample/lamp --output "/artifacts/$layout" > "$work/lamp.json" 2> "$work/lamp.err"; then
+        verbose_failed lamp "$layout"
+    fi
+    diff <(sqlite_ask "$layout" "SELECT rtrim(message, char(10)), function, handed_to FROM messages" | LC_ALL=C sort) - <<'TEXT'
+%d lamps|main|printf
+the lamp is broken|main|warn
+too many lamps|main|warn
+TEXT
+    jq -es 'map(select(.function_name == "count" and .global_name == "marks") | .access_kind) == ["read"]' \
+        "$work/verbose/$layout/derived"/global_access-*.jsonl
+    jq -r '[.function_name, .access_kind, (.global_name // "" | sub("_[0-9a-f]{8}$"; ""))] | @tsv' "$work/verbose/$layout/derived"/global_access-*.jsonl \
+        | LC_ALL=C sort > "$work/$layout.uses"   # An address in a name differs.
+    jq -e '.data.check.percent_of_code == 100 and ([.gaps[].code] | index("LOOSE_CODE") | not)' "$work/lamp.json"
+done
+jq -e '[.program.memory_blocks[] | select(.name == ".rodata") | .execute] == [true]' "$work/verbose/noseparate-code/manifest.json"
+diff "$work/noseparate-code.uses" "$work/separate-code.uses"
 # A larger program, because each step of the analysis of a small one can end between two looks at it. The progress names
 # Ghidra's own steps, with a percentage where Ghidra has one. The analysis is cut, and the export still ends well.
 cp /bin/bash "$work/input/larger"
