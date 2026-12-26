@@ -61,6 +61,7 @@ SOURCES = (
     "commands/ghidra_reader/waiting.py",
     "commands/mcp_http.py",
     "commands/replay_command.py",
+    "commands/answer.py",
     "commands/server_state.py",
     "commands/spt_settings.py",
     "commands/cores.py",

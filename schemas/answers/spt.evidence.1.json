@@ -1,0 +1,128 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "data of one record",
+  "type": "object",
+  "required": [
+    "source",
+    "record",
+    "omitted",
+    "offset"
+  ],
+  "properties": {
+    "source": {
+      "type": "object",
+      "required": [
+        "collection",
+        "type"
+      ],
+      "properties": {
+        "collection": {
+          "type": "string"
+        },
+        "type": {
+          "enum": [
+            "program",
+            "repository",
+            "documents"
+          ]
+        },
+        "revision": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "commit": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "source": {
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "file": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sha256": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "exported": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d:\\d\\d(\\.\\d+)?Z$"
+        },
+        "ghidra": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "record_sha256": {
+          "type": "string"
+        }
+      }
+    },
+    "trust": {
+      "type": "object",
+      "required": [
+        "grade",
+        "reasons",
+        "text",
+        "still_usable",
+        "try_again"
+      ],
+      "properties": {
+        "grade": {
+          "type": "string"
+        },
+        "reasons": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "text": {
+          "type": "string"
+        },
+        "still_usable": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "try_again": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "record": {
+      "type": "object",
+      "description": "The fields of the record that are not in omitted. Those of a program are the ones of the export: ghidra-verbose-record.schema.json"
+    },
+    "omitted": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "description": "The size of each field that is not here"
+    },
+    "offset": {
+      "type": "integer",
+      "minimum": 0
+    }
+  }
+}

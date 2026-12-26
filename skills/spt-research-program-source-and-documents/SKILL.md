@@ -51,7 +51,7 @@ Do not pick one. First check whether they are of the same version: a version tex
 ## Traps
 
 - Of a repository, `search` and `search_source` read commits, not edits that nobody committed. `search` holds only the commit that was checked out.
-- `search` finds words, not meanings. No hit for `timeout` says nothing about `deadline`. Try three spellings before you say that something is not there. `matched: any_word` means that no record had all your words. If `not_indexed_yet` is above 0, something is still being read, so ask again later.
+- `search` finds words, not meanings. No hit for `timeout` says nothing about `deadline`. Try three spellings before you say that something is not there. `matched: any_word` means that no record had all your words. Status `empty` means that nothing known stood in the way. With `unknown` something could not be searched, and `gaps` says what: say so in your answer. With `NOT_INDEXED_YET` it is still being read, so ask again later.
 - A call path in `paths` with `if` exists only in builds with that `#if` line. Find out whether this build has it, or say that you do not know.
 - With two versions of a project in the index, cite lines only from the one that the link of the program names first.
 - The same name in two programs or files is not the same thing. Give the path or the program with each name.
@@ -63,4 +63,4 @@ Do not pick one. First check whether they are of the same version: a version tex
 - The answer first, in one or two sentences.
 - Then one line for each step, with its place: repository, commit, file and line. Or program, revision and address. Or document and heading.
 - What you read, and what you conclude from it. Keep the two apart.
-- What you could not settle: sides that were missing, lists that were cut (`incomplete`, `next_cursor`, `gaps`), and the check that would settle it.
+- What you could not settle: sides that were missing, what `gaps` names, lists that you did not read to the end (`next`), and the check that would settle it.

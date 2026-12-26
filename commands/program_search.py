@@ -1,15 +1,274 @@
 """Search Ghidra exports, repositories and documents on this machine, without Ghidra."""
 
 import argparse
+import contextlib
 import json
 import os
 import sys
+import time
 from pathlib import Path
 
-from commands import search_files, search_index, search_jobs, source_http
+from commands import answer, search_files, search_index, search_jobs, source_http
 
 
 INDEX = Path.home() / ".local/share/spt-search/index.sqlite"
+COLLECTIONS, SEARCH, EVIDENCE, JOB, CHANGE = (
+    "spt.collections/1", "spt.search/1", "spt.evidence/1", "spt.import-job/1", "spt.index-change/1")
+# What helps after an error. Everything else needs another question or a person.
+SAME = {"SEARCH_BUSY", "INDEX_UPGRADING", "INDEX_BUSY", "EXPORT_INCOMPLETE"}
+RESTART = {"INVALID_CURSOR", "INDEX_CHANGED", "EVIDENCE_UNKNOWN"}
+# Reasons that say that a record itself can stop early, so that also its instructions, calls and strings do.
+CUT = {"after_exception", "after_no_return", "lost_jump", "cut_short", "cut_after_call", "listing_cut", "part_cut",
+       "goes_on_elsewhere", "slightly_short", "no_instructions", "bad_instructions",
+       "unimplemented_instructions", "flow_cut", "lost_switch"}
+# The lists of folders in data end here.
+MOST_FOLDERS = 100
+# The indexing process looks every few seconds. After so long without a look, new files are not found, unless it is busy.
+OLD_SECONDS = 120
+# The folder that each type of collection comes from.
+FROM = {"program": "exports", "repository": "projects", "documents": "documents"}
+
+
+def failed(data_schema, code, message, **details):
+    retry = answer.SAME if code in SAME else answer.RESTART if code in RESTART else answer.NO
+    return answer.failed(data_schema, code, message, retry=retry, **details)
+
+
+# The answers, from what the index returns
+
+def lacks(known, collections):
+    """The gaps of everything that is read from the index. `known` has what is_known() and the server found out, and
+    `collections` are those that the question is about."""
+    gaps = []
+
+    held, programs = {row["collection"]: row for row in collections}, known.get("programs", {})
+
+    def lacking(key):
+        """The exports of this list, without those that the index has something later of."""
+        return [name for name in known.get(key, ()) if not ((program := programs.get(name)) and (row := held.get(program["collection"]))
+                                                            and search_index.outdated(program, row))]
+
+    def add(code, message, names, listed=False):
+        if names:
+            # A look at too many folders stops.
+            more = listed and bool(known.get("cut"))
+            gaps.append(answer.gap(code, message + (" There can be more of them." if more else ""), count=None if more else len(names), at=names))
+
+    add("FOLDER_MISSING", "These folders are missing, empty or not readable. The index keeps what it had from there, which can be old.",
+        known.get("missing_folders"))
+    if known.get("looked") is False:
+        gaps.append(answer.gap("FIRST_LOOK_RUNNING", "The server has not looked through all folders since it started, so something can be missing. "
+                                                     "Ask again in a while."))
+    if known.get("silent"):
+        gaps.append(answer.gap("FOLDER_SILENT", "One of the folders for projects, documents and exports does not answer, so new files are not found."))
+    if known.get("frozen"):
+        gaps.append(answer.gap("INDEXER_STUCK", "The process that fills the index does nothing, so new files are not found. server_status says more."))
+    elif known.get("old"):
+        gaps.append(answer.gap("LAST_LOOK_OLD", f"Nobody looked for new files for over {OLD_SECONDS} seconds. The server can be busy or stopped."))
+    if known.get("look_failed"):
+        gaps.append(answer.gap("LOOK_FAILED", "The last look at the projects and documents failed, so new files there can be missing."))
+    if known.get("indexing") is False:
+        gaps.append(answer.gap("INDEXER_DOWN", "The process that fills the index is not running, so new files are not found. It is started again by itself."))
+    if known.get("no_jobs"):
+        gaps.append(answer.gap("JOBS_UNAVAILABLE", search_index.MESSAGES["JOBS_UNAVAILABLE"]))
+    if known.get("folders_unknown"):
+        gaps.append(answer.gap("FOLDERS_NOT_CHECKED", "Whether the folders hold something that cannot be indexed is not known now."))
+    if known.get("cut"):
+        gaps.append(answer.gap("TOO_MANY_FOLDERS", "The folder for exports has more folders than are looked at, so exports can be missing. Move "
+                                                   "what is no export somewhere else."))
+    add("NOT_INDEXED_YET", "These still wait for the index. Ask again in a while.", known.get("waiting"))
+    add("IMPORT_FAILED", "These could not be imported. collection_status and program_search status say why.", known.get("broken"))
+    add("EXPORT_REFUSED", "These exports were not used, because the index has more of the program or they have nothing to search. "
+                          "collection_status and program_search status say why.", known.get("refused"))
+    add("EXPORT_UNFINISHED", "These exports are not finished, or not copied in full.", lacking("unfinished"), listed=True)
+    add("EXPORT_UNREADABLE", "These exports cannot be read, or lie in the folder for exports itself (.) and not in one of their own.", lacking("unreadable"), listed=True)
+    add("EXPORT_TOO_DEEP", "These exports lie too deep in the folders to be found. Import them by name.",
+        [name for name in lacking("too_deep") if known["too_deep"][name] not in known.get("imported", ())], listed=True)
+    if known.get("no_projects"):
+        gaps.append(answer.gap("PROJECTS_UNAVAILABLE", "The projects folder cannot be read or holds too many checkouts."))
+    add("REPOSITORY_NOT_READABLE", "These folders cannot be read as repositories. collection_status says why.", known.get("skipped"))
+    verdicts = {row["collection"]: (row.get("check") or search_index.NOT_CHECKED)["verdict"] for row in collections}
+    add("COLLECTION_NOT_WHOLE", "Something of these is missing or was not checked. The check of each one in collection_status says what.",
+        [name for name, verdict in verdicts.items() if verdict not in ("nothing_found", "doubts")])
+    add("COLLECTION_IN_DOUBT", "Nothing is plainly missing from these, but they have files of kinds that are not read, or code that can't be "
+                               "trusted in full. The check of each one in collection_status says what.",
+        [name for name, verdict in verdicts.items() if verdict == "doubts"])
+    return gaps
+
+
+def is_known(index, collection=None, types=None):
+    """What the files beside the index of a server say about what is missing from it. An index of your own has none."""
+    index = Path(index)
+    if not index.with_name("jobs.sqlite").exists():
+        return {}
+    looked = search_jobs.looked(index)
+    known = {"looked": looked is not None, "old": looked is not None and time.time() - looked > OLD_SECONDS,
+             "missing_folders": search_jobs.missing(index), "look_failed": search_jobs.look_failed(index)}
+    try:
+        return known | search_jobs.pending(index, collection, types)
+    except search_index.Problem:
+        return known | {"no_jobs": True}
+
+
+def in_folders(result):
+    """What status() found in the folders themselves, for lacks()."""
+    skipped = result.get("not_readable_repositories", ())
+    return {**result["found"],
+            "no_projects": skipped is None, "skipped": [row["folder"] for row in skipped or ()], "cut": result["cut"]}
+
+
+def _about(known, types, collection=None, exact=False):
+    """What of this is about collections of these types, and about the one that was asked for by its name or a part of it.
+
+    With a part of a name, an export counts by the program in it, and always if nobody can read which one that is. A full name
+    asks about that collection as it is, and not about the exports."""
+    kept = dict(known)
+    if "program" not in types:
+        kept |= {"unfinished": [], "unreadable": [], "too_deep": {}, "cut": False}
+    if "repository" not in types:
+        kept |= {"no_projects": False, "skipped": []}
+        if "documents" not in types:
+            kept["look_failed"] = False
+    if collection is not None:
+        part, programs = collection.lower(), known.get("programs", {})
+
+        def meant(export):
+            program = programs.get(export)
+            return not exact and (program is None or part in program["collection"].lower())
+        kept["skipped"] = [name for name in kept.get("skipped", ()) if (name == collection if exact else part in name.lower())]
+        for key in ("unfinished", "unreadable"):
+            kept[key] = [name for name in kept.get(key, ()) if meant(name)]
+        kept["too_deep"] = {name: number for name, number in kept.get("too_deep", {}).items() if meant(name)}
+        if exact and "repository" not in types:
+            kept |= {"folders_unknown": False, "cut": False}
+    return kept | {"missing_folders": [name for name in known.get("missing_folders", ()) if name in {FROM[type_] for type_ in types}]}
+
+
+def _asked_for(index, collection, kind):
+    """The collections that a search looks at, the types that they can have, and whether one has exactly this name."""
+    rows, exact = search_index.collections(index), False
+    if collection is not None:
+        named = [row for row in rows if row["collection"] == collection]
+        rows, exact = named or [row for row in rows if collection.lower() in row["collection"].lower()], bool(named)
+    # A document can also lie in a repository, and a piece of source in the folder with documents.
+    types = set(FROM) if kind is None else {"program"} if kind in ("program", *search_index.GROUPS["program"]) else {"repository", "documents"}
+    if collection is not None and not exact and collection.lower() not in search_files.DOCUMENTS_NAME:
+        types -= {"documents"}
+    rows = [row for row in rows if row["type"] in types]
+    # With a part of a name, a collection of another type can be the one that is meant.
+    return rows, {row["type"] for row in rows} if exact and rows else types, exact
+
+
+def search(index, asked, *, brief=False, folders=None, **more):
+    """The answer to a search. `asked` has its arguments, `folders` what in_folders() found, and `more` what else is known."""
+    collection = asked.get("collection")
+    # Before the search: what is imported while it runs can be missing from it.
+    rows, types, exact = _asked_for(index, collection, asked.get("kind"))
+    known = is_known(index, collection, types)
+    if folders is not None:
+        known |= folders
+    elif known:   # Without a server, nobody looked.
+        known["folders_unknown"] = True
+    known = _about(known | more, types, collection, exact)
+    try:
+        gaps = lacks(known, rows)
+        result = search_index.search(index, **asked)
+    except search_index.Problem as exc:
+        waits = known.get("waiting") or known.get("looked") is False
+        if exc.code == "COLLECTION_UNKNOWN" and (gaps := lacks(known, ())):
+            return answer.failed(SEARCH, exc.code, "No indexed collection matches, but " + (
+                "something still waits for the index. Ask again in a while." if waits else "not everything could be looked at: see gaps."),
+                                 retry=answer.SAME if waits else answer.NO, gaps=gaps)
+        raise
+    if brief:
+        result = search_index.brief_hits(result)
+    if result.pop("incomplete"):
+        gaps.append(answer.gap("TOO_MANY_HITS", "More records match than the pages can list. Ask a narrower question."))
+    if result.pop("links_incomplete"):
+        gaps.append(answer.gap("LINKS_LEFT_OUT", "The links took too long, so some hits have none. The evidence of a hit still has them."))
+    if absent := result.get("not_found_by_ghidra"):
+        gaps.append(answer.gap("FUNCTION_NOT_DETECTED", absent[0]["text"], count=len(absent),
+                               at=[f"{row['collection']} {row['address']}" for row in absent]))
+    if alone := result.pop("not_checked", None):
+        gaps.append(answer.gap("NOT_CHECKED", alone["text"], at=alone["collections"]))
+    cursor = result.pop("next_cursor")
+    return answer.found(SEARCH, result, gaps=gaps, anything=bool(result["hits"]), following=cursor and {**asked, "cursor": cursor})
+
+
+def opened(result, asked):
+    """The answer with one record."""
+    result, gaps = dict(result), []
+    shows_code = asked.get("field", "decompiled").startswith("decompiled")
+    doubt = result.get("trust")
+    if doubt and doubt["grade"] in ("timed_out", "error", "failed"):
+        gaps.append(answer.gap("FUNCTION_NOT_EXPORTED", "Nothing of this function was exported but its name. trust says why and what to do."))
+    elif doubt and doubt["grade"] == "good" and shows_code:
+        gaps.append(answer.gap("C_IN_DOUBT", "The C of this function seems whole, but something speaks against it. trust says what to look out for."))
+    elif doubt and shows_code:
+        code = {"none": "C_MISSING", "unusable": "C_UNUSABLE"}.get(doubt["grade"], "C_PARTIAL")
+        gaps.append(answer.gap(code, "The C of this function is missing or can't be relied on in full. trust says why and what to do."))
+    elif doubt and CUT & set(doubt["reasons"]):
+        gaps.append(answer.gap("RECORD_CUT", "The instructions, calls and strings of this record can stop before the function does. trust says why."))
+    if (state := result.pop("unfinished", None)) and not gaps:
+        gaps.append(answer.gap("RECORD_NOT_EXPORTED", f"Ghidra did not finish this record ({state}), so most of it is missing."))
+    if text := result.pop("not_judged", None):
+        gaps.append(answer.gap("NOT_JUDGED", text))
+    if (text := result.pop("not_checked", None)):
+        gaps.append(answer.gap("NOT_CHECKED", text))
+    if result["record"].get("links", ()) is None:
+        gaps.append(answer.gap("LINKS_LEFT_OUT", "The links took too long to work out. Ask again when the server has less to do."))
+    offset = result.pop("next_offset")
+    return answer.found(EVIDENCE, result, gaps=gaps, following=None if offset is None else {**asked, "offset": offset})
+
+
+def listed(result, known):
+    """The answer to what is indexed, from status(). The gaps are what the index lacks.
+
+    `known` comes from is_known() before status(), or else an import that ends in between is nowhere."""
+    gaps = lacks(known | in_folders(result), result["collections"])
+    result = {key: value for key, value in result.items() if key not in ("cut", "found")}
+    if "not_readable_repositories" in result:
+        result = dict(result, not_readable_repositories=result["not_readable_repositories"] or [])
+    return answer.found(COLLECTIONS, result, gaps=gaps, anything=bool(result["collections"]))
+
+
+def told(job, index):
+    """The answer about one import. Its gaps are what the collection lacks now."""
+    job = dict(job)
+    problem, done, total = job.pop("error"), job.pop("done"), job.pop("total")
+    if job["state"] in ("queued", "running"):
+        waits = job["state"] == "queued"
+        return answer.running(JOB, job, "Waiting for its turn" if waits else "Indexing", None if waits else done, total)
+    if problem:
+        return failed(JOB, problem["code"], problem["message"], data=job)
+    gaps = lacks({}, [row for row in search_index.collections(index) if row["collection"] == job["collection"]])
+    return answer.found(JOB, job, gaps=gaps)
+
+
+def changed(index, rows, skipped=(), folders=()):
+    """The answer of a command that changed the index. `skipped` are checkouts, or None if their folder cannot be read, and
+    `folders` those that are missing."""
+    names = {row["collection"] for row in rows if row["state"] != "removed"}
+    gaps = lacks({"no_projects": skipped is None, "skipped": [row["folder"] for row in skipped or ()], "missing_folders": folders},
+                 [row for row in search_index.collections(index) if row["collection"] in names] if names else ())
+    return answer.found(CHANGE, {"collections": rows, "not_readable_repositories": skipped or []}, gaps=gaps, anything=bool(rows))
+
+
+def folders(root=None, projects=None):
+    """What lies in the folders and cannot be indexed."""
+    unfinished, unreadable, deep, cut = [], [], {}, []
+    if root is not None:
+        unfinished, unreadable = search_jobs.problems(root, cut)
+        deep = search_jobs.too_deep(root, cut)
+    result = {"unfinished": unfinished[:MOST_FOLDERS], "unreadable": unreadable[:MOST_FOLDERS], "too_deep": list(deep)[:MOST_FOLDERS], "cut": bool(cut),
+              # This and cut are for lacks(), and not in an answer.
+              "found": {"unfinished": unfinished, "unreadable": unreadable, "too_deep": deep,
+                        "programs": {name: search_jobs.program_of(root, name) for name in (*unfinished, *unreadable, *deep)}}}
+    if projects is not None:
+        reply = source_http.list_repositories(projects)
+        # None: the folder itself cannot be read.
+        result["not_readable_repositories"] = None if reply["status"] == "error" else reply["skipped"]
+    return result
 
 
 def status(index, root=None, projects=None):
@@ -20,43 +279,44 @@ def status(index, root=None, projects=None):
         if Path(index).exists():
             raise
         collections = []
-    result = {"collections": collections, "jobs": [], "unfinished": [], "unreadable": [], "too_deep": []}
+    listed_jobs = []
     if Path(index).with_name("jobs.sqlite").exists():
-        result["jobs"] = search_jobs.jobs(index)
-    if root is not None:
-        result["unfinished"], result["unreadable"] = search_jobs.problems(root)
-        result["too_deep"] = search_jobs.too_deep(root)
-    if projects is not None:
-        result["not_readable_repositories"] = source_http.list_repositories(projects)["skipped"]
-    return result
+        with contextlib.suppress(search_index.Problem):   # lacks() says that the list cannot be read.
+            listed_jobs = search_jobs.jobs(index)
+    return {"collections": collections, "jobs": listed_jobs, **folders(root, projects)}
 
 
 def run(args):
+    """Return the answer to one command."""
     index = args.index
     if args.command == "import":
         index.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        return search_index.add(index, args.export)
+        return changed(index, [search_index.add(index, args.export)])
     if args.command == "import-files":
         index.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         sources, skipped = search_files.found(args.projects, args.documents)
         done = []
         for source in sources:
-            listed, details = source.list()
-            done.append(search_index.add_files(index, details, source.digest, listed, source.read))
-        return {"collections": done, "not_readable_repositories": skipped or []}
+            files, details = source.list()
+            done.append(search_index.add_files(index, details, source.digest, files, source.read))
+        lost = args.documents is not None and not args.documents.is_dir()
+        return changed(index, done, skipped, ["documents"] if lost else ())
     if args.command == "remove":
         search_index.require(index.is_file(), "INDEX_UNAVAILABLE")
-        return search_index.remove(index, args.collection)
+        return changed(index, [search_index.remove(index, args.collection)])
     if args.command == "status":
-        return status(index)
+        known = is_known(index)
+        # The command does not know which folders the server has.
+        return listed(status(index), known | ({"folders_unknown": True} if known else {}))
     if args.command == "search":
-        return search_index.search(index, args.query, collection=args.collection, kind=args.kind, field=args.field,
-                                   limit=args.limit, cursor=args.cursor)
-    return search_index.evidence(index, args.evidence, field=args.field, offset=args.offset)
+        asked = {key: getattr(args, key) for key in ("query", "collection", "kind", "field", "limit", "cursor") if getattr(args, key) is not None}
+        return search(index, asked)
+    asked = {"evidence": args.evidence, **({"field": args.field} if args.field is not None else {})}
+    return opened(search_index.evidence(index, args.evidence, field=args.field, offset=args.offset), asked)
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser = answer.Parser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--index", type=Path, default=INDEX, help="default: %(default)s")
     commands = parser.add_subparsers(dest="command", required=True)
     command = commands.add_parser("import", help="add or update the program of one finished export", allow_abbrev=False)
@@ -71,19 +331,19 @@ def main(argv=None):
     command.add_argument("--kind", choices=search_index.GROUPS)
     command.add_argument("--field", choices=search_index.FIELDS, help="search only this part of each record")
     command.add_argument("--limit", type=int, default=10, help="1 to 50, default: %(default)s")
-    command.add_argument("--cursor", help="next_cursor of the page before")
+    command.add_argument("--cursor", help="the cursor in next of the page before")
     command = commands.add_parser("evidence", help="open one result in full", allow_abbrev=False)
     command.add_argument("evidence", help="the evidence value of a search result")
     command.add_argument("--field", help="read only this field, such as disassembly")
-    command.add_argument("--offset", type=int, default=0, help="next_offset of the page before")
+    command.add_argument("--offset", type=int, default=0, help="the offset in next of the page before")
     command = commands.add_parser("remove", help="take one collection out of the index", allow_abbrev=False)
     command.add_argument("collection", help="the full name from status")
     args = parser.parse_args(argv)
     try:
-        reply = {"status": "ok", "result": run(args), "error": None}
+        reply = run(args)
     except search_index.Problem as exc:
-        reply = {"status": "error", "result": None, "error": {
-            "code": exc.code, "message": search_index.MESSAGES[exc.code], **exc.details}}
+        reply = failed({"status": COLLECTIONS, "search": SEARCH, "evidence": EVIDENCE}.get(args.command, CHANGE), exc.code,
+                       search_index.MESSAGES[exc.code], **exc.details)
     print(json.dumps(reply, indent=2))
     return int(reply["status"] == "error")
 

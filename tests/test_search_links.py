@@ -229,14 +229,17 @@ def test_documents_and_repositories_that_go_away_leave_the_index(world, tmp_path
     commit(world.projects / "second", {"a.md": "text\n"})
     world.look()
     (world.projects / "second").rename(tmp_path / "elsewhere")
-    (world.documents / "notes.md").unlink()
     (world.documents / "scan.pdf").unlink()
+    (world.documents / "other.md").write_text("# Other\n")
+    (world.documents / "notes.md").unlink()
     world.look()
-    assert [row["collection"] for row in search_index.collections(world.index)] == ["station@" + "a" * 12, "meter"]
+    assert search_index.search(world.index, "nothing", kind="document")["hits"] == []
+    assert {row["collection"] for row in search_index.collections(world.index)} == {"station@" + "a" * 12, "documents/", "meter"}
     # A drive that is missing looks like an empty folder. That is no reason to forget everything.
     (world.projects / "meter").rename(tmp_path / "meter")
-    world.look()
-    assert "meter" in [row["collection"] for row in search_index.collections(world.index)]
+    (world.documents / "other.md").unlink()
+    assert search_jobs.look(world.index, world.projects, world.documents) == ["projects", "documents"]
+    assert {"meter", "documents/"} <= {row["collection"] for row in search_index.collections(world.index)}
 
 
 def test_links_in_the_documents_folder_are_not_followed(world, tmp_path):

@@ -28,6 +28,7 @@ on:
       - requirements/py312-wheels.sha256
       - requirements/py312/**
       - schemas/**
+      - tests/answers.py
       - tests/containers/__init__.py
       - tests/containers/every_tool.py
       - tests/containers/export_sample.py
