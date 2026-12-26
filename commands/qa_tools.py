@@ -183,7 +183,7 @@ ENGINE_NAMES = {"afl": "AFL++", "libfuzzer": "libFuzzer"}
 # A summary lists this many different bugs. tool-result.json has them all.
 MAX_SUMMARY_BUGS = 20
 # How long a hang that crashes the target itself gets to do it once more, for its report.
-HANG_REPORT_SECONDS = 10
+HANG_CAUSE_SECONDS = 10
 
 # disable_coredump=0 leaves the core limit alone. ASan would set it to 0, and see skip_core_dumps.
 # verify_asan_link_order=0 lets the library of the allocation limit come before ASan's.
@@ -2699,7 +2699,7 @@ def run_fuzz_native(
                 def explain(item: Path, digest: str) -> dict[str, Any] | None:
                     copy, log = compare_dir / "explain", raw_dir / f"hang-that-crashes-{digest[:16]}.log"
                     shutil.copyfile(item, copy)
-                    _attempt_reproduction(binary, copy, log, timeout=HANG_REPORT_SECONDS, target_args=target_args,
+                    _attempt_reproduction(binary, copy, log, timeout=HANG_CAUSE_SECONDS, target_args=target_args,
                                           library_dir=library_dir, max_allocation_mb=max_allocation_mb)
                     report = crash_report.read_report(log)
                     if any(event["fatal"] for event in report["events"]) and report["crash_key"] is not None:
@@ -2804,6 +2804,7 @@ def run_fuzz_native(
             ]
             if distinct is not None:
                 every, (saved, duplicate_count) = saved, distinct.split(saved)
+                hangs = {hash_regular_file(item): item for item, kind in every if kind == "hang"}
                 for item in {item for item, _ in every} - {item for item, _ in saved}:
                     # Whoever reads raw/afl-out/*/crashes gets the same crashes as in the result.
                     aside = item.parent.with_name(f"left-out-{item.parent.name}")
@@ -2813,12 +2814,15 @@ def run_fuzz_native(
                 for number, (item, kind) in enumerate(saved):
                     said = "hang" if item.parent.name.startswith("hangs") else "crash"
                     digest = hash_regular_file(item)
-                    report = distinct.reports.get(digest) if said != kind else None
+                    report = distinct.reports.get(digest) if kind == "crash" else None
                     if report is not None:
                         hang_reports[digest] = report
+                    engine_file = item
+                    if kind == "crash" and digest in hangs:  # one process can save as a crash what another one saved as a hang
+                        said, engine_file = "hang", hangs[digest]
                     # Both views stay: the kind is what the target itself does, and this is what AFL++ said of its build.
                     saved[number] = item, kind, report and report["crash_key"], {
-                        "engine_report": {"kind": said, "process": item.parent.parent.name, "build": builds.get(item.parent.parent.name, "")},
+                        "engine_report": {"kind": said, "process": engine_file.parent.parent.name, "build": builds.get(engine_file.parent.parent.name, "")},
                         "run_again": distinct.run_again[digest, said],
                     }
                 for digest in distinct.reports.keys() - hang_reports.keys():  # of repeats

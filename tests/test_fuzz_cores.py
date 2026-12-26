@@ -529,7 +529,7 @@ ask() {
 }
 case "$(cat "$1")" in huge*) ask 1600000000 read_size 5;; late*) ask 1700000000 read_more 9;; esac
 """
-HANGS = {"id:000000,src:1": "huge-1", "id:000001,src:1": "late-1", "id:000002,src:1": "slow-1", "id:000003,src:1": "huge-2", "id:000004,src:1": "slow-2"}
+HANGS = {"id:000005,src:1": "common", "id:000000,src:1": "huge-1", "id:000001,src:1": "late-1", "id:000002,src:1": "slow-1", "id:000003,src:1": "huge-2", "id:000004,src:1": "slow-2"}
 
 
 @pytest.mark.parametrize("keeps_state", [False, True])
@@ -553,7 +553,9 @@ def test_a_hang_that_crashes_the_target_itself_is_a_crash(campaign, tmp_path, mo
     views = {Path(item["path"]).read_text(): item for item in listed}
     assert {text: (views[text]["kind"], views[text]["engine_report"], views[text]["run_again"]) for text in ("huge-1", "late-1", "slow-1")} == {
         "huge-1": ("crash", engine, "crash"), "late-1": ("crash", engine, "crash"), "slow-1": ("hang", engine, "hang")}
-    assert views["common"]["engine_report"]["kind"] == views["common"]["run_again"] == "crash"
+    # Two processes saved the same input, one as a crash and one as a hang.
+    assert (views["common"]["kind"], views["common"]["engine_report"], views["common"]["run_again"]) == ("crash", engine, "crash")
+    assert views["bug-default"]["engine_report"]["kind"] == views["bug-default"]["run_again"] == "crash"
     assert views["huge-1"]["crash_key"]["kind"] == "huge-allocation" and views["common"]["crash_key"] is None
     assert sorted(path.read_text() for path in (out / "raw/afl-out/core-02/hangs").iterdir()) == ["huge-1", "late-1", "slow-1"]
     huge = [item for item in findings if item["rule_id"] == "crash-huge-allocation"]
@@ -563,7 +565,7 @@ def test_a_hang_that_crashes_the_target_itself_is_a_crash(campaign, tmp_path, mo
         assert item["message"].endswith("the target itself crashed.") and "SPT: huge" in (out / item["evidence"]["file"]).read_text()
     assert len(list((out / "raw").glob("hang-that-crashes-*"))) == 2  # none of the repeat
     summary = (out / "report/fuzz-summary.md").read_text()
-    assert "- 2 of the crashes: AFL++ saved a hang in its build, but the target itself crashes\n" in summary and "| Huge memory request, 1." in summary
+    assert "- 3 of the crashes: AFL++ saved a hang in its build, but the target itself crashes\n" in summary and "| Huge memory request, 1." in summary
     # The count was right while it ran, too.
     beats = [json.loads(line) for line in (out / "heartbeats.jsonl").read_text().splitlines()]
     assert {beat["hang_count"] for beat in beats if "hang_count" in beat} <= {0, 1}
@@ -623,6 +625,19 @@ def test_no_crash_is_lost_when_processes_take_the_same_input_for_different_thing
         assert distinct.counts() == {"crash_count": 1, "hang_count": 0}
         kept, left_out = distinct.split(items)
         assert [kind for _, kind in kept] == ["crash"] and left_out == 2
+
+
+def test_the_cause_of_a_hang_is_known_whatever_is_looked_at_first(tmp_path, monkeypatch):
+    distinct, items = looked_at(tmp_path, monkeypatch, [("crash", f"100 {NEVER} 5"), ("hang", f"100 {NEVER} 5"), ("hang", f"100 {NEVER} 7")])
+    distinct.explain = lambda item, digest: {"crash_key": {"value": "place"}}
+    kept, _ = distinct.split(items)
+    assert [item.name for item, _ in kept] == ["0", "2"] and len(distinct.reports) == 2
+
+    def full(item, digest):
+        raise OSError("no space left")
+
+    distinct, items = looked_at(tmp_path, monkeypatch, [("hang", f"100 {NEVER} 5")], explain=full)
+    assert distinct.look_at(*items[0]) == ("crash", True) and distinct.split(items)[0] == [(items[0][0], "crash")]
 
 
 def test_a_hang_is_left_out_only_after_it_had_time_to_crash(tmp_path, monkeypatch):

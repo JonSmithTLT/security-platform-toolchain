@@ -581,7 +581,7 @@ def huge_request(chain: Chain, native: str, image: str, project: Path, stage: Pa
     # Both views: the cause and its size from the target itself, and what AFL++ said.
     findings = [item for item in read_json(results / "tool-result.json")["findings"] if item["rule_id"] == "crash-huge-allocation"]
     listed = [item for item in read_json(results / "normalized/crashes.json")["crashes"] if item["engine_report"]["kind"] == "hang"]
-    require(len(findings) == len(listed) == 1 and findings[0]["raw"]["requested_bytes"] == 3 << 29 and "saved it as a hang" in findings[0]["message"]
+    require(findings and len(findings) == len(listed) and findings[0]["raw"]["requested_bytes"] == 3 << 29 and "saved it as a hang" in findings[0]["message"]
             and findings[0]["location"]["file"].endswith("huge.c") and listed[0]["run_again"] == "crash"
             and listed[0]["engine_report"]["build"] == "plain", f"the finding of a huge memory request: {findings} {listed}")
     crashes = [item.read_bytes()[:1] for item in (results / "evidence/crashes").iterdir()]

@@ -949,26 +949,38 @@ class Distinct:
                 kill_left_over([str(self.work_dir)])
             return "failed", None
 
+    def _explain(self, item: Path, digest: str) -> str:
+        """Get the report of a hang that crashes here. Its crash key, or "" without one."""
+        report = None
+        with contextlib.suppress(OSError):  # a full disk must not cost the finding
+            report = self.explain(item, digest) if self.explain is not None else None
+        if report is None:
+            return ""
+        self.reports[digest] = report
+        return report["crash_key"]["value"] or ""
+
     def look_at(self, item: Path, kind: str, *, compare: bool = True, hurry: bool = False) -> tuple[str, bool]:
         """What this input is, and whether to keep it. The answer for the same bytes stays the same.
 
-        A hang gets longer here than it had, because the sanitizer makes the target slower. With hurry it does not."""
+        A hang gets at least five seconds here, because the sanitizer makes the target slower. With hurry it does not."""
         digest = qa_tools.hash_regular_file(item)
         key, other = (digest, kind), (digest, "hang" if kind == "crash" else "crash")
         with self.lock:
             if key in self.verdicts:
                 return self.verdicts[key]
             if self.verdicts.get(other) == ("crash", True):  # a process saved it as a hang, and one as a crash
+                if kind == "hang":
+                    self._explain(item, digest)
                 self.verdicts[key], self.run_again[key] = ("crash", False), "crash"
                 return self.verdicts[key]
             began = time.monotonic()
             hang_ms = self.limit_ms["hang"]
-            limit_ms = self.limit_ms["crash"] if kind == "crash" else hang_ms if hurry else max(self.limit_ms["crash"], 2 * hang_ms)
+            limit_ms = self.limit_ms["crash"] if kind == "crash" else hang_ms if hurry else self.limit_ms["crash"]
             ended, reached = self._run(item, limit_ms) if compare else ("", None)
             if kind == "hang" and not ended and time.monotonic() - began >= hang_ms / 1000:
                 ended = "hang"  # it ended, but too late
             self.not_compared += not compare
-            self.hangs_not_run += kind == "hang" and (not compare or ended == "failed" or hurry and ended == "hang")
+            self.hangs_not_run += kind == "hang" and (not compare or ended == "failed" or ended == "hang" and limit_ms <= hang_ms)
             real = "crash" if ended == "crash" else kind
             # AFL++ compares only the ways. A huge request can take a part of the way of another crash, so one that was
             # taken for a hang is left out only for another one of its sort.
@@ -976,12 +988,10 @@ class Distinct:
             if ended != real:
                 reached = None
             new = reached is None or not reached <= edges
+            if real != kind and (place := self._explain(item, digest)):  # better than the way: two ways can lead to one place
+                new = place not in self.places
+                self.places.add(place)
             edges |= reached or set()
-            if real != kind and self.explain is not None and (report := self.explain(item, digest)) is not None:
-                self.reports[digest] = report
-                if place := report["crash_key"]["value"]:  # better than the way: two ways can lead to one place
-                    new = place not in self.places
-                    self.places.add(place)
             self.verdicts[key], self.run_again[key] = (real, new), (ended or "ended") if compare else "not_run"
             return self.verdicts[key]
 
