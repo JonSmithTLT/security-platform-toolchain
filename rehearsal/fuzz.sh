@@ -5,6 +5,12 @@
 minutes=$1
 half=$((minutes * 30))
 source_code n4.4
+say "core_pattern: $(cat /proc/sys/kernel/core_pattern), core_pipe_limit: $(cat /proc/sys/kernel/core_pipe_limit), kernel $(uname -r)"
+systemctl list-units --all 2>/dev/null | grep -iE 'coredump|apport' | tee -a "$OUT/diary.txt" || true
+(while [ ! -e "$W/stop" ]; do
+    echo "$(date -u +%H:%M:%S) dumps $(sudo find /var/lib/systemd/coredump /var/crash -type f -printf '%s\n' 2>/dev/null | awk '{n++; s+=$1} END {print n+0, s+0}') handlers $(pgrep -c 'systemd-coredum|apport' || true) free $(df --output=avail -m / | tail -1)"
+    sleep 10
+done) > "$OUT/dumps.txt" 2>/dev/null &
 timed plain-build plain_build
 file "$W/plain/ffmpeg" "$W/plain/ffmpeg_g" | tee -a "$OUT/diary.txt"
 
@@ -88,6 +94,7 @@ if [ -n "$hangs" ] && [ -n "$(ls -A "$hangs")" ]; then
 fi
 done
 python3.12 "$R/mcp-servers/status.py" > "$OUT/servers-at-the-end.txt" 2>&1 || true
+coredumpctl --no-pager list > "$OUT/coredumpctl.txt" 2>&1 || true
 touch stop; wait
 for one in $(docker ps -aq --filter name=spt-mcp); do
     docker inspect "$one" --format '{{.Name}} restarts {{.RestartCount}}, killed for memory {{.State.OOMKilled}}, {{.State.Health.Status}}' | tee -a "$OUT/diary.txt"

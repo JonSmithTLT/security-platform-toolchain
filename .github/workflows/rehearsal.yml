@@ -30,7 +30,7 @@ jobs:
         env:
           PART: ${{ matrix.part }}
         run: |
-          mkdir -p ~/evidence; git log --oneline -3 | tee ~/evidence/commit.txt
+          mkdir -p ~/evidence; git log --oneline -6 | tee ~/evidence/commit.txt
           case $PART in
             example) images=qa-native ;;
             servers*) images=search ;;
@@ -46,10 +46,16 @@ jobs:
           read -r _ arguments < <(grep "^$PART " rehearsal/start)
           script=$PART; [ "$PART" != big ] || script=export; [[ $PART != servers* ]] || script=servers
           bash "rehearsal/$script.sh" $arguments
+      - name: Lock the evidence
+        if: always()
+        run: |
+          mkdir -p ~/locked; openssl rand -hex 32 > ~/key
+          tar -C ~/evidence -cf - . | openssl enc -aes-256-cbc -pbkdf2 -pass file:"$HOME/key" -out ~/locked/evidence.tar.enc
+          openssl pkeyutl -encrypt -pubin -inkey rehearsal/evidence-public.pem -in ~/key -out ~/locked/key.enc
       - name: Keep the evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: rehearsal-${{ matrix.part }}
-          path: ~/evidence
+          path: ~/locked
           retention-days: 5
