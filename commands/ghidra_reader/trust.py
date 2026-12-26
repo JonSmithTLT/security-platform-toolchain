@@ -170,7 +170,8 @@ def _says_something(code: str) -> bool:
 
 def _named(name: str, names: set[str], code: str) -> bool:
     last = name.rsplit("::", 1)[-1]
-    return last in names or (not _NAME.fullmatch(last) and last in code)
+    # Ghidra's C has an underscore for each character that C allows in no name: operator_delete, init_part_0.
+    return last in names or not _NAME.fullmatch(last) and (last in code or re.sub(r"[^\w$]", "_", last) in names)
 
 
 def _blocks(lines: list[dict], starts: set[int], entry: str | None = None) -> set[int]:
