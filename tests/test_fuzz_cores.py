@@ -470,7 +470,9 @@ def test_a_campaign_goes_on_with_another_number_of_cores(campaign, tmp_path):
         assert ("-M" in args) == (name != "a")
         # Both the state and the summary know what the earlier jobs saved.
         summary = (out / "report/fuzz-summary.md").read_text()
-        assert f"- Executions: {int(asked) * 1000:,} (" in summary
+        # The speed next to the runs is their average. The 50 of each fake process is its speed at the end.
+        average = qa_tools.rate_text(int(asked) * 1000 / found["engine_seconds"])
+        assert f"- Executions: {int(asked) * 1000:,} ({average} per second)\n" in summary
         assert (f"- Earlier jobs of this campaign: {total - int(asked) * 1000:,} executions, {before} crashes and 0 hangs\n"
                 in summary) == (name != "a")
         before += found["crash_count"]

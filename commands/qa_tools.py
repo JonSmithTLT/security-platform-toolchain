@@ -2958,7 +2958,7 @@ def run_fuzz_native(
             *([f"- CPU cores: {cores_plan.cores} of {cores_plan.usable}"] if cores != "1" else []),
             *(f"- **{text}**" for text in core_limits),
             f"- Executions: {job_execs:,}"
-            + (f" ({rate_text(details['execs_per_second'])} per second)" if "execs_per_second" in details else ""),
+            + (f" ({rate_text(job_execs / engine_seconds)} per second)" if job_execs and engine_seconds else ""),
             f"- Crashes: {crash_count}" + (" saved inputs" if crash_count and not bugs else ""),
             f"- Hangs: {hang_count}",
             *([f"- Earlier jobs of this campaign: {earlier_execs:,} executions"
