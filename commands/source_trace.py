@@ -120,6 +120,7 @@ class Project:
         self.expires, self.problem = None, None
         self.size = 0           # bytes of C
         self.waits = 0          # the same, while there is no room for them
+        self.began = 0          # when it began to wait, or to be read
         self.home = None        # the repository and the path
         self.since = 0          # when it was read
         self.broken = self.dropped = False
@@ -144,7 +145,8 @@ class Project:
         size = sum(size for _, _, _, size in listed)
         if size > MAX_BYTES:
             raise TooLarge(size, listed, self.path)
-        _make_room(self, size)
+        if size != self.size:       # it is the same if this one had to wait
+            _make_room(self, size)
         with closing(source_git.read(listed, deadline)) as files:
             for number, (source, name, blob, raw) in enumerate(files, 1):
                 server_state.step("Reading the files from Git", number, len(listed))
@@ -330,10 +332,18 @@ def _make_room(new, size):
                 drop.append(key)
                 room += others[key].size
         held = [other for key, other in others.items() if key not in drop]
-        if room < 0 or sum(other.names is None for other in held) >= MAX_INDEXES:
-            new.waits = size
+        why = None
+        if room < 0:
+            why = _wait(new, size, held, -room, now)
+        elif sum(other.names is None for other in held) >= MAX_INDEXES:
+            why = "It waits until other projects are read."
+        elif first := _first(new, size, others.values(), now):
+            why = f"It waits until {first.label} is read, which has waited for a long time. {_both(size + first.waits)}"
+        if why:
+            new.began = new.began if new.waits else now
+            new.size, new.waits = 0, size
             server_state.step(WAITS)
-            raise NotReady("It waits until other projects are read." if room >= 0 else _wait(new, size, held, now))
+            raise NotReady(why)
         if len(held) >= MAX_PROJECTS:
             ready = [key for key, other in others.items() if key not in drop and other.names is not None]
             drop.append(next((key for key in ready if key in idle), min(ready, key=lambda key: others[key].size)))
@@ -346,18 +356,38 @@ def _make_room(new, size):
                 while len(_gone) > MAX_PROJECTS:
                     _gone.popitem(last=False)
             other.close()
-        new.size, new.waits = size, 0
+        new.size, new.waits, new.began = size, 0, now
 
 
-def _wait(new, size, held, now):
+def _first(new, size, others, now):
+    """The project that has waited longest, if that is more than a turn and `new` would make it wait even longer.
+
+    Without this, several small projects whose turns overlap could keep a large one out for ever.
+    """
+    waiting = [one for one in _projects.values() if one.waits and now - one.used < STAYS and now - one.began > TURN]
+    first = min(waiting, key=lambda one: (one.began, one is not new), default=new)
+    # What was there before that has its last turn now.
+    later = sum(other.size for other in others if other.began > first.began + TURN)
+    return first if first is not new and first.waits + later + size > MAX_BYTES else None
+
+
+def _wait(new, size, held, missing, now):
     """Say what a project waits for, how long that takes and what to do about it."""
-    busy = max(held, key=lambda other: other.size)
+    def last(end):
+        """When so many have gone that there is room, and which one is the last of them."""
+        room = 0
+        for other in sorted(held, key=end):
+            room += other.size
+            if room >= missing:
+                return max(1, math.ceil((end(other) - now) / 60)), other
+
+    latest, busy = last(lambda other: other.since + TURN if other.names is not None else now + 2 * TURN)
     said = f"It waits for room in memory: {busy.label}" + (", at another commit or with another build," if busy.home == new.home else "")
     if busy.names is None:
         said += " is being read."
     else:
-        sooner, latest = (max(1, math.ceil((end - now) / 60)) for end in (busy.until(new), busy.since + TURN))
-        said += f" is in use. It makes room in {latest} min at the latest" + (
+        sooner, _ = last(lambda other: other.until(new))
+        said += f" is in use. It makes room in about {latest} min" + (
             f", or in {sooner} min if nobody asks about it until then." if sooner < latest else ".")
     return f"{said} {_both(size + sum(other.size for other in held))}"
 

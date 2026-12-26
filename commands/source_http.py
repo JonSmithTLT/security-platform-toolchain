@@ -30,6 +30,7 @@ STUCK_SECONDS = 4 * source_git.SECONDS
 TRACE_WAIT = 25
 # A single step of reading a large project can take a minute. After this the process that reads it is stopped.
 TRACE_SECONDS = 3600
+GIVEN_UP = 900      # seconds without a question after which a project does not wait for room any more
 KEEP = 300          # seconds that a project stays after it was read, until somebody asks for it again
 # These say that the question was wrong, and nothing about the project.
 QUESTION = ("INVALID_REQUEST", "INVALID_CURSOR", "BUILD_CHANGED")
@@ -254,8 +255,9 @@ class Tracer:
         """The process is gone, also from the projects that it read between the questions."""
         self._child = None
         self._end()
+        waiting = {project for project, work in self._works.items() if work.shown()["step"] == source_trace.WAITS}
         self._works.clear()
-        for project in self._reading:
+        for project in self._reading - waiting:     # That one was not the reason, and has nothing to lose.
             self._failed.add(project, _error("TRACE_LIMIT", source_trace))
         self._reading.clear()
 
@@ -454,7 +456,8 @@ def answer_traces(root):
     the work is at, and which projects are left.
     """
     questions = queues.SimpleQueue()
-    unread, failed = OrderedDict(), Failures()      # project -> (question, when it was asked first)
+    unread, failed = OrderedDict(), Failures()      # project -> (question, when it was asked first, and last)
+    waiting = set()     # those of them that could not go on when they were tried last
     whole, pause = source_trace.SECONDS, 0
 
     def write(message):
@@ -485,7 +488,7 @@ def answer_traces(root):
         try:
             arguments = json.loads(questions.get(timeout=pause if unread else None))
         except queues.Empty:
-            project, (arguments, since) = next(reversed(unread.items()))    # the one that was asked for last
+            project, (arguments, since, asked) = next(reversed(unread.items()))
             began = time.monotonic()
             reply = answer(arguments, SLICE) if time.monotonic() - since < TRACE_SECONDS else _error("TRACE_LIMIT", source_trace)
             if reply["status"] != "error":
@@ -495,12 +498,16 @@ def answer_traces(root):
                 del unread[project]
                 failed.add(project, reply)
             elif steps.waits(project):
-                unread[project] = arguments, time.monotonic()       # Its own time starts when there is room for it.
-            pause = 0
-            if project in unread and time.monotonic() - began < SLICE / 2:
-                # It waits for another one to be finished.
+                unread[project] = arguments, time.monotonic(), asked    # Its own time starts when there is room for it.
+                if time.monotonic() - asked > GIVEN_UP:
+                    del unread[project]
+            waiting = (waiting & set(unread)) - {project}
+            if project in unread:
+                # One after the other, because one that does not go on for a while loses its place.
                 unread.move_to_end(project, last=False)
-                pause = 1
+                if time.monotonic() - began < SLICE / 2:
+                    waiting.add(project)
+            pause = 1 if len(waiting) == len(unread) else 0
             if project not in unread:
                 write({"left": list(unread)})
             continue
@@ -508,8 +515,9 @@ def answer_traces(root):
         reply = failed.take(project) or answer(arguments, whole)
         code = reply["error"]["code"] if reply["status"] == "error" else None
         if code == "TRACE_NOT_READY":
-            _, since = unread.pop(project, (None, time.monotonic()))
-            unread[project] = arguments, time.monotonic() if steps.waits(project) else since
+            now = time.monotonic()
+            _, since, _ = unread.pop(project, (None, now, now))
+            unread[project] = arguments, now if steps.waits(project) else since, now
             while len(unread) > source_trace.MAX_PROJECTS:
                 unread.popitem(last=False)
         elif code not in QUESTION:

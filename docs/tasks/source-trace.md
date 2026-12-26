@@ -152,7 +152,8 @@ long.
   one makes room for another commit of the same code after 30 seconds without a question. The
   other project waits and is read after that. `TRACE_NOT_READY` then
   names the project it waits for, how long that takes and how much memory both need. The first
-  project is read again when it is asked for.
+  project is read again when it is asked for. One that has waited for 10 minutes gets the next free
+  room, before other projects that need it. A ninth project takes the place of an unused or small one.
 - So if agents work on two such projects all the time, each project answers only for a part of the time.
   Ask about one after the other, or give the server more memory. FFmpeg and PostgreSQL together need 13 GB.
 - `BUILD_CHANGED` means that `compile_commands.json` is another one than on the page before, so

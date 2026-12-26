@@ -1080,7 +1080,7 @@ def test_a_project_in_use_keeps_its_place_for_a_turn(three):
     _, ask, wait = three
     assert ask("one") == "ok"
     said = ask("two")
-    assert "It waits for room in memory: one is in use. It makes room in 10 min at the latest, or in 2 min if nobody asks" in said
+    assert "It waits for room in memory: one is in use. It makes room in about 10 min, or in 2 min if nobody asks" in said
     assert "needs about 10 GiB of memory and has 8. " in said and "--source-memory-mb" in said
     # A small one finds room next to it, also while another one waits.
     assert ask("small") == ask("one") == "ok"
@@ -1091,7 +1091,7 @@ def test_a_project_in_use_keeps_its_place_for_a_turn(three):
     wait(101)
     assert ask("two") == ask("small") == "ok"
     said = ask("one")
-    assert "two is in use" in said and "in 10 min at the latest" in said
+    assert "two is in use" in said and "in about 10 min" in said
     # Nobody asks about it: it goes sooner.
     wait(119)
     assert "two is in use" in ask("one")
@@ -1132,7 +1132,7 @@ def test_waiting_drops_nothing_and_a_new_commit_does_not_wait_long(three):
     source_trace.keep_last(300)
     new, where["one"] = where["one"], (root, old)
     wait(200)
-    assert "in 7 min at the latest, or in 2 min if" in ask("one")
+    assert "in about 7 min, or in 2 min if" in ask("one")
     for _ in range(18):
         where["one"] = new
         assert ask("one") == "ok"
@@ -1157,6 +1157,41 @@ def test_no_more_projects_are_read_at_once_than_allowed(three, tmp_path, monkeyp
         said = [ask(name) for name in names]
     assert sum("until other projects are read" in text for text in said) == 3
     assert sum(item.index is not None and item.names is None for item in source_trace._projects.values()) == 2
+
+
+@pytest.mark.parametrize("bisect", [False, True])
+def test_a_large_project_gets_its_turn_among_smaller_ones(three, tmp_path, bisect):
+    where, ask, wait = three
+    for name, large in (("a", 38), ("b", 38), ("c", 38), ("large", 70)):
+        where[name] = project(tmp_path / name, {"a.c": f"int {name}_x;\n" + " " * (large << 10)})
+    others, got, said = ["small"] if bisect else ["a", "b", "c"], [], []
+    for turn in range(200 if bisect else 270):
+        if bisect:      # Each commit is a new project that fits next to the one before.
+            root = where["small"][0]
+            (root / "b.c").write_text(f"int b{turn};\n" + " " * (9 << 10))
+            sample.git(root, "commit", "-aqm", "next") if turn else sample.git(root, "add", "-A")
+            where["small"] = root, sample.git(root, "rev-parse", "HEAD")
+        said += [ask(name) for name in others]
+        if ask("large") == "ok":
+            got.append(turn)
+        wait(20)
+    assert got and got[0] <= 2 * source_trace.TURN / 20 + 5, got
+    assert any("It waits until large is read, which has waited for a long time." in text for text in said)
+    assert said.count("ok") > len(said) / 3
+
+
+def test_the_time_in_the_message_counts_all_that_have_to_go(three, tmp_path):
+    where, ask, wait = three
+    for name, large in (("m", 25), ("large", 75)):
+        where[name] = project(tmp_path / name, {"a.c": f"int {name}_x;\n" + " " * (large << 10)})
+    assert ask("one") == "ok"
+    for _ in range(5):
+        wait(110)
+        ask("one")
+    assert ask("m") == "ok"
+    assert "m is in use. It makes room in about 10 min, or in 2 min if" in ask("large")
+    wait(400)
+    assert ask("large") == "ok"
 
 
 def test_a_project_that_waits_drops_nothing_however_many_there_are(three, tmp_path):
