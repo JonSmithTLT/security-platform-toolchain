@@ -1,0 +1,262 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "data of the history of a line, a commit or a text",
+  "type": "object",
+  "required": [
+    "source",
+    "changes"
+  ],
+  "properties": {
+    "source": {
+      "type": "object",
+      "required": [
+        "repository",
+        "commit"
+      ],
+      "properties": {
+        "repository": {
+          "type": "string"
+        },
+        "commit": {
+          "type": "string",
+          "description": "The history is read back from here"
+        }
+      }
+    },
+    "at": {
+      "type": "string"
+    },
+    "change": {
+      "type": "string"
+    },
+    "text": {
+      "type": "string"
+    },
+    "path": {
+      "type": "string"
+    },
+    "line": {
+      "type": "object",
+      "required": [
+        "at",
+        "code"
+      ],
+      "properties": {
+        "at": {
+          "type": "string"
+        },
+        "code": {
+          "type": "string"
+        }
+      }
+    },
+    "changes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "commit",
+          "parents",
+          "author",
+          "date",
+          "title",
+          "files",
+          "hunks"
+        ],
+        "properties": {
+          "commit": {
+            "type": "string"
+          },
+          "parents": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "author": {
+            "type": "string"
+          },
+          "date": {
+            "type": "string",
+            "description": "When the author made it"
+          },
+          "title": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "files": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "path"
+              ],
+              "properties": {
+                "path": {
+                  "type": "string"
+                },
+                "old_path": {
+                  "type": "string",
+                  "description": "Its name before, if it moved"
+                },
+                "added": {
+                  "type": "integer",
+                  "description": "Left out for a binary file"
+                },
+                "removed": {
+                  "type": "integer"
+                }
+              }
+            }
+          },
+          "files_total": {
+            "type": "integer"
+          },
+          "hunks": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "path",
+                "old_line",
+                "new_line"
+              ],
+              "properties": {
+                "path": {
+                  "type": "string"
+                },
+                "old_path": {
+                  "type": "string"
+                },
+                "old_line": {
+                  "type": "integer"
+                },
+                "new_line": {
+                  "type": "integer"
+                },
+                "function": {
+                  "type": "string",
+                  "description": "The line that Git shows as the function around it"
+                },
+                "removed": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "removed_total": {
+                  "type": "integer"
+                },
+                "added": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "added_total": {
+                  "type": "integer"
+                },
+                "match": {
+                  "type": "object",
+                  "required": [
+                    "side",
+                    "line",
+                    "code"
+                  ],
+                  "properties": {
+                    "side": {
+                      "enum": [
+                        "removed",
+                        "added"
+                      ]
+                    },
+                    "line": {
+                      "type": "integer",
+                      "description": "In the file before for removed, after for added"
+                    },
+                    "code": {
+                      "type": "string"
+                    }
+                  },
+                  "description": "With text: the first line that has it. Of a long line, the part around it"
+                }
+              }
+            }
+          },
+          "hunks_total": {
+            "type": "integer"
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Tags that have this commit, the oldest first"
+          },
+          "tags_total": {
+            "type": "integer"
+          },
+          "copies": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "commit",
+                "tags"
+              ],
+              "properties": {
+                "commit": {
+                  "type": "string"
+                },
+                "tags": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "Tags that have this commit, the oldest first"
+                },
+                "tags_total": {
+                  "type": "integer"
+                },
+                "same_lines": {
+                  "type": "boolean",
+                  "description": "Whether it takes out and puts in exactly the same lines. false also if a file is binary. Not there if it was too much to compare"
+                }
+              }
+            },
+            "description": "Other commits with the same author, date and title, such as the same fix for an older release"
+          },
+          "copies_total": {
+            "type": "integer"
+          },
+          "earlier": {
+            "type": "object",
+            "required": [
+              "commit",
+              "at"
+            ],
+            "properties": {
+              "commit": {
+                "type": "string"
+              },
+              "at": {
+                "type": "string",
+                "description": "Ask with these two for the code that the change replaced here"
+              }
+            }
+          },
+          "hunks_without_text": {
+            "type": "integer",
+            "description": "With text: other places that the commit changed. They are not shown"
+          }
+        }
+      }
+    },
+    "has_text": {
+      "type": "boolean",
+      "description": "With text: whether a file has it in the commit that was asked, under path if that was given. Symbolic links and submodules do not count"
+    }
+  }
+}

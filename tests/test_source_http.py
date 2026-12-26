@@ -268,7 +268,7 @@ def test_several_clients_over_http(projects, tmp_path):
                 "Authorization": f"Bearer {'t' * 43}"}) as (rx, tx, _), ClientSession(rx, tx) as session:
             await session.initialize()
             tools = [tool.name for tool in (await session.list_tools()).tools]
-            assert tools == ["list_repositories", "search_source", "trace_source", "server_status"]
+            assert tools == ["list_repositories", "search_source", "trace_source", "source_history", "server_status"]
             listed = await session.call_tool("list_repositories", {})
             assert [row["repository"] for row in listed.structuredContent["data"]["repositories"]] == ["meter", "old"]
             traced = await session.call_tool("trace_source", {"repository": "meter", "function": "meter_report@src/meter.c"})

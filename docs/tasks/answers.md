@@ -8,7 +8,7 @@ These answer in this form now:
 | What | Where |
 |---|---|
 | `spt-search` | Its tools, its [HTTP paths](program-search.md#use-it-from-a-dashboard) and `program_search` on the command line |
-| `spt-source` | Its tools and its [HTTP paths](source-agent.md#ask-from-a-program), and `source_search` and `source_trace` on the command line. Only `search_source` gives an agent plain text, because JSON around it costs tokens |
+| `spt-source` | Its tools and its [HTTP paths](source-agent.md#ask-from-a-program), and `source_search`, `source_trace` and `source_history` on the command line. Only `search_source` gives an agent plain text, because JSON around it costs tokens |
 | `spt-ghidra` | Its [tools](ghidra-research.md) and [HTTP paths](ghidra-server.md#ask-from-a-program), and every command of the reader image, such as [`export-verbose`](ghidra-verbose-export.md) |
 | The progress of an export or analysis | The [heartbeat](ghidra-verbose-export.md#heartbeat): `heartbeat.json`, and the lines on standard error |
 | [`spt find-fix --json`](find-fix.md) | Which commit fixed a crash, and which releases have it |
@@ -103,6 +103,7 @@ the seven keys. The tests check the real answers against them.
 | `spt.index-change/1` | `program_search import`, `import-files` and `remove` |
 | `spt.source-search/1` | `/v1/search_source`, `source_search` |
 | `spt.source-trace/1` | `trace_source`, `/v1/trace_source`, `source_trace` |
+| `spt.source-history/1` | `source_history`, `/v1/source_history` and the command of that name |
 | `spt.repositories/1` | `list_repositories`, `/v1/list_repositories` |
 | `spt.ghidra-TOOL/1`, such as `spt.ghidra-find-function/1` | Each tool of `spt-ghidra` and `/v1/TOOL` |
 | `spt.program-export/1`, `spt.export-check/1` | `export-verbose`, `check-export` |
