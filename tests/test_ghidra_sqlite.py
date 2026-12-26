@@ -1,6 +1,7 @@
 """A full Ghidra export in one SQLite file: nothing is lost, updates are small, and a kill leaves it whole."""
 
 import hashlib
+import io
 import json
 import os
 import random
@@ -970,3 +971,165 @@ def test_the_command_for_a_person(saved, tmp_path, capsys):
     assert run(["json", str(saved), str(tmp_path / "export")]) == 1 and "exists already" in capsys.readouterr().err
     ghidra_sqlite.save(tmp_path / "x", export(tmp_path / "evil", [function("evil", "00101000", "\x1b]0;title\x07")]))
     assert run(["show", str(tmp_path / "x"), "evil"]) == 0 and "\x1b" not in capsys.readouterr().out
+
+
+def test_a_save_says_how_far_it_is():
+    lines, terminal = io.StringIO(), io.StringIO()
+    tell = ghidra_sqlite.Progress(lines, lines=True)
+    tell("reading", 0, 9)
+    tell("reading", 1, 9)       # Too soon after the last one.
+    tell("linking")
+    assert [json.loads(line) for line in lines.getvalue().splitlines()] == [
+        {"part": "reading", "done": 0, "total": 9}, {"part": "linking", "done": None, "total": None}]
+    tell = ghidra_sqlite.Progress(terminal, lines=False)
+    tell("reading", 4500, 9000)
+    tell.end()
+    assert terminal.getvalue() == "\r\x1b[Kreading: 4,500 of 9,000 records (50%)\r\x1b[K"
+
+
+def beside(tmp_path, old, stream=None):
+    """Save as the exporter does, over a file with these bytes. The answer has what it said about a new name."""
+    folder, stream = export(tmp_path / "export"), stream or io.StringIO()
+    (folder / "export.sqlite").write_bytes(old)
+    try:
+        ghidra_sqlite._save_beside(folder / "export.sqlite", folder, ghidra_sqlite.Progress(stream, lines=True))
+    finally:
+        there = {path.name: path.read_bytes() for path in folder.glob("*sqlite*")}
+    return folder, there, [json.loads(line)["moved"] for line in stream.getvalue().splitlines() if "moved" in line]
+
+
+def test_a_full_disk_leaves_an_unusable_file_under_its_name(tmp_path):
+    with pytest.raises(OSError), open("/dev/full", "w") as full:
+        beside(tmp_path, b"junk", full)
+    assert {path.name: path.read_bytes() for path in (tmp_path / "export").glob("*sqlite*")} == {"export.sqlite": b"junk"}
+
+
+def test_an_unusable_file_keeps_its_name_until_the_new_one_is_whole(tmp_path, monkeypatch):
+    """A kill can come at any time, so at no time is the folder without the old file."""
+    seen, build = [], ghidra_sqlite._build
+
+    def slow(db, folder, *rest):
+        seen.append({path.name for path in folder.glob("*sqlite*")})
+        return build(db, folder, *rest)
+
+    monkeypatch.setattr(ghidra_sqlite, "_build", slow)
+    folder, there, said = beside(tmp_path, b"junk")
+    assert seen == [{"export.sqlite", "export.sqlite.new"}] and said == ["export-old-1.sqlite"]
+    assert set(there) == {"export.sqlite", "export-old-1.sqlite"} and there["export-old-1.sqlite"] == b"junk"
+    assert ghidra_sqlite.holds(folder / "export.sqlite", folder)
+
+
+@pytest.mark.parametrize("links", [True, False])
+def test_a_failed_swap_gives_an_unusable_file_its_name_back(tmp_path, monkeypatch, links):
+    replace = os.replace
+
+    def refuse(source, target):
+        if str(source).endswith(".new"):
+            raise OSError("no")
+        replace(source, target)
+
+    monkeypatch.setattr(os, "replace", refuse)
+    if not links:
+        monkeypatch.setattr(os, "link", lambda *_, **__: (_ for _ in ()).throw(OSError("no")))
+    with pytest.raises(OSError):
+        beside(tmp_path, b"junk")
+    assert {path.name: path.read_bytes() for path in (tmp_path / "export").glob("*sqlite*")} == {"export.sqlite": b"junk"}
+
+
+def test_a_folder_that_cannot_be_synced_still_gets_the_new_file(tmp_path, monkeypatch):
+    sync = os.fsync
+
+    def refuse(number):
+        if os.path.isdir(f"/proc/self/fd/{number}"):
+            raise OSError(22, "Invalid argument")
+        sync(number)
+
+    monkeypatch.setattr(os, "fsync", refuse)
+    folder, there, said = beside(tmp_path, b"junk")
+    assert ghidra_sqlite.holds(folder / "export.sqlite", folder) and there["export-old-1.sqlite"] == b"junk"
+
+
+def test_the_exporter_makes_room_for_an_export_that_looks_older(tmp_path):
+    """The clock of the machine that filled the gaps can be behind."""
+    folder, file = export(tmp_path / "export"), tmp_path / "export/export.sqlite"
+    ghidra_sqlite.save(file, folder)
+    old, manifest = file.read_bytes(), json.loads((folder / "manifest.json").read_text())
+    (folder / "manifest.json").write_bytes(line({**manifest, "created": "2025-01-01T00:00:00Z"}))
+    with pytest.raises(ghidra_sqlite.Problem, match="is older than the one in"):
+        ghidra_sqlite.save(file, folder)
+    ghidra_sqlite._save_beside(file, folder, ghidra_sqlite.Progress(io.StringIO(), lines=True))
+    assert ghidra_sqlite.holds(file, folder) and (folder / "export-old-1.sqlite").read_bytes() == old
+
+
+@pytest.mark.parametrize("mode", ["WAL", "DELETE"])
+def test_a_file_with_changes_of_another_program_beside_it_stays(tmp_path, mode):
+    """SQLite would put those changes into the new file."""
+    folder, file = export(tmp_path / "export"), tmp_path / "export/export.sqlite"
+    ghidra_sqlite.save(file, folder)
+    left = subprocess.run([sys.executable, "-c", (
+        "import os, sqlite3, sys\ndb = sqlite3.connect(sys.argv[1], isolation_level=None)\n"
+        f"db.execute('PRAGMA journal_mode = {mode}')\ndb.execute('PRAGMA cache_size = 1')\ndb.execute('BEGIN')\n"
+        "db.execute('CREATE TABLE extra AS SELECT * FROM record, (SELECT 1 UNION SELECT 2)')\n"
+        f"db.execute('COMMIT') if '{mode}' == 'WAL' else None\nos._exit(0)"), str(file)])
+    assert left.returncode == 0
+    there = files(folder)
+    assert len([name for name in there if name.startswith("export.sqlite-")]) in (1, 2)
+    manifest = json.loads((folder / "manifest.json").read_text())
+    (folder / "manifest.json").write_bytes(line({**manifest, "created": "2026-01-02T00:00:00Z"}))
+    there = files(folder)
+    for save in (lambda: ghidra_sqlite.save(file, folder),
+                 lambda: ghidra_sqlite._save_beside(file, folder, ghidra_sqlite.Progress(io.StringIO(), lines=True))):
+        with pytest.raises(ghidra_sqlite.Problem, match="Another program has"):
+            save()
+        assert files(folder) == there
+    # What the message says to do helps.
+    with sqlite3.connect(file) as db:
+        db.execute("SELECT count(*) FROM record").fetchone()
+    db.close()
+    ghidra_sqlite.save(file, folder)
+    assert ghidra_sqlite.holds(file, folder)
+    with sqlite3.connect(file) as db:
+        assert db.execute("PRAGMA integrity_check").fetchone() == ("ok",)
+    db.close()
+
+
+def test_a_file_that_another_program_only_has_open_stays_too(tmp_path):
+    """Its next change would go into the new file. Without that program, a file in WAL mode is like any other."""
+    folder, file = export(tmp_path / "export"), tmp_path / "export/export.sqlite"
+    ghidra_sqlite.save(file, folder)
+    other = sqlite3.connect(file, isolation_level=None)
+    other.execute("PRAGMA journal_mode = WAL")
+    other.execute("SELECT count(*) FROM record").fetchone()
+    manifest = json.loads((folder / "manifest.json").read_text())
+    (folder / "manifest.json").write_bytes(line({**manifest, "created": "2026-01-02T00:00:00Z"}))
+    with pytest.raises(ghidra_sqlite.Problem, match="Another program has"):
+        ghidra_sqlite.save(file, folder)
+    other.execute("CREATE TABLE extra (x)")
+    other.close()
+    assert not ghidra_sqlite.holds(file, folder) and not list(folder.glob("export.sqlite?*"))
+    ghidra_sqlite._save_beside(file, folder, ghidra_sqlite.Progress(io.StringIO(), lines=True))
+    assert ghidra_sqlite.holds(file, folder) and not list(folder.glob("export*?.sqlite?*")) and not list(folder.glob("export-old*"))
+
+
+def test_a_file_that_lost_a_part_of_its_history_makes_room(tmp_path):
+    folder, file = export(tmp_path / "export"), tmp_path / "export/export.sqlite"
+    ghidra_sqlite.save(file, folder)
+    export(folder, [*RECORDS, function("another", "00101900")])
+    ghidra_sqlite.save(file, folder)
+    with sqlite3.connect(file) as db:
+        assert db.execute("SELECT count(*) FROM change").fetchone()[0]
+        db.execute("DELETE FROM export_run")
+    db.close()
+    export(folder, [*RECORDS, function("a_third", "00101900")])
+    ghidra_sqlite._save_beside(file, folder, ghidra_sqlite.Progress(io.StringIO(), lines=True))
+    assert ghidra_sqlite.holds(file, folder) and (folder / "export-old-1.sqlite").exists()
+
+
+def test_the_new_file_can_be_opened_again_until_it_replaces_a_read_only_one(tmp_path, monkeypatch):
+    folder, file, modes, sync = export(tmp_path / "export"), tmp_path / "x.sqlite", [], os.fsync
+    ghidra_sqlite.save(file, folder)
+    file.chmod(0o444)
+    export(folder, [*RECORDS, function("another", "00101900")])
+    monkeypatch.setattr(os, "fsync", lambda number: (modes.append(os.fstat(number).st_mode & 0o777), sync(number))[1])
+    ghidra_sqlite.save(file, folder)
+    assert modes[0] == 0o600 and file.stat().st_mode & 0o777 == 0o444 and ghidra_sqlite.holds(file, folder)

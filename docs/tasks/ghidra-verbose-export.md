@@ -96,6 +96,7 @@ Several exports can share that one, so after a kill, delete the `spt-verbose-…
 | `--resume` | off | Continue the export in `--output`. |
 | `--fill-gaps` | off | [Export only the missing items](#fill-the-gaps-of-an-export) of a finished export again. |
 | `--retry-slow` | off | At the end, [try the items that ran out of time once more](#try-slow-functions-again-by-itself), with five times the limit. |
+| `--no-sqlite` | off | Leave out [the SQLite file](#the-sqlite-file) at the end. |
 | `--stall-function NAME` | none | For tests only. Hold this function until its time limit. |
 
 There is no limit on the number of functions or records. Records go to
@@ -185,6 +186,7 @@ temperature/
   checkpoint.json       position and part digests, rewritten at each checkpoint
   heartbeat.json        last heartbeat
   check.json            what the check at the end found
+  export.sqlite         all of the export in one file, experimental
   records/memory-00001.jsonl           the bytes of the program
   records/data_type-00001.jsonl
   records/string-00001.jsonl
@@ -639,7 +641,7 @@ to show what happens:
   escape it.
 - `name` is `import`, `analyze`, `room`, `open`, `switches` or `save` in `analysis`; `connect`, `copy`
   or `save` in `copy`; `open`, `list`, `records` or `close` in `export`; and
-  `check`, `global_access`, `pointer_access` or `verdict` in `checking`. New ones can
+  `check`, `global_access`, `pointer_access`, `verdict` or `sqlite` in `checking`. New ones can
   come.
 - `room` means that the disk is too full to save the analysis. The run waits
   until there is room, so a site should show `text` to someone.
@@ -806,7 +808,7 @@ took 2 seconds for an export of 84 MB and 8 for one of 265 MB. `result.check` ha
 
 | Field | Meaning |
 |---|---|
-| `state` | `done`, `failed` or `stopped`. Ctrl+C or SIGTERM skips the check and keeps the export. |
+| `state` | `done`, `failed` or `stopped`. Ctrl+C or SIGTERM skips the check and the SQLite file, and keeps the export. |
 | `verdict` | One of the table below. Null if the check is not `done`. |
 | `headline` | The answer in one or two sentences. If there was no check, it says so. |
 | `percent_of_code` | The share of the code whose C seems whole. Null if it is not known. |
@@ -822,6 +824,22 @@ answer. After a run with `--fill-gaps`, the same command again ends that run, wi
 A site or an agent should show `headline` and not only `status`. `unusable_c` and
 `partial_c` in the result count what a record shows by itself. The check also compares
 the functions with the program's own table, so it can find more.
+
+### The SQLite file
+
+After the check, every export writes `export.sqlite`: all of its records in
+[one file that you can search and ask in SQL](ghidra-sqlite.md). It is experimental, and its tables can still change.
+The JSON files stay as they are, and `--resume`, `--fill-gaps` and program search use only those.
+
+- The file takes about half as much room as the JSON, and for libcrypto, with 11,256 functions, 38 seconds. `--no-sqlite`
+  leaves it out, also as `no-sqlite = true` in [`spt.toml`](settings.md).
+- An export never fails because of it. `result.sqlite` has a `state`: `done`, `failed`,
+  `stopped` or `off`. `file` is its name, or null if this run did not write it, and `message` says what went wrong.
+- `--fill-gaps` and `--retry-slow` bring the file up to date. If that fails, `old_file` is true, because the file that is there
+  lacks what was filled.
+- A file that can't be brought up to date, such as a damaged one or one with older tables, becomes `export-old-1.sqlite`, and a new one is made. `moved` has its new name.
+- Close the file in other programs before `--fill-gaps`. Where the export can see that one has it open, the file stays as it is, and `message` says so.
+- If it is missing, such as after a kill during this step, [make it by hand](ghidra-sqlite.md#make-the-file) from the finished export.
 
 ### The report
 

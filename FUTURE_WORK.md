@@ -24,8 +24,8 @@ A fault that shows up in real use comes before everything here.
    `tool-result.json`. SPT also needs a list of the commands, `/v1` routes and
    formats that stay stable.
    A Ghidra export in [one SQLite file](docs/tasks/ghidra-sqlite.md) instead of a
-   folder of JSON belongs to this decision, because sites will build on its tables. The
-   file is made from a finished export. Still to do: let the exporter write the file, and let the search
+   folder of JSON belongs to this decision, because sites will build on its tables. Every
+   full export writes one now, beside the JSON. Still to do: let the search
    server read it instead of keeping a copy.
 2. **One way to start, watch and stop any job.** SPT has no service for that. A
    site that uses it has to run Docker itself.

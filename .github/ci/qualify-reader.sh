@@ -181,11 +181,27 @@ jq -e '.status == "ok" and .result.state == "complete" and .result.errors == 0
     and .result.counts.function.complete == .result.counts.function.total' "$work/verbose.json"
 [[ $(stat -c %a "$work/verbose/functions/records") == 700
     && $(stat -c %a "$work/verbose/functions/records/function-00001.jsonl") == 600
+    && $(stat -c %a "$work/verbose/functions/export.sqlite") == 600
     && ! -e "$work/verbose/functions/project" ]]
+# The SQLite file gives the same export back, and answers from its tables as the records do.
+jq -e '.result.sqlite == {state: "done", file: "export.sqlite", message: null, old_file: false, moved: null}' "$work/verbose.json"
+sqlite_same() {
+    rm -rf "$work/back"
+    PYTHONPATH=$root python3.12 -B -m commands.ghidra_sqlite json "$work/verbose/$1/export.sqlite" "$work/back"
+    cmp "$work/back/manifest.json" "$work/verbose/$1/manifest.json"
+    diff -r "$work/back/records" "$work/verbose/$1/records"
+}
+sqlite_ask() {
+    python3.12 -c 'import sqlite3, sys
+for row in sqlite3.connect(sys.argv[1]).execute(sys.argv[2]): print(*row, sep="|")' "$work/verbose/$1/export.sqlite" "$2"
+}
+sqlite_same functions
+diff <(sqlite_ask functions "SELECT DISTINCT caller, callee FROM calls" | LC_ALL=C sort) \
+    <(jq -r '.name as $caller | .callees[] | "\($caller)|\(.name)"' "$work/verbose/functions/records"/function-*.jsonl | LC_ALL=C sort -u)
 # A larger program, because each step of the analysis of a small one can end between two looks at it. The progress names
 # Ghidra's own steps, with a percentage where Ghidra has one. The analysis is cut, and the export still ends well.
 cp /bin/bash "$work/input/larger"
-if ! "${verbose_run[@]}" "$image" export-verbose /sample/larger --kinds memory --output /artifacts/larger \
+if ! "${verbose_run[@]}" "$image" export-verbose /sample/larger --kinds memory --output /artifacts/larger --no-sqlite \
     --heartbeat-seconds 1 --analysis-seconds 15 > "$work/larger.json" 2> "$work/larger.err"; then
     verbose_failed larger larger
 fi
@@ -309,6 +325,9 @@ fi
 jq -e '.result.timeouts == 0 and .result.fill_gaps == null' "$work/verbose-filled.json"
 jq -e '.runs[-1].gaps == {items: 1, filled: 1, timed_out: 0, out_of_memory: 0, limit_seconds: 120}' "$work/verbose/slow/manifest.json"
 [[ ! -e $work/verbose/slow/project && ! -e $work/verbose/slow/gaps ]]
+# The SQLite file has what was filled, and that it was missing before.
+sqlite_same slow
+[[ $(sqlite_ask slow "SELECT (SELECT count(*) FROM gap), (SELECT group_concat(new_name || ' ' || what) FROM change)") == "0|main changed" ]]
 diff -r "$work/verbose/functions/records" "$work/verbose/slow/records"
 
 echo "Checking that check-export names the functions that Ghidra misread without an error, and no other"
