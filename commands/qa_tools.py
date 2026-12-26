@@ -180,6 +180,7 @@ SEED_CHECK_SECONDS = {"afl": 1, "libfuzzer": 10}
 MAX_REJECTED_FINDINGS = 50
 
 ENGINE_NAMES = {"afl": "AFL++", "libfuzzer": "libFuzzer"}
+UNEXPLAINED_CRASHES = ("afl-crash", "libfuzzer-crash")  # findings about a saved input whose cause is not known
 # A summary lists this many different bugs. tool-result.json has them all.
 MAX_SUMMARY_BUGS = 20
 # How long a hang that crashes the target itself gets to do it once more, for its report.
@@ -1377,10 +1378,17 @@ def markdown_table(header: Sequence[str], rows: Sequence[Sequence[str]]) -> list
     return [lines[0], "| " + " | ".join("-" * width for width in widths) + " |", *lines[1:]]
 
 
+def _crashes_without_cause(findings: list[dict[str, Any]]) -> int:
+    """How many saved crashes no log explains. AFL++ never says why an input crashes, and a log of libFuzzer can lack it."""
+    return sum(item["rule_id"] in UNEXPLAINED_CRASHES for item in findings)
+
+
 def _bug_table(findings: list[dict[str, Any]]) -> list[str]:
     """The different bugs that the logs of a job name, for its summary. A crash that no log explains is not one."""
     import crash_report
 
+    unknown = _crashes_without_cause(findings)  # in no row, and the heading must not look as if they were
+    findings = [item for item in findings if item["rule_id"] not in UNEXPLAINED_CRASHES]
     crashes = [item for item in crash_report.job_findings(findings) if item["rule_id"].startswith("crash-")]
     bugs = [item for item in crashes if "raw" in item]
     unexplained = sum(item["occurrences"] for item in crashes if "raw" not in item)
@@ -1399,7 +1407,9 @@ def _bug_table(findings: list[dict[str, Any]]) -> list[str]:
             place or "not known", names or "not known", (item.get("evidence") or {}).get("file", ""),
         ))
         places.append(place)
-    lines = ["", f"## Different bugs: {len(bugs)}", "",
+    lines = ["", f"## Different bugs: {len(bugs)}{', maybe more' if unknown else ''}", "",
+             *([f"Not listed here: {unknown:,} of the saved crashes, because no log says why they crash. "
+                "They can be other bugs. Replay the crashes to see all of them.", ""] if unknown else []),
              *markdown_table(("Times", "Problem", "Place", "Function < its callers", "Full report"), rows)]
     if len(bugs) > len(rows):
         lines += ["", f"{len(bugs) - len(rows)} more are in tool-result.json."]
@@ -1618,8 +1628,9 @@ def _campaign_inputs(campaign: Path) -> tuple[dict[str, Any], list[Path]]:
         import fuzz_cores
 
         # Each process that took part has a folder of its own.
-        folders = [campaign / "afl-state/default/queue"]
-        folders += [folder / "queue" for folder in fuzz_cores.folders(campaign / "afl-state")[1:]]
+        # A process that was killed as it went on can have left inputs in _resume (see fuzz_cores.bring_back_inputs).
+        processes = [campaign / "afl-state/default", *fuzz_cores.folders(campaign / "afl-state")[1:]]
+        folders = [folder / name for folder in processes for name in ("queue", "_resume")]
     inputs: dict[str, Path] = {}
     for folder in folders:
         if folder.resolve() != campaign.resolve() / folder.relative_to(campaign):
@@ -2683,9 +2694,20 @@ def run_fuzz_native(
                 if afl_run_out.is_symlink():
                     raise QAToolError("SYMLINK_REJECTED", f"Refusing symlink afl state dir: {afl_run_out}")
                 afl_run_out.mkdir(parents=True, exist_ok=True)
+                known: list[Path] = []  # the inputs of the main process, or else of the first that has any
                 for folder in fuzz_cores.folders(afl_run_out):
                     fuzz_cores.clear_main_mark(folder)
-                if resume and _afl_queue(afl_run_out / fuzz_cores.MAIN):
+                    try:
+                        if fuzz_cores.bring_back_inputs(folder):
+                            print(f"The last job was killed while {folder.name} moved its inputs. They are back.", file=log_stream, flush=True)
+                    except OSError as exc:
+                        raise QAToolError(
+                            "STATE_NOT_RECOVERED",
+                            f"AFL++ has not finished moving its inputs, and SPT could not do it: {exc}. "
+                            f"They are in {folder / '_resume'} and {folder / 'queue'}. Nothing was started. Run the job again when "
+                            "no other job uses this --state-dir and its files can be written") from exc
+                    known = known or _afl_queue(folder)
+                if resume and known:
                     resumed = True
                     seed_count = fuzz_cores.AflNumbers(afl_run_out, []).count_corpus(now=True)
                 elif seed_count == 0:
@@ -2700,7 +2722,7 @@ def run_fuzz_native(
                 # because AFL++ moves the inputs when it resumes.
                 first_seeds = work_dir / "resumed-corpus"
                 first_seeds.mkdir()
-                for item in _afl_queue(afl_run_out / fuzz_cores.MAIN):
+                for item in known:
                     # Under another name: a name like its own ones would make AFL++ take the input for a find of the new process.
                     shutil.copyfile(item, first_seeds / f"known-{item.name}")
             state_folders = fuzz_cores.folders(afl_run_out)
@@ -2952,6 +2974,8 @@ def run_fuzz_native(
             text in read_tail_text(engine_log, max_bytes=1 << 20) for text in ("results in a timeout", "test cases time out")):
         core_limits.append("AFL++ did not start, because an input of the corpus takes the target too long. Give it more time with --input-timeout, "
                            "in seconds, or leave such inputs out.")
+    if spec.name == "afl" and prev_state and not resumed and exec_count > 0:
+        core_limits.append("The state directory had no inputs of the earlier jobs, so the campaign began again with the seeds.")
     if spec.name == "libfuzzer":
         if inputs_shared.crashing:
             core_limits.append(f"Inputs of the corpus that crash the target or take too long: {len(inputs_shared.crashing)}. Fuzzing went on without them.")
@@ -3078,7 +3102,8 @@ def run_fuzz_native(
     bugs = _bug_table(findings or [])
     # Last, so that the command is what a terminal still shows.
     replay_text = replay_lines(built_target or binary, replay_args) if replay_lines is not None and crash_count else []
-    if crash_count and not bugs and not replay_text:
+    crash_unknown = _crashes_without_cause(findings or [])
+    if crash_count and (not bugs or crash_unknown) and not replay_text:
         replay_text = ["", "To see how many different bugs these crashes are, and where, run `replay` with `--cases` on the "
                        "crashes folder."]
     summary_md = "\n".join(
@@ -3095,7 +3120,7 @@ def run_fuzz_native(
             *(f"- **{text}**" for text in core_limits),
             f"- Executions: {job_execs:,}"
             + (f" ({rate_text(job_execs / engine_seconds)} per second)" if job_execs and engine_seconds else ""),
-            f"- Crashes: {crash_count}" + (" saved inputs" if crash_count and not bugs else ""),
+            f"- Crashes: {crash_count}" + (" saved inputs" if crash_count and (not bugs or crash_unknown) else ""),
             f"- Hangs: {hang_count}",
             *_views_lines(normalized_dir / "crashes.json"),
             *([f"- Earlier jobs of this campaign: {earlier_execs:,} executions"
