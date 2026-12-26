@@ -2130,6 +2130,7 @@ def run_fuzz_native(
     saved_before = {key: prev_state[key] for key in ("total_crash_count", "total_hang_count") if key in prev_state}
     if not prev_state:
         saved_before = {"total_crash_count": 0, "total_hang_count": 0}
+    from_killed = {"crash": 0, "hang": 0}  # inputs of jobs that were killed before they could report them, with repeats
 
     def state_record(stop_label: str, run_count: int, total_execs: int, crashes: int = 0, hangs: int = 0) -> dict[str, Any]:
         return {
@@ -2961,7 +2962,7 @@ def run_fuzz_native(
                 (item, kind) for folder in fuzz_cores.folders(afl_out) for kind, sub in (("crash", "crashes"), ("hang", "hangs"))
                 for item in _afl_finding_files(folder, sub)
             ]
-            every = saved
+            every = list(saved)  # as AFL++ saved them
             if distinct is not None:
                 saved, duplicate_count = distinct.split(every)
             kept_files = {item for item, _ in saved}
@@ -3026,6 +3027,8 @@ def run_fuzz_native(
                 spec.name, replay_label, raw_dir, crashes_ev, normalized_dir / "crashes.json", build_source is not None,
                 target_args=replay_args, saved=saved,
             )
+            for item, kind in every:
+                from_killed[kind] += ",from-killed-job" in item.name
             corpus_out_count = fuzz_cores.copy_inputs(afl_run_out, seeds_ev)
             # With what processes did that take no part this time.
             job_execs = numbers.job_runs()
@@ -3239,7 +3242,10 @@ def run_fuzz_native(
             f"- Hangs: {hang_count}",
             *_views_lines(normalized_dir / "crashes.json"),
             *([f"- Earlier jobs of this campaign: {earlier_execs:,} executions"
-               + (", {total_crash_count:,} crashes and {total_hang_count:,} hangs".format(**saved_before) if len(saved_before) == 2 else "")]
+               + (", {total_crash_count:,} crashes and {total_hang_count:,} hangs".format(**saved_before) if len(saved_before) == 2 else "")
+               + (" reported" if any(from_killed.values()) and len(saved_before) == 2 else "")
+               + (". Killed jobs saved {crash:,} crashes and {hang:,} hangs more. They are part of this job's result".format(**from_killed)
+                  if any(from_killed.values()) else "")]
               if resumed else []),
             *([f"- Left out as repeats: {duplicate_count} saved. " + (
                 "They reach nothing that these together do not reach, or crash in the same place. They are in raw/afl-out, in left-out-crashes and left-out-hangs"

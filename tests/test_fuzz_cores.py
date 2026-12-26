@@ -712,10 +712,16 @@ def test_a_killed_job_leaves_its_crashes_to_the_next(campaign, tmp_path):
     write(folder, {"crashes.2026-12-25-01:02:03/id:000009,sig:11,x": "bug-before-restart", "crashes/id:000010,sig:11,x": "bug-after"})
     saved = json.loads((state / "campaign-state.json").read_text())
     (state / "campaign-state.json").write_text(json.dumps({**saved, "last_stop_reason": "running"}))
-    _, crashes, _ = campaign("c", "1", seconds=3, state_dir=state, resume=True)
+    found, crashes, out = campaign("c", "1", seconds=3, state_dir=state, resume=True)
     assert {"bug-before-restart", "bug-after"} <= set(crashes)
-    _, crashes, _ = campaign("d", "2", seconds=3, state_dir=state, resume=True)
+    before, summary = saved["total_crash_count"], (out / "report/fuzz-summary.md").read_text()
+    assert (f" executions, {before} crashes and 0 hangs reported. Killed jobs saved 2 crashes and 0 hangs more. They are part "
+            "of this job's result\n") in summary
+    now = json.loads((state / "campaign-state.json").read_text())["total_crash_count"]
+    assert now == before + found["crash_count"]  # each one is counted once
+    _, crashes, out = campaign("d", "2", seconds=3, state_dir=state, resume=True)
     assert not {"bug-before-restart", "bug-after"} & set(crashes)
+    assert f" executions, {now} crashes and 0 hangs\n" in (out / "report/fuzz-summary.md").read_text()
 
 
 def test_other_builds_get_the_other_cores(campaign, tmp_path):
