@@ -289,7 +289,7 @@ An exact multiple can end on a full page with `next` null.
 
 For an application that already controls an initialized SPT MCP session, the
 [listing client](../../commands/listing_client.py) can take over the walk.
-Use Python 3.11 with the reader dependencies, the matching source tree on
+Use Python 3.12 with the reader dependencies, the matching source tree on
 the Python path and a dedicated session. The caller owns that session and
 must close its transport even on failure.
 

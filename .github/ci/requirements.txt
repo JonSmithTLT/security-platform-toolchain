@@ -1,5 +1,5 @@
 # CI only. Linux x86-64. Direct dependencies are pytest, jsonschema and mcp.
-# The checks run on CPython 3.12. The reader checks still use 3.11, so a compiled package has the hash
+# The checks run on CPython 3.12. Three checks of the images use 3.11, so a compiled package has the hash
 # of its cp311 wheel first, then the hash of its cp312 wheel.
 annotated-types==0.8.0 --hash=sha256:f072f4d804ea359e4eaf198b1af7a8b0943881a87f31bb764f8bf219bb9419e0
 anyio==4.16.0 --hash=sha256:c66ae634e0b8228396b801741beb3294326d4b6102f7bba4041c0dfb58c29026

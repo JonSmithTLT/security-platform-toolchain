@@ -9,7 +9,7 @@ that can't reach the npm registry.
 | **Image** | `registry.internal/security-platform/spt-frontend-node-toolchain:latest` |
 | **Needs** | Docker on Linux x86-64, or in WSL on Windows. Access to Docker for your own user |
 | **Network** | None to run it. Building the image needs internet |
-| **Size** | 0.6 GB, or 270 MB to transfer. An installed project takes about 500 MB more |
+| **Size** | 0.6 GB, or 260 MB to transfer. An installed project takes about 500 MB more |
 
 ## Use it for
 

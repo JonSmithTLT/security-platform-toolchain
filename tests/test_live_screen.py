@@ -13,6 +13,7 @@ import termios
 import time
 from pathlib import Path
 
+import jobs
 import pytest
 
 if sys.platform != "linux":
@@ -398,9 +399,9 @@ qa_tools.say("The summary")
     final = last_screen(shown)
     assert "NEW CRASH" in final and "1 new crash " in final and re.search(r"Runs +3,000 ", final) and "The target ?[31m says" in final
     # The files are written as often as without it: at the start, not each second, and at the end.
-    lines = [json.loads(line) for line in (tmp_path / "all.jsonl").read_text().splitlines()]
+    lines = jobs.beats(tmp_path / "all.jsonl")
     assert [line["state"] for line in lines] == ["running", "crash_found"]
-    assert json.loads((tmp_path / "heartbeat.json").read_text())["finished"] is True
+    assert jobs.beat(tmp_path / "heartbeat.json")["finished"] is True
 
 
 def test_only_changes_are_written_and_they_give_the_same_picture(clock):
@@ -590,7 +591,7 @@ qa_tools.say("THE SUMMARY")
         while not (tmp_path / "result.txt").is_file() and process.poll() is None and time.monotonic() < end:
             time.sleep(0.05)
         assert (tmp_path / "result.txt").read_text() == "True True"
-        assert json.loads((tmp_path / "heartbeat.json").read_text())["finished"] is True
+        assert jobs.beat(tmp_path / "heartbeat.json")["finished"] is True
         time.sleep(0.3)
         assert process.poll() is None  # the rest waits for a reader
         shown = b""
@@ -636,9 +637,9 @@ def test_that_the_job_saves_is_in_the_file_at_once(tmp_path, monkeypatch, capfd)
     monkeypatch.setattr(progress, "live", True, raising=False)
     beats.emit(state="running", elapsed_seconds=8.0, test_case_count=5)
     beats.emit(state="running", elapsed_seconds=9.0, test_case_count=6)
-    assert json.loads((tmp_path / "heartbeat.json").read_text())["test_case_count"] == 5
+    assert jobs.beat(tmp_path / "heartbeat.json")["test_case_count"] == 5
     said = capfd.readouterr().err
     beats.emit(state="running", elapsed_seconds=90.0, test_case_count=7, saving=True)
-    beat = json.loads((tmp_path / "heartbeat.json").read_text())
+    beat = jobs.beat(tmp_path / "heartbeat.json")
     assert beat["test_case_count"] == 7 and beat["saving"] is True and beat["finished"] is False
     assert said and capfd.readouterr().err == ""  # it is no line of the table

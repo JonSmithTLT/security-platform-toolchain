@@ -20,6 +20,7 @@ on:
       - commands/engine_options.py
       - commands/fuzz_cores.py
       - commands/fuzz_package.py
+      - commands/job_answers.py
       - commands/live_screen.py
       - commands/native_ci.py
       - commands/native_screen.py
@@ -45,7 +46,6 @@ on:
       - commands/replay_command.py
       - common/emit-artifact-manifest.py
       - common/terminal_ui.py
-      - common/emit-job-report.py
       - common/result_screen.py
       - common/terminal_ui.py
       - examples/qa/native/**
@@ -53,13 +53,21 @@ on:
       - images/native-rocky8/**
       - images/qa-native/**
       - images/qa-protocol/**
+      - images/tools-base/**
+      - Makefile
+      - common/spt-packages.sh
+      - common/entrypoint.sh
+      - common/logging.sh
+      - common/emit-job-report.py
       - schemas/**
       - scripts/check_smoke_job.py
       - scripts/file_jobs.py
       - scripts/find_fix.py
       - tests/containers/qualify_chain.py
       - tests/containers/qualify_find_fix.py
+      - tests/answers.py
       - tests/containers/qualify_qa.py
+      - tests/jobs.py
       - scripts/spt
 
 permissions: {}
@@ -93,9 +101,10 @@ jobs:
         run: |
           set -euo pipefail
           tag="${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
-          docker build --pull --file images/native-rocky8/Dockerfile --tag "spt-chain-native:$tag" .
-          docker build --pull --file images/qa-native/Dockerfile --tag "spt-chain-qa-native:$tag" .
-          docker build --pull --file images/qa-protocol/Dockerfile --tag "spt-chain-qa-protocol:$tag" .
+          make native-rocky8 qa-native qa-protocol REGISTRY=spt-ci
+          docker tag spt-ci/spt-native-rocky8:latest "spt-chain-native:$tag"
+          docker tag spt-ci/spt-qa-native:latest "spt-chain-qa-native:$tag"
+          docker tag spt-ci/spt-qa-protocol:latest "spt-chain-qa-protocol:$tag"
       - name: Chain the images offline and check every hand-off
         shell: bash
         run: |

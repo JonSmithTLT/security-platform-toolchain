@@ -131,7 +131,7 @@ Functions in an anonymous namespace are named without it, because GCC 8 does not
 - Each error of a log is a finding. Errors with the same crash key are one finding, and `occurrences` counts their
   reports. `raw_sources` names their logs or inputs, if there are several.
 - `summary` counts findings, not crashes. Ten inputs that show one bug are one finding, and a crash can come with
-  findings for harmless errors. `crash_count` in `fuzz-campaign.json` and `reproduced_count` in `job-report.json` count
+  findings for harmless errors. `crash_count` in `fuzz-campaign.json` and `data.replay.reproduced_count` in `job-report.json` count
   crashes.
 - An error without a key is its own finding in each log. A suggestion is only in the message. Its `id` is made from the
   name of the log or input, the number of the report, the kind, the place and the tool's words. It is no fingerprint.
@@ -139,8 +139,9 @@ Functions in an anonymous namespace are named without it, because GCC 8 does not
   `partial_fingerprints` has the key as `sptCrashKey/v1`. The findings of `qa-protocol` have another fingerprint,
   `sptProtocolFailure/v1`. Never compare the two.
 - `severity` is `high` if the report stopped the program and `medium` if not.
-- An input that AFL++ saved, or a crash that printed no report, is a finding too. It has no fingerprint. A hang that
-  AFL++ saved is `medium`, because a busy machine can be the reason.
+- An input that AFL++ saved, or a crash that printed no report, is a finding too. It has a
+  fingerprint if the target crashed with a report when SPT [ran it again](qa-rocky8.md#why-each-crash-happens). A hang
+  that AFL++ saved is `medium`, because a busy machine can be the reason.
 - A replayed input that did not finish in time is a `medium` finding, `replay-timeout`. If a sanitizer had reported a
   crash before, that crash is the finding, and it says that the program did not end. Errors that
   did not end the program, such as those of UBSan, are findings of their own beside either one. With `--valgrind`, only the
@@ -151,7 +152,7 @@ Functions in an anonymous namespace are named without it, because GCC 8 does not
 - If the log of a libFuzzer campaign cannot be read, the finding `engine-log-not-read` says so. All other results of the
   job stay.
 - One job lists at most 200 findings, the crashes first. One more finding then counts the rest.
-- A job that ended with status `error` writes no SARIF file. Nor does `triage-log` for a log without a report. An empty
+- A job that ended with an `error` writes no SARIF file. Nor does `triage-log` for a log without a report. An empty
   SARIF file would say that nothing is wrong.
 
 ## Errors that did not stop a campaign
@@ -169,7 +170,7 @@ can then end without a crash while its log is full of errors. `fuzz-campaign.jso
   that the job can write its report before the container is killed. The job then still reads the whole log once for the
   SHA-256 in `manifest.json`. If a log can have many GB, allow more time, such as `podman stop -t 60`.
 - `crash_count`, `stop_reason` and the exit code do not change: a campaign that ran its time is `completed` and exits 0.
-  The message of `job-report.json` gives the number of errors.
+  `data.job.message` in `job-report.json` gives the number of errors.
 - With AFL++ the count is `null`, which means "not known": AFL++ does not keep what the program prints. Replay its
   corpus against a build with UBSan, or fuzz the same code with libFuzzer. The count is also `null` if the log could not
   be read. `limitations` then says why.
@@ -213,8 +214,9 @@ harmless error that every run prints. So all errors of both runs are compared, w
 - `matched_prior_crash` is true only for `same`, and `signature_changed` only for `changed`. Without a baseline both are
   false.
 - The exit code does not depend on the comparison. It is 1 if an input crashed, as before.
-- The keys of AFL++ campaigns are `null`, because AFL++ keeps no log. Replay its crashes once against a build with
-  sanitizers and use that `replay-result.json` as the baseline.
+- AFL++ keeps no log, so a crash of it has a key only if SPT [found its cause](qa-rocky8.md#why-each-crash-happens). If
+  some keys are `null`, replay the crashes once against a build with sanitizers and use that `replay-result.json` as the
+  baseline.
 - A crash is looked at in the log of its run. If the log has only a harmless error and the program ended with `SIGABRT`,
   `replay` runs the input once more under gdb to see whether UBSan stopped it. If not, the finding names the function in
   which gdb stopped the program. gdb's output is in `raw/case-NNNN.stderr.gdb.log`.
@@ -237,7 +239,7 @@ qa-native triage-log --log results/fuzzing/raw/libfuzzer.log --campaign . \
 ```
 
 `crashes.json` has a `file_time` for each crash: when the file was written, not when the bug was found. `crash_key` is
-the key of each crash that a libFuzzer campaign saved. It is `null` for the inputs that AFL++ saved.
+the key of each crash that libFuzzer or AFL++ saved. It is `null` if the cause of the crash is not known.
 
 ## The old hashes
 

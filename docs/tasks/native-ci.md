@@ -33,13 +33,15 @@ work=$(mktemp -d)
 ## Check the image
 
 On a new machine, or after a change to the image, run its checks. They need
-Python 3.11 and take several minutes. To run your own project, skip to
+Python 3.12 with the packages in `.github/ci/requirements.txt`, and take several minutes. To run your own project, skip to
 [Run one job](#run-one-job).
 
 ```bash
-python3.11 scripts/check_runtime_mounts.py --engine "$engine" --mode "$mode" --parent "$work" "$image"
-python3.11 tests/containers/qualify_native.py --engine "$engine" --output "$work/checks" "$image"
-python3.11 tests/containers/qualify_native_build.py --engine "$engine" --skip-project-image "$image"
+python3.12 -m venv "$work/python"
+"$work/python/bin/python" -m pip install --require-hashes --only-binary=:all: -r .github/ci/requirements.txt
+python3.12 scripts/check_runtime_mounts.py --engine "$engine" --mode "$mode" --parent "$work" "$image"
+"$work/python/bin/python" tests/containers/qualify_native.py --engine "$engine" --output "$work/checks" "$image"
+"$work/python/bin/python" tests/containers/qualify_native_build.py --engine "$engine" --skip-project-image "$image"
 ```
 
 The last command checks [build mode](native-build.md). From `qualify_native.py`,
@@ -249,15 +251,21 @@ that `address,undefined` can be combined. For Clang, set
 
 ## Read the evidence and recover
 
-- Require exit 0, a matching [job report](../../schemas/job-report.schema.json)
-  and a complete `manifest.json`. The [runner](../../commands/native_ci.py)
-  also prints the job report as JSON. Check the preset, OS, job ID, stage,
-  exit code and test counts. The test results live in
+- Require exit 0, a matching `job-report.json`
+  and a complete `manifest.json`. The report has the
+  [form of every SPT answer](answers.md), and the
+  [runner](../../commands/native_ci.py) also prints it as one line. Check
+  `error`, the preset and OS in `data.metadata`, the job ID, stage and exit code in
+  `data.job`, and the counts in `data.tests`. `gaps` says what was not checked, such as
+  `TESTS_SKIPPED` or `CPPCHECK_GAVE_UP`. The test results live in
   `results/native-ci/tool-result.json` under `tests` and `cases`.
   The `findings` array is unused for build jobs.
-- A command failure or failed test produces `failure`. Incomplete evidence,
-  including absent or invalid JUnit data, an empty run or a count mismatch,
-  produces `error`. Both exit nonzero. Start with `logs/native-ci.log`
+- `error.code` says what went wrong: `CONFIGURE_FAILED`, `BUILD_FAILED`,
+  `TESTS_FAILED`, `NO_TESTS_RAN`, `TEST_COUNT_WRONG`, `TEST_RUN_FAILED` (CTest failed or
+  its results cannot be read), `COVERAGE_FAILED`, `ANALYSIS_FAILED`,
+  `PRESETS_MISSING`, `PREPARATION_FAILED`, `FIXTURE_FAILED`, `INTERNAL_ERROR` (a fault in SPT) or `STOPPED`. All exit nonzero. In
+  `tool-result.json`, `status` is `failure` for a failed command or test, and `error` for
+  the rest. Start with `logs/native-ci.log`
   and `results/native-ci/raw/ctest.xml` when available. Check that the
   project registers tests for the requested configuration.
 - Invalid arguments or a missing job ID exit 2. A root launch, unreadable
@@ -273,9 +281,9 @@ that `address,undefined` can be combined. For Clang, set
 ## Build it
 
 Use a connected Linux x86-64 builder and a clean source snapshot.
-The base digest is pinned. Rocky package repositories can change.
-The build upgrades every package that the base brought, so the image has
-Rocky's fixes as of the build day, and CI fails when an update is still
+The image starts from [`spt-compilers`](../../images/tools-base/README.md), which Make
+builds first. Its Rocky base is pinned by digest, but Rocky's package repositories can change.
+Each build installs Rocky's fixes as of that day, and CI fails when an update is still
 available. Rebuild with `make native-rocky8 NO_CACHE=1` to pick up later fixes, for example
 monthly: a cached build reuses the packages of the earlier one. Compare the
 installed versions in `results/native-ci/raw/native-rpms.txt` between builds
@@ -286,12 +294,9 @@ packages or check it for available fixes offline, see
 local mirror and registry without internet, see
 [Maintain the images without internet](offline-image-maintenance.md).
 
-The image takes 1.59 GB, or 659 MB when compressed with `gzip -1`. The package
-upgrade accounts for 146 MB of that, or 62 MB compressed: the upgraded files are
-stored again in the image's own layer, while the base layer keeps the old ones.
-Before the upgrade it took 1.50 GB, or 617 MB, and before GCC 16 and the
-error-finding tools 1.14 GB, or 465 MB. Both earlier sizes include Python 3.11,
-which is no longer installed: 50 MB, or 20 MB compressed. The additions are:
+The image takes 1.60 GB, or 595 MB compressed. Of that, 1.13 GB, or 415 MB compressed, is the image
+`spt-compilers`, which `qa-native` starts from too, so Docker keeps it once for both. These parts
+are for more than a plain build with GCC 8.5:
 
 | Addition | Installed size |
 |---|---|
@@ -322,8 +327,8 @@ Podman's storage and
 Podman's store through `graphroot` alone: set `rootless_storage_path` too, and
 check the result with `podman info --format '{{.Store.GraphRoot}}'`.
 
-The recipe needs BuildKit (Docker 23 or later) or `podman build`: the legacy
-builder (`DOCKER_BUILDKIT=0`) cannot read its `RUN --mount` lines.
+The recipes need BuildKit (Docker 23 or later) or `podman build`: the legacy
+builder (`DOCKER_BUILDKIT=0`) cannot read their `RUN --mount` lines.
 
 ```bash
 make native-rocky8

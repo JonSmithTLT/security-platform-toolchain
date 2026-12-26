@@ -10,6 +10,7 @@ data-bundles/sources/python-wheels/.fetch.*
 data-bundles/sources/grype-db/
 data-bundles/sources/ghidra-reader/
 data-bundles/sources/.grype-db.*/
+data-bundles/sources/.osv.*/
 __pycache__/
 .pytest_cache/
 

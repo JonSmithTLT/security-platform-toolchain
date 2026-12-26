@@ -5,7 +5,7 @@
 | Check | What makes it fail |
 |---|---|
 | Gitleaks | A match in the history reachable from the checked-out commit or in the working tree, a shallow checkout, a scanner failure, or a control that fails to detect a second synthetic match. |
-| Source analysis | Invalid Actions workflows, medium or higher findings from offline zizmor, a Bash parse error, ShellCheck or Hadolint errors, or selected Ruff correctness checks. ShellCheck warnings and Ruff defaults also apply to the CI scripts. |
+| Source analysis | Invalid Actions workflows, medium or higher findings from offline zizmor, a Bash parse error, ShellCheck or Hadolint errors, or selected Ruff correctness checks. ShellCheck warnings and Ruff defaults also apply to the CI scripts. Also a file job component whose files changed under [the same version](#versions-of-the-file-job-components). |
 | Hidden text | A bidi control, a zero-width, invisible or tag character, or a control character other than tab, LF or a line-ending CR in a tracked file or file name, in a commit message of the pull request (or, on a push, of the pushed commits), or in the pull request title and description as they were when the run started. In messages and PR text, U+200B directly after `@` is allowed. Also a tracked file that is not UTF-8, unless its `text` attribute is unset. Every step runs, so one run reports every problem. See [hidden text](architecture/repository.md#hidden-text). |
 | Repository contracts | A proposed dependency change fails [dependency review](dependencies.md#how-the-ci-comparison-works), the image list and Dockerfiles disagree, a JSON Schema is invalid, a frontend lockfile disagrees with its manifest, a page breaks the [documentation standard](contributing/documentation.md#what-is-checked), or a report or normalizer fixture fails. Runs all tests that need no image, in three parts at the same time. |
 | SPT CI gate | Any of the jobs above failed, was skipped or was cancelled. Use this stable check name when configuring a branch rule after a successful trial. |
@@ -42,7 +42,7 @@ made from that example, and their answers are compared with `nm`,
 `objdump` and the verbose export.
 The job publishes no images or artifacts.
 
-On a disposable Linux x86-64 Docker host with CPython 3.11 and 3.12, pip, jq,
+On a disposable Linux x86-64 Docker host with CPython 3.12, pip, jq,
 a C compiler with binutils and internet access, run `bash .github/ci/qualify-reader.sh`
 as a non-root user. This one-daemon variant rechecks the existing image
 and leaves local images on the builder. Use the hosted workflow to prove
@@ -265,11 +265,11 @@ A pack without the vulnerability data also needs the folder with the fetched dat
 ### Make a release
 
 1. Write its notes in `docs/releases/vVERSION.md`, and merge them. In
-   [the first ones](releases/v1.0.0-rc.1.md), the first block of commands checks and unpacks the
+   [the latest ones](releases/v1.0.0-rc.2.md), the first block of commands checks and unpacks the
    files, because the check below runs it.
 2. Run all [qualification workflows](#nightly-qualification) on `main`. They must be green.
 3. Run the Testing pack workflow on `main` with `version`, such as `1.0.0-rc.1`. It
-   packs without the vulnerability data and splits the pack into files below
+   packs without the vulnerability data and makes each archive of the pack a file of its own, below
    GitHub's limit of 2 GiB, with `scripts/release_files.py`. Then it unpacks and installs those files, as
    the notes say. Last, it makes a draft of the release with the notes, the checksums and
    the contents of the pack.
@@ -355,6 +355,21 @@ if [[ -d tests ]]; then tests+=(tests); fi
 ```
 
 To investigate a failure, rerun the affected command privately. The hosted workflow withholds raw Gitleaks and zizmor output. Keep sensitive details out of PR comments, logs and artifacts.
+
+## Versions of the file job components
+
+A machine that has the file jobs refuses an update that brings other files under the same version, with `VERSION_CONFLICT`. So a
+change to a file of a component needs a higher `version` in [`catalog/file-jobs.json`](../catalog/file-jobs.json), once for each
+pull request. The check compares the commit with the branch that it goes into and with `main`, like two deliveries that are
+installed one after the other. It names each component and file. With your work committed, run it yourself:
+
+```bash
+python3 .github/ci/check_component_versions.py origin/main
+```
+
+For a pull request into another branch, name that branch too. `requires` in the catalog names exact versions, so a new version of
+`job-output` or `reporting` needs new versions of the components that use it. `reporting` carries the checksum of
+`requirements/py312/core-python.lock`, so each update of that lock changes it. Change the numbers in `tests/test_file_delivery.py` too.
 
 ## Maintaining the checks
 

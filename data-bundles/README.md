@@ -48,7 +48,7 @@ docker run --rm --network none --user "$(id -u):$(id -g)" \
 | `OSV_FETCH_MODE` | Default: `direct`. `scanner` uses a local OSV Scanner 2.3 or earlier with the lockfiles in the current folder. With `run-osv-scanner`, use the default |
 | `GRYPE_DB_GRYPE_VERSION` | The Grype version the database is for. Default: `GRYPE_VERSION` in `images/scanners/Dockerfile` |
 | `GRYPE_DB_BASE_URL` | Another address for the Grype database. Default: `https://grype.anchore.io/databases/v6`. It is written into the data and the log, so the script refuses one with a user name or password |
-| `FORCE_FETCH=1` | Fetch again, and do not use the cache. The OSV cache does not notice new data by itself |
+| `FORCE_FETCH=1` | Fetch the Grype database or the npm packages again, and do not use the cache. The OSV data has no cache |
 
 ## The Grype database
 
@@ -84,3 +84,9 @@ The script writes one zip file for each ecosystem, in a layout that
 ```text
 data-bundles/sources/osv/osv-scanner/<ecosystem>/all.zip
 ```
+
+Every run downloads today's data and replaces the folder, so it holds only the
+ecosystems of the last run. If one of them does not arrive or is not a zip file,
+the script names it, fails and keeps the last good folder. `fetched_at` in
+`metadata.json` says when the data was fetched. All ecosystems together were
+3.9 GB in December 2026.
