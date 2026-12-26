@@ -2364,6 +2364,23 @@ def test_the_check_stays_when_the_retry_can_not_begin_to_change_the_export(env, 
     assert json.loads((root / "check.json").read_bytes()) == export_check.check(root)
 
 
+def test_no_old_check_stays_without_the_manifest(env, monkeypatch):
+    env.script.needs, real = {1: 600}, os.replace
+
+    def stop(old, new):
+        real(old, new)
+        if Path(new) == env.tmp / "export/gaps/manifest.json":
+            signal.raise_signal(signal.SIGINT)
+
+    monkeypatch.setattr(gaps.os, "replace", stop)
+    with pytest.raises(ve.ExportError, match="while it put the new records in place") as exc:
+        ve.run(args(env, retry_slow=True))
+    root = env.tmp / "export"
+    assert exc.value.code == "STOPPED" and not (root / "manifest.json").exists() and not (root / "check.json").exists()
+    monkeypatch.setattr(gaps.os, "replace", real)
+    assert refill(env)["timeouts"] == 0 and json.loads((root / "check.json").read_bytes()) == export_check.check(root)
+
+
 def test_a_stop_during_the_check_after_the_retry_only_skips_that_check(env):
     env.script.needs = {1: 600}
 

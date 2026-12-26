@@ -555,9 +555,16 @@ def _put_in_place(args, output: Path, watch) -> dict:
     folder = output / FOLDER
     ready = _ready(folder)
     if not (folder / "manifest.json").exists():
-        # Without its manifest nobody takes the export for a finished one while its parts change.
-        os.replace(output / "manifest.json", folder / "manifest.json")
-    # Not before that: until then the last check is still right.
+        # What the last check said is right only while the manifest is there, so it goes first.
+        with suppress(FileNotFoundError):
+            os.replace(output / ve.REPORT, folder / ve.REPORT)
+        try:
+            # Without its manifest nobody takes the export for a finished one while its parts change.
+            os.replace(output / "manifest.json", folder / "manifest.json")
+        except OSError:
+            with suppress(OSError):
+                os.replace(folder / ve.REPORT, output / ve.REPORT)
+            raise
     (output / ve.REPORT).unlink(missing_ok=True)
     old = _read(folder / "manifest.json")
     for part in ready["parts"]:
