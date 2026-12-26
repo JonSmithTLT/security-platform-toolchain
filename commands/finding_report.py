@@ -435,17 +435,25 @@ def _bad_memory_safety(what: dict[str, Any]) -> dict[str, Any]:
                           "but it is not a write (first error only; a later write on the same input would need a "
                           "recovering replay)", "computed")
         return _scale(3, "a buffer overflow the tool gave no direction for; the worst is assumed", "guess")
-    # Proven low: executing at address zero is a real null function-pointer call (a crafted target would
-    # fault at that target, not at zero); a small fixed offset from zero is a field of a null struct.
-    if addr == 0 and pc == 0:
-        return _scale(1, "a call through a null function pointer (the program counter is zero): a reliable crash "
-                      "(denial of service), not memory corruption", "computed")
+    # A fault whose address equals the program counter is a jump that landed where the program is now
+    # executing. Only a jump to exactly zero is a reliable null function-pointer call (a crash, not
+    # corruption); a jump to any other address, however small, is a control transfer the input may steer.
+    if pc is not None and addr is not None and pc == addr:
+        if addr == 0:
+            return _scale(1, "a call through a null function pointer (both the faulting address and the program "
+                          "counter are zero): a reliable crash (denial of service), not memory corruption", "computed")
+        return _scale(3, "the program is executing at the faulting address (the program counter equals it): a jump "
+                      "to an address the input may steer, a likely control-flow hijack", "guess")
+    # A small non-zero faulting address is NOT proof of a harmless crash: it can be a field of a null struct
+    # OR a null pointer plus an attacker-chosen index that happens to be small on this input. The log cannot
+    # tell them apart, so it is a guess with a gap, never a certain low.
     if addr is not None and 0 < addr < _NEAR_NULL:
         if access == "write":
-            return _scale(2, "a write through a null pointer at a small fixed offset: a reliable crash, worse than "
-                          "a read, but not a freely chosen address", "computed")
-        return _scale(1, "a null-pointer dereference at a small fixed offset: a reliable crash (denial of service), "
-                      "not memory corruption", "computed")
+            return _scale(2, "a write at a small address off zero: a null-pointer write at a fixed offset, or a null "
+                          "pointer plus an index the input chose \u2014 the log cannot tell them apart, so a worse "
+                          "address on another input is not ruled out", "guess")
+        return _scale(1, "a read at a small address off zero: most likely a field of a null struct (a reliable "
+                      "crash), but an input-chosen index off null cannot be ruled out from the log", "guess")
     # Not pinned down: never low-and-certain.
     if access == "write":
         return _scale(3, "a wild write the sanitizer did not pin to a buffer; it can corrupt memory and may be "
@@ -453,8 +461,6 @@ def _bad_memory_safety(what: dict[str, Any]) -> dict[str, Any]:
     if addr is None:
         return _scale(3, "a wild access the sanitizer could not give an address for (for example a high or "
                       "non-canonical address); read or write is not reliable, so the worst is assumed", "guess")
-    if pc is not None and addr == pc and addr >= _NEAR_NULL:
-        return _scale(3, "the program jumped to a wild address (a corrupted code pointer): a likely control-flow hijack", "guess")
     if _SHADOW_LOW <= addr < _SHADOW_HIGH:
         return _scale(3, "the fault is in the sanitizer's shadow region, so the read/write label is not reliable; "
                       "the worst is assumed", "guess")
@@ -633,18 +639,18 @@ def _consequence(record: dict[str, Any]) -> str:
             if access == "read":
                 return f"{frm} makes the program read outside a buffer, which can crash it or leak memory; it is not a write."
             return f"{frm} makes the program read or write outside a buffer, which can crash it or corrupt memory."
-        if addr == 0 and pc == 0:
-            return f"{frm} makes the program call through a null function pointer and crash (a denial of service); memory is not corrupted."
+        if pc is not None and addr is not None and pc == addr:
+            if addr == 0:
+                return f"{frm} makes the program call through a null function pointer and crash (a denial of service); memory is not corrupted."
+            return f"{frm} makes the program jump to the faulting address and execute there, an address the input may steer, which may let an attacker control execution."
         if addr is not None and 0 < addr < _NEAR_NULL:
             if access == "write":
-                return f"{frm} makes the program write through a null pointer and crash (a denial of service); the address is near zero, not freely chosen."
-            return f"{frm} makes the program follow a null pointer and crash (a denial of service), but it does not corrupt memory."
+                return f"{frm} makes the program write at a small address off zero: a null-pointer write at a fixed offset, or a null pointer plus an index the input chose \u2014 the log cannot tell them apart, so a worse address on another input is not ruled out."
+            return f"{frm} makes the program read at a small address off zero: most likely a field of a null struct and a reliable crash, but an input-chosen index off null cannot be ruled out from the log."
         if access == "write":
             return f"{frm} makes the program write to a wild address the sanitizer did not pin to a buffer, which can corrupt memory and may be turned into worse."
         if addr is None:
             return f"{frm} makes the program fault on a wild pointer the sanitizer could not give an address for; read or write is not certain, so the worst is assumed."
-        if pc is not None and addr == pc and addr >= _NEAR_NULL:
-            return f"{frm} makes the program jump to a wild address (a corrupted code pointer), which may let an attacker steer execution."
         if _SHADOW_LOW <= addr < _SHADOW_HIGH:
             return f"{frm} makes the program fault on a wild pointer; the sanitizer cannot say reliably whether it was a read or a write, so the worst is assumed."
         if addr == 0:

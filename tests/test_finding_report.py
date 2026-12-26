@@ -110,16 +110,31 @@ def test_memory_safety_read_is_two_and_soon():
     assert record["so_what"]["haste"] == "soon"
 
 
-def test_null_deref_at_a_small_offset_is_one_a_clean_crash():
-    # A read through a null pointer at a small fixed offset (a field of a null struct) is a reliable crash.
+def test_a_small_offset_address_is_a_guess_not_a_certain_low():
+    # A read at a small address off zero is most likely a field of a null struct, but the log cannot rule
+    # out a null pointer plus an attacker-chosen index that is small on this input, so it is a guess with a
+    # gap (1), never a certain low. A write there is 2, also a guess.
     finding = _memory_safety()
     finding["raw"] = {"tool": "sample-checker", "kind": "bad-access", "crash_type": "SEGV",
                       "access": "read", "null_deref": True, "fault_address": 0x18}
     record = finding_report.build_record(finding, where="library")
     assert record["what"]["kind"] == "memory-safety"
-    assert record["scores"]["bad"]["score"] == 1
-    assert record["scores"]["bad"]["basis"] == "computed"
-    assert "null" in record["scores"]["bad"]["why"].lower()
+    assert record["scores"]["bad"]["score"] == 1 and record["scores"]["bad"]["basis"] == "guess"
+    assert any(g["code"] == "BAD_IS_A_GUESS" for g in record["not_known"])
+    finding["raw"]["access"] = "write"
+    bad = finding_report.build_record(finding, where="library")["scores"]["bad"]
+    assert bad["score"] == 2 and bad["basis"] == "guess"
+
+
+def test_a_call_to_a_small_input_controlled_address_is_a_high_guess():
+    # pc == the faulting address and it is NOT zero: the program jumped to an address the input steered
+    # (here a small 0x41). Only a jump to exactly zero is a reliable null call; any other is a control
+    # transfer, scored high as a guess, even when the address is below the near-null limit.
+    finding = _memory_safety()
+    finding["raw"] = {"tool": "sample-checker", "kind": "bad-access", "crash_type": "SEGV",
+                      "access": "read", "fault_address": 0x41, "pc": 0x41}
+    bad = finding_report.build_record(finding, where="library")["scores"]["bad"]
+    assert bad["score"] == 3 and bad["basis"] == "guess"
 
 
 def test_a_null_function_pointer_call_is_one_a_clean_crash():
