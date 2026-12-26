@@ -11,12 +11,14 @@ import subprocess
 import sys
 import threading
 import time
+import tracemalloc
+import zlib
 from pathlib import Path
 
 import pytest
 from jsonschema import Draft7Validator
 
-from commands import answer, source_answer, source_http, source_search
+from commands import answer, source_answer, source_git, source_http, source_search
 from containers import every_tool, source_sample as sample
 from containers.every_tool import lines
 from tests import answers
@@ -423,10 +425,26 @@ def test_a_link_that_cannot_be_read_costs_a_gap_and_not_the_search(tmp_path):
     sample.git(repo, "add", "--all")
     sample.git(repo, "commit", "-qm", "damaged")
     blob = sample.git(repo, "rev-parse", "HEAD:link")
-    (repo / ".git/objects" / blob[:2] / blob[2:]).unlink()
-    _, reply = ask(tmp_path, "search_source", {"query": "hit"})
-    assert (reply["data"]["total"], codes(reply)) == (1, ["LINKS_NOT_FOLLOWED"])
-    assert reply["gaps"][0]["count"] == 1
+    stored = repo / ".git/objects" / blob[:2] / blob[2:]
+    stored.chmod(0o600)
+    # The size is right and the text is not.
+    stored.write_bytes(zlib.compress(b"blob 3\0b.c"))
+    for _ in range(2):
+        _, reply = ask(tmp_path, "search_source", {"query": "hit"})
+        assert (reply["data"]["total"], codes(reply)) == (1, ["LINKS_NOT_FOLLOWED"])
+        assert reply["gaps"][0]["count"] == 1
+        stored.unlink(missing_ok=True)
+
+
+def test_very_deep_folders_of_links_take_no_memory(tmp_path):
+    names = [b"%d/%sz.c" % (top, b"d/" * 480) for top in range(3000)]
+    links = [(None, name, b"", None) for name in names]
+    tracemalloc.start()
+    try:
+        assert source_git.lost(links, [], [], [], None, time.monotonic() + 60) == 3000
+        assert tracemalloc.get_traced_memory()[1] < 20_000_000
+    finally:
+        tracemalloc.stop()
 
 
 def test_a_page_with_less_time_than_the_one_before_gives_no_line_twice(tmp_path, monkeypatch):

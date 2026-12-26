@@ -12,6 +12,7 @@ import sys
 import tempfile
 import time
 from array import array
+from bisect import bisect_left
 from contextlib import contextmanager
 from itertools import groupby
 from pathlib import Path
@@ -350,14 +351,14 @@ def _manifest(source, scope, coverage, deadline, wanted=None, large=None, limits
             coverage["entries"] += 1
             continue
         coverage["entries"] += 1
+        if mode == b"120000" and "links" in coverage:
+            name = os.fsencode(source.path) + b"/" + raw if source.path else raw
+            coverage["links"].append((source, name, oid, int(size) if size.isdigit() else None))
         if wanted is not None and not wanted(raw):
             skipped["unwanted"] = skipped.get("unwanted", 0) + 1
             continue
         if mode == b"120000":
             skipped["symlink"] += 1
-            if "links" in coverage:
-                name = os.fsencode(source.path) + b"/" + raw if source.path else raw
-                coverage["links"].append((source, name, oid, int(size) if size.isdigit() else None))
             continue
         check(mode in (b"100644", b"100755") and kind == b"blob" and size.isdigit())
         try:
@@ -594,55 +595,67 @@ def read(listed, deadline):
 
 def _targets(links, deadline):
     """Read where these links lead, as {path: target}. One that cannot be read is left out, and so are all after the time limit."""
-    links = [link for link in links if link[3] is not None and link[3] <= LINK_LENGTH]
-    targets, at = {}, 0
-    while at < len(links) and time.monotonic() < deadline:
+    targets, parts = {}, [links[at:at + 1000] for at in range(0, len(links), 1000)][::-1]
+    while parts and time.monotonic() < deadline:
+        part = parts.pop()
         try:
-            for _, name, _, raw in read(links[at:], deadline):
-                targets[name] = raw
-                at += 1
+            targets.update((name, raw) for _, name, _, raw in read(part, deadline))
         except SourceError:
-            at += 1     # Go on after the damaged one.
+            # One damaged link fails its whole part.
+            half = len(part) // 2
+            parts += [part[half:], part[:half]] if half else []
     return targets
 
 
-def lost(links, listed, large, modules, scope, deadline):
+def lost(links, listed, large, modules, scope, deadline, wanted=None):
     """How many of these links lead to something that is not in the part that was listed, or could not be followed.
 
     The file behind any other link counts by its own name. `links` and `large` are from listing(), and `modules` are the
-    submodules in its coverage. `scope` is the path that was listed, or None for all.
+    submodules in its coverage. `scope` is the path that was listed, or None for all. If only the files that are `wanted`
+    were listed, a link with another name counts only if it leads out of the project and can be a folder.
     """
     # Links are small, and must not take the time of the work itself.
     deadline = min(deadline, time.monotonic() + LINK_SECONDS)
-    targets = _targets(links, deadline)
-    there = {name.encode() for name in [*(item[1] for item in listed), *large, *(module["path"] for module in modules)]}
-    links = {name for _, name, _, _ in links}
-    # The folders too, also those that have only links.
-    for name in [*there, *links]:
-        while (name := name.rpartition(b"/")[0]) and name not in there:
-            there.add(name)
+    names = {link[1] for link in links if len(link[1]) <= MAX_PATH}
+    targets = _targets([link for link in links if link[1] in names and link[3] is not None and link[3] <= LINK_LENGTH], deadline)
+    # Sorted, so that a folder is found by the first name below it. A list of all folders could be far larger.
+    there = sorted({*names, *(name.encode() for name in [*(item[1] for item in listed), *large, *(module["path"] for module in modules)])})
     scope = tuple(scope.encode().split(b"/")) if scope is not None else ()
 
-    def found(name):
-        """Follow one link part by part, as the system does."""
-        place, left, hops = name.split(b"/"), [], 0
-        left.append(place.pop())
+    def known(path):
+        for start in (path, path + b"/"):
+            at = bisect_left(there, start)
+            if at < len(there) and (there[at] == path or there[at].startswith(path + b"/")):
+                return True
+        return False
+
+    def follow(name):
+        """Follow one link part by part. Return whether its end was listed, and whether it leads out of the project."""
+        *place, last = name.split(b"/")
+        left, hops = [last], 0
         while left:
             part = left.pop()
             if part == b"..":
                 if not place:
-                    return False    # above the project
+                    return False, True
                 place.pop()
             elif part not in (b"", b"."):
                 path = b"/".join([*place, part])
-                if path in links:
+                if path in names:
                     target, hops = targets.get(path), hops + 1
-                    if target is None or target.startswith(b"/") or hops > LINK_HOPS:
-                        return False
+                    if not target or hops > LINK_HOPS:
+                        return False, False
+                    if target.startswith(b"/"):
+                        return False, True
                     left += reversed(target.split(b"/"))
-                elif path in there:
+                elif known(path):
                     place.append(part)
                 else:
-                    return False
-        return tuple(place[:len(scope)]) == scope
-    return sum(time.monotonic() > deadline or not found(name) for name in links)
+                    return False, False
+        return tuple(place[:len(scope)]) == scope, False
+
+    count = 0
+    for _, name, _, _ in links:
+        fine, out = follow(name) if name in names and time.monotonic() < deadline else (False, False)
+        count += not fine and (wanted is None or wanted(name) or out and b"." not in name.rpartition(b"/")[2])
+    return count

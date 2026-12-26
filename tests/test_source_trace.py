@@ -431,9 +431,12 @@ def test_an_address_kept_in_a_table_is_a_gap_and_a_symbolic_link_elsewhere_is_no
     assert reply["status"] == "unknown" and reply["result"]["gaps"][-1]["at"] == ["a.c:3"]
     assert trace(where, name="g.idle")["status"] == "empty"
     # A link whose file was read hides nothing. One that leads out of the project can.
-    for target, status, complete in (("a.c", "empty", True), ("../../out/o.c", "unknown", False)):
-        (where[0] / "o.c").unlink(missing_ok=True)
-        (where[0] / "o.c").symlink_to(target)
+    (where[0] / "here").symlink_to(".")
+    for name, target, status, complete in (("o.c", "a.c", "empty", True), ("o.c", "here/a.c", "empty", True), ("o.c", "../../out/o.c", "unknown", False),
+                                           ("notes.txt", "../notes.txt", "empty", True), ("lib", "../../out", "unknown", False)):
+        for old in ("o.c", "notes.txt"):
+            (where[0] / old).unlink(missing_ok=True)
+        (where[0] / name).symlink_to(target)
         sample.git(where[0], "add", "-A")
         sample.git(where[0], "commit", "-qm", "another link")
         where = where[0], sample.git(where[0], "rev-parse", "HEAD")

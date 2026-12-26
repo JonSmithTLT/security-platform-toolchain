@@ -157,8 +157,8 @@ class Project:
             self.notes.append({"why": "not text", "at": [name]})
         for name in large:
             self.notes.append({"why": f"over {source_git.MAX_BLOB >> 20} MiB, so it was not read", "at": [name]})
-        if links := source_git.lost(coverage["links"], listed, large, modules, self.path, deadline):
-            self.notes.append({"why": f"{links} symbolic links lead to files that were not read"})
+        if links := source_git.lost(coverage["links"], listed, large, modules, self.path, deadline, wanted):
+            self.notes.append({"why": f"{links} symbolic links lead to files that were not read, or could not be followed"})
         if names := skipped["path_encoding"]:
             self.notes.append({"why": f"{names} files whose name is not UTF-8 were not read"})
         missing = sum(not module["searched"] for module in modules)
