@@ -206,7 +206,7 @@ def test_an_update_writes_only_what_changed_and_equals_a_new_file(saved, tmp_pat
     changes = ghidra_sqlite.save(saved, export(tmp_path / "next", newer(), (POINTER,)))
     assert saved.stat().st_mode & 0o777 == 0o640                              # What its owner chose stays.
     # Two functions got another name or C, one is new and one is gone. The string that is gone is not a change by hand.
-    assert changes == {"added": 1, "updated": 2, "kept": len(RECORDS) - 4, "removed": 2, "markup": 3, "replaced": 0, "failed": 0, "lost": 1}
+    assert changes == {"added": 1, "updated": 2, "kept": len(RECORDS) - 4, "removed": 2, "markup": 3, "replaced": 0, "renamed": 0, "failed": 0, "lost": 1}
     ghidra_sqlite.save(tmp_path / "fresh.sqlite", tmp_path / "next")
     assert content(saved) == content(tmp_path / "fresh.sqlite")
     ghidra_sqlite.write_json(saved, tmp_path / "back")
@@ -218,7 +218,7 @@ def test_an_update_writes_only_what_changed_and_equals_a_new_file(saved, tmp_pat
         assert ghidra_sqlite.search(db, "adc") == []                          # The words of a function that is gone.
         assert db.execute("SELECT count(*) FROM gap WHERE name = 'huge_parser'").fetchone() == (0,)
     assert ghidra_sqlite.save(saved, tmp_path / "next") == {
-        "added": 0, "updated": 0, "kept": len(RECORDS) - 1, "removed": 0, "markup": 0, "replaced": 0, "failed": 0, "lost": 0}
+        "added": 0, "updated": 0, "kept": len(RECORDS) - 1, "removed": 0, "markup": 0, "replaced": 0, "renamed": 0, "failed": 0, "lost": 0}
     with ghidra_sqlite.opened(saved) as db:
         assert db.execute("SELECT count(*) FROM export_run").fetchone() == (2,)   # The same export again is no news.
 
@@ -486,6 +486,15 @@ HARD = [
           [use(site, kind, 4, base={"kind": "computed", "type": "/node", "type_offset": 0}) for site, kind in (("00002600", "read"), ("00002608", "write"))]),
     coded("unknown_loads", 0x2700, ["MOV EAX,dword ptr [RSI + 0x4]"], [use("00002700", "read", 4, base={"kind": "loaded"})]),
     # room.nodes[2].n and p[3].n with a fixed index
+    # What the export says of pointers: this one is `alias`, that one can be, and the third one is in `alias`.
+    coded("sure", 0x2900, ["MOV dword ptr [RDI + 0x4],0x1"], [use("00002900", "write", 4)]),
+    coded("maybe", 0x2a00, ["MOV dword ptr [RDI + 0x4],0x1"], [use("00002a00", "write", 4)]),
+    coded("behind", 0x2b00, ["MOV dword ptr [RAX + 0x4],0x1"], [use("00002b00", "write", 4, base={"kind": "loaded", "from": {"base": {"kind": "global"}, "offset": 0x106000}})]),
+    # Through the thunk of a function, as a shared library calls its own ones.
+    function("middle", "00002c00", None, body=[], thunk_final_target={"address": "00002100", "is_external": False, "name": "middle"}),
+    coded("by_thunk", 0x2d00, ["CALL 0x00002c00"], (), [hand("00002d00", 0, "00002c00")], [("00002d00", "00002c00")]),
+    coded("takes", 0x2e00, ["LEA RAX,[0x2000]", "MOV EAX,dword ptr [0x103f80]"], data_references=[
+        {"from": "00002e00", "to": "00002000", "type": "DATA", "symbol": "h"}, {"from": "00002e04", "to": "00103f80", "type": "READ", "symbol": None}]),
     coded("third", 0x2800, ["MOV dword ptr [RDI + 0x2c],0x1"], [use("00002800", "write", 8 + 2 * 16 + 4, base=parameter(0, "/room"))]),
 ]
 
@@ -493,23 +502,31 @@ HARD = [
 @pytest.fixture(scope="module")
 def hard(tmp_path_factory):
     folder = tmp_path_factory.mktemp("hard")
-    ghidra_sqlite.save(folder / "hard.sqlite", export(folder / "export", HARD, ()))
+    ghidra_sqlite.save(folder / "hard.sqlite", export(folder / "export", HARD, [
+        {"kind": "global_access", "function": "function:00002900", "global": ALIAS["id"], "instructions": ["00002900"], "method": "alias", "possible": False},
+        {"kind": "global_access", "function": "function:00002a00", "global": ALIAS["id"], "instructions": ["00002a00"], "method": "alias", "possible": True},
+        {"kind": "pointer_access", "function": "function:00002b00", "instructions": ["00002b00"], "possible": True,
+         "pointer": {"global": ALIAS["id"], "path": "next"}}]))
     with ghidra_sqlite.opened(folder / "hard.sqlite") as db:
         yield db
 
 
 @pytest.mark.parametrize("sql, expected", [
     (f"SELECT DISTINCT function, member FROM member_uses WHERE {N} AND writes ORDER BY function", [(name, "n") for name in (
-        "h", "indexed", "middle", "moved_on", "one_to_other", "same_element", "third", "two_unknown")]),
+        "h", "indexed", "maybe", "middle", "moved_on", "one_to_other", "same_element", "sure", "third", "two_unknown")]),
     (f"SELECT function, delta FROM member_uses WHERE {N} AND operation = 'add'", [("same_element", 1)]),
     ("SELECT function, object FROM member_uses WHERE object IS NOT NULL ORDER BY 1", [("h", "alias"), ("indexed", "table")]),
     # The caller hands on the start of its struct, and the helper writes 12 bytes after that.
-    ("SELECT function, member, used_in FROM member_uses_through", [("to_middle", "left", "middle")]),
+    ("SELECT function, member, used_in FROM member_uses_through", [("to_middle", "left", "middle"), ("by_thunk", "left", "middle")]),
+    ("SELECT object, function, writes, certain FROM pointer_uses ORDER BY function", [("alias", "maybe", 1, 0), ("alias", "sure", 1, 1)]),
+    ("SELECT object, path, function, writes FROM behind_uses", [("alias", "next", "behind", 1)]),
     ("SELECT * FROM unplaced_uses", []),
     ("SELECT DISTINCT path FROM member_uses WHERE function = 'third' AND struct = 'node'", [("nodes[].n",)]),
     ("SELECT sure, places FROM member_answers WHERE function = 'unknown_loads' AND member = 'n' AND struct = 'node'", [("offset", 1)]),
-    ("SELECT held_by, path FROM held_functions WHERE function = 'h' ORDER BY 1", [("blob", "+0x8"), ("table", "[0].call")]),
-    ("SELECT o.name, r.type, r.offset, r.target FROM reference r JOIN object o ON o.id = r.object ORDER BY 3", [("alias", "WRITE", 4, "linked")]),
+    ("SELECT held_by, path FROM held_functions WHERE function = 'h' ORDER BY 1", [
+        ("blob", "+0x8"), ("table", "[0].call"), ("takes", "code at 00002e00")]),
+    ("SELECT o.name, r.type, r.offset, r.target FROM reference r JOIN object o ON o.id = r.object ORDER BY 3", [
+        ("alias", "WRITE", 4, "linked"), ("other", "READ", 16, "linked")]),
     ("SELECT count(*) FROM reference WHERE target <> 'linked'", [(0,)]),
     ("SELECT value, unsigned, count FROM constant ORDER BY unsigned", [(-128, 128, 1), (-1, 255, 2), (-1, 0xffffffff, 5)]),
 ])
@@ -554,7 +571,7 @@ def test_old_values_stay_and_the_owner_hears_what_changed(tmp_path, capsys):
     agent = {**person, "name": "read_probe", "signature_source": "AI"}
     follows = {**second, "decompiled": {**second["decompiled"], "c": "void station_report(void) { read_probe(3); }"}}
     said = step("second", [agent, follows], "--label", "agent pass 1")
-    assert "1 of these have a new name" in said and "1 only follow" in said and "1 replace what a person had set" in said
+    assert "1 of these have a new name" in said and "1 only follow" in said and "1 replace or drop what a person had set" in said
     assert "Copy the Ghidra project before" in said
     worse = {**agent, "name": "wrong", "decompiled": {"c": None, "signature": None, "error": "timeout"}}
     assert "1 had C before and have none now" in step("third", [worse, follows], "--label", "agent pass 2")
@@ -619,10 +636,57 @@ def test_a_function_that_only_failed_is_no_lost_work_of_a_person(tmp_path, capsy
     for n, first in enumerate((person, failed, {**person, "name": "x", "signature_source": "AI"})):
         assert ghidra_sqlite.main(["save", str(export(tmp_path / str(n), [first, STATION[1]], ())), str(file)]) == 0
         said = capsys.readouterr().out
-        assert ("replace what a person" in said) == (n == 2)            # The failed export in between does not hide it.
+        assert ("replace or drop what a person" in said) == (n == 2)            # The failed export in between does not hide it.
         assert ("1 were whole before and failed" in said) == (n == 1)
     with ghidra_sqlite.opened(file) as db:
         assert db.execute("SELECT run, old_name, new_name, replaces_a_person FROM changes").fetchall() == [(3, "readSensorValue", "x", 1)]
+
+
+def test_what_a_person_set_in_a_variable_or_a_record_that_is_gone_counts(tmp_path, capsys):
+    def local(name, source):
+        return {"name": name, "type": {"name": "int", "path": "/int", "size": 4}, "storage": "Stack[-0x10]:4", "stack_offset": -16, "comment": None, "source": source}
+
+    def step(n, *records):
+        assert ghidra_sqlite.main(["save", str(export(tmp_path / str(n), [*records, STATION[1]], ())), str(tmp_path / "file")]) == 0
+        return capsys.readouterr().out
+
+    first = {**STATION[0], "name": "read_probe"}
+    step(1, {**first, "locals": [local("sum", "USER_DEFINED"), {**local("x", "DEFAULT"), "storage": "EAX:4"}]})
+    said = step(2, {**first, "locals": [local("junk", "AI")]})
+    assert "1 of these have a new name" in said and "1 replace or drop what a person" in said and "real name" not in said
+    assert "0 of these have" in step(3, {**first, "locals": [local("junk", "AI"), {**local("y", "ANALYSIS"), "storage": "EAX:4"}]})
+    assert "have another one now: 1." in step(4, {**first, "name": "other", "signature_source": "USER_DEFINED"})
+    assert "1 replace or drop what a person" in step(5)                       # The function is gone, with the signature of a person.
+    with ghidra_sqlite.opened(tmp_path / "file") as db:
+        assert db.execute("SELECT run, what, replaces_a_person FROM changes ORDER BY run").fetchall() == [
+            (2, "changed", 1), (4, "changed", 0), (5, "removed", 1)]
+
+
+def test_unnamed_members_of_a_union_stay_apart(tmp_path):
+    union = {**NODE, "class": "union", "size": 8, "members": [{**NODE["members"][0], "ordinal": n, "name": None, "offset": 0, "size": size}
+                                                              for n, size in enumerate((4, 8))]}
+    ghidra_sqlite.save(tmp_path / "file", export(tmp_path / "export", [union], ()))
+    with ghidra_sqlite.opened(tmp_path / "file") as db:
+        assert db.execute("SELECT size FROM layout ORDER BY 1").fetchall() == [(4,), (8,)]
+
+
+@pytest.mark.parametrize("kind, value, offset", [("string", "é is broken", 6), ("unicode", "it is broken", 12), ("unicode32", "it is broken", 24)])
+def test_a_text_is_cut_by_its_bytes(tmp_path, kind, value, offset):
+    wide = {**text(value, "00103000"), "data_type": {"name": kind, "path": f"/{kind}", "size": -1}, "length": 60}
+    ghidra_sqlite.save(tmp_path / "file", export(tmp_path / "export", [wide, coded("says", 0x1000, ["NOP"], (), [
+        hand("00001000", 1, None, 0x103000 + offset, {"kind": "global"})])], ()))
+    with ghidra_sqlite.opened(tmp_path / "file") as db:
+        assert db.execute("SELECT message FROM messages").fetchall() == [("broken",)]
+
+
+def test_a_link_to_the_file_stays_a_link(tmp_path):
+    (tmp_path / "data").mkdir()
+    (tmp_path / "link").symlink_to(tmp_path / "data/real")
+    for n in (1, 2):
+        ghidra_sqlite.save(tmp_path / "link", export(tmp_path / str(n), STATION[n:], ()))
+        assert (tmp_path / "link").is_symlink()
+    with ghidra_sqlite.opened(tmp_path / "data/real") as db:
+        assert db.execute("SELECT count(*) FROM export_run").fetchone() == (2,)
 
 
 def test_the_old_values_of_a_record_that_is_gone_are_found_by_its_address(tmp_path):
@@ -667,6 +731,7 @@ def test_a_full_disk_is_named_and_leaves_the_old_file(saved, tmp_path, first):
     (lambda m: m["program"].update(analysis_timed_out=True), "cut short"),
     (lambda m: m["program"].update(analyzed=False), "left out"),
     (lambda m: m.update(parts=[part for part in m["parts"] if part["kind"] != "global"]), "has no global,"),
+    (lambda m: m.update(derived=[], derived_errors=[{"kind": "global_access"}]), "failed in this export"),
 ])
 def test_an_export_that_would_take_something_away_is_refused(saved, tmp_path, change, reason):
     before, folder = saved.read_bytes(), export(tmp_path / "next", newer())

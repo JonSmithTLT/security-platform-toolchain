@@ -44,6 +44,9 @@ MARKUP = {
     "global": ("name", "namespace", "symbol_source", "data_type", "comments"),
     "string": ("name", "namespace", "symbol_source", "data_type", "comments"),
 }
+# Names that Ghidra gives by itself.
+UNNAMED = re.compile(r"(thunk_)?(FUN|SUB)_[0-9a-f]+")
+COUNTS = ("added", "updated", "kept", "removed", "markup", "replaced", "renamed", "failed", "lost")
 
 
 class Problem(Exception):
@@ -270,10 +273,10 @@ class _Builder:
     def __init__(self, db, folder, manifest, before=None):
         self.db, self.folder, self.manifest, self.before = db, folder, manifest, before
         self.kinds = manifest.get("kinds") or [kind for kind, _ in _lines(folder, manifest, "records")]
-        self.types, self.functions, self.names, self.keys = {}, {}, {}, {}
+        self.types, self.functions, self.names, self.keys, self.thunks = {}, {}, {}, {}, {}
         self.data_types, self.linked, self.held = [], set(), []
         self.x86 = str(_get(manifest, "program", "language") or "").startswith("x86")
-        self.changes = dict.fromkeys(("added", "updated", "kept", "removed", "markup", "replaced", "failed", "lost"), 0)
+        self.changes = dict.fromkeys(COUNTS, 0)
 
     def type(self, value):
         """The id of a type by its path. A type without a record of its own gets a row too."""
@@ -347,12 +350,16 @@ class _Builder:
                     break
         whole = all(item.get("status") == "complete" for item in (before, new) if item)
         markup = whole and (kind in ("function", "data_type") if what != "changed" else kind == "data_type"
-                            or any(before.get(name) != new.get(name) for name in MARKUP.get(kind, ())))
+                            or any(before.get(name) != new.get(name) for name in MARKUP.get(kind, ())) or _variables(before) != _variables(new))
+        # What a person had set is now set by something else, or gone.
+        replaced = markup and bool(_person(before) - _person(new))
         sources = [item.get("signature_source", item.get("symbol_source")) for item in (before, new)]
-        self.db.execute("INSERT INTO change VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", (
-            run, kind, key, what, markup, before.get("name"), new.get("name"), *sources, zlib.compress(line) if line else None))
+        self.db.execute("INSERT INTO change VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", (
+            run, kind, key, what, markup, replaced, before.get("name"), new.get("name"), *sources, zlib.compress(line) if line else None))
         self.changes["markup"] += markup
-        self.changes["replaced"] += markup and what == "changed" and sources[0] == "USER_DEFINED" != sources[1]
+        self.changes["replaced"] += replaced
+        self.changes["renamed"] += (markup and what == "changed" and kind == "function" and before["name"] != new["name"]
+                                    and not UNNAMED.fullmatch(before["name"]))
         self.changes["failed"] += what == "changed" and old["status"] == "complete" != new["status"]
         self.changes["lost"] += what != "added" and bool(_get(old, "decompiled", "c")) and not _get(new, "decompiled", "c")
 
@@ -363,6 +370,7 @@ class _Builder:
         if kind == "function":
             self.functions[space, at] = number
             self.names[address] = (_get(value, "thunk_final_target", "name") or value["name"])
+            self.thunks[number] = _place(_get(value, "thunk_final_target", "address"))
             external, c = value.get("external"), value.get("decompiled")
             self.db.execute(f"INSERT INTO function VALUES ({', '.join('?' * 18)})", (
                 number, at, space, value["name"], value.get("namespace"), value.get("signature"), value.get("signature_source"),
@@ -404,10 +412,10 @@ class _Builder:
         self.sizes = {self.type(value): _number(value.get("size")) for value in self.data_types}
 
         def flat(top, own, start, prefix, depth):
-            for offset, size, name, kind in members[own]:
+            for n, (offset, size, name, kind) in enumerate(members[own]):
                 if offset is None or size is None:
                     continue
-                path = prefix + (name or f"field_{offset:x}")
+                path = prefix + (name or f"field_{n}_{offset:x}")
                 yield top, start + offset, size, path, own, name
                 inner, stride = self.element(kind)
                 if inner and depth < DEPTH:
@@ -487,7 +495,7 @@ class _Builder:
             for row in value.get("references") or ():
                 offset, site, (_, address) = _number(row.get("offset")), _at(row["from"]), _place(value["address"]) or ("", None)
                 if offset and address is not None and (site, space, address + offset) not in self.linked:
-                    rows.append((site, self.functions.get(_place(row["function"])), row["type"], number, address + offset, space, offset, "linked"))
+                    rows.append((site, self.functions.get(_place(row["function"])), row["type"], number, None, address + offset, space, offset, "linked"))
                     self.linked.add((site, space, address + offset))
             _insert(self.db, "reference", rows)
             return
@@ -495,7 +503,7 @@ class _Builder:
         rows = []
         for row in value.get("references") or ():
             site = _at(row["from"])
-            rows.append((site, self.functions.get(_place(row["function"])), row["type"], number, address, space, _number(row.get("offset")), "linked"))
+            rows.append((site, self.functions.get(_place(row["function"])), row["type"], number, None, address, space, _number(row.get("offset")), "linked"))
             self.linked.add((site, space, address + (_number(row.get("offset")) or 0) if address is not None else None))
             self.linked.add((site, space, address))
         _insert(self.db, "reference", rows)
@@ -508,8 +516,11 @@ class _Builder:
         reason = "no_record" if {"global", "string"} <= set(self.kinds) else "not_exported"
         for row in value.get("data_references") or ():
             space, address = _place(row["to"]) or ("", None)
-            if address is not None and not row["to"].startswith("Stack") and (_at(row["from"]), space, address) not in self.linked:
-                rows.append((_at(row["from"]), number, row["type"], None, address, space, None, reason))
+            if address is None or row["to"].startswith("Stack") or (_at(row["from"]), space, address) in self.linked:
+                continue
+            function = self.functions.get((space, address))
+            held, inside, _ = (None, None, None) if function else self.objects.find(space, address)
+            rows.append((_at(row["from"]), number, row["type"], held, function, address, space, inside, "linked" if function or held else reason))
         _insert(self.db, "reference", rows)
         for role, items in (("parameter", value.get("parameters")), ("local", value.get("locals"))):
             _insert(self.db, "variable", ((number, role, n, row["name"], self.type(row["type"]), row.get("storage"), row.get("source"),
@@ -612,6 +623,7 @@ class _Builder:
                 continue
             where, argument, given = place(item), item.get("argument"), item["use"]
             callee = self.functions.get(_place(item.get("callee")))
+            callee = self.functions.get(self.thunks.get(callee)) or callee      # The function behind a thunk uses the memory.
             common = (_at(item["instruction"]), *where)
             tail = (callee, argument, bool(item["certain"]), bool(item["others"]))
             indexed = bool(item.get("steps") or item.get("loop"))
@@ -635,7 +647,7 @@ class _Builder:
     def derived(self):
         """Keep the rows on the use of globals, and link each use through a pointer with the globals it can touch."""
         counts, waiting = dict.fromkeys(DERIVED, 0), {kind: [] for kind in DERIVED}
-        self.db.execute("CREATE TEMP TABLE possible (function INTEGER, site INTEGER, object INTEGER, how TEXT)")
+        self.db.execute("CREATE TEMP TABLE possible (function INTEGER, site INTEGER, object INTEGER, how TEXT, certain INTEGER, path TEXT)")
 
         def flush(kind):
             if waiting[kind]:
@@ -651,15 +663,31 @@ class _Builder:
                 if len(waiting[kind]) == 200:
                     flush(kind)
                 value = json.loads(line)
-                number = self.keys.get(value.get("global") or _get(value, "pointer", "global"))
-                if value.get("possible") and number:
-                    rows += ((self.keys.get(value["function"]), _at(site), number, kind) for site in value["instructions"])
+                pointer = value.get("pointer")
+                number = self.keys.get(_get(value, "pointer", "global") if pointer else value.get("global"))
+                if number and value["function"]:
+                    rows += ((self.keys.get(value["function"]), _at(site), number, value.get("method"), not value["possible"],
+                              (pointer.get("path") or "") if pointer else None) for site in value["instructions"])
             _insert(self.db, "possible", rows)
         for kind in DERIVED:
             flush(kind)
-        self.db.execute("INSERT OR IGNORE INTO possible_object SELECT u.id, p.object, p.how FROM possible p JOIN memory_use u "
-                        "ON u.function = p.function AND u.site = p.site AND u.given IS NULL AND u.base <> 'global'")
+        self.db.execute("CREATE INDEX temp.possible_site ON possible (function, site)")
+        same = "possible p JOIN memory_use u ON u.function = p.function AND u.site = p.site AND u.given IS NULL AND u.base <> 'global'"
+        self.db.execute(f"INSERT INTO pointer_object SELECT u.id, p.object, min(p.how), max(p.certain) FROM {same} WHERE p.path IS NULL GROUP BY 1, 2")
+        self.db.execute(f"INSERT INTO behind_object SELECT u.id, p.object, p.path, max(p.certain) FROM {same} WHERE p.path IS NOT NULL GROUP BY 1, 2, 3")
         self.db.execute("DROP TABLE possible")
+
+
+def _variables(value):
+    """The local variables that somebody set, by where they are. The analysis finds and loses the others by itself."""
+    return {row.get("storage"): (row["name"], _get(row, "type", "path"), row.get("comment"), row.get("source"))
+            for row in value.get("locals") or () if row.get("source") not in (None, "DEFAULT", "ANALYSIS")}
+
+
+def _person(value):
+    """What the export says that a person set: the signature or the symbol, and each variable. It does not say who named a function."""
+    found = {(role, row.get("storage")) for role in ("parameters", "locals") for row in value.get(role) or () if row.get("source") == "USER_DEFINED"}
+    return found | {name for name in ("signature_source", "symbol_source") if value.get(name) == "USER_DEFINED"}
 
 
 def _pointers(value, path):
@@ -748,6 +776,9 @@ def _allowed(file, old, new):
     require(len(digests) < 2, f"{file} holds another build of this program. {other}")
     kinds = [{part["kind"] for part in manifest["parts"]} | set(manifest.get("kinds") or ()) for manifest in (old, new)]
     require(kinds[0] <= kinds[1], f"This export has no {', '.join(sorted(kinds[0] - kinds[1]))}, which {file} has. {other}")
+    derived = [{part["kind"] for part in manifest.get("derived") or ()} for manifest in (old, new)]
+    require(derived[0] <= derived[1] or not new.get("derived_errors"),
+            f"The rows on the use of globals ({', '.join(sorted(derived[0] - derived[1]))}) failed in this export, but not in the one in {file}. {other}")
     revisions = [_get(manifest, "source", "revision") or 0 for manifest in (old, new)]
     require(revisions[0] <= revisions[1] and (revisions[0] < revisions[1] or old["created"] <= new["created"]),
             f"This export is older than the one in {file}. {other}")
@@ -799,7 +830,7 @@ def _schema():
 
 def save(file, folder, label=None):
     """Write a finished export to a new file, or bring the file of an earlier export up to date. Say what changed."""
-    file, folder = Path(file), Path(folder)
+    file, folder = Path(file).resolve(), Path(folder)       # A link stays a link.
     data, manifest = _manifest(folder)
     # From here on nobody else replaces the file, so what is checked and copied is what this run replaces.
     with _locked(file) as (new, lock), contextlib.ExitStack() as stack:
@@ -808,8 +839,7 @@ def save(file, folder, label=None):
             before = stack.enter_context(opened(file))   # It must be one of ours before anything replaces it.
             text, verdict, rules = before.execute("SELECT manifest, verdict, rules FROM program").fetchone()
             if text == data.decode() and verdict != "not_checked" and rules == RULES:
-                return {**dict.fromkeys(("added", "updated", "removed", "markup", "replaced", "failed", "lost"), 0),
-                        "kept": before.execute("SELECT count(*) FROM record").fetchone()[0]}
+                return {**dict.fromkeys(COUNTS, 0), "kept": before.execute("SELECT count(*) FROM record").fetchone()[0]}
             _allowed(file, json.loads(text), manifest)
         return _replace(file, new, lock, lambda db: _build(db, folder, data, manifest, before, label))
 
@@ -990,7 +1020,9 @@ def _news(file, changes, first):
     follow = changes["added"] + changes["updated"] + changes["removed"] - changes["markup"]
     yield f"{changes['markup']:,} of these have a new name, type, signature or comment. {follow:,} only follow from that or from the program."
     if changes["replaced"]:
-        yield f"Look at these: {changes['replaced']:,} replace what a person had set."
+        yield f"Look at these: {changes['replaced']:,} replace or drop what a person had set."
+    if changes["renamed"]:
+        yield f"Functions that had a real name and have another one now: {changes['renamed']:,}. The export does not say who gave the old one."
     if changes["failed"]:
         yield f"Look at these: {changes['failed']:,} were whole before and failed in this export. `SELECT * FROM gap` says why."
     if changes["lost"]:

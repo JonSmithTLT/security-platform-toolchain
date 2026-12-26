@@ -41,7 +41,7 @@ Any program that opens SQLite works too, such as `sqlite3` or a database browser
 |---|---|
 | The C of a function | `SELECT c FROM function WHERE name = 'main'` |
 | Who calls it | `SELECT caller, site FROM calls WHERE callee = 'sensor_read'` |
-| Which tables hold it, so that it can be called without its name | `SELECT held_by, path FROM held_functions WHERE function = 'sensor_read'` |
+| Which tables hold it or which code takes its address, so that it can be called without its name | `SELECT held_by, path FROM held_functions WHERE function = 'sensor_read'` |
 | Where a message is, and which function gets it | `SELECT message, function, handed_to, site FROM messages WHERE message LIKE '%no reading%'` |
 | Where a counter in a struct goes up or down | `SELECT function, site, delta, sure FROM member_answers WHERE struct = 'lua_State' AND member = 'nCcalls' AND operation = 'add'` |
 | Where a struct is filled | `SELECT DISTINCT member, function, sure FROM member_answers WHERE struct = 'CallInfo' AND writes` |
@@ -72,8 +72,9 @@ from the [sample program](../../examples/ghidra-reader/temperature.c).
 - **`add` is found for x86 only**, and so are calls whose target Ghidra does not know. For another processor,
   `operations` in `program` is `not_collected`.
 - **`[]` in `path`** stands for every element of an array of structs.
-- `possible_uses` has uses that may touch a global through a pointer, and `unplaced_uses` has uses of a
-  struct where it has no member.
+- **Uses through a pointer** have three views. `pointer_uses` has those that touch a global, or can if `certain` is 0.
+  `behind_uses` has those of the memory that a pointer in a global leads to. `unplaced_uses` has those at a place where the
+  struct has no member.
 
 In a test with half of the types of Lua hidden, 22 of 22 `typed` rows were right, 32 of 49 `fits` rows
 and none of 49 `offset` rows.
@@ -94,23 +95,26 @@ typed 211 functions:
 
 ```text
 243 of these have a new name, type, signature or comment. 534 only follow from that or from the program.
-Look at these: 2 replace what a person had set.
+Look at these: 2 replace or drop what a person had set.
+Functions that had a real name and have another one now: 1. The export does not say who gave the old one.
 ```
 
 `changes` lists each of the 243 with its old and new name and who set the signature, such as
-`USER_DEFINED -> AI`. With a name or address, it prints every old value of that record as JSON.
+`USER_DEFINED -> AI`, and marks the ones that replace what a person had set. With a name or address, it prints every old value of that record as JSON.
 
 > [!WARNING]
 > Copy the Ghidra project before a person or an agent makes many changes in it. SPT keeps the old values
 > but does not write them into Ghidra. A mistake must be corrected there, or the next export brings it back.
 
+- The export says who set a signature, a variable or the name of a global, but not who named a function. So a function that
+  had a real name and has another one now is counted apart.
 - SPT says what changed. It can't tell a wrong name that sounds right.
 - Some agent tools save their names as `USER_DEFINED`, as a person does. Only the label tells them apart then.
 - The newer export comes from a new revision on a [Ghidra Server](ghidra-verbose-export.md#export-a-saved-program-from-a-ghidra-server).
   `export-verbose` can't read a changed local project yet.
 
 `save` refuses an export that would take something away: another program or build, fewer kinds of
-record, an older export, or one whose analysis was cut short or left out. Save that one to a file of its own.
+record, an older export, one that failed to list the uses of globals, or one whose analysis was cut short or left out. Save that one to a file of its own.
 
 ## See what is missing and what you can trust
 

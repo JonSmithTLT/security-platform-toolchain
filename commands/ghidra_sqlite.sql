@@ -32,6 +32,7 @@ CREATE TABLE export_run (id INTEGER PRIMARY KEY, snapshot TEXT NOT NULL, created
 CREATE TABLE change (run INTEGER NOT NULL REFERENCES export_run, kind TEXT NOT NULL, key TEXT NOT NULL,        -- run: the export that brought the new values
   what TEXT NOT NULL CHECK (what IN ('added', 'changed', 'removed')),
   markup INTEGER NOT NULL,                  -- 1: a name, type, signature or comment of this record changed. 0: it only follows from another change
+  person INTEGER NOT NULL,                  -- 1: a signature, symbol or variable that a person had set is set by something else now, or gone
   old_name TEXT, new_name TEXT, old_source TEXT, new_source TEXT,   -- source as Ghidra has it: USER_DEFINED, AI, ANALYSIS, IMPORTED, DEFAULT
   old BLOB,                                 -- the whole old record as it was written, zlib. NULL if there was none
   PRIMARY KEY (run, key));
@@ -64,8 +65,9 @@ CREATE TABLE call (caller INTEGER NOT NULL REFERENCES function, n INTEGER NOT NU
   space TEXT, address INTEGER, name TEXT, target TEXT NOT NULL CHECK (target IN ('linked', 'no_record', 'unknown')),   -- name: only without a link
   CHECK ((target = 'linked') = (callee IS NOT NULL)),
   PRIMARY KEY (caller, n)) WITHOUT ROWID;
-CREATE TABLE reference (site INTEGER, function INTEGER REFERENCES function, type TEXT NOT NULL, object INTEGER REFERENCES object, address INTEGER,
-  space TEXT, offset INTEGER, target TEXT NOT NULL CHECK (target IN ('linked', 'not_exported', 'no_record')), CHECK ((target = 'linked') = (object IS NOT NULL)));
+CREATE TABLE reference (site INTEGER, function INTEGER REFERENCES function, type TEXT NOT NULL, object INTEGER REFERENCES object,
+  to_function INTEGER REFERENCES function, address INTEGER, space TEXT, offset INTEGER, target TEXT NOT NULL CHECK (target IN ('linked', 'not_exported', 'no_record')), 
+  CHECK ((target = 'linked') = (coalesce(object, to_function) IS NOT NULL)));
 CREATE TABLE function_range (function INTEGER NOT NULL REFERENCES function, space TEXT, first INTEGER NOT NULL, last INTEGER NOT NULL,
   PRIMARY KEY (function, first)) WITHOUT ROWID;
 -- How much of the memory use of a function is known. Without a row of `complete`, an empty answer proves nothing.
@@ -88,9 +90,12 @@ CREATE TABLE memory_use (id INTEGER PRIMARY KEY, function INTEGER NOT NULL REFER
   value, callee INTEGER REFERENCES function, argument INTEGER,
   certain INTEGER NOT NULL,                 -- 0: the pointer has several possible targets, each has a row. Count accesses by site
   others INTEGER NOT NULL);                 -- 1: it can also point at places that are not known
--- The variables that a use through a pointer can touch. Never a definite use of any of them.
-CREATE TABLE possible_object (use INTEGER NOT NULL REFERENCES memory_use, object INTEGER NOT NULL REFERENCES object, how TEXT NOT NULL,
-  PRIMARY KEY (use, object)) WITHOUT ROWID;
+-- The variables that a use through a pointer touches (certain = 1) or can touch, as the export found by following the pointers.
+CREATE TABLE pointer_object (use INTEGER NOT NULL REFERENCES memory_use, object INTEGER NOT NULL REFERENCES object, how TEXT NOT NULL,
+  certain INTEGER NOT NULL, PRIMARY KEY (use, object)) WITHOUT ROWID;
+-- The variables that hold the pointer. The use touches what `path` in the variable points to, not the variable.
+CREATE TABLE behind_object (use INTEGER NOT NULL REFERENCES memory_use, object INTEGER NOT NULL REFERENCES object, path TEXT NOT NULL,
+  certain INTEGER NOT NULL, PRIMARY KEY (use, object, path)) WITHOUT ROWID;
 CREATE TABLE instruction_text (id INTEGER PRIMARY KEY, mnemonic TEXT NOT NULL, text TEXT NOT NULL UNIQUE);
 CREATE TABLE instruction (address INTEGER NOT NULL, space TEXT NOT NULL DEFAULT '', function INTEGER NOT NULL REFERENCES function, size INTEGER NOT NULL,
   text INTEGER NOT NULL REFERENCES instruction_text, PRIMARY KEY (address, space)) WITHOUT ROWID;
@@ -99,7 +104,9 @@ CREATE VIRTUAL TABLE words USING fts5(name, signature, comment, string, number, 
 CREATE INDEX function_name ON function (name);          CREATE INDEX function_address ON function (address);
 CREATE INDEX object_address ON object (address);        CREATE INDEX object_name ON object (name);
 CREATE INDEX call_callee ON call (callee, site);        CREATE INDEX function_range_first ON function_range (first, last);
-CREATE INDEX possible_object_object ON possible_object (object);
+CREATE INDEX pointer_object_object ON pointer_object (object);
+CREATE INDEX behind_object_object ON behind_object (object);
+CREATE INDEX reference_to_function ON reference (to_function) WHERE to_function IS NOT NULL;
 CREATE INDEX layout_owner ON layout (owner, member);
 CREATE INDEX reference_object ON reference (object);    CREATE INDEX reference_function ON reference (function);
 CREATE INDEX reference_site ON reference (site);        CREATE INDEX pointer_function ON pointer (function);
@@ -117,9 +124,11 @@ CREATE VIEW calls AS SELECT c.caller AS caller_id, c.callee AS callee_id, a.name
   CASE WHEN c.site IS NOT NULL THEN printf('%08x', c.site) END AS site, CASE WHEN c.address IS NOT NULL THEN printf('%08x', c.address) END AS address,
   c.target FROM call c
   JOIN function a ON a.id = c.caller LEFT JOIN function b ON b.id = c.callee;
--- A function that a table or variable holds can be called without any call that names it.
+-- A function that a table or variable holds, or whose address some code takes, can be called without any call that names it.
 CREATE VIEW held_functions AS SELECT f.id AS function_id, f.name AS function, o.name AS held_by, p.path FROM pointer p
-  JOIN function f ON f.id = p.function JOIN object o ON o.id = p.object;
+  JOIN function f ON f.id = p.function JOIN object o ON o.id = p.object
+  UNION ALL SELECT f.id, f.name, g.name, printf('code at %08x', r.site) FROM reference r JOIN function f ON f.id = r.to_function
+  LEFT JOIN function g ON g.id = r.function;
 -- Each place that touches a member, also when the struct is a part of a larger one. `use` is the same number where one instruction touches several members.
 -- whole: 0 if only some bytes of the member are touched, so a clear of one byte does not look like a clear of the member.
 CREATE VIEW member_uses AS SELECT u.id AS use, t.name AS struct, l.member, l.path, x.name AS of, u.reads, u.writes, u.given, u.operation, u.delta, u.certain,
@@ -127,12 +136,16 @@ CREATE VIEW member_uses AS SELECT u.id AS use, t.name AS struct, l.member, l.pat
   g.name AS given_to, u.argument, u.width AS bytes, o.name AS object FROM layout l JOIN type t ON t.id = l.owner JOIN type x ON x.id = l.type
   JOIN memory_use u ON u.type = l.type AND u.offset < l.offset + max(l.size, 1) AND u.offset + max(coalesce(u.width, 1), 1) > l.offset
   JOIN function f ON f.id = u.function LEFT JOIN function g ON g.id = u.callee LEFT JOIN object o ON o.id = u.object;
-CREATE VIEW possible_uses AS SELECT o.name AS object, p.use, p.how, f.name AS function, printf('%08x', u.site) AS site, u.reads, u.writes, u.operation
-  FROM possible_object p JOIN object o ON o.id = p.object JOIN memory_use u ON u.id = p.use JOIN function f ON f.id = u.function;
+CREATE VIEW pointer_uses AS SELECT o.name AS object, p.use, p.how, p.certain, f.name AS function, printf('%08x', u.site) AS site, u.reads, u.writes, u.operation
+  FROM pointer_object p JOIN object o ON o.id = p.object JOIN memory_use u ON u.id = p.use JOIN function f ON f.id = u.function;
+CREATE VIEW behind_uses AS SELECT o.name AS object, p.path, p.use, p.certain, f.name AS function, printf('%08x', u.site) AS site, u.offset, u.reads, u.writes,
+  u.operation FROM behind_object p JOIN object o ON o.id = p.object JOIN memory_use u ON u.id = p.use JOIN function f ON f.id = u.function;
 -- Where a text is used, and what it is handed to. A text can start inside another one that ends the same.
-CREATE VIEW messages AS SELECT substr(s.value, u.offset + 1) AS message, f.name AS function, g.name AS handed_to, u.argument, printf('%08x', u.site) AS site
+-- The offset counts bytes, also where a letter takes several.
+CREATE VIEW messages AS SELECT CASE WHEN t.name LIKE '%unicode32%' THEN substr(s.value, u.offset / 4 + 1) WHEN t.name LIKE '%unicode%'
+  THEN substr(s.value, u.offset / 2 + 1) ELSE CAST(substr(CAST(s.value AS BLOB), u.offset + 1) AS TEXT) END AS message, f.name AS function, g.name AS handed_to, u.argument, printf('%08x', u.site) AS site
   FROM memory_use u JOIN object s ON s.id = u.object AND s.kind = 'string' JOIN function f ON f.id = u.function LEFT JOIN function g ON g.id = u.callee
-  WHERE u.given = 'passed';
+  LEFT JOIN type t ON t.id = s.type WHERE u.given = 'passed';
 -- The same through helper functions, up to 4 calls deep: who hands the struct, or a part of it, to a function that then uses the member.
 -- The argument decides which struct it is.
 CREATE VIEW member_uses_through AS WITH RECURSIVE handed(first, first_site, type, function, parameter, base, depth) AS (
@@ -171,4 +184,4 @@ CREATE VIEW gap AS SELECT kind, key, name, address, status, stage, error, messag
   WHERE r.status = 'complete' AND f.c IS NULL AND NOT f.external;
 -- What each export changed by hand, by an agent or by an analysis. Without the records that only follow from it.
 CREATE VIEW changes AS SELECT r.id AS run, r.created, r.label, c.key, c.what, c.old_name, c.new_name, c.old_source, c.new_source,
-  c.old_source = 'USER_DEFINED' AND c.new_source <> 'USER_DEFINED' AS replaces_a_person FROM change c JOIN export_run r ON r.id = c.run WHERE c.markup;
+  c.person AS replaces_a_person FROM change c JOIN export_run r ON r.id = c.run WHERE c.markup;
