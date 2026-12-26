@@ -2,6 +2,7 @@
 /LICENSE text eol=lf
 *.sh text eol=lf
 *.py text eol=lf
+*.sql text eol=lf
 scripts/spt text eol=lf
 Dockerfile text eol=lf
 images/ghidra-reader/Dockerfile.base text eol=lf

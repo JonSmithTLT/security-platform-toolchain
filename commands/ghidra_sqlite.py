@@ -18,6 +18,7 @@ import os
 import re
 import sqlite3
 import sys
+import time
 import zlib
 from pathlib import Path
 
@@ -56,6 +57,37 @@ class Problem(Exception):
 def require(condition, message):
     if not condition:
         raise Problem(message)
+
+
+class Progress:
+    """Say how far a save is: as JSON lines for the exporter, or in one line of a terminal. Not more often than each second."""
+
+    def __init__(self, stream, *, lines):
+        self.stream, self.lines, self.part, self.next = stream, lines, None, 0.0
+
+    def __call__(self, part, done=None, total=None):
+        now = time.monotonic()
+        if part == self.part and now < self.next:
+            return
+        self.part, self.next = part, now + 1
+        # Whoever reads this may be gone. That is no reason to end.
+        with contextlib.suppress(OSError):
+            if self.lines:
+                self.stream.write(canonical({"part": part, "done": done, "total": total}) + "\n")
+            else:
+                self.stream.write(f"\r\x1b[K{part}" + (f": {done:,} of {total:,} records ({100 * done // total}%)" if total else ""))
+            self.stream.flush()
+
+    def end(self):
+        """Clear the line of a terminal."""
+        if not self.lines and self.part:
+            with contextlib.suppress(OSError):
+                self.stream.write("\r\x1b[K")
+                self.stream.flush()
+
+
+def _silent(part, done=None, total=None):
+    pass
 
 
 def canonical(value):
@@ -285,8 +317,8 @@ class _Objects:
 class _Builder:
     """Fill the tables of a new file from the lines of an export, and keep what differs from the file before."""
 
-    def __init__(self, db, folder, manifest, before=None):
-        self.db, self.folder, self.manifest, self.before = db, folder, manifest, before
+    def __init__(self, db, folder, manifest, before=None, tell=_silent):
+        self.db, self.folder, self.manifest, self.before, self.tell = db, folder, manifest, before, tell
         self.kinds = manifest.get("kinds") or [kind for kind, _ in _lines(folder, manifest, "records")]
         self.types, self.functions, self.names, self.keys, self.thunks = {}, {}, {}, {}, {}
         self.data_types, self.linked, self.held = [], set(), []
@@ -314,13 +346,14 @@ class _Builder:
             number = self.before.execute("SELECT max(id) FROM record").fetchone()[0] or 0
             dictionaries = _dictionaries(self.before)
             run = self.db.execute("SELECT max(id) FROM export_run").fetchone()[0]
-        position, dictionary = 0, {}
+        position, dictionary, total = 0, {}, sum(part["records"] for part in self.manifest["parts"])
         for kind, lines in _lines(self.folder, self.manifest, "records"):
             require(kind in KINDS, "The export has another format.")
             if kind not in dictionary:
                 dictionary[kind] = _dictionary(lines)
                 self.db.execute("INSERT INTO dictionary VALUES (?, ?)", (kind, dictionary[kind]))
             for line in lines:
+                self.tell("reading the records", position, total)
                 value, digest = search_index.load(line), hashlib.sha256(line).digest()
                 require(value["format"] == FORMAT and value["kind"] == kind, "The export has another format.")
                 key = value["id"]
@@ -504,9 +537,13 @@ class _Builder:
         """Read the records with links again, now that everything they can name has an id."""
         self.objects = _Objects(self.db)
         self.lengths = dict(self.db.execute("SELECT id, size FROM object"))
-        for group, kinds in ((self.object_links, ("string", "global", "global_fields")), (self.function_links, ("function",))):
+        groups = ((self.object_links, ("string", "global", "global_fields")), (self.function_links, ("function",)))
+        done, total = 0, sum(part["records"] for part in self.manifest["parts"] if any(part["kind"] in kinds for _, kinds in groups))
+        for group, kinds in groups:
             for kind, lines in _lines(self.folder, {"parts": [part for part in self.manifest["parts"] if part["kind"] in kinds]}, "records"):
                 for line in lines:
+                    self.tell("linking them with each other", done, total)
+                    done += 1
                     value = search_index.load(line)
                     if value["status"] == "complete":
                         group(self.keys[value["id"]], value)
@@ -845,7 +882,7 @@ def _allowed(file, old, new, path, moved):
     require(done[0] <= done[1], f"Ghidra's analysis was {'cut short' if done[1] else 'left out'} in this export, but not in the one in {file}. {other}")
 
 
-def _build(db, folder, data, manifest, before, label):
+def _build(db, folder, data, manifest, before, label, tell):
     schema, indexes = _schema()
     for statement in schema:
         db.execute(statement)
@@ -859,15 +896,18 @@ def _build(db, folder, data, manifest, before, label):
     if last != (snapshot,):     # The same export again is only checked again.
         db.execute("INSERT INTO export_run (snapshot, created, label, path) VALUES (?, ?, ?, ?)", (
             snapshot, manifest["created"], label, _get(manifest, "project", "program_path")))
-    builder = _Builder(db, folder, manifest, before)
+    builder = _Builder(db, folder, manifest, before, tell)
     _insert(db, "exported", ((kind,) for kind in sorted(set(builder.kinds))))
     builder.records()
     builder.layouts()
     builder.links()
+    tell("making the indexes")
     builder.shared_code()
     for index in indexes:
         db.execute(index)
+    tell("linking the uses of globals")
     builder.derived()
+    tell("checking what the export really has")
     report, program, source = _judge(db, folder), manifest["program"], manifest.get("source") or {}
     db.execute(f"INSERT INTO program VALUES ({', '.join('?' * 21)})", (
         program.get("name"), program.get("file_name"), program.get("language"), program.get("compiler"), program.get("image_base"),
@@ -888,7 +928,7 @@ def _schema():
     return ([item for item in statements if "CREATE INDEX" not in item], [item for item in statements if "CREATE INDEX" in item])
 
 
-def save(file, folder, label=None, moved=False):
+def save(file, folder, label=None, moved=False, tell=_silent):
     """Write a finished export to a new file, or bring the file of an earlier export up to date. Say what changed."""
     file, folder = Path(file).resolve(), Path(folder)       # A link stays a link.
     data, manifest = _manifest(folder)
@@ -903,7 +943,7 @@ def save(file, folder, label=None, moved=False):
             # An export of the plain binary in between has no path.
             path = before.execute("SELECT path FROM export_run WHERE path IS NOT NULL ORDER BY id DESC LIMIT 1").fetchone()
             _allowed(file, json.loads(text), manifest, path and path[0], moved)
-        return _replace(file, new, lock, lambda db: _build(db, folder, data, manifest, before, label))
+        return _replace(file, new, lock, lambda db: _build(db, folder, data, manifest, before, label, tell), tell)
 
 
 @contextlib.contextmanager
@@ -927,7 +967,7 @@ def _locked(file):
                 new.unlink()
 
 
-def _replace(file, new, lock, build):
+def _replace(file, new, lock, build, tell):
     """Fill the new file and swap it with the old one when it is whole."""
     lock.truncate(0)
     # An export can be private, so nobody else reads it until its owner says so.
@@ -940,10 +980,11 @@ def _replace(file, new, lock, build):
             db.execute("BEGIN")
             changes = build(db)
             db.execute("COMMIT")
+            tell("checking the new file")
             broken = db.execute("PRAGMA foreign_key_check").fetchone() or db.execute("PRAGMA integrity_check").fetchone() != ("ok",)
             require(not broken, f"The new file is not sound, so {file} was not changed. Is the disk damaged? Details: {broken}")
-    except sqlite3.IntegrityError:
-        raise Problem("The export has two records with the same id, or a record without a name.") from None
+    except sqlite3.IntegrityError as exc:
+        raise Problem(f"The export has two records with the same id, or a record without a name. SQLite says: {exc}") from None
     except sqlite3.Error as exc:
         raise Problem(f"The new file {new} could not be written, so {file} was not changed. Is the disk full? SQLite says: {exc}") from None
     except (KeyError, TypeError, ValueError, AttributeError) as exc:
@@ -978,8 +1019,8 @@ def opened(file):
 def write_json(file, folder):
     """Write the JSON export back: the manifest, the records and the derived rows, byte for byte."""
     folder = Path(folder)
-    folder.mkdir(mode=0o700)
     with opened(file) as db:
+        folder.mkdir(mode=0o700)
         text = db.execute("SELECT manifest FROM program").fetchone()[0]
         manifest, dictionaries = json.loads(text), _dictionaries(db)
         records = (_unpack(line, dictionaries[kind]) for kind, line in db.execute("SELECT kind, line FROM record ORDER BY position"))
@@ -1039,6 +1080,7 @@ def main(argv=None):
     command.add_argument("file", type=Path)
     command.add_argument("--label", help="a name for what was done in Ghidra since the last export, such as 'agent pass 1'")
     command.add_argument("--moved", action="store_true", help="the program has another path in its Ghidra project than at the last export")
+    command.add_argument("--progress", action="store_true", help=argparse.SUPPRESS)     # JSON lines for the exporter.
     command = commands.add_parser("json", help="write the JSON export back into a new folder", allow_abbrev=False)
     command.add_argument("file", type=Path)
     command.add_argument("folder", type=Path)
@@ -1055,7 +1097,12 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         if args.command == "save":
-            changes = save(args.file, args.export, args.label, args.moved)
+            tell = Progress(sys.stdout, lines=True) if args.progress else Progress(sys.stderr, lines=False) if sys.stderr.isatty() else None
+            try:
+                changes = save(args.file, args.export, args.label, args.moved, tell or _silent)
+            finally:
+                if tell:
+                    tell.end()
             print(f"{args.file}: " + ", ".join(f"{changes[what]:,} {what}" for what in ("added", "updated", "kept", "removed")))
             with opened(args.file) as db:
                 print(_shown(db.execute("SELECT headline FROM program").fetchone()[0]))

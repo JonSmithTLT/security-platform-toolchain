@@ -10,6 +10,10 @@ can still change. Do not build on them yet.
 
 ## Make the file
 
+[`export-verbose`](ghidra-verbose-export.md#the-sqlite-file) writes the file at its end, as `export.sqlite` in the folder of the export.
+`sqlite` in its result says whether that worked.
+
+For an older export, or to keep one file for [all exports of a program](#see-what-changed), make it yourself.
 Run this in a checkout, with Python 3.11 or later and a finished export:
 
 ```bash
@@ -81,7 +85,8 @@ and none of 49 `offset` rows.
 
 ## See what changed
 
-A newer export of the same program updates the file and keeps the old values. `--label` names
+Each export has a file of its own. To see what changes from one to the next, keep one file outside of them: made with
+`save`, or a copy of the first `export.sqlite`. `save` with a newer export of the same program updates it and keeps the old values. `--label` names
 what was done in Ghidra in between:
 
 ```bash
@@ -201,7 +206,7 @@ less than 0.2 s each.
 
 ## Limits
 
-- The file is made from a finished JSON export. The exporter does not write it.
+- The file is made from a finished JSON export, which stays beside it. The exporter does not update a file elsewhere. `save` does.
 - It does not hold Ghidra's analysis. A function that timed out can only be
   exported again from the Ghidra project.
 - The [search server](program-search.md) does not read it yet.

@@ -17,10 +17,15 @@ on:
       - catalog/versions/ghidra-reader.json
       - commands/cores.py
       - commands/ghidra_reader/**
+      - commands/ghidra_sqlite.py
+      - commands/ghidra_sqlite.sql
       - commands/listing_client.py
       - commands/answer.py
       - commands/mcp_http.py
       - commands/replay_command.py
+      - commands/search_index.py
+      - commands/search_links.py
+      - commands/search_text.py
       - commands/server_state.py
       - commands/spt_settings.py
       - common/emit-artifact-manifest.py

@@ -199,3 +199,6 @@
 
 # At the end, try the items that ran out of time once more, with five times the time limit
 # retry-slow = false
+
+# Leave out export.sqlite, the experimental SQLite file with all of the export, which is written at the end
+# no-sqlite = false

@@ -1,6 +1,7 @@
 """A full Ghidra export in one SQLite file: nothing is lost, updates are small, and a kill leaves it whole."""
 
 import hashlib
+import io
 import json
 import os
 import random
@@ -970,3 +971,17 @@ def test_the_command_for_a_person(saved, tmp_path, capsys):
     assert run(["json", str(saved), str(tmp_path / "export")]) == 1 and "exists already" in capsys.readouterr().err
     ghidra_sqlite.save(tmp_path / "x", export(tmp_path / "evil", [function("evil", "00101000", "\x1b]0;title\x07")]))
     assert run(["show", str(tmp_path / "x"), "evil"]) == 0 and "\x1b" not in capsys.readouterr().out
+
+
+def test_a_save_says_how_far_it_is():
+    lines, terminal = io.StringIO(), io.StringIO()
+    tell = ghidra_sqlite.Progress(lines, lines=True)
+    tell("reading", 0, 9)
+    tell("reading", 1, 9)       # Too soon after the last one.
+    tell("linking")
+    assert [json.loads(line) for line in lines.getvalue().splitlines()] == [
+        {"part": "reading", "done": 0, "total": 9}, {"part": "linking", "done": None, "total": None}]
+    tell = ghidra_sqlite.Progress(terminal, lines=False)
+    tell("reading", 4500, 9000)
+    tell.end()
+    assert terminal.getvalue() == "\r\x1b[Kreading: 4,500 of 9,000 records (50%)\r\x1b[K"
