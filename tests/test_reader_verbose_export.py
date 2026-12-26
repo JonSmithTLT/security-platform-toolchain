@@ -2060,7 +2060,7 @@ def test_retry_slow_fills_the_export_in_the_same_run(env, monkeypatch, capfd):
     manifest, joined = records(root)
     assert joined == records(env.tmp / "clean")[1] and env.script.asked == {("function", f"function:{n:08x}") for n in (1, 4)}
     assert (env.script.launches, env.script.analyses) == (launches + 3, analyses + 1)
-    assert manifest["runs"][-1]["gaps"] == {"items": 2, "filled": 2, "timed_out": 0, "out_of_memory": 0, "limit_seconds": 600}
+    assert manifest["runs"][-1]["gaps"] == {"items": 2, "filled": 2, "timed_out": 0, "out_of_memory": 0, "limit_seconds": 600, "retry": True}
     assert manifest["runs"][-1]["options"]["stall_function"] is None and result["timeouts"] == 0
     assert result["retry_error"] is None and result["fill_gaps"] is None
     assert not [name for name in ("gaps", "gaps-done", "project") if (root / name).exists()]
@@ -2099,7 +2099,7 @@ def test_a_retry_that_fails_leaves_a_finished_export_that_says_so(env):
     root = env.tmp / "export"
     assert result["state"] == "complete" and result["timeouts"] == 1 and result["fill_gaps"][-1] == "10m"
     assert result["retry_error"]["code"] == "EXPORT_FAILED"
-    assert "then rerun with --fill-gaps --function-timeout 10m" in result["retry_error"]["message"]
+    assert f"then run export-verbose --output {root} --fill-gaps --function-timeout 10m" in result["retry_error"]["message"]
     assert "--retry-slow did not end: Ghidra did not finish" in ve.summary(result)
     assert beat(root)["phase"] == "finished" and len(records(root)[0]["runs"]) == 1
     assert refill(env)["fill_gaps"] is None
@@ -2150,6 +2150,75 @@ def test_the_timeout_of_a_run_holds_for_its_retry_too(env, monkeypatch):
     result = ve.run(args(env, "late", retry_slow=True, total_seconds=3600))
     assert result["timeouts"] == 1 and result["retry_error"]["code"] == "TIME_LIMIT" and len(limits) == 3
     assert "--timeout (1 hour) was over" in ve.summary(result) and beat(env.tmp / "late")["phase"] == "finished"
+
+
+def test_a_retry_that_the_timeout_ends_says_how_far_it_came(env, monkeypatch):
+    env.script.needs, real, launches = {1: 600, 4: 600}, ve.launch_export, []
+
+    def launch(given, **more):
+        launches.append(1)
+        if len(launches) == 2:
+            env.script.stop_at = ("function", 4)
+        return real(given, **more)
+
+    monkeypatch.setattr(ve, "launch_export", launch)
+    result = ve.run(args(env, retry_slow=True, total_seconds=3600))
+    assert result["timeouts"] == 1 and result["fill_gaps"] and records(env.tmp / "export")[0]["runs"][-1]["gaps"]["items"] == 1
+    assert result["retry_error"] == {"code": "TIME_LIMIT", "message": "--timeout (1 hour) was over after 1 of 2 items"}
+
+
+@pytest.mark.parametrize("fills", [False, True])
+@pytest.mark.parametrize("when", ["finalize", "slow"])
+def test_a_stop_between_the_end_and_the_retry_is_not_lost(env, monkeypatch, fills, when):
+    env.script.needs = {1: 600}
+    if fills:
+        ve.run(args(env, function_seconds=1.0))
+    module, real, before = ve if when == "finalize" else gaps, getattr(ve if when == "finalize" else gaps, when), signal.getsignal(signal.SIGINT)
+    exports, calls = env.script.exports, []
+
+    def stop(*place, **options):
+        result = real(*place, **options)
+        calls.append(1)
+        # The second look at the slow items comes after _finish, where Ghidra's handlers are gone.
+        if len(calls) == (1 if when == "finalize" else 2):
+            os.kill(os.getpid(), signal.SIGINT)
+            time.sleep(0.05)
+        return result
+
+    monkeypatch.setattr(module, when, stop)
+    with pytest.raises(ve.ExportError) as exc:
+        ve.run(args(env, retry_slow=True, **({"file": None, "fill_gaps": True} if fills else {})))
+    root = env.tmp / "export"
+    assert exc.value.code == "STOPPED" and exc.value.message.startswith(gaps.WHOLE_EXPORT) and env.script.exports == exports + 1
+    assert beat(root)["phase"] == "stopped" and signal.getsignal(signal.SIGINT) is before
+    assert f"run export-verbose --output {root} --fill-gaps --function-timeout 10m" in exc.value.message
+    monkeypatch.undo()
+
+
+@pytest.mark.parametrize("fault", [MemoryError(), RuntimeError("bug"), OSError(5, "disk")])
+def test_no_fault_of_the_retry_fails_a_complete_export(env, monkeypatch, fault):
+    env.script.needs = {1: 600}
+
+    def broken(*_, **__):
+        raise fault
+
+    monkeypatch.setattr(gaps, "_new_records", broken)
+    result = ve.run(args(env, retry_slow=True))
+    assert result["state"] == "complete" and result["retry_error"]["code"] == "EXPORT_FAILED" and result["fill_gaps"]
+    assert beat(env.tmp / "export")["phase"] == "finished"
+
+
+def test_the_next_command_knows_the_fill_and_its_retry(env, monkeypatch):
+    with_gaps(env, slow=(1,), undecompiled=(2,))
+    env.script.needs, env.script.undecompiled = {1: 1000}, {2}
+    # Function 2 failed again although it had enough of everything, and function 1 is there now.
+    assert refill(env, retry_slow=True)["fill_gaps"] is None
+    shutil.rmtree(env.tmp / "export")
+    env.script.needs, env.script.undecompiled = {}, set()
+    with_gaps(env, slow=(1,), undecompiled=(2,))
+    env.script.needs = {1: 1000}
+    without_memory(monkeypatch, 2)
+    assert "--heap-mb" in refill(env, retry_slow=True)["fill_gaps"]
 
 
 def test_a_resumed_export_and_a_fill_can_retry_too(env):

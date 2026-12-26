@@ -24,7 +24,7 @@ import shutil
 import signal
 import stat
 import time
-from contextlib import contextmanager, suppress
+from contextlib import suppress
 from pathlib import Path
 from typing import NamedTuple
 
@@ -44,6 +44,8 @@ MORE = 5
 MAX_ITEM_SECONDS = ve.DAY
 MEMORY = "java.lang.OutOfMemoryError"
 WHOLE = 3
+# How the message begins when only --retry-slow was stopped.
+WHOLE_EXPORT = "the export is complete, but "
 # What every record with a gap has in its line, whatever else it says. The script writes JSON without spaces.
 MARKS = (b'"status":"timed_out"', b'"status":"error"', b'"c":null', b'"limit_seconds":',
          b'"out_of_memory":true')
@@ -79,12 +81,23 @@ def slow(manifest: dict) -> tuple[set[tuple[str, str]], float]:
     return {key for key, limit in late.items() if limit < seconds}, seconds
 
 
+def _last_gaps(manifest: dict) -> dict:
+    """What the last run with --fill-gaps came to, together with its --retry-slow."""
+    *_, before, last = [{}, *manifest["runs"]]
+    found = last.get("gaps") or {}
+    if found and before.get("gaps") and found.get("retry"):
+        # The other try had only items that the first one had too.
+        return {**found, "items": before["gaps"]["items"], "filled": before["gaps"]["filled"] + found["filled"],
+                "out_of_memory": before["gaps"]["out_of_memory"] + found["out_of_memory"]}
+    return found
+
+
 def arguments(output: Path, manifest: dict) -> list[str] | None:
     """What to give the reader to fill the gaps, with more of what was missing. None where that has no use."""
     if not listed(manifest) or not ve._project_saved(output):
         return None
     # A function that has everything but its C keeps that record when it fails again, so timeouts and errors don't list it.
-    last, options = manifest["runs"][-1].get("gaps") or {}, manifest["options"]
+    last, options = _last_gaps(manifest), manifest["options"]
     late = list(_late_items(manifest).values())
     if last.get("timed_out"):
         late.append(last["limit_seconds"])
@@ -153,7 +166,13 @@ def fill(args) -> dict:
     watch = ve.Watch(output, run_started=ve.now_text(), started=time.monotonic(), limits={"export": args.total_seconds},
                      parts=2)
     scratch_dir = args.scratch_dir
-    result = _guarded(args, output, watch)
+    if args.retry_slow:
+        watch.hold()
+    try:
+        result = _guarded(args, output, watch)
+    except BaseException:
+        watch.release()
+        raise
     args.scratch_dir = scratch_dir
     return retry(args, result, watch)
 
@@ -161,39 +180,59 @@ def fill(args) -> dict:
 def retry(args, result: dict, watch) -> dict:
     """With --retry-slow: try the items of a complete export that ran out of time once more, with more of it.
 
-    Without a stop this never fails, because the export is complete: the result then says why there was no other try."""
+    Only a stop, or a failure while the new records are put in place, is an error. After any other failure the export is
+    complete, and the result says why there was no other try or not all of it."""
     if not args.retry_slow:
         return result
     output = args.output
-    items, seconds = slow(_read(output / "manifest.json"))
-    if not items:
-        return result
-    again = copy.copy(args)
-    again.retry_slow, again.stall_function, again.function_seconds = False, None, seconds
-    # --timeout is for all of the run.
-    again.total_seconds = max(0, args.total_seconds - math.ceil(watch.exported))
-    if args.total_seconds and not again.total_seconds:
-        failed = ve.ExportError("TIME_LIMIT", f"--timeout ({ve.span(args.total_seconds)}) was over")
-    else:
-        watch.retry(again.total_seconds)
-        if ve.SCREEN is not None:
-            ve.SCREEN.retry(len(items), seconds)
-        try:
-            return _guarded(again, output, watch, items)
-        except ve.ExportError as exc:
-            failed = exc
-        except (OSError, ValueError):
-            failed = ve.ExportError("EXPORT_FAILED", "check the output directory and scratch space")
-        words = f"--fill-gaps --function-timeout {spt_settings.time_text(max(1, round(seconds)))}"
-        failed.message = failed.message.replace("run the same command again", "rerun with --fill-gaps").replace("--fill-gaps", words)
-        whole = (output / "manifest.json").exists()
-        if failed.code == "STOPPED" or not whole:
-            with _no_stops():
+    try:
+        items, seconds = slow(_plain(output))
+        if not items:
+            return result
+        # A stop from here on is noted, and ends the other try when that begins.
+        watch.hold()
+        again = copy.copy(args)
+        again.retry_slow, again.stall_function, again.function_seconds = False, None, seconds
+        # --timeout is for all of the run.
+        again.total_seconds = max(0, args.total_seconds - math.ceil(watch.exported))
+        over = f"--timeout ({ve.span(args.total_seconds)}) was over" if args.total_seconds else ""
+        if over and not again.total_seconds:
+            failed = ve.ExportError("TIME_LIMIT", f"{over} before it began")
+        else:
+            failed = None
+            watch.retry(again.total_seconds)
+            if ve.SCREEN is not None:
+                ve.SCREEN.retry(len(items), seconds)
+            try:
+                result = _guarded(again, output, watch, items)
+                tried = _plain(output)["runs"][-1]["gaps"]["items"]
+                if tried < len(items):
+                    result["retry_error"] = {"code": "TIME_LIMIT", "message": f"{over} after {tried:,} of {len(items):,} items"}
+                return result
+            except ve.ExportError as exc:
+                failed = exc
+            except Exception:  # Whatever it is, it must not turn a complete export of days into a failed one.
+                failed = ve.ExportError("EXPORT_FAILED", "check the output directory, the scratch space and the memory")
+            words = shlex.join(["export-verbose", "--output", str(output), "--fill-gaps", "--function-timeout",
+                                spt_settings.time_text(max(1, round(seconds)))])
+            message = re.sub("run the same command again|rerun with --fill-gaps", lambda _: f"run {ve.escape(words)}", failed.message)
+            whole = (output / "manifest.json").exists()
+            if failed.code == "STOPPED" or not whole:
                 watch.beat("stopped" if failed.code == "STOPPED" else "failed")
-            raise ve.ExportError(failed.code, ("the export is complete, but --retry-slow did not end: " if whole else
-                                               "--retry-slow did not end while it put the new records in place: ") + failed.message)
-    watch.beat("finished")
-    return {**result, "retry_error": {"code": failed.code, "message": failed.message}}
+                raise ve.ExportError(failed.code, (WHOLE_EXPORT + "--retry-slow did not end: " if whole else
+                                                   "--retry-slow did not end while it put the new records in place: ") + message)
+            failed = ve.ExportError(failed.code, message)
+            if ve.SCREEN is not None:
+                ve.SCREEN.retry_failed()
+        watch.beat("finished")
+        return {**result, "retry_error": {"code": failed.code, "message": failed.message}}
+    finally:
+        watch.release()
+
+
+def _plain(output: Path) -> dict:
+    """The manifest that this run wrote and checked a moment ago."""
+    return json.loads((output / "manifest.json").read_bytes())
 
 
 def _guarded(args, output: Path, watch, items: set | None = None) -> dict:
@@ -210,6 +249,8 @@ def _guarded(args, output: Path, watch, items: set | None = None) -> dict:
     with ve._locked(output):
         previous = signal.signal(signal.SIGTERM, stop), signal.signal(signal.SIGINT, stop)
         try:
+            if watch.stopped:
+                raise ve._Stop
             _only_files(output)
             return _fill(args, output, watch, items)
         except ve._Stop:
@@ -230,17 +271,6 @@ def _guarded(args, output: Path, watch, items: set | None = None) -> dict:
         finally:
             signal.signal(signal.SIGTERM, previous[0])
             signal.signal(signal.SIGINT, previous[1])
-
-
-@contextmanager
-def _no_stops():
-    previous = signal.getsignal(signal.SIGTERM), signal.getsignal(signal.SIGINT)
-    _ignore_stops()
-    try:
-        yield
-    finally:
-        signal.signal(signal.SIGTERM, previous[0])
-        signal.signal(signal.SIGINT, previous[1])
 
 
 def _ignore_stops() -> None:
@@ -305,7 +335,7 @@ def _fill(args, output: Path, watch, only: set | None = None) -> dict:
         large = {item["id"] for item in manifest["decompile_errors"]}
         _export(args, output, place, manifest, data, todo, sorted(large & {item for _, item in todo}), run, watch)
         runs.append(place)
-    _make_parts(output, folder, runs, data, set(items), run)
+    _make_parts(output, folder, runs, data, set(items), run if only is None else {**run, "gaps": {"retry": True}})
     return _put_in_place(args, output, watch)
 
 
@@ -487,7 +517,7 @@ def _make_parts(output: Path, folder: Path, runs: list[Path], data: dict, items:
         parts.append({**part, "bytes": size, "sha256": checksum.hexdigest()})
     ve.require(not left, "INVALID_EXPORT", "an item of the manifest is not in the records; the export is as it was")
     ended = [one.failed for one in new.values()]
-    run = {**run, "gaps": {"items": len(new), "filled": filled, "timed_out": ended.count("timed_out"),
+    run = {**run, "gaps": {**run.get("gaps", {}), "items": len(new), "filled": filled, "timed_out": ended.count("timed_out"),
                            "out_of_memory": ended.count("memory"),
                            "limit_seconds": max([run["options"]["function_seconds"], *(one.limit for one in new.values() if one.limit < math.inf)])}}
     ve._replace(folder / READY, ve.canonical({
@@ -531,8 +561,11 @@ def _put_in_place(args, output: Path, watch) -> dict:
                "source": old.get("source")}
     result = ve._finish(output, args, expected=old["identity"], options=ready["runs"][-1]["options"], program=program, watch=watch,
                         tidy=False)
-    # The export is complete. What is left takes a moment.
-    _ignore_stops()
+    # The export is complete. What is left takes a moment. A stop is noted if --retry-slow comes after it.
+    if args.retry_slow:
+        watch.hold()
+    else:
+        _ignore_stops()
     os.replace(folder, output / OLD_FOLDER)
     ve.remove_strays(output)
     shutil.rmtree(output / OLD_FOLDER, ignore_errors=True)

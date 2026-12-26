@@ -608,6 +608,9 @@ class Screen:
                                  f"{'s' if count == 1 else ''} another try, for up to {span(int(seconds))} each (--retry-slow). You can "
                                  "stop with Ctrl+C. The export stays complete.")
 
+    def retry_failed(self) -> None:
+        """The end says why."""
+
     def show(self, beat: dict) -> None:
         phase, elapsed = beat["phase"], beat["elapsed_seconds"]
         if phase not in self.starts:
@@ -676,6 +679,8 @@ class Watch:
         self.counts = output
         # How many seconds of --timeout are used.
         self.exported = 0.0
+        # The handlers for a stop that hold() has put aside, and whether a stop came at a moment that could not end the run.
+        self.held, self.stopped = None, False
         # The time limit of each phase that has one.
         self.limits = {phase: seconds or None for phase, seconds in (limits or {}).items()}
         # Where the script of the launch at hand says which step it is at.
@@ -692,6 +697,23 @@ class Watch:
         self.parts += 2
         self.limits["export"] = limit or None
         self.judged, self.doubts = {}, dict.fromkeys(self.doubts, 0)
+
+    def hold(self, before=None) -> None:
+        """Only note a stop from here on, until release() brings back `before` or what is there now. What runs then takes a
+        moment, or looks at `stopped`."""
+        def note(_signum, _frame):
+            self.stopped = True
+
+        if self.held is None:
+            self.held = before or (signal.getsignal(signal.SIGTERM), signal.getsignal(signal.SIGINT))
+        for number in (signal.SIGTERM, signal.SIGINT):
+            signal.signal(number, note)
+
+    def release(self) -> None:
+        if self.held is not None:
+            signal.signal(signal.SIGTERM, self.held[0])
+            signal.signal(signal.SIGINT, self.held[1])
+            self.held = None
 
     def launch(self, live: Path) -> None:
         self.live = live
@@ -1784,7 +1806,7 @@ def _finish(output: Path, args, *, expected: dict, options: dict, program: dict,
     def beat(progress, step=None):
         watch.beat("checking", progress=progress, step=step or {"step": "check"})
 
-    stopping = False
+    stopping = pending = False
 
     def stop(_signum, _frame):
         nonlocal stopping
@@ -1792,6 +1814,8 @@ def _finish(output: Path, args, *, expected: dict, options: dict, program: dict,
         if not stopping and not (output / "manifest.json").exists():
             stopping = True
             raise _Stop
+        # Only --retry-slow goes on for longer after this, and it looks here.
+        watch.stopped = True
 
     previous = signal.signal(signal.SIGTERM, stop), signal.signal(signal.SIGINT, stop)
     try:
@@ -1801,14 +1825,18 @@ def _finish(output: Path, args, *, expected: dict, options: dict, program: dict,
         from . import gaps  # It uses this module.
 
         # Whoever waits for the end must not take this for it.
-        if not (args.retry_slow and gaps.slow(json.loads((output / "manifest.json").read_bytes()))[0]):
+        pending = args.retry_slow and bool(gaps.slow(json.loads((output / "manifest.json").read_bytes()))[0])
+        if not pending:
             watch.beat("finished")
         return result
     except _Stop:
         raise ExportError("STOPPED", "stopped by a signal; rerun with --resume to continue") from None
     finally:
-        signal.signal(signal.SIGTERM, previous[0])
-        signal.signal(signal.SIGINT, previous[1])
+        if pending:
+            watch.hold(previous)
+        else:
+            signal.signal(signal.SIGTERM, previous[0])
+            signal.signal(signal.SIGINT, previous[1])
 
 
 def execute(args) -> dict:

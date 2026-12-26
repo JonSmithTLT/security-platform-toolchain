@@ -698,10 +698,12 @@ so that nobody has to come back for them:
 - **It can take long.** 100 functions that run out of time again need up to 1,000
   minutes, divided by the [cores](#cpu-cores) that write the export. `--timeout` holds for both tries together. When it is
   over, what is done goes into the export and the rest stays listed.
+  `result.retry_error` then has the code `TIME_LIMIT`.
 - The export is complete before the other try begins, with its manifest. A stop
   or a failure from there on loses no record. After a stop the message has the
-  `--fill-gaps` options that go on. If the other try fails, the run still succeeds, and
+  `--fill-gaps` command that goes on, without the `docker run` part. If the other try fails, the run still succeeds, and
   `result.retry_error` has a `code` and a `message`. Otherwise that is null.
+- The manifest's `runs` has an entry of its own for the other try. Its `gaps` has `retry` set to true.
 - Items that failed for another reason, or ran out of memory, are not tried. The command at the
   end is for them, and for what ran out of time twice.
 - It works with `--resume` and `--fill-gaps` too, and as `retry-slow = true` in

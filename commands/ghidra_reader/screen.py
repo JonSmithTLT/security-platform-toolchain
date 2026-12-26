@@ -108,6 +108,12 @@ class GhidraScreen(Live):
             self.names |= {step: f"{self.names[step]} again" for step in last}
             self.progress.plan = [self.names["open"], slow, *(self.names[step] for step in last)]
 
+    def retry_failed(self) -> None:
+        """The rest of these steps does not come."""
+        with self.lock:
+            self.progress.plan = []
+            self.progress.wrong, self.whole = True, "failed"
+
     def show(self, beat: dict) -> None:
         phase, step = beat["phase"], beat["step"]
         if phase not in verbose_export.PARTS or step is None:

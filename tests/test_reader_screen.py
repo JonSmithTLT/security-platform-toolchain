@@ -291,8 +291,11 @@ def test_retry_slow_has_steps_and_a_line_of_its_own(made, tmp_path):
     assert "3 items ran out of time and got 10 minutes each. 2 came out better, 1 ran out of time again." in text
     shown = made("export-verbose")
     shown.retry(3, 600.0)
+    shown.show(beat("export", "open"))
+    shown.retry_failed()
     shown.succeeded(export(output=str(tmp_path), counts=counts, timeouts=1, retry_error={"code": "EXPORT_FAILED", "message": "Ghidra did not finish"}))
     text = " ".join(made.read().split())
+    assert "Open the saved analysis failed" in text and "slow item" not in text.rpartition("Open the saved analysis failed")[2]
     assert "The other try of --retry-slow did not end: Ghidra did not finish." in text and "came out better" not in text
 
 

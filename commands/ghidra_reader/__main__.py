@@ -11,7 +11,7 @@ from pathlib import Path
 
 from commands import spt_settings
 
-from . import batch, check_page, config, local_batch, local_mcp, runtime, service, shared, verbose_export
+from . import batch, check_page, config, gaps, local_batch, local_mcp, runtime, service, shared, verbose_export
 
 
 def report(args, error, stream=None):
@@ -26,7 +26,8 @@ def report(args, error, stream=None):
         # Without a terminal, stderr has only JSON lines until here.
         if args.settings_note and not sys.stdout.isatty():
             tell(args.settings_note)
-        tell(f"The export did not finish. {error['code']}: {error['message']}")
+        whole = error["message"].startswith(gaps.WHOLE_EXPORT)
+        tell(("" if whole else "The export did not finish. ") + f"{error['code']}: {error['message']}")
 
 
 def drawn():
