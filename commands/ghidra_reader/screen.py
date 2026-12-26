@@ -143,8 +143,8 @@ class GhidraScreen(Live):
             if name == "records" and isinstance(beat["progress"], dict):
                 # With --fill-gaps a time limit can end the step early, and the run goes on with what it has.
                 self.whole = "" if self.fills or self.retries else many(sum(beat["progress"]["totals"].values()), "record")
-            elif step["total"] and name in ("copy", "check"):
-                self.whole = f"{step['total']:,} {'blocks' if name == 'copy' else 'records'}"
+            elif step["total"] and name in ("take", "copy", "check"):
+                self.whole = f"{step['total']:,} {verbose_export.UNITS.get(name, 'records')}"
             # Not a list comprehension with an `if`: in Python 3.13 a stop inside of one would leave the lock taken.
             self.progress.below = list(filter(None, (self._detail(step, beat["progress"]), *self._stop(phase, name))))
 
@@ -170,7 +170,7 @@ class GhidraScreen(Live):
             return many(self.functions, "function") if self.functions else ""
         if total is None:
             return self.whole if name in ("close", "records") else ""
-        what = {"copy": "blocks", "check": "records", "records": verbose_export.NAMES.get(step["detail"], ""), "list": ""}.get(name, "functions")
+        what = {**verbose_export.UNITS, "check": "records", "records": verbose_export.NAMES.get(step["detail"], ""), "list": ""}.get(name, "functions")
         return f"{done:,} of {total:,} {what}".rstrip()
 
     def _detail(self, step: dict, progress) -> str:

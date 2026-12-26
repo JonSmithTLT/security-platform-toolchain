@@ -137,12 +137,13 @@ def _on_server(path):
     return not SERVER.isdisjoint(names)
 
 
-def _copy(source, target, properties):
-    """Copy one file and return the digest of the original."""
+def _copy(source, target, properties, tell):
+    """Copy one file and return the digest of the original. tell() gets the size of each block."""
     digest = hashlib.sha256()
     with _read(source) as ours, open(target, "xb") as copy:
         while chunk := ours.read(BLOCK):
             digest.update(chunk)
+            tell(len(chunk))
             if not properties:
                 copy.write(chunk)
         if properties:
@@ -172,11 +173,12 @@ def size(directory):
 
 
 @_stoppable()
-def prepare(directory, home):
+def prepare(directory, home, progress=None):
     """Copy the project in `directory` into the private folder `home`, or refuse it. Return the Project.
 
     The digest of the project is what sha256sum prints for its own list of all
-    files, sorted by their bytes. projectState is not part of it.
+    files, sorted by their bytes. projectState is not part of it. progress() gets
+    how many bytes are copied, and how many there are.
     """
     ensure_no_server_env()
     if CONFIGURATION.exists():
@@ -209,12 +211,20 @@ def prepare(directory, home):
     digest, changed = hashlib.sha256(), "The project changed while it was copied. Close it in Ghidra first."
     folder = home / FOLDER
     folder.mkdir()
+    copied = 0
+
+    def tell(size):
+        nonlocal copied
+        copied += size
+        if progress:
+            progress(copied, sum(sizes))
+
     try:
         for path, state in files.items():
             if state is None:
                 (folder / path).mkdir()
             else:
-                line = f"{_copy(directory / path, folder / path, path == properties)}  {path}\n"
+                line = f"{_copy(directory / path, folder / path, path == properties, tell)}  {path}\n"
                 digest.update(os.fsencode(line))
         same = _files(directory, name) == files and _find(directory) == name
     except PermissionError:

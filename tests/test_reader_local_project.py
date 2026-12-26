@@ -272,7 +272,7 @@ def test_a_file_that_becomes_a_link_is_not_followed(project, tmp_path):
     (tmp_path / "secret").write_text("secret")
     (project / "link").symlink_to(tmp_path / "secret")
     with pytest.raises(OSError):
-        local_project._copy(project / "link", tmp_path / "copy", False)
+        local_project._copy(project / "link", tmp_path / "copy", False, None)
     assert not (tmp_path / "copy").exists()
 
 

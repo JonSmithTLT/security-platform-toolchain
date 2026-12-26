@@ -33,7 +33,7 @@ import time
 from collections import Counter, deque
 from concurrent.futures import ProcessPoolExecutor
 from concurrent.futures.process import BrokenProcessPool
-from contextlib import contextmanager, suppress
+from contextlib import contextmanager, nullcontext, suppress
 from datetime import datetime, timezone
 from functools import partial
 from pathlib import Path
@@ -698,6 +698,8 @@ STEPS = {
     "pointer_access": "finding the uses behind global pointers",
 }
 FIRST = {"copy": "connect", "analysis": "import", "export": "open", "checking": "check"}
+# What a step counts, if not functions.
+UNITS = {"take": "MiB", "copy": "blocks"}
 # How long a count of Ghidra's analysis can stand still before it is left out.
 COUNT_SECONDS = 30
 
@@ -885,7 +887,7 @@ class Watch:
         if name == "check" and total:
             return f"{done:,} of {total:,} records{share}"
         if total and name != "list":
-            return f"{text}: {done:,} of {total:,} {'blocks' if name == 'copy' else 'functions'}{share}"
+            return f"{text}: {done:,} of {total:,} {UNITS.get(name, 'functions')}{share}"
         return text + (f", for {clock(seconds)}" if seconds >= 60 else "")
 
 
@@ -1521,12 +1523,9 @@ def run(args) -> dict:
         target = None
         if local:
             if kept is None:
-                watch.tell("copy", {"step": "take"})
-                if args.resume:
-                    # A killed run can have left its copy of the project, and there may be no room for a second one.
-                    with _locked(output):
-                        remove_old_scratch(output, root)
-                taken = take_project(args, root)
+                # A new export has no folder yet. One that goes on must be held, because this writes its heartbeat.
+                with _locked(output) if args.resume else nullcontext():
+                    taken = take_project(args, root, watch)
             kept = kept or {"name": taken.project, "program_path": args.path, "sha256": taken.sha256}
             program = {"name": (kept["program_path"] or "/").rsplit("/", 1)[1], "sha256": None, "size": None, "project": kept}
         elif selection:
@@ -1553,7 +1552,6 @@ def run(args) -> dict:
             except FileExistsError:
                 raise ExportError("TARGET_EXISTS", "--output already exists; use --resume or a new name") from None
         with _locked(output):
-            remove_old_scratch(output, root)
             # An empty directory means a stop before the first checkpoint: start from the beginning.
             fresh = not args.resume or not any(output.iterdir())
             if fresh:
@@ -1591,6 +1589,8 @@ TEMPORARY_TIMES, TEMPORARY_LEAST = 32, 256 << 20
 @contextmanager
 def scratch_folder(args, output: Path, size: int | None):
     """A folder for Ghidra's temporary files. A container's /tmp is often small, and it is full after hours of analysis."""
+    # First, because it can make the room that decides about the place.
+    remove_old_scratch(output)
     base, prefix = args.scratch_dir, SCRATCH
     if base is None:
         base, beside = TEMPORARY, output.parent.resolve()
@@ -1608,7 +1608,16 @@ def scratch_folder(args, output: Path, size: int | None):
     args.scratch_dir = local_batch._require_dir(base, "scratch directory")
     with tempfile.TemporaryDirectory(prefix=prefix, dir=args.scratch_dir) as scratch:
         os.chmod(scratch, 0o700)
-        yield Path(scratch)
+        # Another run of the same export deletes only the folders that nobody holds.
+        fd = os.open(scratch, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            with suppress(OSError):
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            yield Path(scratch)
+        finally:
+            with suppress(OSError):
+                fcntl.flock(fd, fcntl.LOCK_UN)
+            os.close(fd)
 
 
 def _beside(output: Path) -> str:
@@ -1617,11 +1626,18 @@ def _beside(output: Path) -> str:
     return f"spt-scratch-{hashlib.sha256(os.fsencode(output.name)).hexdigest()[:16]}-"
 
 
-def remove_old_scratch(output: Path, root: Path) -> None:
-    """Delete what a killed run of this export left beside it. Only for the holder of the lock."""
+def remove_old_scratch(output: Path) -> None:
+    """Delete what a killed run of this export left beside it. A run that is still there holds its folder."""
     for path in output.parent.resolve().glob(f"{_beside(output)}*"):
-        if path.name != root.name and re.fullmatch(r"[a-z0-9_]{8}", path.name[-8:]) and not path.is_symlink():
-            shutil.rmtree(path, ignore_errors=True)
+        if not re.fullmatch(r"[a-z0-9_]{8}", path.name[-8:]):
+            continue
+        with suppress(OSError):
+            fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                shutil.rmtree(path, ignore_errors=True)
+            finally:
+                os.close(fd)
 
 
 def _logged(log: Path, offset: int, text: bytes) -> bool:
@@ -1886,19 +1902,32 @@ def kept_project(args) -> dict | None:
     if not any(args.output.iterdir()):
         return None
     data = load_checkpoint(args.output)
-    if data["state"] == "analysis":
-        return None
+    copied = data["state"] != "analysis"
     kept = data["identity"]["program"].get("project")
     names = {path.stem for path in args.local_project.glob("*.gpr")}
-    require(kept and args.path in (None, kept["program_path"]) and (not names or kept["name"] in names),
+    require(kept and (not copied or args.path in (None, kept["program_path"])) and (not names or kept["name"] in names),
             "CHECKPOINT_MISMATCH", "the export was started with another program. Resume it with the same, or start a new export")
-    return kept
+    return kept if copied else None
 
 
-def take_project(args, root: Path) -> local_project.Project:
+def take_project(args, root: Path, watch: Watch) -> local_project.Project:
     """Copy the project into the scratch folder. Ghidra never opens the original."""
+    require(not any(part.startswith(".") for part in Path(os.path.abspath(root)).parts), "INVALID_ARGUMENT",
+            f"Ghidra opens no project below a folder whose name starts with a dot, such as {escape(str(args.scratch_dir))}; "
+            "name another folder with --scratch-dir")
+    # An export that has not begun yet has no heartbeat.json. In an empty folder, that file would look like a damaged export.
+    tell = watch.beat if (args.output / "checkpoint.json").exists() else watch.tell
+    following = 0.0
+
+    def progress(done: int, total: int) -> None:
+        nonlocal following
+        if (now := time.monotonic()) >= following:
+            following = now + beat_seconds(args)
+            tell("copy", step={"step": "take", "done": done >> 20, "total": total >> 20})
+
+    progress(0, 0)
     try:
-        return local_project.prepare(args.local_project, root)
+        return local_project.prepare(args.local_project, root, progress)
     except local_mcp.LocalMcpError as exc:
         if exc.code == "PROJECT_ON_SERVER":
             raise ExportError(exc.code, "the project is connected to a Ghidra Server; export a saved revision from there with "

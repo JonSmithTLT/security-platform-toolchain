@@ -1302,21 +1302,66 @@ def test_a_copy_that_ghidra_refuses_is_no_wrong_path(local):
     assert exc.value.code == "EXPORT_FAILED" and (local.tmp / "export/logs/analyzeHeadless.log").exists()
 
 
-def test_the_copy_of_a_killed_run_goes_before_there_is_a_new_one(local, monkeypatch):
+@pytest.mark.parametrize("resume", [False, True])
+def test_the_copy_of_a_killed_run_goes_before_the_place_of_a_new_one_is_chosen(local, monkeypatch, resume):
+    if resume:
+        local.script.copy_outcome = "failed java.io.IOException"
+        with pytest.raises(ve.ExportError):
+            ve.run(marked(local))
+        local.script.copy_outcome = "copied"
+    left, held = (local.tmp / f"{ve._beside(local.tmp / 'export')}{name}" for name in ("abcdefgh", "hgfedcba"))
+    for folder in (left, held):
+        (folder / "local").mkdir(parents=True)
+    looks = []
+    monkeypatch.setattr(ve, "free_space", lambda folder: looks.append(left.exists()) or 1 << 40)
+    # Another run of the same export, which is still at work.
+    fd = os.open(held, os.O_RDONLY)
+    ve.fcntl.flock(fd, ve.fcntl.LOCK_EX)
+    try:
+        assert ve.run(marked(local, resume=resume, scratch_dir=None))["state"] == "complete"
+    finally:
+        os.close(fd)
+    assert looks and not any(looks) and held.exists() and not left.exists()
+
+
+def test_a_long_copy_of_a_project_shows_how_far_it_is(local, monkeypatch, capfd):
+    monkeypatch.setattr(local_project, "size", lambda _: 0)
+    monkeypatch.setattr(ve, "beat_seconds", lambda _: 0)
+    monkeypatch.setattr(local_project, "BLOCK", 1 << 20)
+    (local.project / "work.rep/idata/other").write_bytes(bytes(3 << 20))
     local.script.copy_outcome = "failed java.io.IOException"
-    with pytest.raises(ve.ExportError):
-        ve.run(marked(local))
-    left = local.tmp / f"{ve._beside(local.tmp / 'export')}abcdefgh"
-    (left / "local").mkdir(parents=True)
-    real = local_project.prepare
+    for resume in (False, True):
+        capfd.readouterr()
+        with pytest.raises(ve.ExportError) as exc:
+            ve.run(marked(local, resume=resume))
+        assert exc.value.code == "EXPORT_FAILED"
+        steps = [json.loads(row)["step"] for row in capfd.readouterr().err.splitlines()]
+        texts = [step["text"] for step in steps if step and step["name"] == "take"]
+        assert {"reading the project", "reading the project: 1 of 3 MiB (33%)", "reading the project: 3 of 3 MiB (100%)"} <= set(texts)
+    # A run that goes on tells it in the file too. An empty folder stays empty until the export begins.
+    seen, real = [], local_project.prepare
 
     def prepare(*a):
-        assert not left.exists()
-        return real(*a)
+        found = real(*a)
+        seen.append(beat(local.tmp / "export")["phase"])
+        return found
 
     monkeypatch.setattr(local_project, "prepare", prepare)
+    with pytest.raises(ve.ExportError):
+        ve.run(marked(local, resume=True))
+    assert seen == ["copy"]
+    monkeypatch.setattr(local_project, "prepare", real)
+    (local.tmp / "empty").mkdir()
     local.script.copy_outcome = "copied"
-    assert ve.run(marked(local, resume=True))["state"] == "complete"
+    assert ve.run(marked(local, "empty", resume=True))["state"] == "complete"
+
+
+def test_a_scratch_folder_that_ghidra_refuses_is_named_before_the_copy(local):
+    (local.tmp / ".cache").mkdir()
+    with pytest.raises(ve.ExportError) as exc:
+        ve.run(marked(local, scratch_dir=local.tmp / ".cache"))
+    assert exc.value.code == "INVALID_ARGUMENT" and "--scratch-dir" in exc.value.message
+    assert not (local.tmp / "export").exists() and not local.commands
 
 
 def test_the_gaps_of_a_local_project_are_filled_without_it(local):

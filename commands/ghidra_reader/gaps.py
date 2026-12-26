@@ -348,7 +348,6 @@ def _export(args, output: Path, place: Path, manifest: dict, data: dict, todo: l
     """Let the script write the records of the items into the folder of this run."""
     (output / "logs").mkdir(mode=0o700, exist_ok=True)
     with ve.scratch_folder(args, output, manifest["program"]["size"]) as root:
-        ve.remove_old_scratch(output, root)
         env = ve.prepare_launch(args, root)
         code, offset, state = ve.launch_export(
             args, root=root, env=env, output=output, watch=watch, records=place, only=todo, large=large,
