@@ -1305,10 +1305,10 @@ def _views_lines(listed: Path) -> list[str]:
         (item["engine_report"]["kind"], item["run_again"]) for item in json.loads(listed.read_text(encoding="utf-8"))["crashes"]
         if "engine_report" in item)
     texts = {
-        ("hang", "crash"): "{} of the crashes: AFL++ saved a hang in its build, but the target itself crashes",
-        ("crash", "ended"): "{} of the crashes: the target itself did not crash when SPT ran it again",
-        ("crash", "hang"): "{} of the crashes: the target itself did not end in time when SPT ran it again",
-        ("hang", "ended"): "{} of the hangs: the target itself ended in time when SPT ran it again",
+        ("hang", "crash"): "{} of the crashes: AFL++ saved a hang, because the input took longer than its time limit. The target itself crashes with it",
+        ("crash", "ended"): "{} of the crashes: did not happen again when SPT ran the input once more. Such a crash can depend on timing or on earlier inputs, so it still counts",
+        ("crash", "hang"): "{} of the crashes: not seen again. When SPT ran the input once more, the target had not ended when the time was over. It still counts",
+        ("hang", "ended"): "{} of the hangs: did not happen again. The input ended in time when SPT ran it once more, so it was probably slow only because the computer was busy",
     }
     return [f"- {text.format(counts[pair])}" for pair, text in texts.items() if counts[pair]]
 

@@ -590,7 +590,7 @@ def test_a_hang_that_crashes_the_target_itself_is_a_crash(campaign, tmp_path, mo
     places = [(item["place"], item["requested_bytes"], item["functions"], item["saved_as"]) for item in beats[-1]["huge_requests"]]
     assert running and places == [("a.c:5", 1600000000, ["read_size"], "hang"), ("a.c:9", 1700000000, ["read_more"], "hang")]
     summary = (out / "report/fuzz-summary.md").read_text()
-    assert "- 3 of the crashes: AFL++ saved a hang in its build, but the target itself crashes\n" in summary and "| Huge memory request, 1." in summary
+    assert "- 3 of the crashes: AFL++ saved a hang, because the input took longer than its time limit. The target itself crashes with it\n" in summary and "| Huge memory request, 1." in summary
     # The count was right while it ran, too.
     beats = [json.loads(line) for line in (out / "heartbeats.jsonl").read_text().splitlines()]
     assert {beat["hang_count"] for beat in beats if "hang_count" in beat} <= {0, 1}
@@ -604,7 +604,15 @@ def test_a_crash_that_the_target_does_not_repeat_stays_one_and_is_said(campaign)
     assert {text: (item["kind"], item["run_again"]) for text, item in listed.items()} == {
         "bug-core-02": ("crash", "ended"), "bug-default": ("crash", "crash"), "common": ("crash", "crash")}
     assert [item["message"].endswith("the target itself ended in time and did not crash.") for item in findings].count(True) == 1
-    assert "- 1 of the crashes: the target itself did not crash when SPT ran it again\n" in (out / "report/fuzz-summary.md").read_text()
+    assert "- 1 of the crashes: did not happen again when SPT ran the input once more. Such" in (out / "report/fuzz-summary.md").read_text()
+
+
+def test_the_summary_says_what_it_means_that_a_hang_did_not_come_back(tmp_path):
+    (tmp_path / "crashes.json").write_text(json.dumps({"crashes": [
+        {"engine_report": {"kind": kind}, "run_again": again} for kind, again in (("hang", "ended"), ("hang", "ended"), ("crash", "hang"), ("hang", "hang"))]}))
+    crash, hang = qa_tools._views_lines(tmp_path / "crashes.json")
+    assert crash.startswith("- 1 of the crashes: not seen again. When SPT ran the input once more,") and crash.endswith("It still counts")
+    assert hang.startswith("- 2 of the hangs: did not happen again.") and hang.endswith("probably slow only because the computer was busy")
 
 
 def test_a_hang_that_is_a_crash_ends_the_campaign_if_asked(campaign, tmp_path):
