@@ -41,7 +41,7 @@ class SourceError(ValueError):
 
 class Trouble(OSError):
     """The export cannot be read now: the disk, the memory, or somebody who uses the file. That says nothing about the file."""
-    locked = False      # Somebody uses the file, so that another try works as soon as that ends.
+    lacks_room = False      # Too little memory or temporary space, which can last. A smaller question can still work.
 
 
 class Stuck(Trouble):
@@ -63,7 +63,7 @@ def trouble(path, exc) -> Trouble:
                 return Stuck(f"{path.name} is in SQLite's WAL mode, which cannot be read in a folder that may not be written; as a user who may write "
                              "there, open the file and run PRAGMA journal_mode = DELETE")
     found = Trouble(f"{path.name} cannot be read now: {getattr(exc, 'strerror', None) or exc}")
-    found.locked = code is not None and code & 0xff in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)
+    found.lacks_room = code is not None and code & 0xff in (sqlite3.SQLITE_NOMEM, sqlite3.SQLITE_FULL)
     return found
 
 

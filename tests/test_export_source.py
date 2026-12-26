@@ -577,16 +577,15 @@ def test_notes_that_could_not_be_read_are_read_later(tmp_path, monkeypatch):
 def test_a_file_that_is_being_written_is_not_taken_for_a_copy(tmp_path):
     folder = only_file(tmp_path / "e")
     file = folder / "export.sqlite"
-    with open(file, "r+b") as stream:       # The header is written before the file grows.
-        stream.seek(28)
-        stream.write((1 << 20).to_bytes(4, "big"))
-    with contextlib.closing(sqlite3.connect(file, isolation_level=None)) as db:
-        db.execute("PRAGMA locking_mode = EXCLUSIVE")
-        with contextlib.suppress(sqlite3.DatabaseError):
-            db.execute("BEGIN EXCLUSIVE")
+    # The header is written before the file grows. Another process has to do it: closing a file ends all locks that a process has on it.
+    writer = ("import os, sqlite3, sys; db = sqlite3.connect(sys.argv[1], isolation_level=None); db.execute('BEGIN EXCLUSIVE'); "
+              "os.pwrite(os.open(sys.argv[1], os.O_RDWR), (1 << 20).to_bytes(4, 'big'), 28); print('ready', flush=True); sys.stdin.read()")
+    with subprocess.Popen([sys.executable, "-c", writer, file], stdin=subprocess.PIPE, stdout=subprocess.PIPE) as process:
+        assert process.stdout.readline() == b"ready\n"
         with pytest.raises(export_source.Trouble) as problem:
             export_source.find(folder)
-        assert problem.value.locked
+        assert type(problem.value) is export_source.Trouble
+        process.kill()
     with pytest.raises(export_source.Partial):
         export_source.find(folder)
 
