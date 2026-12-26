@@ -966,16 +966,25 @@ class Causes:
         """Do this while the campaign runs. kept says whether an input with this hash is kept, or None if that is not known
         yet. This has a thread of its own, so that a slow target holds up no comparison: that would make the counts wrong."""
         done: set[Path] = set()
+        ran: set[str] = set()  # one that took too long waits for the end, also if other processes saved the same bytes
 
         def look() -> None:
             while not self.stop.wait(2):
+                new = []
                 with contextlib.suppress(OSError, qa_tools.QAToolError):  # AFL++ can still be writing one
-                    new = [(item, kept(qa_tools.hash_regular_file(item))) for item, kind in found() if kind == "crash" and item not in done]
-                    for item, keep in sorted(((item, keep) for item, keep in new if keep is not None), key=lambda entry: not entry[1]):
-                        if self.stop.is_set():  # the kept ones go first, because they matter most if a stop comes
-                            break
-                        self.look_at(item, kept=keep)
-                        done.add(item)
+                    for item, kind in found():
+                        if kind == "crash" and item not in done:
+                            digest = qa_tools.hash_regular_file(item)
+                            if (keep := kept(digest)) is not None:
+                                new.append((not keep, digest, item))
+                for left_out, digest, item in sorted(new):  # the kept ones go first, because they matter most if a stop comes
+                    if self.stop.is_set():
+                        break
+                    if digest not in ran:
+                        with contextlib.suppress(OSError, qa_tools.QAToolError):
+                            self.look_at(item, kept=not left_out)
+                        ran.add(digest)
+                    done.add(item)
 
         self.thread = threading.Thread(target=look, daemon=True)
         self.thread.start()

@@ -601,7 +601,8 @@ def test_one_bug_saved_as_a_crash_and_as_a_hang_says_both(campaign, tmp_path):
 
 
 def test_causes_are_looked_for_while_the_campaign_runs(tmp_path):
-    (tmp_path / "quick").write_text("quick"), (tmp_path / "slow").write_text("slow"), (tmp_path / "later").write_text("later")
+    for name, text in (("quick", "quick"), ("same", "quick"), ("slow", "slow"), ("later", "later")):
+        (tmp_path / name).write_text(text)
     ran = []
 
     def run(item, digest, waiting):
@@ -612,10 +613,10 @@ def test_causes_are_looked_for_while_the_campaign_runs(tmp_path):
         return {"crash_key": {"value": item.name}}
 
     causes = fuzz_cores.Causes(run, lambda digest: None)
-    later = qa_tools.hash_regular_file(tmp_path / "later")
-    # An input that was not compared yet has to wait, and a hang is not looked at.
-    causes.watch(lambda: [(tmp_path / "later", "crash"), (tmp_path / "quick", "hang"), (tmp_path / "quick", "crash"), (tmp_path / "slow", "crash")],
-                 lambda digest: None if digest == later else True)
+    later, quick = (qa_tools.hash_regular_file(tmp_path / name) for name in ("later", "quick"))
+    # The kept one goes first. One that was not compared yet has to wait, and a hang is not looked at.
+    causes.watch(lambda: [(tmp_path / "later", "crash"), (tmp_path / "slow", "crash"), (tmp_path / "quick", "crash"), (tmp_path / "same", "crash"),
+                          (tmp_path / "slow", "hang")], lambda digest: None if digest == later else digest == quick)
     wait_until = time.monotonic() + 20
     while len(ran) < 2 and time.monotonic() < wait_until:
         time.sleep(0.05)
