@@ -989,6 +989,6 @@ def test_a_save_says_how_far_it_is():
 
 def test_a_full_disk_leaves_an_unusable_file_under_its_name(tmp_path):
     (tmp_path / "x.sqlite").symlink_to("elsewhere")
-    with open("/dev/full", "w") as full, pytest.raises(OSError):
+    with pytest.raises(OSError), open("/dev/full", "w") as full:
         ghidra_sqlite._save_beside(tmp_path / "x.sqlite", tmp_path, ghidra_sqlite.Progress(full, lines=True))
     assert [path.name for path in tmp_path.iterdir()] == ["x.sqlite"]
