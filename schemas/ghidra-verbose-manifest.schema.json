@@ -294,7 +294,7 @@
             "tries": {"description": "How often a run began this. After two that failed, the export goes on without it.", "type": "integer", "minimum": 1},
             "open_jumps": {"description": "Functions with a jump of which nobody knew where it goes.", "type": "integer", "minimum": 0},
             "repaired": {"description": "Of these, the ones that got the cases of a switch.", "type": "integer", "minimum": 0},
-            "not_looked_at": {"description": "Of these, the ones for which there was no answer in time.", "type": "integer", "minimum": 0},
+            "not_looked_at": {"description": "Of these, the ones for which there was no answer, or none in time.", "type": "integer", "minimum": 0},
             "changes": {"description": "Whether Ghidra analyzed what was added. cut: not to the end. failed: with an error. left_out: not at all, because the analysis before it had run out of memory.", "enum": ["analyzed", "cut", "failed", "left_out"]}
           }
         }

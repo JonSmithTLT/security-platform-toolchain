@@ -1239,8 +1239,9 @@ def findings(report: dict, absent: int) -> list[dict]:
     add("doubts", "changes_not_analyzed", int(repair.get("changes", "analyzed") != "analyzed"), "What was added after Ghidra's analysis was "
         "not analyzed to the end, so strings and calls can be missing there.")
     count = repair.get("not_looked_at", 0)
-    add("doubts", "switches_not_looked_at", count, f"Ghidra gave no answer in time for {many(count, 'function')} with a jump that it could not follow, "
-        "so they can end at a switch. Only a new export asks again, best with a longer --function-timeout.")
+    add("doubts", "switches_not_looked_at", count, f"{many(count, 'function')} with a jump that Ghidra could not follow got no answer, or none in time, "
+        "when the export asked where it goes. So code can be missing there. Only a new export asks again, best with more --function-timeout, "
+        "and more or no --analysis-timeout and --timeout.")
     add("gaps", "parts_failed", len(analysis["failed_parts"]), f"Not made, because of an error: {', '.join(analysis['failed_parts'])}.")
     return sorted(found, key=lambda item: LEVELS.index(item["level"]))
 

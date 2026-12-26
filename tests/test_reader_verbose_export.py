@@ -1278,7 +1278,7 @@ def test_what_the_analysis_left_out_is_added_once(env):
 
 @pytest.mark.parametrize("change, options, state, says", [
     ({"repair_fails": True}, {}, "failed", "that step failed"),
-    ({"switches": "5 2 3"}, {"analysis_seconds": 600}, "done", "no answer in time for 3 functions"),
+    ({"switches": "5 2 3"}, {"analysis_seconds": 600}, "done", "3 got no answer, or none in time"),
     ({"changes_cut": True}, {}, "done", "was not analyzed to the end"),
     ({"cut": "memory"}, {}, "done", "was not analyzed to the end"),
     # What Ghidra logs when the disk gets full while it saves. It still exits 0.

@@ -235,12 +235,12 @@ takes too long, the export goes on with the program as the analysis left it. As 
 as no record is written, `--resume` tries again after a failure, once, and always after a stop.
 `analysis.repair` in the manifest, the summary and `check-export` say so. With a
 limit in `--analysis-timeout` or `--timeout`, the repair and the analysis of what was
-added get half of the lower one each. Ghidra gets as long for one
-look at a function as `--function-timeout` says, and at least 2 minutes. A function
-without an answer stays as it was, and the summary and `check-export` say how many
-there are. `--fill-gaps` does not look at them again, only a new export does. A saved program of a Ghidra Server is not
-repaired. Neither is one with `--no-analysis`, or an export that an older reader
-began and that has records already.
+added get half of the lower one each. Ghidra gets as long for one look at a function
+as `--function-timeout` says, at least 2 minutes, and less only when that half ends.
+The summary and `check-export` say how many functions got no answer. `--fill-gaps`
+does not look at them again, only a new export does. A saved program of a Ghidra
+Server is not repaired. Neither is one with `--no-analysis`, or an export that an
+older reader began and that has records already.
 
 ## Functions without usable C
 

@@ -823,8 +823,8 @@ def repair_notes(manifest: dict) -> list[str]:
     if repair["state"] != "done" or repair.get("not_looked_at"):
         lines.append("Not every switch that the analysis did not follow was read, so functions can end at one: "
                      + {"failed": "that step failed", "timed_out": "that step ran out of time",
-                        "done": f"Ghidra gave no answer in time for {repair.get('not_looked_at', 0):,} functions. "
-                                "Only a new export asks again, best with a longer --function-timeout"}[repair["state"]] + ".")
+                        "done": f"{repair.get('not_looked_at', 0):,} got no answer, or none in time. Only a new export asks "
+                                "again, best with more --function-timeout, and more or no --analysis-timeout and --timeout"}[repair["state"]] + ".")
     if repair["state"] != "done" or repair.get("changes", "analyzed") != "analyzed":
         lines.append("What the export added after Ghidra's analysis was not analyzed to the end, so strings and calls can be "
                      "missing in the functions with the tags found-by-reader and switch-repaired.")

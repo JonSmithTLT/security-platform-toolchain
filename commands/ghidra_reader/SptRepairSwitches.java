@@ -193,6 +193,9 @@ public class SptRepairSwitches extends GhidraScript {
             answered = false;
         }
         if (results.getHighFunction() == null) {
+            if (answered) {
+                println("No answer about the switches of " + function.getEntryPoint() + ": " + results.getErrorMessage());
+            }
             answered = false;
             return false;
         }
