@@ -93,7 +93,8 @@ CREATE TABLE memory_use (id INTEGER PRIMARY KEY, function INTEGER NOT NULL REFER
 -- The variables that a use through a pointer touches (certain = 1) or can touch, as the export found by following the pointers.
 CREATE TABLE pointer_object (use INTEGER NOT NULL REFERENCES memory_use, object INTEGER NOT NULL REFERENCES object, how TEXT NOT NULL,
   certain INTEGER NOT NULL, PRIMARY KEY (use, object)) WITHOUT ROWID;
--- The variables that hold the pointer. The use touches what `path` in the variable points to, not the variable.
+-- The variables that hold the pointer. The use touches what `path` in the variable points to, not the variable. `next->+0x8`: the
+-- pointer that is 8 bytes after where `next` points.
 CREATE TABLE behind_object (use INTEGER NOT NULL REFERENCES memory_use, object INTEGER NOT NULL REFERENCES object, path TEXT NOT NULL,
   certain INTEGER NOT NULL, PRIMARY KEY (use, object, path)) WITHOUT ROWID;
 CREATE TABLE instruction_text (id INTEGER PRIMARY KEY, mnemonic TEXT NOT NULL, text TEXT NOT NULL UNIQUE);
@@ -141,9 +142,10 @@ CREATE VIEW pointer_uses AS SELECT o.name AS object, p.use, p.how, p.certain, f.
 CREATE VIEW behind_uses AS SELECT o.name AS object, p.path, p.use, p.certain, f.name AS function, printf('%08x', u.site) AS site, u.offset, u.reads, u.writes,
   u.operation FROM behind_object p JOIN object o ON o.id = p.object JOIN memory_use u ON u.id = p.use JOIN function f ON f.id = u.function;
 -- Where a text is used, and what it is handed to. A text can start inside another one that ends the same.
--- The offset counts bytes, also where a letter takes several.
+-- The offset counts bytes. Ghidra reads each byte of a plain string as one letter. NULL: the pointer is inside a letter.
 CREATE VIEW messages AS SELECT CASE WHEN t.name LIKE '%unicode32%' THEN substr(s.value, u.offset / 4 + 1) WHEN t.name LIKE '%unicode%'
-  THEN substr(s.value, u.offset / 2 + 1) ELSE CAST(substr(CAST(s.value AS BLOB), u.offset + 1) AS TEXT) END AS message, f.name AS function, g.name AS handed_to, u.argument, printf('%08x', u.site) AS site
+  THEN substr(s.value, u.offset / 2 + 1) WHEN t.name NOT LIKE '%utf8%' THEN substr(s.value, u.offset + 1)
+  WHEN hex(substr(CAST(s.value AS BLOB), u.offset + 1, 1)) NOT BETWEEN '80' AND 'BF' THEN CAST(substr(CAST(s.value AS BLOB), u.offset + 1) AS TEXT) END AS message, f.name AS function, g.name AS handed_to, u.argument, printf('%08x', u.site) AS site
   FROM memory_use u JOIN object s ON s.id = u.object AND s.kind = 'string' JOIN function f ON f.id = u.function LEFT JOIN function g ON g.id = u.callee
   LEFT JOIN type t ON t.id = s.type WHERE u.given = 'passed';
 -- The same through helper functions, up to 4 calls deep: who hands the struct, or a part of it, to a function that then uses the member.

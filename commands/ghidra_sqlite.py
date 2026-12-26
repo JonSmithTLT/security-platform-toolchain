@@ -45,7 +45,7 @@ MARKUP = {
     "string": ("name", "namespace", "symbol_source", "data_type", "comments"),
 }
 # Names that Ghidra gives by itself.
-UNNAMED = re.compile(r"(thunk_)?(FUN|SUB)_[0-9a-f]+")
+UNNAMED = re.compile(r"(thunk_)*(EXT_)?(FUN|SUB)_(\w*_)?[0-9a-f]{4,}")
 COUNTS = ("added", "updated", "kept", "removed", "markup", "replaced", "renamed", "failed", "lost")
 
 
@@ -180,6 +180,24 @@ def _registers(text):
     return {_register(name) for name in _NAME.findall(text)}
 
 
+def _written(text):
+    """The registers that an instruction changes, also those that its text does not name."""
+    name, _, operands = text.partition(" ")
+    name, first = name.partition(".")[0], operands.partition(",")[0]
+    found = set(_HIDDEN.get(name, "").split())
+    if name == "IMUL" and "," not in operands:
+        found |= {"AX", "DX"}
+    elif name in ("CDQE", "CWDE", "CBW"):
+        found.add("AX")
+    elif re.fullmatch(r"(LODS|STOS|MOVS|CMPS|SCAS)[BWDQ]?", name) and "XMM" not in operands:
+        found |= {"AX", "CX", "SI", "DI"}
+    elif name in ("XCHG", "XADD"):
+        found |= _registers(operands)
+    if name not in ("CMP", "TEST", "PUSH") and _NAME.fullmatch(first):
+        found.add(_register(first))
+    return found
+
+
 def _addition(code, at, width=None):
     """If the instruction writes an old value plus or minus something: where the old value was read, and the number, or None for one
     that is not known. `code` is a list of (address, text)."""
@@ -191,22 +209,22 @@ def _addition(code, at, width=None):
         return None
     register, total, changed = _register(found[1]), 0, False
     for site, text in reversed(code[max(0, at - 8):at]):
-        name, _, operands = text.partition(" ")
-        name = name.partition(".")[0]
-        if name.startswith(("J", "CALL", "RET", "LODS")) or register in _HIDDEN.get(name, "").split() or (
-                name in ("XCHG", "XADD") and register in _registers(operands)):
+        name = text.partition(" ")[0].partition(".")[0]
+        if name.startswith(("J", "CALL", "RET")):
             return None
-        if name == "IMUL" and "," not in operands and register in ("AX", "DX"):
-            return None
-        found = _TO_REGISTER.fullmatch(text)
-        if not found or _register(found[2]) != register or name in ("CMP", "TEST", "PUSH", *_HIDDEN):
+        if register not in _written(text) or name in ("CDQE", "CWDE"):      # These two only make the same number wider.
             continue
+        found = _TO_REGISTER.fullmatch(text)
+        if not found or _register(found[2]) != register or name in _HIDDEN:
+            return None
         source = found[3] or ""
         if name in ("ADD", "SUB", "INC", "DEC"):
             if "[" in source:
                 return (site, None) if name == "ADD" else None
             number, changed = 1 if name in ("INC", "DEC") else _constant(source), True
             total = None if number is None or total is None else total + (-number if name in ("SUB", "DEC") else number)
+        elif name in ("XCHG", "XADD"):
+            return None
         elif name == "LEA":
             moved = re.fullmatch(r"\[(\w+) ([+-]) (-?0x[0-9a-f]+)\]", source)
             if not moved:
@@ -228,12 +246,7 @@ def _same_text(code, first, last):
     if not all(places) or places[0][0] != places[1][0]:
         return False
     used = _registers(places[0][0])
-    for _, text in code[first:last]:
-        name, _, operands = text.partition(" ")
-        written = _registers(operands) if name.startswith(("XCHG", "XADD")) else {_register(operands.partition(",")[0])}
-        if name not in ("CMP", "TEST", "PUSH") and written & used or used & set(_HIDDEN.get(name, "").split()):
-            return False
-    return True
+    return not any(_written(text) & used for _, text in code[first:last])
 
 
 # --- From JSON to tables ---
@@ -342,17 +355,17 @@ class _Builder:
         old = search_index.load(line) if line else {}
         new, kind, before = value or {}, (value or old)["kind"], old
         what = "added" if not old else "changed" if new else "removed"
-        if what == "changed" and old["status"] != "complete":
+        if old and old["status"] != "complete":
             # It failed in between. The last whole one says what somebody had set.
             for text, in self.db.execute("SELECT old FROM change WHERE key = ? AND old IS NOT NULL ORDER BY run DESC", (key,)):
                 if (last := search_index.load(zlib.decompress(text)))["status"] == "complete":
                     before = last
                     break
         whole = all(item.get("status") == "complete" for item in (before, new) if item)
-        markup = whole and (kind in ("function", "data_type") if what != "changed" else kind == "data_type"
-                            or any(before.get(name) != new.get(name) for name in MARKUP.get(kind, ())) or _variables(before) != _variables(new))
         # What a person had set is now set by something else, or gone.
-        replaced = markup and bool(_person(before) - _person(new))
+        replaced = whole and bool(_person(before) - _person(new))
+        markup = whole and (replaced or (kind in ("function", "data_type") if what != "changed" else kind == "data_type"
+                            or any(before.get(name) != new.get(name) for name in MARKUP.get(kind, ())) or _variables(before) != _variables(new)))
         sources = [item.get("signature_source", item.get("symbol_source")) for item in (before, new)]
         self.db.execute("INSERT INTO change VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", (
             run, kind, key, what, markup, replaced, before.get("name"), new.get("name"), *sources, zlib.compress(line) if line else None))
@@ -438,7 +451,9 @@ class _Builder:
     def inside(self, struct, offset, steps, stride=None):
         """The offset in a struct, with every place in an array of structs moved into its first element, whose members `layout` has."""
         size = self.sizes.get(struct)
-        if size and (stride or any(step and step % size == 0 for step in steps)):
+        # What comes after a struct with an array of no fixed length is that array, not the next struct.
+        open_end = any(at is None or not length for at, length, _, _ in self.structs.get(struct, ()))
+        if size and (stride or not open_end and any(step and step % size == 0 for step in steps)):
             offset %= size
         start, seen = 0, 0
         while struct and seen < DEPTH:
@@ -647,7 +662,7 @@ class _Builder:
     def derived(self):
         """Keep the rows on the use of globals, and link each use through a pointer with the globals it can touch."""
         counts, waiting = dict.fromkeys(DERIVED, 0), {kind: [] for kind in DERIVED}
-        self.db.execute("CREATE TEMP TABLE possible (function INTEGER, site INTEGER, object INTEGER, how TEXT, certain INTEGER, path TEXT)")
+        self.db.execute("CREATE TEMP TABLE possible (function INTEGER, site INTEGER, object INTEGER, how TEXT, certain INTEGER, path TEXT, writes INTEGER)")
 
         def flush(kind):
             if waiting[kind]:
@@ -665,28 +680,37 @@ class _Builder:
                 value = json.loads(line)
                 pointer = value.get("pointer")
                 number = self.keys.get(_get(value, "pointer", "global") if pointer else value.get("global"))
-                if number and value["function"]:
-                    rows += ((self.keys.get(value["function"]), _at(site), number, value.get("method"), not value["possible"],
-                              (pointer.get("path") or "") if pointer else None) for site in value["instructions"])
+                # Code that only takes the address of a variable does not touch it.
+                if number and value["function"] and value["access_kind"] != "addr":
+                    path = pointer and (pointer.get("path") or "") + "".join(f"->{hop['offset']:+#x}" for hop in value.get("way") or ())
+                    rows += ((self.keys.get(value["function"]), _at(site), number, value.get("method"), not value["possible"], path, kind)
+                             for site in value["instructions"] for kind in {"read": (0,), "write": (1,)}.get(value["access_kind"], (0, 1)))
             _insert(self.db, "possible", rows)
         for kind in DERIVED:
             flush(kind)
         self.db.execute("CREATE INDEX temp.possible_site ON possible (function, site)")
-        same = "possible p JOIN memory_use u ON u.function = p.function AND u.site = p.site AND u.given IS NULL AND u.base <> 'global'"
+        same = ("possible p JOIN memory_use u ON u.function = p.function AND u.site = p.site AND u.given IS NULL AND u.base <> 'global' "
+                "AND CASE p.writes WHEN 1 THEN u.writes ELSE u.reads END")
         self.db.execute(f"INSERT INTO pointer_object SELECT u.id, p.object, min(p.how), max(p.certain) FROM {same} WHERE p.path IS NULL GROUP BY 1, 2")
         self.db.execute(f"INSERT INTO behind_object SELECT u.id, p.object, p.path, max(p.certain) FROM {same} WHERE p.path IS NOT NULL GROUP BY 1, 2, 3")
         self.db.execute("DROP TABLE possible")
 
 
+def _where(row):
+    """Where a local variable is, whatever its size: one register can hold several, one after another."""
+    return _register((row.get("storage") or "").partition(":")[0]), row.get("first_use_offset")
+
+
 def _variables(value):
-    """The local variables that somebody set, by where they are. The analysis finds and loses the others by itself."""
-    return {row.get("storage"): (row["name"], _get(row, "type", "path"), row.get("comment"), row.get("source"))
+    """The local variables that somebody set. The analysis finds and loses the others by itself."""
+    return {(_where(row), row["name"], _get(row, "type", "path"), row.get("comment"), row["source"])
             for row in value.get("locals") or () if row.get("source") not in (None, "DEFAULT", "ANALYSIS")}
 
 
 def _person(value):
     """What the export says that a person set: the signature or the symbol, and each variable. It does not say who named a function."""
-    found = {(role, row.get("storage")) for role in ("parameters", "locals") for row in value.get(role) or () if row.get("source") == "USER_DEFINED"}
+    found = {n for n, row in enumerate(value.get("parameters") or ()) if row.get("source") == "USER_DEFINED"}
+    found |= {_where(row) for row in value.get("locals") or () if row.get("source") == "USER_DEFINED"}
     return found | {name for name in ("signature_source", "symbol_source") if value.get(name) == "USER_DEFINED"}
 
 

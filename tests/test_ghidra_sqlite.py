@@ -503,10 +503,17 @@ HARD = [
 def hard(tmp_path_factory):
     folder = tmp_path_factory.mktemp("hard")
     ghidra_sqlite.save(folder / "hard.sqlite", export(folder / "export", HARD, [
-        {"kind": "global_access", "function": "function:00002900", "global": ALIAS["id"], "instructions": ["00002900"], "method": "alias", "possible": False},
-        {"kind": "global_access", "function": "function:00002a00", "global": ALIAS["id"], "instructions": ["00002a00"], "method": "alias", "possible": True},
-        {"kind": "pointer_access", "function": "function:00002b00", "instructions": ["00002b00"], "possible": True,
-         "pointer": {"global": ALIAS["id"], "path": "next"}}]))
+        {"kind": "global_access", "function": "function:00002900", "global": ALIAS["id"], "instructions": ["00002900"], "method": "alias", "possible": False, "access_kind": "write"},
+        # It stores the address of `alias` at that place.
+        {"kind": "global_access", "function": "function:00002800", "global": ALIAS["id"], "instructions": ["00002800"], "method": "direct", "possible": False,
+         "access_kind": "addr"},
+        {"kind": "global_access", "function": "function:00002100", "global": ALIAS["id"], "instructions": ["00002100"], "method": "direct", "possible": False,
+         "access_kind": "read"},
+        {"kind": "global_access", "function": "function:00002a00", "global": ALIAS["id"], "instructions": ["00002a00"], "method": "alias", "possible": True, "access_kind": "write"},
+        {"kind": "pointer_access", "function": "function:00002b00", "instructions": ["00002b00"], "possible": True, "access_kind": "write", "way": [],
+         "pointer": {"global": ALIAS["id"], "path": "next"}},
+        {"kind": "pointer_access", "function": "function:00002b00", "instructions": ["00002b00"], "possible": True, "access_kind": "rmw",
+         "way": [{"offset": 8, "steps": []}], "pointer": {"global": ALIAS["id"], "path": "next"}}]))
     with ghidra_sqlite.opened(folder / "hard.sqlite") as db:
         yield db
 
@@ -519,7 +526,8 @@ def hard(tmp_path_factory):
     # The caller hands on the start of its struct, and the helper writes 12 bytes after that.
     ("SELECT function, member, used_in FROM member_uses_through", [("to_middle", "left", "middle"), ("by_thunk", "left", "middle")]),
     ("SELECT object, function, writes, certain FROM pointer_uses ORDER BY function", [("alias", "maybe", 1, 0), ("alias", "sure", 1, 1)]),
-    ("SELECT object, path, function, writes FROM behind_uses", [("alias", "next", "behind", 1)]),
+    ("SELECT object, path, function, writes FROM behind_uses", [
+        ("alias", "next", "behind", 1), ("alias", "next->+0x8", "behind", 1)]),
     ("SELECT * FROM unplaced_uses", []),
     ("SELECT DISTINCT path FROM member_uses WHERE function = 'third' AND struct = 'node'", [("nodes[].n",)]),
     ("SELECT sure, places FROM member_answers WHERE function = 'unknown_loads' AND member = 'n' AND struct = 'node'", [("offset", 1)]),
@@ -662,6 +670,42 @@ def test_what_a_person_set_in_a_variable_or_a_record_that_is_gone_counts(tmp_pat
             (2, "changed", 1), (4, "changed", 0), (5, "removed", 1)]
 
 
+def test_variables_of_one_register_and_new_sizes_are_told_apart(tmp_path, capsys):
+    def one(name, source, first, storage="EAX:4", kind="int"):
+        return {"name": name, "type": {"name": kind, "path": f"/{kind}", "size": 4}, "storage": storage, "comment": None, "source": source, "first_use_offset": first}
+
+    def step(n, *records):
+        assert ghidra_sqlite.main(["save", str(export(tmp_path / str(n), [*records, STATION[1]], ())), str(tmp_path / "file")]) == 0
+        return capsys.readouterr().out
+
+    person = {**STATION[0], "name": "FUN_ov1__00101000", "signature_source": "USER_DEFINED", "parameters": [one("a", "USER_DEFINED", 0, "EDI:4")]}
+    data = {**text("x", "00104000"), "kind": "global", "id": "global:00104000", "name": "g_mode", "symbol_source": "USER_DEFINED"}
+    step(1, person, data)
+    # A person gives their own parameter another type.
+    said = step(2, {**person, "parameters": [one("a", "USER_DEFINED", 0, "RDI:8", "long")]}, data)
+    assert "1 of these have a new name" in said and "replace or drop" not in said
+    step(3, {**person, "locals": [one("i", "USER_DEFINED", 0), one("j", "USER_DEFINED", 9)]}, data)
+    said = step(4, {**person, "name": "read_probe", "locals": [one("bad", "AI", 0), one("j", "USER_DEFINED", 9)]}, data)
+    assert "1 replace or drop" in said and "real name" not in said            # It had only the name that Ghidra gives.
+    step(5, {key: person[key] for key in ("format", "kind", "id", "name", "address", "entry")} | {"status": "timed_out"}, data)
+    assert "2 replace or drop" in step(6, variable("other", "00105000", None, 4))                                     # The function had failed before it went, and the global went too.
+
+
+def test_an_array_without_a_length_is_not_the_next_struct(tmp_path):
+    for n, size in enumerate((0, 4)):           # Only without such an array, 16 bytes further is the next struct.
+        node = {**NODE, "members": [*NODE["members"][:3], {**NODE["members"][3], "size": size}]}
+        ghidra_sqlite.save(tmp_path / str(n), export(tmp_path / f"x{n}", [node, coded("fill", 0x1000, ["NOP"], [use("00001000", "write", 20, steps=[16])])], ()))
+        with ghidra_sqlite.opened(tmp_path / str(n)) as db:
+            assert [row[0] for row in db.execute("SELECT member FROM member_uses")] == ["n"] * n
+
+
+@pytest.mark.parametrize("between, same", [("NOP", True), ("CDQE", False), ("IMUL ECX", False), ("CMPXCHG.LOCK dword ptr [RCX],EDX", False),
+                                           ("ADD EAX,0x4", False), ("CMP EAX,0x4", True), ("MOV dword ptr [RAX],ECX", True), ("LODSD ESI", False)])
+def test_the_same_text_is_the_same_place_only_with_the_same_registers(between, same):
+    code = ["MOV ESI,dword ptr [RDI + RAX*0x4]", between, "MOV dword ptr [RDI + RAX*0x4],ESI"]
+    assert ghidra_sqlite._same_text(list(enumerate(code)), 0, 2) is same
+
+
 def test_unnamed_members_of_a_union_stay_apart(tmp_path):
     union = {**NODE, "class": "union", "size": 8, "members": [{**NODE["members"][0], "ordinal": n, "name": None, "offset": 0, "size": size}
                                                               for n, size in enumerate((4, 8))]}
@@ -670,13 +714,22 @@ def test_unnamed_members_of_a_union_stay_apart(tmp_path):
         assert db.execute("SELECT size FROM layout ORDER BY 1").fetchall() == [(4,), (8,)]
 
 
-@pytest.mark.parametrize("kind, value, offset", [("string", "é is broken", 6), ("unicode", "it is broken", 12), ("unicode32", "it is broken", 24)])
+@pytest.mark.parametrize("kind, value, offset", [
+    ("string-utf8", "é is broken", 6), ("string", "\ufffd is broken", 5), ("unicode", "it is broken", 12), ("unicode32", "it is broken", 24)])
 def test_a_text_is_cut_by_its_bytes(tmp_path, kind, value, offset):
     wide = {**text(value, "00103000"), "data_type": {"name": kind, "path": f"/{kind}", "size": -1}, "length": 60}
     ghidra_sqlite.save(tmp_path / "file", export(tmp_path / "export", [wide, coded("says", 0x1000, ["NOP"], (), [
         hand("00001000", 1, None, 0x103000 + offset, {"kind": "global"})])], ()))
     with ghidra_sqlite.opened(tmp_path / "file") as db:
         assert db.execute("SELECT message FROM messages").fetchall() == [("broken",)]
+
+
+def test_a_pointer_into_a_letter_spoils_no_other_answer(tmp_path):
+    ghidra_sqlite.save(tmp_path / "file", export(tmp_path / "export", [
+        {**text("é", "00103000"), "length": 3, "data_type": {"name": "string-utf8", "path": "/string-utf8", "size": -1}},
+        coded("says", 0x1000, ["NOP"], (), [hand("00001000", 1, None, at, {"kind": "global"}) for at in (0x103000, 0x103001)])], ()))
+    with ghidra_sqlite.opened(tmp_path / "file") as db:
+        assert db.execute("SELECT message FROM messages ORDER BY 1").fetchall() == [(None,), ("é",)]
 
 
 def test_a_link_to_the_file_stays_a_link(tmp_path):
