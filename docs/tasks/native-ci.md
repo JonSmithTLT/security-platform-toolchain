@@ -43,7 +43,7 @@ python3.11 tests/containers/qualify_native_build.py --engine "$engine" --skip-pr
 ```
 
 The last command checks [build mode](native-build.md). From `qualify_native.py`,
-expect forty-six cases to pass with a read-only source directory (mode 0555).
+expect forty-seven cases to pass with a read-only source directory (mode 0555).
 The first two cases compile both C and C++ and execute
 the arithmetic and instrumentation checks. The second case also checks
 that both GCC sanitizer libraries are loaded into the running program.
@@ -391,10 +391,17 @@ presets, run [its checks](#check-the-image).
   find: add the file to the build, or to `compile_commands.json`.
 - `clang-tidy` runs once for each file. A problem in a header that several files
   include is reported once.
+- A file that Clang cannot read fails the job if `compile_commands.json` names
+  it. The message has the first files, and `clang_tidy_failed` has all of them
+  with the reason. Other files can be code for another system, or parts of another
+  file. The message counts those that Clang cannot read, `clang_tidy_not_in_full`
+  lists each with the reason, and `completeness` is `partial`. They do not make
+  the job fail. A crash of `clang-tidy`, or a warning that your `.clang-tidy`
+  makes an error, does so in any file.
 - `analyze-source` reads the project in place, so that each file gets its own
   flags from `compile_commands.json`. It exits 1 when cppcheck or clang-tidy
-  fails, for example on a file that Clang cannot parse, or when it may not read
-  a folder. A `compile_commands.json` that is empty, or that names no file in
+  fails, for example on a file of the build that Clang cannot parse, or when it
+  may not read a folder. A `compile_commands.json` that is empty, or that names no file in
   the project because it was made at another path, does not count.
   `compile_commands` in the report then says `empty` or `other_paths`.
 - Standalone `analyze-source` treats a missing `compile_commands.json` as

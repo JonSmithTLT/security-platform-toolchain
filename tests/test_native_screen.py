@@ -166,6 +166,13 @@ def test_files_that_cppcheck_knows_less_about(show):
     assert "without compile flags" not in shown  # They may never have been read.
 
 
+def test_a_file_that_clang_tidy_failed_in_is_there_once(show):
+    failed = ANALYSIS | {"clang_tidy": "timeout", "clang_tidy_failed": [{"file": "a.c", "reason": "'x.h' file not found"}]}
+    assert "clang-tidy failed in 1 file: a.c." in show("error", "analysis", "the time limit of 3 s stopped it", mode="analyze-source", analysis=failed)
+    shown = show("error", "analysis", "clang-tidy failed with exit code 1 in 1 file: a.c", mode="analyze-source", analysis=failed)
+    assert shown.count("1 file: a.c") == 1
+
+
 def test_percent_never_rounds_up():
     assert [native_screen.percent(*of) for of in ((57, 100), (999, 1000), (9999, 10000), (3, 3), (0, 7))] == ["57.0", "99.9", "99.9", "100.0", "0.0"]
 
@@ -208,15 +215,14 @@ FINDINGS = [{"severity": "low", "message": "Slow", "location": {"file": "a.c", "
 
 
 def test_findings_of_the_analysis(show):
-    tidy = (f"{COPY}a.c:1:2: warning: one [cert-err33-c]\n{COPY}a.c:2:2: warning: two [cert-err33-c,x-y]\n"
-            f"Error while processing {COPY}bad.c.\n")
+    tidy = f"{COPY}a.c:1:2: warning: one [cert-err33-c]\n{COPY}a.c:2:2: warning: two [cert-err33-c,x-y]\n"
     shown = show("success", "analysis", mode="analyze-source", files={"clang-tidy.txt": tidy}, details={"findings": FINDINGS},
-                 analysis=ANALYSIS | {"clang_tidy_diagnostics": 2})
+                 analysis=ANALYSIS | {"clang_tidy_diagnostics": 2, "clang_tidy_not_in_full": [{"file": "bad.c", "reason": "no"}]})
     assert "5 FINDINGS 13 files checked" in shown
     assert re.search(r"High 1 █+\n +Low 1 █+\n +Info 1 █+\n", shown)
     assert shown.index("src/session.c:5 Memory leak: n") < shown.index("a.c:1 Slow") < shown.index("No place")
     assert "Also 2 warnings of clang-tidy, all of them cert-err33-c (2)." in shown
-    assert "clang-tidy could not read 1 file as the compiler does: bad.c." in shown
+    assert "clang-tidy could not read 1 file outside compile_commands.json: bad.c." in shown
     shown = show("success", "analysis", mode="analyze-source", analysis=ANALYSIS | {"clang_tidy": "skipped_missing_compile_commands"})
     assert "NO FINDINGS 13 files checked by cppcheck only" in shown and "clang-tidy did not run" in shown
 
