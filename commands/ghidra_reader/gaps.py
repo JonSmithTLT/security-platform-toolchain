@@ -196,7 +196,7 @@ def retry(args, result: dict, watch) -> dict:
         # --timeout is for all of the run.
         again.total_seconds = max(0, args.total_seconds - math.ceil(watch.exported))
         over = f"--timeout ({ve.span(args.total_seconds)}) was over" if args.total_seconds else ""
-        if over and not again.total_seconds:
+        if over and not again.total_seconds and not watch.stopped:
             failed = ve.ExportError("TIME_LIMIT", f"{over} before it began")
         else:
             failed = None
@@ -554,10 +554,11 @@ def _put_in_place(args, output: Path, watch) -> dict:
     """Every step of this can come a second time, because a run can be stopped at any of them."""
     folder = output / FOLDER
     ready = _ready(folder)
-    (output / ve.REPORT).unlink(missing_ok=True)
     if not (folder / "manifest.json").exists():
         # Without its manifest nobody takes the export for a finished one while its parts change.
         os.replace(output / "manifest.json", folder / "manifest.json")
+    # Not before that: until then the last check is still right.
+    (output / ve.REPORT).unlink(missing_ok=True)
     old = _read(folder / "manifest.json")
     for part in ready["parts"]:
         if (folder / "new" / part["path"]).is_file():

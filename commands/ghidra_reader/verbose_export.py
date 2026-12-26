@@ -2018,6 +2018,8 @@ def _finish(output: Path, args, *, expected: dict, options: dict, program: dict,
         from . import gaps  # It uses this module.
 
         watch.pending = args.retry_slow and bool(gaps.slow(json.loads((output / "manifest.json").read_bytes()))[0])
+        if SCREEN is not None:
+            SCREEN.pending = watch.pending
         return result
     except _Stop:
         raise ExportError("STOPPED", "stopped by a signal; rerun with --resume to continue") from None
@@ -2039,7 +2041,7 @@ def conclude(output: Path, args, result: dict, watch: Watch) -> dict:
     # Only the check itself can be long, and it ends at a stop. A stop must not cost the result of a complete export.
     previous = signal.getsignal(signal.SIGTERM), signal.getsignal(signal.SIGINT)
     if watch.pending:
-        watch.hold(previous)  # The other try ends at once then.
+        watch.hold(previous)  # The other try looks at it before it begins.
     else:
         signal.signal(signal.SIGTERM, signal.SIG_IGN)
         signal.signal(signal.SIGINT, signal.SIG_IGN)
@@ -2072,7 +2074,8 @@ def _page(report: dict) -> bytes:
 def _verdict(output: Path, args, watch: Watch, records: int) -> dict:
     # A process of its own: if it needs more memory than there is, only that one ends.
     command = [sys.executable, "-m", "commands.ghidra_reader.check_page", str(output.resolve())]
-    stopped, told, child = False, None, None
+    # A stop that came since the export was complete ends the run before the other try, so it skips this check too.
+    stopped, told, child = watch.pending and watch.stopped, None, None
     beat = partial(watch.beat, "checking", progress={"checked": records, "records": records}, step={"step": "verdict"})
 
     def stop(_signum, _frame):

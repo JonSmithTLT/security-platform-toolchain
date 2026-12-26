@@ -88,6 +88,7 @@ class GhidraScreen(Live):
         if not self.analyzed:
             self.names["open"] = "Open the program"
         self.step, self.functions, self.whole, self.adds = "", None, "", False
+        self.pending = False  # whether --retry-slow follows
         self.retries, self.each = 0, ""  # how many items --retry-slow tries, and for how long
         self.progress.plan = list(dict.fromkeys(self.names[step] for step in steps))
         self.had = set(self.progress.plan)
@@ -190,7 +191,7 @@ class GhidraScreen(Live):
         args, export = self.args, self.task == "export-verbose"
         if step == "verdict":
             return ["The export is complete. Ctrl+C skips this check"
-                    + (" and --retry-slow" if args.retry_slow and not self.retries else "")]
+                    + (" and --retry-slow" if self.pending else "")]
         if phase in ("export", "checking"):
             limit = args.total_seconds if phase == "export" else 0
             if self.retries:

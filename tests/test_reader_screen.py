@@ -300,11 +300,13 @@ def test_retry_slow_has_steps_and_a_line_of_its_own(made, tmp_path):
                 "untrusted_c": [], "runs": [{}, {"gaps": {"items": 3, "filled": 2, "timed_out": 1, "out_of_memory": 0, "limit_seconds": 600.0}}]}
     (tmp_path / "manifest.json").write_text(json.dumps(manifest))
     totals = {"totals": {"function": 9}}
-    shown = made("export-verbose", retry_slow=True)
+    shown = made("export-verbose")
     shown.show(beat("export", "records", totals, detail="function", done=9, total=9))
     shown.show(beat("checking", "pointer_access"))
+    shown.pending = True
     shown.show(beat("checking", "verdict"))
     assert shown.progress.below == ["The export is complete. Ctrl+C skips this check and --retry-slow"]
+    shown.pending = False
     shown.retry(3, 600.0)
     assert shown.progress.plan == ["Open the saved analysis", "Try 3 slow items again", "Check the records again",
                                    "Find the uses of globals again", "Find the uses behind pointers again",

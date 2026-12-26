@@ -2318,6 +2318,52 @@ def test_a_stop_during_the_check_ends_the_run_before_the_retry(env, fills):
     assert result["timeouts"] == 0 and result["check"]["state"] == "done"
 
 
+def test_a_stop_just_before_the_check_skips_it_and_one_when_the_time_is_over_is_not_lost(env, monkeypatch):
+    env.script.needs, real = {1: 600}, ve.finalize
+
+    def finalize(*place, **options):
+        result = real(*place, **options)
+        signal.raise_signal(signal.SIGTERM)
+        return result
+
+    monkeypatch.setattr(ve, "finalize", finalize)
+    with pytest.raises(ve.ExportError, match=gaps.WHOLE_EXPORT) as exc:
+        ve.run(args(env, retry_slow=True))
+    assert exc.value.code == "STOPPED" and env.script.killed == 1 and not (env.tmp / "export/check.json").exists()
+    monkeypatch.setattr(ve, "finalize", real)
+    launch = ve.launch_export
+
+    def late(*place, watch, **options):
+        ended = launch(*place, watch=watch, **options)
+        watch.exported = 3600.5
+        return ended
+
+    def stopped(_):
+        signal.raise_signal(signal.SIGINT)
+        return -9
+
+    monkeypatch.setattr(ve, "launch_export", late)
+    env.script.check = stopped
+    with pytest.raises(ve.ExportError, match=gaps.WHOLE_EXPORT) as exc:
+        ve.run(args(env, "late", retry_slow=True, total_seconds=3600))
+    assert exc.value.code == "STOPPED" and beat(env.tmp / "late")["phase"] == "stopped"
+
+
+def test_the_check_stays_when_the_retry_can_not_begin_to_change_the_export(env, monkeypatch):
+    env.script.needs, real = {1: 600}, os.replace
+
+    def full(old, new):
+        if Path(new) == env.tmp / "export/gaps/manifest.json":
+            raise OSError(5, "disk")
+        real(old, new)
+
+    monkeypatch.setattr(gaps.os, "replace", full)
+    result = ve.run(args(env, retry_slow=True))
+    root = env.tmp / "export"
+    assert result["retry_error"]["code"] == "EXPORT_FAILED" and result["check"]["report"] == "check.json"
+    assert json.loads((root / "check.json").read_bytes()) == export_check.check(root)
+
+
 def test_a_stop_during_the_check_after_the_retry_only_skips_that_check(env):
     env.script.needs = {1: 600}
 
