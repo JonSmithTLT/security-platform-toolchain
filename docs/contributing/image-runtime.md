@@ -32,8 +32,8 @@ different success conditions. State which one the image provides.
 | Persistent state | Declare a dedicated writable mount, its owner, format version, recovery procedure and upgrade path. Keep a working copy until its replacement has been verified. |
 | Logs | Send diagnostics to stderr via [the log helpers](../../common/logging.sh). Choose `LOG_LEVEL` from `debug`, `info`, `warn` and `error`. Keep protocol stdout free of banners and progress. |
 
-For batch work, document the exit code, [job report](../../schemas/job-report.schema.json)
-and task-specific evidence the caller needs. Distinguish a failed check from
+For batch work, document the exit code, the job report in the
+[form of every SPT answer](../tasks/answers.md) and task-specific evidence the caller needs. Distinguish a failed check from
 an incomplete run. A successful process with no eligible input may have
 checked nothing. For services, document readiness, a useful request and
 response, and how to recover from a disconnect. A listening port alone
@@ -51,7 +51,7 @@ command of every image that can take longer than about ten seconds:
   the files are.
 - All of this goes to stderr. A program that reads stdout gets the same as before.
 - A job that can take hours also keeps its last state in `heartbeat.json` in the
-  output folder, with `state`, `finished` and a `timestamp`. See
+  output folder, in the form of every SPT answer, with a `state` and a `timestamp`. See
   [the fields of the fuzzing jobs](../tasks/qa-rocky8.md#progress-for-a-program).
 
 For colors, boxes and signs in a terminal, use

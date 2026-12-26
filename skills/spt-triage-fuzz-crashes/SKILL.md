@@ -28,7 +28,7 @@ docker run --rm --network none --user "$(id -u):$(id -g)" -e JOB_ID=replay-1 \
     replay --package fuzz-package --cases fuzz/job-1/results/fuzzing/evidence/crashes
 ```
 
-Look at `status` in `job-report.json`, because exit code 1 has two meanings. With `failure` an input still crashes, or did not run to its end. With `error` the job itself failed, and `message` says why. Exit code 2 means that no input ran to its end, or a wrong option. If you cannot start containers, give the person the whole command and ask for the `fuzz/replay-1` folder.
+Look at `error` in `job-report.json`, because exit code 1 has two meanings. If it is null, an input still crashes, or did not run to its end: `data.replay` has the counts, and `gaps` what did not run. Otherwise the job itself failed, and `error.message` says why. Exit code 2 means that no input ran to its end, or a wrong option. If you cannot start containers, give the person the whole command and ask for the `fuzz/replay-1` folder.
 
 ## 2. Group the crashes of `qa-native`
 

@@ -8,12 +8,16 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tarfile
 import tempfile
 import time
 import urllib.request
 import uuid
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import jobs as job_files  # noqa: E402  (checks each report and heartbeat against the promised form)
 
 ROOT = Path(__file__).resolve().parents[2]
 EXAMPLES = ROOT / "examples"
@@ -261,7 +265,7 @@ def check_build_preset(runner):
         run = runner.container(None, [*runner.identity(runner.me), *HARDENED, "-v", f"{project}:/workspace:ro,Z",
                                       "-v", f"{output}:/artifacts:Z", "-e", f"JOB_ID=preset-{number}"], *arguments)
         require_success(run, f"preset runner with {arguments}")
-        report = json.loads((output / "job-report.json").read_bytes())
+        report = job_files.report(output / "job-report.json")
         require(report["metadata"]["configure_preset"] == "build" and report["tests"]["passed"] == 2, "wrong report")
     run = runner.container(project, runner.identity(runner.me), "build", "true")
     require(run.returncode == 2 and "build -- ./build.sh" in run.stderr, f"missing --: {run.stderr}")
@@ -472,7 +476,7 @@ def check_make_project(runner):
             done = runner.container(None, [*runner.identity(DEVELOPER), *HARDENED, "-v", f"{project}:/workspace:ro,Z",
                                            "-v", f"{output}:/artifacts:Z", "-e", f"JOB_ID=plain-{job}"], job)
             require_success(done, f"{job} after the plain build")
-            reports[job] = json.loads(done.stdout.splitlines()[-1])
+            reports[job] = job_files.report(done.stdout.splitlines()[-1])
         require(reports["analyze-source"]["analysis"]["clang_tidy"] == "ran", "clang-tidy did not run")
         coverage = reports["collect-coverage"]["coverage"]
         done = runner.container(None, [*runner.identity(DEVELOPER), *HARDENED, "-v", f"{project}:/mnt:Z", "-w", "/mnt",
@@ -484,7 +488,7 @@ def check_make_project(runner):
             results = runner.project(f"plain-{name}-moved-{job}", DEVELOPER)
             done = runner.container(None, [*runner.identity(DEVELOPER), *HARDENED, "-v", f"{project}:/workspace:ro,Z",
                                            "-v", f"{results}:/artifacts:Z", "-e", f"JOB_ID=moved-{job}"], job)
-            report = json.loads(done.stdout.splitlines()[-1])
+            report = job_files.report(done.stdout.splitlines()[-1])
             if job == "collect-coverage" and name == "gcc8":  # GCC 8.5 does not record where it ran.
                 require(done.returncode == 0 and report["coverage"] == coverage, "a moved project has other coverage")
             else:

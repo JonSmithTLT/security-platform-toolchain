@@ -1,0 +1,27 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "data of the doctor command of qa-native and qa-protocol: what the image has",
+  "type": "object",
+  "additionalProperties": true,
+  "required": [
+    "os",
+    "python",
+    "uid",
+    "lifecycle"
+  ],
+  "properties": {
+    "os": {
+      "type": "string"
+    },
+    "python": {
+      "type": "string"
+    },
+    "uid": {
+      "type": "integer"
+    },
+    "lifecycle": {
+      "type": "object",
+      "description": "What a site can rely on when it starts and stops jobs"
+    }
+  }
+}

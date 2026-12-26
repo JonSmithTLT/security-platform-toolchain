@@ -18,6 +18,7 @@ import threading
 import time
 from pathlib import Path
 
+import jobs
 import pytest
 from jsonschema import Draft7Validator
 
@@ -252,7 +253,7 @@ PLAY = '''
 import json, os, signal, sys, time
 from pathlib import Path
 sys.path.insert(0, {commands!r})
-import qa_protocol_handshake as handshake, qa_protocol_watch as watch, qa_tools
+import job_answers, qa_protocol_handshake as handshake, qa_protocol_watch as watch, qa_tools
 PRIVATE, OUT, HOME = map(Path, sys.argv[1:])
 client = watch.TargetClient(PRIVATE)
 
@@ -283,10 +284,13 @@ def lose_the_engine(first="", calls=0):
     (HOME / "new").write_text(json.dumps({{"first": first, "calls": calls}}))
     os.rename(HOME / "new", HOME / "away.json")
 
-def report():
+def report(**more):
     client.copy_evidence(OUT / "target")
-    for name in ("job-report.json", "manifest.json"):
-        (OUT / name).write_text(json.dumps(client.summary()))
+    facts = {{"tool": "protocol-fuzzing", "stage": "protocol-fuzzing", "job_id": "unit-job", "timestamp": "", "status": "success", "exit_code": 0}}
+    (OUT / "job-report.json").write_text(json.dumps(job_answers.of({{
+        **facts, "campaign": {{"protocol": "demo", "target_port": 9000, "test_case_count": 1, "failure_count": 0, "finding_count": 0, "stop_reason": "completed"}},
+        "cancelled": False, "stop_reason": "completed", "target_unreachable": False, "target_container": client.summary(), **more}})))
+    (OUT / "manifest.json").write_text("{{}}")
 
 {body}
 '''
@@ -340,7 +344,11 @@ class Bench:
         return [json.loads(line) for line in lines]
 
     def report(self):
-        return json.loads((self.out / "job-report.json").read_bytes())
+        return jobs.report(self.out / "job-report.json")
+
+    def facts(self):
+        """What the report says of the target's container."""
+        return self.report()["target_container"]
 
     def make(self, name, role, lock, *, job="other", labelled=True):
         """A container that another command made."""
@@ -386,7 +394,7 @@ report()
 def test_a_job_goes_on_after_a_crash_and_leaves_nothing(bench, capfd):
     assert bench.run(GO_ON) == 0, (bench.home / "play.log").read_text()
     assert bench.left() == [] and not bench.private.exists()
-    facts = bench.report()
+    facts = bench.facts()
     assert (facts["starts"], facts["ends"], facts["resets"]) == (3, {"target-died-sigabrt": 1}, {"target_died": 1, "schedule": 1})
     assert facts["image_id"] == APP_ID and facts["start_state"] == "clean" and facts["reset_seconds_total"] >= facts["reset_seconds_max"] > 0
     ends = [event for event in bench.events() if event["event"] == "end"]
@@ -394,7 +402,7 @@ def test_a_job_goes_on_after_a_crash_and_leaves_nothing(bench, capfd):
         (1, True, "target_died", "log-000001.txt"), (2, False, "schedule", ""), (3, False, "session_ended", "log-000003.txt")]
     assert (bench.out / "target/log-000001.txt").read_text() == "output\n"
     # The fuzzer's own output is shown.
-    assert "output" in capfd.readouterr().out
+    assert jobs.told(capfd.readouterr().out) == jobs.told(bench.out / "job-report.json")
 
 
 def test_the_log_and_the_threads_of_each_start_are_read_to_their_end(bench):
@@ -403,7 +411,7 @@ def test_the_log_and_the_threads_of_each_start_are_read_to_their_end(bench):
     found = [json.loads(line) for line in (bench.out / "target/signals.jsonl").read_text(encoding="utf-8").splitlines()]
     assert [item["start"] for item in found] == [1, 2, 3] and all(item["counts"] == {"lock-error": 1, "mine": 1} for item in found)
     assert "Resource deadlock avoided" in (bench.out / "target/log-000002-marked.txt").read_text(encoding="utf-8")
-    facts = bench.report()["signals"]
+    facts = bench.facts()["signals"]
     assert facts["off"] == ["threads"] and facts["log_lines"] == 6 and facts["threads"] is None
     assert facts["sources"]["output"]["starts_read"] == 3 and facts["sources"]["output"]["unread"] == ""
     # A target that SPT ends for a reset says when, so that what it writes then is told from the rest.
@@ -431,7 +439,7 @@ report()
     # Before the start, when ready, before the reset's kill, and the rest. Then the same without a look for "ready".
     assert calls == ["cp", "start", "cp", "cp", "kill", "cp", "cp", "start", "cp", "stop", "cp"], calls
     assert first != second and made[0][3] == qpt.qa_protocol_signals.WORD_BYTES > made[1][3]
-    assert bench.report()["signals"]["file"] is True
+    assert bench.facts()["signals"]["file"] is True
 
 
 def test_the_log_file_is_read_when_the_target_after_a_hang_is_ready(bench, monkeypatch):
@@ -453,7 +461,7 @@ report()
 def test_a_target_with_nothing_to_tell_gets_no_line(bench):
     assert bench.run(GO_ON) == 0 and not (bench.out / "target/signals.jsonl").exists()
     # The stand-in has no process whose threads could be counted. That is said, and it is no error.
-    facts = bench.report()["signals"]
+    facts = bench.facts()["signals"]
     assert facts["threads"]["starts_unread"] == 3 and facts["threads"]["unread"] and facts["log_lines"] == 0
 
 
@@ -466,8 +474,8 @@ def test_wrong_signal_options_are_refused_before_anything_runs(bench, capsys):
 def test_the_facts_match_the_schema_of_the_campaign_record(bench):
     schema = json.loads((ROOT / "schemas/protocol-campaign.schema.json").read_text(encoding="utf-8"))
     part = Draft7Validator({**schema["definitions"]["TargetContainer"], "additionalProperties": False})
-    assert bench.run(GO_ON) == 0 and list(part.iter_errors(bench.report())) == []
-    facts = bench.report()
+    assert bench.run(GO_ON) == 0 and list(part.iter_errors(bench.facts())) == []
+    facts = bench.facts()
     subprocess.run(["rm", "-rf", *map(str, bench.out.iterdir())], check=True)
     assert bench.run('ask("reset", "first_start")\nos.kill(os.getpid(), 9)\n') == 1
     assert list(part.iter_errors(bench.report()["target_container"])) == [] and bench.report()["target_container"]["stop"] == "confirmed"
@@ -523,16 +531,16 @@ def test_the_end_of_a_target_during_its_stop(bench):
                                        (131, {"Config": {"StopSignal": "3"}}, False), (131, {"Config": {"StopSignal": "QUIT"}}, False)):
         bench.save(stop_exit=exit_code, target=plan)
         assert bench.run(play) == 0
-        assert bench.report()["ends"] == ({qpt.qa_protocol_findings.end_rule(exit_code, False): 1} if by_itself else {}), (exit_code, plan)
+        assert bench.facts()["ends"] == ({qpt.qa_protocol_findings.end_rule(exit_code, False): 1} if by_itself else {}), (exit_code, plan)
         subprocess.run(["rm", "-rf", *map(str, bench.out.iterdir())], check=True)
     bench.save(stop_exit=137, stop_oom=True, target={})
-    assert bench.run(play) == 0 and bench.report()["ends"] == {"target-died-out-of-memory": 1}
+    assert bench.run(play) == 0 and bench.facts()["ends"] == {"target-died-out-of-memory": 1}
 
 
 @pytest.mark.parametrize("exit_code, ends", [(0, {}), (143, {}), (137, {}), (139, {"target-died-sigsegv": 1})])
 def test_a_child_that_ran_out_of_memory_is_not_the_end_of_the_target(bench, exit_code, ends):
     bench.save(stop_exit=exit_code, child_oom=True)  # the engine's mark stays for the life of the container
-    assert bench.run('ask("reset", "first_start")\nask("stop", "session_ended")\nreport()\n') == 0 and bench.report()["ends"] == ends
+    assert bench.run('ask("reset", "first_start")\nask("stop", "session_ended")\nreport()\n') == 0 and bench.facts()["ends"] == ends
 
 
 def test_an_end_that_the_engine_tells_late_is_known_before_a_silence_is_a_hang(bench):
@@ -553,12 +561,12 @@ ask("stop", "session_ended")
 report()
 '''
     assert bench.run(play) == 0, (bench.home / "play.log").read_text()
-    assert bench.report()["ends"] == {"target-died-sigabrt": 1} and [end["by_itself"] for end in bench.events() if end["event"] == "end"] == [True, False]
+    assert bench.facts()["ends"] == {"target-died-sigabrt": 1} and [end["by_itself"] for end in bench.events() if end["event"] == "end"] == [True, False]
 
 
 def test_the_output_of_a_target_that_hung_is_kept(bench):
     play = 'ask("reset", "first_start")\nask("reset", "not_answering")\nask("reset", "start_failed")\nask("stop", "session_ended")\nreport()\n'
-    assert bench.run(play) == 0 and bench.report()["ends"] == {}
+    assert bench.run(play) == 0 and bench.facts()["ends"] == {}
     ends = [(end["start"], end["by_itself"], end["why"], end["log"]) for end in bench.events() if end["event"] == "end"]
     assert ends == [(1, False, "not_answering", "log-000001.txt"), (2, False, "start_failed", "log-000002.txt"), (3, False, "session_ended", "log-000003.txt")]
     assert (bench.out / "target/log-000001.txt").read_text() == "output\n"
@@ -588,7 +596,7 @@ def test_a_target_that_died_unnoticed_before_a_planned_reset_did_so_by_itself(be
     assert bench.run(play) == 0
     ends = [event for event in bench.events(bench.out / "target") if event["event"] == "end"]
     assert len(ends) == 6 and all(end["by_itself"] and end["exit_code"] == 139 for end in ends)
-    assert bench.report()["ends"] == {"target-died-sigsegv": 6}
+    assert bench.facts()["ends"] == {"target-died-sigsegv": 6}
 
 
 def test_a_program_that_the_engine_cannot_run_is_an_end_with_a_reason(bench):
@@ -604,7 +612,7 @@ def test_the_output_that_is_kept_is_bounded(bench, monkeypatch):
     assert bench.run('for n in range(4):\n    ask("reset")\n    die(3)\n    until("exited")\nask("stop", "session_ended")\nreport()\n') == 0
     logs = sorted((bench.out / "target").glob("log-*"))
     assert [path.stat().st_size for path in logs] == [100, 100] and logs[0].read_text().endswith("xend\n")
-    assert bench.report()["logs_not_kept"] == 2 and [event["log"] for event in bench.events() if event["event"] == "end"][2] == "not kept"
+    assert bench.facts()["logs_not_kept"] == 2 and [event["log"] for event in bench.events() if event["event"] == "end"][2] == "not kept"
 
 
 # ---- something dies or hangs ----
@@ -624,8 +632,21 @@ def test_a_fuzzer_that_dies_gets_its_report_from_the_host_command(bench, oom, tm
     listed = {entry["path"] for entry in json.loads((bench.out / "manifest.json").read_bytes())["artifacts"]}
     assert {"job-report.json", "results/protocol-fuzzing/tool-result.json", "results/protocol-fuzzing/raw/target/starts.jsonl",
             "results/protocol-fuzzing/raw/target/log-000001.txt", "results/protocol-fuzzing/raw/target/log-000002.txt"} <= listed
-    beat = json.loads((tmp_path / "hb").read_text().splitlines()[-1])
+    beat = jobs.beats(tmp_path / "hb")[-1]
     assert (beat["state"], beat["error_code"], beat["target_deaths"]) == ("error", "FUZZER_DIED", 1)
+
+
+def test_a_replay_whose_fuzzer_died_has_one_stage_in_both_files(bench, monkeypatch):
+    real = qpt.Runner.report
+
+    def of_a_replay(runner, error):
+        runner.fuzzer.command = "replay"
+        real(runner, error)
+
+    monkeypatch.setattr(qpt.Runner, "report", of_a_replay)
+    assert bench.run('ask("reset", "first_start")\nos.kill(os.getpid(), 9)\n') == 1
+    result = json.loads((bench.out / "results/protocol-fuzzing/tool-result.json").read_bytes())
+    assert bench.report()["stage"] == result["stage"] == "protocol-replay"
 
 
 STOP_ON_TERM = '''
@@ -711,7 +732,7 @@ except qa_tools.QAToolError as exc:
     report()
 '''
     result = bench.run(play, line=["docker", "run", "-v", "/scratch", APP])
-    assert bench.report()["starts"] == 1, (bench.home / "play.log").read_text()
+    assert bench.facts()["starts"] == 1, (bench.home / "play.log").read_text()
     if plan["stuck"] == ["target"]:
         assert result == 1 and [name.rsplit("-", 1)[1] for name in bench.left()] == ["target"]
         assert "are left" in capfd.readouterr().err and (bench.private / "runner/starts.jsonl").is_file()
@@ -728,12 +749,12 @@ ask("stop", "session_ended")
 report()
 '''
     assert bench.run(play, line=["docker", "run", "-v", "/scratch", "-v", "data:/data", APP]) == 0, (bench.home / "play.log").read_text()
-    assert bench.report()["ends"] == {"target-died-sigkill": 1} and [path.name for path in (bench.home / "volumes").iterdir()] == ["data"]
+    assert bench.facts()["ends"] == {"target-died-sigkill": 1} and [path.name for path in (bench.home / "volumes").iterdir()] == ["data"]
 
 
 def test_a_volume_that_the_line_names_is_the_users_whatever_its_name(bench):
     assert bench.run(GO_ON, line=["docker", "run", "-v", f"{VOLUME}:/data", APP]) == 0, (bench.home / "play.log").read_text()
-    assert bench.report()["starts"] == 3 and bench.report()["kept_data"] == ["volume at /data"]
+    assert bench.facts()["starts"] == 3 and bench.facts()["kept_data"] == ["volume at /data"]
     assert [path.name for path in (bench.home / "volumes").iterdir()] == [VOLUME] and bench.calls("volume", "rm") == []
 
 
@@ -744,7 +765,7 @@ ask("reset", "first_start")
 assert until("failed")["error_code"] == "TARGET_REQUEST_INVALID"
 report()
 '''
-    assert bench.run(play) == 0 and bench.report()["starts"] == 1 and bench.left() == []
+    assert bench.run(play) == 0 and bench.facts()["starts"] == 1 and bench.left() == []
 
 
 @pytest.mark.parametrize("away", [False, True])
@@ -768,7 +789,7 @@ ask("stop", "session_ended")
 report()
 '''
     assert bench.run(play) == 0, (bench.home / "play.log").read_text()
-    assert bench.report()["ends"] == {"target-died-exit-3": 1}
+    assert bench.facts()["ends"] == {"target-died-exit-3": 1}
     said = capfd.readouterr().out  # the words of the fuzzer may have been lost with the connection, so they come again
     assert "the summary" in said and "the report" in said
 
@@ -787,7 +808,7 @@ except qa_tools.QAToolError as exc:
     # Without signals and the memory, whose own calls would take the failures that are planned here.
     assert bench.run(play, "--target-signal-off", "log", "--target-signal-off", "threads", "--target-memory-mb",
                      "0") == 0, (bench.home / "play.log").read_text()
-    assert bench.report()["starts"] == 1 and bench.report()["ends"] == {} and bench.left() == []
+    assert bench.facts()["starts"] == 1 and bench.facts()["ends"] == {} and bench.left() == []
 
 
 def test_without_the_engine_nothing_is_written_beside_a_fuzzer_that_may_live(bench, monkeypatch, capfd):
@@ -808,7 +829,7 @@ report()
     while not list((bench.home / "containers").glob("*/exit")):  # the fuzzer's: the engine has the others still
         assert time.monotonic() < deadline
         time.sleep(0.01)
-    assert bench.report()["starts"] == 1
+    assert bench.facts()["starts"] == 1
 
 
 def test_an_engine_that_fails_while_the_signals_are_read_leaves_no_follower(bench, monkeypatch):
@@ -833,15 +854,15 @@ def test_a_signal_that_is_ignored_stays_ignored(bench):
 
 
 def test_a_reader_that_does_not_read_holds_no_container(bench):
-    bench.save(output="x" * 200_000 + "\n")
-    (bench.home / "play.py").write_text(PLAY.format(commands=str(ROOT / "commands"), body=GO_ON), encoding="utf-8")
+    much = GO_ON.replace("report()", "report(long='x' * 200_000)")
+    (bench.home / "play.py").write_text(PLAY.format(commands=str(ROOT / "commands"), body=much), encoding="utf-8")
     proc = subprocess.Popen([sys.executable, str(ROOT / "commands/qa_protocol_target.py"), *bench.words()], stdout=subprocess.PIPE)
     deadline = time.monotonic() + 30
     while not (bench.out / "manifest.json").exists() or list((bench.home / "containers").iterdir()):
         assert time.monotonic() < deadline, bench.left()
         time.sleep(0.02)
     assert proc.poll() is None  # it still wants to print
-    assert len(proc.communicate(timeout=10)[0]) == 200_001 and proc.returncode == 0
+    assert len(proc.communicate(timeout=10)[0]) > 200_000 and proc.returncode == 0
 
 
 @pytest.mark.parametrize("errors_shown", [True, False])
@@ -861,10 +882,38 @@ def test_the_words_of_the_fuzzer_come_while_it_works_and_its_result_at_the_end(b
     assert bench.run(GO_ON) == 0
     said = capfd.readouterr()
     assert said.err.startswith("Starting the target once, to see that it answers.\n")
-    if no_follow:  # then all of it comes at the end
-        assert "7 test cases" in said.out and said.out.count("the report") == 1
-    else:
-        assert said.out == "the report\n" and said.err.count("7 test cases") == 1
+    # If they could not be followed, all of them come at the end. A program gets its line alone in any case.
+    assert said.err.count("7 test cases") == 1 and said.err.count("the report") == no_follow
+    assert jobs.told(said.out) == jobs.told(bench.out / "job-report.json")
+
+
+def test_the_answer_is_an_error_when_this_command_failed_after_the_fuzzers_report(bench, monkeypatch, capfd):
+    monkeypatch.setattr(qpt, "REMOVE_SECONDS", 1)
+    (bench.home / "late-plan.json").write_text(json.dumps({**bench.plan, "stuck": ["fuzzer"]}))
+    assert bench.run(GO_ON + '(HOME / "plan.json").write_text((HOME / "late-plan.json").read_text())\n') == 1
+    told = jobs.told(capfd.readouterr().out)
+    assert told["error"]["code"] == "CONTAINERS_LEFT" and told["data"]["campaign"]["test_case_count"] == 1
+    assert told["data"]["job"]["exit_code"] == 1
+
+
+def test_a_fuzzer_that_was_killed_after_its_report_is_an_error(bench, capfd):
+    assert bench.run(GO_ON + "os.kill(os.getpid(), 9)\n") == 137
+    said = capfd.readouterr()
+    told = jobs.told(said.out)
+    assert (told["error"]["code"], told["data"]["job"]["exit_code"], told["data"]["campaign"]["test_case_count"]) == ("FUZZER_DIED", 137, 1)
+    assert "FUZZER_DIED: " in said.err
+
+
+def test_the_report_of_an_older_fuzzer_is_told_in_the_new_form(bench, capfd):
+    assert bench.run(GO_ON + 'import job_answers, json\npath = OUT / "job-report.json"\n'
+                     'old = job_answers.report_of(json.loads(path.read_text()))\ndel old["gaps"]\npath.write_text(json.dumps(old))\n') == 0
+    told = jobs.told(capfd.readouterr().out)
+    assert (told["status"], [gap["code"] for gap in told["gaps"]], told["data"]["campaign"]["test_case_count"]) == ("partial", ["GAPS_NOT_KNOWN"], 1)
+
+
+def test_a_report_that_is_none_gives_a_program_an_error(bench, capfd):
+    assert bench.run(GO_ON + '(OUT / "job-report.json").write_text("[]")\n') == 1
+    assert jobs.told(capfd.readouterr().out)["error"]["code"] == "REPORT_UNREADABLE"
 
 
 @pytest.mark.parametrize("play, code", [(GO_ON, 0), ('ask("reset", "first_start")\nos.kill(os.getpid(), 9)\n', 1)])
@@ -874,7 +923,7 @@ def test_a_reader_that_is_gone_changes_nothing(bench, play, code):
     os.close(read)
     done = subprocess.run([sys.executable, str(ROOT / "commands/qa_protocol_target.py"), *bench.words()], stdout=write, stderr=write, check=False)
     os.close(write)
-    assert done.returncode == code and (bench.out / "manifest.json").is_file() and bench.report()["starts" if not code else "error_code"]
+    assert done.returncode == code and (bench.out / "manifest.json").is_file() and (bench.report()["error_code"] if code else bench.facts()["starts"])
     assert bench.left() == [] and not bench.private.exists()
 
 
@@ -895,7 +944,7 @@ os.kill(os.getpid(), 9)
     assert bench.run(play, "--heartbeat-file", str(tmp_path / "hb")) == 1
     said = capfd.readouterr().err
     assert sorted(users.rglob("*")) == before and "FUZZER_DIED" in said and "Refusing symlink" in said and str(bench.private) in said
-    assert json.loads((tmp_path / "hb").read_text().splitlines()[-1])["error_code"] == "FUZZER_DIED" and bench.left() == []
+    assert jobs.beats(tmp_path / "hb")[-1]["error_code"] == "FUZZER_DIED" and bench.left() == []
 
 
 @pytest.mark.parametrize("place", ["job", "state", "relative", "linked"])
@@ -939,7 +988,7 @@ def test_an_error_of_the_host_command_does_not_replace_the_fuzzers_report(bench,
 
     monkeypatch.setattr(qpt.Runner, "serve", _then_fails)
     assert bench.run(GO_ON) == 1
-    assert bench.report()["starts"] == 3 and "docker inspect did not end" in capfd.readouterr().err and bench.left() == []
+    assert bench.facts()["starts"] == 3 and "docker inspect did not end" in capfd.readouterr().err and bench.left() == []
 
 
 def test_a_host_command_that_fails_lets_the_fuzzer_report_first(bench, monkeypatch, capfd):
@@ -953,7 +1002,7 @@ def test_a_host_command_that_fails_lets_the_fuzzer_report_first(bench, monkeypat
 
     monkeypatch.setattr(qpt.Runner, "answer", _then_the_disk_is_full)
     assert bench.run(STOP_ON_TERM + "time.sleep(0.3)\nreport()\n") == 1
-    assert bench.report()["starts"] == 1 and "TARGET_RUNNER_FAILED: OSError: no space left" in capfd.readouterr().err and bench.left() == []
+    assert bench.facts()["starts"] == 1 and "TARGET_RUNNER_FAILED: OSError: no space left" in capfd.readouterr().err and bench.left() == []
 
 
 def test_an_engine_that_answers_strangely_leaves_nothing(bench, monkeypatch):
@@ -1044,7 +1093,7 @@ def test_what_is_refused_before_the_first_container(bench, tmp_path, capfd, prep
     assert bench.run("", "--heartbeat-file", str(tmp_path / "hb")) == 1
     assert bench.calls("create") == [] and f"qa-protocol: {code}: " in capfd.readouterr().err
     _refused(bench, code)
-    beat, = map(json.loads, (tmp_path / "hb").read_text().splitlines())
+    beat, = jobs.beats(tmp_path / "hb")
     assert (beat["state"], beat["error_code"], beat["job_id"]) == ("error", code, "unit-job")
 
 
@@ -1194,13 +1243,13 @@ def test_a_start_with_kept_data_is_not_called_clean(bench, tmp_path):
     (tmp_path / "data").mkdir()
     assert bench.run('ask("reset", "first_start")\nask("stop", "session_ended")\nreport()\n',
                      line=["docker", "run", "-v", f"{tmp_path}/data:/data", APP]) == 0
-    assert bench.report()["start_state"] == "unknown" and bench.report()["kept_data"] == ["bind at /data"] and (tmp_path / "data").is_dir()
+    assert bench.facts()["start_state"] == "unknown" and bench.facts()["kept_data"] == ["bind at /data"] and (tmp_path / "data").is_dir()
 
 
 def test_the_identity_has_options_and_environment_but_not_the_holder(bench):
     def key(*line):
         assert bench.run('ask("reset", "first_start")\nask("stop", "session_ended")\nreport()\n', line=["docker", "run", *line]) == 0
-        found = bench.report()["options_sha256"]
+        found = bench.facts()["options_sha256"]
         subprocess.run(["rm", "-rf", *map(str, bench.out.iterdir())], check=True)
         return found
 
@@ -1291,7 +1340,7 @@ def test_a_command_that_is_killed_is_cleaned_up_after_once_the_fuzzer_has_report
     proc.kill()
     proc.wait()
     assert len(bench.left()) == 3
-    assert qpt.main(["cleanup"]) == 0 and bench.left() == [] and bench.report()["starts"] == 1
+    assert qpt.main(["cleanup"]) == 0 and bench.left() == [] and bench.facts()["starts"] == 1
     # What it knew of its target is still there, and the next job says so instead of writing over it.
     assert [event["event"] for event in bench.events(bench.private / "runner")] == ["start"] + ["removed_after_a_kill"] * 3
     assert bench.run("") == 1
@@ -1444,14 +1493,15 @@ def test_what_a_compose_line_cannot_have(tmp_path, words):
 def test_a_job_with_compose(bench):
     bench.save(compose=COMPOSE)
     assert bench.run(GO_ON, line=["docker", "compose", "-f", "compose.yaml", "up", "-d", "app"]) == 0, (bench.home / "play.log").read_text()
-    facts = bench.report()
+    facts = bench.facts()
     assert facts["started_with"] == "docker compose" and facts["services_not_started"] == ["db"] and facts["starts"] == 3
     assert bench.left() == [] and len([call for call in bench.calls("compose") if "up" in call]) == 4
     used = json.loads((bench.home / "compose-used.json").read_text())["services"]["app"]["labels"]
     assert used["spt.qa-target.role"] == "target"
 
 
-def test_a_dashboard_has_the_numbers_and_the_summary_comes_after_it(bench, monkeypatch, capfd):
+@pytest.mark.parametrize("form", ["job_answers.beat", "dict"], ids=["of today", "of rc.1"])
+def test_a_dashboard_has_the_numbers_and_the_summary_comes_after_it(bench, monkeypatch, capfd, form):
     import live_screen
 
     monkeypatch.setattr(qa_tools, "campaign_progress", live_screen.LiveProgress)
@@ -1460,12 +1510,12 @@ def test_a_dashboard_has_the_numbers_and_the_summary_comes_after_it(bench, monke
     monkeypatch.setenv("TERM", "xterm")
     table = "  Time          Cases  Cases/s\n  0:05 of 1:00    480       96\n"
     bench.save(output="the report\n", said=table + "A line \x1b[2J of the fuzzer\n# The summary\n", said_late=True)
-    beat = {"state": "running", "elapsed_seconds": 5.0, "test_case_count": 480, "failure_count": 0}
+    beat = {"timestamp": "2026-01-01T00:00:00Z", "state": "running", "elapsed_seconds": 5.0, "test_case_count": 480, "failure_count": 0}
     play = f'''
 beats = HOME.parent / "job/heartbeat.json"
-qa_tools.write_json_atomic(beats, {beat!r})
+qa_tools.write_json_atomic(beats, {form}({beat!r}))
 time.sleep(1.6)
-qa_tools.write_json_atomic(beats, {({**beat, "state": "completed"})!r})
+qa_tools.write_json_atomic(beats, {form}({({**beat, "state": "completed"})!r}))
 (HOME / "say").touch()
 '''
     assert bench.run(play + GO_ON) == 0, (bench.home / "play.log").read_text()

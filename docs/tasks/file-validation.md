@@ -88,7 +88,8 @@ cannot establish a pass.
 
 Use `--mode schemas` explicitly for an incomplete directory. This checks
 recognized files without claiming job completion. It accepts no producer
-expectations. The file name selects the schema, for one file as for a directory.
+expectations. The file name selects the schema, for one file as for a directory. A `job-report.json`
+whose `schema` is `spt.answer/1` names the schema of its data itself.
 Directory selection includes the top-level report and manifest, tool results in `results/*/` and supported
 JSON under `results/*/normalized/`. The `skipped` list names other JSON,
 including raw data. A skipped file still participates in whole-job hashes.

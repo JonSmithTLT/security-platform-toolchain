@@ -23,6 +23,8 @@ from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
 from typing import Any, NamedTuple
 
+import job_answers
+
 DEFAULT_MB = 1024
 # Reserving memory costs a program little, and a new thread reserves up to 136 MiB. Used memory counts from this part on.
 USED_SHARE = 4
@@ -163,7 +165,7 @@ class Sampler:
         self.totals = Totals()
         self.most_used = self.most_reserved = 0
         # Why nothing could be read, or empty.
-        self.unread = "the target ended first"
+        self.unread = job_answers.NOT_YET
         self._over = threading.Event()
         self._thread: threading.Thread | None = None
 
@@ -181,14 +183,17 @@ class Sampler:
         try:
             processes = find()
             if processes is None:
+                self.unread = job_answers.ENDED_FIRST
                 return
             with open(self._path, "r+b", buffering=0) as place:
                 while not self._over.is_set():
                     began, worked = time.monotonic(), time.thread_time()  # on a busy host a look takes longer, but no more work
                     try:
                         pids = [int(pid) for pid in processes.read_bytes().split()[:MAX_PROCESSES]]
-                    except (FileNotFoundError, ProcessLookupError):
-                        return  # the container has ended
+                    except (FileNotFoundError, ProcessLookupError):  # the container has ended
+                        if self.unread == job_answers.NOT_YET:
+                            self.unread = job_answers.ENDED_FIRST
+                        return
                     except OSError as exc:
                         if self.number and not self.unread:
                             return  # cgroup v2 says so with ENODEV

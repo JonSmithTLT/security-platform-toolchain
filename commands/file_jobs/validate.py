@@ -15,6 +15,10 @@ SMOKE = (
     "re-lightweight", "diff-impact",
 )
 
+ANSWER = "answers/spt.answer.1.json"
+# The errors of an answer with which the job itself worked. tool-result.json then says failure.
+FAILURES = ("TESTS_FAILED", "CONFIGURE_FAILED", "BUILD_FAILED", "TEST_RUN_FAILED", "STOPPED", "LOG_MALFORMED", "CRASH_NOT_REPRODUCED")
+
 
 def configure(parser, command):
     parser.add_argument("--input", type=Path, required=True, help="SPT JSON file or completed job directory")
@@ -77,11 +81,28 @@ def _same(left, right):
     return json.dumps(left, sort_keys=True) == json.dumps(right, sort_keys=True)
 
 
+def _folder(schema, job):
+    return job.schemas if (job.schemas / schema).is_file() else job.path("schemas")
+
+
+def _schema_of_report(path, schema):
+    """Fuzzing, replays, builds and tests write their report as the one form of every SPT answer. Other jobs do not yet."""
+    try:
+        return ANSWER if _read(path).get("schema") == "spt.answer/1" else schema
+    except (OSError, ValueError, AttributeError, RecursionError):
+        return schema
+
+
 def _validate(path, schema, job):
-    folder = job.schemas if (job.schemas / schema).is_file() else job.path("schemas")
     try:
         value = _read(path)
-        job.emitter._validate(value, folder / schema)
+        job.emitter._validate(value, _folder(schema, job) / schema)
+        if schema == ANSWER:
+            # The answer names the form of its data. The pattern in the schema of the answer leaves no way out of this folder.
+            schema = f"answers/{str(value['data_schema']).replace('/', '.')}.json"
+            if not (_folder(schema, job) / schema).is_file():
+                return [f"Unknown data schema {value['data_schema']}. Check it with the SPT that made the job."]
+            job.emitter._validate(value["data"], _folder(schema, job) / schema)
     except job.emitter.jsonschema.ValidationError as exc:
         return [f"Invalid field at {exc.json_path}. Check the {exc.validator} rule in {schema}."]
     except json.JSONDecodeError as exc:
@@ -89,6 +110,24 @@ def _validate(path, schema, job):
     except (OSError, ValueError, RecursionError):
         return ["Check file access, UTF-8 JSON, unique keys, finite values and the installed schema."]
     return []
+
+
+def _producer(report, result):
+    """What the report says of its job, in the words of --expect-status."""
+    if report.get("schema") != "spt.answer/1":
+        return report
+    if report["status"] not in ("ok", "partial", "error") or report["next"] is not None:
+        raise ValueError("This is not the answer of a job that has ended.")
+    data, error = report["data"], report["error"]
+    job = data["job"]
+    if error and not job["exit_code"]:
+        raise ValueError("The report has an error, and says that the command ended without one.")
+    status = "error" if error else "failure" if job["exit_code"] else "success"
+    # Failed tests are an error of the answer, and a failure of a job that worked.
+    if error and error["code"] in FAILURES and result.get("status") == "failure" and job["exit_code"]:
+        status = "failure"
+    return dict(job_id=job["id"], tool=job["tool"], status=status, exit_code=job["exit_code"],
+                **{name: data[name] for name in ("results", "artifact_manifest") if name in data})
 
 
 def _expectations(args, mode, smoke):
@@ -137,7 +176,7 @@ def _check_job(args, expected, validations, smoke, job):
     if args.manifest_sha256 is not None and args.manifest_sha256 != digest:
         raise ValueError("Manifest SHA-256 disagrees with the producer receipt.")
     smoke.check_manifest(root, expected["job_id"])
-    report = _read(root / "job-report.json")
+    report = _producer(_read(root / "job-report.json"), _read(root / primary) if primary in checked else {})
     smoke.expect(report, **expected)
     if (args.smoke or expected["status"] == "success") and "exit_code" in report:
         smoke.expect(report, exit_code=smoke.expected_exit_code(args.smoke) if args.smoke else 0)
@@ -181,6 +220,8 @@ def execute(args, job):
         for path in candidates:
             name = path.relative_to(source).as_posix() if directory else str(path)
             schema = worker.schema_for(path)
+            if path.name == "job-report.json":
+                schema = _schema_of_report(path, schema)
             errors = _validate(path, schema, job)
             validations.append(dict(path=name, schema=schema, valid=not errors, errors=errors))
             for message in errors:

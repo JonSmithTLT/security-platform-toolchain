@@ -116,7 +116,7 @@ class Chain:
         require(proc.returncode == expect_exit,
                 f"{name} exited {proc.returncode}, expected {expect_exit}; "
                 f"stderr={proc.stderr.decode('utf-8', 'replace')[-400:]}")
-        report = read_json(out / "job-report.json")
+        report = qa.job_files.report(out / "job-report.json")
         require(report["job_id"] == job_id and report["status"] == expect_status and report["exit_code"] == expect_exit,
                 f"{name}: job {report['job_id']} status {report['status']} exit {report['exit_code']}")
         qa.verify_artifacts(out, job_id)
@@ -586,7 +586,7 @@ def huge_request(chain: Chain, native: str, image: str, project: Path, stage: Pa
                 item["raw"]["requested_bytes"] == 3 << 29 and "saved it as a hang" in item["message"]
                 and item["location"]["file"].endswith("huge.c") for item in findings)
             and all(item["run_again"] == "crash" and item["engine_report"]["build"] == "plain" for item in listed), f"the finding of a huge memory request: {findings} {listed}")
-    asked = read_json(fz / "heartbeat.json")["huge_requests"]
+    asked = qa.job_files.beat(fz / "heartbeat.json")["huge_requests"]
     require([(item["requested_bytes"], item["place"].split(":")[0], item["saved_as"] in ("hang", "crash")) for item in asked] == [(3 << 29, "huge.c", True)],
             f"the huge memory request in heartbeat.json: {asked}")
     crashes = [item.read_bytes()[:1] for item in (results / "evidence/crashes").iterdir()]

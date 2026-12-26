@@ -33,13 +33,15 @@ work=$(mktemp -d)
 ## Check the image
 
 On a new machine, or after a change to the image, run its checks. They need
-Python 3.11 and take several minutes. To run your own project, skip to
+Python 3.11 with the packages in `.github/ci/requirements.txt`, and take several minutes. To run your own project, skip to
 [Run one job](#run-one-job).
 
 ```bash
+python3.11 -m venv "$work/python"
+"$work/python/bin/python" -m pip install --require-hashes --only-binary=:all: -r .github/ci/requirements.txt
 python3.11 scripts/check_runtime_mounts.py --engine "$engine" --mode "$mode" --parent "$work" "$image"
-python3.11 tests/containers/qualify_native.py --engine "$engine" --output "$work/checks" "$image"
-python3.11 tests/containers/qualify_native_build.py --engine "$engine" --skip-project-image "$image"
+"$work/python/bin/python" tests/containers/qualify_native.py --engine "$engine" --output "$work/checks" "$image"
+"$work/python/bin/python" tests/containers/qualify_native_build.py --engine "$engine" --skip-project-image "$image"
 ```
 
 The last command checks [build mode](native-build.md). From `qualify_native.py`,
@@ -249,15 +251,21 @@ that `address,undefined` can be combined. For Clang, set
 
 ## Read the evidence and recover
 
-- Require exit 0, a matching [job report](../../schemas/job-report.schema.json)
-  and a complete `manifest.json`. The [runner](../../commands/native_ci.py)
-  also prints the job report as JSON. Check the preset, OS, job ID, stage,
-  exit code and test counts. The test results live in
+- Require exit 0, a matching `job-report.json`
+  and a complete `manifest.json`. The report has the
+  [form of every SPT answer](answers.md), and the
+  [runner](../../commands/native_ci.py) also prints it as one line. Check
+  `error`, the preset and OS in `data.metadata`, the job ID, stage and exit code in
+  `data.job`, and the counts in `data.tests`. `gaps` says what was not checked, such as
+  `TESTS_SKIPPED` or `CPPCHECK_GAVE_UP`. The test results live in
   `results/native-ci/tool-result.json` under `tests` and `cases`.
   The `findings` array is unused for build jobs.
-- A command failure or failed test produces `failure`. Incomplete evidence,
-  including absent or invalid JUnit data, an empty run or a count mismatch,
-  produces `error`. Both exit nonzero. Start with `logs/native-ci.log`
+- `error.code` says what went wrong: `CONFIGURE_FAILED`, `BUILD_FAILED`,
+  `TESTS_FAILED`, `NO_TESTS_RAN`, `TEST_COUNT_WRONG`, `TEST_RUN_FAILED` (CTest failed or
+  its results cannot be read), `COVERAGE_FAILED`, `ANALYSIS_FAILED`,
+  `PRESETS_MISSING`, `PREPARATION_FAILED`, `FIXTURE_FAILED`, `INTERNAL_ERROR` (a fault in SPT) or `STOPPED`. All exit nonzero. In
+  `tool-result.json`, `status` is `failure` for a failed command or test, and `error` for
+  the rest. Start with `logs/native-ci.log`
   and `results/native-ci/raw/ctest.xml` when available. Check that the
   project registers tests for the requested configuration.
 - Invalid arguments or a missing job ID exit 2. A root launch, unreadable

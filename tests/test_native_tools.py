@@ -1212,7 +1212,7 @@ def test_make_passes_the_site_repositories_to_the_rocky_base():
 
 def test_native_qualification_rebuilds_offline_and_keeps_the_public_update_check():
     workflow = (SCHEMAS.parent / ".github/workflows/native-qualification.yml").read_text(encoding="utf-8")
-    assert "python tests/containers/qualify_native_build.py --engine docker --offline-rebuild" in workflow
+    assert "python\" tests/containers/qualify_native_build.py --engine docker --offline-rebuild" in workflow
     assert "--enablerepo=powertools --quiet check-update" in workflow
 
 
