@@ -78,11 +78,20 @@ if [ -n "$crashes" ] && [ -n "$(ls -A "$crashes")" ]; then
         $I/spt-qa-native:latest replay --package package --cases "$crashes" > "$OUT/replay-$name.json" 2> "$OUT/replay-$name.log" || say "replay-$name: exit $?"
 fi
 done
+say "replay of each hang"
+for name in first second; do
+hangs=$(find $name -type d -name hangs -path '*evidence*' | head -n 1)
+if [ -n "$hangs" ] && [ -n "$(ls -A "$hangs")" ]; then
+    mkdir -p replay-hangs-$name
+    docker run "${limits[@]}" --init --tmpfs /tmp:rw,exec,nosuid,nodev,size=1g -e JOB_ID=replay-hangs-$name -v "$W:/workspace:ro" -v "$W/replay-hangs-$name:/artifacts" \
+        $I/spt-qa-native:latest replay --package package --cases "$hangs" > "$OUT/replay-hangs-$name.json" 2> "$OUT/replay-hangs-$name.log" || say "replay-hangs-$name: exit $?"
+fi
+done
 python3.12 "$R/mcp-servers/status.py" > "$OUT/servers-at-the-end.txt" 2>&1 || true
 touch stop; wait
 for one in $(docker ps -aq --filter name=spt-mcp); do
     docker inspect "$one" --format '{{.Name}} restarts {{.RestartCount}}, killed for memory {{.State.OOMKilled}}, {{.State.Health.Status}}' | tee -a "$OUT/diary.txt"
     docker logs "$one" > "$OUT/$(docker inspect "$one" --format '{{slice .Name 1}}').log" 2>&1
 done
-for name in first second replay-first replay-second; do if [ -d $name ]; then tar -C "$W" -czf "$OUT/$name.tar.gz" --exclude='*/queue/*' --exclude='*/corpus/*' $name; fi; done
+for name in first second replay-first replay-second replay-hangs-first replay-hangs-second; do if [ -d $name ]; then tar -C "$W" -czf "$OUT/$name.tar.gz" --exclude='*/queue/*' --exclude='*/corpus/*' $name; fi; done
 say "done"
