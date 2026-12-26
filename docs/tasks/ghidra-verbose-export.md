@@ -57,7 +57,8 @@ step can also run more than once, and not every step has a percentage.
 the result as one line of JSON and nothing else, and stderr has the
 [heartbeat](#heartbeat) as JSON lines. After the result, stderr also gets the
 table, or why the export failed, as text. On success `status` is `ok` and
-`result.state` is `complete`, with the manifest SHA-256 and the counts. On an
+`result.state` is `complete`, with the manifest SHA-256 and the counts. That says only
+that the export ran to its end. What it got is in [`result.check`](#the-check-at-the-end-of-an-export). On an
 error `error.code` has one of the [codes](#errors) below. The exit code is 0
 only for a complete export, with or without `-t`.
 
@@ -145,6 +146,7 @@ temperature/
   manifest.json         only when the export is complete
   checkpoint.json       position and part digests, rewritten at each checkpoint
   heartbeat.json        last heartbeat
+  check.json            what the check at the end found
   records/memory-00001.jsonl           the bytes of the program
   records/data_type-00001.jsonl
   records/string-00001.jsonl
@@ -154,7 +156,7 @@ temperature/
   derived/global_access-00001.jsonl    which functions use which fields of the globals
   derived/pointer_access-00001.jsonl   the same for the memory that a global points to
   logs/analyzeHeadless.log
-  project/              the program with its analysis, removed when the export is complete and has no gaps
+  project/              the program with its analysis, removed at the end if no command or person needs it
 ```
 
 Kinds are written in that order, each sorted: memory, strings and
@@ -214,6 +216,35 @@ If the search fails, `derived_errors` in the manifest has `found_by_reader`.
 With `--no-analysis` nothing is added. A saved program of a Ghidra Server
 gets them too, but only in the export: the server is only read.
 
+## Functions that end at a switch
+
+A `switch` often becomes a jump through a table. When Ghidra's analysis does not
+follow that jump, the function ends there, and its record lacks the instructions,
+calls and strings of all cases. The export asks the decompiler where such a jump
+goes, and adds the cases to the function, which gets the tag `switch-repaired`.
+In a build of SQLite without symbols, one function grew from 1,194 to 20,814 bytes that way.
+
+It adds the cases only if all of them are code in the same section that no other
+function has. A call at the end of a function through a table of functions looks
+like a switch. Where nothing rules that out, the function stays as it is, and
+[`check-export`](#see-what-an-export-really-contains) names it if it can tell that
+code is missing. The log in `logs/` has one line for each jump that was left alone
+for this reason, and for each function that was repaired.
+
+The export does this once, after the analysis and before the first record. Ghidra
+also analyzes what was added. All of it happens in a copy of `project/`, which takes
+its place when it is saved, so it needs that much room for a while. If it fails or
+takes too long, the export goes on with the program as the analysis left it. As long
+as no record is written, `--resume` tries again after a failure, once, and always after a stop.
+`analysis.repair` in the manifest, the summary and `check-export` say so. With a
+limit in `--analysis-timeout` or `--timeout`, the repair and the analysis of what was
+added get half of the lower one each. Ghidra gets as long for one look at a function
+as `--function-timeout` says, at least 2 minutes, and less only when that half ends.
+The summary and `check-export` say how many functions got no answer. `--fill-gaps`
+does not look at them again, only a new export does. A saved program of a Ghidra
+Server is not repaired. Neither is one with `--no-analysis`, or an export that an
+older reader began and that has records already.
+
 ## Functions without usable C
 
 Ghidra can report success and still give C that is blank, or that leaves out
@@ -225,10 +256,15 @@ instructions. It never counts such a function as done without saying so:
   says why, and `lost` is the share of instructions that the C leaves out,
   where that is known.
 - The progress line counts the functions without usable C while the export
-  runs, and the summary names the first five.
+  runs, and the summary names five that lost the most code.
 - `project/` stays if one is `unusable` or a [gap](#fill-the-gaps-of-an-export),
   so that you can open the program in Ghidra and look for yourself. The
   instructions are in the record anyway.
+
+The reason `unreached_code` has no warning of Ghidra: the instructions of the function
+have a part that nothing in it leads to, because only other functions jump there. The C
+begins at the start of the function, so it has none of that part. Where that part can be
+reached through other code, only missing calls tell, and `lost` does not count it. Only programs for x86 are checked for this.
 
 A function whose C is there, but not its reads and writes of memory, is
 `partial` with the reason `no_memory_uses`.
@@ -563,9 +599,9 @@ to show what happens:
 - `text` says it in a line for a person. It can hold names
   from the program, with control characters escaped. A web page must still
   escape it.
-- `name` is `import`, `analyze`, `room` or `save` in `analysis`; `connect`, `copy`
+- `name` is `import`, `analyze`, `room`, `open`, `switches` or `save` in `analysis`; `connect`, `copy`
   or `save` in `copy`; `open`, `list`, `records` or `close` in `export`; and
-  `check`, `global_access` or `pointer_access` in `checking`. New ones can
+  `check`, `global_access`, `pointer_access` or `verdict` in `checking`. New ones can
   come.
 - `room` means that the disk is too full to save the analysis. The run waits
   until there is room, so a site should show `text` to someone.
@@ -677,8 +713,9 @@ into the export. It needs neither the program nor the server:
 - Run it as often as you like. Without gaps it says `ALREADY_COMPLETE` and
   changes nothing.
 
-`project/` goes away when no gap is left. If you don't want to fill the gaps,
-delete it yourself. A program finds the arguments of the command in
+`project/` goes away when nothing is left to fill, the
+[check](#the-check-at-the-end-of-an-export) ran and no function is `unusable`. Otherwise
+delete it yourself when you don't need it. A program finds the arguments of the command in
 `result.fill_gaps`, which is null if there is nothing to fill or another try is of no use.
 The image can be a newer one with the same Ghidra. After it, [index the export](program-search.md) again if you search it.
 
@@ -699,8 +736,10 @@ so that nobody has to come back for them:
   minutes, divided by the [cores](#cpu-cores) that write the export. `--timeout` holds for both tries together. When it is
   over, what is done goes into the export and the rest stays listed.
   `result.retry_error` then has the code `TIME_LIMIT`.
-- The export is complete before the other try begins, with its manifest. A stop
-  or a failure from there on loses no record. After a stop the message has the
+- The export is complete before the other try begins, with its manifest and its
+  [check](#the-check-at-the-end-of-an-export). The check comes again after the other try, and
+  `result.check` and `check.json` are from the last one. A stop
+  or a failure from there on loses no record. A stop during the first check also skips the other try. After a stop the message has the
   `--fill-gaps` command that goes on, without the `docker run` part. If the other try fails, the run still succeeds, and
   `result.retry_error` has a `code` and a `message`. Otherwise that is null.
 - The manifest's `runs` has an entry of its own for the other try. Its `gaps` has `retry` set to true.
@@ -722,6 +761,32 @@ nothing, and works on old and unfinished exports too:
   "$image" check-export /artifacts/temperature
 ```
 
+### The check at the end of an export
+
+Every export runs this check when its files are complete, also after `--fill-gaps`. It
+took 2 seconds for an export of 84 MB and 8 for one of 265 MB. `result.check` has:
+
+| Field | Meaning |
+|---|---|
+| `state` | `done`, `failed` or `stopped`. Ctrl+C or SIGTERM skips the check and keeps the export. |
+| `verdict` | One of the table below. Null if the check is not `done`. |
+| `headline` | The answer in one or two sentences. If there was no check, it says so. |
+| `percent_of_code` | The share of the code whose C seems whole. Null if it is not known. |
+| `functions` | How many functions have each grade. |
+| `findings` | What the check found, each with `level`, `code`, `count` and `text`. |
+| `worst` | Up to 5 functions whose C has problems, the largest loss first, with the reasons. The ones that ran out of time or failed are in `manifest.json`. |
+| `report` | `check.json`, the file in the export with the whole report, or null. |
+
+If a run is killed during its check, the export is complete but has no `check.json`. The
+next `--resume` says so in its `ALREADY_COMPLETE` message, and `check-export` gives the
+answer. After a run with `--fill-gaps`, the same command again ends that run, with its check.
+
+A site or an agent should show `headline` and not only `status`. `unusable_c` and
+`partial_c` in the result count what a record shows by itself. The check also compares
+the functions with the program's own table, so it can find more.
+
+### The report
+
 The same check runs without the image, from a checkout, with Python 3.11 or later:
 `python3 -m commands.ghidra_reader.check_page FOLDER`. Without a terminal, stdout has the
 report as one line of JSON, and stderr has the page as plain text. The command ends with 0
@@ -736,7 +801,9 @@ whenever it could make a report, also about a damaged export, so a script must r
 | `nothing_found` | The check found no gap. It does not say that there is none: `cannot_know` lists what it can't see. |
 
 Each function gets a grade. The shares count bytes of code, so one huge function
-without C shows:
+without C shows. Bytes of the code sections that are in no function count too, so
+the grades can add up to less than all of it. Code that seems never to run doesn't
+count, and `cannot_know` says how much that is. The grades:
 
 | Grade | Meaning |
 |---|---|
@@ -764,7 +831,8 @@ without C shows:
   all that Ghidra did not read of a function is such code, the function is not `partial`.
   `after_exceptions` names it with the number of bytes, and whoever asks about it is told.
   If anything else can lead to the unread code, the function counts as cut.
-- There is no share of the code in the answer if the size of a failed function is unknown.
+- There is no share of the code in the answer if the size of a failed function is
+  unknown, or if the export has no memory records, as with `--kinds functions`.
 - `fields` counts for every field how many records have it `filled`, `empty`,
   `does_not_apply`, `failed`, `not_exported`, or `null_without_reason`.
 - `next` has what to do, with the arguments of the command to
@@ -786,7 +854,7 @@ options. Before writing it, the reader checks every record against the
 record schema and the counts against the checkpoint. A record that does not match the
 schema is replaced by an error with the stage `check` and the type `InvalidRecord`, and
 `logs/invalid-records.jsonl` keeps the original. Then it deletes
-`project/`, unless the export has [gaps](#fill-the-gaps-of-an-export). If the rows on the uses of globals cannot be made, the export
+`project/`, unless it is [still of use](#fill-the-gaps-of-an-export). If the rows on the uses of globals cannot be made, the export
 is still complete, and `derived_errors` says so. The following checks the parts again offline.
 
 ```bash

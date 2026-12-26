@@ -26,6 +26,7 @@ REASONS = {
     "removed_code": "Ghidra left out code that it takes for code that never runs",
     "kept_code": "the C only has all code because the export told Ghidra to keep what it takes for code that never runs, so a "
                  "condition such as if (true) can be wrong",
+    "unreached_code": "the start of the function never leads to some of its code, so the C leaves that out",
     "lost_calls": "calls that the instructions have are missing in the C",
     "lost_switch": "Ghidra could not follow a switch, so the code of its cases is missing",
     "lost_jump": "Ghidra does not know where a jump goes, so the code behind it can be missing",
@@ -87,6 +88,10 @@ _WARNINGS = (
 )
 # A jump to a place that is in a register or in memory, and how compilers get that place from the table of a switch.
 _JUMP = re.compile(r"(?:NOTRACK )?(?:JMP|BR|JR)\s+(?!0x)", re.IGNORECASE)
+# A jump of x86 to a place that is not in its text, and a register that only x86 has.
+_ANYWHERE = re.compile(r"(?:NOTRACK )?J\w*\s+(?!0x)")
+_PUSHED = re.compile(r"PUSH\b|MOV \w+ ptr \[[ER]SP\]")
+_X86 = re.compile(r"\b[ER](?:AX|BX|CX|DX|SI|DI|SP|BP)\b")
 _INDEXED = re.compile(r"\*(?:0x)?[48]\b")
 _TABLE = re.compile(r"MOVSXD?\b.*\*(?:0x)?4\b", re.IGNORECASE)
 _HALTS = {"halt_baddata": "bad_instructions", "halt_unimplemented": "unimplemented_instructions", "halt_missing": "flow_cut"}
@@ -136,7 +141,24 @@ def check(record: dict) -> Trust | None:
     # A call through a pointer has the name of the pointer in the C, so only the others can be looked for.
     direct = [call for call in record["callees"]
               if call["name"] not in replaced and _number(call["target"]) in _numbers(texts.get(call["call_site"], ""))]
-    if any(call["name"] and not _named(call["name"], names, body) for call in direct):
+    called = [call["name"] for call in direct if call["name"]]
+    lost_calls = any(not _named(name, names, body) for name in called)
+    # Ghidra gives no warning for this. A few instructions are most often what follows a call that never returns.
+    unreached, leaves = _unreached(record)
+    unreached -= dropped
+    if len(unreached) <= MUCH and (len(unreached) < FEW or len(unreached) < LITTLE * len(lines)):
+        unreached = set()
+    silent = False
+    if unreached and leaves:
+        # The way can go through code outside of the function and come back. So only calls that the C lacks count.
+        has = {name: _named(name, names, body) for name in set(called)}
+        if any(call["name"] and not has[call["name"]] and _number(call["call_site"]) in unreached for call in direct):
+            reasons.add("unreached_code")
+            silent = sum(not has[name] for name in called) >= MOST * len(called)
+        unreached = set()
+    elif unreached:
+        reasons.add("unreached_code")
+    if lost_calls:
         reasons.add("lost_calls")
     elif removed and len(lines) <= SMALL and any(_JUMP.match(texts[line["address"]]) for line in lines
                                                  if _number(line["address"]) in dropped):
@@ -162,7 +184,9 @@ def check(record: dict) -> Trust | None:
             or any("WRITE" in use["type"] and not use["to"].startswith("Stack[") for use in record["data_references"])):
         reasons.add("blank")
 
-    if "blank" in reasons or lost >= MOST:
+    if lines:
+        lost += len(unreached) / len(lines)
+    if "blank" in reasons or lost >= MOST or silent:
         grade = UNUSABLE
     else:
         grade = PARTIAL if reasons - NOTES else GOOD
@@ -274,6 +298,43 @@ def _blocks(lines: list[dict], starts: set[int], entry: str | None = None) -> se
     return found
 
 
+def _unreached(record: dict) -> tuple[set[int], bool]:
+    """The instructions that no way from the start of the function comes to, for x86, and whether a way leaves the function.
+
+    Ghidra can make code a part of a function that only others jump to. Its C begins at the start, and has none of that. Any
+    address in an instruction counts as a way there, and after a jump through a register nobody can say. So this finds too
+    little rather than too much."""
+    lines, start = record["disassembly"], record.get("entry") or ""
+    numbers = [_number(line["address"]) for line in lines]
+    places = {place: number for number, place in enumerate(numbers)}
+    # With segments, the number in a jump is not the address. Other processors have jumps and returns that this can't tell apart.
+    if _number(start) not in places or ":" in start or not any(_X86.search(line["text"]) for line in lines):
+        return set(), False
+    sites = {_number(call["call_site"]) for call in record["callees"]}
+    todo, seen, leaves = [places[_number(start)]], set(), False
+    while todo:
+        number = todo.pop()
+        if number in seen:
+            continue
+        seen.add(number)
+        text, place = lines[number]["text"], numbers[number]
+        word, targets = text.split(" ", 1)[0], _numbers(text)
+        # A return can be a jump too, to what was put on the stack before it.
+        if _ANYWHERE.match(text) or word.startswith("RET") and number and _PUSHED.match(lines[number - 1]["text"]):
+            return set(), False
+        todo += [places[at] for at in targets if at in places]
+        # Of two jumps to the same function, Ghidra can take one for a call and follow the other.
+        leaves |= word.startswith(("J", "LOOP")) and place not in sites and any(at not in places for at in targets)
+        if word not in _ENDS and number + 1 < len(lines):
+            todo.append(number + 1)
+        if word not in _ENDS and not word.startswith("CALL"):
+            # Without its next instruction the function goes on in code that is not a part of it. A call may never return.
+            leaves |= place + len(lines[number].get("bytes", "")) // 2 not in places
+    # What only fills a gap is no code.
+    return {numbers[number] for number, line in enumerate(lines) if number not in seen and line["text"] != "INT3"
+            and not _IDLE.fullmatch(line["text"].split(" ", 1)[0])}, leaves
+
+
 def _numbers(text: str) -> list[int]:
     return [int(number, 16) for number in _AT.findall(text)]
 
@@ -376,7 +437,7 @@ def _again(found: dict, reasons: list[str], record: dict) -> str:
         return f"In Ghidra, disassemble from {found['missing_from']} on and create this function again."
     if poor and "tried" in decompiled:
         return "The export already tried other ways, and none gave better C. Look at the function in Ghidra."
-    if own is not None and "removed_code" in own.reasons and own.lost >= MOST and own.lost * len(record["disassembly"]) >= FEW:
+    if own is not None and "removed_code" in own.reasons and "unreached_code" not in own.reasons and own.lost >= MOST and own.lost * len(record["disassembly"]) >= FEW:
         return "This export did not try to keep the code that Ghidra left out, as a newer SPT does. Export the program again."
     if found["grade"] == GOOD:
         return "Compare it with the instructions where it matters."
