@@ -709,10 +709,11 @@ def test_a_text_that_becomes_a_global_is_lost_only_if_that_failed(tmp_path, stat
 
 def test_an_array_without_a_length_is_not_the_next_struct(tmp_path):
     # Only without such an array at the end, 16 bytes further is the next struct.
-    for at, last, n in ((16, 4, 0), (13, 1, 0), (8, 4, 1)):
-        node = {**NODE, "members": [*NODE["members"][:3], {**NODE["members"][3], "size": last}, {**NODE["members"][0], "ordinal": 4, "name": "open", "offset": at, "size": 0}]}
-        ghidra_sqlite.save(tmp_path / str(at), export(tmp_path / f"x{at}", [node, coded("fill", 0x1000, ["NOP"], [use("00001000", "write", 20, steps=[16])])], ()))
-        with ghidra_sqlite.opened(tmp_path / str(at)) as db:
+    for name, (at, last, kind, n) in enumerate(((16, 4, "/int[0]", 0), (13, 1, "/int[0]", 0), (8, 4, "/int[0]", 1), (13, 1, "/empty", 1))):
+        node = {**NODE, "members": [*NODE["members"][:3], {**NODE["members"][3], "size": last}, {**NODE["members"][0], "ordinal": 4, "name": "open", "offset": at, "size": 0,
+                                                           "type": {"name": kind[1:], "path": kind, "size": 0}}]}
+        ghidra_sqlite.save(tmp_path / str(name), export(tmp_path / f"x{name}", [node, coded("fill", 0x1000, ["NOP"], [use("00001000", "write", 20, steps=[16])])], ()))
+        with ghidra_sqlite.opened(tmp_path / str(name)) as db:
             assert [row[0] for row in db.execute("SELECT member FROM member_uses")] == ["n"] * n
 
 

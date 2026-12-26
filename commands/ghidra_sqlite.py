@@ -459,9 +459,9 @@ class _Builder:
         """The offset in a struct, with every place in an array of structs moved into its first element, whose members `layout` has."""
         size = self.sizes.get(struct)
         # What comes after a struct with an array of no fixed length is that array, not the next struct.
-        placed = [(at, length or 0) for at, length, _, _ in self.structs.get(struct, ()) if at is not None]
-        end = max((at + length for at, length in placed if length), default=0)     # The size of the struct can have unused bytes after that.
-        open_end = any(at >= end and not length for at, length in placed)
+        placed = [(at, length or 0, self.paths.get(kind, "")) for at, length, _, kind in self.structs.get(struct, ()) if at is not None]
+        end = max((at + length for at, length, _ in placed if length), default=0)  # The size of the struct can have unused bytes after that.
+        open_end = any(at >= end and not length and path.endswith("]") for at, length, path in placed)
         if size and (stride or not open_end and any(step and step % size == 0 for step in steps)):
             offset %= size
         start, seen = 0, 0
