@@ -79,6 +79,26 @@ def test_keys_pick_jobs_and_the_terminal_is_given_back(typed, enter, answer):
     assert same and shown.count("\x1b[?25l") == shown.count("\x1b[?25h") == 1
 
 
+@pytest.mark.parametrize("typed, enter, answer", [
+    # Enter picks the line that somebody moved to, and the next one goes on.
+    (b"1\x1b[B\r\r", "continue", "[0, 1]"), (b"\x1b[B\r\r", "open", "[1]"), (b"\x1b[B\x1b[A\r\r", "open", "[0]"),
+    # On a picked line it goes on at once.
+    (b"12\x1b[A\r", "continue", "[0, 1]"),
+    # It adds nothing after a number, Space or a: the pointer only stands where the last pick was.
+    (b"124\x7f\r", "continue", "[0, 1]"), (b"144\r", "continue", "[0]"), (b"1\x1b[B  \r", "continue", "[0]"),
+    (b"\x1b[Baa\r", "open", "[]"),
+    # Somebody who types numbers has not moved, so Enter with nothing picked adds nothing.
+    (b"\r2\r", "continue", "[1]"), (b"\r", "open", "[]")])
+def test_enter_picks_the_line_that_somebody_moved_to(typed, enter, answer):
+    assert f"answer {answer}" in in_terminal(PICK, enter, typed=typed)[0]
+
+
+def test_the_line_of_keys_says_what_enter_does_now():
+    shown, _ = in_terminal(PICK, "open", typed=b"1\x1b[B\r\r", NO_COLOR="1")
+    hints = [re.search(r"Enter ([a-z ]+?) ·", line)[1] for line in shown.splitlines() if "q stop" in line]
+    assert hints == ["open", "continue", "pick this", "continue"]
+
+
 @pytest.mark.parametrize("typed, unknown, answer", [
     (b"1-4\r\r", "-", "[0, 3]"), (b"1, 9\r\r", "9", "[0]"), (b"1 x 4\r\r", "x", "[0, 3]"), (b"0\r2\r", "0", "[1]")])
 def test_what_is_not_understood_is_said_before_going_on(typed, unknown, answer):
@@ -139,6 +159,12 @@ def test_a_new_row_a_list_and_a_line_that_continues_look_different():
     load, server = (next(n for n, line in enumerate(rows) if line.strip().startswith(name)) for name in ("Load", "Server"))
     assert rows[load - 1] == rows[server - 1] == "" and rows.count("") == 2
     assert rows[load + 1].index("image") == column + 2 and rows[server + 1].strip() == "http://localhost"
+
+
+def test_a_path_that_just_fits_stays_whole():
+    path = "/" + "p" * 41
+    shown, _ = in_terminal(START + f"ui.box([('Agents', 'may read {path}')])", columns=57, NO_COLOR="1")
+    assert path in shown
 
 
 def test_a_box_in_a_narrow_window_has_each_label_on_its_own_line():
