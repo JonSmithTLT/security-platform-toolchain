@@ -128,7 +128,7 @@ def too_deep(root, cut=None):
             if depth > MAX_DEPTH:
                 found.append(folder)
             names.clear()
-        elif seen > DEEP_FOLDERS or len(found) >= 100:
+        elif seen > DEEP_FOLDERS:
             cut += names[:1]
             names.clear()
         names.sort()
@@ -177,10 +177,25 @@ def problems(root, cut=None):
                  for folders in (waiting, broken))
 
 
+@functools.lru_cache(maxsize=4096)
+def _begun(path, changed):
+    """The program of an export that is not finished, from its checkpoint."""
+    data = json.loads(Path(path).read_bytes())
+    if source := data["identity"]["program"].get("source"):
+        return {"collection": search_index.server_name(source), "revision": source["revision"]}
+    # Before the first record, only the digest of a local file is known.
+    return {"collection": search_index.local_name(data["program"]), "revision": None} if data["program"] else None
+
+
 def program_of(root, export):
-    """The name that the program of this export has in the index, or None if nobody can read it."""
+    """What an export says about its program, at least `collection` and `revision`, or None if nobody can read that."""
+    folder = Path(root) / export
     with contextlib.suppress(Exception):
-        return _describe(Path(root) / export)[2]["collection"]
+        return _describe(folder)[2]
+    with contextlib.suppress(Exception):
+        path = folder / "checkpoint.json"
+        status = path.stat()
+        return _begun(str(path), (status.st_mtime_ns, status.st_size, status.st_ino))
 
 
 def submit(index, root, export, *, again=True):

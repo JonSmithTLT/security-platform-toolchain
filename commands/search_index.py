@@ -321,6 +321,16 @@ def transaction(db):
 
 # --- Import ---
 
+def server_name(source):
+    """The name of the collection with a program of a Ghidra Server."""
+    return f"{source['server']}/{source['repository']}{source['program_path']}"
+
+
+def local_name(program):
+    """The name of the collection with a local program. Another build is another product, so its digest is part of the name."""
+    return f"{program['name']}@{program['sha256'][:12]}"
+
+
 def read_manifest(folder):
     """Return the manifest of a finished export, its digest, and the program that it describes."""
     path = Path(folder) / "manifest.json"
@@ -331,11 +341,10 @@ def read_manifest(folder):
         require(manifest["format"] == FORMAT and manifest["state"] == "complete", "EXPORT_INVALID")
         program, source = manifest["program"], manifest.get("source")
         if source:
-            name = f"{source['server']}/{source['repository']}{source['program_path']}"
+            name = server_name(source)
             revision = source["revision"]
         else:
-            # Another build of a program is another product, so its digest is part of the name.
-            name, revision = f"{program['name']}@{program['sha256'][:12]}", None
+            name, revision = local_name(program), None
         require((revision is None or type(revision) is int and 0 <= revision < 1 << 53)
                 and type(manifest["created"]) is str, "EXPORT_INVALID")
         for part in manifest["parts"]:
@@ -399,6 +408,12 @@ def fuller(details, held):
     """Whether an export has more than the one that the index holds of the same revision: more kinds, or as many and more analysis."""
     had, has = set(held["records"]), set(details["records"])
     return had < has or had == has and analyzed(held) < analyzed(details)
+
+
+def outdated(details, held):
+    """Whether the index, which holds a later export of this program, lacks nothing without this one. A checkpoint has no records yet."""
+    order = (details["revision"] or 0) - (held["revision"] or 0)
+    return order < 0 or order == 0 and "records" in details and details["exported"] <= held["exported"] and not fuller(details, held)
 
 
 def _records(folder, manifest):

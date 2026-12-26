@@ -41,6 +41,13 @@ def lacks(known, collections):
     `collections` are those that the question is about."""
     gaps = []
 
+    held, programs = {row["collection"]: row for row in collections}, known.get("programs", {})
+
+    def lacking(key):
+        """The exports of this list, without those that the index has something later of."""
+        return [name for name in known.get(key, ()) if not ((program := programs.get(name)) and (row := held.get(program["collection"]))
+                                                            and search_index.outdated(program, row))]
+
     def add(code, message, names, listed=False):
         if names:
             # A look at too many folders stops.
@@ -73,10 +80,10 @@ def lacks(known, collections):
     add("IMPORT_FAILED", "These could not be imported. collection_status and program_search status say why.", known.get("broken"))
     add("EXPORT_REFUSED", "These exports were not used, because the index has more of the program or they have nothing to search. "
                           "collection_status and program_search status say why.", known.get("refused"))
-    add("EXPORT_UNFINISHED", "These exports are not finished, or not copied in full.", known.get("unfinished"), listed=True)
-    add("EXPORT_UNREADABLE", "These exports cannot be read, or lie in the folder for exports itself (.) and not in one of their own.", known.get("unreadable"), listed=True)
+    add("EXPORT_UNFINISHED", "These exports are not finished, or not copied in full.", lacking("unfinished"), listed=True)
+    add("EXPORT_UNREADABLE", "These exports cannot be read, or lie in the folder for exports itself (.) and not in one of their own.", lacking("unreadable"), listed=True)
     add("EXPORT_TOO_DEEP", "These exports lie too deep in the folders to be found. Import them by name.",
-        [name for name, number in known.get("too_deep", {}).items() if number not in known.get("imported", ())], listed=True)
+        [name for name in lacking("too_deep") if known["too_deep"][name] not in known.get("imported", ())], listed=True)
     if known.get("no_projects"):
         gaps.append(answer.gap("PROJECTS_UNAVAILABLE", "The projects folder cannot be read or holds too many checkouts."))
     add("REPOSITORY_NOT_READABLE", "These folders cannot be read as repositories. collection_status says why.", known.get("skipped"))
@@ -113,7 +120,8 @@ def in_folders(result):
 def _about(known, types, collection=None, exact=False):
     """What of this is about collections of these types, and about the one that was asked for by its name or a part of it.
 
-    The name of its program is in an export that can be read. With a part of a name, every other export can be the one."""
+    With a part of a name, an export counts by the program in it, and always if nobody can read which one that is. A full name
+    asks about that collection as it is, and not about the exports."""
     kept = dict(known)
     if "program" not in types:
         kept |= {"unfinished": [], "unreadable": [], "too_deep": {}, "cut": False}
@@ -126,7 +134,7 @@ def _about(known, types, collection=None, exact=False):
 
         def meant(export):
             program = programs.get(export)
-            return program == collection if exact else program is None or part in program.lower() or part in export.lower()
+            return not exact and (program is None or part in program["collection"].lower())
         kept["skipped"] = [name for name in kept.get("skipped", ()) if (name == collection if exact else part in name.lower())]
         for key in ("unfinished", "unreadable"):
             kept[key] = [name for name in kept.get(key, ()) if meant(name)]
@@ -252,7 +260,7 @@ def folders(root=None, projects=None):
     if root is not None:
         unfinished, unreadable = search_jobs.problems(root, cut)
         deep = search_jobs.too_deep(root, cut)
-    result = {"unfinished": unfinished[:MOST_FOLDERS], "unreadable": unreadable[:MOST_FOLDERS], "too_deep": list(deep), "cut": bool(cut),
+    result = {"unfinished": unfinished[:MOST_FOLDERS], "unreadable": unreadable[:MOST_FOLDERS], "too_deep": list(deep)[:MOST_FOLDERS], "cut": bool(cut),
               # This and cut are for lacks(), and not in an answer.
               "found": {"unfinished": unfinished, "unreadable": unreadable, "too_deep": deep,
                         "programs": {name: search_jobs.program_of(root, name) for name in (*unfinished, *unreadable, *deep)}}}

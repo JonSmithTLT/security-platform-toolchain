@@ -302,7 +302,7 @@ def test_a_manifest_of_another_program_hides_no_export(clean, tmp_path):
     update()
     assert ask("sensor") == ("ok",)
     # An export without a folder of its own has no name, and others still count.
-    export(tmp_path / "exports")
+    export(tmp_path / "exports", sha="d" * 64)
     export(tmp_path / "exports/second", sha="b" * 64)
     export(tmp_path / "exports/third", sha="c" * 64)
     (tmp_path / "exports/third/records").rename(tmp_path / "records")
@@ -351,6 +351,7 @@ def test_a_part_of_a_name_looks_at_the_program_in_an_export(clean, tmp_path):
     for asked in ("station", "station@bbb"):
         reply = call(service, "search", {"query": "nothing", "collection": asked})
         assert gaps(reply) == {"EXPORT_TOO_DEEP": (1, ["a/b/c/d/x"]), "EXPORT_UNFINISHED": (1, ["y"])}
+    assert ask(collection="firmware") == ("empty",)
     assert ask(collection=PROGRAM) == ("empty",) and ask(collection="firmware@cccccccccccc") == ("empty",)
     # A longer list of failures stands before the format.
     manifest = json.loads((exports / "y/manifest.json").read_text())
@@ -360,6 +361,47 @@ def test_a_part_of_a_name_looks_at_the_program_in_an_export(clean, tmp_path):
         (exports / f"half{number}/checkpoint.json").write_text("{}")
     count, _ = gaps(call(service, "search", {"query": "nothing", "collection": "station"}))["EXPORT_UNFINISHED"]
     assert count == 121 and len(call(service, "collection_status", {})["data"]["unfinished"]) == 100
+
+
+def test_an_export_counts_by_its_program_and_only_if_it_is_later(clean, tmp_path):
+    service, update, ask = clean
+    exports = tmp_path / "exports"
+    update()
+    export(exports / "a/b/c/d/r1", revision=1)
+    call(service, "import", {"export": "a/b/c/d/r1"})
+    update()
+    assert ask() == ("empty",)
+    export(exports / "r2", revision=2)
+    update()
+    (tmp_path / "jobs.sqlite").unlink()
+    update()
+    # The index has a later one, whatever the list of imports knows.
+    assert ask() == ask(collection="weather") == ("empty",)
+
+    def begin(folder, program, identity):
+        (exports / folder).mkdir(exist_ok=True)
+        (exports / folder / "checkpoint.json").write_text(json.dumps({"identity": {"program": identity}, "program": program}))
+
+    source = json.loads((exports / "r2/manifest.json").read_text())["source"]
+    begin("run", None, {"source": source | {"revision": 1}})
+    assert ask() == ("empty",)
+    begin("run", None, {"source": source | {"revision": 3}})
+    assert ask() == ask(collection="weather") == ("unknown", "EXPORT_UNFINISHED")
+    begin("run", {"name": "other", "sha256": "e" * 64}, {"sha256": "e" * 64})
+    assert ask() == ("unknown", "EXPORT_UNFINISHED") and ask(collection="weather") == ("empty",)
+    # At its start, a run knows no name.
+    begin("run", None, {"sha256": "e" * 64})
+    assert ask(collection="weather") == ("unknown", "EXPORT_UNFINISHED")
+    assert ask(collection="lab/Weather/v1/station") == ("empty",)
+
+
+def test_many_exports_that_lie_too_deep_are_all_found(clean, tmp_path):
+    service, update, ask = clean
+    update()
+    for number in range(103):
+        export(tmp_path / f"exports/a/b/c/{number:03}/deep", sha=f"{number:064x}"[::-1])
+    reply = call(service, "collection_status", {})
+    assert gaps(reply)["EXPORT_TOO_DEEP"][0] == 103 and len(reply["data"]["too_deep"]) == 100 and len(gaps(reply)) == 1
 
 
 def test_a_record_that_ghidra_did_not_finish_is_a_gap(clean, tmp_path):

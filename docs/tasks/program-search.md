@@ -104,7 +104,7 @@ A search that finds nothing is `empty` only if none of these stands in the way, 
 otherwise. With a repository that has pictures, or a large program, `unknown` is
 the usual answer. Search in one `collection` or `kind`, and only what belongs to it counts. With the full name of a
 collection, the question is about it as it is in the index: an export that is not finished could be a newer one of the same
-program, and is named only if its program can be read. With a part of a name, everything counts that has this part in its name or folder, and
+program, and is not named then. With a part of a name, everything counts that has this part in its name, and
 every export whose program cannot be read.
 `collection_status` says for each one what is missing.
 
