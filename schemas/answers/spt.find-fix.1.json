@@ -68,7 +68,8 @@
           "newest",
           "not_known",
           "with_fix",
-          "ended"
+          "ended",
+          "other_crash"
         ],
         "properties": {
           "id": {
@@ -444,6 +445,13 @@
               }
             ],
             "description": "With `changed`: from this commit on the inputs do not crash in any way"
+          },
+          "other_crash": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Releases where the inputs were seen to crash in another way"
           }
         }
       }

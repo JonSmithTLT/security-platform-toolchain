@@ -30,8 +30,8 @@ The part of the output that answers:
   - First releases with the fix: v1.1 (2649e12278), v1.0.2 (0eff50b6c3).
 ...
 -- bug-2: huge-allocation in read_table < parse, 1 input ----------------------
-  x Not fixed: it still crashes at v2.0 and at every other version that was
-    tried.
+  x Not fixed: it still crashes at v2.0.
+  - None of the releases after v1.0 that were tried is known to be without it.
 ```
 
 ## Use it on your project
@@ -132,6 +132,7 @@ exit code is 3.
 | Seen to crash | The crash was replayed there |
 | Probably affected | Nobody ran it. It holds a version that crashes, and no fix that was seen to work |
 | Not run, but the fix is in their history | Nobody ran it. A later change can have brought the crash back |
+| Seen to crash in another way | The same inputs crash there, but at another place |
 | Not known | Nobody ran it, or it could not be built, and the history does not tell |
 
 `--every-release` runs them all. Copies of a fix on other branches are found by their author, date and title. A fix that somebody

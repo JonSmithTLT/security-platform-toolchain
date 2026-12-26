@@ -729,3 +729,54 @@ def test_a_fix_in_a_submodule_can_be_added(lab):
     lab.case("header", HEADER)
     bug = lab.run(code=3)["data"]["bugs"][0]
     assert bug["verdict"] == "stopped" and checks(bug)["added"] is True
+
+
+SECOND = "int deeper(int n)\n{\n    return deep[n];\n}\n"
+
+
+def two_lines(lab, *innocent):
+    """Both lines have the second mistake. Only the old one gets the first."""
+    lab.git("tag", "-d", "v1")
+    lab.commit("Both lines", z_c=SECOND, parser_c=SOURCE.replace(HEADER, "return 1 + n;"))
+    lab.git("checkout", "-q", "-b", "old")
+    lab.change("Bring the first", "return 1 + n;", HEADER, "v1")
+    lab.git("checkout", "-q", "main")
+    for title in innocent:
+        lab.commit(title, parser_c=(lab.repo / "parser.c").read_text() + f"/* {title} */\n")
+    lab.change("Fix the second", "return deep[n];", "return 1;", "v2", path="z.c")
+    lab.case("header", HEADER, then="return deep[n];")
+
+
+@pytest.mark.parametrize("innocent", [(), ("Innocent 0", "Innocent 1")])
+def test_a_line_that_never_had_this_crash_names_no_commit(lab, innocent):
+    two_lines(lab, *innocent)
+    bug = lab.run(code=3)["data"]["bugs"][0]
+    assert (bug["verdict"], bug["commit"], bug["merge"], bug["ended"]) == ("not_found", None, None, None)
+    assert "Innocent" not in "\n".join(line for line in lab.screen.splitlines() if "crash" in line)
+
+
+def test_another_bug_later_is_not_the_first_one_again(lab):
+    fix = lab.change("Fix the first", HEADER, "return 0;", "v1.1")
+    lab.commit("Bring another", "v2", z_c=SECOND)
+    lab.case("header", HEADER, then="return deep[n];")
+    found = lab.run(code=3)
+    bug = found["data"]["bugs"][0]
+    assert (bug["verdict"], bug["commit"]["commit"], bug["newest"], bug["other_crash"]) == ("fixed", fix, "other", ["v2"])
+    assert [gap["code"] for gap in found["gaps"]] == ["NEWEST_NOT_FIXED"]
+    assert "came back" not in lab.screen and "still crashes at v2" not in lab.screen and "crash in another way at v2" in lab.screen
+
+
+def test_the_first_fix_keeps_its_credit_with_another_bug_fixed_later(lab):
+    fix = lab.change("Fix the first", HEADER, "return 0;")
+    lab.commit("Bring another", z_c=SECOND)
+    lab.commit("Beside it", x_c="int x;\n")
+    lab.change("Fix another", "return deep[n];", "return 1;", "v2", path="z.c")
+    lab.case("header", HEADER, then="return deep[n];")
+    bug = lab.run()["data"]["bugs"][0]
+    assert (bug["verdict"], bug["commit"]["commit"], bug["ended"]) == ("fixed", fix, None)
+
+
+def test_the_newest_version_can_not_be_older(lab):
+    lab.commit("Two", "v2", x_c="int x;\n")
+    lab.case("header", HEADER)
+    assert lab.run("--newest", "v1", bad="v2", code=1)["error"]["code"] == "NEWEST_IS_OLDER"
