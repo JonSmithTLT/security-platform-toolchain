@@ -443,9 +443,9 @@ def test_the_cause_of_a_docker_failure_is_the_output_of_its_step():
     assert first_run.cause([text.encode()]) == ["0.311 Errors during downloading metadata", "0.312 Error: Failed to download"]
     assert first_run.cause([]) == []
     # Docker could not get the base image: the block is empty.
-    text = ("------\n > [internal] load metadata for docker.io/library/rockylinux:8.10:\n------\n"
+    text = ("------\n > [internal] load metadata for docker.io/library/rockylinux:8.10:\n------\nDockerfile:1\n"
             "ERROR: failed to solve: lookup registry-1.docker.io: no such host\n")
-    assert first_run.cause([text.encode()])[-1] == "ERROR: failed to solve: lookup registry-1.docker.io: no such host"
+    assert first_run.cause([text.encode()]) == ["ERROR: failed to solve: lookup registry-1.docker.io: no such host"]
 
 
 def test_a_build_does_not_wait_for_ever_when_nobody_reads_its_messages():

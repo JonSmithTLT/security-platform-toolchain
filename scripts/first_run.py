@@ -590,8 +590,10 @@ def cause(kept):
     text = terminal_ui.CODES.sub("", b"".join(kept).decode("utf-8", "replace")).replace("\r\n", "\n").replace("\r", "\n")
     # Docker repeats the output of the step that failed between two lines, and after it the recipe.
     steps = re.findall(r"^-{6}\n > .*\n((?:.*\n)*?)-{6}$", text, re.MULTILINE)
-    # They are empty when Docker could not get the base image. Then the reason comes after them.
-    lines = [line.strip() for line in (steps[-1] if steps and steps[-1].strip() else text).splitlines()]
+    if steps:
+        # A step without output, or a base image that Docker could not get: the reason is only in the line after the recipe.
+        text = steps[-1] if steps[-1].strip() else "\n".join(re.findall(r"^ERROR: .*", text, re.MULTILINE)[-1:])
+    lines = [line.strip() for line in text.splitlines()]
     lines = ["".join(character for character in line if character.isprintable())[:300] for line in lines]
     return [line for line in lines if line and not line.startswith("make: ")][-8:]
 
