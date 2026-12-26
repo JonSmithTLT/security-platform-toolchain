@@ -1308,7 +1308,7 @@ def _views_lines(listed: Path) -> list[str]:
         ("hang", "crash"): "{} of the crashes: AFL++ saved a hang, because the input took longer than the time limit of AFL++. The target itself crashes with it",
         ("crash", "ended"): "{} of the crashes: did not happen again when SPT ran the input once more. Such a crash can depend on timing, on earlier inputs or on the build that AFL++ ran, so it still counts",
         ("crash", "hang"): "{} of the crashes: not seen again. When SPT ran the input once more, the target had not ended when the time was over. It still counts",
-        ("hang", "ended"): "{} of the hangs: did not happen again when SPT ran the input once more. Often the computer was just busy. It can also depend on timing, on earlier inputs or on the build that AFL++ ran, so it still counts",
+        ("hang", "ended"): "{} of the hangs: did not happen again when SPT ran the input once more. The computer may just have been busy. It can also depend on timing, on earlier inputs or on the build that AFL++ ran, so it still counts",
     }
     return [f"- {text.format(counts[pair])}" for pair, text in texts.items() if counts[pair]]
 
