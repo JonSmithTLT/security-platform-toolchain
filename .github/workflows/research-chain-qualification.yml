@@ -56,9 +56,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: |
-            3.11
-            3.12
+          python-version: '3.12'
       - name: Install the pinned MCP client
         run: |
           python3.12 -m venv "$RUNNER_TEMP/ci"
@@ -68,12 +66,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          docker build --pull --file images/native-rocky8/Dockerfile --tag spt-ci/native:check .
-          docker build --pull --file images/qa-native/Dockerfile --tag spt-ci/qa-native:check .
-          make search REGISTRY=spt-ci TAG=check
-          make ghidra-reader REGISTRY=spt-ci TAG=check
+          make native-rocky8 qa-native search ghidra-reader REGISTRY=spt-ci TAG=check
       - name: Take one program through all of them
         run: |
           "$RUNNER_TEMP/ci/bin/python" -B tests/containers/qualify_research_chain.py \
-            --native-image spt-ci/native:check --qa-image spt-ci/qa-native:check \
+            --native-image spt-ci/spt-native-rocky8:check --qa-image spt-ci/spt-qa-native:check \
             --reader-image spt-ci/spt-ghidra-reader:check --search-image spt-ci/spt-search:check

@@ -17,17 +17,17 @@ def test_default_plan():
     packages = p.pins(config)
     assert {"mcp", "ghidra-mcp-bridge", "jsonschema"} <= packages.keys()
     assert set(p.assets(config)) == {"ghidra", "jdk", "bridge", "extension"}
-    assert config["python"]["version"] == "3.11"
+    assert config["python"]["version"] == "3.12"
     assert p.uses_rocky_base(config) is True
     assert len(p.profile_id(config)) == 64
 
 
 @pytest.mark.parametrize(("actual", "expected", "ok"), [
-    ("3.11.9", "3.11", True),
-    ("3.11.18", "3.11", True),
-    ("3.12.0", "3.11", False),
-    ("3.11.18", "3.11.18", True),
-    ("3.11.9", "3.11.18", False),
+    ("3.12.9", "3.12", True),
+    ("3.12.18", "3.12", True),
+    ("3.11.18", "3.12", False),
+    ("3.12.18", "3.12.18", True),
+    ("3.12.9", "3.12.18", False),
 ])
 def test_python_matches(actual, expected, ok):
     assert p.python_matches(actual, expected) is ok
@@ -89,7 +89,7 @@ def test_bridge_lock_ships_the_pins_ci_tests():
         if line and not line.startswith("#"):
             match = re.fullmatch(r"(\S+)==(\S+)((?: --hash=sha256:" + p.DIGEST + r"){1,2})", line)
             assert match, f"unexpected CI requirement line: {line}"
-            # The checks run on CPython 3.12 and the reader on 3.11. A compiled package has one wheel for each.
+            # Three checks run on CPython 3.11, the others and the reader on 3.12. A compiled package has one wheel for each.
             ci[match[1]] = (match[2], re.findall(p.DIGEST, match[3]))
     shared = reader.keys() & ci.keys()
     assert {"mcp", "jsonschema"} <= shared

@@ -47,8 +47,8 @@ JOBS = {
     "web": ("Build and test a web app", ["frontend-node-toolchain", "frontend-browser"], []),
 }
 # What `spt-pack.sh host` can install.
-IN_PACK = {"docker compose", "git", "jq", "make", "python3.11"}
-PACKAGES = {"docker compose": "docker-compose-plugin", "python3.11": "python3.11"}
+IN_PACK = {"docker compose", "git", "jq", "make"}
+PACKAGES = {"docker compose": "docker-compose-plugin"}
 
 
 class Problem(Exception):
@@ -220,8 +220,9 @@ def inputs(name):
             words = line.split()
             if not any(word.startswith("--from") for word in words):
                 found += [word for word in words[:-1] if not word.startswith("--")]
-        if "${BASE_IMAGE}" in text:
-            found += inputs("tools-base")
+    if name != "tools-base":
+        # Every image starts from it, directly or through the compilers or Node.
+        found += inputs("tools-base")
     if name == "ghidra-reader":
         # Its build first puts together a copy of the files that this program lists.
         listed = (ROOT / "commands/ghidra_reader/build.py").read_text(encoding="utf-8")
@@ -239,8 +240,11 @@ def older(names, packed):
     for name in names:
         # The first parent: a change counts from its merge, and not from the day it was written. The note about the recipe
         # is not in the image.
+        recipe = (ROOT / "images" / name / "Dockerfile").read_text(encoding="utf-8")
+        others = [f"images/tools-base/Dockerfile.{shared}" for shared in ("compilers", "node")
+                  if f"${{{shared.upper()}_IMAGE}}" not in recipe]
         changed = output("git", "log", "-1", "--first-parent", "--format=%ct", "--", *inputs(name),
-                         f":(exclude)images/{name}/README.md")
+                         *(f":(exclude){path}" for path in (f"images/{name}/README.md", "images/tools-base/README.md", *others)))
         # A build that finds all its steps in Docker's cache keeps the old day, but it names the image again. Loading an
         # image names it too, so that day says nothing about the images of a pack.
         days = ["{{.Created}}"] if name in packed else ["{{.Created}}", "{{json .Metadata.LastTagTime}}"]
@@ -489,10 +493,8 @@ def review(chosen, missing, pack, packed, servers, lost, unattended):
         blocks.append(f"{', '.join(build)} would be built from the internet, because the SPT pack is not at {lost} now. "
                       f"Name its folder with --pack. To build without a pack, remove {SAVED}.")
     needs = [name for name in dict.fromkeys(sum((JOBS[job][2] for job in chosen), [])) if name in missing]
-    if any(testing_pack.IMAGES[name][0].startswith("make ") for name in build) and not has("make"):
+    if build and not has("make"):
         needs.append("make")
-    if "ghidra-reader" in build and not has("python3.11"):
-        needs.append("python3.11")
     if needs:
         blocks.append(f"{', '.join(needs)} missing. To add:\n    {install(needs, pack)}")
     home = Path.home()
@@ -525,13 +527,12 @@ def run(*command, **options):
 
 def build_image(name):
     how = testing_pack.IMAGES[name][0]
-    if how.startswith("make "):
-        run("make", "--no-print-directory", how.removeprefix("make "), f"REGISTRY={REGISTRY}", "TAG=latest")
-    elif how == "reader":
+    # The reader's own target would keep 700 MB of downloads.
+    target = "tools-base" if how == "reader" else how.removeprefix("make ")
+    run("make", "--no-print-directory", target, f"REGISTRY={REGISTRY}", "TAG=latest")
+    if how == "reader":
         with tempfile.TemporaryDirectory(prefix="spt-reader-") as work:
             testing_pack.build_reader("latest", Path(work))
-    else:
-        run("docker", "build", "-f", how, "-t", tag(name), ".")
 
 
 def add_data(pack):

@@ -1,9 +1,7 @@
 #!/usr/bin/env bash
 # Disposable Linux x86-64 Docker host. The hosted receiver has an independent daemon.
 set -euo pipefail
-for python in python3.11 python3.12; do
-    command -v "$python" > /dev/null || { echo "Install $python first. The build and the receiver need both." >&2; exit 1; }
-done
+command -v python3.12 > /dev/null || { echo "Install python3.12 first." >&2; exit 1; }
 umask 077
 root=$PWD
 phase=${1:-local}
@@ -19,15 +17,15 @@ esac
 if [[ $phase != receive ]]; then
     if [[ $phase == send ]]; then mkdir -m 0700 "$work"; fi
     echo "Checking the selected profile and acquiring its pinned inputs"
-    python3.11 -m commands.ghidra_reader.profile plan > "$work/plan.json"
+    python3.12 -m commands.ghidra_reader.profile plan > "$work/plan.json"
     base=$(jq -er .image "$work/plan.json")
     docker pull "$base" >/dev/null
-    base_tag="localhost/spt-base-rocky8:qualify"
-    docker build --pull=false -f images/ghidra-reader/Dockerfile.base -t "$base_tag" . >/dev/null
-    python3.11 -m commands.ghidra_reader.profile fetch "$work/assets" > "$work/fetch.json"
-    python3.11 -m commands.ghidra_reader.profile check "$work/assets" > "$work/checked.json"
+    base_tag="localhost/spt-tools-base:qualify"
+    docker build --pull=false -f images/tools-base/Dockerfile -t "$base_tag" . >/dev/null
+    python3.12 -m commands.ghidra_reader.profile fetch "$work/assets" > "$work/fetch.json"
+    python3.12 -m commands.ghidra_reader.profile check "$work/assets" > "$work/checked.json"
     echo "Building with networking disabled for build steps"
-    python3.11 -m commands.ghidra_reader.build --engine docker --base-image "$base_tag" "$work/assets" > "$work/reader.json"
+    python3.12 -m commands.ghidra_reader.build --engine docker --base-image "$base_tag" "$work/assets" > "$work/reader.json"
     tag=$(jq -er .tag "$work/reader.json")
     docker image inspect --format '{{.Id}}' "$tag" > "$work/actual-id"
     docker run --rm --pull=never --read-only --network=none --user "$(id -u):$(id -g)" \

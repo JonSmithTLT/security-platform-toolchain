@@ -8,7 +8,7 @@ internet, and gives you a report with screenshots.
 | **Image** | `registry.internal/security-platform/spt-frontend-browser:latest` |
 | **Needs** | Docker on Linux x86-64, or in WSL on Windows. Access to Docker for your own user. Your project brings Playwright itself: [frontend-node-toolchain](frontend-node-toolchain.md) installs it |
 | **Network** | None to run it. Building the image needs internet |
-| **Size** | 1.8 GB, or 730 MB to transfer |
+| **Size** | 1.9 GB, or 800 MB to transfer |
 
 ## Use it for
 

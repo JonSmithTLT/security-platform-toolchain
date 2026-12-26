@@ -33,13 +33,13 @@ work=$(mktemp -d)
 ## Check the image
 
 On a new machine, or after a change to the image, run its checks. They need
-Python 3.11 and take several minutes. To run your own project, skip to
+Python 3.12 and take several minutes. To run your own project, skip to
 [Run one job](#run-one-job).
 
 ```bash
-python3.11 scripts/check_runtime_mounts.py --engine "$engine" --mode "$mode" --parent "$work" "$image"
-python3.11 tests/containers/qualify_native.py --engine "$engine" --output "$work/checks" "$image"
-python3.11 tests/containers/qualify_native_build.py --engine "$engine" --skip-project-image "$image"
+python3.12 scripts/check_runtime_mounts.py --engine "$engine" --mode "$mode" --parent "$work" "$image"
+python3.12 tests/containers/qualify_native.py --engine "$engine" --output "$work/checks" "$image"
+python3.12 tests/containers/qualify_native_build.py --engine "$engine" --skip-project-image "$image"
 ```
 
 The last command checks [build mode](native-build.md). From `qualify_native.py`,
@@ -273,9 +273,9 @@ that `address,undefined` can be combined. For Clang, set
 ## Build it
 
 Use a connected Linux x86-64 builder and a clean source snapshot.
-The base digest is pinned. Rocky package repositories can change.
-The build upgrades every package that the base brought, so the image has
-Rocky's fixes as of the build day, and CI fails when an update is still
+The image starts from [`spt-compilers`](../../images/tools-base/README.md), which Make
+builds first. Its Rocky base is pinned by digest, but Rocky's package repositories can change.
+Each build installs Rocky's fixes as of that day, and CI fails when an update is still
 available. Rebuild with `make native-rocky8 NO_CACHE=1` to pick up later fixes, for example
 monthly: a cached build reuses the packages of the earlier one. Compare the
 installed versions in `results/native-ci/raw/native-rpms.txt` between builds
@@ -286,12 +286,9 @@ packages or check it for available fixes offline, see
 local mirror and registry without internet, see
 [Maintain the images without internet](offline-image-maintenance.md).
 
-The image takes 1.59 GB, or 659 MB when compressed with `gzip -1`. The package
-upgrade accounts for 146 MB of that, or 62 MB compressed: the upgraded files are
-stored again in the image's own layer, while the base layer keeps the old ones.
-Before the upgrade it took 1.50 GB, or 617 MB, and before GCC 16 and the
-error-finding tools 1.14 GB, or 465 MB. Both earlier sizes include Python 3.11,
-which is no longer installed: 50 MB, or 20 MB compressed. The additions are:
+The image takes 1.60 GB, or 595 MB compressed. Of that, 1.13 GB, or 415 MB compressed, is the image
+`spt-compilers`, which `qa-native` starts from too, so Docker keeps it once for both. These parts
+are for more than a plain build with GCC 8.5:
 
 | Addition | Installed size |
 |---|---|
@@ -322,8 +319,8 @@ Podman's storage and
 Podman's store through `graphroot` alone: set `rootless_storage_path` too, and
 check the result with `podman info --format '{{.Store.GraphRoot}}'`.
 
-The recipe needs BuildKit (Docker 23 or later) or `podman build`: the legacy
-builder (`DOCKER_BUILDKIT=0`) cannot read its `RUN --mount` lines.
+The recipes need BuildKit (Docker 23 or later) or `podman build`: the legacy
+builder (`DOCKER_BUILDKIT=0`) cannot read their `RUN --mount` lines.
 
 ```bash
 make native-rocky8

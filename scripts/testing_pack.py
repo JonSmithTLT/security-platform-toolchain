@@ -31,18 +31,21 @@ DATA = "data/vulnerability-data"
 SHARED_BYTES = 1_000_000  # a smaller layer that images share is not worth a file of its own
 UNFINISHED = ".spt-pack-"  # and the version: the folder of a pack that is being made
 SEVERITIES = ["Critical", "High", "Medium", "Low", "Negligible", "Unknown"]
-# Name: (Make target or recipe, what it is for).
+# What more than one image starts from. Built first and only once, or the images would share no layers.
+BASES = ("tools-base", "compilers", "node")
+RECIPE = "images/{}/Dockerfile"
+# Name: (Make target, or "reader", and what it is for).
 IMAGES = {
-    "native-rocky8": ("images/native-rocky8/Dockerfile", "Build, test and check C and C++, compile fuzz builds"),
-    "qa-native": ("images/qa-native/Dockerfile", "Fuzz a program with AFL++ or libFuzzer, triage and replay"),
-    "qa-protocol": ("images/qa-protocol/Dockerfile", "Fuzz a network protocol"),
+    "native-rocky8": ("make native-rocky8", "Build, test and check C and C++, compile fuzz builds"),
+    "qa-native": ("make qa-native", "Fuzz a program with AFL++ or libFuzzer, triage and replay"),
+    "qa-protocol": ("make qa-protocol", "Fuzz a network protocol"),
     "ghidra-reader": ("reader", "Read and export Ghidra programs"),
     "search": ("make search", "The always-running MCP servers"),
     "scanners": ("make scanners", "Find secrets and known vulnerabilities, list packages"),
     "frontend-node-toolchain": ("make frontend-node-toolchain", "Build a web frontend"),
     "frontend-browser": ("make frontend-browser", "Check a web frontend in Chromium and Firefox"),
-    "tools-base": ("make tools-base", "Only to rebuild the search image"),
-    "rockylinux": ("base", "Only to rebuild native-rocky8 and qa-native"),
+    "tools-base": ("make tools-base", "The base of every image. Only to rebuild the search image, or to build your own on it"),
+    "compilers": ("make compilers", "Only to rebuild native-rocky8 and qa-native"),
 }
 # Packages for a project image, beyond those of the build images. A site mirror has them all. Without one, only these
 # can be installed.
@@ -56,7 +59,7 @@ EXTRA_RPMS = """
 BUILD_RPMS = "findutils gcc-plugin-devel gcc-toolset-16-gcc-plugin-devel llvm llvm-devel make".split()
 HOST_RPMS = """
     containerd.io docker-buildx-plugin docker-ce docker-ce-cli docker-compose-plugin git-core jq make
-    python3.11 python3.12 python3.12-pip
+    python3.12 python3.12-pip
 """.split()
 # What preparing these archives leaves in the work folder when it fails halfway.
 SCRATCH = {"tools": ("repository.git", "wheels", "reporting", "helper", "packaging.txt"), "rebuild": ("rebuild-in",),
@@ -139,14 +142,22 @@ def argument(recipe, name):
     return found[0]
 
 
+def rocky_image():
+    """Rocky's own image, which spt-tools-base starts from."""
+    found, = re.findall(r"^FROM (docker\.io/library/rockylinux:\S+) AS updated$",
+                        (ROOT / RECIPE.format("tools-base")).read_text(encoding="utf-8"), re.MULTILINE)
+    return found
+
+
 def tag(name, version):
     return f"{REGISTRY}/spt-{name}:{version}"
 
 
 def fetch_aflpp(folder):
-    recipe = IMAGES["qa-native"][0]
-    commit, expected = argument(recipe, "AFLPP_COMMIT"), argument(recipe, "AFLPP_SHA256")
-    if (commit, expected) != tuple(argument(IMAGES["native-rocky8"][0], name) for name in ("AFLPP_COMMIT", "AFLPP_SHA256")):
+    pins = [tuple(argument(RECIPE.format(image), name) for name in ("AFLPP_COMMIT", "AFLPP_SHA256"))
+            for image in ("qa-native", "native-rocky8")]
+    commit, expected = pins[0]
+    if pins[1] != pins[0]:
         raise Problem("The two recipes with AFL++ pin different versions.")
     folder.mkdir()
     target = folder / "aflpp.tar.gz"
@@ -155,14 +166,13 @@ def fetch_aflpp(folder):
         raise Problem("The AFL++ archive does not have the pinned SHA-256.")
 
 
-def build_reader(version, work, *options):
-    """Build the Ghidra reader. Its downloads go to the folder `work` and are removed again."""
-    reader_base, assets = f"localhost/spt-base-rocky8:{version}", work / "reader-assets"
-    run("docker", "build", *options, "-f", "images/ghidra-reader/Dockerfile.base", "-t", reader_base, ".")
-    # The reader's wheels are for Python 3.11, and pip picks them with the Python that runs it.
-    run("python3.11", "-B", "-m", "commands.ghidra_reader.profile", "fetch", assets, stdout=subprocess.DEVNULL)
-    built = output("python3.11", "-B", "-m", "commands.ghidra_reader.build", "--engine", "docker",
-                   "--base-image", reader_base, assets)
+def build_reader(version, work):
+    """Build the Ghidra reader on spt-tools-base. Its downloads go to the folder `work` and are removed again."""
+    assets = work / "reader-assets"
+    # The reader's wheels are for Python 3.12, and pip picks them with the Python that runs it.
+    run("python3.12", "-B", "-m", "commands.ghidra_reader.profile", "fetch", assets, stdout=subprocess.DEVNULL)
+    built = output("python3.12", "-B", "-m", "commands.ghidra_reader.build", "--engine", "docker",
+                   "--base-image", tag("tools-base", version), assets)
     run("docker", "tag", json.loads(built)["tag"], tag("ghidra-reader", version))
     shutil.rmtree(assets)
 
@@ -219,29 +229,31 @@ def build_images(version, work, aflpp, steps):
         except Problem:  # somebody removed it
             return False
 
-    def make_images():
-        # One run of make, so that the images on tools-base share one build of it.
-        targets = [how.removeprefix("make ") for how, _ in IMAGES.values() if how.startswith("make ")]
-        say(f"Building {', '.join(targets)}")
-        run("make", "--no-print-directory", *targets, f"REGISTRY={REGISTRY}", f"TAG={version}", "NO_CACHE=1")
-        return image_ids([name for name, (how, _) in IMAGES.items() if how.startswith("make ")], version)
+    def make_image(*targets, old=()):
+        # -o: make does not build the bases again, so that all images start from the same ones.
+        run("make", "--no-print-directory", *(word for name in old for word in ("-o", name)), *targets,
+            f"REGISTRY={REGISTRY}", f"TAG={version}", f"AFLPP_SOURCE={aflpp}", "NO_CACHE=1")
+
+    def bases():
+        say(f"Building {', '.join(BASES)}")
+        make_image(*BASES)
+        return image_ids(BASES, version)
 
     def one(name, how):
         say(f"Building {name}")
-        if how == "base":
-            run("docker", "tag", base, tag(name, version))
-        elif how == "reader":
-            build_reader(version, work, "--no-cache")
+        if how == "reader":
+            build_reader(version, work)
         else:
-            run("docker", "build", "--no-cache", "--build-context", f"aflpp-source={aflpp}", "-f", how,
-                "-t", tag(name, version), ".")
-        return image_ids([name], version)
+            make_image(how.removeprefix("make "), old=BASES)
+        # With the bases: an image goes with exactly those that it was built on.
+        return image_ids([*BASES, name], version)
 
-    base = argument(IMAGES["native-rocky8"][0], "ROCKY_IMAGE")
-    run("docker", "pull", "--quiet", base)
-    steps.run("build-with-make", make_images, still_there=there)
+    run("docker", "pull", "--quiet", rocky_image())
+    # Fetching the npm packages builds Node and its base too. Before the bases of the pack, it can't replace them.
+    make_image("frontend-npm-cache")
+    steps.run("build-bases", bases, still_there=there)
     for name, (how, _) in IMAGES.items():
-        if not how.startswith("make "):
+        if name not in BASES:
             steps.run(f"build-{name}", lambda name=name, how=how: one(name, how), work / "reader-assets", still_there=there)
 
 
@@ -448,7 +460,7 @@ def fetch_rpms(kind, folder, work, names, exact=()):
     given.mkdir()
     (given / "exact").write_text("".join(f"{name}\n" for name in sorted(exact)), encoding="utf-8")
     run("docker", "run", "--rm", "-i", "-e", f"DOCKER_REPO={DOCKER_REPO}", "-v", f"{folder}:/out", "-v", f"{given}:/in:ro",
-        argument(IMAGES["native-rocky8"][0], "ROCKY_IMAGE"), "bash", "-c", FETCH_RPMS, "fetch", kind,
+        rocky_image(), "bash", "-c", FETCH_RPMS, "fetch", kind,
         f"{os.getuid()}:{os.getgid()}", *names)
 
 
@@ -462,11 +474,13 @@ def rebuild_inputs(version, folder, work, aflpp, extra):
     folder.mkdir()
     shutil.copytree(aflpp, folder / "aflpp-source")
     shutil.copytree(search_wheels(), folder / "search-wheels")
-    exact = set()
-    for name, listing in (("native-rocky8", "native-rpms.txt"), ("qa-native", "qa-native-rpms.txt")):
-        listed = output("docker", "run", "--rm", "--network=none", "--entrypoint", "cat", tag(name, version),
-                        f"/opt/spt/{listing}").splitlines()
-        exact.update(package for package in listed if not package.startswith("gpg-pubkey-"))
+
+    def listed(name, title):
+        return set(output("docker", "run", "--rm", "--network=none", "--entrypoint", "cat", tag(name, version),
+                          f"/opt/spt/{title}-rpms.txt").splitlines())
+
+    # The rebuild starts from the compilers image, so what that has is not needed again.
+    exact = (listed("native-rocky8", "native") | listed("qa-native", "qa-native")) - listed("compilers", "compilers")
     fetch_rpms("rebuild", folder / "site-repos", work, [*BUILD_RPMS, *EXTRA_RPMS, *extra], exact)
     # The recipes mount this folder at /run/site-repos.
     (folder / "site-repos/spt.repo").write_text(
@@ -578,7 +592,7 @@ def contents(version, commit, pack, data, scanned):
              for archive, names in shared.items()]
     rows += [("other/tools", "The SPT repository with its guides, and the file jobs"),
              ("other/rebuild", "Packages, AFL++ source and wheels to rebuild images without internet"),
-             ("other/host-setup", "Docker, Python 3.11 and 3.12, Git, jq and make for a Rocky 8 machine that lacks them")]
+             ("other/host-setup", "Docker, Python 3.12, Git, jq and make for a Rocky 8 machine that lacks them")]
     if data:
         rows.append((DATA, "Vulnerability data: " + ", ".join(data)))
     text = [f"# Contents of {version}\n", f"{kind(version)}.\n",
@@ -619,7 +633,7 @@ def make(args):
     if output("git", "rev-parse", "--is-shallow-repository") != "false":
         raise Problem("The checkout has only a part of the history, so nobody could clone it from the pack. "
                       "Run git fetch --unshallow.")
-    for tool in ("docker", "python3.11", "curl", "make", "split", "tar"):
+    for tool in ("docker", "python3.12", "curl", "make", "split", "tar"):
         if not shutil.which(tool):
             raise Problem(f"{tool} is missing.")
     commit = output("git", "rev-parse", "HEAD")

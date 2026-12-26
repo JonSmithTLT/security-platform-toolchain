@@ -33,13 +33,13 @@ engine=docker
 delivery=$(mktemp -d)
 echo "$delivery"
 node=localhost/spt-ui:example-1
-FRONTEND_ENGINE="$engine" bash data-bundles/fetch/fetch-frontend-npm-cache.sh
-"$engine" build -f images/frontend-node-toolchain/Dockerfile -t "$node" .
+make frontend-npm-fetch FRONTEND_ENGINE="$engine"
+make frontend-node-toolchain FRONTEND_ENGINE="$engine" FRONTEND_NODE_IMAGE="$node"
 "$engine" image save -o "$delivery/node.tar" "$node"
 python3.12 scripts/image_config_id.py < "$delivery/node.tar" > "$delivery/node.id"
 git archive -o "$delivery/receiver.tar" HEAD -- tests/containers/qualify_frontend.py \
     scripts/check_runtime_mounts.py scripts/image_config_id.py examples/frontend-build requirements/frontend \
-    images/frontend-node-toolchain docs/tasks/frontend-packages.md \
+    images/frontend-node-toolchain images/tools-base docs/tasks/frontend-packages.md \
     docs/tasks/{frontend-build,frontend-browser-smoke,linux-container-access}.md
 (cd "$delivery" && sha256sum node.tar node.id receiver.tar > node.sha256)
 ```
@@ -51,7 +51,8 @@ check on the receiver uses Chromium.
 
 ```bash
 browser=localhost/spt-ui-browser:example-1
-"$engine" build -f images/frontend-browser/Dockerfile -t "$browser" .
+make frontend-browser FRONTEND_ENGINE="$engine"
+"$engine" image tag registry.internal/security-platform/spt-frontend-browser:latest "$browser"
 "$engine" image save -o "$delivery/browser.tar" "$browser"
 python3.12 scripts/image_config_id.py < "$delivery/browser.tar" > "$delivery/browser.id"
 (cd "$delivery" && sha256sum browser.tar browser.id > browser.sha256)

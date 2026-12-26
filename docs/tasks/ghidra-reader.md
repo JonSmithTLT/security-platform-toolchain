@@ -68,7 +68,7 @@ import establishes local metadata access only.
 
 ## Build it
 
-On a machine with internet, with Docker, CPython 3.11 and pip, in the repository
+On a machine with internet, with Docker, CPython 3.12 and pip, in the repository
 folder:
 
 ```bash

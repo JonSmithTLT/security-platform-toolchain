@@ -111,18 +111,19 @@ def recipe_files(recipe, tracked):
     return found
 
 
+COMPILERS = ["tools-base/Dockerfile", "tools-base/Dockerfile.compilers"]
 # What each qualification builds from the repository. Its scripts name the other files.
 BUILDS = {
-    "chain": ["native-rocky8/Dockerfile", "qa-native/Dockerfile", "qa-protocol/Dockerfile"],
+    "chain": [*COMPILERS, "native-rocky8/Dockerfile", "qa-native/Dockerfile", "qa-protocol/Dockerfile"],
     "image": ["tools-base/Dockerfile", "search/Dockerfile"],
     "mcp-server": ["tools-base/Dockerfile", "search/Dockerfile"],
-    "native": ["native-rocky8/Dockerfile"],
-    "qa": ["qa-native/Dockerfile", "qa-protocol/Dockerfile"],
-    "reader": ["ghidra-reader/Dockerfile.base"],
-    "research-chain": ["ghidra-reader/Dockerfile.base", "native-rocky8/Dockerfile", "qa-native/Dockerfile",
-                       "tools-base/Dockerfile", "search/Dockerfile"],
+    "native": [*COMPILERS, "native-rocky8/Dockerfile"],
+    "qa": [*COMPILERS, "qa-native/Dockerfile", "qa-protocol/Dockerfile"],
+    "reader": ["tools-base/Dockerfile", "ghidra-reader/Dockerfile"],
+    "research-chain": [*COMPILERS, "ghidra-reader/Dockerfile", "native-rocky8/Dockerfile", "qa-native/Dockerfile",
+                       "search/Dockerfile"],
     "scanners": ["tools-base/Dockerfile", "scanners/Dockerfile"],
-    "frontend": ["frontend-node-toolchain/Dockerfile", "frontend-browser/Dockerfile"],
+    "frontend": ["tools-base/Dockerfile", "tools-base/Dockerfile.node", "frontend-node-toolchain/Dockerfile", "frontend-browser/Dockerfile"],
 }
 SCRIPT = re.compile(r"(?:\.github/ci|scripts|tests/containers|mcp-servers)/[\w.-]+\.(?:sh|py)")
 
@@ -174,11 +175,13 @@ def test_a_change_to_a_file_of_an_image_or_its_check_starts_its_qualification(pa
             seen.add(name)
             if depth < 2 and SCRIPT.fullmatch(name):
                 waiting.append(((ROOT / name).read_text(encoding="utf-8"), name.rpartition("/")[0], depth + 1))
-    if "images/ghidra-reader/Dockerfile.base" in needed:
+    if ghidra_build.RECIPE in needed:
         needed |= {*ghidra_build.SOURCES, ghidra_build.RECIPE, "catalog/versions/ghidra-reader.json"}
-        needed |= {name for name in tracked if name.startswith("requirements/ghidra/cp311/")}
+        needed |= {name for name in tracked if name.startswith("requirements/ghidra/cp312/")}
     if re.search(r"^\s*(?:run: )?make ", job, re.MULTILINE):
-        needed |= {"Makefile", ".dockerignore", "scripts/fetch_wheelhouse.py"}
+        needed |= {"Makefile", ".dockerignore"}
+        if re.search(r"^\s*(?:run: )?make .*\bsearch\b", job, re.MULTILINE):
+            needed.add("scripts/fetch_wheelhouse.py")
     missing = sorted(name for name in needed if not any(pattern.fullmatch(name) for pattern in patterns))
     assert not missing, f"{path.name} does not start when these change"
 

@@ -39,6 +39,10 @@ for name in "$@"; do
     for tag in 1 latest; do echo "$name" > "$STATE/registry.internal/security-platform/spt-$name:$tag"; done
 done
 """
+# make TARGET REGISTRY=... TAG=latest
+MAKE = """#!/bin/sh
+exec docker build -f Dockerfile -t registry.internal/security-platform/spt-$2:latest .
+"""
 
 
 @pytest.fixture
@@ -50,8 +54,8 @@ def machine(tmp_path, monkeypatch):
     # Nothing else of the real machine is there, so that the tests do not depend on it.
     for name in ("bash", "cat", "cp", "dirname", "id", "mkdir"):
         (programs / name).symlink_to(shutil.which(name))
-    for name in ("docker", "jq", "curl", "git", "make", "python3.11"):
-        (programs / name).write_text(DOCKER if name == "docker" else "#!/bin/sh\n")
+    for name in ("docker", "jq", "curl", "git", "make"):
+        (programs / name).write_text({"docker": DOCKER, "make": MAKE}.get(name, "#!/bin/sh\n"))
         (programs / name).chmod(0o755)
     monkeypatch.setenv("STATE", str(state))
     monkeypatch.setenv("USER", "someone")
@@ -244,6 +248,7 @@ def test_the_day_of_an_image_is_compared_with_real_history(tmp_path, monkeypatch
     """A change counts from its merge, a build from the cache counts as new, and a shallow clone says nothing."""
     root = tmp_path / "repository"
     (root / "images/x").mkdir(parents=True)
+    (root / "images/tools-base").mkdir()
     (root / "images/x/Dockerfile").write_text("FROM scratch\nCOPY one.txt /\n")
     (root / "one.txt").write_text("1")
 
@@ -283,6 +288,10 @@ def test_only_a_change_to_the_files_of_an_image_makes_it_old(machine, monkeypatc
     first_run.older(["scanners", "ghidra-reader", "native-rocky8"], {})
     scanners, ghidra, native = (line for line in log.read_text().splitlines() if line.startswith("log"))
     assert "images/scanners/sbom/run-sbom.sh" in scanners and "common/entrypoint.sh" in scanners
+    # What only other images take from the shared base, and its note, do not count.
+    shared = ":(exclude)images/tools-base/"
+    assert f"{shared}Dockerfile.compilers" in scanners and f"{shared}Dockerfile.node" in native
+    assert f"{shared}Dockerfile.compilers" not in native and f"{shared}README.md" in native
     assert "commands/mcp_http.py" in ghidra and "requirements/ghidra" in ghidra and "docs" not in scanners + ghidra + native
 
 

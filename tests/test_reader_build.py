@@ -92,14 +92,14 @@ def test_unverified_inputs_stop_before_build(tmp_path, monkeypatch):
     with pytest.raises(profile.Incompatible, match="invalid --base-image"):
         build.build(config, tmp_path, "podman", base_image="--bad")
     with pytest.raises(profile.Incompatible):
-        build.build(config, tmp_path, "podman", base_image="localhost/spt-base-rocky8:test")
-    assert calls == [["podman", "image", "inspect", "--format", "{{.Id}}", "localhost/spt-base-rocky8:test"]]
+        build.build(config, tmp_path, "podman", base_image="localhost/spt-tools-base:test")
+    assert calls == [["podman", "image", "inspect", "--format", "{{.Id}}", "localhost/spt-tools-base:test"]]
 
 
 @pytest.mark.parametrize("engine,pull", [("podman", "--pull=never"), ("docker", "--pull=false")])
 def test_build_from_local_inputs(tmp_path, monkeypatch, engine, pull):
     config = profile.load(profile.DEFAULT)
-    base_image = "localhost/spt-base-rocky8:test"
+    base_image = "localhost/spt-tools-base:test"
     calls = []
 
     def invoke(args, **kwargs):

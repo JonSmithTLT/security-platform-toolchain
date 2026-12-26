@@ -47,6 +47,10 @@ on:
       - examples/ghidra-reader/temperature.c
       - tests/fixtures/global-struct/**
       - images/ghidra-reader/**
+      - images/tools-base/**
+      - common/spt-packages.sh
+      - common/entrypoint.sh
+      - common/logging.sh
       - scripts/replace_ghidra.py
       - scripts/spt
       - common/terminal_ui.py
@@ -58,15 +62,8 @@ on:
       - tests/containers/check_ghidra_login.py
       - tests/containers/check_shared_reader.py
       - tests/containers/check_stdio_reader.py
-      - requirements/ghidra/cp311/**
-      - schemas/artifact-manifest.schema.json
-      - schemas/ghidra-global-access.schema.json
-      - schemas/ghidra-pointer-access.schema.json
-      - schemas/ghidra-verbose-manifest.schema.json
-      - schemas/ghidra-verbose-record.schema.json
-      - schemas/job-report.schema.json
-      - schemas/spt-export.schema.json
-      - schemas/tool-result.schema.json
+      - requirements/ghidra/cp312/**
+      - schemas/**
       - scripts/check_docs.py
       - scripts/check_runtime_mounts.py
       - scripts/image_config_id.py
@@ -102,10 +99,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          # The build needs 3.11, for the wheels in the image. A receiver has 3.12.
-          python-version: |
-            3.11
-            3.12
+          python-version: '3.12'
       - name: Check the release profile, build and save one reader
         run: bash .github/ci/qualify-reader.sh send
       - name: Start a separate receiving daemon
