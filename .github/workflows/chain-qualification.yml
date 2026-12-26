@@ -16,6 +16,8 @@ on:
       - commands/cores.py
       - commands/crash_report.py
       - commands/finding_report.py
+      - commands/finding_store.py
+      - commands/finding_store.sql
       - commands/file_jobs/**
       - commands/engine_options.py
       - commands/fuzz_cores.py
