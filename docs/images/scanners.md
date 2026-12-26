@@ -9,7 +9,7 @@ without internet and tells you by its exit code what it found.
 | **Image** | `registry.internal/security-platform/spt-scanners:latest` |
 | **Needs** | Docker on Linux x86-64, or in WSL on Windows. Access to Docker for your own user. Two of the checks also need [vulnerability data](#get-it) |
 | **Network** | None to run it. Building the image needs internet |
-| **Size** | 0.8 GB, or 270 MB to transfer |
+| **Size** | 0.6 GB, or 210 MB to transfer |
 
 ## Use it for
 

@@ -8,7 +8,7 @@ Linux 8 with one command. You need no compiler on your own machine.
 | **Image** | `registry.internal/security-platform/spt-native-rocky8:latest` |
 | **Needs** | Docker on Linux x86-64, or in WSL on Windows. Access to Docker for your own user |
 | **Network** | None to run it. Building the image needs internet |
-| **Size** | 1.7 GB, or 620 MB to transfer |
+| **Size** | 1.6 GB, or 600 MB to transfer |
 
 ## Use it for
 
@@ -31,8 +31,7 @@ Or build it, which takes 5 to 15 minutes and needs internet or
 [a local mirror](../tasks/offline-image-maintenance.md):
 
 ```bash
-docker build -f images/native-rocky8/Dockerfile \
-    -t registry.internal/security-platform/spt-native-rocky8:latest .
+make native-rocky8
 ```
 
 `docker image ls | grep native-rocky8` shows it when it is there.

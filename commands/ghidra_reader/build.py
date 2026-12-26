@@ -13,7 +13,7 @@ from . import profile
 
 
 RECIPE = "images/ghidra-reader/Dockerfile"
-BASE_RECIPE = "images/ghidra-reader/Dockerfile.base"
+BASE_RECIPE = "images/tools-base/Dockerfile"
 SOURCES = (
     "commands/ghidra_reader/__main__.py",
     "commands/ghidra_reader/compatibility.json",

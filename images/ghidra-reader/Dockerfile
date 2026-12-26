@@ -7,6 +7,7 @@ COPY app/catalog/ /app/catalog/
 COPY app/requirements/ /app/requirements/
 
 FROM ${READER_BASE}
+USER root
 
 ARG PROFILE_SHA256
 LABEL org.opencontainers.image.description="SPT headless reader candidate for saved Ghidra programs" \
@@ -22,10 +23,7 @@ ENV JAVA_HOME=/opt/jdk \
 # The archives and wheels are mounted for setup only. No package indexes at build time.
 RUN --mount=type=bind,from=inputs,source=/,target=/stage,ro \
     cd /stage/app \
-    && PY=$(command -v python3.11 || command -v python3) \
-    && "$PY" -B -m commands.ghidra_reader.install "$PROFILE_SHA256" \
-    && (getent group spt >/dev/null || groupadd --gid 1001 spt) \
-    && (id -u spt >/dev/null 2>&1 || useradd --uid 1001 --gid 1001 --no-create-home --home-dir /tmp/spt spt)
+    && python3.12 -B -m commands.ghidra_reader.install "$PROFILE_SHA256"
 
 WORKDIR /opt/spt
 COPY app/ /opt/spt/

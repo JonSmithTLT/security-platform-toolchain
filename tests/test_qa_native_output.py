@@ -11,6 +11,7 @@ import sys
 import time
 from pathlib import Path
 
+import jobs
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -71,7 +72,7 @@ def test_a_campaign_says_what_it_does_and_ends_with_its_summary(tmp_path, job, m
     assert code == 0 and said.err.startswith(f"Fuzzing {target} with libFuzzer for 1:30. Ctrl+C ends it early")
     summary = (out / "results/fuzzing/reports/fuzz-summary.md").read_text(encoding="utf-8")
     # A program that reads stdout gets the report there, as always. The summary comes last, on stderr.
-    assert json.loads(said.out) == json.loads((out / "job-report.json").read_text(encoding="utf-8"))
+    assert jobs.told(said.out) == jobs.told(out / "job-report.json")
     assert said.err.endswith("\n" + summary + "\n") and "{" not in summary
     assert "## Different bugs: 1" in summary and "| campaign_bugs.h:48 | spt_heap_overflow < " in summary
     assert "raw/libfuzzer.log" in summary and "evidence/crashes" in summary and "evidence/hangs" not in summary
@@ -178,7 +179,7 @@ def test_crashes_without_a_report_are_not_counted_as_different_bugs():
 
 def test_a_log_cannot_send_commands_to_the_terminal(tmp_path, capsys):
     (tmp_path / "summary.md").write_text("a\x1b]0;x\x07b\n\tc\u009bd\n", encoding="utf-8")
-    qa_tools.print_result({"status": "success"}, tmp_path / "summary.md", "")
+    qa_tools.print_result({"job_id": "a", "tool": "fuzzing", "stage": "fuzz", "timestamp": "", "exit_code": 0, "status": "success"}, tmp_path / "summary.md", "")
     assert capsys.readouterr().err == "a?]0;x?b\n\tc?d\n\n"
     assert qa_tools.markdown_table(("A",), [("x\x1b\ny",)])[-1] == "| x? y |"
 
@@ -395,13 +396,13 @@ def test_the_heartbeat_file_holds_the_last_state_while_the_job_runs(tmp_path, jo
     def write(path, data):
         real(path, data)
         if path.name == "heartbeat.json":
-            seen.append(json.loads(path.read_text(encoding="utf-8")))
+            seen.append(jobs.beat(path))
 
     monkeypatch.setattr(qa_tools, "write_json_atomic", write)
     _code, out, _result = job("fuzz-1", "fuzz", "--cores", "1", "--engine", "libfuzzer", "--target", target, "--timeout", "90", "--allow-default-seed")
     assert [beat["finished"] for beat in seen] == [False] * (len(seen) - 1) + [True] and len(seen) >= 3
     assert [seen[0]["state"], seen[-2]["state"], seen[-1]["state"]] == ["starting", "running", "crash_found"]
-    assert seen[-1] == json.loads((out / "heartbeat.json").read_text(encoding="utf-8"))
+    assert seen[-1] == jobs.beat(out / "heartbeat.json")
     assert (seen[-1]["job_id"], seen[-1]["tool"], seen[-1]["planned_seconds"], seen[-1]["crash_count"]) == ("fuzz-1", "fuzzing", 90, 1)
 
 
@@ -413,7 +414,7 @@ def test_the_heartbeat_file_holds_the_last_state_while_the_job_runs(tmp_path, jo
 def test_every_job_ends_its_heartbeat_file(tmp_path, job, words, state, code):  # noqa: F811
     _cases(tmp_path, "fuzz/HOF")
     _code, out, _result = job("job-1", *words)
-    last = json.loads((out / "heartbeat.json").read_text(encoding="utf-8"))
+    last = jobs.beat(out / "heartbeat.json")
     assert last["finished"] is True and last["state"] == state and last.get("error_code") == code
 
 
@@ -430,17 +431,17 @@ def test_work_without_counts_stays_fresh(tmp_path, monkeypatch):
     beats.emit(state="starting", elapsed_seconds=0.0)
     with pytest.raises(ValueError), beats.alive():
         time.sleep(5.5)
-        last = json.loads((tmp_path / "heartbeat.json").read_text(encoding="utf-8"))
+        last = jobs.beat(tmp_path / "heartbeat.json")
         assert last["state"] == "running" and last["finished"] is False and last["elapsed_seconds"] >= 5
         raise ValueError
     beats.emit(state="error", elapsed_seconds=6.0)
     time.sleep(0.2)
-    assert json.loads((tmp_path / "heartbeat.json").read_text(encoding="utf-8"))["state"] == "error"
+    assert jobs.beat(tmp_path / "heartbeat.json")["state"] == "error"
 
 
 def test_lines_that_a_job_asked_for_under_the_same_name_are_kept(tmp_path):
     path = tmp_path / "heartbeat.json"
     beats = qa_tools.HeartbeatWriter(path, {}, latest=path)
     for state in ("starting", "running", "completed"):
-        beats.emit(state=state)
-    assert [json.loads(line)["state"] for line in path.read_text(encoding="utf-8").splitlines()] == ["starting", "running", "completed"]
+        beats.emit(state=state, elapsed_seconds=1.0)
+    assert [beat["state"] for beat in jobs.beats(path)] == ["starting", "running", "completed"]

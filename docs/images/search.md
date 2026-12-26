@@ -9,7 +9,7 @@ it up once, and Docker keeps it running.
 | **Image** | `registry.internal/security-platform/spt-search:latest` |
 | **Needs** | Docker 25 or later with Compose, on Linux x86-64 or in WSL on Windows. Access to Docker for your own user. Python 3.12 |
 | **Network** | None to run it. It answers only on your own machine. Building the image needs internet |
-| **Size** | 0.6 GB, or 200 MB to transfer |
+| **Size** | 0.4 GB, or 140 MB to transfer |
 
 ## Use it for
 

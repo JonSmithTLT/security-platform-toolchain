@@ -10,6 +10,7 @@ import argparse
 import array
 import concurrent.futures
 import contextlib
+import errno
 import fcntl
 import hashlib
 import math
@@ -18,6 +19,7 @@ import os
 import random
 import shutil
 import signal
+import stat
 import subprocess
 import threading
 import time
@@ -38,6 +40,7 @@ ENGINE_BYTES = 100 * MIB
 # AddressSanitizer keeps freed memory back, up to this much, in a target that runs many inputs in one process.
 QUARANTINE_BYTES = 256 * MIB
 SAMPLES = 5  # inputs that the target runs on to see how much memory it takes
+THIN_LOG_BYTES = 4 * 1024 * 1024  # how much a log grows until its repeated lines are left out
 SYNC_MINUTES = "1"  # how often AFL++ looks at what the others found. Its default of 20 is for campaigns of days
 DISTINCT_SECONDS = 20.0  # how long the end of a job may take to compare crashes
 SHOWMAP_MS = {"crash": 5000, "hang": 1000}
@@ -238,6 +241,7 @@ class Worker:
     whole_command: list[str] = field(default_factory=list)  # libFuzzer: the command without what Corpus changes
     unready: int = 0  # libFuzzer: starts in a row that ended before it had run the inputs it began with
     failure: str = ""  # why it could not start
+    log_size: int = 0  # after its log was last made shorter
     earlier_runs: int = 0  # of libFuzzer, which counts from 0 again after a new start
     cpu_seconds: float = 0.0
     cpu_read: float = 0.0  # when
@@ -355,6 +359,13 @@ def _stop(workers: Sequence[Worker], grace_seconds: float, stop_signal: int) -> 
     kill_left_over(worker.mark for worker in workers if worker.proc is not None)
 
 
+def _log_size(worker: Worker) -> int:
+    try:
+        return worker.log.stat().st_size
+    except OSError:
+        return 0  # not started yet
+
+
 def run(
     workers: Sequence[Worker],
     *,
@@ -368,11 +379,12 @@ def run(
     end_all: Callable[[Worker], bool] = lambda worker: False,
     start_again: Callable[[Worker], bool] = lambda worker: False,
     enough: Callable[[], bool] = lambda: False,
+    thin_log: Callable[[Path], None] | None = None,
 ) -> tuple[bool, bool]:
     """Run the processes until the time is over, somebody asks them to end, or none is left. If one ends by itself, the
     others go on, unless end_all says otherwise, and it is started again if start_again says so. With goes_on, which
-    end_all can set, it starts again at once. All end when enough() is true, which is asked once a second. Of very long logs only
-    the end is kept.
+    end_all can set, it starts again at once. All end when enough() is true, which is asked once a second. thin_log
+    leaves out what a log repeats, each time that it has grown by THIN_LOG_BYTES and has doubled. Of very long logs only the end is kept.
 
     The first starts alone, and the others when main_ready() is true. The time is measured on the monotonic clock.
     Returns (timed_out, cancelled).
@@ -437,7 +449,13 @@ def run(
                 next_trim = now + 1
                 found = found or enough()
                 for worker in workers:
+                    # A log with little to leave out is read again only after it has doubled, but always before it is cut.
+                    if thin_log is not None and _log_size(worker) >= min(
+                            log_bytes, worker.log_size + max(worker.log_size, THIN_LOG_BYTES)):
+                        thin_log(worker.log)
+                        worker.log_size = _log_size(worker)
                     qa_tools.trim_log(worker.log, log_bytes)
+                    worker.log_size = min(worker.log_size, _log_size(worker))
             time.sleep(0.02 if waiting else 0.2)
     finally:
         _stop(workers, grace_seconds, stop_signal)
@@ -956,6 +974,100 @@ def clear_main_mark(folder: Path) -> None:
 
 
 REPORTED = "reported"  # in the name of a folder with findings that an earlier job reported
+
+
+SPARE = ".spt-spare"  # an input on its way to its name in the queue
+
+
+def _queue_files(folder: Path) -> Iterable[tuple[Path, os.stat_result]]:
+    """The inputs in the queue of one process."""
+    queue = folder / "queue"
+    if queue.is_symlink() or not queue.is_dir():
+        return
+    for name in sorted(os.listdir(queue)):
+        if name.startswith("id:"):
+            info = os.lstat(queue / name)
+            if stat.S_ISREG(info.st_mode) and info.st_size:
+                yield queue / name, info
+
+
+def share_inputs(out: Path, stop: Callable[[], bool] = lambda: False) -> int:
+    """Store inputs once that several processes have, as one file with several names. Returns the bytes that this freed.
+
+    Only between two jobs, so it holds the locks of all processes. AFL++ keeps the links when it goes on, and replaces a
+    file that it shortens instead of writing into it (own_inputs is for the exceptions). It can be killed at any moment.
+    Where a file system has no locks or no links, the copies stay."""
+    freed = 0
+    locks: list[int] = []
+    spare: Path | None = None
+    try:
+        same: dict[tuple[int, ...], list[tuple[Path, int]]] = {}  # the names and the file of each, by what must be equal
+        names: dict[tuple[int, int], int] = {}  # how many each file has
+        for folder in folders(out):
+            locks.append(os.open(folder, os.O_RDONLY))
+            fcntl.flock(locks[-1], fcntl.LOCK_EX | fcntl.LOCK_NB)  # as AFL++ does
+            for item, info in _queue_files(folder):
+                if stop():
+                    return freed
+                same.setdefault((info.st_dev, info.st_size, info.st_mode, info.st_uid, info.st_gid), []).append((item, info.st_ino))
+                names[info.st_dev, info.st_ino] = info.st_nlink
+        for (device, size, *_), items in same.items():
+            if len({file for _, file in items}) < 2:
+                continue
+            digests: dict[int, bytes] = {}  # by file, so that one with several names is read once
+            kept: dict[bytes, tuple[Path, int]] = {}
+            for item, file in items:
+                if stop():
+                    return freed
+                if file not in digests:
+                    digests[file] = hashlib.sha256(item.read_bytes()).digest()
+                source, first = kept.setdefault(digests[file], (item, file))
+                if first == file:
+                    continue
+                spare = item.parent.parent / SPARE  # not in the queue, where AFL++ would read it after a kill
+                spare.unlink(missing_ok=True)
+                try:
+                    os.link(source, spare)
+                except OSError as exc:
+                    if exc.errno != errno.EMLINK:
+                        raise
+                    kept[digests[file]] = item, file  # the first one has all the names it can have
+                    continue
+                spare.replace(item)
+                names[device, file] -= 1
+                if not names[device, file]:
+                    freed += size
+    except OSError:
+        pass  # another job uses the campaign, or the file system can't do it: nothing is lost
+    finally:
+        if spare is not None:
+            with contextlib.suppress(OSError):
+                spare.unlink(missing_ok=True)
+        for lock in locks:
+            os.close(lock)
+    return freed
+
+
+def own_inputs(folder: Path) -> None:
+    """Give a process its own copy of each input that it shares, for a job that can write into the files that are there."""
+    lock = os.open(folder, os.O_RDONLY)
+    spare = folder / SPARE
+    try:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise qa_tools.QAToolError("STATE_BUSY", f"Another job uses {folder}. Start this one when that has ended") from exc
+        except OSError:
+            pass  # AFL++ goes on too where files can't be locked
+        for item, info in _queue_files(folder):
+            if info.st_nlink > 1:
+                spare.unlink(missing_ok=True)
+                shutil.copy2(item, spare)
+                spare.replace(item)
+    finally:
+        with contextlib.suppress(OSError):
+            spare.unlink(missing_ok=True)
+        os.close(lock)
 
 
 def set_reported_aside(out: Path, *, current: bool) -> None:

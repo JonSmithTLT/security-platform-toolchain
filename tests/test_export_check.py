@@ -893,6 +893,7 @@ def test_constants_in_the_segment_of_the_code_are_no_missing_code(tmp_path):
         # Never without a word.
         assert found["in_constants"] == 0 or any(
             line.startswith("Whether 4,096 bytes of sections for constants") and line.endswith(f"4,096 bytes at 00300000 in {name}.") for line in report["cannot_know"])
+        assert ("Not counted: 4,096 bytes in sections for constants" in report["headline"]) == (found["in_constants"] > 0)
         assert one(report, "loose_code") == found["in_no_function"]
         return [found[key] for key in ("code_bytes", "in_no_function", "in_constants", "without_their_bytes")]
 

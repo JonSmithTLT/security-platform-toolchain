@@ -30,6 +30,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+import job_answers
+
 MAX_ECHO_BYTES = 256 * 1024
 MAX_STDOUT_BYTES = 64 * 1024
 DEFAULT_TIMEOUT_SECONDS = 30
@@ -39,6 +41,12 @@ NO_LIMIT = 0
 MAX_TARGET_LOG_BYTES = 512 * 1024 * 1024
 KEPT_LOG_BYTES = 16 * 1024 * 1024
 LOG_TRIMMED = b"[SPT: the start of this log was left out, because the log grew too large]"
+AFL_LOG_THINNED = b"[SPT: AFL++ repeats its status line several times a second. This log has one for each minute, and all other lines]"
+# A status line, such as "[*] Fuzzing test case #7 (9 total, ..., run_time=0:01:02:03, ...", with the time without its
+# seconds; or the line that SPT writes when a process starts again.
+AFL_STATUS_RE = re.compile(
+    rb"^(?:\x1b\[[\d;]*m){0,4}\[\*\] (?:\x1b\[[\d;]*m){0,4}Fuzzing test case #[^\n]*\brun_time=(\d+:\d+:\d+):\d+[^\n]*\n"
+    rb"|^SPT: this process ended, and starts again\n", re.MULTILINE)
 SCHEMA_VERSION = "1.0.0"
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -647,7 +655,7 @@ def say(text: str, stream: Any = None) -> None:
 
 
 # A heartbeat of a job that goes on has one of these states. Any other state is how it ended.
-RUNNING_STATES = ("starting", "checking_seeds", "running")
+RUNNING_STATES = job_answers.RUNNING_STATES
 LIVE_SECONDS = 1.0  # how often a dashboard gets new numbers
 HEADER_EVERY = 20  # lines of a progress table, so that the header stays in sight
 
@@ -893,7 +901,7 @@ class HeartbeatWriter:
             if self.progress.live and state == self.written_state == "running" and now - self.written_at < self.interval and not fields.get("saving"):
                 return
             self.written_at, self.written_state = now, state
-        payload = {"timestamp": utc_now(), **self.base, **fields, "finished": fields.get("state") not in RUNNING_STATES}
+        payload = job_answers.beat({"timestamp": utc_now(), **self.base, **fields})
         # A job can have asked for its lines in a file of the same name. That file stays as it was asked for.
         if self.latest is not None and (self.path is None or os.path.realpath(self.path) != os.path.realpath(self.latest)):
             try:
@@ -1011,6 +1019,39 @@ def trim_log(path: Path, max_bytes: int = MAX_TARGET_LOG_BYTES) -> None:
             log.seek(0)
             log.write(LOG_TRIMMED + b"\n" + end)
     except OSError:
+        pass  # the campaign goes on
+
+
+def thin_afl_log(path: Path) -> None:
+    """Keep one of AFL++'s status lines for each minute, and the last one before the end or a new start. No other line is
+    left out, nor a status line that follows a target's output in the same line.
+
+    Like trim_log, for a log that is open for appending, and what is written in this moment can be lost."""
+    try:
+        with path.open("r+b") as log:
+            text = log.read()
+            kept: list[bytes] = []
+            done = 0  # up to where text is in kept
+            minute = None
+            spare = None  # a status line of a known minute, which goes if a later one follows
+            for line in AFL_STATUS_RE.finditer(text):
+                if line[1] is None:
+                    minute = spare = None
+                    continue
+                if spare is not None:
+                    kept.append(text[done:spare.start()])
+                    done = spare.end()
+                spare = line if line[1] == minute else None
+                minute = line[1]
+            if not kept:
+                return
+            if not text.startswith(AFL_LOG_THINNED):
+                kept.insert(0, AFL_LOG_THINNED + b"\n")
+            text = b"".join([*kept, text[done:], log.read()])  # the last is what was written meanwhile
+            log.truncate(0)
+            log.seek(0)
+            log.write(text)
+    except (OSError, MemoryError):
         pass  # the campaign goes on
 
 
@@ -1380,7 +1421,7 @@ def markdown_table(header: Sequence[str], rows: Sequence[Sequence[str]]) -> list
 
 
 def _crashes_without_cause(findings: list[dict[str, Any]]) -> int:
-    """How many saved crashes no log explains. AFL++ never says why an input crashes, and a log of libFuzzer can lack it."""
+    """How many saved crashes no log explains. AFL++ never says why an input crashes, so SPT runs it again, which can fail, and a log of libFuzzer can lack it."""
     return sum(item["rule_id"] in UNEXPLAINED_CRASHES for item in findings)
 
 
@@ -1478,7 +1519,7 @@ def files_section(root: str, files: Sequence[tuple[str, str]]) -> list[str]:
 
 def print_result(report: dict[str, Any], summary: Path, log: str) -> None:
     """End a job. A person gets the summary, the file that the job wrote. A program that reads stdout gets
-    job-report.json there, as one line. If stdout is no terminal, nobody knows who reads it: then the summary goes to
+    the answer of job-report.json there, as one line. If stdout is no terminal, nobody knows who reads it: then the summary goes to
     stderr, after the line, so that it is the last thing on a screen that shows both."""
     if sys.stdout is not None and sys.stdout.isatty():
         give_screen()
@@ -1490,7 +1531,7 @@ def print_result(report: dict[str, Any], summary: Path, log: str) -> None:
         end = time.monotonic() + 1
         while screen is not None and screen.busy() and time.monotonic() < end:
             time.sleep(0.01)
-        print(json.dumps(report) + "\n", end="", flush=True)  # in one piece: stderr can go to the same place
+        print(json.dumps(job_answers.of(report)) + "\n", end="", flush=True)  # in one piece: stderr can go to the same place
         give_screen()
         stream = sys.stderr
         time.sleep(STREAM_ORDER_SECONDS)
@@ -2132,7 +2173,7 @@ def run_fuzz_native(
             "runtime_error_count": None, "runtime_error_count_is_minimum": False, "runtime_errors": [],
             "limitations": [f"The job was stopped {when}, so the engine did not start."],
             "resumed": False, "cancelled": True, "heartbeat_error": heartbeat.error, "stop_reason": "cancelled",
-            "planned_seconds": timeout_seconds, "engine_seconds": 0.0, "ended_early": False,
+            "planned_seconds": timeout_seconds, "planned_runs": max_runs, "crashes_without_cause": 0, "engine_seconds": 0.0, "ended_early": False,
             "max_allocation_mb": max_allocation_mb if limit_env else None,
             "replay_commands": [], "exit_code": None, "engine_signal": "",
             "cores": 0, "cores_asked": cores, "cores_usable": fuzz_cores.usable_cpus()[0], "workers": [], "duplicate_count": 0,
@@ -2713,6 +2754,8 @@ def run_fuzz_native(
                             f"AFL++ has not finished moving its inputs, and SPT could not do it: {exc}. "
                             f"They are in {folder / '_resume'} and {folder / 'queue'}. Nothing was started. Run the job again when "
                             "no other job uses this --state-dir and its files can be written") from exc
+                    if options.writes_in_place:
+                        fuzz_cores.own_inputs(folder)
                     known = known or _afl_queue(folder)
                 if resume and known:
                     resumed = True
@@ -2834,7 +2877,7 @@ def run_fuzz_native(
             def _afl_hb(elapsed: float) -> None:
                 counts, found = numbers.read()
                 emit_hb("running", elapsed, execs=counts["exec_count"], crashes=counts["crash_count"],
-                        hangs=counts["hang_count"], **found, **huge_known(), **core_fields())
+                        hangs=counts["hang_count"], job_exec_count=numbers.job_runs(), **found, **huge_known(), **core_fields())
 
             print(f"--- run AFL++ ({target_label}, resumed={resumed}) ---", file=log_stream, flush=True)
             engine_started = time.monotonic()
@@ -2861,6 +2904,7 @@ def run_fuzz_native(
                     # Days without the process that runs the sanitizer build would miss what only that one finds.
                     start_again=lambda worker: fuzz_cores.go_on_afl(
                         worker, afl_run_out / worker.name, fuzzing_started=many and max_runs is None and afl_started_fuzzing(worker.log)),
+                    thin_log=thin_afl_log,
                 )
             finally:
                 if distinct is not None:
@@ -2870,6 +2914,7 @@ def run_fuzz_native(
             if progress is not None:
                 progress.saving()
             for worker in workers:
+                thin_afl_log(worker.log)
                 echo_bounded(worker.log, log_stream)
             started_workers = [worker for worker in workers if afl_started_fuzzing(worker.log)]
             fuzzing_started = bool(started_workers)
@@ -3098,6 +3143,7 @@ def run_fuzz_native(
     emit_hb(
         stop_reason, duration, execs=exec_count, crashes=crash_count, hangs=hang_count,
         engine_seconds=engine_seconds, ended_early=ended_early, **details, **huge_known(),
+        **({"job_exec_count": job_execs} if spec.name == "afl" else {}),
         cores=cores_plan.cores, workers=fuzz_cores.worker_fields(workers),
     )
     earlier_execs = int(prev_state.get("total_exec_count", 0))
@@ -3157,6 +3203,7 @@ def run_fuzz_native(
         "exit_code": rc,
         "engine_signal": sig,
         "planned_seconds": timeout_seconds,
+        "planned_runs": max_runs,
         "engine_seconds": engine_seconds,
         "ended_early": ended_early,
         # libFuzzer has a limit of its own, for every target.
@@ -3165,11 +3212,12 @@ def run_fuzz_native(
         "corpus_out": seeds_ev.as_posix(),
         "replay_commands": replay_commands,
     }
+    crash_unknown = _crashes_without_cause(findings or [])
+    campaign["crashes_without_cause"] = None if findings is None and crash_count else crash_unknown
     write_json(normalized_dir / "fuzz-campaign.json", campaign)
     bugs = _bug_table(findings or [])
     # Last, so that the command is what a terminal still shows.
     replay_text = replay_lines(built_target or binary, replay_args) if replay_lines is not None and crash_count else []
-    crash_unknown = _crashes_without_cause(findings or [])
     if crash_count and (not bugs or crash_unknown) and not replay_text:
         replay_text = ["", "To see how many different bugs these crashes are, and where, run `replay` with `--cases` on the "
                        "crashes folder."]
@@ -3888,6 +3936,7 @@ def replay_cases(
             "reproduced_count": 0,
             "timeout_count": 0,
             "environment_error_count": 0,
+            "not_run_count": 0,
             "results": [],
         }
         write_json(normalized_dir / "replay-result.json", empty_result)
@@ -4147,6 +4196,7 @@ def replay_cases(
         "reproduced_count": reproduced_count,
         "timeout_count": timeout_count,
         "environment_error_count": env_error_count,
+        "not_run_count": len(cases) - len(results),
         "max_allocation_mb": max_allocation_mb if limit_env else None,
         "baseline": None if baseline_path is None else {
             "file": baseline_path.name, "sha256": hash_regular_file(baseline_path), "input_count": len(earlier),

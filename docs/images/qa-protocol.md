@@ -10,7 +10,7 @@ project. [What SPT adds](../tasks/qa-rocky8.md#what-is-boofuzz-and-what-is-spt).
 | **Image** | `registry.internal/security-platform/spt-qa-protocol:latest` |
 | **Needs** | Docker on Linux x86-64, or in WSL on Windows. Access to Docker for your own user. Python 3.11 or 3.12 to test a program in its own container |
 | **Network** | None to run it. Building the image needs internet |
-| **Size** | 0.6 GB, or 180 MB to transfer |
+| **Size** | 0.4 GB, or 140 MB to transfer |
 
 ## Use it for
 
@@ -32,8 +32,7 @@ bash spt-pack.sh load qa-protocol
 Or build it, which takes a few minutes and needs internet:
 
 ```bash
-docker build -f images/qa-protocol/Dockerfile \
-    -t registry.internal/security-platform/spt-qa-protocol:latest .
+make qa-protocol
 ```
 
 `docker image ls | grep qa-protocol` shows it when it is there.

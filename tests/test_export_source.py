@@ -677,5 +677,3 @@ def test_a_file_with_the_tables_before_keeps_its_history(tmp_path):
     with ghidra_sqlite.opened(file) as db:
         assert (db.execute("SELECT * FROM export_run").fetchall(), db.execute("SELECT * FROM change").fetchall()) == runs and runs[1]
         assert db.execute("SELECT rules FROM program").fetchone() == (ghidra_sqlite.RULES,)
-
-

@@ -23,10 +23,12 @@ import signal
 import socket
 import threading
 import time
+import traceback
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
+import job_answers
 import qa_protocol_findings as findings_of
 import qa_protocol_handshake as handshake
 import qa_protocol_memory as memory_of
@@ -111,7 +113,7 @@ class SourceJob:
         self._checks = job_dir / "results/protocol-fuzzing/raw/boofuzz-results" / state_of.CHECKS_NAME
         self._state = state_dir / record.SEGMENTS_NAME if state_dir is not None else None
         try:
-            report = _read_json(job_dir / "job-report.json")
+            report = job_answers.report_of(_read_json(job_dir / "job-report.json"))
             result = _read_json(job_dir / "results/protocol-fuzzing/tool-result.json")
             self.job_id = str(report["job_id"])
             target = report.get("target_container")
@@ -1147,6 +1149,7 @@ def run(args: Any, beats: Any, sarif_writer: Callable[[], dict[str, Any]]) -> in
         raise ValueError("mount a fresh empty output directory at ARTIFACTS_DIR")
     base = artifacts / "results/protocol-fuzzing"
     raw, normalized = base / "raw", base / "normalized"
+    args.began = True
     for directory in (raw, normalized, base / "reports"):
         directory.mkdir(parents=True)
     common = {"schema_version": qa_tools.SCHEMA_VERSION, "tool": "protocol-fuzzing", "stage": "protocol-replay"}
@@ -1219,25 +1222,34 @@ def run(args: Any, beats: Any, sarif_writer: Callable[[], dict[str, Any]]) -> in
                 raise replay.broken
             qa_tools.write_json_atomic(normalized / "protocol-fuzzing.sarif", writer["tool_result_to_sarif"](tool_result))
             report.update(status="success", exit_code=0, replay={name: value for name, value in result.items() if name != "results"},
-                          cancelled=cancel.is_set(), stop_reason=stop, message=f"protocol replay {stop} ({len(results)} findings: {told})")
+                          gaps=job_answers.protocol_replay_gaps(result), cancelled=cancel.is_set(), stop_reason=stop, message=f"protocol replay {stop} ({len(results)} findings: {told})")
             final = {"state": stop, "budget_reached": result["budget_reached"]}
         except qa_tools.QAToolError as exc:
             report.update(error_code=exc.code, message=str(exc))
         except (ValueError, OSError, KeyError, TypeError, AttributeError) as exc:
             report.update(message=f"{type(exc).__name__}: {exc}")
-        if client.asked and client.stopped != "confirmed":
-            client.stop()
-        problem = client.copy_evidence(raw / "target")
-        report["target_container"] = client.summary()
-        if problem:
-            report["message"] += f"; raw/target/ is not complete ({problem})"
+        except Exception as exc:  # noqa: BLE001 - a fault in this code must not cost the job its report
+            traceback.print_exc()
+            report.update(error_code="INTERNAL_ERROR", message=f"{type(exc).__name__}: {exc}")
+
+        def _end_target() -> None:
+            if client.asked and client.stopped != "confirmed":
+                client.stop()
+            problem = client.copy_evidence(raw / "target")
+            report["target_container"] = client.summary()
+            report["gaps"] = [*report.get("gaps", ()), *job_answers.container_gaps(report["target_container"], problem)]
+            if problem:
+                report["message"] += f"; raw/target/ is not complete ({problem})"
+
+        job_answers.still(report, "the end of the target could not be read", _end_target)
         if report["status"] != "success":
+            (normalized / "protocol-fuzzing.sarif").unlink(missing_ok=True)
             tool_result["status"] = "error"  # with what came back until then
             final = {"state": "error", "error_code": report.get("error_code", ""), "message": report["message"][:300]}
         beats.final(final.pop("state"), findings_done=len(results), **_counts(), **client.progress(), **final)
         report["duration_seconds"] = int(time.monotonic() - beats.started)
         qa_tools.write_json(base / "tool-result.json", tool_result)
-        qa_tools.write_json(artifacts / "job-report.json", report)
+        qa_tools.write_json(artifacts / "job-report.json", job_answers.of(report))
         qa_tools.emit_manifest(artifacts, args.job_id)
     finally:
         for number, handler in before.items():

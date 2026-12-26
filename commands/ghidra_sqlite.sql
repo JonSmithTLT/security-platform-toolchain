@@ -71,7 +71,7 @@ CREATE TABLE call (caller INTEGER NOT NULL REFERENCES function, n INTEGER NOT NU
   CHECK ((target = 'linked') = (callee IS NOT NULL)),
   PRIMARY KEY (caller, n)) WITHOUT ROWID;
 CREATE TABLE reference (site INTEGER, function INTEGER REFERENCES function, type TEXT NOT NULL, object INTEGER REFERENCES object,
-  to_function INTEGER REFERENCES function, address INTEGER, space TEXT, offset INTEGER, target TEXT NOT NULL CHECK (target IN ('linked', 'not_exported', 'no_record')), 
+  to_function INTEGER REFERENCES function, address INTEGER, space TEXT, offset INTEGER, target TEXT NOT NULL CHECK (target IN ('linked', 'not_exported', 'no_record')),
   CHECK ((target = 'linked') = (coalesce(object, to_function) IS NOT NULL)));
 CREATE TABLE function_range (function INTEGER NOT NULL REFERENCES function, space TEXT, first INTEGER NOT NULL, last INTEGER NOT NULL,
   PRIMARY KEY (function, first)) WITHOUT ROWID;

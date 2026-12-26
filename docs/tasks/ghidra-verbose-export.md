@@ -819,7 +819,7 @@ took 2 seconds for an export of 84 MB and 8 for one of 265 MB. `data.check` has:
 |---|---|
 | `state` | `done`, `failed` or `stopped`. Ctrl+C or SIGTERM skips the check and the SQLite file, and keeps the export. |
 | `verdict` | One of the table below. Null if the check is not `done`. |
-| `headline` | The answer in one or two sentences. If there was no check, it says so. |
+| `headline` | The answer in a few short sentences. If there was no check, it says so. |
 | `percent_of_code` | The share of the code whose C seems whole. Null if it is not known. |
 | `functions` | How many functions have each grade. |
 | `worst` | Up to 5 functions whose C has problems, the largest loss first, with the reasons. The ones that ran out of time or failed are in `manifest.json`. |
@@ -878,8 +878,9 @@ the grades can add up to less than all of it. Code that seems never to run doesn
 count, and `cannot_know` says how much that is. Nor does a section for constants, such as
 `.rodata`, that the linker put among the code of an x86 ELF file, unless a function, a
 direct call or jump, or the program's own table of functions leads into it. Code there that is
-reached only through a pointer is therefore not counted as missing: `cannot_know` gives the
-bytes and the longest piece. Look at it in a packed or hand-made program. The grades:
+reached only through a pointer is therefore not counted as missing: the headline
+and `cannot_know` say how many bytes that can be, and `cannot_know` names the longest piece.
+Look at it in a packed or hand-made program. The grades:
 
 | Grade | Meaning |
 |---|---|

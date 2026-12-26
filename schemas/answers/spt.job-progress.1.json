@@ -1,0 +1,73 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "data of heartbeat.json of a fuzzing, replay or triage job, and of the lines of --heartbeat-file",
+  "type": "object",
+  "additionalProperties": true,
+  "required": [
+    "timestamp",
+    "state",
+    "elapsed_seconds",
+    "progress"
+  ],
+  "properties": {
+    "timestamp": {
+      "type": "string",
+      "description": "When it was written, UTC"
+    },
+    "job_id": {
+      "type": "string"
+    },
+    "tool": {
+      "type": "string"
+    },
+    "state": {
+      "type": "string",
+      "description": "starting, checking_seeds or running, and at the end the stop reason, completed, cancelled or error"
+    },
+    "elapsed_seconds": {
+      "type": "number",
+      "minimum": 0
+    },
+    "planned_seconds": {
+      "type": "number",
+      "minimum": 0,
+      "description": "0 for no limit"
+    },
+    "progress": {
+      "description": "The step and how far it is. Null in the last heartbeat",
+      "type": [
+        "object",
+        "null"
+      ],
+      "required": [
+        "text",
+        "done",
+        "total",
+        "percent"
+      ],
+      "properties": {
+        "text": {
+          "type": "string"
+        },
+        "done": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "total": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "percent": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      }
+    }
+  }
+}

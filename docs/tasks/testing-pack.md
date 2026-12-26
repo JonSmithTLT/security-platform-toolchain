@@ -175,6 +175,10 @@ make data-fetch-grype-db
 OSV_ECOSYSTEMS="Rocky Linux,PyPI,npm,OSS-Fuzz" bash data-bundles/fetch/fetch-osv-db.sh data-bundles/sources
 ```
 
+Each command downloads today's data. If a part does not arrive, it fails, names the part and keeps
+the data of the last good run, so go on only when both end without an error. `fetched_at` in the
+`metadata.json` of each folder says when the data was fetched.
+
 Carry `data-bundles/sources/grype-db` and `data-bundles/sources/osv` to the offline machine, and put
 both in the folder `~/spt-pack/vulnerability-data`. Not in the pack itself: `check`
 accepts only the files that it was made with. Then this imports the
@@ -267,9 +271,8 @@ docker build --build-context site-repos="$HOME/spt-site-repos" -t my-build:1 .
 ```bash
 in="$HOME/spt-pack/rebuild"
 spt=registry.internal/security-platform
-rocky=$(sed -n 's/^ARG ROCKY_IMAGE=//p' images/native-rocky8/Dockerfile)
 offline=(--network=none --build-context site-repos="$in/site-repos" --build-context aflpp-source="$in/aflpp-source"
-         --build-context "$rocky=docker-image://$spt/spt-rockylinux:latest")
+         --build-arg COMPILERS_IMAGE="$spt/spt-compilers:latest")
 
 docker build "${offline[@]}" -f images/native-rocky8/Dockerfile -t "$spt/spt-native-rocky8:mine" .
 docker build "${offline[@]}" -f images/qa-native/Dockerfile -t "$spt/spt-qa-native:mine" .
@@ -291,8 +294,8 @@ docker build --network=none --build-arg BASE_IMAGE="$spt/spt-tools-base:latest" 
 
 ## Make a pack
 
-Every release has a pack on [its page](https://github.com/JonSmithTLT/security-platform-toolchain/releases).
-To make one of another commit, use a connected Linux x86-64 machine with Docker, Python 3.11 and 3.12, from a
+Every release from 1.0 on has a pack on [the releases page](https://github.com/JonSmithTLT/security-platform-toolchain/releases).
+To make one of another commit, use a connected Linux x86-64 machine with Docker and Python 3.12, from a
 clean checkout of the commit that you want to pack:
 
 ```bash

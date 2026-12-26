@@ -3,10 +3,12 @@ tests/containers/qualify_qa.py checks the real ones."""
 
 from __future__ import annotations
 
+import errno
 import fcntl
 import functools
 import json
 import os
+import re
 import resource
 import shutil
 import subprocess
@@ -15,6 +17,7 @@ import threading
 import time
 from pathlib import Path
 
+import jobs
 import pytest
 from jsonschema import Draft7Validator
 
@@ -25,6 +28,7 @@ import cores  # noqa: E402
 import crash_report  # noqa: E402
 import engine_options  # noqa: E402
 import fuzz_cores  # noqa: E402
+import job_answers  # noqa: E402
 import qa_native  # noqa: E402
 import qa_tools  # noqa: E402
 
@@ -179,6 +183,42 @@ def test_one_process_ends_and_the_others_go_on(tmp_path):
     assert fuzz_cores.run(workers, timeout=1.5, **RUN) == (True, False)
     assert 1.5 <= time.monotonic() - began < 5
     assert [(w.exit_code, w.by_itself, w.killed) for w in workers] == [(7, True, False), (0, False, False), (-9, False, True)]
+
+
+def test_a_log_is_made_shorter_each_time_that_it_has_grown(tmp_path, monkeypatch):
+    monkeypatch.setattr(fuzz_cores, "THIN_LOG_BYTES", 100)
+    workers = workers_of(tmp_path, "head -c 150 /dev/zero; sleep 1.5; head -c 50 /dev/zero; sleep 1.5; head -c 60 /dev/zero; sleep 9",
+                         "echo short; sleep 9")
+    seen = []
+
+    def thin(log):
+        seen.append((log.name, log.stat().st_size))
+        os.truncate(log, 10)
+
+    fuzz_cores.run(workers, timeout=5, thin_log=thin, **RUN)
+    # From 10 bytes on, 50 more are not enough, and 110 are.
+    assert seen == [("0.log", 150), ("0.log", 120)]
+
+
+def test_a_log_that_lost_its_start_is_made_shorter_again(tmp_path, monkeypatch):
+    monkeypatch.setattr(fuzz_cores, "THIN_LOG_BYTES", 100)
+    monkeypatch.setattr(qa_tools, "KEPT_LOG_BYTES", 50)
+    monkeypatch.setattr(qa_tools, "MAX_TARGET_LOG_BYTES", 1000)
+    seen = []
+    workers = workers_of(tmp_path, "head -c 1200 /dev/zero; sleep 1.5; head -c 400 /dev/zero; sleep 9")
+    fuzz_cores.run(workers, timeout=3.5, thin_log=lambda log: seen.append(log.stat().st_size), **RUN)
+    kept = 50 + len(qa_tools.LOG_TRIMMED) + 1
+    assert seen == [1200, kept + 400]
+
+
+def test_a_log_is_made_shorter_before_its_start_is_left_out(tmp_path, monkeypatch):
+    monkeypatch.setattr(fuzz_cores, "THIN_LOG_BYTES", 100)
+    monkeypatch.setattr(qa_tools, "KEPT_LOG_BYTES", 50)
+    monkeypatch.setattr(qa_tools, "MAX_TARGET_LOG_BYTES", 1000)
+    workers = workers_of(tmp_path, "head -c 700 /dev/zero; sleep 1.5; head -c 400 /dev/zero; sleep 9")
+    # 700 bytes would have to double first, and at 1,000 the start goes.
+    fuzz_cores.run(workers, timeout=3.5, thin_log=lambda log: os.truncate(log, 700), **RUN)
+    assert workers[0].log.read_bytes() == bytes(700)
 
 
 def test_a_process_that_ended_is_started_again_if_that_helps(tmp_path):
@@ -374,6 +414,7 @@ printf other > "$d/queue/id:000002,sync:other,src:000001,+cov"
 printf common > "$d/crashes/id:000000,sig:06,src:000000,time:1,execs:1,op:havoc,rep:1"
 printf "bug-$name" > "$d/crashes/id:000001,sig:06,src:000000,time:1,execs:1,op:havoc,rep:1"
 echo '[*] Entering queue cycle 1'
+for i in 1 2 3 4; do echo "[*] Fuzzing test case #$i (3 total, state: in progress, run_time=0:00:00:0$i, cvg=1.00%)..."; done
 runs=1000; [ "$2" = - ] && runs=$((1000 + $(sed -n 's/^execs_done : //p' "$d/fuzzer_stats")))
 end() { printf "execs_done : $runs"'\\nexecs_per_sec : 50.0\\nsaved_crashes : 2\\nsaved_hangs : 0\\ncorpus_count : 3\\nedges_found : 9\\n' > "$d/fuzzer_stats"; }
 end
@@ -442,13 +483,15 @@ def test_several_processes_give_one_result(campaign):
     # The seed once, one input of each, and no copies.
     kept = sorted(path.read_text() for path in (out / "evidence/seeds").iterdir())
     assert kept == ["own-core-02", "own-core-03", "own-default", "seed"]
+    for name in ("afl", "afl-core-02", "afl-core-03"):
+        assert re.findall(r"#(\d)", (out / f"raw/{name}.log").read_text()) == ["1", "4"]  # the first of the minute and the last
     assert found["seed_count_out"] == len(kept)
     assert [(w["name"], w["exec_count"], w["ended_early"]) for w in found["workers"]] == [
         ("default", 1000, False), ("core-02", 1000, False), ("core-03", 1000, False)]
     listed = json.loads((out / "normalized/crashes.json").read_text())["crashes"]
     assert {item["found_by"] for item in listed} <= {"default", "core-02", "core-03"} and len(listed) == 3
 
-    beats = [json.loads(line) for line in (out / "heartbeats.jsonl").read_text().splitlines()]
+    beats = jobs.beats(out / "heartbeats.jsonl")
     assert (beats[-1]["cores"], beats[-1]["exec_count"], beats[-1]["crash_count"]) == (3, 3000, 3)
     running = next(beat for beat in beats if beat.get("exec_count"))
     assert running["memory_limit_bytes"] == 8 * GB and running["memory_bytes"] == GB
@@ -855,7 +898,7 @@ def test_a_huge_request_that_crashes_is_said_while_the_campaign_runs(campaign, t
     target = tmp_path / "bin/target"
     target.write_text(HUGE_TARGET.replace("huge*)", "common) ask 1600000000 read_size 5; ;; huge*)").replace("ask() {", "ask() {\n    sleep 98.76 &"))
     _, _, out = campaign("job", "3", seconds=6, findings=[])
-    beats = [json.loads(line) for line in (out / "heartbeats.jsonl").read_text().splitlines()]
+    beats = [json.loads(line)["data"] for line in (out / "heartbeats.jsonl").read_text().splitlines()]
     asked = [(beat["elapsed_seconds"], beat["huge_requests"]) for beat in beats if beat.get("huge_requests")]
     assert asked and asked[0][0] < 5.5 and [(one["saved_as"], one["requested_bytes"]) for one in asked[-1][1]] == [("crash", 1600000000)]
     assert subprocess.run(["pgrep", "-x", "-f", "sleep 98.76"], stdout=subprocess.PIPE, check=False).stdout == b""  # none is left running
@@ -924,14 +967,13 @@ def test_a_hang_that_crashes_the_target_itself_is_a_crash(campaign, tmp_path, mo
         assert item["message"].endswith("the target itself crashed.") and "SPT: huge" in (out / item["evidence"]["file"]).read_text()
     assert len(list((out / "raw").glob("hang-that-crashes-*"))) == 2  # none of the repeat
     # Whoever watches the job knows it while it runs.
-    beats = [json.loads(line) for line in (out / "heartbeats.jsonl").read_text().splitlines()]
+    beats = jobs.beats(out / "heartbeats.jsonl")
     running = [beat for beat in beats if beat["state"] == "running" and beat.get("huge_request_count") == 2]
     places = [(item["place"], item["requested_bytes"], item["functions"], item["saved_as"]) for item in beats[-1]["huge_requests"]]
     assert running and places == [("a.c:5", 1600000000, ["read_size"], "hang"), ("a.c:9", 1700000000, ["read_more"], "hang")]
     summary = (out / "report/fuzz-summary.md").read_text()
     assert "- 3 of the crashes: AFL++ saved a hang, because the input took longer than the time limit of AFL++. The target itself crashes with it\n" in summary and "| Huge memory request, 1." in summary
     # The count was right while it ran, too.
-    beats = [json.loads(line) for line in (out / "heartbeats.jsonl").read_text().splitlines()]
     assert {beat["hang_count"] for beat in beats if "hang_count" in beat} <= {0, 1}
 
 
@@ -1200,7 +1242,7 @@ while :; do sleep 0.05; done
     assert [w["exec_count"] for w in found["workers"]] == [500, 80] and found["exec_count"] == 580
     assert [w["restart_count"] for w in found["workers"]] == [0, 1]
     assert "ended by itself 2 times (SIGKILL) and was started again 1 time." in "".join(found["limitations"])
-    beats = [json.loads(line)["exec_count"] for line in (out / "heartbeats.jsonl").read_text().splitlines()]
+    beats = [beat["exec_count"] for beat in jobs.beats(out / "heartbeats.jsonl")]
     assert max(beats) == 580
 
 
@@ -1215,8 +1257,8 @@ while :; do sleep 0.05; done
 """)
     target.chmod(0o755)
     _, _, out = campaign("job", "2", engine="libfuzzer", target=target, seconds=3)
-    speeds = {tuple(worker["state"] for worker in beat["workers"]): beat["execs_per_second"] for beat in map(json.loads, (
-        out / "heartbeats.jsonl").read_text().splitlines()) if beat["state"] == "running" and "execs_per_second" in beat}
+    speeds = {tuple(worker["state"] for worker in beat["workers"]): beat["execs_per_second"] for beat in jobs.beats(
+        out / "heartbeats.jsonl") if beat["state"] == "running" and "execs_per_second" in beat}
     assert speeds["running", "running"] == 200
     assert speeds["running" if left else "ended", "ended"] == left
 
@@ -1700,3 +1742,183 @@ def test_the_engine_gets_what_the_person_says(campaign, tmp_path):
     assert options.record() == before and options.longest == 9
     assert options.libfuzzer() == [f"-dict={folder}/dictionary", "-timeout=2", "-max_len=9"]
     assert (folder / "dictionary").read_text() == 'a="<a>"\nb="<b>"\n\n'
+
+
+def test_a_limit_of_runs_is_for_this_job_alone(campaign, tmp_path):
+    state = tmp_path / "state"
+    state.mkdir()
+    campaign("a", "1", state_dir=state, resume=True)
+    found, _, out = campaign("b", "1", state_dir=state, resume=True, max_runs=1500)
+    beats = [json.loads(line)["data"] for line in (out / "heartbeats.jsonl").read_text().splitlines()]
+    counted = [beat for beat in beats if beat.get("job_exec_count") and beat["progress"]]
+    assert found["planned_runs"] == 1500 and counted and beats[-1]["job_exec_count"]
+    for beat in counted:
+        assert beat["job_exec_count"] < beat["exec_count"]
+        assert (beat["progress"]["done"], beat["progress"]["total"]) == (min(beat["job_exec_count"], 1500), 1500)
+
+
+def test_a_stopped_campaign_with_only_a_limit_of_runs_was_stopped_early(campaign):
+    cancel = threading.Event()
+    timer = threading.Timer(1.5, cancel.set)
+    timer.start()
+    found, _, _ = campaign("job", "1", seconds=0, max_runs=10**9, cancel_event=cancel)
+    timer.join()
+    assert found["cancelled"] and [gap["code"] for gap in job_answers.fuzzing_gaps(found)][:1] == ["STOPPED_EARLY"]
+
+
+def queues(out):
+    """What the queue of each process holds."""
+    return {folder.name: contents(folder / "queue") for folder in fuzz_cores.folders(out)}
+
+
+def shared_campaign(out):
+    """Three processes. Two inputs are equal under other names, one has the same size as another and other content."""
+    write(out / "default/queue", {"id:000000,orig:a": "aaaa" * 2000, "id:000001,src:000000": "bbbb" * 2000, "README.txt": "aaaa" * 2000})
+    write(out / "core-02/queue", {"id:000000,orig:a": "aaaa" * 2000, "id:000001,sync:default,src:000001": "bbbb" * 2000})
+    write(out / "core-03/queue", {"id:000000,orig:a": "aaaa" * 2000, "id:000001,src:000000": "cccc" * 2000, "id:000002,src:000000": ""})
+    write(out / "core-03/crashes", {"id:000000,sig:06": "aaaa" * 2000})
+    return queues(out)
+
+
+def test_equal_inputs_are_stored_once(tmp_path):
+    before = shared_campaign(tmp_path)
+    assert fuzz_cores.share_inputs(tmp_path) == 3 * 8000
+    assert queues(tmp_path) == before
+    assert (tmp_path / "default/queue/id:000000,orig:a").stat().st_nlink == 3
+    assert (tmp_path / "default/queue/id:000001,src:000000").samefile(tmp_path / "core-02/queue/id:000001,sync:default,src:000001")
+    for alone in ("core-03/queue/id:000001,src:000000", "core-03/crashes/id:000000,sig:06", "default/queue/README.txt"):
+        assert (tmp_path / alone).stat().st_nlink == 1
+    assert fuzz_cores.share_inputs(tmp_path) == 0
+    assert not list(tmp_path.glob("*/.spt*"))
+
+    # A file that had several names already counts when the last of them is gone.
+    write(tmp_path / "core-04/queue", {"id:000000,orig:a": "aaaa" * 2000})
+    os.link(tmp_path / "core-04/queue/id:000000,orig:a", tmp_path / "core-04/queue/id:000001,src:000000")
+    assert fuzz_cores.share_inputs(tmp_path) == 8000
+    shutil.rmtree(tmp_path / "core-04")
+
+    # A process whose AFL++ writes in place gets its own files, and the others keep theirs.
+    lock = os.open(tmp_path / "core-02", os.O_RDONLY)
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    with pytest.raises(qa_tools.QAToolError, match="Another job uses"):
+        fuzz_cores.own_inputs(tmp_path / "core-02")
+    os.close(lock)
+    fuzz_cores.own_inputs(tmp_path / "core-02")
+    assert queues(tmp_path) == before and not list(tmp_path.glob("*/.spt*"))
+    (tmp_path / "core-02/queue/id:000000,orig:a").write_text("changed")
+    assert queues(tmp_path) == {**before, "core-02": {**before["core-02"], "id:000000,orig:a": "changed"}}
+
+
+def test_inputs_stay_as_they_are_where_they_cannot_be_shared(tmp_path, monkeypatch):
+    before = shared_campaign(tmp_path)
+    links = lambda: [item.stat().st_nlink for item in tmp_path.glob("*/queue/*")]  # noqa: E731
+
+    # AFL++ of another job runs in one of the folders.
+    lock = os.open(tmp_path / "core-03", os.O_RDONLY)
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    assert fuzz_cores.share_inputs(tmp_path) == 0 and set(links()) == {1}
+    os.close(lock)
+
+    # No links on this file system.
+    def refuse(*_args):
+        raise PermissionError(1, "Operation not permitted")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(fuzz_cores.os, "link", refuse)
+        assert fuzz_cores.share_inputs(tmp_path) == 0 and set(links()) == {1}
+    assert fuzz_cores.share_inputs(tmp_path, lambda: True) == 0 and set(links()) == {1}
+
+    # A queue that is a link to another folder is not followed.
+    (tmp_path / "core-02/queue").rename(tmp_path / "elsewhere")
+    (tmp_path / "core-02/queue").symlink_to(tmp_path / "elsewhere")
+    fuzz_cores.share_inputs(tmp_path)
+    assert all(item.stat().st_nlink == 1 for item in (tmp_path / "elsewhere").iterdir())
+    assert contents(tmp_path / "elsewhere") == before["core-02"]
+
+
+def test_a_file_with_all_the_names_it_can_have(tmp_path, monkeypatch):
+    for number in range(5):
+        write(tmp_path / f"core-0{number}/queue", {"id:000000,orig:a": "same"})
+    before, link = queues(tmp_path), os.link
+
+    def limited(source, target):
+        if os.stat(source).st_nlink == 2:
+            raise OSError(errno.EMLINK, "Too many links")
+        link(source, target)
+
+    monkeypatch.setattr(fuzz_cores.os, "link", limited)
+    fuzz_cores.share_inputs(tmp_path)
+    assert queues(tmp_path) == before
+    assert sorted(item.stat().st_nlink for item in tmp_path.glob("*/queue/*")) == [1, 2, 2, 2, 2]
+
+
+@pytest.mark.parametrize("step", ["link", "replace"])
+def test_a_kill_while_inputs_are_shared_loses_none(tmp_path, monkeypatch, step):
+    class Killed(BaseException):
+        pass
+
+    def killed(*_args):
+        raise Killed
+
+    before = shared_campaign(tmp_path)
+    with monkeypatch.context() as patch:
+        if step == "link":
+            patch.setattr(fuzz_cores.os, "link", killed)
+        else:
+            patch.setattr(Path, "replace", killed)
+        patch.setattr(Path, "unlink", lambda *_args, **_options: None)  # nobody tidies up after a kill
+        with pytest.raises(Killed):
+            fuzz_cores.share_inputs(tmp_path)
+    assert queues(tmp_path) == before
+    assert len(list(tmp_path.glob("*/.spt-spare"))) == (step == "replace")
+    assert fuzz_cores.share_inputs(tmp_path) == 3 * 8000
+    assert queues(tmp_path) == before and not list(tmp_path.glob("*/.spt-spare"))
+
+
+@pytest.mark.parametrize(("args", "env", "own"), [
+    (["-p", "fast"], ["AFL_DISABLE_TRIM=1"], False), (["-N"], [], True), (["-DN"], [], True),
+    ([], ["AFL_CUSTOM_MUTATOR_LIBRARY=/workspace/mutator.so"], True), ([], ["AFL_PYTHON_MODULE=mutator"], True),
+])
+def test_only_a_job_that_can_write_in_place_gets_its_own_inputs(campaign, tmp_path, args, env, own):
+    state = tmp_path / "state"
+    state.mkdir()
+    campaign("a", "2", seconds=2, state_dir=state, resume=True)
+    out = state / "afl-state"
+    for folder in fuzz_cores.folders(out):
+        write(folder / "queue", INPUTS)
+    fuzz_cores.share_inputs(out)
+    shared = [out / "default/queue" / name for name in INPUTS]
+    assert all(item.stat().st_nlink == 2 for item in shared)
+    campaign("b", "2", seconds=2, state_dir=state, resume=True, options=engine_options.EngineOptions(args=args, env=env))
+    assert {item.stat().st_nlink for item in shared} == ({1} if own else {2})
+    assert all(item.read_text() == INPUTS[item.name] for item in shared)
+
+
+def test_sharing_inputs_never_costs_the_job_its_result(tmp_path, monkeypatch, capsys):
+    before = shared_campaign(tmp_path)
+    cancelled = threading.Event()
+    for name, fault in (("folders", OSError("gone")), ("share_inputs", MemoryError())):
+        def fail(*_args, _fault=fault):
+            raise _fault
+
+        with monkeypatch.context() as patch:
+            patch.setattr(fuzz_cores, name, fail)
+            qa_native._share_inputs(tmp_path, cancelled)
+        assert "keeps its copies" in capsys.readouterr().err
+
+    # A signal ends it, and after one there is only a little time.
+    def signalled(out, stop):
+        assert not stop()
+        cancelled.set()
+        assert stop()
+        return 0
+
+    with monkeypatch.context() as patch:
+        patch.setattr(fuzz_cores, "share_inputs", signalled)
+        qa_native._share_inputs(tmp_path, cancelled)
+    monkeypatch.setattr(qa_native, "SHARE_SECONDS_STOPPED", -1)
+    qa_native._share_inputs(tmp_path, cancelled)
+    assert all(item.stat().st_nlink == 1 for item in tmp_path.glob("*/queue/*"))
+    monkeypatch.setattr(qa_native, "SHARE_SECONDS_STOPPED", 60)
+    qa_native._share_inputs(tmp_path, cancelled)
+    assert (tmp_path / "default/queue/id:000000,orig:a").stat().st_nlink == 3 and queues(tmp_path) == before

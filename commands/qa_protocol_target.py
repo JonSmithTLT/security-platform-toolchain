@@ -40,6 +40,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT / "commands") not in sys.path:
     sys.path.insert(0, str(ROOT / "commands"))
 
+import job_answers  # noqa: E402
 import qa_protocol  # noqa: E402
 import qa_protocol_findings  # noqa: E402
 import qa_protocol_handshake as handshake  # noqa: E402
@@ -358,6 +359,7 @@ class Runner:
 
     def __init__(self, args: argparse.Namespace, fuzzer: argparse.Namespace, fuzzer_words: list[str]) -> None:
         self.args, self.fuzzer, self.words = args, fuzzer, fuzzer_words
+        self.began, self.began_at = time.monotonic(), qa_tools.utc_now()
         # What a replay reads: the job and the state directory of its campaign.
         self.sources: dict[str, Path | None] = {"--from-job": args.from_job, "--from-state-dir": args.from_state_dir} if (
             fuzzer.command == "replay") else {}
@@ -519,7 +521,7 @@ class Runner:
         """Give the last heartbeat of the fuzzer to the dashboard, once."""
         with self.news_lock:
             try:
-                beat = handshake._load(self.artifacts / qa_tools.HEARTBEAT_NAME, qa_protocol_replay.MAX_JSON_BYTES)
+                beat = job_answers.fields_of(handshake._load(self.artifacts / qa_tools.HEARTBEAT_NAME, qa_protocol_replay.MAX_JSON_BYTES))
             except (OSError, ValueError):
                 return
             if beat != self.news:
@@ -658,7 +660,8 @@ class Runner:
         self.memory_number = memory.number
         sums = self.facts["memory"]
         sums["starts_unread" if memory.unread else "starts_read"] += 1
-        sums["unread"] = sums["unread"] or qa_protocol_findings.plain_text(memory.unread, 200)
+        if sums["unread"] in ("", job_answers.ENDED_FIRST):  # a reason that says more counts more
+            sums["unread"] = qa_protocol_findings.plain_text(memory.unread, 200) or sums["unread"]
         sums["most_used_mb"] = max(sums["most_used_mb"], memory.most_used >> 10)
         sums["most_reserved_mb"] = max(sums["most_reserved_mb"], memory.most_reserved >> 10)
 
@@ -702,7 +705,8 @@ class Runner:
         if threads is not None:
             sums = total["threads"] = total["threads"] or {"starts_read": 0, "starts_unread": 0, "unread": "", "lowest": None, "highest": 0}
             sums["starts_unread" if threads["unread"] else "starts_read"] += 1
-            sums["unread"] = sums["unread"] or threads["unread"]
+            if sums["unread"] in ("", job_answers.ENDED_FIRST):  # a reason that says more counts more
+                sums["unread"] = threads["unread"] or sums["unread"]
             sums["highest"] = max(sums["highest"], threads["high"])
             if threads["low"]:
                 sums["lowest"] = min(threads["low"] if sums["lowest"] is None else [sums["lowest"], *threads["low"]])
@@ -899,29 +903,69 @@ class Runner:
             notes.append(f"containers of this job are left ({'; '.join(left)}); qa_protocol_target.py cleanup removes them")
         if keep:
             notes.append(f"what is known of the target is in {self.private}")
-        # The summary has gone to stderr with the rest. What is left is the report as a line of JSON, for a program.
+        # The summary has gone to stderr with the rest. What is left is the answer as a line of JSON, for a program.
+        told, code, late = self._answer(error, left, code)
+        if late is not None:
+            notes.append(f"{late.code}: {late}")
+        if not job_answers.for_a_program():
+            told = None
         said = self.private / FUZZER_RESULT
         if not said.is_file():
             said = self.private / FUZZER_OUTPUT
-        elif sys.stdout is None or sys.stdout.isatty() and sys.stderr is not None and sys.stderr.isatty():
+        elif told is not None or sys.stdout is None or sys.stderr is not None and sys.stderr.isatty():
             said = None
         text = said.read_text(encoding="utf-8", errors="replace") if said is not None and said.is_file() else ""
         if not keep:
             shutil.rmtree(self.private)
         qa_tools.give_screen()
+        if told is not None:
+            say(json.dumps(told), sys.stdout)
         if text:
-            say(text.removesuffix("\n"), sys.stdout)
+            say(text.removesuffix("\n"), sys.stdout if told is None else None)
         elif self.summary and not self._draw_result():
             say(self.summary.removesuffix("\n"))
         for note in notes:
             say(f"qa-protocol: {note}")
         if error is None and not left and self.fuzzer.command == "run":
             self._say_replay()
-        return 1 if left or error is not None else code
+        return code
+
+    def _answer(self, error: qa_tools.QAToolError | None, left: list[str], code: int) -> tuple[dict[str, Any], int, qa_tools.QAToolError | None]:
+        """The answer in job-report.json, and the exit code. It is an error too if something failed after the fuzzer had
+        written it, and then its exit code is the one of this command. Last, an error that only this look has shown."""
+        late = None
+        try:
+            told = handshake._load(self.artifacts / "job-report.json", qa_protocol_replay.MAX_JSON_BYTES)
+            if told.get("schema") != job_answers.answer.SCHEMA:  # of an older fuzzer image
+                told = job_answers.of({**told, "gaps": [job_answers.gap(
+                    "GAPS_NOT_KNOWN", "The fuzzer's image is of an older SPT, which does not list what its job could not do")]})
+            job_answers.report_of(told)
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+            told = None
+            late = None if error else qa_tools.QAToolError("REPORT_UNREADABLE", f"The report of the fuzzer cannot be read: {exc}")
+            error = error or qa_tools.QAToolError("REPORT_UNREADABLE", f"The report of the fuzzer cannot be read: {exc}")
+        if error is None and left:
+            error = qa_tools.QAToolError("CONTAINERS_LEFT", f"Containers of this job are left: {'; '.join(left)}")
+        elif error is None and not told["error"] and told["data"]["job"]["exit_code"] != code:
+            error = qa_tools.QAToolError("FUZZER_DIED", f"The fuzzer's container ended with exit code {code} after it had written its report")
+            code = code or 1
+            return self._failed(told, error, code), code, error
+        code = 1 if left or error is not None else code
+        if told is not None and (error is None or told["error"]):
+            return {**told, "data": {**told["data"], "job": {**told["data"]["job"], "exit_code": code}}}, code, late
+        return self._failed(told, error, code), code, late
+
+    @staticmethod
+    def _failed(told: dict[str, Any] | None, error: qa_tools.QAToolError, code: int) -> dict[str, Any]:
+        """The answer of the fuzzer, which is here if it can be read, with an error of this command."""
+        if told is None:
+            return job_answers.answer.failed(None, error.code, str(error))
+        data = {**told["data"], "job": {**told["data"]["job"], "exit_code": code}}
+        return job_answers.answer.failed(told["data_schema"], error.code, str(error), data=data, gaps=told["gaps"])
 
     def _draw_result(self) -> bool:
         try:
-            report = handshake._load(self.artifacts / "job-report.json", qa_protocol_replay.MAX_JSON_BYTES)
+            report = job_answers.report_of(handshake._load(self.artifacts / "job-report.json", qa_protocol_replay.MAX_JSON_BYTES))
         except (OSError, ValueError):
             return False
         log = "logs/protocol-fuzzing.log"
@@ -931,7 +975,7 @@ class Runner:
     def _say_replay(self) -> None:
         """End with the command that replays the findings of this job, if it has some."""
         try:
-            found = handshake._load(self.artifacts / "job-report.json", qa_protocol_replay.MAX_JSON_BYTES)["campaign"]["finding_count"]
+            found = job_answers.report_of(handshake._load(self.artifacts / "job-report.json", qa_protocol_replay.MAX_JSON_BYTES))["campaign"]["finding_count"]
         except (OSError, ValueError, KeyError, TypeError):
             return
         command = replay_text(self.args, self.fuzzer.job_id, self.line_words) if found else ""
@@ -956,7 +1000,7 @@ class Runner:
             beats = None  # as below: the link can lead anywhere. The file itself is checked where it is opened.
         qa_tools.HeartbeatWriter(beats, {
             "job_id": self.fuzzer.job_id, "tool": "protocol-fuzzing", "protocol": self.fuzzer.protocol,
-        }, latest=self.artifacts / qa_tools.HEARTBEAT_NAME).emit(state="error", error_code=error.code, message=message[:300], target_deaths=deaths)
+        }, latest=self.artifacts / qa_tools.HEARTBEAT_NAME).emit(state="error", elapsed_seconds=round(time.monotonic() - self.began, 2), error_code=error.code, message=message[:300], target_deaths=deaths)
         results = self.artifacts / "results/protocol-fuzzing"
         for place in (results.parent, results, results / "raw", results / "raw/target", self.artifacts / "manifest.json"):
             if place.is_symlink():  # the campaign's script or the target can have made it, and it can lead anywhere
@@ -966,14 +1010,15 @@ class Runner:
         problem = qa_protocol_watch.TargetClient(self.private).copy_evidence(results / "raw/target") if self.facts else ""
         if problem:
             message += f"; raw/target/ is not complete ({problem})"
-        common = {"schema_version": qa_tools.SCHEMA_VERSION, "tool": "protocol-fuzzing", "status": "error", "stage": "protocol-fuzzing"}
+        common = {"schema_version": qa_tools.SCHEMA_VERSION, "tool": "protocol-fuzzing", "status": "error", "stage": "protocol-replay" if self.fuzzer.command == "replay" else "protocol-fuzzing"}
         qa_tools.write_json_atomic(results / "tool-result.json", {
             **common, "target": self.fuzzer.protocol, "findings": [],
             "summary": {name: 0 for name in ("total", "critical", "high", "medium", "low", "info")}})
-        qa_tools.write_json_atomic(self.artifacts / "job-report.json", {
-            **common, "job_id": self.fuzzer.job_id, "timestamp": qa_tools.utc_now(), "exit_code": 1, "error_code": error.code,
+        facts = {**self.facts, "stop": "not_confirmed" if "target" in self.ids else "confirmed"} if self.facts else {}
+        qa_tools.write_json_atomic(self.artifacts / "job-report.json", job_answers.of({
+            **common, "gaps": job_answers.container_gaps(facts, problem), "job_id": self.fuzzer.job_id, "timestamp": self.began_at, "duration_seconds": int(time.monotonic() - self.began), "exit_code": 1, "error_code": error.code,
             "message": message,
-            **({"target_container": {**self.facts, "stop": "not_confirmed" if "target" in self.ids else "confirmed"}} if self.facts else {})})
+            **({"target_container": facts} if facts else {})}))
         qa_tools.emit_manifest(self.artifacts, self.fuzzer.job_id, quiet=True)
 
 
@@ -1030,7 +1075,7 @@ def _replay_words(args: argparse.Namespace, words: list[str]) -> list[str]:
         if path is not None and not path.is_dir():
             raise qa_tools.QAToolError("REPLAY_SOURCE_INVALID", f"{option} is not a directory: {path}")
     try:
-        report = handshake._load(args.from_job / "job-report.json", qa_protocol_replay.MAX_JSON_BYTES)
+        report = job_answers.report_of(handshake._load(args.from_job / "job-report.json", qa_protocol_replay.MAX_JSON_BYTES))
         port, protocol = report["campaign"]["target_port"], report["campaign"]["protocol"]
         # A job from before there were others has TCP.
         transport, server_name = report["campaign"].get("transport", "tcp"), report["campaign"].get("tls_server_name", "")
@@ -1093,7 +1138,7 @@ def run(args: argparse.Namespace, fuzzer_words: list[str], line_words: list[str]
 
 def parser_and_settings() -> tuple[argparse.ArgumentParser, spt_settings.Section]:
     """The parser, and the settings of run, which spt.toml can have too."""
-    parser = argparse.ArgumentParser(prog="qa_protocol_target.py", allow_abbrev=False, description=__doc__.split("\n", 1)[0],
+    parser = job_answers.Parser(prog="qa_protocol_target.py", allow_abbrev=False, description=__doc__.split("\n", 1)[0],
                                      epilog="All other options of run and replay go to the same command of qa_protocol.py.")
     commands = parser.add_subparsers(dest="command", required=True)
     start = commands.add_parser("run", allow_abbrev=False, help="Run a campaign and its target container",
@@ -1157,7 +1202,9 @@ def main(argv: list[str] | None = None) -> int:
             if args.settings_path is not None:
                 more, note = fuzzer_settings("run", args.settings_path, args.settings_values, rest)
         except spt_settings.SettingsError as exc:
-            parser.exit(2, f"The settings are not right, so nothing was started. {exc}\n")
+            message = f"The settings are not right, so nothing was started. {exc}"
+            parser.refused("INVALID_SETTINGS", message)
+            parser.exit(2, f"{message}\n")
         # The file is read here, or left out. The fuzzer in its container gets the settings as options, and must not read it again.
         rest = [f"--settings={spt_settings.NO_FILE}", *more, *rest]
         notes += [note] if note else []
@@ -1168,7 +1215,9 @@ def main(argv: list[str] | None = None) -> int:
                 raise spt_settings.SettingsError(f"there is no settings file {args.settings}")
             more, note = fuzzer_settings("replay", path, values, rest)
         except spt_settings.SettingsError as exc:
-            parser.exit(2, f"The settings are not right, so nothing was started. {exc}\n")
+            message = f"The settings are not right, so nothing was started. {exc}"
+            parser.refused("INVALID_SETTINGS", message)
+            parser.exit(2, f"{message}\n")
         rest = [*more, *rest]
         notes += [note] if note else []
     for note in notes:
@@ -1195,6 +1244,7 @@ def main(argv: list[str] | None = None) -> int:
     except (ValueError, OSError, subprocess.SubprocessError) as exc:
         code = f"{exc.code}: " if isinstance(exc, qa_tools.QAToolError) else ""
         say(f"qa-protocol: {code}{exc}")
+        job_answers.say_refused(exc)
         return 1
     finally:
         qa_tools.give_screen()
