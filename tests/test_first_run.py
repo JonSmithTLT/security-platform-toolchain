@@ -24,6 +24,7 @@ case "$1 $2" in
     "info --format") [[ ! -e $STATE/denied ]] || { echo "permission denied" >&2; exit 1; }
         if [[ $3 == *Root* ]]; then echo /; else echo 29.0; fi ;;
     "compose version") echo v5 ;;
+    "buildx version") [[ ! -e $STATE/no-buildx ]] || exit 1; echo v0.30 ;;
     "image inspect") file="$STATE/${@: -1}"; [[ -e $file ]] && cat "$file" ;;
     "build -f") while [[ $1 != -t ]]; do shift; done; mkdir -p "$STATE/${2%/*}"; echo built > "$STATE/$2" ;;
     "run "*) [[ ! -e $STATE/broken ]] || exit 1
@@ -50,7 +51,7 @@ def machine(tmp_path, monkeypatch):
     # Nothing else of the real machine is there, so that the tests do not depend on it.
     for name in ("bash", "cat", "cp", "dirname", "id", "mkdir"):
         (programs / name).symlink_to(shutil.which(name))
-    for name in ("docker", "jq", "curl", "git", "make", "python3.11"):
+    for name in ("docker", "jq", "curl", "git", "make", "python3.11", "python3.12"):
         (programs / name).write_text(DOCKER if name == "docker" else "#!/bin/sh\n")
         (programs / name).chmod(0o755)
     monkeypatch.setenv("STATE", str(state))
@@ -97,7 +98,7 @@ def test_it_builds_only_the_chosen_job_after_the_review_and_ends_in_the_workspac
     answers += ["9", "1", "", "1", "", ""]
     assert first_run.main([]) == 0
     assert answers == []
-    built = [call for call in calls(machine) if call.startswith("build")]
+    built = [call for call in calls(machine) if call.startswith("build ")]
     assert len(built) == 1 and "spt-native-rocky8:latest" in built[0]
     shown = capfd.readouterr().out
     order = ["THIS MACHINE", "1  What do you want", "Enter numbers from the list", "SETUP REVIEW", "Press Enter to start",
@@ -110,7 +111,7 @@ def test_it_builds_only_the_chosen_job_after_the_review_and_ends_in_the_workspac
 def test_nothing_changes_before_the_review_is_accepted(machine, answers, tmp_path):
     answers += ["1", "q"]
     assert first_run.main([]) == 130
-    assert not [call for call in calls(machine) if call.startswith(("build", "run", "pack"))]
+    assert not [call for call in calls(machine) if call.startswith(("build ", "run", "pack"))]
     assert list((tmp_path / "home").iterdir()) == []
 
 
@@ -300,7 +301,7 @@ def test_a_pack_that_is_gone_does_not_make_an_unattended_setup_build(machine, pa
     pack.rename(pack.with_name("away"))
     assert first_run.main(["--for", "protocol"]) == 1
     assert "because the SPT pack is not at" in capfd.readouterr().out
-    assert not [call for call in calls(machine) if call.startswith("build")]
+    assert not [call for call in calls(machine) if call.startswith("build ")]
 
 
 def test_with_questions_a_pack_that_is_gone_still_lets_you_build(machine, pack, answers, capfd):
@@ -415,6 +416,88 @@ def test_a_missing_program_blocks_only_the_jobs_that_need_it(machine, pack, monk
     assert first_run.main(["--for", "build", "--pack", str(pack)]) == 0
 
 
+@pytest.mark.parametrize(("job", "python"), [("search", "python3.12"), ("ghidra", "python3.11")])
+def test_a_python_that_cannot_get_a_pip_blocks_the_setup_before_a_build(machine, tmp_path, monkeypatch, capfd, job, python):
+    monkeypatch.setattr(first_run.testing_pack, "search_wheels", lambda: tmp_path / "none")
+    (tmp_path / "bin" / python).write_text("#!/bin/sh\nexit 1\n")
+    (tmp_path / "home/code/one/.git").mkdir(parents=True)
+    assert first_run.main(["--for", job, *(["--projects", str(tmp_path / "home/code")] if job == "search" else [])]) == 1
+    shown = capfd.readouterr().out
+    assert f"BLOCKED   {python}-pip missing" in shown and "BUILDING" not in shown
+
+
+def test_docker_without_buildx_blocks_a_build_but_not_a_pack(machine, pack, capfd):
+    (machine / "no-buildx").touch()
+    assert first_run.main(["--for", "build"]) == 1
+    shown = capfd.readouterr().out
+    assert "docker buildx missing" in shown and "docker-buildx-plugin" in shown and "BUILDING" not in shown
+    assert first_run.main(["--for", "build", "--pack", str(pack)]) == 0
+
+
+def test_a_build_that_fails_shows_its_last_messages_at_the_end(machine, tmp_path, capfd):
+    (tmp_path / "bin/make").write_text("#!/bin/bash\necho 'python3.12: No module named pip' >&2\n"
+                                       "echo 'make: *** [Makefile:67: scanners] Error 1' >&2\nexit 2\n")
+    assert first_run.main(["--for", "scan"]) == 1
+    shown = capfd.readouterr()
+    assert "No module named pip" in shown.err
+    problem = shown.out.split("scanners was not built.")[1]
+    assert "exit code 2" in problem and "python3.12: No module named pip" in problem and "Error 1" not in problem
+
+
+def test_the_cause_of_a_docker_failure_is_the_output_of_its_step():
+    text = ("#5 0.1 early\r\n------\r\n > [2/4] RUN dnf -y install git:\r\n0.311 Errors during downloading metadata\r\n"
+            "\x1b[31m0.312 Error: Failed to download\x1b[0m\r\n------\r\nDockerfile:20\r\n  20 | >>> RUN dnf\r\n"
+            "ERROR: failed to solve\r\n")
+    assert first_run.cause([text.encode()]) == ["0.311 Errors during downloading metadata", "0.312 Error: Failed to download"]
+    assert first_run.cause([]) == []
+    # Docker could not get the base image: the block is empty.
+    text = ("------\n > [internal] load metadata for docker.io/library/rockylinux:8.10:\n------\nDockerfile:1\n"
+            "ERROR: failed to solve: lookup registry-1.docker.io: no such host\n")
+    assert first_run.cause([text.encode()]) == ["ERROR: failed to solve: lookup registry-1.docker.io: no such host"]
+
+
+def test_a_build_does_not_wait_for_ever_when_nobody_reads_its_messages():
+    code = ("import importlib.util, subprocess\n"
+            f"spec = importlib.util.spec_from_file_location('first_run', {str(ROOT / 'scripts/first_run.py')!r})\n"
+            "m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)\n"
+            "with m.errors_kept() as kept:\n"
+            "    subprocess.run(['bash', '-c', 'for i in {1..20000}; do echo line $i >&2; done'])\n"
+            "print(m.cause(kept)[-1])\n")
+    reader, writer = os.pipe()
+    os.close(reader)
+    done = subprocess.run([sys.executable, "-c", code], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=writer, text=True,
+                          timeout=60)
+    os.close(writer)
+    assert done.stdout == "line 20000\n"
+
+
+def test_wheels_that_are_here_need_no_pip(machine, tmp_path, monkeypatch, capfd):
+    (tmp_path / "bin/python3.12").write_text("#!/bin/sh\nexit 1\n")
+    monkeypatch.setattr(first_run.testing_pack, "search_wheels", lambda: tmp_path)
+    first_run.main(["--for", "search"])
+    assert "BUILDING search" in capfd.readouterr().out
+
+
+def test_without_dnf_the_advice_names_the_package_of_debian(machine):
+    assert "python3.12-venv" in first_run.install(["python3.12-pip"], None)
+
+
+def test_a_build_in_a_terminal_still_gets_a_terminal_of_the_same_size(tmp_path):
+    reader, writer = os.openpty()
+    first_run.termios.tcsetwinsize(writer, (33, 111))
+    code = ("import importlib.util, subprocess\n"
+            f"spec = importlib.util.spec_from_file_location('first_run', {str(ROOT / 'scripts/first_run.py')!r})\n"
+            "m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)\n"
+            "with m.errors_kept() as kept:\n"
+            "    subprocess.run(['bash', '-c', 'test -t 2 && stty size <&2 >&2'])\n"
+            "print(m.cause(kept))\n")
+    done = subprocess.run([sys.executable, "-c", code], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=writer, text=True,
+                          timeout=60)
+    os.close(writer)
+    assert done.stdout == "['33 111']\n" and b"33 111" in os.read(reader, 1000)
+    os.close(reader)
+
+
 def test_a_later_setup_of_the_servers_keeps_the_ports_and_the_ghidra_server(machine, monkeypatch, tmp_path):
     first_run.SERVERS.mkdir(parents=True)
     (first_run.SERVERS / ".env").write_text("SPT_PROJECTS='/old'\nSPT_SOURCE_PORT='9001'\nCOMPOSE_PROFILES='ghidra'\n"
@@ -482,11 +565,11 @@ def test_an_image_that_the_pack_does_not_have_blocks_the_setup_and_is_not_built(
     shown = capfd.readouterr()
     assert "BLOCKED   images/qa-protocol.tar.gz, or its .part files, is not in the pack" in shown.out
     assert "Nothing was set up" in shown.err
-    assert not [call for call in calls(machine) if call.startswith(("build", "run", "pack"))]
+    assert not [call for call in calls(machine) if call.startswith(("build ", "run", "pack"))]
     # Without a pack it is built, and one that somebody built is no longer missing from the pack.
     first_run.SAVED.unlink()
     first_run.main(["--for", "protocol"])
-    assert [call for call in calls(machine) if call.startswith("build") and "qa-protocol" in call]
+    assert [call for call in calls(machine) if call.startswith("build ") and "qa-protocol" in call]
     first_run.main(["--for", "protocol", "--pack", str(pack)])
     assert "BLOCKED" not in capfd.readouterr().out
 

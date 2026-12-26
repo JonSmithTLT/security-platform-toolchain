@@ -1682,7 +1682,7 @@ def test_target_arguments_reach_the_engine_and_the_state(tmp_path, monkeypatch):
 
     bindir = tmp_path / "bin"
     bindir.mkdir()
-    _exe(bindir / "afl-fuzz", FAKE_AFL_RESUME.replace("exit 0\n", f'printf "%s\\n" "$@" > "{seen}"\nexit 0\n'))
+    _exe(bindir / "afl-fuzz", FAKE_AFL_RESUME.replace("exit 0\n", f'printf "%s\\n" "$@" > "{seen}-afl"\nexit 0\n'))
     monkeypatch.setenv("PATH", f"{bindir}:/usr/bin:/bin")
     out = tmp_path / "afl"
     with (tmp_path / "afl.log").open("w", encoding="utf-8") as log_stream:
@@ -1692,7 +1692,10 @@ def test_target_arguments_reach_the_engine_and_the_state(tmp_path, monkeypatch):
             normalized_dir=out / "norm", report_dir=out / "rep", log_stream=log_stream,
             target_args=["decode", "--in=@@"],
         )
-    assert seen.read_text(encoding="utf-8").splitlines()[-4:] == ["--", str(target), "decode", "--in=@@"]
+    assert Path(f"{seen}-afl").read_text(encoding="utf-8").splitlines()[-4:] == ["--", str(target), "decode", "--in=@@"]
+    # SPT ran the crash once more on the target, with the same arguments.
+    first, second = seen.read_text(encoding="utf-8").splitlines()
+    assert first == "decode" and second.startswith("--in=/") and "@@" not in second
     (command,) = camp["replay_commands"]
     assert command.startswith("target-G decode --in=crash-1-id_000000")
 

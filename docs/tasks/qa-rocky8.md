@@ -78,7 +78,7 @@ To measure the memory, the job runs the target on up to five inputs. An input th
 
 libFuzzer processes share one folder of inputs.
 
-**One result.** The runs, the speed and the crashes are those of all processes together. With different builds, `Edges` is the number of the build that reached the most. Each AFL++ process saves its own crashes, so the same one is often there several times. The job runs each saved input once more and leaves out those that reach only code that another one reaches, which is AFL++'s own rule within a process. `duplicate_count` says how many, and they are in `left-out-crashes` and `left-out-hangs` in the folders of `raw/afl-out/`. These runs use the target itself, with its sanitizer and its memory limit, and give a hang at least five seconds. `limitations` says how many hangs had no such run, or none that is longer than the time limit of AFL++: at the end of the job, or with an `--input-timeout` of five seconds or more. For libFuzzer, see [Go on after a crash](#go-on-after-a-crash).
+**One result.** The runs, the speed and the crashes are those of all processes together. With different builds, `Edges` is the number of the build that reached the most. Each AFL++ process saves its own crashes, so the same one is often there several times. The job runs each saved input once more and leaves out those that reach no code that the others together do not reach, which is AFL++'s own rule within a process. `duplicate_count` says how many, and they are in `left-out-crashes` and `left-out-hangs` in the folders of `raw/afl-out/`. These runs use the target itself, with its sanitizer and its memory limit, and give a hang at least five seconds. `limitations` says how many hangs had no such run, or none that is longer than the time limit of AFL++: at the end of the job, or with an `--input-timeout` of five seconds or more. For libFuzzer, see [Go on after a crash](#go-on-after-a-crash).
 
 **When AFL++ and the target do not agree.** A faster build has no sanitizer and no memory limit, so a huge memory request can only take long there, and AFL++ rightly saves a hang. If the target itself crashes with that input, the result counts a crash, with its cause, its place and a full report in `raw/hang-that-crashes-*.log`. What AFL++ said stays beside it: `engine_report` in `crashes.json` has the kind, the process and the build, `run_again` has what the target did, and the summary and the finding say both. The file stays in `raw/afl-out/*/hangs`. The other way round, a saved crash that the target does not repeat stays a crash, and the same two fields say so.
 
@@ -91,6 +91,15 @@ One case needs care: each input is compared in the build with the sanitizer. If 
 - `--max-runs` is the limit of all processes together. Each gets the same share.
 - Each process and its targets have a working directory of their own. A target that writes to a fixed path or listens on a fixed port is started several times at once, so use `--cores 1` for it.
 - `replay`, `triage-log` and `fixtures` use one core.
+
+#### Why each crash happens
+
+AFL++ does not say why an input crashes. So `qa-native` runs each saved crash once more on the target itself, on one core or on several. The summary then names the different bugs with their places, and `raw/crash-*.log` has the full report of each crash in the result.
+
+- With several cores this happens while the campaign runs. With one core it happens at the end, so that the target never runs twice at the same time.
+- What is left at the end runs on all cores of the campaign, for at most five minutes. A job that was told to stop takes about five more seconds for it at most.
+- Crashes without a known cause can remain: there was no time, the crash did not come back, or the target has no sanitizer and prints nothing. If the summary names other bugs, it then says "maybe more" after their number, and how many crashes are not listed. Replay them to find out.
+- The inputs that are left out as repeats run too. AFL++'s rule compares the code that they reach with that of all kept inputs together, so one that crashes in another place can be among them. It is then put back into the result. If there was no time to run all of them, `limitations` says how many did not run.
 
 ### Go on after a crash
 
@@ -133,7 +142,7 @@ A program can read `job-report.json` from stdout, as one line. If stdout is no t
 
 The summary of a campaign does not repeat what an engine can never tell:
 
-- AFL++ keeps nothing that the target prints. So its campaigns cannot say how many different bugs the crashes are, or which errors the target reported and survived. Replay the crashes to see that.
+- AFL++ keeps nothing that the target prints. So its campaigns cannot say which errors the target reported and survived. [SPT finds out itself](#why-each-crash-happens) why the saved inputs crash.
 
 ### The dashboard
 
@@ -154,7 +163,7 @@ The colored band at the top says how the campaign is:
 | Red, `NO PROCESS RUNS` | All of them ended |
 | `STARTING`, `STOPPING`, `TIME IS UP`, `ENDED` | It tries the first inputs, or it has ended and saves the results |
 
-Below it are the numbers of [the table](#the-table-of-a-running-campaign), the speed and the progress over the whole run, and what happened, the last first. In a small window the less important parts are left out. The crashes of the single processes can add up to more than the total, which leaves out the copies. AFL++ does not say where a crash is: the replay after the campaign does. libFuzzer says its count of runs only now and then, so `Runs` is then the least that it can be.
+Below it are the numbers of [the table](#the-table-of-a-running-campaign), the speed and the progress over the whole run, and what happened, the last first. In a small window the less important parts are left out. The crashes of the single processes can add up to more than the total, which leaves out the copies. The places of the crashes are in the summary at the end. libFuzzer says its count of runs only now and then, so `Runs` is then the least that it can be.
 
 `Ctrl+C` stops the campaign and keeps the results. `Ctrl+Z` does nothing. If the terminal takes no more text, as on a computer that sleeps, the campaign goes on and writes its results. The job then ends once the terminal takes the summary. Docker keeps what a container prints until it is removed, which is about 65 to 100 MB for each day of a dashboard. `--log-driver none` after `docker run` avoids that. For the table instead of the dashboard, set `TERM=dumb`, with Docker as `-e TERM=dumb`. `NO_COLOR=1` turns the colors off. If a job was killed and the terminal stays odd, type `reset`.
 
@@ -193,7 +202,7 @@ A site or a script that watches a job reads `heartbeat.json` in the output folde
 | `elapsed_seconds`, `planned_seconds` | How far the job is. `planned_seconds` is 0 for a campaign that runs until it is stopped. `planned_runs` or `planned_cases` are there if the job has such a limit |
 | `exec_count`, `crash_count`, `hang_count` | The counts of `fuzz`. In a resumed AFL++ job, `exec_count` goes on from the earlier jobs |
 | `execs_per_second`, `edges_found`, `corpus_count`, `seconds_since_new_input` | The other columns of its table |
-| `huge_request_count`, `huge_request_max_bytes`, `huge_requests` | The number of different [huge memory requests](#huge-memory-requests) so far, the largest one, and the last 10 of them: `requested_bytes`, `place` (file and line), `functions`, and `saved_as`. That is `hang` if the engine took the input for a slow one. They are there with libFuzzer, and with AFL++ on several cores. AFL++ does not say why an input crashes, so there only hangs are in it |
+| `huge_request_count`, `huge_request_max_bytes`, `huge_requests` | The number of different [huge memory requests](#huge-memory-requests) so far, the largest one, and the last 10 of them: `requested_bytes`, `place` (file and line), `functions`, and `saved_as`. That is `hang` if the engine took the input for a slow one. They are there with libFuzzer, and with AFL++ on several cores. There, SPT runs each saved input once more to find out |
 | `corpus_waiting`, `rounds_done`, `timeout_count`, `stability_percent` | More from AFL++: the inputs that wait for their first turn, the full rounds, the runs that took too long, and the stability |
 | `test_case_count`, `failure_count`, `cases_per_second`, `changing`, `target_deaths` | The columns of a protocol campaign. `changing` is a list |
 | `problem_count`, `problems` | The different problems of a protocol campaign so far, and the last 10 of them: the `check` that failed, the `message` and the `field` that was changed, how many `times`, and whether it is `known` from an earlier job of the campaign. The last heartbeat has only the count |
@@ -213,7 +222,7 @@ An input that makes a program ask for a huge amount of memory is a security prob
 
 So `fuzz`, `replay` and `triage-log` end a target when it asks for more than 1024 MiB at once. That is a crash on every machine, with a finding of its own: rule `crash-huge-allocation`, severity `high`, `CWE-789`. It names the size and the place in the code that asked.
 
-With libFuzzer, and with AFL++ on several cores, the job says so while it runs, in the dashboard and in the lines: `An input is slow because of memory: it asks for 1.5 GiB at once in read_header at parse.c:88`. A program reads the same in [`huge_requests`](#progress-for-a-program). AFL++ itself only says that an input crashes or is slow. SPT knows the reason for a slow one, because it runs it again on the target itself. For a crash, `replay` gives it.
+With libFuzzer, and with AFL++ on several cores, the job says so while it runs, in the dashboard and in the lines: `An input is slow because of memory: it asks for 1.5 GiB at once in read_header at parse.c:88`. A program reads the same in [`huge_requests`](#progress-for-a-program). AFL++ itself only says that an input crashes or is slow. SPT knows the reason, because it [runs each one again](#why-each-crash-happens) on the target itself.
 
 - `--max-allocation-mb MB` changes the limit, for example for a program that takes one large pool when it starts. `0` turns it off. Give a replay the limit of its campaign.
 - The target must be built with AddressSanitizer. Without it, a huge request can be listed as a hang, or not at all: replay the hangs against a build that has it. `max_allocation_mb` in `fuzz-campaign.json` and `replay-result.json` is `null` if there was no limit. Under `--valgrind` there is none.
