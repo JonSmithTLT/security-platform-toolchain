@@ -1628,8 +1628,9 @@ def _campaign_inputs(campaign: Path) -> tuple[dict[str, Any], list[Path]]:
         import fuzz_cores
 
         # Each process that took part has a folder of its own.
-        folders = [campaign / "afl-state/default/queue"]
-        folders += [folder / "queue" for folder in fuzz_cores.folders(campaign / "afl-state")[1:]]
+        # A process that was killed as it went on can have left inputs in _resume (see fuzz_cores.bring_back_inputs).
+        processes = [campaign / "afl-state/default", *fuzz_cores.folders(campaign / "afl-state")[1:]]
+        folders = [folder / name for folder in processes for name in ("queue", "_resume")]
     inputs: dict[str, Path] = {}
     for folder in folders:
         if folder.resolve() != campaign.resolve() / folder.relative_to(campaign):
@@ -2693,9 +2694,20 @@ def run_fuzz_native(
                 if afl_run_out.is_symlink():
                     raise QAToolError("SYMLINK_REJECTED", f"Refusing symlink afl state dir: {afl_run_out}")
                 afl_run_out.mkdir(parents=True, exist_ok=True)
+                known: list[Path] = []  # the inputs of the main process, or else of the first that has any
                 for folder in fuzz_cores.folders(afl_run_out):
                     fuzz_cores.clear_main_mark(folder)
-                if resume and _afl_queue(afl_run_out / fuzz_cores.MAIN):
+                    try:
+                        if fuzz_cores.bring_back_inputs(folder):
+                            print(f"The last job was killed while {folder.name} moved its inputs. They are back.", file=log_stream, flush=True)
+                    except OSError as exc:
+                        raise QAToolError(
+                            "STATE_NOT_RECOVERED",
+                            f"AFL++ has not finished moving its inputs, and SPT could not do it: {exc}. "
+                            f"They are in {folder / '_resume'} and {folder / 'queue'}. Nothing was started. Run the job again when "
+                            "no other job uses this --state-dir and its files can be written") from exc
+                    known = known or _afl_queue(folder)
+                if resume and known:
                     resumed = True
                     seed_count = fuzz_cores.AflNumbers(afl_run_out, []).count_corpus(now=True)
                 elif seed_count == 0:
@@ -2710,7 +2722,7 @@ def run_fuzz_native(
                 # because AFL++ moves the inputs when it resumes.
                 first_seeds = work_dir / "resumed-corpus"
                 first_seeds.mkdir()
-                for item in _afl_queue(afl_run_out / fuzz_cores.MAIN):
+                for item in known:
                     # Under another name: a name like its own ones would make AFL++ take the input for a find of the new process.
                     shutil.copyfile(item, first_seeds / f"known-{item.name}")
             state_folders = fuzz_cores.folders(afl_run_out)
@@ -2962,6 +2974,8 @@ def run_fuzz_native(
             text in read_tail_text(engine_log, max_bytes=1 << 20) for text in ("results in a timeout", "test cases time out")):
         core_limits.append("AFL++ did not start, because an input of the corpus takes the target too long. Give it more time with --input-timeout, "
                            "in seconds, or leave such inputs out.")
+    if spec.name == "afl" and prev_state and not resumed and exec_count > 0:
+        core_limits.append("The state directory had no inputs of the earlier jobs, so the campaign began again with the seeds.")
     if spec.name == "libfuzzer":
         if inputs_shared.crashing:
             core_limits.append(f"Inputs of the corpus that crash the target or take too long: {len(inputs_shared.crashing)}. Fuzzing went on without them.")

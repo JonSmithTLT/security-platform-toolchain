@@ -86,7 +86,7 @@ One case needs care: each input is compared in the build with the sanitizer. If 
 
 **When a process ends by itself** without a finding, for example because memory ran out, the others go on. If it had begun to fuzz, it is started again with its inputs. After short runs the wait before that grows, up to ten minutes. The campaign ends only when no process runs and each of them ended six times in a row within a minute. The summary names it, and `workers` has its exit code and its log.
 
-**Go on with another number.** `--resume` works with any `--cores`, also for a campaign that began on one core. All inputs found so far are used.
+**Go on with another number.** `--resume` works with any `--cores`, also for a campaign that began on one core. All inputs found so far are used, also after a job that was killed while AFL++ moved them to go on. If they can't be brought back at the start of a job, it ends with `STATE_NOT_RECOVERED` and starts nothing. If the state directory has none and the campaign begins again with the seeds, `limitations` says so.
 
 - `--max-runs` is the limit of all processes together. Each gets the same share.
 - Each process and its targets have a working directory of their own. A target that writes to a fixed path or listens on a fixed port is started several times at once, so use `--cores 1` for it.
