@@ -346,7 +346,8 @@ def _run_job(args: argparse.Namespace) -> int:
     latest_file = artifacts_dir / qa_tools.HEARTBEAT_NAME
     heartbeat = qa_tools.HeartbeatWriter(None, {"job_id": args.job_id, "tool": tool_name}, latest=latest_file)
     heartbeat.emit(state="starting", elapsed_seconds=0.0)
-    progress = qa_tools.campaign_progress() if args.command == "fuzz" else qa_tools.Progress()
+    progress = (qa_tools.campaign_progress() if args.command == "fuzz" else
+                qa_tools.replay_progress() if args.command == "replay" else qa_tools.Progress())
     cancel_event = threading.Event()
     prev_sigterm = signal.getsignal(signal.SIGTERM)
     prev_sigint = signal.getsignal(signal.SIGINT)

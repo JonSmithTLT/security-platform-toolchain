@@ -124,7 +124,9 @@ def check(record: dict) -> Trust | None:
                 reasons.add(reason)
                 if reason == "removed_code":
                     removed.update(int(at, 16) for at in _ADDRESS.findall(warning))
-    names = set(_NAME.findall(code))
+    # Without the first line: the name of the function itself is no call.
+    body = code[max(0, code.find("\n{")):]
+    names = set(_NAME.findall(body))
     reasons.update(reason for halt, reason in _HALTS.items() if halt in names)
 
     lines = record["disassembly"]
@@ -134,7 +136,7 @@ def check(record: dict) -> Trust | None:
     # A call through a pointer has the name of the pointer in the C, so only the others can be looked for.
     direct = [call for call in record["callees"]
               if call["name"] not in replaced and _number(call["target"]) in _numbers(texts.get(call["call_site"], ""))]
-    if any(call["name"] and not _named(call["name"], names, code) for call in direct):
+    if any(call["name"] and not _named(call["name"], names, body) for call in direct):
         reasons.add("lost_calls")
     elif removed and len(lines) <= SMALL and any(_JUMP.match(texts[line["address"]]) for line in lines
                                                  if _number(line["address"]) in dropped):
@@ -223,9 +225,13 @@ def has_table_jump(record: dict) -> bool:
                for number, line in enumerate(lines))
 
 
-def _named(name: str, names: set[str], code: str) -> bool:
-    last = name.rsplit("::", 1)[-1]
-    return last in names or (not _NAME.fullmatch(last) and last in code)
+def _named(name: str, names: set[str], body: str) -> bool:
+    """Whether the C has this name. Ghidra writes an underscore for some characters that C allows in no name, and keeps
+    others: operator_delete, ~B, push<std::string>, apply<main::_lambda(int)_1_>."""
+    if name in names or name.replace("_", "a").isalnum():
+        return name in names
+    spelled = "".join(char if char.isalnum() or char == "_" else f"[{re.escape(char)}_]" for char in name)
+    return bool(re.search(rf"(?<![\w$~]){spelled}(?![\w$])", body))
 
 
 def _blocks(lines: list[dict], starts: set[int], entry: str | None = None) -> set[int]:
