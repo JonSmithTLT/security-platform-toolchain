@@ -40,10 +40,32 @@ because moving it is a person's call (a merge).
 
 ```
 python3 commands/finding_store.py get STORE.db KEY
-python3 commands/finding_store.py list STORE.db [--haste emergency|soon|normal|none]
+python3 commands/finding_store.py list STORE.db [--haste emergency|soon|normal|none] [--since CURSOR]
 python3 commands/finding_store.py history STORE.db KEY
 python3 commands/finding_store.py match STORE.db --crash-key sptCrashKey/v1:VALUE
 ```
+
+## Keep a copy in step
+
+A site that keeps its own copy of the findings pulls only what is new. Every
+`list` answer carries a `cursor` — the change log's run number, one per write.
+Save it, and pass it back as `--since CURSOR` next time to get only the
+findings that changed after that point: new bugs, changed verdicts, and merges.
+A `--since` list also returns a merged-away key, with the key it went into in
+`merged_into`, so the copy learns a bug was folded into another instead of just
+seeing it disappear. The cursor advances by one per write, so two writes in the
+same second can never hide a change behind a shared timestamp.
+
+A site can read the store while SPT writes to it, but in SQLite's default
+journal mode a held lock makes the other side wait. A write waits for open
+reads to finish and fails with "database is locked" if that outlasts its
+timeout; a read waits the same way while a write commits. So a site should open
+the file read-only (`sqlite3` with `?mode=ro`), set a busy timeout of a few
+seconds, and read the rows it wants in one query and close it rather than hold a
+query open while it works; then neither side is kept waiting long. SPT's own
+writer uses Python's default five-second timeout. The reader cannot write.
+Serving the findings over the search server at `/v1/finding` is a later
+addition; until then a site reads the file or runs these commands.
 
 `get` and `list` answer in the [one form](answers.md): `data_schema`
 `spt.finding/1` for one record, `spt.finding-list/1` for the list, sorted most

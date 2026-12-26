@@ -8,7 +8,7 @@ verdict is ever lost. The store is private by default; a person opens a finding.
     python3 finding_store.py init  STORE.db
     python3 finding_store.py put   STORE.db RECORD.json --who NAME [--why TEXT] [--label TEXT] [--crash-key V:VALUE ...]
     python3 finding_store.py get   STORE.db KEY
-    python3 finding_store.py list  STORE.db [--haste emergency|soon|normal|none]
+    python3 finding_store.py list  STORE.db [--haste emergency|soon|normal|none] [--since CURSOR]
     python3 finding_store.py history STORE.db KEY
     python3 finding_store.py match STORE.db --crash-key V:VALUE
     python3 finding_store.py merge STORE.db SOURCE_KEY --into KEY --who NAME [--why TEXT]
@@ -188,21 +188,41 @@ def get(conn: sqlite3.Connection, key: str) -> dict[str, Any]:
     return answer.found(FINDING, record, gaps=gaps)
 
 
-def list_findings(conn: sqlite3.Connection, *, haste: str | None = None) -> dict[str, Any]:
-    # Merged-away findings are redirects, not live bugs, so they are left out of the list.
-    sql = "SELECT key, title, haste, bad, easy, where_, kind, updated FROM finding WHERE merged_into IS NULL"
+def list_findings(conn: sqlite3.Connection, *, haste: str | None = None,
+                  since: int | None = None) -> dict[str, Any]:
+    """List the findings, most urgent first. With `since`, list only the findings that changed after that
+    cursor — for a site that keeps its own copy and pulls new work. The cursor is the change log's run number
+    (finding_run.id): one per write, so no two writes share it and a tie can never hide a change. The answer
+    carries `cursor`, the number to pass as `since` next time. A `since` list includes merged-away keys too,
+    each with its `merged_into`, so a site learns a bug was folded into another instead of just seeing it
+    vanish. A plain list (no `since`) leaves merged keys out, since they are redirects, not live bugs."""
+    cursor = conn.execute("SELECT COALESCE(MAX(id), 0) FROM finding_run").fetchone()[0]
+    cols = "key, title, haste, bad, easy, where_, kind, updated, merged_into"
     args: list[Any] = []
-    if haste:
-        sql += " AND haste = ?"
-        args.append(haste)
-    rows = conn.execute(sql, args).fetchall()
+    if since is None:
+        sql = f"SELECT {cols} FROM finding WHERE merged_into IS NULL"
+        if haste:
+            sql += " AND haste = ?"
+            args.append(haste)
+        rows = conn.execute(sql, args).fetchall()
+    else:
+        # Everything touched by a run after the cursor: new findings, changed verdicts, and merges (both the
+        # source, now a redirect, and the finding it went into). Merged keys are kept in this view.
+        sql = (f"SELECT {cols} FROM finding WHERE key IN "
+               "(SELECT DISTINCT key FROM change WHERE run > ?)")
+        args.append(since)
+        if haste:
+            sql += " AND haste = ?"
+            args.append(haste)
+        rows = conn.execute(sql, args).fetchall()
     # Most urgent first; within one haste band, most recently updated first.
     rows = sorted(rows, key=lambda r: r["updated"], reverse=True)
     rows = sorted(rows, key=lambda r: HASTE_ORDER.get(r["haste"], 9))
     findings = [{"key": r["key"], "title": r["title"], "haste": r["haste"],
                  "bad": r["bad"], "easy": r["easy"], "where": r["where_"], "kind": r["kind"],
-                 "updated": r["updated"]} for r in rows]
-    return answer.found(LIST, {"findings": findings, "count": len(findings)}, anything=bool(findings))
+                 "updated": r["updated"], "merged_into": r["merged_into"]} for r in rows]
+    return answer.found(LIST, {"findings": findings, "count": len(findings), "cursor": cursor},
+                        anything=bool(findings))
 
 
 def history(conn: sqlite3.Connection, key: str) -> dict[str, Any]:
@@ -259,6 +279,9 @@ def main(argv: list[str] | None = None) -> int:
     p_list = sub.add_parser("list")
     p_list.add_argument("db")
     p_list.add_argument("--haste", choices=list(HASTE_ORDER))
+    p_list.add_argument("--since", type=int, metavar="CURSOR",
+                        help="only findings changed after this cursor (the `cursor` from an earlier list); "
+                             "includes merged-away keys with their merged_into")
     p_match = sub.add_parser("match")
     p_match.add_argument("db")
     p_match.add_argument("--crash-key", required=True, type=_crash_key, dest="crash_key")
@@ -298,7 +321,7 @@ def main(argv: list[str] | None = None) -> int:
         elif args.cmd == "get":
             print(json.dumps(get(conn, args.key)))
         elif args.cmd == "list":
-            print(json.dumps(list_findings(conn, haste=args.haste)))
+            print(json.dumps(list_findings(conn, haste=args.haste, since=args.since)))
         elif args.cmd == "history":
             print(json.dumps(history(conn, args.key)))
         elif args.cmd == "match":

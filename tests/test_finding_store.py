@@ -241,6 +241,42 @@ def test_list_recent_first_within_a_haste_band(store):
     assert keys.index("new") < keys.index("old")   # both "normal"; newest first
 
 
+# --- incremental sync for a site that keeps a copy ---------------------------------------------
+
+def test_list_carries_a_cursor_that_advances_per_write(store):
+    assert finding_store.list_findings(store)["data"]["cursor"] == 0
+    finding_store.put(store, _record("a"), who="t")
+    c1 = finding_store.list_findings(store)["data"]["cursor"]
+    finding_store.put(store, _record("b"), who="t")
+    c2 = finding_store.list_findings(store)["data"]["cursor"]
+    assert 0 < c1 < c2
+
+
+def test_list_since_returns_only_what_changed_after_the_cursor(store):
+    finding_store.put(store, _record("a"), who="t")
+    cursor = finding_store.list_findings(store)["data"]["cursor"]   # a site saves this
+    finding_store.put(store, _record("b"), who="t")                 # new work after the copy
+    changed = finding_store.list_findings(store, since=cursor)["data"]
+    assert [f["key"] for f in changed["findings"]] == ["b"]         # only the new one
+    # Nothing new since the latest cursor.
+    assert finding_store.list_findings(store, since=changed["cursor"])["data"]["count"] == 0
+
+
+def test_list_since_reports_a_merge_with_its_target(store):
+    finding_store.put(store, _record("keep"), who="t")
+    finding_store.put(store, _record("dup"), who="t")
+    cursor = finding_store.list_findings(store)["data"]["cursor"]
+    finding_store.merge(store, "dup", "keep", who="t")
+    changed = finding_store.list_findings(store, since=cursor)["data"]["findings"]
+    by_key = {f["key"]: f for f in changed}
+    assert by_key["dup"]["merged_into"] == "keep"                   # the site learns where dup went
+    assert by_key["keep"]["merged_into"] is None                    # the surviving bug is still live
+    # A plain list still hides the merged key and marks live rows merged_into null.
+    plain = finding_store.list_findings(store)["data"]["findings"]
+    assert [f["key"] for f in plain] == ["keep"]
+    assert plain[0]["merged_into"] is None
+
+
 def test_merge_unknown_key_raises(store):
     finding_store.put(store, _record("only"), who="t")
     with pytest.raises(KeyError):
