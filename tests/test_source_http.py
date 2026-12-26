@@ -999,6 +999,129 @@ def test_a_late_error_reaches_the_project_it_is_about(slow, monkeypatch, between
     assert slow({"repository": "small"})["result"]["starts"] == {"failed": 1}
 
 
+def test_two_projects_that_do_not_fit_together_take_turns(tmp_path):
+    for name in ("one", "two"):
+        root = tmp_path / name
+        root.mkdir()
+        (root / "a.c").write_text(f"int {name}_x;\nvoid f(void) {{ {name}_x++; }}\n" + " " * 50_000)
+        for command in (("init", "-q"), ("add", "-A"), ("commit", "-qm", "one")):
+            sample.git(root, *command)
+    tracer = source_http.Tracer(tmp_path)
+    tracer._command = [sys.executable, "-c", (
+        "import sys\nfrom commands import source_http, source_trace\n"
+        "source_trace.MAX_BYTES, source_trace.ROOM, source_trace.STAYS, source_trace.SECONDS = 80_000, 100_000, 3, 5\n"
+        "source_http.TRACE_SECONDS = 2\n"       # less than the second one waits
+        "source_http.answer_traces(sys.argv[1])\n"), str(tmp_path)]
+
+    def ask(name):
+        reply = tracer({"repository": name, "name": f"{name}_x"})
+        return "ok" if reply["error"] is None else reply["error"]["message"]
+
+    try:
+        assert ask("one") == "ok"
+        said = ask("two")
+        assert "It waits for room in memory: one is in use." in said and "needs about 10 GiB of memory and has 8. " in said
+        assert said.endswith("--source-memory-mb.") and "It is at" not in said
+        assert ask("one") == "ok"
+        # Nobody asks about either for a while. Then the second one is read, and stays until somebody asks for it.
+        time.sleep(7)
+        assert "two is in use" in ask("one") and ask("two") == "ok"
+    finally:
+        tracer.close()
+
+
+def test_projects_that_are_read_at_the_same_time_all_go_on(slow):
+    names = ["large", "larger", "largest"]
+    for name in names:
+        assert slow.ask(name) == "TRACE_NOT_READY"
+    seen = parts(slow)
+    time.sleep(1.5)
+    after = parts(slow)
+    assert all(after[name] > seen[name] or after[name] == 8 for name in names), (seen, after)
+
+
+def test_many_projects_that_wait_do_not_stop_the_one_that_is_read(tmp_path):
+    script = """
+import time
+from commands import source_http, source_trace
+source_http.SLICE = 0.1
+parts = []
+def search(root, arguments, tool):
+    name = arguments["repository"]
+    if name == "small" or name == "reads" and len(parts) >= 25:
+        return {"status": "ok", "result": {"parts": len(parts)}, "error": None}
+    source_http.server_state.step("Reading" if name == "reads" else source_trace.WAITS)
+    if name == "reads":
+        time.sleep(0.1)
+        parts.append(1)
+    return source_http._error("TRACE_NOT_READY", source_trace)
+source_http.search = search
+source_http.answer_traces(None)
+"""
+    tracer = source_http.Tracer(tmp_path)
+    tracer._command = [sys.executable, "-c", script]
+    try:
+        for name in ("reads", *(f"waits{number}" for number in range(source_http.source_trace.MAX_PROJECTS + 3))):
+            assert tracer({"repository": name})["error"]["code"] == "TRACE_NOT_READY"
+        time.sleep(6)
+        assert tracer({"repository": "small"})["result"]["parts"] == 25
+    finally:
+        tracer.close()
+
+
+def test_a_project_that_only_waits_is_not_blamed_for_the_end_of_the_process(projects):
+    first, second = (source_http._project(dict(TRACE, repository=name)) for name in ("meter", "old"))
+    script = f"""
+import json, sys, time
+for project, step in (({first}, "Reading the C code"), ({second}, "{source_http.source_trace.WAITS}")):
+    sys.stdin.readline()
+    print(json.dumps(dict(step=[step, None, None], of=project)))
+    print(json.dumps(dict(status="error", result=None, error=dict(code="TRACE_NOT_READY", message="x"))), flush=True)
+time.sleep(60)
+"""
+    tracer = source_http.Tracer(projects[0])
+    whole, tracer._command = tracer._command, [sys.executable, "-c", script]
+    try:
+        for name in ("meter", "old"):
+            assert tracer(dict(TRACE, repository=name))["error"]["code"] == "TRACE_NOT_READY"
+        tracer._command = whole
+        tracer._child.kill()
+        tracer._child.wait()
+        assert (tracer(dict(TRACE, repository="old"))["error"] or {}).get("code") != "TRACE_LIMIT"
+        assert tracer(TRACE)["error"]["code"] == "TRACE_LIMIT" and tracer(TRACE)["status"] == "ok"
+    finally:
+        tracer.close()
+
+
+def test_a_question_that_nobody_repeats_does_not_wait_for_ever(tmp_path):
+    script = """
+import sys, time
+from commands import source_http
+source_http.GIVEN_UP = 2
+asked = []
+def search(root, arguments, tool):
+    if arguments["repository"] == "small":
+        return {"status": "ok", "result": {"asked": len(asked)}, "error": None}
+    asked.append(1)
+    source_http.server_state.step(source_http.source_trace.WAITS)
+    return source_http._error("TRACE_NOT_READY", source_http.source_trace)
+source_http.search = search
+source_http.answer_traces(None)
+"""
+    tracer = source_http.Tracer(tmp_path)
+    tracer._command = [sys.executable, "-c", script]
+    try:
+        assert tracer({"repository": "large"})["error"]["code"] == "TRACE_NOT_READY"
+        time.sleep(5)
+        counts = []
+        for _ in range(2):
+            counts.append(tracer({"repository": "small"})["result"]["asked"])
+            time.sleep(2)
+        assert counts[0] == counts[1] > 1
+    finally:
+        tracer.close()
+
+
 def test_an_old_failure_and_one_about_a_question_are_not_kept(monkeypatch):
     kept, limit = source_http.Failures(), source_http._error("TRACE_LIMIT", source_http.source_trace)
     kept.add("a", limit)

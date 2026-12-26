@@ -20,6 +20,7 @@ first lines.
 | `ghidra_reader/` | `ghidra-reader` | Open a program in Ghidra, answer an agent, export what Ghidra knows. `build.py` builds the image |
 | `source_*.py` | `search` | Search source at a commit, and trace where C code reads and changes a field |
 | `search_*.py`, `program_search.py` | `search` | Search Ghidra exports, source and documents together |
+| `ghidra_sqlite.py`, `ghidra_sqlite.sql` | none | Experimental. Keeps a full Ghidra export in [one SQLite file](../docs/tasks/ghidra-sqlite.md) |
 | `answer.py` | `search`, `ghidra-reader` | The [one form of every answer](../docs/tasks/answers.md) to a program |
 | `mcp_http.py` | `search`, `ghidra-reader` | Keep a server for agents running |
 | `server_state.py` | `search`, `ghidra-reader` | Log, health and progress of a server for agents |

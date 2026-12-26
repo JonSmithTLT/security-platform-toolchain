@@ -45,6 +45,10 @@ def made(tmp_path, monkeypatch, capsys):
         signal.signal(number, handler)
 
 
+CHECKED = {"state": "done", "verdict": "nothing_found", "headline": "No gap found in what this check can see.", "findings": [], "worst": [],
+           "functions": {"good": 9, "partial": 0, "unusable": 0, "none": 0, "timed_out": 0, "error": 0}, "report": "check.json"}
+
+
 def beat(phase, name, progress=None, **more):
     step = {"name": name, "detail": None, "done": None, "total": None, "percent": None, "functions_found": None, "step_seconds": 0, "text": ""}
     return {"phase": phase, "progress": progress, "step": step | more}
@@ -75,13 +79,31 @@ def test_the_steps_of_an_export(made):
     assert "Write the records 5,010 records" in text  # and not the count of the last look
     # Between two looks a small program has gone through several steps.
     assert [name for name in dict.fromkeys(shown.names.values()) if re.search(rf"[✓+] {name}", text)] == [
-        "Analyze the program", "Save the analysis", "Look for missed functions", "List what it has", "Write the records"]
+        "Analyze the program", "Save the analysis", "Look for missed functions", "Repair unfinished functions", "List what it has", "Write the records"]
+
+
+def test_what_the_export_adds_is_one_step_that_can_be_stopped(made):
+    shown = made("export-verbose")
+    shown.show(beat("analysis", "save"))
+    for name, more, text in (("duplicate", {}, ""), ("added", {}, ""), ("switches", {"done": 81, "total": 153}, "81 of 153 functions"),
+                             ("analyze", {"detail": "Stack"}, "analyzing it"), ("save", {}, "saving it")):
+        shown.show(beat("analysis", name, **more))
+        assert (shown.progress.name, shown.progress.text) == ("Repair unfinished functions", text)
+        assert shown.progress.below[-1].startswith("Ctrl+C is safe now")
+    shown.show(beat("export", "open"))
+    assert shown.progress.name == "Look for missed functions" and "--timeout" not in "".join(shown.progress.below)
+    assert "failed" not in made.read() and shown.progress.plan[0] == "List what it has"
+    shown = made("export-verbose")
+    shown.show(beat("analysis", "switches", done=1, total=2))
+    shown.missed("switches")
+    shown.show(beat("export", "open"))
+    assert re.search(r"Repair unfinished functions failed", made.read())
 
 
 def test_a_run_that_goes_on_shows_only_its_own_steps(made):
     shown = made("export-verbose", kinds="functions")
     shown.show(beat("export", "open"))
-    assert shown.progress.plan == ["List what it has", "Write the records", "Check the records"] and "Analyze" not in made.read()
+    assert shown.progress.plan == ["List what it has", "Write the records", "Check the records", "Compare with the program"] and "Analyze" not in made.read()
 
 
 def test_a_second_analysis_has_its_own_name(made):
@@ -166,7 +188,7 @@ def test_an_export_with_gaps_is_not_green(made, tmp_path):
     manifest = {"derived": [], "derived_errors": [{"kind": "global_access"}], "timeouts": [{"name": "slow", "id": "1", "kind": "function"}],
                 "errors": [{"name": None, "id": "function:2", "kind": "function"}], "analysis": {"cut_by": "time"}, "identity": {"analysis_seconds": 60}, "decompile_errors": [], "untrusted_c": [], "runs": [{}]}
     (tmp_path / "manifest.json").write_text(json.dumps(manifest))
-    result = {"output": str(tmp_path), "counts": counts, "timeouts": 1, "errors": 1, "decompile_errors": 2, "analysis_timed_out": True, "fill_gaps": None, "retry_error": None, "unusable_c": 0, "partial_c": 0, "unchecked_c": 0}
+    result = {"output": str(tmp_path), "counts": counts, "timeouts": 1, "errors": 1, "decompile_errors": 2, "analysis_timed_out": True, "fill_gaps": None, "retry_error": None, "unusable_c": 0, "partial_c": 0, "unchecked_c": 0, "check": CHECKED}
     made("export-verbose").succeeded(result)
     shown = made.read()
     assert "EXPORTED, WITH GAPS 9 records" in shown and "2 without a result" in shown
@@ -186,7 +208,7 @@ FILL = ["export-verbose", "--output", "/artifacts/a folder", "--fill-gaps", "--f
 
 def export(**more):
     return {"counts": {"function": {"total": 9, "complete": 9, "timed_out": 0, "error": 0}}, "timeouts": 0, "errors": 0, "decompile_errors": 0,
-            "analysis_timed_out": False, "fill_gaps": None, "retry_error": None, "unusable_c": 0, "partial_c": 0, "unchecked_c": 0} | more
+            "analysis_timed_out": False, "fill_gaps": None, "retry_error": None, "unusable_c": 0, "partial_c": 0, "unchecked_c": 0, "check": CHECKED} | more
 
 
 def test_the_command_that_fills_the_gaps_stays_whole(made, tmp_path, monkeypatch, capsys):
@@ -226,14 +248,14 @@ def test_a_run_that_fills_gaps_has_its_own_steps_and_result(made, tmp_path, monk
     assert "GAPS FILLED 9 records" in made.read()
     manifest["identity"]["kinds"] = ["memory", "data_type", "string", "global", "function"]
     (tmp_path / "manifest.json").write_text(json.dumps(manifest))
-    assert made("export-verbose", file=None, fill_gaps=True).progress.plan[-1] == "Find the uses behind pointers"
+    assert made("export-verbose", file=None, fill_gaps=True).progress.plan[-2] == "Find the uses behind pointers"
     made("export-verbose", file=None, fill_gaps=True).failed({"code": "ALREADY_COMPLETE", "message": "this export has no gaps to fill"})
     text = made.read()
     assert "NOTHING TO FILL" in text and "NOT FILLED" not in text
     made("export-verbose").failed({"code": "ALREADY_COMPLETE", "message": "this export is already complete"})
     text = made.read()
     assert "ALREADY COMPLETE" in text and "NOT FINISHED" not in text
-    assert made("export-verbose", kinds="functions, globals").progress.plan[-1] == "Find the uses behind pointers"
+    assert made("export-verbose", kinds="functions, globals").progress.plan[-2] == "Find the uses behind pointers"
     # What refuses the run says why, and not this screen.
     (tmp_path / "manifest.json").unlink()
     made("export-verbose", file=None, fill_gaps=True).failed({"code": "INVALID_CHECKPOINT", "message": "no manifest"})
@@ -241,7 +263,7 @@ def test_a_run_that_fills_gaps_has_its_own_steps_and_result(made, tmp_path, monk
     assert "GAPS NOT FILLED" in text and "No manifest." in text
 
 
-def test_c_that_cannot_be_used_is_never_a_plain_success(made, tmp_path):
+def test_c_that_cannot_be_used_is_never_a_plain_success(made, tmp_path, monkeypatch):
     poor = [{"id": str(n), "name": f"f{n}\x1b[31m", "grade": "unusable", "reasons": ["blank", "new_reason"], "lost": 1.0} for n in range(7)]
     manifest = {"derived": [], "derived_errors": [], "timeouts": [], "errors": [], "decompile_errors": [], "runs": [{}], "untrusted_c": poor}
 
@@ -252,6 +274,13 @@ def test_c_that_cannot_be_used_is_never_a_plain_success(made, tmp_path):
         assert "could not show" not in text
         return text
     (tmp_path / "project").mkdir()
+    # With the check, its count and names stand there: it finds more than one record can show.
+    counts = CHECKED["functions"] | {"unusable": 2, "partial": 1}
+    lost = [{"name": "cut\x1b[31m", "grade": "unusable", "reasons": ["cut_short"], "missing_bytes": 596, "missing_from": "00101eb9"}]
+    text = shown(untrusted=[], check=CHECKED | {"verdict": "gaps", "functions": counts, "worst": lost})
+    assert "EXPORTED, SOME C IS UNUSABLE 9 records" in text and "2 without usable C" in text and "596 bytes from 00101eb9" in " ".join(text.split())
+    assert "\x1b[31m" not in text and "spt-verbose.gpr" in text
+    monkeypatch.setitem(CHECKED, "state", "failed")
     text = shown(unusable_c=7)
     assert "EXPORTED, SOME C IS UNUSABLE 9 records" in text and "7 without usable C" in text and "WITH GAPS" not in text
     assert "The C of 7 functions is blank" in text and "f4" in text and "f5" not in text and "And 2 more." in text and "\x1b[31m" not in text
@@ -274,9 +303,14 @@ def test_retry_slow_has_steps_and_a_line_of_its_own(made, tmp_path):
     shown = made("export-verbose")
     shown.show(beat("export", "records", totals, detail="function", done=9, total=9))
     shown.show(beat("checking", "pointer_access"))
+    shown.pending = True
+    shown.show(beat("checking", "verdict"))
+    assert shown.progress.below == ["The export is complete. Ctrl+C skips this check and --retry-slow"]
+    shown.pending = False
     shown.retry(3, 600.0)
     assert shown.progress.plan == ["Open the saved analysis", "Try 3 slow items again", "Check the records again",
-                                   "Find the uses of globals again", "Find the uses behind pointers again"]
+                                   "Find the uses of globals again", "Find the uses behind pointers again",
+                                   "Compare with the program again"]
     shown.show(beat("export", "open"))
     shown.show(beat("export", "list", detail="function"))
     shown.show(beat("export", "records", totals, detail="function", done=1, total=3))
@@ -285,6 +319,8 @@ def test_retry_slow_has_steps_and_a_line_of_its_own(made, tmp_path):
     shown.show(beat("checking", "check", done=1, total=9))
     assert shown.progress.name == "Check the records again"
     assert shown.progress.below == ["Ctrl+C is safe now: --fill-gaps goes on from here"]
+    shown.show(beat("checking", "verdict"))
+    assert shown.progress.name == "Compare with the program again" and shown.progress.below == ["The export is complete. Ctrl+C skips this check"]
     shown.succeeded(export(output=str(tmp_path), counts=counts, timeouts=1, fill_gaps=FILL))
     text = " ".join(made.read().split())
     assert "EXPORTED, WITH GAPS 9 records" in text and "could not show" not in text and "Fill the gaps" in text
@@ -349,11 +385,52 @@ def test_a_complete_export_still_says_which_c_is_poor(made, tmp_path, monkeypatc
     monkeypatch.setattr(screen, "band", lambda role, *_: bands.append(role))
     (tmp_path / "manifest.json").write_text('{"timeouts": [' if kept is None else json.dumps(
         {"timeouts": [], "errors": [], "decompile_errors": [], "derived_errors": [], "analysis": {"timed_out": False}} | kept))
+    (tmp_path / "check.json").write_text(json.dumps(CHECKED))
     made("export-verbose").failed({"code": "ALREADY_COMPLETE", "message": "this export is already complete"})
     text = made.read()
     assert bands == ["warn" if says else "good"]
     every = ("manifest.json is damaged", "The C of 1 function is blank", "It is not known", "is still a gap", "analysis was cut", "Missing: uses of global fields", "Missing: the functions that Ghidra leaves out")
     assert [words for words in every if words in text] == [words for words in every if says and words in says]
+
+
+@pytest.mark.parametrize("verdict, role, says", [("nothing_found", "good", "EXPORTED 9"), ("doubts", "warn", "EXPORTED, WITH DOUBTS"), ("gaps", "warn", "EXPORTED, WITH GAPS"),
+                                                 ("damaged", "bad", "EXPORTED, BUT DAMAGED"), (None, "warn", "EXPORTED, NOT CHECKED")])
+def test_the_end_of_an_export_has_the_verdict_of_the_check(made, tmp_path, monkeypatch, verdict, role, says):
+    manifest = {"program": {"file_name": "app"}, "derived": [], "derived_errors": [], "timeouts": [], "errors": [], "decompile_errors": [], "untrusted_c": [], "runs": [{}],
+                "analysis": {"timed_out": False}}
+    (tmp_path / "manifest.json").write_text(json.dumps(manifest))
+    bands, band = [], screen.band
+    monkeypatch.setattr(screen, "band", lambda *what: bands.append(what[0]) or band(*what))
+    level = verdict if verdict in ("damaged", "gaps", "doubts") else "doubts"
+    check = CHECKED | {"verdict": verdict, "headline": "The headline.", "findings": [{"level": level, "code": "x", "count": 1, "text": "A finding."}]}
+    made("export-verbose").succeeded(export(output=str(tmp_path), check=check))
+    text = made.read()
+    assert bands == [role] and says in text and "The headline." in text and "A finding." in text
+    # Whoever starts the same command again reads the same.
+    (tmp_path / "check.json").write_text(json.dumps(check))
+    made("export-verbose").failed({"code": "ALREADY_COMPLETE", "message": "this export is already complete"})
+    assert "The headline." in made.read() and bands[1] == ("good" if verdict == "nothing_found" else "warn")
+    (tmp_path / "check.json").write_text("[]")
+    made("export-verbose").failed({"code": "ALREADY_COMPLETE", "message": "this export is already complete"})
+    assert "Nobody knows yet" in made.read() and bands[2] == "warn"
+    # The message of the real command has it already.
+    made("export-verbose").failed({"code": "ALREADY_COMPLETE", "message": "this export is already complete. " + screen.verbose_export.last_headline(tmp_path)})
+    text = made.read()
+    assert text.count("Nobody knows yet") == 1 and "on it.." not in text
+
+
+@pytest.mark.parametrize("verdict, says", [("nothing_found", "GAPS FILLED 9"), ("doubts", "GAPS FILLED 9"), ("gaps", "GAPS FILLED, OTHERS ARE LEFT 9"),
+                                           (None, "GAPS FILLED, NOT CHECKED 9")])
+def test_filled_gaps_do_not_hide_what_the_check_finds(made, tmp_path, verdict, says):
+    run = {"gaps": {"items": 1, "filled": 1, "timed_out": 0, "out_of_memory": 0, "limit_seconds": 120}}
+    (tmp_path / "manifest.json").write_text(json.dumps({
+        "derived": [], "derived_errors": [], "timeouts": [], "errors": [], "decompile_errors": [], "untrusted_c": [], "runs": [run]}))
+    check = CHECKED | {"verdict": verdict, "state": "done" if verdict else "stopped"}
+    made("export-verbose", file=None, fill_gaps=True).succeeded(export(output=str(tmp_path), check=check))
+    assert says in made.read()
+    # An analysis that was cut has gaps of its own, and hides none of this.
+    made("export-verbose", file=None, fill_gaps=True).succeeded(export(output=str(tmp_path), check=check, analysis_timed_out=True))
+    assert says.replace("GAPS", "1 OF 1 GAP") in made.read()
 
 
 def test_a_file_with_the_name_interrupted_is_not_a_stop(made):

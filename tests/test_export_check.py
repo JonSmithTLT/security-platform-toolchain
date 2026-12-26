@@ -607,6 +607,17 @@ def test_a_program_that_was_not_checked_says_so_until_it_is(tmp_path, monkeypatc
     assert search_index.collections(index)[0]["check"]["verdict"] == "nothing_found"
 
 
+@pytest.mark.parametrize("terminal", [True, False])
+def test_a_stop_of_the_check_is_told_as_one(tmp_path, monkeypatch, capsys, terminal):
+    def stop(args):
+        raise KeyboardInterrupt
+    monkeypatch.setattr(check_page, "execute", stop)
+    monkeypatch.setattr(check_page.sys.stdout, "isatty", lambda: terminal)
+    assert check_page.run(None) == 1
+    shown = capsys.readouterr()
+    assert (shown.out == "" and "nothing changed" in shown.err) if terminal else json.loads(shown.out)["error"]["code"] == "STOPPED"
+
+
 def test_names_cannot_control_the_terminal(tmp_path, monkeypatch, capsys):
     folder = write(tmp_path / "e", [record(c("  return;\n"), name="bad\x1b]0;x\x07\x9b31m"), HELPER, dict(LATE, name="late\x1b[2J")], WHOLE)
     monkeypatch.setattr(check_page.sys.modules["terminal_ui"], "styled", lambda stream=None: False)
@@ -632,6 +643,19 @@ def test_the_advice_names_the_command_only_for_what_it_takes():
     assert "already tried other ways" in trust.told(tried)["try_again"]
     # The manifest lists text without a word as unusable C, and not as a function without C.
     assert "--fill-gaps" not in trust.told(record("  \n"))["try_again"]
+
+
+def test_a_repair_that_did_not_end_is_named(tmp_path):
+    ended = {"timed_out": False, "seconds": 1, "finished": "2026-01-01T00:00:00Z"}
+    report = export_check.check(write(tmp_path / "e", [record(), HELPER], WHOLE, state={
+        "analysis": {**ended, "repair": {"state": "done", "seconds": 1, "open_jumps": 9, "repaired": 2, "not_looked_at": 4}}}))
+    assert one(report, "switches_not_looked_at") == 4 and report["verdict"] == "doubts"
+    report = export_check.check(write(tmp_path / "f", [record(), HELPER], WHOLE, state={
+        "analysis": {**ended, "repair": {"state": "failed", "seconds": 1}}}))
+    assert one(report, "not_repaired") == 1 and report["verdict"] == "gaps"
+    report = export_check.check(write(tmp_path / "g", [record(), HELPER], WHOLE, state={
+        "analysis": {**ended, "repair": {"state": "done", "seconds": 1, "changes": "cut"}}}))
+    assert one(report, "changes_not_analyzed") == 1
 
 
 def test_c_with_kept_code_is_not_called_incomplete():
@@ -835,6 +859,10 @@ def test_loose_code_is_counted_without_the_filling_behind_it(tmp_path):
     report = export_check.check(edited(folder, parts=[dict(parts[0], bytes=len(data), sha256=hashlib.sha256(data).hexdigest()), *parts[1:]]))
     assert report["damage"]["count"] == 0 and one(report, "loose_code") == 200
     assert report["code"]["loose"]["largest"][0]["bytes"] == 200
+    # All functions are whole, but not all of the code is in one.
+    code = report["code"]
+    assert code["by_grade"]["good"]["functions"] == code["functions"] and code["by_grade"]["good"]["percent_of_code"] < 100
+    assert code["loose"]["percent_of_code"] > 0 and "%" in report["headline"]
 
 
 def use(to, kind="WRITE"):

@@ -196,7 +196,7 @@ def retry(args, result: dict, watch) -> dict:
         # --timeout is for all of the run.
         again.total_seconds = max(0, args.total_seconds - math.ceil(watch.exported))
         over = f"--timeout ({ve.span(args.total_seconds)}) was over" if args.total_seconds else ""
-        if over and not again.total_seconds:
+        if over and not again.total_seconds and not watch.stopped:
             failed = ve.ExportError("TIME_LIMIT", f"{over} before it began")
         else:
             failed = None
@@ -224,7 +224,8 @@ def retry(args, result: dict, watch) -> dict:
             if failed.code == "STOPPED" or not whole:
                 watch.beat("stopped" if failed.code == "STOPPED" else "failed")
                 raise ve.ExportError(failed.code, (WHOLE_EXPORT + "--retry-slow did not end: " if whole else
-                                                   "--retry-slow did not end while it put the new records in place: ") + message)
+                                                   "--retry-slow did not end while it put the new records in place: ") + message
+                                     + (f". {ve.last_headline(output)}" if whole else ""))
             failed = ve.ExportError(failed.code, message)
             if ve.SCREEN is not None:
                 ve.SCREEN.retry_failed()
@@ -312,7 +313,7 @@ def _fill(args, output: Path, watch, only: set | None = None) -> dict:
     manifest = _read(output / "manifest.json")
     data = _checked(output, manifest)
     items = [key for key in listed(manifest) if only is None or key in only]
-    ve.require(items, "ALREADY_COMPLETE", "this export has no gaps that another try could fill")
+    ve.require(items, "ALREADY_COMPLETE", "nothing is left that another try could fill. " + ve.last_headline(output))
     ve.require(ve._project_saved(output), "INVALID_CHECKPOINT",
                "the saved analysis is not in the export directory any more; start a new export")
     if ve.SCREEN is not None and only is None:
@@ -554,8 +555,17 @@ def _put_in_place(args, output: Path, watch) -> dict:
     folder = output / FOLDER
     ready = _ready(folder)
     if not (folder / "manifest.json").exists():
-        # Without its manifest nobody takes the export for a finished one while its parts change.
-        os.replace(output / "manifest.json", folder / "manifest.json")
+        # What the last check said is right only while the manifest is there, so it goes first.
+        with suppress(FileNotFoundError):
+            os.replace(output / ve.REPORT, folder / ve.REPORT)
+        try:
+            # Without its manifest nobody takes the export for a finished one while its parts change.
+            os.replace(output / "manifest.json", folder / "manifest.json")
+        except OSError:
+            with suppress(OSError):
+                os.replace(folder / ve.REPORT, output / ve.REPORT)
+            raise
+    (output / ve.REPORT).unlink(missing_ok=True)
     old = _read(folder / "manifest.json")
     for part in ready["parts"]:
         if (folder / "new" / part["path"]).is_file():
@@ -566,12 +576,15 @@ def _put_in_place(args, output: Path, watch) -> dict:
     result = ve._finish(output, args, expected=old["identity"], options=ready["runs"][-1]["options"], program=program, watch=watch,
                         tidy=False)
     # The export is complete. What is left takes a moment. A stop is noted if --retry-slow comes after it.
-    if args.retry_slow:
+    if watch.pending:
         watch.hold()
     else:
         _ignore_stops()
     with suppress(OSError):  # The next run with --fill-gaps does this too.
-        os.replace(folder, output / OLD_FOLDER)
         ve.remove_strays(output)
+    # While gaps/ is there, a run after a kill does this again.
+    result = ve.conclude(output, args, result, watch)
+    with suppress(OSError):
+        os.replace(folder, output / OLD_FOLDER)
     shutil.rmtree(output / OLD_FOLDER, ignore_errors=True)
     return result
