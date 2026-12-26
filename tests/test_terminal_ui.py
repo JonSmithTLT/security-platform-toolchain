@@ -142,6 +142,25 @@ def test_a_line_that_wraps_when_the_window_gets_narrower_is_cleared():
     frames = re.findall(r"\r(\x1b\[[KJ])([^\r\x1b]+)(?=\r)", shown)
     assert [clear for clear, _ in frames].count("\x1b[J") == 1
     assert max(len(text) for clear, text in frames) == 79 and len(frames[-1][1]) < 50
+    assert len(re.findall(r"\r(?=\r\x1b\[[KJ]  \S)", shown)) >= 5
+
+
+def test_what_is_out_of_view_above_the_list_is_said():
+    above = "lambda: [ui.banner('SPT', 'Toolchain', 'It checks.'), ui.heading('THIS MACHINE'), ui.note('warn', 'jq'), ui.heading('What')]"
+    script = PICK.replace("sys.argv[1])", f"sys.argv[1], {above})")
+    shown, _ = in_terminal(script, "continue", typed=b"q", rows=40, resizes=[(80, 17), (80, 13), (80, 10)], NO_COLOR="1")
+    # The banner goes first, and nobody has to hear that.
+    assert [("There is more above" in page, "jq" in page) for page in pages(shown)] == [
+        (False, True), (False, True), (True, False), (False, False)]
+
+
+def test_a_window_that_is_far_too_small_does_not_end_the_list():
+    shown, same = in_terminal(PICK, "continue", typed=b"\r2\r", resizes=[(12, 3), (3, 1), (80, 30)])
+    assert "answer [1]" in shown and same
+
+
+def test_ctrl_z_does_not_leave_the_shell_in_the_second_screen():
+    assert "answer [0]" in in_terminal(PICK, "continue", typed=b"\x1a1\r")[0]
 
 
 def test_the_terminal_wraps_lines_again_after_the_list():

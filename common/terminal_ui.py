@@ -214,6 +214,10 @@ def keys():
     before = termios.tcgetattr(sys.stdin)
     try:
         tty.setcbreak(sys.stdin, termios.TCSADRAIN)
+        # Ctrl+Z would leave the shell in the second screen.
+        quiet = termios.tcgetattr(sys.stdin)
+        quiet[6][termios.VSUSP] = b"\0"
+        termios.tcsetattr(sys.stdin, termios.TCSADRAIN, quiet)
         print("\x1b[?25l", end="", flush=True)
         yield
     finally:
@@ -282,7 +286,7 @@ def pick(items, enter, above=lambda: None):
         nonlocal drawn
         drawn = size()
         room, rows, lines = width(), drawn.lines, []
-        title_room = min(max(len(title) for title, _, _ in items), room - note_room - 11)
+        title_room = max(min(max(len(title) for title, _, _ in items), room - note_room - 11), 1)
         for number, (title, note, _) in enumerate(items):
             on, mark = number in picked, number == here
             lines.append(f"  {paint(sign('point') if mark else ' ', 'accent', 'bold')} "
@@ -309,7 +313,7 @@ def pick(items, enter, above=lambda: None):
                 used = cells(hint)
             help_lines[-1] += paint(hint, *roles) if roles else hint
         if notice:
-            help_lines = ["  " + paint(line, "warn") for line in textwrap.wrap(notice, room - 2)]
+            help_lines = ["  " + paint(line, "warn") for line in textwrap.wrap(notice, max(room - 2, 1))]
         below = ["", "  " + paint(cut(items[here][2], room - 2), "dim"), *help_lines]
         if last:
             print("\n".join(lines + below), flush=True)
@@ -324,9 +328,14 @@ def pick(items, enter, above=lambda: None):
         with contextlib.redirect_stdout(page):
             above()
         over = page.getvalue().splitlines()
+        gone = 0
         while over and len(over) + len(lines) > rows:
             # A whole part goes, up to the next empty line, and not half of the banner.
             over = over[next((number for number, line in enumerate(over) if number and not line), len(over)):]
+            gone += 1
+        if gone > 1 and len(lines) < rows:
+            # The banner says nothing that anyone misses. The rest can name what is missing on this machine.
+            over = [paint(cut("  There is more above. Make the window higher to see it.", room), "warn"), *over[1:]]
         print("\x1b[H" + "\n".join(f"{line}\x1b[K" for line in (over + lines)[-rows:]) + "\x1b[J", end="", flush=True)
 
     def pressed_key():
