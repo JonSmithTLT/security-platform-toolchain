@@ -174,7 +174,7 @@ class FakeScript:
         self.programs = ["/firmware/sample"]
         self.repair_log = b"INFO  REPORT: Save succeeded for processed file: /sample (HeadlessAnalyzer)\n"
         self.checks, self.killed, self.check = 0, 0, FakeCheck.answer
-        self.repairs, self.repair_fails, self.changes_cut, self.switches = [], False, False, "5 2 0"
+        self.repairs, self.repair_fails, self.changes_cut, self.switches = [], False, False, "5 2 0 3"
 
     def __call__(self, command):
         self.launches += 1
@@ -1547,7 +1547,6 @@ def test_the_export_is_complete_when_the_uses_cannot_be_joined(env, monkeypatch)
 @pytest.mark.parametrize("signum", [signal.SIGTERM, signal.SIGINT])
 def test_a_stop_in_the_last_part_never_completes_the_export(env, monkeypatch, module, name, signum):
     ve.run(args(env, name="reference"))
-    kept = signal.getsignal(signum)
 
     def stopped(*_args, **_options):
         os.kill(os.getpid(), signum)
@@ -1566,7 +1565,9 @@ def test_a_stop_in_the_last_part_never_completes_the_export(env, monkeypatch, mo
         with pytest.raises(ve.ExportError) as exc:
             ve.run(args(env))
     root = env.tmp / "export"
-    assert exc.value.code == "STOPPED" and beat(root)["phase"] == "stopped" and signal.getsignal(signum) == kept
+    assert exc.value.code == "STOPPED" and beat(root)["phase"] == "stopped"
+    # The process ends now, and a second Ctrl+C must not end its report.
+    assert signal.getsignal(signum) == signal.SIG_IGN
     assert not (root / "manifest.json").exists() and (root / ve.PROJECT).is_dir()
     assert ve.run(args(env, resume=True))["derived_errors"] == 0
     whole = {path: (env.tmp / "reference" / path).read_bytes()
@@ -1618,7 +1619,7 @@ def test_what_the_analysis_left_out_is_added_once(env):
 
 @pytest.mark.parametrize("change, options, state, says", [
     ({"repair_fails": True}, {}, "failed", "that step failed"),
-    ({"switches": "5 2 3"}, {"analysis_seconds": 600}, "done", "3 got no answer, or none in time"),
+    ({"switches": "5 2 3 0"}, {"analysis_seconds": 600}, "done", "3 got no answer, or none in time"),
     ({"changes_cut": True}, {}, "done", "was not analyzed to the end"),
     ({"cut": "memory"}, {}, "done", "was not analyzed to the end"),
     # What Ghidra logs when the disk gets full while it saves. It still exits 0.
@@ -2378,6 +2379,43 @@ def test_ctrl_c_between_two_launches_is_a_stop(env, monkeypatch):
     assert exc.value.code == "STOPPED" and beat(env.tmp / "export", "error")["phase"] == "stopped"
     monkeypatch.setattr(ve, "write_early_checkpoint", real)
     assert ve.run(args(env, resume=True))["state"] == "complete"
+
+
+def test_a_second_ctrl_c_does_not_cost_the_last_heartbeat(env, monkeypatch):
+    real, beats = ve.write_early_checkpoint, ve.Watch.beat
+
+    def interrupted(*given, state, **more):
+        real(*given, state=state, **more)
+        if state == "analyzed":
+            raise KeyboardInterrupt
+
+    def pressed_again(watch, phase, **more):
+        if phase == "stopped":
+            signal.raise_signal(signal.SIGINT)
+            signal.raise_signal(signal.SIGTERM)
+        return beats(watch, phase, **more)
+
+    monkeypatch.setattr(ve, "write_early_checkpoint", interrupted)
+    monkeypatch.setattr(ve.Watch, "beat", pressed_again)
+    with pytest.raises(ve.ExportError) as exc:
+        ve.run(args(env))
+    assert exc.value.code == "STOPPED" and beat(env.tmp / "export", "error")["phase"] == "stopped"
+
+
+@pytest.mark.parametrize("after,phase", [("_finish", "stopped"), ("conclude", "finished")])
+def test_ctrl_c_at_the_very_end_says_that_the_export_is_complete(env, monkeypatch, capfd, after, phase):
+    real = getattr(ve, after)
+
+    def interrupted(*given, **more):
+        real(*given, **more)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(ve, after, interrupted)
+    with pytest.raises(ve.ExportError) as exc:
+        ve.run(args(env))
+    assert exc.value.code == "STOPPED" and exc.value.message.startswith(gaps.WHOLE_EXPORT) and "--resume" not in exc.value.message
+    phases = [json.loads(row)["data"]["phase"] for row in capfd.readouterr().err.splitlines() if row.startswith("{")]
+    assert beat(env.tmp / "export")["phase"] == phase and sum(name in ("finished", "stopped", "failed") for name in phases) == 1
 
 
 def test_a_fault_of_the_reader_in_a_refill_ends_the_heartbeat(env, monkeypatch):

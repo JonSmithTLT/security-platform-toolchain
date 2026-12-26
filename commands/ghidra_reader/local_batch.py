@@ -578,9 +578,9 @@ def _run_headless(
         program["analysis_cut_by"] = cut if program["analysis_timed_out"] else None
         # The script writes its counts at its end. Whatever stopped it before, Ghidra goes on without a word.
         repaired = verbose_export._outcome(root / verbose_export.REPAIRED)
-        counts = map(int, repaired) if len(repaired) == 3 else (None,) * 3
-        repair = None if no_analysis else {"state": "done" if len(repaired) == 3 else "failed",
-                                           **dict(zip(("open_jumps", "repaired", "not_looked_at"), counts))}
+        counts = map(int, repaired) if len(repaired) == 4 else (None,) * 4
+        repair = None if no_analysis else {"state": "done" if len(repaired) == 4 else "failed",
+                                           **dict(zip(("open_jumps", "repaired", "not_looked_at", "still_open"), counts))}
 
     output_files = _write_outputs(
         output_dir,

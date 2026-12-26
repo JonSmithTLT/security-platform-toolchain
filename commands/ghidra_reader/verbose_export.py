@@ -52,7 +52,8 @@ FORMAT = "spt.ghidra-verbose/1-draft"
 CHECKPOINT_FORMAT = "spt.ghidra-verbose-checkpoint/1-draft"
 # How many functions SptFindFunctions added.
 FOUND = "logs/functions-added.txt"
-# How many functions SptRepairSwitches found with a jump that nobody knew, repaired, and did not get to.
+# How many functions SptRepairSwitches found with a jump that nobody knew, repaired, and did not get to, and how many others
+# still have such a jump.
 REPAIRED = "switches.txt"
 SCRIPT = Path(__file__).with_name("SptVerboseExport.java")
 COPY_SCRIPT = Path(__file__).with_name("SptCopyProgram.java")
@@ -737,6 +738,7 @@ class Watch:
         self.doubts = {"unusable": 0, "partial": 0}
         # When a count last changed, to notice a copy that stands still.
         self.moved, self.last = started, None
+        self.finished = False
 
     def retry(self, limit: int) -> None:
         """The run goes on with --retry-slow, which has two parts more."""
@@ -800,6 +802,7 @@ class Watch:
         else:
             with suppress(OSError):
                 os.write(2, told)
+        self.finished = phase == "finished"
         return beat
 
     def judge(self) -> dict:
@@ -1480,6 +1483,12 @@ def _run_ghidra(command, env, cwd, log_path: Path, *, watch: Watch, phase: str, 
                 signal.signal(signal.SIGINT, previous[1])
 
 
+def ignore_stops() -> None:
+    """For the report of a run that has failed or was stopped. After it the process ends."""
+    for signum in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(signum, signal.SIG_IGN)
+
+
 def _outcome(status: Path) -> list[str]:
     with suppress(OSError, UnicodeDecodeError):
         if status.is_file():
@@ -1575,13 +1584,18 @@ def run(args) -> dict:
                                      expected=expected, options=options, program=program, watch=watch, fresh=fresh,
                                      context=context)
             except (Exception, KeyboardInterrupt) as exc:
-                # Ctrl+C comes as one only between two runs of Ghidra.
-                known = exc if isinstance(exc, ExportError) else ExportError("STOPPED", "stopped by a signal; rerun with --resume to continue"
-                                                                             ) if isinstance(exc, KeyboardInterrupt) else ExportError("EXPORT_FAILED", FAILED)
+                ignore_stops()  # A second Ctrl+C must not end the report on the first.
+                known = exc if isinstance(exc, ExportError) else ExportError("EXPORT_FAILED", FAILED)
+                if isinstance(exc, KeyboardInterrupt):  # Only between two runs of Ghidra.
+                    from . import gaps
+
+                    whole = (output / "manifest.json").exists()
+                    known = ExportError("STOPPED", f"{gaps.WHOLE_EXPORT}a signal stopped the run at its end" if whole else
+                                        "stopped by a signal; rerun with --resume to continue")
                 if taken and not args.resume and isinstance(exc, ExportError) and exc.code in ("INVALID_ARGUMENT", "PATH_NOT_FOUND"):
                     # The project was the first to know that --path is wrong. As with other bad input, nothing stays.
                     shutil.rmtree(output, ignore_errors=True)
-                elif context["started"]:
+                elif context["started"] and not watch.finished:
                     with suppress(OSError):
                         watch.beat("stopped" if known.code in ("STOPPED", "TIME_LIMIT") else "failed", error=known)
                 if isinstance(exc, KeyboardInterrupt):
@@ -1833,7 +1847,7 @@ def _repair(args, *, env: dict, root: Path, output: Path, program: str, cut: str
         code = run(command)
         found = [int(number) for number in _outcome(counts)]
         # Ghidra exits 0 when a script failed, and also after some failed saves, so only its own words count.
-        if code == 0 and len(found) == 3 and _logged(log, offset, b"REPORT: Save succeeded for processed file: "):
+        if code == 0 and len(found) == 4 and _logged(log, offset, b"REPORT: Save succeeded for processed file: "):
             _clear_project_locks(copy)
             # Wait until all of it is on the disk, because the only other copy goes away then.
             if run(["sync", "-f", str(copy)]):
@@ -1964,6 +1978,7 @@ def take_project(args, root: Path, watch: Watch) -> local_project.Project:
     except KeyboardInterrupt:
         phase, failed = "stopped", ExportError("STOPPED", "stopped by a signal, before anything was exported" if not args.resume else
                                                "stopped by a signal; rerun with --resume to continue")
+    ignore_stops()
     if told:
         watch.beat(phase, error=failed)
     raise failed

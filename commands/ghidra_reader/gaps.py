@@ -252,7 +252,7 @@ def _guarded(args, output: Path, watch, items: set | None = None) -> dict:
         return failed
 
     def stop(_signum, _frame):
-        _ignore_stops()
+        ve.ignore_stops()
         raise ve._Stop
 
     with ve._locked(output):
@@ -266,7 +266,7 @@ def _guarded(args, output: Path, watch, items: set | None = None) -> dict:
             raise tell(ve.ExportError("STOPPED", "stopped by a signal; run the same command again to go on")) from None
         except (ve.ExportError, OSError) as exc:
             # A first Ctrl+C can have ended Ghidra or the check. A second one must not end the report on it.
-            _ignore_stops()
+            ve.ignore_stops()
             if isinstance(exc, ve.ExportError):
                 message = exc.message.replace("rerun with --resume", "rerun with --fill-gaps")
                 raise tell(ve.ExportError(exc.code, message.replace("then resume", "then rerun with --fill-gaps"))) from None
@@ -277,17 +277,12 @@ def _guarded(args, output: Path, watch, items: set | None = None) -> dict:
             tell(ve.ExportError("EXPORT_FAILED", ve.FAILED))
             raise
         except Exception:
-            _ignore_stops()
+            ve.ignore_stops()
             tell(ve.ExportError("EXPORT_FAILED", ve.FAILED))
             raise
         finally:
             signal.signal(signal.SIGTERM, previous[0])
             signal.signal(signal.SIGINT, previous[1])
-
-
-def _ignore_stops() -> None:
-    for signum in (signal.SIGTERM, signal.SIGINT):
-        signal.signal(signum, signal.SIG_IGN)
 
 
 def _only_files(output: Path) -> None:
@@ -586,7 +581,7 @@ def _put_in_place(args, output: Path, watch) -> dict:
     if watch.pending:
         watch.hold()
     else:
-        _ignore_stops()
+        ve.ignore_stops()
     with suppress(OSError):  # The next run with --fill-gaps does this too.
         ve.remove_strays(output)
     # While gaps/ is there, a run after a kill does this again.

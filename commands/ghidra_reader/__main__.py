@@ -101,6 +101,7 @@ def main():
         report(args, error, sys.stderr if args.task in job_answers.SERVERS else None)
         return 1
     except verbose_export.ExportError as exc:
+        verbose_export.ignore_stops()
         error = {"code": exc.code, "message": exc.message}
         report(args, error)
         return 1
@@ -110,6 +111,8 @@ def main():
         report(args, error)
         return 1
     except (Exception, asyncio.CancelledError, KeyboardInterrupt) as exc:
+        if args.task == "export-verbose":
+            verbose_export.ignore_stops()
         # Child process output can include local paths. Keep it off the wire.
         if args.task in ("headless", "bridge"):
             error = {"code": "RUNTIME_FAILED", "message": "Check the selected image and writable scratch space."}
@@ -118,7 +121,7 @@ def main():
         if args.task not in ("version", "doctor", "describe", "analyze", "run-script", "export-verbose", "check-export"):
             return service.report_failure(args.task, service.error_code(exc))
         error = {"code": "RUNTIME_FAILED", "message": "Check the selected image and writable scratch space."}
-        if drawn() and isinstance(exc, KeyboardInterrupt):
+        if isinstance(exc, KeyboardInterrupt):
             error = {"code": "STOPPED", "message": "stopped by a signal"}
         report(args, error)
         return 1

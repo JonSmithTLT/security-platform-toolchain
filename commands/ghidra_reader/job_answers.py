@@ -128,7 +128,7 @@ def done(task: str, result) -> dict:
 
 
 def _unanalyzed(result: dict) -> list[dict]:
-    """What the analysis of analyze and run-script left out. An export has the same codes."""
+    """What the analysis of analyze and run-script left out. An export has the same codes, but judges each function by its C and not by its jumps."""
     program, repair, gaps = result["program"], result["repair"], []
     if program["analysis"] == "disabled":
         return [answer.gap("NOT_ANALYZED", "Ghidra did not analyze this program, so most of it is missing.")]
@@ -138,11 +138,10 @@ def _unanalyzed(result: dict) -> list[dict]:
     if repair["state"] != "done":
         gaps.append(answer.gap("NOT_REPAIRED", "The step after Ghidra's analysis failed, so functions can end at a switch."))
     else:
-        late = repair["not_looked_at"]
-        if late:
+        if late := repair["not_looked_at"]:
             gaps.append(answer.gap("SWITCHES_NOT_LOOKED_AT", "Functions with a jump that Ghidra could not follow got no answer, or none in "
                                    "time, so code can be missing there.", count=late))
-        if (left := repair["open_jumps"] - repair["repaired"] - late) > 0:
+        if left := repair["still_open"]:
             gaps.append(answer.gap("SWITCHES_STILL_OPEN", "Functions still have a jump that Ghidra could not follow. If it is a switch, "
                                    "code is missing there. It can also be a call through a table, which is fine.", count=left))
     return gaps

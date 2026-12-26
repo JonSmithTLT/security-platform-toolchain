@@ -91,7 +91,8 @@
         "state",
         "open_jumps",
         "repaired",
-        "not_looked_at"
+        "not_looked_at",
+        "still_open"
       ],
       "properties": {
         "state": {
@@ -114,7 +115,7 @@
             "null"
           ],
           "minimum": 0,
-          "description": "How many of them got their missing code"
+          "description": "How many of them got code that was missing"
         },
         "not_looked_at": {
           "type": [
@@ -123,6 +124,14 @@
           ],
           "minimum": 0,
           "description": "How many of them got no answer, or none in time"
+        },
+        "still_open": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0,
+          "description": "How many of the others have such a jump after the repair too"
         }
       }
     }
