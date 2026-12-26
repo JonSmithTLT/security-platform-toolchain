@@ -6,6 +6,7 @@ NO_COLOR turns the colors off. A terminal without UTF-8, and the Linux console, 
 """
 
 import contextlib
+import io
 import os
 import re
 import select
@@ -240,25 +241,47 @@ def key():
 
 
 def can_pick(count):
-    """Whether the whole list and the line that explains the keys fit. Otherwise ask for numbers."""
-    return count < 10 and styled() and sys.stdin.isatty() and size().lines >= count + 6 and size().columns >= 72
+    """Whether a part of the list and the keys fit. Otherwise ask for numbers."""
+    return count < 10 and styled() and sys.stdin.isatty() and size().lines >= 8 and size().columns >= 40
 
 
-def pick(items, enter):
+class Page(io.StringIO):
+    """Takes what is printed for the terminal, so that it can be drawn there again."""
+    encoding = property(lambda self: sys.__stdout__.encoding)
+
+    def isatty(self):
+        return True
+
+
+@contextlib.contextmanager
+def other_screen():
+    """The second screen of the terminal. Lines in the first one wrap by themselves when the window gets narrower, so what is
+    drawn over again would not be where it was. Without wrapping, a window that shrinks cuts the lines until the next draw."""
+    print("\x1b[?1049h\x1b[?7l", end="", flush=True)
+    try:
+        yield
+    finally:
+        # An old Linux console has no second screen, so clear this one.
+        print("\x1b[H\x1b[J\x1b[?7h\x1b[?1049l", end="", flush=True)
+
+
+def pick(items, enter, above=lambda: None):
     """Pick from (title, note, detail) with the arrow keys or numbers. `enter` says what Enter does with none picked.
+    `above` prints what is over the list. It is drawn again for each size of the window, as far as there is room.
 
     Many people expect Enter to pick the line that they moved to, so it does that first. After a pick it goes on, also when
     the pointer is still on a line that somebody unpicked. Return the picked places, or None to stop.
     """
     moved = False
-    here, picked, drawn, notice, unknown = 0, set(), 0, "", ""
+    here, picked, notice, unknown, drawn = 0, set(), "", "", None
     # While numbers are typed, as in "1, 4": "number" right after one, "gap" after what separates it from the next.
     typing = ""
     note_room = max(len(note) for _, note, _ in items)
 
-    def draw():
+    def draw(last=False):
         nonlocal drawn
-        room, lines = width(), []
+        drawn = size()
+        room, rows, lines = width(), drawn.lines, []
         title_room = min(max(len(title) for title, _, _ in items), room - note_room - 11)
         for number, (title, note, _) in enumerate(items):
             on, mark = number in picked, number == here
@@ -275,19 +298,49 @@ def pick(items, enter):
         hints = [(f"{sign('keys')} move", []), ("Space pick", ["accent", "bold"]), ("a all", []), (f"Enter {does}", ["bold"]),
                  ("q stop", [])]
         between = f" {sign('dot')} "
-        help_line = between.join(hint for hint, _ in hints)
-        help_line = (between.join(paint(hint, *roles) if roles else hint for hint, roles in hints)
-                     if cells(help_line) <= room - 2 else cut(help_line, room - 2))
-        lines += ["", "  " + paint(cut(items[here][2], room - 2), "dim"),
-                  "  " + (paint(cut(notice, room - 2), "warn") if notice else help_line)]
-        back = f"\x1b[{drawn}A\r\x1b[J" if drawn else ""
-        print(back + "\n".join(lines), flush=True)
-        drawn = len(lines)
+        # In a narrow window the keys take more than one line, because none may be missing.
+        help_lines, used = [], room
+        for hint, roles in hints:
+            if used + len(between) + cells(hint) <= room - 2:
+                help_lines[-1] += between
+                used += len(between) + cells(hint)
+            else:
+                help_lines.append("  ")
+                used = cells(hint)
+            help_lines[-1] += paint(hint, *roles) if roles else hint
+        if notice:
+            help_lines = ["  " + paint(line, "warn") for line in textwrap.wrap(notice, room - 2)]
+        below = ["", "  " + paint(cut(items[here][2], room - 2), "dim"), *help_lines]
+        if last:
+            print("\n".join(lines + below), flush=True)
+            return
+        if len(lines) + len(below) > rows:
+            below = help_lines
+        # In a low window, the part of the list around the pointer.
+        shown = max(rows - len(below), 1)
+        first = min(max(here - shown // 2, 0), max(len(lines) - shown, 0))
+        lines = lines[first:first + shown] + below
+        page = Page()
+        with contextlib.redirect_stdout(page):
+            above()
+        over = page.getvalue().splitlines()
+        while over and len(over) + len(lines) > rows:
+            # A whole part goes, up to the next empty line, and not half of the banner.
+            over = over[next((number for number, line in enumerate(over) if number and not line), len(over)):]
+        print("\x1b[H" + "\n".join(f"{line}\x1b[K" for line in (over + lines)[-rows:]) + "\x1b[J", end="", flush=True)
 
-    with keys():
+    def pressed_key():
+        """Wait for a key, and draw everything again when the window has another size."""
+        while not select.select([sys.stdin], [], [], 0.1)[0]:
+            if size() != drawn:
+                draw()
+        return key()
+
+    def choose():
+        nonlocal here, picked, notice, unknown, typing, moved
         while True:
             draw()
-            pressed, notice = key(), ""
+            pressed, notice = pressed_key(), ""
             if pressed in ("", "q"):
                 return None
             if pressed == "enter":
@@ -322,6 +375,12 @@ def pick(items, enter):
                 unknown += pressed
                 typing = typing and "gap"
 
+    try:
+        with keys(), other_screen():
+            return choose()
+    finally:
+        draw(last=True)
+
 
 class Progress:
     """One line for work that runs: a spinner, the seconds and the last line that the work printed."""
@@ -342,12 +401,14 @@ class Progress:
         return self
 
     def spin(self):
-        turn = 0
+        turn, wide = 0, width()
         while not self.ended.is_set():
             shape = sign("spin")
             start = f"{self.name:<24} {self.seconds():>5}"
-            print(f"\r\x1b[K  {paint(shape[turn % len(shape)], 'accent')} {start}  "
-                  + paint(cut(self.text, width() - len(start) - 6), "dim"), end="", flush=True)
+            # The cursor waits at the start. When the window gets narrower, the line wraps below it, and J clears all of it.
+            clear, wide = "\x1b[K" if width() == wide else "\x1b[J", width()
+            print(f"\r{clear}  {paint(shape[turn % len(shape)], 'accent')} {start}  "
+                  + paint(cut(self.text, width() - len(start) - 6), "dim"), end="\r", flush=True)
             turn += 1
             self.ended.wait(0.1)
 
@@ -355,7 +416,7 @@ class Progress:
         self.ended.set()
         if self.thread:
             self.thread.join()
-            print("\r\x1b[K", end="", flush=True)
+            print("\r\x1b[J", end="", flush=True)
 
     def result(self, good, note=""):
         """Call this after the work, for the line that stays."""
