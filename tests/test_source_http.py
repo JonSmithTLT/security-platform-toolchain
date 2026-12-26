@@ -375,11 +375,22 @@ def test_a_search_says_what_it_did_not_read(tmp_path, monkeypatch):
     assert reply["status"] == "unknown" and [(gap["code"], gap["count"]) for gap in reply["gaps"]] == [("LINKS_NOT_FOLLOWED", 2)]
     assert codes(ask(tmp_path, "search_source", {"query": "none"})[1]) == ["FILES_NOT_READ"]
     # A file that is not in the commit was searched under no name.
-    for name, target in {"gone": "gone.c", "sibling": "../project/s.c", "root": "/project/s.c", "itself": "itself", "annex": ".git/annex/x"}.items():
+    for name, target in {"gone": "gone.c", "sibling": "../project/s.c", "root": "/project/s.c", "itself": "itself", "slashes": "//srv/x", "below": "a.c/x", "way": "link.c/../a.c/../gone.c", "annex": ".git/annex/x"}.items():
         (repo / name).symlink_to(target)
         commit()
         _, reply = ask(tmp_path, "search_source", {"query": "none"})
         assert [gap["count"] for gap in reply["gaps"] if gap["code"] == "LINKS_NOT_FOLLOWED"] == [1], name
+        (repo / name).unlink()
+    # A way through a linked folder ends where the system ends it, and links can lead to each other for ever.
+    (repo / "folder").symlink_to("in")
+    (repo / "missing").symlink_to("folder/gone.c")
+    (repo / "up").symlink_to("folder/../a.c")
+    (repo / "one").symlink_to("two")
+    (repo / "two").symlink_to("one")
+    commit()
+    _, reply = ask(tmp_path, "search_source", {"query": "none"})
+    assert [gap["count"] for gap in reply["gaps"] if gap["code"] == "LINKS_NOT_FOLLOWED"] == [3]
+    for name in ("folder", "missing", "up", "one", "two"):
         (repo / name).unlink()
     # These lead to what was searched: the top, a folder, a way through another link, and a name that is not UTF-8.
     (repo / "top").symlink_to(".")
@@ -407,6 +418,7 @@ def test_a_link_that_cannot_be_read_costs_a_gap_and_not_the_search(tmp_path):
     repo.mkdir()
     (repo / "a.c").write_text("hit\n")
     (repo / "link").symlink_to("a.c")
+    (repo / "other").symlink_to("./a.c")
     sample.git(repo, "init", "-q")
     sample.git(repo, "add", "--all")
     sample.git(repo, "commit", "-qm", "damaged")
@@ -414,6 +426,7 @@ def test_a_link_that_cannot_be_read_costs_a_gap_and_not_the_search(tmp_path):
     (repo / ".git/objects" / blob[:2] / blob[2:]).unlink()
     _, reply = ask(tmp_path, "search_source", {"query": "hit"})
     assert (reply["data"]["total"], codes(reply)) == (1, ["LINKS_NOT_FOLLOWED"])
+    assert reply["gaps"][0]["count"] == 1
 
 
 def test_a_page_with_less_time_than_the_one_before_gives_no_line_twice(tmp_path, monkeypatch):

@@ -115,7 +115,7 @@ class Project:
         """Read the files. This part cannot be continued, so it has its own limit, whatever is left of the call."""
         deadline = time.monotonic() + LOAD_SECONDS
         skipped = dict(symlink=0, gitlink=0, path_encoding=0)
-        coverage = dict(entries=0, bytes=0, skipped=skipped)
+        coverage = dict(entries=0, bytes=0, skipped=skipped, links=[])
         texts, binary, large = {}, [], []
         scope = self.path.encode() if self.path is not None else None
 
@@ -157,13 +157,14 @@ class Project:
             self.notes.append({"why": "not text", "at": [name]})
         for name in large:
             self.notes.append({"why": f"over {source_git.MAX_BLOB >> 20} MiB, so it was not read", "at": [name]})
-        links = skipped["symlink"] + skipped["path_encoding"]
-        if links:
-            self.notes.append({"why": f"{links} symbolic links or unreadable names were not followed"})
+        if links := source_git.lost(coverage["links"], listed, large, modules, self.path, deadline):
+            self.notes.append({"why": f"{links} symbolic links lead to files that were not read"})
+        if names := skipped["path_encoding"]:
+            self.notes.append({"why": f"{names} files whose name is not UTF-8 were not read"})
         missing = sum(not module["searched"] for module in modules)
         if skipped["gitlink"] > missing:
             self.notes.append({"why": f"{skipped['gitlink'] - missing} submodules whose name is not UTF-8 were not read"})
-        self.whole = self.path is None and not (skipped["gitlink"] or skipped["path_encoding"] or large or binary)
+        self.whole = self.path is None and not (skipped["gitlink"] or skipped["path_encoding"] or links or large or binary)
         self.index = source_index.Index(texts, build, wait=False)
 
     def stale(self, deadline):

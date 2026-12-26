@@ -23,6 +23,8 @@ MAX_TREE = 4 * 1024 * 1024
 MAX_BLOB = 4 * 1024 * 1024
 MAX_BYTES = 32 * 1024 * 1024
 MAX_PATH = 1024
+# The longest target of a symbolic link on Linux, how many links it follows for one path, and how long to read links.
+LINK_LENGTH, LINK_HOPS, LINK_SECONDS = 4096, 40, 2
 
 
 class Limits(NamedTuple):
@@ -588,3 +590,59 @@ def read(listed, deadline):
                 check(digest.hexdigest().encode("ascii") == oid)
                 yield source, name, oid.decode("ascii"), raw
             check(stream.read(1) == b"")
+
+
+def _targets(links, deadline):
+    """Read where these links lead, as {path: target}. One that cannot be read is left out, and so are all after the time limit."""
+    links = [link for link in links if link[3] is not None and link[3] <= LINK_LENGTH]
+    targets, at = {}, 0
+    while at < len(links) and time.monotonic() < deadline:
+        try:
+            for _, name, _, raw in read(links[at:], deadline):
+                targets[name] = raw
+                at += 1
+        except SourceError:
+            at += 1     # Go on after the damaged one.
+    return targets
+
+
+def lost(links, listed, large, modules, scope, deadline):
+    """How many of these links lead to something that is not in the part that was listed, or could not be followed.
+
+    The file behind any other link counts by its own name. `links` and `large` are from listing(), and `modules` are the
+    submodules in its coverage. `scope` is the path that was listed, or None for all.
+    """
+    # Links are small, and must not take the time of the work itself.
+    deadline = min(deadline, time.monotonic() + LINK_SECONDS)
+    targets = _targets(links, deadline)
+    there = {name.encode() for name in [*(item[1] for item in listed), *large, *(module["path"] for module in modules)]}
+    links = {name for _, name, _, _ in links}
+    # The folders too, also those that have only links.
+    for name in [*there, *links]:
+        while (name := name.rpartition(b"/")[0]) and name not in there:
+            there.add(name)
+    scope = tuple(scope.encode().split(b"/")) if scope is not None else ()
+
+    def found(name):
+        """Follow one link part by part, as the system does."""
+        place, left, hops = name.split(b"/"), [], 0
+        left.append(place.pop())
+        while left:
+            part = left.pop()
+            if part == b"..":
+                if not place:
+                    return False    # above the project
+                place.pop()
+            elif part not in (b"", b"."):
+                path = b"/".join([*place, part])
+                if path in links:
+                    target, hops = targets.get(path), hops + 1
+                    if target is None or target.startswith(b"/") or hops > LINK_HOPS:
+                        return False
+                    left += reversed(target.split(b"/"))
+                elif path in there:
+                    place.append(part)
+                else:
+                    return False
+        return tuple(place[:len(scope)]) == scope
+    return sum(time.monotonic() > deadline or not found(name) for name in links)

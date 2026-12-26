@@ -430,6 +430,15 @@ def test_an_address_kept_in_a_table_is_a_gap_and_a_symbolic_link_elsewhere_is_no
     reply = trace(where, name="g.hits")
     assert reply["status"] == "unknown" and reply["result"]["gaps"][-1]["at"] == ["a.c:3"]
     assert trace(where, name="g.idle")["status"] == "empty"
+    # A link whose file was read hides nothing. One that leads out of the project can.
+    for target, status, complete in (("a.c", "empty", True), ("../../out/o.c", "unknown", False)):
+        (where[0] / "o.c").unlink(missing_ok=True)
+        (where[0] / "o.c").symlink_to(target)
+        sample.git(where[0], "add", "-A")
+        sample.git(where[0], "commit", "-qm", "another link")
+        where = where[0], sample.git(where[0], "rev-parse", "HEAD")
+        assert trace(where, name="g.idle")["status"] == status
+        assert trace(where, function="zero")["result"]["paths"][0]["complete"] is complete
 
 
 def test_a_failed_read_is_an_error_and_does_not_stick(port, monkeypatch):
