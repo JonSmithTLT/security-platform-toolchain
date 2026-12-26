@@ -761,6 +761,19 @@ def test_a_replay_says_whether_the_changed_lines_ran(tmp_path, job, monkeypatch)
         assert [[item["answer"] for item in bug["changed_lines"]["inputs"]] for bug in check["bugs"]] == [["did_not_run", second], *[["did_not_run"]] * 3]
 
 
+def test_ctrl_c_while_the_changed_lines_are_watched_is_no_finished_job(tmp_path, job, monkeypatch):
+    (tmp_path / "fix.diff").write_text(DIFF, encoding="utf-8")
+
+    def run(*_a, **_k):
+        raise qa_tools.RunStopped
+
+    monkeypatch.setattr(qa_tools, "find_gdb", lambda: "gdb")
+    monkeypatch.setattr(qa_tools, "_watch_run", run)
+    code, report, replay, summary = _change(tmp_path, job, "--change", "fix.diff", control="good")
+    assert (code, report["cancelled"], replay["cancelled"], replay["not_run_count"]) == (1, True, True, 0)
+    assert "before it was known whether the changed lines ran" in summary
+
+
 @pytest.mark.parametrize("text, options, code", [
     ("no diff", ["--baseline", "crashes.json"], "CHANGE_NOT_READABLE"), (DIFF, [], "CHANGE_NOT_POSSIBLE"),
     (DIFF, ["--baseline", "crashes.json", "--valgrind"], "CHANGE_NOT_POSSIBLE"),

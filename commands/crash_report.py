@@ -689,8 +689,11 @@ _PREFIX_RE = re.compile(rf"{_TIME}?(?:{_LANE}{_TIME}?)?")
 _REPORT_LINE = r"(?:\s*#0 |==\d+==(?:ERROR: |WARNING: | \S)|\S+:\d+(?::\d+)?: runtime error: )"
 # Such a line in front of a report's own. Without one, nothing is taken off: a program can print "3: text" too.
 _PREFIXED_RE = re.compile(rf"^(?=(?:{_TIME}|{_ANY_LANE}))(?:{_TIME})?(?:{_ANY_LANE}(?:{_TIME})?)?{_REPORT_LINE}", re.MULTILINE)
-# A report with something else in front.
-_UNKNOWN_PREFIX_RE = re.compile(r"[^\n=]{1,200}==\d+==(?:ERROR|WARNING): \w+Sanitizer: ")
+# What a sanitizer itself puts in front of its heading.
+_OWN_PREFIX_RE = re.compile(r"\s*(?:==\d+==\s*)?")
+# A heading of Valgrind with something else in front.
+_VALGRIND_INSIDE_RE = re.compile(r"(?<=.)==\d+== ((?:Invalid (?:read|write|free)|Conditional jump|Use of uninitialised|Process terminating|Mismatched free|Jump to the invalid|"
+                                 r"Syscall param|Source and destination|Possible data race|Argument ).*)")
 _BEGINS_RE = re.compile(r"(?:ERROR|WARNING): ?(?:\w*Sanitizer|libFuzzer)\b|: runtime error: |^==\d+== [A-Z]")
 _ENDS_RE = re.compile(r"^SUMMARY: |^==\d+==(?:ABORTING| *$)|^\[[ =\w-]{10}\] ")
 _PID_RE = re.compile(r"==(\d{1,10})==")
@@ -984,17 +987,18 @@ class _Reader:
         if len(self.kept) > MAX_EVENTS + 1 and self.kept[-2] is not self.fatal:
             left_out = self.kept.pop(-2)
             self.errors[left_out.error] = None
-            self.writes_left_out += left_out.access == "write"
+            self.writes_left_out += (left_out.access or _access(left_out.text)) == "write"
 
     def _place_in_run(self, event: Event, first: Event) -> None:
         """Note where a report was seen, and which earlier error of its process it probably follows from. first is the
         first report of the same error."""
+        access = event.access or _access(event.text)
         if first is event:
             event.site = _site(event)
         event.site = first.site
         if len(first.seen) < MAX_SEEN:
-            first.seen.append({"line": event.line, "test": event.test, "process": event.pid, "access": event.access or _access(event.text)})
-        first.also_writes = first.also_writes or event.access == "write"
+            first.seen.append({"line": event.line, "test": event.test, "process": event.pid, "access": access})
+        first.also_writes = first.also_writes or access == "write"
         here = (event.run, event.pid, event.block, event.error)
         if here in self.placed:  # the same error again, in the same process
             return
@@ -1009,7 +1013,7 @@ class _Reader:
         else:
             old = self.errors.get(cause[0].error)
             if old is not None:
-                old.also_writes = old.also_writes or event.access == "write"
+                old.also_writes = old.also_writes or access == "write"
                 if not first.alone and first.follows is None:
                     first.follows = old, cause[1]
         if len(earlier) < MAX_EARLIER:
@@ -1118,7 +1122,7 @@ class _Reader:
                 if self._open is not None and None not in (self._open.pid, self.runs.pid) and self._open.pid != self.runs.pid:
                     self.mixed = True
                 self._start(Event(number, tool, crash_type, text, fatal, asked=_asked_bytes(asked),
-                                  unread=_UNKNOWN_PREFIX_RE.match(line) is not None))
+                                  unread=_OWN_PREFIX_RE.fullmatch(line, 0, match.start()) is None))
                 return True
             match = REFUSED_RE.search(line.rstrip())
             if match:
@@ -1158,7 +1162,13 @@ class _Reader:
             self.valgrind_frames.append(frame[1].strip())
         match = VALGRIND_RE.match(line)
         if match is None:
-            return False
+            inside = _VALGRIND_INSIDE_RE.search(line) if "== " in line and not line.startswith("==") else None
+            if inside:
+                before = self.total
+                self._valgrind_report(number, inside[1])
+                if self.total > before and self._open is not None:
+                    self._open.unread = True
+            return inside is not None
         text = match[1]
         if not text.strip():
             self._heading = None
@@ -1692,7 +1702,7 @@ def parse_log(raw: bytes, *, binary: dict[str, str] | None = None, stopped: bool
     listed = events[:MAX_EVENTS]
     if main is not None and main not in listed:
         listed = [*events[: MAX_EVENTS - 1], main]
-    writes = reader.writes_left_out + sum(event.access == "write" for event in events if not any(event is one for one in listed))
+    writes = reader.writes_left_out + sum((event.access or _access(event.text)) == "write" for event in events if not any(event is one for one in listed))
     if writes:
         limitations.append(f"{writes} errors that are writes are not listed, because the log has more than {MAX_EVENTS} different errors")
     program = binary or {}

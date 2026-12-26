@@ -4,8 +4,9 @@
 read_diff() takes the lines of the new files from a diff. watch_lines_gdb.py runs the program once in gdb, for each input,
 on the same build that the replay runs. seen() reads its answer. qa_tools.py starts gdb.
 
-"Did not run" needs proof: every line of the diff was found in the program, no other process was started, and nothing of
-the functions around the lines ran, or the build is not optimized. Everything else is "not known", with the reason.
+"Did not run" needs proof. From the diff: each part of the change is simple enough that a line of the new file shows whether
+it took effect. From the run: every one of these lines was found in the program, no other process was started, and nothing
+of the functions around them ran, or the build is not optimized. Everything else is "not known", with the reason.
 """
 
 from __future__ import annotations
@@ -25,7 +26,15 @@ TEXT_SUFFIXES = (".md", ".rst", ".html", ".png", ".svg", ".pdf", ".1", ".3", ".g
 TEXT_NAMES = ("AUTHORS", "CHANGELOG", "CHANGES", "COPYING", "ChangeLog", "LICENSE", "NEWS", "README", "TODO")
 HUNK_RE = re.compile(r"@@ -\d{1,9}(?:,(\d{1,9}))? \+(\d{1,9})(?:,(\d{1,9}))? @@")
 # The start of a line that does not run exactly when the line before it does.
-OTHER_BRANCH_RE = re.compile(r"(?:}|else\b|case\b|default\b|\w+:(?!:))")
+OTHER_BRANCH_RE = re.compile(r"(?:}|else\b|case\b|default\b|\w+\s*:(?!:))")
+# The same anywhere in a line.
+BRANCH_RE = re.compile(r"\bcase\b|\bdefault\s*:|^\s*\w+\s*:(?!:)|[;{}]\s*(?!public\b|private\b|protected\b)\w+\s*:(?!:)")
+JUMP_RE = re.compile(r"\b(?:return|break|continue|goto|throw|exit|_exit|abort|longjmp|siglongjmp)\b")
+# What acts while the program is built, also in lines that never run.
+CONSTANT_RE = re.compile(r"\b(?:constexpr|consteval|constinit|static_assert|_Static_assert)\b")
+RAW_STRING_RE = re.compile(r'R"[^()\\\s"]{0,16}\(')
+# A string or character that ends on its line, one that does not, and the marks of comments.
+TOKEN_RE = re.compile(r"""\"(?:[^"\\]|\\.)*("?)|'(?:[^'\\]|\\.)*('?)|//|/\*|\*/""")
 
 
 def _path(old: str, new: str) -> str:
@@ -60,67 +69,161 @@ def _hunk(text: Sequence[str]) -> tuple[list[tuple[str, str]], int]:
     return lines, used
 
 
-def _without_comments(bodies: list[str]) -> list[str]:
-    """The lines with their comments taken out. A comment can have started before the first line."""
-    text = "\n".join(bodies)
-    end, start = text.find("*/"), text.find("/*")
-    if end >= 0 and (start < 0 or end < start):
-        text = "\n" * text.count("\n", 0, end) + text[end + 2:]
-    kept, at = [], 0
-    while (start := text.find("/*", at)) >= 0:
-        end = text.find("*/", start + 2)
-        end = len(text) if end < 0 else end + 2
-        kept += [text[at:start], "\n" * text.count("\n", start, end)]
-        at = end
-    return [line.split("//", 1)[0].rstrip() for line in ("".join(kept) + text[at:]).split("\n")]
+def _code(bodies: Sequence[str]) -> list[str]:
+    """The lines without their comments and without what is in their strings.
+
+    In doubt a line is kept, because a line that is taken for a comment by mistake is not watched, and nobody hears of it."""
+    if any(RAW_STRING_RE.search(body) for body in bodies):
+        return [body.rstrip() for body in bodies]
+    kept: list[str] = []
+    comment = False
+    first = True  # no comment has started or ended yet, so the first line can be in the middle of one
+    for body in bodies:
+        text, at = "", 0
+        while at < len(body):
+            if comment:
+                end = body.find("*/", at)
+                comment, at = end < 0, len(body) if end < 0 else end + 2
+                continue
+            token = TOKEN_RE.search(body, at)
+            if token is None:
+                text += body[at:]
+                break
+            text += body[at:token.start()]
+            at = token.end()
+            if token[0] == "//":
+                break
+            if token[0] == "/*":
+                comment, first = True, False
+            elif token[0] == "*/":
+                if first:
+                    kept, text = [""] * len(kept), ""
+                first = False
+            elif token[1] or token[2]:
+                text += '""'
+            else:  # a string that goes on in the next line, or an apostrophe in a comment
+                return [body.rstrip() for body in bodies]
+        kept.append(text.rstrip())
+    return kept
 
 
-def _changes(lines: list[tuple[str, str]], number: int) -> list[dict[str, Any]]:
-    """The changed lines of a hunk whose first line of the new file is `number`.
+def _braces(lines: Sequence[str]) -> tuple[int, int]:
+    """How many braces the lines leave open, and the lowest count on the way."""
+    depth = lowest = 0
+    for sign in "".join(lines):
+        depth += (sign == "{") - (sign == "}")
+        lowest = min(lowest, depth)
+    return depth, lowest
 
-    Where lines were only taken away, a line beside them stands for them. `why` has the reason if no line can."""
-    new = [(at, body) for at, (sign, body) in enumerate(lines) if sign != "-"]
-    code = dict(zip((at for at, _body in new), _without_comments([body for _at, body in new])))
-    numbers = {at: number + count for count, (at, _body) in enumerate(new)}
-    old = [at for at, (sign, _body) in enumerate(lines) if sign != "+"]
-    gone = dict(zip(old, _without_comments([lines[at][1] for at in old])))
-    macro = set()  # what belongs to the preprocessor, on both sides
-    for side in (code, gone):
+
+def _indent(body: str) -> int:
+    return len(body.expandtabs()) - len(body.expandtabs().lstrip())
+
+
+def _holds(body: str) -> bool:
+    return bool(body.strip("{}(); \t\r"))
+
+
+def _stands_for(gone: list[str], added: list[tuple[int, str]], before: list[tuple[int, str]], after: tuple[int, str] | None) -> int | None:
+    """The line of the new file that runs exactly when the first of the removed lines would have, if all of them ran only after it.
+
+    `gone` and `added` have the removed and the added lines with code, `before` the last two lines above them, and `after` the next one."""
+    level = _indent(gone[0])
+    alone = len(gone) == 1 and gone[0].count(";") <= 1
+    # An if without braces above them has only the first statement in it, however the lines are indented.
+    sequence = bool(before) and before[-1][1].endswith((";", "{", "}"))
+    whole = gone[-1].endswith((";", "}")) and bool(added) and added[-1][1].endswith((";", "}"))
+    if (not (alone and whole) and not sequence) or any(_indent(line) < level or BRANCH_RE.search(line) for line in gone) or gone[0].lstrip().startswith(("}", "else")):
+        return None
+    if not alone and _braces(gone)[1] < 0:
+        return None
+    if added:
+        at, body = added[0]
+        return at if _indent(body) == level and not OTHER_BRANCH_RE.match(body.lstrip()) and not BRANCH_RE.search(body) else None
+    if not level or not sequence:
+        return None
+    if after is not None and _indent(after[1]) == level and _holds(after[1]) and not OTHER_BRANCH_RE.match(after[1].lstrip()):
+        return after[0]
+    at, body = before[-1]
+    if len(before) > 1 and before[0][1].endswith((";", "{", "}")) and _indent(body) == level and body.endswith(";") and body.count(";") == 1 \
+            and _holds(body) and not OTHER_BRANCH_RE.match(body.lstrip()) and not JUMP_RE.search(body):
+        return at
+    return None
+
+
+def _changes(lines: list[tuple[str, str]], number: int, title: str) -> list[dict[str, Any]]:
+    """What a hunk whose first line of the new file is `number` changes: one entry for each line to watch.
+
+    `why` has the reason if no line can show whether a part of the change took effect. `stands` is true if the line also
+    stands for removed ones."""
+    sides = [[at for at, (sign, _body) in enumerate(lines) if sign != other] for other in "-+"]
+    code: list[dict[int, str]] = [dict(zip(side, _code([lines[at][1] for at in side]))) for side in sides]
+    new, old = code
+    numbers = {at: number + count for count, at in enumerate(sides[0])}
+    macro: list[set[int]] = [set(), set()]  # what belongs to the preprocessor, on both sides
+    for side, found in zip(code, macro):
         goes_on = False
         for at, body in side.items():
             if goes_on or body.lstrip().startswith("#") or body.endswith("\\"):
-                macro.add((at, side is code))
+                found.add(at)
             goes_on = body.endswith("\\")
-
-    def holds(body: str) -> bool:
-        return bool(body.strip("{}(); \t\r"))
-
-    def indent(body: str) -> int:
-        return len(body.expandtabs()) - len(body.expandtabs().lstrip())
+    below: dict[int, int] = {}  # of each place, the next line with something in it
+    following = None
+    for at in range(len(lines) - 1, -1, -1):
+        if following is not None:
+            below[at] = following
+        if lines[at][0] != "-" and new[at].strip():
+            following = at
 
     changes: list[dict[str, Any]] = []
+
+    def unclear(at: int, why: str) -> None:
+        changes.append({"line": numbers.get(at, numbers.get(below.get(at, -1), number)), "why": why, "stands": False})
+
+    above: list[int] = []  # the last lines above with something in them
     at = 0
     while at < len(lines):
         if lines[at][0] == " ":
+            above = [*above, at][-2:] if new[at].strip() else above
             at += 1
             continue
         first = at
         while at < len(lines) and lines[at][0] != " ":
             at += 1
-        added = [one for one in range(first, at) if lines[one][0] == "+" and holds(code[one])]
-        removed = [one for one in range(first, at) if lines[one][0] == "-" and holds(gone[one])]
+        added = [one for one in range(first, at) if lines[one][0] == "+" and new[one].strip()]
+        removed = [one for one in range(first, at) if lines[one][0] == "-" and old[one].strip()]
+        watched = [one for one in added if _holds(new[one]) and one not in macro[0]]
+        gone = [one for one in removed if _holds(old[one]) and one not in macro[1]]
         for one in added:
-            changes.append({"line": numbers[one], "why": "acts where it is used, which was not watched" if (one, True) in macro else ""})
-        if any((one, False) in macro for one in removed) and not any((one, True) in macro for one in added):
-            changes.append({"line": number, "why": "is beside a removed line of the preprocessor, which acted somewhere else"})
-        elif removed and not added:
-            level = indent(gone[removed[0]])
-            after = next((one for one in range(at, len(lines)) if lines[one][0] != "-" and code[one].strip()), None)
-            before = next((one for one in range(first - 1, -1, -1) if lines[one][0] != "-" and code[one].strip()), None)
-            beside = next((one for one in (after, before) if one is not None and level and indent(code[one]) == level and holds(code[one])
-                           and not OTHER_BRANCH_RE.match(code[one].lstrip()) and (one, True) not in macro), None)
-            changes.append({"line": numbers[beside], "why": ""} if beside is not None else
-                           {"line": numbers.get(after if after is not None else before, number), "why": "is beside removed lines, and does not show whether they would have run"})
+            if one in macro[0]:
+                unclear(one, "acts where it is used, which was not watched")
+            elif BRANCH_RE.search(new[one]) or OTHER_BRANCH_RE.match(new[one].lstrip("} ")):
+                unclear(one, "decides what runs, such as a case, a label or an else, and does not show it")
+            elif not _holds(new[one]) and new[one].strip("{} \t"):
+                unclear(one, "has nothing that runs, but can end a statement")
+        if any(one in macro[1] for one in removed) and not any(one in macro[0] for one in added):
+            unclear(first, "is beside a removed line of the preprocessor, which acted somewhere else")
+        if any(some and not any(_holds(side[one]) for one in some) for side, some in ((new, added), (old, removed))):
+            unclear(first, "has only braces or semicolons, which can change what belongs to an if or a loop")
+        braces = [_braces([side[one] for one in some]) for side, some in ((new, added), (old, removed))]
+        if braces[0] != braces[1] and any(count != (0, 0) for count in braces):
+            unclear(first, "is where a brace moved, which changes what belongs to an if or a loop")
+        stand = None
+        if watched and not gone and not (above and above[-1] not in macro[0] and new[above[-1]].endswith((";", "{", "}"))) and (above or number > 1):
+            unclear(first, "is below the start of a statement, which it can take apart")
+        if gone:
+            after = below.get(at - 1)
+            stand = _stands_for(
+                [old[one] for one in gone], [(one, new[one]) for one in watched],
+                [(one, new[one]) for one in above] if not any(one in macro[0] for one in above) else [],
+                (after, new[after]) if after is not None and after not in macro[0] and lines[after][0] == " " else None)
+            if stand is None:
+                unclear(first, "is beside removed lines, and does not show whether they would have run")
+        for one in sorted({*watched, *([] if stand is None else [stand])}):
+            changes.append({"line": numbers[one], "why": "", "stands": one == stand})
+        above = [*above, *added][-2:]
+    if changes and (CONSTANT_RE.search(title) or any(CONSTANT_RE.search(body) for side in code for body in side.values())):
+        changes.append({"line": number, "why": "is beside constexpr or the like, which acts when the program is built", "stands": False})
     return changes
 
 
@@ -135,7 +238,8 @@ def read_diff(path: Path) -> dict[str, Any]:
     if path.stat().st_size > MAX_DIFF_BYTES:
         raise ValueError(f"The diff has more than {MAX_DIFF_BYTES // (1024 * 1024)} MiB: {path.name}")
     text = [line.rstrip("\r") for line in path.read_text(encoding="utf-8", errors="replace").split("\n")]
-    lines: dict[tuple[str, int], str] = {}
+    lines: dict[tuple[str, int], bool] = {}
+    unclear: dict[tuple[str, int], str] = {}
     others: dict[str, None] = {}
     hunks = at = 0
     name = ""
@@ -163,15 +267,18 @@ def read_diff(path: Path) -> dict[str, Any]:
         hunks += 1
         found, used = _hunk(text[at:at + 2 + sum(int(count or 1) for count in HUNK_RE.match(line).groups()[::2]) * 2])  # type: ignore[union-attr]
         if name:
-            for change in _changes(found, int(HUNK_RE.match(line)[2])):  # type: ignore[index]
-                lines.setdefault((name, change["line"]), change["why"])
+            for change in _changes(found, int(HUNK_RE.match(line)[2]), line):  # type: ignore[index]
+                if change["why"]:
+                    unclear.setdefault((name, change["line"]), change["why"])
+                else:
+                    lines[name, change["line"]] = lines.get((name, change["line"]), False) or change["stands"]
         at += used
     if not hunks:
         raise ValueError(f"No changed lines in {path.name}. Give the output of `git diff OLD NEW` or `diff -ru OLD NEW`")
-    watched = [{"file": file, "line": number} for (file, number), why in lines.items() if not why]
+    watched = [{"file": file, "line": number, "stands": stands} for (file, number), stands in lines.items()]
     return {
         "lines": watched[:MAX_LINES], "left_out": max(0, len(watched) - MAX_LINES),
-        "unclear": [{"file": file, "line": number, "why": why} for (file, number), why in lines.items() if why],
+        "unclear": [{"file": file, "line": number, "why": why} for (file, number), why in unclear.items()],
         "other_files": list(others),
         "other_unclear": next((name for name in others if not name.endswith(TEXT_SUFFIXES) and name.rsplit("/", 1)[-1].split(".")[0] not in TEXT_NAMES), ""),
     }
@@ -192,9 +299,15 @@ def seen(found: dict[str, Any], change: dict[str, Any], exit_code: int | None) -
     with_code = {(name, line) for name, paths in found["files"].items() for lines in paths.values() for line in lines}
     without = next((item for item in change["lines"] if (item["file"], item["line"]) not in with_code), None)
     unoptimized = {tuple(place) for place in found["unoptimized"]}
+    # A changed line at which a function begins can change who calls it, or, in place of removed lines, belong to another one.
+    begins = {(path, line) for path, line in found["begins"]}
+    own = next(((path, item["line"]) for item in change["lines"] if item["stands"] for path in found["files"].get(item["file"], {}) if (path, item["line"]) in begins), None)
+    several = next((paths for name, paths in found["files"].items() if len(paths) > 1 and any(path in paths for path, _line in found["ran"])), None)
     near = [place for place in found["near"] if tuple(place) not in unoptimized]
     unclear = next(iter(change["unclear"]), None)
-    if result["ran"]:
+    if several and all(path in several for path, _line in found["ran"]):
+        result["why"] = f"a line ran, but the diff does not say which of these files it is about: {' and '.join(sorted(several)[:3])}"
+    elif result["ran"]:
         result["answer"] = "ran"
     elif found["error"]:
         result["why"] = f"gdb could not run the program to its end: {found['error'][:200]}"
@@ -213,6 +326,8 @@ def seen(found: dict[str, Any], change: dict[str, Any], exit_code: int | None) -
                          "as for a declaration, a part of a longer statement, or what #if or the compiler left out")
     elif unclear is not None:
         result["why"] = f"no other changed line ran, but {unclear['file']}:{unclear['line']} {unclear['why']}"
+    elif own is not None:
+        result["why"] = f"no changed line ran, but {own[0]}:{own[1]} is where a function begins, so the change can decide which function is called"
     elif change["other_unclear"]:
         result["why"] = f"no changed line of C or C++ code ran, but {change['other_unclear']} is changed too"
     elif change["left_out"]:

@@ -548,6 +548,8 @@ def _run_job(args: argparse.Namespace) -> int:
                         report["exit_code"] = 1
                         report["failure_means"] = (
                             "an input still crashes the target" if replay_res["reproduced_count"]
+                            else "the job was stopped before it was known whether the changed lines ran"
+                            if replay_res.get("cancelled") and not replay_res["not_run_count"] and not replay_res["environment_error_count"]
                             else "not every input ran to its end"
                         )
                     else:

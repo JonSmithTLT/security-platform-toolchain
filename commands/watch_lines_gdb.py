@@ -17,7 +17,7 @@ TABLE_LINE = re.compile(r"^\d+\s+(\d+)\s+(0x[0-9a-f]+)\s+0x[0-9a-f]+ ?(Y| )")
 with open(PLAN, encoding="utf-8") as plan_file:  # noqa: F821 -- gdb sets it before this file runs
     PLAN_DATA = json.load(plan_file)
 FILES = PLAN_DATA["files"]
-ANSWER = {"files": {name: {} for name in FILES}, "ran": [], "near": [], "unoptimized": [], "other_process": False, "exit_code": None, "ended": False, "error": ""}
+ANSWER = {"files": {name: {} for name in FILES}, "ran": [], "near": [], "unoptimized": [], "begins": [], "other_process": False, "exit_code": None, "ended": False, "error": ""}
 
 watched = {}  # address: its breakpoint, or None once it was reached
 means = {}  # address: what it says when it is reached, as pairs of a list of ANSWER and a (path, line)
@@ -78,6 +78,8 @@ def scan():
             for _line, address, statement in own:
                 note(address, "ran" if statement else "near", path, line)
                 inside = functions(address)
+                if any(block.function.line == line for block in inside) and (path, line) not in ANSWER["begins"]:
+                    ANSWER["begins"].append((path, line))
                 here = [block for block in inside if block.function.symtab.fullname() == path and block.function.line <= line]
                 if here:
                     ends = [row[0] for row in rows if here[0].start <= row[1] < here[0].end]

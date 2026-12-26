@@ -1893,12 +1893,24 @@ enum { SPARE = 8 };
 #else
 enum { SPARE = 0 };
 #endif
-ALONE void fill_row(volatile char *row) { row[8] = 1; }
-ALONE void show_row(volatile char *row) { sink = row[9]; }
-ALONE void peek_row(volatile char *row) { sink = row[8]; }
-ALONE void poke_row(volatile char *row) { row[9] = 2; }
-ALONE void read_past_end(volatile char *row) { sink = row[8]; }
-ALONE void use_old_row(volatile char *row) { free((void *)row); sink = row[1]; }
+ALONE void fill_row(volatile char *row) {
+    row[8] = 1;
+}
+ALONE void show_row(volatile char *row) {
+    sink = row[9];
+}
+ALONE void peek_row(volatile char *row) {
+    sink = row[8];
+}
+ALONE void poke_row(volatile char *row) {
+    row[9] = 2;
+}
+ALONE void read_past_end(volatile char *row) {
+    sink = row[8];
+}
+ALONE void use_old_row(volatile char *row) {
+    free((void *)row); sink = row[1];
+}
 int main(int argc, char **argv) {
     char line[16] = "";
     FILE *file = argc > 1 ? fopen(argv[1], "r") : NULL;
@@ -1931,7 +1943,7 @@ def qualify_change(engine: str, image: str, ws: Path, bin_dir: Path, out_root: P
         (cases / name).write_text(text + "\n", encoding="utf-8")
     (ws / "change-good").write_text("good\n", encoding="utf-8")
     # The same file with another body for two functions, and the diffs that go with it and with -DFIXED.
-    changed = CHANGE_SOURCE.replace("row[8] = 1; }", "row[0] = 1; }").replace("sink = row[9]; }", "sink = row[1]; }")
+    changed = CHANGE_SOURCE.replace("row[8] = 1;", "row[0] = 1;").replace("sink = row[9];", "sink = row[1];")
     (ws / "change2.c").write_text(changed, encoding="utf-8")
     diffs = {"lines": changed, "elsewhere": CHANGE_SOURCE.replace("free((void *)row); sink", "free((void *)row);  sink"),
              "constant": CHANGE_SOURCE.replace("SPARE = 8 }", "SPARE = 8  }"), "branch": CHANGE_SOURCE.replace("sink = 5;", "sink =  5;")}
@@ -1993,8 +2005,8 @@ def qualify_change(engine: str, image: str, ws: Path, bin_dir: Path, out_root: P
         require({row["input"]: row["runs"] for row in new["results"]} == {"f1": 3, "f2": 3, "n1": 1, "r1": 1}, f"{compiler}: runs of each input")
 
         # Whether the changed lines ran. This change touches two functions that only the first bug calls.
-        first = CHANGE_SOURCE.splitlines().index("ALONE void fill_row(volatile char *row) { row[8] = 1; }") + 1
-        both = [f"/workspace/change2.c:{first}", f"/workspace/change2.c:{first + 1}"]
+        first = CHANGE_SOURCE.splitlines().index("    row[8] = 1;") + 1
+        both = [f"/workspace/change2.c:{first}", f"/workspace/change2.c:{first + 3}"]
         for name, others, count, missing in (("lines", "did_not_run", 2, []), ("not-built", "not_known", 3, ["src/not_built.c"])):
             _out, _report, new = replay(f"change-{compiler}-{name}", f"change_lines_{compiler}", *given, "--change", f"change-{name}.diff")
             said = {bug["name"].split(" in ")[1].split(",")[0]: (bug["verdict"], bug["changed_lines"]["answer"], [sorted(item["ran"]) for item in bug["changed_lines"]["inputs"]])

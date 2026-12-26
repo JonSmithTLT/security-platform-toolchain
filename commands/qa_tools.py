@@ -4017,14 +4017,14 @@ def _watch_run(target: Path, case: Path, change: dict[str, Any], exit_code: int 
 
 
 def _watch_change(check: dict[str, Any], results: list[dict[str, Any]], change: dict[str, Any], diff: Path, cases_dir: Path,
-                  watch: Callable[..., dict[str, Any]], log_stream: Any) -> None:
-    """Add to fix_check() whether the lines that the change touched ran with inputs of each bug."""
+                  watch: Callable[..., dict[str, Any]], log_stream: Any) -> bool:
+    """Add to fix_check() whether the lines that the change touched ran with inputs of each bug. False if the job was stopped before the end."""
     import changed_lines
 
     by_name = {item["input"]: item for item in results}
     answers: dict[str, dict[str, Any]] = {}
     in_build: set[str] | None = None
-    slow = 0
+    slow, whole = 0, True
     # One input of each bug first, then a second one, so that a limit does not leave out whole bugs.
     names = list(dict.fromkeys(bug["examples"][turn] for turn in range(CHANGE_INPUTS) for bug in check["bugs"] if turn < len(bug["examples"])))
     for number, name in enumerate(names if change["lines"] else [], 1):
@@ -4036,13 +4036,16 @@ def _watch_change(check: dict[str, Any], results: list[dict[str, Any]], change: 
         try:
             answers[name] = watch(cases_dir / name, change, None if item["signal"] else item["exit_code"], number)
         except RunStopped:
+            whole = False
             break
         slow += "did not finish" in answers[name]["why"]
         found = answers[name].pop("in_build", None)
         if found is not None:
             in_build = (in_build or set()) | set(found)
         print(f"replay: changed lines with {name}: {answers[name]['answer']} {answers[name]['why']}".rstrip(), file=log_stream, flush=True)
-    why = "the job was stopped before this" if change["lines"] else "the diff has no line of C or C++ code that can be watched"
+    why = "the job was stopped before this" if change["lines"] else (
+        "no line of the diff can be watched, because " + "{file}:{line} {why}".format(**change["unclear"][0]) if change["unclear"] else
+        "the diff has no line of C or C++ code that can be watched")
     for bug in check["bugs"]:
         bug["changed_lines"] = changed_lines.of_bug([
             {"input": name, **answers.get(name, {"answer": "not_known", "why": why, "ran": []})} for name in bug["examples"]])
@@ -4050,7 +4053,7 @@ def _watch_change(check: dict[str, Any], results: list[dict[str, Any]], change: 
             bug["changed_lines"]["why"] = "no input of it was replayed to its end"
     missing = [] if in_build is None else [name for name in dict.fromkeys(item["file"] for item in change["lines"]) if name not in in_build]
     check["change"] = {
-        "file": diff.name, "sha256": hash_regular_file(diff), "line_count": len(change["lines"]) + change["left_out"] + len(change["unclear"]),
+        "file": diff.name, "sha256": hash_regular_file(diff), "line_count": len({(item["file"], item["line"]) for item in change["lines"] + change["unclear"]}) + change["left_out"],
         "watched_count": len(change["lines"]), "files_not_in_build": missing, "other_files": change["other_files"][:changed_lines.MAX_LISTED]}
     warnings = check["warnings"]
     for text, listed in (("not in this build, or built without -g", missing), ("not watched, because they are not C or C++", change["other_files"])):
@@ -4067,6 +4070,7 @@ def _watch_change(check: dict[str, Any], results: list[dict[str, Any]], change: 
         if numbers:
             more = len(numbers) > 1
             warnings.append(f"Bug{'s' if more else ''} {_numbers(numbers)} " + text.format(es="" if more else "es", its="their" if more else "its", it="them" if more else "it"))
+    return whole
 
 
 def fix_answer(check: dict[str, Any]) -> str:
@@ -4549,7 +4553,9 @@ def replay_cases(
                 target_path, case, change, exit_code, gdb=gdb, timeout=timeout_seconds + CHANGE_EXTRA_SECONDS, target_args=target_args,
                 library_dir=library_dir, limit_env=limit_env, answer=raw_dir / f"changed-{number:04d}.json", waiting=_while_it_runs)
 
-        _watch_change(check, results, change, change_path, cases_dir, watch, log_stream)
+        if not _watch_change(check, results, change, change_path, cases_dir, watch, log_stream):
+            cancelled = True
+            job_status = "failure" if job_status == "success" else job_status
 
     replay_result: dict[str, Any] = {
         "schema_version": SCHEMA_VERSION,
@@ -4578,7 +4584,8 @@ def replay_cases(
             "",
             f"- Target: {target_path.name}",
             f"- Inputs: {len(results)}",
-            *([f"- **Stopped early:** by Ctrl+C or a stop signal, after {len(results)} of {len(cases)} inputs"]
+            *([f"- **Stopped early:** by Ctrl+C or a stop signal, after {len(results)} of {len(cases)} inputs"
+               + (", before it was known whether the changed lines ran" if len(results) == len(cases) else "")]
               if cancelled else []),
             f"- Crashed again: {reproduced_count}",
             f"- Did not crash this time: {not_reproduced_count}"

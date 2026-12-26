@@ -1795,6 +1795,33 @@ def test_reports_behind_something_unknown_stay_apart():
     assert any(line.startswith("2 reports have something in front of each line") for line in record["limitations"])
 
 
+@pytest.mark.parametrize("before", ["pod=shop1 ", 'time=now level=info msg="', "x" * 300 + " "])
+def test_no_prefix_hides_a_write(before):
+    text = TWO_ERRORS.format("READ", "peek", 10) + TWO_ERRORS.format("WRITE", "poke", 20)
+    record = crash_report.parse_log("".join(f"{before}{line}\n" for line in text.splitlines()).encode())
+    assert record["events_total"] == 2 and any(line.startswith("2 reports have something in front") for line in record["limitations"])
+
+
+@pytest.mark.parametrize("head", [
+    "WARNING: ThreadSanitizer: data race (pid={0})\n  Write of size 4 at 0x1 by thread T1:\n    #0 f{0} /src/shop.c:{0}\n\n",
+    "=={0}== ERROR: libFuzzer: deadly signal\n    #0 0x1 in f{0} /src/shop.c:{0}\n\n",
+    "=={0}== Invalid write of size 1\n=={0}==    at 0x401234: f{0} (shop.c:{0})\n=={0}==  Address 0x1 is not stack'd\n",
+])
+def test_other_tools_behind_something_unknown(head):
+    text = head.format(7) + head.format(8)
+    record = crash_report.parse_log("".join(f"pod-1 shop {line}\n" for line in text.splitlines()).encode())
+    assert [event["occurrences"] for event in record["events"]] == [1, 1]
+    assert any(line.startswith("2 reports have something in front") for line in record["limitations"])
+
+
+def test_a_write_after_a_read_counts_under_valgrind_too():
+    text = "".join(f"==7== Invalid {access} of size 1\n==7==    at 0x401234: {name} (shop.c:{line})\n==7==    by 0x401300: main (shop.c:99)\n"
+                   "==7==  Address 0x4a48048 is 0 bytes after a block of size 8 alloc'd\n==7==    at 0x4c2: malloc (vg.c:1)\n==7== \n"
+                   for access, name, line in (("read", "peek", 10), ("write", "poke", 20)))
+    first, second = crash_report.parse_log(text.encode())["events"]
+    assert first["also_writes"] and second["probably_follows"]["why"] == "same_block"
+
+
 def test_a_report_at_the_end_of_an_open_line_is_read():
     record = crash_report.parse_log(("loading shop" + TWO_ERRORS.format("READ", "peek", 10)).encode())
     assert record["events"][0]["crash_key"]["stacks"] == [["peek"]] and not any("in front of each line" in line for line in record["limitations"])
