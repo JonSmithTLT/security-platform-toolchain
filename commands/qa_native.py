@@ -167,6 +167,10 @@ def _parser() -> tuple[argparse.ArgumentParser, dict[str, spt_settings.Section]]
         "--control", type=Path, default=None, metavar="FILE",
         help="A good input, on which the target must end with exit code 0. Shows that a fix does not only refuse every file",
     )
+    replay.add_argument(
+        "--change", type=Path, default=None, metavar="DIFF",
+        help="The change as a diff, such as from git diff. Says whether the changed lines ran with inputs of each bug of the baseline",
+    )
     replay.add_argument("--workspace", type=Path, default=None)
     replay.add_argument("--artifacts-dir", type=Path, default=None)
 
@@ -507,6 +511,7 @@ def _run_job(args: argparse.Namespace) -> int:
                         keep_going=args.keep_going,
                         baseline_path=_resolve_input_path(args.baseline, workspace),
                         control_path=_resolve_input_path(args.control, workspace),
+                        change_path=_resolve_input_path(args.change, workspace),
                         target_args=args.target_args,
                         library_dir=library_dir,
                         raw_dir=raw_dir,

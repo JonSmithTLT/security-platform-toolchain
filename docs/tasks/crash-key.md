@@ -315,6 +315,36 @@ to 10 no longer crash with these inputs. Bugs 1 and 2 still crash." A bug here i
 - Take the baseline from a build with the same compiler and sanitizers as the new one. For an AFL++ job, replay the
   crashes on the old program first and use that `replay-result.json`. Inputs that did not crash there are not counted.
 
+### Did the changed lines run?
+
+A crash can stop for another reason than your change, such as another compiler option. Add the change as a diff:
+
+```bash
+git diff OLD NEW > fix.diff
+qa-native replay --target ./app-new --cases results/fuzzing/evidence/crashes \
+  --baseline results/fuzzing/normalized/crashes.json --control good-file --change fix.diff
+```
+
+SPT runs up to three inputs of each bug once more under gdb, on the same new build, and the table says for each bug:
+
+| `changed_lines.answer` | Meaning |
+| --- | --- |
+| `ran` | At least one changed line ran with each of these inputs. `ran` lists the first ones |
+| `ran_with_some` | A changed line ran with some of these inputs only |
+| `did_not_run` | The changed lines are in the program, and none of them ran |
+| `not_known` | SPT can't tell. `why` has the reason |
+
+- **`did_not_run` with a bug that stopped** means that something else stopped it. With a bug that still crashes, the
+  change is in another place than the crash. The summary says so for both.
+- **`ran` is not "fixed" either.** It only says that the change took part.
+- It is `not_known` if the program has no debug information (`-g`), starts another process, ends in another way under gdb,
+  or if a changed line acts somewhere else, such as a `#define`, a constant or a line in a header.
+- `files_not_in_build` names changed files that this program does not contain, or that were built without `-g`.
+- Only C and C++ files are watched, and the first 1,000 changed lines. Where lines were only taken away, SPT watches the
+  next line that stayed. An optimised build has no code of its own for some lines: `-O0` or `-O1` gives better answers.
+- Give the diff between the two versions that you built. SPT does not see the source, so it notices a wrong diff only if
+  a line is past the end of its file.
+
 ## Where the crash came from
 
 `identity` lets you go back from a triage record to the job, the input and the binary:

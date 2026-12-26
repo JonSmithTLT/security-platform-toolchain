@@ -7,6 +7,7 @@ import argparse
 import concurrent.futures
 import fcntl
 import hashlib
+import difflib
 import itertools
 import json
 import os
@@ -1919,11 +1920,23 @@ def qualify_change(engine: str, image: str, ws: Path, bin_dir: Path, out_root: P
     for name, text in (("f1", "fills"), ("f2", "fills again"), ("n1", "names"), ("r1", "reads")):
         (cases / name).write_text(text + "\n", encoding="utf-8")
     (ws / "change-good").write_text("good\n", encoding="utf-8")
+    # The same file with another body for two functions, and the diffs that go with it and with -DFIXED.
+    changed = CHANGE_SOURCE.replace("row[8] = 1; }", "row[0] = 1; }").replace("sink = row[9]; }", "sink = row[1]; }")
+    (ws / "change2.c").write_text(changed, encoding="utf-8")
+    diffs = {"lines": changed, "elsewhere": CHANGE_SOURCE.replace("free((void *)row); sink", "free((void *)row);  sink"),
+             "constant": CHANGE_SOURCE.replace("SPARE = 8 }", "SPARE = 8  }")}
+    for name, text in diffs.items():
+        lines = difflib.unified_diff(CHANGE_SOURCE.splitlines(True), text.splitlines(True), "a/change2.c" if name == "lines" else "a/change.c",
+                                     "b/change2.c" if name == "lines" else "b/change.c")
+        (ws / f"change-{name}.diff").write_text("".join(lines) + (
+            "--- a/src/not_built.c\n+++ b/src/not_built.c\n@@ -4 +4 @@\n-old();\n+new();\n--- a/notes.md\n+++ b/notes.md\n@@ -1 +1 @@\n-old\n+new\n"
+            if name == "lines" else ""), encoding="utf-8")
     flags = ["-g", "-O1", "-fno-omit-frame-pointer", "-fsanitize=address", "/workspace/change.c"]
     goes_on = [*flags, "-fsanitize-recover=address"]
     for compiler in ("gcc", "clang"):
         for output, args in (("old", goes_on), ("stops", flags), ("new", [*goes_on, "-DFIXED"]), ("refuses", [*goes_on, "-DREFUSES"])):
             _compile_in_image(engine, image, ws, bin_dir, compiler, args, f"change_{output}_{compiler}")
+        _compile_in_image(engine, image, ws, bin_dir, compiler, [*goes_on[:-2], "/workspace/change2.c", goes_on[-1]], f"change_lines_{compiler}")
 
     def replay(name: str, target: str, *options: str, expect_exit: int = 1) -> tuple[Path, dict, dict]:
         out, report, _ = _run_case(name, engine, image, out_root, mounts, ["replay", "--target", f"bin/{target}", "--cases", "change-cases", *options],
@@ -1966,6 +1979,22 @@ def qualify_change(engine: str, image: str, ws: Path, bin_dir: Path, out_root: P
         require(bugs == {"fill_row": (1, "stopped", 2), "peek_row": (2, "elsewhere", 1), "use_old_row": (3, "still", 1)}, f"{compiler}: after the change: {bugs}")
         require("Bug 1 no longer crashes with these inputs. Bug 3 still crashes. Bug 2 crashes in another place now." in report["message"], report["message"])
         require({row["input"]: row["runs"] for row in new["results"]} == {"f1": 3, "f2": 3, "n1": 1, "r1": 1}, f"{compiler}: runs of each input")
+
+        # Whether the changed lines ran. This change touches two functions that only the first bug calls.
+        _out, _report, new = replay(f"change-{compiler}-lines", f"change_lines_{compiler}", *given, "--change", "change-lines.diff")
+        said = {bug["name"].split(" in ")[1].split(",")[0]: (bug["verdict"], bug["changed_lines"]["answer"], [item["ran_count"] for item in bug["changed_lines"]["inputs"]])
+                for bug in new["fix_check"]["bugs"]}
+        require(said == {"fill_row": ("stopped", "ran", [2, 2]), "peek_row": ("still", "did_not_run", [0]), "use_old_row": ("still", "did_not_run", [0])},
+                f"{compiler}: whether the changed lines ran: {said}")
+        change = new["fix_check"]["change"]
+        require((change["line_count"], change["files_not_in_build"], change["other_files"]) == (3, ["src/not_built.c"], ["notes.md"]), f"{compiler}: the change: {change}")
+        require(any("Bugs 2 and 3 still crash, and the changed lines did not run" in text for text in new["fix_check"]["warnings"]), f"{compiler}: {new['fix_check']['warnings']}")
+        # The build differs by a compiler option. A diff that does not show it is not what stopped the bug, and a constant has no code of its own.
+        for name, expected in (("elsewhere", "did_not_run"), ("constant", "not_known")):
+            _out, _report, new = replay(f"change-{compiler}-{name}", f"change_new_{compiler}", *given, "--change", f"change-{name}.diff")
+            bug = new["fix_check"]["bugs"][0]
+            require((bug["verdict"], bug["changed_lines"]["answer"]) == ("stopped", expected), f"{compiler}: {name}: {bug}")
+            require(any("Something else stopped it" in text for text in new["fix_check"]["warnings"]) == (name == "elsewhere"), f"{compiler}: {new['fix_check']['warnings']}")
         _out, report, _new = replay(f"change-{compiler}-refuses", f"change_refuses_{compiler}", *given)
         require(report["error_code"] == "CONTROL_FAILED", f"{compiler}: a program that refuses every file: {report}")
     summary["change"] = {"compilers": ["gcc", "clang"], "bugs": 3}

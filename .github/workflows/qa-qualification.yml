@@ -10,6 +10,7 @@ on:
       - .github/workflows/qa-qualification.yml
       - .dockerignore
       - commands/cores.py
+      - commands/changed_lines.py
       - commands/crash_report.py
       - commands/answer.py
       - commands/finding_report.py

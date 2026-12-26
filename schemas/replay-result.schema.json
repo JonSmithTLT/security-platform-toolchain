@@ -35,7 +35,7 @@
     "fix_check": {
       "type": ["object", "null"],
       "description": "What became of each bug of the baseline, for example after a fix. null without a baseline.",
-      "required": ["control", "runs", "bugs", "probably_one_cause", "unsteady_inputs", "new_crashes", "warnings"],
+      "required": ["control", "runs", "bugs", "probably_one_cause", "unsteady_inputs", "new_crashes", "warnings", "change"],
       "properties": {
         "control": { "type": ["string", "null"], "description": "The good input that the program accepted first, or null if none was given." },
         "runs": { "type": "integer", "minimum": 1, "description": "How often an input ran before it counts as one that no longer crashes." },
@@ -44,7 +44,7 @@
           "description": "What one crash key of the baseline names is one bug. The one with the most inputs is first.",
           "items": {
             "type": "object",
-            "required": ["number", "name", "crash_key", "verdict", "input_count", "no_longer_crash", "still_crash", "crash_elsewhere", "unclear", "not_run", "elsewhere"],
+            "required": ["number", "name", "crash_key", "verdict", "input_count", "no_longer_crash", "still_crash", "crash_elsewhere", "unclear", "not_run", "elsewhere", "examples", "changed_lines"],
             "properties": {
               "number": { "type": "integer", "minimum": 1 },
               "name": { "type": "string" },
@@ -60,8 +60,45 @@
               "crash_elsewhere": { "type": "integer", "minimum": 0 },
               "unclear": { "type": "integer", "minimum": 0 },
               "not_run": { "type": "integer", "minimum": 0 },
-              "elsewhere": { "type": "array", "items": { "type": "object", "required": ["name", "input_count"], "properties": { "name": { "type": "string" }, "input_count": { "type": "integer", "minimum": 0 } } } }
+              "elsewhere": { "type": "array", "items": { "type": "object", "required": ["name", "input_count"], "properties": { "name": { "type": "string" }, "input_count": { "type": "integer", "minimum": 0 } } } },
+              "examples": { "type": "array", "maxItems": 3, "items": { "type": "string" }, "description": "Inputs of the bug, those that no longer crash first." },
+              "changed_lines": {
+                "type": ["object", "null"],
+                "description": "Whether the lines that the change touched ran with the inputs in examples. null without --change.",
+                "required": ["answer", "why", "inputs"],
+                "properties": {
+                  "answer": { "type": "string", "enum": ["ran", "ran_with_some", "did_not_run", "not_known"] },
+                  "why": { "type": "string", "description": "Why it is not known, else empty." },
+                  "inputs": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "required": ["input", "answer", "why", "ran", "ran_count"],
+                      "properties": {
+                        "input": { "type": "string" },
+                        "answer": { "type": "string", "enum": ["ran", "did_not_run", "not_known"] },
+                        "why": { "type": "string" },
+                        "ran": { "type": "array", "maxItems": 20, "items": { "type": "string" }, "description": "The first changed lines that ran, as file:line." },
+                        "ran_count": { "type": "integer", "minimum": 0 }
+                      }
+                    }
+                  }
+                }
+              }
             }
+          }
+        },
+        "change": {
+          "type": ["object", "null"],
+          "description": "The diff given with --change, or null.",
+          "required": ["file", "sha256", "line_count", "watched_count", "files_not_in_build", "other_files"],
+          "properties": {
+            "file": { "type": "string" },
+            "sha256": { "type": "string" },
+            "line_count": { "type": "integer", "minimum": 0, "description": "Changed lines of C and C++ files that are not empty and no comment." },
+            "watched_count": { "type": "integer", "minimum": 0 },
+            "files_not_in_build": { "type": "array", "items": { "type": "string" }, "description": "Changed files that the program has no debug information of: they are not in it, or were built without -g." },
+            "other_files": { "type": "array", "maxItems": 20, "items": { "type": "string" }, "description": "Changed files that are not C or C++, which were not watched." }
           }
         },
         "probably_one_cause": { "type": "array", "items": { "type": "integer", "minimum": 0 }, "description": "The numbers of the bugs that stopped together, if there are several. They are probably one cause only if one thing was changed." },

@@ -723,6 +723,56 @@ def test_a_replay_says_what_a_change_did_to_each_bug(tmp_path, job):
     assert "Bug 1 no longer crashes with these inputs." in report["message"]
 
 
+DIFF = "--- a/x.c\n+++ b/x.c\n@@ -1 +1 @@\n-a();\n+b();\n"
+
+
+def test_a_replay_says_whether_the_changed_lines_ran(tmp_path, job, monkeypatch):
+    (tmp_path / "fix.diff").write_text(DIFF, encoding="utf-8")
+    asked = []
+
+    def run(_target, case, lines, exit_code, **_given):
+        asked.append((case.name, exit_code, lines[0]["line"]))
+        answer = {"one-a": "ran", "two": "did_not_run", "three": "did_not_run", "four": "not_known"}.get(case.name, "did_not_run")
+        return {"answer": answer, "why": "no reason" if answer == "not_known" else "", "ran": ["x.c:1"] if answer == "ran" else [], "places": {1: "code"}}
+
+    monkeypatch.setattr(qa_tools, "find_gdb", lambda: "gdb")
+    monkeypatch.setattr(qa_tools, "_watch_run", run)
+    _code, _report, replay, summary = _change(tmp_path, job, "--change", "fix.diff", control="good")
+    check = replay["fix_check"]
+    assert {bug["name"].split(" in ")[0]: bug["changed_lines"]["answer"] for bug in check["bugs"]} == {
+        "out-of-bounds": "ran_with_some", "use-after-free": "did_not_run", "bad-free": "did_not_run", "abort": "not_known"}
+    assert sorted(asked) == [("four", None, 1), ("one-a", 0, 1), ("one-b", 0, 1), ("three", None, 1), ("two", None, 1)]
+    assert (check["change"]["file"], check["change"]["line_count"], check["change"]["files_not_in_build"]) == ("fix.diff", 1, [])
+    assert sum("so the change is in another place than the crash" in text for text in check["warnings"]) == 1
+    assert "| ran with some inputs " in summary and "Changed lines, not known: no reason." in summary
+
+    # A bug that stopped without the change.
+    monkeypatch.setattr(qa_tools, "_watch_run", lambda *_a, **_k: {"answer": "did_not_run", "why": "", "ran": [], "places": {1: "code"}})
+    for limit, second in ((5, "did_not_run"), (4, "not_known")):
+        monkeypatch.setattr(qa_tools, "MAX_CHANGE_INPUTS", limit)
+        (tmp_path / "again").unlink()
+        code, out, _result = job(f"limit-{limit}", "replay", "--target", "app", "--cases", "cases", "--baseline", "crashes.json", "--change", "fix.diff")
+        (path,) = out.glob("results/*/normalized/replay-result.json")
+        check = json.loads(path.read_text(encoding="utf-8"))["fix_check"]
+        warned = any(text.startswith("Bug 1 no longer crashes, but the changed lines did not run with its inputs.") for text in check["warnings"])
+        assert (code, warned) == (1, limit == 5)
+        # Each bug has its turn before one gets a second input.
+        assert [[item["answer"] for item in bug["changed_lines"]["inputs"]] for bug in check["bugs"]] == [["did_not_run", second], *[["did_not_run"]] * 3]
+
+
+@pytest.mark.parametrize("text, options, code", [
+    ("no diff", ["--baseline", "crashes.json"], "CHANGE_NOT_READABLE"), (DIFF, [], "CHANGE_NOT_POSSIBLE"),
+    (DIFF, ["--baseline", "crashes.json", "--valgrind"], "CHANGE_NOT_POSSIBLE"),
+])
+def test_a_change_that_cannot_be_watched_is_refused(tmp_path, job, text, options, code):
+    (tmp_path / "fix.diff").write_text(text, encoding="utf-8")
+    _cases(tmp_path, "gcc-replay/HOF")
+    _exe(tmp_path / "app", "#!/bin/sh\nexit 0\n")
+    (tmp_path / "crashes.json").write_text(json.dumps({"schema_version": "1.0.0", "crashes": []}), encoding="utf-8")
+    _code, out, _result = job("refused", "replay", "--target", "app", "--cases", "cases", "--change", "fix.diff", *options)
+    assert json.loads((out / "job-report.json").read_text(encoding="utf-8"))["error_code"] == code
+
+
 def test_a_program_that_refuses_the_good_input_proves_nothing(tmp_path, job):
     code, report, replay, _summary = _change(tmp_path, job, control="refuse")
     assert (code, report["error_code"], replay) == (1, "CONTROL_FAILED", {}) and "ended with exit code 3 on refuse" in report["message"]

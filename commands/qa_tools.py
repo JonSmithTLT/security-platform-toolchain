@@ -3823,6 +3823,11 @@ FIX_WORDS = {
     "stopped": "no longer crashes", "partly": "crashes with some inputs", "elsewhere": "crashes elsewhere now",
     "still": "still crashes", "unclear": "not clear", "not_run": "not replayed",
 }
+# How many inputs of each bug are run once more to see whether the changed lines ran, and how many of all bugs.
+CHANGE_INPUTS = 3
+MAX_CHANGE_INPUTS = 150
+CHANGE_EXTRA_SECONDS = 60  # gdb reads the symbols of the program and stops at each line once
+CHANGE_WORDS = {"ran": "ran", "ran_with_some": "ran with some inputs", "did_not_run": "did not run", "not_known": "not known"}
 
 
 def _read_baseline(path: Path) -> dict[str, list[dict[str, Any]]]:
@@ -3902,6 +3907,7 @@ def fix_check(earlier: dict[str, list[dict[str, Any]]], results: list[dict[str, 
     for bug in sorted(bugs.values(), key=lambda bug: (-len(bug["inputs"]), bug["name"])):
         counts = dict.fromkeys(("no_longer_crash", "still_crash", "crash_elsewhere", "unclear", "not_run"), 0)
         elsewhere: collections.Counter[str] = collections.Counter()
+        examples: dict[str, list[str]] = {"no_longer_crash": [], "still_crash": [], "crash_elsewhere": []}
         for input_sha, key in bug["inputs"].items():
             item = now.get(input_sha)
             if item is None:
@@ -3909,14 +3915,17 @@ def fix_check(earlier: dict[str, list[dict[str, Any]]], results: list[dict[str, 
                 continue
             keys = [report["crash_key"] for report in item.get("reports") or []] + [item.get("crash_key") or {}]
             if item["comparison"] == "not_reproduced":
-                counts["no_longer_crash"] += 1
+                now_is = "no_longer_crash"
             elif item["comparison"] == "same" or (key.get("value") and key["value"] in [one.get("value") for one in keys]):
-                counts["still_crash"] += 1
+                now_is = "still_crash"
             elif item["comparison"] == "changed":
-                counts["crash_elsewhere"] += 1
+                now_is = "crash_elsewhere"
                 elsewhere[crash_report._crash_name(keys[-1])] += 1
             else:
-                counts["unclear"] += 1
+                now_is = "unclear"
+            counts[now_is] += 1
+            if now_is in examples:
+                examples[now_is].append(item["input"])
         if counts["not_run"] == len(bug["inputs"]):
             verdict = "not_run"
         elif counts["still_crash"]:
@@ -3929,6 +3938,8 @@ def fix_check(earlier: dict[str, list[dict[str, Any]]], results: list[dict[str, 
             "number": len(listed) + 1, "name": bug["name"], "crash_key": bug["crash_key"], "verdict": verdict,
             "input_count": len(bug["inputs"]), **counts,
             "elsewhere": [{"name": name, "input_count": count} for name, count in elsewhere.most_common()],
+            # Those that stopped first: they are what a change is about.
+            "examples": [name for names in examples.values() for name in names][:CHANGE_INPUTS], "changed_lines": None,
         })
     gone = [item for item in results if item["comparison"] == "not_reproduced"]
     stopped = [bug["number"] for bug in listed if bug["verdict"] == "stopped"]
@@ -3950,8 +3961,90 @@ def fix_check(earlier: dict[str, list[dict[str, Any]]], results: list[dict[str, 
         "control": control, "runs": FIX_RUNS, "bugs": listed,
         # One change stopped them together. If it was one fix, they are probably one bug that shows in several places.
         "probably_one_cause": stopped if len(stopped) > 1 else [],
-        "unsteady_inputs": unsteady, "new_crashes": new, "warnings": warnings,
+        "unsteady_inputs": unsteady, "new_crashes": new, "warnings": warnings, "change": None,
     }
+
+
+def _watch_run(target: Path, case: Path, lines: list[dict[str, Any]], exit_code: int | None, *, gdb: str, version: str, timeout: int,
+               target_args: Sequence[str], library_dir: Path | None, limit_env: dict[str, str], log: Path,
+               waiting: Callable[[], None]) -> dict[str, Any]:
+    """Run an input once under gdb and say whether it reaches one of the lines."""
+    import changed_lines
+
+    log.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="spt-gdb-") as tmp:
+        work_dir = Path(tmp)
+        (work_dir / "lines.gdb").write_text(changed_lines.script(lines), encoding="utf-8")
+        cmd = [gdb, "-nx", "-batch"]
+        # Without the values of arguments, no text of the program gets into the log.
+        for setting in (*GDB_SETUP, "set breakpoint pending on", "set print frame-arguments none", *_gdb_logging_setup(version, log),
+                        "handle all nostop noprint pass",
+                        *(f"set environment {name} {value}" for name, value in {**library_env(library_dir), **limit_env}.items())):
+            cmd += ["-iex", setting]
+        cmd += ["-x", str(work_dir / "lines.gdb")]
+        for question in changed_lines.questions(lines):
+            cmd += ["-ex", question]
+        cmd += ["--args", *target_command(str(target), target_args, str(case))]
+        # Without symbolize=0, clang's sanitizers start llvm-symbolizer, which would count as a process of the program.
+        env = clean_env(work_dir, {"ASAN_OPTIONS": f"{REPLAY_ASAN_OPTIONS}:symbolize=0", "UBSAN_OPTIONS": "abort_on_error=1:symbolize=0"})
+        try:
+            _rc, timed_out, _sig = run_bounded(cmd, cwd=work_dir, env=env, timeout=timeout, waiting=waiting, own_group=True,
+                                               stdout_path=log.with_name(f"{log.stem}-run.log"))
+        except OSError as exc:
+            return {"answer": "not_known", "why": f"gdb could not be run: {exc}", "ran": [], "places": {}}
+    if timed_out:
+        return {"answer": "not_known", "why": f"the run under gdb did not finish in {timeout} seconds", "ran": [], "places": {}}
+    return changed_lines.seen(log.read_text(encoding="utf-8", errors="replace") if log.is_file() else "", lines, exit_code)
+
+
+def _watch_change(check: dict[str, Any], results: list[dict[str, Any]], change: dict[str, Any], diff: Path, cases_dir: Path,
+                  watch: Callable[..., dict[str, Any]], log_stream: Any) -> None:
+    """Add to fix_check() whether the lines that the change touched ran with inputs of each bug."""
+    import changed_lines
+
+    lines = change["lines"]
+    by_name = {item["input"]: item for item in results}
+    answers: dict[str, dict[str, Any]] = {}
+    places: dict[int, str] = {}
+    # One input of each bug first, then a second one, so that a limit does not leave out whole bugs.
+    names = list(dict.fromkeys(bug["examples"][turn] for turn in range(CHANGE_INPUTS) for bug in check["bugs"] if turn < len(bug["examples"])))
+    for number, name in enumerate(names if lines else [], 1):
+        if number > MAX_CHANGE_INPUTS:
+            answers[name] = {"answer": "not_known", "why": f"only {MAX_CHANGE_INPUTS} inputs are run for this", "ran": []}
+            continue
+        item = by_name[name]
+        try:
+            answers[name] = watch(cases_dir / name, lines, None if item["signal"] else item["exit_code"], number)
+        except RunStopped:
+            break
+        places = places or answers[name].pop("places", {})
+        print(f"replay: changed lines with {name}: {answers[name]['answer']} {answers[name]['why']}".rstrip(), file=log_stream, flush=True)
+    why = "the diff changes no line of C or C++ code" if not lines else "the job was stopped before this"
+    for bug in check["bugs"]:
+        bug["changed_lines"] = changed_lines.of_bug([
+            {"input": name, **answers.get(name, {"answer": "not_known", "why": why, "ran": []})} for name in bug["examples"]])
+    named = {number: lines[number - 1] for number in places}
+    files = list(dict.fromkeys(item["file"] for item in lines))
+    missing = [name for name in files if places and {place for number, place in places.items() if named[number]["file"] == name} == {"file_not_found"}]
+    past = next((named[number] for number, place in places.items() if place == "past_end"), None)
+    check["change"] = {"file": diff.name, "sha256": hash_regular_file(diff), "line_count": len(lines) + change["left_out"],
+                       "watched_count": len(lines), "files_not_in_build": missing, "other_files": change["other_files"][:changed_lines.MAX_LISTED]}
+    warnings = check["warnings"]
+    if past is not None:
+        warnings.append(f"The diff does not fit this build: {past['file']} has fewer than {past['line']} lines in it. Give the diff between the two versions that were built.")
+    if missing:
+        warnings.append(f"Changed, but not in this build, or built without -g: {', '.join(missing[:5])}{f' and {len(missing) - 5} more' if len(missing) > 5 else ''}.")
+    if change["left_out"]:
+        warnings.append(f"The diff changes {len(lines) + change['left_out']:,} lines. Only the first {len(lines):,} were watched.")
+    for verdicts, text in (
+        (("stopped",), "no longer crash{es}, but the changed lines did not run with {its} inputs. Something else stopped {it}, such as another compiler option or "
+                       "a change that is not in the diff."),
+        (("still", "elsewhere"), "still crash{es}, and the changed lines did not run with {its} inputs, so the change is in another place than the crash."),
+    ):
+        numbers = [bug["number"] for bug in check["bugs"] if bug["verdict"] in verdicts and bug["changed_lines"]["answer"] == "did_not_run"]
+        if numbers:
+            more = len(numbers) > 1
+            warnings.append(f"Bug{'s' if more else ''} {_numbers(numbers)} " + text.format(es="" if more else "es", its="their" if more else "its", it="them" if more else "it"))
 
 
 def fix_answer(check: dict[str, Any]) -> str:
@@ -3974,19 +4067,22 @@ def _fix_section(check: dict[str, Any]) -> list[str]:
     """What a summary says about the bugs of the baseline."""
     words = (("no_longer_crash", "stopped"), ("still_crash", "the same"), ("crash_elsewhere", "elsewhere"),
              ("unclear", "not clear"), ("not_run", "not replayed"))
+    watched = check["change"] is not None
     rows = [(
-        FIX_WORDS[bug["verdict"]], f"bug {bug['number']}", bug["name"],
+        FIX_WORDS[bug["verdict"]], *([CHANGE_WORDS[bug["changed_lines"]["answer"]]] if watched else []), f"bug {bug['number']}", bug["name"],
         ", ".join(f"{bug[name]:,} {word}" for name, word in words if bug[name]),
         "; ".join(f"{item['name']} ({item['input_count']:,})" for item in bug["elsewhere"][:3]),
     ) for bug in check["bugs"][:MAX_SUMMARY_BUGS]]
     left = len(check["bugs"]) - len(rows)
     together = check["probably_one_cause"]
     return [
-        "", "## The bugs of the baseline", "", *markdown_table(("Now", "Number", "What it was", "Inputs", "Where they crash now"), rows), "",
+        "", "## The bugs of the baseline", "", *markdown_table(("Now", *(["Changed lines"] if watched else []), "Number", "What it was", "Inputs", "Where they crash now"), rows), "",
         *([f"{left} more are in replay-result.json.", ""] if left else []),
         fix_answer(check),
         *(["", f"Bugs {_numbers(together)} stopped together. If you changed one thing, they are probably one cause."] if together else []),
         *(line for text in check["warnings"] for line in ("", text)),
+        *([line for why in dict.fromkeys(bug["changed_lines"]["why"] for bug in check["bugs"] if bug["changed_lines"]["why"])
+           for line in ("", f"Changed lines, not known: {why}.")] if watched else []),
     ]
 
 
@@ -4074,6 +4170,7 @@ def replay_cases(
     keep_going: bool = False,
     baseline_path: Path | None = None,
     control_path: Path | None = None,
+    change_path: Path | None = None,
     target_args: Sequence[str] = (),
     library_dir: Path | None = None,
     max_allocation_mb: int = DEFAULT_MAX_ALLOCATION_MB,
@@ -4091,7 +4188,9 @@ def replay_cases(
 
     baseline_path is a crashes.json, crash-triage.json or replay-result.json of an earlier job: a crash is then
     compared with the earlier one of the same input, and an input that no longer crashes runs FIX_RUNS times.
-    keep_going lets the program go on after an error of AddressSanitizer, if its build can. control_path is an input that must end with exit code 0, or the job ends before the first case. findings, if given, gets the findings of the crashes.
+    keep_going lets the program go on after an error of AddressSanitizer, if its build can. control_path is an input that must end with exit code 0, or the job ends before the first case.
+    change_path is a diff of the change: then inputs of each bug run once more under gdb, to see whether the changed lines ran.
+    findings, if given, gets the findings of the crashes.
     A set cancel_event ends the job, and the run on the input then, which gives no result. progress, if given, tells a person what happens, and
     heartbeat a program.
     """
@@ -4114,6 +4213,16 @@ def replay_cases(
     earlier = _read_baseline(baseline_path) if baseline_path is not None else {}
     if control_path is not None and (control_path.is_symlink() or not control_path.is_file()):
         raise QAToolError("CONTROL_MISSING", f"Control input not found or symlink: {control_path}")
+    change: dict[str, Any] | None = None
+    if change_path is not None:
+        import changed_lines  # as crash_report above
+
+        if baseline_path is None or use_valgrind:
+            raise QAToolError("CHANGE_NOT_POSSIBLE", "--change needs --baseline, which names the bugs, and does not work with --valgrind")
+        try:
+            change = changed_lines.read_diff(change_path)
+        except ValueError as exc:
+            raise QAToolError("CHANGE_NOT_READABLE", str(exc)) from exc
     cases = collect_regular_files(cases_dir, reject_symlinks=True)
     if not cases:
         empty_result: dict[str, Any] = {
@@ -4397,6 +4506,18 @@ def replay_cases(
 
     went_on = _past_first_error(results) if keep_going else None
     check = None if baseline_path is None else fix_check(earlier, results, control_path.name if control_path else None)
+    if change is not None and check is not None and change_path is not None:
+        gdb = find_gdb()
+        version = gdb_version(gdb)
+
+        def watch(case: Path, lines: list[dict[str, Any]], exit_code: int | None, number: int) -> dict[str, Any]:
+            if not gdb:
+                return {"answer": "not_known", "why": "gdb was not found", "ran": []}
+            return _watch_run(
+                target_path, case, lines, exit_code, gdb=gdb, version=version, timeout=timeout_seconds + CHANGE_EXTRA_SECONDS,
+                target_args=target_args, library_dir=library_dir, limit_env=limit_env, log=raw_dir / f"changed-{number:04d}.gdb.log", waiting=_while_it_runs)
+
+        _watch_change(check, results, change, change_path, cases_dir, watch, log_stream)
 
     replay_result: dict[str, Any] = {
         "schema_version": SCHEMA_VERSION,

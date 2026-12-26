@@ -14,6 +14,7 @@ on:
       - commands/answer.py
       - commands/compile_db.py
       - commands/cores.py
+      - commands/changed_lines.py
       - commands/crash_report.py
       - commands/finding_report.py
       - commands/finding_store.py
