@@ -56,7 +56,7 @@ class Problem(Exception):
 
 
 class NotOurs(Problem):
-    """The file is no database, a damaged one, or one that another program or version made. Without it a save can work."""
+    """The old file is no database, a damaged one, or not one that this export can bring up to date. Without it a save can work."""
 
 
 def require(condition, message, kind=Problem):
@@ -876,23 +876,25 @@ def _identity(manifest):
 
 def _allowed(file, old, new, path, moved):
     """Refuse an export that would take something away from the file."""
-    other = f"Save it to a new file instead. {file} stays as it is."
-    require(_identity(old) == _identity(new), f"{file} holds another program or another build of it. {other}")
+    def allow(condition, message):
+        require(condition, f"{message} Save it to a new file instead. {file} stays as it is.", NotOurs)
+
+    allow(_identity(old) == _identity(new), f"{file} holds another program or another build of it.")
     here = _get(new, "project", "program_path")
-    require(moved or None in (path, here) or path == here, f"{file} holds the program at {path} of a Ghidra project, and this export is of "
-            f"the one at {here}. If it was only moved, add --moved. {other}")
+    allow(moved or None in (path, here) or path == here, f"{file} holds the program at {path} of a Ghidra project, and this export is of "
+            f"the one at {here}. If it was only moved, add --moved.")
     digests = {manifest["program"].get("sha256") for manifest in (old, new)} - {None}
-    require(len(digests) < 2, f"{file} holds another build of this program. {other}")
+    allow(len(digests) < 2, f"{file} holds another build of this program.")
     kinds = [{part["kind"] for part in manifest["parts"]} | set(manifest.get("kinds") or ()) for manifest in (old, new)]
-    require(kinds[0] <= kinds[1], f"This export has no {', '.join(sorted(kinds[0] - kinds[1]))}, which {file} has. {other}")
+    allow(kinds[0] <= kinds[1], f"This export has no {', '.join(sorted(kinds[0] - kinds[1]))}, which {file} has.")
     derived = [{part["kind"] for part in manifest.get("derived") or ()} for manifest in (old, new)]
-    require(derived[0] <= derived[1] or not new.get("derived_errors"),
-            f"The rows on the use of globals ({', '.join(sorted(derived[0] - derived[1]))}) failed in this export, but not in the one in {file}. {other}")
+    allow(derived[0] <= derived[1] or not new.get("derived_errors"),
+            f"The rows on the use of globals ({', '.join(sorted(derived[0] - derived[1]))}) failed in this export, but not in the one in {file}.")
     revisions = [_get(manifest, "source", "revision") or 0 for manifest in (old, new)]
-    require(revisions[0] <= revisions[1] and (revisions[0] < revisions[1] or old["created"] <= new["created"]),
-            f"This export is older than the one in {file}. {other}")
+    allow(revisions[0] <= revisions[1] and (revisions[0] < revisions[1] or old["created"] <= new["created"]),
+            f"This export is older than the one in {file}.")
     done = [search_index.analyzed(manifest["program"]) for manifest in (old, new)]
-    require(done[0] <= done[1], f"Ghidra's analysis was {'cut short' if done[1] else 'left out'} in this export, but not in the one in {file}. {other}")
+    allow(done[0] <= done[1], f"Ghidra's analysis was {'cut short' if done[1] else 'left out'} in this export, but not in the one in {file}.")
 
 
 def _build(db, folder, data, manifest, before, label, tell):
@@ -941,14 +943,16 @@ def _schema():
     return ([item for item in statements if "CREATE INDEX" not in item], [item for item in statements if "CREATE INDEX" in item])
 
 
-def save(file, folder, label=None, moved=False, tell=_silent):
-    """Write a finished export to a new file, or bring the file of an earlier export up to date. Say what changed."""
-    file, folder = Path(file).resolve(), Path(folder)       # A link stays a link.
+def save(file, folder, label=None, moved=False, tell=_silent, *, beside=False):
+    """Write a finished export to a new file, or bring the file of an earlier export up to date. Say what changed.
+
+    With `beside`, what has the name of the file is not read. It gets another name when the new file is whole."""
+    file, folder = Path(file).absolute() if beside else Path(file).resolve(), Path(folder)      # A link stays a link.
     data, manifest = _manifest(folder)
     # From here on nobody else replaces the file, so what is checked and copied is what this run replaces.
     with _locked(file) as (new, lock), contextlib.ExitStack() as stack:
         before = None
-        if file.exists():
+        if file.exists() and not beside:
             before = stack.enter_context(opened(file))   # It must be one of ours before anything replaces it.
             try:
                 row = before.execute("SELECT manifest, verdict, rules FROM program").fetchone()
@@ -961,7 +965,7 @@ def save(file, folder, label=None, moved=False, tell=_silent):
                 _allowed(file, json.loads(text), manifest, path and path[0], moved)
             except (KeyError, TypeError, ValueError, AttributeError):
                 raise NotOurs(f"{file} is damaged. Save to a new file.") from None
-        return _replace(file, new, lock, lambda db: _build(db, folder, data, manifest, before, label, tell), tell)
+        return _replace(file, new, lock, lambda db: _build(db, folder, data, manifest, before, label, tell), tell, beside)
 
 
 @contextlib.contextmanager
@@ -988,13 +992,13 @@ def _locked(file):
                 new.unlink()
 
 
-def _replace(file, new, lock, build, tell):
+def _replace(file, new, lock, build, tell, beside):
     """Fill the new file and swap it with the old one when it is whole."""
     lock.truncate(0)
     # An export can be private, so nobody else reads it until its owner says so.
     os.fchmod(lock.fileno(), 0o600)
     # With an old file, nobody knows whether that or the export is at fault. A save without it shows it.
-    old = file.exists()
+    old = file.exists() and not beside
     kind, which = (NotOurs, f"The export or {file}") if old else (Problem, "The export")
     try:
         with contextlib.closing(sqlite3.connect(new, isolation_level=None)) as db:
@@ -1020,13 +1024,36 @@ def _replace(file, new, lock, build, tell):
     if old:
         os.fchmod(lock.fileno(), file.stat().st_mode & 0o777)
     os.fsync(lock.fileno())
-    os.replace(new, file)
-    folder = os.open(file.parent, os.O_RDONLY)
-    try:
-        os.fsync(folder)
-    finally:
-        os.close(folder)
+    with _another_name(file, tell) if beside and os.path.lexists(file) else contextlib.nullcontext():
+        os.replace(new, file)
+    # The new file is in its place now. Some network folders can't do this.
+    with contextlib.suppress(OSError):
+        folder = os.open(file.parent, os.O_RDONLY)
+        try:
+            os.fsync(folder)
+        finally:
+            os.close(folder)
     return changes
+
+
+@contextlib.contextmanager
+def _another_name(file, tell):
+    """Keep an old file under another name while a new one takes its place, or leave it as it was if that fails."""
+    name = next(name for number in range(1, 10_000) if not os.path.lexists(file.with_name(name := f"export-old-{number}.sqlite")))
+    kept = file.with_name(name)
+    try:
+        os.link(file, kept, follow_symlinks=False)      # So a kill never leaves the folder without it.
+    except OSError:
+        os.rename(file, kept)       # Not every disk can give a file two names.
+    try:
+        tell.moved(name)
+        yield
+    except BaseException:
+        os.replace(kept, file)
+        kept.unlink(missing_ok=True)        # Two names of one file stay after a rename.
+        with contextlib.suppress(OSError):
+            tell.moved(None)
+        raise
 
 
 def _broken(exc):
@@ -1038,25 +1065,10 @@ def _broken(exc):
 
 def _save_beside(file, folder, tell):
     """For the exporter: like save(), but an old file that can't be used gets another name, because it can have a history."""
-    def anew():
-        name = next(name for number in range(1, 10_000) if not os.path.lexists(file.with_name(name := f"export-old-{number}.sqlite")))
-        os.rename(file, file.with_name(name))
-        try:
-            tell.moved(name)
+    if not file.is_symlink():       # Writing through it would change a file outside of the export.
+        with contextlib.suppress(NotOurs):
             return save(file, folder, tell=tell)
-        except Exception:
-            # It was not the reason, or there is no room.
-            os.rename(file.with_name(name), file)
-            with contextlib.suppress(OSError):
-                tell.moved(None)
-            raise
-
-    if file.is_symlink():       # Writing through it would change a file outside of the export.
-        return anew()
-    try:
-        return save(file, folder, tell=tell)
-    except NotOurs:
-        return anew()
+    return save(file, folder, tell=tell, beside=True)
 
 
 # --- Reading ---

@@ -2378,7 +2378,7 @@ def half_sqlite(output: Path) -> str:
 def sqlite_note(result: dict) -> str | None:
     """What a person must know about the SQLite file."""
     made = result["sqlite"]
-    moved = f" The {SQLITE} that was there can't be used, and is now {shown(made['moved'])}." if made["moved"] else ""
+    moved = f" The {SQLITE} that was there can't be brought up to date, and is now {shown(made['moved'])}." if made["moved"] else ""
     if made["state"] == "done":
         return f"{SQLITE} has all of the export in one file that you can search and ask in SQL. It is experimental.{moved}"
     old = f" The {SQLITE} that is there is older than the export." if made["old_file"] else ""

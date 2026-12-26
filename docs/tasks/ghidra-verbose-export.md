@@ -837,7 +837,7 @@ The JSON files stay as they are, and `--resume`, `--fill-gaps` and program searc
   `stopped` or `off`. `file` is its name, or null if this run did not write it, and `message` says what went wrong.
 - `--fill-gaps` and `--retry-slow` bring the file up to date. If that fails, `old_file` is true, because the file that is there
   lacks what was filled.
-- A file that this version can't read, such as one with older tables, becomes `export-old-1.sqlite`, and a new one is made. `moved` has its new name.
+- A file that can't be brought up to date, such as a damaged one or one with older tables, becomes `export-old-1.sqlite`, and a new one is made. `moved` has its new name.
 - If it is missing, such as after a kill during this step, [make it by hand](ghidra-sqlite.md#make-the-file) from the finished export.
 
 ### The report

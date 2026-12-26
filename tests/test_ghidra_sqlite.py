@@ -987,8 +987,75 @@ def test_a_save_says_how_far_it_is():
     assert terminal.getvalue() == "\r\x1b[Kreading: 4,500 of 9,000 records (50%)\r\x1b[K"
 
 
+def beside(tmp_path, old, stream=None):
+    """Save as the exporter does, over a file with these bytes. The answer has what it said about a new name."""
+    folder, stream = export(tmp_path / "export"), stream or io.StringIO()
+    (folder / "export.sqlite").write_bytes(old)
+    try:
+        ghidra_sqlite._save_beside(folder / "export.sqlite", folder, ghidra_sqlite.Progress(stream, lines=True))
+    finally:
+        there = {path.name: path.read_bytes() for path in folder.glob("*sqlite*")}
+    return folder, there, [json.loads(line)["moved"] for line in stream.getvalue().splitlines() if "moved" in line]
+
+
 def test_a_full_disk_leaves_an_unusable_file_under_its_name(tmp_path):
-    (tmp_path / "x.sqlite").symlink_to("elsewhere")
     with pytest.raises(OSError), open("/dev/full", "w") as full:
-        ghidra_sqlite._save_beside(tmp_path / "x.sqlite", tmp_path, ghidra_sqlite.Progress(full, lines=True))
-    assert [path.name for path in tmp_path.iterdir()] == ["x.sqlite"]
+        beside(tmp_path, b"junk", full)
+    assert {path.name: path.read_bytes() for path in (tmp_path / "export").glob("*sqlite*")} == {"export.sqlite": b"junk"}
+
+
+def test_an_unusable_file_keeps_its_name_until_the_new_one_is_whole(tmp_path, monkeypatch):
+    """A kill can come at any time, so at no time is the folder without the old file."""
+    seen, build = [], ghidra_sqlite._build
+
+    def slow(db, folder, *rest):
+        seen.append({path.name for path in folder.glob("*sqlite*")})
+        return build(db, folder, *rest)
+
+    monkeypatch.setattr(ghidra_sqlite, "_build", slow)
+    folder, there, said = beside(tmp_path, b"junk")
+    assert seen == [{"export.sqlite", "export.sqlite.new"}] and said == ["export-old-1.sqlite"]
+    assert set(there) == {"export.sqlite", "export-old-1.sqlite"} and there["export-old-1.sqlite"] == b"junk"
+    assert ghidra_sqlite.holds(folder / "export.sqlite", folder)
+
+
+@pytest.mark.parametrize("links", [True, False])
+def test_a_failed_swap_gives_an_unusable_file_its_name_back(tmp_path, monkeypatch, links):
+    replace = os.replace
+
+    def refuse(source, target):
+        if str(source).endswith(".new"):
+            raise OSError("no")
+        replace(source, target)
+
+    monkeypatch.setattr(os, "replace", refuse)
+    if not links:
+        monkeypatch.setattr(os, "link", lambda *_, **__: (_ for _ in ()).throw(OSError("no")))
+    with pytest.raises(OSError):
+        beside(tmp_path, b"junk")
+    assert {path.name: path.read_bytes() for path in (tmp_path / "export").glob("*sqlite*")} == {"export.sqlite": b"junk"}
+
+
+def test_a_folder_that_cannot_be_synced_still_gets_the_new_file(tmp_path, monkeypatch):
+    sync = os.fsync
+
+    def refuse(number):
+        if os.path.isdir(f"/proc/self/fd/{number}"):
+            raise OSError(22, "Invalid argument")
+        sync(number)
+
+    monkeypatch.setattr(os, "fsync", refuse)
+    folder, there, said = beside(tmp_path, b"junk")
+    assert ghidra_sqlite.holds(folder / "export.sqlite", folder) and there["export-old-1.sqlite"] == b"junk"
+
+
+def test_the_exporter_makes_room_for_an_export_that_looks_older(tmp_path):
+    """The clock of the machine that filled the gaps can be behind."""
+    folder, file = export(tmp_path / "export"), tmp_path / "export/export.sqlite"
+    ghidra_sqlite.save(file, folder)
+    old, manifest = file.read_bytes(), json.loads((folder / "manifest.json").read_text())
+    (folder / "manifest.json").write_bytes(line({**manifest, "created": "2025-01-01T00:00:00Z"}))
+    with pytest.raises(ghidra_sqlite.Problem, match="is older than the one in"):
+        ghidra_sqlite.save(file, folder)
+    ghidra_sqlite._save_beside(file, folder, ghidra_sqlite.Progress(io.StringIO(), lines=True))
+    assert ghidra_sqlite.holds(file, folder) and (folder / "export-old-1.sqlite").read_bytes() == old
