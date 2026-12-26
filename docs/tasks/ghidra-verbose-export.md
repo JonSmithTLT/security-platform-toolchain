@@ -879,7 +879,7 @@ count, and `cannot_know` says how much that is. Nor does a section for constants
 `.rodata`, that the linker put among the code of an x86 ELF file, unless a function, a
 direct call or jump, or the program's own table of functions leads into it. Code there that is
 reached only through a pointer is therefore not counted as missing: `cannot_know` gives the
-bytes. Look at them in a packed or hand-made program. The grades:
+bytes and the longest piece. Look at it in a packed or hand-made program. The grades:
 
 | Grade | Meaning |
 |---|---|

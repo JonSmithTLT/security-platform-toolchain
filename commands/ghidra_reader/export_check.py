@@ -846,7 +846,7 @@ class Check:
         """Bytes of code sections that no function, string or global has, and that are not counted as missing from one.
 
         Sections for constants count on their own. They can hold code, but hardly ever do."""
-        total, loose, places, unread, constants = 0, 0, [], 0, 0
+        total, loose, places, unread, constants, largest = 0, 0, [], 0, 0, (0, 0, "")
         idle = Ranges((begin, begin + size) for begin, size in self.no_way_in.items())  # cannot_know has these.
         for block in self.blocks:
             if not (block["execute"] and block["initialized"] and block.get("loaded")) or STUBS.match(block["name"]):
@@ -868,10 +868,12 @@ class Check:
                         size = stop - begin - sum(len(run[0]) for run in FILLING.finditer(self.bytes_at(begin, stop)) if len(run[0]) >= 16)
                         if size and aside:
                             constants += size
+                            largest = max(largest, (size, begin, block["name"]))
                         elif size:
                             loose += size
                             places.append((size, begin))
         places.sort(reverse=True)
+        self.largest_constants = largest
         return {"code_bytes": total, "without_their_bytes": unread, "in_no_function": loose, "in_constants": constants, "places": len(places),
                 "largest": [{"address": f"{at:08x}", "bytes": size} for size, at in places[:NAMED]]}
 
@@ -1167,8 +1169,9 @@ class Check:
         if self.finished and "function" in self.state["kinds"] and 0 < (loose := self.loose["in_no_function"]) <= self.loose["code_bytes"] / 100:
             unknown.append(f"What {loose:,} bytes in the code sections are that belong to no function.")
         if self.finished and "function" in self.state["kinds"] and self.loose["in_constants"]:
+            size, at, name = self.largest_constants
             unknown.append(f"Whether {self.loose['in_constants']:,} bytes of sections for constants, such as .rodata, hold code. They can be "
-                           "executed, and Ghidra has neither a function nor data there.")
+                           f"executed, and Ghidra has neither a function nor data there. The longest piece: {size:,} bytes at {at:08x} in {name}.")
         if self.symbols is not None and not self.symbols.functions and not self.symbols.objects:
             unknown.append("The names and sizes that the source had: the program has no symbol table that this check can use.")
         if "data_type" in self.state["kinds"] and not any(path.startswith("/DWARF/") for path in self.types):
