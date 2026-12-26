@@ -42,7 +42,10 @@ A fault that shows up in real use comes before everything here.
    `qa-native` gives only a count of edges, and `qa-protocol` measures no coverage.
 8. **Ghidra:** open two programs with the same file name at once, export C++
    virtual tables, and analyze raw firmware, for which `analyze` can't be told
-   the processor or the load address.
+   the processor or the load address. An option for `export-verbose` to try the
+   functions that ran out of time once more by itself, at the end and with a
+   longer limit. Today that takes a second command,
+   [`--fill-gaps`](docs/tasks/ghidra-verbose-export.md#fill-the-gaps-of-an-export).
 9. **C and C++ libraries copied into a project:** the dependency scan does not see
    them. For C and C++ it reads only `conan.lock`.
 10. **Keep results that did not change.** A proposal, not decided. An export of

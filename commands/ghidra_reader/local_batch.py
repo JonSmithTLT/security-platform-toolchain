@@ -426,7 +426,7 @@ def _run_headless(
     plan = cores.plan(asked_cores, memory_mb(), heap_mb)
     max_cpu = plan.analysis
     if verbose_export.SCREEN is not None:
-        verbose_export.say(plan.says(export=False))
+        verbose_export.SCREEN.add(plan.says(export=False))
     export_mode = "run-script" if is_run_script else "analyze"
     project_state = "persistent_local_project" if persistent_project else "fresh_headless_analysis"
     effective_job_id = job_id.strip() if job_id is not None else f"ghidra-{export_mode}-{int(time.time())}"
@@ -597,7 +597,7 @@ def execute(args) -> dict:
     from . import verbose_export
 
     try:
-        verbose_export.SCREEN = verbose_export.BatchScreen(args) if sys.stderr.isatty() else None
+        verbose_export.SCREEN = verbose_export.screen(args)
         if args.task == "analyze":
             return _run_headless(
                 file=args.file,

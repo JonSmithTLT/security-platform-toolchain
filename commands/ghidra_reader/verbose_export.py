@@ -544,14 +544,39 @@ def shown(name: str) -> str:
     return escape(name).replace("\n", " ").replace("\t", " ")
 
 
+def shown_text(text: str) -> str:
+    """A whole message, safe for a terminal."""
+    return escape(text).replace("\n", " ").replace("\t", " ")
+
+
+def screen(args):
+    """What shows the progress of this command to the person who waits, or None if a program may read stderr."""
+    if not sys.stderr.isatty():
+        return None
+    from . import screen as screens  # It uses this module, so it can only be imported here.
+
+    if screens.wanted():
+        global SCREEN
+        # main() has to find it when a stop comes during start().
+        SCREEN = found = screens.GhidraScreen(args)
+        found.start(screens.host_path(args.file.absolute()) if args.file else "")
+        return found
+    return Screen(args) if args.task == "export-verbose" else BatchScreen(args)
+
+
 NO_LIMIT = "There is no time limit."
 
 
 class Screen:
-    """Tells the person who waits what the export does: a line for each phase, then one now and then."""
+    """The same in plain lines, for a terminal that can't draw: one for each phase, then one now and then."""
 
     # The longest time between two looks at the progress.
     SECONDS = 5
+
+    @staticmethod
+    def add(text: str) -> None:
+        """What else to know about the run, before its first step."""
+        say(text)
 
     def __init__(self, args):
         what = shown(args.path or (args.file.name if args.file else "the program"))
@@ -570,6 +595,10 @@ class Screen:
         }
         self.phase, self.began, self.next = None, 0.0, 0.0
         self.waits = False
+
+    def fill(self, what: str) -> None:
+        """Say what a run with --fill-gaps exports."""
+        self.starts["export"] = f"Exporting {what} You can stop with Ctrl+C and go on later with the same command."
 
     def show(self, beat: dict) -> None:
         phase, elapsed = beat["phase"], beat["elapsed_seconds"]
@@ -605,7 +634,7 @@ class BatchScreen(Screen):
 
 
 # Set while stderr is a terminal. None: a program may read stderr, so the progress goes there as JSON lines.
-SCREEN: Screen | None = None
+SCREEN = None
 
 PARTS = {"copy": 1, "analysis": 1, "export": 2, "checking": 3}
 # What each step does, for a person. A step with a count or a name of its own gets a longer text, see Watch.
@@ -1128,6 +1157,8 @@ def finalize(output: Path, *, expected: dict, options: dict, program: dict, beat
             except Exception as failed:  # noqa: BLE001
                 # The records are good and took much longer to make. Say that this file is missing.
                 derived_errors.append({"kind": kind, "type": type(failed).__name__})
+                if hasattr(SCREEN, "missed"):
+                    SCREEN.missed(kind)
             else:
                 derived.append(_write_rows(output, module, kind, made))
     if options.get("analysis") != "disabled" and not _functions_added(output):
@@ -1312,7 +1343,7 @@ def run(args) -> dict:
         args.heap_mb = local_batch.default_heap_mb()
     args.plan = cores.plan(args.cores, local_batch.memory_mb(), args.heap_mb)
     if SCREEN is not None:
-        say(args.plan.says())
+        SCREEN.add(args.plan.says())
     selection = server_selection(args)
     settings = server_settings() if selection else None
     output = args.output
@@ -1760,8 +1791,8 @@ def _finish(output: Path, args, *, expected: dict, options: dict, program: dict,
 
 def execute(args) -> dict:
     global SCREEN
-    SCREEN = Screen(args) if sys.stderr.isatty() else None
     try:
+        SCREEN = screen(args)
         return run(args)
     except (ExportError, local_mcp.LocalMcpError):
         raise

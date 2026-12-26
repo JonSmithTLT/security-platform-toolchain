@@ -31,16 +31,23 @@ cp temperature "$work/sample/temperature"
   "$image" export-verbose /sample/temperature --output /artifacts/temperature
 ```
 
-With `-t` you see which of the three parts the reader is at, a progress line
-every 5 seconds at first and less often later, and a table of what the export
-has at the end:
+With `-t` you see each step while it works, the steps to come, and what Ctrl+C
+would do now. During the analysis:
 
 ```text
-Part 1 of 3. Ghidra analyzes temperature with up to 8043 MiB of memory (--heap-mb). A large program can take hours or days, and a stop in this part loses its work. There is no time limit.
-  1:06  analysis step Decompiler Switch Analysis (62%), 12,345 functions found so far
-Part 2 of 3. Exporting. You can stop with Ctrl+C and go on later with the same command and --resume. There is no time limit.
-  2:30  1,234 of 5,000 functions (24%)
+── GHIDRA EXPORT  /home/me/sample/temperature ──────────────────────────────────
+  temperature  ·  up to 8,043 MiB of memory
+  ✓ Read the file                                                          12 s
+  ⠹ Analyze the program      12,345 functions                              1:06
+    Decompiler Switch Analysis, 62 % of this part
+    No time limit. Ctrl+C loses this work
+  · Save the analysis
+  · Look for missed functions
+  · Write the records
 ```
+
+At the end you see how many records of each kind the export has, and what is
+missing. A terminal without control codes (`TERM=dumb`) gets plain lines and a table.
 
 The percentage of an analysis step is Ghidra's own. Ghidra decides on the
 way which steps follow, so nobody can say how far the whole analysis is. A
@@ -75,7 +82,7 @@ run of the same export after a kill. `--scratch-dir` names another folder.
 | `--function-timeout` | 2m | Time limit for one item, 1s to 1d. |
 | `--timeout` | 0 | [Time limit](#time-limits) for the export step of one run, 1m to 365d, or 0 for no limit. Import and analysis are not counted. |
 | `--checkpoint-every` | 100 | Items between checkpoints. |
-| `--heartbeat-interval` | 30s | Interval of `heartbeat.json` and the JSON progress lines. On a terminal it is 5 at most. |
+| `--heartbeat-interval` | 30s | Interval of `heartbeat.json` and the JSON progress lines. On a terminal it is 1 second, or at most 5 with `TERM=dumb`. |
 | `--part-mib` | 64 | Start a new part file after this size. |
 | `--analysis-timeout` | 0 | [Time limit](#time-limits) for Ghidra's analysis, 10s to 365d, or 0 for no limit. |
 | `--no-analysis` | off | Export without auto-analysis. |
@@ -502,7 +509,7 @@ more for a spare one. The first line says how many. A number that you give holds
 
 Ghidra needs more memory for a larger program. Without `--heap-mb` it
 gets half of the memory that the container can use, at least 2048 MiB and
-at most 31744 MiB. The first line on a terminal says how much. Java takes
+at most 31744 MiB. The start of the screen in a terminal says how much. Java takes
 only what it needs. The decompiler runs outside Java, so leave it some of
 the machine's memory when you set `--heap-mb` yourself.
 
@@ -529,8 +536,9 @@ set `--heap-mb` for each.
 ## Heartbeat
 
 Every `--heartbeat-interval` the reader rewrites `heartbeat.json` and
-prints the same JSON line to stderr. On a terminal it rewrites the file at
-least every 5 seconds, and prints a readable line now and then. `phase` is `analysis` during import
+prints the same JSON line to stderr. On a terminal it rewrites the file every
+second and shows the steps instead of JSON. With `TERM=dumb` it is at least every 5 seconds,
+with a readable line now and then. `phase` is `analysis` during import
 and analysis, or `copy` during the copy from a server, then `export`, then `checking` while the reader checks
 every record, and finally `finished`, `stopped` or `failed`. During
 `export`, `progress` gives the items done and the totals per kind, and
@@ -551,7 +559,7 @@ to show what happens:
           "text": "analysis step Decompiler Switch Analysis (62%), 12,345 functions found so far"}}
 ```
 
-- `text` is the line that a person sees on a terminal. It can hold names
+- `text` says it in a line for a person. It can hold names
   from the program, with control characters escaped. A web page must still
   escape it.
 - `name` is `import`, `analyze`, `room` or `save` in `analysis`; `connect`, `copy`

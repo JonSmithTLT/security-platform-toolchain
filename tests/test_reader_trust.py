@@ -22,6 +22,7 @@ def record(c, *, texts=(), instructions=40, callees=(), listing=(), external=Fal
 GOOD = "\nint f(int x)\n\n{\n  int a;\n  \n  a = x * 3;\n  return a;\n}\n\n"
 BLANK = "\nvoid f(void)\n\n{\n  return;\n}\n\n"
 REMOVED = "/* WARNING: Removing unreachable block (ram,0x%08x) */"
+TWO = [(5, "CALL 0x00002000"), (6, "CALL 0x00003000")]
 CALL = {"texts": [(5, "CALL 0x00002000")], "callees": [("helper", 5, "00002000")]}
 
 
@@ -77,6 +78,26 @@ CALL = {"texts": [(5, "CALL 0x00002000")], "callees": [("helper", 5, "00002000")
     (record(GOOD.replace("x * 3", '"halt_baddata() /* WARNING: Too many instructions */"')), "good", ()),
     (record(GOOD, **CALL), "partial", ("lost_calls",)),
     (record(GOOD.replace("x * 3", "helper(x)"), **CALL), "good", ()),
+    # Names that C++ and GCC make, which C can't have. One that is missing beside them is still found.
+    (record(GOOD.replace("x * 3", "init_part_0(operator_delete(x))"), texts=TWO, callees=[
+        ("operator.delete", 5, "00002000"), ("init.part.0", 6, "00003000")]), "good", ()),
+    (record(GOOD.replace("x * 3", "operator_delete(x)"), texts=TWO, callees=[
+        ("operator.delete", 5, "00002000"), ("init.part.0", 6, "00003000")]), "partial", ("lost_calls",)),
+    (record(GOOD.replace("x * 3", "init(x)"), texts=TWO[:1], callees=[("init.part.0", 5, "00002000")]), "partial", ("lost_calls",)),
+    # The name of the function itself is no call, and a part of a longer name is none either.
+    (record(GOOD.replace("int f(", "void operator_delete("), texts=TWO[:1], callees=[("operator.delete", 5, "00002000")]),
+     "partial", ("lost_calls",)),
+    (record(GOOD.replace("int f(int x)", "void push(vector<std::string> *x)"), texts=TWO[:1],
+            callees=[("emplace<std::string>", 5, "00002000")]), "partial", ("lost_calls",)),
+    (record(GOOD.replace("x * 3", "emplace<std::string>(x)"), texts=TWO[:1],
+            callees=[("emplace<std::string>", 5, "00002000")]), "good", ()),
+    # A lambda of GCC, one of Clang and a closure of Rust: Ghidra changes some of the characters.
+    *[(record(GOOD.replace("x * 3", f"{inside}(x)"), texts=TWO[:1], callees=[(called, 5, "00002000")]), *result)
+      for called, written in [("apply<main::{lambda(int)#1}>", "apply<main::_lambda(int)_1_>"),
+                              ("apply<main::$_0>", "apply<main::__0>"), ("run<app::{closure#0}>", "run<app::_closure_0_>")]
+      for inside, result in [(written, ("good", ())), (written.replace("0", "2").replace("1", "2"), ("partial", ("lost_calls",)))]],
+    (record(GOOD.replace("x * 3", "Base::~Base(x)"), texts=TWO[:1], callees=[("~Base", 5, "00002000")]), "good", ()),
+    (record(GOOD.replace("x * 3", "Base::~Base(x)"), texts=TWO[:1], callees=[("~B", 5, "00002000")]), "partial", ("lost_calls",)),
     # Ghidra puts code of its own in place of this one. Every function of 32-bit position-independent code has it.
     (record("/* WARNING: Function: __x86.get_pc_thunk.bx replaced with injection: get_pc_thunk_bx */" + GOOD,
             texts=[(5, "CALL 0x00002000")], callees=[("__x86.get_pc_thunk.bx", 5, "00002000")]), "good", ()),

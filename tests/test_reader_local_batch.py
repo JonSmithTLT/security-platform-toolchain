@@ -384,6 +384,7 @@ def test_no_time_limit_waits_for_as_long_as_ghidra_works(tmp_path, fake_headless
 
 @pytest.mark.parametrize("terminal", [True, False])
 def test_analyze_says_what_it_does_while_it_works(tmp_path, fake_headless, monkeypatch, capfd, terminal):
+    monkeypatch.setenv("TERM", "dumb")
     monkeypatch.setattr("sys.stderr.isatty", lambda: terminal)
     waits = []
 

@@ -643,6 +643,35 @@ def _dashboard(name: str, engine: str, image: str, out_root: Path, args: list[st
     return numbers, last, after, _last_heartbeat(out)
 
 
+def _drawn_replay(engine: str, image: str, out_root: Path, ws: Path, args: list[str]) -> dict:
+    """Replay inputs in a terminal, and compare what a person sees with the report of the job."""
+    job_id, out = f"qa-drawn-replay-{uuid.uuid4().hex[:10]}", out_root / "drawn-replay"
+    out.mkdir(mode=0o700)
+    print("Checking drawn-replay", flush=True)
+    ours, theirs = pty.openpty()
+    fcntl.ioctl(theirs, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 100, 0, 0))
+    proc = subprocess.Popen(_base_cmd(engine, image, ["-it", "-v", f"{ws}:/workspace:ro,Z", "-v", f"{out}:/artifacts:rw,Z"], job_id) + args,
+                            stdin=theirs, stdout=theirs, stderr=theirs, env={**os.environ, "TERM": "xterm-256color"})
+    shown, began = b"", time.monotonic()
+    try:
+        while proc.poll() is None or select.select([ours], [], [], 0.2)[0]:
+            if select.select([ours], [], [], 0.2)[0]:
+                shown += os.read(ours, 65536)
+            require(time.monotonic() - began < 120, f"drawn-replay does not end: {shown[-500:]!r}")
+    finally:
+        proc.kill()
+        proc.wait()
+        os.close(ours)
+        os.close(theirs)
+    text = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", shown.decode("utf-8", "replace")).replace("\r", "")
+    counts = json.loads((out / "job-report.json").read_bytes())["replay"]
+    crashed, total = counts["reproduced_count"], counts["case_count"]
+    require(crashed > 0 and f"{crashed} OF {total} INPUT{'S' * (total != 1)} CRASHED" in text and "What went wrong" in text
+            and "# Replay Summary" not in text and '"schema_version"' not in text, f"the result is not {counts}: {text[-1500:]}")
+    verify_artifacts(out, job_id)
+    return counts
+
+
 # Runs a job in a terminal that is full and that nobody reads, and stops it after some seconds. It ends the job when its last
 # file is there. This has to be in the container, because a docker client would take some text itself.
 NOBODY_READS = """
@@ -932,6 +961,7 @@ def qualify_native(engine: str, image: str, work: Path, summary: dict) -> None:
     require(rpl_data["case_count"] == 3, "expected 3 replay entries")
     require(rpl_data["not_reproduced_count"] == 1 and rpl_data["reproduced_count"] == 1 and rpl_data["timeout_count"] == 1, "bad replay counts")
     summary["replay_mixed"] = {k: rpl_data[k] for k in ("status", "case_count", "not_reproduced_count", "reproduced_count", "timeout_count")}
+    summary["replay_drawn"] = _drawn_replay(engine, image, out_root, ws, ["replay", "--target", "bin/afl_target", "--cases", "cases", "--timeout", "2"])
 
     # A build with AddressSanitizer also says where the input hangs: in sleep(), which main() called.
     _compile_in_image(engine, image, ws, bin_dir, "clang", ["-g", "-O1", "-fsanitize=address", "/workspace/afl_target.c"], "afl_target_asan")
@@ -1065,7 +1095,8 @@ def qualify_native(engine: str, image: str, work: Path, summary: dict) -> None:
     # In a terminal, a campaign has a dashboard, and its summary comes after that.
     numbers, _shown, after, beat = _dashboard("fuzz-dashboard", engine, image, out_root, [
         "fuzz", "--engine", "afl", "--allow-default-seed", "--build-source", "/opt/spt/examples/qa/native/campaign_file.c"], stop_after=12)
-    require(beat["state"] in ("cancelled", "crash_found", "hang_found") and "# Fuzz Summary" in after and "Stopped by Ctrl+C" in after, f"no summary: {after}")
+    require(beat["state"] in ("cancelled", "crash_found", "hang_found") and re.search(r"\d (?:CRASH(?:ES)?|DIFFERENT BUGS?) FOUND|NO CRASH FOUND|DID NOT FINISH", after)
+            and "Stopped by Ctrl+C" in after and "# Fuzz Summary" not in after, f"no summary: {after}")
     require(int(numbers["Runs"].replace(",", "")) > beat["exec_count"] // 2, f"the dashboard was late: {numbers} for {beat}")
     summary["fuzz_dashboard"] = _check_shown("fuzz-dashboard", numbers, beat, {
         "Runs": "exec_count", "Edges reached": "edges_found", "Inputs kept": "corpus_count"})
@@ -1883,7 +1914,8 @@ def qualify_protocol(engine: str, image: str, work: Path, summary: dict) -> None
         "run", "--campaign", "/opt/spt/examples/qa/protocol/campaign_template.py",
         "--target-script", "/opt/spt/examples/qa/protocol/stateful_target.py"], stop_after=3)
     require("New problem: internal error reply, when set.String3 was changed" in shown, "the dashboard does not name the planted bug")
-    require(beat["state"] == "cancelled" and "# Protocol Fuzzing Summary" in after, f"no summary: {after}")
+    require(beat["state"] == "cancelled" and re.search(r"\d FINDINGS? ", after) and "internal error reply" in after
+            and "# Protocol" not in after, f"no summary: {after}")
     summary["protocol_dashboard"] = _check_shown("protocol-dashboard", numbers, beat, {
         "Test cases": "test_case_count", "Problems": "problem_count"})
     beat = _nobody_reads("protocol-nobody-reads", engine, image, out_root, [

@@ -28,7 +28,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import terminal_ui as ui
-from result_screen import ROWS, SCREEN, Progress, band, cut, fact, host_path, many, note, out, paint, rest, sign, title, width
+from result_screen import ROWS, SCREEN, Progress, band, cut, fact, fit, host_path, many, note, out, paint, rest, sign, title, width
 
 FINDINGS = 10
 # A line of SPT's own log.
@@ -169,7 +169,7 @@ def vulnerabilities(findings, beside_clean, checked):
         rows, half = sorted(together.items(), key=lambda row: (-len(row[1]), row[0])), (width() - 6) // 2
         for packages, names in rows[:ROWS]:
             more = f" and {len(names) - 2} more" if len(names) > 2 else ""
-            out(f"  {paint(sign('dim'), 'bad')} {cut(', '.join(packages), half - 2):<{half}}{paint(cut(', '.join(names[:2]) + more, half), 'dim')}")
+            out(f"  {paint(sign('dim'), 'bad')} {fit(', '.join(packages), half, 2)}{paint(cut(', '.join(names[:2]) + more, half), 'dim')}")
         rest(sum(len(packages) for packages, _ in rows[ROWS:]), "packages")
         out()
 
@@ -310,7 +310,7 @@ def secret_scan(folder):
             commits = len(set(found))
             # In a file that is gone, more findings than commits are more than one secret.
             seen = f"{'also ' if lines else f'{len(found):,} ' if len(found) > commits else ''}in {many(commits, 'commit')}" if found and beside else ""
-            out((f"  {paint(sign('dim'), role)} {paint(f'{cut(names[rule], first - 2):<{first}}', role)}{cut(path_ + at, room):<{room}}  "
+            out((f"  {paint(sign('dim'), role)} {paint(fit(names[rule], first, 2), role)}{fit(path_ + at, room)}  "
                  + paint(seen, "dim")).rstrip())
         rest(len(ordered) - ROWS, "places")
         out()
@@ -350,7 +350,7 @@ def package_list(folder):
         across = rows[:ROWS][start:start + 4]
         room = (width() - 2) // 4
         out("  " + "".join(paint(f"{count:<{room},}", "bold") for _, count in across).rstrip())
-        out("  " + "".join(paint(f"{cut(name, room - 2):<{room}}", "dim") for name, _ in across).rstrip())
+        out("  " + "".join(paint(fit(name, room, 2), "dim") for name, _ in across).rstrip())
     out()
     return path
 
@@ -517,6 +517,7 @@ def show(name, command):
         out("\x1b[?25h", end="")
     # A signal after the end of a scan that has a result did not stop it.
     good = code in (0, FINDINGS)
+    steps.stopped = stopped and not good
     steps.end(good)
     SCREEN.finish()
     folder = Path(os.environ.get("ARTIFACTS_DIR", "/artifacts"))

@@ -468,3 +468,13 @@ r.SCREEN.change._waiters = type(r.SCREEN.change._waiters).__mro__[1](r.SCREEN.ch
 r.SCREEN.finish()"""
     run = lines_of(code)
     assert (run.returncode, run.stdout, run.stderr) == (0, "stopped\n", "a line\n")
+
+
+def test_a_line_after_a_stop_during_the_last_wait():
+    """The thread has ended then, so the next finish() writes the line."""
+    code = """
+import time
+with r.SCREEN.lock: r.SCREEN.ending = True; r.SCREEN.change.notify()
+time.sleep(0.3)
+r.out("late"); r.SCREEN.finish(); r.out("after")"""
+    assert lines_of(code).stderr == "late\nafter\n"
