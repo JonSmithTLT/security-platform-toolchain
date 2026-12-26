@@ -39,6 +39,9 @@ NO_LIMIT = 0
 MAX_TARGET_LOG_BYTES = 512 * 1024 * 1024
 KEPT_LOG_BYTES = 16 * 1024 * 1024
 LOG_TRIMMED = b"[SPT: the start of this log was left out, because the log grew too large]"
+AFL_LOG_THINNED = b"[SPT: AFL++ repeats its status line several times a second. This log has one for each minute, and all other lines]"
+# The time without its seconds, at the end of a line such as "Fuzzing test case #7 (9 total, ..., run_time=0:01:02:03, ...".
+AFL_STATUS_RE = re.compile(rb"Fuzzing test case #.*\brun_time=(\d+:\d+:\d+):\d+")
 SCHEMA_VERSION = "1.0.0"
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -1009,6 +1012,38 @@ def trim_log(path: Path, max_bytes: int = MAX_TARGET_LOG_BYTES) -> None:
             log.truncate(0)
             log.seek(0)
             log.write(LOG_TRIMMED + b"\n" + end)
+    except OSError:
+        pass  # the campaign goes on
+
+
+def thin_afl_log(path: Path) -> None:
+    """Keep one of AFL++'s status lines for each minute, and the last one. No other line is left out.
+
+    Like trim_log, for a log that is open for appending, and what is written in this moment can be lost."""
+    try:
+        with path.open("r+b") as log:
+            kept: list[bytes] = []
+            minute = b""
+            spare = None  # where in kept a status line of a known minute is, which goes if a later one follows
+            thinned = False
+            *lines, rest = log.read().split(b"\n")  # the last line can be unfinished
+            for line in lines:
+                if status := AFL_STATUS_RE.search(line):
+                    if spare is not None:
+                        del kept[spare]
+                        thinned = True
+                    spare = len(kept) if status[1] == minute else None
+                    minute = status[1]
+                kept.append(line)
+            if not thinned:
+                return
+            if kept[0] != AFL_LOG_THINNED:
+                kept.insert(0, AFL_LOG_THINNED)
+            text = b"\n".join([*kept, rest])
+            text += log.read()  # written meanwhile
+            log.truncate(0)
+            log.seek(0)
+            log.write(text)
     except OSError:
         pass  # the campaign goes on
 
@@ -2810,6 +2845,7 @@ def run_fuzz_native(
                     # Days without the process that runs the sanitizer build would miss what only that one finds.
                     start_again=lambda worker: fuzz_cores.go_on_afl(
                         worker, afl_run_out / worker.name, fuzzing_started=many and max_runs is None and afl_started_fuzzing(worker.log)),
+                    thin_log=thin_afl_log,
                 )
             finally:
                 if distinct is not None:
@@ -2818,6 +2854,7 @@ def run_fuzz_native(
             if progress is not None:
                 progress.saving()
             for worker in workers:
+                thin_afl_log(worker.log)
                 echo_bounded(worker.log, log_stream)
             started_workers = [worker for worker in workers if afl_started_fuzzing(worker.log)]
             fuzzing_started = bool(started_workers)

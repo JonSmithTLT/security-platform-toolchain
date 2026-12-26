@@ -36,6 +36,7 @@ ENGINE_BYTES = 100 * MIB
 # AddressSanitizer keeps freed memory back, up to this much, in a target that runs many inputs in one process.
 QUARANTINE_BYTES = 256 * MIB
 SAMPLES = 5  # inputs that the target runs on to see how much memory it takes
+THIN_LOG_BYTES = 4 * 1024 * 1024  # how much a log grows until its repeated lines are left out
 SYNC_MINUTES = "1"  # how often AFL++ looks at what the others found. Its default of 20 is for campaigns of days
 DISTINCT_SECONDS = 20.0  # how long the end of a job may take to compare crashes
 SHOWMAP_MS = {"crash": 5000, "hang": 1000}
@@ -233,6 +234,7 @@ class Worker:
     whole_command: list[str] = field(default_factory=list)  # libFuzzer: the command without what Corpus changes
     unready: int = 0  # libFuzzer: starts in a row that ended before it had run the inputs it began with
     failure: str = ""  # why it could not start
+    log_size: int = 0  # after its log was last made shorter
     earlier_runs: int = 0  # of libFuzzer, which counts from 0 again after a new start
     cpu_seconds: float = 0.0
     cpu_read: float = 0.0  # when
@@ -350,6 +352,13 @@ def _stop(workers: Sequence[Worker], grace_seconds: float, stop_signal: int) -> 
     kill_left_over(worker.mark for worker in workers if worker.proc is not None)
 
 
+def _log_size(worker: Worker) -> int:
+    try:
+        return worker.log.stat().st_size
+    except OSError:
+        return 0  # not started yet
+
+
 def run(
     workers: Sequence[Worker],
     *,
@@ -363,11 +372,12 @@ def run(
     end_all: Callable[[Worker], bool] = lambda worker: False,
     start_again: Callable[[Worker], bool] = lambda worker: False,
     enough: Callable[[], bool] = lambda: False,
+    thin_log: Callable[[Path], None] | None = None,
 ) -> tuple[bool, bool]:
     """Run the processes until the time is over, somebody asks them to end, or none is left. If one ends by itself, the
     others go on, unless end_all says otherwise, and it is started again if start_again says so. With goes_on, which
-    end_all can set, it starts again at once. All end when enough() is true, which is asked once a second. Of very long logs only
-    the end is kept.
+    end_all can set, it starts again at once. All end when enough() is true, which is asked once a second. thin_log
+    leaves out what a log repeats, each time that it has grown by THIN_LOG_BYTES. Of very long logs only the end is kept.
 
     The first starts alone, and the others when main_ready() is true. The time is measured on the monotonic clock.
     Returns (timed_out, cancelled).
@@ -432,6 +442,9 @@ def run(
                 next_trim = now + 1
                 found = found or enough()
                 for worker in workers:
+                    if thin_log is not None and _log_size(worker) >= worker.log_size + THIN_LOG_BYTES:
+                        thin_log(worker.log)
+                        worker.log_size = _log_size(worker)
                     qa_tools.trim_log(worker.log, log_bytes)
             time.sleep(0.02 if waiting else 0.2)
     finally:

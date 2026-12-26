@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import resource
 import sys
 import threading
@@ -175,6 +176,21 @@ def test_one_process_ends_and_the_others_go_on(tmp_path):
     assert fuzz_cores.run(workers, timeout=1.5, **RUN) == (True, False)
     assert 1.5 <= time.monotonic() - began < 5
     assert [(w.exit_code, w.by_itself, w.killed) for w in workers] == [(7, True, False), (0, False, False), (-9, False, True)]
+
+
+def test_a_log_is_made_shorter_each_time_that_it_has_grown(tmp_path, monkeypatch):
+    monkeypatch.setattr(fuzz_cores, "THIN_LOG_BYTES", 100)
+    workers = workers_of(tmp_path, "head -c 150 /dev/zero; sleep 1.5; head -c 50 /dev/zero; sleep 1.5; head -c 60 /dev/zero; sleep 9",
+                         "echo short; sleep 9")
+    seen = []
+
+    def thin(log):
+        seen.append((log.name, log.stat().st_size))
+        os.truncate(log, 10)
+
+    fuzz_cores.run(workers, timeout=5, thin_log=thin, **RUN)
+    # From 10 bytes on, 50 more are not enough, and 110 are.
+    assert seen == [("0.log", 150), ("0.log", 120)]
 
 
 def test_a_process_that_ended_is_started_again_if_that_helps(tmp_path):
@@ -370,6 +386,7 @@ printf other > "$d/queue/id:000002,sync:other,src:000001,+cov"
 printf common > "$d/crashes/id:000000,sig:06,src:000000,time:1,execs:1,op:havoc,rep:1"
 printf "bug-$name" > "$d/crashes/id:000001,sig:06,src:000000,time:1,execs:1,op:havoc,rep:1"
 echo '[*] Entering queue cycle 1'
+for i in 1 2 3 4; do echo "[*] Fuzzing test case #$i (3 total, state: in progress, run_time=0:00:00:0$i, cvg=1.00%)..."; done
 runs=1000; [ "$2" = - ] && runs=$((1000 + $(sed -n 's/^execs_done : //p' "$d/fuzzer_stats")))
 end() { printf "execs_done : $runs"'\\nexecs_per_sec : 50.0\\nsaved_crashes : 2\\nsaved_hangs : 0\\ncorpus_count : 3\\nedges_found : 9\\n' > "$d/fuzzer_stats"; }
 end
@@ -438,6 +455,8 @@ def test_several_processes_give_one_result(campaign):
     # The seed once, one input of each, and no copies.
     kept = sorted(path.read_text() for path in (out / "evidence/seeds").iterdir())
     assert kept == ["own-core-02", "own-core-03", "own-default", "seed"]
+    for name in ("afl", "afl-core-02", "afl-core-03"):
+        assert re.findall(r"#(\d)", (out / f"raw/{name}.log").read_text()) == ["1", "4"]  # the first of the minute and the last
     assert found["seed_count_out"] == len(kept)
     assert [(w["name"], w["exec_count"], w["ended_early"]) for w in found["workers"]] == [
         ("default", 1000, False), ("core-02", 1000, False), ("core-03", 1000, False)]
