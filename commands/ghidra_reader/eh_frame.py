@@ -21,16 +21,16 @@ def _leb(data: bytes, at: int) -> tuple[int, int]:
 
 
 def functions(data: bytes, address: int, *, little: bool = True, wide: bool = True,
-              catching: set[int] | None = None) -> tuple[list[tuple[int, int, bool]], int]:
+              catching: set[int] | None = None, tables: dict[int, int] | None = None) -> tuple[list[tuple[int, int, bool]], int]:
     """Each start and length, and how many entries could not be read.
 
     The third value says whether the stack already has a frame at the start. A function begins without one, so such an
     entry is a part of a function that the compiler moved away. catching gets the starts of those that an exception can
-    enter in the middle.
+    enter in the middle, and tables where the table of each of them is, for landing_pads().
     """
     order = "little" if little else "big"
     pointer = 8 if wide else 4
-    found, unread, encodings, with_data, with_catch, at = [], 0, {}, {}, set(), 0
+    found, unread, encodings, caught, with_data, with_catch, at = [], 0, {}, {}, {}, set(), 0
 
     def number(place, size, signed=False):
         if place + size > len(data):
@@ -52,7 +52,7 @@ def functions(data: bytes, address: int, *, little: bool = True, wide: bool = Tr
             size = 8 if wide_entry else 4
             parent = number(start, size)
             if parent == 0:
-                encodings[at] = _encoding(data[start:min(end, start + 4096)], size, pointer)
+                encodings[at], caught[at] = _encoding(data[start:min(end, start + 4096)], size, pointer)
                 letters = data[start + size + 1:start + size + 9].split(b"\0")[0]
                 if letters.startswith(b"z") and b"L" in letters:
                     with_catch.add(at)
@@ -75,7 +75,12 @@ def functions(data: bytes, address: int, *, little: bool = True, wide: bool = Tr
                         size, rules = _leb(data, rules)
                         # The place of the table of what is caught. It is 0 if there is none.
                         if catching is not None and start - parent in with_catch and any(data[rules:min(end, rules + size)]):
-                            catching.add(first & (2 ** (8 * pointer) - 1))
+                            begins = first & (2 ** (8 * pointer) - 1)
+                            catching.add(begins)
+                            how = caught[start - parent]
+                            if tables is not None and SIZES.get(how & 0x0F, 0) != 0 and how & 0xF0 in (0x00, 0x10):
+                                where = number(rules, SIZES[how & 0x0F] or pointer, signed=bool(how & 0x08))
+                                tables[begins] = (where + (address + rules if how & 0x10 else 0)) & (2 ** (8 * pointer) - 1)
                         rules += size
                     # Anything but "go on" (0x40 to 0x7f, 2, 3 and 4) and filling (0) holds from the first instruction on.
                     framed = rules < end and not (data[rules] & 0xC0 == 0x40 or data[rules] in (0, 1, 2, 3, 4))
@@ -87,8 +92,46 @@ def functions(data: bytes, address: int, *, little: bool = True, wide: bool = Tr
     return found, unread
 
 
-def _encoding(data: bytes, at: int, pointer: int) -> int:
-    """How the entries of this group write an address, or -1."""
+def landing_pads(data: bytes, begins: int, *, little: bool = True, wide: bool = True) -> set[int]:
+    """Where an exception enters the function that begins there. data is its table, from .gcc_except_table on.
+
+    ValueError or IndexError where it can't be read.
+    """
+    order, at = "little" if little else "big", 1
+
+    def value(how: int, at: int) -> tuple[int, int]:
+        if how == 0x01:
+            return _leb(data, at)
+        size = SIZES.get(how, 0)
+        if size == 0 or at + (size or 8) > len(data):
+            raise ValueError("written in another way")
+        size = size or (8 if wide else 4)
+        return int.from_bytes(data[at:at + size], order), at + size
+
+    base = begins
+    if data[0] != 0xFF:
+        base, at = value(data[0], at)
+    at += 1
+    if data[at - 1] != 0xFF:
+        _, at = _leb(data, at)
+    how = data[at]
+    length, at = _leb(data, at + 1)
+    end, pads = at + length, set()
+    if end > len(data):
+        raise IndexError
+    while at < end:
+        _, at = value(how, at)
+        _, at = value(how, at)
+        pad, at = value(how, at)
+        _, at = _leb(data, at)
+        if pad:
+            pads.add(base + pad)
+    return pads
+
+
+def _encoding(data: bytes, at: int, pointer: int) -> tuple[int, int]:
+    """How the entries of this group write an address, and how the place of the table of what is caught. -1: unknown."""
+    caught = -1
     version = data[at]
     end = data.index(b"\0", at + 1)
     letters = data[at + 1:end]
@@ -102,18 +145,19 @@ def _encoding(data: bytes, at: int, pointer: int) -> int:
     else:
         _, at = _leb(data, at)
     if not letters.startswith(b"z"):
-        return 0x00 if not letters else -1
+        return (0x00 if not letters else -1), caught
     _, at = _leb(data, at)
     for letter in letters[1:]:
         if letter == ord("R"):
-            return data[at]
+            return data[at], caught
         if letter == ord("L"):
+            caught = data[at]
             at += 1
         elif letter == ord("P"):
             size = SIZES.get(data[at] & 0x0F, 0)
             if size == 0 or data[at] & 0x70 == 0x50:
-                return -1
+                return -1, caught
             at += 1 + (pointer if size is None else size)
         elif letter not in b"SBG":
-            return -1
-    return 0x00
+            return -1, caught
+    return 0x00, caught

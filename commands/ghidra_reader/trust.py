@@ -341,6 +341,9 @@ def told(record: dict, found: dict | None = None, *, notes: bool = False) -> dic
         share += (f" Ghidra did not read {found['behind_calls']:,} bytes after calls that seem never to return"
                   + (f", the first at {found['behind_from']}" if found.get("behind_from") else "") + ". "
                   "They probably never run, but nobody can prove it.")
+    if found.get("caught_bytes"):
+        share += (f" Ghidra did not read {found['caught_bytes']:,} bytes that run after an exception, such as a catch, the first at "
+                  f"{found['caught_from']}.")
     usable = [name for name in OTHERS if record.get(name)]
     return {"grade": found["grade"], "reasons": list(found["reasons"]), "text": f"{start}: {said}.{share}", "still_usable": usable,
             "try_again": _again(found, reasons, record)}
@@ -359,6 +362,8 @@ def _again(found: dict, reasons: list[str], record: dict) -> str:
         return "Create the other functions at their addresses in Ghidra, if you need a record of their own."
     if "goes_on_elsewhere" in reasons and found["grade"] == GOOD:
         return f"In Ghidra, disassemble and create a function at {found['goes_to']}."
+    if reasons == ["after_exception"]:
+        return f"If it matters, disassemble what runs after an exception in Ghidra, the first at {found['caught_from']}."
     if reasons == ["after_no_return"]:
         return f"If it matters, disassemble what follows such calls in Ghidra, the first at {found['behind_from']}."
     if found.get("missing_from"):
@@ -381,6 +386,7 @@ WHOLE = {
     "listing_cut": "the C seems to have the whole function, but the instructions, calls and strings of its record stop earlier",
     "part_cut": "a part of the function that the compiler moved away ends too early",
     "goes_on_elsewhere": "it jumps to code that is in no function, so its record lacks the instructions, calls and strings there",
+    "after_exception": "what runs after an exception is not in it",
     "after_no_return": "some code after calls was not read",
     "slightly_short": "the function goes on for a few bytes after the place where Ghidra ended it",
     "holds_another": "Ghidra made other functions a part of this one",

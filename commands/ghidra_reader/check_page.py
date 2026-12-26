@@ -140,6 +140,11 @@ def functions(code: dict) -> None:
         share = count["percent_of_code"]
         shown = "?" if share is None else "<0.1%" if 0 == share and count["bytes"] else f"{share:g}%"
         out(f"    {bar((share or 0) / 100, role)} {shown:>6}  {count['functions']:>7,}  {cut(text, max(width() - 45, 8))}")
+    thrown = code["found_by_table"]["after_exceptions"]
+    if thrown["count"]:
+        share = thrown["percent_of_code"]
+        shown = "?" if share is None else f"{share:g}%" if share else "<0.1%"
+        out(f"    {bar((share or 0) / 100, 'warn')} {shown:>6}  {'':>7}  {cut('what runs after an exception, in no C', max(width() - 45, 8))}")
     bad = code["largest_with_problems"]
     if not bad:
         return

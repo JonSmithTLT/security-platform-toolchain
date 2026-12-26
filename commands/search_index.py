@@ -840,7 +840,7 @@ def search(path, query, *, collection=None, kind=None, field=None, limit=10, cur
             record = load(zlib.decompress(body))
             found, details = None, json.loads(details)
             doubt = _told(db, program, record, details)
-            if doubt and doubt["reasons"] == ["after_no_return"]:
+            if doubt and doubt["reasons"] in (["after_no_return"], ["after_exception"]):
                 doubt = None  # So common, and so often without a meaning, that only the evidence has it.
             if _unchecked(details):
                 unchecked.add(name)

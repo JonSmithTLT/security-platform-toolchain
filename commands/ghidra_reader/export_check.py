@@ -16,7 +16,7 @@ import json
 import math
 import re
 import struct
-from bisect import bisect_right
+from bisect import bisect_left, bisect_right
 from collections import Counter, defaultdict
 from contextlib import suppress
 from pathlib import Path
@@ -48,6 +48,8 @@ STUBS = re.compile(r"\.plt|\.init$|\.fini$")
 # What fills the space between functions (++ keeps no way back, which costs gigabytes in large filling): NOPs of x86 with any prefix, INT3, zeros, and the NOP of 64-bit ARM.
 FILLING = re.compile(rb"(?:[\x66\x2e]{0,14}(?:\x90|\x0f\x1f(?:[\x00\x03]|[\x40\x43].|\x44..|\x80.{4}|\x84.{5}))|\xcc|\x00|\x1f\x20\x03\xd5)++",
                      re.DOTALL)
+# JMP and the conditional jumps of x86 with a distance of 32 bits.
+LONG_JUMP = re.compile(rb"\xe9|\x0f[\x80-\x8f]")
 # Names that Ghidra makes up when it knows none.
 MADE_UP = re.compile(r"(?:FUN|SUB|LAB|DAT|thunk_FUN|caseD)_[0-9a-fA-F]+")
 PART = re.compile(r"(?:records|derived)/[a-z_]+-[0-9]+\.jsonl")
@@ -115,7 +117,7 @@ class Ranges:
     def merge(self) -> list:
         if not self.clean:
             merged = []
-            for start, end in sorted(self.items):
+            for start, end in sorted(map(tuple, self.items)):
                 if merged and start <= merged[-1][1]:
                     merged[-1][1] = max(end, merged[-1][1])
                 else:
@@ -223,6 +225,10 @@ class Check:
         self.spans: list[tuple[int, int, int]] = []
         self.moved: set[int] = set()
         self.catching: set[int] = set()
+        # Where an exception enters a function, with the start of that function, and the code from there on that is in none.
+        self.pads: dict[int, int] = {}
+        self.pad_places: list[int] = []
+        self.caught = Ranges()
         # Where functions jump to outside of their own code, with the functions.
         self.jumps_out: dict[int, list[int]] = defaultdict(list)
         self.memory: dict[str, list] = defaultdict(list)
@@ -381,7 +387,7 @@ class Check:
             self.data.add(at, at + 1)
 
     def see_memory(self, record: dict) -> None:
-        if record["block"].startswith(".eh_frame") or any(
+        if record["block"].startswith((".eh_frame", ".gcc_except_table")) or any(
                 block["name"] == record["block"] and block["execute"] for block in self.blocks):
             self.memory[record["block"]].append((number(record["address"]), bytes.fromhex(record["bytes_hex"])))
 
@@ -509,7 +515,10 @@ class Check:
         pieces = sorted(self.memory.get(".eh_frame", ()))
         if pieces:
             data = self.bytes_at(pieces[0][0], pieces[-1][0] + len(pieces[-1][1]))
-            table, unread = eh_frame.functions(data, pieces[0][0], little=self.little, wide=self.wide, catching=self.catching)
+            tables: dict[int, int] = {}
+            table, unread = eh_frame.functions(data, pieces[0][0], little=self.little, wide=self.wide, catching=self.catching,
+                                               tables=tables)
+            self.read_pads(tables)
             if table:
                 sources.append("eh_frame")
                 found.update({start: (length, "eh_frame") for start, length, _ in table if not self.stub(start)})
@@ -523,6 +532,16 @@ class Check:
                     found.setdefault(symbol.address, (symbol.size, "symbol_table"))
         return found, sources
 
+    def read_pads(self, tables: dict[int, int]) -> None:
+        for begins, at in tables.items():
+            # Nearly all of them are short.
+            for size in (1024, 1 << 20):
+                with suppress(ValueError, IndexError):
+                    self.pads.update(dict.fromkeys(eh_frame.landing_pads(self.bytes_at(at, at + size), begins, little=self.little,
+                                                                         wide=self.wide), begins))
+                    break
+        self.pad_places = sorted(self.pads)
+
     def compare_code(self) -> dict:
         self.listed, sources = self.extents()
         extents = self.listed
@@ -534,9 +553,14 @@ class Check:
             # Nobody knows its body, so take what the table says. Its code is not loose code.
             self.bodies.add(start, start + max(1, extents.get(start, (1, ""))[0]))
         failed = bool(failed)
+        thrown_to = self.parts_after_exceptions()
         for start, (length, source) in sorted(extents.items()):
             entry = self.functions.get(start)
             gaps = self.gaps(start, length)
+            if entry is None and gaps and start in thrown_to and not self.bodies.holds(start):
+                for gap in gaps:
+                    self.catch(self.functions.get(thrown_to[start]), *gap)
+                gaps = []
             missing = sum(end - begin for begin, end in gaps)
             if entry is not None and entry["grade"] in FAILED:
                 entry["bytes"], entry["bytes_from"] = length, source
@@ -550,6 +574,8 @@ class Check:
                 item = {"address": f"{start:08x}", "bytes": 0, "from": source, "name": self.symbols.name(start)}
                 absent.add(item)
                 self.absent.append(item)
+            elif entry is None and not missing and self.caught.outside(start, start + length) != [(start, start + length)]:
+                inside += 1  # Only what runs after an exception, which the function that it belongs to is told of.
             elif entry is None and not missing:
                 # The compiler lists a part that it moved away like a function. Then Ghidra is right to have it as part of one.
                 if source == "symbol_table" and not self.part_name(start) or self.begins_here(start, length):
@@ -599,6 +625,10 @@ class Check:
                 if "goes_on_elsewhere" not in entry.get("reasons", ("goes_on_elsewhere",)):
                     entry["reasons"].append("goes_on_elsewhere")
                     entry["goes_to"] = item["address"]
+        thrown = Listed()
+        for start, entry in self.functions.items():
+            if "caught_bytes" in entry:
+                thrown.add({"address": f"{start:08x}", "name": entry["name"], "bytes": entry["caught_bytes"], "from": entry["caught_from"]})
         behind = Listed()
         for start, size in sorted(self.no_way_in.items()):
             behind.add({"address": f"{start:08x}", "bytes": size})
@@ -606,11 +636,12 @@ class Check:
                 "swallowed": swallowed.report(), "part_of_another": inside, "parts_cut": parts.report(), "unclear": unclear.report(), "cut_short": len(cut),
                 # So few bytes that the function is not called cut.
                 "slightly_short": short.report(),
+                "after_exceptions": {**thrown.report(), "bytes": sum(end - begin for begin, end in self.caught.merge())},
                 "after_calls_that_never_return": {**behind.report(), "bytes": sum(self.no_way_in.values())}, "entries_unread": self.reported["eh_frame_unread"], "missing_bytes": lost_bytes}
 
     def gaps(self, start: int, length: int) -> list[tuple[int, int]]:
         """The code of this function that Ghidra has in no function. Code that seems never to run is counted apart."""
-        gaps = [gap for gap in self.bodies.outside(start, start + length) if not self.only_filling(*gap)]
+        gaps = self.without_caught([gap for gap in self.bodies.outside(start, start + length) if not self.only_filling(*gap)])
         idle = [gap for gap in gaps if self.never_runs(*gap)]
         # A part that was moved away belongs to the function that has its start. Other code without a record has no such call.
         entry = self.functions.get(start) or self.owner(start) or {}
@@ -623,6 +654,51 @@ class Check:
             entry.setdefault("behind_from", f"{idle[0][0]:08x}")
             entry["behind_calls"] = entry.get("behind_calls", 0) + sum(end - begin for begin, end in idle)
         return []
+
+    def without_caught(self, gaps: list) -> list:
+        """These gaps without what only runs after an exception. Ghidra reads none of that, so it is not where Ghidra went wrong."""
+        left, owner = [], None
+        for begin, end in gaps:
+            at = bisect_left(self.pad_places, begin)
+            if at < len(self.pad_places) and self.pad_places[at] < end:
+                pad = self.pad_places[at]
+                owner = self.functions.get(self.pads[pad])
+                self.catch(owner, pad, end)
+                if pad > begin and not self.only_filling(begin, pad):
+                    left.append((begin, pad))
+            else:
+                left.append((begin, end))
+        if owner is None or "lost_jump" in owner.get("reasons", ("lost_jump",)):
+            return left
+        # No code that Ghidra read leads to the others, or it would have read them. A call that never returns could be wrong.
+        for gap in left:
+            if gap[0] not in self.after_calls and gap[0] not in self.pads:
+                self.catch(owner, *gap)
+        return [gap for gap in left if gap[0] in self.after_calls]
+
+    def parts_after_exceptions(self) -> dict[int, int]:
+        """The parts that the compiler moved away and that only code after an exception jumps to, with the function of that code."""
+        found, starts = {}, sorted(self.listed)
+        if not self.language.startswith("x86:") or not self.moved:
+            return found
+        seen: set[int] = set()
+        for pad in self.pad_places:
+            at = bisect_right(starts, pad) - 1
+            if at < 0 or starts[at] in seen or pad >= starts[at] + self.listed[starts[at]][0]:
+                continue
+            seen.add(starts[at])
+            data = self.bytes_at(pad, starts[at] + self.listed[starts[at]][0])
+            for jump in LONG_JUMP.finditer(data):
+                target = pad + jump.end() + 4 + int.from_bytes(data[jump.end():jump.end() + 4], "little", signed=True)
+                if target in self.moved and not self.wanted(target) and target not in self.jumps_out:
+                    found.setdefault(target, self.pads[pad])
+        return found
+
+    def catch(self, owner: dict | None, start: int, end: int) -> None:
+        self.caught.add(start, end)
+        if owner is not None:
+            owner["caught_bytes"] = owner.get("caught_bytes", 0) + end - start
+            owner["caught_from"] = min(owner.get("caught_from", f"{start:08x}"), f"{start:08x}")
 
     def is_all(self, entry: dict, start: int, length: int) -> bool:
         """Whether the function itself has all the code that the table gives it, and no other."""
@@ -712,7 +788,7 @@ class Check:
                 unread += end + 1 - start
                 continue
             for low, high in self.bodies.outside(start, end + 1):
-                for begin, stop in self.data.outside(low, high):
+                for begin, stop in (rest for part in self.data.outside(low, high) for rest in self.caught.outside(*part)):
                     if not self.only_filling(begin, stop):
                         # Long filling at the end of the code in between is not code either.
                         size = stop - begin - sum(len(run[0]) for run in FILLING.finditer(self.bytes_at(begin, stop)) if len(run[0]) >= 16)
@@ -853,7 +929,10 @@ class Check:
         unfound = listed["no_record_bytes"] if listed else 0
         unsized = sum(entry["grade"] in FAILED and not entry["bytes"] for entry in functions)
         # Without the size of all of them, a share would look better than it is.
-        whole = 0 if unsized else sum(size.values()) + unfound
+        thrown = listed["after_exceptions"]["bytes"] if listed else 0
+        whole = 0 if unsized else sum(size.values()) + unfound + thrown
+        if listed:
+            listed["after_exceptions"]["percent_of_code"] = percent(thrown, whole)
         bad = sorted((entry for entry in functions if self.doubtful(entry)), key=lambda entry: (-unknown(entry), entry["id"]))
         largest = sorted(functions, key=lambda entry: (-entry.get("full_bytes", entry["bytes"]), entry["id"]))[:20]
         code = {
@@ -924,7 +1003,7 @@ class Check:
         size = entry.get("full_bytes", entry["bytes"])
         found = {"id": entry["id"], "name": entry["name"], "grade": entry["grade"], "bytes": size or None,
                  "reasons": entry["reasons"]}
-        for key in ("missing_bytes", "missing_from", "after_call_of", "holds", "goes_to", "behind_calls", "behind_from", "lost", "stage", "limit_seconds", "error"):
+        for key in ("missing_bytes", "missing_from", "after_call_of", "holds", "goes_to", "behind_calls", "behind_from", "caught_bytes", "caught_from", "lost", "stage", "limit_seconds", "error"):
             if key in entry:
                 found[key] = entry[key]
         return found
@@ -1067,8 +1146,10 @@ def findings(report: dict, absent: int) -> list[dict]:
         count = sum("listing_cut" in entry["reasons"] for entry in functions)
         add("doubts", "listings_cut", count, f"{many(count, 'function')} whose C seems whole, but whose instructions, calls and strings stop early.")
         count = code["found_by_table"]["slightly_short"]["count"]
-        add("doubts", "functions_slightly_short", count, f"{many(count, 'function')} that Ghidra ends a few bytes too early, too few to call their C cut. "
-            "Often it is what runs after an exception.")
+        add("doubts", "functions_slightly_short", count, f"{many(count, 'function')} that Ghidra ends a few bytes too early, too few to call their C cut.")
+        thrown = code["found_by_table"]["after_exceptions"]
+        add("doubts", "after_exceptions", thrown["count"], f"{many(thrown['count'], 'function')} whose C leaves out what runs after an exception, "
+            f"such as a catch. Ghidra does not read that code, {thrown['bytes']:,} bytes in all.")
         count = sum(entry["grade"] == trust.GOOD and not trust.NOTES.isdisjoint(entry["reasons"]) for entry in functions)
         add("doubts", "functions_with_a_note", count, f"{many(count, 'function')} with C that seems whole, but Ghidra had a doubt: "
             "a jump that it could not follow, instructions that overlap, a stack that it lost, a system call "
@@ -1155,6 +1236,6 @@ def for_search(folder: Path) -> tuple[dict, dict[str, dict], list[dict]]:
     report = checked.report()
     summary = {key: report[key] for key in ("verdict", "headline")}
     summary["findings"] = [item["text"] for item in report["findings"]]
-    return summary, {entry["id"]: {key: entry[key] for key in ("grade", "reasons", "lost", "missing_bytes", "missing_from", "after_call_of", "holds", "goes_to", "behind_calls", "behind_from")
-                                  if key in entry} | ({} if entry["reasons"] else {"reasons": ["after_no_return"]})
-                     for entry in checked.all_functions() if (checked.doubtful(entry) or "behind_calls" in entry) and entry["grade"] not in FAILED}, checked.absent
+    return summary, {entry["id"]: {key: entry[key] for key in ("grade", "reasons", "lost", "missing_bytes", "missing_from", "after_call_of", "holds", "goes_to", "behind_calls", "behind_from", "caught_bytes", "caught_from")
+                                  if key in entry} | ({} if entry["reasons"] else {"reasons": ["after_exception" if "caught_bytes" in entry else "after_no_return"]})
+                     for entry in checked.all_functions() if (checked.doubtful(entry) or "behind_calls" in entry or "caught_bytes" in entry) and entry["grade"] not in FAILED}, checked.absent

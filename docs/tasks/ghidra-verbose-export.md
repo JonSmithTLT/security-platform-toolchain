@@ -728,6 +728,10 @@ without C shows:
 - Some code follows a call that never returns, and Ghidra did not read it. If it is short and
   nothing is known to lead there, it counts as code that never runs, and `cannot_know` says
   how much of it there is.
+- In C++ and Rust, Ghidra's C mostly leaves out what runs after an exception, such as a
+  `catch`. The program's own table (`.gcc_except_table`) says where that code begins, so
+  it doesn't make a function `partial`. `after_exceptions` names these functions with
+  the number of bytes, and whoever asks about one of them is told.
 - There is no share of the code in the answer if the size of a failed function is unknown.
 - `fields` counts for every field how many records have it `filled`, `empty`,
   `does_not_apply`, `failed`, `not_exported`, or `null_without_reason`.

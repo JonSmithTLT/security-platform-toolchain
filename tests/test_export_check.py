@@ -125,7 +125,29 @@ def table(address, entries):
     return data + b"\0\0\0\0"
 
 
-def write(folder, functions, entries=(), *, state=None, others=()):
+def catching(address, entries, pads, tables):
+    """As table(), but with the place of a table of what is caught, for the functions in pads. Returns those tables too."""
+    group = b"\0\0\0\0" + b"\x01zLR\0" + bytes([1, 0x78, 0x10, 2, 0x1B, 0x1B]) + bytes([0x0C, 7, 8, 0x90, 1])
+    data, caught = len(group).to_bytes(4, "little") + group, b""
+    for start, length, framed in entries:
+        at, where = len(data), 0
+        if start in pads:
+            where = tables + len(caught) - (address + at + 17)
+            # A call in the first 8 bytes with no pad, and then one call for each pad.
+            sites = bytes([0, 8, 0, 0]) + b"".join(bytes([8, 8]) + leb(pad) + b"\1" for pad in pads[start])
+            caught += b"\xff\xff\x01" + leb(len(sites)) + sites
+        rules = bytes([0x0E, 0x20, 0]) if framed else bytes([0x44, 0x0E, 0x10])
+        body = (at + 4).to_bytes(4, "little") + (start - address - at - 8).to_bytes(4, "little", signed=True) + length.to_bytes(4, "little") \
+            + b"\x04" + where.to_bytes(4, "little", signed=True) + rules
+        data += len(body).to_bytes(4, "little") + body
+    return data + b"\0\0\0\0", caught
+
+
+def leb(number):
+    return bytes([number & 0x7F | 0x80, number >> 7])
+
+
+def write(folder, functions, entries=(), *, state=None, others=(), pads=None):
     """A small finished export. Its code is one block at 00101000 where 0x90 fills the space between functions."""
     code = bytearray(b"\x90" * 0x3000)
     # Each call also stands in the function that it calls.
@@ -138,6 +160,9 @@ def write(folder, functions, entries=(), *, state=None, others=()):
         code[start - 0x101000:start - 0x101000 + length] = b"\x55" * length
     frame = table(0x200000, entries)
     blocks = [(".text", 0x101000, bytes(code), True), (".eh_frame", 0x200000, frame, False)]
+    if pads:
+        frame, caught = catching(0x200000, entries, pads, 0x210000)
+        blocks[1:] = [(".eh_frame", 0x200000, frame, False), (".gcc_except_table", 0x210000, caught, False)]
     memory = [{"format": FORMAT, "kind": "memory", "id": f"memory:{at + place:08x}", "name": name, "status": "complete", "block": name,
                "address": f"{at + place:08x}", "bytes_hex": data[place:place + 4096].hex(), "length": len(data[place:place + 4096])}
               for name, at, data, _ in blocks for place in range(0, len(data), 4096)]
@@ -951,6 +976,71 @@ def test_code_that_an_exception_can_enter_is_not_excused(tmp_path, monkeypatch):
     monkeypatch.setattr(eh_frame, "functions", catches)
     report = export_check.check(folder)
     assert one(report, "functions_partial") == 1 and report["code"]["reasons"] == {"cut_after_call": 1}
+
+
+def test_what_runs_after_an_exception_is_no_cut(tmp_path):
+    # Half of the function runs only after an exception, from 60 bytes on.
+    entries = [(0x101000, 120, False), WHOLE[1]]
+    report = export_check.check(write(tmp_path / "a", [record(), HELPER], entries))
+    assert report["code"]["reasons"] == {"cut_short": 1}
+    folder = searchable(write(tmp_path / "b", [record(), HELPER], entries, pads={0x101000: [60, 90]}))
+    report = export_check.check(folder)
+    thrown = report["code"]["found_by_table"]["after_exceptions"]
+    assert (thrown["count"], thrown["bytes"], thrown["first"][0]["name"], thrown["first"][0]["from"]) == (1, 60, "work", "0010103c")
+    assert report["code"]["reasons"] == {} and one(report, "after_exceptions") == 1 and one(report, "loose_code") == 0
+    good = report["code"]["by_grade"]["good"]
+    assert good["functions"] == 2 and good["percent_of_code"] == export_check.percent(76, 136) and report["verdict"] == "doubts"
+    told = trust.told(record(), export_check.for_search(folder)[1]["function:00101000"])
+    assert "60 bytes that run after an exception" in told["text"] and "0010103c" in told["try_again"]
+
+
+def test_code_before_an_exception_is_still_missed(tmp_path):
+    entries = [(0x101000, 200, False), WHOLE[1]]
+    # 60 to 139 is code that Ghidra lost. Only what follows runs after an exception.
+    work = record(calls=())
+    work["disassembly"][-1]["text"] = "CALL 0x00102000"
+    work["callees"] = [{"call_site": work["disassembly"][-1]["address"], "target": "00102000", "name": "helper", "external": False}]
+    report = export_check.check(write(tmp_path / "a", [work, dict(HELPER, no_return=True)], entries, pads={0x101000: [140]}))
+    worst = report["code"]["largest_with_problems"][0]
+    assert (worst["name"], worst["missing_bytes"], worst["caught_bytes"]) == ("work", 80, 60) and worst["grade"] != "good"
+
+
+def test_a_part_that_only_an_exception_enters_is_no_missing_function(tmp_path):
+    entries = [WHOLE[0], (0x101800, 50, True), WHOLE[1]]
+    folder = write(tmp_path / "a", [record(), HELPER], entries, pads={0x101000: [0x800]})
+    report = export_check.check(folder)
+    assert report["code"]["found_by_table"]["no_record"]["count"] == 0 and report["code"]["found_by_table"]["part_of_another"] == 1
+    assert report["code"]["found_by_table"]["after_exceptions"]["first"][0]["name"] == "work"
+
+
+@pytest.mark.parametrize("jump, missing", [(b"\xe9", 0), (b"\x90", 1)])
+def test_a_part_that_only_exception_code_jumps_to_is_no_missing_function(tmp_path, monkeypatch, jump, missing):
+    entries = [(0x101000, 100, False), (0x101800, 50, True), WHOLE[1]]
+    folder, read = write(tmp_path / "a", [record(), HELPER], entries, pads={0x101000: [60]}), export_check.Check.bytes_at
+    # At 70, after the place where the exception enters, stands a jump to the other part.
+    there = jump + (0x101800 - 0x10104B).to_bytes(4, "little")
+
+    def bytes_at(self, start, end):
+        data = read(self, start, end)
+        at = 0x101046 - start
+        return data[:at] + there + data[at + 5:] if 0 <= at < len(data) - 5 else data
+
+    monkeypatch.setattr(export_check.Check, "bytes_at", bytes_at)
+    table = export_check.check(folder)["code"]["found_by_table"]
+    assert table["no_record"]["count"] == missing and table["after_exceptions"]["bytes"] == (40 if missing else 90)
+
+
+@pytest.mark.parametrize("data, expected", [
+    (b"\xff\xff\x01\x04\x00\x08\x10\x00", {0x1010}),
+    # With a place that the pads count from, a table of types, and 32-bit numbers.
+    (b"\x03\x00\x20\x00\x00\x9b\x20\x03\x0d" + b"\0\0\0\0\x08\0\0\0\x10\0\0\0\x01", {0x2010}),
+    (b"\xff\xff\x01\x04\x00\x08\x00\x00", set()), (b"\xff\xff\x01\x09\x00\x08", None), (b"\xff\xff\x1b\x04\x00\x08\x10\x00", None), (b"", None)])
+def test_where_exceptions_enter(data, expected):
+    if expected is None:
+        with pytest.raises((ValueError, IndexError)):
+            eh_frame.landing_pads(data, 0x1000)
+    else:
+        assert eh_frame.landing_pads(data, 0x1000) == expected
 
 
 def test_a_moved_part_with_such_a_call_does_not_make_its_owner_doubtful(tmp_path):

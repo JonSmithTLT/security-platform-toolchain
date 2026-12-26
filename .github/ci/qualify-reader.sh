@@ -310,6 +310,15 @@ jq -e '.status == "ok" and .result.verdict == "gaps" and .result.damage.count ==
     "$work/check-misread.json"
 grep -q 'HAS GAPS' "$work/check-misread.txt"
 
+echo "Checking that check-export tells what runs after an exception from a function that was cut"
+g++ -O1 -o "$work/input/caught" "$root/tests/containers/caught.cc"
+if ! "${verbose_run[@]}" "$image" export-verbose /sample/caught --output /artifacts/caught > "$work/verbose-caught.json" 2> /dev/null; then
+    verbose_failed verbose-caught caught
+fi
+"${verbose_run[@]}" "$image" check-export /artifacts/caught > "$work/check-caught.json" 2> /dev/null
+jq -e '.status == "ok" and .result.code.by_grade.good.functions == .result.code.functions
+    and ([.result.code.found_by_table.after_exceptions.first[].name] | contains(["catches", "check", "cleans"]))' "$work/check-caught.json"
+
 # Stop once during analysis, then kill while main is held after some checkpointed records. The
 # last resume must give the same records as the clean export and must not analyze again.
 verbose_kill() {
