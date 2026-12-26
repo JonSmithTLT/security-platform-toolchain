@@ -838,7 +838,7 @@ class Check:
         # Only for x86 does see_function collect the jumps that lead out of a function.
         if not self.language.startswith("x86:") or "ELF" not in self.state["program"].get("format", "") or not elf_symbols.CONSTANTS.fullmatch(name):
             return False
-        ways_in = (*self.jumps_out, *(number(target) for _, target, _ in self.calls), *(self.symbols.names if self.symbols else ()))
+        ways_in = (*self.listed, *self.jumps_out, *(number(target) for _, target, _ in self.calls), *(self.symbols.names if self.symbols else ()))
         return not any(at is not None and start <= at < end for at in ways_in) and all(
             known.outside(start, end) == [(start, end)] for known in (self.bodies, self.owed, self.caught))
 
